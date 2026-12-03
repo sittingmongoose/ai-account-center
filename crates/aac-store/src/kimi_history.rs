@@ -1,11 +1,3 @@
-//! One-time Kimi Code history from OMP session logs.
-//!
-//! Lives in the store as `tool=omp` cells with `route=kimi-code` so Analytics
-//! shows those days under Kimi Code and the remaining OMP cells stay OMP.
-//! Idempotent: skip any `(hour, session, model)` already stored for this
-//! computer's OMP tool, and a per-computer meta stamp so a second pass is a
-//! no-op. Does not touch OMP's backfill mark.
-
 use crate::activity::{self, IngestResult};
 use crate::collect::{self, Pricing, PricingResolution, Rates};
 use crate::contract::{self, HOUR_MS};
@@ -18,8 +10,6 @@ const META_PREFIX: &str = "kimi_omp_history:";
 const TOOL: &str = "omp";
 const KIND_BACKFILL: &str = "backfill";
 
-/// Pricing that records tokens only (no list rates). History backfill uses this
-/// when the host has not fed models.dev facts; Analytics still has the counts.
 pub struct Unpriced;
 
 impl Pricing for Unpriced {
@@ -40,7 +30,6 @@ fn meta_key(computer: &str) -> String {
     format!("{META_PREFIX}{computer}")
 }
 
-/// True when this computer already ran the one-time Kimi OMP history backfill.
 pub fn already_done(engine: &Engine, computer: &str) -> Result<bool> {
     if computer.trim().is_empty() {
         return Ok(true);
@@ -48,7 +37,6 @@ pub fn already_done(engine: &Engine, computer: &str) -> Result<bool> {
     Ok(engine.get_meta(&meta_key(computer))?.is_some())
 }
 
-/// Stamp the one-time Kimi OMP history backfill so a later pass is a no-op.
 pub fn mark_done(engine: &Engine, computer: &str, now_ms: i64) -> Result<()> {
     if computer.trim().is_empty() {
         return Ok(());
@@ -101,10 +89,6 @@ fn already_stored(
     })
 }
 
-/// Load Kimi Code rows from an OMP scan into the store once. Skip any
-/// `(hour, session, model)` already stored as OMP for this computer so live
-/// and history never double-count. Does not set the stamp; the writer stamps
-/// after a successful scan.
 pub fn ingest_kimi_from_omp_scan(
     engine: &Engine,
     computer: &str,

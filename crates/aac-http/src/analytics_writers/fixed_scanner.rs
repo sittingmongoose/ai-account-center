@@ -89,7 +89,6 @@ pub(super) async fn scan(
     .await
     .map_err(|_| Cause::AgentMissing)?
     .ok_or(Cause::AgentMissing)?;
-    // The arguments' text is written as it is held, then its line end.
     let input = aac_transport::Stdin::default()
         .part(args)
         .part(Arc::new(b"\n"));
@@ -103,7 +102,6 @@ pub(super) async fn scan(
         )
         .await?;
     match output.code {
-        // Read (and so checked) by the caller, as typed data.
         Some(0) if output.stdout.len() <= max_bytes => Ok(output.stdout),
         Some(0) => Err(Cause::OutputTooLarge),
         Some(SCANNER_MISSING) => Err(Cause::AgentMissing),

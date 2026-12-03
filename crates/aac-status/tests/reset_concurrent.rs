@@ -35,9 +35,6 @@ fn snap() -> Snapshot {
         account_label: "fixture-principal".into(),
     }
 }
-/// The round's regression: an unconfirmed row *after* the confirmed settlement, a round with no
-/// confirmed settlement at all, or a leftover attempt. An unconfirmed row the stale reader records
-/// before the settlement is the concurrent case the test drives, not the bug.
 fn regression_round(outcomes: &[&str], pending: &Value) -> bool {
     let Some(settled) = outcomes.iter().position(|o| *o == "claimed") else {
         return true;
@@ -48,7 +45,6 @@ fn regression_round(outcomes: &[&str], pending: &Value) -> bool {
 #[test]
 fn the_round_counter_catches_any_unconfirmed_row_after_the_settlement() {
     assert!(!regression_round(&["claimed"], &Value::Null));
-    // The stale reader records its row before the settlement: that is the concurrent case, not the bug.
     assert!(!regression_round(&["claimed-unconfirmed", "claimed"], &Value::Null));
     for outcomes in [
         vec!["claimed", "claimed-unconfirmed"],
@@ -101,8 +97,6 @@ fn concurrent_checks_must_not_append_unconfirmed_after_a_confirmed_settlement() 
         unconfirmed.observed_at_ms += 1;
         let mut a = Store::open(&db_path).unwrap();
         let mut b = Store::open(&db_path).unwrap();
-        // A capture is one-per-account: take both tickets first, then race the two check
-        // transactions (the behavior this test drives) without racing the capture step.
         confirmed.read_ticket = Some(a.captured_ticket("route").unwrap());
         unconfirmed.read_ticket = Some(b.captured_ticket("route").unwrap());
         let locker = rusqlite::Connection::open(&db_path).unwrap();

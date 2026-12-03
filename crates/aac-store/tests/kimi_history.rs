@@ -1,5 +1,3 @@
-//! One-time Kimi Code history from OMP scan rows: load once, skip existing
-//! (hour, session, model), never double-count OMP totals. Temporary store only.
 mod common;
 
 use aac_store::activity;
@@ -14,11 +12,8 @@ use std::path::Path;
 
 const H: u64 = 3_600_000;
 const D: u64 = 86_400_000;
-/// 2026-11-20T00:00:00Z.
 const NOW: i64 = 1_795_132_800_000;
-/// 2026-10-01T15:00:00Z, outside the live 31-day window.
 const OLD: u64 = 1_790_866_800_000;
-/// 2026-11-18T12:00:00Z, inside the live window.
 const RECENT: u64 = 1_795_003_200_000;
 const KIMI_SESS: &str = "kimi-history-session";
 const QWEN_SESS: &str = "qwen-history-session";

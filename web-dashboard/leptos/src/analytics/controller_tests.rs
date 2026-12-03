@@ -1,6 +1,3 @@
-//! The Analytics controller against a fake server, a manual clock and a small executor (the host tests that replaced
-//! `web-dashboard/tests/frame-analytics.test.mjs`).
-
 use super::*;
 use crate::intl::tests::NewYork;
 use std::cell::{Cell, RefCell};
@@ -11,14 +8,12 @@ const T0: f64 = 1_780_000_000_000.0;
 
 type Slot = Rc<RefCell<Option<Option<Reply>>>>;
 
-/// One request the controller sent: its path, its context and the slot its answer goes in.
 struct Sent {
     path: String,
     context: Option<String>,
     slot: Slot,
 }
 
-/// A timer: its id, when it is due and its callback (taken when it fires or is cancelled).
 type Timer = (u64, f64, Option<Box<dyn FnOnce()>>);
 
 #[derive(Default)]
@@ -32,9 +27,7 @@ struct World {
     signed_out: RefCell<Vec<String>>,
     storage: RefCell<HashMap<String, String>>,
     aborted: Cell<u32>,
-    /// The browser's prefers-reduced-motion.
     reduced: Cell<bool>,
-    /// Answers given at once by path prefix; a path without one waits until `answer`.
     routes: RefCell<Vec<(String, Reply)>>,
     applied_zone: RefCell<Option<String>>,
 }
@@ -142,7 +135,6 @@ impl Host for TestHost {
 }
 
 impl World {
-    /// Polls every task until none moves (a fake fetch answers by polling).
     fn settle(&self) {
         let mut cx = Context::from_waker(Waker::noop());
         for _ in 0..50 {
@@ -162,7 +154,6 @@ impl World {
             }
         }
     }
-    /// Moves the clock by `ms`, firing each timer due on the way, in order.
     fn run(&self, ms: f64) {
         let end = self.now.get() + ms;
         loop {
@@ -206,7 +197,6 @@ impl World {
             .filter(|r| r.path.starts_with(prefix))
             .count()
     }
-    /// Answers the oldest unanswered request to `prefix`.
     fn answer(&self, prefix: &str, reply: Reply) {
         let requests = self.requests.borrow();
         let sent = requests
@@ -215,7 +205,6 @@ impl World {
             .expect("a waiting request");
         *sent.slot.borrow_mut() = Some(Some(reply));
         drop(requests);
-        // a slot answered once is taken by its future; mark it so `answer` does not pick it again
         self.settle();
     }
     fn route(&self, prefix: &str, reply: Reply) {
@@ -290,7 +279,6 @@ fn the_first_visit_reads_the_dashboard_then_the_view_and_draws_it() {
     );
     let context: Value =
         serde_json::from_str(w.requests.borrow()[2].context.as_deref().unwrap()).unwrap();
-    // composed with the dashboard just read, the page state and the page's own facts
     assert_eq!(context["dashboard"]["accounts"][0]["id"], "codex:a");
     assert_eq!(context["page"]["range"], "7d");
     assert_eq!(context["now"], json!(T0 as i64));
@@ -299,12 +287,10 @@ fn the_first_visit_reads_the_dashboard_then_the_view_and_draws_it() {
     assert_eq!(w.last("analytics-head").unwrap()["read"], "just now");
     assert_eq!(w.last("chrome").unwrap()["statusStrong"], "1 accounts");
     assert_eq!(c.state()["hasPayload"], true);
-    // the answer is kept in this browser for the next visit
     w.run(SAVE_EVERY_MS);
     let kept: Value = serde_json::from_str(&w.load_kept()).unwrap();
     assert_eq!(kept["v"], 2);
     assert_eq!(kept["views"]["7d"]["facts"]["key"], "7d");
-    // the session was seen just now
     assert!(w.storage.borrow().contains_key(SEEN_KEY));
     c.stop();
 }
@@ -319,12 +305,11 @@ impl World {
     }
 }
 
-/// Seeds the browser's kept answers with one finished visit.
 fn seeded() -> (Rc<World>, Analytics) {
     let (w, c) = make();
     c.show();
     w.settle();
-    c.hide(); // the answer is kept for the next visit
+    c.hide();
     c.stop();
     assert!(!w.load_kept().is_empty());
     let world = Rc::new(World::default());
@@ -344,7 +329,6 @@ fn a_kept_answer_is_drawn_at_once_and_said_to_be_older() {
     assert_eq!(fresh["updating"], true);
     assert_eq!(fresh["stale"], true);
     assert_eq!(fresh["note"], "Updating · data from 1m ago");
-    // a kept answer for another platform is not drawn
     let other = Analytics::new(Box::new(TestHost(w.clone())), "windows");
     let before = w.emitted.borrow().len();
     other.show();
@@ -358,29 +342,22 @@ fn a_kept_answer_is_drawn_at_once_and_said_to_be_older() {
     other.stop();
 }
 
-// R25 L2: the superseded refresh's early return cleared `fetching` even though the newer refresh owns it. With a
-// kept (restored) answer on screen, the strip's Updating comes from `restored && fetching`, so a tick in that window
-// dropped Updating while the newer read was still out.
 #[test]
 fn a_superseded_refresh_leaves_the_newer_refreshs_fetching_alone() {
     let (w, c) = seeded();
-    // nothing answers on its own: each read waits for the test
-    c.show(); // draws the kept answer; its refresh waits on the held dashboard read
+    c.show();
     w.settle();
     assert_eq!(w.count("/api/accounts/dashboard"), 1);
-    assert!(c.act("analytics-refresh", "", None)); // supersedes it
+    assert!(c.act("analytics-refresh", "", None));
     w.settle();
     assert_eq!(w.count("/api/accounts/dashboard"), 2);
-    // the refresh's own dashboard and preferences reads land; its view read is out
     w.answer_nth("/api/accounts/dashboard", 1, ok(dashboard(&["codex:a"])));
     w.answer_nth("/api/accounts/preferences", 1, ok(json!({})));
     assert_eq!(w.count("/api/views/analytics"), 1);
-    // the first refresh's dashboard read lands, a generation late
     w.answer_nth("/api/accounts/dashboard", 0, ok(dashboard(&["codex:a"])));
     w.answer_nth("/api/accounts/preferences", 0, ok(json!({})));
-    // the superseded refresh sends no view request of its own (Neon L2)
     assert_eq!(w.count("/api/views/analytics"), 1);
-    w.run(HEAD_EVERY_MS); // the 15 s tick rewrites the strip from the flags as they stand
+    w.run(HEAD_EVERY_MS);
     assert_eq!(
         w.last("analytics-fresh").unwrap()["updating"],
         true,
@@ -400,7 +377,6 @@ fn a_superseded_refresh_leaves_the_newer_refreshs_fetching_alone() {
     c.stop();
 }
 
-// The same rule for the read itself: an older view read landing after a newer one started leaves its `fetching`.
 #[test]
 fn a_stale_view_response_never_ends_a_newer_fetch() {
     let (w, c) = seeded();
@@ -409,7 +385,6 @@ fn a_stale_view_response_never_ends_a_newer_fetch() {
     w.answer_nth("/api/accounts/dashboard", 0, ok(dashboard(&["codex:a"])));
     w.answer_nth("/api/accounts/preferences", 0, ok(json!({})));
     assert_eq!(w.count("/api/views/analytics"), 1);
-    // a page-state change while the first view read is out: a second, quiet read
     assert!(c.act("analytics-donut", "cost", None));
     w.settle();
     assert_eq!(w.count("/api/views/analytics"), 2);
@@ -435,7 +410,6 @@ fn a_stale_view_response_never_ends_a_newer_fetch() {
 }
 
 impl World {
-    /// Answers the `n`th request (from 0) to exactly `prefix`'s path.
     fn answer_nth(&self, prefix: &str, n: usize, reply: Reply) {
         {
             let requests = self.requests.borrow();
@@ -457,8 +431,6 @@ fn waiting() -> (Rc<World>, Analytics) {
     (world, controller)
 }
 
-// M4: the view is composed with the dashboard just read; a return to the tab whose dashboard read now hides an
-// account composes again (with that dashboard, read once) instead of redrawing the held rows.
 #[test]
 fn a_fast_return_recomposes_with_the_dashboard_it_just_read() {
     let (w, c) = make();
@@ -523,8 +495,6 @@ fn a_return_within_the_interval_draws_the_held_answer_without_a_view_read() {
     c.stop();
 }
 
-// The trend glides ("morph") from the shape on screen to a timed refresh's answer of the same shape; the first draw, a
-// new shape and reduced motion draw it still ("static"). `analytics-motion` goes out just before each new view.
 #[test]
 fn the_trend_glides_only_between_same_shaped_answers_and_never_with_reduced_motion() {
     let (w, c) = make();
@@ -545,11 +515,11 @@ fn the_trend_glides_only_between_same_shaped_answers_and_never_with_reduced_moti
         let mut next = answer("7d", at, &["codex:a"]);
         next["view"]["usage"]["trend"]["paths"]["totalLine"] = json!(line);
         w.route("/api/views/analytics", ok(next));
-        w.run(60_000.0); // the dashboard's 60 s refresh
+        w.run(60_000.0);
     };
-    refresh_with("M0 1L1 0"); // the first answer's shape: two points
+    refresh_with("M0 1L1 0");
     assert_eq!(motions(&w), ["static", "morph"]);
-    refresh_with("M0 0L1 1L2 2"); // three points
+    refresh_with("M0 0L1 1L2 2");
     assert_eq!(motions(&w), ["static", "morph", "static"]);
     refresh_with("M0 2L1 1L2 0");
     assert_eq!(motions(&w), ["static", "morph", "static", "morph"]);
@@ -563,8 +533,6 @@ fn the_trend_glides_only_between_same_shaped_answers_and_never_with_reduced_moti
     c.stop();
 }
 
-/// The side reads answered and the session mark they wrote cleared, with the view read out and the clock moved on:
-/// only the view read can write the mark now.
 fn view_read_out() -> (Rc<World>, Analytics) {
     let (w, c) = waiting();
     c.show();
@@ -582,8 +550,6 @@ fn view_read_out() -> (Rc<World>, Analytics) {
     (w, c)
 }
 
-// The sign-in page's session mark (session/words.rs SEEN_KEY): a successful Analytics view read records that the
-// server accepted this session, at its own clock time, so a later sign-out within the lifetime reads as ended early.
 #[test]
 fn a_successful_view_read_records_the_session_use_at_its_own_time() {
     assert_eq!(SEEN_KEY, "aac-session-seen-at");
@@ -621,8 +587,6 @@ fn a_refused_view_read_records_no_session_use() {
     }
 }
 
-// Between answers only the read age moves: the 15 s tick rewords "read ... ago" from the served instant and sends
-// nothing (the refresh interval here is ten minutes, so no read is due).
 #[test]
 fn the_tick_rewords_the_read_age_and_sends_nothing() {
     let (w, c) = make();
@@ -707,7 +671,6 @@ fn offline_keeps_the_numbers_and_the_strip_says_so() {
     let (w, c) = make();
     c.show();
     w.settle();
-    // the next read finds no server
     let world = w.clone();
     world.routes.borrow_mut().clear();
     c.act("analytics-range", "30d", None);

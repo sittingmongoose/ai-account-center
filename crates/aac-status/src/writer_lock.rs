@@ -1,18 +1,3 @@
-//! G16b: the answer store's writer lock in Rust, ported whole from
-//! `src/web-server/status/writer-lock.ts`, so a Rust process and a TypeScript process share one
-//! `<store>/answers.lock` and never both append to `answers.jsonl` or touch the answer key.
-//!
-//! The lock file holds the same JSON text the TypeScript writer writes
-//! (`{"pid":..,"host":..,"boot":..,"start":..,"at":..}`), and a lock is judged by the same rules:
-//! - on this host, it is stale when its pid no longer runs (a zombie counts as ended), or, on
-//!   Linux, when it was written in an earlier boot or its pid now belongs to a process that
-//!   started later. Nothing is judged by the clock;
-//! - from another host, when no one has refreshed it for [`UNREFRESHED_MS`];
-//! - with no readable holder, after [`STALE_UNREADABLE_MS`].
-//!
-//! Take-overs happen one at a time under `<lock>.taking`. The holder refreshes the lock's time
-//! stamp on every confirmation. [`release_writer_locks`] is the exit hook the TypeScript writer
-//! registers with `process.once('exit')`: the service calls it on shutdown.
 use serde_json::{Map, Value as Json};
 use std::{
     collections::HashMap,
@@ -23,25 +8,17 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-/// The lock's file name in the store folder.
 pub const WRITER_LOCK_FILE: &str = "answers.lock";
-/// A lock with no readable holder is left behind after this long.
 pub const STALE_UNREADABLE_MS: f64 = 10_000.0;
-/// Another host's lock its holder has not refreshed for this long is gone.
 pub const UNREFRESHED_MS: f64 = 10.0 * 60.0 * 1000.0;
 
-/// Why the lock could not be held.
 #[derive(Debug)]
 pub enum LockError {
-    /// `WriterBusyError`: another live process holds it or is taking it over. The text is the
-    /// holder as TypeScript names it (`pid 12 on host`, or `a process`).
     Busy(String),
-    /// The file system refused.
     Io(io::Error),
 }
 
 impl LockError {
-    /// The TypeScript `WriterBusyError` message.
     pub fn message(&self) -> String {
         match self {
             Self::Busy(holder) => {
@@ -77,14 +54,12 @@ fn now_ms() -> f64 {
         .unwrap_or(0.0)
 }
 
-/// `os.hostname()`.
 pub fn host_name() -> String {
     static HOST: OnceLock<String> = OnceLock::new();
     HOST.get_or_init(|| {
         #[cfg(unix)]
         {
             let mut buf = [0u8; 256];
-            // SAFETY: the buffer is valid for its length; gethostname NUL-terminates within it.
             let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
             if rc == 0 {
                 let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
@@ -94,7 +69,6 @@ pub fn host_name() -> String {
         }
         #[cfg(not(unix))]
         {
-            // libuv's uv_os_gethostname is the Winsock host name, which `hostname` prints.
             std::process::Command::new("hostname")
                 .output()
                 .ok()
@@ -107,14 +81,12 @@ pub fn host_name() -> String {
     .clone()
 }
 
-/// When a process started, in clock ticks since boot, on Linux; None elsewhere.
 fn process_start(pid: i64) -> Option<String> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let after = stat.rfind(')')? + 2;
     stat.get(after..)?.split(' ').nth(19).map(str::to_owned)
 }
 
-/// This boot's id on Linux; None elsewhere.
 fn boot_id() -> Option<String> {
     let text = fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
     let id = text.trim();
@@ -136,7 +108,6 @@ fn read_text(file: &Path) -> io::Result<Option<String>> {
 fn parse_holder(text: &str) -> Option<Holder> {
     let value: Json = serde_json::from_str(text).ok()?;
     let pid = value.get("pid")?;
-    // Number.isSafeInteger
     let pid = pid
         .as_f64()
         .filter(|p| p.fract() == 0.0 && p.abs() <= 9_007_199_254_740_991.0)? as i64;
@@ -150,19 +121,15 @@ fn parse_holder(text: &str) -> Option<Holder> {
     })
 }
 
-/// `process.kill(pid, 0)`, with a Linux zombie counted as ended.
 fn running(pid: i64) -> bool {
     #[cfg(unix)]
     {
         let Ok(raw) = libc::pid_t::try_from(pid) else {
             return false;
         };
-        // kill(0, 0) and negative pids signal groups in POSIX; Node refuses neither, but a lock
-        // never names them, so they read as ended.
         if raw <= 0 {
             return false;
         }
-        // SAFETY: signal 0 sends nothing; it only checks the pid.
         let rc = unsafe { libc::kill(raw, 0) };
         if rc != 0 {
             return io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
@@ -187,8 +154,6 @@ fn running(pid: i64) -> bool {
 
 #[cfg(not(unix))]
 fn windows_running(pid: i64) -> bool {
-    // Without a process API binding here, ask tasklist: a lock is only judged when it is not
-    // ours, so this is rare. Unknown counts as running, which never takes a live lock.
     let Ok(out) = std::process::Command::new("tasklist")
         .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
         .output()
@@ -220,7 +185,6 @@ fn stale(holder: Option<&Holder>, mtime_ms: f64) -> bool {
     }
 }
 
-/// Creates `file` holding `text`, only if nothing has that name; false when something does.
 fn create_exclusive(file: &Path, text: &str) -> io::Result<bool> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -242,7 +206,6 @@ fn create_exclusive(file: &Path, text: &str) -> io::Result<bool> {
     Ok(true)
 }
 
-/// This process as a lock names it, in `JSON.stringify` order.
 fn self_text() -> String {
     let mut map = Map::new();
     map.insert("pid".into(), Json::from(self_pid()));
@@ -273,7 +236,6 @@ fn mtime_ms(meta: &fs::Metadata) -> f64 {
         .unwrap_or(0.0)
 }
 
-/// The text and time of `file`, or None when it is gone.
 fn read_lock(file: &Path) -> io::Result<Option<(String, f64)>> {
     let Some(text) = read_text(file)? else {
         return Ok(None);
@@ -289,8 +251,6 @@ fn remove_quietly(file: &Path) {
     let _ = fs::remove_file(file);
 }
 
-/// Removes the stale lock `judged`, one take-over at a time under `<lock>.taking`. False when
-/// another live process is taking over.
 fn take_over(file: &Path, judged: &str) -> io::Result<bool> {
     let mut taking = file.as_os_str().to_owned();
     taking.push(".taking");
@@ -339,9 +299,6 @@ fn create_store_dir(dir: &Path) -> io::Result<()> {
     builder.create(dir)
 }
 
-/// `holdWriterLock`: makes sure this process holds the answer store's writer lock in `dir`,
-/// taking it if it is free or stale. Ok(true) when it was not held a moment ago (whatever this
-/// process remembered of the store may be stale), Ok(false) when it still was.
 pub fn hold_writer_lock(dir: &Path) -> Result<bool, LockError> {
     let file = dir.join(WRITER_LOCK_FILE);
     let mine = held().lock().unwrap_or_else(|e| e.into_inner()).get(&file).cloned();
@@ -383,7 +340,6 @@ pub fn hold_writer_lock(dir: &Path) -> Result<bool, LockError> {
     Err(LockError::Busy("a process".to_owned()))
 }
 
-/// The exit hook: removes every lock this process still holds, if it still names this process.
 pub fn release_writer_locks() {
     let held = std::mem::take(&mut *held().lock().unwrap_or_else(|e| e.into_inner()));
     for (file, text) in held {
@@ -393,7 +349,6 @@ pub fn release_writer_locks() {
     }
 }
 
-/// Releases the one lock in `dir`, if this process holds it.
 pub fn release_writer_lock(dir: &Path) {
     let file = dir.join(WRITER_LOCK_FILE);
     let text = held().lock().unwrap_or_else(|e| e.into_inner()).remove(&file);
@@ -404,8 +359,6 @@ pub fn release_writer_lock(dir: &Path) {
     }
 }
 
-/// For tests: forget the lock in `dir` without removing it (a process that ended without its
-/// exit hook, or another instance in this process).
 #[doc(hidden)]
 pub fn forget_writer_lock_for_tests(dir: &Path) {
     held()
@@ -434,7 +387,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert!(hold_writer_lock(dir.path()).unwrap());
         assert!(!hold_writer_lock(dir.path()).unwrap());
-        // Forgotten but still naming this process: it is ours again, newly gained.
         forget_writer_lock_for_tests(dir.path());
         assert!(hold_writer_lock(dir.path()).unwrap());
         release_writer_lock(dir.path());
@@ -445,12 +397,10 @@ mod tests {
     fn a_live_holder_on_this_host_is_busy_and_a_dead_one_is_taken_over() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(WRITER_LOCK_FILE);
-        // A live process that is not this one: the parent of the test runner.
         #[cfg(unix)]
         let live = i64::from(unsafe { libc::getppid() });
         #[cfg(not(unix))]
         let live = {
-            // Any running process other than this one: tasklist's own parent shell will do.
             let out = std::process::Command::new("tasklist")
                 .args(["/NH", "/FO", "CSV"])
                 .output()
@@ -474,7 +424,6 @@ mod tests {
             Err(LockError::Busy(holder)) => assert_eq!(holder, format!("pid {live} on {}", host_name())),
             other => panic!("expected busy, got {other:?}"),
         }
-        // A pid that cannot run: taken over.
         fs::write(
             &file,
             format!(
@@ -497,7 +446,6 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(hold_writer_lock(dir.path()), Err(LockError::Busy(h)) if h == "pid 1 on elsewhere-host"));
-        // An unreadable holder that was just written is busy too ("a process").
         fs::write(&file, "{").unwrap();
         assert!(matches!(hold_writer_lock(dir.path()), Err(LockError::Busy(h)) if h == "a process"));
     }

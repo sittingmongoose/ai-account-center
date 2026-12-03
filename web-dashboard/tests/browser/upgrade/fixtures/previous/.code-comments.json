@@ -1,0 +1,480 @@
+{
+  "keep": [
+    {
+      "name": "archived-classic-1",
+      "prefix": "Slint's own text fields are driven by one hidden <input> it appends to the body (absolute, opacity 0,",
+      "languages": [
+        "css"
+      ]
+    },
+    {
+      "name": "archived-classic-2",
+      "prefix": "the inputs paint only their text over the Slint boxes: no manager highlight (1Password's data-com-onepassword-filled), no autofill colour, border, outline or shadow (status/FW4-LOGIN-FILL.md)",
+      "languages": [
+        "css"
+      ]
+    },
+    {
+      "name": "archived-classic-3",
+      "prefix": "FRAME_DEFAULT: what / and a fresh install open when this device has no choice stored ('aac-frame'): the app frame, now that Home, Accounts and Analytics are native in it (the owner approved the flip). Classic stays one tap away in the frame's account menu, which stores 'classic'. ?classic=1, the frame's own dashboard (?content=1) and the classic canvas's test mode (?e2e) stay classic, and so does this page inside a frame (a misrouted iframe must refuse, not nest the app).",
+      "languages": [
+        "html"
+      ]
+    },
+    {
+      "name": "archived-classic-4",
+      "prefix": "The service worker's routing rules (DESIGN-MOBILE.md 6.5 and the orchestrator's",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-5",
+      "prefix": "6.5 correction): which requests the worker may touch, and how.",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-6",
+      "prefix": "Pure: no fetch, cache, DOM or worker API is used here. sw.js loads this file",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-7",
+      "prefix": "through importScripts (classic worker script, no modules); node:test loads it",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-8",
+      "prefix": "through require. Every number, label and caching decision stays here (tested).",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-9",
+      "prefix": "The shell hash scripts/build-ui.js stamps into the packaged sw.js.",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-10",
+      "prefix": "Content-addressed runtime: only pkg/<buildId>/** is immutable (6.5 correction).",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-11",
+      "prefix": "Never cached or intercepted: APIs, the usage hub, the socket, in any letter case.",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-12",
+      "prefix": "The app frame's own addresses (/app/home ... /app/scoreboard and their assets). An /app page offline falls",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-13",
+      "prefix": "A navigation waits this long for the network before reading the cache.",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-14",
+      "prefix": "The offline fallback answers navigations only when neither network nor cache has the shell.",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-15",
+      "prefix": "The installed app launches here, so every stored page shell is mirrored to it.",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-16",
+      "prefix": "Offline fallback lookups, in order: same URL, start URL, any shell.",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-17",
+      "prefix": "The one cache name for a build; every deploy installs a new worker and drops the old caches.",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-18",
+      "prefix": "Whether this pathname is one of the Leptos /app pages or their assets (never a dashboard shell).",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-19",
+      "prefix": "Whether this pathname must pass through untouched (compared in lower case).",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-20",
+      "prefix": "How sw.js answers a request: 'passthrough' (the worker does not call",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-21",
+      "prefix": "Navigations race the network against the timeout; subresources wait for their answer.",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-22",
+      "prefix": "Whether a fetched response may be stored: a plain same-origin 200 the server",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-23",
+      "prefix": "Ordered cache lookups for an offline navigation whose own entry missed:",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-24",
+      "prefix": "Whether a stored navigation is also stored under the start URL, so the",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-25",
+      "prefix": "Whether a response is a navigation shell: an HTML document, which is what",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-26",
+      "prefix": "The app shell's service worker (DESIGN-MOBILE.md 6.5): offline and fast start.",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-27",
+      "prefix": "scripts/build-ui.js stamps BUILD_ID (a hash of the shell inputs) into the",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-28",
+      "prefix": "packaged copy; any shell change then installs a new worker, which activates",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-29",
+      "prefix": "on the next launch (no skipWaiting, no update prompt) and drops the previous",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-30",
+      "prefix": "build's caches. Routing rules live in the pure sw-route.js (tested); this",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-31",
+      "prefix": "file only runs them against fetch/cache.",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-32",
+      "prefix": "First visit while offline: neither the network nor the cache has the shell.",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-33",
+      "prefix": "Once the app has loaded, the in-app Offline screen (phase 5) takes over.",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-34",
+      "prefix": "The network's answer, never aborted: when a slow start is answered from the cache, the answer that arrives later",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-35",
+      "prefix": "still refreshes the cache, so the next start is current (an aborted fetch left an old build in place for days).",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-36",
+      "prefix": "offline: the cache answers",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-37",
+      "prefix": "The event already finished; the fetch still runs while the worker lives.",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-38",
+      "prefix": "Rejects after `ms`, so a slow network can give way to the cached shell.",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-39",
+      "prefix": "Stores a copy of a fetched response. The copies are cloned right away, before",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-40",
+      "prefix": "the original goes back to the page and its body is read; cloning later, after",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-41",
+      "prefix": "the cache opened, failed silently and left the cache empty.",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-42",
+      "prefix": "Every page route serves the same index.html: mirror it under the",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-43",
+      "prefix": "start URL, so the installed app's first offline launch finds a shell.",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-44",
+      "prefix": "A separate copy per entry; the original stays with the page.",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-45",
+      "prefix": "Keeps the worker alive until the copy is stored.",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-46",
+      "prefix": "The event already finished; the store still runs while the worker lives.",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-47",
+      "prefix": "A navigation's cached answer: its own entry, then the pure fallback lookups in",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-48",
+      "prefix": "order (same URL ignoring the query, the start-URL shell, any cached navigation",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-49",
+      "prefix": "shell). Undefined when the cache has no shell at all.",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-50",
+      "prefix": "A navigation the network could not answer: a cached shell, and only then the",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-51",
+      "prefix": "bare offline page.",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-52",
+      "prefix": "Any cached navigation shell: the first same-origin cached entry holding an",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-53",
+      "prefix": "HTML document. Every page route serves the same index.html, so any one of",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-54",
+      "prefix": "them shows the in-app Offline card; subresources never qualify.",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-55",
+      "prefix": "the /app pages (the Status iframe's Leptos pages) are documents too, never the shell",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-56",
+      "prefix": "What the cache holds for a shell request: the entry itself, or for a",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-57",
+      "prefix": "navigation any cached shell. Undefined when nothing can answer.",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-58",
+      "prefix": "The shell (index.html, bridge.js, *.mjs, fonts, icons, page routes): the",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-59",
+      "prefix": "network first, so the shell stays in step with the server, then the cache.",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-60",
+      "prefix": "A navigation gives up on a slow network only when a cached shell can answer",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-61",
+      "prefix": "instead; with nothing cached it waits, since the bare offline page would be",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-62",
+      "prefix": "worse than a slow start. A server error (a proxy's 502 while the dashboard",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-63",
+      "prefix": "restarts) is answered from the cache too when the cache has the shell.",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-64",
+      "prefix": "A no-store check (the frame's build check) never reads the cache: a proxy 5xx",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-65",
+      "prefix": "must not read as the server's newer build.",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-66",
+      "prefix": "The content-addressed runtime: immutable, so the cache answers first.",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-67",
+      "prefix": "'passthrough': /api, /v0, /ws, non-GET and cross-origin requests are never",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "archived-classic-68",
+      "prefix": "intercepted, so no respondWith here.",
+      "languages": [
+        "javascript"
+      ]
+    }
+  ]
+}

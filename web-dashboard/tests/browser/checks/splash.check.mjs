@@ -1,18 +1,7 @@
-// The loading splash (owner report 2026-11-20: "When the page first loads, it shows the empty login screen then that
-// goes away and the page loads ... It should be some kind of loading splash screen"). Every animation frame from the
-// navigation's start is sampled in the page:
-//   - signed in: the sign-in form never exists in any frame, the splash is drawn from the first frame until the app
-//     has its first data, and it hands over straight to the drawn page (desktop, and a phone in the installed app's
-//     standalone display mode);
-//   - sign-in required and no session: the splash, then the form, and never the splash again (no loop);
-//   - Status, Analytics and the Scoreboard opened for the first time: the page's own splash in its content area, then
-//     its content, and no "Reading..." words in the header's corner.
-// `--set shots=1` also takes the splash screenshots for review (light and dark, desktop and phone, and a page splash).
 import { analyticsRequestContext } from '../rust-home-builder.mjs';
 import { homeAccounts, homeProfiles } from '../home-fixture.mjs';
 import { analyticsFixture } from '../device/analytics-fixture.mjs';
 
-/** Samples what each frame shows from the first script on: form, splash, app (the frame with its page) or blank. */
 function sampler() {
 	const s = (window.__splash = { frames: 0, states: [], handoff: null, corner: [] });
 	let last = '';
@@ -36,7 +25,6 @@ function sampler() {
 }
 
 const read = (t) => t.page.evaluate(() => structuredClone(window.__splash));
-/** The states in order, with the document's own parsing frames left out. */
 const seq = (r) => r.states.filter((x) => x !== 'parsing');
 
 async function stubHome(t) {
@@ -44,16 +32,12 @@ async function stubHome(t) {
 	await t.app.stub('/api/claude/desktop-profiles', homeProfiles());
 }
 
-/** A context with the session cookie of a real sign-in (the setup runs in the first). */
 async function signedInContext(t, opts) {
 	await t.newContext({ deviceScaleFactor: 1, serviceWorkers: 'block', ...opts });
 	await t.page.addInitScript(sampler);
 	await t.app.signIn();
 }
 
-/** The installed app's display mode. Chrome's own emulation (Emulation.setEmulatedMedia display-mode) is accepted but
- * not applied on HeadlessChrome 157 (browser-check gap c4d3c4), so the page is told what an installed app reads:
- * `(display-mode: standalone)` matches, `navigator.standalone` (iOS) is true. */
 async function standalone(t) {
 	await t.page.addInitScript(() => {
 		const real = window.matchMedia.bind(window);
@@ -90,7 +74,6 @@ async function signedInFirstLoad(t, label, { phone = false, displayStandalone = 
 	await t.equal(`${label}: no "Reading" or "Loading" words in the corner`, r.corner.join(' | '), '');
 }
 
-/** Holds GET /api/auth/check until `release()`, so a screenshot can be taken of the splash. */
 async function holdAuthCheck(t) {
 	let release;
 	const held = new Promise((r) => (release = r));
@@ -101,11 +84,8 @@ async function holdAuthCheck(t) {
 	return () => release();
 }
 
-/** The answer a failed first read gets, and the words each page must then show in its banner. */
 const FAILED = { status: 500, json: { error: 'Fixture: the first read failed.' } };
 
-/** Opens a tab for the first time with its read held back, and checks its splash, then its content. With `fail`, the
- * held read answers 500 instead: the page must leave its splash for its banner with `fail`'s words. */
 async function pageFirstLoad(t, { tab, api, ready, label, shot, fail = null }) {
 	await signedInContext(t, { viewport: { width: 1440, height: 900 } });
 	await stubHome(t);
@@ -140,7 +120,6 @@ async function pageFirstLoad(t, { tab, api, ready, label, shot, fail = null }) {
 	await t.equal(`${label}: the splash is gone once ${fail ? 'the failure is shown' : 'content is drawn'}`, await t.page.evaluate(() => !!document.querySelector('.route:not([hidden]) .page-splash')), false);
 	const r = await read(t);
 	await t.equal(`${label}: no "Reading" or "Loading" words in the corner`, r.corner.join(' | '), '');
-	// the answered 500 is the only console error a failed read may leave
 	if (fail) await t.noConsoleErrors(`${label}: no console error but the answered 500`, { allow: [/status of 500/] });
 }
 
@@ -154,7 +133,6 @@ export const tests = {
 	},
 
 	async 'splash signed out: the sign-in form follows the splash, no loop'(t) {
-		// set up sign-in in one context, then open a fresh one with no session
 		await t.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
 		await t.app.signIn();
 		await t.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, serviceWorkers: 'block' });
@@ -183,8 +161,6 @@ export const tests = {
 			ready: () => !!document.querySelector('.route:not([hidden]) .sb-stack') });
 	},
 
-	// A failed first read: the page's splash gives way to its banner, never waits on (status/scoreboard: FetchError
-	// sentence for the 500; Analytics: the server's own error words).
 	async 'splash status failed first read: banner, no splash'(t) {
 		await pageFirstLoad(t, { tab: 'status', api: '/api/status', label: 'status failed', fail: 'The server answered 500.' });
 		await t.app.provokedRequests([/\/api\/status$/], 'the stubbed failed first read (500)');
@@ -201,8 +177,6 @@ export const tests = {
 	},
 
 	async 'splash screenshots: light and dark, desktop and phone'(t) {
-		// The shots exist only with --set shots=1; without it this records nothing rather than a
-		// green "screenshots only with the flag" check (TEST-AUDIT B-1).
 		if (!t.args.shots) return;
 		for (const scheme of ['light', 'dark']) {
 			for (const phone of [false, true]) {

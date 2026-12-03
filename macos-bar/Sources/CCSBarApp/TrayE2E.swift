@@ -2,12 +2,6 @@ import SwiftUI
 import AppKit
 import CCSBarCore
 
-/// `--e2e <base URL> <phase>`: a real end-to-end run of the tray's sign-in, pairing and sign-out flows against a
-/// SANDBOX dashboard (never the live one), driving the same `SignInModel`, `AccountsViewModel` and
-/// `ConnectionSession` the panel uses, over real HTTP. Its tray state lives only in `AAC_TRAY_STATE_DIR`, which must be
-/// set and must not be `~/.ccs/bar`. The dashboard's test login comes from `AAC_E2E_USER`, `AAC_E2E_PASSWORD` and
-/// `AAC_E2E_NEW_PASSWORD`; nothing prints a password or a key. Screens are read back with text recognition in
-/// memory; no screenshot is written.
 @MainActor
 enum TrayE2E {
   private static var steps: [[String: Any]] = []
@@ -80,7 +74,6 @@ enum TrayE2E {
   }
 
   private static func tray(_ file: URL) -> AccountsViewModel {
-    // Each phase starts from its own empty folder inside the isolated state folder.
     try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
     let session = ConnectionSession(fileURL: file)
     let model = AccountsViewModel(preview: nil, session: session)
@@ -89,7 +82,6 @@ enum TrayE2E {
     return model
   }
 
-  /// State 5 over the real network: the owner switch is off on the sandbox.
   private static func trustOff(base: URL, folder: URL, user: String, password: String) {
     let file = folder.appendingPathComponent("trust-off/accounts-connection.json")
     let model = tray(file)
@@ -101,7 +93,6 @@ enum TrayE2E {
     let text = screen(signIn)
     record("5 trust off: Pairing is turned off for remote computers, on screen", signIn.state == .pairingOff
       && shows(text, ["Pairing is turned off for remote computers", "Trust this local network"]), ["read": text])
-    // The pair route itself refuses too (403 secure_transport_required), and nothing is saved.
     let session = ConnectionSession(fileURL: file)
     let refused = Holder<Bool?>(nil)
     Task { @MainActor in
@@ -112,7 +103,6 @@ enum TrayE2E {
     record("5 pair is refused by the dashboard and nothing is saved", refused.value == true && !FileManager.default.fileExists(atPath: file.path))
   }
 
-  /// State 4 from the dashboard's side: its trusted networks exclude this Mac.
   private static func notTrusted(base: URL, folder: URL) {
     let model = tray(folder.appendingPathComponent("not-trusted/accounts-connection.json"))
     let signIn = model.signIn
@@ -130,8 +120,6 @@ enum TrayE2E {
     record("4 a public address is refused by the tray before anything is sent", signIn.state == .notLocal && signIn.seenAs == nil)
   }
 
-  /// State 2 over the real network: a fresh sandbox dashboard with no sign-in yet, its one-time setup code read from
-  /// the sandbox server's own file by the operator, then pairing.
   private static func setup(base: URL, folder: URL, user: String, password: String, code: String) {
     let file = folder.appendingPathComponent("setup/accounts-connection.json")
     let model = tray(file)
@@ -166,7 +154,6 @@ enum TrayE2E {
     let signIn = model.signIn
     let admin = AdminBrowser(base: base)
 
-    // First pairing.
     record("first run shows the address step", signIn.active && signIn.state == .firstRun && signIn.address.isEmpty)
     signIn.address = "\(base.host ?? ""):\(base.port ?? 0)"
     signIn.submit()
@@ -192,13 +179,11 @@ enum TrayE2E {
       sawPairing && handedOff && saved?.isPaired == true && saved?.version == 2 && mode == 0o600 && folderMode == 0o700
       && !text.contains(first) && !text.contains("\"password\""), ["deviceId": saved?.deviceId ?? ""])
 
-    // Bearer reads.
     wait(30) { model.dashboard != nil }
     let me = waitValue { try await model.session.client?.deviceSelf() }
     record("bearer reads: the dashboard and devices/me answer with the device key", model.dashboard != nil
       && me?.id == saved?.deviceId, ["accounts": model.dashboard?.accounts.count ?? -1])
 
-    // Password change on the dashboard while the tray stays signed in.
     let loggedIn = admin.login(user, first)
     let changed = admin.json("POST", "/api/auth/password", ["currentPassword": first, "newPassword": second, "signOutOtherBrowsers": true])
     let before = model.lastSyncedAt
@@ -208,7 +193,6 @@ enum TrayE2E {
       && !signIn.active && model.connected && (try? BarConnection.load(from: file))?.deviceToken == saved?.deviceToken,
       ["passwordChange": changed.status, "pairedDevices": changed.object["pairedDevices"] ?? NSNull()])
 
-    // Revoke from the dashboard: the signed-out screen.
     _ = admin.login(user, second)
     let listed = admin.json("GET", "/api/auth/devices", nil)
     let ours = (listed.object["devices"] as? [[String: Any]])?.first { $0["id"] as? String == saved?.deviceId }
@@ -223,7 +207,6 @@ enum TrayE2E {
       && model.menuBarReading(TrayPreferences(defaults: UserDefaults(suiteName: "aac.e2e") ?? .standard, persist: false)) == nil,
       ["listed": ours != nil, "revoke": revoked.status, "state": signIn.state.rawValue, "read": out])
 
-    // Pair again.
     signIn.password = second
     signIn.submit()
     let again = wait(20) { !signIn.active }
@@ -232,8 +215,6 @@ enum TrayE2E {
     record("re-pair after the sign-out gets a new key and reads again", again && repaired?.isPaired == true
       && repaired?.deviceId != saved?.deviceId && model.connected)
 
-    // Settings › Re-pair: the new key gets its own install id, is confirmed and saved, then the old key is revoked
-    // with itself, so exactly one key stays active.
     func activeIds() -> [String] {
       (admin.json("GET", "/api/auth/devices", nil).object["devices"] as? [[String: Any]])?.compactMap { $0["id"] as? String } ?? []
     }
@@ -249,8 +230,6 @@ enum TrayE2E {
       && third?.deviceId != repaired?.deviceId && third?.installId != repaired?.installId && active == [third?.deviceId ?? "-"],
       ["active": active.count])
 
-    // Re-pair, then Cancel while the pair call is on its way: nothing is saved, the key the dashboard issued is
-    // revoked, and the working key still reads.
     model.beginRepair()
     signIn.password = second
     signIn.submit()
@@ -267,13 +246,11 @@ enum TrayE2E {
       && afterCancel == [third?.deviceId ?? "-"] && stillReads?.id == third?.deviceId,
       ["inFlight": inFlight, "active": afterCancel.count])
 
-    // This connection as the dashboard sees it.
     model.readConnectionInfo()
     wait(10) { model.connectionCheck != nil }
     record("Settings This connection reads the dashboard's view of this Mac", model.connectionCheck?.connection?.trusted == true
       && model.connectionCheck?.peer != nil, ["peer": model.connectionCheck?.peer ?? ""])
 
-    // Disconnect.
     model.disconnect()
     wait(20) { signIn.active && signIn.state == .firstRun }
     let disconnected = screen(signIn)
@@ -286,7 +263,6 @@ enum TrayE2E {
       ["read": disconnected])
   }
 
-  /// Section 8 against the real dashboard: a fake version 1 file holding the test password.
   private static func migrate(base: URL, folder: URL, user: String, password: String) {
     let file = folder.appendingPathComponent("migrate/accounts-connection.json")
     try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
@@ -302,7 +278,6 @@ enum TrayE2E {
     let done = wait(30) { !signIn.active }
     let folderURL = file.deletingLastPathComponent()
     let names = ((try? FileManager.default.contentsOfDirectory(atPath: folderURL.path)) ?? []).sorted()
-    // The password is in no file of the folder any more, and the rollback copy is gone.
     let leaked = names.contains { name in
       ((try? String(contentsOf: folderURL.appendingPathComponent(name), encoding: .utf8)) ?? "").contains(password)
     }
@@ -311,16 +286,11 @@ enum TrayE2E {
       && !names.contains("accounts-connection.v1-rollback.json"), ["files": names])
     wait(30) { model.dashboard != nil && !model.isRefreshing }
     record("bearer reads after the migration", model.dashboard != nil && model.connected)
-    // Leave the sandbox clean: this key is disconnected too.
     model.disconnect()
     wait(20) { signIn.active }
     record("the migrated key is disconnected at the end", (try? BarConnection.load(from: file))?.isSignedOut == true)
   }
 
-  /// The packaged app's App Transport Security against a host name: the address step refuses a dotted name with the
-  /// numeric-address message before anything is sent, and a saved password connection to that name shows the same
-  /// message instead of "could not reach". Run it with the packaged app's own binary (its Info.plist applies) against
-  /// a name that resolves to the sandbox, such as `<lan address>.nip.io`.
   private static func names(base: URL, folder: URL, user: String, password: String) {
     guard let host = base.host, !LocalNetwork.plainHTTPReaches(host: host) else {
       record("the names phase needs a dotted host name (not a number or .local)", false)
@@ -329,7 +299,6 @@ enum TrayE2E {
     let packaged = Bundle.main.bundleURL.pathExtension == "app"
     record("names: run from the packaged app, so App Transport Security applies", packaged,
       ["bundle": Bundle.main.bundleURL.lastPathComponent])
-    // Unbundled, nothing blocks the name, so the saved-password half would pair a key: stop here.
     guard packaged else { return }
     let file = folder.appendingPathComponent("names/accounts-connection.json")
     let model = tray(file)
@@ -341,8 +310,6 @@ enum TrayE2E {
     record("a dotted host name asks for the numeric address, on screen; nothing saved", signIn.state == .firstRun
       && signIn.badField == .addr && signIn.message?.text == SignInCopy.useNumericAddress
       && shows(text, ["numeric address"]) && !FileManager.default.fileExists(atPath: file.path), ["read": text])
-    // A saved password connection to that name (as an older tray might hold): no pairing and no reads get through,
-    // and the panel says why.
     let saved = folder.appendingPathComponent("names-v1/accounts-connection.json")
     try? FileManager.default.removeItem(at: saved.deletingLastPathComponent())
     do { try ConnectionStore.save(BarConnection(baseURL: base, username: user, password: password), to: saved) }
@@ -367,7 +334,6 @@ enum TrayE2E {
   }
 }
 
-/// A browser-like dashboard session for the end-to-end run's owner actions (password change, device list, revoke).
 @MainActor
 final class AdminBrowser {
   let base: URL
@@ -411,7 +377,6 @@ final class AdminBrowser {
   }
 }
 
-/// A value shared with a callback for the end-to-end run's waits.
 final class Holder<T>: @unchecked Sendable {
   private let lock = NSLock()
   private var stored: T

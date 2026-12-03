@@ -240,7 +240,6 @@ fn app_update_route(
 
 #[cfg(not(unix))]
 fn app_update_route(method: &axum::http::Method, path: &str) -> Option<()> {
-    // The same four rows, without the Unix job owner's route parser.
     let expected = match path {
         "/api/app-updates/status" => axum::http::Method::GET,
         "/api/app-updates/start" | "/api/app-updates/retry" | "/api/app-updates/cancel" => {
@@ -288,7 +287,6 @@ pub(crate) fn rows(table: &str) -> io::Result<Vec<Row>> {
             "PATCH" => axum::http::Method::PATCH,
             _ => return Err(failure()),
         };
-        // Internal routes are the front door's alone; public routes never are.
         let internal = row.path.starts_with("/internal/");
         if row.owner != "rust"
             || !word(&row.group)
@@ -330,7 +328,8 @@ pub(crate) fn rows(table: &str) -> io::Result<Vec<Row>> {
                         | Handler::CursorAccount
                         | Handler::Collect
                 ))
-            || (handler != Handler::Lifecycle && internal != roles.iter().all(|r| *r == Role::Service))
+            || (handler != Handler::Lifecycle
+                && internal != roles.iter().all(|r| *r == Role::Service))
             || (!internal && roles.contains(&Role::Service))
             || (!internal && !row.path.starts_with("/api/"))
             || (method == axum::http::Method::POST
@@ -394,10 +393,11 @@ pub(crate) fn rows(table: &str) -> io::Result<Vec<Row>> {
                     || !matches!(
                         (row.path.as_str(), roles.as_slice()),
                         (crate::public_auth::lifecycle_host::ENDPOINT, [Role::Admin])
-                            | (crate::public_auth::lifecycle_host::COLLECTION_ENDPOINT, [Role::Admin, Role::Device])
+                            | (
+                                crate::public_auth::lifecycle_host::COLLECTION_ENDPOINT,
+                                [Role::Admin, Role::Device]
+                            )
                     )))
-            // The TS route owns the deadline (a Claude source read takes seconds); the work is
-            // one blocking transaction that cannot stop halfway, so the row's budget is 0.
             || (handler == Handler::ResetClaims
                 && (method != axum::http::Method::POST
                     || row.path != "/internal/reset-claims"
@@ -525,8 +525,6 @@ mod tests {
             .find(|r| r.handler == Handler::Scoreboard && r.path == "/api/scoreboard")
             .expect("the scoreboard row");
         assert_eq!(status[0].budget_ms, scoreboard.budget_ms);
-        // The equality alone follows both rows wherever they go; the bound in the doc comment is
-        // the service link's 10 s deadline, so the budget itself has to stay under it.
         assert!(
             status[0].budget_ms <= 9_000,
             "status budget {} ms does not fit under the 10 s service-link deadline",
@@ -539,10 +537,6 @@ mod tests {
     fn the_embedded_table_parses_with_a_handler_per_row() -> io::Result<()> {
         let rows = rows(ROUTES)?;
         assert!(rows.iter().any(|r| r.handler == Handler::Health));
-        // A zero budget means the row owns its deadline. That set is pinned by handler, path and
-        // method: the old `budget_ms > 0 ||` disjunct let every budgeted row through, and its
-        // handler-only allowlist accepted a zero-budget row on any path or method of a listed
-        // handler.
         let mut zero: Vec<String> = rows
             .iter()
             .filter(|r| r.budget_ms == 0)
@@ -576,7 +570,6 @@ mod tests {
             "a zero-budget row manages its own deadline: add a new one here deliberately"
         );
         assert!(rows.iter().any(|r| r.handler == Handler::Store));
-        // M5 lane K: the one reset claims row, internal, on its own pool.
         let reset: Vec<&Row> = rows
             .iter()
             .filter(|r| r.handler == Handler::ResetClaims)
@@ -614,13 +607,9 @@ mod tests {
         let good = r#"{"method":"POST","path":"/internal/reset-claims","owner":"rust","group":"internal","roles":["service"],"budgetMs":0,"handler":"reset-claims"}"#;
         assert!(rows(&format!("[{good},{tail}]")).is_ok());
         for bad in [
-            // a deadline the TS route owns
             r#"{"method":"POST","path":"/internal/reset-claims","owner":"rust","group":"internal","roles":["service"],"budgetMs":400,"handler":"reset-claims"}"#,
-            // another path
             r#"{"method":"POST","path":"/internal/reset","owner":"rust","group":"internal","roles":["service"],"budgetMs":0,"handler":"reset-claims"}"#,
-            // a read
             r#"{"method":"GET","path":"/internal/reset-claims","owner":"rust","group":"internal","roles":["service"],"budgetMs":0,"handler":"reset-claims"}"#,
-            // a public route
             r#"{"method":"POST","path":"/api/accounts/x/reset-claims","owner":"rust","group":"writes","roles":["admin"],"budgetMs":0,"handler":"reset-claims"}"#,
         ] {
             assert!(rows(&format!("[{bad},{tail}]")).is_err(), "{bad}");
@@ -640,15 +629,10 @@ mod tests {
             assert!(rows(&format!("[{good},{tail}]")).is_ok(), "{good}");
         }
         for bad in [
-            // the answers write with a deadline
             r#"{"method":"POST","path":"/api/status/answers","owner":"rust","group":"status","roles":["admin"],"budgetMs":400,"handler":"status-answers-post"}"#,
-            // the answers read as a write
             r#"{"method":"POST","path":"/api/status/answers","owner":"rust","group":"status","roles":["admin"],"budgetMs":400,"handler":"status-answers-read"}"#,
-            // a usage read with the wrong path
             r#"{"method":"GET","path":"/api/usage","owner":"rust","group":"store","roles":["admin","device"],"budgetMs":0,"handler":"usage-history"}"#,
-            // a usage read open to the service role
             r#"{"method":"GET","path":"/api/usage/at","owner":"rust","group":"store","roles":["service"],"budgetMs":0,"handler":"usage-at"}"#,
-            // a capped timeout bypasses the store's queue for a wide-range read
             r#"{"method":"GET","path":"/api/usage/burn","owner":"rust","group":"store","roles":["admin","device"],"budgetMs":400,"handler":"usage-burn"}"#,
         ] {
             assert!(rows(&format!("[{bad},{tail}]")).is_err(), "{bad}");
@@ -676,23 +660,14 @@ mod tests {
         let tail = r#"{"method":"*","path":"*","owner":"ts-fallback"}"#;
         assert!(rows(&format!("[{good},{tail}]")).is_ok());
         for bad in [
-            // no handler
             r#"{"method":"GET","path":"/api/health","owner":"rust","group":"core","roles":["public"],"budgetMs":400}"#,
-            // unknown handler
             r#"{"method":"GET","path":"/api/health","owner":"rust","group":"core","roles":["public"],"budgetMs":400,"handler":"nope"}"#,
-            // unknown role
             r#"{"method":"GET","path":"/api/health","owner":"rust","group":"core","roles":["root"],"budgetMs":400,"handler":"health"}"#,
-            // no roles
             r#"{"method":"GET","path":"/api/health","owner":"rust","group":"core","roles":[],"budgetMs":400,"handler":"health"}"#,
-            // a read with no deadline
             r#"{"method":"GET","path":"/api/health","owner":"rust","group":"core","roles":["public"],"budgetMs":0,"handler":"health"}"#,
-            // a public route reachable by the service role
             r#"{"method":"GET","path":"/api/health","owner":"rust","group":"core","roles":["service"],"budgetMs":400,"handler":"health"}"#,
-            // an internal route reachable by a session
             r#"{"method":"PUT","path":"/internal/feed/{source}","owner":"rust","group":"internal","roles":["admin"],"budgetMs":400,"handler":"feed"}"#,
-            // a write that is not the feed
             r#"{"method":"PUT","path":"/api/health","owner":"rust","group":"core","roles":["public"],"budgetMs":400,"handler":"health"}"#,
-            // an extra key
             r#"{"method":"GET","path":"/api/health","owner":"rust","group":"core","roles":["public"],"budgetMs":400,"handler":"health","x":1}"#,
         ] {
             assert!(rows(&format!("[{bad},{tail}]")).is_err(), "{bad}");

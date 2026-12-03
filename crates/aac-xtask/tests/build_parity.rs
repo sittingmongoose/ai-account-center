@@ -100,9 +100,6 @@ fn agent_source_hash_ignores_unrelated_lock_edits_and_tracks_closure_changes() {
     write("Cargo.lock", base_lock);
     let baseline = build::source_hash(r, Kind::Agent).expect("baseline");
 
-    // Unrelated lock additions (aac-http -> tikv-jemallocator, aac-config dev-only update, and
-    // aac-views adding shared-dep 0.9.0 which disambiguates aac-core's dependency spelling) with
-    // CRLF line endings must keep the agent source hash unchanged.
     let unrelated_lock = concat!(
         "version = 4\r\n\r\n",
         "[[package]]\r\nname = \"aac-agent\"\r\nversion = \"0.1.0\"\r\ndependencies = [\r\n \"aac-config\",\r\n \"aac-core\",\r\n]\r\n\r\n",
@@ -120,7 +117,6 @@ fn agent_source_hash_ignores_unrelated_lock_edits_and_tracks_closure_changes() {
     let after_unrelated = build::source_hash(r, Kind::Agent).expect("unrelated");
     assert_eq!(after_unrelated, baseline);
 
-    // A checksum change in a transitive dependency of the agent closure MUST change the hash.
     write(
         "Cargo.lock",
         &base_lock.replace(
@@ -131,7 +127,6 @@ fn agent_source_hash_ignores_unrelated_lock_edits_and_tracks_closure_changes() {
     let after_dep_change = build::source_hash(r, Kind::Agent).expect("dep change");
     assert_ne!(after_dep_change, baseline);
 
-    // Editing a source file inside the agent closure MUST change the hash.
     write("Cargo.lock", base_lock);
     assert_eq!(
         build::source_hash(r, Kind::Agent).expect("restored"),
@@ -141,8 +136,6 @@ fn agent_source_hash_ignores_unrelated_lock_edits_and_tracks_closure_changes() {
     let after_source_change = build::source_hash(r, Kind::Agent).expect("source change");
     assert_ne!(after_source_change, baseline);
 
-    // `aac-presentation` moved `read_context` out of `aac-status`, so it is linked into the agent
-    // just as that crate is: an edit there must move the pin, in both implementations.
     write("crates/aac-core/src/lib.rs", "// fixture\n");
     assert_eq!(
         build::source_hash(r, Kind::Agent).expect("restored again"),
@@ -155,10 +148,6 @@ fn agent_source_hash_ignores_unrelated_lock_edits_and_tracks_closure_changes() {
     let after_presentation_change = build::source_hash(r, Kind::Agent).expect("presentation");
     assert_ne!(after_presentation_change, baseline);
 
-    // The transport policy (`artifact_cap`) and the shared secret policy are compiled into the
-    // agent with `include_str!`, so an edit to either must move the pin in both implementations.
-    // `read_context` is not part of the fixture's tree: it was added above, so restoring the
-    // baseline means removing it, not writing a stand-in the baseline never hashed.
     fs::remove_file(r.join("crates/aac-presentation/src/read_context.rs")).expect("restore");
     assert_eq!(
         build::source_hash(r, Kind::Agent).expect("restored"),
@@ -426,7 +415,6 @@ fn cursor_reader_hash_tracks_its_own_and_each_dependency_source() {
             "{rel} restored but the pin stayed moved"
         );
     }
-    // A crate the reader does not link is outside its walk: editing it keeps the pin.
     fs::write(r.join("crates/aac-views/src/lib.rs"), "// changed\n").expect("outside");
     assert_eq!(
         build::source_hash(r, Kind::Cursor).expect("outside"),

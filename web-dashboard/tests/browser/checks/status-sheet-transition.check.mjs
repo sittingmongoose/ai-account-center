@@ -1,7 +1,3 @@
-// A pinned thread's sheet held open while its report changes underneath it. The sheet follows the current view: a report
-// that turns unreadable, goes quiet or moves on shows up in the open sheet, and a pin that leaves closes it.
-// The first test is the replay from the blind review of 6503fa70. fixtures/pinned-composer-cases.json is the real output
-// of native/aac-status's composer; every case is the same thread id, as one pin's report changing over time.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,13 +11,11 @@ const SHEET = '.c2-sheet-host .c2-sheet';
 const cases = () => fixture('pinned-composer-cases.json');
 const withPins = (pinned) => ({ ...fixture('status-design-view.json'), pinned });
 
-/** Opens the first pin's sheet on `first`. `change(view, ready)` serves `view` and re-reads until `ready` holds in the page. */
 async function openSheet(t, first, title) {
 	await t.newContext(PHONE);
 	await t.app.signIn();
 	let current = first;
 	await t.page.route((u) => new URL(u).pathname === '/api/status', (r) => r.fulfill({ json: current }));
-	// Things to open in the C2 fixture: the read-only route, stubbed (never the share).
 	await t.page.context().route((u) => new URL(u).pathname === '/api/status/deliverable', (r) =>
 		r.fulfill({ contentType: 'image/jpeg', body: fs.readFileSync(path.join(LEPTOS, 'fixtures', 'media', 'option-a.jpg')) }));
 	await t.goto('/app/status', { settleMs: 300 });
@@ -53,7 +47,6 @@ export const tests = {
 		await t.check('background row reports unreadable', /Could not be read/.test(await t.page.locator(ROW).textContent()));
 		await t.text(SHEET, /Could not be read since 8:33 PM/);
 		await t.text(SHEET, /cached/i);
-		// Concept A: the cached rows themselves, open work and what finished, instead of a "1 of 2" count.
 		await t.text(`${SHEET} .c2-work`, /Tray icon sharp at 125% scale/);
 		await t.text(`${SHEET} .c2-fin`, /1 more finished earlier/);
 		await t.check('the cached figures are dimmed', (await opacity(t, '.c2-sheet-host .c2-cols')) < 0.6);
@@ -70,7 +63,6 @@ export const tests = {
 		await t.text(SHEET, /The last summary\./);
 		await t.count('.c2-sheet-host .fx', 0);
 		await t.check('stale: the old looping sentence is gone', !/F-07 has gone back/.test(await t.page.locator(SHEET).textContent()));
-		// a pin with no report has no row of its own: it is named in the closing line (D4), and its open sheet says why
 		await sheet.change(withPins(c.none), rowSays, ['.c2-silent', 'no report yet']);
 		await t.text(SHEET, /This thread doesn't report its status yet\./);
 		await t.check('none: the last summary is gone', !/The last summary/.test(await t.page.locator(SHEET).textContent()));
@@ -85,7 +77,6 @@ export const tests = {
 		await t.count('.sheet', 0);
 		await sheet.change(full, rowSays, [ROW, 'Thread t1']);
 		await t.count('.sheet', 0);
-		// A panel that becomes unavailable takes its sheet with it.
 		await t.page.locator(ROW).first().click();
 		await t.page.waitForSelector(SHEET);
 		await sheet.change(withPins({ unavailable: "Pinned threads unavailable: T3's state file changed shape." }), rowSays, ['.sec-pinned', 'changed shape']);
@@ -93,7 +84,6 @@ export const tests = {
 	},
 
 	async 'status open pin sheet shows newer figures and keeps its place'(t) {
-		// Open the long sheet by thread title so this check is independent of the roster order.
 		const c2 = fixture('status-c2-pins.json');
 		const view = { ...fixture('status-design-view.json'), pinned: c2.pinned, projects: c2.projects };
 		const newer = structuredClone(view);
@@ -111,7 +101,6 @@ export const tests = {
 		await t.count('.sheet', 0);
 	},
 
-	// D12 / review c4b4bc96 L5: a downward drag of the grabber closes the pin sheet.
 	async 'status pin sheet closes on a drag of its grabber'(t) {
 		await openSheet(t, withPins(fixture('status-design-view.json').pinned));
 		const grab = await t.page.locator('.sheet .grabber-zone').boundingBox();

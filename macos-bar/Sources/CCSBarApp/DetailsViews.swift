@@ -2,8 +2,6 @@ import SwiftUI
 import AppKit
 import CCSBarCore
 
-/// Details for one account, or every account of a one-row provider. A system popover: no custom
-/// background view, so it gets the system glass.
 struct AccountDetailsPopover: View {
   @ObservedObject var model: AccountsViewModel
   let accounts: [DashboardAccount]
@@ -48,8 +46,6 @@ struct AccountDetailsBody: View {
           Text(message).font(.system(size: 12)).foregroundStyle(palette.label2).fixedSize(horizontal: false, vertical: true)
         }
         if let plan = account.antigravityPlan {
-          // The normalized Antigravity plan facts (ANTIGRAVITY-SPEC): the summary sentence, the models
-          // at the sample time, and the family-sharing note on the paid Pro and Ultra classes.
           VStack(alignment: .leading, spacing: 4) {
             if let summary = plan.summary, !summary.isEmpty {
               Text(summary).font(.system(size: 12)).foregroundStyle(palette.label2)
@@ -69,8 +65,6 @@ struct AccountDetailsBody: View {
           .accessibilityElement(children: .combine)
         }
         if let notice = account.antigravityCLINotice {
-          // No T3 numbers: T3's service failed this read, or the dashboard predates T3's quota. The app's numbers
-          // are never shown in their place.
           Text(notice).font(.system(size: 12)).foregroundStyle(palette.warnText).fixedSize(horizontal: false, vertical: true)
         }
         if meters.isEmpty && amounts.isEmpty {
@@ -81,8 +75,6 @@ struct AccountDetailsBody: View {
             alignment: .leading, spacing: 12) {
             ForEach(meters) { window in
               VStack(alignment: .leading, spacing: 3) {
-                // Antigravity's pool labels split into title + subtitle so the full pool name is
-                // never truncated; every other provider keeps its one-line label.
                 let label = TrayColumns.fullLabel(provider: account.provider, window)
                 let parts = account.provider == "antigravity" ? TrayColumns.labelParts(label) : nil
                 MeterView(key: "\(account.id)|\(window.key)", window: window, sampledAt: account.sampledAt,
@@ -136,8 +128,6 @@ struct AccountDetailsBody: View {
   }
 }
 
-/// A balance, extra-usage or spend line: what is left or spent and when it expires, exactly as reported.
-/// The Antigravity credits row carries the spec's overage label and its plan-driven hint.
 struct AmountRow: View {
   let window: AccountQuotaWindow
   var provider: String = ""
@@ -160,12 +150,10 @@ struct AmountRow: View {
 
   private func quantity(_ value: Double) -> String {
     if window.unit == "USD" { return value.formatted(.currency(code: "USD").precision(.fractionLength(0...2))) }
-    // "1 reset", not "1 resets": a plural unit word reads singular for exactly one.
     let unit = window.unit.map { value == 1 && $0.count > 2 && $0.hasSuffix("s") ? String($0.dropLast()) : $0 }
     return TrayFormat.number(value) + (unit.map { " \($0)" } ?? "")
   }
 
-  /// A Z.ai row that counts every reset pack of one kind (the collector's roll-up).
   private var rolledUpPacks: Bool { provider == "zai" && ["reset-packs-5h", "reset-packs-weekly"].contains(window.key) }
 
   private var value: String {
@@ -185,14 +173,12 @@ struct AmountRow: View {
     var parts: [String] = []
     if let cached = AccountFormatting.cachedSample(status: window.status, sampledAt: window.sampledAt) { parts.append(cached) }
     if rolledUpPacks {
-      // "2 used · Next expires Nov 1": the packs used, and the soonest expiry among those left.
       if let used = window.used, used > 0 { parts.append("\(TrayFormat.number(used)) used") }
       if window.expiresAt != nil {
         parts.append(AccountFormatting.expiration(window.expiresAt, prefix: (window.remaining ?? 0) > 1 ? "Next expires" : "Expires"))
       }
       return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
-    // Session reset allowance is an amount with "Next available <time>" from resetAt, not a meter reset.
     if window.key == "session_reset_allowance" {
       if !TrayFormat.nextAvailable(window.resetAt).isEmpty { parts.append(TrayFormat.nextAvailable(window.resetAt)) }
       if !window.clearsText.isEmpty { parts.append(window.clearsText) }
@@ -200,7 +186,6 @@ struct AmountRow: View {
     }
     if window.remaining != nil, let used = window.used, let limit = window.limit { parts.append("\(quantity(used)) of \(quantity(limit)) used") }
     if window.resetAt != nil { parts.append(TrayFormat.longReset(window.resetAt)) }
-    // Balances show expiration; reset-grant windows carry `clears` instead of a forced "Expiration unavailable".
     if window.expiresAt != nil || (window.kind == "balance" && window.clearsText.isEmpty) { parts.append(AccountFormatting.expiration(window.expiresAt)) }
     if !window.clearsText.isEmpty { parts.append(window.clearsText) }
     if window.enabled == true && window.kind == "extra_usage" { parts.append("Extra usage enabled") }
@@ -208,7 +193,6 @@ struct AmountRow: View {
   }
 }
 
-/// One row per other provider (today's representative rule), with up to three labelled meters.
 struct ProviderRow: View {
   @ObservedObject var model: AccountsViewModel
   let group: ProviderGroup
@@ -219,7 +203,6 @@ struct ProviderRow: View {
   @State private var showDetails = false
   @Environment(\.trayPreviewHover) private var previewHover
 
-  /// Hover from the pointer, or the row a still render is asked to show hovered.
   private var rowHovered: Bool { hovered || previewHover == group.id }
 
   var body: some View {
@@ -231,7 +214,6 @@ struct ProviderRow: View {
         VStack(alignment: .leading, spacing: 1) {
           Text(group.label).font(.system(size: 13, weight: .semibold)).foregroundStyle(palette.label).lineLimit(1)
           if let parts = group.accountMeta() {
-            // The status and reading time stay whole; only a long name or plan is cut short.
             HStack(spacing: 0) {
               Text(verbatim: parts.who).lineLimit(1).truncationMode(.middle)
               Text(verbatim: parts.who.isEmpty ? "" : " · ").lineLimit(1).fixedSize()
@@ -296,7 +278,6 @@ struct ProviderRow: View {
   }
 }
 
-/// Qwen add-on packs: how many, how many still hold credit, and the next expiry among those; never a sum.
 struct QwenPacksButton: View {
   let packs: [(DashboardAccount, AccountQuotaWindow)]
   let showAccount: Bool

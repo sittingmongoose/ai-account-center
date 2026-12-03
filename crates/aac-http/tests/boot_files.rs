@@ -110,7 +110,6 @@ fn owners() -> Map<String, Value> {
 
 #[test]
 fn the_service_starts_only_with_the_registrys_owners() {
-    // Without the map (a test harness), and with TS's resolved map: every row's own owner.
     for started in [starts(None), starts(Some(Value::Object(owners())))] {
         assert!(started.healthy, "{}", started.stderr);
         assert_eq!(started.stderr, "", "a boot that starts says nothing");
@@ -118,8 +117,6 @@ fn the_service_starts_only_with_the_registrys_owners() {
     let mut settings = owners();
     settings.insert("account-refresh-settings".into(), json!("rust-service"));
     assert!(starts(Some(Value::Object(settings))).healthy);
-    // A row missing, an unknown row, a row given to the service that moves with no group, or
-    // an owner word the registry does not know: the boot is refused.
     let mut missing = owners();
     missing.remove("account-keys");
     let mut unknown = owners();
@@ -136,8 +133,6 @@ fn the_service_starts_only_with_the_registrys_owners() {
     ] {
         let started = starts(Some(Value::Object(files)));
         assert!(!started.healthy, "{name}: a mismatched map must refuse");
-        // The refusal names the reason and is not a panic, a crash or the ten-second deadline: the
-        // boot parsed and the owners check refused it (TEST-AUDIT HD-13).
         assert_eq!(started.code, Some(1), "{name}: {}", started.stderr);
         assert!(
             started
@@ -153,7 +148,6 @@ fn the_service_starts_only_with_the_registrys_owners() {
             started.stderr
         );
     }
-    // A `files` value that is not the map shape never reaches the owners check.
     let shape = starts(Some(json!(["ts"])));
     assert!(!shape.healthy);
     assert_eq!(shape.code, Some(1));

@@ -117,7 +117,6 @@ pub(super) fn compose(view: &V) -> Option<V> {
                 }
             })
             .collect::<Vec<_>>();
-        // A board entry (no task of its own) is not a "pinned thread" (RECHECK-1 L8).
         let board_only = loops.iter().any(|u| s(&u["looping"]["task"]).trim().is_empty());
         let sentence = if board_only {
             format!("{n} {} on pinned threads: {}.", one(n, "loop", "loops"), listed(&names))
@@ -134,9 +133,6 @@ pub(super) fn compose(view: &V) -> Option<V> {
         let n = waiting.len();
         items.push(json!({"key":"waiting","value":n.to_string(),"label":"waiting on you","short":one(n,"waits on you","wait on you"),"tone":"warn","section":"pinned","detail":format!("{n} pinned {} on you: {}.",one(n,"thread waits","threads wait"),listed(&waiting.iter().map(|u|s(&u["title"]).to_owned()).collect::<Vec<_>>()))}));
     }
-    // A stale stream's numbers are its last-known ones: the headline composer already leaves them out
-    // (`http_views::stale_counts`), and the strip reads that count. Each stream keeps its own stale chip in the
-    // project list, where its numbers stay.
     let blocked = counts["blockedItems"].as_u64()? as usize;
     if blocked > 0 {
         let mut names = Vec::new();
@@ -240,8 +236,6 @@ mod tests {
         })
     }
 
-    /// A view before its headline is composed: one project, a fresh stream and a stale one whose last-known numbers the
-    /// project totals carry too.
     fn body() -> V {
         json!({
             "version": 1,
@@ -275,7 +269,6 @@ mod tests {
         })
     }
 
-    /// The same view after the shared headline composer: the strip reads its numbers from there.
     fn view() -> V {
         crate::http_views::status_owned(body()).expect("the headline composes")
     }
@@ -330,7 +323,6 @@ mod tests {
     #[test]
     fn a_board_only_stale_stream_keeps_the_view() {
         let mut body = body();
-        // A board-only stream has no items, so the project's own totals are the fresh stream's.
         body["projects"][0]["counts"] = counts(6, 0, 3, 1, 1, 1);
         body["projects"][0]["streams"][1] = json!({
             "id": "stale", "label": "Stale", "stale": true, "source": "board-only",
@@ -345,8 +337,6 @@ mod tests {
 
     #[test]
     fn a_looping_board_is_a_loop_on_pinned_threads() {
-        // RECHECK-1 L8: a board that loops is not a "pinned thread". A task's loop keeps the old
-        // wording, because then the entry really is a pinned thread's own loop.
         let mut body = body();
         body["pinned"]["updates"] = json!([{
             "id": "t9", "title": "Projects lead",
@@ -382,7 +372,6 @@ mod tests {
         );
     }
 
-    /// The same body with one pin whose board reports a looping task.
     fn body_with_looping_task() -> V {
         let mut body = body();
         body["pinned"]["updates"] = json!([{
@@ -411,10 +400,6 @@ mod tests {
         assert_eq!(item(&strip, "done").expect("done")["value"], "5/10");
     }
 
-    /// The reviewer's probe (REVIEW-r4, section 2): the snapshot read is handed the headline and the strip the front
-    /// door composed while both streams were fresh, then the second stream goes stale with its last-known counts. The
-    /// read recomposes the strip over the adjusted headline, so none of the stale stream's numbers or names ride in on
-    /// the strip it was handed.
     #[test]
     fn the_snapshot_read_recomposes_a_supplied_strip() {
         let supplied = json!({
@@ -456,7 +441,6 @@ mod tests {
         let fresh = &forwarded["headline"]["strip"];
         assert_eq!(item(fresh, "blocked").expect("blocked")["value"], "3");
         assert_eq!(item(fresh, "done").expect("done")["value"], "3/6");
-        // The second stream goes stale with its last-known counts; the supplied headline and strip stay as composed.
         forwarded["projects"][0]["streams"][1]["stale"] = json!(true);
         let answered = crate::http_views::status(&forwarded).expect("the snapshot read answers");
         assert_eq!(

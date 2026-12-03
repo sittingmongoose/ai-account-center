@@ -109,7 +109,6 @@ fn every_fixture_state_reads_as_the_cli_reports_it() {
     let home = Home::new();
     let read = home.read();
 
-    // Logged in.
     let dir = home.profile("party", &account("P@X.party"));
     home.write(
         ".claude-t3/party/.credentials.json",
@@ -122,7 +121,6 @@ fn every_fixture_state_reads_as_the_cli_reports_it() {
     );
     same_as_cli(got, &cli_claude_ai("P@X.party", Some(END)));
 
-    // Expired access token, sign-in still running: the CLI still reports it signed in.
     let dir = home.profile("stale", &account("s@x.party"));
     home.write(
         ".claude-t3/stale/.credentials.json",
@@ -133,7 +131,6 @@ fn every_fixture_state_reads_as_the_cli_reports_it() {
         &cli_claude_ai("s@x.party", Some(END)),
     );
 
-    // Logged out: the credentials hold no access token.
     let dir = home.profile("out", &account("o@x.party"));
     home.write(".claude-t3/out/.credentials.json", r#"{"mcpOAuth":{}}"#);
     same_as_cli(read.read_profile(&dir, false, NOW), CLI_LOGGED_OUT);
@@ -143,7 +140,6 @@ fn every_fixture_state_reads_as_the_cli_reports_it() {
     );
     same_as_cli(read.read_profile(&dir, false, NOW), CLI_LOGGED_OUT);
 
-    // Token-only profile: the settings' token wins, with no end and no email.
     let dir = home.profile("tokentest", "{}");
     home.write(
         ".claude-t3/tokentest/settings.json",
@@ -152,7 +148,6 @@ fn every_fixture_state_reads_as_the_cli_reports_it() {
     home.write(".claude-t3/tokentest/remote-settings.json", "{}");
     same_as_cli(read.read_profile(&dir, false, NOW), CLI_TOKEN_ONLY);
 
-    // Signed in without a known end: no refresh token, or an access token far past the end.
     let dir = home.profile("noend", &account("n@x.party"));
     home.write(
         ".claude-t3/noend/.credentials.json",
@@ -179,7 +174,6 @@ fn every_fixture_state_reads_as_the_cli_reports_it() {
         &cli_claude_ai("n@x.party", None),
     );
 
-    // The default folder takes its account from ~/.claude.json, as the CLI does.
     home.write(".claude.json", &account("d@x.party"));
     home.write(".claude/.claude.json", "{}");
     home.write(".claude/.credentials.json", &creds(NOW, Some(END), true));
@@ -188,7 +182,6 @@ fn every_fixture_state_reads_as_the_cli_reports_it() {
         &cli_claude_ai("d@x.party", Some(END)),
     );
 
-    // Unrelated settings keep the native read.
     let dir = home.profile("plain", &account("p2@x.party"));
     home.write(
         ".claude-t3/plain/.credentials.json",
@@ -303,7 +296,6 @@ fn files_that_cannot_settle_a_profile_go_to_the_cli() {
         read.read_profile(&dir, false, NOW),
         Profile::Cli("credentials_link")
     );
-    // The default folder without ~/.claude.json.
     home.write(".claude/.credentials.json", &good);
     assert_eq!(
         read.read_profile(&home.path().join(".claude"), true, NOW),
@@ -462,7 +454,6 @@ fn a_readable_local_computer_is_scanned_without_starting_a_process() {
     let expected = parse_scan("ubuntu", &dashboard_cli_output(&home));
     assert_eq!(expected.readings.len(), 4);
 
-    // Before: every scan started the CLI script.
     let before = Counting {
         stdout: dashboard_cli_output(&home),
         ..Counting::default()
@@ -471,7 +462,6 @@ fn a_readable_local_computer_is_scanned_without_starting_a_process() {
     assert_eq!(before.runs.load(Ordering::SeqCst), 1);
     assert_eq!(out, Ok(expected.clone()));
 
-    // Now: the same scan, read from the files, with no process at all.
     let read = home.read();
     let now = Counting::default();
     let (out, lines) = scan_with(&cfg, &now, Some(&read));
@@ -520,7 +510,6 @@ fn other_computers_the_mac_and_windows_keep_the_cli() {
         };
         let (out, _) = scan_with(&cfg(hosts), &remote, Some(&read));
         assert_eq!(remote.runs.load(Ordering::SeqCst), 1, "{hosts}");
-        // The parsed answer, not just Ok: a scan that dropped the CLI's stdout also reads Ok.
         assert_eq!(out, Ok(parse_scan(name, cli)), "{hosts}");
     }
 }
@@ -544,7 +533,6 @@ fn claude_is_found_as_the_scan_script_finds_it() {
             .as_deref(),
         Some("/opt/claude/bin/claude")
     );
-    // Not executable: not found on PATH; ~/.local/bin is next.
     set_mode(&home.path().join("bin/claude"), 0o644);
     home.write(".local/bin/claude", "#!/bin/sh\n");
     set_mode(&home.path().join(".local/bin/claude"), 0o700);
@@ -552,12 +540,8 @@ fn claude_is_found_as_the_scan_script_finds_it() {
         read.find_claude(&host(None)),
         Some(format!("{}/.local/bin/claude", home.text()))
     );
-    // Nowhere (when this machine has none on the shared install paths): the CLI scan's
-    // AACNOCLAUDE, and still no process.
     std::fs::remove_file(home.path().join(".local/bin/claude")).expect("rm");
     read.path = None;
-    // Nowhere: the install paths are the fixture's, so this branch is decided here instead of by
-    // whatever `/usr/local/bin/claude` the machine running the suite happens to have.
     assert_eq!(read.find_claude(&host(None)), None);
     let remote = Counting::default();
     let (out, _) = scan_with(
@@ -567,7 +551,6 @@ fn claude_is_found_as_the_scan_script_finds_it() {
     );
     assert_eq!(out, Err("claude_not_found".into()));
     assert_eq!(remote.runs.load(Ordering::SeqCst), 0);
-    // And a shared install path is tried in order, after `~/.local/bin`.
     read.system = vec![home.path().join("system/bin/claude")];
     home.write("system/bin/claude", "#!/bin/sh\n");
     set_mode(&home.path().join("system/bin/claude"), 0o700);

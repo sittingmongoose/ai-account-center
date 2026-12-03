@@ -1,11 +1,6 @@
-// Home (PLAN step 5) and Accounts & Settings (step 6) together in the frame: a Home row opens the frame's Details
-// overlay (details.rs), never the dashboard's Slint one, and neither page offers a switch (account switching was
-// removed, 2026-11-14). Real test server and sign-in; the readings and the account routes are answered in the page
-// (made-up data, home-fixture.mjs and accounts-fixture.mjs).
 import { homeAccounts, homeProfiles } from '../home-fixture.mjs';
 import { fakeServer, serve, changes } from '../accounts-fixture.mjs';
 
-/** No Slint dashboard is loaded or drawn: no iframe, no bridge.js, no dashboard wasm (G5). */
 const slintHidden = () =>
 	!document.querySelector('iframe.slint-frame') && !performance.getEntriesByType('resource').some((e) => /\/bridge\.js|ccs_account_dashboard/.test(e.name));
 

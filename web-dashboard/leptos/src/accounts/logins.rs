@@ -1,13 +1,9 @@
-//! Logins (Central Logins step 1): one read-only list of every account x computer x tool with its kind, end,
-//! renewer and health, from `GET /api/accounts/logins` (`aac_views::logins`). The server decides every word; this
-//! only lays it out. Nothing here signs in, renews or changes anything, and the view's type has no field for a secret.
 use crate::api::{FetchError, answer_error, send};
 use aac_api::logins::{LOGINS_VIEW_VERSION, LoginRow, LoginsView};
 use leptos::prelude::*;
 
 pub(crate) const PATH: &str = "/api/accounts/logins";
 
-/// Read the view once.
 pub(crate) async fn fetch() -> Result<LoginsView, FetchError> {
     let (status, text) = send("GET", PATH, None).await?;
     if status == 401 {
@@ -27,7 +23,6 @@ pub(crate) fn parse(text: &str) -> Result<LoginsView, FetchError> {
     Ok(view)
 }
 
-/// The head's meta line: "31 logins · 2 need you · 1 ends soon".
 pub(crate) fn meta(view: &LoginsView) -> String {
     let c = &view.counts;
     let mut parts = vec![format!(
@@ -52,7 +47,6 @@ pub(crate) fn meta(view: &LoginsView) -> String {
     parts.join(" · ")
 }
 
-/// The health word's class: state is colour and weight on the words, never a tinted box.
 fn health_class(health: &str) -> &'static str {
     match health {
         "needs_you" | "ended" => "lg-h crit",
@@ -102,7 +96,6 @@ fn row_view(row: LoginRow) -> impl IntoView {
     }
 }
 
-/// The Logins plate, full width under the Accounts & Settings cards. It reads when its tab is shown.
 #[component]
 pub(crate) fn LoginsPlate(ctx: crate::frame::FrameCtx) -> impl IntoView {
     let state = RwSignal::new(None::<Result<LoginsView, FetchError>>);

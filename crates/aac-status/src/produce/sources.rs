@@ -1,17 +1,3 @@
-//! G16c: the six fed generations' data and facts, as the service publishes them.
-//!
-//! One function from the producers' readings to the exact texts the service pushes:
-//! `status-reports` (`{reports}`), `status-quota` (`{quota, spendByStream}`), `status-pinned`
-//! (`{pinned}`), `status-collected` (`{registry, machines, browsers, simlock, usage}`),
-//! `status-answers` (`{answers, sends, answerHistoryProblem}`) and `status-facts`
-//! (`{timeZone, hiddenThreadNames, machineIds, machineLabels}` plus the presentation facts over
-//! the other five).
-//!
-//! The member order is the TypeScript envelope's (the service's feed refuses another order), and
-//! every text is written with [`crate::share::js_text`]'s Node rules, so the pushed data
-//! round-trips through the service's own `js_json` check byte for byte. The spend-by-stream panel
-//! is composed here from the same data object the view is built from, with the facts over it.
-
 use super::answers_feed::AnswersFeed;
 use super::facts::{Acc, Facts};
 use super::usage::UsageInput;
@@ -19,13 +5,11 @@ use crate::read_status::ReportView;
 use aac_num::intl::Zone;
 use serde_json::{Map, Value as Json, json};
 
-/// The service's readings for one set of generations.
 pub struct Readings<'a> {
     pub reports: Reports<'a>,
     pub quota: &'a Json,
     pub pinned: &'a Json,
     pub registry: &'a Json,
-    /// The `machines` member: one collected wrapper per registered machine.
     pub machines: &'a Json,
     pub browsers: &'a Json,
     pub simlock: &'a Json,
@@ -33,7 +17,6 @@ pub struct Readings<'a> {
     pub answers: &'a AnswersFeed,
     pub time_zone: &'a str,
     pub now: i64,
-    /// The display zone's UTC offset at `now`, for the panel's one clock word.
     pub offset_minutes: i64,
     pub zone: &'a Zone,
 }
@@ -52,7 +35,6 @@ impl Reports<'_> {
     }
 }
 
-/// One source's published text and generation content.
 #[derive(Debug, Clone)]
 pub struct Sources {
     pub reports: String,
@@ -65,11 +47,6 @@ pub struct Sources {
     pub facts: String,
 }
 
-/// The six sources' texts, or the fixed reason a fact the composition needs is missing.
-///
-/// # Errors
-/// The zone's facts cannot write a word the panel needs, or the quota report's spend view does
-/// not read as this port expects: the caller declines and the TypeScript handler answers.
 pub fn build(readings: &Readings<'_>) -> Result<Sources, &'static str> {
     let collected = json!({
         "registry": readings.registry,
@@ -80,8 +57,6 @@ pub fn build(readings: &Readings<'_>) -> Result<Sources, &'static str> {
     });
     let answers = readings.answers.to_json();
     let facts_data = facts_data(readings.time_zone);
-    // Only quota and the task stream labels contribute to the spend panel. The other
-    // source trees go through the accumulator once, below.
     let mut spend_facts = Acc::default();
     spend_facts.read(readings.quota, true);
     let (wire_reports, native_reports) = match readings.reports {
@@ -124,7 +99,6 @@ pub fn build(readings: &Readings<'_>) -> Result<Sources, &'static str> {
     })
 }
 
-/// The facts data object alone (a request before the readings exist still needs its identity).
 #[must_use]
 pub fn facts_data(time_zone: &str) -> Json {
     json!({

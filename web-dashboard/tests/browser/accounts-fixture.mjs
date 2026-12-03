@@ -1,7 +1,3 @@
-// A fake server for the account routes, answered inside the page (Playwright routes reach the dashboard's iframe
-// too): made-up accounts, keys, codes and app results only. Used by checks/accounts-frame.check.mjs (flows) and
-// accounts-images/ (whole-page images). Every request that reaches it is recorded, so a check can say exactly what
-// the page sent.
 
 const NOW = Date.now();
 export const at = (minutes) => new Date(NOW + minutes * 60_000).toISOString();
@@ -13,7 +9,6 @@ const account = (id, provider, email, plan, windows, extra = {}) => ({
 const caps = (more = {}) => ({ add: true, signInAgain: true, replaceKey: true, remove: true, recheck: true, multiAccount: true, ...more });
 const provider = (id, accountCount, more = {}) => ({ id, accountCount, signIn: { available: true }, capabilities: caps(more) });
 
-/** The dashboard response: every provider, long made-up names, one hidden account. `rich` adds the other providers' accounts. */
 export function dashboard({ rich = false, loginsStep3 = false } = {}) {
 	const accounts = [
 		account('claude:one', 'claude', 'one.claude@example.invalid', 'max', [quota('five_hour', 'Five-hour usage', 30, 300, 120), quota('seven_day', 'Weekly usage', 20, 10080, 3000)], { capabilities: { claudeProfileId: 'one', claudePlatforms: ['mac', 'windows'] } }),
@@ -47,9 +42,6 @@ export function dashboard({ rich = false, loginsStep3 = false } = {}) {
 }
 
 const APPS = [['claude-code', 'Claude Code'], ['claude-desktop', 'Claude Desktop'], ['codex-cli', 'Codex CLI'], ['codex-desktop', 'Codex Desktop'], ['antigravity-cli', 'Antigravity CLI'], ['muse-code', 'Muse Code'], ['omp', 'OMP'], ['zcode', 'ZCode'], ['t3-code', 'T3 Code'], ['t3-acp-adapters', 'T3 ACP adapters']];
-// Real results with long words (deep review 2026-11-26): the committed agent contract rows
-// (tests/spec/agent/app-update-rows.json: the Windows MSIX version, the T3 nightly, the timed-out computer) and the two
-// Muse model-refresh failures (tests/accounts-view.test.mjs), keyed by computer and app.
 const CATALOG = 'The new models are not registered yet. Open Muse once on this computer, then run Update apps again.';
 const CONTRACT = {
 	'windows|codex-desktop': { status: 'updated', previousVersion: '26.1101.9.0', version: '26.1113.36452.0', message: 'Updated: it closed, installed the update and reopened.' },
@@ -59,9 +51,6 @@ const CONTRACT = {
 	'mac|muse-code': { status: 'failed', previousVersion: '1.2.3', version: '1.2.3', message: CATALOG },
 };
 
-/** A finished Update apps run on four computers: mostly current, a few updated, one failed, one needing action.
- * `restartFailed` adds a Windows Codex Desktop that updated but did not reopen (a second failure); with `contract`
- * (the real long results in CONTRACT, Windows Codex Desktop among them) that failure is Windows Claude Desktop's. */
 export function updateJob({ restartFailed = false, contract = false } = {}) {
 	const results = [];
 	for (const host of ['mac', 'windows', 'ubuntu', 'nas1']) {
@@ -76,7 +65,6 @@ export function updateJob({ restartFailed = false, contract = false } = {}) {
 			let diagnostics;
 			if (appId === 'antigravity-cli' && host === 'nas1') {
 				status = 'failed'; message = 'The download stopped: connection reset.';
-				// Include old saved fields to check that the page hides them.
 				diagnostics = { cause: 'installer_failed', tool: 'agy', command: 'agy update', exitCode: 1, phases: { checking: 900, updating: 4200 }, tail: 'Error: connection reset by peer' };
 			}
 			results.push({ platform: host, appId, appLabel, status, version, previousVersion, message, ...(diagnostics ? { diagnostics } : {}) });
@@ -85,7 +73,6 @@ export function updateJob({ restartFailed = false, contract = false } = {}) {
 	return { id: '0123abcd-0000-4000-8000-00000000abcd', state: 'succeeded', startedAt: at(-190), finishedAt: at(-182), expectedResults: results.length, results };
 }
 
-/** A running Update apps job (the POST /api/app-updates/start answer): no results yet, one computer working. */
 export function runJob() {
 	return {
 		id: '0123abcd-2222-4000-8000-00000000abcd',
@@ -105,7 +92,6 @@ export function runJob() {
 	};
 }
 
-/** The retry of updateJob(): only the failed row, on its computer. */
 export function retryJob() {
 	return {
 		id: '0123abcd-1111-4000-8000-00000000abcd',
@@ -126,7 +112,6 @@ export function retryJob() {
 
 const regAccount = (id, provider, more = {}) => ({ id, provider, actions: { remove: true, signInAgain: true, replaceKey: true, recheck: true }, removeRefusal: null, ...more });
 
-/** The fake server's state and every request the page made to it. */
 export function fakeServer(over = {}) {
 	const s = {
 		requests: [],
@@ -134,9 +119,7 @@ export function fakeServer(over = {}) {
 		trash: [{ trashId: 'tr_0123456789abcdef', provider: 'claude', label: 'old-profile', state: 'trashed', trashedAt: at(-60 * 24), purgeAfter: at(60 * 24 * 29) }],
 		removed: new Set(),
 		labels: new Map(),
-		// the owner's display emails (PATCH {email}); shown as ownerEmail where the provider reports none
 		emails: new Map(),
-		// accounts a check adds to the dashboard and the registry
 		extra: [],
 		runningJobs: [],
 		rich: false,
@@ -147,7 +130,6 @@ export function fakeServer(over = {}) {
 	const registry = () => ({
 		providers: [],
 		accounts: [...dashboard({ rich: s.rich, loginsStep3: s.loginsStep3 }).accounts, ...s.extra].map((a) => regAccount(a.id, a.provider,
-			// The live logins: only their Remove is refused (they sign in again in place).
 			a.id === 'codex:one' || a.id === 'antigravity:a1' ? { removeRefusal: 'account_active' }
 				: a.provider === 'kimi-code' ? { credential: { kind: 'aac-key', last4: '9f3a' } } : {}))
 			.filter((a) => !s.removed.has(a.id)),
@@ -164,7 +146,6 @@ export function fakeServer(over = {}) {
 			return json(200, d);
 		}],
 		['GET', /^\/api\/accounts\/registry$/, () => json(200, registry())],
-		// These launchers are configured in the synthetic dashboard, not in the test server's empty home.
 		['GET', /^\/api\/claude\/desktop-profiles$/, () => json(200, {
 			profiles: dashboard({ rich: s.rich }).accounts
 				.filter((account) => !s.removed.has(account.id) && account.capabilities.claudeProfileId)
@@ -176,11 +157,9 @@ export function fakeServer(over = {}) {
 				})),
 		})],
 		['GET', /^\/api\/antigravity\/profiles$/, () => json(200, { schemaVersion: 1, hostId: 'ubuntu', activationSupported: false, profiles: [] })],
-		// Details reads the account's reset inventory; these fixture accounts hold none.
 		['GET', /^\/api\/accounts\/[^/]+\/reset-claims$/, () => json(200, { status: 'ok', observedAtMs: Date.now(), grants: [], history: [], pendingAttempt: null })],
 		['GET', /^\/api\/app-updates\/status$/, () => json(200, { job: s.update })],
 		['POST', /^\/api\/app-updates\/start$/, () => {
-			// A second start while one runs is refused with the running job (the frame's 409 path).
 			if (s.update && s.update.state === 'running') return json(409, { error: 'Already running', job: s.update });
 			s.update = runJob();
 			return json(202, { job: s.update });
@@ -205,7 +184,6 @@ export function fakeServer(over = {}) {
 			return json(400, { error: 'not in this fixture' });
 		}],
 		['POST', /^\/api\/accounts\/(codex%3A[^/]+)\/signin-again$/, (_b, m) => {
-			// The live Codex login signs in again in place like any other profile (switching was retired).
 			const accountId = decodeURIComponent(m[1]);
 			const job = { id: 'job_00000000000000aa', provider: 'codex', kind: 'device-code', mode: 'signin-again', accountId, state: 'starting', profileName: accountId.slice(6), verification: null, result: null, error: null };
 			const waiting = { ...job, state: 'waiting', verification: { url: 'https://auth.openai.com/codex/device', userCode: 'WXYZ-67890', expiresAt: at(14) } };
@@ -213,7 +191,6 @@ export function fakeServer(over = {}) {
 			return json(202, { job });
 		}],
 		['POST', /^\/api\/accounts\/(antigravity%3A[^/]+)\/signin-again$/, (_b, m) => {
-			// The live Antigravity login signs in again in place too: a supervised CLI job.
 			const accountId = decodeURIComponent(m[1]);
 			const job = { id: 'job_00000000000000ab', provider: 'antigravity', kind: 'supervised-cli', mode: 'signin-again', accountId, state: 'starting', profileName: 'a1', verification: null, result: null, error: null };
 			const awaiting = { ...job, state: 'awaiting_code', verification: { url: 'https://accounts.google.com/o/oauth2/auth?fixture=a1', userCode: null, expiresAt: at(14) } };
@@ -243,15 +220,11 @@ export function fakeServer(over = {}) {
 			s.trash = s.trash.filter((t) => t.trashId !== m[1]);
 			return json(200, { restored: true, accountId: 'claude:old-profile' });
 		}],
-		// The rename route (PATCH /api/accounts/:id): the server's label rule, kept in s.labels.
-		// PATCH /api/accounts/visibility and /api/accounts/preferences are its neighbours, never renamed here.
 		['PATCH', /^\/api\/accounts\/(?!visibility$|preferences$)([^/]+)$/, (body, m) => {
 			const id = decodeURIComponent(m[1]);
 			const label = typeof body?.label === 'string' ? body.label.trim() : '';
 			if (!label || [...label].length > 48) return json(400, { code: 'invalid_body', error: 'That was not accepted' });
-			// a name the fixture refuses the way the server refuses a rename during another change
 			if (label === 'Busy name') return json(409, { code: 'activation_running', error: 'Another change to these saved logins is running. Wait for it to finish.' });
-			// the owner's display email, as the server takes it: registry accounts only, a plain shape, empty or null clears
 			if ('email' in (body || {})) {
 				if (/^(claude|codex|antigravity):/.test(id)) return json(400, { code: 'email_from_provider', error: 'This account\'s email comes from its provider, so it cannot be edited here.' });
 				const email = typeof body.email === 'string' ? body.email.trim() : '';
@@ -265,7 +238,6 @@ export function fakeServer(over = {}) {
 	return { s, routes };
 }
 
-/** Answers the fake server's routes in the page (and its iframes); anything else goes to the real test server. */
 export async function serve(t, server) {
 	await t.page.route((u) => new URL(u).pathname.startsWith('/api/'), async (route) => {
 		const req = route.request();
@@ -306,5 +278,4 @@ export async function serve(t, server) {
 	});
 }
 
-/** Requests the page sent that change something (everything but GET). */
 export const changes = (server) => server.s.requests.filter((r) => r.method !== 'GET');

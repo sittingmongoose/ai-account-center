@@ -1,9 +1,3 @@
-//! Heap held by a live-shaped scanner checkpoint: typed rows against JSON-object rows.
-//!
-//! A busy computer's checkpoint (`live/scanner/ubuntu`, about 38 MB) carries about 100k hour and
-//! session rows. The Analytics writer held them as `serde_json::Value` objects for the whole
-//! pass. This binary counts the bytes each form keeps resident and the peak while it is read,
-//! with a per-thread counting allocator so parallel tests cannot disturb the numbers.
 use aac_store::collect::{self, Pricing, PricingResolution, Rates};
 use aac_store::scan_row::{Interner, ScanRow, with_interner};
 use serde_json::{Value, json};
@@ -29,17 +23,14 @@ fn add(bytes: isize) {
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         add(layout.size() as isize);
-        // SAFETY: forwarded unchanged to the system allocator.
         unsafe { System.alloc(layout) }
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         add(-(layout.size() as isize));
-        // SAFETY: the pointer came from `alloc` with this layout.
         unsafe { System.dealloc(ptr, layout) }
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         add(new_size as isize - layout.size() as isize);
-        // SAFETY: forwarded unchanged to the system allocator.
         unsafe { System.realloc(ptr, layout, new_size) }
     }
 }
@@ -47,7 +38,6 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static COUNTING: Counting = Counting;
 
-/// (retained bytes, peak bytes above the start) of building `make`'s value on this thread.
 fn measure<T>(make: impl FnOnce() -> T) -> (T, isize, isize) {
     let start = LIVE.with(Cell::get);
     PEAK.with(|peak| peak.set(start));
@@ -57,7 +47,6 @@ fn measure<T>(make: impl FnOnce() -> T) -> (T, isize, isize) {
     (value, retained, peak)
 }
 
-/// A live-shaped checkpoint's rows: 2,000 files over 31 days of hours, 12 models, 4 tools.
 fn checkpoint() -> String {
     let kinds = ["claude", "codex", "omp", "muse"];
     let models = [
@@ -160,7 +149,6 @@ fn typed_rows_hold_a_fraction_of_the_json_object_rows() {
         "typed {typed_bytes} B should be under a quarter of {value_bytes} B"
     );
 
-    // One tool's aggregation over borrowed rows: no copy of the cache is made.
     let (worker, _, worker_peak) = measure(|| {
         let rows: Vec<&ScanRow> = typed.rows.iter().filter(|r| &*r.kind == "codex").collect();
         let srows: Vec<&ScanRow> = typed.srows.iter().filter(|r| &*r.kind == "codex").collect();

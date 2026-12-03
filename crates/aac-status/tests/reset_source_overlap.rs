@@ -71,7 +71,6 @@ fn overlapping_production_reads_discard_the_replaced_login_and_preserve_pending_
         .finish("codex:reused", &nonce(3), Outcome::Reset, Some(&after), now() + 2, None)
         .unwrap();
     std::fs::write(home.join("spent-x"), "").unwrap();
-    // A prior unresolved attempt through Y's other saved profile, before the delayed read starts.
     let mut yp = before.clone();
     yp.identity.account = "account-y".into();
     yp.identity.profile = "y-sibling".into();
@@ -93,7 +92,6 @@ fn overlapping_production_reads_discard_the_replaced_login_and_preserve_pending_
             &nonce(42),
         )
         .unwrap();
-    // A complete, formerly valid source read can also be delayed before Store acceptance.
     let old_preview: Snapshot = serde_json::from_value(call(None).unwrap()).unwrap();
     std::fs::write(home.join("hold-x"), "").unwrap();
     let old_home = home.clone();
@@ -135,7 +133,6 @@ fn overlapping_production_reads_discard_the_replaced_login_and_preserve_pending_
     let recovery = store.pending("codex:reused", now()).unwrap();
     assert_eq!(recovery["bindingRevision"], newer["bindingRevision"]);
     assert_eq!(recovery["evidence"], newer["evidence"]);
-    // This is the production router's source-failure recovery shape: no old account snapshot.
     let mut delayed = recovery.clone();
     delayed["status"] = json!("unavailable");
     delayed["reason"] = json!("stale-inventory");
@@ -155,7 +152,6 @@ fn overlapping_production_reads_discard_the_replaced_login_and_preserve_pending_
     golden("reset-source-rebind.json", &record);
 }
 
-// Only sample/audit clock values vary. All identity, revision, attempt and result fields are golden checked.
 fn stable(mut v: Value) -> Value {
     match &mut v {
         Value::Object(map) => {
@@ -175,9 +171,6 @@ fn stable(mut v: Value) -> Value {
     }
     v
 }
-/// The committed browser fixture for `name`, compared with `value`. `AAC_RESET_FIXTURE_DIR`
-/// records as well and the comparison still runs, so the variable cannot silence the check
-/// (readonly/TEST-AUDIT.md STATUS-5).
 fn golden(name: &str, value: &Value) {
     if let Ok(dir) = std::env::var("AAC_RESET_FIXTURE_DIR") {
         std::fs::write(
@@ -419,7 +412,6 @@ fn request_admission_cannot_reorder_actual_captures_in_either_delivery_order() {
             )
             .unwrap();
         login(&home, "account-x");
-        // A entered its async adapter first, but has not yet reached the native capture.
         let (go, wait) = std::sync::mpsc::channel();
         let h = home.clone();
         let b = binary.clone();
@@ -438,7 +430,6 @@ fn request_admission_cannot_reorder_actual_captures_in_either_delivery_order() {
             )
             .unwrap()
         });
-        // B actually reads X first, passes the final hash recheck, then waits before acceptance.
         let older = read("reused", "codex:reused");
         login(&home, "account-y");
         go.send(()).unwrap();
@@ -489,8 +480,6 @@ fn a_stalled_credential_capture_does_not_delay_an_unrelated_store_write() {
     let db = dir.path().join("claims.sqlite");
     let mut a = Store::open(&db).unwrap();
     let mut b = Store::open(&db).unwrap();
-    // A's capture closure runs while A holds no transaction: B's own capture, a real
-    // IMMEDIATE ledger write for another account, must complete inside A's closure.
     let mut b_result: Option<Result<((), ReadTicket)>> = None;
     let mut b_waited = Duration::ZERO;
     let (_, ticket_a) = a
@@ -506,9 +495,6 @@ fn a_stalled_credential_capture_does_not_delay_an_unrelated_store_write() {
         b_result.unwrap().is_ok(),
         "an unrelated capture must not wait behind A's credential capture"
     );
-    // The is_ok assertion above is the deadlock proof: behind A's lock B could only
-    // fail after the busy timeout. This bound is slack for a loaded runner, not a
-    // latency requirement.
     assert!(
         b_waited < Duration::from_secs(2),
         "B waited {b_waited:?} behind A's stalled capture"
@@ -526,8 +512,6 @@ fn two_concurrent_captures_for_one_account_run_exactly_one() {
     let mut second: Option<Result<((), ReadTicket)>> = None;
     let (_, first) = a
         .capture_read("claude:one", || {
-            // B is a second connection on the same claims file, so it takes its own
-            // lease; it must be refused while A holds this account's lease.
             second = Some(b.capture_read("claude:one", || {
                 second_ran = true;
                 Ok(())
@@ -538,7 +522,6 @@ fn two_concurrent_captures_for_one_account_run_exactly_one() {
     assert_eq!(second.unwrap().unwrap_err(), "already-running");
     assert!(!second_ran, "the second capture's step must not run");
     assert_eq!(first.sequence, "1");
-    // The refused capture allocated no ticket and left no transaction behind.
     let (_, next) = a.capture_read("claude:one", || Ok(())).unwrap();
     assert_eq!(next.sequence, "2");
 }
@@ -557,7 +540,6 @@ fn captures_for_different_accounts_proceed_in_parallel() {
         })
         .unwrap();
     let (_, other) = other.unwrap().unwrap();
-    // B commits inside A's capture step, before A allocates its own read order.
     assert_eq!(other.sequence, "1");
     assert_eq!(first.sequence, "2");
 }
@@ -584,7 +566,6 @@ fn provider_rpc_does_not_hold_the_capture_transaction() {
         )
     });
     wait_for_read(&home);
-    // This second real read must complete while the first provider RPC is still blocked.
     login(&home, "account-y");
     let y = ticketed_read(&db, &home, &binary).unwrap();
     assert_eq!(y.identity.account, "account-y");

@@ -2,7 +2,6 @@ import SwiftUI
 import AppKit
 import CCSBarCore
 
-/// Shared state between the panel window and its SwiftUI content.
 @MainActor
 final class PanelState: ObservableObject {
   @Published var settingsOpen = false {
@@ -11,13 +10,9 @@ final class PanelState: ObservableObject {
       settingsHover.set(!settingsOpen)
     }
   }
-  /// Hover-tag gates: the whole panel (shut while it closes), the content Settings covers (the account list or
-  /// the sign-in screen), and Settings itself (shut from the moment it starts to close).
   let panelHover = HoverGate()
   let coveredHover = HoverGate()
   let settingsHover = HoverGate(suppressed: true)
-  /// The account list and the sign-in screen replace each other: the one leaving is shut from the moment the
-  /// swap starts, so a row tag cannot present over the incoming sign-in screen during the fade (or the reverse).
   let listHover = HoverGate()
   let signInHover = HoverGate(suppressed: true)
 
@@ -25,31 +20,23 @@ final class PanelState: ObservableObject {
     listHover.set(needs)
     signInHover.set(!needs)
   }
-  /// Bumped on every open, so the content is rebuilt and replays its open motion.
   @Published var openGeneration = 0
   @Published var desiredHeight: CGFloat = 0
   @Published var shortcutProblem: String?
-  /// Bumped to close every popover the panel shows (Escape closes Details before anything else).
   @Published var popoverDismissal = 0
-  /// False between the panel's close and its next open: `PanelRootView` then holds no content, so a
-  /// closed tray evaluates and lays out none of the panel's view tree on the refresh ticks (N4).
-  /// True by default so direct renders (previews, checks) show their content immediately.
   @Published var contentInstalled = true
   var scrollToAbout = false
   var open = OpenContext()
   var panelWidth: CGFloat = 760
   var maxHeight: CGFloat = 900
   var staticRender = false
-  /// Offline renders only: simulate Reduce Transparency and Increase Contrast without touching the Mac's settings.
   var previewReduceTransparency = false
   var previewIncreaseContrast = false
-  /// Offline renders only: the account or provider id whose row renders hovered.
   var previewHover: String?
   var reduceMotion: Bool { staticRender || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
   func setSettings(_ open: Bool) {
     guard settingsOpen != open else { return }
-    // A Details, packs or info popover anchored in the list closes when Settings covers its anchor.
     if open { popoverDismissal += 1 }
     if reduceMotion {
       withAnimation(.easeInOut(duration: 0.15)) { settingsOpen = open }
@@ -76,24 +63,18 @@ struct FooterHeightKey: PreferenceKey {
   static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
-/// Rebuilds the panel content on every open (state resets to the list, motion replays).
 struct PanelRootView: View {
   @ObservedObject var model: AccountsViewModel
   @ObservedObject var prefs: TrayPreferences
   @ObservedObject var state: PanelState
   var body: some View {
     Group {
-      // A closed panel holds no content: the tree is torn down after the close and built again on
-      // the open, which already rebuilt it through `.id(openGeneration)`, so the open looks exactly
-      // as before and a closed tray stays out of the view graph (N4).
       if state.contentInstalled {
         AccountsMenuView(model: model, prefs: prefs, state: state)
           .id(state.openGeneration)
           .background { if state.staticRender { PreviewGlass() } }
       }
     }
-    // The hover-occlusion gate stays on the Group, outside the `if`, so hidden rows keep their
-    // hover tags suppressed while Settings is open (hover fix).
     .trayHoverLayer(state.panelHover)
     .environment(\.trayStaticRender, state.staticRender)
     .environment(\.trayPreviewHover, state.previewHover)
@@ -104,7 +85,6 @@ struct PanelRootView: View {
   }
 }
 
-/// Offline renders only: the display accommodations as the system would report them.
 struct PreviewAccessibility: ViewModifier {
   let reduceTransparency: Bool
   let increaseContrast: Bool
@@ -119,7 +99,6 @@ struct PreviewAccessibility: ViewModifier {
   }
 }
 
-/// Offline renders draw controls as they look in the key panel, not in an inactive window.
 struct PreviewActiveControls: ViewModifier {
   let enabled: Bool
   func body(content: Content) -> some View {
@@ -127,15 +106,11 @@ struct PreviewActiveControls: ViewModifier {
   }
 }
 
-/// Offline renders only: a baked stand-in for the panel's regular glass over a colourful wallpaper
-/// (the medium tint with the wallpaper's hue showing through), since system glass is composited by the
-/// window server and never reaches an offscreen render.
 struct PreviewGlass: View {
   @Environment(\.colorScheme) private var scheme
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
   var body: some View {
     if reduceTransparency {
-      // System glass turns opaque under Reduce Transparency: the concept's solid panel (--lg-solid).
       RoundedRectangle(cornerRadius: TrayMetrics.panelRadius, style: .continuous)
         .fill(scheme == .dark ? Color(.sRGB, red: 0x23 / 255, green: 0x24 / 255, blue: 0x28 / 255)
           : Color(.sRGB, red: 0xEC / 255, green: 0xED / 255, blue: 0xF0 / 255))
@@ -157,8 +132,6 @@ struct PreviewGlass: View {
   }
 }
 
-/// The tray panel: today's layout and order on one Liquid Glass panel. Header; Claude, Codex and
-/// Antigravity sections; the other providers; the footer floating over the list.
 struct AccountsMenuView: View {
   @ObservedObject var model: AccountsViewModel
   @ObservedObject var prefs: TrayPreferences
@@ -167,8 +140,6 @@ struct AccountsMenuView: View {
   @Namespace private var platters
   @State private var heights: (header: CGFloat, list: CGFloat, overlay: CGFloat, footer: CGFloat) = (0, 0, 0, 0)
 
-  /// After a sign-in hand-off the list uses the first-open entrance (every meter sweeps from 0); otherwise the
-  /// panel's own open.
   private var open: OpenContext { model.listEntrance ?? state.open }
   private var detailHeight: CGFloat { min(560, max(260, state.maxHeight - 80)) }
 
@@ -180,8 +151,6 @@ struct AccountsMenuView: View {
           .background(GeometryReader { Color.clear.preference(key: HeaderHeightKey.self, value: $0.size.height) })
         ZStack(alignment: .top) {
           if model.needsConnection {
-            // The sign-in screen replaces the list; the header and the footer stay. It leaves with a fade and an
-            // 8 pt lift while the list loads in underneath.
             SignInView(model: model.signIn)
               .trayHoverLayer(state.coveredHover)
               .trayHoverLayer(state.signInHover)
@@ -231,15 +200,12 @@ struct AccountsMenuView: View {
   }
 
   private func report() {
-    // The close teardown resets the measured heights to zero: ignore it and keep the last height for
-    // the next open, so the panel opens at its real size instead of jumping (N4).
     guard state.contentInstalled else { return }
     let body = max(heights.list, heights.overlay, model.dashboard == nil ? 170 : 0)
     let total = (heights.header + body + heights.footer).rounded(.up)
     if abs(total - state.desiredHeight) > 0.5 { state.desiredHeight = total }
   }
 
-  // MARK: Header
 
   private func header(_ palette: TrayPalette) -> some View {
     HStack(spacing: 10) {
@@ -303,9 +269,7 @@ struct AccountsMenuView: View {
     return text
   }
 
-  // MARK: List
 
-  /// Every provider sits on its own platter, `sectionGap` apart, so the panel's glass divides them.
   private func list(_ palette: TrayPalette) -> some View {
     VStack(alignment: .leading, spacing: TrayMetrics.sectionGap) {
       if let message = model.message {
@@ -357,8 +321,6 @@ struct AccountsMenuView: View {
   private func accountSection(_ accounts: [DashboardAccount], provider: String) -> some View {
     let layout = SectionLayout.make(provider, accounts: accounts)
     let activeID = accounts.first(where: \.isActive)?.id
-    // The header and its rows share one platter. The value animation sits outside the platter, as it did
-    // when it held only the rows; the header does not depend on the live login.
     return VStack(alignment: .leading, spacing: 2) {
       SectionHeader(model: model, layout: layout, accounts: accounts)
       VStack(spacing: 0) {
@@ -386,7 +348,6 @@ struct AccountsMenuView: View {
     .animation(state.reduceMotion ? nil : .trayValue(duration: TrayMotion.platterDuration), value: activeID)
   }
 
-  // MARK: Footer
 
   @ViewBuilder private func footer(_ palette: TrayPalette) -> some View {
     GlassEffectContainer(spacing: 8) {
@@ -395,7 +356,6 @@ struct AccountsMenuView: View {
           Text(model.signIn.footNote).font(.system(size: 12)).foregroundStyle(palette.label2)
             .contentTransition(.opacity)
         }
-        // The footer's left side stays empty while connected.
         Spacer(minLength: 8)
         if !model.needsConnection {
           let openDashboard = { model.openDashboard() }
@@ -448,9 +408,6 @@ struct AccountsMenuView: View {
 
 }
 
-/// The selected-row platter: a soft accent fill over a faint lift, a hairline accent outline and a 27-style
-/// specular top line. Content, not glass. One per Codex or Antigravity section, under the live login; it glides
-/// between rows when the dashboard reports another live login.
 struct ActivePlatter: View {
   @Environment(\.colorScheme) private var scheme
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -460,8 +417,6 @@ struct ActivePlatter: View {
     let palette = TrayPalette(scheme, reduceTransparency: reduceTransparency, increasedContrast: contrast == .increased)
     let dark = scheme == .dark
     let shape = ConcentricRectangle()
-    // Strokes are clipped to the shape, so half of each line shows: 0.5 pt normally, 1 pt under Reduce
-    // Transparency and Increase Contrast, as in the concept.
     ZStack {
       if reduceTransparency {
         shape.fill(palette.solidGroup)
@@ -482,7 +437,6 @@ struct ActivePlatter: View {
   }
 }
 
-/// Panel open: blocks rise 6 pt and fade in, staggered; later opens use a short stagger.
 struct Entrance: ViewModifier {
   let index: Int
   let context: OpenContext

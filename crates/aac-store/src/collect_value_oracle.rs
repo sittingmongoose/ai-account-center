@@ -1,4 +1,3 @@
-//! The JSON-object aggregation the typed scan path replaced, kept as the test oracle.
 #![allow(dead_code)]
 use super::*;
 
@@ -6,13 +5,11 @@ fn as_f64(value: &Value) -> f64 {
     value.as_f64().unwrap_or(0.0)
 }
 
-/// `Math.floor(v)` for a finite number, else 0 (the collector's token counts are non-negative).
 fn floor_count(value: &Value) -> i64 {
     let n = as_f64(value);
     if n.is_finite() { n.floor() as i64 } else { 0 }
 }
 
-/// `count`: a finite positive number floored, else 0.
 fn count(value: &Value) -> u64 {
     let n = as_f64(value);
     if n.is_finite() && n > 0.0 { n.floor() as u64 } else { 0 }
@@ -22,7 +19,6 @@ fn iso(ms: i64) -> String {
     to_iso_string(ms).expect("collection time within the ISO domain")
 }
 
-/// `remoteRowProvider`: the routing provider prices the row; codex carries none of its own.
 fn remote_row_provider(kind: &str, route: Option<&str>) -> Option<String> {
     match route {
         Some(route) if !route.is_empty() => Some(route.to_string()),
@@ -36,7 +32,6 @@ fn remote_row_provider(kind: &str, route: Option<&str>) -> Option<String> {
     }
 }
 
-/// `toCompact`: the scanner's compact rows as the collector's compact entries.
 pub fn to_compact(rows: &[Value]) -> Vec<Value> {
     rows.iter()
         .map(|row| {
@@ -76,7 +71,6 @@ pub fn to_compact(rows: &[Value]) -> Vec<Value> {
         .collect()
 }
 
-/// `toSessionAggregates`: the scanner's session rows as the collector's session aggregates.
 pub fn to_session_aggregates(srows: &[Value]) -> Vec<Value> {
     srows
         .iter()
@@ -112,9 +106,6 @@ struct Slot {
     unlogged: [f64; 4],
 }
 
-/// `cellsFromCompact`: the absolute totals of each UTC hour, session, route and model, priced with
-/// the fed facts. `keyed`: the rows' session ids are already published keys. Returns the cells and
-/// the count of future-dated records left out.
 pub fn cells_from_compact(
     rows: &[Value],
     tool: &str,
@@ -256,7 +247,6 @@ pub fn cells_from_compact(
 }
 
 struct SessionBucket {
-    /// Model key to its breakdown (insertion order kept).
     models: Vec<(String, Map<String, Value>)>,
     logged: HashMap<String, f64>,
     unlogged: HashMap<String, [f64; 4]>,
@@ -265,9 +255,6 @@ struct SessionBucket {
     target: Option<String>,
 }
 
-/// `aggregateSessionAggregates`: the session rows the report builder's `sessionsOf` reads, priced
-/// with the fed facts. Only the fields `sessionsOf` consumes are shaped (key, first/last, target,
-/// model breakdowns); the projection's extra labels stay with the front door.
 pub fn aggregate_sessions(rows: &[Value], pricing: &dyn Pricing) -> Vec<Value> {
     let mut order: Vec<String> = Vec::new();
     let mut sessions: HashMap<String, SessionBucket> = HashMap::new();
@@ -375,7 +362,6 @@ pub fn aggregate_sessions(rows: &[Value], pricing: &dyn Pricing) -> Vec<Value> {
             }
             breakdowns.push(Value::Object(model));
         }
-        // The collector sorts breakdowns by cost descending; sessionsOf keeps that order.
         breakdowns.sort_by(|a, b| {
             as_f64(&b["cost"])
                 .partial_cmp(&as_f64(&a["cost"]))
@@ -391,7 +377,6 @@ pub fn aggregate_sessions(rows: &[Value], pricing: &dyn Pricing) -> Vec<Value> {
         }
         out.push(Value::Object(session));
     }
-    // Newest session first (the collector's lastActivity localeCompare descending).
     out.sort_by(|a, b| {
         b["lastActivity"]
             .as_str()
@@ -401,8 +386,6 @@ pub fn aggregate_sessions(rows: &[Value], pricing: &dyn Pricing) -> Vec<Value> {
     out
 }
 
-/// `toWorkerResult` for the scanner's answer: one tool's cells and session rows read on `host`,
-/// priced with the fed facts. The report builder shapes these into the store's usage reports.
 pub fn worker_from_scan(
     rows: &[Value],
     srows: &[Value],
@@ -412,7 +395,6 @@ pub fn worker_from_scan(
     pricing: &dyn Pricing,
 ) -> Value {
     let compact = to_compact(rows);
-    // A row's file names its session through the session rows (keyed on the host that read them).
     let mut session_of: HashMap<String, String> = HashMap::new();
     for row in srows {
         if let (Some(file), Some(key)) = (row["f"].as_str(), row["s"].as_str())
@@ -467,8 +449,6 @@ mod parity {
         }
     }
 
-    /// Rows that cover each branch: spellings sharing a label pair, Kimi Code routes, codex
-    /// without a provider, logged/unknown/reported costs, future hours, session files, odd numbers.
     fn rows(seed: u64, now: i64) -> (Vec<Value>, Vec<Value>) {
         let mut state = seed;
         let mut next = |n: u64| {
@@ -593,7 +573,6 @@ mod parity {
             let (rows, srows): (Vec<_>, Vec<_>) = (rows.iter().collect(), srows.iter().collect());
             let source = serde_json::json!({"tool": "codex", "host": "nas1", "state": "ok",
                 "lastScanAt": aac_num::ecma::to_iso_string(now).unwrap()});
-            // Once, and a source listed twice (the first report copies the worker's sessions).
             for states in [vec![source.clone()], vec![source.clone(), source.clone()]] {
                 let report = |worker: serde_json::Value| {
                     let mut entry = serde_json::Map::new();

@@ -85,7 +85,6 @@ pub fn due(reading: &Reading, saved: &ProfileState, renew_within_ms: i64, now: i
     if matches!(reading.state, SignIn::NotSignedIn | SignIn::NoEndDate) {
         return None;
     }
-    // Without an email there is no profile to approve it in.
     reading.email.as_ref()?;
     if saved.reverted_at.unwrap_or(0) > saved.last_renew_at.unwrap_or(0) {
         return Some(Due::Reverted);
@@ -152,8 +151,6 @@ pub fn note_renewed(
     if let Some(old) = old_end
         && old > now
     {
-        // A Claude process already running keeps the old sign-in and may write it back when it
-        // next refreshes; read once more after the old end.
         verify.push(old + 9 * HOUR_MS);
     }
     verify.sort_unstable();

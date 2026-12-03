@@ -159,7 +159,7 @@ pub async fn refresh_codex_tokens(
         ],
         body: Value::Object(body).to_string(),
     };
-    let _ = timeout_ms; // the seam owns its deadline; production applies it below
+    let _ = timeout_ms;
     let reply = fetch(call).await;
     let (status, text) = match reply {
         FetchReply::Response { status, text } => (status, text),
@@ -203,8 +203,6 @@ pub async fn refresh_codex_tokens(
         } else {
             parse_object(&text)
         };
-        // Codex treats every 401 from this endpoint as permanent; a 400 only
-        // with a known code.
         if let Some(code) = dead_code(body.as_ref()) {
             return CodexTokenRefreshResult::Dead {
                 code: code.to_owned(),
@@ -308,7 +306,6 @@ mod tests {
             result,
             CodexTokenRefreshResult::InvalidResponse { http_status: 200 }
         ));
-        // A non-string token field is invalid, an absent one is fine.
         let bad = serde_json::json!({"access_token": "at", "id_token": 5});
         let result = refresh_codex_tokens(
             "rt-old",
@@ -366,7 +363,6 @@ mod tests {
                 other => panic!("expected dead, got {other:?}"),
             }
         }
-        // A 400 without a known code stays transient.
         let result = refresh_codex_tokens(
             "rt",
             &seam(FetchReply::Response {

@@ -1,11 +1,3 @@
-// Provider marks draw once (owner report 2026-11-28: "Many of the provider icons have a faint double image below them
-// all throughout aac"). Marks with their own light artwork (Codex, Cursor, Qwen, Z.ai, OpenCode Go; icons.rs
-// `has_light_art`) are two <img class="mk lt|dk"> layers and the theme hides one. `.pmark .mk { display: block }` used to
-// win over `.mk.dk { display: none }`, so in the light theme the dark drawing showed as a faded copy under the mark.
-// For Home, Accounts, Analytics and the Scoreboard, light and dark, at 402 and 1024 CSS pixels and at the two reported
-// poses (the Duo open on its side, 951x669, and the phone turned, 874x402), every mark holder shows exactly one visible
-// layer, and that layer sits inside its box (the box is its declared size, nothing hangs below).
-// Real test server and sign-in (the kit's temporary home); every reading is made-up data answered in the page.
 import { analyticsRequestContext } from '../rust-home-builder.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -20,7 +12,6 @@ const fixture = (name) => JSON.parse(fs.readFileSync(path.join(LEPTOS, 'fixtures
 const WIDTHS = [
 	{ name: '402', viewport: { width: 402, height: 874 }, isMobile: true, hasTouch: true },
 	{ name: '1024', viewport: { width: 1024, height: 800 } },
-	// the reported poses (AF analytics-icons-dup, MASTER 39): the Duo open on its side and the phone turned
 	{ name: 'duo-landscape 951x669', viewport: { width: 951, height: 669 }, isMobile: true, hasTouch: true },
 	{ name: 'phone-landscape 874x402', viewport: { width: 874, height: 402 }, isMobile: true, hasTouch: true },
 ];
@@ -72,14 +63,12 @@ const PAGES = {
 	},
 };
 
-/** Every element holding mark layers, with how many layers show and whether the shown one stays inside a `.pmark` box. */
 const markHolders = () => {
 	const shown = (el) => {
 		const cs = getComputedStyle(el);
 		const r = el.getBoundingClientRect();
 		return cs.display !== 'none' && cs.visibility !== 'hidden' && Number(cs.opacity) > 0 && r.width > 0 && r.height > 0;
 	};
-	// Holders inside a layout the page hides at this width (the Scoreboard's matrix or its phone list) are skipped
 	const holders = new Set([...document.querySelectorAll('.route:not([hidden]) img.mk')].map((img) => img.parentElement)
 		.filter((holder) => holder.checkVisibility({ visibilityProperty: true })));
 	return [...holders].map((holder) => {
@@ -97,7 +86,6 @@ const markHolders = () => {
 	}).filter((h) => h.layers > 0);
 };
 
-/** The first two Home cards whose mark has light artwork, as one viewport rect (scrolled into view). */
 const cardHeads = () => {
 	const heads = [...document.querySelectorAll('.hcard')].filter((c) => c.querySelector('.pmark .mk.lt')).slice(0, 2).map((c) => c.querySelector('.hcard-head'));
 	heads[0].scrollIntoView({ block: 'start' });

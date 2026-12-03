@@ -1,8 +1,3 @@
-// TOOL-ISSUES status-regression-R1-L1 (2026-11-13-status-regression/REVIEW-1.md L1):
-// `--set realPins=1` captures full thread/sheet text and screenshots into `t.run.dir`.
-// Both browser-check setup and status-real-pins.check.mjs must refuse any output
-// directory that resolves inside a Git checkout (including worktrees and symlinks)
-// before touching the browser or creating a temporary home.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';

@@ -9,8 +9,6 @@ const frame = () => readFileSync(new URL('../leptos/index.html', import.meta.url
 
 test('the frame page paints the cover colour of each scheme first; the frame follows the chosen theme', () => {
   const html = frame();
-  // One meta per scheme, with the cover colours lib.rs holds; sync_theme_color points both at the chosen
-  // theme's colour once it is known (an explicit Light or Dark wins over the scheme).
   assert.match(html, /<meta name="theme-color" content="#ECF0F3" media="\(prefers-color-scheme: light\)" \/>/);
   assert.match(html, /<meta name="theme-color" content="#0C1217" media="\(prefers-color-scheme: dark\)" \/>/);
   const lib = readFileSync(new URL('../leptos/src/lib.rs', import.meta.url), 'utf8');

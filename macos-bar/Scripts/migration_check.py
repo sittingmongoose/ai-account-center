@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Offline installer checks: temporary fake bundles and mocked macOS commands."""
 from __future__ import annotations
 
 from contextlib import redirect_stdout

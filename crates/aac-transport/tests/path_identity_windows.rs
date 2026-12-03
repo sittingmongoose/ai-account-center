@@ -61,8 +61,6 @@ fn regression_h1_local_artifact_never_searches_path() {
         },
     );
     std::env::set_current_dir(saved).unwrap();
-    // Before the guard in `AgentArtifact::load`, this manifest loaded and the launch then ran
-    // `fixture-agent.exe` — a file that was never verified. Measured on Windows 11.
     assert!(
         loaded.is_err(),
         "a Windows artifact spelling with no extension is ambiguous: the loader would append .exe"
@@ -71,8 +69,6 @@ fn regression_h1_local_artifact_never_searches_path() {
         !marker.exists(),
         "the loader appended .exe and ran a file that was never verified"
     );
-    // The spelling the catalog uses — a name with the `.exe` extension — still loads and still
-    // launches the file it verified.
     let named = verified.join("fixture-agent-named.exe");
     record_launch(&marker, &named);
     let bytes = std::fs::read(&named).unwrap();

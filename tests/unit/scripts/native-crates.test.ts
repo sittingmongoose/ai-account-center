@@ -2,10 +2,6 @@ import { expect, test } from 'bun:test';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-// TOOL-ISSUES `tools-native-crate-root`: `cargo test -p aac-usage` from the repository root resolves
-// the excluded native crate without its dev-dependencies and fails with eight `E0433 cannot find
-// module tempfile` whatever the change is. The rule is "run the checks inside the crate", and it
-// holds only while each native crate keeps its own lock file, toolchain and instructions.
 const root = join(import.meta.dir, '../../..');
 const native = join(root, 'native');
 const crates = readdirSync(native, { withFileTypes: true })

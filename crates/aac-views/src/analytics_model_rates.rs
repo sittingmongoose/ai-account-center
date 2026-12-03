@@ -75,8 +75,6 @@ fn strip_date(model: &str) -> String {
     let mut out = String::with_capacity(model.len());
     let mut i = 0;
     while i < bytes.len() {
-        // A date suffix is `-` and exactly eight digits followed by `-thinking` at the end or before a colon, or
-        // followed by the end or a colon.
         if bytes[i] == b'-'
             && i + 9 <= bytes.len()
             && bytes[i + 1..i + 9].iter().all(u8::is_ascii_digit)
@@ -123,7 +121,6 @@ fn strip_effort(model: &str) -> String {
         match stripped {
             Some(tail) => {
                 out.push_str(&rest[..index]);
-                // the suffix is dropped; the tail continues the id (`-thinking` may follow)
                 return format!("{out}{tail}");
             }
             None => {

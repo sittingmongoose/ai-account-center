@@ -1,5 +1,4 @@
 //! Parity and end-to-end integration tests for `aac-xtask perf`.
-// The fake-dashboard harness and its poll types serve the Linux-only process tests below.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 
 use aac_xtask::perf::budget::{
@@ -248,7 +247,7 @@ server.serve_forever()
 fn fixture_is_byte_identical_to_js_oracle_and_has_no_personal_details() {
     let tmp_a = tempfile::tempdir().expect("tempdir a");
     let tmp_b = tempfile::tempdir().expect("tempdir b");
-    let fixed_now = 1_795_608_000_000_i64; // 2026-11-25T12:00:00Z
+    let fixed_now = 1_795_608_000_000_i64;
     let opts = FixtureOptions {
         seed: 424_242,
         now: Some(fixed_now),
@@ -323,9 +322,6 @@ fn fixture_is_byte_identical_to_js_oracle_and_has_no_personal_details() {
         hashes.insert(rel.clone(), Json::String(aac_core::sha256_hex(&norm_a)));
     }
 
-    // The reviewed golden answers, recorded from the JS oracle before it was deleted. The fixture
-    // follows the live Scoreboard catalog (docs/agent-reports/catalog), so a catalog change
-    // regenerates this golden deliberately and the diff is reviewed; a silent drift fails here.
     let golden: Json = serde_json::from_str(include_str!("fixtures/memory-fixture-oracle.json"))
         .expect("fixture golden");
     assert_eq!(
@@ -587,7 +583,6 @@ fn rejects_misspelled_missing_non_finite_and_unknown_limit_keys() {
             .contains("unknown limit key")
     );
 
-    // CLI fails immediately on bad config before touching --fixture-dir
     let cli_res = Command::new(env!("CARGO_BIN_EXE_aac-xtask"))
         .args([
             "perf",
@@ -616,8 +611,6 @@ fn compares_unrounded_values_so_4_kib_over_fails_while_exact_passes() {
         committed["limits"]["peakRssMiB"].as_f64().unwrap_or(0.0)
             >= committed["limits"]["steadyRssMiB"].as_f64().unwrap_or(0.0)
     );
-    // The rounding rule is checked against fixed limits, so tightening the committed budget
-    // never changes what this test proves.
     let config = json!({
         "schemaVersion": 1,
         "limits": { "steadyRssMiB": 320, "peakRssMiB": 651, "childrenPeakRssMiB": 16 }
@@ -723,7 +716,6 @@ fn committed_memory_limits_stay_within_a_step_of_their_measured_runs() {
         }
     };
 
-    // Aggregate: each ceiling stays within the headroom of the highest recorded measurement.
     let mut records = vec![baseline];
     records.extend(stages.values().filter_map(|stage| stage.get("measured")));
     for (limit_key, field) in [
@@ -746,8 +738,6 @@ fn committed_memory_limits_stay_within_a_step_of_their_measured_runs() {
         );
     }
 
-    // Every committed limit tracks the run it was measured from (`the highest of 3 measure-only
-    // runs + about 10%`).
     checked(
         number(limits, "steadyRssMiB"),
         number(baseline, "steadyMedianRssMiB"),
@@ -781,8 +771,6 @@ fn committed_memory_limits_stay_within_a_step_of_their_measured_runs() {
                 &format!("limits.{limit_key} against stages.{name}.{field}"),
             );
         }
-        // The stage's own ceilings are the ones its runs are checked against; they track the
-        // stage's measurement the same way (`stage_thresholds`).
         if let Some(stage_limits) = stage.get("limits") {
             for (limit_key, field, extra) in [
                 ("steadyRssMiB", "steadyMedianRssMiB", 8.0),
@@ -801,8 +789,6 @@ fn committed_memory_limits_stay_within_a_step_of_their_measured_runs() {
         }
     }
 
-    // Widening the steady limit to 900 MiB cannot pass, and neither can a ceiling below the
-    // measurement (which would fail every run it is meant to guard).
     let steady = number(baseline, "steadyMedianRssMiB");
     assert!(
         tracks_measurement(900.0, steady, 8.0).is_err(),
@@ -1048,7 +1034,6 @@ fn detects_sigkilled_child_isolates_env_and_drops_node_artifact_check() {
         ])
     );
 
-    // check_built_artifacts requires native binary + built UI, NOT dist/native/aac-store.*.node
     let tmp = tempfile::tempdir().expect("tempdir");
     let bin = tmp.path().join("dist/native/ai-account-center");
     let ui = tmp.path().join("dist/ui/app/index.html");
@@ -1068,13 +1053,11 @@ fn detects_sigkilled_child_isolates_env_and_drops_node_artifact_check() {
     ignore = "memory-budget requires Linux /proc sampling and refuses first elsewhere"
 )]
 fn tool_batch_1126_guards_pss_interval_symlinks_sampling_note_and_http_decoders() {
-    // 1. RSS fallback marks PSS unavailable
     let fallback = parse_proc_status_rss("VmRSS: 78156 kB\nVmSwap: 0 kB\n");
     assert_eq!(fallback.rss_kib, 78_156);
     assert!(!fallback.pss_available);
     assert_eq!(fallback.pss_kib, None);
 
-    // 2. Per-metric PSS coverage
     let sample = MemorySample {
         t_sec: 130.0,
         server_rss_kib: 1000,
@@ -1119,7 +1102,6 @@ fn tool_batch_1126_guards_pss_interval_symlinks_sampling_note_and_http_decoders(
             .contains("PSS coverage")
     );
 
-    // 3. Sub-200ms sample interval rejected in both check and measure-only modes
     let plan = default_poll_plan();
     for (interval, check, should_ok) in [
         (0.05, true, false),
@@ -1139,7 +1121,6 @@ fn tool_batch_1126_guards_pss_interval_symlinks_sampling_note_and_http_decoders(
         }
     }
 
-    // 4. Symlink and FIFO rejection
     #[cfg(unix)]
     {
         let root = tempfile::tempdir().expect("tempdir");
@@ -1199,11 +1180,9 @@ fn tool_batch_1126_guards_pss_interval_symlinks_sampling_note_and_http_decoders(
         );
     }
 
-    // 5. Sampling note
     assert!(mem.sampling_note.contains("between samples"));
     assert!(mem.sampling_note.contains("missed"));
 
-    // 6. Content-Encoding decoders + chunked HTTP client
     use flate2::Compression;
     use flate2::write::{GzEncoder, ZlibEncoder};
     let raw = br#"{"hello":"world"}"#;
@@ -1223,7 +1202,6 @@ fn tool_batch_1126_guards_pss_interval_symlinks_sampling_note_and_http_decoders(
     );
     assert!(decode_content_encoding("zstd-unsupported", raw).is_err());
 
-    // Chunked + keep-alive HTTP client check
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
     let port = listener.local_addr().expect("addr").port();
     let srv = thread::spawn(move || {
@@ -1256,7 +1234,6 @@ fn tool_batch_1126_guards_pss_interval_symlinks_sampling_note_and_http_decoders(
 fn e2e_runner_truncated_startup_analytics_sigkill_flaky_and_healthy() {
     let tmp = tempfile::tempdir().expect("tempdir");
 
-    // 1. Truncated response during loopback sign-in fails
     let trunc_script =
         write_fake_dashboard_py(tmp.path(), "trunc.py", false, "/api/auth/setup", 0, "ok");
     let mut trunc_opts = RunOptions::default_for(&repo_root());
@@ -1278,7 +1255,6 @@ fn e2e_runner_truncated_startup_analytics_sigkill_flaky_and_healthy() {
         "got: {trunc_err}"
     );
 
-    // 2. Startup peak allocation included in peak RSS and excluded from steady RSS
     let startup_script = write_fake_dashboard_py(tmp.path(), "startup.py", false, "", 160, "ok");
     let tight_cfg = tmp.path().join("tight.json");
     fs::write(&tight_cfg, r#"{"schemaVersion":1,"limits":{"steadyRssMiB":128,"peakRssMiB":128,"childrenPeakRssMiB":16}}"#).expect("write");
@@ -1314,7 +1290,6 @@ fn e2e_runner_truncated_startup_analytics_sigkill_flaky_and_healthy() {
     assert_eq!(vio, vec!["peakRssMiB"]);
     assert!(!startup_summary.ok);
 
-    // 3. Analytics compressed reply verification
     let analytics_route = default_poll_plan()
         .into_iter()
         .find(|r| r.name == "analytics30d")
@@ -1344,7 +1319,6 @@ fn e2e_runner_truncated_startup_analytics_sigkill_flaky_and_healthy() {
         assert_eq!(row.failed, usize::from(!expected_ok));
     }
 
-    // 4. SIGKILLed child, flaky late poll, and healthy pass
     let generous_cfg = tmp.path().join("generous.json");
     fs::write(&generous_cfg, r#"{"schemaVersion":1,"limits":{"steadyRssMiB":2048,"peakRssMiB":2048,"childrenPeakRssMiB":512}}"#).expect("write");
     let fast_plan = vec![
@@ -1408,12 +1382,6 @@ fn e2e_runner_truncated_startup_analytics_sigkill_flaky_and_healthy() {
             .all(|m| m.contains("polls failed"))
     );
 
-    // The healthy pass is judged against the committed budget in `config/memory-budget.json`
-    // (95/335/16 MiB, calibrated on Nas1 on 2026-11-29), not the 2048 MiB stand-in the kill and
-    // flaky cases need: a stand-in that wide cannot fail for a twentyfold regression, which is the
-    // whole claim this pass makes. The python launcher holds roughly 25-30 MiB steady and about
-    // 40 MiB at peak, so the committed limits leave room for the runner while still bounding what
-    // the run may hold.
     let mut ok_opts = RunOptions::default_for(&repo_root());
     ok_opts.duration_sec = flaky_opts.duration_sec;
     ok_opts.steady_after_sec = flaky_opts.steady_after_sec;
@@ -1555,7 +1523,6 @@ fn realistic_stage_turns_collection_on_and_routes_every_outbound_request_to_the_
     assert_eq!(env["AAC_CURSOR_BILLING_ENABLED"], "1");
     assert!(!env.contains_key("AAC_AGENT_VERBS"));
     assert!(!env.contains_key("AAC_STATUS_DOORBELL"));
-    // The share backup would write outside the fixture: it stays off in every stage.
     assert_eq!(env["AAC_STORE_SHARE_BACKUP_DIR"], "off");
     for key in [
         "HTTP_PROXY",
@@ -1623,8 +1590,6 @@ fn stage_limits_come_from_the_top_level_or_stages_realistic() {
     );
     assert!(Stage::parse("live").is_err());
 
-    // The committed budget carries both stages, and the realistic stage bounds the whole
-    // process tree (dashboard plus helpers), not only the dashboard.
     let committed =
         load_threshold_config(&repo_root().join("config/memory-budget.json")).expect("cfg");
     let realistic = stage_thresholds(&committed, Stage::Realistic).expect("realistic");
@@ -1672,7 +1637,6 @@ fn upstream_serves_the_registry_and_refuses_and_lists_outbound_requests() {
 
     let summary = upstream.summary();
     assert_eq!(summary.models_dev_fetches, 1);
-    // Destinations only: the query string (which could carry a secret) is never kept.
     assert_eq!(
         summary.refused_outbound,
         vec![

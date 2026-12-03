@@ -1,4 +1,3 @@
-// An ordinary status poll must update a report without reopening its sheet or changing modal ownership.
 import { readFileSync } from 'node:fs';
 
 const ROOT = new URL('../../../leptos/', import.meta.url);
@@ -43,7 +42,6 @@ async function open(t, view, folded = false, bridge = false) {
   );
   await t.page.route(
     (u) => u.pathname === '/api/status/deliverable',
-    // Preserve real HTTP Range responses so seeking is a meaningful playback-state witness.
     (r) =>
       r.continue({
         url: new URL('/api/status/files/keyboard-controls.mp4', r.request().url()).href,
@@ -61,7 +59,6 @@ async function open(t, view, folded = false, bridge = false) {
   await t.page.waitForSelector('.c2-sheet-host');
 }
 
-/** Supply a synthetic served Details response to the same browser path the dashboard uses. */
 export async function openFixtureDetails(t, view) {
   await t.page.route(
     (url) => url.pathname === '/api/views/details' && url.searchParams.get('id') === view.id,
@@ -86,9 +83,6 @@ async function update(t, view, text) {
   const pin = view.pinned.updates[0];
   if (pin.reported) pin.reported.now = text;
   else pin.now = text;
-  // Wait for the real ten-second safety poll. No synthetic resize, reload, hint or product signal mutation.
-  // The poll comes every 10 s, so a 10 s default cap can miss one under load (TOOL-ISSUES 38);
-  // 25 s covers two poll periods. The condition is the real event, the cap only a hang guard.
   await t.page.waitForFunction(
     (text) => document.querySelector('.c2-sheet-host')?.textContent.includes(text),
     text,
@@ -150,7 +144,6 @@ export const tests = {
   },
   async 'duo polling: same pin keeps its sheet and reading position'(t) {
     const view = fixture();
-    // Concept A's sheet is denser than C2's: give the witness enough open work to scroll past 250 px on the folded Duo.
     const pin = view.pinned.updates[0];
     for (const item of pin.left ?? []) item.state ??= 'working';
     for (const item of pin.done ?? []) item.state ??= 'done';
@@ -169,9 +162,6 @@ export const tests = {
       JSON.stringify(before)
     );
     await remember(t);
-    // The row being read: the first open-work row whose top is inside the sheet. Reading position is that row's place
-    // on screen. In concept A's denser sheet Now sits above it, so a Now that grows a line moves scrollTop by that
-    // line while scroll anchoring keeps the row still; scrollTop alone would call that a jump.
     const readTop = () =>
       t.page.evaluate(() => {
         const sheet = document.querySelector('.c2-sheet-host .sheet');
@@ -338,7 +328,6 @@ for (const kind of ['details']) {
       })
     );
     await t.page.keyboard.press('Escape');
-    // Approval close is acknowledged by the controller's view, just as in the other isolated frame checks.
     const closed = await t.page
       .waitForSelector(selector, { state: 'detached', timeout: 1000 })
       .then(
@@ -382,5 +371,4 @@ tests['duo polling: removing a lower pin never refocuses over the viewer'] = asy
   );
 };
 
-// Shared synthetic polling setup for the reorder regression suite.
 export { fixture, open, update };

@@ -89,7 +89,6 @@ fn base64_shape(text: &str) -> bool {
         part.iter()
             .all(|b| b.is_ascii_alphanumeric() || *b == b'+' || *b == b'/')
     };
-    // The reference regex splits the padding tail off before the four-char groups.
     let (prefix, tail) = if bytes.ends_with(b"==") || bytes.ends_with(b"=") {
         let n = bytes.len();
         if n < 4 {
@@ -178,7 +177,6 @@ impl HelperAdapters<'_> {
             return Err(());
         }
         let response = js::parse(&data).ok_or(())?;
-        // The fixed helper emits canonical ASCII-only append receipts.
         if mode == "append" && data != stringify(&response).as_bytes() {
             return Err(());
         }
@@ -194,8 +192,6 @@ impl HelperAdapters<'_> {
 
     /// The append adapter: policy recheck, marker arm/rearm, progress, append, trusted finish.
     async fn append(&self, payload: AppendPayload<'_>) -> Result<Value, ()> {
-        // A changed or removed policy stops before this batch; it never claims an unconfirmed
-        // append.
         let current = load_policy(
             self.ccs_dir,
             self.profile_id,
@@ -222,8 +218,6 @@ impl HelperAdapters<'_> {
                 },
             };
             if let Err(reason) = result {
-                // No remote append was invoked. Existing/unknown markers hold Open; lack of
-                // private marker storage alone skips this optional copy.
                 if markers::open_held(self.ccs_dir, self.profile_id, self.platform) {
                     return Err(());
                 }
@@ -257,8 +251,6 @@ impl HelperAdapters<'_> {
             wire_records(payload.records)["records"].clone(),
         );
         let result = self.call(self.platform, "append", fields).await?;
-        // Only the fixed helper's successful terminal response proves its sole Node mutator
-        // finished. Lost/malformed responses retain the durable hold; no automatic retry.
         self.sequence
             .lock()
             .map_err(|_| ())?
@@ -508,8 +500,6 @@ async fn run_sync(
         &sync::CopyLimits::default(),
     )
     .await;
-    // After each copy that created records, retention runs once for this profile. It never
-    // fails the copy or Open; Settings can turn it off, and "Clean up now" runs it on demand.
     if result["createdCount"].as_u64().unwrap_or(0) > 0 && snapshot_cleanup_auto {
         match cleanup_history_snapshots(ccs_dir, profile, platform, helper).await {
             Ok((kept, deleted, skipped)) => {
@@ -543,7 +533,6 @@ async fn run_sync(
     if result["status"] == json!("partial") {
         tracing::info!(target: "aac_http", platform, "claude.history.copy_budget_reached");
     }
-    // The marker releases on every path (the core's finally).
     if let Ok(mut sequence) = adapters.sequence.lock()
         && let Some(marker) = sequence.marker.as_mut()
     {

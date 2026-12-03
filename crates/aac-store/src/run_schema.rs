@@ -1,10 +1,3 @@
-//! The `agent-reports/run@1` projection, ported from `src/web-server/status/run-schema.ts` and its
-//! helpers (`schema-helpers.ts`): the same fields, bounds and fixed refusal words, so a run the
-//! TypeScript reader accepts is accepted here with the same projection, and a refusal reads the
-//! same. Lengths count UTF-16 code units, as JavaScript's `length` does. The secret check is not
-//! here: the TypeScript `jsonFromBytes` is the one secret filter (owner decision 2026-11-09), and
-//! only text it accepted reaches this module.
-
 use serde_json::{Map, Value as Json, json};
 
 pub const RUN_SCHEMA: &str = "agent-reports/run@1";
@@ -23,7 +16,6 @@ pub const RUN_FLAG_KINDS: [&str; 7] = [
     "false-claim",
 ];
 
-/// A refusal in the reader's fixed words.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Invalid(pub String);
 
@@ -37,7 +29,6 @@ fn utf16_len(s: &str) -> usize {
     s.encode_utf16().count()
 }
 
-/// Control characters other than tab and newline, and bidirectional overrides.
 fn has_control(s: &str) -> bool {
     s.chars().any(|c| {
         let u = c as u32;
@@ -108,7 +99,6 @@ fn opt_slug(v: Option<&Json>, field: &str) -> R<Option<String>> {
 
 const SAFE: f64 = 9_007_199_254_740_991.0;
 
-/// A whole number from 0 to 2^53 - 1 (`Number.isSafeInteger` and not negative).
 fn count(v: Option<&Json>, field: &str) -> R<u64> {
     match v {
         Some(Json::Number(n)) => {
@@ -132,7 +122,6 @@ fn opt_count(v: Option<&Json>, field: &str) -> R<Option<u64>> {
     if absent(v) { Ok(None) } else { count(v, field).map(Some) }
 }
 
-/// A finite number, or null.
 fn num(v: Option<&Json>, field: &str) -> R<Option<Json>> {
     match v {
         None | Some(Json::Null) => Ok(None),
@@ -145,7 +134,6 @@ fn num_f64(n: &Json) -> f64 {
     n.as_f64().unwrap_or(0.0)
 }
 
-/// A time or an amount spent: known and at least 0, or null.
 fn amount(v: Option<&Json>, field: &str) -> R<Option<Json>> {
     let n = num(v, field)?;
     if let Some(value) = &n
@@ -180,7 +168,6 @@ fn digits(s: &str, at: usize, n: usize) -> Option<u32> {
     }
 }
 
-/// The reader's ISO rule plus `realTimestamp` (a real calendar moment, offset within +-14:00).
 pub fn real_iso(s: &str) -> bool {
     let b = s.as_bytes();
     if b.len() < 17 {
@@ -242,7 +229,6 @@ pub fn real_iso(s: &str) -> bool {
     (1..=last).contains(&day)
 }
 
-/// Epoch milliseconds of a time `real_iso` accepted.
 pub fn iso_ms(s: &str) -> Option<i64> {
     if !real_iso(s) {
         return None;
@@ -276,7 +262,6 @@ pub fn iso_ms(s: &str) -> Option<i64> {
     Some(((days * 24 + hour) * 60 + minute - offset_min) * 60_000 + second * 1000 + millis)
 }
 
-/// Days since 1970-01-01 of a proleptic Gregorian date (Howard Hinnant's algorithm).
 pub fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = if y >= 0 { y } else { y - 399 } / 400;
@@ -348,7 +333,6 @@ fn quota(v: Option<&Json>, field: &str) -> R<Json> {
     })
 }
 
-/// Whether `name` is a run file name the reader reads: printable ASCII, at most 200 characters.
 pub fn run_file_name_readable(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 200
@@ -357,7 +341,6 @@ pub fn run_file_name_readable(name: &str) -> bool {
         && !name.contains('\\')
 }
 
-/// `<machine>.<name>`: lowercase, at most 64 characters, a known machine, no `--`.
 pub fn is_writer_name(value: &str, machines: &[&str]) -> bool {
     let b = value.as_bytes();
     let Some(dot) = value.find('.') else { return false };
@@ -416,8 +399,6 @@ fn metric_name(name: &str) -> bool {
         && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
 }
 
-/// The run projection of a parsed document, or the reader's refusal. `writer` is the folder's
-/// writer name.
 pub fn project_run(doc: &Json, writer: &str) -> R<Json> {
     let Json::Object(doc) = doc else {
         return fail("document");
@@ -500,11 +481,9 @@ pub fn project_run(doc: &Json, writer: &str) -> R<Json> {
     })?;
     let review = opt_obj(doc.get("review"), "review", |r| {
         let findings = obj(r.get("findings"), "review.findings")?;
-        // It decides quality, so a missing one must not read as "not overturned".
         let Some(Json::Bool(overturned)) = r.get("overturned") else {
             return fail("review.overturned");
         };
-        // Only an explicit null is unknown: a missing count is refused, as the reader does.
         let finding = |key: &str| -> R<Json> {
             match findings.get(key) {
                 Some(Json::Null) => Ok(Json::Null),
@@ -593,8 +572,6 @@ pub fn project_run(doc: &Json, writer: &str) -> R<Json> {
     Ok(out)
 }
 
-/// Bytes of one run file to its projection (the size, NUL, UTF-8 and JSON rules of
-/// `jsonFromBytes`, without its secret check, which TypeScript already made).
 pub fn parse_run_text(text: &str, writer: &str) -> R<Json> {
     if text.len() > RUN_CAP_BYTES {
         return Err(Invalid(format!("larger than the {} KB cap", RUN_CAP_BYTES / 1024)));
@@ -609,9 +586,6 @@ pub fn parse_run_text(text: &str, writer: &str) -> R<Json> {
     project_run(&value, writer)
 }
 
-/// Project a run document already persisted in the store's ledger/payload tables.
-/// Keeps [`parse_run_text`] strict for fresh ingest while tolerating legacy release-1
-/// stored documents that carried explicit `"corrects": null` or `"void": null`.
 pub fn parse_stored_run_text(text: &str, writer: &str) -> R<Json> {
     match parse_run_text(text, writer) {
         Ok(projected) => Ok(projected),
@@ -761,7 +735,6 @@ mod tests {
         let machines = ["vm", "mac", "windows", "nas1", "alexis", "odroid", "1070ti"];
         assert!(is_writer_name("vm.t3-bdbeeaaa", &machines));
         assert!(is_writer_name("odroid.t3-6f470382", &machines));
-        // A machine id may start with a digit; the 1070ti's writers are valid.
         assert!(is_writer_name("1070ti.t3-bdbeeaaa", &machines));
         assert!(!is_writer_name("gtx1070ti.lead", &machines));
         assert!(is_writer_name("windows.opus-typed-decisions", &machines));

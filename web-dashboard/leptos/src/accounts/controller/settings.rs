@@ -1,8 +1,3 @@
-//! The Dashboard sign-in block and the Settings cards (`public/accounts-controller.mjs`): the session, the paired
-//! trays, the trusted local network, the session lifetime, the display time zone, the history cleanup, the extra
-//! usage-log locations, the password change and the two revocations. Every save sends only the field it changed
-//! (`patchPreferences`), and the page follows the answer without a reload.
-
 use super::super::checks;
 use super::super::refusals::Ctx;
 use super::super::routes;
@@ -13,10 +8,8 @@ use super::{
 };
 use serde_json::{Map, Value, json};
 
-/// The session lifetimes Settings offers, in days (`LIFETIME_DAYS`).
 pub const LIFETIME_DAYS: &[i64] = &[1, 7, 30, 90, 365];
 
-/// `1 day`, `7 days`, `1 year` (`LIFETIME_WORD`).
 pub fn lifetime_word(days: i64) -> String {
     match days {
         1 => "1 day".into(),
@@ -25,12 +18,9 @@ pub fn lifetime_word(days: i64) -> String {
     }
 }
 
-/// The fields a generic JSONL source's mapping may name, in the page's order (`LOG_SOURCE_MAPPING_KEYS`).
 pub const LOG_SOURCE_MAPPING_KEYS: &[&str] =
     &["timestamp", "model", "inputTokens", "outputTokens", "cost"];
 
-/// Why an extra usage-log location is not addable ('' when it is) (`logSourceProblem`). Mirrors the server's
-/// `isUsageLogSource`, so the form refuses what `PUT /api/accounts/preferences` would refuse.
 pub fn log_source_problem(
     tool: &str,
     host: &str,
@@ -64,7 +54,6 @@ pub fn log_source_problem(
     if location.is_empty() || location.len() > 1024 || location.contains('\0') {
         return format!("Enter the absolute path to {hint}.");
     }
-    // the Mac and the Linux boxes take an absolute path; a Windows box takes C:\ too
     let absolute = location.starts_with('/') || (host == "windows" && windows_absolute(location));
     if !absolute || location.contains("..") {
         return format!("Enter the absolute path to {hint}, with no \"..\".");
@@ -109,7 +98,6 @@ pub fn log_source_problem(
     String::new()
 }
 
-/// `C:\` or `C:/` (`/^[A-Za-z]:[\\/]/`).
 fn windows_absolute(path: &str) -> bool {
     let bytes = path.as_bytes();
     bytes.len() >= 3
@@ -118,7 +106,6 @@ fn windows_absolute(path: &str) -> bool {
         && (bytes[2] == b'\\' || bytes[2] == b'/')
 }
 
-/// The field mapping a submitted `logsource-add` value names (`"tool\nhost\npath\nmapping"`), or `Err(sentence)`.
 fn mapping_of(rest: &[String], tool: &str) -> Result<Option<Value>, String> {
     if rest.len() == 5 && tool == "jsonl" {
         let mut mapping = Map::new();
@@ -139,7 +126,6 @@ fn mapping_of(rest: &[String], tool: &str) -> Result<Option<Value>, String> {
     }
 }
 
-/// Two mappings say the same thing (`sameMapping`): each of the five fields, `undefined` equal to `null` absent.
 fn same_mapping(a: Option<&Value>, b: Option<&Value>) -> bool {
     let field = |value: Option<&Value>, key: &str| -> Option<String> {
         value
@@ -153,7 +139,6 @@ fn same_mapping(a: Option<&Value>, b: Option<&Value>) -> bool {
 }
 
 impl Controller {
-    // ------------------------------------------------------------------ the Dashboard sign-in block
     pub(super) fn on_section(
         &mut self,
         which: &str,
@@ -288,7 +273,6 @@ impl Controller {
         fx
     }
 
-    /// The frame's `networkChanged` came back (`networked`).
     pub(super) fn networked(&mut self) -> Vec<Effect> {
         Vec::new()
     }
@@ -346,8 +330,6 @@ impl Controller {
         fx
     }
 
-    // ------------------------------------------------------------------ the Settings saves
-    /// Save only the changed preference fields; the page follows the answer without a reload (`savePrefs`).
     fn save_prefs(&mut self, next: Value, note: &str) -> Vec<Effect> {
         self.prefs_set("busy", Value::String(note.to_string()));
         vec![
@@ -501,9 +483,6 @@ impl Controller {
         fx
     }
 
-    // ------------------------------------------------------------------ the usage-log locations
-    /// `"tool\nhost\npath\nmapping-json?"`; the Settings select sends the host's label, an id works too
-    /// (`addLogSource`).
     pub(super) fn add_log_source(&mut self, value: &str) -> Vec<Effect> {
         let data = self.prefs_get("data");
         let busy = self.prefs_get("busy");
@@ -600,7 +579,6 @@ impl Controller {
         self.save_prefs(json!({ "removeUsageLogSource": id }), "logsources")
     }
 
-    // ------------------------------------------------------------------ the password
     fn password_form(&self) -> Value {
         self.state.signin.get("pw").cloned().unwrap_or(Value::Null)
     }
@@ -720,7 +698,6 @@ impl Controller {
         fx
     }
 
-    /// The password form's 1.3 seconds are over (`Later { kind: "pw-reset" }`): blank, and read the block again.
     pub(super) fn password_reset(&mut self) -> Vec<Effect> {
         let nonce = self
             .password_form()
@@ -735,7 +712,6 @@ impl Controller {
         fx
     }
 
-    // ------------------------------------------------------------------ the paired trays
     pub(super) fn revoke_device(&mut self, id: &str) -> Vec<Effect> {
         let device = self
             .signin_get("devices")
@@ -827,15 +803,12 @@ impl Controller {
     }
 }
 
-/// `session/words.rs` `strength(password)` plus the confirm's match: the hint under the field.
 pub fn strength_view(password: &str, matches: bool) -> Value {
     let mut view = checks::strength(password);
     view["matches"] = Value::Bool(matches);
     view
 }
 
-/// The six characters a new log source's id takes (`Math.random().toString(36)`): the caller's clock and a counter,
-/// so a test's ids are deterministic and unique.
 fn random_suffix() -> String {
     use std::cell::Cell;
     thread_local! {

@@ -184,7 +184,6 @@ fn host() -> String {
     #[cfg(unix)]
     let name = {
         let mut buf = [0u8; 256];
-        // SAFETY: gethostname writes at most `buf.len()` bytes into the buffer it is given.
         #[allow(unsafe_code)]
         let ok = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0;
         let end = buf.iter().position(|b| *b == 0).unwrap_or(0);
@@ -347,8 +346,6 @@ fn put(args: &Value) -> Result<Value, Failure> {
         (Some(current), _) if !same(&current.summary, &wanted) => {
             Err(Failure::new(Cause::IdentityMismatch, IDENTITY))
         }
-        // A repeat of the same delivery (its answer was lost) is not a change; a stale repeat
-        // that would change the end (and rotate the backup) is.
         (Some(current), "absent")
             if current.summary.fingerprint == fingerprint
                 && current.summary.expires_at == record.summary.expires_at =>
@@ -432,8 +429,6 @@ fn copy(args: &Value) -> Result<Value, Failure> {
     if record.summary.fingerprint != fingerprint {
         return Err(Failure::new(Cause::ConfirmationInvalid, CHANGED));
     }
-    // The static kind and shape are checked again on the way out: a file edited by hand into a
-    // rotating shape never leaves this computer.
     credential::admit_secret(record.summary.kind, record.secret()).map_err(refusal)?;
     Ok(json!({
         "ok": true,
@@ -773,8 +768,6 @@ mod tests {
                 "{case}: {}",
                 String::from_utf8_lossy(&output.stderr)
             );
-            // libtest exits 0 when `--exact` matches nothing, so a renamed or moved case
-            // would leave this parent green while the child wrote no logins (TEST-AUDIT SP-5).
             assert!(
                 String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed"),
                 "{case} did not run exactly one test: {}",
@@ -831,7 +824,6 @@ mod tests {
                 REFUSED_ROTATING
             );
         }
-        // A refresh token pasted as a Claude token, or a whole sign-in file, is refused too.
         for secret in [
             "sk-ant-ort01-TESTONLY-refresh-0000",
             r#"{"refreshToken":"x"}"#,
@@ -839,7 +831,6 @@ mod tests {
             let error = run("login-put", &put_args(&home, secret, "absent")).unwrap_err();
             assert_eq!(error.detail.as_str(), REFUSED_ROTATING);
         }
-        // A Claude token is Claude's; an API key needs a provider whose keys AAC stores.
         let mut args = put_args(&home, "zai.TESTONLY.key0000", "absent");
         args["kind"] = json!("api-key");
         args["provider"] = json!("codex");
@@ -886,18 +877,14 @@ mod tests {
     fn compare_before_replace_and_identity_guard() {
         let home = home();
         run("login-put", &put_args(&home, TOKEN, "absent")).unwrap();
-        // Same delivery again (lost answer): fine. Another secret with `absent`: changed.
         run("login-put", &put_args(&home, TOKEN, "absent")).unwrap();
         let error = run("login-put", &put_args(&home, OTHER, "absent")).unwrap_err();
         assert_eq!(error.cause, Cause::ConfirmationInvalid);
-        // Replace with the confirmed fingerprint.
         let fp = credential::fingerprint(TOKEN);
         let answer = run("login-put", &put_args(&home, OTHER, &fp)).unwrap();
         assert_eq!(answer["written"], "replaced");
-        // The old fingerprint no longer matches.
         let error = run("login-put", &put_args(&home, TOKEN, &fp)).unwrap_err();
         assert_eq!(error.cause, Cause::ConfirmationInvalid);
-        // Another account under the same id is an identity mismatch, for every verb.
         let mut args = put_args(&home, TOKEN, &credential::fingerprint(OTHER));
         args["account"] = json!("claude:someone-else");
         assert_eq!(
@@ -917,7 +904,6 @@ mod tests {
             run("login-remove", &args).unwrap_err().cause,
             Cause::ConfirmationInvalid
         );
-        // Unknown keys are refused.
         let mut args = ident(&home);
         args["extra"] = json!("x");
         assert!(run("login-inventory", &args).is_err());

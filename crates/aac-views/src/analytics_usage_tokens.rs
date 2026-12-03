@@ -130,7 +130,6 @@ pub fn cache_view(
     } else {
         None
     };
-    // savings = cache-read tokens × (input rate − cache-read rate), per provider at its listed models' blended rates
     let mut seen: Vec<&str> = Vec::new();
     for row in &rows {
         if !seen.contains(&row.p.as_str()) {

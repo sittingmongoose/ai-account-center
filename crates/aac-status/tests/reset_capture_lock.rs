@@ -1,7 +1,3 @@
-//! Per-account capture lock (cl-reset-capture items 1-2): one ticketed capture per route
-//! account at a time across the capture step and its binding record. A second concurrent
-//! capture for the same account is honestly `already-running`; other accounts proceed in
-//! parallel; a crashed holder's kernel lease is released by the operating system.
 #![allow(clippy::unwrap_used)]
 use aac_status::reset::{Identity, Store};
 #[cfg(unix)]
@@ -33,7 +29,6 @@ fn claims_dir() -> (tempfile::TempDir, PathBuf) {
     (dir, db)
 }
 
-/// A capture whose step blocks until released, reporting entry on `entered`.
 fn blocking_capture(
     db: PathBuf,
     account: &'static str,
@@ -68,7 +63,6 @@ fn second_capture_for_the_same_account_is_already_running() {
         .map(|_| ())
         .unwrap_err();
     assert_eq!(refused, "already-running");
-    // The plain (identity-less) ticketed capture is refused the same way.
     let refused_plain = second.capture_read("claude:dual", || Ok(())).map(|_| ()).unwrap_err();
     assert_eq!(refused_plain, "already-running");
 
@@ -94,7 +88,6 @@ fn captures_for_different_accounts_run_in_parallel() {
         .recv_timeout(Duration::from_secs(15))
         .expect("first capture must enter its step");
 
-    // While claude:one is still inside its capture step, claude:two completes outright.
     let mut other = Store::open(&db).unwrap();
     let (_, ticket) = other
         .capture_identity_read("claude:two", || Ok(((), identity("account-b"))))
@@ -133,13 +126,10 @@ fn capture_lock_file_is_private_and_never_names_the_account() {
             & 0o777;
         assert_eq!(mode, 0o600);
     }
-    // The lock file itself never holds credentials or account text.
     let bytes = std::fs::read(dir.path().join(locks[0])).unwrap();
     assert!(bytes.is_empty(), "lock file stays empty");
 }
 
-/// Child-process holder for the crash test: with the env var set, park inside the capture
-/// step forever; the parent kills this process and must then be able to capture.
 #[test]
 #[ignore = "child entry point: the crash test spawns this binary"]
 fn capture_lock_child_holder() {
@@ -156,8 +146,6 @@ fn capture_lock_child_holder() {
     });
 }
 
-/// Kill the holder on every path, including a panic before the explicit kill: an
-/// orphaned holder keeps the account lease alive for the rest of the run.
 #[cfg(unix)]
 struct KillOnDrop(std::process::Child);
 #[cfg(unix)]
@@ -198,7 +186,6 @@ fn crashed_holder_releases_the_capture_lock() {
 
     child.0.kill().unwrap();
     child.0.wait().unwrap();
-    // The kernel released the dead holder's lease: the same capture now succeeds.
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         match store.capture_identity_read("claude:dual", || Ok(((), identity("account-a")))) {

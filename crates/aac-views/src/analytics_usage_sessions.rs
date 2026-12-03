@@ -123,7 +123,6 @@ pub fn sessions_view(
     let sessionless = all
         .iter()
         .any(|s| data.tools(&s.provider).iter().any(|t| t == "jsonl"));
-    // the sample covers the providers in the filter; without one, show every session
     let mut sample: Vec<(&Value, i64)> = Vec::new();
     for s in &data.session_sample {
         let provider = s.get("provider").and_then(Value::as_str).unwrap_or("");
@@ -300,7 +299,6 @@ pub fn sessions_view(
     }
     let recent: Vec<Value> = listed.iter().take(SESS_TOP).cloned().collect();
     let recent_more: Vec<Value> = listed.iter().skip(SESS_TOP).cloned().collect();
-    // the block's subtitle and note, as `usageView` composes them
     let window_text = analytics_view::day_pair(zone, data.win0, data.win1.min(now), now)
         .ok_or(js::Decline("locale"))?;
     let note = if sessionless {

@@ -173,7 +173,6 @@ pub async fn fetch_muse(
         },
     };
 
-    // 1. Capsule-first verified observation during shared cooldown (avoids minting an unused key).
     match muse::read_capsule(&root, false, env.now_secs) {
         Ok((cookies, team, bound_email, bound_plan)) => {
             if credential
@@ -264,7 +263,6 @@ pub async fn fetch_muse(
         }
     }
 
-    // 2. Native Muse key endpoint.
     let headers = vec![
         (
             "Authorization".to_owned(),
@@ -320,7 +318,6 @@ pub async fn fetch_muse(
         return;
     }
 
-    // 3. Omitted subs_usage fallback to authenticated Meta web quota capsule.
     let omitted_msg = "Muse confirmed this subscription but omitted its usage. Sync Muse in the Mac browser usage bridge to read the rolling and weekly limits.";
     result["status"] = json!("unavailable");
     result["message"] = json!(omitted_msg);

@@ -1,7 +1,3 @@
-//! A banked Codex credit can be used at any usage (owner, 2026-11-13). OpenAI chooses which limits it refills, so a
-//! claim is confirmed by the exact credit being spent on a fresh same-identity read; windows that fell are evidence.
-//! Offline only: synthetic snapshots, generated login material and a fake app-server. No real credentials, provider
-//! refresh or reset writes.
 #![cfg(unix)]
 mod support;
 use aac_status::reset::{Grant, Identity, Outcome, Snapshot, Store, Write};
@@ -28,9 +24,6 @@ fn wall() -> i64 {
         .as_millis() as i64
 }
 
-/// A saved profile whose fake app-server reports one credit and the 5-hour and weekly limits in `state.json`.
-/// `consume` answers `state.outcome`; a "reset" marks the credit redeemed and applies `state.refill`.
-/// `state.status`, when set, overrides the credit's status (for example `redeeming`).
 struct Fixture {
     _dir: tempfile::TempDir,
     home: PathBuf,
@@ -47,7 +40,6 @@ impl Fixture {
             json!({"email":"synthetic-principal","https://api.openai.com/auth":{"chatgpt_account_id":"synthetic-account"}})
                 .to_string(),
         );
-        // Generated protocol material only: not a stored credential fixture.
         std::fs::write(
             home.join("auth.json"),
             json!({"tokens":{"account_id":"synthetic-account","id_token":format!("e30.{claims}.fixture")}}).to_string(),
@@ -101,7 +93,6 @@ for line in sys.stdin:
     fn state(&self, state: Value) {
         std::fs::write(self.home.join("state.json"), state.to_string()).unwrap();
     }
-    /// The production capture boundary: saved login, ticket and app-server read.
     fn read(&self) -> Snapshot {
         let context = ReadContext {
             db_path: &self.db,
@@ -117,7 +108,6 @@ for line in sys.stdin:
         .unwrap();
         serde_json::from_value(v).unwrap()
     }
-    /// The real transport: it re-reads, rechecks identity and binding, then consumes the exact credit.
     fn send(&self, w: &Write) -> Value {
         let write = json!({"identity":w.identity,"sourceBinding":w.source_binding,"method":w.method,"body":w.body});
         codex_with_binary(
@@ -129,8 +119,6 @@ for line in sys.stdin:
         )
         .unwrap()
     }
-    /// The consume calls the fake app-server logged. A missing file is the child never writing one (no
-    /// consume yet); any other read error is a harness fault, not an empty log.
     fn sent(&self) -> Vec<Value> {
         let text = match std::fs::read_to_string(self.home.join("sent.jsonl")) {
             Ok(text) => text,
@@ -144,7 +132,6 @@ for line in sys.stdin:
     }
 }
 
-/// Inventory, prepare and begin on fresh reads. Returns the inventory, the reserved write and the read it began on.
 fn reserve(f: &Fixture, s: &mut Store, attempt: &str) -> (Value, Write, Snapshot) {
     let inv = s.inventory(ROUTE, &f.read(), wall(), &nonce(1)).unwrap();
     let key = inv["grants"][0]["grantKey"].as_str().unwrap().to_owned();
@@ -171,7 +158,6 @@ fn verification(s: &Store) -> Value {
 
 #[test]
 fn a_codex_credit_is_claimable_at_partial_zero_and_full_usage() {
-    // The owner's part-used accounts (weekly 60% / 5-hour 2%, and 18%), an idle one, and an exhausted one.
     for (five, week) in [(2.0, 60.0), (18.0, 18.0), (0.0, 0.0), (100.0, 20.0), (100.0, 100.0)] {
         let f = Fixture::new();
         f.state(json!({"five":five,"week":week,"fiveMins":300,"weekMins":10080,"spent":false,"outcome":"reset"}));
@@ -183,7 +169,6 @@ fn a_codex_credit_is_claimable_at_partial_zero_and_full_usage() {
         assert_eq!(g["claimable"], true, "{five}/{week}: {g}");
         assert_eq!(g["claimBlockedReason"], Value::Null);
         assert_eq!(g["resetsLeft"], 1);
-        // The confirmation is told what is used now, from the same read it is bound to.
         let key = g["grantKey"].as_str().unwrap();
         let prepared = s.prepare(ROUTE, key, &caller(), &f.read(), wall(), &nonce(2)).unwrap();
         assert_eq!(
@@ -195,8 +180,6 @@ fn a_codex_credit_is_claimable_at_partial_zero_and_full_usage() {
     }
 }
 
-/// The control for `sent()`: a consume call really does write the log, so "prepare sends nothing" is
-/// about the claim, not about a log the harness never writes.
 #[test]
 fn a_consume_call_is_logged_before_sent_can_be_trusted() {
     let f = Fixture::new();
@@ -215,7 +198,6 @@ fn codex_windows_are_named_by_their_length_or_keep_their_position() {
     for (five_mins, week_mins, names) in [
         (json!(300), json!(10080), ["five_hour", "seven_day"]),
         (Value::Null, Value::Null, ["primary", "secondary"]),
-        // Two windows of one length cannot share a name: the second keeps its position.
         (json!(10080), json!(10080), ["secondary", "seven_day"]),
         (json!(43200), json!(10080), ["primary", "seven_day"]),
     ] {
@@ -231,9 +213,7 @@ fn codex_windows_are_named_by_their_length_or_keep_their_position() {
 fn a_partial_usage_claim_is_confirmed_by_the_exact_credit_and_reports_only_windows_that_fell() {
     for (refill, fell) in [
         (json!({"week":0}), json!([{"id":"seven_day","usedPercent":0.0}])),
-        // OpenAI may refill nothing the next read shows yet; the credit leaving is still the proof.
         (json!({}), json!([])),
-        // Ordinary use can raise a limit at the same time; that never blocks the proof.
         (
             json!({"five":30,"week":0}),
             json!([{"id":"seven_day","usedPercent":0.0}]),
@@ -256,7 +236,6 @@ fn a_partial_usage_claim_is_confirmed_by_the_exact_credit_and_reports_only_windo
         assert_eq!(r["pending"], false);
         assert_eq!(r["windows"], fell, "{refill}");
         assert_eq!(f.sent(), [json!({"creditId":"credit_a","idempotencyKey":attempt})]);
-        // The audit keeps the before/after counts and windows as evidence, and no raw credit id.
         let v = verification(&s);
         assert_eq!(v["outcome"], "claimed");
         assert_eq!(
@@ -285,7 +264,6 @@ fn nothing_to_reset_at_partial_usage_spends_nothing_and_says_so() {
     assert_eq!(r["pending"], false);
     assert_eq!(r["providerSuccess"], false);
     assert_eq!(r["windows"], json!([]));
-    // Nothing is held: the same credit is listed, usable and claimable again.
     assert_eq!(s.pending(ROUTE, wall()).unwrap()["attemptKey"], Value::Null);
     let again = s.inventory(ROUTE, &f.read(), wall(), &nonce(4)).unwrap();
     assert_eq!(again["grants"][0]["claimable"], true);
@@ -309,7 +287,6 @@ fn an_unconfirmed_partial_usage_spend_keeps_its_lock_and_is_never_retried() {
     let attempt = nonce(3);
     let (_, write, began) = reserve(&f, &mut s, &attempt);
     let lagging = f.read();
-    // The answer was lost; the provider spent the credit, but this read lags and still lists it.
     f.send(&write);
     let r = s
         .read_finish(ROUTE, &attempt, Outcome::Ambiguous, Some(&lagging), wall(), None)
@@ -317,12 +294,9 @@ fn an_unconfirmed_partial_usage_spend_keeps_its_lock_and_is_never_retried() {
     assert_eq!(r["outcome"], "claimed-unconfirmed");
     assert_eq!(r["pending"], true);
     assert_eq!(r["windows"], json!([]));
-    // The unanswered-send lock holds every new spend on this account.
     let inv = s.inventory(ROUTE, &f.read(), wall(), &nonce(5)).unwrap();
     let key = inv["grants"][0]["grantKey"].as_str().unwrap().to_owned();
     assert_eq!(s.gate(ROUTE, &key, wall(), true), Err("check-again-required"));
-    // Check again only reads. These reads never confirm: one no newer than the claim (even showing the credit
-    // spent), one that lost the credit entirely, and one of another account.
     let mut stale = began.clone();
     stale.grants[0].left = 0;
     stale.grants[0].usable = false;
@@ -343,7 +317,6 @@ fn an_unconfirmed_partial_usage_spend_keeps_its_lock_and_is_never_retried() {
         "claimed-unconfirmed"
     );
     assert_eq!(f.sent().len(), 1, "check never sends");
-    // A fresh same-identity read that shows the exact credit spent settles it, without any new send.
     let r = s.check(ROUTE, &attempt, &f.read(), wall()).unwrap();
     assert_eq!(r["outcome"], "claimed");
     assert_eq!(
@@ -393,7 +366,6 @@ fn claude_keeps_its_scopes_and_its_window_proof() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let mut s = Store::open(&dir.path().join("claims.sqlite")).unwrap();
-        // Claude never gated on usage: a weekly grant at 50% was and is claimable, refilling only its own scope.
         let snap = claude(50.0);
         let inv = s.read_inventory("route", &snap, NOW, &nonce(1)).unwrap();
         let key = inv["grants"][0]["grantKey"].as_str().unwrap();
@@ -403,13 +375,10 @@ fn claude_keeps_its_scopes_and_its_window_proof() {
         assert_eq!(prepared["usage"], json!([{"id":"seven_day","usedPercent":50.0}]));
         let token = prepared["confirmationToken"].as_str().unwrap();
         let attempt = nonce(3);
-        // Usage moves while the dialog is open (50% -> 52% weekly, 10% -> 12% 5-hour); the claim is not refused.
         let mut fresh = claude(52.0);
         fresh.windows.insert("five_hour".into(), 12.0);
         fresh.read_ticket = Some(s.captured_ticket("route").unwrap());
         s.begin("route", key, &caller(), token, &fresh, NOW, &attempt).unwrap();
-        // Claude still needs its refilled window to fall below the sent reading: a spent grant alone stays
-        // unconfirmed.
         let mut after = fresh.clone();
         after.observed_at_ms += 1;
         after.grants[0].left = 1;
@@ -425,7 +394,6 @@ fn claude_keeps_its_scopes_and_its_window_proof() {
     }
 }
 
-/// Two Codex credits at weekly 60% / 5-hour 2%, as the source names them.
 fn codex(five: f64, week: f64) -> Snapshot {
     let credit = |id: &str| Grant {
         id: Some(id.into()),
@@ -478,7 +446,6 @@ fn usage_moving_while_the_dialog_is_open_never_refuses_but_spend_safety_still_do
         );
         let prepared = s.prepare("route", b, &caller(), &shown, NOW, &nonce(2)).unwrap();
         let token = prepared["confirmationToken"].as_str().unwrap();
-        // Every case also has usage moving: it must never be what decides.
         let mut fresh = codex(5.0, 62.0);
         let mut key = b;
         let mut now = NOW;
@@ -524,7 +491,6 @@ fn usage_moving_while_the_dialog_is_open_never_refuses_but_spend_safety_still_do
             None => {
                 let write = begun.unwrap();
                 assert_eq!(write.body["creditId"], "credit_b");
-                // The result says what usage the claim was sent at, not what the dialog showed.
                 let r = s
                     .read_finish("route", &attempt, Outcome::Nothing, Some(&fresh), NOW + 1, None)
                     .unwrap();
@@ -535,7 +501,6 @@ fn usage_moving_while_the_dialog_is_open_never_refuses_but_spend_safety_still_do
                 );
             }
         }
-        // Either way the confirmation was one-shot: it cannot be used again.
         assert_eq!(
             s.begin("route", b, &caller(), token, &fresh, now, &nonce(4))
                 .unwrap_err(),
@@ -548,7 +513,6 @@ fn usage_moving_while_the_dialog_is_open_never_refuses_but_spend_safety_still_do
 #[test]
 fn a_redeeming_credit_stays_unconfirmed_and_locked_until_a_read_says_redeemed() {
     let f = Fixture::new();
-    // The consume answer is lost; OpenAI is still redeeming the credit when AAC reads again.
     f.state(
         json!({"five":2,"week":60,"fiveMins":300,"weekMins":10080,"spent":false,"outcome":"reset",
         "refill":{"status":"redeeming"}}),
@@ -569,7 +533,6 @@ fn a_redeeming_credit_stays_unconfirmed_and_locked_until_a_read_says_redeemed() 
     assert_eq!(r["outcome"], "claimed-unconfirmed");
     assert_eq!(r["verification"], "unconfirmed");
     assert_eq!(r["pending"], true);
-    // Locked, and the redeeming credit itself can't be used or sent; its reason names what OpenAI is doing.
     let inv = s.inventory(ROUTE, &f.read(), wall(), &nonce(5)).unwrap();
     assert_eq!(inv["pendingAttempt"], attempt);
     assert_eq!(inv["grants"][0]["resetsLeft"], 1);
@@ -577,14 +540,12 @@ fn a_redeeming_credit_stays_unconfirmed_and_locked_until_a_read_says_redeemed() 
     assert_eq!(inv["grants"][0]["claimBlockedReason"], "redeeming");
     let key = inv["grants"][0]["grantKey"].as_str().unwrap().to_owned();
     assert_eq!(s.gate(ROUTE, &key, wall(), true), Err("check-again-required"));
-    // Check again while it is still redeeming: still unconfirmed, still locked, nothing sent.
     let r = s.check(ROUTE, &attempt, &f.read(), wall()).unwrap();
     assert_eq!(
         (r["outcome"].clone(), r["pending"].clone()),
         (json!("claimed-unconfirmed"), json!(true))
     );
     assert_eq!(f.sent().len(), 1, "check never sends");
-    // A later read that says redeemed confirms it.
     f.state(json!({"five":2,"week":0,"fiveMins":300,"weekMins":10080,"spent":true,"outcome":"reset"}));
     let r = s.check(ROUTE, &attempt, &f.read(), wall()).unwrap();
     assert_eq!(r["outcome"], "claimed");
@@ -607,14 +568,12 @@ fn a_redeeming_credit_confirms_only_when_openai_answered_this_attempt() {
         let (_, write, began) = reserve(&f, &mut s, &attempt);
         assert_eq!(f.send(&write)["outcome"], "reset");
         if answered_now {
-            // OpenAI answered `reset` and the read shows the credit redeeming: today's handling, confirmed.
             let r = s
                 .finish(ROUTE, &attempt, Outcome::Reset, Some(&f.read()), wall(), None)
                 .unwrap();
             assert_eq!(r["outcome"], "claimed");
             assert_eq!(r["providerSuccess"], true);
         } else {
-            // OpenAI answered `reset`, but the read lagged (still available): unconfirmed with provider success.
             let lagging = began.clone();
             let r = s
                 .read_finish(ROUTE, &attempt, Outcome::Reset, Some(&lagging), wall(), None)
@@ -623,7 +582,6 @@ fn a_redeeming_credit_confirms_only_when_openai_answered_this_attempt() {
                 (r["outcome"].clone(), r["providerSuccess"].clone()),
                 (json!("claimed-unconfirmed"), json!(true))
             );
-            // Check again later sees it redeeming: the earlier `reset` answer for this attempt counts.
             let r = s.check(ROUTE, &attempt, &f.read(), wall()).unwrap();
             assert_eq!(r["outcome"], "claimed");
         }
@@ -638,7 +596,6 @@ fn a_redeeming_credit_names_its_own_state_and_stays_unclaimable() {
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let mut s = Store::open(&dir.path().join("claims.sqlite")).unwrap();
     let mut snap = codex(2.0, 60.0);
-    // OpenAI is redeeming the second credit now: it keeps its count, but it is neither ready nor saved.
     snap.grants[1].usable = false;
     let inv = s.read_inventory("route", &snap, NOW, &nonce(70)).unwrap();
     assert_eq!(inv["grants"][0]["claimable"], true, "the untouched credit stays usable");
@@ -646,16 +603,12 @@ fn a_redeeming_credit_names_its_own_state_and_stays_unclaimable() {
     assert_eq!(inv["grants"][1]["claimable"], false);
     assert_eq!(inv["grants"][1]["claimBlockedReason"], "redeeming");
     let key = inv["grants"][1]["grantKey"].as_str().unwrap();
-    // Prepare refuses with the same reason the page words as "OpenAI is using this reset now."
     assert_eq!(
         s.prepare("route", key, &caller(), &snap, NOW, &nonce(71)).unwrap_err(),
         "redeeming"
     );
 }
 
-/// Lost answer -> redeeming -> credit available again: no in-product exit.
-/// Guards the documented recovery limit from a future automatic release. U1's lock wording is
-/// "A reset request has no confirmed answer yet. The reset may have been used; check again."
 #[test]
 fn a_lost_answer_then_redeeming_then_available_keeps_the_u1_lock() {
     const U1: &str = "A reset request has no confirmed answer yet. The reset may have been used; check again.";
@@ -681,7 +634,6 @@ fn a_lost_answer_then_redeeming_then_available_keeps_the_u1_lock() {
     assert_eq!(r["pending"], true, "{U1}");
     assert_eq!(r["providerSuccess"], false, "a lost answer is not provider success");
 
-    // Check again while it is still redeeming: still unconfirmed, still locked, nothing sent.
     let r = s.check(ROUTE, &attempt, &f.read(), wall()).unwrap();
     assert_eq!(
         (r["outcome"].clone(), r["pending"].clone()),
@@ -689,7 +641,6 @@ fn a_lost_answer_then_redeeming_then_available_keeps_the_u1_lock() {
         "{U1}"
     );
 
-    // Later read: the same credit looks available again. That is not proof this attempt was unused.
     f.state(json!({"five":2,"week":60,"fiveMins":300,"weekMins":10080,"spent":false,"outcome":"reset"}));
     let available = f.read();
     assert_eq!(
@@ -702,7 +653,6 @@ fn a_lost_answer_then_redeeming_then_available_keeps_the_u1_lock() {
     assert_eq!(r["pending"], true, "{U1}: pending stays; no automatic release");
     assert_eq!(r["providerSuccess"], false);
 
-    // Repeated Check again, including a later inventory read, still cannot release.
     let r = s.check(ROUTE, &attempt, &f.read(), wall()).unwrap();
     assert_eq!(
         (r["outcome"].clone(), r["pending"].clone()),

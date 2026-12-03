@@ -257,7 +257,6 @@ pub fn parse(bytes: &[u8]) -> Option<Table> {
         }
         kinds.push((offset, isdst));
     }
-    // The footer starts after the last block's leaps, standards and UT/local indicators.
     let body_end = types + header.typecnt * 6 + header.charcnt;
     let tail_end = body_end + header.leapcnt * (time_size + 4) + header.isstdcnt + header.isutcnt;
     let footer = if matches!(version, b'2' | b'3' | b'4') {
@@ -485,7 +484,6 @@ impl Table {
         let Some((dst_seconds, start_rule, start_time, end_rule, end_time)) = footer.dst else {
             return Some(footer.std_seconds);
         };
-        // The rule's own year: a DST season never crosses two year boundaries.
         let year = civil::civil_from_days(ms.div_euclid(DAY_MS)).0;
         let mut latest: Option<(i64, i64)> = None;
         for candidate in (year - 1)..=(year + 1) {
@@ -614,12 +612,10 @@ mod tests {
             rows,
             vec![[5 * day, -300], [10 * day, -240], [20 * day, -300]]
         );
-        // A window entirely after the last transition uses the footer.
         assert_eq!(
             table.segments(21 * day, 25 * day).expect("one"),
             vec![[21 * day, -300]]
         );
-        // The same offset twice is not a change.
         let flat = parse(&tzif(&[10 * day], &[0], &[-18_000], "EST5")).expect("tzif");
         assert_eq!(
             flat.segments(5 * day, 25 * day).expect("flat"),
@@ -630,7 +626,6 @@ mod tests {
     #[test]
     fn the_posix_footer_rules_each_year() {
         let table = parse(&tzif(&[0], &[0], &[-18_000], "EST5EDT,M3.2.0,M11.1.0")).expect("tzif");
-        // 2026: DST starts Sunday March 8 at 02:00 EST and ends Sunday November 1 at 02:00 EDT.
         let year = 2026;
         let start = rule_instant(
             year,
@@ -732,8 +727,7 @@ mod tests {
     #[test]
     fn the_host_zone_is_read_for_a_real_window() {
         const CHILD: &str = "AAC_ZONE_FIXTURE_CHILD";
-        let now = 1_795_046_400_000i64; // 2026-11-19T00:00:00Z
-        // Real New York shape: EDT (-240) until the November change, EST (-300) after it.
+        let now = 1_795_046_400_000i64;
         let bytes = tzif(
             &[now - 18 * DAY_MS],
             &[1],
@@ -763,7 +757,6 @@ mod tests {
         }
         let rows =
             segments("America/New_York", now - 31 * DAY_MS, now + DAY_MS).expect("fixture zone");
-        // The window starts in EDT (Oct 19) and ends in EST: one change, on November 1.
         assert_eq!(rows[0][1], -240);
         assert_eq!(rows.last().map(|row| row[1]), Some(-300));
         assert!(

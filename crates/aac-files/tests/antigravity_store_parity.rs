@@ -2,7 +2,6 @@
 //! Antigravity Python workers (`auth_platforms.py`, `native_credential_worker.py`,
 //! `desktop_usage.py:antigravity_oauth_client`, `runtime_health.py`) plus `masked_credential_state`.
 #![allow(clippy::unwrap_used)]
-// Most parity cases need the Ubuntu credential store; the Mac and Windows run the rest.
 #![cfg_attr(not(target_os = "linux"), allow(unused_imports, dead_code))]
 
 use aac_files::antigravity_store::{
@@ -80,7 +79,6 @@ fn parse_credential_validates_schema_and_redacts_debug() {
     assert!(!dbg.contains("tok-access-secret"));
     assert!(!dbg.contains("tok-refresh-secret"));
 
-    // Reject unknown field, bad token_type, control char in token, naive expiry
     assert!(
         parse_credential(
             json!({"auth_method":"consumer","extra":1,"token":{"access_token":"a","refresh_token":"r","token_type":"Bearer","expiry":"2026-11-26T22:00:00Z"}})
@@ -105,7 +103,7 @@ fn parse_credential_validates_schema_and_redacts_debug() {
 fn verify_identity_and_refresh_in_memory_match_python_semantics() {
     let raw = sample_cred("acc-1", "ref-1", "2026-11-26T22:00:00Z");
     let cred = PrivateCredential::new(raw).unwrap();
-    let now_ms = 1_795_728_000_000i64; // 2026-11-26T21:20:00.000Z
+    let now_ms = 1_795_728_000_000i64;
     let id = verify_identity(
         &cred,
         |tok| {
@@ -125,7 +123,6 @@ fn verify_identity_and_refresh_in_memory_match_python_semantics() {
         sha256_hex(br#"["antigravity","user@example.com","1234567890"]"#)
     );
 
-    // Unverified email -> IdentityMismatch
     let err = verify_identity(
         &cred,
         |_| Ok(json!({"email":"user@example.com","id":"123","verified_email":false})),
@@ -134,11 +131,9 @@ fn verify_identity_and_refresh_in_memory_match_python_semantics() {
     .unwrap_err();
     assert_eq!(err.kind, AuthErrorKind::IdentityMismatch);
 
-    // 401/403 -> NeedsSignIn
     let err = verify_identity(&cred, |_| Err(ProviderCallError::NeedsSignIn), now_ms).unwrap_err();
     assert_eq!(err.kind, AuthErrorKind::NeedsSignIn);
 
-    // Refresh in memory keeps refresh_token unless rotated and updates expiry
     let renewed = refresh_in_memory(
         &cred,
         |rt| {
@@ -173,14 +168,12 @@ fn secure_file_store_install_rollback_and_race_preservation() {
         raw_b.as_slice()
     );
 
-    // Rollback restores A
     store.rollback(&receipt).unwrap();
     assert_eq!(
         store.read_current().unwrap().credential.raw(),
         raw_a.as_slice()
     );
 
-    // Foreign replacement mid-install is preserved, never deleted
     let snap_a = store.read_current().unwrap();
     let target_file = dir
         .path()
@@ -199,7 +192,6 @@ fn secure_file_store_install_rollback_and_race_preservation() {
         raw_c.as_slice()
     );
 
-    // Hard-linked or loose mode file is refused
     set_mode(&target_file, 0o644);
     assert!(store.read_current().is_err());
 }
@@ -213,7 +205,6 @@ fn ubuntu_file_store_rolls_back_when_secret_service_appears_mid_install() {
 
     let step = AtomicUsize::new(0);
     let store = UbuntuFileStore::with_probe(dir.path(), || {
-        // read_current calls probe twice (0, 1); install calls probe before (2) and after (3).
         let n = step.fetch_add(1, Ordering::SeqCst);
         if n < 3 {
             UbuntuBackendProbe {
@@ -260,7 +251,6 @@ fn native_credential_worker_protocol_round_trip() {
     let store = UbuntuFileStore::with_probe(dir.path(), ok_probe);
     let now_ms = 1_795_728_000_000i64;
 
-    // read
     let read = execute_native_packet(
         &json!({"operation": "read"}),
         &store,
@@ -277,7 +267,6 @@ fn native_credential_worker_protocol_round_trip() {
         raw_a
     );
 
-    // bind-current
     let bound = execute_native_packet(
         &json!({"operation": "bind-current"}),
         &store,
@@ -290,7 +279,6 @@ fn native_credential_worker_protocol_round_trip() {
     assert_eq!(bound["credentialCurrent"], true);
     assert_eq!(bound["nativeSnapshotIdentity"].as_array().unwrap().len(), 4);
 
-    // install + rollback via byte packet interface (including duplicate key rejection)
     assert!(
         execute_native_bytes(
             br#"{"operation":"read","operation":"read"}"#,
@@ -337,7 +325,6 @@ fn oauth_client_metadata_enforces_strict_int_schema_and_mode() {
     set_mode(&folder, 0o700);
     let file = folder.join("antigravity-oauth-client.json");
 
-    // Valid schemaVersion: 1
     let valid = r#"{"schemaVersion":1,"clientId":"12345-abc.apps.googleusercontent.com","clientSecret":"GOCSPX-abc_123"}"#;
     fs::write(&file, valid).unwrap();
     set_mode(&file, 0o600);
@@ -346,7 +333,6 @@ fn oauth_client_metadata_enforces_strict_int_schema_and_mode() {
     assert_eq!(client.client_secret, "GOCSPX-abc_123");
     assert!(!format!("{client:?}").contains("GOCSPX-abc_123"));
 
-    // Float schemaVersion: 1.0 must be rejected (production_oauth_metadata_test.py)
     fs::write(
         &file,
         r#"{"schemaVersion":1.0,"clientId":"12345-abc.apps.googleusercontent.com","clientSecret":"GOCSPX-abc_123"}"#,
@@ -355,7 +341,6 @@ fn oauth_client_metadata_enforces_strict_int_schema_and_mode() {
     set_mode(&file, 0o600);
     assert!(read_antigravity_oauth_client(dir.path()).is_err());
 
-    // Duplicate key rejected
     fs::write(
         &file,
         r#"{"schemaVersion":1,"schemaVersion":1,"clientId":"12345-abc.apps.googleusercontent.com","clientSecret":"GOCSPX-abc_123"}"#,
@@ -364,7 +349,6 @@ fn oauth_client_metadata_enforces_strict_int_schema_and_mode() {
     set_mode(&file, 0o600);
     assert!(read_antigravity_oauth_client(dir.path()).is_err());
 
-    // Loose permissions rejected
     fs::write(&file, valid).unwrap();
     set_mode(&file, 0o644);
     assert!(read_antigravity_oauth_client(dir.path()).is_err());
@@ -396,7 +380,6 @@ fn masked_credential_state_and_read_match_driver_and_sandbox() {
     );
     assert_eq!(read_masked_credential(&path).unwrap(), raw);
 
-    // 0644 -> Unsafe (and read_masked_credential refuses)
     set_mode(&path, 0o644);
     assert_eq!(
         masked_credential_state(&path),
@@ -456,7 +439,6 @@ fn probe_ubuntu_backend_speaks_dbus_wire_protocol_over_unix_socket() {
     let listener = UnixListener::bind(&sock).unwrap();
     listener.set_nonblocking(true).unwrap();
 
-    // Minimal D-Bus server answering SASL EXTERNAL + Hello + NameHasOwner=false.
     let server = std::thread::spawn(move || {
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         let mut stream = loop {
@@ -477,7 +459,6 @@ fn probe_ubuntu_backend_speaks_dbus_wire_protocol_over_unix_socket() {
             .unwrap();
         let mut buf = [0u8; 4096];
         let mut seen = Vec::new();
-        // Wait for AUTH EXTERNAL ... \r\n
         while !seen.windows(2).any(|w| w == b"\r\n") {
             let n = stream.read(&mut buf).unwrap();
             if n == 0 {
@@ -488,7 +469,6 @@ fn probe_ubuntu_backend_speaks_dbus_wire_protocol_over_unix_socket() {
         stream
             .write_all(b"OK 0123456789abcdef0123456789abcdef\r\n")
             .unwrap();
-        // Wait for BEGIN\r\n
         seen.clear();
         while !seen.windows(2).any(|w| w == b"\r\n") {
             let n = stream.read(&mut buf).unwrap();
@@ -497,7 +477,6 @@ fn probe_ubuntu_backend_speaks_dbus_wire_protocol_over_unix_socket() {
             }
             seen.extend_from_slice(&buf[..n]);
         }
-        // Read two D-Bus messages (Hello serial=1, NameHasOwner serial=2) and reply.
         let mut leftover = seen.split_off(seen.windows(2).position(|w| w == b"\r\n").unwrap() + 2);
         let read_msg = |stream: &mut std::os::unix::net::UnixStream, buf: &mut Vec<u8>| -> u32 {
             while buf.len() < 16 {
@@ -519,10 +498,8 @@ fn probe_ubuntu_backend_speaks_dbus_wire_protocol_over_unix_socket() {
             serial
         };
         let build_reply = |reply_serial: u32, sig: &str, body: &[u8]| -> Vec<u8> {
-            // REPLY_SERIAL (code 5), sig "u"
             let mut fields = vec![5u8, 1, b'u', 0];
             fields.extend_from_slice(&reply_serial.to_le_bytes());
-            // SIGNATURE (code 8), sig "g"
             while fields.len() % 8 != 0 {
                 fields.push(0);
             }
@@ -553,7 +530,7 @@ fn probe_ubuntu_backend_speaks_dbus_wire_protocol_over_unix_socket() {
             .unwrap();
 
         let s2 = read_msg(&mut stream, &mut leftover);
-        let has_owner_body = 0u32.to_le_bytes(); // false
+        let has_owner_body = 0u32.to_le_bytes();
         stream
             .write_all(&build_reply(s2, "b", &has_owner_body))
             .unwrap();

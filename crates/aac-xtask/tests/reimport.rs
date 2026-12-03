@@ -9,7 +9,7 @@ use std::path::Path;
 
 const H: u64 = 3_600_000;
 const D: u64 = 86_400_000;
-const T0: u64 = 1_754_006_400_000; // 2025-08-01T00:00:00Z
+const T0: u64 = 1_754_006_400_000;
 const SESSION_A: &str = "0123456789abcdef";
 
 fn iso(ms: u64) -> String {
@@ -203,7 +203,6 @@ fn reimport_hours_backfills_messages_and_reports_hour_diffs() {
     );
     assert_eq!(stored_bytes(&store).0, cells_before);
 
-    // Rerunning is a byte-identical no-op.
     let db_after = std::fs::read(&db).expect("read db");
     let rerun = run_cli(&args(&ccs, &store, &answer, hour, false));
     assert!(
@@ -279,7 +278,6 @@ fn reimport_hours_same_key_conflict_keeps_stored_record_and_reports_conflict() {
         format!("{} {}", &text[..10], &text[11..13])
     };
 
-    // 1. Conflict-only answer: same key "aaaaaaaaaaaaaaaa", different outputTokens (99 vs 10).
     let conflict_only = json!({
         "version": 2, "truncated": false, "reader": {"name": "aac-usage-scan"},
         "kinds": {"codex": {"state": "ok", "fingerprints": {}}},
@@ -307,7 +305,6 @@ fn reimport_hours_same_key_conflict_keeps_stored_record_and_reports_conflict() {
     }
     assert_eq!(stored_bytes(&store), before);
 
-    // 2. Conflict + one new key: stored conflicting key stays at outputTokens=10, new key added.
     let mixed = json!({
         "version": 2, "truncated": false, "reader": {"name": "aac-usage-scan"},
         "kinds": {"codex": {"state": "ok", "fingerprints": {}}},
@@ -448,7 +445,6 @@ fn reimport_dry_run_keeps_the_live_store_files_unchanged() {
     );
     owner.close().expect("close");
 
-    // Fails closed on pending restore without touching files.
     let intent = store.join("restore.intent.json");
     std::fs::write(&intent, "{}").expect("write restore intent");
     let pending = run_cli(&args(&ccs, &store, &answer, hour, true));
@@ -463,7 +459,6 @@ fn reimport_dry_run_keeps_the_live_store_files_unchanged() {
     );
     std::fs::remove_file(&intent).expect("remove restore intent");
 
-    // Fails closed when log/ exists but aac.redb is missing, creating no aac.redb.
     std::fs::remove_file(store.join("aac.redb")).expect("remove redb");
     let missing_db = run_cli(&args(&ccs, &store, &answer, hour, true));
     assert!(
@@ -800,7 +795,6 @@ fn reimport_deleted_claude_subagent_leaves_hour_unchanged_and_byte_identical() {
     let db = store.join("aac.redb");
     let db_before = std::fs::read(&db).expect("read db");
 
-    // Delete the subagent log; parent sharing the same sessionId survives.
     std::fs::remove_file(&subagent).expect("remove subagent");
 
     for dry in [true, false] {
@@ -863,7 +857,6 @@ fn reimport_incremental_answer_with_msg_through_only_grows_messages() {
     assert_eq!(totals_for(&store, "ubuntu", "codex", hour), (1, 350, 2));
     let cells_before = stored_bytes(&store).0;
 
-    // Append a 3rd event in the same hour and run an incremental scan carrying Pass 1's fingerprints.
     std::fs::write(
         &rollout,
         codex_rollout_lines(
@@ -926,7 +919,6 @@ fn reimport_incremental_answer_with_msg_through_only_grows_messages() {
     );
     assert_eq!(stored_bytes(&store).0, cells_before);
 
-    // Rerunning with the same answer adds nothing and leaves aac.redb byte-identical.
     let db_after_first = std::fs::read(&db).expect("read db");
     let rerun = run_cli(&args(&ccs, &store, &pass2_path, hour, false));
     assert!(
@@ -941,7 +933,6 @@ fn reimport_incremental_answer_with_msg_through_only_grows_messages() {
 fn reimport_mid_line_truncated_codex_and_claude_jsonl_leaves_store_byte_identical() {
     let hour = aac_store::contract::parse_iso("2025-09-09T23:00:00Z").expect("hour");
 
-    // 1. Plain Codex .jsonl truncated mid-line on its final usage record.
     {
         let tmp = tempfile::tempdir().expect("tempdir");
         let ccs = tmp.path().join("ccs");
@@ -1000,7 +991,6 @@ fn reimport_mid_line_truncated_codex_and_claude_jsonl_leaves_store_byte_identica
         assert_eq!(stored_bytes(&store), before);
     }
 
-    // 2. Plain Claude .jsonl truncated mid-line on its final usage record.
     {
         let tmp = tempfile::tempdir().expect("tempdir");
         let ccs = tmp.path().join("ccs");

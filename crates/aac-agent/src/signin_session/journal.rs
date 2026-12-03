@@ -51,8 +51,6 @@ impl Entry {
     }
 }
 
-// Preserve the DTO shape for recovery callers. The live event stream and front door
-// keep the complete verification and result separately in memory.
 fn recovery_job(job: &Value) -> Value {
     let result = job["result"]["accountId"].as_str().map(
         |account_id| json!({"accountId": account_id, "email": Value::Null, "plan": Value::Null}),
@@ -90,7 +88,6 @@ impl Journal {
     }
 
     fn store(&self, name: &str) -> Result<aac_files::OwnedStore, Failure> {
-        // The row's wildcard name is the whole file name, extension included.
         aac_files::registry::claim_as_agent(
             "signin-jobs",
             &self.root,
@@ -140,9 +137,6 @@ impl Journal {
         let store = self.store(job_id).ok()?;
         let bytes = store.read().ok()?;
         let mut entry: Entry = serde_json::from_slice(&bytes).ok()?;
-        // Entries written before the recovery projection kept the live device code and the
-        // result email. Rewrite one as soon as it is read, rather than leaving the old bytes
-        // on disk until pruning moves them to trash.
         let unprojected = entry.job["verification"] != Value::Null
             || entry.job["result"]["email"].as_str().is_some();
         entry.job = recovery_job(&entry.job);
@@ -456,11 +450,9 @@ mod tests {
             .unwrap();
         let got = journal.get(id, now);
         assert_eq!(got["job"]["state"], "starting");
-        // An unknown id reads as the restarted placeholder.
         let unknown = journal.get("job_ffffffffffffffff", now);
         assert_eq!(unknown["job"]["error"]["code"], "server_restarted");
         assert_eq!(unknown["job"]["startedAt"], Value::Null);
-        // A finished entry past retention reads as null (issued, then pruned).
         let mut finished = entry(
             id,
             "succeeded",
@@ -487,7 +479,6 @@ mod tests {
         let journal = Journal::open(dir.path()).unwrap();
         let now = 1_763_424_000_000i64;
         let id = "job_0123456789abcdef";
-        // Pid 1 exists but is not this process; use a pid that cannot exist: u32::MAX.
         journal
             .record(&entry(id, "waiting", u32::MAX, None))
             .unwrap();
@@ -524,7 +515,6 @@ mod tests {
             .unwrap();
         assert_eq!(settled["job"]["state"], "succeeded");
         assert_eq!(settled["job"]["result"]["accountId"], "codex:work");
-        // A second settle is refused.
         assert!(
             journal
                 .settle(id, State::Succeeded, None, None, now)
@@ -597,7 +587,6 @@ mod tests {
         }
     }
 
-    // A pre-fix file kept the live device code and the result email in its job.
     fn legacy_entry(id: &str, finished_at: i64) -> Vec<u8> {
         serde_json::to_vec(&json!({
             "job": {
@@ -658,15 +647,11 @@ mod tests {
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(!text.contains("ABCD-EFGH") && !text.contains("person@example.test"));
 
-        // A reader that prunes first must not move the unprojected bytes into trash.
         write_private(&file, &legacy_entry(id, now - RETENTION_MS));
         journal.prune(now);
         assert!(!file.exists());
         let mut remaining = Vec::new();
         files_under(&journal.dir(), &mut remaining);
-        // AGENT-7: an empty list would make "no file kept the pre-fix fields" true without reading
-        // anything, and an unreadable leftover used to read as "". The sweep must leave files to
-        // read, and every one of them must open.
         assert!(
             !remaining.is_empty(),
             "the sweep must have files to read; an empty list proves nothing"

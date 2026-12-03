@@ -64,7 +64,6 @@ impl HttpClient {
             Err(first_err)
                 if reused && !abort.load(Ordering::Acquire) && Instant::now() < deadline =>
             {
-                // Retry once on a fresh socket if the server closed an idle keep-alive socket.
                 self.reset_socket();
                 self.request_once(method, req_path, headers, body, deadline, timeout, abort)
                     .map_err(|_| first_err)

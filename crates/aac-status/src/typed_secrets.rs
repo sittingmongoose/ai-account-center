@@ -1,15 +1,3 @@
-//! The typed-secret check for the owner's notes: secrets as a person types them, by name and
-//! value. Ported rule for rule from `typed-secrets.ts` (its doc comment is the specification), so
-//! the one secret filter is Rust: TypeScript calls this through the native module until the cut.
-//! Verdicts are byte-equal to the last TypeScript implementation on `tests/spec/secret-filter.json`.
-//!
-//! JavaScript semantics kept: the text is read as UTF-16 code units (every non-ASCII character
-//! that is not JS whitespace counts as one opaque unit per code unit, exactly as the shared
-//! policy's `regex_text` does), so lengths and classes agree. The JS patterns' lookbehinds are a
-//! check of the preceding character, and their lookaheads are matched in place while the scan
-//! resumes where JavaScript's `lastIndex` would (the end of the name and separator), so a value
-//! is searched for names in its turn. Every pattern is bounded; the scan stays linear.
-
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -22,9 +10,6 @@ enum Kind {
     Key,
 }
 
-/// A JS-style global scan: the pattern's match must start where `before_ok` accepts the
-/// preceding character; `main_end` is the capture group whose start is where JavaScript's
-/// `lastIndex` lands (the end of the part outside the lookahead).
 struct Scan {
     re: Regex,
     before: fn(char) -> bool,
@@ -44,7 +29,6 @@ impl Scan {
                 if visit(&caps) {
                     return true;
                 }
-                // `lastIndex`: the end of the part outside the lookahead (group `end`, empty).
                 let end = caps.name("end").map_or(whole.end(), |m| m.start());
                 pos = if end > start {
                     end
@@ -117,8 +101,6 @@ struct Rules {
 fn rules() -> &'static Rules {
     static RULES: OnceLock<Rules> = OnceLock::new();
     RULES.get_or_init(|| {
-        // JavaScript's `\s` (WhiteSpace and LineTerminator), spelled out: the workspace builds
-        // `regex` without Unicode Perl classes, and this set is exactly JS's, not Unicode's.
         const WS: &str = "\t\n\x0B\x0C\r \u{a0}\u{1680}\u{2000}-\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}\u{feff}";
         const WS_NO_NEWLINE: &str = "\t\x0B\x0C\r \u{a0}\u{1680}\u{2000}-\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}\u{feff}";
         let re = |source: &str| {
@@ -192,7 +174,6 @@ fn rules() -> &'static Rules {
     })
 }
 
-/// JavaScript `.length`: the text is already one char per UTF-16 unit.
 fn js_len(text: &str) -> usize {
     text.chars().count()
 }
@@ -283,7 +264,6 @@ fn secret_kind(name: &str, separator: &str, flag: bool) -> Option<Kind> {
         if flag || (!phrase && words.len() > 1) {
             return Some(Kind::Password);
         }
-        // `PASS: TestLogin2FA` is a test result
         if !(name == "PASS" && separator == ":") {
             return Some(Kind::Bare);
         }
@@ -301,7 +281,6 @@ fn secret_kind(name: &str, separator: &str, flag: bool) -> Option<Kind> {
     None
 }
 
-/// The longest run, between `separators`, that mixes letters with digits or symbols.
 fn longest_mixed_run(value: &str, separators: &Regex) -> usize {
     let r = rules();
     separators
@@ -312,7 +291,6 @@ fn longest_mixed_run(value: &str, separators: &Regex) -> usize {
         .unwrap_or(0)
 }
 
-/// Whether a value after a secret's name looks like one (`secretValue` in typed-secrets.ts).
 fn secret_value(kind: Kind, raw: &str, separator: &str, more: bool) -> bool {
     let r = rules();
     let after_is = separator == "is" || separator == "was";
@@ -330,7 +308,6 @@ fn secret_value(kind: Kind, raw: &str, separator: &str, more: bool) -> bool {
     {
         return false;
     }
-    // a list of settings (`id=x,src=y`): each setting's value is judged on its own
     if r.settings.is_match(value) {
         return value.split(',').any(|setting| {
             let at = setting.find('=').map_or(0, |i| i + 1);
@@ -353,8 +330,6 @@ fn secret_value(kind: Kind, raw: &str, separator: &str, more: bool) -> bool {
             return true;
         }
         let human = len >= 8 && r.letter.is_match(value) && r.digit.is_match(value);
-        // a test or step name (`TestAuth_2`, `Step_2_Done`, `round_16_ok`) is no password; a password ends in a
-        // digit or a symbol (`Summer_Winter_2026`)
         let words = r
             .part_split
             .split(value)
@@ -366,7 +341,6 @@ fn secret_value(kind: Kind, raw: &str, separator: &str, more: bool) -> bool {
         }
         return separator == "=" || r.upper.is_match(value) || r.symbol.is_match(value);
     }
-    // a password: human ones are a word and a number (`Summer_2026`), so the whole value counts
     if r.all_digits.is_match(value) {
         return true;
     }
@@ -383,7 +357,6 @@ fn found(kind: Option<Kind>, value: Option<&str>, separator: &str, more: bool) -
     }
 }
 
-/// The kind of typed secret a note contains (`"a password or key"`), or None.
 pub fn find_typed_secret(text: &str) -> Option<&'static str> {
     let r = rules();
     let text = crate::secret_policy::regex_text(text);
@@ -415,7 +388,6 @@ pub fn find_typed_secret(text: &str) -> Option<&'static str> {
     }
     for scan in [&r.auth, &r.url_password, &r.glued, &r.login, &r.user] {
         if scan.each(text, |m| {
-            // The value is the last capture (after the empty `end` marker).
             let value = m
                 .iter()
                 .skip(1)

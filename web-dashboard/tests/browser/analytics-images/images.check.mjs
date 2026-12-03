@@ -1,7 +1,3 @@
-// Images for review: the Analytics page in the app frame (one whole-page shot) on made-up data
-// (../device/analytics-fixture.mjs), at 1024, 1440 and 2560 wide and in the phone and Duo formats, light and dark.
-// Writes leptos-*.png into `--set out=<folder>`. (Until the classic Slint app was retired, its page was shot and set
-// beside each one.) Test data only: invented names.
 import { analyticsRequestContext } from '../rust-home-builder.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -54,7 +50,6 @@ async function prepare(t, f, theme) {
 	});
 }
 
-/** The native page, whole: the chrome unpinned so it sits once at its place. */
 async function leptos(t, f, theme) {
 	await prepare(t, f, theme);
 	await t.goto(`/app/analytics?e2e&safe=${f.safe}`, { settleMs: 300 });

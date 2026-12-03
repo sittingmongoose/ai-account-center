@@ -253,10 +253,6 @@ impl Codes {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Versions and installed bits
-// ---------------------------------------------------------------------------
-
 fn exact_version(value: Option<&str>) -> Option<String> {
     value
         .filter(|value| value.len() <= 32 && EXACT.is_match(value))
@@ -708,7 +704,6 @@ fn installed_version(platform: Platform, path: &Path) -> Option<String> {
     match platform {
         Platform::Mac => mac_version(path),
         Platform::Windows => asar_version(&path.parent()?.join("resources")),
-        // The asar wins; t3-acp-update's stamp beside the extracted AppImage is the fallback.
         Platform::Ubuntu => asar_version(&path.join("resources")).or_else(|| {
             let mut stamp = Vec::new();
             std::fs::File::open(path.parent()?.join(".installed-version"))
@@ -784,13 +779,6 @@ fn detect_zcode(cx: &Context) -> Option<Installed> {
     Some(install)
 }
 
-// ---------------------------------------------------------------------------
-// Which copy of each adapter T3 actually runs, and which installer owns it.
-// A successful `npm install -g` can land in a prefix nothing runs, so the owner is
-// found from what consumes the package, the install is bound to that owner's prefix,
-// and verification reads that copy.
-// ---------------------------------------------------------------------------
-
 fn adapter_root(host: &Host) -> PathBuf {
     match host.platform {
         Platform::Windows => host.roaming.join("npm/node_modules"),
@@ -839,7 +827,6 @@ fn owner_of_modules(
             })
     };
     let (prefix, manager, bin_dir) = if format!("{text}/").contains("/.pnpm/") {
-        // A path inside pnpm's store is never an install target (package_in maps it back first).
         (parent.clone(), "other", None)
     } else if text.contains("/pnpm/global/") || text.ends_with("/.pnpm-global/node_modules") {
         let global = if digits(&parent) {
@@ -872,7 +859,6 @@ fn owner_of_modules(
             None,
         )
     } else {
-        // Windows npm: <prefix>\node_modules, with the bin shims in <prefix> itself.
         (
             parent.clone(),
             if platform == Platform::Windows {
@@ -905,7 +891,6 @@ fn modules_of(path: &Path) -> Option<(PathBuf, Adapter)> {
             })
     };
     if let Some(index) = parts.iter().position(|part| *part == OsStr::new(".pnpm")) {
-        // pnpm's store: the install belongs to the node_modules folder that holds .pnpm.
         if index == 0 || parts[index - 1] != "node_modules" {
             return None;
         }
@@ -1331,10 +1316,6 @@ fn detect_adapters(cx: &Context, vars: &dyn Vars) -> Option<Installed> {
     Some(install)
 }
 
-// ---------------------------------------------------------------------------
-// Feeds
-// ---------------------------------------------------------------------------
-
 /// This computer's folder in the ZCode release tree, e.g. linux-x64.
 fn feed_key(host: &Host, vars: &dyn Vars) -> Result<String, UpdateFailure> {
     if host.platform == Platform::Windows {
@@ -1367,7 +1348,6 @@ async fn read_bounded(
     limit: u64,
     deadline: Option<Instant>,
 ) -> Result<Vec<u8>, UpdateFailure> {
-    // Python `min(deadline if deadline is not None else inf, monotonic() + 20)`.
     let cap = Instant::now() + Duration::from_secs(20);
     let end = deadline.map_or(cap, |deadline| deadline.min(cap));
     if end.saturating_duration_since(Instant::now()).is_zero() {
@@ -1512,10 +1492,6 @@ async fn verified_package(
     Ok(package)
 }
 
-// ---------------------------------------------------------------------------
-// Processes
-// ---------------------------------------------------------------------------
-
 async fn table(cx: &Context) -> Result<ProcessTable, UpdateFailure> {
     processes::scan(cx).await
 }
@@ -1548,7 +1524,6 @@ fn t3_sessions(items: &[Process]) -> Vec<Process> {
             if args.is_empty() {
                 return false;
             }
-            // zcode-cli rewrites its argv: only that name shows, no path names the app.
             let head = posix_name(args[0].split(' ').next().unwrap_or_default());
             matches!(head, "zcode-cli" | "zcode-cli.exe")
                 || args
@@ -1689,10 +1664,6 @@ async fn mac_blocker(
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Installers
-// ---------------------------------------------------------------------------
-
 /// One package's own global install: no other package rides along in the same npm run.
 /// `version` is the exact release the public registry named.
 fn npm_argv(
@@ -1711,8 +1682,6 @@ fn npm_argv(
     if let Some(shell) = shell {
         argv.extend(["--script-shell".into(), plain(shell).into_os_string()]);
     }
-    // npm 11 skips a package's install scripts unless the install allows them by name; the
-    // adapters' postinstall is part of their install.
     argv.push(format!("--allow-scripts={}", PACKAGES[adapter].1).into());
     argv.push(format!("{}@{version}", PACKAGES[adapter].1).into());
     argv
@@ -1912,7 +1881,6 @@ fn install_command(
             argv.extend(["add", "--global", "--global-dir"].map(OsString::from));
             argv.push(plain(&owner.prefix).into_os_string());
             argv.push(package.into());
-            // pnpm refuses a global install without its bin folder (PNPM_HOME) on PATH.
             let bin_dir = plain(owner.bin_dir.as_deref().unwrap_or(&owner.prefix))
                 .to_string_lossy()
                 .into_owned();
@@ -1969,10 +1937,6 @@ fn writable(owner: &Owner, platform: Platform) -> bool {
             .is_ok()
     })
 }
-
-// ---------------------------------------------------------------------------
-// Ubuntu's oneshot unit
-// ---------------------------------------------------------------------------
 
 /// Mutate or insert this job's entry in [`UNIT_RUNS`], dropping entries of finished jobs.
 fn with_unit_run<T>(shared: &Arc<Shared>, change: impl FnOnce(&mut UnitRun) -> T) -> T {
@@ -2060,8 +2024,6 @@ async fn run_unit(cx: &Context) -> Result<Option<&'static str>, UpdateFailure> {
     let code = match cx.run(&spec).await {
         Ok(_) => None,
         Err(error) => {
-            // Stopping systemctl's wait does not stop the oneshot's installer: an
-            // unreadable state remains busy.
             cx.shared
                 .adapter_unit_unsettled
                 .store(true, Ordering::SeqCst);
@@ -2100,10 +2062,6 @@ pub(super) async fn adapter_unit_busy(cx: &Context) -> bool {
     !settled
 }
 
-// ---------------------------------------------------------------------------
-// ZCode on each platform
-// ---------------------------------------------------------------------------
-
 fn current(install: &Installed, before: &str) -> AppRow {
     AppRow::of(
         install,
@@ -2132,7 +2090,6 @@ async fn zcode_ubuntu(
     if !t3_sessions(&table(cx).await?.items).is_empty() {
         return Err(UpdateFailure::new("in_use"));
     }
-    // The shared unit also touches both adapters. Do not let this row lower a sibling.
     let modules = cx.host.home.join(".local/lib/node_modules");
     let siblings: Vec<(Adapter, Option<String>)> = (0..PARTS)
         .filter(|adapter| manifest(&modules, *adapter).exists())
@@ -2143,8 +2100,6 @@ async fn zcode_ubuntu(
         offers.push((*adapter, registry_version(cx, *adapter).await));
     }
     if offers.iter().any(|(_, offer)| offer.is_none()) {
-        // The registry did not answer; that is not a downgrade risk, and the adapters
-        // row in this job says the same word.
         return Err(UpdateFailure::new("registry_unreadable"));
     }
     let lowering = |index: usize| {
@@ -2202,10 +2157,8 @@ async fn zcode_ubuntu(
         .attempted(0));
     }
     if after.is_none() {
-        // The stamp and the asar can no longer be read.
         return Err(UpdateFailure::new("version_unknown"));
     }
-    // t3-acp-update holds its swap while anything runs from the app folder (the GUI or a session).
     if !runs_from(&table(cx).await?.items, &install.path).is_empty() {
         return Err(UpdateFailure::new("in_use"));
     }
@@ -2248,7 +2201,6 @@ async fn zcode_mac(
     if version_tuple(&newest) <= version_tuple(before) {
         return Ok(current(install, before));
     }
-    // Answered before any download: the Mac never quits ZCode and a T3 session is never stopped.
     mac_blocker(cx, services, install).await?;
     if !install.path.parent().is_some_and(writable_folder) {
         return Err(UpdateFailure::new("unsupported"));
@@ -2305,7 +2257,6 @@ async fn swap_mac(
         }
         Err(error) => {
             if moved {
-                // Put the previous bundle back.
                 let _ = std::fs::remove_dir_all(&install.path);
                 let _ = rename(&backup, &install.path);
             }
@@ -2347,7 +2298,6 @@ async fn swap_steps(
     let seconds = Duration::from_secs(shared::budget(cx, 120)?);
     cx.run(&CommandSpec::new(copy).timeout(seconds)).await?;
     verify_bundle(cx, swap.adjacent, version).await?;
-    // It may have been opened during the download: never swap under it.
     mac_blocker(cx, services, install).await?;
     state.attempted = true;
     rename(&install.path, swap.backup)?;
@@ -2441,14 +2391,12 @@ async fn zcode_windows(
     if !t3_sessions(&table(cx).await?.items).is_empty() {
         return Err(UpdateFailure::new("in_use"));
     }
-    // Read-only: an instance that could not be reopened answers before any download.
     windows_instances(cx, services, install).await?;
     let temporary = shared::private_temporary(cx)?;
     cx.phase("downloading");
     let package = verified_package(cx, &key, &newest, temporary.path()).await?;
     verify_signer(cx, &package, &install.path).await?;
     cx.phase("updating");
-    // Captured again right before closing: ZCode or a session may have started meanwhile.
     if !t3_sessions(&table(cx).await?.items).is_empty() {
         return Err(UpdateFailure::new("in_use"));
     }
@@ -2493,7 +2441,6 @@ async fn replace_windows(
         if started {
             restore_windows(cx, services, install, replace.backup).await;
         }
-        // Whatever closed and is no longer running is reopened, from the restored copy.
         let live = processes::live_contexts(cx, &contexts).await;
         let gone: Vec<Process> = contexts
             .iter()
@@ -2627,7 +2574,6 @@ async fn zcode_update(
             (Status::ActionRequired, before.clone(), error.code)
         }
         Err(error) => {
-            // Report the bits actually installed after any rollback, never the old snapshot.
             let after = if state.attempted {
                 installed_version(cx.platform, &install.path)
             } else {
@@ -2654,10 +2600,6 @@ async fn zcode_update(
     row.update_attempted = state.attempted;
     row
 }
-
-// ---------------------------------------------------------------------------
-// The adapters on each platform
-// ---------------------------------------------------------------------------
 
 /// The adapters row: top-level versions stay null, each adapter reports its own in parts.
 /// A part in `held` was behind and skipped because it is in use: it keeps its version and
@@ -2788,7 +2730,6 @@ async fn install_owned(
             Err(error)
                 if cx.platform == Platform::Windows && locked_here(&error.output, adapter) =>
             {
-                // npm's output is read here only, never shown in full.
                 if job.busy[adapter]
                     || (!DENIED.is_match(&error.output) && error.output.contains("EBUSY"))
                 {
@@ -2805,7 +2746,6 @@ async fn install_owned(
         }
     }
     for (step, code) in failures {
-        // A copy the user must fix never hides a copy that really failed.
         if matches!(failed.get(step.0), None | Some("prefix_not_writable")) {
             failed.set(step.0, code);
         }
@@ -2840,7 +2780,6 @@ async fn adapters_settle(
     let after = parts_now(layout);
     let now: [Versions; PARTS] = std::array::from_fn(|adapter| owner_versions(layout, adapter));
     let mut changed: HashSet<Adapter> = HashSet::new();
-    // Check all snapshotted owners before success shortcuts, including siblings outside the plan.
     for (adapter, versions) in now.iter().enumerate() {
         let originals = &layout.before[adapter];
         if layout.owners[adapter].is_empty() {
@@ -2906,7 +2845,6 @@ async fn adapters_settle(
         } else if unit.is_some() && busy_now(cx, layout).await?.iter().any(|&busy| busy) {
             held.insert(adapter);
         } else {
-            // It finished, but this package's installed version did not move.
             failed.set(adapter, unit.flatten().unwrap_or("update_failed"));
         }
     }
@@ -2963,7 +2901,6 @@ async fn adapters_ubuntu(
     behind: &[Adapter],
     targets: &Parts,
 ) -> Result<AppRow, UpdateFailure> {
-    // The unit also installs adapters: never let it lower one a newer registry names.
     let unit_safe = (0..PARTS).all(|adapter| !layout.owners[adapter].is_empty())
         && (0..PARTS).all(|adapter| {
             targets[adapter].as_deref().is_some_and(|target| {
@@ -2973,7 +2910,6 @@ async fn adapters_ubuntu(
             })
         });
     if shared::acp_unit_present(&cx.host) && unit_owns(&cx.host, layout) && unit_safe {
-        // The zcode row may already have run t3-acp-update in this job; it never runs twice.
         if unit_ran(&cx.shared).is_none() && busy_now(cx, layout).await?.iter().any(|&busy| busy) {
             return Err(UpdateFailure::new("in_use"));
         }
@@ -3041,7 +2977,6 @@ async fn adapters_ubuntu(
         )
         .await;
     }
-    // No unit, or T3 runs a copy the unit does not install: install there directly.
     cx.record(|record| record.note("direct_install"));
     let busy = busy_now(cx, layout).await?;
     install_direct(cx, vars, layout, state, plan, behind, targets, &busy).await
@@ -3172,11 +3107,9 @@ async fn adapters_steps(
         latest[adapter] = registry_version(cx, adapter).await;
     }
     if present.iter().any(|adapter| latest[*adapter].is_none()) {
-        // Without the registry's answer nothing can be called current, so nothing runs.
         return Err(UpdateFailure::new("update_failed")
             .with_cause(FailureCause::Unknown, Some("registry_unreadable")));
     }
-    // Only a copy behind its latest is installed; one already current is never reinstalled.
     let mut plan: Vec<Plan> = Vec::new();
     for &adapter in &present {
         let target = latest[adapter].as_deref().unwrap_or_default();
@@ -3215,9 +3148,6 @@ async fn adapters_steps(
 
 /// Python `update_adapters`: the steps and the row for any failure.
 async fn adapters_update(cx: &Context, vars: &dyn Vars) -> AppRow {
-    // The contract hands `update` the generic installation only, so the copies are read
-    // again here (or taken from this job's pre-unit snapshot when `zcode` already ran
-    // `t3-acp-update.service`).
     let layout = if cx.platform == Platform::Ubuntu {
         unit_adapters_before(&cx.shared).unwrap_or_else(|| discover_owners(&cx.host, vars))
     } else {
@@ -3238,7 +3168,6 @@ async fn adapters_update_layout(cx: &Context, vars: &dyn Vars, layout: &Layout) 
         cx.record(|record| record.blame(cause, error.reason));
     }
     if ACTIONS.contains(&error.code) {
-        // A held part was behind and skipped because it is in use.
         let held: HashSet<Adapter> = if error.code == "in_use" {
             behind.into_iter().collect()
         } else {
@@ -3958,8 +3887,6 @@ mod tests {
     /// the root dict first, long strings with an integer length, keys then values.
     const PLISTLIB: &str = "62706c6973743030d2010203045f1012434642756e646c654964656e7469666965725f101a434642756e646c6553686f727456657273696f6e537472696e675d6465762e7a636f64652e61707056332e31342e34080d223f4d0000000000000101000000000000000500000000000000000000000000000054";
 
-    // ------------------------------------------------------------ detection
-
     /// test_detects_zcode_on_every_platform_from_its_files_without_running_anything
     #[tokio::test]
     async fn zcode_is_detected_on_every_platform_from_its_files_without_running_anything() {
@@ -3984,7 +3911,6 @@ mod tests {
             found,
             ("zcode", Some(OLD), "official-download", Some(app.as_path()))
         );
-        // The asar wins; t3-acp-update's stamp is the fallback when it cannot be read.
         let stamp = app.parent().expect("opt").join(".installed-version");
         std::fs::write(&stamp, format!("{NEW}\n")).expect("stamp");
         let again = detect_zcode(&cx).expect("ubuntu");
@@ -4122,15 +4048,12 @@ mod tests {
         ] {
             assert_eq!(plist_strings(unreadable), None);
         }
-        // XML entities are decoded in the fields this module reads.
         let escaped = br#"<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>dev&#46;zcode&#x2e;app</string><key>CFBundleShortVersionString</key><string>3.14.5</string></dict></plist>"#;
         assert_eq!(
             plist_strings(escaped).map(|fields| fields[0].1.clone()),
             Some("dev.zcode.app".to_owned())
         );
     }
-
-    // ------------------------------------------------------------ feeds
 
     const MUSE: Adapter = 0;
     const ACP: Adapter = 1;
@@ -4188,8 +4111,6 @@ mod tests {
                 "https://zcode.z.ai/".to_owned()
             )]
         );
-        // Another platform's listing and an unreadable page end in the same honest word,
-        // after the bounded number of attempts.
         rig.system.asked.lock().expect("asked").clear();
         rig.system
             .clone()
@@ -4285,7 +4206,6 @@ mod tests {
     async fn package_download_is_bound_to_the_manifest_size_and_sha512() {
         let data = b"MZ fixture installer";
         let asset = format!("ZCode-{NEW}-win-x64.exe");
-        // Same length, one byte changed: only the sha512 can tell.
         let mut tampered = data.to_vec();
         tampered[data.len() - 1] = b'!';
         for (served, accepted) in [(data.to_vec(), true), (tampered, false)] {
@@ -4329,8 +4249,6 @@ mod tests {
             );
         }
     }
-
-    // ------------------------------------------------------------ test helpers
 
     fn parts_of(row: &Value) -> Vec<(String, Option<String>, Option<String>)> {
         row["parts"]
@@ -4522,8 +4440,6 @@ mod tests {
         names
     }
 
-    // ------------------------------------------------------------ contract / red-green
-
     /// Red on W1 base `9873edca7` (`Unported` reports `unknown`/`readiness_unknown`); green on W3.
     #[tokio::test]
     async fn zcode_and_adapters_updaters_are_ported_and_absent_is_not_installed() {
@@ -4570,7 +4486,6 @@ mod tests {
                 .1,
             Some(10)
         );
-        // A top-level size never stands in for the asset's own.
         let top_level_size =
             manifest(NEW, "A.exe", b"a", false).replace("releaseDate", "size: 99\nreleaseDate");
         assert_eq!(
@@ -4586,8 +4501,6 @@ mod tests {
             Some("signature_failed")
         );
     }
-
-    // ------------------------------------------------------------ Ubuntu
 
     /// test_ubuntu_current_zcode_and_adapters_run_nothing
     #[tokio::test]
@@ -4724,8 +4637,6 @@ mod tests {
             rig.system.run_strings(),
             vec![UNIT_START.map(str::to_owned).to_vec()]
         );
-        // Both ends: an upper bound alone passed a zero-second unit wait, and a shortened budget
-        // (premature timeouts on slow hosts) with it (TEST-AUDIT UPD-7).
         assert!(rig.system.timeouts()[0] <= Duration::from_secs(UNIT_SECONDS));
         assert!(rig.system.timeouts()[0] > Duration::from_secs(UNIT_SECONDS - 5));
         assert_eq!(
@@ -5012,7 +4923,6 @@ mod tests {
             rig.system.run_strings(),
             vec![UNIT_START.map(str::to_owned).to_vec()]
         );
-        // An adapter still running after an unchanged run is in_use; with none left it failed.
         rig.system
             .clone()
             .lookup(feed(None, Some("0.10.2"), Some("0.65.1")));
@@ -5191,7 +5101,6 @@ mod tests {
             })
         });
         assert!(adapter_unit_busy(&cx).await);
-        // While unsettled, attempt() refuses Ubuntu npm work with action_required/busy.
         let blocked = attempt(
             &ADAPTERS,
             &rig.cx_shared(Platform::Ubuntu, 600, shared.clone()),
@@ -5262,7 +5171,6 @@ mod tests {
     /// Fix round 2 C3 + Lane D R2-3: unit sibling/desktop downgrade protection and down-registry naming.
     #[tokio::test]
     async fn ubuntu_unit_safety_protects_siblings_desktop_and_names_down_registry() {
-        // 1. C3: unit with a newer sibling uses exact direct install instead of the shared unit.
         {
             let mut rig = Rig::start();
             unit(rig.path());
@@ -5296,7 +5204,6 @@ mod tests {
                 Some("zcode-acp-server@0.84.3")
             );
         }
-        // 2. C3: zcode unit cannot downgrade an adapter sibling.
         {
             let rig = Rig::start();
             unit(rig.path());
@@ -5315,8 +5222,6 @@ mod tests {
             );
             assert!(rig.system.runs().is_empty());
         }
-        // 3. C3: adapter unit verifies the Ubuntu desktop it can touch (downgrade -> version_went_down;
-        //    unreadable desktop version -> shared_updater_unsafe).
         {
             let rig = Rig::start();
             unit(rig.path());
@@ -5339,7 +5244,6 @@ mod tests {
                 (row["status"].as_str(), row["messageCode"].as_str()),
                 (Some("failed"), Some("version_went_down"))
             );
-            // Unreadable desktop version refuses the shared unit before running it.
             write_asar(&app.join("resources"), NEW, "impostor", 0);
             write_package(&mods, "zcode-acp-server", "0.84.2");
             rig.system.runs.lock().expect("runs").clear();
@@ -5350,7 +5254,6 @@ mod tests {
             );
             assert!(rig.system.runs().is_empty());
         }
-        // 4. R2-3: a down registry is named `registry_unreadable`, not blamed on shared_updater_unsafe.
         {
             let rig = Rig::start();
             unit(rig.path());
@@ -5378,8 +5281,6 @@ mod tests {
             assert!(rig.system.runs().is_empty());
         }
     }
-
-    // ------------------------------------------------------------ Mac
 
     type FailCheck = Box<dyn FnMut(&[String]) -> bool + Send>;
 
@@ -5509,7 +5410,6 @@ mod tests {
             .collect();
         let version_after = mac_version(&bundle);
         let entries_after = dir_entries(bundle.parent().expect("Applications"));
-        // Verify on-disk state before TempDir drops via the returned bundle check tuple.
         let mut out = row;
         out["_versionAfter"] = json!(version_after);
         out["_appsAfter"] = json!(entries_after);
@@ -5886,8 +5786,6 @@ mod tests {
         );
     }
 
-    // ------------------------------------------------------------ Windows ZCode
-
     struct WindowsOptions {
         running: Vec<u32>,
         session: u32,
@@ -6086,7 +5984,6 @@ mod tests {
         );
         assert_eq!(out.events, vec!["download", "download", "verify"]);
         assert!(out.closed.is_empty());
-        // Verify the Authenticode PowerShell script directly.
         let rig = Rig::start();
         let installed = windows_app(rig.path(), OLD);
         let package = rig.path().join("ZCode-3.14.5-win-x64.exe");
@@ -6240,8 +6137,6 @@ mod tests {
         assert!(other.events.is_empty());
         assert!(other.closed.is_empty());
     }
-
-    // ------------------------------------------------------------ Windows adapters
 
     #[derive(Clone)]
     enum NpmOutcome {
@@ -6541,7 +6436,6 @@ mod tests {
             ])
         );
 
-        // Now zcode-acp-server is already current; only running muse is behind -> npm never runs.
         rig.system.runs.lock().expect("runs").clear();
         let cx = rig.cx(Platform::Windows, 900);
         let row = Rig::finish(&cx, adapters_update(&cx, &Lookups::default()).await);
@@ -6691,7 +6585,6 @@ mod tests {
                 ]
             );
         }
-        // Clean npm run that moves nothing is a failure.
         let (row, ..) = run_windows_npm(
             [
                 ("@brokkai/muse-acp", "0.10.0"),
@@ -6711,7 +6604,6 @@ mod tests {
             ),
             (Some("failed"), Some("update_failed"), Some(true))
         );
-        // Without Git Bash, npm gets no --script-shell and postinstall failure is visible.
         let (row, runs, ..) = run_windows_npm(
             [
                 ("@brokkai/muse-acp", "0.10.0"),
@@ -6764,7 +6656,6 @@ mod tests {
             git_bash(&rig.host(Platform::Windows), &Lookups(env.clone())),
             None
         );
-        // Also resolved via git.exe on PATH (`.../Git/cmd/git.exe` -> `.../Git/bin/bash.exe`).
         let git_cmd = base.join("Program Files/Git/cmd/git.exe");
         std::fs::create_dir_all(git_cmd.parent().expect("cmd")).expect("cmd dir");
         std::fs::write(&git_cmd, b"").expect("git.exe");
@@ -6832,7 +6723,6 @@ mod tests {
             "npm error code EPERM\nnpm error path C:\\Users\\user\\AppData\\Roaming\\npm\\node_modules\\@brokkai\\muse-acp-tools",
             MUSE
         ));
-        // Incident: rollback warning with EPERM + postinstall error code 1 is failed, not in_use.
         let incident = [
             r"npm warn cleanup Failed to remove some directories [",
             r"npm warn cleanup     'C:\\Users\\user\\AppData\\Roaming\\npm\\node_modules\\zcode-acp-server',",
@@ -6919,8 +6809,6 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------------------ Ownership, managers, fix rounds
-
     /// Fix round 1 B5: every enabled T3 consumer is updated; one left behind is never `updated`.
     #[tokio::test]
     async fn every_enabled_t3_consumer_of_an_adapter_is_updated_and_one_left_behind_fails() {
@@ -6964,10 +6852,8 @@ mod tests {
         assert_eq!(row["status"], "updated");
         assert_eq!(rig.system.runs().len(), 2);
 
-        // Now second consumer stays at 0.84.2 -> never `updated`, lowest version kept.
         write_package(&first, "zcode-acp-server", "0.84.2");
         write_package(&second, "zcode-acp-server", "0.84.2");
-        // The install names its prefix plainly (a verbatim test folder on Windows).
         let second_prefix = plain(&rig.path().join("second-node"));
         rig.system.clone().answering(move |spec| {
             let argv: Vec<String> = spec
@@ -7021,8 +6907,6 @@ mod tests {
                 .ends_with("@0.84.3")
         );
 
-        // C3: second owner started ahead (0.85.0) and dropped to 0.84.3 -> version_went_down even
-        // when behind is empty (sibling outside plan).
         let first = write_npm_prefix_adapter(rig.path(), "first", "0.84.2");
         let second = write_npm_prefix_adapter(rig.path(), "second", "0.85.0");
         write_t3_consumers(
@@ -7064,7 +6948,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn pnpm_and_bun_install_into_their_own_global_folders_never_into_pnpm_store() {
-        // 1. B7: pnpm symlinked store installs into global dir with PNPM_HOME.
         {
             let mut rig = Rig::start();
             let global_dir = rig.path().join(".local/share/pnpm/global");
@@ -7132,7 +7015,6 @@ mod tests {
                 k == "PNPM_HOME" && v == &global_dir.parent().expect("pnpm").to_string_lossy()
             }));
         }
-        // 2. bun global install sets BUN_INSTALL_GLOBAL_DIR.
         {
             let mut rig = Rig::start();
             let mods = rig.path().join(".bun/install/global/node_modules");
@@ -7169,7 +7051,6 @@ mod tests {
                     && v == &mods.parent().expect("global").to_string_lossy()
             }));
         }
-        // 3. C6: T3 pointing directly into `.pnpm/...` store skips with `pnpm_store_copy` before lookup.
         {
             let rig = Rig::start();
             let mods = rig.path().join(".local/share/pnpm/global/5/node_modules");
@@ -7230,7 +7111,6 @@ mod tests {
             &[node.as_os_str().to_owned(), entry.as_os_str().to_owned()]
         );
 
-        // R1-L8: corepack cache uses lastKnownGood.json first, else newest version.
         std::fs::remove_file(&entry).expect("rm pnpm.cjs");
         let cache = rig.path().join("AppData/Local/node/corepack");
         for ver in ["9.15.4", "10.12.1", "11.0.0"] {
@@ -7359,7 +7239,6 @@ mod tests {
         );
         assert_eq!(row["parts"][1]["version"], "0.84.2");
 
-        // R1-L6: a real failure on one copy outranks prefix_not_writable on its sibling.
         write_package(&second, "zcode-acp-server", "0.84.2");
         rig.system
             .clone()
@@ -7423,7 +7302,6 @@ mod tests {
         let node_link = brew.join("bin/node");
         symlink_path(&node_real, &node_link);
         rig.search_path.push(brew.join("bin"));
-        // T3 config invokes Homebrew's node symlink with Homebrew's zcode-acp-server script.
         let settings = rig.path().join(".t3/userdata/settings.json");
         std::fs::create_dir_all(settings.parent().expect("t3")).expect("t3");
         std::fs::write(
@@ -7445,7 +7323,6 @@ mod tests {
         rig.system
             .clone()
             .lookup(feed(None, Some("0.21.0"), Some("0.84.3")));
-        // 1. Honest npm installs into --prefix (Homebrew).
         rig.system.clone().answering(|spec| {
             let argv: Vec<String> = spec
                 .argv
@@ -7509,7 +7386,6 @@ mod tests {
                 .contains(&rig.path().to_string_lossy().into_owned())
         );
 
-        // 2. Installer writes into standalone node's prefix instead -> wrong_prefix + elsewhere.
         write_package(&brew_mods, "zcode-acp-server", "0.84.2");
         let node_mods = node_home.join("lib/node_modules");
         rig.system.clone().answering(move |_| {
@@ -7550,7 +7426,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn mixed_explicit_and_bare_commands_resolve_or_skip_honestly() {
-        // 1. C5: explicit + bare on PATH -> both updated.
         {
             let mut rig = Rig::start();
             let first = write_npm_prefix_adapter(rig.path(), "first", "0.84.2");
@@ -7599,7 +7474,6 @@ mod tests {
                 (Some("0.84.3"), Some("0.84.3"))
             );
         }
-        // 2. C5: unresolved bare command skips with mixed_ownership without running npm.
         {
             let rig = Rig::start();
             let first = write_npm_prefix_adapter(rig.path(), "first", "0.84.2");
@@ -7624,7 +7498,6 @@ mod tests {
             );
             assert!(rig.system.runs().is_empty());
         }
-        // 3. R2-4: bare command missing from helper PATH falls back to default prefix `~/.local/bin`.
         {
             let mut rig = Rig::start();
             let mods = write_npm_prefix_adapter(rig.path(), ".local", "0.84.2");
@@ -7666,8 +7539,6 @@ mod tests {
             assert_eq!(PathBuf::from(&run[at + 1]), rig.path().join(".local"));
         }
     }
-
-    // ------------------------------------------------- Windows ACP adapters (tools-lead 2026-11-27)
 
     /// npm 11.20 exits 1 ("Maximum call stack size exceeded") for a verbatim `--prefix`; the
     /// install is spelled with the plain path, and npm 11 runs the adapter's own postinstall
@@ -7782,6 +7653,4 @@ mod tests {
         assert!(!output.contains("harmless"), "{output}");
         assert!(output.chars().count() <= 300, "{output}");
     }
-
-    // W3-TESTS-END
 }

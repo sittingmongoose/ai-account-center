@@ -1,6 +1,4 @@
 #!/bin/bash
-# DEVICE-RECIPE step 3: test dashboard on 127.0.0.1:18861 from a branch build, temporary home with the Status and
-# Scoreboard fixtures, sign-in on (setup on first visit or by curl).
 set -e
 REPO=${REPO:-$HOME/aac-frame-device-2}
 H=${H:-/tmp/aac-device-home}

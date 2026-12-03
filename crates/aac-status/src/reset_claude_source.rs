@@ -1,4 +1,3 @@
-//! Private credential-host capture and read. Capture/ticket commit precedes provider I/O.
 use crate::reset::{Identity, Result, Snapshot, Store};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -10,10 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
-// Real pinned SSH argv reaches 50 arguments; reserve 14 slots.
 const MAX_HELPER_ARGS: usize = 64;
 
-/// Constructed only from the package's existing verified helper transport, never browser input.
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HelperCommand {
@@ -28,16 +25,10 @@ impl Drop for OwnedChild {
         let _ = self.0.wait();
     }
 }
-/// One bounded helper run: `request` replaces the payload's request, stdout must be one JSON
-/// value from a zero exit inside `timeout`. The private service's Claude claim (lane K, G11)
-/// uses the same runner as the capture and read phases.
 pub fn run(command: &HelperCommand, request: Value, timeout: Duration) -> Result<Value> {
     helper(command, request, timeout, false)
 }
 
-/// Bounded helper run for a hash-pinned remote launcher (`|| exit 87; exec "$f" ...`): returns
-/// `Err("agent-hash-refused")` ONLY when the launcher exits 87 with empty stdout (proving the
-/// pinned agent never exec'd), keeping every other failure/disconnect/timeout opaque.
 pub fn run_pinned(command: &HelperCommand, request: Value, timeout: Duration) -> Result<Value> {
     helper(command, request, timeout, true)
 }
@@ -85,7 +76,6 @@ fn helper(command: &HelperCommand, request: Value, timeout: Duration, detect_has
             .map_err(|_| "credential-host-unavailable")?,
     );
     let mut stdin = child.0.stdin.take().ok_or("credential-host-unavailable")?;
-    // A host that never consumes stdin cannot hold the capture transaction indefinitely.
     std::thread::spawn(move || {
         let _ = stdin.write_all(&input);
     });
@@ -142,15 +132,12 @@ fn login_reason(raw: &Value) -> Option<&'static str> {
     }
 }
 
-/// The account and organization proven by a successful capture phase.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CapturedIdentity {
     pub account: String,
     pub organization: String,
 }
 
-/// Failure from a Claude source read, carrying the identity captured in this read when
-/// capture succeeded before the pinned read failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadFailure {
     pub code: &'static str,
@@ -222,8 +209,6 @@ pub fn read_target(
             organization: capture.organization.clone(),
         }),
     };
-    // The helper pins its second process to the captured login before any OAuth request,
-    // then rechecks it after usage and immediately before returning its snapshot.
     let mut read_request = request.clone();
     read_request["action"] = json!("read");
     read_request["expectedSavedBinding"] = json!(capture.saved_login_binding);
@@ -235,10 +220,6 @@ pub fn read_target(
     if raw["unavailable"] == true && raw["reason"].as_str() == Some("rate-limited") {
         return Err(after_capture("rate-limited"));
     }
-    // After capture succeeds on this host, a plain unavailable envelope on the pinned
-    // read can come from a rotated or changed saved login binding (`{"unavailable":true}`).
-    // Fail closed as `stale-inventory` so the reader never falls over to another computer
-    // and shows another organization's grants.
     if raw["unavailable"] == true {
         return Err(after_capture("stale-inventory"));
     }

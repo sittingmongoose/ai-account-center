@@ -247,7 +247,6 @@ pub(crate) fn codex_prepare(
     if cli.is_empty() {
         return Some(json!({"status": "refused", "code": "tool_missing"}));
     }
-    // The native staging layout is the canonical codex-instances folder under the root.
     if aac_files::profile_staging::prepare(root, staging, shared).is_err() {
         return decline();
     }

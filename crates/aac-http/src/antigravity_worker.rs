@@ -180,10 +180,6 @@ impl JsonRequester for LiveHttpRequester {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Bounded HTTP transports (`native_status_userinfo.py` + `desktop_helpers.py:request_json`)
-// ---------------------------------------------------------------------------
-
 /// Clamp an HTTP `Retry-After` header (integer seconds or HTTP-date) to `300..=86400`, defaulting to `600`.
 pub fn retry_after_seconds(header: Option<&str>, now_secs: f64) -> u64 {
     let mut seconds: Option<f64> = None;
@@ -394,10 +390,6 @@ pub fn request_json_http(
     }
     Ok(value)
 }
-
-// ---------------------------------------------------------------------------
-// Normalization helpers (`desktop_helpers.py` & `desktop_usage.py`)
-// ---------------------------------------------------------------------------
 
 fn number_val(value: Option<&Value>) -> Option<f64> {
     let v = value?;
@@ -1172,10 +1164,6 @@ pub fn antigravity_services<R: JsonRequester, E: Fn() -> f64>(
     Ok(results)
 }
 
-// ---------------------------------------------------------------------------
-// Structural pools & snapshot collection (`quota_adapter.py`)
-// ---------------------------------------------------------------------------
-
 fn valid_bucket_id(id: &str) -> bool {
     (1..=160).contains(&id.len())
         && id
@@ -1880,10 +1868,6 @@ impl<R: JsonRequester, C: Fn() -> i64> QuotaDeps for CollectorDeps<R, C> {
         (self.clock)()
     }
 }
-
-// ---------------------------------------------------------------------------
-// Quota worker request/response protocol (`quota_worker.py`)
-// ---------------------------------------------------------------------------
 
 /// Decoded request for the private Antigravity identity/quota worker protocol.
 #[derive(Clone, Debug)]

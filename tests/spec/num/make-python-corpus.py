@@ -1,15 +1,4 @@
 #!/usr/bin/env python3
-"""L3 numeric corpus from the real CPython: writes python.json beside this script, checked against aac-num's `py`
-module by crates/aac-num/tests/corpus.rs. Deterministic (seeded); rerun after changing it, with the Python AAC's
-helpers run under (the file records the version):
-
-    python3 tests/spec/num/make-python-corpus.py
-
-Rows: round(x, n) on exact ties (odd multiples of 2^-k, the Kimi and Z.ai witnesses of the big review), both
-neighbouring doubles of each, powers of two and ten, signed zero, subnormals, huge values and random bit patterns;
-repr and json.dumps text; datetime.fromtimestamp(ms / 1000, utc) milliseconds (signin_expiry.iso), including the
-final Sol max witnesses 8796093022210 and 9999999999001 and their neighbours; plan_common.reset_at's seconds forms.
-"""
 import datetime as dt
 import json
 import math
@@ -62,11 +51,9 @@ for e in range(-324, 309, 3):
     around(float(f'1e{e}'))
 for e in range(-1074, 1024, 17):
     around(2.0 ** e)
-# Exact ties at 0..17 places: odd multiples of 2^-k (k <= 60) are exact decimal halves at k places.
 for k in range(1, 61):
     for _ in range(12):
         around((2 * rng.randrange(1, 1 << min(k, 50)) + 1) / 2 ** (k + 1))
-# The quota collector's remainingPercent: 100 - 100 * used / limit with power-of-two limits (Kimi 2048, Z.ai 2^20).
 for used, limit in [(3, 2048), (7, 2048), (11, 2048), (1, 2048), (5, 2048), (7680, 1 << 20), (17920, 1 << 20),
                     (1, 3), (2, 3), (12345, 99991)]:
     around(max(0, 100 - 100 * used / limit), 2)

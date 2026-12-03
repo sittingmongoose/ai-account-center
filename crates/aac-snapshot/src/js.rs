@@ -99,12 +99,10 @@ pub fn date_parse_str(text: &str) -> Option<i64> {
         return Some(ms);
     }
     let bytes = text.as_bytes();
-    // Date-only: YYYY-MM-DD, in-range fields, UTC midnight.
     if bytes.len() == 10 && bytes[4] == b'-' && bytes[7] == b'-' {
         let normalized = format!("{text}T00:00Z");
         return ecma::parse_instant(&normalized);
     }
-    // A fraction of one or two digits: pad to the three the proven parser reads.
     if let Some(dot) = bytes.iter().rposition(|&b| b == b'.') {
         let tail = &bytes[dot + 1..];
         let digits = tail.iter().take_while(|b| b.is_ascii_digit()).count();
@@ -145,11 +143,9 @@ pub fn minute_iso(ms: i64) -> Option<String> {
 /// `utc(iso)`: `2026-10-15T12:00:00.000Z` becomes `2026-10-15 12:00 UTC`.
 pub fn utc(iso_text: &str) -> String {
     let spaced = iso_text.replacen('T', " ", 1);
-    // The trailing /:\d\d(\.\d+)?Z$ the renderer strips.
     let bytes = spaced.as_bytes();
     if bytes.last() == Some(&b'Z') {
         let mut cut = bytes.len() - 1;
-        // Optional fraction.
         if cut >= 2 && bytes[cut - 1].is_ascii_digit() {
             let mut start = cut - 1;
             while start > 0 && bytes[start - 1].is_ascii_digit() {

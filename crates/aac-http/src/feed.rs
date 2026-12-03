@@ -235,8 +235,6 @@ fn home_source(source: &str) -> bool {
 fn prepare(source: &str, data: &RawValue, facts: &RawValue) -> Prepared {
     let bytes = data.get().as_bytes();
     if source.starts_with(HOME_DASHBOARD) {
-        // D8 option A: the generation carries only the validation outcome; the prepared
-        // dashboard lives in the feed's one warm slot and is rebuilt from the cold payload.
         Prepared::Dashboard(fed::prepare_dashboard(bytes, facts.get().as_bytes()).err())
     } else if source == HOME_OPENS {
         Prepared::Opens(fed::prepare_opens(bytes))
@@ -287,7 +285,6 @@ impl Feeds {
     fn publish(&self, event: serde_json::Value) {
         let mut line = event.to_string().into_bytes();
         line.push(b'\n');
-        // No subscriber is not an error: the front door opens the stream when it needs it.
         let _ = self.events.send(Bytes::from(line));
     }
 
@@ -313,7 +310,6 @@ impl Feeds {
         }
         Ok(match (number(&held.id), number(id)) {
             (Some(old), Some(new)) => new > old,
-            // A source that does not name numbers: the latest push wins (L1).
             _ => true,
         })
     }
@@ -373,14 +369,8 @@ impl Feeds {
                 );
             }
         }
-        // Prepared outside the lock (a large dashboard takes a moment); the order is checked again.
-        // D8 option A: a prepared dashboard is kept only while its variant is the warm one; the
-        // others are stored cold (their bytes compressed below) and validate on first read.
         let mut candidate = None;
         let prepared = if source.starts_with(HOME_DASHBOARD) {
-            // D8 option A: only the variant that will stay warm is prepared here. A cold one is
-            // validated on its first read, where a decline is answered honestly; preparing it now
-            // builds (and frees) a template the store is about to drop.
             if !require_prepared || self.warm_wants(source) {
                 match fed::prepare_dashboard(put.data.get().as_bytes(), put.facts.get().as_bytes())
                 {
@@ -412,10 +402,6 @@ impl Feeds {
         let (data, facts, cold) = if source.starts_with(HOME_DASHBOARD) {
             let data_bytes = put.data.get().as_bytes();
             let facts_bytes = put.facts.get().as_bytes();
-            // `zstd::bulk::compress` hands back a buffer sized for the worst case
-            // (`compress_bound`), not for the compressed length; without the shrink a cold
-            // 3.69 MiB dashboard would retain a 3.69 MiB capacity for a few-KiB payload (the
-            // second D8 probe caught exactly that: four variants, 29.6 MiB retained).
             let mut packed = zstd::bulk::compress(data_bytes, 3).map_err(|_| Decline::Internal)?;
             packed.shrink_to_fit();
             let mut packed_facts =
@@ -470,8 +456,6 @@ impl Feeds {
                 held.insert(source.to_owned(), generation.clone());
                 drop(held);
                 if let Some(dashboard) = candidate {
-                    // The sampler's batch publication (`put_dashboard`) keeps the variant already
-                    // warm; a request-driven producer push (`put`) is itself the ask, so it warms.
                     self.warm_dashboard(source, &generation.id, dashboard, !require_prepared);
                 }
                 json!({"source": source, "generation": generation.id, "facts": facts})
@@ -764,8 +748,6 @@ impl Feeds {
         {
             return Ok(Arc::clone(&warm.dashboard));
         }
-        // Decompressed and prepared while the slot is held: a second request for this generation
-        // finds it warm instead of preparing again.
         let data = held.payload_text().ok_or(Decline::Internal)?;
         let facts = held.facts_payload_text().ok_or(Decline::Internal)?;
         let dashboard = Arc::new(fed::prepare_dashboard(data.as_bytes(), facts.as_bytes())?);
@@ -993,7 +975,6 @@ mod tests {
 
     #[test]
     fn sources_without_facts_ask_for_none() {
-        // Review L3: Opens and Antigravity generations never carry facts, so they publish no `facts-needed`.
         let feeds = Feeds::new();
         let mut events = feeds.events.subscribe();
         let with = |g: &str, data: &str| {
@@ -1006,13 +987,11 @@ mod tests {
             events.try_recv().is_err(),
             "no event for a source without facts"
         );
-        // A source that takes facts still asks for them (L1).
         assert!(feeds.put("home", &put("g1")).is_ok());
         let line = events
             .try_recv()
             .map(|b| String::from_utf8_lossy(&b).into_owned());
         assert!(line.is_ok_and(|l| l.contains("facts-needed")));
-        // Each generation carries the digest of its own bytes.
         let a = feeds.current(HOME_OPENS, "1").map(|g| g.digest);
         assert!(feeds.put(HOME_OPENS, &with("2", r#"[["p",{}]]"#)).is_ok());
         let b = feeds.current(HOME_OPENS, "2").map(|g| g.digest);
@@ -1025,7 +1004,6 @@ mod tests {
         let opens = |g: &str, data: &str| {
             format!(r#"{{"generation":"{g}","data":{data},"facts":null}}"#).into_bytes()
         };
-        // R1 (review L2 of L1): the payload is held and prepared, not just its size.
         assert!(
             feeds
                 .put(HOME_OPENS, &opens("2", r#"[["p",{"state":"copying"}]]"#))
@@ -1034,12 +1012,10 @@ mod tests {
         let g = feeds.current(HOME_OPENS, "2").expect("held");
         assert_eq!(g.data_text(), Some(r#"[["p",{"state":"copying"}]]"#));
         assert!(matches!(g.prepared, Prepared::Opens(Ok(_))));
-        // Two pushes racing: generation 1 arrives after 2 and is not taken; the reply names 2.
         let late = feeds.put(HOME_OPENS, &opens("1", "[]")).expect("reply");
         assert_eq!(late["generation"], json!("2"));
         assert_eq!(held(&feeds, HOME_OPENS).as_deref(), Some("2"));
         assert_eq!(feeds.current(HOME_OPENS, "1").err(), Some(Decline::Stale));
-        // The same generation again is idempotent; with other bytes it is refused (immutable).
         assert!(
             feeds
                 .put(HOME_OPENS, &opens("2", r#"[["p",{"state":"copying"}]]"#))
@@ -1052,7 +1028,6 @@ mod tests {
         assert!(feeds.put(HOME_OPENS, &opens("3", "[]")).is_ok());
         assert_eq!(held(&feeds, HOME_OPENS).as_deref(), Some("3"));
         assert_eq!(feeds.current(HOME_OPENS, "2").err(), Some(Decline::Stale));
-        // Home sources need numeric generations and known names; a prepared decline is held and reported.
         assert_eq!(
             feeds.put(HOME_OPENS, &opens("g4", "[]")).err(),
             Some(Decline::Shape)
@@ -1104,7 +1079,6 @@ mod tests {
                 br#"{"generation":"2","data":{"reports":{"a":1}},"facts":{}}"#,
             )
             .unwrap();
-        // The same generation id with other bytes: a generation is immutable, so this is refused.
         let colliding_quota = feeds
             .prepare_generation(
                 "status-quota",
@@ -1126,8 +1100,6 @@ mod tests {
             "the first entry must not commit when a later entry is refused"
         );
         assert_eq!(held(&feeds, "status-quota").as_deref(), Some("1"));
-        // A prepared Status generation retains no raw text (MEM5 Lane C): its identity
-        // is the bytes' hash, and the hash proves the held bytes.
         let held_quota = feeds.latest("status-quota").unwrap();
         assert!(held_quota.data_text().is_none());
         assert_eq!(held_quota.data_hash, hash_bytes(br#"{"quota":{}}"#));
@@ -1241,7 +1213,6 @@ mod tests {
         };
         let first = feeds.dashboard("home-dashboard-mac-0", "1").expect("warm");
         assert_eq!(first.render(updated, now), expected(0));
-        // A cold variant prepares from its own bytes; the previous one goes cold.
         let switched = feeds
             .dashboard("home-dashboard-windows-1", "1")
             .expect("cold variant prepares");
@@ -1251,10 +1222,8 @@ mod tests {
             feeds.warm_variant().map(|(source, _)| source),
             Some("home-dashboard-windows-1".to_owned())
         );
-        // Switching back is a second preparation, and still the first variant's bytes.
         let again = feeds.dashboard("home-dashboard-mac-0", "1").expect("back");
         assert_eq!(again.render(updated, now), expected(0));
-        // The first read was warm from publication; the switch and the switch back each prepared.
         assert_eq!(feeds.preparations(), 2);
     }
 
@@ -1302,7 +1271,6 @@ mod tests {
         feeds
             .put_dashboard("home-dashboard-mac-0", &body)
             .expect("warm dashboard");
-        // The same dashboard with a window whose `resetAt` has no epoch fact in `epochs`.
         let data = json!({
             "schemaVersion": 1,
             "updatedAt": "",

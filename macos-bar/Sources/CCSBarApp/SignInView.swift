@@ -2,10 +2,6 @@ import SwiftUI
 import AppKit
 import CCSBarCore
 
-/// The sign-in screen (TSIGN-C, revision for local HTTP): the dashboard's sign-in page at the panel's real size. It
-/// replaces the account list inside the same panel; the header (the Apex Soft lockup) and the footer stay. A form card
-/// sits on the left as content on the glass (no glass on glass: only its buttons are glass), and the atlas motif sits
-/// behind it on the right. The body keeps one height in every state.
 struct SignInView: View {
   @ObservedObject var model: SignInModel
   static let bodyHeight: CGFloat = 736
@@ -58,7 +54,6 @@ struct SignInView: View {
     }
   }
 
-  // MARK: Card
 
   @ViewBuilder private func card(_ palette: TrayPalette) -> some View {
     let spec = SignInSpec.make(model)
@@ -157,7 +152,6 @@ struct SignInView: View {
       .padding(.top, -4).padding(.bottom, 12)
   }
 
-  /// State 4's guidance: the dashboard's local address (with Use this when the tray knows it), or the home VPN first.
   @ViewBuilder private func guide(_ palette: TrayPalette) -> some View {
     VStack(alignment: .leading, spacing: 0) {
       HStack(alignment: .center, spacing: 10) {
@@ -195,7 +189,6 @@ struct SignInView: View {
     .padding(.bottom, 4)
   }
 
-  /// The message slot keeps its height, so an error never moves anything below it.
   @ViewBuilder private func messageSlot(_ palette: TrayPalette) -> some View {
     ZStack(alignment: .topLeading) {
       Color.clear.frame(height: 34)
@@ -277,9 +270,7 @@ struct SignInView: View {
   }
 }
 
-// MARK: - Spec: one state, one description
 
-/// What one state shows: title, lede, banner, open regions, message, buttons and note (the concept's `siSpec`).
 struct SignInSpec {
   struct Banner: Equatable {
     var icon: String
@@ -305,9 +296,7 @@ struct SignInSpec {
 
   enum Lede {
     case plain(String)
-    /// "<host> ..." with the host in bold.
     case host(String, rest: String, prefix: String = "")
-    /// The verified dashboard on one line with Change at its end, after an optional sentence.
     case at(lead: AttributedString?)
     case rich(AttributedString)
   }
@@ -485,7 +474,6 @@ struct SignInSpec {
     return spec
   }
 
-  /// Who and when, when the dashboard sends them; otherwise only what the tray knows.
   @MainActor static func signedOutLede(_ model: SignInModel) -> AttributedString {
     let note = model.note
     let at = AccountFormatting.date(note?.at)
@@ -540,10 +528,7 @@ struct SignInSpec {
   }
 }
 
-// MARK: - Parts
 
-/// A field: label over a 34 pt translucent box, the focus halo, and (for a password) the eye that swaps the secure
-/// field for a plain one.
 struct SignInInput: View {
   @ObservedObject var model: SignInModel
   let field: SignInField
@@ -628,7 +613,6 @@ struct SignInInput: View {
       .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
         .strokeBorder(edge(isFocused: isFocused, bad: bad), lineWidth: isFocused || bad || matches ? 1 : 0.5))
       .overlay {
-        // The focus halo fades and settles in around the box.
         RoundedRectangle(cornerRadius: 13, style: .continuous)
           .stroke((bad ? palette.crit : palette.accent).opacity(bad ? 0.26 : 0.3), lineWidth: 3)
           .padding(-4)
@@ -665,8 +649,6 @@ struct SignInInput: View {
   }
 }
 
-/// A banner: an icon in the state colour, a title, a body and a hairline (no tinted box, no side bar). The rate-limit
-/// banner adds the countdown and its draining bar.
 struct SignInBanner: View {
   let banner: SignInSpec.Banner
   let limitUntil: Date?
@@ -737,7 +719,6 @@ struct SignInBanner: View {
   }
 }
 
-/// The setup step's strength meter: one track, severity colours, the fill eases to its width (never past it).
 struct StrengthMeter: View {
   let strength: PasswordStrength
   let palette: TrayPalette
@@ -784,7 +765,6 @@ struct StrengthMeter: View {
   }
 }
 
-/// Progress steps: a pending ring, then the progress indicator, then a check that scales in.
 struct SignInSteps: View {
   struct Step: Equatable { let title: String; let sub: String }
   let steps: [Step]
@@ -823,8 +803,6 @@ struct SignInSteps: View {
   }
 }
 
-/// The atlas motif behind the card: nine contour rings of one summit (the dashboard's rounded-triangle rings and
-/// wobble, scaled by 0.62), the Apex mark at the top, three elevation figures and a four-segment scale bar.
 struct SignInMotif: View {
   let state: SignInState
   let busy: Bool
@@ -858,7 +836,6 @@ struct SignInMotif: View {
     return points
   }
 
-  /// Closed Catmull-Rom through the points, as cubic Béziers.
   static func ringPath(_ index: Int) -> Path {
     let points = ringPoints(index), n = points.count
     var path = Path()
@@ -963,7 +940,6 @@ struct SignInMotif: View {
   }
 }
 
-/// The error shake: x = 7 (1 - p)^2 sin(8 pi p) over one run of 0.44 s per bump.
 struct ShakeEffect: GeometryEffect {
   var progress: CGFloat
   var animatableData: CGFloat {

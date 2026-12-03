@@ -102,8 +102,6 @@ fn query_object(raw: Option<&str>) -> Result<Map<String, Value>, Decline> {
     if let Some(refresh) = get("refresh") {
         query.insert("refresh".into(), json!(refresh == "true"));
     }
-    // The route's literal order, then the service's `{...requested, tz}`: a tz the request
-    // named keeps its place; a resolved default is appended, exactly as the spread does.
     for key in ["tz", "from", "to"] {
         if let Some(value) = get(key) {
             query.insert(key.into(), json!(value));
@@ -202,7 +200,6 @@ fn dashboard_of<'a>(snapshot: Option<&'a Value>, platform: &str) -> Option<&'a V
             .find(|entry| platform_label(entry) == Some(platform))
             .and_then(|entry| entry.get("dashboard"))
     } else {
-        // The older bare form: mac then windows, both present or neither proven.
         match (list.len(), platform) {
             (2, "mac") => list.first(),
             (2, _) => list.get(1),
@@ -266,8 +263,6 @@ fn compose_mode(
     json_history: bool,
 ) -> Answer {
     let mut query = query_object(raw_query)?;
-    // The page's Refresh: the writers' next tick collects activity at once, and this answer
-    // already says it is refreshing (the page polls while it runs).
     let refresh = query.get("refresh").and_then(Value::as_bool) == Some(true);
     if refresh {
         live.request_refresh();
@@ -281,7 +276,6 @@ fn compose_mode(
     if !matches!(platform.as_str(), "mac" | "windows") {
         return Err(Decline::Shape);
     }
-    // The route's tz is the request's or the saved display zone (`canonicalAccountAnalyticsTimeZone`).
     let saved;
     let requested = match query.get("tz").and_then(Value::as_str) {
         Some(tz) => tz,
@@ -293,7 +287,6 @@ fn compose_mode(
     let tz = approved_time_zone(requested)
         .map(crate::zone_facts::canonical_name)
         .ok_or(Decline::Zone)?;
-    // The query object the answer carries: the route object, with the resolved tz in its place.
     query.insert("tz".into(), json!(tz.clone()));
 
     let dashboard = if let Some(dashboard) = dashboard_of(snapshot, &platform) {
@@ -357,7 +350,6 @@ fn compose_mode(
             table,
         };
         let zone_for = |oldest: f64, tz: &str| {
-            // Floor the oldest bound and leave room for local-day rounding.
             #[allow(clippy::cast_possible_truncation)]
             let (window_from, window_now) = (oldest.min(now - span).max(0.0) as i64, now as i64);
             (tz != "UTC")
@@ -929,7 +921,6 @@ mod measured {
         let (root, engine) = filled_engine("analytics-speed");
         let root = root.path().to_path_buf();
         let query = "platform=mac&range=7d&tz=UTC";
-        // The store's history read alone, at the route's own bucket.
         let history_query = json!({
             "fromMs": NOW - 7 * DAY, "toMs": NOW, "nowMs": NOW,
             "thinning": { "kind": "bucket", "bucketMs": 3_600_000u64 },

@@ -1,17 +1,8 @@
-//! The catalog seeding (`catalog.ts`'s `seedCatalog`), ported with its share mechanics: a
-//! file the folder lacks is written whole through a hard link (which fails on a file another
-//! machine wrote meanwhile); an existing `models.json` or `model-aliases.json` gains only the
-//! packaged entries it lacks, by id, appended in the member's own layout, re-reading before
-//! the rename so a concurrent owner edit is never clobbered. The share catalog is not a
-//! private file: these are the reference's own mechanics, kept byte for byte (the one-file
-//! policy gate allowlists this module for that reason).
-
 use super::catalog::{CATALOG_FILES, parse_catalog_file};
 use serde_json::Value as Json;
 use std::fs;
 use std::path::Path;
 
-/// A seed that could not be written: the file, and the system's error code (never its message).
 #[derive(Clone, Debug)]
 pub struct SeedFailure {
     pub file: String,
@@ -38,7 +29,6 @@ fn error_code(error: &std::io::Error) -> String {
     }
 }
 
-/// The members the seeder extends by id when the file exists.
 fn append_members(name: &str) -> &'static [&'static str] {
     match name {
         "models.json" => &["models"],
@@ -47,7 +37,6 @@ fn append_members(name: &str) -> &'static [&'static str] {
     }
 }
 
-/// The ids one member of a parsed file holds: model ids, alias keys or effort suffixes.
 fn entry_ids(file: &Json, member: &str) -> Vec<String> {
     match member {
         "models" => file["models"]
@@ -76,9 +65,6 @@ struct NewEntry {
     narrow: String,
 }
 
-/// Where the top-level member `key` holds its array or object in `text` (text that parses as
-/// a JSON object): the opening and closing bracket offsets, or None when the member is
-/// missing, named more than once, or holds no array or object (`memberSpan`).
 fn member_span(text: &str, key: &str) -> Option<(usize, usize)> {
     let bytes = text.as_bytes();
     let mut depth = 0usize;
@@ -133,9 +119,6 @@ fn member_span(text: &str, key: &str) -> Option<(usize, usize)> {
     }
 }
 
-/// `text` with `entries` added at the end of the member at `span`, in the member's own layout
-/// (its indentation and line ending, or one line when the member is written on one). Every
-/// byte already in `text` stays as it was (`appendToMember`).
 fn append_to_member(text: &str, span: (usize, usize), entries: &[NewEntry]) -> String {
     let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let indented = |entry: &str, indent: &str| entry.split('\n').collect::<Vec<_>>().join(&format!("{eol}{indent}"));
@@ -176,8 +159,6 @@ fn append_to_member(text: &str, span: (usize, usize), entries: &[NewEntry]) -> S
     format!("{}{insert}{}", &text[..last + 1], &text[last + 1..])
 }
 
-/// The packaged entries a share file lacks, by id, in the packaged order, rendered for
-/// appending (`missingEntries`).
 fn missing_entries(member: &str, seed: &Json, have: &[String]) -> Vec<NewEntry> {
     let has = |id: &str| have.iter().any(|held| held == id);
     match member {
@@ -227,8 +208,6 @@ fn missing_entries(member: &str, seed: &Json, have: &[String]) -> Vec<NewEntry> 
     }
 }
 
-/// The share file after the appends, or None when they cannot be made: never a file that
-/// reads differently (`appendedText`).
 fn appended_text(name: &str, share_text: &str, appends: &[(String, Vec<String>, Vec<NewEntry>)]) -> Option<String> {
     let mut next = share_text.to_string();
     for (member, _, entries) in appends {
@@ -250,8 +229,6 @@ fn appended_text(name: &str, share_text: &str, appends: &[(String, Vec<String>, 
     Some(next)
 }
 
-/// Adds to an existing share file the packaged entries it lacks, by id; never changes or
-/// removes an entry already there (`appendMissing`).
 fn append_missing(
     target: &Path,
     name: &str,
@@ -343,8 +320,6 @@ fn append_missing(
             }
             #[cfg(not(unix))]
             let _ = found_mode;
-            // Another writer (an owner's edit, another machine's start) since the read:
-            // read again.
             let now = fs::read(&destination)?;
             if now != before {
                 return Ok(Outcome::Retry);
@@ -373,8 +348,6 @@ fn append_missing(
     false
 }
 
-/// Publishes the packaged catalog into an existing `v1/catalog` folder (`seedCatalog`).
-/// Resolves the names it wrote; never throws.
 pub fn seed_catalog(
     root: &Path,
     seed: &dyn Fn(&str) -> Option<Vec<u8>>,
@@ -382,7 +355,6 @@ pub fn seed_catalog(
 ) -> Vec<String> {
     let target = root.join("v1").join("catalog");
     let mut written = Vec::new();
-    // List, then look (a listing refreshes the NFS view of a file another machine just wrote).
     if fs::read_dir(&target).is_err() {
         return written;
     }
@@ -442,7 +414,6 @@ pub fn seed_catalog(
                 use std::os::unix::fs::PermissionsExt;
                 let _ = fs::set_permissions(&temp, fs::Permissions::from_mode(0o644));
             }
-            // `link`, not `rename`: it fails on a file another machine wrote since the look.
             fs::hard_link(&temp, &destination)?;
             Ok(())
         })();
@@ -462,8 +433,6 @@ pub fn seed_catalog(
     written
 }
 
-/// The packaged catalog seeds, embedded at build time so the deployed service carries its
-/// own commit's catalog (the files `docs/agent-reports/catalog` ships).
 pub fn embedded_seed(name: &str) -> Option<&'static [u8]> {
     match name {
         "models.json" => Some(include_str!("../../../../docs/agent-reports/catalog/models.json").as_bytes()),

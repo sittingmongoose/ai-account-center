@@ -25,8 +25,6 @@ pub(crate) async fn call(
 fn receipt(outcome: MutationReply) -> Option<Value> {
     match outcome {
         MutationReply::Result(value) => Some(value),
-        // An unavailable or declined native host stays unavailable. An uncertain
-        // mutation must never replay through another program.
         MutationReply::NotDispatched | MutationReply::Uncertain => None,
     }
 }

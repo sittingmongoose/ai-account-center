@@ -212,9 +212,6 @@ mod unix {
                 };
                 (json!({"kind":"session","id":session,"role":"admin"}), None)
             }
-            // Open mode's reads are readable on the network (owner's F4 = B). They carry the
-            // explicit read identity, never a session, so the owner reconstructs an anonymous
-            // open-mode read and can refuse any write that tries to ride the same packet.
             DashboardPrincipal::Anonymous if access.open_read(request.method()) => (
                 json!({"kind":"session","id":super::super::OPEN_READ_ID,"role":"admin"}),
                 None,
@@ -385,8 +382,6 @@ mod unix {
         if !owned {
             return None;
         }
-        // The open-mode read identity is never a session: reconstruct it as an anonymous
-        // open-mode read, and only for a read method, so a write can never ride this packet.
         let open_read =
             principal.kind == PrincipalKind::Session && principal.id == super::super::OPEN_READ_ID;
         if open_read && !matches!(method, Method::GET | Method::HEAD) {

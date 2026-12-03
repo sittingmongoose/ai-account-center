@@ -74,9 +74,6 @@ pub fn scan_host(cfg: &Config, deps: &Deps, host: &Host) -> Result<Scan, String>
 
 fn remember(st: &mut State, reading: &Reading, now: i64) {
     let p = st.profiles.entry(reading.key()).or_default();
-    // The owner is sticky (R25 M1): seeded from the saved address for state written before
-    // it existed, and changed only when a reading names an account. `email` stays this
-    // reading's own address, which publish.rs shows.
     if p.owner.is_none() {
         p.owner.clone_from(&p.email);
     }
@@ -161,7 +158,6 @@ pub fn renew_one(
         &cfg.agent_desktop,
     );
     browser.waits = deps.waits;
-    // `authorize` takes the dashboard clock in milliseconds and converts for Mail.app (R20-4).
     let outcome = browser.authorize(&email, &link, deps.now);
     drop(link);
     match outcome {
@@ -195,7 +191,6 @@ pub fn renew_one(
         Authorize::Failed(word) => return format!("browser_{word}"),
     }
     drop(session);
-    // Proof by reading back: the saved end must have moved later, on the same account.
     let after = match scan_host(cfg, deps, host) {
         Ok(scan) => scan
             .readings
@@ -256,7 +251,6 @@ pub fn tick(
     let now = (deps.now)();
     clear_stale_renewal_warnings(cfg, st, deps, &scans, now);
     let renewed_here = renewal_set(cfg, &scans);
-    // Later readings of earlier renewals.
     for (_, scan) in &scans {
         for r in &scan.readings {
             let saved = st.profiles.entry(r.key()).or_default();
@@ -275,7 +269,6 @@ pub fn tick(
     let within = Config::ms(cfg.renew_within_hours);
     if let Some(keys) = &renewed_here {
         deps.say(&match &cfg.step3 {
-            // A name the settings do not know renews nothing: say so, never pause silently.
             Step3::RenewOnly(host) if cfg.host(host).is_none() => format!(
                 "step 3: the logins switch names {host}, which is not a computer in these settings; no sign-in is renewed until it is fixed or restored"
             ),
@@ -301,8 +294,6 @@ pub fn tick(
             if let Some(keys) = &renewed_here
                 && !keys.contains(&r.key())
             {
-                // Step 3: this computer runs on a static token (or the switch is unreadable);
-                // a forced request says so instead of making a full sign-in there again.
                 if only.is_some() {
                     cut.push((r.key(), "not_renewed_step3".into()));
                 }
@@ -491,7 +482,6 @@ pub fn sign_in_profile(cfg: &Config, st: &mut State, deps: &Deps, email: &str) -
     };
     let now = (deps.now)();
     let acc = st.accounts.entry(email.to_owned()).or_default();
-    // One link per account per 50 minutes: a person may still be finishing the last one.
     if acc.link_requested_at.is_some_and(|t| now - t < 50 * 60_000) {
         return SignInByMail::Failed("link_recently_requested");
     }
@@ -581,9 +571,6 @@ pub fn keep_sessions(
             acc.session_ends_at = end;
             acc.session_checked_at = Some(now);
         }
-        // A hand sign-in shows up here first: a session ending in the future means the
-        // profile is signed in again, so the browser warning an earlier failed mail
-        // sign-in left is stale.
         let stale = {
             let acc = st.accounts.entry(email.clone()).or_default();
             acc.needs.as_deref() == Some("browser_signin_failed")
@@ -702,8 +689,6 @@ mod tests {
                 return ok(if placeholder {
                     "file:///fixture/.ccs/claude-renew/run/open.Fix001.html".into()
                 } else if pressed {
-                    // Pressing Authorize sends the window to Claude Code's manual
-                    // redirect page, which is the page that shows the code.
                     "https://platform.claude.com/oauth/code/callback?code=abcdefghijABCDEFGHIJ1234&state=s".into()
                 } else {
                     "https://claude.com/cai/oauth/authorize?code=true&state=s".into()
@@ -854,8 +839,6 @@ mod tests {
 
     #[test]
     fn a_failing_renewal_names_a_hand_sign_in_the_install_can_run() {
-        // The live install serves the dashboard only: `aac-claude-renew` is not on its PATH, so
-        // the by-hand advice must be the browser profile's own Chrome on the browser computer.
         let world = Arc::new(Mutex::new(World {
             fail_browser: true,
             ..World::default()
@@ -992,8 +975,6 @@ mod tests {
 
     #[test]
     fn the_scheduled_log_keeps_no_address_even_from_an_old_log() {
-        // R21-1: the production logger, a real scheduled tick and a log an earlier release
-        // wrote with an ordinary address (one-letter final label).
         let dir = tempfile::tempdir().expect("dir");
         std::fs::write(
             dir.path().join("renew.log"),
@@ -1122,10 +1103,6 @@ mod tests {
 
     #[test]
     fn a_stale_renewal_warning_clears_when_every_sign_in_reads_healthy() {
-        // The person signed in by hand: both profiles of the account now read ok with their
-        // end far outside the renewal window, so nothing is due and the robot renews nothing.
-        // The warning must still go. `only` keeps keep_sessions out of this run, so only the
-        // readings can clear it.
         let (st, logins) = state_after_tick(
             World {
                 renewed: true,
@@ -1142,8 +1119,6 @@ mod tests {
 
     #[test]
     fn a_renewal_warning_stays_while_one_sign_in_is_inside_the_window() {
-        // One profile reads healthy, the other still ends inside the renewal window: not
-        // every sign-in of the account is healthy, so the warning stays.
         let (st, logins) = state_after_tick(
             World {
                 renewed: true,
@@ -1163,11 +1138,6 @@ mod tests {
 
     #[test]
     fn a_renewal_warning_stays_when_the_failing_profile_reads_unreadable() {
-        // R24 M1: the failing twin's `claude auth status --json` prints nothing this run, so
-        // its row carries no account. The reading overwrites the saved owner, and the profile
-        // must still count as this account's: it was not read ok, so the warning stays. R25 M1:
-        // that must still hold on the NEXT run, after the erased address went through
-        // state.json - the account a profile belongs to is sticky across address-less readings.
         let world = Arc::new(Mutex::new(World {
             renewed: true,
             twin: true,
@@ -1184,7 +1154,6 @@ mod tests {
             waits: fast(),
             local: None,
         };
-        // The state an earlier failing run left: both profiles belong to the account.
         let mut st = State::default();
         st.need_person("p@x.party", "renewal_failing", "by hand", NOW - HOUR_MS);
         for key in ["windows/party", "windows/aaa"] {
@@ -1216,8 +1185,6 @@ mod tests {
             Some("renewal_failing"),
             "the failing profile was not read ok this run"
         );
-        // The state this run saved, loaded back as the next scheduled run loads it, then the
-        // twin reads unreadable again: the warning must still stand (R25 M1's repro).
         let saved = serde_json::to_string(&st).expect("the state saves as state.json does");
         let mut st: State = serde_json::from_str(&saved).expect("the saved state loads");
         tick(
@@ -1243,9 +1210,6 @@ mod tests {
 
     #[test]
     fn a_state_file_without_an_owner_loads_and_keeps_its_warning() {
-        // R25 M1 migration: a state.json written before the sticky owner existed names each
-        // profile's account only by its last-read address. It must load, and the account must
-        // survive the twin's unreadable readings from then on.
         let world = Arc::new(Mutex::new(World {
             renewed: true,
             twin: true,
@@ -1300,9 +1264,6 @@ mod tests {
 
     #[test]
     fn a_stale_browser_sign_in_warning_clears_when_the_session_reads_valid() {
-        // The person signed the Chrome profile in by hand: keep_sessions reads a session
-        // ending in the future, so the browser warning goes even though the robot's own
-        // mail sign-in never ran.
         let (st, logins) = state_after_tick(
             World {
                 renewed: true,

@@ -1,4 +1,3 @@
-// Select the Rust runner for Bun's cross-platform package scripts.
 import { spawnSync } from 'node:child_process';
 import { hostname } from 'node:os';
 import { resolve } from 'node:path';

@@ -93,7 +93,6 @@ impl Owners {
             None => Registry::defaults(rows),
         };
         let store = config.store.map(StoreHost::new);
-        // Status and Scoreboard share one compact readers-check writer and one in-flight flush.
         let check = Arc::new(Mutex::new(
             crate::compact_share::check::CompactReadersCheckWriter::new(
                 config
@@ -104,7 +103,6 @@ impl Owners {
             ),
         ));
         let check_flushing = Arc::new(AtomicBool::new(false));
-        // G16b: the answer store moves with the owned Status group.
         let answers_owned = match &config.owned {
             Some(owned) if owned.status => Some(AnswersOwned::new(
                 config.ccs_dir.clone(),
@@ -124,7 +122,6 @@ impl Owners {
             )),
             _ => None,
         };
-        // G16c: the producers of the fed Status generations (the owned Status group).
         let scoreboard_feeds = feeds.clone();
         let status_produce = match (&config.owned, &answers_owned) {
             (Some(owned), Some(answers)) if owned.status => Some(Produce::with_agents(

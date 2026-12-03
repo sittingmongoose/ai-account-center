@@ -1,11 +1,9 @@
 import AppKit
 import Carbon.HIToolbox
 
-/// A system-wide shortcut through Carbon's RegisterEventHotKey. It needs no Accessibility or Input
-/// Monitoring permission, because the system delivers only this one key combination to the app.
 @MainActor
 final class GlobalHotKey {
-  static let signature: OSType = 0x4141_4354 // "AACT"
+  static let signature: OSType = 0x4141_4354
   private var hotKey: EventHotKeyRef?
   var isRegistered: Bool { hotKey != nil }
   private var handler: EventHandlerRef?
@@ -15,7 +13,6 @@ final class GlobalHotKey {
     self.action = action
   }
 
-  /// Option-Command-A by default. Returns false when the system refused the combination.
   @discardableResult
   func register(keyCode: UInt32 = UInt32(kVK_ANSI_A), modifiers: UInt32 = UInt32(optionKey | cmdKey)) -> Bool {
     unregister()

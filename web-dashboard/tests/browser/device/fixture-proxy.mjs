@@ -1,17 +1,3 @@
-// Realistic data for device checks (DEVICE-RECIPE.md): a proxy in front of a test dashboard that answers Home's
-// accounts, Analytics, Status and the Scoreboard from made-up fixtures and forwards everything else (sign-in, the frame's pages,
-// the socket) to the real server unchanged. Test data only: invented names, never a real account.
-// Home's accounts are home-fixture.mjs (Claude x4, Codex x3, Antigravity, Cursor, Kimi, Z.ai, Qwen, Muse, OpenCode Go).
-//   node web-dashboard/tests/browser/device/fixture-proxy.mjs <listen port> <dashboard port>
-// With AAC_FIXTURE_ACCOUNTS=rich, the account routes come from ../accounts-fixture.mjs instead (every provider, a trash
-// entry, paired trays, an Update apps run, and the sign-in and remove flows), for Accounts & Settings device checks.
-// With AAC_FIXTURE_ACCOUNTS=deep (rich plus the deep-review states, see /mnt/Cursor/share/ai-account-center/device-fixture/),
-// the Update apps run is the committed contract run (updateJob({ restartFailed: true, contract: true })) plus one plain
-// unknown row, the Antigravity login is selected, and two Claude accounts share the name
-// before the @ (sam@alpha.example, sam@beta.example) so Compare keeps their full addresses.
-// D7: with AAC_FIXTURE_RUST_HOME=<aac-http binary> (the dashboard's Rust Home switch on), the dashboard answer offers
-// the server's Home view and GET /api/views/home is answered from the same fixtures, the view built by the proxy's own
-// Rust service (../rust-home-builder.mjs), as the switch-on server would build it from these answers.
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -24,7 +10,6 @@ const [listen = '18860', target = '18861'] = process.argv.slice(2);
 const LEPTOS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../leptos/fixtures');
 const fixture = (name) => JSON.parse(fs.readFileSync(path.join(LEPTOS, name), 'utf8'));
 
-// Home and Accounts: every kind of row and card Home draws (../home-fixture.mjs), and the Claude desktop profiles.
 const accounts = () => homeAccounts();
 function status() {
 	const view = { ...fixture('status-design-view.json'), spendByStream: fixture('spend-by-stream.json'), generatedAt: new Date().toISOString() };
@@ -33,11 +18,6 @@ function status() {
 	return view;
 }
 const scoreboard = () => ({ ...fixture('scoreboard-view.json'), byModel: fixture('scoreboard-by-model.json') });
-/**
- * One result per answer entry for POST /api/status/answers: `recorded` for a card of this view, else
- * `card_changed` (the page's own words), the shape web-dashboard/leptos/src/api.rs reads. Exported so
- * a test can check the decision without a browser; the route below adds the sign-in rule and the wire.
- */
 export function answersFor(view, body) {
 	const data = JSON.parse(body || '{}');
 	const cards = Array.isArray(view?.cards?.open) ? view.cards.open : [];
@@ -49,13 +29,11 @@ export function answersFor(view, body) {
 		return { cardId: entry.cardId, outcome: 'recorded', code: '', error: '' };
 	});
 }
-// Analytics: made-up usage logs and quota history for the same accounts, for the range asked (24h, 7d or 30d)
 const analytics = (url) => {
   const range = ['24h', '7d', '30d', '90d', 'all', 'custom'].includes(url.searchParams.get('range')) ? url.searchParams.get('range') : '7d';
   const days = url.searchParams.get('from') ? { from: url.searchParams.get('from'), to: url.searchParams.get('to') } : null;
   return analyticsFixture({ range, days, accounts: accounts().accounts });
 };
-// Logins (Central Logins step 1): every kind and health, long names, invented only.
 const logins = () => ({ ...fixture('logins-view.json'), generatedAt: new Date().toISOString() });
 const delivery = () => ({ ...fixture('login-delivery-view.json'), generatedAt: new Date().toISOString() });
 const ANSWERS = { '/api/accounts/logins': logins, '/api/accounts/logins/delivery': delivery, '/api/accounts/dashboard': accounts, '/api/claude/desktop-profiles': homeProfiles, '/api/accounts/analytics': analytics, '/api/status': status, '/api/scoreboard': scoreboard };
@@ -66,7 +44,6 @@ if (rustHome) {
 	ANSWERS['/api/accounts/dashboard'] = () => rustHome.offered(accounts());
 	for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { rustHome.stop(); process.exit(0); });
 }
-// The device's own browser probe is checked against the committed Home spec corpus.
 const specCases = () => JSON.parse(fs.readFileSync(
 	path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../tests/spec/views/home/cases.json'), 'utf8'
 )).cases;
@@ -97,7 +74,6 @@ try {
   document.title = answer.differ.length ? 'D7 spec: DIFFERENT' : 'D7 spec: EQUAL';
 } catch (e) { out.textContent = 'error: ' + e; }
 </script>`;
-/** The real server's answer to a GET with this browser's cookie (the Antigravity inventory), or null. */
 const upstreamJson = (p, cookie) => new Promise((resolve) => {
 	const r = http.request({ host: '127.0.0.1', port: target, path: p, headers: { cookie: cookie || '' } }, (res) => {
 		let text = '';
@@ -108,21 +84,16 @@ const upstreamJson = (p, cookie) => new Promise((resolve) => {
 });
 
 const { fakeServer, updateJob } = await import('../accounts-fixture.mjs');
-// `deep` is `rich` plus the deep-review states (device passes check the Update apps failures, the Antigravity runtime
-// line and Compare's full addresses, none of which the plain rich answers produce).
 const DEEP = process.env.AAC_FIXTURE_ACCOUNTS === 'deep';
 const richAccounts = DEEP || process.env.AAC_FIXTURE_ACCOUNTS === 'rich';
 function deepJob() {
 	const job = updateJob({ restartFailed: true, contract: true });
-	// One plain unknown, neither timed out nor unreachable, so the table's generic "unknown" word is producible on device.
 	const zcode = job.results.find((r) => r.platform === 'ubuntu' && r.appId === 'zcode');
 	if (zcode) { zcode.status = 'unknown'; zcode.previousVersion = ''; zcode.version = ''; zcode.message = 'Unknown: this computer did not report a status.'; }
 	return job;
 }
 const rich = richAccounts ? fakeServer({ rich: true, update: DEEP ? deepJob() : updateJob() }) : null;
-/** Whether a rich account route answers this request. */
 const richMatch = (method, pathname) => !!rich && rich.routes.some(([m, re]) => m === method && re.test(pathname));
-/** The rich account routes' answer for this request, or null. */
 function richAnswer(method, pathname, body) {
 	if (!rich) return null;
 	for (const [m, re, answer] of rich.routes) {
@@ -132,9 +103,6 @@ function richAnswer(method, pathname, body) {
 	return null;
 }
 const richJson = (method, pathname, body = {}) => { const a = richAnswer(method, pathname, body); return a ? JSON.parse(a.body) : null; };
-// The deep fixture's four answers. Everything mirrors the kit's rich answers with the three deep-review states added:
-// the Antigravity profile id is the bound form (antigravity:profile:a1, the kit check's board()), and two Claude
-// twins share the name before the @ (analytics-quota.test.mjs's sam@ twins).
 function deepDashboard() {
 	const d = richJson('GET', '/api/accounts/dashboard');
 	const agy = d.accounts.find((a) => a.id === 'antigravity:a1');
@@ -171,7 +139,6 @@ const deepAnswer = (pathname, url) => {
 	return null;
 };
 const DEEP_PATHS = new Set(['/api/accounts/dashboard', '/api/accounts/registry', '/api/antigravity/profiles', '/api/accounts/analytics']);
-/** The deep answers, only for a signed-in browser (the same check the other fixture routes make). */
 function serveDeep(req, res, pathname, url) {
 	const check = http.request({ host: '127.0.0.1', port: target, path: '/api/auth/check', headers: { cookie: req.headers.cookie || '', host: req.headers.host } }, (r) => {
 		let text = '';
@@ -192,8 +159,6 @@ const server = http.createServer((req, res) => {
 	const pathname = url.pathname;
 	if (DEEP && req.method === 'GET' && DEEP_PATHS.has(pathname)) { serveDeep(req, res, pathname, url); return; }
 	if (rustHome && ['GET', 'POST'].includes(req.method) && pathname === '/api/views/analytics') {
-		// The served view from the same made-up answer the read route answers (the page asks this now): the proxy's
-		// own Rust composer, exactly as the product's route composes it. Without a builder the real server answers.
 		void (async () => {
 			let context;
 			try {
@@ -225,7 +190,6 @@ const server = http.createServer((req, res) => {
 		req.on('data', (d) => (raw += d)).on('end', () => {
 			let body = {};
 			try { body = raw ? JSON.parse(raw) : {}; } catch {}
-			// only for a signed-in browser, as below
 			const check = http.request({ host: '127.0.0.1', port: target, path: '/api/auth/check', headers: { cookie: req.headers.cookie || '', host: req.headers.host } }, (r) => {
 				let text = '';
 				r.on('data', (d) => (text += d)).on('end', () => {
@@ -289,7 +253,6 @@ const server = http.createServer((req, res) => {
 					return;
 				}
 				const reply = await rustHome.reply(input);
-				// a decline names what this browser's formatters wrote (fixed reference values, no account data)
 				let probe = null;
 				try { probe = JSON.parse(decodeURIComponent(req.headers['x-aac-home-context'] || '')).formatProbe; } catch {}
 				console.log(`home view: ${reply.view ? 'built by Rust' : `refused, probe ${JSON.stringify(probe)}`} ${JSON.stringify(rustHome.stats)}`);
@@ -302,11 +265,6 @@ const server = http.createServer((req, res) => {
 		return;
 	}
 	if (req.method === 'POST' && pathname === '/api/status/answers') {
-		// The page sends answers to the cards above, which only this proxy invented: forwarded to the real
-		// server every entry came back refused and a device tap always ended "Sent 0" (TOOL-ISSUES row 38).
-		// Answer it here from the same view GET /api/status serves, per entry, in the shape
-		// web-dashboard/leptos/src/api.rs reads (and aac-xtask dev serve uses). Nothing is kept: a reload shows
-		// the card open again.
 		const chunks = [];
 		req.on('data', (d) => chunks.push(d)).on('end', () => {
 			const check = http.request({ host: '127.0.0.1', port: target, path: '/api/auth/check', headers: { cookie: req.headers.cookie || '', host: req.headers.host } }, (r) => {
@@ -328,7 +286,6 @@ const server = http.createServer((req, res) => {
 		return;
 	}
 	if (req.method === 'GET' && ANSWERS[pathname]) {
-		// Only for a signed-in browser: ask the real server first, so the session rules stay the real ones.
 		const check = http.request({ host: '127.0.0.1', port: target, path: '/api/auth/check', headers: { cookie: req.headers.cookie || '', host: req.headers.host } }, (r) => {
 			let body = '';
 			r.on('data', (d) => (body += d)).on('end', () => {
@@ -350,7 +307,6 @@ const server = http.createServer((req, res) => {
 	upstream.on('error', () => { res.writeHead(502); res.end(); });
 	req.pipe(upstream);
 });
-// The hint socket (/ws) and any other upgrade go straight through.
 server.on('upgrade', (req, socket, head) => {
 	const upstream = net.connect(Number(target), '127.0.0.1', () => {
 		upstream.write(`${req.method} ${req.url} HTTP/1.1\r\n${Object.entries(req.headers).map(([k, v]) => `${k}: ${v}`).join('\r\n')}\r\n\r\n`);

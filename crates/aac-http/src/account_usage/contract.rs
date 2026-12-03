@@ -693,8 +693,6 @@ pub fn is_failure_code(code: &str) -> bool {
     USAGE_FAILURE_CODES.contains(&code)
 }
 
-// ---- Claude optional extras (usage-failover-claude-extras.ts) ----
-
 const MAX_AGE_MS: f64 = 24.0 * 60.0 * 60.0 * 1000.0;
 
 /// The optional-extra group a window key belongs to.
@@ -705,7 +703,6 @@ fn extra_group(key: &str) -> Option<&'static str> {
     if key == "reset_credits_available" || key == "session_reset_allowance" {
         return Some("resetCredits");
     }
-    // reset_credit_(available|saved|used|expired)_grant_(1..20)
     for state in ["available", "saved", "used", "expired"] {
         let prefix = format!("reset_credit_{state}_grant_");
         if let Some(num) = key.strip_prefix(&prefix)
@@ -837,8 +834,6 @@ pub fn retain_claude_extras(
         result
     }
 }
-
-// ---- Muse peer links (muse-usage-peer-bindings.ts) ----
 
 /// A bound native Muse peer.
 #[derive(Clone, Debug, PartialEq)]

@@ -128,14 +128,9 @@ fn window(value: &Value, now: i64, cutoff: i64) -> Result<Option<WindowObs>, Dec
 }
 
 fn platform<'a>(value: &'a Value, source: &str) -> Option<&'a str> {
-    // Source labels are only a fallback when the retained host is absent.
     match value["host"].as_str() {
         Some("mac") => Some("mac"),
         Some("windows" | "alexis") => Some("windows"),
-        // `gtx1070ti` is the fleet's machine name for the same computer the hostnames call
-        // `1070ti` (`status_tools.rs` fleet sample; `web-dashboard/public/computers.json` gives it
-        // os linux), so both spellings have to land on the same platform: an observation that kept
-        // the fleet name used to fall through and lose its platform entirely.
         Some("ubuntu" | "nas1" | "odroid" | "1070ti" | "gtx1070ti") => Some("ubuntu"),
         _ if source.contains("on Windows") => Some("windows"),
         _ if source.contains("on Mac") => Some("mac"),
@@ -187,7 +182,6 @@ fn observation(value: &Value, now: i64, cutoff: i64) -> Result<Option<Sampled>, 
             }
         }
     }
-    // The store's UTF-8 admission must also hold after JS's UTF-16 truncation.
     fn truncate(s: &str, max: usize) -> Result<String, Decline> {
         if !s.is_ascii() && s.encode_utf16().count() > max {
             return Err(Decline::Shape);
@@ -248,10 +242,8 @@ mod tests {
                 "{host}"
             );
         }
-        // Spelling that means something else is untouched.
         assert_eq!(platform(&json!({ "host": "alexis" }), ""), Some("windows"));
         assert_eq!(platform(&json!({ "host": "mac" }), ""), Some("mac"));
-        // No host at all still reads the source label, then the value's own platform.
         assert_eq!(platform(&json!({}), "scanned on Windows"), Some("windows"));
         assert_eq!(
             platform(&json!({ "platform": "linux" }), "unknown source"),

@@ -1,13 +1,9 @@
 #!/usr/bin/env python3
-"""Owned loopback sshd only. Run inside an owned mount namespace via sudo -n unshare.
-argv JSON is produced by the real Rust/TS policy. All keys/trust/home are fixtures.
-"""
 import json, os, socket, subprocess, sys, time, shutil
 from pathlib import Path
 
 root = Path(sys.argv[1])
 argv = json.loads(sys.argv[2])
-# Optional argv[4]: the exact client the policy probed (e.g. one replaced at its path).
 ssh = sys.argv[4] if len(sys.argv) > 4 else 'ssh'
 trusted_argv = argv.get('trusted') if isinstance(argv, dict) else None
 argv = argv['empty'] if isinstance(argv, dict) else argv
@@ -71,8 +67,6 @@ try:
         time.sleep(.01)
     env = {'PATH': os.defpath, 'HOME':str(root/'home'), 'LANG':'C'}
     base = ['-p', str(port), '-l', 'root', '--', '127.0.0.1']
-    # An existing user master must not bypass AAC's empty pin. Rust supplies its
-    # own policy-bound master argv; TS is challenged with the user's socket path.
     (root/'known_hosts').write_text(trust)
     if trusted_argv is not None:
         for value in trusted_argv:

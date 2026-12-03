@@ -1,8 +1,3 @@
-// Every overlay's close control must stay inside the viewport minus the safe insets, off the rail,
-// and close on a tap (review J1). Runs in every REAL-DEVICE-INFO pose: the iPhone portrait and
-// both landscapes, and the Duo folded, folded turned both ways, open upright and open landscape.
-// NOT YET RUN: browsers were reserved for PM until 12:30Z on 2026-11-11; the device pass after
-// runs this first. Screen option as frames/checks/frame.check.mjs: Duo poses report 466x678.
 import { analyticsRequestContext } from '../rust-home-builder.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -31,12 +26,7 @@ async function poseContext(t, p) {
 	await t.newContext({ viewport: { width: p.w, height: p.h }, ...(p.duo ? { screen: DUO_SCREEN } : {}), isMobile: p.mobile, hasTouch: p.mobile, deviceScaleFactor: 1, serviceWorkers: 'block' });
 }
 
-/** Asserts the close rect is inside minus safe, off the rail, then taps it and waits for `gone` to match.
- * `skipBottom` for bottom sheets (` .pop` in sheet mode): the panel background touches the bottom
- * by design, so only top/left/right are checked (the grabber position is the panel top). */
 async function assertClose(t, label, closeSel, goneSel, safe, closeClick = 'click', opts = {}) {
-	// Measure the overlay at rest: Details slides in from 28 px to the right (dt-in), and a rect read mid-slide put
-	// its X 16 px into the rail on the Mac's GPU Chrome. Finite animations only (a spinner never finishes), 2 s at most.
 	await t.page.evaluate(async (sel) => {
 		const el = document.querySelector(sel);
 		const running = (el?.getAnimations?.({ subtree: true }) ?? []).filter((a) => a.effect?.getTiming?.().iterations !== Infinity);
@@ -72,8 +62,6 @@ async function stubMedia(t) {
 	await t.page.route((u) => new URL(u).pathname.startsWith('/api/status/files/'), async (r) => {
 		let name = path.basename(new URL(r.request().url()).pathname);
 		if (!fs.existsSync(path.join(LEPTOS, 'fixtures', 'media', name))) {
-			// B-11: the deck's own media must exist; only the server view's writer images may take a
-			// stand-in, and a missing option-a/b file fails the check instead of passing on a copy.
 			if (/^option-[ab](-poster)?\.(jpe?g|png|webp|mp4|webm)$/i.test(name))
 				throw new Error(`the deck's media ${name} is missing from web-dashboard/leptos/fixtures/media`);
 			name = /\.(mp4|webm)$/i.test(name) ? 'option-b.mp4' : 'option-a.jpg';
@@ -171,7 +159,6 @@ export const tests = {
 				}
 				await t.page.click('.c2-row');
 				await t.page.waitForSelector('.sheet-host .sheet', { timeout: 5000 });
-				// The grab-bar half of the report: a tall sheet starts at least 28 px from the top (951x669).
 				await t.check(`${label}: sheet top clears 28`, await t.page.evaluate(() => document.querySelector('.sheet-host .sheet').getBoundingClientRect().y >= 28), 'top below 28');
 				await assertClose(t, label, '.sheet-host .sheet-close', '.sheet-host .sheet', p.safe);
 			});
@@ -184,7 +171,6 @@ export const tests = {
 				await poseContext(t, p);
 				await openBoard(t, p.safe);
 				const label = `${p.name} model sheet`;
-				// From 760 px of content the board is a matrix whose rows select in place: no sheet to close there.
 				const rows = await t.page.$$eval('.sbm', (l) => l.filter((e) => e.getClientRects().length > 0).length);
 				if (rows === 0) {
 					await t.check(`${label}: the matrix shows instead, with no model sheet by design`, await t.page.$$eval('.sb-matrix', (l) => l.some((e) => e.getClientRects().length > 0)));
@@ -205,10 +191,7 @@ export const tests = {
 				const label = `${p.name} popover`;
 				await t.page.click('.prov-btn');
 				await t.page.waitForSelector('.pop', { timeout: 5000 });
-				// Wait for the placement effect so the sheet/anchored read is settled.
 				await t.page.waitForTimeout(300);
-				// Sheet mode (no inline left): measure the panel itself; its background touches the
-				// bottom by design, so only top/left/right are checked (the grab position is the top).
 				const sheet = await t.page.evaluate(() => !(document.querySelector('.pop').getAttribute('style') || '').includes('left'));
 				await assertClose(t, label, '.pop', '.pop', p.safe, 'escape', { skipBottom: sheet });
 			});
@@ -230,7 +213,6 @@ export const tests = {
 				await assertClose(t, `${p.name} account menu`, '.acct-menu .menu-item:last-of-type', '.acct-menu', p.safe, 'escape');
 				await t.page.click(btn);
 				await t.page.waitForSelector('.acct-menu', { timeout: 5000 });
-				// Tap the scrim where the menu is not: its centre can sit under the menu in the turned Duo poses (R2).
 				const spot = await t.page.evaluate(() => {
 					const scrim = document.querySelector('.menu-scrim');
 					const pts = [[8, 8], [innerWidth - 8, 8], [8, innerHeight - 8], [innerWidth - 8, innerHeight - 8]];

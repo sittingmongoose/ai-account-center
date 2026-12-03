@@ -110,8 +110,6 @@ fn service_binaries_run_on_tuned_jemalloc_on_linux() -> Result<(), Box<dyn std::
             field("version").is_some_and(|v| v.starts_with("5.")),
             "{name} did not report a jemalloc 5 version:\n{stderr}"
         );
-        // A 4 MiB Rust allocation moved jemalloc's own per-thread counter: Rust's global
-        // allocator is jemalloc, not just linked.
         assert_eq!(field("rust_heap"), Some("yes"), "{name}:\n{stderr}");
         assert_eq!(field("narenas"), Some("2"), "{name}:\n{stderr}");
         assert_eq!(field("dirty_decay_ms"), Some("1000"), "{name}:\n{stderr}");
@@ -121,9 +119,6 @@ fn service_binaries_run_on_tuned_jemalloc_on_linux() -> Result<(), Box<dyn std::
             Some("true"),
             "{name}:\n{stderr}"
         );
-        // mimalloc may still print its start line in debug builds: the `aac-agent` library
-        // (agent closure, unchanged) keeps its own `tune_mimalloc`, which links mimalloc
-        // without making it the allocator; `rust_heap=yes` above is the allocator check.
     }
     Ok(())
 }
@@ -137,7 +132,6 @@ fn service_binaries_run_on_mimalloc() -> Result<(), Box<dyn std::error::Error>> 
     for (name, path, flag) in BINARIES {
         let stderr = run_verbose(path, flag, home.path())?;
         assert!(
-            // Linux prints a process-init banner; the Mac prints only the option table.
             stderr.contains(STARTED) || stderr.contains("option 'purge_delay'"),
             "{name} did not start on mimalloc (no {STARTED:?} on stderr):\n{stderr}"
         );
@@ -170,7 +164,6 @@ fn service_binaries_apply_tuned_mimalloc_options_at_runtime()
             Some(0),
             "{name} did not set purge_delay=0 at runtime:\n{stderr}"
         );
-        // v3 reports `deprecated_eager_commit`, v2 reports `eager_commit`.
         let eager = options
             .get("deprecated_eager_commit")
             .or_else(|| options.get("eager_commit"))
@@ -214,8 +207,6 @@ fn service_binaries_apply_tuned_mimalloc_options_at_runtime()
 fn tune_keeps_glibc_large_buffers_on_mmap() {
     aac_http::allocator::tune();
     const TWO_MIB: usize = 2 * 1024 * 1024;
-    // SAFETY: `libc::malloc`, `write_bytes`, `libc::free`, and `libc::mallinfo2` are called
-    // with valid sizes and live non-null pointers returned by `libc::malloc`.
     unsafe {
         let first = libc::malloc(TWO_MIB);
         assert!(!first.is_null(), "first 2 MiB libc::malloc failed");

@@ -1,9 +1,6 @@
 #!/usr/bin/env node
 'use strict';
 
-// npm and bun run this as `postinstall`. Every check and the storage rules live in the shipped
-// command (`ai-account-center --postinstall`, aac_files::install_gate); this entry only finds it.
-// A checkout that has not been built yet has no command, and only prepares private storage.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');

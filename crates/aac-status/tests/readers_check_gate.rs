@@ -1,7 +1,3 @@
-//! G16 producer gate: the Rust readers-check writer (lane C's `share::check`, used through its
-//! public types only) writes the same `<reports>/v1/readers/aac/<writer>.json` bytes as the TS
-//! ReadersCheckWriter after one Status scan of the same share and the same runs scan, at the same
-//! clock (tests/spec/readers-check-vectors.json, from tests/spec/readers-check-vectors.ts).
 use aac_files::registry::{self, Owners};
 use aac_status::share::check::{ReadersCheckWriter, RunRow};
 use aac_status::share::reports::{AgentReportsReader, Limits};
@@ -14,11 +10,6 @@ fn vectors() -> Value {
     serde_json::from_str(include_str!("../../../tests/spec/readers-check-vectors.json")).unwrap()
 }
 
-/// The service's boot owners with the readers-check row given to the Rust service, built from the
-/// shipped registry exactly as the supervisor builds them: the row must already declare
-/// `movesWith: "status"` (asserted here), and `Owners::from_boot` refuses the boot map if it does
-/// not. Patching the registry inside the test would only test the patch
-/// (readonly/TEST-AUDIT.md STATUS-2).
 fn rust_owns_readers_check() -> (Vec<registry::Row>, Owners) {
     let rows = registry::parse(include_str!("../../../config/private-files.json")).unwrap();
     let row = rows
@@ -96,7 +87,6 @@ fn the_rust_check_files_equal_the_ts_ones() {
     let mut got = BTreeMap::new();
     for entry in std::fs::read_dir(&check).unwrap().flatten() {
         let name = entry.file_name().into_string().unwrap();
-        // The registry's file lease keeps `<name>.lock` beside each file; the TS writer has none.
         if name.ends_with(".json") {
             got.insert(
                 format!("v1/readers/aac/{name}"),
@@ -128,10 +118,6 @@ fn read_check_files(root: &std::path::Path) -> BTreeMap<String, String> {
     got
 }
 
-/// Per-writer tracking: a flush whose rows are unchanged rewrites nothing (the file,
-/// `writtenAt` included, is byte-identical), and changing one writer's rows rewrites
-/// only that writer's file. On the base the second flush rewrites every file with the
-/// later `writtenAt`, so the first assertion fails there.
 #[test]
 fn a_flush_rewrites_only_the_writers_whose_rows_changed() {
     let v = vectors();
@@ -165,13 +151,11 @@ fn a_flush_rewrites_only_the_writers_whose_rows_changed() {
     let first = read_check_files(&root);
     assert_eq!(first.len(), 2, "{first:?}");
 
-    // Same rows recorded again, flushed a minute later: nothing is rewritten.
     writer.record_status_scan(&reports.snapshot(), &docs.snapshot(), &[]);
     writer.record_runs(&runs, &[]);
     writer.flush(&owners, now + 60_000);
     assert_eq!(read_check_files(&root), first, "unchanged rows rewrite nothing");
 
-    // One new run for vm.lead: only vm.lead's file moves, with the new row in it.
     let mut more = runs
         .iter()
         .map(|r| RunRow {

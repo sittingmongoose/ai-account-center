@@ -1,9 +1,5 @@
-// The same synthetic Analytics data and Safari-width poses as max round 2, with actual text ranges,
-// served through the native Rust dashboard server with real test sign-in and synthetic Analytics payload.
 import { readFileSync } from 'node:fs';
 
-// The captions are the served view's own KPI sub-lines: the recorded Analytics view (tests/spec/views/analytics/
-// cases.json, the JS composer's answer before the cutover and the Rust composer's own since). No composer runs here.
 const RECORD = JSON.parse(readFileSync(new URL('../../../../tests/spec/views/analytics/cases.json', import.meta.url), 'utf8'));
 const CASE = RECORD.cases[0];
 const VIEW = CASE.views.view;
@@ -23,7 +19,6 @@ const FACTS = {
   availableFrom: RECORD.now - 30 * 86_400_000,
   accountIds: [],
 };
-/** The KPI sub-line for `key`, as the served view words it. */
 const captionAt = (key) => (VIEW.usage.kpis.find((kpi) => kpi.key === key)?.sub ?? []).map((run) => run.text).join('');
 
 export const tests = {

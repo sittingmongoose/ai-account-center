@@ -91,8 +91,6 @@ fn many_connections_restarts_and_alias_forms() {
         }
         let path = dir.path().join("claims.sqlite");
         let workers: Vec<_> = (0..8).map(|_| Store::open(&path).unwrap()).collect();
-        // One capture per account: take each check's ticket before the locker holds the
-        // writer, then race the verification transactions (the behavior this test drives).
         let mut tickets: Vec<_> = (0..8)
             .map(|i| {
                 (i != 0).then(|| {
@@ -204,8 +202,6 @@ fn two_distinct_grants_produce_ordered_attempts_for_ui_delivery() {
     response["history"] = history;
     response["pendingAttempt"] = pending;
     let fixture = json!({"oldResult":result1,"replayedResult":old_check,"newInventory":response,"firstKey":first,"secondKey":second});
-    // Recording writes the same bytes; the comparison still runs, so the variable cannot turn
-    // this parity check into a rewrite (readonly/TEST-AUDIT.md STATUS-5).
     if let Ok(dir) = std::env::var("AAC_RESET_FIXTURE_DIR") {
         std::fs::write(
             std::path::Path::new(&dir).join("reset-ordered-grants.json"),

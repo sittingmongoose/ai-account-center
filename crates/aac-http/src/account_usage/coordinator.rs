@@ -251,9 +251,6 @@ impl FailoverCoordinator {
             inventories: Mutex::new(HashMap::new()),
             sign_in_selectors: Mutex::new(HashMap::new()),
             unread_selectors: Mutex::new(HashMap::new()),
-            // Three coordinator reads at a time (the pre-R5b width). R5b's memory goal stays in
-            // the python3 helper gate (`Collection.helpers`, one at a time); a slot wait is bounded
-            // by the request's own deadline, so one slow computer never stalls the pass.
             slots: tokio::sync::Semaphore::new(COORDINATOR_SLOTS),
         }
     }
@@ -602,8 +599,6 @@ impl FailoverCoordinator {
         state.next_attempt = state.next_attempt.max(until);
         state.fresh = Some(false);
         state.primary_failure = Some("rate_limited".into());
-        // The external hold is visible to later reads in this process, like the TS service's
-        // shared state object, not only after a restart.
         self.persist(target, &mut state);
         self.states
             .lock()
@@ -1186,8 +1181,6 @@ impl FailoverCoordinator {
             if outcome.is_err() {
                 state.next_attempt = self.now() + 30_000.0;
             }
-            // Persist first: validation inside may drop the saved reading, and the map must
-            // hold what the file holds.
             self.persist(target, &mut state);
             self.states
                 .lock()
@@ -1376,8 +1369,6 @@ impl FailoverCoordinator {
                         && !Self::uses_primary_selector(target, candidate)
                 })
                 .map(|candidate| &candidate.identity);
-            // Multiple logins can name the same identity, but an email shared by
-            // distinct accounts or organizations cannot establish the binding.
             let identity = matching
                 .next()
                 .filter(|first| matching.all(|other| same_identity(Some(first), Some(other))))
@@ -1408,7 +1399,6 @@ impl FailoverCoordinator {
                     primaries.push((host, candidate));
                 }
             } else if configured_unreadable && cached.is_some() {
-                // Keep the verified reading; the known account refreshes below.
             } else if conflict || !configured_unreadable {
                 state.identity = None;
                 state.primary = None;
@@ -1825,8 +1815,6 @@ impl FailoverCoordinator {
         if target.claude_desktop_cadence && reading.status == "ok" && failure_code.is_none() {
             let now = self.now();
             let cooldown = self.cooldown_state(&target.ccs_dir, cooldown_key);
-            // One clean read lowers a 429 streak one level: the next read keeps the
-            // slower pace, so a token shared with other clients stops re-tripping 429.
             let streak = cooldown.step_down_streak();
             let floor = read_refresh_seconds(&target.ccs_dir).max(
                 response
@@ -1848,8 +1836,6 @@ impl FailoverCoordinator {
                 self.set_cooldown(&target.ccs_dir, cooldown_key, until, Some(streak));
             }
             if state.fresh == Some(true) {
-                // A stepped-down pace is not a fresh reading: the row goes cached once a
-                // normal refresh interval has passed, whatever the slower hold allows.
                 state.fresh_until = if cooldown.claude_429_streak.is_some_and(|n| n > 0) {
                     state
                         .next_attempt
@@ -2516,7 +2502,6 @@ mod tests {
             key: "a".repeat(64),
         };
 
-        // 1. Container local is empty, VM over SSH holds the discovered Z.ai key.
         {
             let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
             let at = aac_num::ecma::to_iso_string(start).expect("iso");
@@ -2552,7 +2537,6 @@ mod tests {
             [("zai".to_owned(), Some("ubuntu".to_owned()))]
         );
 
-        // 2. Primary failure on VM SSH propagates as primary_source (`needs_sign_in`).
         {
             let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
             s.now += 120_000.0;
@@ -2568,7 +2552,6 @@ mod tests {
         let row = coordinator.collect(&zai_target, &zai_template).await;
         assert_eq!(row["status"], "needs_sign_in", "{row}");
 
-        // 3. Re-collect healthy reading, then VM becomes unreachable: keep cached reading, never wipe.
         {
             let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
             s.now += 120_000.0;
@@ -2597,7 +2580,6 @@ mod tests {
             Some(zai_id.clone())
         );
 
-        // Same when VM reports incompleteSelectors for discover.
         {
             let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
             s.now += 120_000.0;
@@ -2616,7 +2598,6 @@ mod tests {
         );
         assert_eq!(coordinator.reading_identity(&zai_target), Some(zai_id));
 
-        // 4. Both container local and VM cleanly empty: genuinely removed key clears stale reading.
         {
             let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
             s.now += 120_000.0;
@@ -2632,7 +2613,6 @@ mod tests {
         );
         assert_eq!(coordinator.reading_identity(&zai_target), None);
 
-        // 5. Container-local `discover` candidate takes precedence over VM SSH.
         {
             let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
             s.now += 120_000.0;
@@ -2666,7 +2646,6 @@ mod tests {
             [("zai".to_owned(), None)]
         );
 
-        // 6. An AAC-owned `aac-key:<id>` entry NEVER falls back to an untouched copy on the VM.
         let key_target = UsageFailoverTarget {
             account_id: "zai:acct:0123abcd".into(),
             provider: "zai".into(),
@@ -2725,7 +2704,6 @@ mod tests {
                 .is_empty()
         );
 
-        // 7. An explicit SSH host (`sshHost: "fixture-mac"`) never double-inventories `Some("mac")`.
         let kimi_mac_target = UsageFailoverTarget {
             account_id: "kimi-code:usage".into(),
             provider: "kimi-code".into(),
@@ -2966,7 +2944,6 @@ mod tests {
         let personal_reset = "2026-12-02T21:00:00.000Z";
         let work_reset = "2026-12-02T22:30:00.000Z";
 
-        // 1. Healthy baseline for both Windows Desktop profiles.
         {
             let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
             let at = aac_num::ecma::to_iso_string(start).expect("iso");
@@ -3031,8 +3008,6 @@ mod tests {
             Some(work_id.clone())
         );
 
-        // 2. Windows returns `failed: true`: `personal` (no Mac match) keeps cached usage + resetAt
-        //    and still probes Mac; `work` fails over to its healthy Mac peer.
         {
             let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
             s.now += 600_000.0;
@@ -3105,13 +3080,10 @@ mod tests {
         assert_eq!(w_failover["windows"][0]["usedPercent"], 19.0);
         assert_eq!(w_failover["windows"][0]["resetAt"], work_reset);
 
-        // 3. Brand-new profile with no cached reading stays unavailable with no invented numbers.
         let fresh_row = coordinator.collect(&fresh_target, &fresh_template).await;
         assert_eq!(fresh_row["status"], "unavailable", "{fresh_row}");
         assert_eq!(fresh_row["windows"], json!([]), "{fresh_row}");
 
-        // 4. Low 2: two targets sharing one inventory_key (claudeProfile = None) must not treat a
-        //    cached failed/error lookup within 15 s as cleanly empty (`Some(vec![])`).
         let shared_target = |id: &str, selector: &str, email: &str| UsageFailoverTarget {
             account_id: format!("claude:{id}"),
             provider: "claude".into(),
@@ -3189,8 +3161,6 @@ mod tests {
             }
             let row_a = coordinator.collect(&code_a, &code_a_tmpl).await;
             assert_eq!(row_a["status"], "cached", "{label} first lookup: {row_a}");
-            // 5 s later (within the 15 s inventory cache window): second lookup must STILL see
-            // None (unread), never a cached empty list that wipes `code_b`.
             {
                 let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
                 s.now += 5_000.0;
@@ -3212,7 +3182,6 @@ mod tests {
             );
         }
 
-        // 5. Control: a genuinely empty inventory (no `failed`, no `incompleteSelectors`) clears.
         {
             let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
             s.now += 600_000.0;
@@ -3483,8 +3452,6 @@ mod tests {
             "ok"
         );
 
-        // Now `~/.claude` is corrupt: Windows returns both healthy Desktop candidates plus
-        // `incompleteSelectors: ["claude-profile:default", "discover"]`.
         {
             let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
             s.now += 600_000.0;
@@ -3522,8 +3489,6 @@ mod tests {
         assert_eq!(c_row["windows"][0]["usedPercent"], 55.0, "{c_row}");
         assert_eq!(c_row["windows"][0]["resetAt"], code_reset, "{c_row}");
 
-        // Now `work` Desktop profile is damaged while `default` Desktop stays healthy: `default`
-        // collects fresh Windows usage, and `work` keeps its cached reading + resetAt.
         {
             let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
             s.now += 600_000.0;
@@ -3547,7 +3512,6 @@ mod tests {
         assert_eq!(w_cached["windows"][0]["usedPercent"], 50.0, "{w_cached}");
         assert_eq!(w_cached["windows"][0]["resetAt"], work_reset, "{w_cached}");
 
-        // With a healthy Mac peer for `work`, `work` fails over while `default` stays on Windows.
         {
             let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
             s.now += 600_000.0;

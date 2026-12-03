@@ -1,8 +1,3 @@
-//! Usage trends: tokens on the left axis and estimated cost on the right, as one area or stacked by token type. The
-//! paths come laid out in plot pixels for the box this card reported; on a range, filter or toggle change the view
-//! says "morph" and the shape glides number by number from what is on screen (520 ms, bridge.js's easing), as the
-//! Slint page's did. The crosshair follows the pointer (desktop) or a tap pins a reading (touch, readout bar).
-
 use super::Ax;
 use super::view::*;
 use crate::ui::charts::*;
@@ -11,7 +6,6 @@ use leptos::prelude::*;
 use std::sync::atomic::{AtomicU32, Ordering};
 use wasm_bindgen::JsCast;
 
-/// The plot's pads inside the chart box (bridge.js `TREND_PAD`).
 const L: f64 = 62.0;
 const R: f64 = 70.0;
 const T: f64 = 30.0;
@@ -19,19 +13,14 @@ const B: f64 = 34.0;
 
 const TYPES: [&str; 4] = ["in", "out", "cw", "cr"];
 
-/// An x label's width: 11 px mono at 87.5% stretch (`.ax-t`), as the view builder measures it (`axisLabelW`).
 fn label_w(label: &str) -> f64 {
     label.chars().count() as f64 * 6.2
 }
 
-/// A caption's width on the plot's top line: `.ax-t` with the caption's 0.06em letter spacing.
 fn cap_w(text: &str) -> f64 {
     text.chars().count() as f64 * 6.9
 }
 
-/// Which gap captions ("NOT READ") to draw: one fits inside its band and keeps 8 px from every caption already on
-/// that line ("LOGS READ ...", "LOGS START ...") and from the gap captions kept before it. `gaps` are the bands'
-/// box x spans; `taken` the other captions' spans.
 fn kept_gap_captions(gaps: &[(f64, f64, f64)], mut taken: Vec<(f64, f64)>) -> Vec<bool> {
     gaps.iter()
         .map(|&(x0, x1, w)| {
@@ -49,9 +38,6 @@ fn kept_gap_captions(gaps: &[(f64, f64, f64)], mut taken: Vec<(f64, f64)>) -> Ve
         .collect()
 }
 
-/// Which x labels to draw at the horizontal scale `sx`. The view lays its labels out so none touch at the width it
-/// last saw; until it lays them out again for this box they are squeezed, so a label that would touch the kept one
-/// before it is left out, never drawn over it.
 fn kept_labels(ticks: &[XTick], sx: f64) -> Vec<bool> {
     let mut last: Option<(f64, f64)> = None;
     ticks
@@ -81,7 +67,6 @@ pub fn TrendCard() -> impl IntoView {
             observe_size(&el, move |w, h| size.set((w.round(), h.round())));
         }
     });
-    // The view is laid out for the box the controller last heard of: report this box whenever they differ.
     Effect::new(move |_| {
         let (w, h) = size.get();
         let (tw, th) = trend.with(|t| (t.w, t.h));
@@ -99,7 +84,6 @@ pub fn TrendCard() -> impl IntoView {
         .any(|p| p == "e2e");
     let cur = RwSignal::new(-1i32);
     let pinned = RwSignal::new(false);
-    // a range or provider change clears the pinned reading
     Effect::new(move |_| {
         range.track();
         cur.set(-1);
@@ -139,20 +123,17 @@ pub fn TrendCard() -> impl IntoView {
                 {move || {
                     let (bw, bh) = size.get();
                     (bw > 0.0).then(|| {
-                        // the data draws on the first time only, not on each resize
                         let draw = first.get_value();
                         first.set_value(false);
                         view! { <TrendChart trend=trend shown=shown split=split cache=cache bw=bw bh=bh cur=cur pinned=pinned bucket=bucket draw=draw/> }
                     })
                 }}
             </div>
-            // under the chart, so a reading that wraps never moves the chart under the finger
             <ReadoutBar bucket=bucket pinned=pinned cur=cur/>
         </section>
     }
 }
 
-/// The eleven paths on screen: the view's, or the frames of a glide to them.
 fn shown_paths(
     trend: Memo<Trend>,
     motion: RwSignal<String>,
@@ -190,7 +171,6 @@ fn shown_paths(
             return size;
         }
         let mine = generation.get_value();
-        // the glide's frame times, for the `?e2e` trace (the iPhone simulator check reads it off the screen)
         let stamps = StoredValue::new(Vec::<f64>::new());
         animate(
             520.0,
@@ -217,7 +197,6 @@ fn shown_paths(
     shown
 }
 
-/// "31 frames in 520 ms, slowest 18 ms, 0 over 34 ms": how smoothly a glide ran.
 fn frame_trace(stamps: &[f64]) -> String {
     if stamps.len() < 2 {
         return String::new();
@@ -234,7 +213,6 @@ fn frame_trace(stamps: &[f64]) -> String {
     )
 }
 
-/// Where a pointer at box x `x` falls: the bucket under it, from the view's look-up table (one entry per 2 plot px).
 fn bucket_at(t: &Trend, x: f64, sx: f64) -> i32 {
     if t.lut.is_empty() || sx <= 0.0 {
         return -1;
@@ -265,7 +243,6 @@ fn TrendChart(
     let id = format!("tg{}", NEXT.fetch_add(1, Ordering::Relaxed));
     let pw = (bw - L - R).max(40.0);
     let ph = (bh - T - B).max(40.0);
-    // the paths are laid out for the size the controller last saw; scale until it lays them out again
     let scale = Memo::new(move |_| {
         trend.with(|t| {
             (
@@ -304,7 +281,6 @@ fn TrendChart(
             </defs>
         }
     };
-    // The axes redraw (and fade in) only when what they show changes, not on every refresh of the same range.
     let axes_view = Memo::new(move |_| {
         trend.with(|t| Trend {
             y_ticks: t.y_ticks.clone(),
@@ -340,7 +316,6 @@ fn TrendChart(
                 })}
             }
         }).collect_view();
-        // the captions on the plot's top line, so a gap's caption never lands on them
         let mut taken = Vec::new();
         if t.tail_x >= 0.0 {
             let tx = L + t.tail_x * sx;
@@ -372,7 +347,6 @@ fn TrendChart(
                 {t.cost_shown.then(|| view! { <text x=L + pw + 10.0 y=14 class="ax-t ax-cap">"USD"</text> })}
                 <path d=t.minor.clone() transform=format!("translate({L} {T}) scale({sx:.4} {sy:.4})") class="ax-gl" vector-effect="non-scaling-stroke"/>
                 {tail}
-                // spans no computer was read for: marked, never drawn as zero; a caption only where it has room
                 {t.gaps.iter().zip(captions).map(|(g, caption)| {
                     let (x0, x1) = (L + g.x0 * sx, L + g.x1 * sx);
                     view! {
@@ -405,7 +379,6 @@ fn TrendChart(
                 cur.set(at(&e));
             }
         } else if touch.moved(&e) {
-            // a sideways drag scrubs across the buckets
             let i = at(&e);
             if i >= 0 {
                 cur.set(i);
@@ -516,7 +489,6 @@ fn RoRow(
     }
 }
 
-/// Below desktop: the reading pinned by a tap (or followed by a mouse), in one row above the chart.
 #[component]
 fn ReadoutBar(
     bucket: Memo<Option<Bucket>>,
@@ -533,7 +505,6 @@ fn ReadoutBar(
             {move || match bucket.get() {
                 None => view! { <span class="q3">{if coarse { "Tap the chart for a reading" } else { "Point at the chart for a reading" }}</span> }.into_any(),
                 Some(b) => {
-                    // a gap reads like any bucket: each series with "Not read" as its value
                     let extra = if !b.gap && (!b.foot.is_empty() || !b.foot2.is_empty() || !b.by_provider.is_empty()) {
                         let first = if b.foot.is_empty() { b.by_provider.clone() } else { b.foot.clone() };
                         let text = if b.foot2.is_empty() { first } else { format!("{first} · {}", b.foot2) };
@@ -571,7 +542,6 @@ mod tests {
     #[test]
     fn a_gap_caption_is_left_out_where_it_would_touch_the_logs_read_caption() {
         let read = "LOGS READ 1:50 PM";
-        // a 7D trend on a phone: the gap band right before the "LOGS READ" caption's end
         let tx = 300.0;
         let taken = vec![(tx - 6.0 - cap_w(read), tx - 6.0)];
         let w = cap_w("NOT READ");
@@ -579,13 +549,11 @@ mod tests {
             kept_gap_captions(&[(200.0, 270.0, w)], taken.clone()),
             vec![false]
         );
-        // a wide band clear of it keeps its caption; a narrow one never has one
         assert_eq!(
             kept_gap_captions(&[(10.0, 120.0, w)], taken.clone()),
             vec![true]
         );
         assert_eq!(kept_gap_captions(&[(10.0, 40.0, w)], taken), vec![false]);
-        // two gaps side by side never share the line
         assert_eq!(
             kept_gap_captions(&[(0.0, 90.0, w), (95.0, 185.0, w)], vec![]),
             vec![true, true]
@@ -598,7 +566,6 @@ mod tests {
 
     #[test]
     fn squeezed_axis_labels_are_dropped_never_drawn_over_each_other() {
-        // 12-hour ticks laid out for a 1188 px plot, drawn in a 508 px one
         let ticks: Vec<XTick> = (0..14)
             .map(|i| XTick {
                 x: 40.0 + i as f64 * 84.0,
@@ -645,10 +612,8 @@ mod tests {
         assert_eq!(bucket_at(&t, L + 0.5, 1.0), 0);
         assert_eq!(bucket_at(&t, L + 5.0, 1.0), 1);
         assert_eq!(bucket_at(&t, L + 10.0, 1.0), 2);
-        // past the plot by more than 8 px: nothing
         assert_eq!(bucket_at(&t, L - 9.0, 1.0), -1);
         assert_eq!(bucket_at(&t, L + 19.0, 1.0), -1);
-        // a box twice as wide as the layout: the pointer is scaled back into the table
         assert_eq!(bucket_at(&t, L + 10.0, 2.0), 1);
     }
 }

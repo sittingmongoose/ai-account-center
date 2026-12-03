@@ -1,9 +1,3 @@
-//! The agent report documents (`agent-reports/{thread,tasks,card}@1`), ported field for field
-//! from `report-schema.ts`, `report-v2.ts`, `card-schema.ts` and `card-sections.ts`: the same
-//! allowlist projection, the same validation order (the first broken field names the refusal),
-//! the same fixed reasons, and the same key order in the projected document, including the
-//! raw members `reportV2` passes through. Lengths count UTF-16 code units, as JavaScript's.
-
 use crate::validate::{
     self, Invalid, Valid, bool_value, count, fail, head, id_problem, is_card_id, is_pm_mail_name, is_writer_file_path,
     iso, link, list, obj, one_of, opt_iso, opt_obj, opt_slug, opt_text, option_key, slug, text,
@@ -14,7 +8,6 @@ pub const THREAD_SCHEMA: &str = "agent-reports/thread@1";
 pub const TASKS_SCHEMA: &str = "agent-reports/tasks@1";
 pub const CARD_SCHEMA: &str = "agent-reports/card@1";
 
-/// Size caps from the format (bytes).
 pub const THREAD_CAP: usize = 16 * 1024;
 pub const TASKS_CAP: usize = 512 * 1024;
 pub const CARD_CAP: usize = 64 * 1024;
@@ -38,7 +31,6 @@ const DELIVERABLE_KINDS: [&str; 8] = [
     "other",
 ];
 
-/// `doc[key] ?? fallback`: absent or null takes the fallback (the `??` operator).
 fn or<'a>(doc: &'a Map<String, Json>, key: &str, fallback: &'a Json) -> &'a Json {
     match doc.get(key) {
         None | Some(Json::Null) => fallback,
@@ -50,8 +42,6 @@ fn present<'a>(doc: &'a Map<String, Json>, key: &str) -> Option<&'a Json> {
     doc.get(key)
 }
 
-/// Insert the raw members of `row` named by `keys`, in that order, when present. The
-/// `Object.fromEntries(keys.filter(present))` pass-through of reportV2 and the sections.
 fn passthrough(row: &Map<String, Json>, keys: &[&str], out: &mut Map<String, Json>) {
     for key in keys {
         if let Some(value) = row.get(*key) {
@@ -74,7 +64,6 @@ fn opt_day(value: &Json, field: &str) -> Valid<Json> {
     Ok(value.clone())
 }
 
-/// The optional fields from `reportV3`, projected in the TypeScript order.
 pub(crate) fn report_v3(doc: &Map<String, Json>) -> Valid<Map<String, Json>> {
     let mut out = Map::new();
     for key in ["goal", "nextBy", "nextByDay", "nextByNote", "more", "saidAt"] {
@@ -92,8 +81,6 @@ pub(crate) fn report_v3(doc: &Map<String, Json>) -> Valid<Map<String, Json>> {
     Ok(out)
 }
 
-/// Additive report data (`reportV2`): validated field by field, retained in the document's
-/// own key order; stages and deliverables pass their other members through as written.
 pub fn report_v2(doc: &Map<String, Json>) -> Valid<Map<String, Json>> {
     let mut out = Map::new();
     for (key, cap) in [("title", 60usize), ("now", 140), ("next", 100)] {
@@ -246,7 +233,6 @@ pub fn report_v2(doc: &Map<String, Json>) -> Valid<Map<String, Json>> {
     Ok(out)
 }
 
-/// `reportMedia`: a card's or deliverable's pictures and clips, projected in place.
 pub fn report_media(value: Option<&Json>) -> Valid<Json> {
     let rows = list(value, "media", 6, |value, field| {
         let row = obj(Some(value), field)?;
@@ -313,7 +299,6 @@ fn spread(out: &mut Map<String, Json>, head: &validate::DocHead, v2: Map<String,
     }
 }
 
-/// `thread@1`: the reporting thread's state, agent, progress and links.
 pub fn thread(doc: &Map<String, Json>, writer: &str) -> Valid<Json> {
     let agent = match doc.get("agent") {
         None | Some(Json::Null) => Map::new(),
@@ -367,7 +352,6 @@ pub fn thread(doc: &Map<String, Json>, writer: &str) -> Valid<Json> {
     out.insert("state".to_string(), json!(state));
     out.insert("doing".to_string(), json!(opt_text(doc.get("doing"), "doing", 500)?));
     out.insert("blockedOn".to_string(), blocked_on(doc.get("blockedOn"), "blockedOn")?);
-    // The spread keeps v2's progress position when both wrote it; the value is this one's.
     out.insert("progress".to_string(), progress);
     out.insert(
         "links".to_string(),
@@ -446,7 +430,6 @@ fn task_item(value: &Json, field: &str) -> Valid<Json> {
     Ok(item)
 }
 
-/// `tasks@1`: the thread's task list, its project and stream, and its board path.
 pub fn tasks(doc: &Map<String, Json>, writer: &str) -> Valid<Json> {
     let items = list(doc.get("items"), "items", 2000, task_item)?;
     let mut ids = std::collections::HashSet::new();
@@ -476,14 +459,10 @@ pub fn tasks(doc: &Map<String, Json>, writer: &str) -> Valid<Json> {
     Ok(Json::Object(out))
 }
 
-// ------------------------------------------------------------------------------------
-// Card sections and media (card-sections.ts)
-
 const MAX_CARD_SECTIONS: usize = 30;
 const MAX_OPTION_SECTIONS: usize = 10;
 const MAX_OPTION_MEDIA: usize = 6;
 
-/// `^[A-Za-z][A-Za-z0-9-]{0,39}$`
 fn block_type(value: &str) -> bool {
     let mut chars = value.chars();
     match chars.next() {
@@ -493,7 +472,6 @@ fn block_type(value: &str) -> bool {
     value.chars().count() <= 40 && chars.all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
-/// A picture or a clip in the writer's own folder.
 fn card_media(value: &Json, field: &str) -> Valid<Json> {
     let item = obj(Some(value), field)?;
     let writer_path = |value: Option<&Json>, field: &str| -> Valid<String> {
@@ -519,7 +497,6 @@ fn card_media(value: &Json, field: &str) -> Valid<Json> {
     }))
 }
 
-/// JavaScript's `\s`: the whitespace `new URL` tolerates and the link rule refuses.
 fn js_whitespace(c: char) -> bool {
     matches!(
         c,
@@ -528,12 +505,10 @@ fn js_whitespace(c: char) -> bool {
     )
 }
 
-/// A web link (http or https) or a share path the page offers to copy; nothing else.
 fn link_url(value: Option<&Json>, field: &str) -> Valid<String> {
     let url = text(value, field, 600)?;
     let lower = url.to_ascii_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") {
-        // `new URL` needs a non-empty authority; any whitespace refuses the link outright.
         let rest = &url[url.find("://").map(|at| at + 3).unwrap_or(0)..];
         let authority: String = rest.chars().take_while(|c| !matches!(c, '/' | '?' | '#')).collect();
         if !authority.is_empty() && !url.chars().any(js_whitespace) {
@@ -555,7 +530,6 @@ fn block_link(value: &Json, field: &str) -> Valid<Json> {
     }))
 }
 
-/// A table cell may be empty.
 fn cell(value: &Json, field: &str) -> Valid<String> {
     if value == &json!("") {
         return Ok(String::new());
@@ -576,8 +550,6 @@ fn section_base(raw: &Map<String, Json>, field: &str) -> Valid<Map<String, Json>
     Ok(base)
 }
 
-/// One content block: known types validated strictly, an unknown type passed through as
-/// `{title, fold, type, unknown: true}` so the page can say it cannot show it.
 pub fn section(value: &Json, field: &str) -> Valid<Json> {
     let raw = obj(Some(value), field)?;
     let kind = match raw.get("type") {
@@ -727,8 +699,6 @@ pub fn section(value: &Json, field: &str) -> Valid<Json> {
                         },
                         "version": opt_text(r.get("version"), &format!("{at}.version"), 60)?,
                     });
-                    // Key-quote metadata is additive: cards without it project byte-identically, while a writer that
-                    // names deciding quotes keeps the quote ids and the optional per-quote key flag.
                     if let Some(id) = opt_text(r.get("item"), &format!("{at}.item"), 80)? {
                         projected["item"] = json!(id);
                     }
@@ -778,10 +748,6 @@ pub fn section(value: &Json, field: &str) -> Valid<Json> {
     Ok(Json::Object(out))
 }
 
-// ------------------------------------------------------------------------------------
-// The card document (card-schema.ts)
-
-/// `card@1`: the decision card, its options, sections and answer metadata.
 pub fn card(doc: &Map<String, Json>, writer: &str, file_id: &str) -> Valid<Json> {
     let base = head(doc, CARD_SCHEMA, writer)?;
     if doc.get("id").and_then(Json::as_str) != Some(file_id) {
@@ -1061,8 +1027,6 @@ pub fn card(doc: &Map<String, Json>, writer: &str, file_id: &str) -> Valid<Json>
     Ok(Json::Object(out))
 }
 
-/// Bytes of one report file -> its projected document and the bytes' SHA-256, or the fixed
-/// refusal reason (`parseReportFile` for thread, tasks and card; runs are aac-store's).
 pub fn parse_report_file(kind: &str, bytes: &[u8], writer: &str, card_id: &str) -> Result<(Json, String), String> {
     let cap = match kind {
         "thread" => THREAD_CAP,

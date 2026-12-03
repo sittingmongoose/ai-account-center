@@ -1,12 +1,5 @@
-// The page -> wasm seam (readonly/PORT-SEAM-DESIGN.md §2.1): index.html publishes globalThis.aacWasm before it
-// evaluates any page module, and `ready` settles once the runtime has started. This is the only place the seam is
-// executed in a real browser, so it boots the signed-in Home tab (the largest module graph, evaluated by
-// installControllers() before init()) and then reads a table through the seam from inside that page.
-//
-//   browser-check run web-dashboard/tests/browser/checks --grep 'seam'
 import { readFileSync } from 'node:fs';
 
-/** The canonical registry the runtime's hostLabels() reads; the page used to carry its own copy. */
 const registry = JSON.parse(
   readFileSync(new URL('../../../public/computers.json', import.meta.url), 'utf8')
 );
@@ -37,7 +30,6 @@ export const tests = {
       JSON.stringify(shape)
     );
     await t.check('the runtime exports hostLabels()', shape.hostLabels, JSON.stringify(shape));
-    // ready has already settled by now (the frame is drawn), and the table crosses the boundary as JSON-able data.
     const labels = await t.page.evaluate(async () => {
       const module = await globalThis.aacWasm.ready;
       return module.exports.hostLabels();
@@ -50,7 +42,6 @@ export const tests = {
   },
 
   async 'seam: an embedding page skips the sign-in module but keeps the seam'(t) {
-    // ?embed=1 installs no dashboard, analytics or session controller: the seam alone has to survive that path.
     await t.app.open({ page: 'status', query: 'embed=1' });
     const shape = await t.page.evaluate(() => ({
       present: typeof globalThis.aacWasm === 'object' && globalThis.aacWasm !== null,

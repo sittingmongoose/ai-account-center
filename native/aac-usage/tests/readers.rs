@@ -1,7 +1,3 @@
-//! DESIGN 16.2 and 16.3: the Cursor run-store reader (CURSOR.md section 4) and the Devin CLI
-//! reader, each on a fixture database that also holds marker text where conversation content and
-//! secrets live, which must never reach the answer.
-
 use aac_usage::discover::Env;
 use aac_usage::protocol::{self, Request};
 use rusqlite::Connection;
@@ -30,7 +26,6 @@ fn request(kinds: &[&str], presence: bool) -> Request {
     .unwrap()
 }
 
-/// A request that hands back an earlier answer's prints, as the server does.
 fn scan_with_prior(home: &Path, kinds: &[&str], prior: &Value) -> Value {
     let mut fingerprints = serde_json::Map::new();
     for kind in kinds {
@@ -63,8 +58,6 @@ fn cursor_store(home: &Path, project: &str) -> PathBuf {
     db
 }
 
-/// A run store with the SDK's three tables, an agent whose secret columns hold the marker, and
-/// runs in both token conventions, one in neither, one unfinished and one with broken usage JSON.
 fn cursor_fixture(db: &Path) -> Connection {
     let connection = Connection::open(db).unwrap();
     connection
@@ -97,7 +90,6 @@ fn cursor_fixture(db: &Path) -> Connection {
             )
             .unwrap();
     };
-    // Cache inside input: total = input + output.
     run(
         "run-1",
         "finished",
@@ -105,7 +97,6 @@ fn cursor_fixture(db: &Path) -> Connection {
             r#"{"inputTokens":1000,"outputTokens":50,"cacheReadTokens":800,"cacheWriteTokens":100,"totalTokens":1050,"reasoningTokens":20}"#,
         ),
     );
-    // Cache outside input: total = input + output + cacheRead + cacheWrite.
     run(
         "run-2",
         "finished",
@@ -113,7 +104,6 @@ fn cursor_fixture(db: &Path) -> Connection {
             r#"{"inputTokens":200,"outputTokens":30,"cacheReadTokens":500,"cacheWriteTokens":0,"totalTokens":730,"reasoningTokens":0}"#,
         ),
     );
-    // Neither identity holds: unreadable, counted.
     run(
         "run-3",
         "finished",
@@ -160,27 +150,21 @@ fn cursor_runs_are_read_by_their_own_token_convention_and_joined_to_t3() {
     let _store = cursor_fixture(&cursor_store(h, "home-u-worktrees-t3-1"));
     t3_fixture(h);
     let answer = protocol::scan(&request(&["cursor"], true), h, &env(h));
-    // run-1: uncached 1000 - 800 - 100; run-2: uncached 200. Reasoning stays inside output.
     assert_eq!(sums(&answer, "cursor"), [100 + 200, 50 + 30, 800 + 500, 100, 2]);
     assert_eq!(answer["kinds"]["cursor"]["state"], "ok");
-    // run-3 fits neither convention, run-5 holds broken JSON: both counted, never guessed.
     assert_eq!(answer["kinds"]["cursor"]["unreadableRecords"], 2);
     assert_eq!(answer["kinds"]["cursor"]["partial"], true);
-    // The session is the agent, hashed; T3's own record names its thread, explicitly.
     let key = aac_usage::util::session_key("cursor", Some(AGENT)).unwrap();
     let evidence = &answer["sessions"][&key];
     assert_eq!(evidence["t3"]["threadId"], "thread-cursor-1");
     assert_eq!(evidence["t3"]["providerInstanceId"], "cursor-instance-1");
     assert_eq!(evidence["t3"]["identitySource"], "t3_native_ref");
     assert_eq!(evidence["cwd"]["identitySource"], "inferred_cwd");
-    // One message per run, keyed by the run, which itself never travels.
     let messages = answer["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 2);
     let expected = aac_usage::util::sha256_hex(b"aac-msg-v1:cursor:run-1")[..16].to_string();
     assert!(messages.iter().any(|m| m["key"] == expected.as_str()));
-    // Where run stores exist the reader speaks for Cursor, not presence.
     assert!(answer["discovery"]["tools"].get("cursor").is_none());
-    // Nothing secret or raw leaves: encryption key, agent name, events, T3 goal, raw ids.
     let text = answer.to_string();
     for forbidden in [SECRET, AGENT, "run-1", "req-run-1"] {
         assert!(!text.contains(forbidden), "{forbidden} left the reader");
@@ -218,7 +202,6 @@ fn a_cursor_store_with_rows_only_in_its_write_ahead_log_is_read() {
 fn cursor_without_a_run_store_is_left_to_presence() {
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
-    // A store with no tables yet counts as found, with no logs.
     let empty = cursor_store(h, "empty");
     Connection::open(&empty)
         .unwrap()
@@ -227,7 +210,6 @@ fn cursor_without_a_run_store_is_left_to_presence() {
     let answer = protocol::scan(&request(&["cursor"], false), h, &env(h));
     assert_eq!(answer["kinds"]["cursor"]["state"], "ok");
     assert_eq!(sums(&answer, "cursor"), [0; 5]);
-    // Only the CLI's chat store: no reader input, presence says "no local usage records".
     let other = tempfile::tempdir().unwrap();
     let o = other.path();
     let chat = o.join(".cursor/chats/x/store.db");
@@ -248,7 +230,6 @@ fn cursor_token_conventions() {
     assert_eq!(tokens(200, 30, 500, 0, Some(730)), Some([200, 30, 500, 0]));
     assert_eq!(tokens(10, 5, 0, 0, Some(15)), Some([10, 5, 0, 0]));
     assert_eq!(tokens(10, 5, 1, 0, Some(999)), None);
-    // Cache traffic larger than an "inside" input cannot be inside it.
     assert_eq!(tokens(10, 5, 20, 0, Some(15)), None);
     assert_eq!(tokens(10, 5, 0, 0, None), Some([10, 5, 0, 0]));
     assert_eq!(tokens(10, 5, 2, 0, None), None);
@@ -288,7 +269,6 @@ fn devin_fixture_at(db: &Path) {
     };
     reply(1, "m-1", 1000, 50_000);
     reply(2, "m-2", 500, 60_000);
-    // A compaction copy of m-1: the same reply stored again.
     reply(3, "m-1", 1000, 50_000);
     connection
         .execute(
@@ -310,7 +290,6 @@ fn devin_replies_count_once_each_and_no_text_leaves() {
     assert_eq!(sums(&answer, "devin"), [1500, 80, 110_000, 0, 2]);
     assert!(answer["rows"].as_array().unwrap().iter().all(|r| r["m"] == "swe-2-max"));
     let key = aac_usage::util::session_key("devin", Some("devin-session-1")).unwrap();
-    // The working folder, kept as the log wrote it (outside home, so not shortened to ~).
     assert!(
         answer["sessions"][&key]["cwd"]["path"]
             .as_str()
@@ -320,14 +299,11 @@ fn devin_replies_count_once_each_and_no_text_leaves() {
     let text = answer.to_string();
     assert!(!text.contains(SECRET));
     assert!(!text.contains("devin-session-1"));
-    // Absent: not installed.
     let empty = tempfile::tempdir().unwrap();
     let answer = protocol::scan(&request(&["devin"], false), empty.path(), &env(empty.path()));
     assert_eq!(answer["kinds"]["devin"]["state"], "not_installed");
 }
 
-/// Fable L13: a reply's key carries its session, and the same id under two sessions is two
-/// replies, never one.
 #[test]
 fn devin_message_keys_carry_the_session() {
     let home = tempfile::tempdir().unwrap();
@@ -371,7 +347,6 @@ fn devin_message_keys_carry_the_session() {
     }
 }
 
-/// Argon L3: a Windows install's database under %LOCALAPPDATA% is read when the XDG one is absent.
 #[test]
 fn devin_reads_a_windows_profile_database() {
     let home = tempfile::tempdir().unwrap();
@@ -390,8 +365,6 @@ fn devin_reads_a_windows_profile_database() {
     assert_eq!(sums(&answer, "devin"), [1500, 80, 110_000, 0, 2]);
 }
 
-/// Astra/Sol L1: a message cap sends the first 20,000 messages and the next scan reads on from
-/// the last one sent, instead of sending the same first 20,000 again.
 #[test]
 fn a_message_cap_pages_the_rest_of_a_file_across_scans() {
     let home = tempfile::tempdir().unwrap();
@@ -420,7 +393,6 @@ fn a_message_cap_pages_the_rest_of_a_file_across_scans() {
         first["kinds"]["claude"]["fingerprints"]
     );
     assert_ne!(second["messagesCut"], true);
-    // The 50 are the file's last 50, not its first 50 again.
     let first_keys: Vec<&Value> = first["messages"]
         .as_array()
         .unwrap()
@@ -430,8 +402,6 @@ fn a_message_cap_pages_the_rest_of_a_file_across_scans() {
     assert!(messages.iter().all(|m| !first_keys.contains(&&m["key"])));
 }
 
-/// Astra L2: a configured Cursor home (the request's extra root for `cursor`) is read like the
-/// default one.
 #[test]
 fn cursor_reads_a_configured_extra_home() {
     let home = tempfile::tempdir().unwrap();
@@ -494,8 +464,6 @@ fn rollout(session: &str, input: u64) -> String {
         + "\n"
 }
 
-/// DESIGN 16.4: `archived_sessions` as a link out of home (the VM's points onto a network share)
-/// is read when its target can be listed, and reported, never silently skipped, when it cannot.
 #[cfg(unix)]
 #[test]
 fn a_log_folder_linked_out_of_home_is_read_or_reported() {
@@ -515,8 +483,6 @@ fn a_log_folder_linked_out_of_home_is_read_or_reported() {
     ask.min_date_ms = 1_780_000_000_000;
     let answer = protocol::scan(&ask, h, &env(h));
     assert_eq!(sums(&answer, "codex")[0], 400);
-    // The target is gone: the root says so (a dangling link is unreachable, FIX-ROUND-BIG 17), and
-    // the kind is partial, so the server keeps what it read through the link (FIX-ROUND-BIG 4).
     fs::remove_dir_all(&archived).unwrap();
     let answer = protocol::scan(&ask, h, &env(h));
     let roots = answer["discovery"]["kinds"]["codex"]["roots"].as_array().unwrap();
@@ -530,8 +496,6 @@ fn a_log_folder_linked_out_of_home_is_read_or_reported() {
     assert_eq!(sums(&answer, "codex")[0], 0);
 }
 
-/// DESIGN 16.5: experiment log folders outside PM-Experiments, bounded, never inside a checkout,
-/// `node_modules` or past 4 levels; a hard-linked copy of a live log counts once.
 #[cfg(unix)]
 #[test]
 fn experiment_folders_outside_pm_experiments_are_found_and_copies_count_once() {
@@ -553,7 +517,6 @@ fn experiment_folders_outside_pm_experiments_are_found_and_copies_count_once() {
         h.join("t3setup-codex-v6/retained-usage/run-1/muse/a8bb139c2c98b181/01a0f37a-fed0-7a01-8ca3-437b0a1b4e0a");
     fs::create_dir_all(&muse).unwrap();
     fs::write(muse.join("session.jsonl"), "{}\n").unwrap();
-    // Never found: a checkout's fixtures, node_modules, and a folder 5 levels down.
     for skipped in [
         "src/some-repo/fixtures/codex",
         "work/node_modules/pkg/codex",
@@ -577,13 +540,11 @@ fn experiment_folders_outside_pm_experiments_are_found_and_copies_count_once() {
     );
     assert_eq!(
         found.get("muse").cloned().unwrap_or_default(),
-        // A Muse folder is one root (FIX-ROUND-BIG 6): its sessions are found under it.
         vec![h.join("t3setup-codex-v6/retained-usage/run-1/muse")]
     );
     let mut ask = request(&["codex"], false);
     ask.min_date_ms = 1_780_000_000_000;
     let answer = protocol::scan(&ask, h, &env(h));
-    // The live log once (its hard-linked copy is the same file) and the kept-only log.
     assert_eq!(sums(&answer, "codex")[0], 250 + 70);
     let origins: Vec<&str> = answer["discovery"]["kinds"]["codex"]["roots"]
         .as_array()
@@ -722,8 +683,6 @@ fn undated_cursor_usage_still_counts_as_unreadable_after_the_cutoff_moves() {
     );
 }
 
-/// REVIEW-r15b M5: a checkout nested inside an experiment log folder is a project, never a source
-/// of usage. Its log-shaped fixtures stay unread while the real log beside it is read.
 #[cfg(unix)]
 #[test]
 fn a_checkout_nested_in_an_experiment_folder_never_supplies_rows() {
@@ -758,9 +717,6 @@ fn a_checkout_nested_in_an_experiment_folder_never_supplies_rows() {
     );
 }
 
-/// REVIEW-r17b-2: a link inside an experiment candidate that resolves in or under a nested
-/// checkout is a fixture, whether it names a file or a folder below the checkout root. The real
-/// log beside it stays the only usage; the aliases never add the checkout's rows.
 #[cfg(unix)]
 #[test]
 fn a_link_into_a_checkout_inside_an_experiment_folder_never_supplies_rows() {

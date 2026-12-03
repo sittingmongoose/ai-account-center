@@ -1,8 +1,3 @@
-/**
- * Static Docker hygiene: the healthcheck probes the public /api/health
- * endpoint with a native HTTP client, the build context excludes private and
- * rebuilt trees, and the runtime ships no Node or Python interpreter.
- */
 import { readFileSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -65,7 +60,6 @@ describe('the healthcheck targets the public /api/health endpoint', () => {
     expect(compose).toContain('curl');
     expect(healthcheck).not.toMatch(/\bnode\b/);
     expect(compose).not.toMatch(ROOT_PROBE);
-    // The compatibility files inherit the canonical image healthcheck.
     for (const file of [legacyCompose, integratedCompose]) {
       expect(file).not.toMatch(/^\s*healthcheck:/m);
       expect(file).not.toMatch(ROOT_PROBE);
@@ -120,8 +114,6 @@ describe('the image packages the gated release tarball and keeps interpreters ou
   });
 
   it('selects the UI manifest schema the release writes', () => {
-    // The release's own tools write and require one UI manifest schema; an image that selects
-    // another one fails only at deploy time, so the two are tied here.
     const ui = readFileSync('crates/aac-xtask/src/ui.rs', 'utf8');
     const written = ui.match(/json!\(\{"schemaVersion":(\d+),"framework":"leptos"/);
     expect(written).not.toBeNull();
@@ -156,9 +148,6 @@ describe('the image packages the gated release tarball and keeps interpreters ou
   });
 
   it('refuses to skip the checkout verification when a verifier is missing', () => {
-    // REVIEW-r17a B2: with Node present and Cargo absent the shipped block skipped every checkout
-    // check and could reach the success footer. It must name the missing tool and stop, and
-    // --skip-checkout-verify stays the deliberate bypass.
     const smoke = readFileSync('docker/smoke-test.sh', 'utf8');
     const start = smoke.indexOf('if [[ "$VERIFY_AGAINST_CHECKOUT" != "off" ]]; then');
     expect(start).toBeGreaterThanOrEqual(0);
@@ -216,7 +205,6 @@ describe('the image packages the gated release tarball and keeps interpreters ou
   });
 });
 
-/** Docker's .dockerignore rule: a pattern matches a path or one of its folders; the last match wins. */
 const ignoreRules = dockerignore
   .split('\n')
   .map((line) => line.trim())
@@ -259,7 +247,6 @@ describe('the build context carries every file the native build reads', () => {
   });
 
   it('unpacks a release that carries no store or status addons', () => {
-    // The dashboard links both crates; the image neither strips nor expects a .node file.
     const unpack = dockerfile.match(/^FROM .* AS unpack$[\s\S]*?(?=^FROM .* AS runtime$)/m)?.[0] ?? '';
     expect(unpack).toContain('test -x /stage/dist/native/aac-http');
     expect(unpack).not.toContain('aac-store');

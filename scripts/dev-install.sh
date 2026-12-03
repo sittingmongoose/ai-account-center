@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Build and install only this checkout's AI Account Center package.
-# Usage: ./scripts/dev-install.sh [--skip-validate] [--npm|--bun]
 set -euo pipefail
 
 SKIP_VALIDATE=false
@@ -33,8 +31,6 @@ if [ -z "$PKG_MANAGER" ]; then
     *) PKG_MANAGER=npm ;;
   esac
 fi
-# Replace the installation the dashboard runs, even when npm's default prefix differs
-# (the VM runs ~/.local while `npm prefix -g` is /usr/local).
 NPM_PREFIX_ARGS=()
 if [ "$PKG_MANAGER" = npm ] && [ -n "$PRODUCT_PATH" ]; then
   PRODUCT_PREFIX=$(dirname "$(dirname "$PRODUCT_PATH")")
@@ -43,7 +39,6 @@ if [ "$PKG_MANAGER" = npm ] && [ -n "$PRODUCT_PATH" ]; then
   fi
 fi
 
-# Only committed builds of origin/main may be installed; refuse before the long build.
 cargo run --locked -q -p aac-xtask -- release lineage preflight
 
 echo "[i] Building AI Account Center and the pinned Leptos dashboard..."
@@ -53,16 +48,10 @@ if [ "$SKIP_VALIDATE" = false ]; then
   bun run ui:validate
 fi
 
-# The installed postinstall repeats this check; bun may not run it for a global add.
 cargo run --locked -q -p aac-xtask -- release lineage check
 
-# The build above is complete; do not invoke prepack a second time.
-# npm's JSON lists every packed file (about 290 KB), past Linux's 128 KB limit for
-# one argument, so node reads it from a file instead of argv.
 PACK_OUTPUT=$(mktemp -d "${TMPDIR:-/tmp}/aac-package-XXXXXXXX")
 PACK_RESULT="$PACK_OUTPUT/pack.json"
-# The Rust stager refuses every source that resolves outside this checkout before it
-# runs anything from it; the JavaScript stager followed build-output links.
 cargo run --locked -q -p aac-xtask -- release stage "$PACK_OUTPUT/stage"
 (cd "$PACK_OUTPUT/stage" && npm pack --ignore-scripts --json --pack-destination "$PACK_OUTPUT") > "$PACK_RESULT"
 TARBALL=$(node -e 'const p=JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); if(p.length!==1 || !p[0].filename.endsWith(".tgz")) process.exit(1); process.stdout.write(p[0].filename)' "$PACK_RESULT")
@@ -79,7 +68,6 @@ else
   npm install -g ${NPM_PREFIX_ARGS[@]+"${NPM_PREFIX_ARGS[@]}"} "$TARBALL"
 fi
 
-# Keep this local package for reinstall/rollback; never touch private ~/.ccs state.
 echo "[OK] Local AI Account Center package installed."
 echo "[i] Package retained at $TARBALL"
 echo "Open with: ai-account-center dashboard"

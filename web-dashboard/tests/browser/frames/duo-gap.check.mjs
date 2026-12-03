@@ -1,4 +1,3 @@
-// Nonblocking native follow-up: capture layout/dynamic-viewport metrics after an upright-to-landscape turn.
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fixture, open } from './duo-poll.check.mjs';

@@ -20,12 +20,9 @@ fn mode(path: &std::path::Path) -> u32 {
 
 /// Review round 5, group 4: both branches used to create the root at the ambient mode and chmod it afterwards,
 /// so a permissive umask left the fixture's data in a world-writable folder until the chmod ran.
-// `umask` is process-wide state that only libc exposes, and the crate denies `unsafe_code`; the two calls below
-// are the whole window, they create folders only, and the assertion proves the umask was in force.
 #[allow(unsafe_code)]
 #[test]
 fn the_private_root_is_created_owner_only_under_a_permissive_umask() -> Result<()> {
-    // SAFETY: `umask` takes and returns a mode and touches no memory.
     let saved = unsafe { libc::umask(0o000) };
     let ambient = tempfile::Builder::new().prefix("aac-root-umask-").tempdir();
     let created = support::private_root("aac-root-created-");

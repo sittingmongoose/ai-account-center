@@ -1,7 +1,3 @@
-//! Sign-in & connection, the Settings cards and the small word helpers (`public/accounts-view.mjs` `networkView`,
-//! `devicesView`, `lifetimeWord`, `signinFacts`, `connectionFacts`, `timezoneView`, `logSourcesView`, `cleanupView`,
-//! `installView`).
-
 use super::super::model::{
     Cleanup, Device, Fact, Lifetime, LogSource, LogSources, Network, Signin, Strength, TimeZone,
     Tool,
@@ -11,8 +7,6 @@ use crate::words;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-/// The connection line's address label, in `config/words/transport.json`'s words (`crate::transport::label`); any
-/// transport other than https or loopback is plain HTTP.
 fn transport_text(transport: &str, host: &str) -> String {
     match transport {
         "https" | "loopback" => crate::transport::label(transport, host),
@@ -20,14 +14,12 @@ fn transport_text(transport: &str, host: &str) -> String {
     }
 }
 
-/// `networkKnown`: a GET /api/auth/network answer that says whether the trust is on.
 fn network_known(net: Option<&Value>) -> bool {
     net.and_then(|net| net.get("trustLocalNetwork"))
         .and_then(Value::as_bool)
         .is_some()
 }
 
-/// The trusted local network's line, note and switch (`networkView`).
 pub fn network_view(
     net: Option<&Value>,
     check: Option<&Value>,
@@ -50,8 +42,6 @@ pub fn network_view(
                     busy: false,
                 };
             };
-            // A borrowed shape: the page builds `{ trustLocalNetwork, connection, canTurnOn }` from the check.
-            // Building the same object here is cheaper than a second view of the two reads.
             let built = serde_json::json!({
                 "trustLocalNetwork": check.get("trustedLocalNetwork").and_then(Value::as_bool) == Some(true),
                 "connection": check.get("connection").cloned().unwrap_or(Value::Null),
@@ -130,7 +120,6 @@ fn network_from(source: Option<&Value>, transport: &str, busy_act: &str) -> Netw
     }
 }
 
-/// `devicesView`: one paired tray per row.
 pub fn devices_view(devices: Option<&Value>, clock: &Clock) -> Vec<Device> {
     let rows = devices
         .and_then(Value::as_array)
@@ -214,7 +203,6 @@ pub fn devices_view(devices: Option<&Value>, clock: &Clock) -> Vec<Device> {
         .collect()
 }
 
-/// "30 days", "1 year": the session lifetime in the words Settings offers.
 pub fn lifetime_word(days: i64, hours: i64) -> String {
     match days {
         1 => "1 day".into(),
@@ -247,7 +235,6 @@ fn default_strength() -> Strength {
     }
 }
 
-/// The Dashboard sign-in block (`signinFacts`).
 pub fn signin_facts(ctx: &Ctx, clock: &Clock) -> Signin {
     let s = &ctx.signin;
     let session = object(s, "session");
@@ -439,7 +426,6 @@ pub fn signin_facts(ctx: &Ctx, clock: &Clock) -> Signin {
     }
 }
 
-/// The four connection facts (`connectionFacts`).
 pub fn connection_facts(ctx: &Ctx) -> Vec<Fact> {
     let transport: &str = if ctx.transport.is_empty() {
         "http"
@@ -499,7 +485,6 @@ pub fn connection_facts(ctx: &Ctx) -> Vec<Fact> {
     ]
 }
 
-/// The time zones Settings offers.
 pub const TIME_ZONE_OPTIONS: &[&str] = &[
     "America/New_York",
     "America/Chicago",
@@ -514,7 +499,6 @@ pub const TIME_ZONE_OPTIONS: &[&str] = &[
     "UTC",
 ];
 
-/// The display time zone control (`timezoneView`).
 pub fn timezone_view(prefs: &Value) -> TimeZone {
     let data = object(prefs, "data");
     let value = data
@@ -537,7 +521,6 @@ pub fn timezone_view(prefs: &Value) -> TimeZone {
     }
 }
 
-/// The usage-log tools Settings offers (`LOG_SOURCE_TOOLS`).
 pub const LOG_SOURCE_TOOLS: &[(&str, &str)] = &[
     ("omp", "OMP"),
     ("muse", "Muse Code"),
@@ -547,12 +530,10 @@ pub const LOG_SOURCE_TOOLS: &[(&str, &str)] = &[
     ("jsonl", "Generic JSONL"),
 ];
 
-/// The computers the registry holds, in `computers.json`'s own order.
 pub const HOST_IDS: &[&str] = &[
     "ubuntu", "mac", "windows", "nas1", "alexis", "odroid", "1070ti",
 ];
 
-/// The path each tool's extra location is (`LOG_SOURCE_PATH_HINT`).
 pub const LOG_SOURCE_HINTS: &[(&str, &str)] = &[
     ("omp", "an OMP session-root folder"),
     ("muse", "a Muse sessions folder"),
@@ -562,12 +543,10 @@ pub const LOG_SOURCE_HINTS: &[(&str, &str)] = &[
     ("jsonl", "a folder of .jsonl files"),
 ];
 
-/// The tool's name (`LOG_SOURCE_TOOL_LABEL`).
 pub fn log_source_tool_label(tool: &str) -> String {
     tool_label(tool)
 }
 
-/// The path hint the form shows for a tool (`LOG_SOURCE_PATH_HINT`).
 pub fn log_source_hint(tool: &str) -> String {
     LOG_SOURCE_HINTS
         .iter()
@@ -576,7 +555,6 @@ pub fn log_source_hint(tool: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The computers a tool's usage may be scanned on; empty for a tool the page does not offer.
 pub fn hosts_for_tool(tool: &str) -> Vec<String> {
     if !LOG_SOURCE_TOOLS.iter().any(|(id, _)| *id == tool) {
         return Vec::new();
@@ -584,7 +562,6 @@ pub fn hosts_for_tool(tool: &str) -> Vec<String> {
     hosts_for(tool)
 }
 
-/// A host the select names by label ("Nas1") or id ("nas1") as its id; '' when it is neither (`logSourceHostId`).
 pub fn log_source_host_id(tool: &str, host: &str) -> String {
     let hosts = hosts_for_tool(tool);
     if hosts.iter().any(|id| id == host) {
@@ -612,7 +589,6 @@ fn hosts_for(tool: &str) -> Vec<String> {
     }
 }
 
-/// One saved generic mapping as readable text (`timestamp: ts, model: model`).
 pub fn log_source_mapping_summary(mapping: &Value) -> String {
     if !mapping.is_object() {
         return String::new();
@@ -630,7 +606,6 @@ pub fn log_source_mapping_summary(mapping: &Value) -> String {
         .join(", ")
 }
 
-/// The extra usage-log locations (`logSourcesView`).
 pub fn log_sources_view(prefs: &Value) -> LogSources {
     let data = object(prefs, "data");
     let saved = data
@@ -696,7 +671,6 @@ pub fn log_sources_view(prefs: &Value) -> LogSources {
     }
 }
 
-/// The history snapshot cleanup (`cleanupView`).
 pub fn cleanup_view(prefs: &Value) -> Cleanup {
     let data = object(prefs, "data");
     let busy = text(prefs, "busy") == "cleanup-auto" || boolean(prefs, "cleanupBusy");
@@ -712,8 +686,6 @@ pub fn cleanup_view(prefs: &Value) -> Cleanup {
     }
 }
 
-/// The Settings "Home screen app" row's state (`installView`). The page's mode comes from the frame's own row; the
-/// words are kept for the row that will draw it, and the tests hold them.
 #[cfg(test)]
 pub fn install_view(mode: &str) -> (String, String, String) {
     match mode {
@@ -788,14 +760,12 @@ mod tests {
         );
         assert_eq!(network.note, crate::transport::trusted());
         assert_eq!(network.act, "network-off");
-        // A loopback visitor can turn trust on; a LAN visitor cannot, and is told where.
         let check = json!({ "trustedLocalNetwork": false, "connection": { "peer": "10.0.0.5" } });
         let via_loop = network_view(None, Some(&check), "loopback", "");
         assert_eq!(via_loop.act, "network-on");
         let lan = network_view(None, Some(&check), "http", "");
         assert!(lan.act.is_empty() && !lan.act_enabled);
         assert!(lan.note.ends_with("Turn it on there, in this section."));
-        // Behind the HTTPS proxy the peer is the client the proxy saw.
         let proxied = json!({
             "trustLocalNetwork": false,
             "connection": { "trusted": false, "peer": "192.168.10.20", "proxied": true }

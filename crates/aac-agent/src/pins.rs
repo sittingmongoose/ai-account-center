@@ -11,8 +11,6 @@ pub(crate) fn run(args: &Value) -> Result<Value, Failure> {
     {
         return Err(Failure::new(Cause::Refused, "invalid t3-pins arguments"));
     }
-    // The remote helper uses USERPROFILE on Windows and HOME on Unix, independent
-    // of the dashboard process's optional local AAC_T3_STATE_DB override.
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .map(std::path::PathBuf::from);
     let path = resolve_db_path(args.get("dbPath").and_then(Value::as_str), None, home)
@@ -28,7 +26,6 @@ pub(crate) fn run(args: &Value) -> Result<Value, Failure> {
         failure.reason = Some(scrub(error.code));
         failure
     })?;
-    // Native status accepts Unicode; return the SQLite rows directly without strangler fallback.
     Ok(Value::Array(rows))
 }
 

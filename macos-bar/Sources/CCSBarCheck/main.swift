@@ -1,7 +1,6 @@
 import Foundation
 import CCSBarCore
 
-// Credential-free, network-free contract checks. Buildable with Command Line Tools.
 private struct CheckFailure: Error, CustomStringConvertible {
   let description: String
 }
@@ -144,7 +143,6 @@ private func testConnection() -> BarConnection {
 }
 
 private func checkSessionAndQueries() async throws {
-  // Delayed mock login keeps both callers in flight and exercises actor reentrancy.
   let transport = MockTransport(loginDelay: 50_000_000)
   let client = AccountsClient(connection: testConnection(), transport: transport)
   let settings = try JSONDecoder().decode(AccountDashboard.self, from: dashboardJSON).settings
@@ -188,7 +186,6 @@ private func checkSessionAndQueries() async throws {
 private func checkWrites() async throws {
   let transport = MockTransport()
   let client = AccountsClient(connection: testConnection(), transport: transport)
-  // Profile ids come from the dashboard's data; the tray keeps no list of its own.
   for profile in ["alpha", "gmail", "work-2", "me"] { try await client.openClaude(profile: profile) }
   try await client.openClaude(profile: "gmail", platform: "windows")
   let allCalls = await transport.recorded()
@@ -269,8 +266,6 @@ private func checkSafeHTTPFailures() async throws {
   ])
 
   func failure(_ context: Context, _ status: Int, _ data: Data) async throws -> String {
-    // Authentication retry is intentionally bounded to one extra request. A Claude Open is never repeated, so an
-    // expired session on it is reported instead of re-sent (CONTRACT-serving-misc 4.4).
     let replies = Array(repeating: MockReply(status, data), count: status == 401 && context != .claudeOpen ? 2 : 1)
     let transport = MockTransport(replies: [context.requestKey: replies])
     let client = AccountsClient(connection: testConnection(), transport: transport)
@@ -297,8 +292,6 @@ private func checkSafeHTTPFailures() async throws {
     throw CheckFailure(description: "An HTTP error unexpectedly succeeded")
   }
 
-  // Unknown bodies, including a spoofed action context, must produce the same
-  // guidance as an empty body for every supported status and actual local action.
   let statuses = [400, 401, 403, 404, 408, 409, 415, 422, 429, 500, 502, 503, 504]
   for context in Context.allCases {
     for status in statuses {
@@ -658,7 +651,6 @@ private func checkVisibleUsageWindows() throws {
   ]))
   try expect(usedUp.visibleWindows.map(\.key) == ["reset-packs-5h"],
     "A Z.ai reset-pack roll-up whose packs were all used stays visible; one with no packs at all hides")
-  // Antigravity has its own rule (T3's CLI meters only, checked in checkAntigravityCLIOnly), so it is left out here.
   for provider in ["claude", "cursor", "muse", "kimi-code", "opencode-go"] {
     let untouched = try decodeAccount(accountObject(provider, provider, common, plan: "Pro"))
     try expect(untouched.visibleWindows.map(\.key) == rawKeys && untouched.windows.count == common.count,
@@ -699,7 +691,6 @@ private func checkVisibleUsageWindows() throws {
     groups[0].accounts[1].visibleWindows[0].usedPercent == 80 &&
     groups[0].accounts[1].visibleWindows[0].resetAt == "2027-01-07T02:00:00Z",
     "OpenCode Go accounts must retain their own windows, usage, and exact reset data after grouping")
-  // Owner, 2026-11-21: each OpenCode Go account is its own tray row, not "1 of N" under one row.
   var goOneNamed = goOne
   goOneNamed["label"] = "Account 2"; goOneNamed["email"] = NSNull(); goOneNamed["plan"] = "go"
   goOneNamed["status"] = "ok"; goOneNamed["sampledAt"] = "2026-12-31T00:00:00Z"
@@ -739,7 +730,6 @@ private func checkVisibleUsageWindows() throws {
     && singleGoRows[0].accounts.map(\.id) == ["go-account-one"]
     && singleGoRows[0].meta(now: at) == "Account 2 · Live 1m ago",
     "One OpenCode Go account left after tray hides keeps its account row id and label: \(singleGoRows.map { $0.id }) \(singleGoRows.map { $0.meta(now: at) })")
-  // Card OCG1: a stored key's row is named by its identity digest; a name that repeats the title keeps the digest.
   var keyRow = goOneNamed
   keyRow["id"] = "opencode-go:usage:beadcafe"; keyRow["label"] = "OpenCode Go beadcafe"
   var named = goTwoNamed
@@ -755,7 +745,6 @@ private func checkVisibleUsageWindows() throws {
     "No OpenCode Go row may collapse the other accounts into \"1 of N\"")
   try expect(rowsDashboard.providerGroups.map(\.id) == ["opencode-go"],
     "The provider list (menu-bar picker, hiding) still names OpenCode Go once")
-  // Other providers keep one row: a second Kimi Code account stays in Details.
   var kimiOne = accountObject("kimi-one", "kimi-code", []), kimiTwo = accountObject("kimi-two", "kimi-code", [])
   kimiOne["status"] = "ok"; kimiTwo["status"] = "ok"
   goDashboardObject["accounts"] = [kimiOne, kimiTwo]
@@ -765,7 +754,6 @@ private func checkVisibleUsageWindows() throws {
     "Providers not listed account by account keep one representative row")
 }
 
-// Decode a complete server DTO rather than reconstructing individual quota windows.
 private func checkCodexCompactFullDashboardDTO() throws {
   let sourceRoot = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -878,10 +866,7 @@ private func checkCodexCompactFullDashboardDTO() throws {
     "Provider grouping must preserve every account, the active Codex identity, and its exact account compact cores")
 }
 
-// MARK: Dashboard additions: capabilities, hidden providers
 
-/// Claude "Sign-in needed" before Open (`accounts[].signInNeeded`), fake profiles only. Read loosely: junk items are
-/// skipped and a malformed value never fails the dashboard; a computer the profile cannot open on is not named.
 private func checkClaudeSignInNeeded() throws {
   var object = try JSONSerialization.jsonObject(with: dashboardJSON) as! [String: Any]
   let prototype = (object["accounts"] as! [[String: Any]])[0]
@@ -942,7 +927,6 @@ private func checkDashboardAdditions() throws {
     "Without hidden providers in the DTO, every provider stays visible")
   try expect(dashboard.providerGroups.map(\.id) == ["claude", "codex", "antigravity", "cursor", "kimi-code"],
     "Tray order must place Antigravity after Codex, then the other providers")
-  // One of two Antigravity accounts hidden in the tray: only the other is listed; the raw accounts stay.
   var oneHiddenAgy = object
   oneHiddenAgy["accounts"] = (object["accounts"] as! [[String: Any]]).filter { ["agy-a", "agy-b"].contains($0["id"] as! String) }
     .map { row -> [String: Any] in
@@ -955,9 +939,6 @@ private func checkDashboardAdditions() throws {
     && oneHidden.accounts.filter { $0.provider == "antigravity" }.count == 2,
     "Hiding one of two Antigravity accounts in the tray lists only the other")
 
-  // "Show on dashboard" and "Show in tray" are independent (owner decision, 2026-10-02): the tray follows only
-  // providers[].trayVisible and settings.trayHiddenProviders, plus accounts[].trayHidden, never
-  // providers[].visible or accounts[].hidden.
   var hidden = object
   hidden["hiddenProviders"] = ["kimi-code"]
   let topLevel = try JSONDecoder().decode(AccountDashboard.self, from: JSONSerialization.data(withJSONObject: hidden))
@@ -981,7 +962,6 @@ private func checkDashboardAdditions() throws {
     && !fromProviders.visibleAccounts.contains { $0.provider == "cursor" }
     && fromProviders.visibleAccounts.contains { $0.provider == "kimi-code" },
     "providers[].trayVisible false hides in the tray; a missing trayVisible is visible; malformed entries are skipped")
-  // One account's own switches, in all four combinations: [hidden on the dashboard, hidden in the tray].
   let base = object["accounts"] as! [[String: Any]]
   let ids = base.prefix(4).map { $0["id"] as! String }
   let combos: [(Bool, Bool)] = [(false, false), (true, false), (false, true), (true, true)]
@@ -997,14 +977,11 @@ private func checkDashboardAdditions() throws {
     && perAccount.visibleAccounts.count == 6 && perAccount.accounts.count == 8
     && perAccount.trayHiddenAccounts.map(\.id) == [ids[2], ids[3]],
     "Each account follows only its own Show in tray: shown in both and dashboard-hidden stay, tray-hidden and both-hidden go")
-  // accounts[].hidden alone (an older dashboard, or "Show on dashboard" off) never hides a tray row.
   var dashboardHidden = object
   dashboardHidden["accounts"] = base.map { account -> [String: Any] in var row = account; row["hidden"] = true; return row }
   let onlyDashboard = try JSONDecoder().decode(AccountDashboard.self, from: JSONSerialization.data(withJSONObject: dashboardHidden))
   try expect(onlyDashboard.visibleAccounts.count == 8 && onlyDashboard.trayHiddenAccounts.isEmpty,
     "accounts[].hidden (the dashboard switch) never leaves an account out of the tray")
-  // A provider shown in the tray still drops its own tray-hidden account; a provider hidden in the tray drops all of
-  // its accounts whatever their own switch says.
   var providerOff = fourWays
   let firstProvider = base[0]["provider"] as! String
   providerOff["providers"] = [["id": firstProvider, "visible": true, "trayVisible": false]]
@@ -1018,7 +995,6 @@ private func checkDashboardAdditions() throws {
     "A malformed hidden-provider list must be a no-op")
 }
 
-// MARK: Tray presentation rules
 
 private func checkTrayPresentation() throws {
   try expect(TrayFormat.planLabel("plus", provider: "cursor") == "X Plus"
@@ -1124,7 +1100,6 @@ private func checkTrayPresentation() throws {
   try expect(summary.providers == 3 && summary.reporting == 0 && summary.allCached,
     "The status line must count only providers that actually report")
 
-  // Numbers: at most two decimals, the percent in the number's own run, no invented zero.
   try expect(TrayFormat.decimals(9) == 0 && TrayFormat.decimals(0.0886) == 2 && TrayFormat.decimals(25.06101) == 2
     && TrayFormat.decimals(1.5) == 1, "Count-ups keep the reading's own decimal places, at most two")
   try expect(TrayFormat.number(0.0886) == 0.09.formatted(.number.precision(.fractionLength(0...2))),
@@ -1152,7 +1127,6 @@ private func checkTrayPresentation() throws {
     "A tight cell's reset falls back to the countdown's largest unit, never truncated")
   try expect(TrayFormat.longReset(nil, now: now) == "No reset reported", "Details never invent a reset")
 
-  // Value motion never overshoots: the ease-out curve stays within 0...1 and only rises.
   var previous = 0.0
   for step in 0...200 {
     let value = TrayMotion.progress(Double(step) / 200)
@@ -1165,10 +1139,7 @@ private func checkTrayPresentation() throws {
     && TrayMotion.fillFraction(42) == 0.42, "Meter fills are capped at the track; text keeps the real value")
 }
 
-// MARK: Bars name each account by its Label, then its email
 
-/// The heading rule (owner, 2026-11-28, AAC-FOLLOWUPS bars-name-heading): the Label leads and the email follows on
-/// the row's second line. Never the address in place of the name the person gave the account, and never the name twice.
 private func checkAccountHeading() throws {
   func account(_ label: String, _ email: String?) throws -> DashboardAccount {
     var object: [String: Any] = [
@@ -1192,11 +1163,7 @@ private func checkAccountHeading() throws {
   try expect(key.heading == "Key cdae4b3e" && key.emailLine == nil, "An OpenCode Go key row keeps its name and shows no email")
 }
 
-// MARK: Antigravity plan display
 
-/// The normalized `antigravityPlan` object and the spec's display rules (ANTIGRAVITY-SPEC 2026-10-07):
-/// lenient decoding, the four pool columns in panel order, the honest muted cells, the no-quota row line
-/// and the credits hint. The Windows tray uses the same strings.
 private func checkAntigravityPlanDisplay() throws {
   func window(_ key: String, _ label: String, _ values: [String: Any] = [:]) -> [String: Any] {
     var result: [String: Any] = [
@@ -1226,7 +1193,6 @@ private func checkAntigravityPlanDisplay() throws {
     return value
   }
 
-  // Decoding: a full object reads every field; the family-sharing note keys off the paid Pro/Ultra classes.
   let pro = try account("agy-pro", plan: plan("pro", "five-hour-weekly", thirdParty: true, overage: true))
   try expect(pro.antigravityPlan?.planClass == "pro" && pro.antigravityPlan?.quotaPolicy == "five-hour-weekly"
     && pro.antigravityPlan?.summary == "summary" && pro.antigravityPlan?.models == ["Gemini 3.8 Flash"]
@@ -1246,11 +1212,9 @@ private func checkAntigravityPlanDisplay() throws {
   let plus = try account("agy-plus", plan: plan("plus", "weekly"))
   try expect(plus.antigravityPlan?.weeklyOnly == true && ws.antigravityPlan?.noQuota == true,
     "quotaPolicy maps to the weekly-only and no-quota rules")
-  // Unknown classes pass through unread; the display rules key off the known ones only.
   let future = try account("agy-future", plan: plan("pro-max-2030", "five-hour-weekly"))
   try expect(future.antigravityPlan?.planClass == "pro-max-2030" && future.antigravityPlan?.sharesFamilyPool == false,
     "An unknown plan class must pass through without claiming a known class's rules")
-  // Lenient: a malformed object never fails the account; a non-object reads as absent.
   let malformed = try account("agy-bad", plan: ["class": 42, "quotaPolicy": ["weekly"], "models": "nope",
     "thirdPartyModels": "yes", "creditsOverage": 1, "summary": 7])
   try expect(malformed.antigravityPlan != nil && malformed.antigravityPlan?.planClass == nil
@@ -1261,7 +1225,6 @@ private func checkAntigravityPlanDisplay() throws {
   try expect(nonObject.antigravityPlan == nil && missing.antigravityPlan == nil,
     "A non-object or missing antigravityPlan reads as an unknown plan")
 
-  // Column order and short captions match Home, however the account lists the windows.
   let scrambled = try account("agy-full", windows: [
     window("cli-3p-weekly", "Claude and GPT models · Weekly", ["usedPercent": 1]),
     window("cli-gemini-weekly", "Gemini Models · Weekly", ["usedPercent": 2]),
@@ -1286,9 +1249,6 @@ private func checkAntigravityPlanDisplay() throws {
   try expect(TrayColumns.antigravity([unknownApp]).map(\.key) == ["cli-gemini-5h", "cli-gemini-weekly", "cli-3p-5h", "cli-3p-weekly"],
     "A pool outside T3's service is never a tray column")
 
-  // Details: the meters read in the row's order, however the account lists them, and a pool label
-  // splits into the full pool name (title) and the period (subtitle) so the name never truncates.
-  // Every provider but Antigravity keeps its reported order.
   try expect(TrayColumns.detailsMeterOrder(provider: "antigravity", scrambled.visibleWindows).map(\.key)
     == ["cli-gemini-5h", "cli-gemini-weekly", "cli-3p-5h", "cli-3p-weekly"],
     "Antigravity details list the pools in the row's order")
@@ -1305,7 +1265,6 @@ private func checkAntigravityPlanDisplay() throws {
     && TrayColumns.labelParts(" · B") == nil,
     "Labels without a whole pool · period pair stay one line")
 
-  // Missing cells: an honest muted reason from the plan facts, never a fake 0%.
   let weekly = try account("agy-weekly", plan: plan("free", "weekly", thirdParty: true))
   try expect(weekly.antigravityMissingCell("cli-gemini-5h") == .weeklyOnly && weekly.antigravityMissingCell("cli-3p-5h") == .weeklyOnly
     && weekly.antigravityMissingCell("cli-gemini-weekly") == .unavailable,
@@ -1322,8 +1281,6 @@ private func checkAntigravityPlanDisplay() throws {
   try expect(noPlanAccount.antigravityMissingCell("cli-gemini-5h") == .unavailable
     && pro.antigravityMissingCell("cli-3p-weekly") == .unavailable,
     "Without a plan fact that explains the gap, the cell keeps the unavailable treatment")
-  // An extra pool another account reports (Gemini 4 Argon on Pro, 2026-11-13) reads Not reported on a
-  // free-tier account whose own reading has no such bucket; with no reading at all it stays unavailable.
   let argonFree = try account("agy-argon-free", windows: [
     window("cli-gemini-weekly", "Gemini Models · Weekly", ["usedPercent": 0, "windowMinutes": 10080]),
     window("cli-3p-weekly", "Claude and GPT models · Weekly", ["usedPercent": 0, "windowMinutes": 10080]),
@@ -1342,7 +1299,6 @@ private func checkAntigravityPlanDisplay() throws {
   let argonFailed = try account("agy-argon-failed", windows: [
     window("cli-gemini-weekly", "Gemini Models · Weekly", ["usedPercent": 0, "windowMinutes": 10080]),
   ], plan: plan("free", "weekly", thirdParty: false), status: "error")
-  // A cached reading is the last good one after a failed refresh: it can't say Google reports no such pool.
   let argonCached = try account("agy-argon-cached", windows: [
     window("cli-gemini-weekly", "Gemini Models · Weekly", ["usedPercent": 0, "windowMinutes": 10080]),
     window("cli-3p-weekly", "Claude and GPT models · Weekly", ["usedPercent": 0, "windowMinutes": 10080]),
@@ -1358,7 +1314,6 @@ private func checkAntigravityPlanDisplay() throws {
     && AntigravityMissingCell.unavailable.text == "Unavailable",
     "The muted cell texts are the spec's exact strings")
 
-  // The no-quota row line: quotaPolicy none with nothing reported, and only then.
   let workspace = try account("agy-ws3", windows: [], plan: plan("workspace", "none"))
   try expect(workspace.antigravityNoQuota, "A no-quota plan with no windows shows the one-line row")
   let workspaceReporting = try account("agy-ws4", windows: [window("cli-gemini-weekly", "Gemini Models · Weekly", ["usedPercent": 3])],
@@ -1367,7 +1322,6 @@ private func checkAntigravityPlanDisplay() throws {
   try expect(!workspaceReporting.antigravityNoQuota && !pro.antigravityNoQuota && !claudeNoQuota.antigravityNoQuota,
     "Reported windows, a quota plan or another provider never show the no-quota line")
 
-  // The credits row: the spec's label and the plan-driven hint.
   let credits = window("google-ai-credits", "Google AI credits", ["used": 0, "limit": 250, "remaining": 250, "unit": "credits", "kind": "balance"])
   let withCredits = try account("agy-credits", windows: [credits], plan: plan("pro", "five-hour-weekly", overage: true))
   let creditWindow = withCredits.windows[0]
@@ -1389,9 +1343,7 @@ private func checkAntigravityPlanDisplay() throws {
     "Pool windows keep their reported labels and carry no credits hint")
 }
 
-// MARK: Sign-in and Change verify before they save
 
-/// What the fixture dashboard saw, across every client the session builds.
 private final class SignInFixture: @unchecked Sendable {
   private let lock = NSLock()
   private var log: [String] = []
@@ -1402,9 +1354,6 @@ private final class SignInFixture: @unchecked Sendable {
   func takeSlowLogin() -> Bool { lock.lock(); defer { slow = false; lock.unlock() }; return slow }
 }
 
-/// One client's transport to a fixture dashboard, with its own session: POST /api/auth/login accepts only
-/// fixture/fixture-new; GET /api/accounts/settings needs that login. refused.invalid refuses the connection,
-/// elsewhere.invalid answers every path with a 404 page, and "fixture-slow" logins never answer until cancelled.
 private actor SignInTransport: BarHTTPTransport {
   let fixture: SignInFixture
   private var signedIn = false
@@ -1438,7 +1387,6 @@ private actor SignInTransport: BarHTTPTransport {
   }
 }
 
-/// A loopback port nothing listens on: bound for a moment to learn a free number, then closed.
 private func closedLoopbackPort() -> Int {
   let socketFD = socket(AF_INET, SOCK_STREAM, 0)
   defer { close(socketFD) }
@@ -1453,9 +1401,6 @@ private func closedLoopbackPort() -> Int {
   return Int(UInt16(bigEndian: address.sin_port))
 }
 
-/// Sign-in and Change through the tray's own `ConnectionSession`, with the connection file in an isolated temporary
-/// folder (never ~/.ccs). Every failure must leave the file's bytes and the live client exactly as they were; success
-/// must replace both, through the same writer.
 @MainActor private func checkConnectionChange() async throws {
   let directory = FileManager.default.temporaryDirectory.appendingPathComponent("aac-signin-check-\(UUID().uuidString)")
   defer { try? FileManager.default.removeItem(at: directory) }
@@ -1486,7 +1431,6 @@ private func closedLoopbackPort() -> Int {
     && !fixture.requests.contains { $0.contains("/api/accounts/settings") },
     "A wrong login must keep the saved connection and the live client, and read nothing")
 
-  // Cancel while the dashboard is still answering the login: the call Cancel and Escape make.
   _ = fixture.takeSlowLogin()
   let slow = Task { @MainActor in await session.change(baseURL: dashboard, username: "fixture-slow", password: "fixture-new") }
   var waited = 0
@@ -1522,8 +1466,6 @@ private func closedLoopbackPort() -> Int {
   try expect(keys == ["baseURL", "username", "password"] && filePermissions == 0o600 && folderPermissions == 0o700,
     "The verified connection must keep the file's JSON shape and private permissions")
 
-  // Other members of the saved file survive a verified Change exactly; sign-in members never carry over, so a
-  // password can never sit next to a key.
   let paired = directory.appendingPathComponent("paired/accounts-connection.json")
   try FileManager.default.createDirectory(at: paired.deletingLastPathComponent(), withIntermediateDirectories: true)
   try JSONSerialization.data(withJSONObject: ["baseURL": dashboard, "username": "fixture", "password": "fixture-old",
@@ -1550,7 +1492,6 @@ private func closedLoopbackPort() -> Int {
   try expect(overPassword?["password"] == nil && overPassword?["deviceToken"] as? String == keyed.deviceToken,
     "A key saved over a password file must drop the password")
 
-  // First run: nothing saved yet. A failure saves nothing and leaves no client; success saves and connects.
   let firstFile = directory.appendingPathComponent("first/accounts-connection.json")
   let first = ConnectionSession(fileURL: firstFile, makeTransport: { SignInTransport(fixture) })
   let firstRejected = await first.change(baseURL: dashboard, username: "fixture", password: "wrong-password")
@@ -1563,7 +1504,6 @@ private func closedLoopbackPort() -> Int {
   try expect(firstOk == nil && (try? BarConnection.load(from: firstFile))?.password == "fixture-new" && first.client != nil,
     "A verified first sign-in must save the connection and connect")
 
-  // The real URLSession transport against a loopback port nothing listens on.
   let loopback = ConnectionSession(fileURL: firstFile)
   try loopback.load()
   let loopbackSaved = try Data(contentsOf: firstFile)
@@ -1578,9 +1518,7 @@ private func closedLoopbackPort() -> Int {
     "Login failures map to fixed public reasons")
 }
 
-// MARK: Claude Open progress (CONTRACT-serving-misc 4.4)
 
-/// What one Open reported to its row, in order.
 private final class OpenProgressLog: @unchecked Sendable {
   private let lock = NSLock()
   private var values: [ClaudeOpenProgress] = []
@@ -1589,7 +1527,6 @@ private final class OpenProgressLog: @unchecked Sendable {
   var all: [ClaudeOpenProgress] { lock.lock(); defer { lock.unlock() }; return values }
 }
 
-/// A check's clock: the poll's sleep advances it, so a three-minute deadline costs no real time.
 private final class OpenClock: @unchecked Sendable {
   private let lock = NSLock()
   private var current = Date(timeIntervalSince1970: 1_800_000_000)
@@ -1601,7 +1538,6 @@ private final class OpenClock: @unchecked Sendable {
   var slept: [TimeInterval] { lock.lock(); defer { lock.unlock() }; return steps }
 }
 
-/// Holds one Open inside its poll until the check releases it, so a second Open can be attempted while it runs.
 private final class OpenGate: @unchecked Sendable {
   private let lock = NSLock()
   private var arrivedFlag = false
@@ -1609,7 +1545,6 @@ private final class OpenGate: @unchecked Sendable {
   var arrived: Bool { lock.lock(); defer { lock.unlock() }; return arrivedFlag }
   var released: Bool { lock.lock(); defer { lock.unlock() }; return releasedFlag }
   func release() { lock.lock(); releasedFlag = true; lock.unlock() }
-  /// The poll's sleep: the first call parks here until the check lets it go.
   func hold() async {
     markArrived()
     var waited = 0
@@ -1631,8 +1566,6 @@ private func openProfileJSON(id: String = "gmail", operation: String? = nil) -> 
   "{\"id\":\"\(id)\",\"email\":\"\(id)@example.invalid\",\"openOperation\":\(operation ?? "null")}"
 }
 
-/// One `GET /api/claude/desktop-profiles` answer. A profile without a manifest id carries no `openOperation`, exactly
-/// as the server sends it.
 private func openProfilesReply(_ profiles: String) -> MockReply {
   MockReply(200, Data("{\"profiles\":[\(profiles)]}".utf8))
 }
@@ -1641,14 +1574,12 @@ private let openAcceptedReply = MockReply(202,
   Data("{\"id\":\"gmail\",\"platform\":\"mac\",\"state\":\"checking\",\"operationId\":\"op_fixture_0001\"}".utf8))
 private let openOKReply = MockReply(200, Data("{\"opened\":true,\"id\":\"gmail\",\"platform\":\"mac\"}".utf8))
 
-/// The production cadence with a check clock, so the three-minute deadline is exact and instant.
 private let openPolling = ClaudeOpenPolling()
 
 private func checkClaudeOpenProgress() async throws {
   let openPath = "/api/claude/desktop-profiles/gmail/open"
   let listPath = "/api/claude/desktop-profiles"
 
-  // 1. Today's 200: one POST that opts into the async answer, no profile-list read, and the row ends on "Opened".
   do {
     let transport = MockTransport(replies: ["POST \(openPath)": [openOKReply]])
     let client = AccountsClient(connection: testConnection(), transport: transport)
@@ -1669,7 +1600,6 @@ private func checkClaudeOpenProgress() async throws {
     try expect(!calls.contains { $0.url.path == listPath }, "A 200 Open must not read the profile list")
   }
 
-  // 2. 202, polled to opened: the counts the server reports are the counts the row shows.
   do {
     let transport = MockTransport(replies: [
       "POST \(openPath)": [openAcceptedReply],
@@ -1699,7 +1629,6 @@ private func checkClaudeOpenProgress() async throws {
       "Progress must come from a body-free GET of the profile list")
   }
 
-  // 3. 202 to failed: the server's own fixed sentence reaches the row, and the Open did not open Claude.
   do {
     let transport = MockTransport(replies: [
       "POST \(openPath)": [openAcceptedReply],
@@ -1721,7 +1650,6 @@ private func checkClaudeOpenProgress() async throws {
       "A failed Open must not be retried")
   }
 
-  // 4. 202 to blocked_uncertain with no usable message: the fixed client sentence, never a server string.
   do {
     let transport = MockTransport(replies: [
       "POST \(openPath)": [openAcceptedReply],
@@ -1735,7 +1663,6 @@ private func checkClaudeOpenProgress() async throws {
       profile: "gmail", platform: "mac", polling: openPolling, sleep: { _ in }, progress: { log.add($0) })
     try expect(outcome?.text == ClaudeOpenFlow.historyUnconfirmed && outcome?.opened == false,
       "A blocked_uncertain Open with no message must say the history copy could not be confirmed")
-    // A long or multiline "message" is not a fixed sentence, so the client's own replaces it.
     try expect(ClaudeOpenFlow.publicMessage(String(repeating: "x", count: 301)) == ClaudeOpenFlow.historyUnconfirmed
       && ClaudeOpenFlow.publicMessage("line\nFIXTURE_ONLY_PRIVATE") == ClaudeOpenFlow.historyUnconfirmed
       && ClaudeOpenFlow.publicMessage("") == ClaudeOpenFlow.historyUnconfirmed
@@ -1745,7 +1672,6 @@ private func checkClaudeOpenProgress() async throws {
     try expect(log.all.last?.finished == true, "A blocked_uncertain Open must end the poll")
   }
 
-  // 5. 409 history_unconfirmed: the fixed sentence, one POST, and no poll.
   do {
     let transport = MockTransport(replies: ["POST \(openPath)": [MockReply(409,
       Data("{\"error\":\"FIXTURE_ONLY_PRIVATE canary\",\"code\":\"history_unconfirmed\"}".utf8))]])
@@ -1770,7 +1696,6 @@ private func checkClaudeOpenProgress() async throws {
       "A refused Open must send one POST and read no profile list")
   }
 
-  // 5b. An expired session on the Open POST is reported, never re-sent: an Open is never repeated.
   do {
     let transport = MockTransport(replies: ["POST \(openPath)": [MockReply(401), openAcceptedReply]])
     let client = AccountsClient(connection: testConnection(), transport: transport)
@@ -1790,7 +1715,6 @@ private func checkClaudeOpenProgress() async throws {
       "An expired session must never re-send the Open POST")
   }
 
-  // 6. No terminal state: the poll gives up after three minutes, on the production cadence, without a second POST.
   do {
     let checking = openProfilesReply(openProfileJSON(operation: openOperationJSON(state: "checking")))
     let transport = MockTransport(replies: [
@@ -1816,7 +1740,6 @@ private func checkClaudeOpenProgress() async throws {
       "Giving up must never repeat the Open POST")
   }
 
-  // 7. A second Open for the same account while one runs sends nothing at all, on either platform button.
   do {
     let transport = MockTransport(replies: [
       "POST \(openPath)": [openAcceptedReply],
@@ -1853,8 +1776,6 @@ private func checkClaudeOpenProgress() async throws {
       "The only Open POST must be the first one's")
   }
 
-  // 8. The poll reads only this Open: another profile's operation, another platform's, or another operation id is
-  //    ignored, and an unknown state adds no text.
   do {
     let transport = MockTransport(replies: [
       "POST \(openPath)": [openAcceptedReply],
@@ -1879,7 +1800,6 @@ private func checkClaudeOpenProgress() async throws {
       "An answer that does not match must leave the poll running")
   }
 
-  // 9. A read that fails never ends the Open: the server keeps the operation and the POST is never replayed.
   do {
     let transport = MockTransport(replies: [
       "POST \(openPath)": [openAcceptedReply],
@@ -1894,7 +1814,6 @@ private func checkClaudeOpenProgress() async throws {
       "A failed or unreadable profile-list read must be retried, never answered with an invented state")
   }
 
-  // 10. The row's text forms, including a copy whose counts are not known yet.
   func operation(_ state: String, confirmed: Int? = nil, total: Int? = nil, message: String? = nil) throws -> ClaudeOpenOperation {
     try JSONDecoder().decode(ClaudeOpenOperation.self,
       from: Data(openOperationJSON(state: state, confirmed: confirmed, total: total, message: message).utf8))
@@ -1927,7 +1846,6 @@ private func checkClaudeOpenProgress() async throws {
     "Only the opened state may read as an Open that opened Claude")
 }
 
-// MARK: F6: a reading from before its window's reset is not shown
 
 private func checkResetPending() throws {
   let iso = ISO8601DateFormatter()
@@ -1967,7 +1885,6 @@ private func checkResetPending() throws {
     && forms.allSatisfy { !$0.contains("%") } && TrayReset.long(reset).hasSuffix(" · new reading pending"),
     "Pending text names the reset and shows no number")
 
-  // The menu bar never shows a reading from before its reset; the timer's key set flips when a reset passes.
   func dashboard(sampledAt: String, resetAt: String) throws -> AccountDashboard {
     let json = """
     {"schemaVersion":1,"updatedAt":"\(older)","accounts":[{"id":"codex:a","provider":"codex","providerLabel":"Codex","label":"a",
@@ -2052,7 +1969,6 @@ private func checkMenuBarSelection() throws {
     return try JSONDecoder().decode(AccountDashboard.self, from: JSONSerialization.data(withJSONObject: object))
   }
   let first = try dashboard(codexActive: "codex-a", agyActive: "agy-a")
-  // Codex and Antigravity follow the active account; other providers use the single or first account.
   try expect(MenuBarReading.make(dashboard: first, provider: "codex", mode: .used)?.value == 40
     && MenuBarReading.make(dashboard: first, provider: "codex", mode: .used)?.detail == "Codex · codex-a@example.invalid · 5-hour used",
     "Codex must show the active account's 5-hour window and name it in the tooltip")
@@ -2066,14 +1982,11 @@ private func checkMenuBarSelection() throws {
     "A provider with several accounts shows the first one")
   try expect(MenuBarReading.make(dashboard: first, provider: "qwen", mode: .used)?.value == 60,
     "A provider with one account shows it")
-  // The 5-hour window wins when reported, else the weekly one; Claude shows the picked account.
   try expect(MenuBarReading.make(dashboard: first, provider: "claude", mode: .used, claudeAccountID: "claude-a")?.value == 12
     && MenuBarReading.make(dashboard: first, provider: "claude", mode: .used, claudeAccountID: "claude-b")?.value == 78
     && MenuBarReading.make(dashboard: first, provider: "claude", mode: .used, claudeAccountID: "claude-b")?.detail
     == "Claude · claude-b@example.invalid · Weekly used",
     "Claude shows the picked account: its 5-hour window, else its weekly one")
-  // Two accounts sharing one local-part: the tag must name the full identity, the same
-  // string the Settings picker shows, so it names the account actually shown.
   var collisionObject = original
   collisionObject["accounts"] = [
     account("claude-x", "claude", email: "user@plum.invalid", windows: [
@@ -2090,8 +2003,6 @@ private func checkMenuBarSelection() throws {
     && MenuBarReading.make(dashboard: collision, provider: "claude", mode: .used, claudeAccountID: "claude-x")?.detail
     == "Claude · user@plum.invalid · 5-hour used",
     "When two accounts shorten to one name, the tag must name the full identity")
-  // Settings > Menu bar hover tags: Show and Claude account describe their picker; Value
-  // names the full identity of the account actually shown, the same string the Show preview uses.
   try expect(MenuBarReading.showHelp == "Choose which provider's usage number appears in the menu bar."
     && MenuBarReading.claudeAccountHelp == "Choose which Claude account the menu bar number comes from.",
     "The Show and Claude account hover tags must describe their picker")
@@ -2101,8 +2012,6 @@ private func checkMenuBarSelection() throws {
   try expect(MenuBarReading.valueHelp(dashboard: collision, provider: "claude", mode: .used, claudeAccountID: "claude-y")
     == "Whether the menu bar shows Used or Remaining for user@party.invalid.",
     "The Value hover tag must name the full identity when two accounts shorten alike")
-  // T1: the Show preview names the FULL identity even when no two accounts shorten
-  // alike, and the Value hover tag names exactly that same account.
   guard let codexShown = MenuBarReading.make(dashboard: first, provider: "codex", mode: .used) else {
     throw CheckFailure(description: "The Codex fixture must produce a menu-bar reading")
   }
@@ -2119,9 +2028,6 @@ private func checkMenuBarSelection() throws {
   try expect(MenuBarReading.valueHelp(dashboard: first, provider: "claude", mode: .used, claudeAccountID: "claude-b")
     == "Whether the menu bar shows Used or Remaining for \(claudeShown.accountName).",
     "The Value hover tag must name the picked Claude account exactly as the Show preview does")
-  // Fix 2: the real-world Codex shape — 3 profiles in registry order with short labels
-  // and full emails, the first one (gmail) active — built through the same projection
-  // the server uses (label = profile name, email = profile email, isActive = live login).
   func realCodex(_ id: String, _ label: String, _ email: String, active: Bool) -> [String: Any] {
     var value = account(id, "codex", email: email, windows: [
       window("five_hour", "5h", ["usedPercent": 40]),
@@ -2160,8 +2066,6 @@ private func checkMenuBarSelection() throws {
       == "Whether the menu bar shows Used or Remaining for \(email).",
       "Show and Value must follow the newly active Codex account together (\(email))")
   }
-  // FW4: the Show hover tag says what the picker does and names the same account Show
-  // displays and Value names (the ACTIVE Codex account, never the first or another row).
   try expect(MenuBarReading.showHelp(dashboard: live, provider: "codex", mode: .used)
     == "Choose which provider's usage number appears in the menu bar. Now showing gmail-user@example.invalid."
     && MenuBarReading.showHelp(for: liveReading) == MenuBarReading.showHelp(dashboard: live, provider: "codex", mode: .used)
@@ -2192,21 +2096,18 @@ private func checkMenuBarSelection() throws {
     "With no Claude account picked, the first Claude account shows")
   try expect(MenuBarReading.make(dashboard: first, provider: "claude", mode: .used, claudeAccountID: "gone")?.value == 12,
     "A picked Claude account that is no longer reported falls back to the first one")
-  // Used versus remaining arithmetic, with remaining floored at zero past 100%.
   try expect(MenuBarReading.make(dashboard: first, provider: "codex", mode: .remaining)?.value == 60
     && MenuBarReading.make(dashboard: first, provider: "codex", mode: .remaining)?.text == "60%",
     "Remaining must read 100 minus used")
   try expect(MenuBarReading.make(dashboard: first, provider: "zai", mode: .used)?.value == 120
     && MenuBarReading.make(dashboard: first, provider: "zai", mode: .remaining)?.value == 0,
     "Past 100%, used shows the real value and remaining floors at zero")
-  // Nothing, unknown providers, missing windows and missing dashboards show the icon alone.
   try expect(MenuBarReading.make(dashboard: first, provider: MenuBarReading.nothingProvider, mode: .used) == nil
     && MenuBarReading.make(dashboard: first, provider: "nope", mode: .used) == nil
     && MenuBarReading.make(dashboard: first, provider: "opencode-go", mode: .used) == nil
     && MenuBarReading.make(dashboard: nil, provider: "codex", mode: .used) == nil,
     "Nothing, unknown providers, no 5-hour or weekly window and no dashboard show no number")
 
-  // A reset-pending or unavailable 5-hour window hides the number: no 0%, no weekly fallback.
   let saved = TrayFormat.referenceNow
   defer { TrayFormat.referenceNow = saved }
   TrayFormat.referenceNow = ISO8601DateFormatter().date(from: "2026-10-02T12:00:00Z")!
@@ -2235,13 +2136,11 @@ private func checkMenuBarSelection() throws {
 
 private func checkStatusItemToggle() throws {
   let button = CGRect(x: 100, y: 900, width: 40, height: 22)
-  // A left or right press on our own button is not an outside click: the button action toggles.
   try expect(!StatusItemClick.isOutsideClick(at: CGPoint(x: 120, y: 911), buttonFrame: button, buttonActs: true),
     "A press on the status-item button must not dismiss the panel")
   try expect(!StatusItemClick.isOutsideClick(at: CGPoint(x: 100.5, y: 900.5), buttonFrame: button, buttonActs: true)
     && !StatusItemClick.isOutsideClick(at: CGPoint(x: 139.5, y: 921.5), buttonFrame: button, buttonActs: true),
     "Presses just inside the button's edges must not dismiss the panel")
-  // Anything off the button dismisses, as does a press the button ignores (another mouse button).
   try expect(StatusItemClick.isOutsideClick(at: CGPoint(x: 99.9, y: 911), buttonFrame: button, buttonActs: true)
     && StatusItemClick.isOutsideClick(at: CGPoint(x: 140.1, y: 911), buttonFrame: button, buttonActs: true)
     && StatusItemClick.isOutsideClick(at: CGPoint(x: 120, y: 500), buttonFrame: button, buttonActs: true)
@@ -2276,9 +2175,7 @@ private func checkLive() async {
 }
 
 
-// MARK: - Pairing, device keys and sign-out (CONTRACT-auth-devices sections 2a, 5 to 9; TSIGN-C local HTTP)
 
-/// A fake dashboard's sign-in side: the owner switch, the password, the paired devices and the request log.
 private final class FakeDashboard: @unchecked Sendable {
   struct Device { var id: String; var token: String; var installId: String?; var previous: String?; var revoked: String? }
   private let lock = NSLock()
@@ -2295,9 +2192,7 @@ private final class FakeDashboard: @unchecked Sendable {
   var revokedFields: [String: String] = [:]
   var meFails = false
   var refuseRotate = false
-  /// The pair answer waits this long after the key was issued (Cancel while the answer is on its way).
   var pairDelay: Double = 0
-  /// DELETE devices/me gets no answer.
   var deleteFails = false
   private(set) var devices: [Device] = []
   private(set) var log: [String] = []
@@ -2326,7 +2221,6 @@ private final class FakeDashboard: @unchecked Sendable {
     devices.append(device)
     return device
   }
-  /// The device a bearer token names, and whether it still works.
   func device(for token: String) -> (index: Int, code: String?)? {
     lock.lock(); defer { lock.unlock() }
     guard let index = devices.firstIndex(where: { $0.token == token || $0.previous == token }) else { return nil }
@@ -2414,7 +2308,6 @@ private actor FakeDashboardTransport: BarHTTPTransport {
       return cookie && auth == nil ? reply(200, ["refreshIntervalSeconds": 60]) : reply(401, ["code": "auth_required"])
     default: break
     }
-    // Bearer routes.
     guard let auth, auth.hasPrefix("Bearer ") else {
       if url.path == "/api/accounts/dashboard" && cookie { return (dashboardJSON, HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!) }
       return reply(401, ["code": "auth_required"])
@@ -2471,7 +2364,6 @@ private func jsonKeys(_ url: URL) -> Set<String> {
 
 private let sampleToken = "aacd_" + String(repeating: "Z", count: 43)
 
-/// Version 1, version 2 and signed-out files: exactly one shape, private, and never a password next to a key.
 private func checkConnectionVersions() async throws {
   let directory = try pairingDirectory("versions")
   defer { try? FileManager.default.removeItem(at: directory) }
@@ -2517,13 +2409,11 @@ private func checkConnectionVersions() async throws {
   try await expectError(.privateConfigRequired, "A version 2 file readable by others must be refused") {
     _ = try BarConnection.load(from: file)
   }
-  // The state folder override is honoured (the isolated end-to-end run uses it) and defaults to ~/.ccs/bar.
   try expect(BarConnection.configURL.lastPathComponent == "accounts-connection.json"
     && BarConnection.rollbackURL().lastPathComponent == "accounts-connection.v1-rollback.json",
     "The connection and its rollback copy keep the contract's file names")
 }
 
-/// The bearer client: the key on every request, never a login, and a 401 device code as a sign-out.
 private func checkBearerClient() async throws {
   let fake = FakeDashboard()
   let transport = FakeDashboardTransport(fake)
@@ -2574,7 +2464,6 @@ private func checkBearerClient() async throws {
   } catch BarClientError.signedOut(let note) {
     try expect(note.reason == "invalid_token", "An unknown key is invalid_token")
   }
-  // 503 auth_store_unavailable is not a sign-out.
   let unavailable = MockTransport(replies: ["GET /api/accounts/dashboard": [MockReply(503, Data("{\"code\":\"auth_store_unavailable\"}".utf8))]])
   let busy = AccountsClient(connection: connection, transport: unavailable)
   do {
@@ -2584,7 +2473,6 @@ private func checkBearerClient() async throws {
     try expect(status == 503 && message == "The dashboard cannot check paired trays right now. Try again shortly.",
       "auth_store_unavailable keeps the key and says to try again")
   }
-  // A key rotated while a request was in flight is retried once with the saved new key.
   let rotating = MockTransport(replies: ["GET /api/accounts/dashboard": [
     MockReply(401, Data("{\"code\":\"invalid_token\"}".utf8), delayNanoseconds: 80_000_000), MockReply(200, dashboardJSON)]])
   let racing = AccountsClient(connection: connection, transport: rotating)
@@ -2599,7 +2487,6 @@ private func checkBearerClient() async throws {
     "A request that crossed a rotation goes once more with the new key instead of signing out")
 }
 
-/// The tray's own local-network check (nothing is sent to an outside address over plain HTTP).
 private func checkLocalNetwork() throws {
   let local = ["10.0.0.1", "10.255.255.254", "172.16.0.1", "172.31.255.254", "192.168.0.1", "192.168.10.179", "127.0.0.1",
     "::1", "fc00::1", "fd12:3456::9", "::ffff:192.168.10.20", "::ffff:c0a8:0a14", "[fd00::5]", "fe80::1%en0x"]
@@ -2626,7 +2513,6 @@ private func checkLocalNetwork() throws {
   for raw in ["", "ftp://host", "http://user:pw@host", "http://host/path", "http://host?x=1", "http://host#f", "http://", "javascript:alert(1)"] {
     try expect(DashboardProbe.normalize(raw) == nil, "\(raw) is not a dashboard address")
   }
-  // App Transport Security with local networking allowed: numbers, .local and one-word names only (measured on the Mac).
   for host in ["192.168.10.10", "10.6.0.9", "[fd00::5]", "fe80::1%en0", "localhost", "dashboard", "dash.local", "Dash.Local."] {
     try expect(LocalNetwork.plainHTTPReaches(host: host), "\(host) is reachable over plain HTTP from the packaged app")
   }
@@ -2638,7 +2524,6 @@ private func checkLocalNetwork() throws {
     "The Mac's own HTTP refusal is its own message, never 'could not reach'")
 }
 
-/// States 1, 2, 4, 5 and 8 from the address check, with nothing saved.
 @MainActor private func checkAddressStates() async throws {
   let directory = try pairingDirectory("address")
   defer { try? FileManager.default.removeItem(at: directory) }
@@ -2680,7 +2565,6 @@ private func checkLocalNetwork() throws {
   let answer7 = await session.checkAddress("elsewhere.local:8080")
   try expect(answer7 == .notDashboard(URL(string: "http://elsewhere.local:8080")!),
     "An answer that is not the dashboard gives state 8 wrong address")
-  // A local name the Mac will not reach over plain HTTP: refused with its own message before anything is sent.
   let sentBeforeName = fake.requests.count
   let named = await session.checkAddress("box.home.arpa:3000")
   try expect(named == .insecureName(URL(string: "http://box.home.arpa:3000")!) && fake.requests.count == sentBeforeName,
@@ -2697,7 +2581,6 @@ private func checkLocalNetwork() throws {
   let slow = await session.checkAddress("slow.local:3000")
   try expect(slow == .unreachable(URL(string: "http://slow.local:3000")!) && Date().timeIntervalSince(started) < 3,
     "A dashboard that never answers ends at the time limit")
-  // An older dashboard without the new fields: let pairing answer.
   let older = DashboardProbe(baseURL: URL(string: "http://192.168.10.10:3000")!)
   let olderCheck = try JSONDecoder().decode(AuthCheck.self, from: Data("{\"accessMode\":\"login\",\"authenticated\":false}".utf8))
   try expect(older.classify(olderCheck, setup: nil) == .ready(URL(string: "http://192.168.10.10:3000")!),
@@ -2706,7 +2589,6 @@ private func checkLocalNetwork() throws {
     "The address step saves nothing")
 }
 
-/// States 3, 6, 7 and 11: pair, prove the key, then save; every refusal keeps what was saved.
 @MainActor private func checkPairingFlow() async throws {
   let directory = try pairingDirectory("pair")
   defer { try? FileManager.default.removeItem(at: directory) }
@@ -2732,7 +2614,6 @@ private func checkLocalNetwork() throws {
   }
   fake.with { $0.peerTrusted = true }
 
-  // Verify before saving: the dashboard issues a key but never confirms it.
   fake.with { $0.meFails = true }
   guard case .failed(let notConfirmed, _) = await session.pair(url: url, username: "owner", password: "fixture-pass-1") else {
     throw CheckFailure(description: "A key that is never confirmed must not be saved")
@@ -2762,8 +2643,6 @@ private func checkLocalNetwork() throws {
   try expect(fake.deviceList.filter { $0.installId == connection.installId }.count == 2 && active() == [connection.deviceToken ?? ""],
     "The unconfirmed attempt and the saved one share one install id, and the unconfirmed key was revoked")
 
-  // Re-pair pairs under a new install id, so the working key stays valid until the new one is saved; then the old
-  // key is revoked with itself (DELETE devices/me) and only the new key stays active.
   let oldToken = connection.deviceToken
   guard case .paired(let again, _) = await session.pair(url: url, username: "owner", password: "fixture-pass-1") else {
     throw CheckFailure(description: "Re-pair must pair")
@@ -2773,15 +2652,12 @@ private func checkLocalNetwork() throws {
     && !session.isRetiringKey && active() == [again.deviceToken ?? ""],
     "Re-pair uses a new install id, saves the new key, then revokes the old key with itself")
 
-  // A failed Change keeps the working key.
   let before = try Data(contentsOf: file)
   _ = await session.pair(url: URL(string: "http://refused.invalid:3000")!, username: "owner", password: "fixture-pass-1")
   _ = await session.pair(url: url, username: "owner", password: "wrong-again")
   try expect((try? Data(contentsOf: file)) == before && session.connection?.deviceToken == again.deviceToken,
     "A failed re-pair or change keeps the saved key and the live client")
 
-  // Re-pair whose new key never gets a devices/me answer after the 201: the working key is still valid and still
-  // saved, and the unconfirmed key is revoked rather than left active.
   fake.with { $0.meFails = true }
   guard case .failed(let unconfirmed, _) = await session.pair(url: url, username: "owner", password: "fixture-pass-1") else {
     throw CheckFailure(description: "An unconfirmed Re-pair must fail")
@@ -2794,8 +2670,6 @@ private func checkLocalNetwork() throws {
     && unconfirmedKey?.revoked == "self" && active() == [again.deviceToken ?? ""] && stillReads?.id == again.deviceId,
     "A Re-pair with no devices/me answer keeps the working key valid and revokes the unconfirmed one")
 
-  // Its key cannot even be revoked (no answer either): the next attempt reuses the install id, so the dashboard
-  // replaces the stray record instead of keeping it toward the 20-tray limit.
   fake.with { $0.meFails = true; $0.deleteFails = true }
   _ = await session.pair(url: url, username: "owner", password: "fixture-pass-1")
   fake.with { $0.meFails = false; $0.deleteFails = false }
@@ -2810,7 +2684,6 @@ private func checkLocalNetwork() throws {
     && active() == [fourth.deviceToken ?? ""],
     "One install id per sign-in session: the retry replaces the stray key and only the saved key stays active")
 
-  // Re-pair whose new key cannot be saved: no file changes, the working key stays valid, the new key is revoked.
   let folder = file.deletingLastPathComponent()
   let beforeSave = try Data(contentsOf: file)
   try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: folder.path)
@@ -2823,8 +2696,6 @@ private func checkLocalNetwork() throws {
     && unsaved?.revoked == "self" && active() == [fourth.deviceToken ?? ""],
     "A Re-pair that cannot save keeps the file and the working key, and revokes the new key")
 
-  // Cancel while the pair call is on its way back: nothing is saved, the issued key is revoked, the working key stays,
-  // and the next attempt uses a new install id so the late answer can never replace it.
   fake.with { $0.pairDelay = 0.4 }
   let issuedBefore = fake.deviceList.count
   let running = Task { @MainActor in await session.pair(url: url, username: "owner", password: "fixture-pass-1") }
@@ -2846,7 +2717,6 @@ private func checkLocalNetwork() throws {
   try expect(fifth.installId != dropped?.installId && active() == [fifth.deviceToken ?? ""],
     "After a cancel the next attempt uses a new install id")
 
-  // The fifth failure pauses pairing (state 7) with the dashboard's own wait.
   fake.with { $0.failures = 5 }
   guard case .rateLimited(let until) = await session.pair(url: url, username: "owner", password: "x") else {
     throw CheckFailure(description: "429 must be state 7")
@@ -2854,7 +2724,6 @@ private func checkLocalNetwork() throws {
   try expect(until.timeIntervalSinceNow > 590 && until.timeIntervalSinceNow <= 601, "The countdown follows retryAfterSeconds")
   fake.with { $0.failures = 0 }
 
-  // A dashboard without pairing yet (404) keeps today's verified password login.
   let olderFile = directory.appendingPathComponent("older/accounts-connection.json")
   let older = ConnectionSession(fileURL: olderFile, makeTransport: { FakeDashboardTransport(fake) })
   fake.with { $0.supportsPairing = false }
@@ -2865,7 +2734,6 @@ private func checkLocalNetwork() throws {
   try expect((try? BarConnection.load(from: olderFile))?.hasPassword == true, "The fallback saves a verified version 1 login")
 }
 
-/// State 2: create the sign-in with the setup code, then pair.
 @MainActor private func checkSetupFlow() async throws {
   let directory = try pairingDirectory("setup")
   defer { try? FileManager.default.removeItem(at: directory) }
@@ -2885,7 +2753,6 @@ private func checkLocalNetwork() throws {
   try expect(connection.isPaired && (try? BarConnection.load(from: file))?.isPaired == true, "Setup then pairs and saves the key")
   guard case .alreadyConfigured = await session.setupAndPair(url: url, username: "owner", password: "summit-ledger-42",
     setupCode: "K7QF-2MXD") else { throw CheckFailure(description: "A configured dashboard refuses setup") }
-  // The form's own checks and the strength meter.
   try expect(PasswordStrength.setupProblem(username: "1x", password: "summit-ledger-42", confirm: "summit-ledger-42", code: "K7QF-2MXD", codeRequired: true)?.field == "user"
     && PasswordStrength.setupProblem(username: "owner", password: "short", confirm: "short", code: "K7QF-2MXD", codeRequired: true)?.field == "pass"
     && PasswordStrength.setupProblem(username: "owner", password: String(repeating: "é", count: 40), confirm: String(repeating: "é", count: 40), code: "K7QF-2MXD", codeRequired: true)?.message == SignInCopy.passwordLong
@@ -2900,7 +2767,6 @@ private func checkLocalNetwork() throws {
     "The strength meter follows the concept's levels")
 }
 
-/// State 9 and section 8: the stored password is traded for a key once; the rollback copy lives until the first 200.
 @MainActor private func checkMigrationFlow() async throws {
   let directory = try pairingDirectory("migrate")
   defer { try? FileManager.default.removeItem(at: directory) }
@@ -2913,7 +2779,6 @@ private func checkLocalNetwork() throws {
     return try Data(contentsOf: file)
   }
 
-  // 200 on the first key check: the password and the rollback copy are gone.
   let v1 = try seedV1()
   var session = ConnectionSession(fileURL: file, makeTransport: { FakeDashboardTransport(fake) })
   try session.load()
@@ -2925,7 +2790,6 @@ private func checkLocalNetwork() throws {
   let leftovers = try FileManager.default.contentsOfDirectory(atPath: file.deletingLastPathComponent().path)
   try expect(leftovers == ["accounts-connection.json"], "Only the version 2 file remains")
 
-  // No answer to the first key check: both files stay, and the next poll finishes it.
   _ = try seedV1()
   session = ConnectionSession(fileURL: file, makeTransport: { FakeDashboardTransport(fake) })
   try session.load()
@@ -2939,7 +2803,6 @@ private func checkLocalNetwork() throws {
   try await session.maintain()
   try expect(!session.hasPendingRollback, "The next poll's 200 deletes the rollback copy")
 
-  // A 401 device code on the first check puts version 1 back.
   _ = try seedV1()
   session = ConnectionSession(fileURL: file, makeTransport: { FakeDashboardTransport(fake) })
   try session.load()
@@ -2952,7 +2815,6 @@ private func checkLocalNetwork() throws {
     && session.connection?.hasPassword == true,
     "A 401 device code on the first check restores version 1 exactly and keeps the password login")
 
-  // The rollback copy never lives past 24 hours.
   _ = try seedV1()
   session = ConnectionSession(fileURL: file, makeTransport: { FakeDashboardTransport(fake) })
   try session.load()
@@ -2964,7 +2826,6 @@ private func checkLocalNetwork() throws {
   try expect(!session.hasPendingRollback && (try? BarConnection.load(from: file))?.isPaired == true,
     "A rollback copy older than 24 hours is deleted")
 
-  // No pairing yet (404): today's login stays, and pairing waits an hour before trying again.
   _ = try seedV1()
   session = ConnectionSession(fileURL: file, makeTransport: { FakeDashboardTransport(fake) })
   try session.load()
@@ -2977,7 +2838,6 @@ private func checkLocalNetwork() throws {
     "Without pairing the version 1 login stays, and pairing is not retried within the hour")
   fake.with { $0.supportsPairing = true }
 
-  // Trust turned on after launch: the refused migration (403) is due again after an hour, and then pairs.
   _ = try seedV1()
   session = ConnectionSession(fileURL: file, makeTransport: { FakeDashboardTransport(fake) })
   try session.load()
@@ -2996,7 +2856,6 @@ private func checkLocalNetwork() throws {
     && (try? BarConnection.load(from: file))?.isPaired == true && !session.hasPendingRollback,
     "A migration refused with trust off is retried after an hour and pairs once trust is on, without a restart")
 
-  // The stored password is wrong: the pairing screen, nothing changed.
   _ = try seedV1("stale-password")
   session = ConnectionSession(fileURL: file, makeTransport: { FakeDashboardTransport(fake) })
   try session.load()
@@ -3005,7 +2864,6 @@ private func checkLocalNetwork() throws {
   fake.with { $0.failures = 0 }
 }
 
-/// Section 9 and Disconnect: the key goes, the address and username stay; nothing retries on its own.
 @MainActor private func checkSignOutAndDisconnect() async throws {
   let directory = try pairingDirectory("signout")
   defer { try? FileManager.default.removeItem(at: directory) }
@@ -3038,7 +2896,6 @@ private func checkLocalNetwork() throws {
   guard case .paired = await session.pair(url: url, username: "owner", password: "fixture-pass-1") else {
     throw CheckFailure(description: "Pairing must work again")
   }
-  // The dashboard cannot be told: the key is still forgotten here, and the caller says so.
   let offline = ConnectionSession(fileURL: file, makeTransport: { MockTransportThrowing() })
   try offline.load()
   let notTold = await offline.disconnect()
@@ -3049,7 +2906,6 @@ private actor MockTransportThrowing: BarHTTPTransport {
   func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) { throw URLError(.cannotConnectToHost) }
 }
 
-/// Section 7: devices/me now and then, and rotation once rotateAfter has passed; the new key is saved before its first use.
 @MainActor private func checkRotation() async throws {
   let directory = try pairingDirectory("rotate")
   defer { try? FileManager.default.removeItem(at: directory) }
@@ -3062,11 +2918,9 @@ private actor MockTransportThrowing: BarHTTPTransport {
   }
   var clock = Date()
   session.now = { clock }
-  // Not due: devices/me was just read, nothing is sent.
   let mark = fake.requests.count
   try await session.maintain()
   try expect(fake.requests.count == mark, "Within six hours of the last devices/me, maintenance sends nothing")
-  // Due: devices/me says rotateAfter has passed; the tray rotates, saves, then uses the new key.
   fake.with { $0.rotateAfter = "2020-01-01T00:00:00Z" }
   clock = clock.addingTimeInterval(7 * 3600)
   try await session.maintain()
@@ -3076,7 +2930,6 @@ private actor MockTransportThrowing: BarHTTPTransport {
     "Rotation saves the new key over the old one in the same pairing")
   _ = try await session.client?.dashboard()
   try expect(fake.auths.last == "Bearer \(saved.deviceToken ?? "")", "The next request uses the saved new key")
-  // Rotation refused over this transport (trust turned off): keep the key, try again only after an hour.
   fake.with { $0.rotateAfter = "2020-01-01T00:00:00Z"; $0.refuseRotate = true }
   clock = clock.addingTimeInterval(7 * 3600)
   try await session.maintain()
@@ -3087,7 +2940,6 @@ private actor MockTransportThrowing: BarHTTPTransport {
     && (try? BarConnection.load(from: file))?.deviceToken == saved.deviceToken,
     "A refused rotation keeps the current key and waits an hour before trying again")
   fake.with { $0.refuseRotate = false }
-  // A revoked key found by maintenance is a sign-out.
   if let index = fake.deviceList.firstIndex(where: { $0.token == saved.deviceToken }) { fake.revoke(index, "dashboard") }
   clock = clock.addingTimeInterval(7 * 3600)
   do {
@@ -3098,7 +2950,6 @@ private actor MockTransportThrowing: BarHTTPTransport {
   }
 }
 
-/// F6 from the dashboard, OR'd with the tray's own rule.
 private func checkResetPassedField() throws {
   func window(_ extra: [String: Any]) throws -> AccountQuotaWindow {
     var object: [String: Any] = ["key": "five_hour", "label": "Five-hour", "usedPercent": 87.5, "remainingPercent": 12.5,
@@ -3121,9 +2972,6 @@ private func checkResetPassedField() throws {
   try expect(marked.meterUsedPercent == 87.5, "The old reading stays as history; nothing is zeroed")
 }
 
-/// "Opened · copied 3 of 18" when a bounded copy opened Claude before every record was across.
-/// The entitlement class decides the Fable column everywhere; the display name
-/// only gates when no class is present, and a malformed class degrades to nil.
 private func checkPlanClassGate() throws {
   func account(plan: String, planClass: Any?, provider: String = "claude") throws -> DashboardAccount {
     var object: [String: Any] = [
@@ -3167,10 +3015,6 @@ private func checkPlanClassGate() throws {
     "A Max display name on another provider's row never counts as Max either")
 }
 
-/// Dynamic Claude windows: exact Fable, scoped meters, reset-grant `clears`, and session allowance.
-/// Global Fable is the exact `seven_day_fable` key only; surface windows `seven_day_fable_*` are ordinary
-/// scoped meters. Aggregate windows never borrow a scoped meter; details show short model labels; grants
-/// append dashboard refill words; the allowance is an amount with "Next available" and never a pending-reset meter.
 private func checkDynamicClaudeWindows() throws {
   func window(_ key: String, _ label: String, _ values: [String: Any] = [:]) throws -> AccountQuotaWindow {
     var object: [String: Any] = ["key": key, "label": label]
@@ -3195,7 +3039,6 @@ private func checkDynamicClaudeWindows() throws {
     return result
   }
 
-  // 1. Exact Fable vs surface
   let exactFable = try window("seven_day_fable", "Weekly Fable usage", ["usedPercent": 10])
   let surfaceMonthly = try window("seven_day_fable_monthly", "Weekly Fable Monthly usage", ["usedPercent": 15])
   let surfaceIncluded = try window("seven_day_fable_included", "Weekly Fable Included usage", ["usedPercent": 7])
@@ -3211,7 +3054,6 @@ private func checkDynamicClaudeWindows() throws {
     && opusScoped.isWeeklyScopedMeter == true,
     "Scoped meter classification excludes exact Fable via isWeeklyScopedMeter")
 
-  // Scoped short labels: label-derived, surface suffix preserved
   try expect(opusScoped.scopedModelLabel == "Opus", "Weekly Opus usage -> Opus")
   try expect(sonnetScoped.scopedModelLabel == "Sonnet", "Weekly Sonnet usage -> Sonnet")
   try expect(surfaceMonthly.scopedModelLabel == "Fable Monthly", "Surface label suffix preserved")
@@ -3227,7 +3069,6 @@ private func checkDynamicClaudeWindows() throws {
     && TrayColumns.fullLabel(provider: "claude", exactFable) == "Weekly Fable usage",
     "Details titles: scoped shows short model label")
 
-  // 2. No scoped substitution for missing aggregate windows (Claude)
   let onlyScoped = try account("claude-only-scoped", "claude", plan: "Max", windows: [
     rawWindow("seven_day_opus", "Weekly Opus usage", ["usedPercent": 44, "windowMinutes": 10080]),
   ])
@@ -3246,7 +3087,6 @@ private func checkDynamicClaudeWindows() throws {
   try expect(weeklyAndScoped.fiveHourWindow == nil && weeklyAndScoped.weeklyWindow?.key == "seven_day",
     "Missing five_hour must not be filled by a scoped meter")
 
-  // 3. fableCell exact gating
   let maxWithExact = try account("claude-max-exact", "claude", plan: "Max", windows: [
     rawWindow("five_hour", "Five-hour usage", ["usedPercent": 12]),
     rawWindow("seven_day", "Weekly usage", ["usedPercent": 34]),
@@ -3294,7 +3134,6 @@ private func checkDynamicClaudeWindows() throws {
     throw CheckFailure(description: "Pro shows Not on plan even if the payload contains a Fable window")
   }
 
-  // 4. compactWindows ordering: core first, scoped in reported order, Fable last; surface is ordinary
   let compactScrambled = try account("claude-compact", "claude", plan: "Max", windows: [
     rawWindow("seven_day_opus", "Weekly Opus usage", ["usedPercent": 56, "windowMinutes": 10080]),
     rawWindow("seven_day", "Weekly usage", ["usedPercent": 34]),
@@ -3308,7 +3147,6 @@ private func checkDynamicClaudeWindows() throws {
     rawWindow("five_hour", "Five-hour usage", ["usedPercent": 12]),
     rawWindow("seven_day", "Weekly usage", ["usedPercent": 34]),
   ])
-  // Max without exact: core + surface (surface is ordinary scoped, not Fable)
   try expect(compactSurface.compactWindows.map(\.key) == ["five_hour", "seven_day", "seven_day_fable_monthly"]
     && !compactSurface.compactWindows.contains { $0.key == "seven_day_fable" },
     "Surface-only Max compact shows the surface meter as ordinary, never the Fable cell")
@@ -3324,7 +3162,6 @@ private func checkDynamicClaudeWindows() throws {
     && !compactPro.compactWindows.contains { $0.key == "seven_day_fable" },
     "Pro compact is core-first and excludes exact Fable")
 
-  // 5. clears decode + refill text
   let withClears = try window("rate_limit_resets", "Rate-limit resets", ["used": 2, "limit": 5, "unit": "resets", "kind": "balance",
     "clears": ["five_hour", "seven_day"]])
   try expect(withClears.clears == ["five_hour", "seven_day"], "clears decodes as an array")
@@ -3356,7 +3193,6 @@ private func checkDynamicClaudeWindows() throws {
   try expect(malformedClears2.clears == nil || malformedClears2.clears == [],
     "Non-array clears is nil/empty, dashboard still decodes")
 
-  // 6. Session reset allowance: amount, Next available, never pending
   let allowance = try window("session_reset_allowance","Session reset allowance",
     ["used": 2, "limit": 5, "remaining": 3, "unit": "resets", "kind": "balance", "resetAt": "2026-10-09T09:43:00Z"])
   try expect(allowance.isMeter == false, "Session allowance is an amount, not a meter")
@@ -3367,13 +3203,11 @@ private func checkDynamicClaudeWindows() throws {
   let now = AccountFormatting.date("2026-10-02T12:00:00Z")!
   try expect(TrayReset.pending(pastAllowance, accountSampledAt: "2026-10-01T09:00:00Z", now: now) == nil,
     "Session allowance never treats a passed resetAt as pending")
-  // Legacy kind absent still not pending
   let noKindAllowance = try window("session_reset_allowance","Allowance",["resetAt": past])
   try expect(noKindAllowance.isMeter == false && TrayReset.pending(noKindAllowance, accountSampledAt: nil, now: now) == nil,
     "Allowance without kind is still an amount")
 }
 
-/// "Opened · copied 3 of 18" when a bounded copy opened Claude before every record was across.
 private func checkClaudeOpenPartialCopy() throws {
   func operation(_ state: String, _ confirmed: Int?, _ total: Int?) throws -> ClaudeOpenOperation {
     var object: [String: Any] = ["id": "op", "platform": "mac", "state": state, "message": NSNull()]
@@ -3479,15 +3313,10 @@ private func checkReviewR2() async throws {
   try expect(process.terminationStatus == 0, "Native view and view-model regression checks")
 }
 
-/// T3's Antigravity CLI quota only (2026-11-20). Google keeps two Antigravity quota services; the dashboard sends T3's
-/// as `cli-<bucket>` and the Antigravity app's under the old keys. The tray shows T3's alone: the app's numbers live
-/// in the dashboard's Details only. A failed CLI service reads Unavailable, never 0 and never the app's number; the
-/// services are never added together; an older dashboard that sends only the app's pools reads Unavailable.
 private func checkAntigravityCLIOnly() throws {
   let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
     .deletingLastPathComponent().appendingPathComponent("Tests/Fixtures/antigravity-cli-services.json")
   let dashboard = try JSONDecoder().decode(AccountDashboard.self, from: Data(contentsOf: fixture))
-  // "Now" is the fixture's capture time, so its readings are not from before their resets.
   let saved = TrayFormat.referenceNow
   defer { TrayFormat.referenceNow = saved }
   TrayFormat.referenceNow = AccountFormatting.date(dashboard.updatedAt)
@@ -3500,7 +3329,6 @@ private func checkAntigravityCLIOnly() throws {
   }
   let cliKeys = ["cli-gemini-5h", "cli-gemini-weekly", "cli-3p-5h", "cli-3p-weekly"]
   let appNumbers: Set<Double> = [11.11, 0.09, 22.22, 37.83, 44.44, 55.55, 66.66, 77.77, 88.88, 99.99, 51.51, 61.61, 71.71, 81.81, 91.91]
-  /// What a row's cell shows for a column: the reading of the window with that key, or nil (a muted cell).
   func shown(_ account: DashboardAccount, _ key: String) -> Double? {
     account.visibleWindows.first { $0.key == key }?.meterUsedPercent
   }
@@ -3510,13 +3338,11 @@ private func checkAntigravityCLIOnly() throws {
   }
   let agy = dashboard.accounts.filter { $0.provider == "antigravity" }
   let columns = TrayColumns.antigravity(agy)
-  // Each scenario reports on its own, so a red run names every one that fails.
   var failed: [String] = []
   func scenario(_ name: String, _ body: () throws -> Void) {
     do { try body() } catch { failed.append("\(name): \(error)") }
   }
 
-  // CLI-only rows: T3's four pools in panel order (and T3's extra Argon pool), whatever order they arrive in.
   scenario("CLI-only rows") {
     try expect(columns.map(\.key) == cliKeys + ["cli-gemini-argon-wtu-weekly"],
       "The Antigravity columns are T3's CLI pools only, in panel order, with T3's Argon pool after them")
@@ -3540,7 +3366,6 @@ private func checkAntigravityCLIOnly() throws {
       "The menu bar shows T3's Gemini 5-hour reading")
   }
 
-  // CLI unavailable: T3's service failed, so its pools arrive with no numbers; the app's numbers are live.
   scenario("CLI unavailable") {
     let (downDashboard, down) = try only("antigravity:t3-down")
     let downColumns = TrayColumns.antigravity([down])
@@ -3558,7 +3383,6 @@ private func checkAntigravityCLIOnly() throws {
       "Without a live T3 reading an extra T3 pool never reads Not reported (the app's live reading does not count)")
   }
 
-  // An older dashboard that sends only the app's pools (no cli- keys): Unavailable, not the app's numbers as T3's.
   scenario("app-only older dashboard") {
     let (oldDashboard, old) = try only("antigravity:app-only")
     let oldColumns = TrayColumns.antigravity([old])
@@ -3574,7 +3398,6 @@ private func checkAntigravityCLIOnly() throws {
       "An app-only dashboard's live app reading never makes a T3 pool read Not reported")
   }
 
-  // The plan wording carries to T3's keys: Weekly only and Not on plan.
   scenario("plan wording on T3's columns") {
     var weekly = try JSONSerialization.jsonObject(with: Data(contentsOf: fixture)) as! [String: Any]
     weekly["accounts"] = (weekly["accounts"] as! [[String: Any]]).filter { $0["id"] as? String == "antigravity:app-only" }
@@ -3602,8 +3425,6 @@ private func checkAntigravityCLIOnly() throws {
 }
 
 if CommandLine.arguments.contains("--check-live") {
-  // Opt-in deployment check is read-only. It never refreshes usage, launches a
-  // desktop, or changes any setting.
   await checkLive()
 } else {
 do {

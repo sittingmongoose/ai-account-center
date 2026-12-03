@@ -26,7 +26,6 @@ fn local_disk_original_prevents_migration_duplication_even_without_an_archive() 
             (70, 30),
         );
         if previously_imported {
-            // The older cache may have no session ID even though it has an hourly cell.
             original["srows"] = json!([]);
             mirror["srows"] = json!([]);
         }
@@ -121,8 +120,6 @@ fn import_tool(migration: &Migration<'_>, host: &str, tool: &str, cache: &Value,
     );
     let mut report = migration.rows_report(host, tool, &[worker]);
     if !valued {
-        // Wave 84 can save a session without a price. A later raw mirror can then
-        // win the session index's same-token price tie.
         for session in report["sessions"].as_array_mut().unwrap() {
             for part in session["parts"].as_array_mut().unwrap() {
                 for cost in ["costUsd", "loggedCostUsd", "fallbackCostUsd"] {

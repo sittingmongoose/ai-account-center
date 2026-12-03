@@ -1,18 +1,3 @@
-//! One-time imports of retired caches that still hold usage no log has any more (docs/store.md 12.8).
-//!
-//! `cache/codex-native-usage-v1.json` (version 1, written until 2026-10-01) kept every Codex usage
-//! record the old collector read, per rollout file. Most of those rollout files are gone, so it is the
-//! only copy of that history, and it is kept: nothing here or in the store deletes it. Its
-//! `inputTokens` include the cached input (the old parser did not subtract `cached_input_tokens`),
-//! so uncached input is `inputTokens - cacheReadTokens - cacheCreationTokens`. Its `outputTokens`
-//! hold `output_tokens + reasoning_output_tokens`, although Codex's `output_tokens` already includes
-//! the reasoning: the reasoning is counted twice and the split is not in the file. Output is imported
-//! as it is, an upper bound, and every imported cell and session carries the quality flag
-//! `outputIncludesReasoningTwice` for good; no reasoning split is made up. The file is read as a
-//! stream, one rollout file's records at a time, and folded into session-hour cells; nothing but the
-//! cells is kept in memory. It holds no cost: the cells carry none and the server prices them when it
-//! answers (contract `costUsd` null).
-
 use crate::activity;
 use crate::contract::{self, Report, Session, SessionPart};
 use crate::engine::Engine;
@@ -27,7 +12,6 @@ use std::fmt;
 use std::path::Path;
 
 const HOUR_MS: u64 = contract::HOUR_MS;
-/// Larger files are refused: the known one is 145 MB.
 const MAX_FILE_BYTES: u64 = 1 << 30;
 const MAX_RECORDS: u64 = 20_000_000;
 
@@ -67,14 +51,11 @@ struct Tokens {
 
 #[derive(Default)]
 struct Fold {
-    /// (hour index, session key, model) to totals.
     cells: BTreeMap<(u64, String, String), Tokens>,
-    /// session key to (full hash, first ms, last ms, model to totals).
     sessions: BTreeMap<String, (String, u64, u64, BTreeMap<String, Tokens>)>,
     records: u64,
     skipped: u64,
     version: Option<u64>,
-    /// Rollout files the cache lists.
     files: u64,
 }
 
@@ -96,7 +77,6 @@ impl Fold {
         }
         let (cr, cw) = (count(r.cache_read_tokens), count(r.cache_creation_tokens));
         let t = Tokens {
-            // the old collector counted cached input inside input
             i: count(r.input_tokens).saturating_sub(cr).saturating_sub(cw),
             o: count(r.output_tokens),
             cw,
@@ -193,8 +173,6 @@ impl<'de> Visitor<'de> for TopSeed<'_> {
     }
 }
 
-/// Imports `codex-native-usage-v1.json` once (the store remembers the file's SHA-256): its records as
-/// session-hour cells and sessions of the computer that wrote them, Codex, added or raised only.
 pub fn import_codex_v1(engine: &Engine, file: &Path, computer: &str) -> Result<Json> {
     if !contract::ident_ok(computer) {
         fail!("invalid", "computer is a lower-case identifier");
@@ -209,7 +187,6 @@ pub fn import_codex_v1(engine: &Engine, file: &Path, computer: &str) -> Result<J
     })
 }
 
-/// Project the already verified redb archive with the same parser as the legacy file import.
 pub fn import_codex_v1_bytes(engine: &Engine, bytes: &[u8], computer: &str) -> Result<Json> {
     import_codex(engine, &aac_core::sha256_hex(bytes), computer, || Ok(bytes))
 }
@@ -221,14 +198,12 @@ fn codex_marker(engine: &Engine, sha: &str) -> Result<String> {
     let prefix = &sha[..32];
     let epoch = activity::recovery_epoch(engine)?;
     Ok(if epoch == 0 {
-        // The former writer used this receipt. Keep deduplication on an intact projection.
         format!("ts:activity_import_codex_v1:{prefix}")
     } else {
         format!("ts:activity_import_codex_v1:{prefix}:{epoch}")
     })
 }
 
-/// Whether the current activity projection has committed the given cache's import.
 pub fn codex_v1_verified(engine: &Engine, sha: &str) -> Result<bool> {
     Ok(engine.get_meta(&codex_marker(engine, sha)?)?.is_some())
 }
@@ -281,7 +256,6 @@ fn import_codex<R: std::io::Read>(
             cache_creation_tokens: t.cw,
             cache_read_tokens: t.cr,
             events: Some(t.events),
-            // the old parser added the reasoning to an output that already held it
             quality: vec![contract::QUALITY_FLAGS[0].to_string()],
             ..Default::default()
         });
@@ -312,7 +286,6 @@ fn import_codex<R: std::io::Read>(
             quality: vec![contract::QUALITY_FLAGS[0].to_string()],
         })
         .collect();
-    // within the contract's bounds per report
     let mut cell_chunks = cells
         .chunks(contract::MAX_CELLS / 2)
         .map(|c| c.to_vec())
@@ -330,7 +303,6 @@ fn import_codex<R: std::io::Read>(
             tool: "codex".to_string(),
             read_at: read_at.clone(),
             state: "partial".to_string(),
-            // the source label: a retired cache, its file count, never a live read
             cause: Some("retired_cache".to_string()),
             counts: Some(contract::Counts {
                 files_found: Some(fold.files),

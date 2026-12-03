@@ -1,6 +1,5 @@
 import Foundation
 
-/// Why a sign-in or Change check failed. Every message is fixed client text; server strings never reach the screen.
 public enum ConnectionCheckError: LocalizedError, Equatable, Sendable {
   case invalidDetails
   case unreachable
@@ -38,7 +37,6 @@ public enum ConnectionCheckError: LocalizedError, Equatable, Sendable {
     }
   }
 
-  /// The fixed reason for a login status other than success.
   public static func login(status: Int) -> ConnectionCheckError {
     switch status {
     case 401: return .rejectedLogin
@@ -50,7 +48,6 @@ public enum ConnectionCheckError: LocalizedError, Equatable, Sendable {
     }
   }
 
-  /// Any error from a check, as one fixed reason. `cancelled` is true when the person cancelled the check.
   public static func reason(_ error: Error, cancelled: Bool) -> ConnectionCheckError {
     if cancelled || error is CancellationError { return .cancelled }
     if let known = error as? ConnectionCheckError { return known }
@@ -67,16 +64,12 @@ public enum ConnectionCheckError: LocalizedError, Equatable, Sendable {
     return .failed
   }
 
-  /// The Mac refused a plain HTTP request to a host name (App Transport Security). Only a numeric address, a `.local`
-  /// name or a one-word name reaches the dashboard over plain HTTP from the packaged app.
   public static func isInsecureAddressBlock(_ error: Error) -> Bool {
     (error as? URLError)?.code == .appTransportSecurityRequiresSecureConnection
   }
 }
 
-/// The connection file and its writers. The tray uses `BarConnection.configURL`; checks use temporary files.
 public enum ConnectionStore {
-  /// Entered details, validated exactly as `BarConnection.load` validates a saved file.
   public static func candidate(baseURL: String, username: String, password: String) -> BarConnection? {
     guard let url = URL(string: baseURL.trimmingCharacters(in: .whitespacesAndNewlines)),
       BarConnection.isDashboardURL(url), !username.isEmpty, !password.isEmpty
@@ -84,21 +77,14 @@ public enum ConnectionStore {
     return BarConnection(baseURL: url, username: username, password: password)
   }
 
-  /// The members that say how this tray signs in. A writer never carries one of them over from the old file, so a
-  /// password can never sit next to a key and a stale key never survives a new login.
   static let authKeys: Set<String> = ["version", "baseURL", "username", "password", "deviceId", "deviceToken",
     "installId", "pairedAt", "signedOut"]
 
-  /// The version 1 writer: a 0700 directory and a 0600 file holding `BarConnection`'s JSON, written atomically. Any
-  /// other members the saved file holds are kept exactly as they are; the sign-in members are always the new ones.
   public static func save(_ connection: BarConnection, to url: URL) throws {
     try write(connection, to: url)
   }
 
-  /// Writes a connection privately and atomically: the directory is 0700, the temporary file is created 0600 in the
-  /// same directory before anything is written to it, then renamed over the old file and read back.
   public static func write(_ connection: BarConnection, to url: URL) throws {
-    // Sorted keys: the same connection always writes the same bytes.
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
     var data = try encoder.encode(connection)
@@ -116,7 +102,6 @@ public enum ConnectionStore {
     else { throw ConnectionCheckError.saveFailed }
   }
 
-  /// Raw bytes, privately and atomically (the rollback copy and its restore use this too).
   public static func writePrivately(_ data: Data, to url: URL) throws {
     let directory = url.deletingLastPathComponent()
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
@@ -148,8 +133,6 @@ public enum ConnectionStore {
   }
 }
 
-/// Runs `operation` for at most `seconds`; nil when it ran out of time. The caller gets its answer at the limit even
-/// when the operation (a blocking name lookup, a stalled connection) does not stop at once.
 public func bounded<T: Sendable>(_ seconds: TimeInterval, _ operation: @escaping @Sendable () async -> T) async -> T? {
   let gate = OnceGate()
   return await withCheckedContinuation { (continuation: CheckedContinuation<T?, Never>) in
@@ -179,67 +162,39 @@ final class OnceGate: @unchecked Sendable {
   }
 }
 
-/// How the migration from a stored password ended (state 9, CONTRACT-auth-devices section 8).
 public enum MigrationOutcome: Sendable, Equatable {
-  /// Paired, the key worked once, and the password and its rollback copy are gone.
   case secured
-  /// Paired and saved, but the first key check got no answer: the rollback copy stays and the check runs again on the
-  /// next poll (at most 24 hours).
   case pending
-  /// The dashboard has no pairing yet (404/405), refused it (403) or did not answer: today's password login stays.
   case keptPassword
-  /// The stored password is wrong (401): the pairing screen, with the username filled in.
   case needsPassword(triesLeft: Int?)
-  /// 429: today's 15-minute block.
   case rateLimited(until: Date)
 }
 
-/// The tray's live dashboard connection and client. Sign-in, pairing and Change go through here: a temporary client
-/// built from the entered details proves them first, and only a verified connection is written (privately) and
-/// replaces the live client. A wrong address, a rejected login, a timeout or Cancel leaves the saved file and the live
-/// client exactly as they were.
 @MainActor
 public final class ConnectionSession {
   public private(set) var connection: BarConnection?
   public private(set) var client: AccountsClient?
   public let fileURL: URL
-  /// How long a version 1 check may take before it counts as a failure.
   public var checkTimeout: TimeInterval = 15
-  /// The address check's limit (state 8: "No answer after 10 seconds").
   public var addressTimeout: TimeInterval = 10
-  /// Pairing's limit: the pair call and the first key check.
   public var pairTimeout: TimeInterval = 20
-  /// How often the tray re-reads `devices/me` while it runs (for the rotation date and Settings).
   public var deviceCheckInterval: TimeInterval = 6 * 3600
-  /// A migration's rollback copy lives at most this long (section 8).
   public var rollbackLifetime: TimeInterval = 24 * 3600
-  /// Name resolution for the tray's own local-network check (a check fixture replaces it).
   public var resolver: @Sendable (String) -> [String] = { LocalNetwork.resolve($0) }
   public var now: () -> Date = { Date() }
   public lazy var deviceName: String = DashboardProbe.deviceName()
   public var appVersion: String? = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
-  /// The last `devices/me`, and when it was read.
   public private(set) var device: DeviceSelf?
   public private(set) var deviceCheckedAt: Date?
-  /// How long the dashboard gets to revoke a key this tray will not keep (Cancel, an unconfirmed or unsaved key).
   public var discardTimeout: TimeInterval = 5
-  /// How long a stored password waits before pairing is tried again after the dashboard refused it (403 with trust
-  /// off, or no pairing yet) or did not answer. A key the dashboard refused right after a migration waits a day.
   public var migrationRetryInterval: TimeInterval = 3600
   private var rotationBlockedUntil: Date?
   private var migrationBlockedUntil: Date?
   private let makeTransport: @Sendable () -> BarHTTPTransport
   private var check: Task<AccountsClient, Error>?
-  /// The install id of pair attempts not saved yet: one per sign-in session, so a retry after a key that was issued
-  /// but never confirmed or saved replaces that key's record on the dashboard instead of adding another. Re-pair never
-  /// uses the working key's own install id, because the dashboard revokes the old record of an install id the moment
-  /// it pairs that id again.
   private var attemptInstallId: String?
-  /// Bumped by Cancel and Escape: a pair still in flight then saves nothing and revokes any key it was issued.
   private var pairGeneration = 0
   private var pairsRunning = 0
-  /// The keys a Re-pair replaced, until the dashboard confirms each is revoked (`DELETE /api/auth/devices/me` with
-  /// that key). Maintenance tries again while the tray runs.
   private var retiredClients: [AccountsClient] = []
   private var retirement: Task<Void, Never>?
 
@@ -252,14 +207,10 @@ public final class ConnectionSession {
   public var isChecking: Bool { check != nil }
   public var rollbackURL: URL { BarConnection.rollbackURL(for: fileURL) }
   public var hasPendingRollback: Bool { FileManager.default.fileExists(atPath: rollbackURL.path) }
-  /// A pair or setup call is running (Cancel then revokes any key it is issued).
   public var isPairing: Bool { pairsRunning > 0 }
-  /// A Re-pair's old key is still waiting for the dashboard to revoke it.
   public var isRetiringKey: Bool { !retiredClients.isEmpty }
-  /// A stored password may try pairing again now (its last refusal or silence has waited long enough).
   public var migrationDue: Bool { migrationBlockedUntil.map { $0 <= now() } ?? true }
 
-  /// Reads the saved connection. A signed-out file (no key, no password) feeds only the sign-in screen: no client.
   public func load() throws {
     let saved = try BarConnection.load(from: fileURL)
     connection = saved
@@ -268,7 +219,6 @@ public final class ConnectionSession {
     deviceCheckedAt = nil
   }
 
-  /// No usable saved connection.
   public func clear() {
     connection = nil
     client = nil
@@ -276,19 +226,14 @@ public final class ConnectionSession {
     deviceCheckedAt = nil
   }
 
-  /// Cancel (or Escape) while a check or a pair runs: nothing is saved and the live client stays. A pair whose key the
-  /// dashboard already issued revokes that key instead of saving it, and the next attempt uses a new install id, so
-  /// a late answer to the cancelled one can never replace it.
   public func cancelCheck() {
     check?.cancel()
     pairGeneration += 1
     if pairsRunning > 0 { attemptInstallId = UUID().uuidString }
   }
 
-  /// Waits for a Re-pair's revoke of the old key to finish (checks and the end-to-end run).
   public func finishRetiring() async { await retirement?.value }
 
-  /// The install id for the next pair attempt (see `attemptInstallId`).
   private func attemptInstall() -> String {
     let working = connection?.isPaired == true ? connection?.installId?.lowercased() : nil
     if let id = attemptInstallId, id.lowercased() != working { return id }
@@ -297,14 +242,10 @@ public final class ConnectionSession {
     return id
   }
 
-  /// A key the dashboard issued that this tray will not keep: the dashboard is asked to revoke it at once, so it never
-  /// stays active or counts toward the paired-tray limit. Best effort and short; a retry with the same install id
-  /// replaces it anyway.
   private func discard(_ unused: AccountsClient) async {
     _ = await bounded(discardTimeout) { (try? await unused.disconnectDevice()) != nil }
   }
 
-  /// Revokes the keys a Re-pair replaced, each with itself. A key the dashboard already refuses counts as revoked.
   private func revokeRetired() async {
     for old in retiredClients {
       let done = await bounded(pairTimeout) {
@@ -315,16 +256,13 @@ public final class ConnectionSession {
     }
   }
 
-  /// The saved file exactly as it was, or nothing when there was none: a failed save leaves no half-changed file.
   private func restoreFile(_ previous: Data?) {
     if let previous { try? ConnectionStore.writePrivately(previous, to: fileURL) } else { ConnectionStore.remove(fileURL) }
   }
 
   private func iso(_ date: Date) -> String { ISO8601DateFormatter().string(from: date) }
 
-  // MARK: Version 1 (a dashboard without pairing)
 
-  /// Verify, then save, then swap. Returns nil on success, or the message to show under the form.
   public func change(baseURL: String, username: String, password: String) async -> String? {
     guard check == nil else { return "A connection check is already running." }
     let unchanged = connection == nil ? "Nothing was saved." : "The saved connection was not changed."
@@ -362,9 +300,7 @@ public final class ConnectionSession {
     }
   }
 
-  // MARK: Pairing (states 1 to 8, 11)
 
-  /// The address step: nothing is saved, whatever the answer.
   public func checkAddress(_ raw: String) async -> AddressCheck {
     guard let url = DashboardProbe.normalize(raw) else { return .invalid }
     let probe = DashboardProbe(baseURL: url, transport: makeTransport())
@@ -372,11 +308,6 @@ public final class ConnectionSession {
     return await bounded(addressTimeout) { await probe.checkAddress(resolver: resolver) } ?? .unreachable(url)
   }
 
-  /// Pair with a username and password, prove the new key once (`devices/me` 200), then save it. The saved
-  /// connection and the live client change only after both succeed. Re-pair pairs under a new install id, so the
-  /// working key stays valid until the new one is saved; only then is the old key revoked (with itself). A key that
-  /// is never saved (no confirmation, a failed save, Cancel) is revoked instead. A dashboard without pairing (404/405)
-  /// gets today's verified password login instead (`passwordLogin`).
   public func pair(url: URL, username: String, password: String) async -> PairOutcome {
     await pair(url: url, username: username, password: password, generation: pairGeneration)
   }
@@ -419,7 +350,6 @@ public final class ConnectionSession {
         await discard(verifying)
         return .cancelled
       }
-      // From here to the return nothing waits, so Cancel lands either before the save or after the swap.
       let previousFile = try? Data(contentsOf: fileURL)
       do { try ConnectionStore.write(candidate, to: fileURL) } catch {
         restoreFile(previousFile)
@@ -454,8 +384,6 @@ public final class ConnectionSession {
     }
   }
 
-  /// State 2: create the dashboard's sign-in with the one-time setup code, then pair with it.
-  /// Cancel during setup stops before pairing; the sign-in the dashboard already created stays (Pair then finds it).
   public func setupAndPair(url: URL, username: String, password: String, setupCode: String?) async -> PairOutcome {
     let generation = pairGeneration
     pairsRunning += 1
@@ -500,12 +428,7 @@ public final class ConnectionSession {
     }
   }
 
-  // MARK: Migration from a stored password (state 9, section 8)
 
-  /// Pairs with the stored version 1 login: the version 1 file is copied aside (0600), version 2 replaces it, and the
-  /// first `devices/me` 200 deletes the copy. A 401 device code puts version 1 back; no answer keeps both. It runs at
-  /// launch and again from the refresh path whenever `migrationDue` (an hour after a refusal or no answer, a day after
-  /// a key the dashboard refused), so turning on "Trust this local network" later needs no restart.
   public func migrate() async -> MigrationOutcome {
     guard let old = connection, old.hasPassword, let password = old.password else { return .keptPassword }
     guard migrationDue else { return .keptPassword }
@@ -526,7 +449,6 @@ public final class ConnectionSession {
     case .failure(let refusal):
       switch refusal.status {
       case 401:
-        // The pairing screen takes over; the refresh path does not spend another try on the same password.
         migrationBlockedUntil = retryLater
         return .needsPassword(triesLeft: refusal.triesLeft)
       case 429:
@@ -534,8 +456,6 @@ public final class ConnectionSession {
         migrationBlockedUntil = until
         return .rateLimited(until: until)
       default:
-        // No pairing yet (404/405), or refused over this transport (403, trust off): keep the password login and try
-        // again from the refresh path after `migrationRetryInterval`.
         migrationBlockedUntil = retryLater
         return .keptPassword
       }
@@ -564,7 +484,6 @@ public final class ConnectionSession {
     }
   }
 
-  /// The first key check after a migration, and again on each poll while the rollback copy exists.
   @discardableResult
   public func confirmMigration() async -> MigrationOutcome {
     guard hasPendingRollback else { return .secured }
@@ -589,14 +508,12 @@ public final class ConnectionSession {
       return restoreRollback()
     case .noAnswer:
       if age > rollbackLifetime {
-        // The copy never lives longer than 24 hours; the key that still cannot be checked stays.
         ConnectionStore.remove(rollbackURL)
       }
       return .pending
     }
   }
 
-  /// Puts the version 1 file back and keeps today's password login.
   private func restoreRollback() -> MigrationOutcome {
     guard let v1 = try? Data(contentsOf: rollbackURL) else { return .keptPassword }
     do {
@@ -612,10 +529,7 @@ public final class ConnectionSession {
     return .keptPassword
   }
 
-  // MARK: Signed out, Disconnect, rotation (sections 6, 7 and 9)
 
-  /// A 401 device code: the key is deleted, the address, username and install id stay, and polling stops. During a
-  /// migration's first check, version 1 comes back instead (section 8).
   public func signOut(_ note: SignedOutNote) {
     guard let current = connection else { return }
     if hasPendingRollback, case .keptPassword = restoreRollback(), connection?.hasPassword == true { return }
@@ -627,8 +541,6 @@ public final class ConnectionSession {
     deviceCheckedAt = nil
   }
 
-  /// Disconnect: the dashboard revokes this key (`DELETE /api/auth/devices/me`), then the tray forgets it and keeps
-  /// the address for the first-run screen. Returns false when the dashboard could not be told.
   @discardableResult
   public func disconnect() async -> Bool {
     var told = false
@@ -651,8 +563,6 @@ public final class ConnectionSession {
     return told
   }
 
-  /// Run on each poll while paired: the pending migration check, `devices/me` every few hours, and rotation once
-  /// `rotateAfter` has passed. The new key is saved before it is first used. Throws only a sign-out.
   public func maintain() async throws {
     guard connection?.isPaired == true, let client else { return }
     if !retiredClients.isEmpty {
@@ -666,7 +576,7 @@ public final class ConnectionSession {
         device = try await client.deviceSelf()
         deviceCheckedAt = now()
       } catch BarClientError.signedOut(let note) { throw BarClientError.signedOut(note) }
-      catch { /* A network error is not a sign-out; the next poll tries again. */ }
+      catch {   }
     }
     guard let due = AccountFormatting.date(device?.rotateAfter), due <= now(),
       (rotationBlockedUntil.map { $0 <= now() } ?? true) else { return }
@@ -684,7 +594,6 @@ public final class ConnectionSession {
     } catch BarClientError.signedOut(let note) {
       throw BarClientError.signedOut(note)
     } catch {
-      // 403 secure_transport_required (trust turned off) or no answer: keep the current key and try later.
       rotationBlockedUntil = now().addingTimeInterval(3600)
     }
   }

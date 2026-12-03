@@ -219,7 +219,6 @@ impl DashboardFixture {
 async fn settings_refresh_interval_roundtrip_validation_and_corrupt_fallbacks() {
     let srv = DashboardFixture::start().await;
 
-    // Anonymous -> 401; Device token -> 403 device_scope; Query string -> 400.
     assert_eq!(
         srv.client
             .get(format!("{}/api/accounts/settings", srv.base))
@@ -253,7 +252,6 @@ async fn settings_refresh_interval_roundtrip_validation_and_corrupt_fallbacks() 
         StatusCode::BAD_REQUEST
     );
 
-    // Default refresh interval is 60 seconds with Cache-Control: no-store.
     let get_default = srv
         .client
         .get(format!("{}/api/accounts/settings", srv.base))
@@ -268,7 +266,6 @@ async fn settings_refresh_interval_roundtrip_validation_and_corrupt_fallbacks() 
     );
     assert_eq!(read_json(get_default).await["refreshIntervalSeconds"], 60);
 
-    // Write guards: missing/bad Origin -> 403, non-JSON -> 415, out-of-bounds / float / extra keys -> 400.
     assert_eq!(
         srv.client
             .put(format!("{}/api/accounts/settings", srv.base))
@@ -323,7 +320,6 @@ async fn settings_refresh_interval_roundtrip_validation_and_corrupt_fallbacks() 
         assert_eq!(r.status(), StatusCode::BAD_REQUEST, "invalid={invalid}");
     }
 
-    // Valid PUT saves atomically with 0600 mode and survives fresh read.
     let saved = srv
         .client
         .put(format!("{}/api/accounts/settings", srv.base))
@@ -353,7 +349,6 @@ async fn settings_refresh_interval_roundtrip_validation_and_corrupt_fallbacks() 
         180
     );
 
-    // Truncated/corrupt file falls back to 60s default and stays in place; symlink target is never followed.
     fs::write(&file, "{broken").unwrap();
     assert_eq!(
         read_json(
@@ -392,7 +387,6 @@ async fn settings_refresh_interval_roundtrip_validation_and_corrupt_fallbacks() 
 async fn preferences_zone_extra_sources_patch_and_guards() {
     let srv = DashboardFixture::start().await;
 
-    // Default preferences: America/New_York, snapshotCleanup.auto=true, no extra sources.
     let defaults = read_json(
         srv.client
             .get(format!("{}/api/accounts/preferences", srv.base))
@@ -406,7 +400,6 @@ async fn preferences_zone_extra_sources_patch_and_guards() {
     assert_eq!(defaults["snapshotCleanup"]["auto"], true);
     assert_eq!(defaults["usageLogSources"], json!([]));
 
-    // Rejects invalid IANA zone, unknown host, remote generic JSONL, missing JSONL mapping, overlapping paths.
     let bad_zone = srv
         .client
         .put(format!("{}/api/accounts/preferences", srv.base))
@@ -491,8 +484,6 @@ async fn preferences_zone_extra_sources_patch_and_guards() {
         .unwrap();
     assert_eq!(missing_mapping.status(), StatusCode::BAD_REQUEST);
 
-    // Overlapping roots: same claude-code parent/child, identical codex roots with trailing slash,
-    // and built-in root overlap (/home/alice/.codex) are all refused.
     for sources in [
         json!([
             { "id": "src-parent", "tool": "claude-code", "host": "nas1", "path": "/srv/claude" },
@@ -522,8 +513,6 @@ async fn preferences_zone_extra_sources_patch_and_guards() {
         assert_eq!(overlapping.status(), StatusCode::BAD_REQUEST);
     }
 
-    // Valid PUT persists extra roots across fixed computers (including non-legacy Nas1, Alexis Windows, Odroid, 1070ti)
-    // plus local generic JSONL with required timestamp + model mapping.
     let valid_put = srv
         .client
         .put(format!("{}/api/accounts/preferences", srv.base))
@@ -555,7 +544,6 @@ async fn preferences_zone_extra_sources_patch_and_guards() {
     assert_eq!(persisted["snapshotCleanup"]["auto"], false);
     assert_eq!(persisted["usageLogSources"].as_array().unwrap().len(), 5);
 
-    // PATCH updates one field and adds/removes a source atomically without clobbering unrelated fields.
     let patch_add = srv
         .client
         .patch(format!("{}/api/accounts/preferences", srv.base))
@@ -599,7 +587,6 @@ async fn preferences_zone_extra_sources_patch_and_guards() {
             .any(|s| s["id"] == "src-nas1")
     );
 
-    // PATCH refuses invalid field & device token & missing Origin.
     assert_eq!(
         srv.client
             .patch(format!("{}/api/accounts/preferences", srv.base))
@@ -633,7 +620,6 @@ async fn preferences_zone_extra_sources_patch_and_guards() {
 async fn visibility_put_patch_four_combinations_ws_event_and_corrupt_repair() {
     let srv = DashboardFixture::start().await;
 
-    // Absence of file answers empty visibility lists.
     let empty = read_json(
         srv.client
             .get(format!("{}/api/accounts/visibility", srv.base))
@@ -653,7 +639,6 @@ async fn visibility_put_patch_four_combinations_ws_event_and_corrupt_repair() {
         })
     );
 
-    // Connect a browser WebSocket client to verify visibility writes broadcast `accounts-changed`.
     let ws_url = format!("{}/ws", srv.base.replace("http://", "ws://"));
     let mut ws_req = ws_url.into_client_request().unwrap();
     ws_req
@@ -664,7 +649,6 @@ async fn visibility_put_patch_four_combinations_ws_event_and_corrupt_repair() {
         .insert(header::COOKIE, srv.cookie.parse().unwrap());
     let (mut ws, _) = connect_async(ws_req).await.expect("connect /ws");
 
-    // Independent dashboard vs tray account hiding in all 4 combinations.
     let acct_a = "codex:acct-a";
     let acct_b = "claude:acct-b";
     let acct_c = "codex:acct-c";
@@ -688,9 +672,6 @@ async fn visibility_put_patch_four_combinations_ws_event_and_corrupt_repair() {
     assert_eq!(v["hiddenAccountIds"], json!([acct_a, acct_c]));
     assert_eq!(v["trayHiddenAccountIds"], json!([acct_b, acct_c]));
 
-    // Verify accounts-changed event reached the open browser socket. Other dashboard events
-    // (a Status reader's `status-changed` at boot) can arrive first on a loaded machine; they
-    // are skipped, and only the accounts event is required.
     let msg: Value = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let frame = ws.next().await.unwrap().unwrap();
@@ -707,7 +688,6 @@ async fn visibility_put_patch_four_combinations_ws_event_and_corrupt_repair() {
     .expect("ws event timeout");
     assert_eq!(msg["type"], "accounts-changed");
 
-    // PATCH updates one list delta without touching the other three lists.
     let patch = srv
         .client
         .patch(format!("{}/api/accounts/visibility", srv.base))
@@ -725,7 +705,6 @@ async fn visibility_put_patch_four_combinations_ws_event_and_corrupt_repair() {
     assert_eq!(patched["hiddenAccountIds"], json!([acct_a, acct_c]));
     assert_eq!(patched["trayHiddenAccountIds"], json!([acct_c, acct_a]));
 
-    // Validation guards: unknown provider, conflicting hide+show in PATCH, query string, missing Origin.
     assert_eq!(
         srv.client
             .put(format!("{}/api/accounts/visibility", srv.base))
@@ -768,8 +747,6 @@ async fn visibility_put_patch_four_combinations_ws_event_and_corrupt_repair() {
         StatusCode::BAD_REQUEST
     );
 
-    // Corrupt visibility file MUST answer 500 visibility_unavailable (never silent empty!),
-    // PATCH refuses partial update on corrupt file, and full PUT repairs it cleanly.
     let vis_file = srv.ccs.join("account-visibility.json");
     write_private(&vis_file, "{corrupt");
     let broken_get = srv
@@ -820,7 +797,6 @@ async fn visibility_put_patch_four_combinations_ws_event_and_corrupt_repair() {
         json!([acct_b])
     );
 
-    // Drops a retired provider stored on disk while keeping the rest of the file intact.
     write_private(
         &vis_file,
         &json!({
@@ -851,10 +827,6 @@ fn fixed_seven_computer_registry_invariants() {
     let table_path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web-dashboard/public/computers.json");
     let table: Value = serde_json::from_str(&fs::read_to_string(&table_path).unwrap()).unwrap();
-    // Every computer has an SSH route, the VM included (`ubuntu-vm`): a dashboard that runs on
-    // no registered computer reaches all seven through the agent (`AAC_DASHBOARD_COMPUTER`). The
-    // route is the registry's own `sshAlias`, read below — a flag in this table would only repeat
-    // what the table itself says.
     let expected = [
         ("ubuntu", "linux"),
         ("mac", "mac"),
@@ -908,7 +880,6 @@ fn fixed_seven_computer_registry_invariants() {
             routes.push(alias);
         }
     }
-    // Two computers on one route reach one host, so every computer needs its own.
     routes.sort_unstable();
     assert!(
         routes.windows(2).all(|pair| pair[0] != pair[1]),

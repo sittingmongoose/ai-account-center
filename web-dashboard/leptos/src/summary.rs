@@ -1,18 +1,8 @@
-//! The Status page's summary strip (owner, 2026-11-12: the headline "just looks like an out of place paragraph").
-//!
-//! The headline's facts as counts: each a number in its tone over a short label, in one row, and one line naming the
-//! worst pinned thread (PINNED-THREADS.md section 2). A tap on a count scrolls to the section that explains it; a
-//! count no one section explains (sources not current, blocked items, items done) opens its sentence under the strip
-//! instead, and so does the worst thread's line, whose title is cut to one line until then. Every number and word is
-//! the server's (`headline.strip`, status-view-strip.ts); this file only lays them out. On the Duo upright the counts
-//! sit in the display-only status band (`band_line`) and the worst thread's line stays on the page.
-
 use crate::api::{Strip, StripItem, StripWorst};
 use crate::ui::motion_on;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
-/// The page's tone for a server tone: `bad` draws as `crit`, `quiet` as a faint zero or unknown, none as ink.
 pub fn tone_attr(tone: Option<&str>) -> Option<&'static str> {
     match tone {
         Some("warn") => Some("warn"),
@@ -23,7 +13,6 @@ pub fn tone_attr(tone: Option<&str>) -> Option<&'static str> {
     }
 }
 
-/// The plate a count scrolls to, or None when no one section explains it (its sentence opens instead).
 pub fn section_selector(section: Option<&str>) -> Option<&'static str> {
     match section? {
         "questions" => Some(".sec-questions"),
@@ -35,11 +24,8 @@ pub fn section_selector(section: Option<&str>) -> Option<&'static str> {
     }
 }
 
-/// The key of the line opened under the strip for the worst pinned thread.
 const WORST: &str = "worst";
 
-/// The sentence opened under the strip for `key`, from the strip the server sent last. None when that count or the
-/// worst thread is gone, so only details from the current report appear.
 pub fn open_sentence(strip: &Strip, key: &str) -> Option<String> {
     if key == WORST {
         return strip.worst.as_ref().map(|w| w.detail.clone());
@@ -51,7 +37,6 @@ pub fn open_sentence(strip: &Strip, key: &str) -> Option<String> {
         .map(|i| i.detail.clone())
 }
 
-/// The worst thread's line as one sentence, for hover and screen readers.
 pub fn worst_words(w: &StripWorst) -> String {
     let task = w
         .task
@@ -59,7 +44,6 @@ pub fn worst_words(w: &StripWorst) -> String {
         .filter(|t| !t.trim().is_empty())
         .map(|t| format!(", task {t}"))
         .unwrap_or_default();
-    // The composer's blocker often starts with the same words ("Waiting on you: approve."): say them once.
     let repeats = w.detail.to_lowercase().starts_with(&w.word.to_lowercase());
     if repeats {
         format!("{}{task}. {}", w.title, w.detail)
@@ -68,9 +52,6 @@ pub fn worst_words(w: &StripWorst) -> String {
     }
 }
 
-/// Scrolls the section to the top a moment later, once closing an open sentence has moved the page up: scrolling first
-/// would leave the section that much too high, under the header. A plain browser timer, as Leptos cancels its own
-/// when the branch that started it is redrawn (NOTES.md).
 fn scroll_soon(selector: &'static str) {
     let callback = wasm_bindgen::closure::Closure::once_into_js(move || scroll_to(selector));
     let _ = window()
@@ -81,8 +62,6 @@ fn scroll_to(selector: &str) {
     let Some(el) = document().query_selector(selector).ok().flatten() else {
         return;
     };
-    // scrollIntoView with options, without another web-sys feature: the sections' scroll-margin-top keeps them clear
-    // of a sticky header or band.
     let opts = js_sys::Object::new();
     let _ = js_sys::Reflect::set(&opts, &"block".into(), &"start".into());
     let behavior = if motion_on() { "smooth" } else { "auto" };
@@ -116,7 +95,6 @@ fn count_view(item: StripItem, open: RwSignal<Option<String>>) -> impl IntoView 
         }
         None => toggle(open, &key),
     };
-    // Only a count that opens a sentence is expandable; one that jumps is a plain button.
     let expanded = move || {
         target
             .is_none()
@@ -146,7 +124,6 @@ fn worst_view(w: StripWorst, open: RwSignal<Option<String>>) -> impl IntoView {
     }
 }
 
-/// The strip under the page title. `strip` is a memo, so a poll that changes nothing redraws nothing.
 #[component]
 pub fn SummaryStrip(strip: Memo<Option<Strip>>, open: RwSignal<Option<String>>) -> impl IntoView {
     let sentence = move || {
@@ -159,8 +136,6 @@ pub fn SummaryStrip(strip: Memo<Option<Strip>>, open: RwSignal<Option<String>>) 
             {move || strip.get().map(|s| {
                 let Strip { items, worst } = s;
                 let has_worst = worst.is_some();
-                // Seven counts or more (decisions or budgets on top of the usual six) need their own layout below
-                // desktop, so no count is left alone on a line (CSS `.many`).
                 let many = items.len() >= 7;
                 view! {
                     <div class="sum-row" class:has-worst=has_worst class:many=many>
@@ -174,8 +149,6 @@ pub fn SummaryStrip(strip: Memo<Option<Strip>>, open: RwSignal<Option<String>>) 
     }
 }
 
-/// The counts in one line for the Duo's status band, which takes no taps (DUO-MEASURED.md): the short labels, cut
-/// at the band's edge rather than wrapped into its top corner.
 pub fn band_line(strip: &Strip) -> impl IntoView + use<> {
     strip
         .items
@@ -218,7 +191,6 @@ mod tests {
         assert_eq!(section_selector(Some("pinned")), Some(".sec-pinned"));
         assert_eq!(section_selector(Some("elsewhere")), None);
         assert_eq!(section_selector(None), None);
-        // A count that jumps has no sentence to open; one with no section does.
         assert_eq!(open_sentence(&s, "questions"), None);
         assert_eq!(
             open_sentence(&s, "sources").as_deref(),
@@ -228,7 +200,6 @@ mod tests {
             open_sentence(&s, "worst").as_deref(),
             Some("Yes. F-07 failed 5 times.")
         );
-        // A refresh that drops the count closes its sentence.
         let mut later = s.clone();
         later.items.retain(|i| i.key != "sources");
         later.worst = None;

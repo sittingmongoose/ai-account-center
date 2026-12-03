@@ -1,6 +1,3 @@
-//! OMP (and Pi) sessions: `<ts>_<uuid>.jsonl` files whose assistant messages carry `usage`.
-//! The Python helper's `_omp_roots`, `_scan_session_roots`, `_drop_resume_copies` and `_parse_omp_line`.
-
 use super::{LineBox, Outcome, newest_first, read_file_with};
 use crate::collector::{Collector, MAX_FILES};
 use crate::discover::{self, Env, T3Instance};
@@ -21,7 +18,6 @@ const SCAN_MAX_ROOTS: usize = 512;
 const SANDBOX_MARKER: &str = ".aac-synthetic";
 
 fn is_ts_prefix(text: &str) -> bool {
-    // ^\d{4}-\d{2}-\d{2}T\d{2}[:-]\d{2}
     let b = text.as_bytes();
     b.len() >= 16
         && b[..4].iter().all(u8::is_ascii_digit)
@@ -35,7 +31,6 @@ fn is_ts_prefix(text: &str) -> bool {
         && b[14..16].iter().all(u8::is_ascii_digit)
 }
 
-/// Python's `_is_session_filename`.
 pub fn is_session_filename(name: &str) -> bool {
     if name == "__advisor.jsonl" {
         return true;
@@ -46,7 +41,6 @@ pub fn is_session_filename(name: &str) -> bool {
     is_ts_prefix(name) && !name.contains('.') && name.contains('_')
 }
 
-/// Python's `_omp_session_id`: the file's `<ts>_<uuid>` stem, else its folder's name.
 fn session_id(path: &Path) -> Option<String> {
     let base = path.file_name()?.to_string_lossy().into_owned();
     if base != "__advisor.jsonl" && is_session_filename(&base) {
@@ -104,7 +98,6 @@ fn sessions_dir_has_marker(collector: &mut Collector, directory: &Path) -> bool 
             Ok(list) => list,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(_) => {
-                // There but not listable: named, never silently no marker (RECHECK-BIG-1 M3).
                 collector.unreadable_folder("omp", &current);
                 continue;
             }
@@ -139,7 +132,6 @@ fn sessions_dir_has_marker(collector: &mut Collector, directory: &Path) -> bool 
     false
 }
 
-/// Python's `_scan_session_roots`: breadth-first marker scan for custom OMP session roots under base.
 fn scan_session_roots(base: &Path, collector: &mut Collector) -> Vec<PathBuf> {
     let mut found = Vec::new();
     if !fsx::discovery_metadata(collector, "omp", base).is_some_and(|meta| meta.is_dir()) {
@@ -150,7 +142,6 @@ fn scan_session_roots(base: &Path, collector: &mut Collector) -> Vec<PathBuf> {
         .min(Instant::now() + Duration::from_secs_f64(collector.budget * SCAN_BUDGET_SHARE));
     let mut pending: VecDeque<(PathBuf, usize)> = VecDeque::from([(base.to_path_buf(), 0)]);
     let (mut visited, mut examined) = (0usize, 0usize);
-    // A folder the marker search cannot list is named (M3); one simply gone is not.
     fn read(collector: &mut Collector, dir: &Path) -> Option<Vec<fs::DirEntry>> {
         let list = match fs::read_dir(dir) {
             Ok(list) => list,
@@ -185,7 +176,6 @@ fn scan_session_roots(base: &Path, collector: &mut Collector) -> Vec<PathBuf> {
             break;
         }
         if visited >= SCAN_MAX_DIRS || examined > SCAN_MAX_ENTRIES || Instant::now() >= deadline {
-            // Said on the OMP cell as a search limit (FIX-ROUND-BIG 6): roots past it are unknown.
             collector.search_limit("omp", found.len(), None);
             break;
         }
@@ -261,7 +251,6 @@ fn scan_session_roots(base: &Path, collector: &mut Collector) -> Vec<PathBuf> {
             })
             .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
             .collect();
-        // os.scandir order is the directory's own; sort for a stable scan.
         dirs.sort();
         for (_, path) in dirs {
             pending.push_back((path, depth + 1));
@@ -273,7 +262,6 @@ fn scan_session_roots(base: &Path, collector: &mut Collector) -> Vec<PathBuf> {
     found
 }
 
-/// Python's `_omp_roots`, each root with its origin.
 fn roots(
     home: &Path,
     env: &Env,
@@ -337,7 +325,6 @@ fn roots(
         collector.search_limit("omp", SCAN_MAX_ROOTS, Some(list.len()));
     }
     list.truncate(SCAN_MAX_ROOTS);
-    // Saved extras are configuration, not discovery: they join after the cap, never cut by it.
     for path in extra {
         let absolute = abspath(path);
         if seen.insert(absolute.clone()) {
@@ -348,7 +335,6 @@ fn roots(
     list
 }
 
-/// The session-named part of a path (Python's `_session_copy_key`).
 fn session_copy_key(path: &Path) -> Option<String> {
     let parts: Vec<String> = abspath(path).iter().map(|p| p.to_string_lossy().into_owned()).collect();
     for index in (0..parts.len()).rev() {
@@ -384,7 +370,6 @@ fn is_prefix_copy(small: &(PathBuf, u64), large: &(PathBuf, u64)) -> bool {
         && a == b
 }
 
-/// Python's `_drop_resume_copies`: the longest file per session; a byte-prefix copy is dropped.
 fn drop_resume_copies(paths: &[PathBuf]) -> Vec<PathBuf> {
     let mut groups: HashMap<String, Vec<(PathBuf, u64)>> = HashMap::new();
     for path in paths {
@@ -413,22 +398,18 @@ fn drop_resume_copies(paths: &[PathBuf]) -> Vec<PathBuf> {
     paths.iter().filter(|p| !dropped.contains(*p)).cloned().collect()
 }
 
-/// Python's `_parse_omp_line` (also Pi's format).
 pub fn parse_line(line: &str, collector: &mut Collector, kind: &str, filekey: &str, line_box: &mut LineBox) {
-    if line_box.offset == 0 && line.contains("\"cwd\"") && collector.capture.is_none() {
-        // The session header names its working folder: identity evidence only.
-        if let Ok(header) = serde_json::from_str::<Value>(line)
-            && let Some(cwd) = header.get("cwd").and_then(Value::as_str)
-        {
-            line_box.cwd = Some(cwd.to_string());
-        }
+    if line_box.offset == 0
+        && line.contains("\"cwd\"")
+        && collector.capture.is_none()
+        && let Ok(header) = serde_json::from_str::<Value>(line)
+        && let Some(cwd) = header.get("cwd").and_then(Value::as_str)
+    {
+        line_box.cwd = Some(cwd.to_string());
     }
     if !line.contains("\"type\"") || !line.contains("\"message\"") {
         return;
     }
-    // OMP writes role and content before usage, so a torn record usually breaks inside content and
-    // holds no `"usage"` text. Classify on the envelope that comes first, and count a whole record
-    // the writer joined onto the torn line.
     let record = match serde_json::from_str::<Value>(line) {
         Ok(record) => record,
         Err(_) => {
@@ -446,7 +427,6 @@ pub fn parse_line(line: &str, collector: &mut Collector, kind: &str, filekey: &s
     parse_record(&record, collector, kind, filekey, line_box);
 }
 
-/// An incomplete message may carry usage until a complete non-assistant role is known.
 fn may_have_unread_usage(prefix: &str) -> bool {
     let compact: String = prefix.chars().filter(|c| !c.is_whitespace()).collect();
     compact.contains("\"type\":\"message\"")
@@ -456,7 +436,6 @@ fn may_have_unread_usage(prefix: &str) -> bool {
             .is_none_or(|(role, _)| role == "assistant")
 }
 
-/// A complete JSON record after a torn prefix on the same line, if the writer left one.
 fn joined_record(line: &str) -> Option<(usize, Value)> {
     for (index, _) in line.match_indices("{\"type\"") {
         if index == 0 {
@@ -495,7 +474,6 @@ fn parse_record(record: &Value, collector: &mut Collector, kind: &str, filekey: 
         .get("cost")
         .and_then(|c| util::non_negative(c.get("total")))
         .unwrap_or(0.0);
-    // Zero-usage pings carry nothing; only usage.* is read (never cumulative counters).
     if values.iter().all(Option::is_some) {
         let counted = values.iter().flatten().copied().sum::<f64>();
         if counted == 0.0 && cost == 0.0 {
@@ -537,7 +515,6 @@ fn parse_record(record: &Value, collector: &mut Collector, kind: &str, filekey: 
         return;
     };
     let mut provider = util::clean_provider(message.get("provider"));
-    // Kimi Code was only used through OMP: attribute those rows to kimi-code, not OMP.
     if super::kimi::is_kimi_code_usage(Some(&model), provider.as_deref()) {
         provider = Some(super::kimi::KIMI_CODE_ROUTE.to_string());
     }
@@ -579,7 +556,6 @@ fn parse_record(record: &Value, collector: &mut Collector, kind: &str, filekey: 
     }
 }
 
-/// Python's `_collect_omp`.
 pub fn collect(
     collector: &mut Collector,
     home: &Path,
@@ -589,13 +565,10 @@ pub fn collect(
     instances: &[T3Instance],
 ) -> &'static str {
     let mut listed = roots(home, env, collector, extra, instances);
-    // Experiment log folders (DESIGN 16.5); a copy of a session counts once by its file identity.
     for path in experiments {
         collector.note_root("omp", path, "experiment");
         listed.push(path.clone());
     }
-    // Each root is probed first (FIX-ROUND-BIG 4 and 9): one that is there but cannot be read, or
-    // does not answer, is named on its root and the kind is partial.
     let roots: Vec<PathBuf> = fsx::dedup_dirs(&collector.gate_dirs("omp", &listed));
     if roots.is_empty() {
         return "not_installed";
@@ -637,14 +610,11 @@ pub fn collect(
         };
         let outcome = read_file_with(collector, "omp", &path, &filekey, parse_line, None, &mut line_box);
         if collector.unread_usage.remove(&("omp".to_string(), filekey.clone())) {
-            // The measured date stands; this print says the file holds usage the reader could not
-            // decode, so the source's coverage is unverified until a scan reads it.
             collector.set_pending("omp", &filekey, |print| print.unread_usage = Some(true));
         }
         match outcome {
             Outcome::Cut => return "ok",
             Outcome::Unreadable => {
-                // Named as failed (FIX-ROUND-BIG 3); a prefix it may have emitted is not kept.
                 collector.read_failure("omp", filekey.clone());
                 collector.drop_file_rows(&HashSet::from([filekey]));
                 continue;

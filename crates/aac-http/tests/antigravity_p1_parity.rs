@@ -61,14 +61,12 @@ fn userinfo_http_enforces_no_redirect_cap_duplicate_keys_and_401() {
     let val = request_userinfo_http(&url, "tok").unwrap();
     assert_eq!(val["email"], "a@b.test");
 
-    // 302 redirect refused
     let redir = spawn_one_shot_http("302 Found", "Location: http://127.0.0.1:1/x\r\n", vec![]);
     assert_eq!(
         request_userinfo_http(&redir, "tok"),
         Err(ProviderCallError::Unavailable)
     );
 
-    // > 16384 bytes refused
     let big = spawn_one_shot_http(
         "200 OK",
         "Content-Type: application/json\r\n",
@@ -79,7 +77,6 @@ fn userinfo_http_enforces_no_redirect_cap_duplicate_keys_and_401() {
         Err(ProviderCallError::Unavailable)
     );
 
-    // Duplicate key refused
     let dup = spawn_one_shot_http(
         "200 OK",
         "Content-Type: application/json\r\n",
@@ -90,7 +87,6 @@ fn userinfo_http_enforces_no_redirect_cap_duplicate_keys_and_401() {
         Err(ProviderCallError::Unavailable)
     );
 
-    // 401 -> NeedsSignIn
     let unauth = spawn_one_shot_http("401 Unauthorized", "", b"{}".to_vec());
     assert_eq!(
         request_userinfo_http(&unauth, "tok"),
@@ -161,7 +157,6 @@ fn structural_pools_separates_cli_and_app_and_vetoes_malformed_flags() {
             .ends_with("In T3 (Antigravity CLI)")
     );
 
-    // Malformed disabled flag vetoes complete & sets unverified
     let bad_groups = vec![json!({
         "displayName": "Bad",
         "buckets": [{"bucketId": "b-1", "window": "5h", "remainingFraction": 0.5, "resetTime": "2026-11-26T23:00:00Z", "disabled": "false"}]
@@ -174,7 +169,6 @@ fn structural_pools_separates_cli_and_app_and_vetoes_malformed_flags() {
 
 #[test]
 fn gemini_derivation_argon_exclusion_and_credits_match_python() {
-    // Argon does not count as Gemini summary
     let summary_with_argon = vec![
         json!({"key":"argon-5h","label":"Gemini 4 Argon · 5-hour","resetAt":"2026-11-26T23:00:00Z","windowMinutes":300}),
         json!({"key":"claude-weekly","label":"Claude · Weekly","resetAt":"2026-12-03T00:00:00Z","windowMinutes":10080}),
@@ -198,12 +192,10 @@ fn gemini_derivation_argon_exclusion_and_credits_match_python() {
         derived[0]["modelIds"],
         json!(["gemini-4-hydrogen", "gemini-4-neon"])
     );
-    // Missing remainingFraction + no remainingAmount => exhausted (0% remaining, 100% used)
     assert_eq!(derived[1]["key"], "gemini-weekly");
     assert_eq!(derived[1]["remainingPercent"], 0.0);
     assert_eq!(derived[1]["usedPercent"], 100.0);
 
-    // Reported plan & credits
     let load = json!({
         "planInfo": {"planType": "Google AI Ultra"},
         "paidTier": {"id": "g1-ultra-tier", "name": "Google AI Ultra", "availableCredits": [{"creditAmount": "25000"}]}
@@ -241,7 +233,6 @@ impl JsonRequester for MockReq {
 
 #[test]
 fn antigravity_services_cli_429_stops_immediately_while_app_429_keeps_cli() {
-    // CLI 429 fails immediately without calling app
     let mut map = HashMap::new();
     map.insert(
         "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary".into(),
@@ -255,7 +246,6 @@ fn antigravity_services_cli_429_stops_immediately_while_app_429_keeps_cli() {
     assert_eq!(err.failure_code, Some("rate_limited"));
     assert_eq!(req.calls.lock().unwrap().len(), 1);
 
-    // CLI ok + app 429 keeps CLI reading and marks app unavailable + retryAfter
     let mut map2 = HashMap::new();
     map2.insert(
         "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary".into(),
@@ -281,7 +271,6 @@ fn antigravity_services_cli_429_stops_immediately_while_app_429_keeps_cli() {
     assert_eq!(services[1].retry_after, Some(1200));
     assert_eq!(services[1].windows[0]["status"], "unavailable");
 
-    // antigravity_load falls back to daily when prod fails with non-auth error
     let mut map3 = HashMap::new();
     map3.insert(
         "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist".into(),
@@ -359,7 +348,6 @@ fn collect_snapshot_and_worker_bytes_bind_identity_and_strip_unknown_window_stat
     assert_eq!(snap["identityValidation"], "verified");
     assert!(snap["windows"][0].get("status").is_none());
 
-    // Worker byte interface: identity operation
     let id_req = json!({"operation": "identity", "credentialBase64": STANDARD.encode(&raw)});
     let out = handle_worker_bytes(&serde_json::to_vec(&id_req).unwrap(), &deps).unwrap();
     let parsed: Value = serde_json::from_slice(&out).unwrap();
@@ -371,12 +359,10 @@ fn collect_snapshot_and_worker_bytes_bind_identity_and_strip_unknown_window_stat
 #[test]
 fn cli_antigravity_signin_runs_natively_without_node_or_ts() {
     let dir = tempfile::tempdir().unwrap();
-    // Host::from_root must construct a native Rust host with zero scripts directory present.
     assert!(
         aac_http::antigravity_host::Host::from_root(dir.path()).is_some(),
         "Host::from_root must succeed natively without scripts/antigravity/"
     );
-    // Invalid profile name must fail natively without delegating to Node/TS.
     let code = aac_http::cli::antigravity::run(&["signin".into(), "Bad Name".into()], dir.path());
     assert_eq!(code, 1);
 }

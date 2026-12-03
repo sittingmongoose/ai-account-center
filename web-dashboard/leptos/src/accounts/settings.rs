@@ -1,10 +1,3 @@
-//! The settings cards (Slint `ac-settings.slint`): Sign-in & connection, Settings, History snapshots, Usage log sources
-//! and About. Every word and state comes from the view (`signinFacts`, `timezoneView`, `cleanupView`,
-//! `logSourcesView`); the controls send the same kinds and values the Slint page sent.
-//!
-//! The change-password fields are real password inputs (so a password manager can fill and save them) and stay here
-//! until they are submitted; they are cleared when the form closes.
-
 use super::Page;
 use super::model::{Fact, Signin};
 use super::provider::Choices;
@@ -19,7 +12,6 @@ fn signin(page: Page) -> Memo<Signin> {
     })
 }
 
-/// One fact: its label in ink-3 and the value.
 fn fact(label: &'static str, value: String, strong: bool, title: Option<String>) -> impl IntoView {
     view! {
         <dt>{label}</dt>
@@ -123,8 +115,6 @@ pub fn SigninCard(page: Page) -> impl IntoView {
     }
 }
 
-/// Change password: the toggle, then the current, new and confirmation fields with the strength line, "Also sign out
-/// other browsers", and the button that turns busy, then done. A refused change shakes the form and names the field.
 #[component]
 fn PasswordItem(page: Page, s: Memo<Signin>) -> impl IntoView {
     let cur = RwSignal::new(String::new());
@@ -133,7 +123,6 @@ fn PasswordItem(page: Page, s: Memo<Signin>) -> impl IntoView {
     let others = RwSignal::new(true);
     let open = Memo::new(move |_| s.with(|v| v.password_open));
     let busy_pw = Memo::new(move |_| s.with(|v| v.password_busy));
-    // the fields go when the form closes
     Effect::new(move |_| {
         if !open.get() {
             cur.set(String::new());
@@ -202,7 +191,6 @@ fn PasswordItem(page: Page, s: Memo<Signin>) -> impl IntoView {
                 <form class="pw-form" class:shake=move || shake.get() autocomplete="on"
                     on:submit=move |e: web_sys::SubmitEvent| { e.prevent_default(); submit(); }
                     on:animationend=move |_| shake.set(false)>
-                    // the account name, for password managers (they save the new password under it)
                     <input type="text" class="vh" name="username" autocomplete="username" tabindex="-1" aria-hidden="true"
                         prop:value=move || s.with(|v| v.username.clone()) readonly=true/>
                     <label class="field">
@@ -257,7 +245,6 @@ fn PasswordItem(page: Page, s: Memo<Signin>) -> impl IntoView {
     }
 }
 
-/// Paired tray apps: each with Revoke and its own confirmation, then Sign out all devices with one.
 #[component]
 fn DevicesItem(page: Page, s: Memo<Signin>) -> impl IntoView {
     let busy = page.busy;
@@ -410,7 +397,6 @@ pub fn SettingsCard(page: Page) -> impl IntoView {
     }
 }
 
-/// "30 s", "2 min", "2 min 30 s" (view-model.mjs `intervalLabel`).
 pub fn interval_label(seconds: u32) -> String {
     if seconds < 60 {
         format!("{seconds} s")
@@ -423,13 +409,11 @@ pub fn interval_label(seconds: u32) -> String {
 
 const SNAPS: [u32; 8] = [30, 60, 120, 300, 600, 900, 1800, 3600];
 
-/// The slider's position (0..1) on its log scale (accounts-view.mjs `refreshPosition`).
 pub fn refresh_position(seconds: u32) -> f64 {
     let (lo, hi) = ((30f64).ln(), (3600f64).ln());
     ((seconds.clamp(30, 3600) as f64).ln() - lo) / (hi - lo)
 }
 
-/// A position to whole seconds, snapping to the marks within 3.5% of the track (`refreshFromPosition`).
 pub fn refresh_from_position(x: f64) -> u32 {
     let x = x.clamp(0.0, 1.0);
     if let Some(s) = SNAPS
@@ -442,8 +426,6 @@ pub fn refresh_from_position(x: f64) -> u32 {
     ((lo + x * (hi - lo)).exp().round() as u32).clamp(30, 3600)
 }
 
-/// The usage refresh slider: 30 s to 60 min on a log scale, marks at the snap points, saved on release. The value
-/// dragged to shows until the saved one arrives (or for 5 s).
 #[component]
 fn RefreshSlider(
     #[prop(into)] seconds: Signal<u32>,
@@ -564,7 +546,6 @@ pub fn LogSourcesCard(page: Page) -> impl IntoView {
     let host = RwSignal::new("Ubuntu".to_string());
     let path = RwSignal::new(String::new());
     let map: [RwSignal<String>; 5] = std::array::from_fn(|_| RwSignal::new(String::new()));
-    // a saved location (its nonce) clears the draft
     Effect::new(move |prev: Option<u64>| {
         let n = l.with(|l| l.nonce);
         if prev.is_some_and(|p| p != n) {
@@ -579,7 +560,6 @@ pub fn LogSourcesCard(page: Page) -> impl IntoView {
         let t = tool.get();
         l.with(|l| l.host_labels.get(&t).cloned().unwrap_or_default())
     });
-    // the host follows the tool: keep it when the tool is scanned there too
     Effect::new(move |_| {
         let opts = host_options.get();
         if !opts.is_empty() && !opts.contains(&host.get_untracked()) {
@@ -688,7 +668,6 @@ pub fn LogSourcesCard(page: Page) -> impl IntoView {
     }
 }
 
-/// The version line under the name: the server's version, and what the app is built with.
 pub(crate) fn about_line(version: &str) -> String {
     if version.is_empty() {
         "Built with Leptos".into()
@@ -697,7 +676,6 @@ pub(crate) fn about_line(version: &str) -> String {
     }
 }
 
-/// The credits About shows since Slint was retired (public/assets/THIRD-PARTY-NOTICES.txt has the full list).
 pub(crate) const ABOUT_CREDITS: &str = "Leptos (MIT) · Instrument Sans and Martian Mono (SIL Open Font License 1.1) · Lucide icons (ISC)";
 
 #[component]

@@ -1,14 +1,6 @@
-//! R2b: the now-dependent decisions of one Status view, recorded while it is composed.
-//!
-//! A later request with the same generations re-evaluates these decisions. When every one has the
-//! same result, the view's bytes are the same except `generatedAt` (the request's `toISOString`,
-//! which is fixed-width and excluded from the revalidated-view identity). A decision that would
-//! differ — a rounded age, a stale or due threshold, a "full in" span, or a stored instant that
-//! starts or stops resolving as the request's own clock — means the kept bytes must not be served.
 use crate::read_context::{age, age_of};
 use serde_json::Value;
 
-/// Probes one memo holds at most. Past this the view is composed every time and not kept.
 pub const CAP: usize = 1 << 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,20 +12,12 @@ enum Lookup {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Probe {
-    /// `ageSeconds` of a stored instant (`None` is JSON null).
     Age { at: Option<i64>, null: bool, bits: u64 },
-    /// A fractional board mtime, aged as `now as f64 - ms`.
     AgeF { ms_bits: u64, bits: u64 },
-    /// `now - at > limit`.
     After { at: i64, limit: i64, hit: bool },
-    /// `at <= now` (a reset that has passed).
     Due { at: i64, hit: bool },
-    /// `at > now` (a projected full time that is still ahead).
     Ahead { at: i64, hit: bool },
-    /// `span((full - now) / 1000)`.
     Span { full: i64, text: String },
-    /// A clock, day or ISO word of a stored instant. `hit` means it resolved as the request's own
-    /// `now` (the shortcut in `Context::date`).
     Lookup { kind: Lookup, at: i64, hit: bool },
 }
 
@@ -70,13 +54,11 @@ fn age_note(value: &Value) -> (bool, u64) {
     }
 }
 
-/// The decisions recorded for one composition.
 #[derive(Default)]
 pub(super) struct Recorder {
     recording: bool,
     probes: Vec<Probe>,
     overflow: bool,
-    /// An ISO word of the request's own `now` was written somewhere other than `generatedAt`.
     iso_now: bool,
 }
 
@@ -155,7 +137,6 @@ impl Recorder {
     }
 }
 
-/// Which word of a stored instant was read. Public so the composer can name it without exposing probes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LookupKind {
     Clock,
@@ -163,7 +144,6 @@ pub(super) enum LookupKind {
     Iso,
 }
 
-/// The now-dependent decisions of one composed view.
 #[derive(Clone, Debug)]
 pub struct FedTrace {
     probes: Vec<Probe>,
@@ -172,7 +152,6 @@ pub struct FedTrace {
 }
 
 impl FedTrace {
-    /// No now-dependent decision. Every instant matches; the bytes may be kept.
     pub fn stable() -> Self {
         Self {
             probes: Vec::new(),
@@ -181,31 +160,24 @@ impl FedTrace {
         }
     }
 
-    /// One `now - at > limit` decision, as recorded at `now`.
     pub fn after(now: i64, at: i64, limit: i64) -> Self {
         let mut rec = Recorder::recording();
         rec.note_after(at, limit, now - at > limit);
         rec.finish()
     }
 
-    /// Whether these decisions may be kept. An ISO of `now` written into the body (other than
-    /// `generatedAt`) changes every millisecond, so those bytes are not kept.
     pub fn keep(&self) -> bool {
         !self.iso_now && !self.overflow
     }
 
-    /// Whether a request at `now` would make the same decisions. `generatedAt` is not a decision:
-    /// it is filled per request.
     pub fn matches(&self, now: i64) -> bool {
         self.probes.iter().all(|probe| probe.matches(now))
     }
 
-    /// Decisions kept (tests).
     pub fn len(&self) -> usize {
         self.probes.len()
     }
 
-    /// No decision kept.
     pub fn is_empty(&self) -> bool {
         self.probes.is_empty()
     }
@@ -219,14 +191,12 @@ mod tests {
     #[test]
     fn an_age_matches_only_while_the_rounded_second_stays() {
         let mut rec = Recorder::recording();
-        // 1_500 - 1_000 = 500 ms, and Math.round(0.5) is 1. 499 ms rounds to 0.
         let now = 1_500;
         let value = age(now, Some(1_000));
         rec.note_age(Some(1_000), &value);
         let trace = rec.finish();
         assert!(trace.keep());
         assert!(trace.matches(now));
-        // 499 ms rounds to 0; 500 ms through 1_499 ms round to 1; 1_500 ms rounds to 2.
         assert!(trace.matches(2_499));
         assert!(!trace.matches(1_499), "the rounded age changes");
         assert!(!trace.matches(2_500));
@@ -270,7 +240,6 @@ mod tests {
         let text = super::super::span(90.0);
         rec.note_span(90_000, text);
         let trace = rec.finish();
-        // 90s and 60s are both "1m"; 59.999s is "59s".
         assert!(trace.matches(0));
         assert!(trace.matches(30_000));
         assert!(!trace.matches(30_001));

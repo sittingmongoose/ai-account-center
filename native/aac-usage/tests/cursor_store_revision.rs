@@ -1,7 +1,3 @@
-//! REVIEW-r18: release 57's Cursor reader reads a store whole. These two repros pinned the
-//! release-58b paging cursor: a replaced store resumed at the old store's row and emitted only
-//! its tail, and two copied stores accumulated each other's pages across scans.
-
 use aac_usage::discover::Env;
 use aac_usage::protocol::{self, Request};
 use rusqlite::Connection;
@@ -31,7 +27,6 @@ fn request() -> Request {
     .unwrap()
 }
 
-/// A request that hands back an earlier answer's prints, as the server does.
 fn scan_with_prior(home: &Path, prior: &Value) -> Value {
     scan_prior(home, prior, false)
 }
@@ -48,7 +43,6 @@ fn scan_prior(home: &Path, prior: &Value, incremental: bool) -> Value {
     protocol::scan(&ask, home, &env(home))
 }
 
-/// Cursor runs actually counted by this answer (`n` is the event count).
 fn events(answer: &Value) -> u64 {
     answer["rows"]
         .as_array()
@@ -68,7 +62,6 @@ fn store(home: &Path, project: &str) -> PathBuf {
     db
 }
 
-/// A run store with `count` runs from `first`, all in one hour and model, so one row carries them.
 fn write_store(db: &Path, model: &str, first: usize, count: usize) {
     let connection = Connection::open(db).unwrap();
     connection
@@ -101,8 +94,6 @@ fn append_run(db: &Path, id: &str, model: &str) {
         .unwrap();
 }
 
-/// No print may carry a page cursor (`readState`) or name a row it began at (`readFrom`): the
-/// dashboard cache replaces a store's rows whole, so nothing can be resumed at a stale row.
 fn assert_whole_read(answer: &Value) {
     let prints = answer["kinds"]["cursor"]["fingerprints"].as_object().expect("prints");
     for print in prints.values() {
@@ -117,8 +108,6 @@ fn assert_whole_read(answer: &Value) {
     }
 }
 
-/// REVIEW-r18 R18-1: replacing the database at the same path must not resume at the old store's
-/// row. The release-58b pager resumed at row 4,000 and emitted only the replacement's last 100.
 #[test]
 fn a_replaced_cursor_store_is_read_whole_not_from_the_old_rows() {
     let home = tempfile::tempdir().unwrap();
@@ -151,9 +140,6 @@ fn a_replaced_cursor_store_is_read_whole_not_from_the_old_rows() {
     assert_whole_read(&second);
 }
 
-/// REVIEW-r18 R18-2: two byte-identical stores, one appended between passes. Each run counts
-/// once per pass (the first store holding it), and an unchanged pass sends no rows. The
-/// release-58b pager carried pages across invocations, so the copies accumulated.
 #[test]
 fn copied_cursor_stores_do_not_accumulate_across_passes() {
     let home = tempfile::tempdir().unwrap();

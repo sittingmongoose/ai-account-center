@@ -68,7 +68,6 @@ impl CheckFile {
     }
 
     fn compare_name(&self, other: &Self) -> std::cmp::Ordering {
-        // Fast path avoiding allocation when comparing fixed variants.
         match (self.as_fixed_str(), other.as_fixed_str()) {
             (Some(a), Some(b)) => compare(a, b),
             (Some(a), None) => {
@@ -178,7 +177,6 @@ fn writer_and_file(rel: &str) -> Option<(&str, &str)> {
     let slash = rest.find('/')?;
     let writer = &rest[..slash];
     let file = &rest[slash + 1..];
-    // Original split('/') required parts.len() >= 3, which means at least two slashes.
     Some((writer, file))
 }
 
@@ -191,7 +189,6 @@ struct PinPool {
 
 impl PinPool {
     fn intern(&mut self, t3_thread: &str, title: &str) -> u32 {
-        // Linear lookup on tiny table (typically < 30 pins) avoids allocating a tuple on hit.
         if let Some((idx, _)) = self
             .entries
             .iter()

@@ -60,8 +60,6 @@ impl Adapter for Native {
     }
 }
 pub(super) fn run(request: &Value) -> Value {
-    // Claude routes to its own adapter before this point (failover::claude); Codex stays
-    // native here and returns the honest unavailable/failed state on unproven stores.
     if request["provider"] != "codex" {
         return super::unavailable(request);
     }
@@ -434,9 +432,6 @@ mod http_tests {
     }
     #[tokio::test]
     async fn redirect_is_not_followed() {
-        // The Location names a listener of this test's own. A closed port (127.0.0.1:1)
-        // answered "unavailable" whether the redirect was followed or refused, so following
-        // it — and leaking the Authorization header — stayed green (TEST-AUDIT AGENT-3).
         let (sink_url, sink) = sink();
         let (endpoint, worker) = server(format!(
             "HTTP/1.1 302 Found\r\nLocation: {sink_url}credential-sink\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -454,9 +449,6 @@ mod http_tests {
     }
     #[tokio::test]
     async fn endpoint_allowlist_and_deadline_prevent_io() {
-        // Both halves asserted only `is_err()`: an off-list name still failed at DNS and an
-        // expired deadline always errors, so neither guard was measured. Point the client at a
-        // listener of this test's own and require that nothing reaches it (TEST-AUDIT AGENT-2).
         let (sink_url, sink) = sink();
         let mut client = Client::new().expect("client");
         client.endpoint = Some(sink_url);

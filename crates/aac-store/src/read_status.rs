@@ -1,10 +1,5 @@
-//! Read-route admission of a snapshot from the existing store writer. This module never opens
-//! an Engine, redb, log or lock. Transient writer state cannot be reconstructed by another
-//! process; the front door supplies one immutable result of the sole writer's `status` call.
 use serde_json::Value;
 
-/// Admit the existing writer's status shape. Unsupported versions/shapes require TS fallback.
-/// No defaults, quota readings or health findings are synthesized here.
 pub fn from_writer(snapshot: &Value) -> Option<Value> {
     let object = snapshot.as_object()?;
     if object.get("state")?.as_str()? == "unavailable" {

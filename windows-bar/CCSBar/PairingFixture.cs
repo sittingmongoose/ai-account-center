@@ -12,13 +12,6 @@ using System.Threading.Tasks;
 
 namespace CCSBar;
 
-/// <summary>
-/// A loopback stand-in for the dashboard's sign-in and device routes (CLIENT API SHEET 4.1 to 4.4), used only by the
-/// offline checks. It answers /api/auth/check, setup, pair, devices/me, rotate and Disconnect, the legacy cookie login,
-/// the dashboard read and the Claude profile list, and records every request (method, path, status, and whether it
-/// carried a bearer key or a cookie). Every behaviour the sign-in screen depends on can be scripted. Nothing here ever
-/// reaches a real dashboard or account.
-/// </summary>
 internal sealed class PairingFixture : IDisposable
 {
     private readonly HttpListener listener = new();
@@ -30,7 +23,6 @@ internal sealed class PairingFixture : IDisposable
     public string Origin { get; }
     public string Username { get; set; } = "fixture";
     public string Password { get; set; } = "fixture-new";
-    /// <summary>The owner switch: true, false, or null for a dashboard that predates pairing (no field at all).</summary>
     public bool? TrustSwitch { get; set; } = true;
     public bool ConnectionTrusted { get; set; } = true;
     public string Peer { get; set; } = "192.168.1.31";
@@ -41,24 +33,16 @@ internal sealed class PairingFixture : IDisposable
     public int? RateLimitSeconds { get; set; }
     public string SetupCode { get; set; } = "ABCD-2345";
     public string RotateAfter { get; set; } = "2026-11-01T00:00:00.000Z";
-    /// <summary>What devices/me answers for a good key: 200, or a scripted status ("401:invalid_token", "abort").</summary>
     public string DeviceMeMode { get; set; } = "200";
-    /// <summary>What the dashboard read answers for a good key: 200, or "401:device_revoked", "503:auth_store_unavailable".</summary>
     public string DashboardMode { get; set; } = "200";
-    /// <summary>Replaces the built-in dashboard read's payload, for a check that needs its own accounts.</summary>
     public object? DashboardPayload { get; set; }
     public string? RevokedReason { get; set; }
     public string? RevokedBy { get; set; }
     public string RotateMode { get; set; } = "200";
     public string DisconnectMode { get; set; } = "204";
-    /// <summary>How long pair waits before it answers, after it has already replaced the install's record (the real
-    /// dashboard revokes a Re-pair's old key before the answer reaches the tray).</summary>
     public int PairDelayMs { get; set; }
-    /// <summary>Pair replaces the record and issues the key, then drops the connection instead of answering.</summary>
     public bool PairDropsAnswer { get; set; }
-    /// <summary>How long rotate waits before it answers, after it has issued the new key.</summary>
     public int RotateDelayMs { get; set; }
-    /// <summary>The next N devices/me requests (any key) are dropped, as a flaky network would.</summary>
     public int DeviceMeDropNext { get; set; }
     public string? LastInstallId { get; private set; }
     public string? LastDeviceName { get; private set; }
@@ -78,7 +62,6 @@ internal sealed class PairingFixture : IDisposable
     public int Count(string prefix) { lock (gate) return requests.Count(line => line.StartsWith(prefix, StringComparison.Ordinal)); }
     public void ClearLog() { lock (gate) requests.Clear(); }
 
-    /// <summary>Revokes every key the fixture issued (the dashboard's Revoke, or Sign out all devices).</summary>
     public void RevokeAll(string state = "revoked") { lock (gate) foreach (var key in tokens.Keys.ToList()) tokens[key] = (tokens[key].Id, state); }
     public int ActiveKeys { get { lock (gate) return tokens.Values.Count(value => value.State == "active"); } }
 
@@ -151,7 +134,6 @@ internal sealed class PairingFixture : IDisposable
                 {
                     LastInstallId = root.TryGetProperty("installId", out var install) ? install.GetString() : null;
                     LastDeviceName = root.GetProperty("deviceName").GetString();
-                    // Pairing again with the same installId revokes that install's old key.
                     foreach (var key in tokens.Keys.ToList()) if (tokens[key].Id == "dev_" + Hex(LastInstallId)) tokens[key] = (tokens[key].Id, "revoked");
                     var token = NewToken(); var id = "dev_" + Hex(LastInstallId ?? (++deviceCounter).ToString(System.Globalization.CultureInfo.InvariantCulture));
                     tokens[token] = (id, "active");
@@ -185,7 +167,6 @@ internal sealed class PairingFixture : IDisposable
                 else
                 {
                     var next = NewToken(); tokens[next] = (device!.Value.Id, "active");
-                    // The previous key stays valid until the new one is first used (contract section 7).
                     tokens[bearer!] = (device.Value.Id, "previous:" + next);
                     payload = new { token = next, rotateAfter = "2026-12-01T00:00:00.000Z" };
                     delay = RotateDelayMs;
@@ -208,7 +189,6 @@ internal sealed class PairingFixture : IDisposable
             {
                 if (bearer is not null)
                 {
-                    // A previous key of a rotation still works until the new key is used once.
                     if (device is { State: var state } && state.StartsWith("previous:", StringComparison.Ordinal)) device = (device.Value.Id, "active");
                     var rejected = DeviceRejection() ?? (path == "/api/accounts/dashboard" ? Scripted(DashboardMode) : null);
                     if (rejected is { } no) { status = no.Item1; payload = no.Item2; }
@@ -217,7 +197,6 @@ internal sealed class PairingFixture : IDisposable
                 else if (!cookie) { status = 401; payload = new { error = "Authentication required", code = "auth_required" }; }
                 else
                 {
-                    // A cookie session's read can be scripted down too (DashboardMode above).
                     var rejected = path == "/api/accounts/dashboard" ? Scripted(DashboardMode) : null;
                     if (rejected is { } no) { status = no.Item1; payload = no.Item2; }
                 }
@@ -230,7 +209,6 @@ internal sealed class PairingFixture : IDisposable
             }
             else if (method == "POST" && path.StartsWith("/api/claude/desktop-profiles/", StringComparison.Ordinal) && path.EndsWith("/open", StringComparison.Ordinal) && bearer is not null)
             {
-                // The dashboard checks a device key before any tray route runs.
                 if (DeviceRejection() is { } no) { status = no.Item1; payload = no.Item2; }
                 else payload = new { opened = true };
             }
@@ -257,7 +235,6 @@ internal sealed class PairingFixture : IDisposable
         return Convert.ToHexString(hash)[..16].ToLowerInvariant();
     }
 
-    /// <summary>A key the fixture issued is still accepted (the checks prove an old key stops working).</summary>
     public bool Accepts(string token) { lock (gate) return tokens.TryGetValue(token, out var value) && (value.State == "active" || value.State.StartsWith("previous:", StringComparison.Ordinal)); }
 
     public void Dispose() { try { listener.Stop(); listener.Close(); } catch { } }

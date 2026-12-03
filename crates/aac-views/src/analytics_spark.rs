@@ -112,7 +112,6 @@ pub fn spark_runs(
         return out;
     };
     let antigravity = provider == "antigravity";
-    // Antigravity's CLI weekly is drawn inside the answer's range; every other row over the whole axis.
     let (from, to) = if antigravity {
         (
             range.0.unwrap_or(i64::MIN),
@@ -137,7 +136,6 @@ pub fn spark_runs(
         return out;
     }
     let cur = window.used.filter(|v| v.is_finite());
-    // the 100% line has to be in the box even when nothing reached it
     let ymax = pts
         .iter()
         .filter_map(|p| p.v)
@@ -148,7 +146,6 @@ pub fn spark_runs(
     let mut prev: Option<&crate::analytics_quota::Sample> = None;
     for p in &pts {
         let Some(v) = p.v else {
-            // a gap closes the step at the reset the reading was taken under, never at the reading's own instant
             if let Some(prev) = prev {
                 let at = prev
                     .reset
@@ -195,7 +192,6 @@ pub fn spark_runs(
         }
         prev = Some(p);
     }
-    // the live reading closes the line at "now" (a refreshed value steps there; the history itself is never altered)
     if let Some(prev) = prev {
         let prev_v = prev.v.expect("the last reading is a reading");
         match cur {
@@ -287,8 +283,6 @@ pub fn quota_axis(
     let t0 = (now - 7 * D).max(hist_start.unwrap_or(now - D));
     let span = now - t0;
     if span <= 0 {
-        // `quotaAxis`'s own answer when the history starts at or after the page's clock (an empty store: nothing has
-        // been collected yet): the axis has no span to tick, and the block draws no ticks rather than refusing.
         return Some(QuotaAxis {
             t0,
             ticks: Vec::new(),
@@ -382,8 +376,8 @@ mod tests {
     /// The claude fixture: readings every day, an unavailable sample in the middle (a gap), a reset change on the
     /// last sample, and a live reading 42.5 the history does not hold yet.
     fn claude() -> Vec<Series> {
-        let reset_a = 1_795_078_800_000; // 2026-11-19T09:00:00Z (the oracle's `Date.UTC(2026, 10, 19, 9)`)
-        let reset_b = 1_795_165_200_000; // 2026-11-20T09:00:00Z (the oracle's `Date.UTC(2026, 10, 20, 9)`)
+        let reset_a = 1_795_078_800_000;
+        let reset_b = 1_795_165_200_000;
         vec![
             series(
                 "seven_day",
@@ -428,7 +422,6 @@ mod tests {
         );
         assert_eq!(spark.points, 7, "a gap is not a reading");
         assert_eq!(spark.na, "");
-        // the 100% line is 1,396 characters of the script's own dashes; pin it by digest rather than paste it
         assert_eq!(spark.limit.len(), 1396);
         assert_eq!(
             digest(&spark.limit),
@@ -510,7 +503,6 @@ mod tests {
                 .map(|t| (t.pos, t.label))
                 .collect::<Vec<_>>()
         };
-        // five days of history: a tick at every local midnight
         let five = quota_axis(Some(NOW - 5 * D), NOW, &zone, style()).expect("an axis");
         assert_eq!(five.t0, 1_794_571_200_000);
         assert_eq!(
@@ -522,13 +514,11 @@ mod tests {
                 (0.7, "Tue".to_owned()),
             ]
         );
-        // a week kept back: the whole seven days, still one tick a day
         let week = quota_axis(Some(NOW - 20 * D), NOW, &zone, style()).expect("an axis");
         assert_eq!(week.t0, 1_794_398_400_000);
         let week = plain(week);
         assert_eq!(week.len(), 6);
         assert_eq!(week[0], (0.071_428_571_428_571_42, "Thu".to_owned()));
-        // no history at all: the last day, three-hour ticks, and the day's name at midnight
         let day = quota_axis(None, NOW, &zone, style()).expect("an axis");
         assert_eq!(day.t0, 1_794_916_800_000);
         assert_eq!(
@@ -546,8 +536,6 @@ mod tests {
 
     #[test]
     fn a_history_that_starts_now_is_an_empty_axis_not_a_refusal() {
-        // An empty store's history starts at the read's own instant, which the page's minute clock may already be
-        // behind: the axis then has no span, and `quotaAxis` answers no ticks instead of refusing the block.
         let zone = intl::Zone::proven(NOW - 60 * D, NOW + 60 * D, &[[NOW - 60 * D, 0]])
             .expect("a UTC window");
         let axis = quota_axis(Some(NOW), NOW, &zone, style()).expect("an axis");
@@ -560,7 +548,6 @@ mod tests {
 
     #[test]
     fn an_instant_the_zone_cannot_date_declines_the_axis() {
-        // a window that ends before the axis it is asked for
         let short =
             intl::Zone::proven(NOW - 8 * D, NOW - 2 * D, &[[NOW - 8 * D, 0]]).expect("a window");
         assert_eq!(quota_axis(Some(NOW - 5 * D), NOW, &short, style()), None);

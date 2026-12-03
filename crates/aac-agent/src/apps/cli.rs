@@ -70,8 +70,6 @@ pub(super) async fn detect(host: &Host, probe: &impl Probe, name: &str) -> Optio
                 Install::new("unsupported", None)
             });
         }
-        // CreateProcess cannot run PowerShell scripts directly. Never route a
-        // stray batch or PowerShell file through a shell.
         if matches!(extension(path).as_str(), "bat" | "ps1") {
             return Some(Install::new("native", None));
         }

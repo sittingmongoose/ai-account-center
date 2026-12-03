@@ -36,10 +36,6 @@ pub(crate) fn child_env() -> Vec<(String, String)> {
         "SystemRoot",
         "ComSpec",
         "PATHEXT",
-        // Win32-OpenSSH opens its system config directory before it reads any option: measured on
-        // Windows 11 with OpenSSH_for_Windows_10.0p2, `ssh -G -F none -o … -- localhost` exits 255
-        // with empty stderr when `ProgramData` is absent, so every probe against a remote computer
-        // from a Windows host would be refused.
         "ProgramData",
     ];
     let mut env: Vec<(String, String)> = std::env::vars()

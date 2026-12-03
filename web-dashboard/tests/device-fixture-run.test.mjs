@@ -1,7 +1,3 @@
-// The device fixture's Update apps run endpoint (TOOL-ISSUES device fixture row:
-// pressing the header Update apps button showed "API endpoint was not found").
-// fakeServer answers POST /api/app-updates/start with a running job, refuses a
-// second start with 409, and answers cancel. Fixture data only, no browser.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fakeServer, runJob } from './browser/accounts-fixture.mjs';

@@ -1,5 +1,3 @@
-// Standalone metadata and painted status surfaces. Chromium does not implement iOS installation geometry;
-// safe= supplies the measured inset, while t.pixels reads the actual GPU screenshot behind white OS glyphs.
 const poses = [
   {
     name: 'Duo portrait',
@@ -145,8 +143,6 @@ for (const p of poses)
         `${y} >= ${p.top}`
       );
       if (p.chrome === 'phone') {
-        // leptos-fix1-L1: the frame takes the top inset once (top bar padding; the status strip is a max, not a sum).
-        // A doubled header on an iPhone is iOS keeping its launch geometry (FIX.md, 2026-11-14-leptos-inset), not this.
         const strip = await t.page.evaluate(
           () => parseFloat(getComputedStyle(document.body, '::before').height) || 0
         );
@@ -206,8 +202,6 @@ for (const theme of ['light', 'dark']) {
       if (document.documentElement) set();
       else document.addEventListener('DOMContentLoaded', set, { once: true });
     });
-    // The start page is the frame's page: it reads its measured inset from safe=, as on the other poses; the offline
-    // cover is the service worker's own page, which paints from the strip's --safe-top above.
     for (const page of ['start-cover', 'offline-cover']) {
       await t.goto('/__fixture/' + page + (page === 'start-cover' ? `?safe=${p.safe}` : ''));
       await t.equal(
@@ -241,7 +235,6 @@ tests['standalone status: embedded content does not paint a second status surfac
   await t.check('both status surfaces are absent inside the shell iframe', hidden);
 };
 
-// A failed WASM start must not leave its only message behind the newly overlaid system strip.
 tests['standalone status: bootstrap failure keeps its message below the strip'] = async (t) => {
   const p = poses.find((p) => p.name === 'iPhone 17 Pro');
   await context(t, p, 'light');
@@ -272,6 +265,5 @@ tests['standalone status: bootstrap failure keeps its message below the strip'] 
   });
   await t.check('bootstrap error text clears the status strip', y >= 62, `${y} >= 62`);
   await darkPixels(t, p, 'bootstrap failure');
-  // The rejected runtime is this test's own fixture: only its message may reach the console.
   await t.noConsoleErrors('only the injected runtime failure reached the console', { allow: [/fixture start failure/] });
 };

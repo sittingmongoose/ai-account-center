@@ -15,7 +15,6 @@ fn the_rust_ingest_builds_the_ts_record_request_for_every_pass() {
         serde_json::from_slice(&std::fs::read(file).expect("vectors")).expect("json");
     let passes = vectors["passes"].as_array().expect("passes");
     assert!(passes.len() >= 3);
-    // One owner across the passes, as the service keeps its remembered safe paths.
     let mut safe_paths = SafePaths::new();
     let mut refusals = 0;
     for pass in passes {
@@ -38,8 +37,6 @@ fn the_rust_ingest_builds_the_ts_record_request_for_every_pass() {
         );
         refusals += request.record["refused"].as_array().map_or(0, Vec::len);
     }
-    // Not vacuous: the fixture's refusals (cap, secret text, secret name, torn JSON) are compared.
     assert!(refusals >= 6, "{refusals} refusals compared");
-    // No secret-shaped path is remembered for display.
     assert!(safe_paths.values().all(|p| !p.contains("sk-ant-")));
 }

@@ -2,7 +2,6 @@ import SwiftUI
 import AppKit
 import CCSBarCore
 
-/// The sign-in screen's states, numbered as the concept numbers them (trays/, TSIGN-C revision for local HTTP).
 enum SignInState: String, CaseIterable, Identifiable {
   case firstRun = "first-run", password, setupCode = "setup-code", pairing, notLocal = "not-local"
   case pairingOff = "pairing-off", wrongPassword = "wrong-password", rateLimited = "rate-limited"
@@ -13,8 +12,6 @@ enum SignInState: String, CaseIterable, Identifiable {
 
 enum SignInField: String, Hashable { case addr, user, pass, confirm, code }
 
-/// pair: a password pairs this tray; setup: a fresh dashboard's sign-in is created first; secure: the stored version 1
-/// password is traded for a key by itself (state 9).
 enum SignInFlow: Equatable { case pair, setup, secure }
 
 struct SignInMessage: Equatable {
@@ -24,11 +21,8 @@ struct SignInMessage: Equatable {
   var info = false
 }
 
-/// The sign-in screen's state and its real flows. Every network step goes through the tray's `ConnectionSession`
-/// (check, pair, setup, migrate); nothing here invents an answer. A newer run makes an older one's late answer stale.
 @MainActor
 final class SignInModel: ObservableObject {
-  /// The screen is showing in place of the account list.
   @Published private(set) var active = false
   @Published private(set) var state: SignInState = .firstRun
   @Published var address = ""
@@ -47,35 +41,25 @@ final class SignInModel: ObservableObject {
   @Published private(set) var disconnectedCredential: String?
   @Published private(set) var disconnectTold = true
   @Published private(set) var note: SignedOutNote?
-  /// The dashboard that answered (the password step's "at" line).
   @Published private(set) var verified: URL?
-  /// The address a refusal was about.
   @Published private(set) var tried: URL?
-  /// State 4 from the dashboard's side: the address it saw this Mac at.
   @Published private(set) var seenAs: String?
   @Published private(set) var codeRequired = true
   @Published private(set) var message: SignInMessage?
   @Published private(set) var badField: SignInField?
-  /// Bumped for the error shake; the view runs one shake per bump.
   @Published private(set) var shake = 0
-  /// The field to focus after a state change.
   @Published var focus: SignInField?
-  /// Bumped when a screen mounts, so the entrance replays.
   @Published private(set) var entrance = 0
-  /// When the last usage sample was read, for "Usage stopped updating at ...".
   var lastSyncedAt: Date?
 
   weak var owner: AccountsViewModel?
   private var run = 0
-  /// The preview renderer and the checks hold a state still; the live tray never sets this.
   var holdsState = false
-  /// Step timing: the four steps tick through as in the concept. Checks shorten them.
   var stepInterval: TimeInterval = 0.44
   var successHold: TimeInterval = 1.0
 
   init() {}
 
-  // MARK: Derived
 
   var deviceKind: String { "Mac tray" }
   var deviceHost: String { owner?.deviceName ?? DashboardProbe.deviceName() }
@@ -92,14 +76,12 @@ final class SignInModel: ObservableObject {
     return url.port.map { "\(shown):\($0)" } ?? shown
   }
 
-  /// The local address this tray last paired with, for state 4's "Use this".
   var lastLocalAddress: URL? {
     guard let saved = owner?.connection?.baseURL, let host = saved.host, saved.scheme == "http" else { return nil }
     if case .local = LocalNetwork.verdict(host: host, resolver: { _ in [] }) { return saved }
     return nil
   }
 
-  /// The header's status text while the screen shows.
   var statusText: String {
     if repair { return "Re-pairing · the current key still works" }
     switch state {
@@ -120,7 +102,6 @@ final class SignInModel: ObservableObject {
     }
   }
 
-  /// The menu-bar help tag while signed out: the logo shows with no percentage.
   var menuBarHelp: String {
     switch state {
     case .signedOut, .signedOutAll, .expired: return "Signed out"
@@ -130,7 +111,6 @@ final class SignInModel: ObservableObject {
 
   var fieldsDisabled: Bool { busy || state == .pairing || state == .securing || state == .success || state == .rateLimited }
 
-  // MARK: Entry points
 
   private func begin(_ next: SignInState, keepFields: Bool = false) {
     run += 1
@@ -146,7 +126,6 @@ final class SignInModel: ObservableObject {
     focus = Self.focusField(next, username: username)
   }
 
-  /// First run: no saved connection.
   func showFirstRun(address prefill: String = "") {
     repair = false
     note = nil
@@ -157,7 +136,6 @@ final class SignInModel: ObservableObject {
     begin(.firstRun)
   }
 
-  /// Disconnect landed: the first-run screen with "Disconnected at ..." and the last address filled in.
   func showDisconnected(at date: Date, told: Bool, address prefill: String, credentialKind: String? = nil) {
     showFirstRun(address: prefill)
     disconnectedAt = date
@@ -165,7 +143,6 @@ final class SignInModel: ObservableObject {
     disconnectedCredential = credentialKind
   }
 
-  /// Section 9: a 401 device code. The username stays; the password field waits.
   func showSignedOut(_ signedOut: SignedOutNote, connection: BarConnection) {
     repair = false
     disconnectedAt = nil
@@ -182,8 +159,6 @@ final class SignInModel: ObservableObject {
     begin(next)
   }
 
-  /// Settings › Re-pair: the password step with Cancel. The new key is issued under a new install id, so the current
-  /// key keeps working until the new one is confirmed and saved; only then is the old key revoked.
   func beginRepair(connection: BarConnection) {
     repair = true
     note = nil
@@ -194,8 +169,6 @@ final class SignInModel: ObservableObject {
     begin(.password)
   }
 
-  /// Settings › Change address: the address step with the saved address filled in, so the tray can pair at a dashboard
-  /// that moved. The current key keeps working until a new address answers and pairs, and Cancel changes nothing.
   func beginChangeAddress(connection: BarConnection) {
     repair = true
     note = nil
@@ -206,7 +179,6 @@ final class SignInModel: ObservableObject {
     begin(.firstRun)
   }
 
-  /// The stored password failed when pairing by itself: the pairing screen with the username filled in.
   func showPasswordNeeded(connection: BarConnection, triesLeft: Int?) {
     repair = false
     note = nil
@@ -219,7 +191,6 @@ final class SignInModel: ObservableObject {
     badField = .pass
   }
 
-  /// State 9, by itself on launch: trade the stored version 1 password for a key.
   func startSecuring() {
     guard let owner else { return }
     repair = false
@@ -237,7 +208,6 @@ final class SignInModel: ObservableObject {
         owner.didPair(flash: "Secured · this tray now signs in with a device key")
         finish(token, handOff: true)
       case .keptPassword, .rateLimited:
-        // Today's password login keeps working; pairing is tried again later.
         busy = false
         active = false
         owner.didKeepPassword()
@@ -247,7 +217,6 @@ final class SignInModel: ObservableObject {
     }
   }
 
-  /// The screen leaves without a hand-off (a connection appeared from elsewhere).
   func dismiss() {
     run += 1
     busy = false
@@ -255,7 +224,6 @@ final class SignInModel: ObservableObject {
     active = false
   }
 
-  /// Cancel: a running check or pair is stopped in the session too, so nothing is saved and an issued key is revoked.
   func cancel() {
     run += 1
     busy = false
@@ -266,8 +234,6 @@ final class SignInModel: ObservableObject {
     owner?.cancelRepair()
   }
 
-  /// Escape while a check or a pair runs: the run is dropped and the session stops it, so nothing is saved and a key
-  /// the dashboard already issued is revoked rather than kept.
   func cancelRunning() -> Bool {
     guard busy, state != .securing, state != .pairing, state != .success else { return false }
     run += 1
@@ -276,7 +242,6 @@ final class SignInModel: ObservableObject {
     return true
   }
 
-  // MARK: Actions
 
   func submit() {
     guard !busy else { return }
@@ -317,7 +282,6 @@ final class SignInModel: ObservableObject {
     focus = field
   }
 
-  /// The same refusal twice in a row shakes, so Try again always answers.
   private func go(_ next: SignInState) {
     let again = next == state && next != .password
     run += 1
@@ -498,7 +462,6 @@ final class SignInModel: ObservableObject {
     }
   }
 
-  /// The four steps tick through, then success holds briefly before the hand-off.
   private func tick(_ token: Int) async {
     for index in 0..<4 {
       try? await Task.sleep(nanoseconds: UInt64(stepInterval * 1_000_000_000))
@@ -521,7 +484,6 @@ final class SignInModel: ObservableObject {
     withAnimation(.easeInOut(duration: 0.52)) { active = false }
   }
 
-  /// The rate limit ran out: back to the password step.
   func limitEnded() {
     guard state == .rateLimited else { return }
     triesLeft = nil
@@ -529,9 +491,7 @@ final class SignInModel: ObservableObject {
     go(.password)
   }
 
-  // MARK: Previews and checks
 
-  /// Holds one state with example-free values from the given connection (renders and the self-test).
   func preview(_ next: SignInState, verified url: URL?, username user: String = "", note signedOut: SignedOutNote? = nil) {
     holdsState = true
     verified = url

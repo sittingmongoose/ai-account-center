@@ -9,8 +9,6 @@ const scripts: Record<string, string> = JSON.parse(
 
 describe('package scripts', () => {
   test('the store and status checks call cargo inside their crate', () => {
-    // rustup reads rust-toolchain.toml from the working folder, not from --manifest-path, so each
-    // command starts with a cd into the crate instead of going through a wrapper script.
     for (const [name, crate] of [
       ['store', 'aac-store'],
       ['status', 'aac-status'],

@@ -1,22 +1,3 @@
-//! The Accounts & Settings controller in Rust (`public/accounts-controller.mjs`): the state behind every sign-in and
-//! sign-out control — the registry, "Show on dashboard" and "Show in tray", the inline flows and the sign-in jobs that
-//! poll, the lines under rows, the trash, remove and restore approvals, the typed confirmations, the password change,
-//! the paired trays, the trusted local network, the Settings saves and the usage log sources.
-//!
-//! The page's JavaScript controller awaited `call()` and its other dependencies. This one does not await: it returns
-//! **effects** — a request to send, a toast, a redraw, a timer — and the frame runs them and hands the answers back
-//! (`answer`, `timer`, `copied`, `networked`). That keeps one owner of the state (this module), makes every decision
-//! testable off the browser (the tests drive a fake server through the same effects), and leaves the frame with the
-//! browser's own work: fetch, toasts, storage, timers, the clipboard.
-//!
-//! The state is JSON in exactly the shape the view reads (`view::Ctx`: `registry`, `flows`, `lines`, `busyAct`,
-//! `visPending`, `signin`, `prefs`), so the view is untouched by the move and a flow or a line is one object here.
-//!
-//! One concern at a time, as the wave's rule asks: `flows.rs` (the inline flows and job polling), `guarded.rs` (remove,
-//! restore, the trash and the typed confirmations), `settings.rs` (the Dashboard sign-in block, the Settings saves, the
-//! password and the devices). Every approval the page asked for is still asked for here, and every request still goes
-//! through `routes.rs` — the server's own guards are unchanged.
-
 mod flows;
 mod guarded;
 mod settings;
@@ -27,29 +8,21 @@ use super::routes::{self, Request};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 
-/// A sign-in job is read again this often while it runs (the page's `JOB_POLL_MS`).
 pub const JOB_POLL_MS: u32 = 2_000;
-/// The Antigravity terminal watch: read the inventory this often (the page's `TERMINAL_POLL_MS`).
 pub const TERMINAL_POLL_MS: u32 = 5_000;
-/// …and give up after this long; the CLI itself times out at 15 minutes (`TERMINAL_WATCH_MS`).
 pub const TERMINAL_WATCH_MS: f64 = 15.0 * 60_000.0;
-/// The old browser-local "Show on dashboard" list, moved to the server once (`LEGACY_HIDDEN_KEY`).
 pub const LEGACY_HIDDEN_KEY: &str = "aac-hidden-providers";
 
-/// The providers the page lists, in its order (`view::PROVIDERS`).
 pub fn providers() -> impl Iterator<Item = &'static str> {
     super::view::PROVIDERS.iter().map(|(id, _, _)| *id)
 }
 
-/// A provider is one the page knows.
 pub fn is_provider(id: &str) -> bool {
     providers().any(|provider| provider == id)
 }
 
-/// The providers whose own key the page can store or replace.
 pub const KEY_PROVIDERS: &[&str] = &["kimi-code", "zai", "opencode-go", "mistral"];
 
-/// The provider surfaces that take a pasted web session.
 pub fn web_session_surface(provider: &str) -> Option<&'static str> {
     match provider {
         "qwen" => Some("qwen"),
@@ -59,7 +32,6 @@ pub fn web_session_surface(provider: &str) -> Option<&'static str> {
     }
 }
 
-/// The provider's name, as the controller says it: the registry's label, else "This provider".
 pub fn provider_word(provider: &str) -> String {
     super::view::PROVIDERS
         .iter()
@@ -68,7 +40,6 @@ pub fn provider_word(provider: &str) -> String {
         .unwrap_or_else(|| "This provider".into())
 }
 
-/// The refusal codes that open a line under the row instead of a toast (`REFUSALS`).
 pub const REFUSAL_CODES: &[&str] = &[
     "account_active",
     "account_default",
@@ -80,13 +51,10 @@ pub const REFUSAL_CODES: &[&str] = &[
     "app_state_unknown",
 ];
 
-/// A refusal the page shows under the row rather than as a toast.
 pub fn is_refusal(code: &str) -> bool {
     REFUSAL_CODES.contains(&code)
 }
 
-/// The actions that send a change; the local ones (open or close a flow, copy the code, type, cancel) are not among
-/// them (`MUTATING_ACTIONS`, 33 kinds).
 pub const MUTATING_ACTIONS: &[&str] = &[
     "accounts-show",
     "accounts-tray",
@@ -123,13 +91,10 @@ pub const MUTATING_ACTIONS: &[&str] = &[
     "logsource-remove",
 ];
 
-/// Whether an action sends a change.
 pub fn is_mutating(action: &str) -> bool {
     MUTATING_ACTIONS.contains(&action)
 }
 
-/// Every action kind `handle` answers, in the page's own order (`frame-seam.test.mjs`'s last test, in Rust): each is
-/// a page action, so no row control the view draws is dropped by the frame's allowlist.
 pub const HANDLED_ACTIONS: &[&str] = &[
     "accounts-show",
     "accounts-tray",
@@ -180,12 +145,10 @@ pub const HANDLED_ACTIONS: &[&str] = &[
     "devices-revoke-all",
 ];
 
-/// Whether `handle` answers this kind.
 pub fn handles(action: &str) -> bool {
     HANDLED_ACTIONS.contains(&action)
 }
 
-/// What a job state ends a sign-in (`jobFinished`).
 pub fn job_finished(job: &Value) -> bool {
     matches!(
         text(job, "state"),
@@ -193,7 +156,6 @@ pub fn job_finished(job: &Value) -> bool {
     )
 }
 
-/// The only fallback command the page shows for an Antigravity sign-in (`terminalCommand`).
 pub fn terminal_command(payload: &Value) -> String {
     let Some(fallback) = payload
         .get("fallback")
@@ -223,12 +185,10 @@ pub fn terminal_command(payload: &Value) -> String {
     }
 }
 
-/// `1 tray`, `2 trays`.
 pub fn plural(n: i64, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// `Mac tray and Windows tray`, `a, b and c`.
 pub fn names(list: &[String]) -> String {
     match list {
         [] => String::new(),
@@ -241,7 +201,6 @@ pub fn names(list: &[String]) -> String {
     }
 }
 
-/// `passwordChangedToast`: "Password changed. Mac tray and Windows tray stay signed in."
 pub fn password_changed_toast(result: &Value, devices: &[Value]) -> (String, String) {
     let unavailable = result
         .get("pairedDevices")
@@ -306,7 +265,6 @@ pub fn password_changed_toast(result: &Value, devices: &[Value]) -> (String, Str
     (title, body)
 }
 
-/// `revokeAllToast`: "Signed out all devices".
 pub fn revoke_all_toast(result: &Value) -> (String, String) {
     let trays = result
         .get("revokedDevices")
@@ -349,45 +307,43 @@ pub fn revoke_all_toast(result: &Value) -> (String, String) {
     )
 }
 
-/// One thing the frame does for the controller. Everything the browser owns — the network, the clipboard, the timers,
-/// the storage, the toasts — is an effect, so the controller never touches them itself.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
-    /// Send one request; the frame answers with `answer`.
-    Call { id: u32, request: Request },
+    Call {
+        id: u32,
+        request: Request,
+    },
     Toast {
         kind: &'static str,
         title: String,
         body: String,
         ms: u32,
     },
-    /// The state changed: draw Accounts & Settings again.
     Changed,
-    /// Replace the frame's dashboard response (a visibility save's own lists, a renamed row).
     SetData(Value),
-    /// The change-password strength hint, one keystroke.
     Strength(Value),
-    /// Copy a code or a command; the frame answers with `copied`.
-    Copy { text: String, code: bool },
-    /// Open the verification page.
+    Copy {
+        text: String,
+        code: bool,
+    },
     Open(String),
-    /// Re-read the dashboard, then the registry (`reload`).
     Reload,
-    /// Read a sign-in job again after this many milliseconds.
-    Schedule { provider: String, ms: u32 },
-    /// Stop the provider's timer.
-    Cancel { provider: String },
-    /// The local network trust was saved: the frame's copy of `GET /api/auth/check` follows it.
+    Schedule {
+        provider: String,
+        ms: u32,
+    },
+    Cancel {
+        provider: String,
+    },
     NetworkChanged(Value),
-    /// Drop the old browser-local "Show on dashboard" list.
     StorageRemove,
-    /// The display time zone a saved preference names (`setDisplayTimeZone`).
     SetZone(String),
-    /// One of the page's own waits (`schedule`): the frame calls `later` with this kind after `ms`.
-    Later { kind: &'static str, ms: u32 },
+    Later {
+        kind: &'static str,
+        ms: u32,
+    },
 }
 
-/// The page's state every card reads, in the shape `view::Ctx` parses.
 #[derive(Clone, Debug)]
 pub struct State {
     pub registry: Value,
@@ -399,17 +355,14 @@ pub struct State {
     pub prefs: Value,
 }
 
-/// An empty password form (`blankPassword`).
 pub fn blank_password() -> Value {
     json!({ "open": false, "busy": false, "done": false, "field": "", "error": "", "nonce": 0, "strength": Value::Null })
 }
 
-/// The sign-in block before its first read.
 pub fn blank_signin() -> Value {
     json!({ "session": Value::Null, "devices": Value::Null, "devicesError": false, "network": Value::Null, "pw": blank_password(), "busy": "" })
 }
 
-/// The Settings block before its first read.
 pub fn blank_prefs() -> Value {
     json!({ "data": Value::Null, "busy": "", "cleanupBusy": false, "cleanupNote": "", "logSourcesError": "", "logSourcesNonce": 0 })
 }
@@ -428,19 +381,15 @@ impl Default for State {
     }
 }
 
-/// One visibility save waiting its turn: its key (`show:<p>`, `tray:<p>`, `acct-show:<id>`, `acct-tray:<id>`), and
-/// what it saves.
 #[derive(Clone, Debug)]
 enum VisJob {
     Show(String, bool),
     Tray(String, bool),
     AccountShow(String, bool),
     AccountTray(String, bool),
-    /// The one-time move of the old local list; `keys` is the key it waits under (none: it takes the chain only).
     Migrate(Vec<String>),
 }
 
-/// A request whose answer is still to come: what to do with it.
 #[derive(Clone, Debug)]
 enum Pending {
     Registry,
@@ -535,7 +484,6 @@ enum Pending {
     PurgeAsk {
         trash: String,
     },
-    /// One typed confirmation's commit: the purge flow, or a default Claude profile's removal.
     Purge {
         provider: String,
         serial: i64,
@@ -566,39 +514,28 @@ enum Pending {
     RevokeAll,
 }
 
-/// What follows a successful preference save (`savePrefs(next, note)`'s callers).
 #[derive(Clone, Debug)]
 enum AfterSave {
-    /// The usage log sources: bump the form's nonce so it starts empty.
     LogSourceAdded,
 }
 
-/// The controller: one owner of the page's state.
 pub struct Controller {
     pub state: State,
-    /// The dashboard response, as last received (the frame pushes it after every read).
     dash: Value,
-    /// The two browser calls the words need (`Date.parse` and `Intl`), and `now`; injected, so host tests run.
     clock: super::view::Clock,
     serial: i64,
-    /// Sign-in jobs the page closed: a registry read never opens them again.
     dismissed: HashSet<String>,
-    /// Flows cancelled while their Add was in flight.
     cancelled: HashSet<i64>,
-    /// Pasted cookies held in memory while a workspace or team is chosen, never in the state.
     secrets: HashMap<String, String>,
     migrated: bool,
-    /// Visibility saves, one at a time, each reading the lists the one before it saved.
     vis: VecDeque<VisJob>,
     vis_busy: bool,
     pending: HashMap<u32, Pending>,
     next_id: u32,
-    /// What the last `Copy` copied: the code (true) or the terminal command (false).
     copied_code: bool,
 }
 
 impl Controller {
-    /// A controller with an empty state and the page's own clock.
     pub fn new(clock: super::view::Clock) -> Self {
         Controller {
             state: State::default(),
@@ -617,13 +554,10 @@ impl Controller {
         }
     }
 
-    /// The dashboard response as last received.
     pub fn dashboard(&self) -> &Value {
         &self.dash
     }
 
-    // ------------------------------------------------------------------ the frame's entries
-    /// One command from the frame: `name`, its argument, and the page's clock.
     pub fn command(&mut self, name: &str, arg: &Value) -> Vec<Effect> {
         if let Some(now) = arg.get("now").and_then(Value::as_f64) {
             self.clock.now = now;
@@ -696,7 +630,6 @@ impl Controller {
         }
     }
 
-    /// The answer to a request, by its id.
     fn answer(&mut self, id: u32, result: Result<(u16, Value), ErrAnswer>) -> Vec<Effect> {
         let Some(pending) = self.pending.remove(&id) else {
             return Vec::new();
@@ -775,7 +708,6 @@ impl Controller {
         }
     }
 
-    /// One request out; its id is what `answer` matches.
     fn call(&mut self, request: Request, pending: Pending) -> Effect {
         self.next_id += 1;
         let id = self.next_id;
@@ -783,7 +715,6 @@ impl Controller {
         Effect::Call { id, request }
     }
 
-    /// The refusal words for a failure, and the toast that says them (`fail`).
     fn fail(
         &self,
         error: &ErrAnswer,
@@ -802,12 +733,10 @@ impl Controller {
         )
     }
 
-    /// The refusal words alone, for a line under a row.
     fn words(&self, error: &ErrAnswer, ctx: RefusalCtx<'_>) -> refusals::Refusal {
         error.words(ctx)
     }
 
-    // ------------------------------------------------------------------ reads
     fn load_registry(&mut self) -> Vec<Effect> {
         let call = self.call(routes::registry(), Pending::Registry);
         vec![call]
@@ -817,7 +746,6 @@ impl Controller {
         match result {
             Ok((_, payload)) => self.state.registry = payload,
             Err(error) => {
-                // an older server has no registry: the page then draws only what the dashboard response says
                 if error.status != 404 {
                     let kept = std::mem::replace(&mut self.state.registry, Value::Null);
                     self.state.registry = kept;
@@ -847,12 +775,10 @@ impl Controller {
         )]
     }
 
-    /// After a saved change: the dashboard response, then the registry (`reload`).
     fn reload(&self) -> Vec<Effect> {
         vec![Effect::Reload]
     }
 
-    /// The whole page's reads (`loadAll`).
     pub fn reset(&mut self) -> Vec<Effect> {
         let providers: Vec<String> = self.state.flows.keys().cloned().collect();
         let mut fx: Vec<Effect> = providers
@@ -876,8 +802,6 @@ impl Controller {
         fx
     }
 
-    // ------------------------------------------------------------------ the dashboard's own reads
-    /// `data()?.settings`, as the page sees it.
     fn settings(&self) -> Value {
         self.dash
             .get("settings")
@@ -948,7 +872,6 @@ impl Controller {
         "this account".into()
     }
 
-    /// The accounts a provider already has (the dashboard's rows, then the registry's), by profile or label.
     fn taken_profiles(&self, provider: &str) -> Vec<String> {
         let mut taken: Vec<String> = self
             .accounts_of(provider)
@@ -999,7 +922,6 @@ impl Controller {
         taken
     }
 
-    // ------------------------------------------------------------------ "Show on dashboard" and "Show in tray"
     fn lists(&self) -> (Vec<String>, Vec<String>) {
         let settings = self.settings();
         (
@@ -1008,7 +930,6 @@ impl Controller {
         )
     }
 
-    /// Patch the dashboard the pages draw with a save's own lists (`applyVisibility`).
     fn apply_visibility(&mut self, saved: &Value) -> Vec<Effect> {
         if self.dash.is_null() || !saved.is_object() {
             return Vec::new();
@@ -1069,7 +990,6 @@ impl Controller {
         vec![Effect::SetData(current)]
     }
 
-    /// The pending key a save waits under (none for the one-time migration).
     fn vis_key(job: &VisJob) -> Option<String> {
         match job {
             VisJob::Show(provider, _) => Some(format!("show:{provider}")),
@@ -1080,7 +1000,6 @@ impl Controller {
         }
     }
 
-    /// Queue one toggle's save; its key stays in `visPending` until the save is done (`queueVisibility`).
     fn queue_visibility(&mut self, job: VisJob) -> Vec<Effect> {
         if let Some(key) = Self::vis_key(&job) {
             self.state.vis_pending.push(key);
@@ -1091,7 +1010,6 @@ impl Controller {
         fx
     }
 
-    /// Start the next save when none runs (`serialVisibility` + `queueVisibility`).
     fn pump_visibility(&mut self) -> Vec<Effect> {
         if self.vis_busy {
             return Vec::new();
@@ -1106,7 +1024,6 @@ impl Controller {
         }
     }
 
-    /// The one request a save sends, or nothing when the server has no list for it (`bounds` in the page).
     fn visibility_request(&self, job: &VisJob) -> Option<Request> {
         let tray_known = |key: &str| self.settings().get(key).map(Value::is_array) == Some(true);
         match job {
@@ -1173,7 +1090,6 @@ impl Controller {
         }
     }
 
-    /// A save's turn ended: release its key (if it had one) and start the next.
     fn finish_visibility(&mut self, job: VisJob) -> Vec<Effect> {
         if let Some(key) = Self::vis_key(&job)
             && let Some(at) = self.state.vis_pending.iter().position(|k| *k == key)
@@ -1233,7 +1149,6 @@ impl Controller {
             }
             Err(error) => {
                 if let VisJob::Migrate(_) = job {
-                    // nothing was moved: the next open tries again
                     self.migrated = false;
                 } else {
                     let provider = match &job {
@@ -1301,8 +1216,6 @@ impl Controller {
         self.queue_visibility(VisJob::AccountTray(id.to_string(), show))
     }
 
-    /// Once: a "Show on dashboard" choice an older build saved in this browser moves to the server
-    /// (`migrateLocalHidden`). `arg.storage` is `localStorage.getItem(LEGACY_HIDDEN_KEY)`, read by the frame.
     fn migrate_local_hidden(&mut self, arg: &Value) -> Vec<Effect> {
         if self.migrated {
             return Vec::new();
@@ -1332,11 +1245,9 @@ impl Controller {
         self.vis.push_back(VisJob::Migrate(local));
         let mut fx = vec![Effect::Changed];
         fx.extend(self.pump_visibility());
-        // the outcome is `on_visibility`'s; a failure clears `migrated` there.
         fx
     }
 
-    /// The row a save answers with names the account at once (`nameSaved`).
     fn name_saved(&mut self, id: &str, label: &str, owner_email: Option<&str>) -> Vec<Effect> {
         if self.dash.is_null() || label.is_empty() {
             return Vec::new();
@@ -1375,8 +1286,6 @@ impl Controller {
         }
     }
 
-    /// One account's display name: `"<id>\n<new label>"`, or with the field, `"<id>\n<new label>\n<email>"`
-    /// (empty clears it); the id never changes (`renameAccount`).
     fn rename_account(&mut self, value: &str) -> Vec<Effect> {
         let mut parts = value.split('\n');
         let id = parts.next().unwrap_or("").to_string();
@@ -1527,8 +1436,6 @@ impl Controller {
         fx
     }
 
-    // ------------------------------------------------------------------ the action seam
-    /// One action, by kind and value; `true` when it was this controller's (the frame tries its own list next).
     pub fn handle(&mut self, action: &str, value: &str) -> Vec<Effect> {
         let v = value.to_string();
         match action {
@@ -1680,7 +1587,6 @@ impl Controller {
         }
     }
 
-    // ------------------------------------------------------------------ small state helpers
     fn line(&mut self, id: &str, line: Value) {
         self.state.lines.insert(id.to_string(), line);
     }
@@ -1710,7 +1616,6 @@ impl Controller {
     }
 }
 
-/// A failed answer: the status and the object the server refused with, or no answer at all.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ErrAnswer {
     pub status: u16,
@@ -1719,12 +1624,10 @@ pub struct ErrAnswer {
 }
 
 impl ErrAnswer {
-    /// The code the answer carries (`payload.code`).
     pub fn code(&self) -> String {
         text(&self.payload, "code").to_string()
     }
 
-    /// The page's own words for it.
     pub fn words(&self, ctx: RefusalCtx<'_>) -> refusals::Refusal {
         if self.network {
             refusals::error_text(Failure::unreachable(), ctx)
@@ -1734,12 +1637,10 @@ impl ErrAnswer {
     }
 }
 
-/// A JSON string, or `""`.
 pub(crate) fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
-/// A JSON array of strings, or nothing.
 fn strings(value: Option<&Value>) -> Vec<String> {
     value
         .and_then(Value::as_array)
@@ -1753,7 +1654,6 @@ fn strings(value: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// `"a:b:c"` split once at the first `:`: `("a", "b:c")`; no separator: the whole string and `""`.
 fn split2(value: &str, separator: char) -> (String, String) {
     match value.split_once(separator) {
         Some((head, rest)) => (head.to_string(), rest.to_string()),
@@ -1761,8 +1661,6 @@ fn split2(value: &str, separator: char) -> (String, String) {
     }
 }
 
-/// An account id the server accepts in a visibility list (`account-visibility.ts`):
-/// `^(?:[a-z0-9][a-z0-9-]{0,31}(?::[A-Za-z0-9@._+-]{1,128}){1,2}|plan-opencode-go-console-(?:mac|web)-[a-f0-9]{12})$`.
 pub fn account_id_ok(id: &str) -> bool {
     if let Some(rest) = id.strip_prefix("plan-opencode-go-console-") {
         let named = rest
@@ -1808,7 +1706,6 @@ pub fn account_id_ok(id: &str) -> bool {
     (1..=2).contains(&segments)
 }
 
-/// Two words as one line: the title, then the body after a full stop (`errorText`'s two halves).
 pub(crate) fn join_words(title: &str, body: &str) -> String {
     match (title.is_empty(), body.is_empty()) {
         (true, _) => body.to_string(),
@@ -1817,7 +1714,6 @@ pub(crate) fn join_words(title: &str, body: &str) -> String {
     }
 }
 
-/// A JSON field path (`^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*$`).
 pub fn field_path_ok(value: &str) -> bool {
     value.split('.').all(|segment| {
         let bytes = segment.as_bytes();

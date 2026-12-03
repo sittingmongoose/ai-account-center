@@ -166,9 +166,6 @@ impl Files {
                 let path = self.root.join(name);
                 let folder = path.parent().ok_or(StoreError)?;
                 let metadata = std::fs::symlink_metadata(folder).map_err(|_| StoreError)?;
-                // TS may have created CCS_DIR and bar/ under Ubuntu's private-group umask.
-                // The secret leaves still have to be owner-only and the auth/ store has strict
-                // directory permissions.
                 let unsafe_bits = if matches!(name, SECRET | BAR) {
                     0o002
                 } else {
@@ -254,7 +251,6 @@ impl Files {
         };
         let source = std::str::from_utf8(&bytes).map_err(|_| StoreError)?;
         let (value, _) = aac_config::split_active(source).or_else(|error| {
-            // A null document was accepted by the old auth reader as empty.
             if serde_yaml::from_str::<Option<serde::de::IgnoredAny>>(source)
                 .is_ok_and(|value| value.is_none())
             {
@@ -383,7 +379,6 @@ impl Files {
         if !config.enabled || config.configured() || config.managed_by_env {
             return Ok(None);
         }
-        // Exactly 32 allowed characters, so each mask is uniform.
         const ALPHABET: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
         let code: String = random::<8>()?
             .iter()
@@ -686,8 +681,6 @@ impl Sessions {
             .into_iter()
             .map(|record| (record.key.clone(), record))
             .collect();
-        // Dropping a sender wakes only the sockets for a removed record.
-        // Keep their subscriptions until the new session map is durable.
         self.watchers
             .retain(|key, sender| self.records.contains_key(key) && sender.receiver_count() > 0);
         self.last_save = at;
@@ -793,8 +786,6 @@ impl Sessions {
         if session.cookie.secure && connection.transport != Transport::Encrypted {
             return None;
         }
-        // A session minted on loopback keeps no stored `Secure` flag; the refresh it receives
-        // over TLS must still carry one, or the browser would replay it on plain HTTP.
         let secure = session.cookie.secure || connection.transport == Transport::Encrypted;
         let proof = STANDARD_NO_PAD
             .encode(mac(&self.secret, id).ok()?)
@@ -842,7 +833,6 @@ fn insert(
 }
 
 pub(super) fn root_from_env() -> Option<PathBuf> {
-    // This server never discovers the user's real home implicitly.
     let path = std::env::var_os("CCS_DIR")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("CCS_HOME").map(|home| Path::new(&home).join(".ccs")))?;

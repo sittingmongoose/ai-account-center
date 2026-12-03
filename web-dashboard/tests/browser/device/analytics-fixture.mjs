@@ -1,12 +1,5 @@
-// Made-up Analytics data (GET /api/accounts/analytics, schemaVersion 1) for the device checks, the browser kit and
-// the Leptos page's fixtures. Invented accounts and numbers only, shaped like
-// the native server's Analytics view (crates/aac-http). Deterministic for a given `now` (a seeded generator), and every
-// model's cost is its tokens at the page's own rates, so the cost split reconciles.
-//   analyticsFixture({ range: '7d', now: Date.now(), accounts })   accounts: the dashboard accounts to give history
 import { readFileSync } from 'node:fs';
 
-// The rates are the canonical pricing table's (`crates/aac-views/src/pricing/data.json`), the same file the page
-// reads through the runtime seam: a fixture with rates of its own would stop reconciling against the page.
 const STATIC_RATES = Object.fromEntries(
   Object.entries(
     JSON.parse(
@@ -32,7 +25,6 @@ function seeded(seed) {
 	};
 }
 
-// provider, model, tool, share of the day's tokens, cache-read factor
 const MODELS = [
 	['claude', 'claude-opus-4-7', 'claude', 0.30, 9],
 	['claude', 'claude-sonnet-4-6', 'claude', 0.12, 7],
@@ -67,7 +59,6 @@ function add(into, t) {
 }
 const totalsOut = (t) => ({ ...t, costByType: null, costByTypeReconciled: false });
 
-/** Hour-of-day activity: quiet nights, a working-day hump, lighter weekends. */
 function intensity(ms, rand) {
 	const date = new Date(ms);
 	const h = date.getUTCHours();
@@ -77,7 +68,6 @@ function intensity(ms, rand) {
 	return Math.max(0, work * weekend * (0.55 + rand() * 0.9));
 }
 
-/** Hourly rows folded into one row per UTC day and provider, stamped at the day's first hour. */
 function dayRows(rows) {
 	const out = new Map();
 	for (const row of rows) {
@@ -93,8 +83,6 @@ function dayRows(rows) {
 }
 
 export function analyticsFixture({ range = '7d', now = Date.now(), accounts = [], days = null, keptDays = 120, gapAll = false } = {}) {
-	// with the history store: 90D, All (everything kept, 120 days unless `keptDays` says more) and longer custom ranges
-	// a custom range answers the days it asked for (the history store keeps them)
 	const customFrom = range === 'custom' && days?.from ? Date.parse(`${days.from}T00:00:00Z`) : NaN;
 	const to = Math.floor(now / H) * H + H;
 	const monthFrom = Date.parse(new Date(now).toISOString().slice(0, 7) + '-01T00:00:00Z');
@@ -106,7 +94,6 @@ export function analyticsFixture({ range = '7d', now = Date.now(), accounts = []
 	const providerTotals = new Map();
 	const dayModel = new Map();
 	const dayProvider = new Map();
-	// `gapAll`: no computer was read from five to three days ago, so that time holds no rows
 	const unread = (t) => gapAll && t >= now - 5 * D && t < now - 3 * D;
 	for (let t = from; t < to; t += H) {
 		const k = intensity(t, rand);
@@ -146,7 +133,6 @@ export function analyticsFixture({ range = '7d', now = Date.now(), accounts = []
 	}
 	const totals = zero();
 	for (const t of providerTotals.values()) add(totals, t);
-	// past 120 days the store answers in local days (UTC here): one row per day and provider at its first hour
 	const daily = span > 120 * D;
 	const order = ['claude', 'codex', 'antigravity', 'cursor', 'muse', 'kimi-code', 'qwen', 'zai', 'opencode-go', 'other'];
 	const label = { claude: 'Claude', codex: 'Codex', zai: 'Z.ai Coding Plan', qwen: 'Qwen Token Plan', 'kimi-code': 'Kimi Code', muse: 'Muse Code', other: 'Other', cursor: 'Cursor' };
@@ -191,7 +177,6 @@ export function analyticsFixture({ range = '7d', now = Date.now(), accounts = []
 			const resetEvery = minutes * 60_000;
 			const resetAt = Date.parse(window.resetAt) || now + resetEvery / 2;
 			for (let t = from; t <= now; t += Math.max(H, span / 160)) {
-				// the window runs to its reset and starts again from zero after it
 				let next = resetAt;
 				while (next - resetEvery > t) next -= resetEvery;
 				const through = 1 - (next - t) / resetEvery;
@@ -230,7 +215,6 @@ export function analyticsFixture({ range = '7d', now = Date.now(), accounts = []
 			anomalies: { thresholds: { costSpikeMultiplier: 2, highInputTokens: 10_000_000, highIoRatio: 100, highCacheReadTokens: 1_000_000_000 }, items: [], summary: { totalAnomalies: 0, highInputDays: 0, highIoRatioDays: 0, costSpikeDays: 0, highCacheReadDays: 0 } },
 			sources,
 			resolution: daily ? 'day' : 'hour',
-			// the history store: kept since `keptDays` ago; the Mac was not read for two days last week
 			history: {
 				computers: [
 					{ host: 'ubuntu', oldestAt: iso(now - keptDays * D), newestAt: iso(now - H), lastReadAt: iso(now - 90_000), gaps: gapAll ? [[iso(now - 5 * D), iso(now - 3 * D)]] : [] },

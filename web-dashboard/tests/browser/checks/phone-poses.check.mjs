@@ -1,14 +1,3 @@
-// The production phone pass's layout misses (2026-12-02-audit DEVICE-PROD.md) at the real poses: iPhone portrait and
-// landscape, the Duo open upright (669x869) and open on its side (951x669), plus the folded rails.
-//   M3: Scoreboard "By model and effort" two cards across: each model heading spans the row above its own efforts,
-//       and a known pair of efforts shares a line, the second on the right.
-//   M4: the same table in the wide layout fits its card with no clipped word; past the card it scrolls with the
-//       Model and effort column held at the left; no word in it splits across lines ("Recommended").
-//   M5: an open Status thread sheet reaches the screen's bottom; nothing unscrimmed paints over the page or the rail.
-//   Lead items: an empty meter cell says "Not reported" after a good read, "Unavailable" after a failed one (and the
-//   legend says what Not reported means); the rail layouts show the header's freshness in one line, live and with
-//   the real "Account data unavailable" lead, down to the 375 pt iPhone rail, with no rail scrolling.
-// Synthetic data only, answered in the page.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,15 +15,12 @@ const POSE = {
 	duoFoldedTurned: { name: 'duo-folded-turned', w: 678, h: 466, safe: '0,84,34,0', duo: true },
 	duoOpenUpright: { name: 'duo-open-upright', w: 669, h: 869, safe: '0,0,34,0', duo: true },
 	duoOpenLandscape: { name: 'duo-open-landscape', w: 951, h: 669, safe: '0,84,34,0', duo: true },
-	// The shortest rail: a 375 pt iPhone (mini, X, XS) on its side.
 	iphoneShortLandscape: { name: 'iphone-short-landscape', w: 812, h: 375, safe: '0,50,21,50', duo: false },
 	iphoneToolbarLandscape: { name: 'iphone-toolbar-landscape', w: 874, h: 353, safe: '0,62,21,62', duo: false },
 };
 
-/** Model mark images in `sel` that failed to load (a missing asset draws the broken-image placeholder). */
 const brokenMarks = (sel) => [...document.querySelectorAll(`${sel} img`)].filter((i) => i.getClientRects().length && (!i.complete || i.naturalWidth === 0)).map((i) => i.getAttribute('src'));
 
-/** Words in the table's cells that break across lines ("Recommende" / "d"): dense layouts never split a word. */
 const splitWords = () => {
 	const out = [];
 	const box = document.querySelector('.sb-matrix');
@@ -60,7 +46,6 @@ async function poseContext(t, p) {
 	});
 }
 
-// ---------- Scoreboard: a production-shaped board (five jobs, a model with three efforts, long verdict words) ----------
 
 const JOBS = [
 	{ id: 'plan', label: 'Planning wizard' }, { id: 'build', label: 'Build' }, { id: 'fix', label: 'Fix round' },
@@ -69,7 +54,6 @@ const JOBS = [
 const cell = (verdict, word, sub) => ({ verdict, word, sub });
 const NED = (runs) => cell('not-enough-data', 'Not enough data', [`${runs} runs`, 'needs 5']);
 const FEW = (runs) => cell('not-enough-data', `${runs} run${runs === 1 ? '' : 's'}`, ['needs 5']);
-/** One by-model row cloned from the golden fixture's first row, with this key, label, effort and cells. */
 function row(base, key, label, effort, runs, cells, mark) {
 	const [model, runtime] = key.split('|');
 	return {
@@ -98,7 +82,6 @@ function prodBoard(extraJobs = 0, { twin = false } = {}) {
 			tests: cell('recommended', 'Recommended', ['passed blind review 4 of 5']), research: cell('recommended', 'Recommended', ['5 of 10', 'benchmark']),
 		}, null),
 		row(base, 'deepseek/deepseek-v4.1-flash|opencode|high', 'DeepSeek V4.1 Flash', 'high', 69, { research: NED(4) }, null),
-		// The shipped board marks GPT and Codex rows with the codex mark (there is no openai image).
 		row(base, 'openai/gpt-6.1-sol|codex|high', 'Sol 6.1', 'high', 33, { fix: cell('recommended', 'Recommended', ['10 of 14']) }, 'codex'),
 		...(twin ? [{ ...row(base, 'anthropic/claude-opus-5-5|omp|high', 'Opus 5.5', 'high', 4, { fix: FEW(4) }, 'claude'), runtime: 'OMP' }] : []),
 	].map((m) => ({ ...m, cells: fill(m.cells) }));
@@ -137,7 +120,6 @@ async function openBoard(t, p, view) {
 	await t.page.waitForTimeout(250);
 }
 
-/** Every model heading in the two-across (or one-column) list against its own effort cards. */
 const listOrder = () => {
 	const list = document.querySelector('.sb-models');
 	if (!list || getComputedStyle(list).display === 'none') return null;
@@ -159,7 +141,6 @@ const listOrder = () => {
 	return out;
 };
 
-// ---------- Status: the pinned-thread sheet ----------
 
 async function openStatus(t, p, spendByStream = fixture('spend-by-stream.json')) {
 	const design = { ...fixture('status-design-view.json'), spendByStream, generatedAt: new Date().toISOString() };
@@ -171,7 +152,6 @@ async function openStatus(t, p, spendByStream = fixture('spend-by-stream.json'))
 	await t.page.waitForSelector('#cards');
 }
 
-/** What paints at the bottom 80 px of the screen and over the rail's Account button while a sheet is open. */
 const sheetFloor = () => {
 	const host = document.querySelector('.sheet-host');
 	const sheet = host?.querySelector('.sheet');
@@ -196,8 +176,6 @@ const sheetFloor = () => {
 		accountCover = { inHost: !!el?.closest('.sheet-host'), el: name(el), y: Math.round(a.top) };
 	}
 	const body = document.body.getBoundingClientRect();
-	// WebKit clips a fixed overlay to any fixed ancestor's overflow box (Chromium does not), so on iOS a locked page
-	// whose box ends above the screen's bottom cut the sheet, its scrim and the rail there (M5).
 	const clippers = [];
 	for (const start of [host, document.querySelector('.rail')]) {
 		for (let el = start?.parentElement; el && el !== document.documentElement; el = el.parentElement) {
@@ -224,13 +202,11 @@ export const tests = {
 				await t.check(`${p.name}: the grouped list has model headings`, facts.models.length >= 2, JSON.stringify(facts));
 				await t.equal(`${p.name}: no model mark is a broken image`, (await t.page.evaluate(brokenMarks, '.sb-models')).join(' | '), '');
 				if (p.twoAcross) {
-					// Two across: Opus 5.5's low and medium efforts share the first line, medium on the right.
 					const opus = facts.models.find((m) => m.name.startsWith('Opus 5.5'));
 					const [low, medium] = opus?.rows ?? [];
 					await t.equal(`${p.name}: the list has two columns`, facts.columns, 2);
 					await t.check(`${p.name}: Opus 5.5 low and medium share a line, medium on the right`,
 						!!low && !!medium && /^low/i.test(low.effort ?? '') && /^medium/i.test(medium.effort ?? '') && medium.left > low.left + 40
-							// The same line: the cards overlap vertically for most of the shorter one (the selected card sits 4 px in).
 							&& Math.min(low.bottom, medium.bottom) - Math.max(low.top, medium.top) >= 0.8 * Math.min(low.bottom - low.top, medium.bottom - medium.top),
 						JSON.stringify(opus));
 				}
@@ -238,11 +214,8 @@ export const tests = {
 					const where = JSON.stringify(m);
 					await t.check(`${p.name}: ${m.name} heading spans the list from its left edge`, Math.abs(m.left - facts.listLeft) <= 1 && Math.abs(m.right - facts.listRight) <= 1, where);
 					await t.check(`${p.name}: ${m.name} efforts all sit below its heading`, m.rows.length > 0 && m.rows.every((r) => r.top >= m.bottom - 1), where);
-					// (The selected card sits 8 px in.)
 					await t.check(`${p.name}: ${m.name} first effort starts at the left`, Math.abs(m.rows[0].left - facts.listLeft) <= 9, where);
-					// Reading order: each effort is right of the one before on its line, or on a later line.
 					await t.check(`${p.name}: ${m.name} efforts read in order`, m.rows.every((r, i) => i === 0 || r.top > m.rows[i - 1].top + 1 || r.left > m.rows[i - 1].left + 1), where);
-					// The next model's card never shares a line with this model's last effort.
 					const last = m.rows.at(-1);
 					await t.check(`${p.name}: the card after ${m.name} starts a new line`, !m.next || m.next.top >= last.bottom - 1, where);
 				}
@@ -263,7 +236,6 @@ export const tests = {
 			const b = box.getBoundingClientRect();
 			const cells = [...box.querySelectorAll('th, td')].filter((c) => c.getClientRects().length && getComputedStyle(c).display !== 'none');
 			const spill = cells.filter((c) => c.scrollWidth > c.clientWidth + 1).map((c) => c.textContent.trim().slice(0, 40));
-			// Every word's box lies inside the card's visible area.
 			const cut = [];
 			const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
 			for (let n = walker.nextNode(); n; n = walker.nextNode()) {
@@ -277,7 +249,6 @@ export const tests = {
 		await t.check('duo-open-landscape: the table is no wider than its card', fit.scroll <= fit.client + 1, `table ${fit.scroll} in a ${fit.client} card`);
 		await t.check('duo-open-landscape: no cell spills past its column', fit.spill.length === 0, fit.spill.join(' | '));
 		await t.check('duo-open-landscape: no word is cut at the card edge', fit.cut.length === 0, fit.cut.join(' | '));
-		// A part stays on one line unless it is wider than its whole column (then it wraps inside, never clipped).
 		const broken = await t.page.evaluate(() => [...document.querySelectorAll('.sb-matrix .vsub .nw')].filter((n) => {
 			if (!n.getClientRects().length || n.getBoundingClientRect().height < 24) return false;
 			const td = n.closest('td');
@@ -331,7 +302,6 @@ export const tests = {
 			await t.shot('m4-duo-open-landscape-twins', 'Duo open landscape: Opus 5.5 high rows say Claude Code and OMP under "high"; PASS ends inside the card with the same margin as the first column');
 		});
 
-		// Past the card (nine jobs) the table scrolls sideways and keeps each row's name in view.
 		await poseContext(t, p);
 		await openBoard(t, p, prodBoard(4));
 		await t.page.waitForSelector('.sb-matrix table');
@@ -358,7 +328,6 @@ export const tests = {
 		await t.check('nine jobs: the table scrolls sideways', held.wider && held.scrolled > 0, JSON.stringify(held).slice(0, 300));
 		await t.check('nine jobs: every row name stays at the card edge after scrolling', held.names.length > 0 && held.names.every((n) => Math.abs(n.left - held.left) <= 1.5 && n.top), JSON.stringify(held).slice(0, 400));
 		await t.check('nine jobs: the family and model headings stay in view after scrolling', held.heads.length > 0 && held.heads.every((h) => h.left >= held.left - 0.5 && h.left <= held.left + 24), JSON.stringify(held.heads));
-		// Scrolling tables give each job room for its longest verdict, so "Recommended" never splits.
 		await t.equal('nine jobs: no word in the table splits across lines', (await t.page.evaluate(splitWords)).join(' | '), '');
 		await t.page.evaluate(() => document.querySelector('.sb-matrix').scrollIntoView({ block: 'start' }));
 		await t.shot('m4-duo-open-landscape-scrolled', 'M4 nine jobs, scrolled to the end: the Model and effort column stays');
@@ -373,7 +342,6 @@ export const tests = {
 					await t.check(`${p.name}: the wide pane shows the thread (no sheet at this width)`, true);
 					return;
 				}
-				// As on the phone: scrolled down to the last threads, then a tap on one.
 				await t.page.locator('.c2-row').last().scrollIntoViewIfNeeded();
 				await t.page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
 				await t.page.waitForTimeout(200);
@@ -408,14 +376,10 @@ export const tests = {
 					[...r.querySelectorAll('.hcell.empty')].map((c) => ({ row: r.getAttribute('data-row'), text: c.textContent.replace(/\s+/g, ' ').trim(), track: !!c.querySelector('.um-track') }))));
 				const codex = cells.filter((c) => c.row === 'codex:third');
 				await t.check(`${p.name}: the Codex account with no 5-hour window has an empty cell`, codex.length === 1, JSON.stringify(cells));
-				// A healthy row (status ok) whose provider sent no 5-hour window: Not reported.
 				await t.check(`${p.name}: the healthy Codex row's absent 5-hour cell says Not reported`, codex.length === 1 && /Not reported$/.test(codex[0].text), JSON.stringify(codex));
-				// A row whose refresh failed (status error, only a 5-hour reading kept): its missing Weekly is Unavailable.
 				const failed = cells.filter((c) => c.row === 'claude:max-e');
 				await t.check(`${p.name}: the failed-refresh Claude row's missing Weekly cell says Unavailable`, failed.some((c) => /Weekly\s*Unavailable$/.test(c.text)), JSON.stringify(failed));
 				await t.check(`${p.name}: no cell of the failed-refresh row says Not reported`, failed.every((c) => !/Not reported/.test(c.text)), JSON.stringify(failed));
-				// Every cell of the failed row, keyed meters included (fix round 2: the Max row's keyed Fable meter said
-				// "Not reported yet"): the kept 5-hour reading shows its number, and each window without one says Unavailable.
 				const all = await t.page.evaluate(() => [...document.querySelectorAll('.route:not([hidden]) .hrow[data-row="claude:max-e"] .hcell')].map((c) => ({
 					cap: c.querySelector('.hcell-cap')?.textContent.trim() || '', empty: c.classList.contains('empty'),
 					num: c.querySelector('.um-num')?.textContent.trim() || '', na: (c.querySelector('.um-na, .hcell-nr')?.textContent || '').trim(),
@@ -482,9 +446,6 @@ export const tests = {
 		}
 	},
 
-	// DEVICE-PROD M1 on Accounts: tapping an account card's body opens Details through the native details view. Opt in
-	// with --set homeDetails=1: it reads the kit server's own (temporary-home) accounts, unstubbed, like
-	// home-server-view's Home Details check.
 	async 'phone poses: Duo Safari keeps three Home meters aligned'(t) {
 		const p = POSE.duoFoldedSafari;
 		await poseContext(t, p);
@@ -747,9 +708,6 @@ export const tests = {
 	},
 
 	async 'phone poses: the rail shows the header freshness'(t) {
-		// Live: the fixture's reading. Unavailable: the same accounts with an unreadable reading time, which the native
-		// server serves as is and the header reads as its real "Account data unavailable" lead (a missing time the kit's
-		// builder would fill with now); the rail shows it as one word.
 		const states = [
 			{ name: 'live', data: () => homeAccounts(), header: /Updated/ },
 			{ name: 'unavailable', data: () => ({ ...homeAccounts(), updatedAt: 'unknown' }), header: /Account data unavailable/ },
@@ -774,7 +732,6 @@ export const tests = {
 					const controls = [...rail.querySelectorAll('a, button')].filter((c) => c.getClientRects().length);
 					const fb = box(fresh);
 					const words = fresh.innerText.replace(/\s+/g, ' ').trim();
-					// Lines of text: the tops of the words' boxes, a line apart (the dot is not text).
 					const tops = [];
 					const walker = document.createTreeWalker(fresh, NodeFilter.SHOW_TEXT);
 					for (let n = walker.nextNode(); n; n = walker.nextNode()) {

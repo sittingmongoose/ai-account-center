@@ -1,6 +1,3 @@
-// Accounts & Settings in each format and theme, as whole pages: <format>-<theme>.png in `--set out=<folder>`. (Until
-// the classic Slint app was retired, its page was shot at the desktop widths too.) Made-up data only
-// (../accounts-fixture.mjs, `rich`, with an Update apps run).
 import fs from 'node:fs';
 import path from 'node:path';
 import { fakeServer, serve, updateJob } from '../accounts-fixture.mjs';

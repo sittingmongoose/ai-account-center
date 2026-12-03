@@ -1,22 +1,3 @@
-//! G16b: the owner's answer store in Rust, ported whole from `src/web-server/status/answers.ts`
-//! (`StatusAnswers`): the append-only journal `<store>/answers.jsonl` (records, sends, delivery
-//! steps, `void` lines), its fold (`load`), the writer lock and ownership generations
-//! (`writer`, [`crate::writer_lock`]), pending completions and unlanded void lines
-//! (`flushCompletions`), `recordStep`, `submitSet` (replay by client send id, draft ids, the
-//! per-entry checks against the card on disk) and `retryPending`. Share writes, summaries and
-//! rings are G16's [`crate::answer_delivery`]; signing is [`crate::answer_signing`].
-//!
-//! The journal is a multi-process protocol: whichever process holds `answers.lock` (a TypeScript
-//! dashboard or this engine) is the only one that appends, and every other reads it again when
-//! it changes. This engine writes byte-identical lines, so either side reads the other's journal.
-//!
-//! The caller handles request admission. This engine checks notes with the Rust secret filter
-//! that the TypeScript fallback calls through NAPI.
-//!
-//! The TypeScript class is asynchronous and keeps object identity across reloads; this engine is
-//! synchronous (one caller at a time, under the host's lock) and keeps the same state by record
-//! id: a reload keeps this process's own delivery steps (the further-along reading of each) and
-//! its own records the reload does not show yet, exactly as `writer()` reconciles them.
 use crate::answer_delivery::{
     self as delivery, DOORBELL_OFF_DETAIL, Guard, MAX_DELIVERY_ATTEMPTS, NO_MAIL_DETAIL, RingResult,
     SHARE_UNAVAILABLE_DETAIL, SUPERSEDED_DETAIL, SentRecord, ShareOutcome,
@@ -36,9 +17,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-/// The signed answer schema.
 pub const ANSWER_SCHEMA: &str = "agent-reports/answer@1";
-/// The journal's file name in the store folder.
 pub const JOURNAL_FILE: &str = "answers.jsonl";
 
 const MAX_REMEMBERED_SENDS: usize = 200;
@@ -54,18 +33,12 @@ const SHARE_FAILED: &str = "The signed copy could not be written to the share.";
 const SUMMARY_DONE: &str = "Signed send summary written to the share.";
 const SUMMARY_FAILED: &str = "The signed send summary could not be written to the share.";
 
-/// How long each step may take (`DEFAULT_TIMING`).
 #[derive(Clone, Copy, Debug)]
 pub struct Timing {
-    /// One signed file (with the public keys) reaching the share.
     pub share_ms: u64,
-    /// One fresh read of a card.
     pub read_ms: u64,
-    /// One whole send.
     pub send_budget_ms: u64,
-    /// One retry pass.
     pub retry_budget_ms: u64,
-    /// One ring.
     pub ring_ms: u64,
 }
 
@@ -81,69 +54,45 @@ impl Default for Timing {
     }
 }
 
-/// A fresh read of a card (`readCard`).
 pub enum CardRead {
-    /// The card as parsed (the projected doc) and the sha256 of its file bytes.
-    Card {
-        /// The parsed card document.
-        doc: Json,
-        /// The file's sha256, lowercase hex.
-        sha256: String,
-    },
-    /// The share says there is no such card (or it does not pass the reader's rules).
+    Card { doc: Json, sha256: String },
     Absent,
-    /// The share could not say.
     Failed,
-    /// The read outlived its limit (the send's budget is spent).
     TimedOut,
 }
 
-/// Faults a test host injects into journal writes (the TypeScript tests patch `fs` the same way).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault<'a> {
-    /// The single write of a line of this `type` (and delivery `state`, when one) is refused.
     Write(&'a str, Option<&'a str>),
-    /// The write lands, then its fsync fails.
     Fsync(&'a str, Option<&'a str>),
-    /// A `void` line's write is refused.
     Void,
 }
 
-/// What the engine needs from its host: the card reader, the doorbell, the clock and ids.
 pub trait AnswerHost: Send {
-    /// `readCard`, within `limit`.
     fn read_card(&mut self, card_id: &str, limit: Duration) -> CardRead;
-    /// Whether a doorbell was supplied (then `AAC_STATUS_DOORBELL=off` does not apply).
     fn has_doorbell(&self) -> bool {
         false
     }
-    /// One ring (`pmMailDoorbell` by default).
     fn ring(&mut self, to: &str, subject: &str, body: &str, timeout: Duration) -> RingResult {
         let bin = delivery::find_pm_mail(std::env::var_os("PATH").as_deref());
         delivery::pm_mail_ring(&bin, to, subject, body, timeout.min(Duration::from_secs(30)))
     }
-    /// Milliseconds since the epoch (`deps.now`).
     fn now(&mut self) -> f64 {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as f64)
             .unwrap_or(0.0)
     }
-    /// `randomUUID()`.
     fn uuid(&mut self) -> String {
         random_uuid()
     }
-    /// A journal line id: `randomBytes(8)` in hex.
     fn line_id(&mut self) -> String {
         random_hex(8)
     }
-    /// The trusted public key (`readPublicKey`), by default the store's own key file.
     fn trusted_public_key(&mut self, store_dir: &Path) -> Option<String> {
         read_answer_public_key(store_dir)
     }
-    /// A change the page shows (a hint).
     fn on_change(&mut self) {}
-    /// Test faults; never in production.
     fn fault(&mut self, _fault: Fault<'_>) -> bool {
         false
     }
@@ -160,7 +109,6 @@ fn random_hex(n: usize) -> String {
     random_bytes(n).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// `crypto.randomUUID()`: a version 4 UUID, lowercase.
 pub fn random_uuid() -> String {
     let mut b = random_bytes(16);
     b[6] = (b[6] & 0x0f) | 0x40;
@@ -176,7 +124,6 @@ pub fn random_uuid() -> String {
     )
 }
 
-/// `readAnswerPublicKey`: the store key's public SPKI PEM, or None.
 pub fn read_answer_public_key(store_dir: &Path) -> Option<String> {
     use ed25519_dalek::pkcs8::{DecodePrivateKey, EncodePublicKey};
     let pem = fs::read_to_string(store_dir.join("answer-key.pem")).ok()?;
@@ -184,9 +131,6 @@ pub fn read_answer_public_key(store_dir: &Path) -> Option<String> {
     key.verifying_key().to_public_key_pem(pem_rfc7468::LineEnding::LF).ok()
 }
 
-// ---- JSON as JavaScript writes and reads it ------------------------------------------------
-
-/// `JSON.stringify(value)` (compact): Node's string escapes and ECMAScript number text.
 pub fn js_stringify(value: &Json) -> String {
     let mut out = String::new();
     write_js(value, &mut out);
@@ -250,7 +194,6 @@ fn write_js_string(s: &str, out: &mut String) {
     out.push('"');
 }
 
-/// JavaScript truthiness of a JSON value.
 fn truthy(value: Option<&Json>) -> bool {
     match value {
         None | Some(Json::Null) => false,
@@ -265,18 +208,15 @@ fn str_of<'a>(value: &'a Json, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Json::as_str)
 }
 
-/// `Date.parse`, NaN when it does not parse.
 fn date_parse(text: Option<&str>) -> f64 {
     text.and_then(aac_num::ecma::parse_instant)
         .map_or(f64::NAN, |ms| ms as f64)
 }
 
-/// `new Date(ms).toISOString()`.
 fn iso(ms: f64) -> String {
     aac_num::ecma::to_iso_string(ms as i64).unwrap_or_default()
 }
 
-/// `contentHash`: sha256 hex of the canonical JSON.
 pub fn content_hash(value: &Json) -> String {
     Sha256::digest(canonical_json(value).as_bytes())
         .iter()
@@ -284,7 +224,6 @@ pub fn content_hash(value: &Json) -> String {
         .collect()
 }
 
-/// `cardVersion`.
 pub fn card_version(id: &str, seq: &Json, sha256: &str) -> String {
     format!("{id}\n{}\n{sha256}", number_text(seq))
 }
@@ -304,9 +243,6 @@ fn same_number(a: Option<&Json>, b: Option<&Json>) -> bool {
     }
 }
 
-// ---- entries -------------------------------------------------------------------------------
-
-/// The fixed refusal sentences (`REFUSALS`).
 pub fn refusal_text(code: &str) -> &'static str {
     match code {
         "card_changed" => "This card changed or is no longer open. Reload it and answer again.",
@@ -338,7 +274,6 @@ pub fn refusal_text(code: &str) -> &'static str {
     }
 }
 
-/// `refused(cardId, code, kind?)`.
 pub fn refused(card_id: Option<&str>, code: &str, kind: Option<&str>) -> Json {
     let text = refusal_text(code);
     json!({
@@ -353,7 +288,6 @@ fn recorded_result(card_id: Option<&str>) -> Json {
     json!({"cardId": card_id, "outcome": "recorded", "code": null, "error": null})
 }
 
-/// `isCardId`.
 pub fn is_card_id(value: &str) -> bool {
     crate::validate::is_card_id(Some(&Json::from(value)))
 }
@@ -365,28 +299,18 @@ fn named_card_id(raw: &Json) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// One entry of an answer set (`AnswerEntry`).
 #[derive(Clone, Debug)]
 pub struct AnswerEntry {
-    /// The card.
     pub card_id: String,
-    /// Its version.
     pub card_seq: Json,
-    /// Its file's sha256.
     pub card_sha256: String,
-    /// The option keys.
     pub choice: Vec<String>,
-    /// The raw note, when sent.
     pub note: Option<String>,
-    /// `deck` or `recommended`.
     pub via: String,
-    /// An explicit kind.
     pub kind: Option<String>,
-    /// The draft's id.
     pub entry_id: Option<String>,
 }
 
-/// `parseAnswerEntry`: the strict shape, or None.
 pub fn parse_answer_entry(raw: &Json) -> Option<AnswerEntry> {
     let rec = raw.as_object()?;
     const KEYS: [&str; 8] = [
@@ -433,7 +357,6 @@ pub fn parse_answer_entry(raw: &Json) -> Option<AnswerEntry> {
     let mut keys = Vec::with_capacity(choice.len());
     for key in choice {
         let key = key.as_str()?;
-        // `key.length` counts UTF-16 code units.
         let units = key.encode_utf16().count();
         if units == 0 || units > 32 {
             return None;
@@ -470,8 +393,6 @@ fn js_trim_char(c: char) -> bool {
     )
 }
 
-/// `normalizeNote`: trimmed, or None when it is not acceptable. (A lone surrogate cannot reach a
-/// Rust string; the admission refuses it first.)
 pub fn normalize_note(note: Option<&str>) -> Option<String> {
     let Some(note) = note else {
         return Some(String::new());
@@ -489,7 +410,6 @@ pub fn normalize_note(note: Option<&str>) -> Option<String> {
     Some(trimmed.to_owned())
 }
 
-/// `validChoice`.
 pub fn valid_choice(card: &Json, choice: &[Json]) -> bool {
     let keys: Vec<&Json> = card
         .get("options")
@@ -507,7 +427,6 @@ pub fn valid_choice(card: &Json, choice: &[Json]) -> bool {
     truthy(card.get("multiple")) || choice.len() <= 1
 }
 
-/// `entryKind`: the record kind, or the refusal code.
 pub fn entry_kind(card: &Json, entry: &AnswerEntry, note: &str) -> &'static str {
     let card_kind = str_of(card, "kind").unwrap_or("question");
     if card_kind == "sample" {
@@ -558,7 +477,6 @@ pub fn entry_kind(card: &Json, entry: &AnswerEntry, note: &str) -> &'static str 
     }
 }
 
-/// `draftHash`.
 fn draft_hash(entry: &AnswerEntry, note: &str) -> String {
     let kind = entry
         .kind
@@ -578,23 +496,15 @@ fn draft_hash(entry: &AnswerEntry, note: &str) -> String {
     content_hash(&value)
 }
 
-// ---- history -------------------------------------------------------------------------------
-
-/// One delivery step (`StepState`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct StepState {
-    /// `pending`, `done`, `failed` or `skipped`.
     pub state: String,
-    /// When it was recorded.
     pub at: Option<String>,
-    /// Its words.
     pub detail: Option<String>,
-    /// Attempts so far.
     pub attempts: u64,
 }
 
 impl StepState {
-    /// The pending step, as a feed record carries it.
     #[must_use]
     pub fn pending() -> Self {
         Self {
@@ -610,7 +520,6 @@ impl StepState {
             ..Self::pending()
         }
     }
-    /// `{state, at, detail, attempts}`.
     pub fn to_json(&self) -> Json {
         json!({"state": self.state, "at": self.at, "detail": self.detail, "attempts": self.attempts})
     }
@@ -619,7 +528,6 @@ impl StepState {
     }
 }
 
-/// `furthest`: done, else the one with more attempts.
 fn furthest(a: &StepState, b: &StepState) -> StepState {
     if a.state == "done" {
         return a.clone();
@@ -640,27 +548,18 @@ fn step_from(record: &Json, before: &StepState) -> StepState {
     }
 }
 
-/// One record (`AnswerHistoryEntry`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct HistoryEntry {
-    /// The record id.
     pub id: String,
-    /// The send it came in.
     pub send_id: Option<String>,
-    /// A verified share copy without local history.
     pub shared_only: bool,
-    /// The signed answer (with `kind`).
     pub answer: Json,
-    /// The card version answered.
     pub card: Json,
-    /// The share step.
     pub share: StepState,
-    /// The doorbell step.
     pub doorbell: StepState,
 }
 
 impl HistoryEntry {
-    /// The entry as the TypeScript history object serializes.
     pub fn to_json(&self) -> Json {
         let mut map = Map::new();
         map.insert("id".into(), Json::from(self.id.clone()));
@@ -682,23 +581,16 @@ impl HistoryEntry {
     }
 }
 
-/// One send (`SendRecord`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SendRecord {
-    /// The server's send id.
     pub send_id: String,
-    /// The send's durable time.
     pub at: String,
-    /// The device word.
     pub device: String,
-    /// Its records.
     pub entry_ids: Vec<String>,
-    /// The signed summary's step.
     pub summary: StepState,
 }
 
 impl SendRecord {
-    /// As the TypeScript send object serializes.
     pub fn to_json(&self) -> Json {
         json!({
             "sendId": self.send_id,
@@ -710,7 +602,6 @@ impl SendRecord {
     }
 }
 
-/// `summaryWarning`.
 pub fn summary_warning(summary: Option<&StepState>) -> Option<String> {
     let summary = summary?;
     if summary.state == "done" {
@@ -743,7 +634,6 @@ fn attempt_of(step: &StepState) -> String {
     }
 }
 
-/// `deliveryView`: the page's delivery summary for one record.
 pub fn delivery_view(entry: &HistoryEntry, sends: &IndexMap<String, SendRecord>) -> Json {
     let (share, doorbell) = (&entry.share, &entry.doorbell);
     let summary = entry.send_id.as_ref().and_then(|id| sends.get(id)).map(|s| &s.summary);
@@ -809,16 +699,10 @@ pub fn delivery_view(entry: &HistoryEntry, sends: &IndexMap<String, SendRecord>)
     view("pending", None, Some("Delivering.".into()))
 }
 
-// ---- the journal ---------------------------------------------------------------------------
-
-/// Why a store operation failed.
 #[derive(Debug)]
 pub enum Fail {
-    /// `WriterBusyError`.
     Busy(String),
-    /// A refused record whose void line was refused too (`AppendUnclearError`).
     Unclear(String),
-    /// Any other failure.
     Other(String),
 }
 
@@ -875,21 +759,18 @@ struct Pending {
     value: StepState,
 }
 
-/// `startBudget`: time left on the wall clock.
 pub struct Budget {
     ends: Instant,
     spent: bool,
 }
 
 impl Budget {
-    /// A budget of `ms`.
     pub fn start(ms: u64) -> Self {
         Self {
             ends: Instant::now() + Duration::from_millis(ms),
             spent: false,
         }
     }
-    /// Milliseconds left.
     pub fn left(&self) -> u64 {
         if self.spent {
             return 0;
@@ -923,56 +804,35 @@ fn create_dirs_private(dir: &Path) -> io::Result<()> {
     builder.create(dir)
 }
 
-/// The submit's results and the records it made, whose ring the caller runs next
-/// ([`AnswersEngine::ring_groups`]), as `submitSet` does once its queue turn ends.
 pub struct Submitted {
-    /// One result per entry, in order.
     pub results: Vec<Json>,
-    /// The ids recorded, for the ring.
     pub recorded: Vec<String>,
 }
 
-/// One ring pass's claimed groups.
 pub struct RingClaim {
-    /// One per (send, asker), in first-appearance order.
     pub groups: Vec<RingGroupClaim>,
 }
 
-/// One claimed group.
 pub struct RingGroupClaim {
-    /// The pm-mail name.
     pub to: String,
-    /// The send, or None for a record from before sends.
     pub send_id: Option<String>,
-    /// The claimed records.
     pub ids: Vec<String>,
 }
 
-/// One ring, ready to go out.
 pub struct Ring {
-    /// The pm-mail name.
     pub to: String,
-    /// The subject.
     pub subject: String,
-    /// The body.
     pub body: String,
-    /// The ring's limit.
     pub timeout: Duration,
-    /// The records it rings.
     pub ids: Vec<String>,
 }
 
-/// What [`AnswersEngine::prepare_ring`] found.
 pub enum Prepared {
-    /// Ring this.
     Ring(Ring),
-    /// Already rung: the next group.
     Nothing,
-    /// The store is another's: the pass ends.
     NotOwner,
 }
 
-/// The answer store (`StatusAnswers`).
 pub struct AnswersEngine {
     store_dir: PathBuf,
     reports_root: PathBuf,
@@ -1005,7 +865,6 @@ pub struct AnswersEngine {
 }
 
 impl AnswersEngine {
-    /// A store over `<store_dir>/answers.jsonl` delivering to `<reports_root>/v1`.
     pub fn new(store_dir: PathBuf, reports_root: PathBuf, timing: Timing, host: Box<dyn AnswerHost>) -> Self {
         Self {
             store_dir,
@@ -1051,26 +910,20 @@ impl AnswersEngine {
         self.host.on_change();
     }
 
-    // ---- reading ----
-
-    /// `list()`: every record, oldest first.
     pub fn list(&mut self) -> R<&[HistoryEntry]> {
         self.ensure_list()?;
         Ok(self.entries.as_deref().unwrap_or(&[]))
     }
 
-    /// `history(limit)`: newest first.
     pub fn history(&mut self, limit: usize) -> R<Vec<HistoryEntry>> {
         Ok(self.list()?.iter().rev().take(limit).cloned().collect())
     }
 
-    /// `sendList()`: the sends, oldest first.
     pub fn send_list(&mut self) -> R<Vec<SendRecord>> {
         self.ensure_list()?;
         Ok(self.sends.values().cloned().collect())
     }
 
-    /// The sends by id, for [`delivery_view`].
     pub fn sends(&self) -> &IndexMap<String, SendRecord> {
         &self.sends
     }
@@ -1170,7 +1023,6 @@ impl AnswersEngine {
         }
     }
 
-    /// `load`: folds an already-read journal (sends, replays and drafts must be cleared first).
     fn load(&mut self, text: &str) -> Vec<HistoryEntry> {
         let mut entries: Vec<HistoryEntry> = Vec::new();
         let mut records: Vec<Json> = Vec::new();
@@ -1395,10 +1247,6 @@ impl AnswersEngine {
         }
     }
 
-    // ---- the writer ----
-
-    /// `writer()`: takes or confirms the store's writer lock; a newly gained store is read again
-    /// before anything is judged against it, keeping this process's own delivery state.
     fn writer(&mut self) -> R<()> {
         self.flush_completions();
         let gained = match hold_writer_lock(&self.store_dir) {
@@ -1484,8 +1332,6 @@ impl AnswersEngine {
         let _ = self.writer();
     }
 
-    /// `flushCompletions`: lands pending void lines, then pending completion lines. The host calls
-    /// it on shutdown, as the TypeScript exit hook does.
     pub fn flush_completions(&mut self) {
         if self.pending.is_empty() && self.unvoided.is_empty() {
             return;
@@ -1517,7 +1363,6 @@ impl AnswersEngine {
         }
     }
 
-    /// Sets one step on this process's object(s) for the record or send `id`.
     fn set_step(&mut self, id: &str, step: StepName, value: StepState) {
         if step == StepName::Summary {
             if let Some(send) = self.sends.get_mut(id) {
@@ -1544,7 +1389,6 @@ impl AnswersEngine {
         }
     }
 
-    /// The step as this process's object holds it (its held copy first).
     fn step_of(&self, id: &str, step: StepName) -> StepState {
         if step == StepName::Summary {
             return self
@@ -1569,8 +1413,6 @@ impl AnswersEngine {
             .or_else(|| self.entries.as_ref().and_then(|all| all.iter().find(|e| e.id == id)))
     }
 
-    // ---- appending ----
-
     fn append_void_line(&mut self, line: &str) -> io::Result<()> {
         let mut file = open_append(&self.store_file())?;
         self.append_void(&mut file, line)
@@ -1585,7 +1427,6 @@ impl AnswersEngine {
         file.sync_all()
     }
 
-    /// `appendLine` with the unvoided bookkeeping of `append`.
     fn append(&mut self, record: &Json) -> R<()> {
         let file = self.store_file();
         create_dirs_private(&self.store_dir)?;
@@ -1634,7 +1475,6 @@ impl AnswersEngine {
         false
     }
 
-    /// `recordStep` for a record's share or doorbell step, and `writeSummaryHeld`'s summary step.
     fn record_step(&mut self, id: &str, step: StepName, state: &str, detail: &str) {
         self.gain_quietly();
         let key = format!("{id}:{}", step.word());
@@ -1674,8 +1514,6 @@ impl AnswersEngine {
         }
     }
 
-    // ---- the key ----
-
     fn answer_key(&mut self) -> R<AnswerKey> {
         if self.key.is_none() {
             self.writer()?;
@@ -1686,9 +1524,6 @@ impl AnswersEngine {
         Ok(key)
     }
 
-    // ---- shared answers ----
-
-    /// `isAnswered`.
     pub fn is_answered(&mut self, card_id: &str, seq: &Json, sha256: &str) -> R<bool> {
         if self.shared_answers.contains_key(&card_version(card_id, seq, sha256)) {
             return Ok(true);
@@ -1701,7 +1536,6 @@ impl AnswersEngine {
         }))
     }
 
-    /// `sharedAnswersFor`: verified share copies for the open card versions given.
     pub fn shared_answers_for(&self, cards: &[(&Json, &str)]) -> Vec<HistoryEntry> {
         cards
             .iter()
@@ -1710,7 +1544,6 @@ impl AnswersEngine {
             .collect()
     }
 
-    /// `pruneSharedAnswers`.
     pub fn prune_shared_answers(&mut self, cards: &[(&Json, &str)]) {
         let current: HashSet<String> = cards.iter().map(|(doc, sha)| row_version(doc, sha)).collect();
         self.shared_answers.retain(|version, _| current.contains(version));
@@ -1756,7 +1589,6 @@ impl AnswersEngine {
             .unwrap_or_default()
     }
 
-    /// `findSharedClosingAnswer`: Err(()) when the budget ran out where it must not.
     fn find_shared_closing_answer(
         &self,
         card: &Json,
@@ -1824,8 +1656,6 @@ impl AnswersEngine {
         }
     }
 
-    /// `scanSharedAnswers`: verified share copies for open card versions with no local closing
-    /// record, read outside the request path.
     pub fn scan_shared_answers(&mut self, cards: &[(&Json, &str)], local_closed: &HashSet<String>) {
         let Some(public_key) = self.host.trusted_public_key(&self.store_dir) else {
             return;
@@ -1858,9 +1688,6 @@ impl AnswersEngine {
         }
     }
 
-    // ---- share writes ----
-
-    /// `superseded`: a later closing record to the same card (written responses always deliver).
     fn superseded(&mut self, id: &str) -> bool {
         let Some(entry) = self.entry(id).cloned() else {
             return false;
@@ -1885,7 +1712,6 @@ impl AnswersEngine {
         }
     }
 
-    /// `writeShareFile` with its ownership-generation `proceed`.
     fn write_share_file(
         &mut self,
         name: &str,
@@ -1914,7 +1740,6 @@ impl AnswersEngine {
         };
         let outcome = delivery::write_share_file(&v1, name, body, &key, guard, &proceed);
         if outcome == ShareOutcome::Dropped && Instant::now() >= deadline {
-            // withDeadline rejected: a deadline, not a drop.
             return ShareOutcome::Failed;
         }
         outcome
@@ -2060,16 +1885,10 @@ impl AnswersEngine {
         state == "done"
     }
 
-    // ---- rings ----
-
     fn doorbell_off(&self) -> bool {
         !self.host.has_doorbell() && std::env::var("AAC_STATUS_DOORBELL").is_ok_and(|v| v == "off")
     }
 
-    /// `ringGroups`: one ring per (send, asker) for the given records whose signed copy is on
-    /// the share. Every group is claimed before the first ring. A host that must not hold its
-    /// lock across a ring uses [`Self::claim_rings`], [`Self::prepare_ring`],
-    /// [`Self::finish_ring`] and [`Self::release_rings`] instead, as this does.
     pub fn ring_groups(&mut self, ids: &[String], budget: Option<&Budget>) {
         let claim = self.claim_rings(ids);
         for group in &claim.groups {
@@ -2088,8 +1907,6 @@ impl AnswersEngine {
         self.release_rings(claim);
     }
 
-    /// The ring pass's selection: skips recorded (no pm-mail name, doorbell off), the rest
-    /// grouped by (send, asker) and claimed so no other pass rings them meanwhile.
     pub fn claim_rings(&mut self, ids: &[String]) -> RingClaim {
         let mut groups: IndexMap<String, RingGroupClaim> = IndexMap::new();
         for id in ids {
@@ -2139,8 +1956,6 @@ impl AnswersEngine {
         claim
     }
 
-    /// Before one group's ring: the store confirmed (gaining it reconciles the steps) and what
-    /// is already rung left out.
     pub fn prepare_ring(&mut self, group: &RingGroupClaim) -> Prepared {
         if self.writer().is_err() {
             return Prepared::NotOwner;
@@ -2180,7 +1995,6 @@ impl AnswersEngine {
         })
     }
 
-    /// After one ring: each of its records' doorbell step.
     pub fn finish_ring(&mut self, ring: &Ring, result: &RingResult) {
         for id in &ring.ids {
             self.record_step(
@@ -2192,7 +2006,6 @@ impl AnswersEngine {
         }
     }
 
-    /// The pass is over: its claims go.
     pub fn release_rings(&mut self, claim: RingClaim) {
         for group in claim.groups {
             for id in group.ids {
@@ -2201,9 +2014,6 @@ impl AnswersEngine {
         }
     }
 
-    /// `retryPending`'s first half: the share writes and summaries still owed. None when
-    /// another pass runs or another process holds the store (its history is read again).
-    /// The caller rings `rings` within the budget, then calls [`Self::end_retry`].
     pub fn begin_retry(&mut self) -> Option<(Budget, Vec<String>)> {
         if self.retrying {
             return None;
@@ -2257,12 +2067,9 @@ impl AnswersEngine {
         Some((budget, rings))
     }
 
-    /// `retryPending` is over.
     pub fn end_retry(&mut self) {
         self.retrying = false;
     }
-
-    // ---- sends ----
 
     fn highest_recorded_seq(&mut self, card_id: &str) -> R<f64> {
         Ok(self
@@ -2273,8 +2080,6 @@ impl AnswersEngine {
             .fold(0.0, f64::max))
     }
 
-    /// `openCard`: Ok(Some) open at exactly this version and unanswered, Ok(None) when not,
-    /// Err(()) when the share cannot say in time (`no_answer`).
     fn open_card(
         &mut self,
         id: &str,
@@ -2326,7 +2131,6 @@ impl AnswersEngine {
         Ok(Ok(Some((doc, hash))))
     }
 
-    /// `answerCard`: store, sign and share one record. Ok(None) when it was not stored.
     #[allow(clippy::too_many_arguments)]
     fn answer_card(
         &mut self,
@@ -2416,7 +2220,6 @@ impl AnswersEngine {
         Ok(Some(id))
     }
 
-    /// `recordEntry`: one entry of a set.
     #[allow(clippy::too_many_arguments)]
     fn record_entry(
         &mut self,
@@ -2514,8 +2317,6 @@ impl AnswersEngine {
         })
     }
 
-    /// `submitSet`: each entry validated and recorded on its own, then the signed send summary.
-    /// The caller rings the records next with [`Self::ring_groups`].
     pub fn submit_set(&mut self, entries: &[Json], device: &str, client_send_id: Option<&str>) -> R<Submitted> {
         let send_id = self.host.uuid();
         let mut recorded: Vec<String> = Vec::new();
@@ -2631,7 +2432,6 @@ impl AnswersEngine {
         Ok(out)
     }
 
-    /// `submitSet` and its ring, for a host that does both in one turn.
     pub fn submit_and_ring(&mut self, entries: &[Json], device: &str, client_send_id: Option<&str>) -> R<Vec<Json>> {
         let submitted = self.submit_set(entries, device, client_send_id)?;
         if !submitted.recorded.is_empty() {
@@ -2640,8 +2440,6 @@ impl AnswersEngine {
         Ok(submitted.results)
     }
 
-    /// `retryPending`: every share write, send summary and ring that has not succeeded and has
-    /// attempts left. Another process's store: its history is read again if it changed.
     pub fn retry_pending(&mut self) {
         let Some((budget, rings)) = self.begin_retry() else {
             return;
@@ -2668,7 +2466,6 @@ fn is_entry_result(value: &Json) -> bool {
         && nullable("error")
 }
 
-/// `closingCardVersions` over history entries.
 pub fn closing_card_versions(entries: &[HistoryEntry]) -> HashSet<String> {
     entries
         .iter()

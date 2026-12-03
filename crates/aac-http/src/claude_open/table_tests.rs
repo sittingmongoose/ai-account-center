@@ -200,7 +200,6 @@ fn decode_records_matches_the_ts_reference() {
     }
 }
 
-// --- copy sequences over the same scripted adapters the generator uses ----------------------
 struct SequenceState {
     closed: usize,
     target: usize,
@@ -217,7 +216,6 @@ struct TableAdapters {
 }
 
 fn pick(list: &Value, index: usize) -> Option<&Value> {
-    // The generator's pick repeats the last scripted entry past the list's end.
     list.as_array()
         .filter(|items| !items.is_empty())
         .and_then(|items| items.get(index.min(items.len() - 1)))
@@ -417,7 +415,6 @@ async fn copy_sequences_match_the_ts_reference() {
     }
 }
 
-// --- progress store scripts ------------------------------------------------------------------
 struct RunningEntry {
     sender: tokio::sync::oneshot::Sender<Result<(), OpenErrorKind>>,
     observer: Observer,

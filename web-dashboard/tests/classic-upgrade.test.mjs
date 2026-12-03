@@ -1,6 +1,3 @@
-// /bridge.js after the classic app's retirement (review M1, Astra): a cached classic page that loads it moves to the app
-// frame, at the tab its address named, with the rest of its query, and forgets the classic choice. The file runs as
-// written (only `export` dropped) in a fake page, so its own top-level step is what is tested.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -9,7 +6,6 @@ import { addressCases } from './fixtures/address-cases.mjs';
 
 const SOURCE = fs.readFileSync(new URL('../public/bridge.js', import.meta.url), 'utf8');
 
-/** Runs the module in a page at `href` with `stored` localStorage; returns what it did and its functions. */
 function runIn(href, stored = { 'aac-frame': 'classic' }, { storageThrows = false } = {}) {
 	const url = new URL(href, 'http://dashboard.test');
 	const replaced = [];
@@ -34,7 +30,6 @@ test('a cached classic page moves to the frame and forgets the classic choice', 
 	const { replaced, store } = runIn('/');
 	assert.deepEqual(replaced, ['/app/home']);
 	assert.equal(store.has('aac-frame'), false);
-	// the classic page's own redirect then reads the default ("new") if it ever runs again
 	const other = runIn('/accounts/claude?e2e&view=accounts&safe=82,0,34,0', { 'aac-frame': 'classic', 'aac-theme': 'dark' });
 	assert.deepEqual(other.replaced, ['/app/accounts?e2e&safe=82,0,34,0']);
 	assert.equal(other.store.get('aac-theme'), 'dark', 'nothing else is touched');

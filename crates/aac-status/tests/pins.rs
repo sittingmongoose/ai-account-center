@@ -1,12 +1,8 @@
-//! Fixture databases only: every test builds its own SQLite file under a temporary folder.
-//! The real `~/.t3` is never opened.
-
 use aac_status::pins::{read_pinned_threads, resolve_db_path};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-/// The projection table as T3 writes it (column set checked 2026-11-08).
 const SCHEMA: &str = "CREATE TABLE orchestration_v2_projection_threads (
     thread_id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL,
@@ -31,8 +27,6 @@ fn fixture(dir: &Path) -> (PathBuf, Connection) {
 }
 
 fn payload(id: &str, title: &str, pinned_at: Value, pin_order: Value, parent: Value) -> String {
-    // `createdAt` a week before the usual `pinnedAt` fixtures, so a child built here is an
-    // explicit pin; tests that need an auto-pinned child write their own payload.
     json!({
         "id": id,
         "title": title,
@@ -75,7 +69,6 @@ fn explicitly_pinned_threads_are_returned_regardless_of_lineage() {
         None,
         &payload("top-null", "Top null parent", at.clone(), json!("a1"), Value::Null),
     );
-    // No lineage at all counts as top-level too.
     insert(
         &conn,
         "top-bare",
@@ -207,9 +200,6 @@ fn a_missing_file_is_missing_not_an_error_to_guess_around() {
 
 #[test]
 fn a_wrong_typed_lineage_is_a_shape_refusal_never_a_top_level_pin() {
-    // T3's `lineage` is an object with a `parentThreadId`, or absent. A pinned row whose
-    // lineage is another container once read as top-level, because the parent extract cannot
-    // walk into it (Astra M1); it is a changed shape, never a guessed pin.
     for wrong in [
         json!([{ "parentThreadId": "parent-fixture" }]),
         json!("parent-fixture"),
@@ -239,8 +229,6 @@ fn a_wrong_typed_lineage_is_a_shape_refusal_never_a_top_level_pin() {
         );
     }
 
-    // An object whose parent is neither absent, null nor a thread-id string is a change too:
-    // the row was once silently excluded, which is just as much a guess.
     for wrong in [json!(7), json!({}), json!([]), json!(false)] {
         let dir = tempfile::tempdir().unwrap();
         let (file, conn) = fixture(dir.path());
@@ -268,11 +256,6 @@ fn a_wrong_typed_lineage_is_a_shape_refusal_never_a_top_level_pin() {
 
 #[test]
 fn a_local_read_past_its_byte_budget_is_refused_never_silently_truncated() {
-    // The byte budget stays hard (Astra L1): shown pins past `MAX_PIN_BYTES` (1 MiB)
-    // refuse the whole read, never a silently cut title or list. The row budget no
-    // longer refuses; it shows the first rows and counts the rest (next test).
-
-    // One row whose title alone passes the byte budget (the review's 2 MiB title).
     let bytes_dir = tempfile::tempdir().unwrap();
     let (file, conn) = fixture(bytes_dir.path());
     insert(
@@ -293,8 +276,6 @@ fn a_local_read_past_its_byte_budget_is_refused_never_silently_truncated() {
 
 #[test]
 fn more_explicit_pins_than_the_row_budget_show_the_first_and_count_the_rest() {
-    // Past `MAX_PINNED_ROWS` (1000) counted pins the read must not blank the list: the
-    // first rows in pin order show and the remainder is counted, never a `limit` refusal.
     let dir = tempfile::tempdir().unwrap();
     let (file, conn) = fixture(dir.path());
     for index in 0..1005_u32 {
@@ -323,7 +304,6 @@ fn more_explicit_pins_than_the_row_budget_show_the_first_and_count_the_rest() {
 fn a_changed_shape_is_reported_never_guessed() {
     let dir = tempfile::tempdir().unwrap();
 
-    // No projection table at all.
     let no_table = dir.path().join("empty.sqlite");
     Connection::open(&no_table)
         .unwrap()
@@ -331,7 +311,6 @@ fn a_changed_shape_is_reported_never_guessed() {
         .unwrap();
     assert_eq!(read_pinned_threads(&no_table).unwrap_err().code, "shape");
 
-    // The table without a column this reader relies on.
     let no_column = dir.path().join("nocol.sqlite");
     Connection::open(&no_column)
         .unwrap()
@@ -339,12 +318,9 @@ fn a_changed_shape_is_reported_never_guessed() {
         .unwrap();
     assert_eq!(read_pinned_threads(&no_column).unwrap_err().code, "shape");
 
-    // A pinned row whose payload is not a JSON object.
     let (file, conn) = fixture(dir.path());
     insert(&conn, "odd", "Odd", None, None, "[1,2,3]");
     drop(conn);
-    // Not selected (pinnedAt is null on an array payload), so give it a pin-shaped object
-    // with a non-scalar pinnedAt instead and expect the same refusal.
     let (file2, conn2) = {
         let file2 = dir.path().join("second.sqlite");
         let conn2 = Connection::open(&file2).unwrap();
@@ -363,8 +339,6 @@ fn a_changed_shape_is_reported_never_guessed() {
     assert_eq!(read_pinned_threads(&file).unwrap().pinned.len(), 0);
     assert_eq!(read_pinned_threads(&file2).unwrap_err().code, "shape");
 
-    // A pinned row with no order key: T3 writes pinnedAt without a key as JSON null or
-    // not at all. That row is still pinned, carried as JSON null — not a changed shape.
     let file3 = dir.path().join("third.sqlite");
     let conn3 = Connection::open(&file3).unwrap();
     conn3.execute_batch(SCHEMA).unwrap();
@@ -403,8 +377,6 @@ fn reads_work_while_a_writer_holds_a_wal_transaction() {
         ),
     );
 
-    // A second connection (T3 writing) holds an uncommitted insert: readers still get the
-    // last committed state, promptly and without an error.
     let writer = Connection::open(&file).unwrap();
     writer.execute_batch("BEGIN IMMEDIATE").unwrap();
     insert(
@@ -448,9 +420,6 @@ fn reading_never_writes_to_the_file() {
 
 #[test]
 fn a_top_level_null_order_key_is_listed_after_the_keyed_ones() {
-    // T3 may write pinnedAt with pinOrderKey as JSON null (or absent). The row is still
-    // pinned, ordered after every keyed row by pinnedAt then thread_id, and carries JSON
-    // null as its key. On origin/main this whole read is a shape refusal.
     let dir = tempfile::tempdir().unwrap();
     let (file, conn) = fixture(dir.path());
     for (id, key) in [("second", "b"), ("first", "a")] {
@@ -463,7 +432,6 @@ fn a_top_level_null_order_key_is_listed_after_the_keyed_ones() {
             &payload(id, id, json!("2026-11-08T10:00:00Z"), json!(key), Value::Null),
         );
     }
-    // Explicit JSON null and an absent field are the same "no key".
     insert(
         &conn,
         "null-late",
@@ -490,7 +458,6 @@ fn a_top_level_null_order_key_is_listed_after_the_keyed_ones() {
         })
         .to_string(),
     );
-    // Same pinnedAt: thread_id decides.
     insert(
         &conn,
         "null-b",
@@ -534,7 +501,6 @@ fn a_top_level_null_order_key_is_listed_after_the_keyed_ones() {
 
 #[test]
 fn a_pinned_child_with_a_null_key_is_included_after_keyed_pins() {
-    // A pin is the owner's choice, including children with no order key.
     let dir = tempfile::tempdir().unwrap();
     let (file, conn) = fixture(dir.path());
     insert(
@@ -566,7 +532,6 @@ fn a_pinned_child_with_a_null_key_is_included_after_keyed_pins() {
 
 #[test]
 fn a_non_scalar_order_key_is_still_a_shape_refusal() {
-    // Only null/absent is a "no key". An object, array or bool key is still a change.
     for wrong in [json!({ "k": 1 }), json!([1]), json!(true)] {
         let dir = tempfile::tempdir().unwrap();
         let (file, conn) = fixture(dir.path());
@@ -618,7 +583,6 @@ fn remote_read_preserves_child_rows_and_every_sqlite_shape_column() {
     use aac_status::pins::{parse_remote_pins, read_remote_rows};
     let dir = tempfile::tempdir().unwrap();
     let (file, conn) = fixture(dir.path());
-    // An explicitly pinned child (pinned a week after creation, via `payload`).
     insert(
         &conn,
         "child",
@@ -678,10 +642,6 @@ fn remote_read_preserves_child_rows_and_every_sqlite_shape_column() {
 
 #[test]
 fn auto_pinned_children_never_count_toward_the_row_budget() {
-    // The wave-57 regression, as a fixture: T3 auto-pins every delegated child at
-    // creation (here 1,200 of them, pinned one second after they were made). Counting
-    // them blew the 1,000-row budget and blanked the whole list. Only the explicit
-    // pins count: 3 children pinned days later and 9 top-level threads.
     let dir = tempfile::tempdir().unwrap();
     let (file, conn) = fixture(dir.path());
     for index in 0..1200_u32 {
@@ -738,7 +698,6 @@ fn auto_pinned_children_never_count_toward_the_row_budget() {
         ]
     );
 
-    // The same twelve through the remote representations: agent rows and their parse.
     use aac_status::pins::{parse_remote_pins, read_remote_rows};
     let rows = read_remote_rows(&file).unwrap();
     assert_eq!(rows.len(), 12);
@@ -748,8 +707,6 @@ fn auto_pinned_children_never_count_toward_the_row_budget() {
 
 #[test]
 fn a_child_counts_only_when_its_pin_is_explicit_and_strictly_dated() {
-    // Every child below but one must be left out without failing the read; the one
-    // top-level row is unaffected by the child rule whatever its times look like.
     let dir = tempfile::tempdir().unwrap();
     let (file, conn) = fixture(dir.path());
     let child = |id: &str, pinned: Value, created: Value, key: u32| {
@@ -762,29 +719,22 @@ fn a_child_counts_only_when_its_pin_is_explicit_and_strictly_dated() {
         }
         insert(&conn, id, id, None, None, &body.to_string());
     };
-    // Exactly 60s later is not "more than 60s".
     child("at-60", json!("2026-11-10T00:01:00Z"), json!("2026-11-10T00:00:00Z"), 1);
-    // 61s later is explicit: the one child that counts.
     child("at-61", json!("2026-11-10T00:01:01Z"), json!("2026-11-10T00:00:00Z"), 2);
-    // No createdAt at all.
     child("no-created", json!("2026-11-15T00:00:00Z"), Value::Null, 3);
-    // An unparseable pin time.
     child("garbage-pin", json!("yesterday-ish"), json!("2026-11-10T00:00:00Z"), 4);
-    // A numeric pin time is not a UTC timestamp.
     child(
         "numeric-pin",
         json!(1_700_000_000_000_i64),
         json!("2026-11-10T00:00:00Z"),
         5,
     );
-    // An offset time is not a strict UTC timestamp, however late it lands.
     child(
         "offset-pin",
         json!("2026-11-15T00:00:00+05:00"),
         json!("2026-11-10T00:00:00Z"),
         6,
     );
-    // Feb 30 does not roll over into a real day.
     child(
         "rollover-pin",
         json!("2026-02-30T00:00:00Z"),

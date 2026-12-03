@@ -7,8 +7,6 @@ mod json;
 pub mod signin;
 mod wire;
 
-// Include the identical implementation used by aac_store::secret_policy. No store engine,
-// Node binding or second credential detector is pulled into the foundation or WASM graph.
 #[allow(dead_code, clippy::unwrap_used)]
 #[rustfmt::skip]
 #[path = "../../../native/shared/secret_policy.rs"]

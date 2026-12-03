@@ -1,5 +1,3 @@
-// The Home subset of the retired rustReadInput recorder. Bun supplies independent
-// engine facts for new fixtures. Existing parity cases retain their recorded facts.
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -53,7 +51,6 @@ function presentation({ ctx, dashboard, profiles, antigravity }) {
   return { dates, epochs, order };
 }
 
-/** Record independent envelope facts for fixtures with no pinned presentation. */
 export function presentations(inputs) {
   const run = spawnSync('bun', [fileURLToPath(import.meta.url)], {
     encoding: 'utf8',

@@ -9,17 +9,14 @@ using System.Threading.Tasks;
 
 namespace CCSBar;
 
-/// <summary>GET /api/auth/check (public): what the sign-in screen needs to choose its state (CLIENT API SHEET 4.1, 4.2).</summary>
 public sealed class AuthCheck
 {
     public string AccessMode { get; set; } = "";
     public bool AuthConfigured { get; set; }
     public bool? SetupCodeRequired { get; set; }
     public bool? SecureTransport { get; set; }
-    /// <summary>Optional; anonymous HTTPS-proxy callers may not receive the trusted-network setting.</summary>
     public bool? TrustedLocalNetwork { get; set; }
     public AuthConnection? Connection { get; set; }
-    /// <summary>The dashboard can pair this computer right now: a secure transport, or the trusted local network.</summary>
     public bool CanPair => SecureTransport == true || Connection?.Trusted == true;
     public bool SupportsPairing => SecureTransport is not null || TrustedLocalNetwork is not null || Connection is not null;
 }
@@ -30,7 +27,6 @@ public sealed class AuthConnection
     public bool Trusted { get; set; }
 }
 
-/// <summary>One answer from an auth route: its status, its fixed error code (never the error sentence) and body.</summary>
 public sealed record AuthAnswer(HttpStatusCode Status, string? Code, JsonElement Body, TimeSpan? RetryAfter)
 {
     public bool Ok => (int)Status is >= 200 and < 300;
@@ -38,25 +34,15 @@ public sealed record AuthAnswer(HttpStatusCode Status, string? Code, JsonElement
     public string? Text(string name) => Body.ValueKind == JsonValueKind.Object && Body.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 }
 
-/// <summary>The address did not answer as an AI Account Center dashboard: no answer (refused, not resolved or timed
-/// out), or an answer that is not the dashboard's.</summary>
 public sealed class DashboardReachException : Exception
 {
     public bool NotDashboard { get; }
     public bool TimedOut { get; }
-    /// <summary>No connection was made (refused, unreachable or not resolved), so the request never reached the
-    /// dashboard. A timeout or a dropped answer may have.</summary>
     public bool NeverSent { get; init; }
     public DashboardReachException(bool notDashboard, bool timedOut) : base(notDashboard ? "That address answered, but not as an AI Account Center dashboard." : "Could not reach a dashboard at that address.")
     { NotDashboard = notDashboard; TimedOut = timedOut; }
 }
 
-/// <summary>
-/// The public and device-key auth routes the sign-in screen calls, for one candidate address. Nothing here is saved:
-/// the caller saves a connection only after pair answered 201 and the new key worked once (verify before save).
-/// Passwords and keys travel only in request bodies or the Authorization header, never in a URL, and the request bytes
-/// that held them are zeroed after sending.
-/// </summary>
 public sealed class AuthApi : IDisposable
 {
     private readonly HttpClient http;
@@ -67,14 +53,11 @@ public sealed class AuthApi : IDisposable
         Origin = origin;
         var handler = new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false };
         http = new HttpClient(handler) { BaseAddress = origin, Timeout = timeout };
-        // The dashboard accepts a pairing Origin that is absent or its own; the trays send their base URL.
         http.DefaultRequestHeaders.Add("Origin", origin.GetLeftPart(UriPartial.Authority));
         http.DefaultRequestHeaders.Add("Accept", "application/json");
         http.DefaultRequestHeaders.Add("User-Agent", "CCSBar-Windows/1.0");
     }
 
-    /// <summary>GET /api/auth/check. Throws <see cref="DashboardReachException"/> when nothing answers or the answer is
-    /// not the dashboard's (no accessMode).</summary>
     public async Task<AuthCheck> Check(CancellationToken cancel = default)
     {
         HttpResponseMessage response;
@@ -94,7 +77,6 @@ public sealed class AuthApi : IDisposable
         }
     }
 
-    /// <summary>POST /api/auth/devices/pair (contract section 5).</summary>
     public Task<AuthAnswer> Pair(string username, string password, string deviceName, string installId, string? appVersion, CancellationToken cancel = default)
     {
         object body = appVersion is null
@@ -103,11 +85,9 @@ public sealed class AuthApi : IDisposable
         return Send(HttpMethod.Post, "api/auth/devices/pair", body, null, cancel);
     }
 
-    /// <summary>POST /api/auth/setup (contract section 4): first run from the LAN needs the setup code.</summary>
     public Task<AuthAnswer> Setup(string username, string password, string setupCode, CancellationToken cancel = default) =>
         Send(HttpMethod.Post, "api/auth/setup", new { username, password, setupCode }, null, cancel);
 
-    /// <summary>GET /api/auth/devices/me with the device key: the first use that proves a new key works.</summary>
     public Task<AuthAnswer> DeviceMe(string token, CancellationToken cancel = default) => Send(HttpMethod.Get, "api/auth/devices/me", null, token, cancel);
 
     private async Task<AuthAnswer> Send(HttpMethod method, string path, object? body, string? token, CancellationToken cancel)
@@ -159,7 +139,6 @@ public sealed class AuthApi : IDisposable
     public void Dispose() => http.Dispose();
 }
 
-/// <summary>A 201 from pair: the device key and its record, held in memory until the key has worked once.</summary>
 public sealed record PairedDevice(string DeviceId, string Token, string? PairedAt, string? RotateAfter)
 {
     public static PairedDevice? From(AuthAnswer answer)

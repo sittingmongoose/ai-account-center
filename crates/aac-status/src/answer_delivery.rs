@@ -1,13 +1,3 @@
-//! G16: the Status answer delivery in Rust, ported from `src/web-server/status/answers.ts`
-//! (`ringGroups`, `writeShareFile`, `writeAtomic`, `refuseOverNewer`, `keepPublishedSummary`,
-//! `writeShareHeld`, `writeSummaryHeld`, `retryPending`) and `answer-delivery.ts` (the ring text,
-//! the send summary and the pm-mail doorbell). Signing is `answer_signing` (lane C).
-//!
-//! The engine holds no journal: it plans and performs the share writes, the summaries and the
-//! rings for the entries it is given, and names each step's outcome in the TS words so the
-//! journal's owner records it exactly as `recordStep` does. A share write re-checks `proceed`
-//! (deadline, ownership, still wanted) between every step and just before its rename, as the TS
-//! writer does, so a write that outlives its deadline or its writer never publishes.
 use crate::answer_signing::{AnswerKey, canonical_json, sign_document, verify_signed_document};
 use serde_json::{Map, Value as Json, json};
 use std::{
@@ -20,22 +10,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The doorbell's pm-mail sender name.
 pub const DOORBELL_SENDER: &str = "aac-answers";
-/// The signed send summary's schema.
 pub const SEND_SCHEMA: &str = "agent-reports/send@1";
-/// The signed answer's schema.
 pub const ANSWER_SCHEMA: &str = "agent-reports/answer@1";
-/// A card with no pm-mail name: delivery is complete without a ring.
 pub const NO_MAIL_DETAIL: &str = "No mail name; the agent reads its answers file.";
-/// `AAC_STATUS_DOORBELL=off` on this server.
 pub const DOORBELL_OFF_DETAIL: &str = "The pm-mail doorbell is turned off on this server.";
-/// A newer closing answer to the same card reached the share first.
 pub const SUPERSEDED_DETAIL: &str =
     "Not delivered: a newer answer to this card replaced this one before it reached the share.";
-/// The share's `v1` folder is not there.
 pub const SHARE_UNAVAILABLE_DETAIL: &str = "The reports share is not available.";
-/// Attempts per step before delivery gives up.
 pub const MAX_DELIVERY_ATTEMPTS: u64 = 20;
 
 const SHARE_DONE: &str = "Signed copy written to the share.";
@@ -44,9 +26,6 @@ const SUMMARY_DONE: &str = "Signed send summary written to the share.";
 const SUMMARY_FAILED: &str = "The signed send summary could not be written to the share.";
 const CLOSING_KINDS: [&str; 3] = ["answer", "note", "done"];
 
-// ---- text ----------------------------------------------------------------------------------
-
-/// ECMAScript `\s` (WhiteSpace and LineTerminator).
 fn js_space(c: char) -> bool {
     matches!(
         c,
@@ -55,7 +34,6 @@ fn js_space(c: char) -> bool {
     )
 }
 
-/// `oneLine`: whitespace and control runs become one space; the ends are trimmed.
 pub fn one_line(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     let mut run = false;
@@ -74,14 +52,10 @@ pub fn one_line(value: &str) -> String {
     out.trim_matches(js_space).to_owned()
 }
 
-/// One record of a send, as the ring and the summary need it.
 #[derive(Clone, Copy, Debug)]
 pub struct SentRecord<'a> {
-    /// The signed answer as stored.
     pub answer: &'a Json,
-    /// The card version answered.
     pub card: &'a Json,
-    /// The record's signed file under `<reports>/v1/answers/`.
     pub file: &'a str,
 }
 
@@ -89,7 +63,6 @@ fn text<'a>(value: &'a Json, key: &str) -> &'a str {
     value.get(key).and_then(Json::as_str).unwrap_or("")
 }
 
-/// A JSON number as JavaScript writes it in a template string.
 fn js_number(value: Option<&Json>) -> String {
     match value {
         Some(Json::Number(n)) => match (n.as_i64(), n.as_f64()) {
@@ -112,7 +85,6 @@ fn batches_of(records: &[SentRecord<'_>]) -> Vec<String> {
         .filter(|batch| !batch.is_empty())
         .map(one_line)
         .collect();
-    // JavaScript's default sort compares UTF-16 code units; for these names that is code point order.
     let mut out: Vec<String> = set.into_iter().collect();
     out.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
     out
@@ -122,7 +94,6 @@ fn count(n: usize) -> String {
     format!("{n} {}", if n == 1 { "answer" } else { "answers" })
 }
 
-/// `ringSubject`.
 pub fn ring_subject(records: &[SentRecord<'_>]) -> String {
     let batches = batches_of(records);
     if batches.is_empty() {
@@ -169,7 +140,6 @@ fn choice_text(record: &SentRecord<'_>) -> String {
         .join(", ")
 }
 
-/// `ringBody`: the ring for one asker.
 pub fn ring_body(send_id: Option<&str>, records: &[SentRecord<'_>], key_id: &str) -> String {
     let batches = batches_of(records);
     let mut lines = vec![format!(
@@ -224,7 +194,6 @@ pub fn ring_body(send_id: Option<&str>, records: &[SentRecord<'_>], key_id: &str
     lines.join("\n")
 }
 
-/// `sendSummary`: the unsigned summary, one entry per record in the order sent.
 pub fn send_summary(send_id: &str, at: &str, device: &str, answers: &[&Json]) -> Json {
     let entries: Vec<Json> = answers
         .iter()
@@ -249,7 +218,6 @@ pub fn send_summary(send_id: &str, at: &str, device: &str, answers: &[&Json]) ->
     })
 }
 
-/// `shareFileName`: answers and dones replace `<card>.json`; notes and objections keep their own.
 pub fn share_file_name(answer: &Json, record_id: &str) -> String {
     let hex: String = record_id.chars().filter(|c| *c != '-').take(12).collect();
     let card = text(answer, "cardId");
@@ -260,14 +228,12 @@ pub fn share_file_name(answer: &Json, record_id: &str) -> String {
     }
 }
 
-/// `JSON.stringify(value, null, 2) + '\n'`: a share file's bytes.
 pub fn file_body(value: &Json) -> String {
     let mut text = serde_json::to_string_pretty(value).unwrap_or_default();
     text.push('\n');
     text
 }
 
-/// `isPmMailName`.
 pub fn is_pm_mail_name(value: &str) -> bool {
     let b = value.as_bytes();
     value != "all"
@@ -278,19 +244,13 @@ pub fn is_pm_mail_name(value: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_' || *c == b'-')
 }
 
-// ---- entries and the ring plan -------------------------------------------------------------
-
-/// One delivery step's state, as the journal holds it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Step {
-    /// `pending`, `done`, `failed` or `skipped`.
     pub state: String,
-    /// Attempts so far.
     pub attempts: u64,
 }
 
 impl Step {
-    /// From the journal's `{state, attempts}` object.
     pub fn from_json(value: &Json) -> Self {
         Self {
             state: text(value, "state").to_owned(),
@@ -302,45 +262,29 @@ impl Step {
     }
 }
 
-/// One journal entry as delivery needs it.
 #[derive(Clone, Debug)]
 pub struct Entry {
-    /// The record id.
     pub id: String,
-    /// The send it came in.
     pub send_id: Option<String>,
-    /// The signed answer as stored.
     pub answer: Json,
-    /// The card version answered.
     pub card: Json,
-    /// The share step.
     pub share: Step,
-    /// The doorbell step.
     pub doorbell: Step,
 }
 
-/// One ring: an asker and the records of one send that belong to them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RingGroup {
-    /// The pm-mail name.
     pub to: String,
-    /// The send, or null for a record from before sends.
     pub send_id: Option<String>,
-    /// The entry ids, in journal order.
     pub ids: Vec<String>,
 }
 
-/// What a ring pass does before any ring: the steps it skips (id, detail) and the groups it rings.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RingPlan {
-    /// Doorbell steps recorded `skipped` with this detail.
     pub skipped: Vec<(String, String)>,
-    /// One ring per (send, asker), in first-appearance order.
     pub groups: Vec<RingGroup>,
 }
 
-/// `ringGroups`' selection: shared, not ringing now, not rung or skipped; no pm-mail name or the
-/// doorbell turned off is a skip; the rest group by send (or record) and asker.
 pub fn ring_plan(entries: &[Entry], ringing: &HashSet<String>, doorbell_off: bool) -> RingPlan {
     let mut plan = RingPlan::default();
     for entry in entries {
@@ -381,7 +325,6 @@ pub fn ring_plan(entries: &[Entry], ringing: &HashSet<String>, doorbell_off: boo
     plan
 }
 
-/// The ring's subject and body for one group.
 pub fn ring_text(group: &RingGroup, entries: &[Entry], key_id: &str) -> (String, String) {
     let files: Vec<(String, &Entry)> = group
         .ids
@@ -403,34 +346,22 @@ pub fn ring_text(group: &RingGroup, entries: &[Entry], key_id: &str) -> (String,
     )
 }
 
-/// What one retry pass works on (`retryPending`): shares and summaries still owed and under the
-/// attempt cap, then the rings still owed.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RetryPlan {
-    /// Entries whose signed copy is retried.
     pub shares: Vec<String>,
-    /// Sends whose summary is retried.
     pub summaries: Vec<String>,
-    /// Entries offered to the ring pass.
     pub rings: Vec<String>,
 }
 
-/// One send as delivery needs it.
 #[derive(Clone, Debug)]
 pub struct Send {
-    /// The send id.
     pub send_id: String,
-    /// When it was sent.
     pub at: String,
-    /// The device that sent it.
     pub device: String,
-    /// Its records, in the order sent.
     pub entry_ids: Vec<String>,
-    /// The summary step.
     pub summary: Step,
 }
 
-/// `retryPending`'s selection.
 pub fn retry_plan(entries: &[Entry], sends: &[Send]) -> RetryPlan {
     RetryPlan {
         shares: entries
@@ -451,7 +382,6 @@ pub fn retry_plan(entries: &[Entry], sends: &[Send]) -> RetryPlan {
     }
 }
 
-/// `superseded`: a later closing record to the same card (written responses always deliver).
 pub fn superseded(entries: &[Entry], id: &str) -> bool {
     let Some(at) = entries.iter().position(|e| e.id == id) else {
         return false;
@@ -469,27 +399,18 @@ pub fn superseded(entries: &[Entry], id: &str) -> bool {
     })
 }
 
-// ---- the doorbell --------------------------------------------------------------------------
-
-/// A ring's result, in the words the journal records.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RingResult {
-    /// Rang.
     pub ok: bool,
-    /// The step detail.
     pub detail: String,
 }
 
-/// How the doorbell starts pm-mail: a program plus an argument array (never a cmd.exe string).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PmMailLaunch {
-    /// The trusted executable (`python` on the Windows wrapper layout, else the helper itself).
     pub program: PathBuf,
-    /// Arguments after the program, including the script path on the Windows layout.
     pub args: Vec<OsString>,
 }
 
-/// `findExecutable('pm-mail', ['/mnt/Cursor/Inbox/pm-mail'])` over `PATH` (plus the fallbacks).
 pub fn find_pm_mail(path: Option<&OsStr>) -> PathBuf {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Some(path) = path {
@@ -522,7 +443,6 @@ fn executable(path: &Path) -> bool {
     }
 }
 
-/// The extensionless script next to `pm-mail.cmd` in the distributed Windows wrapper layout.
 pub fn windows_wrapper_script(path: &Path) -> Option<PathBuf> {
     let name = path.file_name()?.to_str()?;
     let (script, cmd) = if name.eq_ignore_ascii_case("pm-mail.cmd") {
@@ -561,7 +481,6 @@ fn trusted_python() -> Option<PathBuf> {
     None
 }
 
-/// Resolve the supported helper: Windows uses the trusted interpreter, the script, and an argv.
 pub fn pm_mail_launch(bin: &Path, to: &str, subject: &str) -> Option<PmMailLaunch> {
     let mut args = vec![
         OsString::from("--as"),
@@ -585,8 +504,6 @@ pub fn pm_mail_launch(bin: &Path, to: &str, subject: &str) -> Option<PmMailLaunc
     })
 }
 
-/// `pmMailDoorbell`: `pm-mail --as aac-answers send <to> <subject>` with the body on stdin, a
-/// timeout and a 64 KiB output bound; the session and thread bindings never reach the child.
 pub fn pm_mail_ring(bin: &Path, to: &str, subject: &str, body: &str, timeout: Duration) -> RingResult {
     let failure = |detail: &str| RingResult {
         ok: false,
@@ -616,7 +533,6 @@ pub fn pm_mail_ring(bin: &Path, to: &str, subject: &str, body: &str, timeout: Du
             let _ = stdin.write_all(&body);
         });
     }
-    // Drain both pipes (bounded) so a chatty child cannot block on a full pipe.
     let drain = |pipe: Option<Box<dyn std::io::Read + std::marker::Send>>| {
         pipe.map(|mut p| {
             std::thread::spawn(move || {
@@ -661,44 +577,22 @@ pub fn pm_mail_ring(bin: &Path, to: &str, subject: &str, body: &str, timeout: Du
     }
 }
 
-// ---- share writes --------------------------------------------------------------------------
-
-/// How a share write ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShareOutcome {
-    /// Renamed into place.
     Written,
-    /// A newer closing answer of ours to the card is there (`ShareHasNewerError`).
     Newer,
-    /// This send's summary is already published (`SummaryPublishedError`).
     Published,
-    /// `proceed` said no (deadline, ownership or no longer wanted): nothing was published.
     Dropped,
-    /// The share's `v1` is not a folder (`ShareUnavailableError`).
     Unavailable,
-    /// Any other failure; retried later.
     Failed,
 }
 
-/// The last guard before the rename.
 pub enum Guard<'a> {
-    /// None.
     None,
-    /// `refuseOverNewer` for a closing record of this card at this seq.
-    RefuseOverNewer {
-        /// The card id.
-        card_id: &'a str,
-        /// The record's card seq.
-        card_seq: f64,
-    },
-    /// `keepPublishedSummary` for this unsigned summary.
-    KeepPublished {
-        /// The unsigned summary.
-        unsigned: &'a Json,
-    },
+    RefuseOverNewer { card_id: &'a str, card_seq: f64 },
+    KeepPublished { unsigned: &'a Json },
 }
 
-/// `readRegularFile` outcomes the guards branch on.
 enum ShareRead {
     Bytes(Vec<u8>),
     Absent,
@@ -713,15 +607,12 @@ fn read_regular(path: &Path, cap: u64) -> ShareRead {
         Read::Bytes(bytes, _) => ShareRead::Bytes(bytes),
         Read::Absent => ShareRead::Absent,
         Read::Link | Read::Directory | Read::NotRegular => ShareRead::NotPlain,
-        // The TS reader returns the first cap + 1 bytes: never this signer's file nor equal to
-        // the body, so a guard treats it as foreign content.
         Read::TooLarge => ShareRead::Bytes(Vec::new()),
         Read::Unreadable(std::io::ErrorKind::PermissionDenied) => ShareRead::Denied,
         _ => ShareRead::Other,
     }
 }
 
-/// `mkdirBelow`: the folders from `v1` down to `dir`, one level at a time, never `v1` itself.
 fn mkdir_below(v1: &Path, dir: &Path, proceed: &dyn Fn() -> bool) -> Result<(), ShareOutcome> {
     let relative = dir.strip_prefix(v1).map_err(|_| ShareOutcome::Failed)?;
     let mut current = v1.to_path_buf();
@@ -746,8 +637,6 @@ fn temp_suffix() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// `writeAtomic`: a `.<name>.tmp-<hex>` file in the same folder (0644, exclusive), written and
-/// synced, the guard, one last `proceed`, then the rename; the temp file goes on any failure.
 fn write_atomic(
     v1: &Path,
     file: &Path,
@@ -778,7 +667,6 @@ fn write_atomic(
         drop(handle);
         check()?;
         before_rename(file)?;
-        // No gap between the last ownership check and publication.
         check()?;
         fs::rename(&temp, file).map_err(|_| ShareOutcome::Failed)
     })();
@@ -813,7 +701,6 @@ fn keep_published_summary(file: &Path, body: &str, unsigned: &Json, key: &Answer
         ShareRead::Bytes(bytes) => bytes,
         ShareRead::NotPlain => return Ok(()),
         ShareRead::Absent => {
-            // Absent only once a fresh listing of its folder does not show it.
             let name = file.file_name().map(|n| n.to_os_string());
             let listed = file
                 .parent()
@@ -848,8 +735,6 @@ fn keep_published_summary(file: &Path, body: &str, unsigned: &Json, key: &Answer
     Ok(())
 }
 
-/// `writeShareFile`: both public key files made current, then `answers/<name>` written atomically
-/// behind `guard`. `v1` must already be a folder.
 pub fn write_share_file(
     v1: &Path,
     name: &str,
@@ -868,7 +753,6 @@ pub fn write_share_file(
         return ShareOutcome::Dropped;
     }
     let run = || -> Result<(), ShareOutcome> {
-        // Verifiers try keys/<keyId>.pub first, so a rotation keeps old answers checkable.
         for file in [
             v1.join("keys").join("aac-answers.pub"),
             v1.join("keys").join(format!("{}.pub", key.key_id)),
@@ -900,19 +784,13 @@ pub fn write_share_file(
     }
 }
 
-/// A step to record, in the journal's words.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StepRecord {
-    /// `share`, `doorbell` or `summary`.
     pub step: &'static str,
-    /// `done`, `failed` or `skipped`.
     pub state: &'static str,
-    /// The detail.
     pub detail: String,
 }
 
-/// `writeShareHeld`: the steps a share write records. A superseded record (before the write, by
-/// the guard, or dropped while a newer one arrived) skips its share and its owed ring.
 pub fn share_steps(outcome: &ShareOutcome, superseded_now: bool, doorbell_done: bool) -> Vec<StepRecord> {
     let skipped = || {
         let mut steps = vec![StepRecord {
@@ -950,7 +828,6 @@ pub fn share_steps(outcome: &ShareOutcome, superseded_now: bool, doorbell_done: 
     }
 }
 
-/// `writeSummaryHeld`'s step: a published or written summary is done.
 pub fn summary_step(outcome: &ShareOutcome) -> StepRecord {
     match outcome {
         ShareOutcome::Written | ShareOutcome::Published => StepRecord {
@@ -966,8 +843,6 @@ pub fn summary_step(outcome: &ShareOutcome) -> StepRecord {
     }
 }
 
-/// One record's signed copy (`writeShareHeld`): skipped when superseded, else written behind the
-/// newer-answer guard for closing kinds.
 pub fn deliver_share(
     v1: &Path,
     entries: &[Entry],
@@ -1002,7 +877,6 @@ pub fn deliver_share(
     share_steps(&outcome, superseded(entries, id), doorbell_done)
 }
 
-/// One send's signed summary (`writeSummaryHeld`).
 pub fn deliver_summary(
     v1: &Path,
     entries: &[Entry],

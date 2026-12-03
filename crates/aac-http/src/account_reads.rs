@@ -8,12 +8,10 @@ use serde_json::{Map, Value, json};
 
 type Object = Map<String, Value>;
 use aac_files::read::{Leaf, Mode, Read};
+use aac_providers::{LEGACY_STORAGE_HOSTS, USAGE_LOG_FIELD_MAPPING, is_dashboard_provider};
 #[cfg(unix)]
 use std::fs;
 use std::path::Path;
-// The dashboard providers, usage-log tools, field-mapping keys and the frozen legacy storage
-// hosts are the shared tables' (config/tables, `aac-providers`), which TS reads too.
-use aac_providers::{LEGACY_STORAGE_HOSTS, USAGE_LOG_FIELD_MAPPING, is_dashboard_provider};
 
 pub(crate) const COMPUTERS: &str = include_str!("../../../web-dashboard/public/computers.json");
 
@@ -119,8 +117,6 @@ pub(crate) fn known_providers(value: &Value) -> Option<Vec<Value>> {
     Some(
         values
             .iter()
-            // TS `filter(isDashboardProviderId)`, from the same table: an id it does not list
-            // is dropped by both readers alike.
             .filter(|v| v.as_str().is_some_and(is_dashboard_provider))
             .cloned()
             .collect(),
@@ -164,8 +160,6 @@ fn parse_visibility(value: &Value) -> Option<Value> {
 /// The visibility reply: `{visibility, folderWarnings}`, or `None` for the TS reader.
 pub(crate) fn visibility(root: &Path) -> Option<Value> {
     let warnings = store_folder(root)?;
-    // `readPrivateJsonFile`: absent is empty lists; a symlink, a non-file, an oversized file or
-    // one that group/other can read is its `invalid` state (TS answers it).
     let (file, policy) = crate::registered::file(root, "account-visibility")?;
     let lists = match aac_files::read::read(&file, &policy.mode(Mode::Private)) {
         Read::Absent => json!({
@@ -174,8 +168,6 @@ pub(crate) fn visibility(root: &Path) -> Option<Value> {
             "trayHiddenProviders": [],
             "trayHiddenAccountIds": [],
         }),
-        // serde_json (preserve_order) keeps JSON.parse's duplicate-key answer: the last value at
-        // the first position. Lone surrogates and invalid UTF-8 fail here and use the TS reader.
         Read::Bytes(bytes, _) => parse_visibility(&serde_json::from_slice(&bytes).ok()?)?,
         _ => return None,
     };
@@ -313,7 +305,6 @@ pub(crate) fn usage_log_source(
     {
         return false;
     }
-    // An absent member is undefined; a JSON null is present (and then refused below).
     let Some(mapping) = source.get("fieldMapping") else {
         return tool != "jsonl";
     };
@@ -387,8 +378,6 @@ pub(crate) fn defaults() -> Object {
 
 /// `readPrimaryPreferences`, except every logging case (corrupt, migrated) is `None`.
 fn primary(root: &Path, hosts: &[(String, String)]) -> Option<Object> {
-    // Absent or a symlink: the defaults, unlogged. Oversized (TS logs it), a non-file and every
-    // unexpected open error: the TS reader.
     let (file, policy) = crate::registered::file(root, "dashboard-preferences")?;
     let bytes = match aac_files::read::read(&file, &policy.leaf(Leaf::Absent)) {
         Read::Absent => return Some(defaults()),
@@ -441,8 +430,6 @@ pub(crate) fn prepared_preferences(primary: Value, companion: &mut Vec<Value>) -
     if zone.is_empty() || zone.len() > 128 {
         return None;
     }
-    // TS validates the time zone against its Intl tables before preparing the
-    // documents. Check all remaining fields against the shared Rust schema.
     proof.insert("timeZone".into(), json!("UTC"));
     if !preferences_valid(&proof, &hosts)? {
         return None;
@@ -479,15 +466,12 @@ pub(crate) fn preferences(root: &Path) -> Option<Value> {
     }
     let hosts = usage_hosts()?;
     let primary = primary(root, &hosts)?;
-    // TS keeps the primary for an absent, symlinked or oversized companion; a non-file or an
-    // unexpected open error is left to the TS reader.
     let (file, policy) = crate::registered::file(root, "dashboard-preferences-extra-sources")?;
     let bytes = match aac_files::read::read(&file, &policy.leaf(Leaf::Absent)) {
         Read::Absent | Read::TooLarge => return Some(Value::Object(primary)),
         Read::Bytes(bytes, _) => bytes,
         _ => return None,
     };
-    // Text JSON.parse accepts but serde_json refuses (lone surrogates, invalid UTF-8): TS decides.
     let value: Value = serde_json::from_slice(&bytes).ok()?;
     let Some(extra) = record(&value) else {
         return Some(Value::Object(primary));
@@ -523,7 +507,6 @@ pub(crate) fn preferences(root: &Path) -> Option<Value> {
             .cloned(),
     );
     let mut merged = primary.clone();
-    // Map::insert keeps an existing key's position, like `{...primary, usageLogSources}`.
     merged.insert("usageLogSources".into(), Value::Array(sources));
     Some(Value::Object(if preferences_valid(&merged, &hosts)? {
         merged
@@ -645,7 +628,6 @@ mod zone_tests {
 
     #[test]
     fn every_zone_the_settings_page_offers_is_admitted() {
-        // `web-dashboard/public/accounts-view.mjs` TIME_ZONE_OPTIONS.
         for zone in [
             "America/New_York",
             "America/Chicago",
@@ -661,7 +643,6 @@ mod zone_tests {
         ] {
             assert_eq!(time_zone(Some(&json!(zone))), Some(true), "{zone}");
         }
-        // A modern IANA name the old hand list lacked, and the engine's own spelling.
         assert_eq!(time_zone(Some(&json!("Europe/Kyiv"))), Some(true));
         assert_eq!(time_zone(Some(&json!("Etc/GMT+5"))), Some(true));
         assert_eq!(
@@ -677,7 +658,6 @@ mod zone_tests {
         }
         assert_eq!(time_zone(None), Some(false));
         assert_eq!(time_zone(Some(&json!(1))), Some(false));
-        // The engine resolves a case variant; so does this.
         assert_eq!(time_zone(Some(&json!("utc"))), Some(true));
         assert_eq!(time_zone(Some(&json!("america/new_york"))), Some(true));
     }

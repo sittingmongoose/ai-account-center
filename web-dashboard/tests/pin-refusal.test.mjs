@@ -1,4 +1,3 @@
-// A pinned refusal still has an explanation even when the affected thread has never reported.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { test } from 'node:test';

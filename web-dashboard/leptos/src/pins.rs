@@ -1,6 +1,3 @@
-//! The Pinned threads plate of concept C v2: the roster, the wide pane and the phone sheet. Composition is in
-//! `roster.rs`; this file draws it.
-
 use crate::api::*;
 use crate::fmt;
 use crate::live::Live;
@@ -39,7 +36,6 @@ impl Pin {
             .filter(|d| d.is_ready_for_owner())
             .collect()
     }
-    /// The problem lines, short (roster) and full (sheet), worst first.
     fn problems(&self) -> Vec<(String, String)> {
         let mut out = Vec::new();
         if self.u.report_state == "unreadable" {
@@ -80,7 +76,6 @@ fn since_ms(ms: f64) -> String {
     short_age(((js_sys::Date::now() - ms) / 1000.0) as i64)
 }
 
-/// Pinned Status uses EST (UTC-05:00) for report and activity times.
 fn est_clock(iso: &str) -> String {
     let ms = js_sys::Date::parse(iso);
     if !ms.is_finite() {
@@ -102,7 +97,6 @@ fn est_clock(iso: &str) -> String {
     String::from(date.to_locale_string("en-US", &options)).replace(',', "")
 }
 
-/// The earliest time among ISO strings, as a clock time.
 fn earliest(times: impl Iterator<Item = String>) -> Option<String> {
     times
         .filter_map(|t| iso_ms(&t).map(|ms| (ms, t)))
@@ -123,7 +117,6 @@ fn cards_since(p: &Pin) -> Option<String> {
     earliest(p.cards.iter().map(|c| c.asked_at.clone()))
 }
 
-/// The roster lead: what to do or what is happening, at most 60 characters.
 fn lead(p: &Pin) -> String {
     if p.word == Word::WaitingOnYou {
         return p
@@ -183,8 +176,6 @@ fn foot_words(p: &Pin) -> String {
     }
 }
 
-// ---- What this browser opened ---------------------------------------------------------------------------------------
-
 #[derive(Clone, Copy)]
 struct OpenedStore(RwSignal<Vec<(String, f64)>>);
 
@@ -218,7 +209,6 @@ impl OpenedStore {
         self.0.update(|all| {
             all.retain(|(k, _)| *k != key);
             all.push((key, now));
-            // Keep it bounded: the newest 400 opens.
             all.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
             all.truncate(400);
         });
@@ -264,7 +254,6 @@ fn copy_text(text: String, done: RwSignal<Option<bool>>) {
     }
 }
 
-/// Open, Copy path, or the reason there is neither.
 fn open_action(o: Opener, main: bool, on_open: Callback<()>) -> AnyView {
     match o {
         Opener::Route(href) | Opener::Link(href) => view! {
@@ -479,13 +468,10 @@ fn LiveToOpenSection(pin: String, list: Memo<Vec<Deliverable>>) -> impl IntoView
     }
 }
 
-// ---- The five fixed facts --------------------------------------------------------------------------------------------
-
 fn fact(label: &'static str, main: AnyView, right: Option<AnyView>) -> impl IntoView {
     view! { <dt>{label}</dt><dd>{main}</dd><dd class="t">{right}</dd> }
 }
 
-/// The Answer button: brings the question deck into view on this thread's first open card.
 fn answer_button(p: &Pin) -> Option<AnyView> {
     let card = p.cards.first()?.id.clone();
     let jump = use_context::<CardJump>();
@@ -501,7 +487,6 @@ fn answer_button(p: &Pin) -> Option<AnyView> {
 }
 
 fn facts(p: &Pin, elapsed: i64) -> impl IntoView + use<> {
-    // Needs you: the open question itself, and ready deliverables (concept A). Always said, "Nothing" when nothing.
     let mut for_you: Vec<AnyView> = Vec::new();
     let mut for_you_when: Option<String> = None;
     let ready = p.ready();
@@ -537,9 +522,7 @@ fn facts(p: &Pin, elapsed: i64) -> impl IntoView + use<> {
     let for_you_right = (for_you_when.is_some() || answer.is_some())
         .then(|| view! { {for_you_when.map(|w| view! { <span>{w}</span> })}{answer} }.into_any());
 
-    // Waiting on: every wait that is not the owner's, shown beside an owner wait, never behind it.
     let now = js_sys::Date::now();
-    // Each wait's head, words and time ("for 20 h", or "was due 1:20 AM" in amber once past due).
     type WaitRow = (String, String, Option<(String, bool)>);
     let mut rows: Vec<WaitRow> = Vec::new();
     let when = |since: Option<&str>, until: Option<&str>| {
@@ -565,7 +548,6 @@ fn facts(p: &Pin, elapsed: i64) -> impl IntoView + use<> {
             ));
         }
     } else {
-        // A server without structured waits: the report's own non-owner blockers.
         for b in
             p.r.blockers
                 .iter()
@@ -579,8 +561,6 @@ fn facts(p: &Pin, elapsed: i64) -> impl IntoView + use<> {
             ));
         }
     }
-    // One wait keeps its time in the right column. Several keep each time under its own wait: stacked in the right
-    // column, three times sat apart from the waits they date (a phone put them all under the last one).
     let several = rows.len() > 1;
     let mut waits: Vec<AnyView> = Vec::new();
     let mut wait_when: Vec<AnyView> = Vec::new();
@@ -602,9 +582,6 @@ fn facts(p: &Pin, elapsed: i64) -> impl IntoView + use<> {
         }
     }
     let waiting_view = (!waits.is_empty()).then(|| waits.into_iter().collect_view().into_any());
-    // A heartbeat carries the last doing line forward: when the human update is older, the Now line says the human
-    // update's age, whether it is the summary, a reported `now` or a carried doing line (review 1, L4). A heartbeat
-    // never dates the words it carries.
     let ages = two_ages(&p.u);
     let now_line = now_text(p);
     let now_view = now_line.map(|n| {
@@ -613,7 +590,6 @@ fn facts(p: &Pin, elapsed: i64) -> impl IntoView + use<> {
     });
     let now_when = ages
         .map(|(human, _)| view! { <span data-tone={(human > 6 * 3_600).then_some("warn")}>{format!("as of {}", update_ago(human + elapsed))}</span> }.into_any());
-    // Next always has a line: a thread that gives none says so, never a blank row (contract v3, section 8).
     let next_view = match p.r.next.clone() {
         Some(n) => view! { <span>{n}</span> }.into_any(),
         None => view! { <span class="q3">"Not said"</span> }.into_any(),
@@ -634,14 +610,10 @@ fn facts(p: &Pin, elapsed: i64) -> impl IntoView + use<> {
     }
 }
 
-/// A time that is words rather than a clock ("no time: Event Authority has given no date", "after the merge lands")
-/// sits under its line instead of in the narrow time column.
 fn soft_time(text: &str) -> bool {
     let t = text.trim();
     !t.starts_with("late") && (t.starts_with("no time") || t.chars().count() > 16)
 }
-
-// ---- Stages and tasks ------------------------------------------------------------------------------------------------
 
 fn stage_label(s: &Stage) -> String {
     let mut t = s.label.clone();
@@ -657,7 +629,6 @@ fn stage_label(s: &Stage) -> String {
     t
 }
 
-/// The roster's small track: one segment per stage.
 fn mini_track(stages: &[Stage]) -> Option<AnyView> {
     let shown: Vec<&Stage> = stages.iter().filter(|s| s.state != "skipped").collect();
     (shown.len() >= 2).then(|| {
@@ -765,13 +736,11 @@ fn plural_tasks(n: usize) -> String {
 }
 
 fn tasks_as_of(p: &Pin) -> Option<AnyView> {
-    // Lists from the status document, not a board: as old as the human update, whatever the heartbeat says.
     if p.u.board.is_none()
         && let (Some((human, _)), Some(s)) = (two_ages(&p.u), p.u.status_updated.as_ref())
     {
         return Some(view! { <span class="c2-sec-end" data-tone={(human > 6 * 3_600).then_some("warn")}>{format!("as of {}, {} old", est_clock(&s.at), update_age(human))}</span> }.into_any());
     }
-    // The list's own time, amber when it is 6 h older than the thread's report or its board is stale.
     let list_time = p.board.as_ref().and_then(|b| b.as_of.clone()).map(|at| {
         let list_ms = iso_ms(&at);
         let report_ms = p.u.updated.as_ref().and_then(|u| iso_ms(&u.at));
@@ -784,15 +753,12 @@ fn tasks_as_of(p: &Pin) -> Option<AnyView> {
         (words, old)
     });
     match (shared_board_words(&p.u), list_time) {
-        // Another writer's board: say whose, so its rounds never read as this thread's own, and keep the list's time
-        // beside it (wave 8 showed only whose, so a worker lost how old its tasks are).
         (Some(whose), time) => Some(view! { <span class="c2-sec-end" data-board="shared">{whose}{time.map(|(words, old)| view! { <span class="nw">{" · "}</span><span class="nw" data-tone=old.then_some("warn")>{words}</span> })}</span> }.into_any()),
         (None, Some((words, old))) => Some(view! { <span class="c2-sec-end" data-tone=old.then_some("warn")>{words}</span> }.into_any()),
         (None, None) => None,
     }
 }
 
-/// The open rows of a pin, in the sheet's groups (Done rows are under Finished today).
 fn open_groups(p: &Pin) -> Vec<TaskGroup> {
     task_groups(&p.u, p.board.as_ref())
         .into_iter()
@@ -800,7 +766,6 @@ fn open_groups(p: &Pin) -> Vec<TaskGroup> {
         .collect()
 }
 
-/// The finished rows of a pin: those finished today (EST), newest first, and the earlier ones.
 fn finished_rows(p: &Pin) -> (Vec<TaskRow>, Vec<TaskRow>) {
     let done = task_groups(&p.u, p.board.as_ref())
         .into_iter()
@@ -852,7 +817,6 @@ fn LiveFinished(pin: Memo<Option<Pin>>) -> impl IntoView {
     let (all, toggle) = expect_context::<PinDisclosures>().bind(PinDisclosure::Tasks("Finished"));
     let row = |r: TaskRow| {
         let words = r.note.clone().unwrap_or_else(|| r.title.clone());
-        // The server's time words; else the finish time itself, in EST.
         let when = r.time.map(|t| t.text).or_else(|| {
             r.done_at
                 .as_deref()
@@ -882,10 +846,6 @@ fn LiveFinished(pin: Memo<Option<Pin>>) -> impl IntoView {
     }
 }
 
-// ---- The sheet (wide pane, or the phone's bottom sheet) ----------------------------------------------------------------
-
-/// "said 1:18 PM · active 1 min ago": when the words last changed, and when the thread was last active when that is
-/// later (contract v3, section 8: two times). Amber when the words are six hours older than the heartbeat.
 fn said_line(p: &Pin, elapsed: i64) -> Option<AnyView> {
     let said =
         p.u.reported
@@ -949,12 +909,10 @@ fn quiet_body(p: &Pin) -> impl IntoView + use<> {
             .clone()
             .or_else(|| p.u.report_note.clone())
             .unwrap_or_default();
-    // The summary, else the last doing line with its age: a thread with no status file still said what it did.
     let last = quiet_last(&p.u, 0).map(|s| format!(" {s}"));
     view! { <p class="c2-quiet"><span class="w-ink">{note}</span>{last}</p> }
 }
 
-/// Whether a quiet thread reported anything beyond its words: stages, a task list or progress, or things to open.
 fn quiet_has_lists(p: &Pin) -> bool {
     !p.r.deliverables.is_empty()
         || !p.r.stages.is_empty()
@@ -968,9 +926,6 @@ fn quiet_has_lists(p: &Pin) -> bool {
 fn LivePinBody(pin: Memo<Option<Pin>>) -> impl IntoView {
     provide_context(PinDisclosures(RwSignal::new(Default::default())));
     let live = expect_context::<Live>();
-    // Not reporting, or quiet with nothing but words: the note alone. Quiet with lists: the note, then what it reported
-    // (stages, tasks, things to open), each with its own time; only the five facts, which would repeat the note's last
-    // words, are left out.
     let silent = Memo::new(move |_| {
         pin.with(|p| {
             p.as_ref().is_none_or(|p| {
@@ -985,7 +940,6 @@ fn LivePinBody(pin: Memo<Option<Pin>>) -> impl IntoView {
                 .is_some_and(|p| matches!(p.word, Word::Quiet) && quiet_has_lists(p))
         })
     });
-    // A new Now/age/status must not recreate media controls, disclosure state or the focused action.
     let pin_id = pin.with_untracked(|p| p.as_ref().map(|p| p.u.id.clone()).unwrap_or_default());
     let deliverables = Memo::new(move |_| {
         pin.with(|p| {
@@ -1026,8 +980,6 @@ fn LivePinBody(pin: Memo<Option<Pin>>) -> impl IntoView {
         </Show>
     }
 }
-
-// ---- The plate ---------------------------------------------------------------------------------------------------------
 
 const ORDER: [&str; 7] = [
     "Needs you",
@@ -1072,7 +1024,6 @@ fn is_silent(p: &Pin) -> bool {
     p.u.report_state == "none" && p.u.refusal.is_none()
 }
 
-/// The roster corner: "said 1:18 PM", or "asked Wed 3:00 PM" for a question; amber when the words are old.
 fn corner_words(p: &Pin) -> Option<String> {
     if p.word == Word::WaitingOnYou
         && let Some(asked) = cards_since(p)
@@ -1097,7 +1048,6 @@ fn corner_words(p: &Pin) -> Option<String> {
     ))
 }
 
-/// The roster's small bar of open work: one segment per state, as wide as its count.
 fn work_strip(counts: &[(&'static str, usize, &'static str)]) -> AnyView {
     let total: usize = counts.iter().map(|c| c.1).sum();
     view! {
@@ -1109,7 +1059,6 @@ fn work_strip(counts: &[(&'static str, usize, &'static str)]) -> AnyView {
     .into_any()
 }
 
-/// The roster foot: the thread's stages when it has them, else its open work by state, else its progress words.
 fn foot_view(p: &Pin) -> (Option<AnyView>, String) {
     if let Some((text, at, of)) = stage_line(&p.r.stages) {
         return (mini_track(&p.r.stages), format!("{at} of {of}  {text}"));
@@ -1118,7 +1067,6 @@ fn foot_view(p: &Pin) -> (Option<AnyView>, String) {
     if !counts.is_empty() {
         return (Some(work_strip(&counts)), counts_words(&counts));
     }
-    // No percent (contract v3): an own estimate alone leaves the foot empty.
     let words = foot_words(p);
     let shown = !(words == "No stages reported" || words.starts_with("Own estimate"));
     (None, if shown { words } else { String::new() })
@@ -1132,22 +1080,18 @@ fn RosterRow(
     on_pick: Callback<String>,
 ) -> impl IntoView {
     let id = p.u.id.clone();
-    // The words' time, not a heartbeat's: a hook keeps thread.json fresh while the summary stays as old as it is.
     let age = roster_age(&p.u);
     let age_tone = age.as_ref().is_some_and(|(_, old)| *old).then_some("warn");
     let age_title = two_ages(&p.u)
         .map(|(human, beat)| two_ages_words(human, beat))
         .or_else(|| age.as_ref().map(|(a, _)| format!("updated {a} ago")));
     let corner = corner_words(&p).or_else(|| age.map(|(a, _)| a));
-    // And when a heartbeat is newer, how long ago it was last active, under the words' time.
     let active = roster_active(&p.u);
-    // The short line, cut; the whole sentence on hover, and in the thread a tap opens.
     let problem = p.problems().into_iter().next();
     let late = (p.u.late_count > 0).then(|| format!("{} late", p.u.late_count));
     let mute = matches!(p.word, Word::Quiet);
     let reporting = !matches!(p.word, Word::Quiet | Word::NotReporting);
     let needs = p.word == Word::WaitingOnYou;
-    // Next, with its time in bold (late in amber); a thread that gives none says "not said".
     let next = (reporting && !needs).then(|| {
         let time = p.u.next_time.clone();
         let soft = time.as_ref().is_some_and(|t| soft_time(&t.text));
@@ -1197,7 +1141,6 @@ fn RosterRow(
     }
 }
 
-/// The question deck's jump: a pin's Answer sets the card to show; the deck shows it and comes into view.
 #[derive(Clone, Copy)]
 pub struct CardJump(pub RwSignal<Option<String>>);
 
@@ -1207,8 +1150,6 @@ fn next_step(p: &Pin) -> NextStep {
             .as_ref()
             .and_then(|r| r["nextBy"].as_str())
             .and_then(iso_ms);
-    // A date names the day; an explicit null leaves the instant precise; no field at all is an older report, whose
-    // end-of-day instant is a day (the server's rule, pinned.rs `next_due_day`).
     let day = match p.u.reported.as_ref().and_then(|r| r.get("nextByDay")) {
         Some(marker) => marker.as_str().and_then(day_number),
         None => at_ms.and_then(legacy_day),
@@ -1223,7 +1164,6 @@ fn next_step(p: &Pin) -> NextStep {
     }
 }
 
-/// Coming up (concept B's strip on concept A, SR2 = C): every thread's next step with a time, soonest first, by day.
 #[component]
 fn ComingUp(
     data: Memo<Option<(PinnedPanel, Vec<Pin>)>>,
@@ -1281,7 +1221,6 @@ pub fn PinnedPanelView() -> impl IntoView {
     let data = Memo::new(move |_| live.view.with(|v| v.as_ref().and_then(pins_of)));
     let picked = RwSignal::new(None::<String>);
     let sheet_id = RwSignal::new(None::<String>);
-    // The thread the wide pane shows: the one picked, else the first in the roster.
     let shown_id = Memo::new(move |_| {
         data.with(|d| {
             let (_, pins) = d.as_ref()?;
@@ -1305,7 +1244,6 @@ pub fn PinnedPanelView() -> impl IntoView {
             sheet_id.set(None);
         }
     });
-    // Narrow is whenever the CSS hides the wide pane (its container query decides), so the two never disagree.
     let narrow = move || {
         document()
             .query_selector(".sec-pinned .c2-pane")
@@ -1386,7 +1324,6 @@ pub fn PinnedPanelView() -> impl IntoView {
                     }}
                 </div>
                 <div class="c2-pane" aria-live="polite">
-                    // Match the portal's ownership: only a different pin starts a new set of controls.
                     <For each=move || shown_id.get() key=|id| id.clone() children=move |id| {
                         let pin = Memo::new(move |_| pin_of(Some(id.clone())));
                         view! { <article class="c2-sheet"><LivePinBody pin=pin/></article> }
@@ -1404,8 +1341,6 @@ pub fn PinnedPanelView() -> impl IntoView {
                     </div>
                 })
             })}
-            // A status poll changes the report, not the lifetime of the open overlay. Keep the portal,
-            // scroll container, drag state and stack token until this pin closes or a different pin opens.
             <For each=move || sheet_id.get() key=|id| id.clone() children=move |_| {
                 let offset = RwSignal::new(0.0f64);
                 view! {

@@ -1,9 +1,4 @@
 #!/usr/bin/env python3
-"""Owned loopback sshd only: production Rust Computer::scp against an empty or trusted AAC pin.
-Run inside an owned mount namespace via sudo -n unshare. argv: <short fixture root> <test exe> <8.1 ssh>.
-The client config's KnownHostsCommand and global trust accept the host; only the AAC pin may.
-All keys, trust files and homes are fixtures; nothing outside the root is written.
-"""
 import json, os, shutil, signal, socket, subprocess, sys, time
 from pathlib import Path
 
@@ -44,7 +39,6 @@ UsePAM no
 Subsystem sftp internal-sftp
 LogLevel ERROR
 ''')
-# IgnoreUnknown lets OpenSSH 8.1 read the same config; a modern client honours KnownHostsCommand.
 (root/'home/.ssh/config').write_text(f'''IgnoreUnknown KnownHostsCommand
 Host *
     IdentityFile {root}/key
@@ -55,7 +49,6 @@ Host *
 server = subprocess.Popen(['/usr/sbin/sshd', '-D', '-e', '-f', str(root/'sshd_config')], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
 def stop_masters():
-    # AAC's policy masters persist; stop only those under this fixture root.
     for sock in root.rglob('cm-*'):
         subprocess.run(['ssh', '-S', str(sock), '-O', 'exit', 'fixture'], capture_output=True, timeout=5)
     for proc in Path('/proc').iterdir():
@@ -73,7 +66,6 @@ def case(name, run_id, ssh_path, pin):
     env = {'PATH': ssh_path, 'HOME': '/root', 'LANG': 'C', 'AAC_SCP_LOOPBACK_CHILD': json.dumps(spec)}
     child = subprocess.run([exe, '--exact', 'process::scp_loopback::child', '--nocapture', '--test-threads=1'],
                            env=env, capture_output=True, timeout=60)
-    # With --nocapture the line follows libtest's 'test ... ' prefix.
     lines = [l.split('AAC_SCP_RESULT ', 1)[1] for l in child.stdout.decode().splitlines() if 'AAC_SCP_RESULT ' in l]
     assert child.returncode == 0 and lines, (name, child.stdout.decode()[-2000:], child.stderr.decode()[-2000:])
     stop_masters()
@@ -92,7 +84,6 @@ try:
     assert (root/'remote/m-trusted').read_text() == 'fixture payload\n'
     result, copied = case('m-empty', 'b', modern, 'empty-pin')
     assert not copied and not (result['ok'] and result['code'] == 0), ('empty AAC pin copied (modern ssh)', result)
-    # The reviewer's input: OpenSSH 8.1 probed first on PATH, the modern ssh also on PATH for scp.
     result, copied = case('o-empty', 'c', old, 'empty-pin')
     assert not copied and not (result['ok'] and result['code'] == 0), ('empty AAC pin copied through scp', result)
     result, copied = case('o-trusted', 'd', old, 'trusted-pin')

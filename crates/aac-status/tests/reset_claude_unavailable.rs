@@ -1,7 +1,3 @@
-//! A Claude read whose pinned read answers unavailable after a successful capture must
-//! stop as `stale-inventory` (never falling over to another computer), while genuine
-//! unavailable replies during capture remain `credential-host-unavailable`.
-//! Offline only: a fake helper process, synthetic identities, no provider calls.
 #![cfg(unix)]
 #![allow(clippy::unwrap_used)]
 use aac_status::reset::Store;
@@ -135,7 +131,6 @@ else:
         payload: json!({"request":{"profile":"fixture-profile","host":host,"expectedEmail":"fixture@example.test"}}),
     };
 
-    // Primary captures (acct-a, org-w), then loses transport on its pinned read.
     std::fs::write(
         &cfg,
         json!({"account":"acct-a","org":"org-w","binding":"a".repeat(64),"failRead":true}).to_string(),
@@ -159,8 +154,6 @@ else:
         .unwrap()["canonicalAccountKey"]
         .clone();
 
-    // Fallback host with same account but different org is refused before its read phase,
-    // both with explicit expected identity and when relying on the route's existing binding.
     for (acct, org, pass_expected) in [
         ("acct-a", "org-m", true),
         ("acct-a", "org-m", false),
@@ -199,7 +192,6 @@ else:
         assert_eq!(after_key, baseline_key);
     }
 
-    // Fallback host matching both account and organization succeeds cleanly.
     let _ = std::fs::remove_file(&log);
     std::fs::write(
         &cfg,

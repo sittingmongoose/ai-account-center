@@ -1,7 +1,3 @@
-//! Per-message Analytics records (DESIGN 1.4a/3.3a, docs/store.md 12): a report's `messages[]`
-//! are kept beside their hour cells, deduped by key on re-send, and never change the hour
-//! totals the dashboard reads. Every store lives in a temporary folder; never the real home.
-
 mod common;
 
 use aac_store::activity;
@@ -13,7 +9,6 @@ use std::path::Path;
 
 const H: u64 = 3_600_000;
 const D: u64 = 86_400_000;
-/// 2025-08-01T00:00:00Z (as tests/activity.rs): every read below is in the past.
 const T0: u64 = 1_754_006_400_000;
 const SESSION_A: &str = "0123456789abcdef";
 const KEY_1: &str = "aaaaaaaaaaaaaaaa";
@@ -49,7 +44,6 @@ fn message(at: u64, key: &str, input: u64, output: u64) -> Json {
     })
 }
 
-/// A complete live read at `read_at` covering the 31 days before it, with messages.
 fn complete(read_at: u64, cells: Vec<Json>, messages: Vec<Json>) -> Json {
     let from = (read_at - 31 * D) / H * H;
     json!({
@@ -100,7 +94,6 @@ fn messages_are_kept_and_deduped_on_resend() {
     assert_eq!(kept[0]["inputTokens"], 100);
     assert_eq!(kept[1]["key"], KEY_2);
 
-    // The same report again (a re-read of the same logs): nothing is written twice.
     let again = ingest(&engine, vec![report]);
     assert_eq!(again["messages"], 0, "a re-send writes no message again: {again}");
     assert_eq!(messages(&engine, hour, hour + H).len(), 2);
@@ -120,7 +113,6 @@ fn an_updated_message_replaces_by_key() {
             vec![message(hour + 1_000, KEY_1, 100, 10)],
         )],
     );
-    // The same response read again with its final, larger counts (a streamed reply).
     let second = ingest(
         &engine,
         vec![complete(
@@ -519,7 +511,6 @@ fn cross_hour_additive_reimport_keeps_the_existing_identity() {
 
 #[test]
 fn messages_do_not_change_hour_totals() {
-    // Golden: the same cells with and without messages give the same Analytics rows.
     let read = T0 + 40 * D;
     let hour = read - 5 * H;
     let plain_dir = temp_dir("msg-golden-plain");
@@ -622,8 +613,6 @@ fn a_legacy_day_close_and_readings_retirement_preserve_ledgered_messages() {
     use aac_store::log::Finding;
     use redb::WriteTransaction;
 
-    // The rollback projector can read hours and close their day, but does not know the
-    // message event. A version change makes it replay just as an older binary would.
     struct HoursOnly;
     impl Projector for HoursOnly {
         fn name(&self) -> &'static str {
@@ -646,8 +635,6 @@ fn a_legacy_day_close_and_readings_retirement_preserve_ledgered_messages() {
         }
     }
 
-    // Test both replay with the readings present (the old close used to erase the message)
-    // and replay after their retirement (a message must never depend on those segments).
     for retire in [false, true] {
         let dir = temp_dir("msg-rollback");
         let engine = open(&dir);
@@ -760,15 +747,12 @@ fn malformed_messages_refuse_the_whole_report() {
     let read = T0 + 40 * D;
     let hour = read - 5 * H;
     for bad in [
-        // not a 16-hex dedupe key
         json!({ "at": iso(hour), "key": "not-a-key", "modelRaw": "gpt-6",
                 "inputTokens": 1, "outputTokens": 1, "cacheCreationTokens": 0,
                 "cacheReadTokens": 0, "costUsd": 0.0 }),
-        // a credential-shaped model label (the shared secret policy)
         json!({ "at": iso(hour), "key": KEY_1, "modelRaw": "someone@example.com",
                 "inputTokens": 1, "outputTokens": 1, "cacheCreationTokens": 0,
                 "cacheReadTokens": 0, "costUsd": 0.0 }),
-        // a negative cost
         json!({ "at": iso(hour), "key": KEY_1, "modelRaw": "gpt-6",
                 "inputTokens": 1, "outputTokens": 1, "cacheCreationTokens": 0,
                 "cacheReadTokens": 0, "costUsd": -1.0 }),
@@ -837,11 +821,8 @@ fn reimport_is_additive_and_reports_hour_diffs() {
             cell(h_missing_store, 80),
         ],
         vec![
-            // h_higher has durable cells -> key_3 is added.
             message(h_higher + 60_000, key_3, 200, 0),
-            // h_lower already holds KEY_1 unchanged.
             message(h_lower + 60_000, KEY_1, 100, 10),
-            // h_missing_store has no durable cells -> key_4 is skipped (never written without cells).
             message(h_missing_store + 60_000, key_4, 80, 0),
         ],
     ));
@@ -937,9 +918,7 @@ fn reimport_is_additive_and_reports_hour_diffs() {
     assert_eq!(done.messages_skipped_without_cells, 1);
     assert_eq!(done.events, 1);
     assert_eq!(done.hour_diffs, expected_diffs);
-    // Stored cells never change: no cell written, lowered, or deleted.
     assert_eq!(activity::dump_cells(&engine).unwrap(), cells_before);
-    // Stored KEY_1 and KEY_2 remain, key_3 (with durable cell) was added, key_4 (no cell) was skipped.
     let kept = messages(&engine, h_equal, h_missing_reread + H);
     assert_eq!(kept.len(), 3);
     assert!(kept.iter().any(|m| m["key"] == KEY_1));
@@ -947,7 +926,6 @@ fn reimport_is_additive_and_reports_hour_diffs() {
     assert!(kept.iter().any(|m| m["key"] == key_3));
     assert!(!kept.iter().any(|m| m["key"] == key_4));
 
-    // Re-importing the same re-read writes nothing (write_seq unchanged).
     let seq_before = engine.write_seq();
     let again = activity::reimport_hours(&engine, &reread, from_h, to_h, false).unwrap();
     assert_eq!(again.messages_added, 0);
@@ -987,7 +965,6 @@ fn reimport_backfills_open_and_closed_days_without_changing_cells_and_replays() 
         let done =
             activity::reimport_hours(&engine, &reread, (closed_h / H) as u32, (open_h / H) as u32, false).unwrap();
         assert_eq!(done.messages_added, 2);
-        // Both closed and open day messages go directly to LogId::Ledger in one event.
         assert_eq!(done.events, 1);
         assert_eq!(done.hour_diffs.len(), 2);
         assert_eq!(done.hour_diffs[0].kind, activity::HourDiffKind::Lower);
@@ -998,7 +975,6 @@ fn reimport_backfills_open_and_closed_days_without_changing_cells_and_replays() 
         cells_before
     };
 
-    // Delete redb to force a full replay of both Readings and Ledger logs.
     std::fs::remove_file(dir.join("aac.redb")).expect("remove redb");
     let engine = open(&dir);
     assert_eq!(activity::dump_cells(&engine).unwrap(), cells_before);
@@ -1011,9 +987,6 @@ fn reimport_backfills_open_and_closed_days_without_changing_cells_and_replays() 
 
 #[test]
 fn scanner_messages_sum_to_their_hour_cells() {
-    // Golden (collect level): the same events as compact rows and as per-message records
-    // shape into one report whose cells and messages carry the same token totals, and the
-    // Analytics answer equals the one built without messages.
     use aac_store::collect::{self, Pricing, PricingResolution, Rates};
     use aac_store::report;
     use aac_store::scan_row::{Interner, ScanMessage, ScanRow};
@@ -1042,7 +1015,6 @@ fn scanner_messages_sum_to_their_hour_cells() {
         format!("{} {}", &text[..10], &text[11..13])
     };
     let mut interner = Interner::default();
-    // Two events of one session and model in one hour: 100+10 in, 10+5 out.
     let rows: Vec<ScanRow> =
         [json!({"k":"codex","f":"file-a","m":"gpt-6","h":hour_label,"i":110,"o":15,"cr":7,"cw":0,"c":0.0,"n":2})]
             .iter()
@@ -1106,7 +1078,6 @@ fn scanner_messages_sum_to_their_hour_cells() {
     let msg_tokens: u64 = kept.iter().map(|(_, _, e)| e.i + e.o + e.cw + e.cr).sum();
     assert_eq!(cell_tokens, 132);
     assert_eq!(msg_tokens, cell_tokens, "the messages sum to their hour cell");
-    // Route and model labels agree between the two shapes of the same events.
     assert_eq!(cells[0].2.r, kept[0].2.r);
     assert_eq!(cells[0].2.m, kept[0].2.m);
     assert_eq!(cells[0].2.s.as_deref(), kept[0].2.s.as_deref());
@@ -1126,7 +1097,6 @@ fn messages_survive_day_close() {
             vec![message(hour + 5_000, KEY_1, 100, 10)],
         )],
     );
-    // Close every day that has finished (74 hours after it ends).
     let closed = activity::close_days(&engine, read + 80 * H).unwrap();
     assert!(!closed["closed"].as_array().unwrap().is_empty(), "{closed}");
     let kept = messages(&engine, hour, hour + H);
@@ -1171,7 +1141,6 @@ fn reimport_crash_between_frames_preserves_stored_records_and_reruns_to_full() {
         engine.close().expect("close seeded");
     }
 
-    // Snapshot pre-reimport redb, ledger manifest, and sealed segment names.
     let db_backup = std::fs::read(dir.join("aac.redb")).expect("backup redb");
     let ledger_dir = dir.join("log/ledger");
     let readings_dir = dir.join("log/readings");
@@ -1186,8 +1155,6 @@ fn reimport_crash_between_frames_preserves_stored_records_and_reruns_to_full() {
         .map(|e| e.expect("entry").file_name())
         .collect();
 
-    // Re-read has a different (lower) cell total, keeps KEY_1, omits KEY_2, and adds 2050 new
-    // messages so reimport spans two MSGS_PER_EVENT (2000) frames on the Ledger.
     let mut incoming_msgs = vec![message(hour + 60_000, KEY_1, 100, 10)];
     for i in 0..2050u64 {
         let key = format!("{:016x}", 0x1000_0000_0000_0000u64 + i);
@@ -1195,7 +1162,6 @@ fn reimport_crash_between_frames_preserves_stored_records_and_reruns_to_full() {
     }
     let report = typed(complete(read + H, vec![cell(hour, 100)], incoming_msgs));
 
-    // Read the newly created Ledger .active segment before close() seals it.
     let (active_path, active_after) = {
         let engine = open(&dir);
         activity::reimport_hours(&engine, &report, abs_hour, abs_hour, false).expect("reimport");
@@ -1204,7 +1170,6 @@ fn reimport_crash_between_frames_preserves_stored_records_and_reruns_to_full() {
         engine.close().expect("close after reimport");
         (path, bytes)
     };
-    // Additive reimport never writes to Readings.
     let post_readings_files: std::collections::BTreeSet<std::ffi::OsString> = std::fs::read_dir(&readings_dir)
         .expect("list readings after")
         .map(|e| e.expect("entry").file_name())
@@ -1244,9 +1209,6 @@ fn reimport_crash_between_frames_preserves_stored_records_and_reruns_to_full() {
         reimport_frames.len()
     );
 
-    // Simulate a crash right after reimport_frames[0] plus 10 torn bytes of reimport_frames[1]:
-    // remove segments sealed during the post-reimport close, restore pre-reimport redb and
-    // manifest, and place the truncated active ledger segment in log/ledger/.
     for entry in std::fs::read_dir(&ledger_dir).expect("list ledger after") {
         let entry = entry.expect("entry");
         if !pre_ledger_files.contains(&entry.file_name()) {
@@ -1274,7 +1236,6 @@ fn reimport_crash_between_frames_preserves_stored_records_and_reruns_to_full() {
     assert!(recovered_msgs.iter().any(|m| m["key"] == KEY_1), "KEY_1 lost");
     assert!(recovered_msgs.iter().any(|m| m["key"] == KEY_2), "KEY_2 lost");
 
-    // Rerun finishes the remaining 50 messages cleanly.
     let rerun = activity::reimport_hours(&engine, &report, abs_hour, abs_hour, false).expect("rerun");
     assert_eq!(rerun.messages_added, 50);
     assert_eq!(rerun.messages_unchanged, 2001);
@@ -1284,7 +1245,6 @@ fn reimport_crash_between_frames_preserves_stored_records_and_reruns_to_full() {
     assert_eq!(final_totals.cells, 1);
     assert_eq!(final_totals.tokens, 150);
     assert_eq!(final_totals.messages, 2052);
-    // A third rerun does nothing.
     let seq = engine.write_seq();
     let noop = activity::reimport_hours(&engine, &report, abs_hour, abs_hour, false).expect("noop");
     assert_eq!(noop.messages_added, 0);
@@ -1311,7 +1271,6 @@ fn reimport_backfills_missing_messages_without_changing_cells() {
     );
     let cells_before = activity::dump_cells(&engine).unwrap();
 
-    // Re-read carries a different cell total (100) plus 2 messages.
     let reread = typed(complete(
         read + H,
         vec![cell(hour, 100)],
@@ -1358,7 +1317,6 @@ fn reimport_same_key_conflict_keeps_stored_message() {
         )],
     );
 
-    // 1. Conflict-only re-read writes nothing and reports the conflict.
     let conflict_only = typed(complete(
         read + H,
         vec![cell(hour, 150)],
@@ -1388,7 +1346,6 @@ fn reimport_same_key_conflict_keeps_stored_message() {
     assert_eq!(engine.write_seq(), seq);
     assert_eq!(messages(&engine, hour, hour + H)[0]["outputTokens"], 10);
 
-    // 2. Conflict + new key keeps the stored conflicting key and adds only the new key.
     let mixed = typed(complete(
         read + H,
         vec![cell(hour, 150)],
@@ -1436,7 +1393,6 @@ fn legacy_clear_event_still_replays_correctly() {
                 ],
             )],
         );
-        // Simulate an older ledger carrying a legacy `activity.messages` event with `clear: [abs_hour]`.
         let legacy = json!({
             "c": "ubuntu",
             "t": "codex",
@@ -1470,7 +1426,6 @@ fn legacy_clear_event_still_replays_correctly() {
         engine.close().expect("close");
     }
 
-    // Delete redb to force a full log replay; the legacy clear event must still deserialize and replay.
     std::fs::remove_file(dir.join("aac.redb")).expect("remove redb");
     let engine = open(&dir);
     let replayed = messages(&engine, hour, hour + H);
@@ -1517,7 +1472,6 @@ fn live_ingest_then_additive_reimport_then_crash_and_replay_keeps_every_message_
     let hour = read - 5 * H;
     let abs_hour = (hour / H) as u32;
 
-    // 1. Live ingest seeds the hour's durable cell and initial live message (KEY_1).
     let (cells_before, rows_before) = {
         let engine = open(&dir);
         let live = ingest(
@@ -1536,7 +1490,6 @@ fn live_ingest_then_additive_reimport_then_crash_and_replay_keeps_every_message_
         (cells, rows)
     };
 
-    // 2. Snapshot before additive re-import of the same hour.
     let db_backup = std::fs::read(dir.join("aac.redb")).expect("backup redb");
     let ledger_dir = dir.join("log/ledger");
     let manifest_path = ledger_dir.join("manifest.v1.msgpack");
@@ -1546,8 +1499,6 @@ fn live_ingest_then_additive_reimport_then_crash_and_replay_keeps_every_message_
         .map(|e| e.expect("entry").file_name())
         .collect();
 
-    // Re-read of the same hour: lower cell total (must not touch cells), KEY_1 unchanged,
-    // plus KEY_2 and 2050 additional messages (2 Ledger frames).
     let mut expected_keys = BTreeSet::from([KEY_1.to_string(), KEY_2.to_string()]);
     let mut incoming_msgs = vec![
         message(hour + 60_000, KEY_1, 100, 10),
@@ -1573,7 +1524,6 @@ fn live_ingest_then_additive_reimport_then_crash_and_replay_keeps_every_message_
         (path, bytes)
     };
 
-    // 3. Simulate a crash between Ledger frames (after frame[0] of reimport + 10 torn bytes).
     let scanned = aac_store::log::scan(&active_after);
     assert!(scanned.stop.is_none());
     let mut prev_seq = None;
@@ -1602,7 +1552,6 @@ fn live_ingest_then_additive_reimport_then_crash_and_replay_keeps_every_message_
     std::fs::write(&manifest_path, &manifest_backup).expect("restore manifest");
     std::fs::write(&active_path, &active_after[..cut]).expect("write torn active");
 
-    // 4. Recover after crash and rerun additive re-import to completion.
     {
         let engine = open(&dir);
         assert_eq!(activity::dump_cells(&engine).unwrap(), cells_before);
@@ -1616,7 +1565,6 @@ fn live_ingest_then_additive_reimport_then_crash_and_replay_keeps_every_message_
         engine.close().expect("close after rerun");
     }
 
-    // 5. Legacy hours-only day close + Readings retirement must not drop any ledgered message.
     {
         let old = Engine::open(&dir, Config::default(), vec![Box::new(HoursOnly)]).unwrap();
         let closed = activity::close_days(&old, read + 80 * H).unwrap();
@@ -1629,7 +1577,6 @@ fn live_ingest_then_additive_reimport_then_crash_and_replay_keeps_every_message_
         old.close().unwrap();
     }
 
-    // 6. Delete redb and force a full replay from surviving logs.
     std::fs::remove_file(dir.join("aac.redb")).expect("remove redb for replay");
     let engine = open(&dir);
     assert_eq!(
@@ -1678,8 +1625,6 @@ fn preview_reimport_refuses_older_activity_projector_version_as_unsupported() {
         engine.close().expect("close seeded");
     }
 
-    // Simulate a healthy Release 65 aac.redb holding messages under activity projector v1
-    // (where K_MSG_* isolated dictionaries 9..=12 did not exist yet).
     {
         let db = redb::Database::open(dir.join("aac.redb")).expect("open redb");
         let txn = db.begin_write().expect("begin write");

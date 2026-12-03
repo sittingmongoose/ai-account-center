@@ -788,7 +788,6 @@ async fn host(request: &Value, started: &mut bool) -> Result<Value, Unavailable>
     let user_agent = claim_user_agent(&dirs);
     private.checks.root()?;
     private.checks.login()?;
-    // Python's json.dumps(body, separators=(",", ":")) keeps the request's own key order.
     let payload = desktop::py_dumps(&body_value, false).into_bytes();
     let Some(client) = Client::new(Duration::from_secs(10), Duration::from_secs(8)) else {
         return Ok(ambiguous());
@@ -818,10 +817,7 @@ mod tests {
 
     #[test]
     fn bridge_unavailable_before_any_start_is_honest_unavailable() {
-        // No GUI session / bridge never started: plain unavailable, no outcome word, and
-        // (through reset_host) a claim settles not-sent — never a direct credential read.
         assert_eq!(bridge_unavailable(false), json!({"unavailable":true}));
-        // A claim child may have started: stays ambiguous, never upgraded to a no-send.
         assert_eq!(
             bridge_unavailable(true),
             json!({"unavailable":true,"outcome":"ambiguous"})

@@ -559,7 +559,6 @@ mod tests {
         assert_eq!(month["usedPercent"], json!(20.0));
         assert_eq!(month["resetAt"], json!("2026-12-01T00:00:00.000Z"));
 
-        // Go 429 retains wallet balance cleanly with rate-limit flag.
         let limited = FakeOpenCode {
             go_status: 429,
             ..fake

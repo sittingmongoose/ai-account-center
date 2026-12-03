@@ -1,7 +1,3 @@
-//! Questions for the owner, answered as a deck: one card at a time with Back and Next, a row of card labels to jump,
-//! and nothing sent until the review screen ("Send current selections" jumps there early). Only the owner answers;
-//! the server refuses an answer to a card that changed after it was shown.
-
 use crate::api::*;
 use crate::blocks::{BlockFolds, Blocks};
 use crate::drafts::{self, Drafts, Standing};
@@ -36,7 +32,6 @@ fn stance_label(s: &str) -> Option<&'static str> {
     }
 }
 
-/// Phones read the decision first: sections fold under the options.
 fn narrow() -> bool {
     window()
         .inner_width()
@@ -62,8 +57,6 @@ fn sentence_case(text: &str) -> String {
     }
 }
 
-/// Render a card problem reason as its own sentence without editorializing: uppercase the first
-/// character and append a period unless it already ends with `.`, `?` or `!`.
 fn is_plain_leading_word(trimmed: &str) -> bool {
     if trimmed.ends_with(" is missing or not valid") {
         return false;
@@ -104,8 +97,6 @@ pub(crate) fn problem_sentence(reason: &str) -> String {
     out
 }
 
-/// The card guide's last sentence, when a card has it ("You won't see any change in the app either way."): it is
-/// reassurance, so it sits with the facts, not in the problem.
 fn split_calm(text: &str) -> (String, Option<String>) {
     match text.trim().rsplit_once("\n\n") {
         Some((body, last)) if last.trim_start().starts_with("You won't see") => {
@@ -139,7 +130,6 @@ enum DeckView {
     Sent(SentSummary),
 }
 
-/// The open cards without their ages, so a refresh that changes nothing else does not redraw the card being read.
 fn steady(cards: &[Card]) -> Vec<Card> {
     cards
         .iter()
@@ -172,18 +162,13 @@ pub fn CardsPanel() -> impl IntoView {
     let drafts = RwSignal::new(drafts::load());
     let at = RwSignal::new(0usize);
     let deck_view = RwSignal::new(DeckView::Cards);
-    // While answers are on their way the deck stays on its review screen: no second send, no moving away. Both live
-    // here, above the deck, so a read that empties the cards mid-send can't take the result with it.
     let sending = RwSignal::new(false);
     let problem = RwSignal::new(None::<String>);
-    // a send's failure belongs to the review it came from
     Effect::new(move |_| {
         if deck_view.get() != DeckView::Review && problem.with_untracked(|p| p.is_some()) {
             problem.set(None);
         }
     });
-    // An idle review whose cards all closed has given way to "No questions waiting"; a question arriving later opens
-    // on the deck, not on that stale review.
     Effect::new(move |_| {
         let idle_review =
             deck_view.get() == DeckView::Review && !sending.get() && problem.with(|p| p.is_none());
@@ -192,14 +177,9 @@ pub fn CardsPanel() -> impl IntoView {
         }
     });
 
-    // Keep drafts on this device; drop drafts of cards that closed (see the prune below). Each save merges this tab's
-    // changes since its last read of storage into what storage holds now, card by card, so another tab's work on
-    // other cards survives even when both write before either hears the other.
     let base = StoredValue::new(drafts.get_untracked());
     Effect::new(move |_| {
         let current = drafts.get();
-        // a refused read or write stores nothing: the base and this tab's drafts stay as they are, so the next save
-        // still knows what is this tab's own (nothing is mistaken for another tab's deletion)
         if let Some(merged) = drafts::save_merged(&base.get_value(), &current) {
             base.set_value(merged.clone());
             if merged != current {
@@ -207,11 +187,8 @@ pub fn CardsPanel() -> impl IntoView {
             }
         }
     });
-    // Another tab (or the installed app beside a browser tab) changed the drafts: take storage's copy as the new base.
-    // Storage events reach only the other tabs, and an unchanged value fires none, so this can't echo.
     let other_tab = window_event_listener(leptos::ev::storage, move |e| {
         if e.key().as_deref() == Some(drafts::STORAGE_KEY) {
-            // a refused read is not "no drafts": leave this tab alone until storage answers
             let Some(theirs) = drafts::load_checked() else {
                 return;
             };
@@ -225,13 +202,10 @@ pub fn CardsPanel() -> impl IntoView {
     on_cleanup(move || other_tab.remove());
     Effect::new(move |_| {
         let cards = open.get();
-        // Only a card list the server calls complete proves a card closed: after a restart while the share fails,
-        // or with one writer folder unreadable, the list is short and pruning would lose unsent work.
         let complete = live
             .view
             .with_untracked(|v| v.as_ref().is_some_and(|v| v.cards.proves_closed()));
         if complete {
-            // Only empty drafts, and words the answered history holds, go: unsent words of a closed card stay below.
             let answered = live.view.with_untracked(|v| {
                 v.as_ref()
                     .map(|v| v.cards.answered.clone())
@@ -252,8 +226,6 @@ pub fn CardsPanel() -> impl IntoView {
     view! {
         <section class="plate sec-questions" id="cards">
             <Show
-                // A send's result outlives the cards: while a send runs, after it fails and on the sent screen the deck
-                // stays even when a read empties the cards under it. An idle review with no cards gives way.
                 when=move || {
                     !open.with(|o| o.is_empty())
                         || matches!(deck_view.get(), DeckView::Sent(_))
@@ -295,10 +267,6 @@ fn Deck(
     list_open: RwSignal<bool>,
 ) -> impl IntoView {
     let live = expect_context::<Live>();
-    // After the new card or the review screen is in place, bring the deck's top back into view when the owner had
-    // scrolled past it (a long card). A deck already in view does not move. A plain browser timer on purpose:
-    // Leptos 0.9 cancels its own `set_timeout` when the owner that started it is cleaned up, and this click redraws
-    // the very branch that owns it (see NOTES.md).
     let to_top = move || {
         let callback = wasm_bindgen::closure::Closure::once_into_js(move || {
             if let Some(el) = document().query_selector(".sec-questions").ok().flatten()
@@ -312,7 +280,6 @@ fn Deck(
             30,
         );
     };
-    // A verdict filter (Scout's adopt / adapt / keep ours / reject) narrows the deck; the review always lists every card.
     let verdict = RwSignal::new(None::<String>);
     let verdicts = Memo::new(move |_| {
         let mut v: Vec<String> =
@@ -321,7 +288,6 @@ fn Deck(
         v.dedup();
         v
     });
-    // a filter whose last card closed shows every card again, never an empty "1 of 0" deck
     Effect::new(move |_| {
         let gone = verdict.with(|v| {
             v.as_ref()
@@ -331,7 +297,6 @@ fn Deck(
             verdict.set(None);
         }
     });
-    // Cards of one batch (or, outside a batch, of one thread) stay together in the deck and the index.
     let shown = Memo::new(move |_| {
         let pick = verdict.get();
         open.with(|cards| {
@@ -360,8 +325,6 @@ fn Deck(
             })
         })
     };
-    // The deck follows a card, not a position: when cards close or a filter changes, the owner stays on the same
-    // card if it is still shown, else the nearest one.
     let current_id = RwSignal::new(None::<String>);
     Effect::new(move |_| {
         let ids: Vec<String> = shown.with(|cards| cards.iter().map(|c| c.id.clone()).collect());
@@ -383,7 +346,6 @@ fn Deck(
         deck_view.set(DeckView::Cards);
         to_top();
     };
-    // From the review, a row is a card in the whole deck: drop the filter first.
     let go_open = move |i: usize| {
         if sending.get_untracked() {
             return;
@@ -395,7 +357,6 @@ fn Deck(
             id.and_then(|id| shown.with_untracked(|cards| cards.iter().position(|c| c.id == id)));
         go_card(at_shown.unwrap_or(i));
     };
-    // A pinned thread's Answer (pins.rs): show that card, then bring the deck into view wherever the page is.
     if let Some(jump) = use_context::<crate::pins::CardJump>() {
         Effect::new(move |_| {
             let Some(id) = jump.0.get() else { return };
@@ -437,8 +398,6 @@ fn Deck(
             go_card(at.get_untracked() - 1)
         }
     };
-    // Keyboard on a desktop: left and right move through the deck, 1-9 pick an option on the card shown. Typing in
-    // the note field is left alone.
     let keys = window_event_listener(leptos::ev::keydown, move |e| {
         if e.ctrl_key()
             || e.meta_key()
@@ -477,9 +436,7 @@ fn Deck(
             _ => {}
         }
     });
-    // The deck can be unmounted (no questions left); its key listener goes with it.
     on_cleanup(move || keys.remove());
-    // One line for a question in the list: what it holds up (or that nothing waits), then how the owner left it.
     let item_meta = move |card: &Card| -> AnyView {
         let draft = drafts.with(|d| drafts::standing(d, card));
         let first = if card.kind == "action" {
@@ -552,7 +509,6 @@ fn Deck(
             <Show when=can_use_rec>
                 <div class="plate-tools only-d"><button class="btn sm" on:click=use_rec>"Use my recommendations"</button></div>
             </Show>
-            // The deck's navigation in the head; the review screen has its own Send and Back.
             <Show when=move || deck_view.get() == DeckView::Cards>
                 <div class="plate-tools only-land">
                     <button class="btn sm" disabled=back_disabled on:click=move |_| back()>"Back"</button>
@@ -562,7 +518,6 @@ fn Deck(
             </Show>
         </div>
         {move || history_problem.get().map(|m| view! { <p class="plate-note problem" role="status">{m}</p> })}
-        // below desktop the head's tools are hidden: the recommendations button sits in the body
         <Show when=can_use_rec>
             <div class="q-userec not-d"><button class="btn sm" on:click=use_rec>"Use my recommendations"</button></div>
         </Show>
@@ -626,7 +581,6 @@ fn CardBody(
 ) -> impl IntoView {
     let card = StoredValue::new(card);
     let c = card.get_value();
-    // A judgement card is the owner's own call: no recommendation is shown, so nothing anchors it.
     let recommendation = c.recommendation.clone().filter(|_| !c.is_judgement());
     let recommended = recommendation
         .as_ref()
@@ -661,15 +615,12 @@ fn CardBody(
         })
         .collect();
     let fold_sections = narrow();
-    // The box follows the draft, so a change from another tab (or a send there) shows; typing sets the same text back,
-    // which leaves the cursor where it is.
     let note_text = {
         let id = c.id.clone();
         move || drafts.with(|d| d.get(&id).map(|x| x.note.clone()).unwrap_or_default())
     };
     let place = [
         Some(c.project.clone()).filter(|p| !p.is_empty()),
-        // A short stream id reads as "stream C"; a named one stands on its own ("upkeep").
         c.stream.clone().map(|s| {
             if s.len() <= 5 {
                 format!("stream {s}")
@@ -688,11 +639,8 @@ fn CardBody(
         c.asked_by.clone()
     };
     let live = expect_context::<Live>();
-    // A card the server can't vouch for right now is shown but can't be answered.
     let reason = c.problem.clone();
     let file = format!("writers/{}/cards/{}.json", c.writer, c.id);
-    // The report list can change even when the current card is identical. Read it from the
-    // paragraph's reactive children so a poll can update the words without rebuilding the card.
     let problem_location = Memo::new(move |_| {
         let Some(reason) = reason.as_ref() else {
             return (false, false);
@@ -724,7 +672,6 @@ fn CardBody(
         ),
         _ => None,
     };
-    // The facts line under the question, in the card guide's terms.
     let mut facts: Vec<(&'static str, String)> = Vec::new();
     facts.push((
         "Waiting on it",
@@ -793,7 +740,6 @@ fn CardBody(
     view! {
         <article class="q-card" data-urgency=c.urgency.clone() data-kind=c.kind.clone()>
             <div class="q-kicker">
-                // Where the card belongs; without a place, its batch in words. Never a label made up from the id.
                 <span class="cap">{if place.is_empty() { c.batch.as_deref().map(crate::question_index::batch_words).unwrap_or_default() } else { place.clone() }}</span>
                 <span class="when" title=fmt::clock(&c.asked_at)>
                     {c.quiet_notice.is_none().then(|| view! { <span class="nw">{let asked_at = c.asked_at.clone(); move || format!("{} ·", fmt::age_words_since(&asked_at, live.now_ms.get()))}</span> })}
@@ -972,7 +918,6 @@ fn CardBody(
                 <div class="q-more">
                     {(!c.evidence.is_empty() || !c.id.is_empty()).then(|| {
                         let items = c.evidence.clone();
-                        // The full id first: a chat may quote it ("vm.pm7-build--Q1") where the label reads PM7-Q1.
                         let id = c.id.clone();
                         view! {
                             <Disclosure open=tech label="Technical detail for agents".to_string()/>
@@ -1025,7 +970,6 @@ fn Review(
         problem.set(None);
         spawn_local(async move {
             let outcome = post_answers(&entries).await;
-            // Signed out while it was on its way: the frame unmounted this page, and the drafts stay stored.
             if sending.try_get_untracked().is_none() {
                 return;
             }
@@ -1054,8 +998,6 @@ fn Review(
                                 {
                                     summary.askers.push(c.asked_by.clone());
                                 }
-                                // Drop the draft only if it is still the one sent: another tab may have
-                                // edited it while this send was on its way, and that newer draft stays.
                                 if let Some(sent) = entries.iter().find(|e| e.card_id == r.card_id)
                                 {
                                     drafts.update(|d| drafts::forget_sent(d, &cards, sent));
@@ -1099,7 +1041,6 @@ fn Review(
                             Standing::Empty if c.kind == "objection" => ("No objection · nothing is sent".to_string(), ""),
                             Standing::Empty if c.kind == "action" => ("Not done yet · stays open".to_string(), ""),
                             Standing::Empty => ("Not answered · stays open for later".to_string(), ""),
-                            // Words without a choice are the owner's response: they close the card, sent word for word.
                             Standing::Ready if draft.choice.is_empty() => (
                                 if c.kind == "action" { "Written response · closes this task" } else { "Written response · closes this question" }.to_string(),
                                 "good",
@@ -1140,7 +1081,6 @@ fn Review(
                     </button>
                 </div>
             </div>
-            // once the drafts the failure speaks of are gone (their cards closed), say so instead of offering a resend
             {move || problem.get().map(|p| {
                 let words = if count() == 0 {
                     "The send didn't confirm, and these questions have since closed, so nothing is left to send. Reload to see what was recorded.".to_string()
@@ -1151,7 +1091,6 @@ fn Review(
             })}
             <p class="review-fine">
                 {move || {
-                    // Answers, "done" and written responses close their cards; objections and samples stay open.
                     let closing = open.with(|cards| drafts.with(|d| {
                         drafts::entries(d, cards).iter().filter(|e| drafts::closes(&e.kind)).count()
                     }));
@@ -1190,8 +1129,6 @@ fn Sent(summary: SentSummary, back: impl Fn() + Copy + Send + Sync + 'static) ->
     }
 }
 
-/// One closed card's unsent row: the exact stored words. The copy is byte-for-byte recovery of the held text, so
-/// only the emptiness checks trim; the note keeps its surrounding spaces and line breaks as written.
 fn unsent_row(
     id: &str,
     draft: &drafts::Draft,
@@ -1210,14 +1147,10 @@ fn unsent_row(
     )
 }
 
-/// Words or a choice this device holds for a question that has closed, which no record holds (another tab or device
-/// closed it first, or an older response did while newer words were written). They were not sent, and a closed
-/// question takes no answer, so the owner can copy them or discard them; nothing drops them silently.
 #[component]
 fn UnsentClosed(open: Memo<Vec<Card>>, drafts: RwSignal<Drafts>) -> impl IntoView {
     let live = expect_context::<Live>();
     let rows = Memo::new(move |_| {
-        // Only a complete card list proves a card closed; a short one says nothing here.
         if !live
             .view
             .with(|v| v.as_ref().is_some_and(|v| v.cards.proves_closed()))
@@ -1273,12 +1206,10 @@ fn UnsentClosed(open: Memo<Vec<Card>>, drafts: RwSignal<Drafts>) -> impl IntoVie
     }
 }
 
-/// The exact stored note passed to the clipboard. Visibility trims; this argument does not add whitespace or HTML.
 fn copy_words_argument(note: &str) -> Option<&str> {
     (!note.trim().is_empty()).then_some(note)
 }
 
-/// UnsentClosed's Copy words click: the stored note, exactly as kept (only whether the button shows trims).
 fn copy_unsent_closed_words(note: &str, done: RwSignal<Option<bool>>) {
     copy_words(note.to_string(), done);
 }
@@ -1288,7 +1219,6 @@ fn copy_words(text: String, done: RwSignal<Option<bool>>) {
     write_copy_words(argument, done);
 }
 
-/// The clipboard boundary: the argument reaches `navigator.clipboard.writeText` unchanged. Tests record it here.
 fn write_copy_words(argument: &str, done: RwSignal<Option<bool>>) {
     #[cfg(test)]
     {
@@ -1315,10 +1245,6 @@ fn write_copy_words(argument: &str, done: RwSignal<Option<bool>>) {
     }
 }
 
-/// The title led by the card's label, the name agents quote for it ("R8", "PM7-Q1"): the stored label verbatim, or,
-/// for a card that stored none, the id after `--`, which is what chats quote. The label and the title's first word
-/// share one unbreakable run, so on a phone the label never stands alone on its line. The full writer-prefixed id
-/// rides on the label for hover and screen readers; the card's technical detail shows it too.
 pub fn labelled_title(c: &Card) -> AnyView {
     let label = c.short().trim().to_string();
     let title = c.title.trim().to_string();
@@ -1366,7 +1292,6 @@ fn AnsweredView(answered: AnsweredCard) -> impl IntoView {
     }
 }
 
-/// A record's delivery warnings (`Delivery::warnings`), shared by answered rows and an open card's notes.
 #[component]
 fn DeliveryWarnings(delivery: Delivery) -> impl IntoView {
     delivery
@@ -1403,10 +1328,7 @@ mod tests {
         let (id, title, choice, note) = unsent_row("thread--q1", &draft, &[]);
         assert_eq!((id.as_str(), title.as_str()), ("thread--q1", "q1"));
         assert_eq!(choice, vec!["a".to_string()]);
-        // the words keep their leading and trailing spaces and line breaks, as written: the copy is byte-for-byte
-        // recovery of the held text, not the trimmed projection
         assert_eq!(note, "  first line\nsecond line\n  ");
-        // only the emptiness checks trim: whitespace-only words still hide the quote and the copy button
         let blank = drafts::Draft {
             note: " \n ".to_string(),
             ..Default::default()
@@ -1414,7 +1336,6 @@ mod tests {
         let (_, _, _, note) = unsent_row("q", &blank, &[]);
         assert!(note.trim().is_empty());
         assert!(!note.is_empty());
-        // a closed card with recorded history keeps its own title
         let answered = [AnsweredCard {
             card: Card {
                 id: "thread--q1".into(),
@@ -1469,7 +1390,6 @@ mod tests {
         let owner = Owner::new();
         owner.set();
         let note = "  first line\nsecond line\n  ";
-        // the closed card shows its button for any note with words, and its click hands over the stored note
         assert!(copy_words_argument(note).is_some());
         let done = RwSignal::new(None::<bool>);
         record_clipboard_write("");
@@ -1480,13 +1400,11 @@ mod tests {
             "the clipboard must get the stored note, leading and trailing spaces included"
         );
         assert_eq!(done.get(), Some(true));
-        // the same for words that look like markup: copied as text, never wrapped in HTML
         let markup = "  <b>kept</b> & done\n";
         let done = RwSignal::new(None::<bool>);
         copy_unsent_closed_words(markup, done);
         assert_eq!(last_clipboard_write().as_deref(), Some(markup));
         assert_eq!(done.get(), Some(true));
-        // a whitespace-only note shows no button at all
         assert_eq!(copy_words_argument(" \n "), None);
         assert_eq!(copy_words_argument(""), None);
     }

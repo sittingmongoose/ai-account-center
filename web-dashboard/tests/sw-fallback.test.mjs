@@ -1,8 +1,3 @@
-// The build check (frame.rs watch_build) fetches its own page with cache: 'no-store' and
-// compares the served build id. The service worker must never answer that check from the
-// cache, or an offline / 5xx server reads as a new version (review M1). Loading the real
-// sw.js and the built worker (crates/aac-sw) against fake fetch/caches: the kit blocks service
-// workers, so nothing else runs it.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -90,7 +85,6 @@ const get = (path, { mode = 'cors', cache } = {}) => {
 	return r;
 };
 
-/** Dispatches a fetch; `waits` collects what the worker passed to waitUntil (the browser keeps it alive for those). */
 async function respond(handlers, request, waits = []) {
 	const event = { request, waitUntil(p) { waits.push(p); }, promise: null, respondWith(p) { this.promise = p; } };
 	handlers.fetch(event);
@@ -99,7 +93,6 @@ async function respond(handlers, request, waits = []) {
 
 test('a no-store build check never gets a cached answer, on a 5xx or offline', async () => {
 	const cached = fakeResponse(200);
-	// 5xx with a cached page: the check sees the 502, not the cache.
 	{
 		const { handlers, cache } = loadWorker(async () => fakeResponse(502));
 		await cache.put(get('/app/home'), cached);
@@ -107,7 +100,6 @@ test('a no-store build check never gets a cached answer, on a 5xx or offline', a
 		assert.equal(got.status, 502, 'no-store on a 5xx must not answer from the cache');
 		assert.notEqual(got, cached, 'the cached page must not read as the server answer');
 	}
-	// Offline with a cached page: the check fails, not the cache.
 	{
 		const { handlers, cache } = loadWorker(async () => {
 			throw new Error('network down');
@@ -136,13 +128,10 @@ test('a plain request still falls back to the cache (the contrast)', async () =>
 });
 
 test('the warmed runtime caches cache-first, so a cached page keeps its runtime', async () => {
-	// watch_build warms /pkg/<served>/aac_web.js and aac_web_bg.wasm with fetch; cacheFirst
-	// stores them, so the cached HTML can start offline (review M1-b).
 	const { handlers, cache } = loadWorker(async () => fakeResponse(200, { contentType: 'text/javascript' }));
 	const req = get('/pkg/deadbeefcafe/aac_web.js');
 	const waits = [];
 	const first = await respond(handlers, req, waits);
-	// The worker stays alive until its copy is stored (waitUntil), so the store has finished once those settle.
 	await Promise.all(waits);
 	assert.equal(first.status, 200);
 	assert.equal(cache.store.size, 1, 'the runtime fetch is stored');

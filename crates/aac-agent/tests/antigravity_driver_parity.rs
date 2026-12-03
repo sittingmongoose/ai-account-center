@@ -1,6 +1,5 @@
 //! RED/GREEN parity tests for `aac-agent` Antigravity sign-in PTY driver and `"antigravity"` verb.
 #![allow(clippy::unwrap_used)]
-// The PTY driver cases need Unix; Windows runs the parsing cases only.
 #![cfg_attr(not(unix), allow(unused_imports, dead_code))]
 
 use aac_agent::signin_session::antigravity_driver::{
@@ -25,7 +24,6 @@ fn extract_url_matches_osc8_and_wrapped_plain_text_on_every_prefix() {
         b"https://accounts.google.com.evil.test"
     );
 
-    // OSC 8 link
     let osc = format!(
         "\x1b]8;;{}\x07Sign in\x1b]8;;\x07",
         std::str::from_utf8(EXPECTED_URL).unwrap()
@@ -35,9 +33,6 @@ fn extract_url_matches_osc8_and_wrapped_plain_text_on_every_prefix() {
         Some(EXPECTED_URL)
     );
 
-    // Plain wrapped text across 3 lines, followed by prompt line.
-    // Must return None on every prefix before the trailing non-URL ended line,
-    // and return the full joined URL once the ended line arrives.
     let wrapped = concat!(
         "\x1b[36mVisit:\x1b[0m https://accounts.google.com/o/oauth2/\n",
         "auth?client_id=test&scope=email\n",
@@ -46,7 +41,7 @@ fn extract_url_matches_osc8_and_wrapped_plain_text_on_every_prefix() {
         "Enter authorization code:\n",
     )
     .as_bytes();
-    let complete_at = wrapped.windows(4).position(|w| w == b"xyz\n").unwrap() + 4 + 1; // right after the blank ended line "\n"
+    let complete_at = wrapped.windows(4).position(|w| w == b"xyz\n").unwrap() + 4 + 1;
     for prefix_len in 0..complete_at {
         assert_eq!(
             extract_url(&wrapped[..prefix_len], ORIGIN),
@@ -59,11 +54,9 @@ fn extract_url_matches_osc8_and_wrapped_plain_text_on_every_prefix() {
         Some(EXPECTED_URL)
     );
 
-    // Lookalike host rejected even when starting with allowed origin
     let evil = b"https://accounts.google.com.evil.test/o/oauth2/auth\n\nEnter code:\n";
     assert_eq!(extract_url(evil, ORIGIN), None);
 
-    // Menu detection after control stripping
     let menu = strip_controls(b"\x1b[1mSelect login method\x1b[0m\r\n > 1. Google OAuth\r\n");
     assert!(menu_ready(&menu));
 }

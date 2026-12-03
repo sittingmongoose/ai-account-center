@@ -1,5 +1,3 @@
-//! Browser effects for the Accounts & Settings reducer.
-
 use super::*;
 use crate::accounts::{
     controller::Effect,

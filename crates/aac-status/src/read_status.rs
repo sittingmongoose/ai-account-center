@@ -1,5 +1,3 @@
-//! Status view composition over collected snapshots. Collectors and guarded write protocols keep
-//! their owners; every value and sentence in the read response is composed here.
 use crate::read_context::{Context, Envelope, age, age_of, array, js_whitespace, number, plural, rows, s};
 use aac_num::{ecma, view};
 use serde_json::{Value as V, json};
@@ -20,9 +18,6 @@ pub use trace::FedTrace;
 mod reports;
 pub use reports::ReportView;
 use reports::{ReportKind, ReportRow};
-/// The composer's input object: the presentation envelope's `data` (owned), or R2's fed generations, each a JSON
-/// object of some of its top-level members, borrowed from the generations a request names (no copy per request).
-/// Indexing by a top-level key reads like `Value` indexing: an absent member is `null`.
 pub(crate) enum Data<'a> {
     Whole(V),
     Parts(Vec<(&'a str, &'a V)>),
@@ -48,13 +43,9 @@ struct Inputs<'a> {
     data: Data<'a>,
     ctx: Context,
     now: i64,
-    /// The writers of open question, judgement and action cards, found once per view (`stale_thread` asks for
-    /// every thread and every card's asker).
     owner_cards: std::cell::OnceCell<OwnerCards>,
-    /// R2b: the now-dependent decisions, recorded when this view may be kept.
     trace: RefCell<trace::Recorder>,
 }
-/// Writer values, compared as `Value`s compare: strings by text, anything else by value.
 #[derive(Default)]
 struct OwnerCards {
     strings: HashSet<String>,
@@ -107,11 +98,9 @@ impl Inputs<'_> {
         }
         self.ctx.iso(at)
     }
-    /// `generatedAt`: the request's own ISO word. It is filled per request and is not a kept decision.
     fn generated_at(&self) -> V {
         self.ctx.iso(Some(self.now))
     }
-    /// A stored instant's clock word, or the request's clock word when the instant is absent.
     fn clock_or_now(&self, at: Option<i64>) -> String {
         match at {
             Some(t) => self.clock(t),
@@ -128,19 +117,16 @@ impl Inputs<'_> {
         self.trace.borrow_mut().note_age_f(ms, &value);
         value
     }
-    /// `now - at > limit`.
     fn after(&self, at: i64, limit: i64) -> bool {
         let hit = self.now - at > limit;
         self.trace.borrow_mut().note_after(at, limit, hit);
         hit
     }
-    /// `at <= now`.
     fn due(&self, at: i64) -> bool {
         let hit = at <= self.now;
         self.trace.borrow_mut().note_due(at, hit);
         hit
     }
-    /// `at > now`.
     fn ahead(&self, at: i64) -> bool {
         let hit = at > self.now;
         self.trace.borrow_mut().note_ahead(at, hit);
@@ -190,8 +176,6 @@ impl Inputs<'_> {
             return V::Null;
         }
         let mtime = &self.report_metadata()["boards"][s(given)];
-        // A board time is `fs.Stats.mtimeMs`, fractional on ext4, ZFS, NFS and SMB: age it as
-        // status-view-words.ts `ageSeconds` does, in binary64, rather than as "no time".
         let age = match mtime.as_f64() {
             Some(ms) if !mtime.is_i64() && ms.is_finite() && ms.abs() <= 8.64e15 => self.age_f(ms),
             _ => self.age(self.at(mtime)),
@@ -237,9 +221,6 @@ fn span(seconds: f64) -> String {
         format!("{}s", seconds.floor())
     }
 }
-/// status-view-panels.ts `partProblemText`: `${item}: ${reason}`. TS writes any `item` through `String()`
-/// ("undefined" when absent) and throws on a reason that is not a string, so anything but two strings declines
-/// (R2 fuzz: a problem without an item was served as ": ..." where TS writes "undefined: ...").
 fn part_problem(i: &Inputs, p: &V) -> Option<String> {
     Some(format!(
         "{}: {} (since {}).",
@@ -314,10 +295,6 @@ fn collected_source(i: &Inputs, id: &str, label: &str, c: &V, stale: i64, regist
             ("ok", format!("Read {}.", i.clock(at?)))
         } else {
             let text = if registry {
-                // Review L1 (R2): the same `${item}` class part_problem declines. TS writes
-                // `${p.item} (${p.reason})` for the first five (String(x), "undefined" when absent)
-                // and Math.min over EVERY since (NaN for a non-time, 0 for null); anything but two
-                // strings and an epoch per since declines rather than worded differently.
                 let since = problems
                     .iter()
                     .map(|p| i.at(&p["since"]))
@@ -606,12 +583,6 @@ pub fn compose(envelope: Envelope) -> Option<V> {
     let view = view(&i)?;
     i.ctx.valid().then_some(view)
 }
-/// G16c: the Status view's `spendByStream` panel, composed from the same data object the view is
-/// built from (the panel's own member absent, as the service's producer builds it) and the facts
-/// over it. `utc_offset_minutes` is the display zone's offset at `now`, which the panel's one
-/// clock word ("Read 3:05 PM") is written with; the panel's other words come from `data` and the
-/// facts, exactly as the view's own spend does. A fact the panel reads and the presentation lacks
-/// is `None` (the caller declines and the TypeScript handler answers).
 #[must_use]
 pub fn spend_by_stream(
     data: &V,
@@ -672,16 +643,11 @@ pub(crate) fn spend_by_stream_parts(
     serde_json::to_value(crate::spend::compose(&input)).ok()
 }
 
-/// Why a fed composition did not build: a fact it read is missing (a time's words, an epoch, a rank), or an input
-/// it cannot prove (a shape, a number outside the proved domain).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unproven {
     Facts,
     Input,
 }
-/// R2: the same view from fed generations. `parts` are the generations' top-level members (each generation
-/// already passed [`fed_part`]); `facts` the facts generation's presentation; `now` the request's clock and its
-/// date facts. Byte-equal to [`compose`] of the envelope those parts and facts make.
 pub fn compose_fed(
     parts: Vec<(&str, &V)>,
     facts: std::sync::Arc<crate::read_context::Presentation>,
@@ -689,8 +655,6 @@ pub fn compose_fed(
 ) -> Result<V, Unproven> {
     compose_fed_traced(parts, facts, now).map(|(view, _)| view)
 }
-/// [`compose_fed`] plus the now-dependent decisions it made, so a later request can reuse the bytes when those
-/// decisions have the same results.
 pub fn compose_fed_traced(
     parts: Vec<(&str, &V)>,
     facts: std::sync::Arc<crate::read_context::Presentation>,
@@ -725,14 +689,10 @@ pub fn compose_with_reports(
         _ => Err(Unproven::Input),
     }
 }
-/// R2: one fed generation's data as the composer reads it: a JSON object of top-level members, none of which holds
-/// an `Object.prototype` member name (the envelope's own gate, applied once per generation). None declines it.
 pub fn fed_part(data: &V) -> Option<()> {
     (data.is_object() && !crate::read_context::proto_named(data)).then_some(())
 }
 
-/// The page's Simlock object: each capacity row carries its words, the overall cap (`global`) is marked
-/// `overall` and comes last, and "Other" is only for a platform Simlock names that the page does not know.
 fn simlock_view(data: &V) -> V {
     let mut platforms = Vec::new();
     let mut overall = Vec::new();
@@ -810,8 +770,6 @@ fn view(i: &Inputs) -> Option<V> {
     Some(view)
 }
 
-/// The headline strip over a composed view: the shared composer's answer. The compact composer in `aac-http` holds a
-/// port of the same rule, so the two are read together.
 pub fn headline_strip(view: &V) -> Option<V> {
     strip::compose(view)
 }
@@ -862,8 +820,7 @@ mod tests {
         assert_eq!(view["capacity"][0]["overall"], false);
     }
 
-    // R2-L1: the registry partial-scan sentence declines anything TS could word differently.
-    const NOW: i64 = 1_794_650_400_000; // 2026-11-14T12:00:00.000Z
+    const NOW: i64 = 1_794_650_400_000;
     const AS_OF: i64 = NOW - 60_000;
     const SINCE: i64 = NOW - 10_000;
 
@@ -937,13 +894,11 @@ mod tests {
         ] {
             assert_eq!(registry_detail(problems.clone()), None, "{problems}");
         }
-        // Only the first five problems are shown: the sixth's item is never worded.
         let mut six: Vec<V> = (0..6)
             .map(|n| json!({"item": format!("a{n}.json"), "reason": "x", "since": SINCE}))
             .collect();
         six[5] = json!({"reason": "x", "since": SINCE});
         assert!(registry_detail(json!(six.clone())).is_some());
-        // But every since enters the Math.min.
         six[5] = json!({"item": "a5.json", "reason": "x", "since": null});
         assert_eq!(registry_detail(json!(six)), None);
     }

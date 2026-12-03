@@ -46,7 +46,6 @@ impl HelperCall for AgentRemote {
         request: Value,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, ()>> + Send + 'a>> {
         Box::pin(async move {
-            // runClaudeHistoryHelper's admission: fixed modes, bound profile and platform.
             let mode = request["mode"].as_str().ok_or(())?.to_owned();
             if !super::manifest::profile_id_pattern(profile_id)
                 || request["profileId"].as_str() != Some(profile_id)

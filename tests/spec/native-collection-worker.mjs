@@ -1,4 +1,3 @@
-// Exercise native dashboard collection and snapshot publication through the public launcher.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';

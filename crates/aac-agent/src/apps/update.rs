@@ -67,8 +67,6 @@ pub(crate) async fn run(
     {
         return Err(refused());
     }
-    // No helper fallback: a request for another platform is refused (Python's
-    // "the selected platform must match this computer"), a host without a home fails.
     let Some(worker) = Worker::open(platform) else {
         return Err(if Platform::native() == Some(platform) {
             Failure::new(Cause::Damaged, "app update host has no home folder")
@@ -162,19 +160,14 @@ impl Worker {
         job: &str,
         scope: Option<&[&'static str]>,
     ) -> Result<Value, Failure> {
-        // The same kernel lease as the old helper covers every app run and the
-        // deferred T3 restarter. The journal has its own writer lease.
         let _host_lease = claim(&self.helper_lock_root, "helper-update")?;
         let journal_store = claim(&self.root, &self.name("journal.json"))?;
         let saved = self.journal()?;
         if !self.fixture() {
             for app in APP_INVENTORY {
-                // An orphaned supervisor still owns this lease while it reaps children.
                 claim(&self.root, &format!("agent-worker-{app}"))?;
             }
         }
-        // Know exactly which partial belongs to this installer. Never search
-        // for or remove executables, installed versions or other scratch files.
         if self.fixture() {
             self.clear_partial()?;
         }
@@ -185,8 +178,6 @@ impl Worker {
             if journal.platform != platform.name() || !journal.same_scope(scope) {
                 return Err(refused());
             }
-            // A foreground owner disappeared. Preserve known results and
-            // close missing rows as unknown. An explicit new job can try again.
             for &app in &expected {
                 if !journal.results.contains_key(app) {
                     journal.finish(
@@ -215,8 +206,6 @@ impl Worker {
         };
         progress.app(None, "checking").await?;
         let all_installed = !self.fixture() || self.root.join("fixture-install-all").is_file();
-        // Leave time for a timed-out app run to stop its commands, flush its
-        // terminal row and settle the host journal before the wire deadline.
         let deadline = Instant::now()
             + Duration::from_millis(
                 request
@@ -225,7 +214,6 @@ impl Worker {
                     .min(1_800_000),
             );
         let (phase_tx, mut phases) = mpsc::unbounded_channel();
-        // One run's cross-app state (Python module globals such as UBUNTU_RUN).
         let shared = Arc::new(Shared {
             agent_job: Some(job.to_owned()),
             ..Shared::default()
@@ -346,8 +334,6 @@ impl Worker {
 
     async fn follow_up(&self, job: &str, deadline_ms: u64) -> Result<Value, Failure> {
         let platform = Platform::Ubuntu;
-        // Claim only the journal. The detached restart needs the host lease and
-        // must continue to see the completed first pass while the helper waits.
         let store = claim(&self.root, &self.name("journal.json"))?;
         let Some(mut journal) = self.journal()?.filter(|journal| {
             journal.job == job && journal.platform == platform.name() && journal.acp_pending()
@@ -365,8 +351,6 @@ impl Worker {
                 None,
             )
         } else {
-            // A deferred ACP row only follows a T3 restart this host journal
-            // recorded. A subset without T3 cannot supply that version.
             let Some(t3) = journal.results.get("t3-code") else {
                 return Err(refused());
             };
@@ -419,8 +403,6 @@ impl Worker {
     }
 
     fn resources(&self, platform: Platform, app: &str) -> u8 {
-        // Windows GUI work shares the pre-registered InteractiveToken task.
-        // Its nonce and output file admit one request at a time.
         if platform == Platform::Windows && !self.fixture() {
             16
         } else {
@@ -531,7 +513,6 @@ impl Worker {
             ("current", NEXT_VERSION)
         } else {
             if app == DESKTOP {
-                // A fixture can stop at the download boundary for cancel/kill tests.
                 while self.root.join("fixture-hold-download").is_file()
                     && !self.root.join("fixture-release-download").is_file()
                 {
@@ -664,8 +645,6 @@ fn expected(platform: Platform, scope: Option<&[&'static str]>) -> Vec<&'static 
 }
 
 fn ready_to_start(app: &str, platform: Platform, journal: &Journal) -> bool {
-    // A prerequisite outside this job's scope was not asked to run again, so it
-    // must not hold the requested apps back. Within the scope the order stays.
     let scoped = |id: &str| {
         journal
             .apps
@@ -951,7 +930,6 @@ mod tests {
             helper_lock_root: root.clone(),
             installer: Installer::Fixture,
         };
-        // No journal at all: nothing is followed up, and no cancel marker is created.
         assert!(matches!(
             worker.follow_up("job", 60_000).await,
             Err(failure) if failure.cause == Cause::Refused
@@ -980,7 +958,6 @@ mod tests {
             let store = claim(&root, "fixture-journal.json").expect("journal store");
             journal.save(&store).expect("journal saved");
         }
-        // A fixture installer cannot follow up: the row is refused, never invented.
         assert!(matches!(
             worker.follow_up("job", 60_000).await,
             Err(failure) if failure.cause == Cause::Refused

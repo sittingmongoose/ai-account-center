@@ -231,8 +231,6 @@ fn read(path: &Path) -> Option<Value> {
             .and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok())
             .and_then(|b| crate::proof::lenient_json(&b, 65536, false));
     }
-    // Python's `_read_regular_bytes`: only an oversized file is unproved; anything else that is
-    // not one ordinary file reads as absent.
     match crate::files::read_regular(path, 65536) {
         crate::files::Regular::Read(bytes, _) => crate::proof::lenient_json(&bytes, 65536, false),
         crate::files::Regular::TooLarge => {
@@ -250,16 +248,10 @@ fn read_settings(home: &Path, complete: &mut bool) -> Option<Value> {
     use aac_files::read::{Ancestors, Owner, Read, ReadPolicy};
     const CAP: usize = 1_048_576;
     let path = home.join(".t3/userdata/settings.json");
-    // Python follows a link on this path only while every written target stays inside the home,
-    // and otherwise reads no settings at all. Nothing here proves that chain, so a link anywhere
-    // below the home, the file included, declines the verb (big review Wonder M1).
     let policy = ReadPolicy::capped(CAP as u64)
         .ancestors(Ancestors::NoLinkBelow(home))
         .owner(Owner::Mine);
     let value = match aac_files::read::read(&path, &policy) {
-        // A denied ancestor chain cannot prove Python's named read would fail: decline the
-        // whole verb. Where the chain open needs read access (no O_PATH/O_SEARCH), a leaf
-        // PermissionDenied may be the chain's too, so it declines there as well.
         Read::Link | Read::Unproved | Read::ChainUnreadable(_) => {
             crate::proof::reject();
             return None;
@@ -276,9 +268,6 @@ fn read_settings(home: &Path, complete: &mut bool) -> Option<Value> {
             return None;
         }
         Read::Bytes(bytes, _) => crate::proof::lenient_json(&bytes, CAP, true),
-        // Present but not one ordinary file of this user, or the leaf itself unreadable:
-        // Python's `read_failed()` — discovery incomplete, the inventory still answers
-        // (qwen lane 2 recheck L1).
         Read::Foreign
         | Read::Directory
         | Read::NotRegular
@@ -296,8 +285,6 @@ fn json_bytes(bytes: &[u8]) -> Option<Value> {
 fn display(path: &Path, home: &Path) -> String {
     match path.strip_prefix(home) {
         Ok(p) if p.as_os_str().is_empty() => "~".into(),
-        // Python's Path.as_posix(): only Windows separators become "/"; on POSIX a backslash is
-        // an ordinary filename character and stays (final Sol max M1).
         Ok(p) if cfg!(windows) => format!("~/{}", p.to_string_lossy().replace('\\', "/")),
         Ok(p) => format!("~/{}", p.to_string_lossy()),
         Err(_) => path.to_string_lossy().into(),
@@ -526,9 +513,6 @@ fn scan(base: &Path, complete: &mut bool, sibling: Option<&Path>) -> Vec<PathBuf
         if name.starts_with('.') || (sibling.is_some() && !crate::files::safe_name(&name)) {
             continue;
         }
-        // `_children` sends a linked entry through `_local_path`: it is a sibling home only when
-        // the link stays inside the scope and names a folder; one refused for leaving the scope
-        // joins later, from the collector's own scan (big review Wonder M1).
         let candidate = match sibling {
             Some(scope) if entry.file_type().map_or(true, |t| t.is_symlink()) => {
                 match crate::files::hop(scope, &entry.path()) {
@@ -553,8 +537,6 @@ fn scan(base: &Path, complete: &mut bool, sibling: Option<&Path>) -> Vec<PathBuf
             if out.len() > 64 {
                 out.truncate(64);
                 *complete = false;
-                // Python sorts the whole listing before it takes 64; this pass keeps the first
-                // 64 found, so past the bound the chosen homes differ: fall back (big review MED-1).
                 if sibling.is_some() {
                     crate::proof::reject();
                 }
@@ -587,9 +569,6 @@ fn roots(
     let mut roots = vec![make("default".into(), default.clone(), "default")];
     let (_, failed) = dir_state(&default);
     complete &= !failed;
-    // Python admits a configured home by its spelling alone (`_settings_homes`,
-    // `_launcher_spelling`); a home whose real path leaves the allowed roots still publishes its
-    // own row, which `profile` refuses (big review Wonder M1).
     let admitted = |p: &Path| p.is_absolute() && (p.starts_with(home) || p.starts_with(ccs));
     #[cfg(not(feature = "parity-fixtures"))]
     let injected: Option<Value> = None;
@@ -632,11 +611,6 @@ fn roots(
             complete = false;
         }
     } else {
-        // Sibling discovery order: saved profiles, T3 directories, configured homes.
-        // `failover_core._children` reaches each folder through `_local_path` from its own
-        // scope, and lists a linked folder under its target's spelling. That is not ported: a
-        // link to a folder declines (big review Wonder M1). A dangling link or a link to a
-        // file lists nothing in either scan.
         for (scope, base) in [
             (ccs, ccs.join("instances")),
             (home, home.join(".claude-t3")),
@@ -699,8 +673,6 @@ fn roots(
                     } else {
                         PathBuf::from(raw)
                     };
-                    // pathlib keeps a leading "//" as its own root and refuses the home;
-                    // normalizing it to "/" would admit it (big review MED-2).
                     if crate::files::double_root(&expanded.to_string_lossy()) {
                         continue;
                     }
@@ -744,7 +716,6 @@ fn roots(
             env.get(SELECTORS[0]).map(|s| (s, "dir"))
         };
         if let Some((raw, kind)) = selector {
-            // Same pathlib "//" root rule as configured homes (big review MED-2).
             crate::files::double_root(raw);
             let path = normalized(raw);
             let (exists, failed) = dir_state(&path);
@@ -963,8 +934,6 @@ pub(crate) fn run(args: &Value) -> Result<Value, Failure> {
     });
     match failure {
         Some(e) => Err(e),
-        // No helper stands behind this verb: an unproven request is refused at the
-        // boundary instead of delegated as a fallback answer (G-02).
         None if value == crate::proof::fallback() => {
             Err(Failure::new(Cause::Refused, "unsupported sign-in request"))
         }
@@ -1057,8 +1026,6 @@ fn run_inner(args: &Value) -> Result<Value, Failure> {
             })
             .unwrap_or_else(|| home.join(".ccs")),
     };
-    // Python reads both as pathlib paths, which rewrite other spellings; repair commands and
-    // displayed paths use this text, so only already-canonical spellings are proved.
     if !home.to_str().is_some_and(crate::files::canonical_home)
         || !ccs.to_str().is_some_and(crate::files::canonical_home)
     {
@@ -1084,8 +1051,6 @@ fn run_inner(args: &Value) -> Result<Value, Failure> {
             let Some(value) = std::env::var_os(name) else {
                 continue;
             };
-            // Python reads a selector that is not UTF-8 as text (surrogateescape) and keeps it
-            // as an identity; this port only spells text, so it declines (big review Wonder L8).
             let Some(value) = value.to_str() else {
                 return Ok(crate::proof::fallback());
             };

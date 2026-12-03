@@ -77,7 +77,6 @@ impl Job<'_> {
 /// and dropping the attempt kills its commands.
 pub(crate) async fn run_app(app: &'static str, job: Job<'_>, phases: Phases) -> Outcome {
     let platform = job.platform;
-    // Python ran every worker under `session_signals()`: a termination revokes live T3 sessions.
     super::t3::session_signals().await;
     let Some(updater) = updater(app) else {
         return row(app, platform, Status::Failed, "update_failed");

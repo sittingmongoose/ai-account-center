@@ -1,47 +1,17 @@
 # syntax=docker/dockerfile:1.7
 
-# =============================================================================
-# Package a gated Linux release tarball (the same package installed on hosts:
-# Rust binaries, Leptos UI, all three cross-OS pinned agents, usage scanners,
-# Cursor readers, and dist/build-info.json) into a minimal Debian runtime
-# without Node, Bun, or Python.
-#
-# Build from the repository root (or a folder containing docker/entrypoint.sh):
-#   docker build --pull \
-#     --build-context release=/path/to/release/linux \
-#     --build-arg AAC_BUILD_COMMIT=<40-hex-release-commit> \
-#     -f docker/Dockerfile \
-#     -t ai-account-center:local .
-#
-# Optional build args:
-#   AAC_RELEASE_TGZ     Tarball filename inside the `release` build context
-#                       (default: sittingmongoose-ai-account-center-8.10.0.tgz).
-#   AAC_RELEASE_SHA256  Expected lowercase 64-hex SHA-256 of the tarball.
-# =============================================================================
 
-# Placeholder overridden by `--build-context release=<dir>` (or Compose
-# `additional_contexts.release`), so omitting it fails cleanly in the unpack
-# stage instead of trying to pull a `release` image from Docker Hub.
 FROM scratch AS release
 
-# =============================================================================
-# Unpack and verify stage (build-only; jq stays out of the runtime image).
-# Uses Debian 13 (trixie-slim, glibc 2.41) because the gated Linux release
-# binaries require GLIBC_2.38/GLIBC_2.39 (bookworm-slim only ships glibc 2.36).
-# =============================================================================
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS unpack
 
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
-# Expected 40-hex commit of the gated Linux release tarball. Both the compiled
-# `aac-http --build-commit` stamp and `dist/build-info.json` must match it.
 ARG AAC_BUILD_COMMIT
 ARG AAC_RELEASE_TGZ=sittingmongoose-ai-account-center-8.10.0.tgz
 ARG AAC_RELEASE_SHA256=
 ENV AAC_BUILD_COMMIT=${AAC_BUILD_COMMIT}
 
-# Fail fast when AAC_BUILD_COMMIT is missing/malformed or AAC_RELEASE_TGZ is
-# not a single filename.
 RUN [[ "$AAC_BUILD_COMMIT" =~ ^[0-9a-f]{40}$ ]] \
   && [[ -n "$AAC_RELEASE_TGZ" && "$AAC_RELEASE_TGZ" != */* && "$AAC_RELEASE_TGZ" != "." && "$AAC_RELEASE_TGZ" != ".." ]] \
   && { [[ -z "$AAC_RELEASE_SHA256" ]] || [[ "$AAC_RELEASE_SHA256" =~ ^[0-9a-f]{64}$ ]]; }
@@ -76,9 +46,6 @@ RUN --mount=type=bind,from=release,target=/mnt/release \
     fi; \
   done
 
-# Gate the image on the unpacked binaries, build-info lineage, Leptos manifest
-# and WASM integrity, and all three cross-OS targets for pinned agents, Cursor
-# readers, and usage-log scanners.
 RUN \
   test -x /stage/dist/native/ai-account-center; \
   test -x /stage/dist/native/ccs; \
@@ -148,9 +115,6 @@ RUN \
     | jq -e --arg v "$usage_version" --argjson p "$usage_protocol" \
       '.name == "aac-usage-scan" and .target == "x86_64-unknown-linux-gnu" and .version == $v and .protocol == $p' >/dev/null
 
-# =============================================================================
-# Runtime stage: Rust dashboard and SSH support, without Node, Bun, or Python
-# =============================================================================
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
 
 ARG AAC_BUILD_COMMIT
@@ -158,8 +122,6 @@ LABEL org.opencontainers.image.revision="${AAC_BUILD_COMMIT}"
 
 SHELL ["/bin/bash", "-lc"]
 
-# SSH supports configured computers; provider logins and desktop applications
-# remain on their owners. Python helpers run on those managed hosts, not here.
 RUN apt-get update \
   && apt-get install -y --no-install-recommends bash ca-certificates curl openssh-client tzdata \
   && rm -rf /var/lib/apt/lists/* \
@@ -179,8 +141,6 @@ COPY --from=unpack /stage/config/private-files.json ./config/private-files.json
 COPY --from=unpack /stage/config/agent-artifacts.json ./config/agent-artifacts.json
 COPY --from=unpack /stage/config/rust-service-routes.json ./config/rust-service-routes.json
 COPY --from=unpack /stage/config/secret-policy.json ./config/secret-policy.json
-# Package files the server resolves next to dist/ at runtime: the computer table and the
-# agent-report schemas and catalog.
 COPY --from=unpack /stage/web-dashboard/public/computers.json ./web-dashboard/public/computers.json
 COPY --from=unpack /stage/docs/agent-reports/schemas ./docs/agent-reports/schemas
 COPY --from=unpack /stage/docs/agent-reports/catalog ./docs/agent-reports/catalog
@@ -192,8 +152,6 @@ RUN ln -s /app/dist/native/ai-account-center /usr/local/bin/ai-account-center \
   && install -d -m 0700 -o node -g node /home/node/.ccs /home/node/.ssh
 
 ENV CCS_HOME=/home/node
-# A container is none of the registered computers: it reads only its own CCS state in place and
-# reaches every computer, the Ubuntu VM included, over SSH through the pinned agent.
 ENV AAC_DASHBOARD_COMPUTER=none
 EXPOSE 3000
 

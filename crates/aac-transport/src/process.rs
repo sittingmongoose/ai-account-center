@@ -64,7 +64,6 @@ impl SshPolicy {
     /// PATH change or symlink retarget re-probes. Returns the probed file and its identity.
     async fn capabilities(&self) -> Result<(PathBuf, String, Vec<OsString>), Failure> {
         let path = self.search_path();
-        // A file replaced while its probe runs is probed again; results match the file now there.
         for _ in 0..3 {
             let (file, identity) = executable_identity(&self.ssh, &path).await?;
             let args = self.probe(&file, &identity).await?;
@@ -92,7 +91,6 @@ impl SshPolicy {
             let entry = probes
                 .entry(file.to_path_buf())
                 .or_insert_with(|| (identity.to_owned(), Probe::default()));
-            // Success is cached per identity; a failure only for FAILURE_TTL.
             let expired = entry
                 .1
                 .get()
@@ -170,7 +168,6 @@ impl SshPolicy {
     /// directory when its path is short enough for `%C`, else a hashed directory under the
     /// temporary root. Public so a fixture can remove exactly the directory that was used.
     pub fn control_directory(&self) -> PathBuf {
-        // %C expands to 40 hex characters; OpenSSH also appends a 17-byte temporary suffix.
         if self.run_dir.as_os_str().len() <= 24 {
             return self.run_dir.clone();
         }
@@ -189,18 +186,7 @@ impl SshPolicy {
     fn prepare_control_directory(&self) -> Result<(), Failure> {
         Self::prepare_directory(&self.run_dir)?;
         Self::prepare_directory(&self.control_directory())?;
-        // S3 ssh-mux-orphans: purge stale cm-* sockets that outlived their master
-        // (SIGKILL under KillMode=control-group leaves the file behind). Called on
-        // every launch, so the first call after a dashboard restart is the
-        // startup cleanup the lane asks for; later calls are cheap (few files).
         Self::cleanup_stale_sockets(&self.control_directory());
-        // MEM5 helpers (c): on the first launch of this process, close any SSH
-        // ControlMaster whose socket predates this process. A master holding a
-        // `cm-<old hash>` socket outlives its dashboard instance (KillMode
-        // drop-in), and `cleanup_stale_sockets` cannot see it (it accepts the
-        // connect). One sweep per process: no master of this process exists yet
-        // on that first launch, so every `cm-*` socket in the directory is
-        // foreign by construction.
         static STARTUP_SWEEP: OnceLock<()> = OnceLock::new();
         STARTUP_SWEEP.get_or_init(|| {
             Self::close_foreign_masters(&self.control_directory(), &self.ssh, self.path.as_deref());
@@ -396,7 +382,6 @@ impl SshPolicy {
         let pin = self.known_hosts.clone();
         let metadata = tokio::task::spawn_blocking(move || match std::fs::metadata(&pin) {
             Ok(meta) => {
-                // The Unix fields name a pin's inode and ctime; Windows has no such pair to add.
                 let suffix = {
                     #[cfg(unix)]
                     {
@@ -425,7 +410,6 @@ impl SshPolicy {
         hash.update(b"aac-ssh-policy-v2");
         hash.update(self.known_hosts.to_string_lossy().as_bytes());
         hash.update(metadata.as_bytes());
-        // A replaced client gets its own master, never one opened under another client's policy.
         hash.update([0]);
         hash.update(executable.as_bytes());
         for arg in argv {
@@ -459,10 +443,6 @@ impl SshPolicy {
             "ConnectTimeout=5",
             "ConnectionAttempts=1",
             "ServerAliveInterval=5",
-            // R5a (S3): always 6 so scan and non-scan share one mux per host.
-            // The `scan` parameter is kept for call-site compatibility; both now
-            // use the same keepalive, so policy_hash yields one ControlPath per
-            // host instead of two.
             "ServerAliveCountMax=6",
             "StrictHostKeyChecking=yes",
             "VerifyHostKeyDNS=no",
@@ -619,11 +599,6 @@ fn ssh_environment(command: &mut Command) {
         } else {
             key.into_owned()
         };
-        // Windows keeps the variables `CreateProcess` and the OpenSSH client need: `SystemRoot` for
-        // the loader, `ProgramData` for the system config directory Win32-OpenSSH opens before it
-        // reads `-F`, `UserProfile` for its per-user state. Measured on Windows 11 with
-        // OpenSSH_for_Windows_10.0p2: without `ProgramData`, `ssh -G -F none -o … -- localhost`
-        // exits 255 with empty stderr and every capability probe is refused.
         if ["PATH", "HOME", "USER", "LOGNAME", "LANG", "SSH_AUTH_SOCK"].contains(&key.as_str())
             || (cfg!(windows)
                 && ["SYSTEMROOT", "USERPROFILE", "WINDIR", "PROGRAMDATA"].contains(&key.as_str()))
@@ -909,7 +884,7 @@ impl Computer {
                 }
                 if let Some(enabled) = options.local_cursor_billing {
                     #[cfg(windows)]
-                    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+                    cmd.creation_flags(0x0800_0000);
                     cmd.env(
                         "AAC_CURSOR_BILLING_ENABLED",
                         if enabled { "1" } else { "0" },
@@ -966,8 +941,6 @@ impl Computer {
         let invocation = self.policy.invocation(key, options.scan).await?;
         let mut command = Command::new(&self.policy.scp);
         ssh_environment(&mut command);
-        // SCP runs the probed SSH file (-S), never its built-in or PATH ssh, with the identical
-        // SSH options except SSH's -T (which has another meaning in scp).
         command
             .arg("-q")
             .arg("-S")
@@ -1006,8 +979,6 @@ impl Computer {
 
     fn remote_command(&self, argv: &[OsString]) -> Result<String, Failure> {
         if self.config.os == aac_config::OperatingSystem::Windows {
-            // Windows OpenSSH hands the command to cmd.exe by default. Fixed PowerShell
-            // source is UTF-16LE/Base64 encoded, so cmd never interprets argument metacharacters.
             let args = argv
                 .iter()
                 .map(|s| {
@@ -1048,7 +1019,6 @@ impl Computer {
         options: &CallOptions,
         pipes: Option<Pipes>,
     ) -> Result<ProcessOutput, Failure> {
-        // This task owns completion and breaker accounting even if the HTTP receiver goes away.
         let computer = self.clone();
         let options = options.clone();
         let mut completion = CancelOnDrop(Some(options.cancel.clone()));
@@ -1081,9 +1051,6 @@ impl Computer {
             _ = tokio::time::sleep_until(options.deadline) => return Err(Failure::new(Cause::Timeout, "deadline expired waiting for channel")),
             slot = self.shared.slots.acquire() => slot.map_err(|_| Failure::new(Cause::Bug, "channel pool closed"))?,
         };
-        // Immediately before the spawn, after any wait for a channel: the probed ssh file is
-        // still the one argv was built for. Residual: a swap between this check and exec, by
-        // someone who can already replace the user's ssh, is not detected.
         if let Some(invocation) = &launch {
             self.policy.verify(invocation).await?;
         }
@@ -1213,7 +1180,6 @@ impl Computer {
                     None => (None, None),
                 };
                 let send_payload = |mut input: tokio::process::ChildStdin| async move {
-                    // Each part is let go once written.
                     for part in stdin.0 {
                         input.write_all((*part).as_ref()).await?;
                     }
@@ -1243,8 +1209,6 @@ impl Computer {
                     send_payload(input).await
                 };
                 tokio::pin!(send);
-                // Exit takes priority over EPIPE. A controlled writer lives until exit and must
-                // not keep a completed child alive waiting for another control.
                 let wait = async {
                     tokio::select! {
                         status = child.wait() => status.map_err(Failure::from),
@@ -1355,9 +1319,6 @@ impl Computer {
     }
 }
 
-// A single validator produces a bracketed literal for both tools. Hostname explicitly binds
-// both invocations to the unbracketed address consumed by OpenSSH's resolver.
-// Scoped literals, host:port strings, malformed brackets and other unsupported forms fail closed.
 fn endpoint_host(host: &str) -> Result<String, Failure> {
     let refused = || Failure::new(Cause::Refused, "invalid or unsupported SSH host");
     if host.is_empty() || host.len() > 253 || host.starts_with('-') {
@@ -1521,7 +1482,6 @@ pub(crate) fn encode_powershell(source: &str) -> String {
     out
 }
 
-// Dropping a caller requests cleanup; the owned task still reaps and accounts the outcome.
 struct CancelOnDrop(Option<CancellationToken>);
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
@@ -1589,7 +1549,6 @@ mod scp_loopback {
     #[ignore = "requires AAC_TEST_OPENSSH_81, sudo, mount namespaces and an owned loopback sshd"]
     fn scp_runs_the_probed_ssh_and_refuses_an_empty_pin() {
         let old = std::env::var_os("AAC_TEST_OPENSSH_81").expect("AAC_TEST_OPENSSH_81");
-        // A short root keeps AAC's control directory inside the fixture.
         let root = tempfile::Builder::new()
             .prefix("s")
             .tempdir_in("/tmp")

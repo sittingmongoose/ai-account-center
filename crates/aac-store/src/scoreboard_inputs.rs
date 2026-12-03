@@ -1,13 +1,9 @@
-//! Derived Scoreboard inputs. The table name versions its format independently of the
-//! Store schema: older readers can open the same history and ignore these rows.
-
 use crate::engine::{self, Engine};
 use crate::error::Result;
 use redb::{ReadableDatabase, ReadableTable, TableDefinition};
 
 pub(crate) const TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("scoreboard_inputs_v1");
 
-/// Independently refreshed inputs. Each slot keeps only the current share's bytes.
 #[derive(Clone, Copy)]
 pub enum Input {
     Catalog,
@@ -25,8 +21,6 @@ impl Input {
     }
 }
 
-/// Read the bytes only if they belong to this share. The owner supplies a hash of its
-/// configured root, so the Store keeps no additional copy of the absolute share path.
 pub fn get(engine: &Engine, scope: &[u8; 32], input: Input) -> Result<Option<Vec<u8>>> {
     engine.with_db(|db| {
         let txn = db.begin_read()?;
@@ -37,7 +31,6 @@ pub fn get(engine: &Engine, scope: &[u8; 32], input: Input) -> Result<Option<Vec
     })
 }
 
-/// Publish one complete input; a failed write leaves its previous bytes readable.
 pub fn put(engine: &Engine, scope: &[u8; 32], input: Input, bytes: &[u8]) -> Result<()> {
     engine.with_db(|db| {
         let txn = engine::begin(db)?;
@@ -50,8 +43,6 @@ pub fn put(engine: &Engine, scope: &[u8; 32], input: Input, bytes: &[u8]) -> Res
     })
 }
 
-/// Session-local projections for the share-only path and inputs that must never
-/// reach a durable Store backup. The caller supplies an anonymous private file.
 pub struct Scratch(redb::Database);
 
 impl Scratch {
@@ -81,7 +72,6 @@ impl Scratch {
     }
 }
 
-/// A read of the precise scratch generation returned by a completed scan.
 pub struct ScratchRead(redb::ReadTransaction);
 
 impl ScratchRead {
@@ -98,7 +88,6 @@ impl ScratchRead {
     }
 }
 
-/// A scratch projection being replaced. Failed scans leave the previous generation intact.
 pub struct ScratchWrite<'db>(redb::Table<'db, &'static str, &'static [u8]>);
 
 impl ScratchWrite<'_> {

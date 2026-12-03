@@ -1,8 +1,3 @@
-//! Redesign 12. The round 9-11 reviewer witnesses not already committed elsewhere, and one exhaustive ordering check.
-//! Every family replays recorded production responses (real router, native addon, Store and source reader with an
-//! offline provider fixture) in every delivery order, with a hint and a send-deadline tick, through the production
-//! `ResetCtx` paths. After every step it checks the four `reset_state` invariants against an independent model, and
-//! checks a second page, a reload, a sibling alias and navigation at the same point.
 use super::*;
 use reset_state::{
     ACCOUNT_CHANGED_UNAVAILABLE, EARLIER_RESULTS, NEEDS_READ, OWN_SEND_WINDOW, PREPARING,
@@ -29,13 +24,11 @@ fn aba() -> serde_json::Value {
     ))
     .unwrap()
 }
-/// `name` may be a dotted path, such as `traceExtra.back`.
 fn value<T: for<'de> Deserialize<'de>>(t: &serde_json::Value, name: &str) -> T {
     let found = name.split('.').fold(t, |v, part| &v[part]);
     assert!(!found.is_null(), "fixture has no {name}");
     serde_json::from_value(found.clone()).unwrap()
 }
-/// The same recorded inventory, as the route returns it when the quota read fails: evidence, no usable quota.
 fn failed(t: &serde_json::Value, name: &str) -> Inventory {
     let mut inv: Inventory = value(t, name);
     inv.status = "unavailable".into();
@@ -53,8 +46,6 @@ fn text(s: &Option<Said>) -> &str {
     s.as_ref().map_or("", |s| s.text.as_str())
 }
 
-// ---- RECHECK-11 M1 (own-success.rs), committed unchanged apart from formatting ------------------------------------
-
 mod recheck11_own_success {
     use super::*;
     fn run(prior: bool) {
@@ -70,7 +61,6 @@ mod recheck11_own_success {
             );
             let canonical = rc.lock_key(route);
             let send = rc.begin_send(&canonical, 102.);
-            // A hint/focus read observes this page's completed send before its POST callback arrives.
             let latest: Inventory = serde_json::from_value(t["afterRetry"].clone()).unwrap();
             let result: ClaimResult = serde_json::from_value(t["retry"].clone()).unwrap();
             assert_eq!(
@@ -114,8 +104,6 @@ mod recheck11_own_success {
         run(true)
     }
 }
-
-// ---- the same reorder inside the send's proof window: provenance answers, U1 still holds -------------------------
 
 #[test]
 fn inventory_ahead_of_own_callback_inside_the_send_window_says_the_own_result_and_keeps_u1() {
@@ -180,8 +168,6 @@ fn a_stale_no_send_refusal_inside_the_send_window_says_nothing_was_sent_and_keep
     }
 }
 
-// ---- RECHECK-9 ABA control (witness-ui.py `recheck9_aba`) over its own recorded trace ------------------------------
-
 #[test]
 fn failed_reads_follow_reverted_identity_without_old_confirmation() {
     Owner::new().with(|| {
@@ -208,23 +194,14 @@ fn failed_reads_follow_reverted_identity_without_old_confirmation() {
     });
 }
 
-// ---- the exhaustive ordering check -------------------------------------------------------------------------------
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Ev {
-    /// This page's claim callback: the recorded successful `retry` answer.
     Callback,
-    /// This page's claim callback: a recorded refusal body.
     Refusal(&'static str),
-    /// A GET on this page and on the second page.
     Read(&'static str),
-    /// The same GET when the quota read fails.
     Unavailable(&'static str),
-    /// A read-only check of the recorded attempt, with no local send.
     Check,
-    /// A hint or focus invalidation on both pages.
     Hint,
-    /// The clock passes the send's proof deadline: later reads start after it.
     Tick,
 }
 
@@ -262,20 +239,15 @@ fn mark(r: Option<&ClaimResult>) -> Option<(String, String, String)> {
     })
 }
 
-/// The invariants restated over delivered events, without reading `AccountState`.
 #[derive(Clone, Debug)]
 struct Model {
     own: Own,
-    /// 1. The highest-revision evidence delivered so far (the fixture check makes equal revisions identical).
     admitted: Evidence,
-    /// The newest inventory delivered on either page: what a reload may read.
     newest: Inventory,
-    /// 2. Fixed when the action began.
     frontier: Option<(String, String, String)>,
     frontier_progress: (u64, bool),
     answer: OwnAnswer,
     callback: Option<String>,
-    /// 3. The send is open until its admitted receipt, its admitted no-send refusal or an admitted read after the deadline.
     open: bool,
     refresh: bool,
     failure: Option<bool>,
@@ -387,10 +359,8 @@ impl Model {
     fn blocked(&self) -> bool {
         self.refresh || self.open || self.pending().is_some() || self.tokens()
     }
-    /// 4. The current text, from the three facts above.
     fn expected(&self) -> Option<Said> {
         let latest = self.admitted.latest_attempt.as_ref();
-        // (said, definitive, said before U1)
         let own = match &self.answer {
             OwnAnswer::Nothing => None,
             OwnAnswer::Completed(key) => latest
@@ -440,7 +410,6 @@ impl Model {
     }
 }
 
-/// Spec-level checks that do not depend on the model's projection.
 fn universal(m: &Model, shown: &Option<Said>) {
     let text = text(shown);
     assert!(!text.contains('%') && !text.contains("back to"), "{text}");
@@ -459,7 +428,6 @@ fn universal(m: &Model, shown: &Option<Said>) {
         );
     }
 }
-/// A page without this context's action can only say what the server says.
 fn foreign(shown: &Option<Said>) {
     let text = text(shown);
     for own in ["Reset applied", "Not used", "Nothing was sent", PREPARING] {
@@ -487,8 +455,6 @@ fn orders(events: &[Ev]) -> Vec<Vec<Ev>> {
     out
 }
 
-/// Recorded fixtures must be a consistent Store history: equal revisions are identical, and a higher revision never
-/// lowers attempt progress. The model's admission rule relies on it.
 fn consistent(t: &serde_json::Value) {
     let mut all: Vec<Evidence> = vec![];
     for (_, v) in t.as_object().unwrap() {
@@ -537,13 +503,11 @@ fn replay(t: &serde_json::Value, own: Own, order: &[Ev]) {
         let lock = rc.unresolved.get_untracked();
         assert_eq!(lock.blocks(), m.blocked(), "{at}");
         assert_eq!(lock.key, pending_key(m), "{at}");
-        // Sibling alias and navigation project the same canonical state.
         rc.show(SIBLING, "codex", false);
         assert_eq!(rc.said.get_untracked(), expected, "sibling {at}");
         rc.show(OTHER, "codex", false);
         rc.show(ROUTE, "codex", false);
         assert_eq!(rc.said.get_untracked(), expected, "navigation {at}");
-        // A second page sees the same server, never this page's answers.
         assert_eq!(
             page2.said.get_untracked(),
             m2.expected(),
@@ -555,7 +519,6 @@ fn replay(t: &serde_json::Value, own: Own, order: &[Ev]) {
             "second page {at}"
         );
         foreign(&page2.said.get_untracked());
-        // A reload starts from the newest server read alone.
         let fresh = ResetCtx::new();
         fresh.show(ROUTE, "codex", false);
         fresh.take(ROUTE, m.newest.clone(), 1.);
@@ -612,7 +575,6 @@ fn replay(t: &serde_json::Value, own: Own, order: &[Ev]) {
     }
 }
 
-/// Replays every order of `events` for both recorded traces (no earlier claim, and an earlier claim).
 fn family(own: Own, events: &[Ev]) -> usize {
     let mut runs = 0;
     for prior in [false, true] {
@@ -637,7 +599,6 @@ fn every_order_of_own_success_and_own_retry_success() {
         Hint,
         Tick,
     ];
-    // prior=false is the first claim, prior=true the retry after an earlier claim.
     assert_eq!(family(Own::Send, &events), 2 * 720);
 }
 
@@ -712,8 +673,6 @@ fn every_order_of_unavailable_reads_around_own_success_and_own_refusal() {
     );
 }
 
-/// The recorded X -> Y -> X -> Y saved-login changes while quota reads fail (RECHECK-9 trace), in every order.
-/// Per canonical account: the newest admitted read decides state; the route follows the newest binding.
 #[test]
 fn every_order_of_account_replacement_and_reversion_while_quota_reads_fail() {
     let t = aba();
@@ -731,7 +690,6 @@ fn every_order_of_account_replacement_and_reversion_while_quota_reads_fail() {
         Owner::new().with(|| {
             let rc = ResetCtx::new();
             rc.show("codex:reused", "codex", false);
-            // canonical -> (newest admitted inventory, hinted since it)
             let mut best: Vec<(String, Inventory, bool)> = vec![];
             let mut bound: Option<(u64, String)> = None;
             for (step, ev) in order.iter().enumerate() {

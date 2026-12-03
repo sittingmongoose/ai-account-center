@@ -8,7 +8,6 @@
 //! checks it came up; nothing is carried to a later click. Codex Desktop: the
 //! desktops a run closed are owed until AAC's own relaunch of each is seen coming up,
 //! kept in the marker for the next click.
-// The bridge drives the Ubuntu Codex runtime (lane P2); other systems compile it unused.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 use crate::apps::updater::{AppRow, Context, Platform, Status, common::write_private_json};
 use serde_json::{Map, Value, json};
@@ -331,7 +330,6 @@ async fn attempt(
     }
     let expected = request.expected.as_deref().filter(|text| !text.is_empty());
     if desktop {
-        // A desktop marker from before these fields counts as one desktop when it is for this install.
         let marker = deps.marked();
         let unnamed = marker.as_ref().is_some_and(|marker| {
             !marker.contains_key("desktop") && !marker.contains_key("daemon")
@@ -357,8 +355,6 @@ async fn attempt(
             return Ok(());
         }
     }
-    // A desktop run records what stop() is about to close under its lock, before it
-    // signals anything, so a run cut off inside stop() still leaves it.
     state.runtime = true;
     loop {
         let prior = state.prior;
@@ -420,9 +416,6 @@ async fn attempt(
         return Err(());
     }
     output.restarted += fresh;
-    // The daemon must be ready on a scan taken now. A desktop is back only once start()
-    // relaunched it and saw the process it started come up, so what an earlier desktop
-    // run closed stays owed: a retry says so once and clears it.
     let left = deps.retired_plan().await?.desktops;
     let (owed_daemon, owed_desktops) = (closed.0, state.prior + left);
     let settle_by = deps.now() + request.settle_ms;
@@ -457,7 +450,6 @@ async fn attempt(
 /// The bridge's `catch`: bring back what was stopped and name what is owed.
 async fn recover(deps: &mut impl Deps, request: &Request, output: &mut Output, state: &mut Run) {
     let desktop = request.mode == BridgeMode::Desktop;
-    // An installer that failed may still have replaced the app: the row names what is installed now.
     if state.updating {
         match deps.read_version().await {
             Ok(read) if version(Some(&read)).is_some() => {
@@ -473,7 +465,6 @@ async fn recover(deps: &mut impl Deps, request: &Request, output: &mut Output, s
     if state.stopped {
         let _ = deps.start().await;
         output.restarted = deps.launches();
-        // A desktop install that failed owes no restart once everything is back.
         if desktop
             && !state.installed
             && let Some(closed) = state.closed
@@ -491,7 +482,6 @@ async fn recover(deps: &mut impl Deps, request: &Request, output: &mut Output, s
             }
         }
     }
-    // A desktop stop() that failed partway owes the desktops it closed and did not bring back.
     if state.stop_failed && desktop {
         let desktops = match deps.retired_plan().await {
             Ok(retired) => retired.desktops,
@@ -500,13 +490,11 @@ async fn recover(deps: &mut impl Deps, request: &Request, output: &mut Output, s
         record(deps, request, output, state.prior + desktops, true);
     }
     if state.busy {
-        // Nothing was stopped. A CLI package may already be new; its daemon restarts later.
         output.status = Status::ActionRequired;
         output.code = "codex_busy";
     } else if output.code == "version_unknown" && output.version.is_none() {
         output.status = Status::Failed;
     } else if !desktop {
-        // Installed but not restarted, or not installed: either way the old daemon keeps running.
         let restart_phase =
             state.changed() && (state.stop_failed || state.stopped || state.closed.is_some());
         (output.status, output.code) = if restart_phase {
@@ -617,7 +605,6 @@ async fn native(cx: &Context, request: &Request) -> Output {
     }
     let codex_home = cx.host.home.join(".codex");
     let Some(lock) = ActivationLock::acquire(&codex_home, request.seconds).await else {
-        // Another Codex update holds the lock: come back when it is done.
         return Output {
             status: Status::ActionRequired,
             code: "codex_busy",
@@ -729,8 +716,6 @@ impl<'a> NativeDeps<'a> {
             })
             .cloned()
             .collect();
-        // OpenSSH's same-user session helper is deliberately non-dumpable; its kernel-owned
-        // name and ancestry still show a proxy the desktop's SSH transport supervises.
         let supervised = old_proxies
             .iter()
             .filter(|item| {
@@ -884,8 +869,6 @@ impl Deps for NativeDeps<'_> {
         if self.mode != BridgeMode::Cli {
             return Ok(0);
         }
-        // The installed desktop SSH-WebSocket transport reconnects and creates a new fixed
-        // `codex app-server proxy` whenever this one exits.
         let signal = |item: &crate::codex_update::Process, kill: bool| {
             if let Ok(pid) = i32::try_from(item.pid) {
                 let _ = nix::sys::signal::kill(

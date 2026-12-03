@@ -222,8 +222,6 @@ impl ServiceLink {
         let body = body.unwrap_or_default().to_vec();
         let request = builder.body(Body::from(body)).ok()?;
         let path = uri.split_once('?').map_or(uri, |(path, _)| path);
-        // The trusted owner has already completed and bounded the Analytics query.
-        // Its All view can exceed the cap used for other route replies.
         let reply_cap = |status| {
             if method == "GET" && path == "/api/accounts/analytics" && status == 200 {
                 usize::MAX
@@ -240,7 +238,6 @@ impl ServiceLink {
             path,
             "/api/usage/history" | "/api/usage/at" | "/api/usage/burn"
         ) {
-            // These reads can wait on the store's queue. Keep the old worker hop's limit.
             Duration::from_secs(45)
         } else {
             DEADLINE
@@ -349,7 +346,6 @@ impl ServiceLink {
     )> {
         let stream = UnixStream::connect(&self.socket).await.ok()?;
         let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await.ok()?;
-        // The connection future drives the reply body.
         let drive = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
             let _ = connection.await;
         }));

@@ -120,10 +120,6 @@ fn renewed(row: &Value, host: &str, now: i64, collector: Option<&Value>) -> Resu
         "state": state, "fixCommand": "",
     });
     copy_renewal(profile.as_object_mut().ok_or(Decline::Internal)?, row)?;
-    // Central Logins step 3: the scan read this computer and its sign-in file was gone (or unreadable),
-    // while the report only knows the profile is not signed in. Keep what the scan found — the real
-    // reason, and the delivered token's fingerprint — so the row never claims an unknown reason, and
-    // [`step3_static::project`] can read it as the token it runs on.
     if let Some(collector) = collector {
         if state == "unavailable"
             && let Some(error) = collector["error"].as_str().filter(|text| !text.is_empty())

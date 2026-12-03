@@ -1,11 +1,4 @@
 #!/usr/bin/env bash
-# Build and smoke-test the release-packaged Docker image without touching an
-# existing deployment or real user home.
-#
-# Usage:
-#   docker/smoke-test.sh --release-tgz /path/to/sittingmongoose-ai-account-center-8.10.0.tgz [--commit <40-hex>] [--sha256 <64-hex>] [--skip-checkout-verify]
-#   AAC_RELEASE_TGZ_PATH=/path/to/pkg.tgz docker/smoke-test.sh
-#   AAC_RELEASE_DIR=/path/to/release/linux [AAC_RELEASE_TGZ=pkg.tgz] docker/smoke-test.sh
 set -euo pipefail
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -116,7 +109,6 @@ if [[ -z "$JSON_TOOL" ]]; then
   exit 1
 fi
 
-# Never adopt or delete a resource this script did not create.
 for existing in "$CONTAINER" "$VOLUME"; do
   if docker container inspect "$existing" >/dev/null 2>&1 || docker volume inspect "$existing" >/dev/null 2>&1; then
     echo "[X] Test resource already exists: $existing" >&2
@@ -424,22 +416,16 @@ while IFS=$'\t' read -r kind target container_path expected_sha expected_size; d
   echo "  [OK] in-container $kind $target (${expected_sha:0:12}, ${expected_size} B)"
 done < "$TEMP_DIR/artifact-checks.tsv"
 
-# Verify Linux native binaries execute inside the container as UID 1000.
 docker exec "$CONTAINER" /app/dist/agent/x86_64-unknown-linux-gnu/aac-agent --version | grep -q '"target":"x86_64-unknown-linux-gnu"'
 docker exec "$CONTAINER" /app/dist/native/aac-cursor-account/x86_64-unknown-linux-gnu/aac-cursor-account --version | grep -q '"target":"x86_64-unknown-linux-gnu"'
 docker exec "$CONTAINER" /app/dist/native/aac-usage/x86_64-unknown-linux-gnu/aac-usage-scan --version | grep -q '"target":"x86_64-unknown-linux-gnu"'
 
-# Run the repository's official --verify-release-artifacts gate against the container's /app.
-# Both verifiers are part of the check: a host missing one fails here rather than passing by
-# silently skipping every checkout check (REVIEW-r17a B2). --skip-checkout-verify remains the
-# deliberate bypass.
 if [[ "$VERIFY_AGAINST_CHECKOUT" != "off" ]]; then
   if ! command -v cargo >/dev/null 2>&1; then
     echo "ERROR: the checkout verification needs 'cargo', which is not on PATH. Install it, or pass --skip-checkout-verify to skip the check on purpose." >&2
     exit 1
   fi
   docker cp "$CONTAINER:/app" "$TEMP_DIR/container-app"
-  # The Rust stager owns the check (the Node copy was deleted with the Cursor reader's port).
   ( cd "$ROOT" && cargo run --locked -q -p aac-xtask -- release stage --verify-release-artifacts "$TEMP_DIR/container-app" )
   ( cd "$ROOT" && cargo run --locked -q -p aac-xtask -- release verify-package-artifacts "$TEMP_DIR/container-app" )
 fi

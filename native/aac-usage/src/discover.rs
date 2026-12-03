@@ -1,9 +1,3 @@
-//! Where each tool keeps its logs on this computer, from what is configured here and never from a
-//! per-computer list (DESIGN section 2): the tool's documented default for this OS, its env var, its
-//! own config, T3 Code's provider instances, AAC's own profile homes, folders under home that carry
-//! the tool's home signature (any name), and the extra roots saved in Settings. Each root has one
-//! origin; its path never leaves this computer (`root_id` is a digest with home written as `~`).
-
 use crate::collector::Collector;
 use crate::fsx::{self, home_path, is_dir, is_link, link_inside, skipped};
 use crate::util::{self, path_text, realpath};
@@ -14,13 +8,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 pub const SIGNATURE_MAX_CHILDREN: usize = 512;
-/// How long the signature search may look when no scan deadline is passed (tests, the inventory).
 pub const SIGNATURE_BUDGET: Duration = Duration::from_secs(2);
 const T3_SETTINGS_MAX_BYTES: u64 = 1024 * 1024;
 const CODEX_HOME_MARKERS: [&str; 2] = ["config.toml", "auth.json"];
-/// Claude Code's own files beside `projects` (DESIGN 16.6). `settings.json`, `session-env`,
-/// `todos` and `statsig` matched Qoder (`~/.qoder`) and Qwen Code (`~/.qwen`) too; each Claude home
-/// on the five computers has one of these four.
 const CLAUDE_DIR_MARKERS: [&str; 4] = [".credentials.json", ".claude.json", "shell-snapshots", "file-history"];
 const PRESENCE_MAX_ENTRIES: usize = 20_000;
 const PRESENCE_MAX_DEPTH: usize = 8;
@@ -31,19 +21,14 @@ pub const AGY_DIRS: [&str; 4] = [
     "antigravity-backup",
 ];
 
-/// The environment the scan runs with (tests pass their own).
 pub type Env = HashMap<String, String>;
 
-/// The scan's environment from the process's variables. Windows names variables in any case (the
-/// system's `Path`, say): there every key is upper-cased, and every lookup here uses upper case
-/// (FIX-ROUND-BIG 12).
 pub fn env_from(vars: impl IntoIterator<Item = (String, String)>) -> Env {
     vars.into_iter()
         .map(|(key, value)| (if cfg!(windows) { key.to_uppercase() } else { key }, value))
         .collect()
 }
 
-/// One T3 Code provider instance: id, driver, enabled, config.
 #[derive(Clone, Debug)]
 pub struct T3Instance {
     pub id: String,
@@ -52,12 +37,8 @@ pub struct T3Instance {
     pub config: Map<String, Value>,
 }
 
-/// T3 Code's provider instances on this computer, at most 64. An unreadable settings file means
-/// none and never fails the scan. Only `driver`, `enabled` and `config` are kept.
 pub fn t3_instances(home: &Path) -> Vec<T3Instance> {
     let settings = home.join(".t3").join("userdata").join("settings.json");
-    // A regular file of at most 1 MiB, read without blocking (FIX-ROUND-BIG 9): a FIFO or a device
-    // there is no settings file.
     let Some(text) = fsx::read_regular(&settings, T3_SETTINGS_MAX_BYTES) else {
         return Vec::new();
     };
@@ -86,7 +67,6 @@ pub fn t3_instances(home: &Path) -> Vec<T3Instance> {
         .collect()
 }
 
-/// An env var naming an absolute folder, `~` expanded.
 pub fn env_dir(env: &Env, name: &str, home: &Path) -> Option<PathBuf> {
     let value = util::py_strip(env.get(name)?);
     if value.is_empty() {
@@ -106,17 +86,10 @@ pub fn env_dir(env: &Env, name: &str, home: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Direct children of home with a Codex home's signature (`sessions` or `archived_sessions`, with
-/// `config.toml`, `auth.json` or a `state_*.sqlite`) or a Claude config dir's (`projects`, with one of
-/// CLAUDE_DIR_MARKERS), whatever their name. A link counts only when its target stays inside home.
-/// Cloud-synced and personal folders are not looked in (FIX-ROUND-BIG 15). The third value is
-/// `(looked at, children)` when home has more children than the search takes (FIX-ROUND-BIG 6).
 pub fn signature_homes(home: &Path) -> (Vec<PathBuf>, Vec<PathBuf>, Option<(usize, usize)>) {
     signature_homes_checked(home, &mut Vec::new(), Instant::now() + SIGNATURE_BUDGET)
 }
 
-/// The scan's own deadline bounds the signature search (Fable L7): a home on a slow mount cannot
-/// hold the scan past its budget. A cut search reports `(looked at, children)` like the cap does.
 fn signature_homes_checked(
     home: &Path,
     failures: &mut Vec<(PathBuf, &'static str)>,
@@ -154,9 +127,6 @@ fn signature_homes_checked(
                 continue;
             }
         }
-        // Discover the names once before probing children. A protected, unrelated home child
-        // cannot establish that any of sessions/archived_sessions/projects even exists.
-        // Report the actual failed directory once, never three imaginary log folders.
         let entries = match fsx::list_dir(&path) {
             Ok(entries) => entries,
             Err(error) => {
@@ -188,8 +158,6 @@ fn signature_homes_checked(
     (codex, claude, limit)
 }
 
-/// The log folders of tool homes: Claude's `projects`; Codex's `sessions` and `archived_sessions`
-/// (Codex moves a thread's rollout there when the thread is archived).
 pub fn log_dirs(kind: &str, homes: &[PathBuf]) -> Vec<PathBuf> {
     let subs: &[&str] = if kind == "claude" {
         &["projects"]
@@ -202,9 +170,6 @@ pub fn log_dirs(kind: &str, homes: &[PathBuf]) -> Vec<PathBuf> {
         .collect()
 }
 
-/// T3 Code's homes of kind: account bases, managed Codex shadows, and settings `homePath` (and
-/// `shadowHomePath` for Codex) of every instance of the driver, enabled or not (a disabled
-/// instance's home still holds the logs it wrote).
 pub fn t3_root_origins(
     home: &Path,
     kind: &str,
@@ -249,21 +214,13 @@ pub fn t3_root_origins(
 }
 
 pub struct RootPlan {
-    /// Read as they are (the tool's own defaults, env, extras).
     pub defaults: Vec<(PathBuf, &'static str)>,
-    /// Read through the copy rule: a record a default log already holds counts once.
     pub others: Vec<(PathBuf, &'static str)>,
-    /// The signature search's bound, when home has more children than it looks at.
     pub limit: Option<(usize, usize)>,
-    /// Account bases (T3, AAC instances) that could not be listed: named by the reader, so the
-    /// kind is partial instead of silently missing their homes (RECHECK-BIG-1 M3).
     pub failed_bases: Vec<PathBuf>,
-    /// A candidate whose signature could not be checked; not an established log folder.
     pub search_failures: Vec<(PathBuf, &'static str)>,
 }
 
-/// Claude Code: `$CLAUDE_CONFIG_DIR/projects`, `~/.claude/projects`, `$XDG_CONFIG_HOME/claude/projects`,
-/// extras; then T3 homes, AAC instances and signature homes through the copy rule.
 pub fn claude_roots(
     home: &Path,
     env: &Env,
@@ -302,8 +259,6 @@ pub fn claude_roots(
     }
 }
 
-/// Codex: `sessions` and `archived_sessions` of `$CODEX_HOME`, `~/.codex` and each extra home; then
-/// T3 homes, AAC's Codex profile homes and signature homes through the copy rule.
 pub fn codex_roots(home: &Path, env: &Env, extra: &[PathBuf], instances: &[T3Instance], deadline: Instant) -> RootPlan {
     let mut homes: Vec<(PathBuf, &'static str)> = Vec::new();
     if let Some(dir) = env_dir(env, "CODEX_HOME", home) {
@@ -342,7 +297,6 @@ pub fn codex_roots(home: &Path, env: &Env, extra: &[PathBuf], instances: &[T3Ins
     }
 }
 
-/// A T3 instance's launch arguments as a bounded list.
 pub fn instance_args(config: &Map<String, Value>) -> Vec<String> {
     match config.get("commandArgs").or_else(|| config.get("launchArgs")) {
         Some(Value::String(text)) => text.split_whitespace().take(64).map(str::to_string).collect(),
@@ -370,7 +324,6 @@ fn arg_values(args: &[String], flag: &str) -> Vec<String> {
     values
 }
 
-/// True when a T3 instance's command or arguments name the tool (word-bounded, any case).
 pub fn names_tool(config: &Map<String, Value>, word: &str) -> bool {
     let bounded = |text: &str| {
         let lower = text.to_lowercase();
@@ -400,7 +353,6 @@ pub fn names_tool(config: &Map<String, Value>, word: &str) -> bool {
     texts.iter().any(|text| bounded(text))
 }
 
-/// OMP session folders a T3 instance's own arguments name (`--session-dir`).
 pub fn omp_config_roots(home: &Path, instances: &[T3Instance]) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     for instance in instances {
@@ -473,7 +425,6 @@ fn driver_enabled(instances: &[T3Instance], drivers: &[&str], word: Option<&str>
         .any(|i| i.enabled && drivers.contains(&i.driver.as_str()) && word.is_none_or(|w| names_tool(&i.config, w)))
 }
 
-/// Why this computer has a tool Analytics reads, apart from its logs.
 pub fn installed_signals(home: &Path, env: &Env, kind: &str, instances: &[T3Instance]) -> Vec<&'static str> {
     let mut homes: Vec<PathBuf> = match kind {
         "claude" => vec![home.join(".claude"), home.join(".claude.json")],
@@ -515,7 +466,6 @@ pub fn installed_signals(home: &Path, env: &Env, kind: &str, instances: &[T3Inst
         _ => (&[], None),
     };
     let mut signals = Vec::new();
-    // The home is there (a link counts, never followed: its target may be a mount that hangs).
     if homes.iter().any(|path| fsx::exists(path)) {
         signals.push("home");
     }
@@ -587,9 +537,6 @@ fn count_files(root: &Path, accept: &dyn Fn(&str) -> bool, deadline: Instant) ->
     (files, newest, incomplete)
 }
 
-/// Current CLI chat locations in addition to the older `.cursor/chats`. These stores contain
-/// blobs and metadata, not exposed token counters. Discover their activity without decoding any
-/// conversation blobs or treating a file as a numeric usage event.
 pub fn cursor_chat_roots(home: &Path, env: &Env) -> Vec<PathBuf> {
     let config = env_dir(env, "XDG_CONFIG_HOME", home).unwrap_or_else(|| home.join(".config"));
     let mut roots = vec![home.join(".cursor/chats"), config.join("cursor/chats")];
@@ -599,8 +546,6 @@ pub fn cursor_chat_roots(home: &Path, env: &Env) -> Vec<PathBuf> {
     roots
 }
 
-/// One normal Analytics scan cycle. A source is dated only by entries or files that actually carry
-/// usage: installation, login, thread and chat-store touches are never usage dates.
 pub const FRESHNESS_CYCLE_MS: i64 = 5 * 60 * 1000;
 
 pub fn freshness(
@@ -618,9 +563,6 @@ pub fn freshness(
     json!({"state": state, "newestDataMs": newest_data, "newestActivityMs": newest_activity, "activityComplete": activity_complete})
 }
 
-/// Data folders a tool may keep beside its XDG data folder on Windows: `%LOCALAPPDATA%\<name>`
-/// and `%APPDATA%\<name>` when the environment names them (Argon L3). Empty when it does not, so a
-/// scan on any other system never invents a second root.
 pub fn windows_data_dirs(env: &Env, name: &str) -> Vec<PathBuf> {
     ["LOCALAPPDATA", "APPDATA"]
         .iter()
@@ -657,14 +599,9 @@ struct Spec {
     cause: &'static str,
 }
 
-/// Tools Analytics has no usage reader for, where this computer has them: install signals and how
-/// many of their own session files exist (names and mtimes only; nothing is opened). Cursor keeps no
-/// token usage in its local stores (messages without usage fields), so its cause is fixed.
 pub fn presence(home: &Path, env: &Env, instances: &[T3Instance], budget: Duration) -> Map<String, Value> {
     let deadline = Instant::now() + budget;
     let data = env_dir(env, "XDG_DATA_HOME", home).unwrap_or_else(|| home.join(".local").join("share"));
-    // Windows keeps some tools' data under the roaming or local profile (Argon L3); those folders
-    // are looked at beside the XDG one, never instead of it.
     let win_opencode = windows_data_dirs(env, "opencode");
     let win_kiro = windows_data_dirs(env, "kiro-cli");
     let specs = vec![
@@ -850,7 +787,6 @@ pub fn presence(home: &Path, env: &Env, instances: &[T3Instance], budget: Durati
             drivers: &["pi"],
             cause: "no_reader_yet",
         },
-        // `fx` is also a common JSON viewer: only a T3 fx instance says it is here.
         Spec {
             tool: "fx",
             dirs: vec![],
@@ -874,7 +810,6 @@ pub fn presence(home: &Path, env: &Env, instances: &[T3Instance], budget: Durati
         }
         let (mut files, mut newest, mut cut) = (0usize, 0i64, false);
         for (directory, accept) in &spec.dirs {
-            // A linked folder is not followed: its target may be a mount that hangs.
             if is_link(directory) || !is_dir(directory) {
                 continue;
             }
@@ -900,13 +835,11 @@ pub fn presence(home: &Path, env: &Env, instances: &[T3Instance], budget: Durati
     result
 }
 
-/// The report contract's root id: never the path itself.
 pub fn root_id(tool: &str, origin: &str, path: &Path, home: &Path) -> String {
     let text = format!("aac-root-v1:{tool}:{origin}:{}", tilde(path, home));
     util::sha256_hex(text.as_bytes())[..16].to_string()
 }
 
-/// A path with the home folder written as `~` (case-insensitive on Windows).
 pub fn tilde(path: &Path, home: &Path) -> String {
     let absolute = path_text(&util::abspath(path));
     let home_text = path_text(&util::abspath(home));
@@ -920,23 +853,18 @@ pub fn tilde(path: &Path, home: &Path) -> String {
         return "~".to_string();
     }
     let sep = std::path::MAIN_SEPARATOR;
-    if a.starts_with(&format!("{h}{sep}")) {
-        // Lower-casing can change byte lengths (Windows): never cut inside a character.
-        if let Some(rest) = absolute.get(home_text.len()..) {
-            return format!("~{rest}");
-        }
+    if a.starts_with(&format!("{h}{sep}"))
+        && let Some(rest) = absolute.get(home_text.len()..)
+    {
+        return format!("~{rest}");
     }
     absolute
 }
 
-/// The report contract's read half for one kind: install signals, each existing root (id, origin,
-/// files, newest) and the kind's counts.
 pub fn discovery_kind(collector: &Collector, home: &Path, env: &Env, kind: &str, instances: &[T3Instance]) -> Value {
     let mut roots = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for (path, origin) in collector.root_origins.get(kind).cloned().unwrap_or_default() {
-        // A root that is there but could not be read is reported as such (with why), never stat'ed
-        // again (DESIGN 16.4, FIX-ROUND-BIG 4).
         if let Some((state, cause)) = collector.root_failures.get(&(kind.to_string(), path.clone())) {
             if seen.insert(path.clone()) {
                 roots.push(json!({
@@ -949,8 +877,6 @@ pub fn discovery_kind(collector: &Collector, home: &Path, env: &Env, kind: &str,
             }
             continue;
         }
-        // A root its probe found absent is not resolved or stat'ed again: past a link, that could be
-        // a mount that does not answer (FIX-ROUND-BIG 9).
         if collector.absent_roots.contains(&(kind.to_string(), path.clone())) {
             continue;
         }
@@ -973,19 +899,13 @@ pub fn discovery_kind(collector: &Collector, home: &Path, env: &Env, kind: &str,
             break;
         }
     }
-    // Each log once: a file that failed is counted as failed, not also as found pending.
     let failed = collector.read_failures.get(kind);
-    // Settled files are found and read like unchanged ones, from their prints (FINAL-NEON H1).
     let settled: Vec<&crate::prior::PriorPrint> = settled_prints(collector, kind).collect();
     let found = collector.pending.get(kind).map_or(0, |m| {
         m.keys().filter(|k| !failed.is_some_and(|f| f.contains(*k))).count()
     }) + failed.map_or(0, |s| s.len())
         + settled.len();
     let newest = roots.iter().filter_map(|r| r["counts"]["newestMtime"].as_i64()).max();
-    // Activity is dated only by entries that carry usage: the newest measured usage event. Tool
-    // homes, binaries, login rewrites, T3 thread records, token-less Cursor chat stores and logs
-    // touched without a usage entry are installation or metadata signals, never usage dates, so
-    // they never make a source look stale. A source with no measured usage has no activity date.
     let newest_data = collector
         .fresh
         .get(kind)
@@ -994,9 +914,6 @@ pub fn discovery_kind(collector: &Collector, home: &Path, env: &Env, kind: &str,
         .chain(settled.iter().filter_map(|p| p.newest_usage_ms()))
         .max();
     let activity = newest_data;
-    // Coverage is the usage read's own completeness, not a file listing: a chat store the bounded
-    // Cursor listing cannot reach, a usage-shaped record the reader could not decode and a
-    // write-ahead log it could not see all leave current coverage unverified.
     let unread_usage = collector
         .fresh
         .get(kind)
@@ -1039,14 +956,11 @@ pub fn discovery_kind(collector: &Collector, home: &Path, env: &Env, kind: &str,
             .is_some_and(|prints| prints.values().any(|p| p.estimated_clock == Some(true)))
         || settled_flag(collector, kind, "estimatedClock")
     {
-        // Disclosed: the numbers are counted, their date is a file-time estimate and never a
-        // measured usage event. The flag on the file's print keeps it across unchanged rescans.
         discovered["estimatedClock"] = Value::Bool(true);
     }
     discovered
 }
 
-/// Prints of this kind's settled files, confirmed unread this scan, that no read replaced.
 fn settled_prints<'a>(
     collector: &'a Collector,
     kind: &'a str,
@@ -1069,7 +983,6 @@ fn settled_prints<'a>(
         .filter_map(move |key| collector.prior_print_hash(kind, key))
 }
 
-/// Whether a settled file of this kind carries a disclosure flag (`unreadUsage`, `estimatedClock`).
 pub fn settled_flag(collector: &Collector, kind: &str, flag: &str) -> bool {
     settled_prints(collector, kind).any(|print| match flag {
         "unreadUsage" => print.unread_usage(),
@@ -1080,15 +993,9 @@ pub fn settled_flag(collector: &Collector, kind: &str, flag: &str) -> bool {
 
 pub const EXPERIMENT_MAX_DEPTH: usize = 4;
 pub const EXPERIMENT_MAX_ENTRIES: usize = 20_000;
-/// Per kind (FIX-ROUND-BIG 6): one kind's many folders never use up another's.
 pub const EXPERIMENT_MAX_ROOTS: usize = 64;
 const EXPERIMENT_KINDS: [&str; 4] = ["codex", "claude", "omp", "muse"];
 
-/// Whether a folder named after a kind holds that kind's logs, within 3 levels and 400 entries:
-/// Codex `rollout-*.jsonl[.zst]`, OMP `<time>_<id>.jsonl`, Muse `<id>/session.jsonl`, Claude any
-/// `.jsonl`. The second value says a listing inside it failed, so logs may hide there
-/// (RECHECK-BIG-1 M3). A folder that is itself a git checkout root is a project, never a log
-/// folder: its log-shaped files are fixtures (DESIGN 16.5).
 pub(crate) fn holds_logs(kind: &str, dir: &Path) -> (bool, bool) {
     if fsx::exists(&dir.join(".git")) {
         return (false, false);
@@ -1108,8 +1015,6 @@ pub(crate) fn holds_logs(kind: &str, dir: &Path) -> (bool, bool) {
         for name in names {
             seen += 1;
             if seen > 400 {
-                // A real kind-named candidate exists. Let its reader finish the search instead
-                // of treating this bounded preflight as proof that the folder holds no logs.
                 return (true, failed);
             }
             let path = folder.join(&name);
@@ -1126,8 +1031,6 @@ pub(crate) fn holds_logs(kind: &str, dir: &Path) -> (bool, bool) {
             };
             if meta.is_dir() {
                 if !fsx::skipped(&name) {
-                    // A checkout anywhere below the candidate is a project whose log-shaped files
-                    // are fixtures; the preflight never enters one (REVIEW-r15b M5, DESIGN 16.5).
                     if fsx::exists(&path.join(".git")) {
                         continue;
                     }
@@ -1152,24 +1055,13 @@ pub(crate) fn holds_logs(kind: &str, dir: &Path) -> (bool, bool) {
     (false, failed)
 }
 
-/// What the optional experiment walk found, and per-kind caps on real candidate roots.
 pub struct ExperimentRoots {
-    /// Only the optional walk was cut; this does not establish an unread log root.
     pub optional_limited: bool,
     pub found: HashMap<&'static str, Vec<PathBuf>>,
     pub limits: HashMap<&'static str, (usize, Option<usize>)>,
-    /// Kind-named folders whose look inside failed: named by their kind's reader (M3).
     pub failed: HashMap<&'static str, Vec<PathBuf>>,
 }
 
-/// Experiment log folders outside `~/PM-Experiments` (DESIGN 16.5), for example
-/// `~/t3setup-codex-v6/retained-usage/<run>/<kind>/`: a folder named after a kind (codex, claude,
-/// omp, muse) that holds that kind's logs, at most 4 levels below home, at most 64 per kind. Bounded
-/// by entries and time; hidden folders (tool homes and caches), `node_modules`, `PM-Experiments`
-/// (its own walk), cloud-synced and personal folders, and git checkouts (a `.git` inside: fixtures,
-/// not logs) are never entered, nor is any link. A Muse folder is one root: its sessions are found
-/// under it at any depth. A cut of this optional search is advisory; a cap that leaves known
-/// log roots unread remains a per-kind limit.
 pub fn experiment_roots(home: &Path, budget: Duration) -> ExperimentRoots {
     let deadline = Instant::now() + budget;
     let mut result = ExperimentRoots {
@@ -1260,8 +1152,6 @@ pub fn experiment_roots(home: &Path, budget: Duration) -> ExperimentRoots {
     result
 }
 
-/// Optional experiment discovery with a local persistent listing index and durable bounded
-/// traversal frontier. An unavailable index falls back to the ordinary honest bounded walk.
 pub fn experiment_roots_indexed(home: &Path, cache: &Path, budget: Duration, max_entries: usize) -> ExperimentRoots {
     crate::scan_index::walk(home, cache, budget, max_entries)
 }
@@ -1270,8 +1160,6 @@ pub fn experiment_roots_indexed(home: &Path, cache: &Path, budget: Duration, max
 mod tests {
     use super::*;
 
-    /// Fable L7: a search that runs out of its deadline stops and says how far it looked, so a
-    /// slow home can never hold the scan past its budget.
     #[test]
     fn the_signature_search_stops_at_its_deadline() {
         let home = tempfile::tempdir().unwrap();

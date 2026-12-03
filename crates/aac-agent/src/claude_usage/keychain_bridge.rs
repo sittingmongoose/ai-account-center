@@ -41,7 +41,6 @@ pub(crate) fn run(request: &Value, started: &mut bool) -> Option<Value> {
     };
     let exe = std::env::current_exe().ok()?;
     let exe = exe.to_str()?.to_owned();
-    // SAFETY: getuid has no failure mode.
     let domain = format!("gui/{}", unsafe { libc::getuid() });
     let quiet = |cmd: &mut Command| {
         cmd.stdin(Stdio::null())
@@ -133,7 +132,6 @@ pub(crate) fn run(request: &Value, started: &mut bool) -> Option<Value> {
         stdin = xml(request_path.to_str()?),
     );
     let plist_path = write("agent.plist", plist.as_bytes())?;
-    // Once bootstrap runs for a claim, the child may reach the provider POST.
     if is_claim {
         *started = true;
     }

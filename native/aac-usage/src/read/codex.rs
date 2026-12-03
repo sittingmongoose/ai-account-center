@@ -1,6 +1,3 @@
-//! Codex rollouts (`rollout-*.jsonl` and `.jsonl.zst` under `sessions` and `archived_sessions`):
-//! cumulative `token_count` events differenced per file. The Python helper's `_parse_codex_line`.
-
 use super::LineBox;
 use crate::collector::{Collector, MAX_LINE_BYTES};
 use crate::discover::{self, Env, T3Instance};
@@ -14,9 +11,6 @@ use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-/// The conversation id a rollout's file name ends with (`...-<uuid>.jsonl[.zst]`), lower case.
-/// Checked on bytes, so a name with multi-byte characters is never cut inside one
-/// (FIX-ROUND-BIG 8).
 pub fn conversation_id(name: &str) -> Option<String> {
     let stem = name
         .strip_suffix(".jsonl.zst")
@@ -27,12 +21,9 @@ pub fn conversation_id(name: &str) -> Option<String> {
         8 | 13 | 18 | 23 => *b == b'-',
         _ => b.is_ascii_hexdigit(),
     });
-    // All ASCII when it passed, so the bytes are a valid string.
     ok.then(|| String::from_utf8_lossy(tail).to_lowercase())
 }
 
-/// A Codex log's key: its conversation (FIX-ROUND-BIG 1), so every copy of one conversation, in
-/// any folder, and the log after Codex moves it to `archived_sessions`, keep the same rows.
 pub fn file_key(path: &Path) -> String {
     util::filekey_text(
         "codex",
@@ -40,27 +31,19 @@ pub fn file_key(path: &Path) -> String {
     )
 }
 
-/// The same key from a validated session id itself (RECHECK-BIG-1 M1): the identity is the
-/// `session_meta` payload id, hashed here, never the file name.
 pub fn file_key_for(session: &str) -> String {
     util::filekey_text("codex", &format!("aac-conversation-v1:{session}"))
 }
 
-/// What a bounded look at a log's head found: its session, no usable header, or no read at all.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionPeek {
-    /// The validated `session_meta` payload id (UUID-shaped ids lower-cased, as file names spell
-    /// them, so copies keep the key they had when names decided).
     Found(String),
-    /// The head decoded but holds no valid session header.
     NoHeader,
-    /// The file could not be opened or decoded far enough to tell.
     Unreadable,
 }
 
 fn validated_id(value: Option<&Value>) -> Option<String> {
     let id = util::clean_text(value, util::SESSION_MAX_LEN)?;
-    // A UUID-shaped id is one conversation in any case; file names spell it lower-case.
     let bytes = id.as_bytes();
     let uuid = bytes.len() == 36
         && bytes.iter().enumerate().all(|(i, b)| match i {
@@ -115,8 +98,6 @@ fn header_id<R: Read>(reader: R) -> SessionPeek {
     SessionPeek::NoHeader
 }
 
-/// A log's session from its own header, without reading the log: at most 16 lines or one line's
-/// worth of bytes, decoded the same way the read itself would be.
 pub fn session_id_of(path: &Path) -> SessionPeek {
     let Ok(file) = fsx::open_regular(path) else {
         return SessionPeek::Unreadable;
@@ -244,8 +225,6 @@ fn number(value: Option<&Value>) -> f64 {
     }
 }
 
-/// Codex's TokenUsage: cached reads and cache writes are details of input_tokens.
-/// Returns (uncached input, cache write, cache read, output).
 fn snapshot(value: Option<&Value>) -> Option<[f64; 4]> {
     let value = value?.as_object()?;
     let cache_read = number(value.get("cached_input_tokens"));
@@ -259,7 +238,6 @@ fn snapshot(value: Option<&Value>) -> Option<[f64; 4]> {
 }
 
 pub fn parse_line(line: &str, collector: &mut Collector, kind: &str, filekey: &str, line_box: &mut LineBox) {
-    // Pre-filter before parsing, so prompts and tool output are never decoded.
     if !line.contains("\"type\"") {
         return;
     }
@@ -382,7 +360,6 @@ pub fn parse_line(line: &str, collector: &mut Collector, kind: &str, filekey: &s
         util::int_of(delta[1]),
     ];
     let session = line_box.session.clone().unwrap_or_default();
-    // Python: "c:%s|%s|%s|%s" % (session, timestamp, model, tokens) with tokens a list repr.
     let record_key = format!(
         "c:{session}|{timestamp}|{model}|[{}, {}, {}, {}]",
         tokens[0], tokens[1], tokens[2], tokens[3]
@@ -423,7 +400,6 @@ pub fn parse_line(line: &str, collector: &mut Collector, kind: &str, filekey: &s
     }
 }
 
-/// Python's `_collect_codex`: "not_installed" when no root exists, else "ok".
 pub fn collect(
     collector: &mut Collector,
     home: &Path,
@@ -433,12 +409,9 @@ pub fn collect(
     instances: &[T3Instance],
 ) -> &'static str {
     let mut plan = discover::codex_roots(home, env, extra, instances, collector.deadline());
-    // Home has more children than the signature search looks at: named, and the kind is partial
-    // (FIX-ROUND-BIG 6).
     if let Some((read, total)) = plan.limit {
         collector.search_limit("codex", read, Some(total));
     }
-    // An account base that could not be listed: named, and the kind is partial (RECHECK-BIG-1 M3).
     for base in &plan.failed_bases {
         collector.unreadable_folder("codex", base);
     }
@@ -446,14 +419,11 @@ pub fn collect(
         collector.note_root("codex", path, "signature");
         collector.root_failure("codex", path, "unreadable", cause);
     }
-    // Experiment log folders are read through the copy rule, like other homes' logs (DESIGN 16.5).
     plan.others
         .extend(experiments.iter().map(|p| (p.clone(), "experiment")));
     for (path, origin) in plan.defaults.iter().chain(plan.others.iter()) {
         collector.note_root("codex", path, origin);
     }
-    // Every folder is probed first (DESIGN 16.4): a link onto a mount that hangs is reported, never
-    // stat'ed again; one that answers is read through its real path.
     let defaults: Vec<PathBuf> = plan.defaults.iter().map(|(p, _)| p.clone()).collect();
     let dirs = crate::fsx::dedup_dirs(&collector.reachable_dirs("codex", &defaults));
     let candidates: Vec<PathBuf> = plan.others.iter().map(|(p, _)| p.clone()).collect();

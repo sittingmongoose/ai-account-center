@@ -1,6 +1,3 @@
-//! The Scoreboard composer's partial-view marker and provisional count must match the TS sources
-//! (RECHECK-lane-c M1/M2): both compositors carry the same words on the same branches, so the Rust
-//! route never serves a partial first view the TS path would mark, nor an unqualified count.
 use serde_json::{Value, json};
 
 const PARTIAL: &str = " The scan is still running; this view is partial.";
@@ -19,11 +16,9 @@ fn run(env: Value) -> Value {
 #[test]
 fn a_partial_scan_marks_both_sources_like_the_ts_compositor() {
     let mut env = envelope();
-    // Without the flag neither source carries the marker.
     let plain = run(env.clone());
     assert!(!plain["sources"][0]["detail"].as_str().unwrap().ends_with(PARTIAL));
     assert!(!plain["sources"][1]["detail"].as_str().unwrap().ends_with(PARTIAL));
-    // With both readers in flight both sources carry it; the catalog path was missed before.
     env["data"]["runs"]["partial"] = json!(true);
     env["data"]["catalog"]["partial"] = json!(true);
     let view = run(env);
@@ -34,8 +29,6 @@ fn a_partial_scan_marks_both_sources_like_the_ts_compositor() {
 #[test]
 fn a_partial_first_scan_keeps_the_marker_on_the_waiting_branch() {
     let mut env = envelope();
-    // A cold run: no scan has answered yet, but one is in flight. The TS wrapper appends the marker
-    // to "Waiting for the first scan." too; the Rust source must not drop it.
     env["data"]["runs"]["scannedAt"] = Value::Null;
     env["data"]["runs"]["partial"] = json!(true);
     let view = run(env);

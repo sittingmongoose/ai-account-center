@@ -115,8 +115,6 @@ fn pinned_sources(
             let mut pinned = source.clone();
             pinned.id = format!("{}:{digest}", source.id);
             pinned.label = Some(format!("Key {digest}"));
-            // The discover entry's display email belongs to no single stored key. A metadata
-            // entry for this one key carries the owner's name and email instead.
             pinned.email = None;
             if let Some(host) = hosts.get(index) {
                 pinned.platform = host.platform.clone();
@@ -176,7 +174,6 @@ impl Producer {
         force: bool,
     ) -> Vec<Value> {
         use futures_util::{StreamExt, stream};
-        // The standalone sources' order is the provider table's `additionalProviders`.
         let order: Vec<&str> = aac_providers::additional_providers()
             .map(|row| row.id.as_str())
             .collect();
@@ -277,8 +274,6 @@ impl Producer {
             {
                 None => (None, Vec::new()),
                 Some((discovered, hosts)) => {
-                    // A named entry whose key file could not be read stands in with its last known
-                    // identity; with none known the entry adds no row and no read this time.
                     let known = |selector: &str| {
                         sources
                             .iter()
@@ -370,15 +365,9 @@ impl Producer {
         if !supported {
             return template();
         }
-        // The coordinator owns the read, the peer fallback and the display projection; the
-        // template is the same `rows::additional` row TS handed the failover service.
         let mut target = super::failover::additional_target(&self.root, source, legacy);
         target.expected_identity = pin.cloned();
         let mut row = self.failover().collect(&target, &template()).await;
-        // Each OpenCode Go account carries its own wallet balance as a line inside
-        // its card, from that account's pasted console session. No session, no line.
-        // A stored session whose card shows no line still marks the row, so the
-        // Accounts page offers to remove it.
         if source.provider == "opencode-go" {
             let wallet = super::web_sessions::collect_wallet(
                 &self.root,
@@ -413,7 +402,6 @@ impl Producer {
             .then(|| status["fingerprint"].as_str())
             .flatten()
             .filter(|value| provider_caches::cursor_fingerprint(value));
-        // Missing packaged reader leaves discovery available during the transition.
         if status.is_null() {
             return None;
         }
@@ -561,7 +549,6 @@ mod tests {
             bound_selectors(&sources, &sources[0]),
             ["aac-key:52f3251b", "aac-key:2e034ec2"]
         );
-        // Two stored keys are the two named entries' keys; the third is read by the discover entry.
         let pinned = pinned_sources(
             &sources[0],
             Some(vec![
@@ -665,8 +652,6 @@ mod tests {
 
     #[test]
     fn two_entries_of_one_credential_identity_show_one_row() {
-        // discover and key 2e034ec2 read the same OpenCode Go account; the Z.ai rows have no
-        // identity yet and a different provider never merges with OpenCode Go.
         let rows = one_row_per_identity(vec![
             keyed("opencode-go:usage", "opencode-go", true, Some("a")),
             keyed("opencode-go:acct:52f3251b", "opencode-go", false, Some("b")),
@@ -806,7 +791,6 @@ mod tests {
                                 ]
                             }));
                         }
-                        // Container local store: holds Account 2 (`aac-key:52f3251b`), not omp's key.
                         return Ok(json!({
                             "version": 1, "action": "inventory",
                             "candidates": [
@@ -868,7 +852,6 @@ mod tests {
         meta.email = Some("minae@example.test".into());
         meta.discovered_key = Some("metadata".into());
 
-        // Works both with default `sshHost: null` and with explicit `sshHost: "ubuntu-vm"`.
         for discover_ssh in [None, Some("ubuntu-vm")] {
             let now = deps
                 .now
@@ -1111,7 +1094,6 @@ mod tests {
             );
         }
 
-        // Re-check for zai:usage also reads from the VM over SSH.
         deps.now.fetch_add(120_000, Ordering::Relaxed);
         deps.collected
             .lock()
@@ -1129,9 +1111,6 @@ mod tests {
             [("zai".to_owned(), Some("ubuntu".to_owned()))]
         );
 
-        // Deduplication: when a container-local `aac-key` holds the same Z.ai identity as VM
-        // discovery, one_row_per_identity keeps only the bound `aac-key` row; when distinct, both
-        // rows appear.
         let mut zai_key = discover_source("zai");
         zai_key.id = "zai:acct:11223344".into();
         zai_key.label = Some("Stored Z.ai".into());

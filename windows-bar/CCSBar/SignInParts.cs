@@ -12,11 +12,6 @@ using System.Windows.Shapes;
 
 namespace CCSBar;
 
-/// <summary>
-/// The sign-in screen's own icon set (trays concept, Windows view): Segoe Fluent style outlines on a 20 grid, 1.2 px
-/// strokes, drawn as vector paths (never glyph fonts). Filled parts use the stroke colour; the check and the marks inside
-/// the filled warning and error shapes use the "ink" brush (white, or the ink on the calm success fill).
-/// </summary>
 public static class SignInIcons
 {
     private sealed record Part(string Data, bool Fill = false, bool Ink = false, double? Stroke = null);
@@ -51,7 +46,6 @@ public static class SignInIcons
 
     public static IEnumerable<string> Names => Set.Keys;
 
-    /// <summary>An icon at <paramref name="size"/> px. <paramref name="ink"/> colours the marks drawn on a filled shape.</summary>
     public static FrameworkElement Icon(string name, double size, Brush brush, Brush? ink = null, double stroke = 1.2)
     {
         var canvas = new Canvas { Width = 20, Height = 20 };
@@ -65,7 +59,6 @@ public static class SignInIcons
         return new Viewbox { Width = size, Height = size, Child = canvas, SnapsToDevicePixels = false };
     }
 
-    /// <summary>The Windows ProgressRing: a faint full ring and a quarter arc that turns only while asked to.</summary>
     public static Grid Ring(double size, Brush brush, out RotateTransform turn)
     {
         var canvas = new Canvas { Width = 20, Height = 20 };
@@ -84,8 +77,6 @@ public static class SignInIcons
     }
 }
 
-/// <summary>A region that opens and closes with an animated height and a content fade (260 ms), as the dashboard's
-/// sign-in page does. A closed region's content is collapsed, so its fields leave the tab order.</summary>
 internal sealed class Collapsible : Border
 {
     private readonly FrameworkElement inner;
@@ -98,8 +89,6 @@ internal sealed class Collapsible : Border
     {
         measureWidth = width;
         inner = content;
-        // The 6 px side margins keep a focused field's halo inside the clip, as the concept's .si-coll does. The content's
-        // own vertical margins stay (a field's 12 px below it, a hint's -4 and 12), as they do inside the concept's region.
         Margin = new Thickness(-6, 0, -6, 0);
         var own = content.Margin;
         inner.Margin = new Thickness(own.Left + 6, own.Top, own.Right + 6, own.Bottom);
@@ -147,8 +136,6 @@ internal sealed class Collapsible : Border
     }
 }
 
-/// <summary>A sign-in field: label (with an aside on the right), a 36 px box with the focus halo, an optional eye
-/// toggle that swaps the password box for a text box, and a placeholder.</summary>
 internal sealed class SiField : StackPanel
 {
     public string Key { get; }
@@ -232,8 +219,6 @@ internal sealed class SiField : StackPanel
 
     public bool IsShown => shown is { Visibility: Visibility.Visible };
 
-    /// <summary>Show or hide the password: a text box takes the password box's place with the same text, and the two
-    /// icons cross-fade and turn.</summary>
     public void ToggleShown(bool? show = null)
     {
         if (Secret is null || shown is null || eye is null) return;
@@ -258,7 +243,6 @@ internal sealed class SiField : StackPanel
         Motion.To(r, RotateTransform.AngleProperty, angle, Motion.Med);
     }
 
-    /// <summary>Clears the secret from both boxes (the hand-off forgets the password).</summary>
     public void Clear()
     {
         if (Text is not null) { Text.Clear(); return; }
@@ -295,7 +279,6 @@ internal sealed class SiField : StackPanel
         box.Background = Theme.Brush(off ? "Card2" : "Card");
         box.Opacity = off ? 0.72 : 1;
         box.BorderBrush = Theme.Brush(bad ? "Crit" : focused ? "Accent" : matched ? "OkMatch" : IsMouseOver && !off ? "Ink4" : "RuleStrong");
-        // Windows: the focused box gains an inset bottom line in the accent (or the error colour).
         box.BorderThickness = new Thickness(1, 1, 1, focused ? 2 : 1);
         halo.BorderBrush = Theme.Brush(bad ? "HaloBad" : "Halo");
         Motion.To(halo, OpacityProperty, focused ? 1 : 0, Motion.Med, Motion.Out);
@@ -305,8 +288,6 @@ internal sealed class SiField : StackPanel
     }
 }
 
-/// <summary>The primary button's three layers (label; progress ring and label; check and label) that cross-fade with a
-/// 10 px rise, and its plate: accent, the calm green on success, or rested while disabled.</summary>
 internal sealed class SiPrimary
 {
     public readonly Button Button;
@@ -350,7 +331,6 @@ internal sealed class SiPrimary
         System.Windows.Automation.AutomationProperties.SetName(Button, mode == "busy" ? busy : mode == "done" ? done : text);
     }
 
-    /// <summary>normal, busy or done; the layers cross-fade (260 ms) and the plate turns calm on done.</summary>
     public void SetMode(string next, bool instant)
     {
         mode = next;
@@ -358,7 +338,6 @@ internal sealed class SiPrimary
         for (int i = 0; i < layers.Length; i++)
         {
             var on = i == index;
-            // The label leaves upward; the progress and done layers wait 10 px below.
             var y = on ? 0 : i == 0 ? -10 : 10;
             if (instant || !Motion.Enabled) { layers[i].BeginAnimation(UIElement.OpacityProperty, null); layers[i].Opacity = on ? 1 : 0; lifts[i].BeginAnimation(TranslateTransform.YProperty, null); lifts[i].Y = y; }
             else { Motion.To(layers[i], UIElement.OpacityProperty, on ? 1 : 0, Motion.Med, Motion.InOut); Motion.To(lifts[i], TranslateTransform.YProperty, y, Motion.Med, Motion.Out); }
@@ -368,7 +347,6 @@ internal sealed class SiPrimary
         Recolor(!instant);
     }
 
-    /// <summary>Disabled (rate limited): the plate rests on the card tone with quiet ink.</summary>
     public void SetRested(bool value)
     {
         rested = value;
@@ -387,10 +365,6 @@ internal sealed class SiPrimary
     }
 }
 
-/// <summary>The atlas motif behind the card (trays concept): nine contour rings of one summit made with the dashboard's
-/// ring function at 0.62 scale, the Apex mark at the summit, 25/50/75 elevation figures and a four-segment scale bar.
-/// Entrance: inner rings first, the summit, then the bar fills. Busy: a sweep runs along the bar. Success: the bar fills
-/// with the Apex gradient and the contours take the accent.</summary>
 internal sealed class AtlasMotif : Canvas
 {
     private const double W = 420, H = 470, SummitX = 226, SummitY = 196, BaseX = 210, BaseY = 236, R0 = 178;
@@ -436,12 +410,10 @@ internal sealed class AtlasMotif : Canvas
                 labels.Add((labelHost, i));
             }
         }
-        // The Apex mark at the summit (30 px on the motif's 24 grid).
         summit = Icons.Logo(30, Theme.Brush("Ink"));
         summit.RenderTransformOrigin = new Point(0.5, 0.5); summit.RenderTransform = summitScale;
         Canvas.SetLeft(summit, SummitX - 15); Canvas.SetTop(summit, SummitY - 16);
         Children.Add(summit);
-        // The survey scale bar: 168 x 6 with four segments (ink, paper, ink, paper) and 0..100 under it.
         const double sw = 168, sx = BaseX - sw / 2, sy = 378, sh = 6, seg = sw / 4;
         var bar = new Canvas { Width = sw, Height = sh, ClipToBounds = true };
         Canvas.SetLeft(bar, sx); Canvas.SetTop(bar, sy);
@@ -473,8 +445,6 @@ internal sealed class AtlasMotif : Canvas
         }
     }
 
-    /// <summary>The dashboard's ring function at panel scale: a rounded triangle around the base with a slow wobble,
-    /// shrinking toward the summit (12 points per ring).</summary>
     internal static Point[] RingPoints(int i)
     {
         var s = 1 - i * 0.1;
@@ -496,7 +466,6 @@ internal sealed class AtlasMotif : Canvas
         return points.ToArray();
     }
 
-    /// <summary>Closed Catmull-Rom through the points, as cubic Beziers (the concept's siSmooth).</summary>
     private static Geometry Smooth(Point[] p)
     {
         var n = p.Length;
@@ -511,8 +480,6 @@ internal sealed class AtlasMotif : Canvas
         return geometry;
     }
 
-    /// <summary>The entrance: each ring fades and grows from 0.94 (900 ms, ease-out), inner rings first; the figures
-    /// follow; the summit scales in (a decoration, so it may spring); the bar fills from the left.</summary>
     public void Enter(bool animate)
     {
         foreach (var (host, scale, i) in rings)
@@ -539,7 +506,6 @@ internal sealed class AtlasMotif : Canvas
         Motion.To(barFill, ScaleTransform.ScaleXProperty, 1, Motion.Draw, Motion.Out, delay: 720, from: 0);
     }
 
-    /// <summary>While busy, a short gradient sweeps along the bar (1100 ms, repeating); it stops when idle.</summary>
     public void SetBusy(bool busy)
     {
         Motion.To(sweep, OpacityProperty, busy ? 1 : 0, Motion.Med);
@@ -548,7 +514,6 @@ internal sealed class AtlasMotif : Canvas
         else { sweepShift.BeginAnimation(TranslateTransform.XProperty, null); sweepShift.X = -56; }
     }
 
-    /// <summary>Success: the bar fills with the Apex gradient and the contours take the accent; the summit lifts.</summary>
     public void SetSuccess(bool on, bool animate)
     {
         success = on;
@@ -558,14 +523,12 @@ internal sealed class AtlasMotif : Canvas
         foreach (var (path, index) in contours) path.Stroke = Theme.Brush(index ? (on ? "SiCtIdxOk" : "SiCtIdx") : (on ? "SiCtOk" : "SiCt"));
     }
 
-    /// <summary>Rate limited: the contours and figures recede to half.</summary>
     public void SetDim(bool dim)
     {
         Motion.To(ringLayer, OpacityProperty, dim ? 0.5 : 1, Motion.Slow, Motion.InOut);
         Motion.To(labelLayer, OpacityProperty, dim ? 0.5 : 1, Motion.Slow, Motion.InOut);
     }
 
-    /// <summary>The hand-off: the motif swells slightly as the screen fades.</summary>
     public void Leave()
     {
         Motion.To(whole, ScaleTransform.ScaleXProperty, 1.02, 340, Motion.Out);

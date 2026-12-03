@@ -1,4 +1,3 @@
-// Native dashboard fixture: boots the cut launcher and proxies the deliverable route.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer as createHttpServer, request as httpRequest } from 'node:http';
 import { createServer as createNetServer } from 'node:net';

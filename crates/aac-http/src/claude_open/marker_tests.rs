@@ -18,7 +18,6 @@ impl Root {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = fs::canonicalize(dir.path()).expect("canonical");
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("chmod");
-        // Keep the temp folder alive for the test's lifetime.
         std::mem::forget(dir);
         Self(path)
     }
@@ -237,8 +236,6 @@ fn unknown_storage_entries_hold_safely() {
     fs::write(&canary, b"PRIVATE_CANARY").expect("write");
     fs::set_permissions(&canary, fs::Permissions::from_mode(0o600)).expect("chmod");
     assert!(held(&root));
-    // Held means left alone, not merely reported: the foreign entry keeps its bytes and its mode,
-    // so a hold that "cleans" or normalizes what it does not understand fails here (TEST-AUDIT HD-5).
     assert_eq!(
         fs::read(&canary).expect("the foreign entry is still there"),
         b"PRIVATE_CANARY"
@@ -437,7 +434,6 @@ fn interrupted_rearm_leaves_an_empty_marker_that_holds() {
     let mut marker = PendingMarker::arm(root.path(), PROFILE, "windows").expect("arm");
     marker.finish(&receipt(json!({}))).expect("finish");
     assert!(!held(&root));
-    // The rewrite is lost after truncation: the held inode is now empty.
     let file = root.marker_file();
     let handle = fs::OpenOptions::new()
         .write(true)
@@ -464,6 +460,5 @@ fn without_core_fallback_reads_marker_names_only() {
     assert!(open_held_without_core(root.path(), PROFILE, "windows"));
     assert!(!open_held_without_core(root.path(), PROFILE, "mac"));
     assert!(open_held_without_core(root.path(), "../outside", "windows"));
-    // The service wrapper never holds IDs outside the core's set.
     assert!(!open_held(root.path(), "unknown", "windows"));
 }

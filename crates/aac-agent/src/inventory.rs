@@ -13,7 +13,6 @@ fn parse_proven(platform: &str, text: &str) -> Value {
     }
     for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {
         let key = crate::proof::strip(key);
-        // Invalid Mac totals are unavailable. The unsigned integer parser checks them below.
         if platform == "mac" && key == "memTotalB" {
             continue;
         }
@@ -90,7 +89,6 @@ fn parse_proven(platform: &str, text: &str) -> Value {
     .filter(|n| *n != 0.0);
     let avail = if platform == "mac" {
         let pct = unsigned("memAvailPct").filter(|n| *n <= 100.0);
-        // 100% returns the total itself: the product rounds one byte past it at the safe-integer limit.
         total.zip(pct).map(|(total, pct)| {
             if pct == 100.0 {
                 total
@@ -121,8 +119,6 @@ fn parse_proven(platform: &str, text: &str) -> Value {
             })
             .filter(|v| v.len() >= 4 && v.iter().all(|n| n.is_finite()))
             .map(|v| {
-                // status-collectors.ts linuxCpuTimes, operation for operation: a reduce from 0,
-                // then `total - (idle + iowait)` (other groupings round fractional counters apart).
                 let total = aac_num::ecma::sum(v.iter().take(8).copied());
                 let idle = v[3] + v.get(4).copied().unwrap_or(0.0);
                 json!({"busy":total - idle,"total":total})
@@ -194,7 +190,6 @@ fn parse_proven(platform: &str, text: &str) -> Value {
 }
 
 pub(crate) async fn run(args: &Value) -> Result<Value, Failure> {
-    // Batch only the parser fixture boundary; production still refuses all arguments.
     #[cfg(feature = "parity-fixtures")]
     if let Some(probes) = args["probes"].as_array() {
         if probes.len() > 256 {
@@ -253,7 +248,6 @@ pub(crate) async fn run(args: &Value) -> Result<Value, Failure> {
         .ok_or_else(|| Failure::new(Cause::Bug, "probe pipe unavailable"))?;
     let mut bytes = Vec::new();
     stdout.take(65537).read_to_end(&mut bytes).await?;
-    // No helper stands behind this verb: unreadable probe output is a failure (G-02).
     if bytes.len() > 65536 {
         return Err(Failure::new(
             Cause::OutputTooLarge,
@@ -367,7 +361,6 @@ mod tests {
 
     #[test]
     fn mac_memory_empty_fields_keep_the_other_readings() {
-        // The wire shapes the strict shell probe emits when a memory source fails.
         for probe in [
             "memTotalB=\nmemAvailPct=67\n",
             "memTotalB=17179869184\nmemAvailPct=\n",
@@ -387,7 +380,6 @@ mod tests {
     #[test]
     #[cfg_attr(windows, ignore = "the Mac shell probe runs /bin/sh")]
     fn mac_shell_probe_publishes_memory_only_from_clean_successful_sources() {
-        // The checked-in probe runs with stubbed commands, never against a real Mac.
         let run = |memsize: &str, level: &str, pressure: &str| {
             let stubs = format!(
                 concat!(
@@ -414,12 +406,10 @@ mod tests {
             let row = super::parse("mac", out);
             assert!(row["memAvailableBytes"].is_null(), "{out}");
             assert_eq!(row["memoryError"], "The machine did not report its memory.");
-            // CPU and disk stand while memory is unavailable.
             assert_eq!(row["busyPct"].as_f64(), Some(4.0));
             assert!(row["disk"].is_object(), "{out}");
         };
         let good = "printf '17179869184\\n'";
-        // M1: hw.memsize must exit 0 with exactly one clean decimal.
         for memsize in [
             "printf '17179869184\\n'; return 1",
             "printf '17179869184\\ninvalid\\n'",
@@ -431,7 +421,6 @@ mod tests {
             assert!(out.contains("memTotalB=\n"), "{out}");
             unavailable(&out);
         }
-        // M2: memory_pressure must exit 0 with one unconflicted percentage.
         for pressure in [
             "printf 'System-wide memory free percentage: 67%%\\n'; return 1",
             "printf 'System-wide memory free percentage: 67%%\\nSystem-wide memory free percentage: 40%%\\n'",
@@ -442,7 +431,6 @@ mod tests {
             assert!(out.contains("memAvailPct=\n"), "{out}");
             unavailable(&out);
         }
-        // A CRLF right after the percent sign and an ordinary report keep their valid reading.
         for pressure in [
             "printf 'System-wide memory free percentage: 67%%\\r\\n'",
             "printf 'Pages free: 6344\\nSystem-wide memory free percentage: 67%%\\n'",

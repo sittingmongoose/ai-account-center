@@ -78,8 +78,6 @@ fn delete(root: &OwnedFd, name: &str, original: &Stat) -> io::Result<()> {
     if (stat.st_dev, stat.st_ino) != (original.st_dev, original.st_ino) {
         return Err(io::Error::other("snapshot changed"));
     }
-    // Finish the descriptor checks before the first unlink. The last component of
-    // unlinkat is never followed, even if the producer removes it after validation.
     for child in owned_names(&folder)? {
         fs::unlinkat(&folder, child, AtFlags::empty())?;
     }

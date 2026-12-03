@@ -6,11 +6,6 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-// TOOL-ISSUES row 38: the device proxy answered GET /api/status from the design fixture, but a
-// POST /api/status/answers went to the real server, which has none of those cards, so Review and
-// send on a simulator always ended "Sent 0". The proxy now answers the send itself; this holds the
-// decision, the sign-in rule and the fact that the send never leaves the proxy. Starts the real
-// proxy with a stub dashboard on loopback: fixture data only, no browser, no real home.
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '../../..');
 const proxyPath = path.join(repo, 'web-dashboard/tests/browser/device/fixture-proxy.mjs');

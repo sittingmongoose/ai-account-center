@@ -1,7 +1,3 @@
-//! The reports snapshot shares its documents: two snapshots of an unchanged scan hold
-//! the same `Arc` per document, so a Status pass over thousands of retained reports
-//! clones no document tree (row status-scan-cpu). On the base, where `SeenReport::doc`
-//! is a plain `Value` deep-cloned per snapshot, this does not compile.
 use aac_status::share::NodeFs;
 use aac_status::share::reports::{AgentReportsReader, Limits};
 use serde_json::Value;
@@ -51,7 +47,6 @@ fn snapshots_share_the_retained_documents() {
     for (a, b) in first.cards.iter().zip(&third.cards) {
         assert!(std::sync::Arc::ptr_eq(a, b), "quiet card row must stay shared");
     }
-    // The state text is unchanged by the sharing.
     assert_eq!(
         aac_status::share::reports::state_json(&first),
         aac_status::share::reports::state_json(&second)

@@ -573,7 +573,7 @@ mod tests {
     use crate::jsnum::iso;
     use serde_json::json;
 
-    const NOW: i64 = 1_793_707_200_000; // 2026-11-03T12:00:00Z
+    const NOW: i64 = 1_793_707_200_000;
 
     fn at(ms: i64) -> String {
         iso(ms).expect("iso").replace(".000Z", "Z")

@@ -1,4 +1,3 @@
-//! A resumed rollout keeps accruing usage after its previous hours settle.
 use aac_usage::{discover::Env, protocol};
 use serde_json::{Value, json};
 use std::{

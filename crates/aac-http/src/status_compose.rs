@@ -85,9 +85,6 @@ impl std::fmt::Debug for FactsSource {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Zero-allocation total collation matching `aac_num::intl::collate`
-
 const NON_ASCII_PRIMARY: u32 = 256;
 
 const ASCII_WEIGHTS: [Option<(u32, u32)>; 128] = {
@@ -156,9 +153,6 @@ pub(crate) fn collate_fast(a: &str, b: &str) -> Ordering {
         }
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Now-dependent decision trace (mirrors `aac_status::read_status_trace`)
 
 const TRACE_CAP: usize = 1 << 16;
 
@@ -328,9 +322,6 @@ impl CompactFedTrace {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Presentation facts context supporting both `OwnedZone(Zone)` and `Wire(Arc<Presentation>)`
-
 #[derive(Clone, Debug)]
 pub(crate) struct DateTriple {
     pub(crate) iso: String,
@@ -465,7 +456,6 @@ impl<'a> FactsCtx<'a> {
         match &self.backend {
             FactsBackend::Wire(ctx) => ctx.iso(Some(m)),
             FactsBackend::OwnedZone(zone) => {
-                // In Facts::build, a date exists iff both toISOString and zone.words succeed.
                 if let (Some(iso), Some(_)) = (ecma::to_iso_string(m), zone.words(m)) {
                     json!(iso)
                 } else {
@@ -520,9 +510,6 @@ impl<'a> FactsCtx<'a> {
         }
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Composer inputs (supports compact owned reports/registry AND wire fallback transparently)
 
 pub(crate) enum ReportsInput<'a> {
     Compact(&'a OwnedReportsView),
@@ -805,9 +792,6 @@ impl<'a> Inputs<'a> {
         json!({"path": given, "ageSeconds": age})
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Helpers matching `read_status.rs`
 
 fn sentence(text: &str) -> String {
     let t = text.trim_matches(js_whitespace);
@@ -1835,9 +1819,6 @@ fn projects(i: &Inputs) -> Option<Vec<V>> {
     Some(out)
 }
 
-// ---------------------------------------------------------------------------------------------
-// Cards (mirrors `read_status_cards.rs`; only parses `doc_json` for truly open cards)
-
 fn closing(e: &V) -> bool {
     ["answer", "note", "done"].contains(&s(&e["answer"]["kind"]))
 }
@@ -2339,9 +2320,6 @@ fn cards_compose(i: &Inputs) -> Option<V> {
     }))
 }
 
-// ---------------------------------------------------------------------------------------------
-// Machines, Usage, Simlock panels (mirrors `read_status_panels.rs` & `simlock_view`)
-
 fn warnings(sample: &V) -> Option<Vec<String>> {
     if sample.is_null() {
         return Some(vec![]);
@@ -2570,9 +2548,6 @@ fn usage(i: &Inputs, source: &V) -> Option<V> {
                 continue;
             }
             let reset = i.at(&w["resetAt"]);
-            // A window the provider could not read carries its own status: it has no reading time,
-            // so it shows no age and is never fresh. The pass's own time stays on the panel row
-            // (`usage_source`), never on a window (REVIEW-r15b M3).
             let failed = w
                 .get("status")
                 .and_then(|v| v.as_str())
@@ -2703,9 +2678,6 @@ fn simlock_view(data: &V) -> V {
         "leases": data.get("leases").cloned().unwrap_or(json!([]))
     })
 }
-
-// ---------------------------------------------------------------------------------------------
-// Spend (mirrors `read_status_spend.rs`)
 
 fn quota_seen(i: &Inputs, good: &V) -> Option<i64> {
     let first = i.at(&good["firstSeenAt"])?;
@@ -3117,7 +3089,6 @@ fn spend_compose(i: &Inputs) -> Option<V> {
     let out = spend_compose_with_labels(quota, &labels, &i.ctx)?;
     let good = &quota["good"];
     if !good.is_null() {
-        // Record the same ISO lookup probe `read_status_spend::compose` records via `i.iso(Some(seen))`.
         let seen = quota_seen(i, good)?;
         i.trace
             .borrow_mut()
@@ -3152,9 +3123,6 @@ pub(crate) fn spend_by_stream_compact(
     };
     serde_json::to_value(aac_status::spend::compose(&input)).map_err(|_| "spend")
 }
-
-// ---------------------------------------------------------------------------------------------
-// Headline strip (mirrors `read_status_strip.rs`)
 
 fn listed(names: &[String]) -> String {
     let mut out = names.iter().take(4).cloned().collect::<Vec<_>>().join(", ");
@@ -3314,9 +3282,6 @@ fn strip_compose(view: &V) -> Option<V> {
             )
         }));
     }
-    // A stale stream's numbers are its last-known ones: the headline composer already leaves them out
-    // (`aac_status::http_views::stale_counts`), and both strip composers read that count. Each stream keeps its own
-    // stale chip in the project list, where its numbers stay.
     let blocked = counts["blockedItems"].as_u64()? as usize;
     if blocked > 0 {
         let mut names = Vec::new();
@@ -3460,9 +3425,6 @@ fn strip_compose(view: &V) -> Option<V> {
     };
     Some(json!({"items": items, "worst": worst}))
 }
-
-// ---------------------------------------------------------------------------------------------
-// Top-level compact Status composition entry point
 
 fn compose_view(i: &Inputs) -> Option<V> {
     if let ReportsInput::Wire(wire) = i.reports {

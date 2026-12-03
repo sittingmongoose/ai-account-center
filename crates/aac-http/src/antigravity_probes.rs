@@ -104,7 +104,6 @@ pub fn socket_state(socket_path: &Path, timeout_ms: u64) -> SocketState {
             if error.raw_os_error() == Some(libc::ECONNREFUSED) {
                 SocketState::Stopped
             } else if error.kind() == std::io::ErrorKind::NotFound {
-                // ENOENT is proof only while the file is really gone.
                 if std::fs::symlink_metadata(socket_path).is_err() {
                     SocketState::Stopped
                 } else {

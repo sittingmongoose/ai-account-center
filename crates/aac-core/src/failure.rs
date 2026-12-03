@@ -213,7 +213,6 @@ impl From<std::io::Error> for Failure {
             ErrorKind::InvalidData => Cause::Damaged,
             _ => Cause::NotWritable,
         };
-        // OS error text can contain private paths. Preserve classification without it.
         Self::new(cause, "filesystem or process operation failed")
     }
 }

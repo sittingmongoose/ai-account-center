@@ -1,7 +1,3 @@
-// Rate-limit resets in Details (docs/reset-claims.md, leptos/src/resets.rs): the Resets and balances fact group, the
-// confirm dialog, the result in place, the history, and the phone and Duo sheet. Every reset route is answered in the
-// page by a fixture (made-up accounts, keys and labels). A reset route the fixture doesn't answer is aborted, never
-// passed to the server, so no check can reach a real claim. Nothing here spends anything.
 import { fakeServer, serve, changes, at } from '../accounts-fixture.mjs';
 
 const DAY = 24 * 60;
@@ -21,7 +17,6 @@ const CLAUDE = account('claude:one', 'claude', 'one.claude@example.invalid', [
 	grantWindow(3, 'used', 0, 118, ['seven_day_overage_included']),
 	{ key: 'extra_usage', label: 'Extra usage', kind: 'extra_usage', enabled: false },
 ], { plan: 'pro', capabilities: { claudeProfileId: 'one', claudePlatforms: ['windows'] } });
-// A second Claude account with its own unresolved claim: Check again busy state must stay with its account.
 const CLAUDE_TWO = account('claude:two', 'claude', 'two.claude@example.invalid', CLAUDE.windows, { plan: 'pro', capabilities: { claudeProfileId: 'two', claudePlatforms: ['windows'] } });
 const ZAI = account('zai:z1', 'zai', 'zai.coding.plan@example.invalid', [
 	quota('five_hour', 'Five-hour usage', 27, 300, 120),
@@ -44,7 +39,6 @@ const grant = (key, kind, label, left, days, claimable, reason = null, words = n
 	grantKey: key, kind, label, refillsText: { full: 'Refills your 5-hour and weekly allowances.', unknown: 'AAC does not know what this refills yet.' }[kind] ?? 'Refills your weekly allowance.',
 	providerWords: words, resetsLeft: left, expiresAtMs: days === null ? null : MS(days), claimable, claimBlockedReason: reason,
 });
-/** The inventory, before and after a confirmed claim of the first grant. */
 const inventory = (spent = false, pending = null) => ({
 	status: 'ok', observedAtMs: Date.now(), sourceAgeMs: 900, pendingAttempt: pending,
 	grants: [
@@ -59,7 +53,6 @@ const inventory = (spent = false, pending = null) => ({
 	] : [],
 });
 
-/** The reset routes, answered in the page. `claim` picks the claim's answer; every request is recorded. */
 function resetServer({ claim = 'claimed', emptyWeekly = false, confirmMs = 120_000, two = false, checkGate = null, zaiLocal = false, largeCodex = false, readRefusal = null, readEvidence = false, claudeAccount = null, zaiAccount = null, history = false, codexRefusal = 'fixture-reading-only', zaiRefusal = null, unsampledCodex = false } = {}) {
 	const server = fakeServer();
 	const r = { spent: false, pending: null, claim };
@@ -127,8 +120,6 @@ function resetServer({ claim = 'claimed', emptyWeekly = false, confirmMs = 120_0
 					? { status: 'unavailable', reason: readRefusal, grants: [], history: [], canonicalAccountKey, bindingRevision: '1', evidence: evidence() }
 					: { status: 'unavailable', reason: readRefusal, grants: [] });
 			}
-			// The server prunes expired tokens during a read and advances the revision; mirror that so
-			// a reopen read after the token's expiry sees a newer, token-free snapshot it can admit.
 			if (expiresAtMs && expiresAtMs <= Date.now()) { expiresAtMs = null; revision++; }
 			const current = inventory(r.spent, r.pending);
 			if (emptyWeekly) {
@@ -181,7 +172,6 @@ function resetServer({ claim = 'claimed', emptyWeekly = false, confirmMs = 120_0
 	return { server, r };
 }
 
-/** Serves the fixture, and aborts any reset route it doesn't answer (never the real server). */
 async function serveResets(t, server) {
 	await serve(t, server);
 	await t.page.route((u) => /\/reset-claims/.test(new URL(u).pathname), async (route) => {
@@ -505,8 +495,6 @@ export const tests = {
 		await t.until('usable', () => !!document.querySelector('.details [data-probe="reset-use"]'), null, { timeout: 10000 });
 		await t.page.click('.details [data-probe="reset-use"]');
 		await t.until('the expired confirmation offers Open it again', () => !!document.querySelector('[data-probe="reset-dialog-reopen"]'), null, { timeout: 5000 });
-		// L1: the button stays disabled while the server still holds this dialog's own token; it
-		// enables only after the token's expiry. The fixture expires the token by time, not expireToken().
 		await t.check('Open it again is disabled while the token is outstanding', await t.page.evaluate(() => document.querySelector('[data-probe="reset-dialog-reopen"]')?.disabled === true));
 		await t.until('Open it again enables after the token expiry', () => {
 			const button = document.querySelector('[data-probe="reset-dialog-reopen"]');
@@ -649,8 +637,6 @@ export const tests = {
 	},
 
 	async 'resets: Check again busy state stays with its account across navigation'(t) {
-		// resets-Astra-L1 .. resets-Sol-7-L2: one shared checking flag disabled every account's
-		// Check again until reload whenever the answer landed after navigation or a dialog close.
 		let release;
 		const checkGate = new Promise((resolve) => { release = resolve; });
 		const { server } = resetServer({ claim: 'unconfirmed', two: true, checkGate });
@@ -661,7 +647,6 @@ export const tests = {
 		await t.until('the dialog shows', () => !!document.querySelector('[data-probe="reset-dialog-use"]'), null, { timeout: 5000 });
 		await t.page.click('[data-probe="reset-dialog-use"]');
 		await t.until('the unconfirmed words', () => (document.querySelector('.details [data-probe="reset-result"]')?.innerText || '').includes('Reset was applied, but AAC could not confirm the new limits. Check again.'), null, { timeout: 5000 });
-		// Start Check again on A with its read held, then move to B before the answer.
 		await t.page.click('.details [data-probe="resets-check"]');
 		await t.until('A shows Checking while its read is held', () => document.querySelector('.details [data-probe="resets-check"]')?.textContent === 'Checking\u2026', null, { timeout: 5000 });
 		await t.check('A\'s own Check again is disabled while its read is held', await t.page.evaluate(() => document.querySelector('.details [data-probe="resets-check"]').disabled));
@@ -671,7 +656,6 @@ export const tests = {
 		const b = t.page.locator('.details [data-probe="resets-check"]');
 		await t.check('B\'s Check again is enabled while A\'s read is held', !(await b.isDisabled()), String(await b.isDisabled()));
 		await t.check('B\'s button does not say Checking', (await b.textContent()) === 'Check again', await b.textContent());
-		// Release the read: A's answer lands while B is on show, and retires only A's ticket.
 		release();
 		await t.page.keyboard.press('Escape');
 		await openDetails(t, 'claude:one');
@@ -688,8 +672,6 @@ export const tests = {
 	},
 
 	async 'resets: a check on another account cannot re-open a live check'(t) {
-		// M1: one busy ticket for the whole page let B's check overwrite A's, so A's own Check again
-		// came back enabled while A's read was still held: a second read for A could go out.
 		let release;
 		const checkGate = new Promise((resolve) => { release = resolve; });
 		const { server } = resetServer({ claim: 'unconfirmed', two: true, checkGate });
@@ -705,7 +687,6 @@ export const tests = {
 		await t.page.keyboard.press('Escape');
 		await openDetails(t, 'claude:two');
 		await t.until('B offers its own Check again', () => !!document.querySelector('.details [data-probe="resets-check"]'), null, { timeout: 10000 });
-		// The fixture answers no check for B, so B's own check settles at once (aborted -> lost).
 		await t.page.click('.details [data-probe="resets-check"]');
 		await t.until('B settled', () => document.querySelector('.details [data-probe="resets-check"]')?.textContent === 'Check again', null, { timeout: 5000 });
 		await t.page.keyboard.press('Escape');
@@ -725,8 +706,6 @@ export const tests = {
 	},
 
 	async 'resets: an answer landing while another account is shown still ends its own busy state'(t) {
-		// resets-Astra-L1 (A), resets-Sol-2-L2 .. resets-Sol-7-L2: the ticket must retire before the
-		// navigation early-return, or the account that asked stays busy until a reload.
 		let release;
 		const checkGate = new Promise((resolve) => { release = resolve; });
 		const { server } = resetServer({ claim: 'unconfirmed', two: true, checkGate });
@@ -744,7 +723,6 @@ export const tests = {
 		await t.page.keyboard.press('Escape');
 		await openDetails(t, 'claude:two');
 		await t.until('B offers its own Check again', () => !!document.querySelector('.details [data-probe="resets-check"]'), null, { timeout: 10000 });
-		// A's 503 lands while B is the shown account.
 		release();
 		await new Promise((r) => setTimeout(r, 2000));
 		await t.page.keyboard.press('Escape');

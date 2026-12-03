@@ -224,8 +224,6 @@ pub async fn run(
                         envelope.verb == "failover-inventory" && !failover::request_proven(&bytes);
                     let args: serde_json::Value = serde_json::from_str(envelope.args.get())
                         .map_err(|_| Failure::new(Cause::Damaged, "invalid agent request JSON"))?;
-                    // Judge raw spellings/caps before serde can erase their distinction. Only the
-                    // action survives, so the refusal answers in that action's shape.
                     let args = if unproven_failover {
                         failover::unproven_args(&args)
                     } else {
@@ -311,8 +309,6 @@ pub async fn run(
                         Err(failure) => Err(failure),
                         Ok(()) => {
                             if request.verb == "signin-session" {
-                                // The interactive session owns the control stream and emits its
-                                // own progress events; one terminal frame still ends the process.
                                 return signin_session::verb::interactive(
                                     request,
                                     &mut reader,
@@ -422,9 +418,6 @@ async fn write_raw_result(
     value: Box<RawValue>,
     cap: usize,
 ) -> Result<(), Failure> {
-    // The result event `{"type":"result","protocol":1,"id":..,"value":..}` is written in three
-    // parts around the answer's own text, so a scan answer is never copied into a second
-    // buffer (R4). The bytes are exactly those of the serialized event.
     let head = raw_result_head(id)?;
     if head.len() + value.get().len() + 1 >= cap {
         return Err(Failure::new(Cause::OutputTooLarge, "event cap exceeded"));
@@ -461,8 +454,6 @@ async fn run_request(
         _ => None,
     };
     if let Some(action) = prepared {
-        // No journal, installer or host lease is opened until the dashboard grants this
-        // connected request. An older agent refuses the preparation action.
         let ready = Event::Progress {
             protocol: PROTOCOL_VERSION,
             id: request.id.clone(),

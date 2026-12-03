@@ -66,7 +66,6 @@ mod jemalloc {
     #[repr(transparent)]
     pub struct Conf(*const c_char);
 
-    // SAFETY: the pointer refers to an immutable `'static` C string literal.
     #[allow(unsafe_code)]
     unsafe impl Sync for Conf {}
 
@@ -80,8 +79,6 @@ mod jemalloc {
     #[allow(unsafe_code)]
     pub fn read<T: Copy>(name: &CStr, mut value: T) -> Option<T> {
         let mut len = core::mem::size_of::<T>();
-        // SAFETY: `name` is NUL-terminated; `value`/`len` describe a writable `T` of the type
-        // the named control returns (checked by the returned length).
         let rc = unsafe {
             tikv_jemalloc_sys::mallctl(
                 name.as_ptr(),
@@ -97,7 +94,6 @@ mod jemalloc {
     /// Run one `mallctl` command that takes and returns nothing.
     #[allow(unsafe_code)]
     pub fn run(name: &CStr) -> bool {
-        // SAFETY: `name` is NUL-terminated; the control reads and writes no value.
         unsafe {
             tikv_jemalloc_sys::mallctl(
                 name.as_ptr(),
@@ -116,7 +112,6 @@ mod jemalloc {
         if ptr.is_null() {
             return None;
         }
-        // SAFETY: `version` returns a pointer to jemalloc's static NUL-terminated string.
         Some(
             unsafe { CStr::from_ptr(ptr) }
                 .to_string_lossy()
@@ -168,10 +163,7 @@ pub fn report() -> String {
 pub fn tune() {
     #[cfg(all(target_os = "linux", feature = "linux-jemalloc"))]
     {
-        // Keep the `malloc_conf` definition linked into every binary that calls this.
         core::hint::black_box(&jemalloc::MALLOC_CONF);
-        // SAFETY: PR_SET_THP_DISABLE takes no pointers; `mallopt` configures glibc's C
-        // allocator before worker threads create additional arenas.
         unsafe {
             let _ = libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0);
             #[cfg(target_env = "gnu")]
@@ -192,16 +184,11 @@ pub fn tune() {
 use core::cell::Cell;
 use core::ffi::{c_int, c_long};
 
-// Keep an explicit reference to `mimalloc` so library and test targets always link the
-// static `libmimalloc` archive that provides `mi_option_*` and `mi_collect`
-// (via `libmimalloc-sys`).
 #[cfg(not(all(target_os = "linux", feature = "linux-jemalloc")))]
 const _: () = {
     let _ = core::mem::size_of::<mimalloc::MiMalloc>();
 };
 
-// Exact `mi_option_t` discriminants from `libmimalloc-sys 0.1.49`
-// (`c_src/mimalloc/v3/include/mimalloc.h`, the default v3 build of `mimalloc = "0.1"`).
 #[cfg(not(all(target_os = "linux", feature = "linux-jemalloc")))]
 const MI_OPTION_VERBOSE: c_int = 2;
 #[cfg(not(all(target_os = "linux", feature = "linux-jemalloc")))]
@@ -272,11 +259,6 @@ unsafe extern "C" {
 #[cfg(not(all(target_os = "linux", feature = "linux-jemalloc")))]
 #[allow(unsafe_code)]
 pub fn tune_mimalloc() {
-    // SAFETY: `libmimalloc-sys` compiles `static.c` (including `options.c`) into the
-    // static `mimalloc` archive linked by `mimalloc = "0.1"`. All option indices are
-    // valid `mi_option_t` values (`< _mi_option_last`) and are set at process entry
-    // before multi-threaded work begins. On Linux GNU, `mallopt` configures glibc's
-    // C allocator before worker threads create additional arenas.
     unsafe {
         mi_option_set(MI_OPTION_EAGER_COMMIT, TUNED_EAGER_COMMIT);
         mi_option_set(MI_OPTION_ARENA_EAGER_COMMIT, TUNED_EAGER_COMMIT);
@@ -285,9 +267,6 @@ pub fn tune_mimalloc() {
         mi_option_set(MI_OPTION_GENERIC_COLLECT, TUNED_GENERIC_COLLECT);
         mi_option_set(MI_OPTION_PAGE_RECLAIM_ON_FREE, TUNED_PAGE_RECLAIM_ON_FREE);
         mi_option_set(MI_OPTION_PAGE_FULL_RETAIN, TUNED_PAGE_FULL_RETAIN);
-        // The option stops mimalloc's later `MADV_HUGEPAGE` calls; the arena reserved before
-        // `main` already carries the flag, so also disable THP for the whole process (what
-        // mimalloc itself does when `MIMALLOC_ALLOW_THP=0` is set in the environment).
         mi_option_set(MI_OPTION_ALLOW_THP, TUNED_ALLOW_THP);
         #[cfg(target_os = "linux")]
         {
@@ -322,9 +301,6 @@ pub fn tune_mimalloc() {
 pub fn reclaim_after_pass() {
     #[cfg(all(target_os = "linux", feature = "linux-jemalloc"))]
     let _ = jemalloc::run(c"thread.tcache.flush");
-    // SAFETY: `mi_collect` is thread-safe (collects the calling thread's theap and purges
-    // arenas process-wide); glibc `malloc_trim(0)` is thread-safe and returns unused heap
-    // pages to the OS.
     unsafe {
         #[cfg(not(all(target_os = "linux", feature = "linux-jemalloc")))]
         mi_collect(true);
@@ -385,7 +361,6 @@ pub struct TunedOptions {
 #[cfg(not(all(target_os = "linux", feature = "linux-jemalloc")))]
 #[allow(unsafe_code)]
 pub fn current_options() -> TunedOptions {
-    // SAFETY: `mi_option_get` reads static option descriptors from the linked mimalloc archive.
     unsafe {
         TunedOptions {
             eager_commit: mi_option_get(MI_OPTION_EAGER_COMMIT),
@@ -458,7 +433,6 @@ mod tests {
     #[allow(unsafe_code)]
     fn tune_disables_transparent_huge_pages() {
         tune();
-        // SAFETY: PR_GET_THP_DISABLE takes no pointers.
         let disabled = unsafe { libc::prctl(libc::PR_GET_THP_DISABLE, 0, 0, 0, 0) };
         assert_eq!(disabled, 1);
     }

@@ -186,7 +186,6 @@ async fn bound_open_admits_shape_and_answers_refusals() {
     let fixture = BootFixture::new();
     fixture.write_manifest(json!([]));
     let (stop, handle) = start(&fixture, true).await;
-    // Unknown profile: the orchestrator's 404 before any remote step.
     let (status, _, body) = http(
         &fixture.socket,
         "POST",
@@ -201,7 +200,6 @@ async fn bound_open_admits_shape_and_answers_refusals() {
         body,
         json!({"error": "Claude desktop profile was not found."})
     );
-    // A query or an unknown body key never reaches the owner.
     let (status, decline, _) = http(
         &fixture.socket,
         "POST",
@@ -224,7 +222,6 @@ async fn bound_open_admits_shape_and_answers_refusals() {
     .await;
     assert_eq!(status, 503);
     assert_eq!(decline, "shape");
-    // The internal route admits only the service principal.
     let (status, _, _) = http(
         &fixture.socket,
         "POST",
@@ -244,8 +241,6 @@ async fn bound_open_without_transport_maps_the_remote_failure() {
     let fixture = BootFixture::new();
     fixture.write_manifest(json!([gmail_row()]));
     let (stop, handle) = start(&fixture, true).await;
-    // No L5 configuration: the verb misses and the reference hop is unavailable; the
-    // orchestrator answers the transport refusal, never a partial Open.
     let (status, _, body) = http(
         &fixture.socket,
         "POST",
@@ -303,7 +298,6 @@ async fn bound_cleanup_counts_failed_targets_without_a_policy() {
         body,
         json!({"profiles": 1, "targets": 2, "kept": 0, "deleted": 0, "skipped": 0, "failed": 2})
     );
-    // A nonempty body never reaches the owner.
     let (status, decline, _) = http(
         &fixture.socket,
         "POST",

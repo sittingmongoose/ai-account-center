@@ -31,7 +31,6 @@ pub(super) enum Flow {
         cli: PathBuf,
     },
     Muse {
-        // Boxed: the registry entry is far larger than the other variants.
         source: Box<Source>,
         alias: String,
         home_id: Option<String>,
@@ -191,7 +190,6 @@ impl Flow {
                 alias,
                 home_id,
             } => {
-                // A changed source must never receive the active job's completion.
                 let expected = producer::recheck::lookup(agents.root().to_owned(), &source.id)
                     .await
                     .ok()

@@ -1,4 +1,3 @@
-// Native keyboard navigation in the actual body overlay, including the browser's media-control shadow tree.
 import { readFileSync } from 'node:fs';
 
 async function status(t, video = false) {
@@ -172,7 +171,6 @@ export const tests = {
         <div aria-hidden="true" style="height:900px"></div>
         <audio controls muted preload="metadata" src="/api/status/files/keyboard-controls.mp4" data-focus-key="audio"></audio>`;
       document.querySelector('.c2-sheet-host .sheet').append(box);
-      // Give existing controls distinct identities too, so two links cannot mask a skipped stop.
       document.querySelectorAll('.c2-sheet-host *').forEach((el, i) => {
         if (!el.dataset.focusKey) el.dataset.focusKey = `element-${i}`;
       });
@@ -321,8 +319,6 @@ for (const opaque of [false, true]) {
     }, opaque);
     const frame = t.page.frameLocator('#boundary-frame');
     await frame.locator('#frame-first').focus();
-    // Leave the frame's remembered focus at its first control. Reverse entry must use native navigation,
-    // rather than focusing the iframe host and restoring that remembered control.
     await t.page.locator('.sheet-scrim').focus();
     await t.page.keyboard.press('Shift+Tab');
     await t.focused(frame.locator('#frame-last'));

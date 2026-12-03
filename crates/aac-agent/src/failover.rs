@@ -26,8 +26,6 @@ fn missing(e: &std::io::Error) -> bool {
         std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
     )
 }
-// A symlink is outside this subset, even when Python can safely resolve it. Inspect each
-// component before any open/enumeration so an unsupported store cannot redirect a read.
 fn metadata(path: &Path) -> Option<fs::Metadata> {
     if files::linked_within(root_of(path), path) {
         proof::reject();
@@ -46,9 +44,6 @@ fn metadata(path: &Path) -> Option<fs::Metadata> {
 fn root_of(path: &Path) -> &Path {
     path.ancestors().last().unwrap_or(path)
 }
-// Restrict input to serde's canonical string/number spellings plus ordinary JSON
-// whitespace. Comparing a compact raw document also detects duplicate keys at every
-// depth; serde Value alone would discard them before Python's strict main sees them.
 fn document(bytes: &[u8], cap: usize, bom: bool) -> Option<Value> {
     let value = proof::json(bytes, cap, bom)?;
     let raw = if bom {
@@ -175,14 +170,12 @@ fn children(path: &Path, dirs_only: bool, cap: usize) -> Vec<PathBuf> {
         proof::reject();
         return vec![];
     }
-    // Count every entry before filtering, matching Python's raw listing bound.
     let Ok(iter) = aac_files::read::entries(path, cap) else {
         proof::reject();
         return vec![];
     };
     let mut result = Vec::new();
     for entry in iter {
-        // An entry error or one entry past the bound.
         let Ok(entry) = entry else {
             proof::reject();
             return vec![];
@@ -209,7 +202,6 @@ fn children(path: &Path, dirs_only: bool, cap: usize) -> Vec<PathBuf> {
     }
     result
 }
-// Python's sort_keys + ensure_ascii on the proved ASCII/integer subset.
 fn canonical(value: &Value) -> Value {
     match value {
         Value::Object(obj) => {
@@ -310,12 +302,9 @@ fn jwt(value: &Value) -> Value {
     let mut decoded = Vec::new();
     for part in &parts[..2] {
         let Ok(bytes) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(part) else {
-            // Noncanonical base64 pad bits are rejected so damaged JWTs report unavailable.
             proof::reject();
             return json!({});
         };
-        // Codex JWT claims may carry floats or non-ASCII display names; callers prove only the
-        // specific identity fields they read, while non-JSON payloads still reject.
         let Some(value) = proof::lenient_json(&bytes, CORE_CAP, false) else {
             return json!({});
         };
@@ -328,8 +317,6 @@ fn jwt(value: &Value) -> Value {
 }
 fn t3_settings_roots(home: &Path, ccs: &Path, provider: &str) -> Vec<PathBuf> {
     let mut t3 = Vec::new();
-    // T3 Code's settings carry non-ASCII display names; only `driver` and `config.homePath`
-    // are read below, and those are proven there.
     let settings =
         foreign(&home.join(".t3/userdata/settings.json"), CORE_CAP).unwrap_or(Value::Null);
     if let Some(instances) = settings.get("providerInstances").filter(|v| !v.is_null()) {
@@ -381,8 +368,6 @@ fn t3_settings_roots(home: &Path, ccs: &Path, provider: &str) -> Vec<PathBuf> {
                     if text.is_empty() {
                         continue;
                     }
-                    // Python's pathlib keeps a leading "//" as its own root and refuses the
-                    // home; folding it into "/" would turn that refusal into a candidate.
                     if files::double_root(text) {
                         continue;
                     }
@@ -393,7 +378,6 @@ fn t3_settings_roots(home: &Path, ccs: &Path, provider: &str) -> Vec<PathBuf> {
                     } else {
                         PathBuf::from(text)
                     };
-                    // An expanded "~" can only produce "//" from a home the scope already refused.
                     let path = files::lexical(&path);
                     if path.is_absolute() && (path.starts_with(home) || path.starts_with(ccs)) {
                         t3.push(path);
@@ -875,7 +859,6 @@ pub(crate) fn run(args: &Value) -> Result<Value, Failure> {
     if args["unprovenRawRequest"] == true {
         return Ok(unproven(args));
     }
-    // Claude inventory and collection are native on every platform (U1): never Python.
     if args["provider"] == "claude" {
         return Ok(run_with_adapter(args, claude::Claude));
     }
@@ -944,7 +927,6 @@ mod table_tests {
     }
 }
 
-// Native Codex inventory is qualified on Linux only; elsewhere the request delegates.
 #[cfg(all(test, target_os = "linux"))]
 mod port_tests {
     use super::*;
@@ -957,7 +939,6 @@ mod port_tests {
     }
 }
 
-// Native Codex inventory is qualified on Linux only; elsewhere the request delegates.
 #[cfg(all(test, target_os = "linux"))]
 mod inventory_parity_tests {
     use super::*;
@@ -1278,8 +1259,6 @@ mod inventory_parity_tests {
 mod console_port_tests {
     use super::*;
 
-    // Inventory honors XDG_CONFIG_HOME and provider env vars independently of an explicit homeDir.
-    // Run these entrypoint tests in children with isolated fixture roots and scrubbed env.
     fn isolated(test: &str) -> bool {
         if std::env::var("AAC_U4_ISOLATED_TEST").as_deref() == Ok(test) {
             return false;
@@ -1300,8 +1279,6 @@ mod console_port_tests {
             "{test}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        // libtest exits 0 when the filter matches nothing, so a renamed or moved case would
-        // leave the parent green while the child measured nothing (TEST-AUDIT SP-4).
         assert!(
             String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed"),
             "{test} did not run exactly one test: {}",

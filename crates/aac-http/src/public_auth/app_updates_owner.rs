@@ -27,8 +27,6 @@ impl Owner {
         events: DashboardEvents,
         agents: Arc<crate::agent_transport::Agents>,
     ) -> Self {
-        // Only the M0 fixture uses canned jobs. The integration tests also use this binary
-        // with the real owner and a disabled provider transport.
         #[cfg(feature = "parity-fixtures")]
         if std::env::var("AAC_RUST_CUT_APP_UPDATES_FIXTURE").as_deref() == Ok("1") {
             return Self {
@@ -98,8 +96,6 @@ impl Owner {
             if !access.origin_present || !access.same_origin {
                 return super::plain(403, "App updates require the dashboard origin.");
             }
-            // Installing or replacing the app is destructive: the origin header only defends a
-            // browser, so the hop itself must be secure (AUTH-AUDIT F2).
             if let Err(reply) = super::lifecycle::secure_hop(access) {
                 return reply;
             }
@@ -251,7 +247,6 @@ mod tests {
         );
         for (secure, origin_present, code) in [
             (false, true, Some("secure_transport_required")),
-            // The origin refusal on this route is a plain-text answer, not a JSON code.
             (true, false, None),
         ] {
             let reply = owner

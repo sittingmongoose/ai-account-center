@@ -169,8 +169,6 @@ fn unavailable(record: &ProfileRecord, status: &str, validation: &str) -> Value 
     })
 }
 
-// ---- identity cooldowns (`usage-failover-cooldown.ts`) -------------------------------------------
-
 /// The process's own cooldown records, beside the persisted file (`inProcessCooldowns`).
 #[derive(Default)]
 pub(crate) struct Cooldowns {
@@ -291,8 +289,6 @@ impl Cooldowns {
     }
 }
 
-// ---- the runtime composition's `collect` ---------------------------------------------------------
-
 /// `runtime-composition.ts` `collect(profileId)`: the worker snapshot bound to the immutable saved
 /// credential, the identity cooldown and the throttle hold. `None` is the TS throw.
 fn collect_quota(
@@ -314,8 +310,6 @@ fn collect_quota(
         limited["retryAfterSeconds"] = json!(ceil_div(until - now, 1000));
         return Some(limited);
     }
-    // The composition answers an unavailable snapshot when the native read throws, so the row
-    // keeps the sign-in plan and the service reports the read as unavailable, not failed.
     let Some(answer) = worker(profile_id) else {
         return Some(unavailable(record, "unavailable", "unavailable"));
     };
@@ -395,8 +389,6 @@ fn worker_value(snapshot: &Snapshot) -> Value {
     }
     out
 }
-
-// ---- `usage-service.ts` --------------------------------------------------------------------------
 
 #[derive(Clone)]
 struct Cache {
@@ -485,7 +477,6 @@ fn apply_sample(profile: &Profile, sample: Option<&Value>, cache: &mut Cache, no
     let mut retry_after = FAILURE_BACKOFF_MS;
     let mut reported_backoff = false;
     let Some(sample) = sample else {
-        // `collectQuota` threw: the TS catch keeps the fallback and lets the cache carry lastGood.
         result["status"] = json!("error");
         result["message"] = json!(UNAVAILABLE_MESSAGE);
         return settle_cache(
@@ -525,8 +516,6 @@ fn apply_sample(profile: &Profile, sample: Option<&Value>, cache: &mut Cache, no
             "cached" | "needs_sign_in" | "unavailable" => snapshot.status.as_str(),
             _ => "error",
         };
-        // A fresh read decides the plan: one that names no tier shows it unknown, never the label
-        // saved at sign-in. Only a read that is not fresh keeps the fallback row's plan.
         let plan_text = display_text_value(Some(&json!(snapshot.plan)), 80);
         let plan_text = if status == "ok" {
             plan_text
@@ -1041,7 +1030,6 @@ mod tests {
             let rows = service.get_accounts(&read, &mut none, &mut cooldowns, false);
             rows.into_iter().find(|row| row["id"] == id).unwrap()
         };
-        // No label (or one that is not a valid name): the email names the row, as before.
         let row = shown(&read_state(&ccs).unwrap(), &mut service);
         assert_eq!(row["label"], email);
         document["profiles"][0]["label"] = json!("");
@@ -1050,7 +1038,6 @@ mod tests {
             shown(&read_state(&ccs).unwrap(), &mut service)["label"],
             email
         );
-        // A rename shows at once, even while the profile's row is still cached.
         document["profiles"][0]["label"] = json!("Work Gemini");
         write(&file, document.to_string().as_bytes());
         let row = shown(&read_state(&ccs).unwrap(), &mut service);

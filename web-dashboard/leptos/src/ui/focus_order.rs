@@ -1,4 +1,3 @@
-//! Keyed overlay collections keep the browser's actual focused subtree in place, including UA controls.
 use leptos::prelude::*;
 use std::{cell::Cell, hash::Hash};
 use wasm_bindgen::{JsCast, closure::Closure};
@@ -22,8 +21,6 @@ fn held_order<K: Clone + Eq + Hash>(
         .take(limit)
         .cloned()
         .collect();
-    // Tachys may reinsert a survivor when a single diff combines deletions and additions. Separate
-    // those passes while focused; the hook schedules a safe append on the next frame.
     if held.len() != previous.len() {
         return held;
     }
@@ -38,9 +35,6 @@ fn held_order<K: Clone + Eq + Hash>(
     held
 }
 
-/// Apply to a collection's full available keys, with its display limit separately. Bind the returned
-/// id to data-focus-list on the existing list container. Nested lists independently hold/release as
-/// focus crosses their boundaries; data memos stay live and genuine removals are never retained.
 pub(crate) fn hold_order<K: Clone + Eq + Hash + Send + Sync + 'static>(
     available: Memo<Vec<K>>,
     limit: Option<Memo<usize>>,
@@ -69,7 +63,6 @@ pub(crate) fn hold_order<K: Clone + Eq + Hash + Send + Sync + 'static>(
         order
     });
     let handler = Closure::<dyn Fn(web_sys::Event)>::new(move |_| {
-        // Native focusout can precede the next selected stop. Read its settled selection next frame.
         let _ = request_animation_frame(move || {
             changed.try_update(|n| *n += 1);
         });

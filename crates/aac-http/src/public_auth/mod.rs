@@ -1,6 +1,4 @@
 //! Public M6 authentication front door. The private service still owns its Unix protocol.
-// Reply errors are complete Axum responses with headers. Keep them inline like successes
-// so the guard can return a response without a second allocation.
 #![allow(clippy::result_large_err)]
 mod analytics_routes;
 
@@ -334,8 +332,6 @@ impl DashboardAuth {
                 };
                 return settings.handle(&access, family, request).await;
             }
-            // The account-id PATCH route shares this path depth with the settings literals.
-            // Let those routes keep precedence and accept trailing slashes as the TS router did.
             if let Some(routes) = &lifecycle_routes
                 && routes.owns(&request)
             {
@@ -442,8 +438,6 @@ impl DashboardAuth {
                     let AuthRuntime {
                         files, sessions, ..
                     } = &mut *state;
-                    // The session may have been deleted while this asset-less reply was made; it
-                    // then stays deleted and carries no cookie (row 2027669-Sol-L2).
                     sessions
                         .touch(files, &id, &mut session, at, config.days * DAY)
                         .then(|| sessions.cookie(&id, &session, &connection))
@@ -521,9 +515,6 @@ pub(crate) async fn run_public_at(
     })?;
     let address = listener.local_addr()?;
     let log = Arc::new(aac_log::Log::new(root.clone()));
-    // G21: this process's `tracing` events (the embedded service, owners, writers) become
-    // `rust-service` entries of this root's log. The first install wins: `aac-http --public`
-    // has already set its stderr subscriber, and a second boot keeps the first.
     aac_log::install(Arc::clone(&log), "rust-service");
     let ui_root = std::env::var_os("AAC_RUST_UI_DIR").map(PathBuf::from);
     let interactive = std::io::stdout().is_terminal()
@@ -553,7 +544,6 @@ pub(crate) async fn run_public_at(
     let has_external = adopted.is_some();
     #[cfg(not(unix))]
     let has_external = false;
-    // A live adopted producer keeps its lease and serves this boot's reads.
     let native_collection = has_external || groups.is_some_and(|groups| groups.collection);
     #[cfg(unix)]
     let adopted_quotas = adopted.clone();
@@ -575,9 +565,6 @@ pub(crate) async fn run_public_at(
     let composed = backend.is_some();
     let owner_host =
         (enabled || cut).then(|| owner_host::OwnerHost::new(root.clone(), cut && !composed));
-    // The boot's one `Agents` pool, shared by the public owners and the embedded
-    // private service so the `local_work` gate is not split (MEM7 lane 2). The
-    // canonicalized root matches what `NativeOwners::start` used for its pool.
     let agents = std::sync::Arc::new(crate::agent_transport::Agents::with_default(
         root.canonicalize().unwrap_or_else(|_| root.clone()),
         true,
@@ -602,7 +589,6 @@ pub(crate) async fn run_public_at(
     } else {
         None
     };
-    // Settings may register directly or use the native edge handlers.
     let native_settings = cut.then(|| native_settings::Settings::new(root.clone(), auth.events()));
     let snapshot = snapshot.filter(|_| !groups.is_some_and(|groups| groups.collection));
     let group_routes = owner_host
@@ -615,8 +601,6 @@ pub(crate) async fn run_public_at(
         host.register("lifecycle", routes.router());
         routes
     });
-    // The group's one hop to the owner host: the running service's descriptor, or the
-    // in-process service a worker-less boot starts. No second link.
     let analytics_hop: Option<analytics_routes::Hop> =
         owner_host
             .as_ref()
@@ -785,8 +769,6 @@ pub(crate) async fn run_public_at(
     if browser {
         crate::cli::open_browser(address);
     }
-    // G10: Windows has no private service, so the public process runs the saved-login timer.
-    // Unix keeps the one timer the private service starts (two would renew the same logins).
     #[cfg(not(unix))]
     let renewal = groups
         .filter(|groups| groups.renewal)
@@ -845,8 +827,6 @@ pub(crate) async fn run_public_at(
     let signal_task = tokio::spawn(async move {
         #[cfg(all(windows, feature = "parity-fixtures"))]
         if std::env::var("AAC_RUST_CUT_FIXTURE_STOP_STDIN").as_deref() == Ok("1") {
-            // The M0 harness restarts the process to reset auth rate limits. Windows
-            // child.kill() terminates it without giving the store a chance to seal.
             let _ = tokio::io::copy(&mut tokio::io::stdin(), &mut tokio::io::sink()).await;
         } else {
             shutdown_signal().await;
@@ -1005,8 +985,6 @@ impl AuthRuntime {
         }
         update(&mut latest)?;
         if latest.doc.get("version").is_none() {
-            // Version 2 is the first unified YAML schema. Older auth-only roots
-            // and fresh setup both need a document the retained TS readers can open.
             latest.doc["version"] = json!(2);
         }
         Files::save_config(&writer, &latest.doc)?;
@@ -1441,8 +1419,6 @@ fn authorize(state: &mut AuthRuntime, facts: Facts, ws: bool) -> Decision {
         {
             return None;
         }
-        // A session deleted while this reply was made (a rotation, a sign-out elsewhere) stays
-        // deleted, and the dead id does not go back into the browser over the live one.
         if !state
             .sessions
             .touch(&state.files, id, value, req.at, config.days * DAY)
@@ -1519,7 +1495,6 @@ async fn front_door(State(dashboard): State<Dashboard>, request: Request, next: 
         return service_error();
     };
     let auth_path = lower == "/api/auth" || lower.starts_with("/api/auth/");
-    // HTTP/2 exposes the canonical request authority in the URI.
     if !parts.headers.contains_key("host")
         && let Some(authority) = parts.uri.authority()
         && let Ok(host) = HeaderValue::from_str(authority.as_str())
@@ -1829,8 +1804,6 @@ mod tests {
         let root = home.path();
         let first =
             DashboardAuth::open_with(root.to_path_buf(), Overrides::default(), 4, false).unwrap();
-        // The second writer is refused because this process holds the claim (Busy), not
-        // for any other reason; the isolation above reaps the inherited-fd race.
         let second = aac_files::auth_owner::SessionOwner::take(root);
         assert_eq!(
             second.as_ref().err().map(|e| e.cause),
@@ -1844,7 +1817,6 @@ mod tests {
         );
         drop(first);
         let owner = root.join("auth/sessions.owner");
-        // The file is a test stand-in for a legacy dashboard's own owner marker.
         std::fs::write(&owner, b"fixture TS process").unwrap();
         let occupied = aac_files::auth_owner::SessionOwner::take(root);
         assert_eq!(
@@ -1869,8 +1841,6 @@ mod tests {
 
         const ISOLATED: &str = "AAC_TEST_ISOLATED_SESSION_OWNER";
         if std::env::var_os(ISOLATED).is_none() {
-            // Another test can fork while the session lease is held. Its child inherits
-            // the lock until exec, so run the reclaim assertions in a separate process.
             let child = Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
@@ -2129,11 +2099,9 @@ mod tests {
             )
             .await;
             assert_eq!(action.lines().next(), Some("HTTP/1.1 200 OK"), "{route}");
-            // A per-session change must wake this socket without an event or a periodic tick.
             expect_signed_out(socket_message(&mut expired_socket).await);
         }
         auth.events().publish(DashboardEvent::StatusChanged {});
-        // Opening the two sockets above also sent two status events to the unaffected session.
         for _ in 0..3 {
             assert_eq!(
                 socket_message(&mut other_socket).await,
@@ -2152,8 +2120,6 @@ mod tests {
             let mut socket = session_socket(addr, &cookie, &auth).await;
             {
                 let mut runtime = auth.0.runtime.lock().unwrap();
-                // A real request carries a Host header; without one this socket is a plain hop
-                // and the transport floor refuses its own loopback session.
                 let mut facts = HeaderMap::new();
                 facts.insert("host", "127.0.0.1".parse().unwrap());
                 let connection =
@@ -2167,8 +2133,6 @@ mod tests {
                 let AuthRuntime {
                     sessions, files, ..
                 } = &mut *runtime;
-                // Move the record's last HTTP use into the past without deleting it or
-                // changing the epoch. The socket itself never rolls the idle deadline.
                 assert!(sessions.touch(files, &id, &mut session, at - 366 * DAY, DAY));
                 assert!(sessions.read(&cookie, &connection, at).is_none());
             }
@@ -2256,7 +2220,6 @@ mod tests {
         let (_home, _auth, addr, handle) = server_with_analytics(true, None).await;
         let cookie = login(addr).await;
         let headers = format!("Cookie: {cookie}\r\n");
-        // Unsupported synthetic account so inventory reads cannot invoke a provider.
         let inventory = "/api/accounts/offline-fixture/reset-claims";
         let get = request(addr, inventory, "GET", &headers, "").await;
         assert_eq!(get.lines().next(), Some("HTTP/1.1 200 OK"));
@@ -2623,7 +2586,6 @@ mod tests {
         .await;
         assert!(zone.starts_with("HTTP/1.1 200"), "{zone}");
 
-        // Keep the registry lease held while the second client attempts a save.
         let rows = aac_files::registry::rows().unwrap();
         let owners = native_settings::owners();
         let held = owners
@@ -2648,8 +2610,6 @@ mod tests {
         );
         drop(held);
 
-        // Contention on a later lease in the acquisition sequence must also return 409 and
-        // release any earlier lease taken during the failed attempt.
         let held_txn = owners
             .claim(rows, "dashboard-preferences-transaction", home.path(), None)
             .unwrap();
@@ -2738,7 +2698,6 @@ mod tests {
         assert_eq!(std::fs::read(&file).unwrap(), previous);
         drop(held);
 
-        // This resource contains a single value. A successful PUT replaces it.
         let retried = request(addr, path, "PUT", &second, body).await;
         assert!(
             retried.starts_with("HTTP/1.1 200"),
@@ -2921,9 +2880,6 @@ mod tests {
         ] {
             let (home, addr, handle) = settings_server().await;
             let headers = settings_write_headers(addr).await;
-            // Same-run control: one read with no saves in flight. An oversubscribed machine
-            // slows every request; the probe count below is budgeted from this instead of a
-            // fixed 100 ms schedule that let the saves finish first.
             let control_began = std::time::Instant::now();
             let warm = request(addr, "/api/accounts/preferences", "GET", &headers, "").await;
             assert!(warm.starts_with("HTTP/1.1 200"), "{warm}");
@@ -2941,11 +2897,6 @@ mod tests {
                 let headers = headers.clone();
                 saves.spawn(async move { request(addr, path, method, &headers, body).await });
             }
-            // The saves live about LEASE_WAIT (250 ms) from their write turn. Probe only
-            // while they are still pending, and require at least what the control read
-            // fits in half that window, so reads provably get through under load too.
-            // The budget tracks the slowest probe seen, so a load spike mid-phase still
-            // leaves a meaningful count instead of a stale fast control.
             let mut per_probe = control_read + Duration::from_millis(10);
             let mut probes = 0;
             let mut finished = None;
@@ -2963,9 +2914,6 @@ mod tests {
                 probes += 1;
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            // The budget comes from the control read — measured with no saves in flight — not from
-            // the probes below: a server that starves reads during busy saves also made its own
-            // probes slow, and the old bound then demanded fewer of them. `per_probe` is reported.
             let required = (125 / control_read.as_millis().max(1)).clamp(1, 10) as usize;
             assert!(
                 probes >= required,
@@ -3176,10 +3124,6 @@ mod tests {
         let (_home, auth, addr, _handle) = server().await;
         let cookie = login(addr).await;
         let mut runtime = auth.0.runtime.lock().unwrap();
-        // The hop this reply came in on, not a bare fixture: the cookie is bound to the transport
-        // it was minted over (AUTH-AUDIT F1), and `login` above reaches the server over loopback
-        // with the loopback `Host` the real page sends, so the connection here must be that same
-        // hop or `read` refuses its own session and this test would be checking nothing.
         let mut headers = HeaderMap::new();
         headers.insert(
             axum::http::header::HOST,
@@ -3192,16 +3136,11 @@ mod tests {
                 .network
                 .connection(&headers, addr.ip(), false);
         let at = now();
-        // A reply reads its session here; the browser then rotates (a password change, or a
-        // sign-out of the other windows), which deletes that record.
         let (id, mut session) = runtime.sessions.read(&cookie, &connection, at).unwrap();
         let AuthRuntime {
             sessions, files, ..
         } = &mut *runtime;
         sessions.destroy(files, &id, at).unwrap();
-        // The delayed reply finishes and rolls the session it read before the rotation. Row
-        // 2027669-Sol-L2: the old id must not become valid again, or the Set-Cookie that follows
-        // would put the dead id back in the browser over the live one.
         assert!(!sessions.touch(files, &id, &mut session, at, 7 * DAY));
         assert!(
             sessions.read(&cookie, &connection, at).is_none(),

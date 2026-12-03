@@ -1,18 +1,9 @@
 #!/usr/bin/env node
-// L2 gate (DESIGN-M3-COMPLETE section 2.2): one file policy. Outside crates/aac-files, no Rust
-// source opens, links, renames or writes a file by itself: no O_NOFOLLOW, custom_flags,
-// OpenOptions, File::open, File::create, fs::read, fs::read_to_string, fs::write, fs::rename or
-// tempfile persist (`fs::read` follows links and blocks on a FIFO swapped in after a check).
-// Readers use aac_files::read, writers aac_files::OwnedStore. Test modules, tests/ and build
-// scripts are not scanned. The pre-cut allowlist and the exact counts of operations carried over
-// by the cut have reasons and must stay current. The self-test proves the scan catches a planted
-// copy, including an extra instance of an explicitly admitted operation.
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// `tests/oracles/` under `crates/aac-xtask/`: four levels up is the repository root.
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url));
 const CUT_RECEIPT = JSON.parse(
   readFileSync(new URL('./one-file-cut-receipt.json', import.meta.url), 'utf8')
@@ -227,7 +218,6 @@ function matching(source, open) {
       if (i <= 0) return source.length - 1;
       continue;
     }
-    // A raw string, `r"..."`, `r#"..."#` or the byte form `br"..."` (L2 review L5): no escapes inside.
     const raw = /^b?r(#*)"/.exec(source.slice(i, i + 9));
     if ((c === 'r' || c === 'b') && raw && !/\w/.test(source[i - 1] ?? '')) {
       const quote = i + raw[0].length - 1;
@@ -302,7 +292,6 @@ function rustSources() {
       try {
         if (statSync(src).isDirectory()) walk(src);
       } catch {
-        /* A folder without src/ (native/shared). */
       }
     }
   return files.map((file) => [
@@ -327,7 +316,6 @@ function selfTest() {
       'fn k() { let _ = std::fs::read(p); let _ = fs::read_to_string(p); }\n' +
         'fn listing() { fs::read_dir(p); fs::read_link(p); }\n',
     ],
-    // A byte raw string ending in a backslash must not swallow the module's closing brace.
     [
       'crates/x/src/h.rs',
       'fn ok() {}\n#[cfg(all(test, unix))]\nmod tests {\n    fn t() { fs::write(p, br"\\"); let s = "}"; }\n}\nfn after() { fs::read(p); }\n',

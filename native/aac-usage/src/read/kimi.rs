@@ -1,13 +1,5 @@
-//! History-only Kimi Code usage from OMP session logs.
-//!
-//! OMP JSONL records assistant usage in `type=message` rows. When the saved model or
-//! route names Kimi Code, the reader attributes the row to `kimi-code`. Keep in sync
-//! with `aac_store::collect::is_kimi_code_usage` and `aac_views::analytics_activity`.
-
-/// Dashboard route written onto a Kimi Code row.
 pub const KIMI_CODE_ROUTE: &str = "kimi-code";
 
-/// True when an OMP (or zcode) usage row is Kimi Code: the logged route, or the model id.
 pub fn is_kimi_code_usage(model: Option<&str>, route: Option<&str>) -> bool {
     let route = route.unwrap_or("").trim().to_ascii_lowercase();
     let route = route.strip_prefix("builtin:").unwrap_or(&route);

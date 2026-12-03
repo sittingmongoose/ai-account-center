@@ -1,7 +1,3 @@
-//! Discovery rules (DESIGN section 2) and the scanner's additions (11.1a), each on a fixture home.
-//! Every test names the rule it covers; each fails on the Python helper of origin/main, which has
-//! none of these rules (evidence/stage1-fail-before-main.txt).
-
 use aac_usage::discover::{self, Env};
 use aac_usage::protocol::{self, Request};
 use serde_json::{Map, Value, json};
@@ -118,7 +114,6 @@ fn installs_refreshes_and_logs_without_usage_never_move_freshness() {
         write(&log, &line);
         set_mtime(&log, at);
 
-        // Atomic refreshes change the parent directory mtime.
         for name in [auth, settings, "token.json"] {
             let file = tool_home.join(name);
             write(&file, "{}");
@@ -136,8 +131,6 @@ fn installs_refreshes_and_logs_without_usage_never_move_freshness() {
             "{kind}",
         );
 
-        // A log grown or created without a usage entry, however new its file time, is not
-        // activity: only entries that carry usage date a source.
         fs::OpenOptions::new()
             .append(true)
             .open(&log)
@@ -160,8 +153,6 @@ fn installs_refreshes_and_logs_without_usage_never_move_freshness() {
         let added = scan();
         assert_eq!(events(&added, kind), 1, "{kind}");
         if kind == "codex" {
-            // A Codex log without a session header is named, never counted: its usage read is
-            // incomplete, so coverage is unverified rather than current. Its date is still usage.
             assert_eq!(
                 added["discovery"]["kinds"][kind]["freshness"],
                 json!({"state":"unknown","newestDataMs":at,"newestActivityMs":at,"activityComplete":false}),
@@ -185,7 +176,6 @@ fn codex_reads_archived_sessions_of_every_home() {
         &h.join(".codex/sessions/2026/10/01/rollout-2026-10-01T15-00-00-aaaaaaaa-0000-0000-0000-000000000001.jsonl"),
         &codex_rollout("s1", 100),
     );
-    // Codex moves a thread's rollout here when the thread is archived; it was read by no one.
     write(
         &h.join(".codex/archived_sessions/rollout-2026-10-01T15-00-00-aaaaaaaa-0000-0000-0000-000000000002.jsonl"),
         &codex_rollout("s2", 200),
@@ -202,7 +192,6 @@ fn codex_reads_archived_sessions_of_every_home() {
 fn signature_homes_are_found_by_what_they_hold_not_their_name() {
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
-    // The owner's main PC: six ~/.codex-lean* homes, ~2,000 sessions nobody read.
     write(&h.join(".codex-lean-b/config.toml"), "");
     write(
         &h.join(
@@ -217,10 +206,8 @@ fn signature_homes_are_found_by_what_they_hold_not_their_name() {
         ),
         &codex_rollout("lean-2", 300),
     );
-    // A Claude config dir under another name: `projects` plus one of Claude's own files.
     write(&h.join(".claude-relogin/settings.json"), "{}");
     write(&h.join(".claude-relogin/shell-snapshots/snapshot.sh"), "");
-    // Not Claude (DESIGN 16.6): Qoder and Qwen Code keep `projects` with generic files beside it.
     write(&h.join(".qoder/settings.json"), "{}");
     write(&h.join(".qoder/session-env/x"), "");
     write(
@@ -237,7 +224,6 @@ fn signature_homes_are_found_by_what_they_hold_not_their_name() {
         &h.join(".claude-relogin/projects/p/a.jsonl"),
         &claude_line("m1", "c1", "/home/u/p"),
     );
-    // Not homes: no marker, a skipped tree, the experiment tree.
     write(&h.join(".muse-like/sessions/x.jsonl"), &codex_rollout("no", 1));
     write(&h.join("node_modules/config.toml"), "");
     write(
@@ -293,7 +279,6 @@ fn t3_instance_homes_come_from_settings_whatever_their_folder() {
         }})
         .to_string(),
     );
-    // A disabled instance's home still holds the logs it wrote.
     write(
         &h.join("work/claude-x/projects/p/a.jsonl"),
         &claude_line("m1", "c1", "/w"),
@@ -308,7 +293,6 @@ fn t3_instance_homes_come_from_settings_whatever_their_folder() {
     assert_eq!(events(&answer, "codex"), 1);
     assert_eq!(events(&answer, "omp"), 1);
     assert!(origins(&answer, "omp").contains(&("tool_config".into(), 1)));
-    // A disabled instance is a root, never an install signal.
     let instances = discover::t3_instances(h);
     assert!(!discover::installed_signals(h, &env(h), "claude", &instances).contains(&"t3_instance"));
     assert!(discover::installed_signals(h, &env(h), "codex", &instances).contains(&"t3_instance"));
@@ -493,9 +477,7 @@ fn messages_are_sent_once_per_line_across_scans() {
     let first = scan(&Map::new());
     assert_eq!(first["messages"].as_array().unwrap().len(), 1);
     let prints = Map::from_iter([("claude".to_string(), first["kinds"]["claude"]["fingerprints"].clone())]);
-    // Unchanged: nothing is read again, nothing is sent again.
     assert_eq!(scan(&prints)["messages"].as_array().unwrap().len(), 0);
-    // Appended: only the new response is sent.
     fs::write(&file, claude_line("m1", "s", "/w") + &claude_line("m2", "s", "/w")).unwrap();
     let appended = scan(&prints);
     assert_eq!(appended["messages"].as_array().unwrap().len(), 1);
@@ -514,12 +496,9 @@ fn requests_with_unknown_fields_or_records_mode_are_refused() {
 
 #[test]
 fn a_transcript_past_260_characters_is_read() {
-    // Claude Code names project folders after the working path; on the owner's main PC one ran to 291
-    // characters, past Windows' MAX_PATH, and the scanner's file identity skipped it.
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
     write(&h.join(".claude-t3/acct/settings.json"), "{}");
-    // Several folder names, each under the 255-character limit of one name on ext4, APFS and NTFS.
     let mut file = h.join(".claude-t3/acct/projects");
     for part in 0..3 {
         file = file.join(format!(

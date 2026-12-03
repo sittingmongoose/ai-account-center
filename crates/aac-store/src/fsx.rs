@@ -1,6 +1,3 @@
-//! Private, durable file operations: 0700 folders, 0600 files, same-folder temporary files,
-//! fsync of the file and its folder, and the one-writer OS lock.
-
 use crate::error::Result;
 use crate::fail;
 use std::fs::{self, File, OpenOptions};
@@ -10,7 +7,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Creates the folder (and parents) owner-only, refusing a symlink in its place.
 pub fn private_dir(path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
@@ -28,8 +24,6 @@ pub fn private_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Opens a file for reading and writing, created owner-only. A symlink is refused (the store
-/// folder is 0700, so nothing else can swap one in between the check and the open).
 pub fn open_private(path: &Path, create: bool) -> Result<File> {
     if let Ok(meta) = fs::symlink_metadata(path)
         && (meta.file_type().is_symlink() || !meta.is_file())
@@ -46,8 +40,6 @@ pub fn open_private(path: &Path, create: bool) -> Result<File> {
     Ok(options.open(path)?)
 }
 
-/// Synchronizes a folder's entries. Windows has no portable folder fsync; NTFS journals
-/// metadata, so this is a no-op there.
 pub fn sync_dir(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
@@ -69,7 +61,6 @@ pub fn temp_path(target: &Path) -> PathBuf {
     target.with_file_name(format!(".{name}.tmp-{}-{n}", std::process::id()))
 }
 
-/// Same-folder temporary file, fsync, rename over the target, fsync the folder.
 pub fn write_atomic(target: &Path, bytes: &[u8]) -> Result<()> {
     let temp = temp_path(target);
     let result = (|| -> Result<()> {
@@ -90,7 +81,6 @@ pub fn write_atomic(target: &Path, bytes: &[u8]) -> Result<()> {
     result
 }
 
-/// Copies a file durably through a temporary name.
 pub fn copy_atomic(source: &Path, target: &Path) -> Result<()> {
     let temp = temp_path(target);
     let result = (|| -> Result<()> {
@@ -112,7 +102,6 @@ pub fn copy_atomic(source: &Path, target: &Path) -> Result<()> {
     result
 }
 
-/// Removes temporary files a crash left behind (names starting with `.` and holding `.tmp-`).
 pub fn remove_temporaries(dir: &Path) -> Result<usize> {
     let mut removed = 0;
     if let Ok(entries) = fs::read_dir(dir) {
@@ -126,18 +115,12 @@ pub fn remove_temporaries(dir: &Path) -> Result<usize> {
     Ok(removed)
 }
 
-/// The one-writer lock (`store.lock`), held for the life of the returned file. Dropping it
-/// unlocks before the close: a child that another thread forks holds a copy of every descriptor
-/// until it execs, and a lock on that shared open file description outlives a plain close, so a
-/// reopen right after the drop could be refused as `lock_held` (store-reopen-flake-T1). redb
-/// releases its own range locks on close for the same reason.
 pub struct StoreLock {
     file: File,
 }
 
 impl Drop for StoreLock {
     fn drop(&mut self) {
-        // On an unlock error the close still releases it once every copy is gone, as before.
         let _ = self.file.unlock();
     }
 }
@@ -185,7 +168,6 @@ pub fn sha256_file(path: &Path) -> Result<(String, u64)> {
     Ok((out, total))
 }
 
-/// A random-looking hex id from the clock, the process and std's per-process hash seed.
 pub fn random_hex(bytes: usize) -> String {
     use std::collections::hash_map::RandomState;
     use std::hash::{BuildHasher, Hasher};

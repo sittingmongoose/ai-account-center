@@ -2,13 +2,6 @@ import SwiftUI
 import AppKit
 import CCSBarCore
 
-/// Which hover tag actually presents under the pointer, with the real panel hosted offscreen from a
-/// sanitized fixture. The pointer is a stand-in (`HoverProbe`): the real pointer never moves, nothing is
-/// clicked and no event is posted to the system. For every probed point the check finds each tag view whose
-/// tracking area AppKit would fire there (the tag views use `.inVisibleRect` tracking), sends it the same
-/// mouse-entered call AppKit makes, runs the tag's delayed show at once, and reads which tags present and
-/// with what text. With Settings open, a point over a Settings control must present exactly that control's
-/// own tag, and no point may present a tag from the account list hidden underneath.
 @MainActor
 enum HoverOcclusionCheck {
   struct Tag {
@@ -22,12 +15,10 @@ enum HoverOcclusionCheck {
     var shown: [(id: String, text: String)] = []
     var windowTexts: [String] = []
     var entered: [String] = []
-    /// Rows whose highlight is on while the pointer rests there.
     var highlighted: [String] = []
     var leftover = 0
   }
 
-  /// Tags that stay visible above Settings: the panel header and footer, and Settings itself.
   static func allowedOverSettings(_ id: String) -> Bool {
     id.hasPrefix("settings-") || ["header-menu", "footer-dashboard", "footer-refresh", "footer-settings",
       "footer-quit"].contains(id)
@@ -39,15 +30,12 @@ enum HoverOcclusionCheck {
       var failures: [String] = []
       func fail(_ message: String) { if failures.count < 400 { failures.append(message) } }
 
-      // The fixture must have the real account shape: three Codex accounts with full emails, the first in list
-      // order NOT active and the active one after it, with Claude above and other providers below.
       let codex = dashboard.visibleAccounts.filter { $0.provider == "codex" }
       let activeIndex = codex.firstIndex(where: \.isActive) ?? -1
       let shapeOK = codex.count >= 3 && activeIndex >= 1 && codex.allSatisfy { $0.identity.contains("@") }
         && dashboard.visibleAccounts.contains { $0.provider == "claude" }
         && dashboard.providerGroups.contains { !["claude", "codex", "antigravity"].contains($0.id) }
       if !shapeOK {
-        // Every later step indexes the Codex accounts by this shape: report and stop rather than trap.
         let report: [String: Any] = ["fixture": URL(fileURLWithPath: input).lastPathComponent, "passed": false,
           "failures": ["fixture shape: need 3+ Codex accounts with emails, first not active, plus Claude and another provider"],
           "realPointerMoved": false, "eventsPostedToSystem": false, "accountActionsInvoked": false]
@@ -101,8 +89,6 @@ enum HoverOcclusionCheck {
         return help.contentView.flatMap(find) ?? ""
       }
       func frameInWindow(_ view: NSView) -> NSRect { view.convert(view.bounds, to: nil) }
-      /// AppKit fires a tracking area for a view in the window that is not hidden and whose tracking rect
-      /// (its visible rect, for `.inVisibleRect`) contains the pointer. Opacity and SwiftUI hit testing do not count.
       func tracks(_ view: NSView, _ point: NSPoint) -> Bool {
         guard view.window === window, !view.isHiddenOrHasHiddenAncestor else { return false }
         let local = view.convert(point, from: nil)
@@ -115,14 +101,10 @@ enum HoverOcclusionCheck {
         NSEvent.enterExitEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
           windowNumber: window.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil)
       }
-      /// AppKit keeps tracking areas current only for windows on a screen; this offscreen window gets the same
-      /// `updateTrackingAreas` call AppKit makes when a view's geometry or visibility changes.
       func refreshTracking() { for tag in tags() { tag.view.updateTrackingAreas() } }
       func highlightedRows(_ all: [Tag]) -> [String] {
         all.compactMap { tag in (tag.view as? DetailsRowButton)?.hovering == true ? tag.id : nil }
       }
-      /// `everyone`: every tag view hears the enter, as if each tracking rect spanned the whole panel (FW4-HOVER
-      /// measured a content-sized host's visible rects that far; the real pointer could not settle which holds).
       func present(at point: NSPoint, everyone: Bool = false) -> Presentation {
         var result = Presentation()
         HoverProbe.pointer = window.convertPoint(toScreen: point)
@@ -142,10 +124,6 @@ enum HoverOcclusionCheck {
         HoverProbe.pointer = nil
         return result
       }
-      /// A pointer path through AppKit's own tracking rules: a tag view gets mouse-entered when one of its tracking
-      /// rects starts to hold the pointer, mouse-moved while it holds it (for `.mouseMoved` areas) and mouse-exited
-      /// when it stops. Each stop dwells long enough for a tag to show (the delayed show runs at once). Nothing is
-      /// reset between stops, so a tag left up from an earlier stop counts against the later one.
       func walk(_ phase: String, _ path: [(label: String, point: NSPoint, expect: (id: String, text: String)?)],
         everyone: Bool = false) -> [[String: Any]] {
         var inside = Set<ObjectIdentifier>()
@@ -201,7 +179,6 @@ enum HoverOcclusionCheck {
           steps.append(["at": stop.label, "presented": shown.map { ["id": $0.0, "text": $0.1] }, "highlighted": highlightedRows(all),
             "passed": ok])
         }
-        // Leave the panel: every tag goes away.
         _ = move(to: NSPoint(x: -40, y: -40))
         for tag in tags() where tag.presenter.isShowing { tag.presenter.hide() }
         HoverProbe.pointer = nil
@@ -223,7 +200,6 @@ enum HoverOcclusionCheck {
         return (header, footer)
       }
 
-      // MARK: Settings closed: every account and provider row presents its own tag; nested controls theirs.
       func checkList(_ phase: String) -> [String: Any] {
         let (headerBottom, footerTop) = bands()
         var probed = 0, passed = 0
@@ -248,9 +224,6 @@ enum HoverOcclusionCheck {
         return ["probed": probed, "passed": passed]
       }
 
-      // MARK: Settings open
-      /// A control's centre from its laid-out SwiftUI frame (the same probe the alignment checks use), so it is
-      /// found the same way whether or not the control carries a hover-tag view.
       func locate(_ id: String) -> (point: NSPoint, via: String)? {
         let key = "settings|" + id.dropFirst("settings-".count)
         if let frame = AlignmentProbe.frames[key], frame.width > 0 {
@@ -279,7 +252,6 @@ enum HoverOcclusionCheck {
         }
         controls.append(("settings-value", MenuBarReading.valueHelp(for: reading)))
         var controlResults: [[String: Any]] = []
-        // The probe frames and the AppKit views must agree on where a control is (the X carries both).
         if let probe = locate("settings-close"), let tag = tags().first(where: { $0.id == "settings-close" }) {
           let frame = frameInWindow(tag.view)
           if abs(probe.point.x - frame.midX) > 2 || abs(probe.point.y - frame.midY) > 2 {
@@ -301,13 +273,11 @@ enum HoverOcclusionCheck {
             "expected": control.text, "presented": p.shown.map { ["id": $0.id, "text": $0.text] },
             "tagViewsWhoseTrackingHoldsThePoint": p.entered.count, "passed": ok])
         }
-        // Walk the pointer in from outside, across the Settings controls and back, as a person would.
         var settingsPath: [(label: String, point: NSPoint, expect: (id: String, text: String)?)] = [("outside the panel", outside, nil)]
         for control in controls + controls.reversed().dropFirst() {
           if let point = controlPoints[control.id] { settingsPath.append((control.id, point, (control.id, control.text))) }
         }
         let walked = walk("\(phase) walk", settingsPath)
-        // A grid over the whole panel: nothing from the hidden list may present anywhere, and never two tags at once.
         var points = 0, leaks = 0, doubles = 0
         var examples: [String] = []
         var y = gridStep / 2
@@ -330,7 +300,6 @@ enum HoverOcclusionCheck {
         }
         if leaks > 0 { fail("\(phase): \(leaks) of \(points) grid points presented a hover tag from the hidden account list") }
         if doubles > 0 { fail("\(phase): \(doubles) grid points presented two tags at once") }
-        // Native help tags (SwiftUI .help sets a view tool tip): none may sit under Settings outside the header.
         let (headerBottom, _) = bands()
         var native: [[String: Any]] = []
         func visit(_ view: NSView) {
@@ -342,7 +311,6 @@ enum HoverOcclusionCheck {
         }
         visit(host)
         if !native.isEmpty { fail("\(phase): \(native.count) native tool tip(s) under Settings: \(native.prefix(4).map { $0["text"] ?? "" })") }
-        // How the hidden list's tag views stand while Settings covers them.
         let hiddenTags = tags().filter { !allowedOverSettings($0.id) }
         func chain(_ view: NSView) -> (alpha: CGFloat, layer: Float) {
           var alpha: CGFloat = 1, layer: Float = 1
@@ -381,7 +349,6 @@ enum HoverOcclusionCheck {
         "codexOrder": codex.map { ["identity": $0.identity, "active": $0.isActive] }]
       report["1-list-settings-closed"] = checkList("list, Settings closed")
       var listPath: [(label: String, point: NSPoint, expect: (id: String, text: String)?)] = [("outside the panel", outside, nil)]
-      // The nested control is a Claude Open button (Codex rows lost Activate with account switching, 2026-11-14).
       let firstOpen = tags().first(where: { $0.id.hasPrefix("claude-mac-") || $0.id.hasPrefix("claude-windows-") })?.id
         ?? "claude-mac-(none)"
       for id in ["account-row-" + codex[0].id, firstOpen, "account-row-" + codex[activeIndex].id,
@@ -393,8 +360,6 @@ enum HoverOcclusionCheck {
       report["1b-list-walk"] = walk("list walk, Settings closed", listPath)
       report["2-settings-open-codex"] = checkSettings("Settings open (Codex)", gridStep: 20)
 
-      // Mid-transition: right after Settings starts to open, the fading list may not present a tag; right
-      // after it starts to close, the leaving Settings may not present one.
       closeSettings()
       var transition: [[String: Any]] = []
       state.setSettings(true)
@@ -422,7 +387,6 @@ enum HoverOcclusionCheck {
       report["3-transitions"] = transition
       report["4-list-after-close"] = checkList("list, after Settings closed")
 
-      // Open, close and open the panel again: the content is rebuilt, nothing stale shows, rows still tag.
       state.settingsOpen = false
       state.openGeneration += 1
       pump(0.9)
@@ -432,8 +396,6 @@ enum HoverOcclusionCheck {
       report["6-settings-after-reopen"] = checkSettings("Settings open after reopen", gridStep: 40)
       closeSettings()
 
-      // The panel closing: a tag up at that moment goes at once, none starts during the fade, and the next
-      // open tags again. (PanelController.close and open shut and reopen this gate.)
       var closing: [String: Any] = [:]
       let rowID = "account-row-" + codex[activeIndex].id
       if let point = rowPoint(rowID) {
@@ -463,7 +425,6 @@ enum HoverOcclusionCheck {
       } else { fail("panel closing: no \(rowID) row") }
       report["6b-panel-closing"] = closing
 
-      // Claude: the picked account (not the first) names the Show and Value tags; the Claude picker has its own.
       let claude = dashboard.visibleAccounts.filter { $0.provider == "claude" }
       if claude.count >= 2 {
         prefs.menuBarProvider = "claude"
@@ -474,9 +435,6 @@ enum HoverOcclusionCheck {
         if reading?.accountName != claude[1].identity { fail("Claude: the reading must come from the picked account") }
         closeSettings()
       }
-      // A tag already up follows the panel: the dashboard changes under it (the forced refresh at every open, the
-      // 60 s timer) or a Settings choice changes, and the visible tag must say the same as its
-      // presenter, naming the account Show now displays. Nothing is reset between the change and the read.
       let raw = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: input))) as? [String: Any] ?? [:]
       func variant(activeCodex id: String) throws -> AccountDashboard {
         var copy = raw
@@ -491,7 +449,6 @@ enum HoverOcclusionCheck {
         let reading = model.menuBarReading(prefs)
         return id == "settings-show" ? MenuBarReading.showHelp(for: reading) : MenuBarReading.valueHelp(for: reading)
       }
-      /// Puts the stand-in pointer on a Settings control and brings up its tag, which stays up for the caller.
       func hold(_ id: String) -> (tag: Tag, point: NSPoint)? {
         guard let (point, _) = locate(id) else { fail("follow: could not find the \(id) control"); return nil }
         HoverProbe.pointer = window.convertPoint(toScreen: point)
@@ -527,10 +484,6 @@ enum HoverOcclusionCheck {
           "presenter": held.tag.presenter.text, "visible": texts, "passed": ok])
         release(held)
       }
-      // MARK: 9. A panel shorter than its list (the owner's list is longer than the panel), scrolled
-      // Rows scroll under the floating footer and up under the header. Over a footer button only that button's tag
-      // presents and no row under it highlights; the gear over Settings' Value the same; no row scrolled out of
-      // view presents; content scrolling under a still pointer, and a layer opening under one, re-check it.
       func scrolledPanel() -> [String: Any] {
         var out: [String: Any] = [:]
         prefs.menuBarProvider = "codex"
@@ -547,7 +500,6 @@ enum HoverOcclusionCheck {
         out["contentHeight"] = Double(state.desiredHeight)
 
         func tag(_ id: String) -> Tag? { tags().first { $0.id == id } }
-        /// What a person sees of a tag view, in window coordinates: its frame cut to every scroll viewport around it.
         func seen(_ view: NSView) -> NSRect {
           var rect = frameInWindow(view)
           var current = view.superview
@@ -567,7 +519,6 @@ enum HoverOcclusionCheck {
           pump(0.15)
         }
         func midY(_ id: String) -> CGFloat? { tag(id).map { frameInWindow($0.view).midY } }
-        /// Scrolls so the tag view `id` has its centre at window height `y`; false when the content cannot scroll that far.
         func bring(_ id: String, to y: CGFloat) -> Bool {
           guard let start = tag(id), let scroll = start.view.enclosingScrollView else { return false }
           let origin = scroll.contentView.bounds.origin.y
@@ -595,7 +546,6 @@ enum HoverOcclusionCheck {
         }
         out["listViewport"] = NSStringFromRect(frameInWindow(listScroll.contentView))
 
-        // A footer button over a nested control that scrolled under it: only the footer's tag, no row highlight.
         func overFooter(_ phase: String, targets: [String], everyone: Bool) -> [[String: Any]] {
           var results: [[String: Any]] = []
           for targetID in targets {
@@ -627,7 +577,6 @@ enum HoverOcclusionCheck {
           if results.isEmpty { fail("\(phase): no footer button reached \(targets)") }
           return results
         }
-        // A nested control half under a footer button, walked: its own tag above the footer, only the footer's below.
         func halfUnder(_ phase: String, targetID: String, footerID: String, rowID: String?, everyone: Bool) -> [[String: Any]] {
           guard let footer = tag(footerID), let target = tag(targetID) else { fail("\(phase): no \(targetID) or \(footerID) tag"); return [] }
           let f = frameInWindow(footer.view)
@@ -658,7 +607,6 @@ enum HoverOcclusionCheck {
           }
           return steps
         }
-        // Content scrolled up under the header: nothing scrolled out of view presents or highlights there.
         func headerBand(_ phase: String, scroll: NSScrollView, allowed: Set<String>, everyone: Bool) -> [String: Any] {
           let viewport = frameInWindow(scroll.contentView)
           let height = scroll.documentView?.frame.height ?? 0
@@ -686,7 +634,6 @@ enum HoverOcclusionCheck {
           if bad > 0 { fail("\(phase): \(bad) of \(points) header points presented a tag or highlight from content scrolled out of view: \(examples.prefix(3))") }
           return ["tagViewsUnderHeader": underHeader.count, "points": points, "bad": bad, "examples": examples]
         }
-        // A grid over the scrolled panel at several scroll positions: one tag at most, always the frontmost under the pointer.
         func grid(_ phase: String, scroll: NSScrollView, allowed: (String) -> Bool, everyone: Bool) -> [String: Any] {
           let viewport = frameInWindow(scroll.contentView)
           let height = scroll.documentView?.frame.height ?? 0
@@ -751,7 +698,6 @@ enum HoverOcclusionCheck {
           section["footerOverClaudeOpen"] = overFooter(phase, targets: opens, everyone: everyone)
           section["walkOpenHalfUnderRefresh"] = halfUnder(phase, targetID: walkTarget, footerID: "footer-refresh", rowID: walkRow, everyone: everyone)
           section["headerBand"] = headerBand(phase, scroll: listScroll, allowed: ["header-menu"], everyone: everyone)
-          // A list control scrolled up behind the header menu: the menu's own tag (the clipped geometry, not raw bounds).
           if let menu = tag("header-menu"), let behind = tags().first(where: { tag in
             tag.view.enclosingScrollView === listScroll && !tag.isRow && columns(frameInWindow(tag.view), frameInWindow(menu.view)) != nil
           }) {
@@ -767,8 +713,6 @@ enum HoverOcclusionCheck {
           out["list-\(name)"] = section
         }
 
-        // Content scrolling under a still pointer (AppKit sends no mouse event): the row that left no longer tags or
-        // highlights, and the row now under the pointer does.
         do {
           let viewport = frameInWindow(listScroll.contentView)
           let footerTop = footerIDs.compactMap { tag($0).map { frameInWindow($0.view).maxY } }.max() ?? 60
@@ -808,7 +752,6 @@ enum HoverOcclusionCheck {
           out["scrollUnderStillPointer"] = result
         }
 
-        // Settings open in the short panel, scrolled: the gear over Value presents only the gear's tag.
         state.setSettings(true)
         pump(0.9)
         if let settingsScroll = tag("settings-value")?.view.enclosingScrollView {
@@ -823,8 +766,6 @@ enum HoverOcclusionCheck {
           }
         } else { fail("scrolled Settings: no scroll view around the Value picker") }
 
-        // A layer opening under a still pointer (Settings closing, the panel opening): the row under the pointer tags
-        // and highlights after the delay, with no mouse move.
         do {
           let viewport = frameInWindow(listScroll.contentView)
           let footerTop = footerIDs.compactMap { tag($0).map { frameInWindow($0.view).maxY } }.max() ?? 60
@@ -847,11 +788,9 @@ enum HoverOcclusionCheck {
               pump(0.9)
               for tag in tags() { tag.presenter.flushPending() }
               let all = tags()
-              // The row under the resting pointer now (a rebuilt panel starts at the top of the list).
               let under = all.first { $0.isRow && seen($0.view).contains(point) }?.id ?? "none"
               let shown = all.filter { $0.presenter.isShowing }.map(\.id)
               let lit = highlightedRows(all)
-              // A rebuilt panel has new tag views only, so the old views' gate cannot be what tags it.
               let rebuilt = !all.contains { viewsBefore.contains(ObjectIdentifier($0.view)) }
               let ok = under != "none" && shown == [under] && lit == [under] && rebuilt == rebuilds
               if !ok { fail("\(label): the pointer rests on \(under); presented \(shown), highlighted \(lit), content rebuilt \(rebuilt)") }
@@ -859,7 +798,6 @@ enum HoverOcclusionCheck {
               cleanUp()
             }
             settle("Settings closed under a still pointer", rebuilds: false) { state.setSettings(false) }
-            // As PanelController.close and open do: the panel gate shuts, then opens, and the content is rebuilt.
             settle("panel opened under a still pointer", rebuilds: true) {
               state.panelHover.set(true)
               pump(0.05)

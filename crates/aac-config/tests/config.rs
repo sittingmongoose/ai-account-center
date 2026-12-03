@@ -106,7 +106,6 @@ fn retired_sections_roundtrip_verbatim_without_interpretation() {
         assert!(config.values().get(*section).is_none());
         assert!(config.retired_sections()[*section].starts_with(&format!("'{section}':")));
     }
-    // The read-only round trip is the original source, not a YAML serialization that loses comments.
     std::fs::write(root.path().join("roundtrip.yaml"), config.original_yaml()).unwrap();
     assert_eq!(
         std::fs::read(root.path().join("roundtrip.yaml")).unwrap(),
@@ -428,9 +427,6 @@ fn dashboard_security_refuses_yaml_aliases_in_auth_and_trusted_networks() {
 
 #[test]
 fn saving_refuses_an_alias_from_a_retired_block_into_active_settings() {
-    // The retired `channels` block aliases the anchor `dashboard_auth` defines. A save
-    // re-renders active values and copies retired bytes, so the alias would dangle and the
-    // next read would refuse the config.
     let cross = "dashboard_auth: &shared\n  enabled: true\n  username: admin\n\
                  channels: {status: *shared}\n";
     let (active, retired) = split_active(cross).unwrap();
@@ -441,7 +437,6 @@ fn saving_refuses_an_alias_from_a_retired_block_into_active_settings() {
     let error = render_active(cross, &value).expect_err("a save would dangle the alias");
     assert_eq!(error.cause, Cause::Damaged);
 
-    // An anchor used only inside retired blocks survives: their bytes are copied verbatim.
     let contained =
         "dashboard_auth: {enabled: true}\nchannels: &c {status: {a: 1}}\nthinking: *c\n";
     let (active, _) = split_active(contained).unwrap();

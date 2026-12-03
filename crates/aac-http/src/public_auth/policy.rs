@@ -180,7 +180,6 @@ fn lan_proxy(raw: &Value) -> Option<Proxy> {
     if !(1..=8).contains(&values.len()) {
         return None;
     }
-    // An unknown interface inventory must not confer proxy trust.
     let own = if_addrs::get_if_addrs().ok()?;
     let addresses = values
         .iter()
@@ -419,10 +418,6 @@ pub(super) fn device_scope(method: &Method, path: &str) -> bool {
         ) {
             return true;
         }
-        // The usage routes a device may read, named one by one (the table's own device rows): the
-        // prefix rule here made every future `/api/usage/<word>` or `/api/cost/<word>`
-        // device-readable the day it was mounted, with no edit in this file and no failing test.
-        // `/api/cost/` goes with the rule: no route is mounted under it.
         return matches!(
             path,
             "/api/usage/history" | "/api/usage/at" | "/api/usage/burn"
@@ -485,7 +480,6 @@ mod tests {
         for path in &device_rows {
             assert!(device_scope(&Method::GET, path), "{path} is a device row");
         }
-        // The other direction: nothing else under those prefixes is admitted, mounted or not.
         for path in [
             "/api/usage/",
             "/api/usage/export",
@@ -497,7 +491,6 @@ mod tests {
                 "{path} is not a device row"
             );
         }
-        // A body on a device route is still not a read.
         assert!(!device_scope(&Method::POST, "/api/usage/history"));
     }
 
@@ -516,7 +509,6 @@ mod tests {
                 &Value::Null,
             )
         };
-        // a public IPv4 range, a public IPv6 range and CGNAT, all listed by the operator
         let public = listed(json!(["203.0.113.0/24", "2001:db8::/48", "100.64.0.0/10"]));
         for peer in ["203.0.113.7", "2001:db8::7", "100.64.0.7"] {
             let connection = public.connection(&headers, peer.parse().unwrap(), false);
@@ -529,7 +521,6 @@ mod tests {
                 "{peer} is not a private LAN address, so it carries no destructive change"
             );
         }
-        // the owner's networks: the default list, and the IPv4-mapped spellings of a peer
         let default_networks =
             Network::from_config(&json!({"trust_local_network": true}), &Value::Null);
         for peer in [
@@ -547,13 +538,10 @@ mod tests {
                 "{peer} is a private LAN address inside the trusted networks"
             );
         }
-        // link-local IPv6 is private LAN for the rule, but `parse_range` refuses a link-local range,
-        // so a listed fe80::/10 never becomes a trust range at all
         assert!(private_lan("fe80::1".parse().unwrap()));
         let link_local = listed(json!(["fe80::/10"]));
         let connection = link_local.connection(&headers, "fe80::1".parse().unwrap(), false);
         assert!(!connection.trusted && !connection.destructive_trust());
-        // the rule's own list, whatever the operator configured
         for peer in ["10.0.0.0", "172.16.0.0", "192.168.0.0", "fc00::", "fdff::1"] {
             assert!(private_lan(peer.parse().unwrap()), "{peer} is private LAN");
         }
@@ -569,7 +557,6 @@ mod tests {
                 "{peer} is not private LAN"
             );
         }
-        // a private-looking neighbour of a listed public range is not private LAN either
         for peer in ["172.32.0.9", "192.169.1.50", "11.0.0.1"] {
             let neighbour = listed(json!(["172.32.0.0/16", "192.169.0.0/16", "11.0.0.0/8"]));
             let connection = neighbour.connection(&headers, peer.parse().unwrap(), false);
@@ -579,7 +566,6 @@ mod tests {
                 "{peer} is outside 10/8, 172.16/12 and 192.168/16"
             );
         }
-        // trust off: a private peer has nothing to carry a destructive change on
         let off = Network::from_config(&json!({"trust_local_network": false}), &Value::Null);
         assert!(
             !off.connection(&headers, "192.168.1.50".parse().unwrap(), false)
@@ -623,8 +609,6 @@ mod tests {
 
     #[test]
     fn a_recorded_transport_is_a_floor_for_the_current_hop() {
-        // F1: a session born on loopback or over TLS is refused from a plain hop, and a
-        // session born on a plain trusted-LAN hop keeps working there.
         let network = Network::from_config(&Value::Null, &Value::Null);
         let mut headers = HeaderMap::new();
         headers.insert("host", "127.0.0.1:3000".parse().unwrap());

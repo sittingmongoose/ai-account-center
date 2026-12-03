@@ -5,9 +5,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// A fresh folder under the system temporary folder; never the real home. Each caller gets its
-/// own directory exclusive to this invocation, so parallel test runs on the same machine cannot
-/// share a store lock.
 pub fn temp_dir(name: &str) -> PathBuf {
     let base = std::env::temp_dir().join("aac-store-tests");
     fs::create_dir_all(&base).unwrap();
@@ -18,7 +15,6 @@ pub fn temp_dir(name: &str) -> PathBuf {
             std::process::id(),
             aac_store::fsx::random_hex(8)
         ));
-        // Exclusive create: a collision retries with a fresh name instead of sharing a lock.
         match fs::create_dir(&dir) {
             Ok(()) => return dir,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,

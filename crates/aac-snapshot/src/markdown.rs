@@ -147,7 +147,6 @@ fn window_text(window: &Value, now: i64) -> String {
     {
         parts.push(burn);
     }
-    // D3 = C: a span that was watched with no movement says so; it is neither a zero nor unknown.
     if member(member(window, "burn"), "last7DaysState").as_str() == Some("watched") {
         parts.push("watched over the last 7 days, no change".into());
     }
@@ -277,7 +276,6 @@ fn render_sign_in_markdown(profiles: &[Value], now: i64) -> Vec<String> {
                 .unwrap_or_else(|| state.to_owned())
         };
         if stat {
-            // The token's own words already carry its end and its renewer.
         } else if crossed_end {
             word = format!(
                 "ended {} (past its deadline; awaiting recheck)",

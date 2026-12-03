@@ -66,7 +66,6 @@ fn entry(version: String, at: i64, raw: Vec<u8>) -> Result<Entry, Decline> {
     })
 }
 fn disk_key(filter: &str) -> String {
-    // Four fixed slots bound persistent storage, including arbitrary custom ranges.
     let hash = aac_core::sha256_hex(filter.as_bytes());
     let slot = u8::from_str_radix(&hash[..2], 16).unwrap_or(0) % 4;
     format!("answer/analytics/v1/{slot}")
@@ -110,7 +109,6 @@ impl Saved {
         {
             return slot.clone();
         }
-        // Never evict a composing slot: otherwise a flood could compose the same query twice.
         let slot = Arc::new(Slot::default());
         slots.push_back((engine.incarnation(), filter.to_owned(), slot.clone()));
         slot
@@ -387,7 +385,6 @@ mod tests {
         let reopened = engine(root.path());
         let key = keys(&reopened, root.path(), None, "accounts", false, 101).expect("keys");
         assert_eq!(key.0, filter);
-        // Opening the engine appends a ledger event, so a new generation must revalidate.
         assert_ne!(key.1, version);
         let saved = Arc::new(Saved::default());
         let gate = Arc::new(tokio::sync::Notify::new());

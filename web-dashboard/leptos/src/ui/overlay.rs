@@ -1,5 +1,3 @@
-//! Viewport overlays live under body, outside page containers and entrance transforms. The shared lifetime owns
-//! the scroll lock and focus return, including nested overlays (a confirmation above Details, for example).
 use leptos::portal::Portal;
 use leptos::prelude::*;
 use std::cell::RefCell;
@@ -34,7 +32,6 @@ fn focus(el: &web_sys::HtmlElement) {
 }
 
 fn lock(id: u64, scroll: bool) {
-    // A changing modal policy updates this token without changing opening/stack order.
     STACK.with(|s| {
         let mut stack = s.borrow_mut();
         if let Some(entry) = stack.iter_mut().find(|(n, _)| *n == id) {
@@ -83,13 +80,6 @@ fn lock(id: u64, scroll: bool) {
                 root.style().get_property_priority("overflow"),
             ),
         };
-        // Fixed body also prevents iOS rubber-band/background scrolling. Preserve the page at its current offset.
-        // The body's overflow is visible while locked: with the root's overflow hidden, the stylesheet's body
-        // overflow-x (hidden) no longer goes to the viewport and would clip at the body's own box. WebKit clips fixed
-        // descendants (the rail, the scrim and the sheet) to a fixed ancestor's overflow box, and the locked body's
-        // box ends at the page's end, which iOS can scroll above the screen's bottom: on the Duo open landscape that
-        // left an 82 pt band of bare page over the sheet and the rail (DEVICE-PROD M5). The root's overflow and the
-        // fixed body already stop the page scrolling.
         for (p, v) in [
             ("position", "fixed".into()),
             ("top", format!("{}px", -y)),
@@ -145,8 +135,6 @@ fn release_scroll() {
     });
 }
 
-/// Boundary destinations in the browser's sequential order. Navigation *within* the overlay stays native, so
-/// user-agent media controls and iframe documents keep their own internal Tab stops.
 fn tab_stops(root: &web_sys::Element) -> Vec<web_sys::HtmlElement> {
     let Ok(nodes) = root.query_selector_all("button, input, select, textarea, a[href], area[href], summary, iframe, object, embed, audio[controls], video[controls], [contenteditable], [tabindex]") else { return Vec::new(); };
     let editable = |el: &web_sys::Element| {
@@ -184,7 +172,6 @@ fn tab_stops(root: &web_sys::Element) -> Vec<web_sys::HtmlElement> {
                 return false;
             }
             if !el.has_attribute("tabindex") {
-                // Only the first direct summary is natively sequentially focusable.
                 if el.tag_name() == "SUMMARY" {
                     return el
                         .parent_element()
@@ -192,7 +179,6 @@ fn tab_stops(root: &web_sys::Element) -> Vec<web_sys::HtmlElement> {
                         .and_then(|p| p.query_selector(":scope > summary").ok().flatten())
                         .is_some_and(|first| js_sys::Object::is(first.as_ref(), el.as_ref()));
                 }
-                // An editing host is focusable without tabindex; a nested editable needs an explicit tabindex.
                 if editable(el.as_ref()) {
                     return !el.parent_element().is_some_and(|p| editable(&p));
                 }
@@ -205,7 +191,6 @@ fn tab_stops(root: &web_sys::Element) -> Vec<web_sys::HtmlElement> {
             el.tab_index() >= 0
         })
         .collect();
-    // Positive tabindex precedes zero/native stops. Stable sorting keeps DOM order for equal tabindex.
     elements.sort_by_key(tab_rank);
     elements
 }
@@ -222,8 +207,6 @@ fn place_start_guard(root: &web_sys::Element, elements: &[web_sys::HtmlElement])
     if let Ok(Some(guard)) = root.query_selector("[data-overlay-guard='start']")
         && let Ok(guard) = guard.dyn_into::<web_sys::HtmlElement>()
     {
-        // A positive guard tied with the first positive stop precedes it in DOM order. Reverse Tab from
-        // that stop (including a media/iframe host) reaches the guard before it can leave the document.
         guard.set_tab_index(
             elements
                 .first()
@@ -234,8 +217,6 @@ fn place_start_guard(root: &web_sys::Element, elements: &[web_sys::HtmlElement])
     }
 }
 
-/// The control an overlay focuses when it opens, or when a fold makes it modal: its close or primary action, else its
-/// first button.
 fn opening_target(root: &web_sys::Element) -> Option<web_sys::HtmlElement> {
     [
         ".sheet-close",
@@ -253,8 +234,6 @@ fn top_overlay(id: u64) -> bool {
     STACK.with(|s| s.borrow().last().map(|(n, _)| *n) == Some(id))
 }
 
-// insertBefore preserves keyed DOM objects but can silently clear focus to BODY. Keep a semantic
-// bookmark as well as the exact node, so reconciliation can recover moved or replaced controls.
 #[derive(Clone)]
 struct FocusTarget {
     element: web_sys::HtmlElement,
@@ -332,7 +311,6 @@ impl FocusMemory {
                 return Some(el);
             }
             if let Some(at) = self.order.iter().position(|t| t.element == target.element) {
-                // Prefer the next row's same action, or the previous row when the last row was removed.
                 let neighbours: Vec<_> = self.order[at + 1..]
                     .iter()
                     .chain(self.order[..at].iter().rev())
@@ -358,8 +336,6 @@ struct FocusUpdate {
     before: FocusMemory,
 }
 
-/// Capture actual focus after a response arrives, immediately before its reactive data is applied.
-/// Only DOM-caused losses during this update may recover; historical focus is not a selection.
 pub(crate) fn reconcile_overlay_focus<T>(update: impl FnOnce() -> T) -> T {
     let id = UPDATE_ID.with(|n| {
         n.set(n.get() + 1);
@@ -401,24 +377,16 @@ fn repair_top_focus() {
     }
 }
 
-/// Mount only while open. Existing scrim/grab/X handlers stay with the sheet; Escape and Tab use the top overlay.
 #[component]
 pub fn OverlayPortal(
     children: ChildrenFn,
     #[prop(optional)] on_close: Option<Callback<()>>,
-    // Told, besides `on_close`, when leaving the owning page retires this opening. An owner whose close can be refused
-    // (a confirmation while its request runs) uses it to close its state once it can, so the hidden, retired
-    // opening is never updated back into view on another page.
     #[prop(optional)] on_retire: Option<Callback<()>>,
     #[prop(default = true.into(), into)] trap_focus: Signal<bool>,
     #[prop(default = true.into(), into)] lock_scroll: Signal<bool>,
 ) -> impl IntoView {
     let children = StoredValue::new(children);
-    // Routes stay mounted under hidden containers. A body portal needs its own route lifetime.
-    // Once retired it cannot reappear on Forward, even if a busy owner's close callback is deferred.
     let retired = RwSignal::new(false);
-    // Logical page events work independently of component context, including embedded owners.
-    // Embedded pages also retire when their shell hides the document.
     let page = crate::active_page();
     crate::owned::listen(&window(), crate::PAGE_EVENT, move || {
         if !crate::owns_page(page) {
@@ -482,7 +450,6 @@ fn OverlaySurface(
                 memory.borrow_mut().remember(root.as_ref(), active);
                 return;
             }
-            // Release the borrow before focus(), whose synchronous focusin records the new bookmark.
             let destination = memory.borrow().destination(root.as_ref());
             if let Some(el) = destination {
                 focus(&el);
@@ -526,8 +493,6 @@ fn OverlaySurface(
                 id: update_id,
                 before,
             });
-            // Render effects and mutation delivery run before the next paint. A no-op update must not arm
-            // recovery for a later, unrelated mutation. New updates have their own expiration token.
             let pending = pending.clone();
             let expire = Closure::once_into_js(move || {
                 let same = pending.borrow().as_ref().is_some_and(|p| p.id == update_id);
@@ -611,8 +576,6 @@ fn OverlaySurface(
             observer.set_value(Some((observer_value, callback)));
         }
     });
-    // Capture phase observes user intent even when a child consumes the key/pointer event.
-    // Cancellation never changes focus: reading text may deliberately leave BODY selected.
     let intent_pending = pending.clone();
     let intent = Closure::<dyn Fn(web_sys::Event)>::new(move |_| {
         intent_pending.borrow_mut().take();
@@ -641,14 +604,10 @@ fn OverlaySurface(
             && !e.alt_key()
             && !e.meta_key()
         {
-            // Do not prevent Tab here: native media/shadow controls and iframe documents own their inner order.
             backwards.set_value(e.shift_key());
             if let Some(root) = node.get_untracked() {
                 let stops = tab_stops(root.as_ref());
                 place_start_guard(root.as_ref(), &stops);
-                // Move the navigation starting point before the trusted key's default action. Focusing a
-                // media/frame host after navigation has ended cannot enter its last internal Tab stop.
-                // Do not intercept keys inside a browser-owned focus scope: its own reverse order is native.
                 if e.shift_key()
                     && let Some(first) = stops.first()
                 {
@@ -671,8 +630,6 @@ fn OverlaySurface(
             }
         }
     });
-    // Redirecting focus dispatches focusin synchronously. This callback must be Fn (reentrant), rather than
-    // window_event_listener's FnMut wrapper, which rejects a recursive invocation during focus().
     let focus_memory = memory.clone();
     let focus_pending = pending.clone();
     let containment = Closure::<dyn Fn(web_sys::FocusEvent)>::new(move |e: web_sys::FocusEvent| {
@@ -703,11 +660,7 @@ fn OverlaySurface(
             Some("start") => elements.last(),
             Some("end") => elements.first(),
             _ => {
-                // Positive tabindex in the background can lie between this overlay's positive and zero stops.
-                // Correct only that attempted exit, using the last focused host and the Tab direction.
                 let last = last_focus.get_value();
-                // Focus in a frame does not bubble its keydown to this document. Infer an attempted exit's
-                // direction from the actual browser order as well as the parent document's last Tab key.
                 let reverse = last
                     .as_ref()
                     .map(|last| {
@@ -740,7 +693,6 @@ fn OverlaySurface(
             }
         };
         if let Some(el) = destination {
-            // Native focus scrolls the destination into its modal scroller; only initial/return focus suppresses scroll.
             let _ = el.focus();
         } else if let Ok(Some(dialog)) = root.query_selector("[role='dialog']")
             && let Ok(dialog) = dialog.dyn_into::<web_sys::HtmlElement>()
@@ -752,7 +704,6 @@ fn OverlaySurface(
     let _ =
         window().add_event_listener_with_callback("focusin", containment.as_ref().unchecked_ref());
     let containment = StoredValue::new_local(Some(containment));
-    // Portal mounting happens in an effect. Wait for its node, then focus without scrolling the fixed body/page.
     Effect::new(move |_| {
         if let Some(node) = node.get() {
             if !top_overlay(id) {
@@ -764,10 +715,6 @@ fn OverlaySurface(
             }
         }
     });
-    // A fold can make a nonmodal popover the modal phone sheet in place (Sol max 6 M1). Focus left on the page behind
-    // it then moves inside, as at opening; focus already inside, a native media control included, stays. Unfolding
-    // back keeps focus where it is unless the control it was on went away with the phone layout: then it returns to
-    // the overlay's opening control rather than the page body. The new guards render first, so wait a frame.
     Effect::new(move |previous: Option<bool>| {
         let trap = trap_focus.get();
         if previous.is_some_and(|was| was != trap) {
@@ -835,7 +782,6 @@ fn OverlaySurface(
             let _ = window()
                 .remove_event_listener_with_callback("focusin", handler.as_ref().unchecked_ref());
         }
-        // Removing a lower overlay (for example a pin deleted by a poll) must not refocus over its viewer.
         let was_top = top_overlay(id);
         unlock(id);
         if was_top {
@@ -845,14 +791,12 @@ fn OverlaySurface(
                     && el.get_bounding_client_rect().width() > 0.0
                 {
                     focus(&el);
-                } else if let Ok(links) = document().query_selector_all("a[aria-current='page']") {
-                    // The trigger's route is gone. Return to a visible destination, never its hidden button.
-                    if let Some(link) = (0..links.length())
+                } else if let Ok(links) = document().query_selector_all("a[aria-current='page']")
+                    && let Some(link) = (0..links.length())
                         .filter_map(|n| links.item(n)?.dyn_into::<web_sys::HtmlElement>().ok())
                         .find(|link| link.get_bounding_client_rect().width() > 0.0)
-                    {
-                        focus(&link);
-                    }
+                {
+                    focus(&link);
                 }
             }
             repair_top_focus();

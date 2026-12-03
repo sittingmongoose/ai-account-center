@@ -44,14 +44,12 @@ fn settings_follow_logging_with_ts_defaults() {
         (c.level, c.rotate_mb, c.retain_days),
         (Some(Level::Debug), 2.0, 1.0)
     );
-    // `??`: null keeps the default; an unknown level writes nothing.
     let c = LogConfig::from_yaml("version: 10\nlogging:\n  level: null\n  redact: null\n");
     assert_eq!((c.level, c.redact), (Some(Level::Info), true));
     assert_eq!(
         LogConfig::from_yaml("version: 10\nlogging:\n  level: verbose\n").level,
         None
     );
-    // `isUnifiedConfig`: without a numeric version >= 1 the TS loader reads no section at all.
     assert_eq!(
         LogConfig::from_yaml("logging:\n  enabled: false\n"),
         LogConfig::default()
@@ -117,7 +115,6 @@ fn entries_append_with_private_modes_levels_and_redaction() {
             0o700
         );
     }
-    // Turning logging off (the config recheck window is shortened here, so no nap) writes nothing.
     aac_log::set_config_recheck_for_tests(Duration::ZERO);
     fs::write(
         dir.path().join("config.yaml"),
@@ -134,14 +131,12 @@ fn the_current_file_rotates_by_size_and_archives_are_pruned() {
     let log = Log::new(dir.path().to_path_buf());
     write(&log, Level::Info, "seed");
     let current = dir.path().join("logs/current.jsonl");
-    // Past the 1 MiB floor (rotate_mb below 1 counts as 1).
     fs::write(
         dir.path().join("config.yaml"),
         "version: 10\nlogging:\n  rotate_mb: 0.1\n",
     )
     .unwrap();
     fs::write(&current, vec![b'x'; 1024 * 1024]).unwrap();
-    // The rewritten config (rotate_mb) is in force on the next write, not after a 1.1 s nap.
     aac_log::set_config_recheck_for_tests(Duration::ZERO);
     write(&log, Level::Info, "after rotation");
     let archives: Vec<_> = fs::read_dir(dir.path().join("logs/archive"))
@@ -156,7 +151,6 @@ fn the_current_file_rotates_by_size_and_archives_are_pruned() {
     );
     assert_eq!(lines(&current).len(), 1);
 
-    // Retention: an archive older than retain_days goes; then the oldest beyond 32 MiB.
     let archive = dir.path().join("logs/archive");
     let old = archive.join("ccs-old.jsonl");
     fs::write(&old, b"old").unwrap();
@@ -229,7 +223,6 @@ fn an_interrupted_rotation_is_finished_before_the_next_append() {
 
     write(&log, Level::Info, "after interrupted rotation");
 
-    // The archive keeps the old bytes; the still-full current file is not rotated again.
     assert_eq!(fs::read_dir(&archive).unwrap().count(), 3);
     assert!(first.exists() && second.exists() && linked.exists());
     assert_eq!(lines(&current).len(), 1);
@@ -277,12 +270,8 @@ fn rotation_and_append_wait_for_another_log_writer() {
     let lock = logs.join("current.jsonl.writer.lock");
     fs::write(&current, vec![b'x'; 1024 * 1024]).unwrap();
     let lease = aac_files::WriterLease::try_take(&lock).unwrap();
-    // The wait the writer does is real: a second lease is refused while this one is held.
     assert!(aac_files::WriterLease::try_take(&lock).is_err());
     let log = Log::new(dir.path().to_path_buf());
-    // A writer that arrives while the lease is held waits its bounded 500 ms and then drops the
-    // line. Calling it here, with the lease held throughout, decides that without a timer: the
-    // call has returned before the assertion, so nothing can be mid-attempt.
     write(&log, Level::Info, "while another writer holds the lease");
     assert!(
         fs::read_dir(&archives).unwrap().next().is_none(),
@@ -290,7 +279,6 @@ fn rotation_and_append_wait_for_another_log_writer() {
     );
     assert_eq!(fs::metadata(&current).unwrap().len(), 1024 * 1024);
     drop(lease);
-    // The lease released, the same call rotates the full file and appends.
     write(&log, Level::Info, "after other writer");
     assert_eq!(fs::read_dir(&archives).unwrap().count(), 1);
     let archived = fs::read_dir(&archives).unwrap().next().unwrap().unwrap();

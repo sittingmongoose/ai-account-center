@@ -1,5 +1,3 @@
-//! Follow each accepted Claude Open without repeating its POST.
-
 use super::*;
 use aac_views::claude_open::{Operation, operation_of};
 use serde_json::Map;
@@ -23,7 +21,6 @@ impl Entry {
         }
     }
 
-    /// Apply a poll only to its matching job. Network failures leave the progress intact.
     fn observe(&mut self, answer: Result<Option<Operation>, ()>, at: f64) -> (bool, Option<u32>) {
         let mut changed = match answer {
             Ok(Some(operation)) if operation.id == self.operation.id => {

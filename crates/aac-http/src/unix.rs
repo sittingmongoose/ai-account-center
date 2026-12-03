@@ -293,10 +293,6 @@ impl Boot {
     pub fn owners(&self) -> io::Result<Owners> {
         let rows = registry::rows().map_err(|_| failure())?;
         match &self.files {
-            // The reason travels: TS and the service disagreeing about a row's writer is the one
-            // boot failure an operator has to act on, and "invalid private service boundary" said
-            // nothing about it (TEST-AUDIT HD-13). The detail is `aac_core::Failure`'s scrubbed
-            // text, so no path or secret reaches stderr.
             Some(files) => Owners::from_boot(rows, files).map_err(|error| {
                 io::Error::new(io::ErrorKind::PermissionDenied, error.to_string())
             }),
@@ -322,8 +318,6 @@ impl Boot {
             return Err(failure());
         }
         self.owners()?;
-        // R3: the hosted store is this root's store folder, never a path from anywhere
-        // else; its job folders are absolute when named.
         if self
             .store
             .as_ref()
@@ -348,13 +342,11 @@ impl Boot {
         {
             return Err(failure());
         }
-        // The share readers run independently of the optional history store.
         if let Some(owned) = &self.owned
             && (!owned.reports_root.is_absolute() || !owned.registry_dir.is_absolute())
         {
             return Err(failure());
         }
-        // G10: the renewal timer reads the homes TS resolved; both must be absolute.
         if let Some(renewal) = &self.renewal
             && (!renewal.codex_home.is_absolute() || !renewal.home_dir.is_absolute())
         {
@@ -777,9 +769,6 @@ async fn handle(state: AppState, row: Arc<Row>, req: Request) -> Response {
                 Err(reason) => decline(row.handler, reason),
             }
         }
-        // R3: the store host's method contract, the NAPI binding's over the socket. No
-        // deadline (the table's budget is 0): backup and maintain take as long as they
-        // took in process. Errors keep the binding's `<code>: <message>` shape.
         Handler::Store => {
             let Some(host) = &shared.store else {
                 return store_error("service_down: the store host is not enabled on this boot");
@@ -809,8 +798,6 @@ async fn handle(state: AppState, row: Arc<Row>, req: Request) -> Response {
                 Err(error) => store_error(&error),
             }
         }
-        // R3: a body without the writer snapshot gets store status from the hosted Engine
-        // in process. A snapshot body stays the pre-R3 writer-validated read (store off).
         Handler::StoreStatus => {
             let query = req.uri().query().is_some();
             let Ok(bytes) = to_bytes(req.into_body(), INPUT_CAP).await else {
@@ -1108,8 +1095,6 @@ async fn handle(state: AppState, row: Arc<Row>, req: Request) -> Response {
                 Err(_) => store_error("recheck_failed: the account could not be checked safely"),
             }
         }
-        // G17: the Home feed producer — the raw Home inputs in, the held generations named. The transitional
-        // socket form of the producer; lane I's collection feeds it in process once it owns the dashboard read.
         Handler::HomeInputs => {
             let Ok(bytes) = to_bytes(req.into_body(), INPUT_CAP).await else {
                 return decline(row.handler, Decline::Shape);
@@ -1128,7 +1113,6 @@ async fn handle(state: AppState, row: Arc<Row>, req: Request) -> Response {
                 Err(reason) => decline(row.handler, reason),
             }
         }
-        // Details for one account from the same fed generation Home answers (`x-aac-details-id` names it).
         Handler::Details if req.headers().contains_key(crate::home_fed::FEED_HEADER) => {
             let feed = one_header(req.headers(), crate::home_fed::FEED_HEADER).map(str::to_owned);
             let contexts = req
@@ -1166,8 +1150,6 @@ async fn handle(state: AppState, row: Arc<Row>, req: Request) -> Response {
                 Err(reason) => decline(row.handler, reason),
             }
         }
-        // R1: Home from the fed generations (no body; the ids, clock and context in headers). Without
-        // `x-aac-feed` it is D7's envelope read below, which TS's own handler still uses.
         Handler::Home if req.headers().contains_key(crate::home_fed::FEED_HEADER) => {
             let feed = one_header(req.headers(), crate::home_fed::FEED_HEADER).map(str::to_owned);
             let contexts = req
@@ -1203,9 +1185,6 @@ async fn handle(state: AppState, row: Arc<Row>, req: Request) -> Response {
                 Err(reason) => decline(row.handler, reason),
             }
         }
-        // G16c: Status from this service's own producers (no body; the clock and the display
-        // zone's offsets in `x-aac-now`/`x-aac-zone`). Without a zone it declines and the front
-        // door answers with its own producers.
         Handler::Status if req.headers().contains_key("x-aac-owned") => {
             let Some(produce) = shared.status_produce.clone() else {
                 return decline(row.handler, Decline::Unsupported);
@@ -1243,8 +1222,6 @@ async fn handle(state: AppState, row: Arc<Row>, req: Request) -> Response {
                 Err(reason) => decline(row.handler, reason),
             }
         }
-        // R2: Status from the fed generations, the same way (no body; the ids and the clock in `x-aac-feed`).
-        // Without it, the envelope or snapshot read below.
         Handler::Status if req.headers().contains_key(crate::home_fed::FEED_HEADER) => {
             let feed = one_header(req.headers(), crate::home_fed::FEED_HEADER).map(str::to_owned);
             let accept_gzip =
@@ -1284,8 +1261,6 @@ async fn handle(state: AppState, row: Arc<Row>, req: Request) -> Response {
             );
             response
         }
-        // R4: Scoreboard from the owned store and catalog (no body; the filters, the clock
-        // and the facts generation in `x-aac-feed`). Without it, the envelope read below.
         Handler::Scoreboard if req.headers().contains_key(crate::home_fed::FEED_HEADER) => {
             let Some(owner) = shared.scoreboard_owned.clone() else {
                 return decline(row.handler, Decline::Unsupported);
@@ -1301,9 +1276,6 @@ async fn handle(state: AppState, row: Arc<Row>, req: Request) -> Response {
             let (Some(feed), false, true) = (feed, query, body.is_empty()) else {
                 return decline(row.handler, Decline::Shape);
             };
-            // Its own task: a compose that outlives this request's budget still finishes and
-            // fills the owner's view cache, so the next request for the filter is a cache hit
-            // (today's handler answers this one).
             let answering = tokio::spawn(async move {
                 owner
                     .answer_encoded(&feed, accept_gzip, if_none_match.as_deref())
@@ -1315,8 +1287,6 @@ async fn handle(state: AppState, row: Arc<Row>, req: Request) -> Response {
                 Err(_) => decline(row.handler, Decline::Internal),
             }
         }
-        // R4: the owned Status snapshots the front door forwards as the fed generations
-        // (and its fallback composer reads when the service declines).
         Handler::StatusInputs => {
             let Some(owner) = shared.status_owned.clone() else {
                 return decline(row.handler, Decline::Unsupported);
@@ -1330,8 +1300,6 @@ async fn handle(state: AppState, row: Arc<Row>, req: Request) -> Response {
                 Err(reason) => decline(row.handler, reason),
             }
         }
-        // The page's answer history from the owned feed: the journal and its verified share
-        // copies, newest first, in the route's projection.
         Handler::StatusAnswersRead => {
             let Some(limit) = crate::status_answers_route::read_limit(req.uri().query()) else {
                 return decline(row.handler, Decline::Shape);
@@ -1354,8 +1322,6 @@ async fn handle(state: AppState, row: Arc<Row>, req: Request) -> Response {
                 Err(reason) => decline(row.handler, reason),
             }
         }
-        // The route's answer set: the same record path as the forwarded send, with the route
-        // body (`answers`, `sendId`) and the browser's device word read here.
         Handler::StatusAnswersPost => {
             let Some(owner) = shared.answers_owned.clone() else {
                 return decline(row.handler, Decline::Unsupported);
@@ -1385,7 +1351,6 @@ async fn handle(state: AppState, row: Arc<Row>, req: Request) -> Response {
                 Err(_) => store_error("answers_failed: the answer store could not finish"),
             }
         }
-        // The history store's reads: the binding's own methods over the hosted Engine.
         Handler::UsageHistory | Handler::UsageAt | Handler::UsageBurn => {
             let handler = row.handler;
             let raw = req.uri().query().map(str::to_owned);
@@ -1402,8 +1367,6 @@ async fn handle(state: AppState, row: Arc<Row>, req: Request) -> Response {
             let Some(host) = shared.store.as_ref() else {
                 return decline(row.handler, Decline::Unsupported);
             };
-            // A read during the boot open waits for it (bounded) or declines busy, never
-            // "unsupported", which the front door turns into "no store on this computer".
             if let Err(reason) = host.usage_read_ready().await {
                 return decline(row.handler, reason);
             }
@@ -1425,7 +1388,6 @@ async fn handle(state: AppState, row: Arc<Row>, req: Request) -> Response {
                 Err(reason) => decline(handler, reason),
             }
         }
-        // G16b: one forwarded send, recorded by the service's answer store.
         Handler::StatusAnswers => {
             let Some(owner) = shared.answers_owned.clone() else {
                 return decline(row.handler, Decline::Unsupported);
@@ -1445,11 +1407,9 @@ async fn handle(state: AppState, row: Arc<Row>, req: Request) -> Response {
                     Json(value).into_response()
                 }
                 Err("shape") => decline(row.handler, Decline::Shape),
-                // Started and failed: not a decline (the front door must not record it again).
                 Err(_) => store_error("answers_failed: the answer store could not finish"),
             }
         }
-        // G16c: the dashboard's usage sample, built by the Analytics owner and held for the feed.
         Handler::StatusUsage => {
             let Some(produce) = shared.status_produce.clone() else {
                 return decline(row.handler, Decline::Unsupported);
@@ -1475,7 +1435,6 @@ async fn handle(state: AppState, row: Arc<Row>, req: Request) -> Response {
             produce.set_usage(usage);
             Json(json!({"ok": true})).into_response()
         }
-        // R4: the owned Scoreboard input the front door computes the facts over.
         Handler::ScoreboardInputs => {
             let Some(owner) = shared.scoreboard_owned.clone() else {
                 return decline(row.handler, Decline::Unsupported);
@@ -1485,8 +1444,6 @@ async fn handle(state: AppState, row: Arc<Row>, req: Request) -> Response {
                 Err(reason) => decline(row.handler, reason),
             }
         }
-        // G18: one pushed analytics sample; accept spawns the parse and publish onto its own
-        // blocking task and replies at once, so neither holds a read permit.
         Handler::UsageSample => {
             let Ok(bytes) =
                 to_bytes(req.into_body(), crate::usage_snapshot::USAGE_SAMPLE_CAP).await
@@ -1567,9 +1524,6 @@ async fn handle(state: AppState, row: Arc<Row>, req: Request) -> Response {
             )
                 .into_response()
         }
-        // R5/A2: the owned Analytics read, composed from the service's own store, feed and
-        // writer state. The front door admitted the session and the query; the object arrives
-        // with no body.
         Handler::Analytics => {
             let query = req.uri().query().map(str::to_owned);
             let accept_gzip =
@@ -1579,8 +1533,6 @@ async fn handle(state: AppState, row: Arc<Row>, req: Request) -> Response {
             let Ok(body) = to_bytes(req.into_body(), INPUT_CAP).await else {
                 return decline(row.handler, Decline::Shape);
             };
-            // A composed envelope (the retained worker's bridge, and the parity table) keeps the
-            // proven part-3 / owned composition; an empty body is the native read's own inputs.
             if !body.is_empty() {
                 let path = "/api/accounts/analytics".to_owned();
                 let root = shared.boot.ccs_dir.clone();
@@ -1708,8 +1660,6 @@ async fn handle(state: AppState, row: Arc<Row>, req: Request) -> Response {
                 Err(reason) => decline(row.handler, reason),
             }
         }
-        // The Analytics view from a composed envelope (the kit's fixture read and the parity table): the page's own
-        // answer and context in, the version-7 view out, through the public route's composer.
         Handler::AnalyticsView => {
             if req.uri().query().is_some() {
                 return decline(row.handler, Decline::Shape);
@@ -1760,8 +1710,6 @@ async fn handle(state: AppState, row: Arc<Row>, req: Request) -> Response {
                 .await
             {
                 Ok(value) => {
-                    // G13: a bound Open owner adds each Open's progress to the manifest rows,
-                    // exactly as the TS composition adds its own store's progress.
                     let value = if read == Handler::Profiles
                         && profiles_path == "/api/claude/desktop-profiles"
                     {
@@ -1803,9 +1751,6 @@ fn invalid_settings(capture: bool) -> Response {
 }
 
 fn parse_settings(bytes: &[u8]) -> Result<AccountRefreshSettings, Decline> {
-    // Require the raw object and exact unique keys before the strict integer DTO parse.
-    // Original bytes are retained: no Value normalization or positional struct decoding.
-    // These small integers are exact in JS; every other input delegates to the TS owner.
     let value: AccountRefreshSettings =
         crate::json_object::from_slice(bytes, &["refreshIntervalSeconds"])
             .map_err(|_| Decline::Shape)?;
@@ -1828,7 +1773,6 @@ impl Drop for SocketGuard {
         if fs::symlink_metadata(&self.path).is_ok_and(|m| m.ino() == self.inode) {
             let _ = fs::remove_file(&self.path);
             for folder in &self.folders {
-                // Only an empty folder goes; another boot of the same root keeps the short one.
                 let _ = fs::remove_dir(folder);
             }
         }
@@ -2056,8 +2000,6 @@ async fn serve_inner(
     listener.set_nonblocking(true)?;
     let listener = UnixListener::from_std(listener)?;
     let cut_boot = boot.embedded_dashboard || native.is_some();
-    // The embedded boot shares the public boot's one `Agents` pool (MEM7 lane 2); a
-    // standalone private service creates its own single pool here.
     let agents = match shared_agents {
         Some(shared) => shared,
         None => Arc::new(crate::agent_transport::Agents::with_default(
@@ -2077,7 +2019,6 @@ async fn serve_inner(
         })
     });
     let collection = Arc::new(crate::collection::Collection::default());
-    // One construction for the owners, shared with the public host's in-process path.
     let crate::owners::Owners {
         store,
         status_owned,
@@ -2181,7 +2122,6 @@ async fn serve_inner(
         analytics_live: Arc::new(crate::analytics_live::Live::default()),
         analytics_cache: Arc::default(),
     }));
-    // One method router per path, so a path with a GET and a PUT row is registered once.
     let mut paths: Vec<(String, MethodRouter<AppState>)> = Vec::new();
     for row in rows {
         let row = Arc::new(row);
@@ -2208,8 +2148,6 @@ async fn serve_inner(
     for (path, method_router) in paths {
         router = router.route(&path, method_router);
     }
-    // Global layer protects even unknown routes and unsupported methods.
-    // G14: the Analytics writers read the fed inputs and the boot's root beside the service.
     let writers_feeds = state.0.feeds.clone();
     let writers_ccs = state.0.boot.ccs_dir.clone();
     let writers_live = Arc::clone(&state.0.analytics_live);
@@ -2223,7 +2161,6 @@ async fn serve_inner(
         });
     }
     tracing::info!(target: "aac_http", "private service ready");
-    // G20: only a build that is actually serving becomes the one installers must keep.
     let running_build = package_root
         .as_deref()
         .and_then(aac_files::deployed_build::read_packaged_build);
@@ -2243,13 +2180,8 @@ async fn serve_inner(
     if unrecorded > 0 {
         tracing::warn!(target: "aac_http", event = "web.deployed_build.unrecorded", "Running build could not be recorded");
     }
-    // R3: the hosted store opens beside the HTTP service (its calls wait for the open),
-    // its jobs run on TS's cadence, and the engine closes cleanly when the service ends.
     let jobs_stop = Arc::new(AtomicBool::new(false));
     let (jobs_stop_tx, jobs_stop_rx) = tokio::sync::watch::channel(false);
-    // G10: the hosted renewal timer runs on the TS cadence (first cycle 3-5 minutes,
-    // then 6 hours +/- 30 minutes, sooner for a backoff or busy retry). The TS service
-    // defers while this boot owns it; the stop flag ends the loop when the service ends.
     let renewal_task = renewal.map(|renewal| {
         let service = aac_renewal::service::CodexProfileRenewalService::new(
             aac_renewal::service::CodexProfileRenewalServiceDeps {
@@ -2274,7 +2206,6 @@ async fn serve_inner(
         let jobs = Arc::clone(host);
         let stop = Arc::clone(&jobs_stop);
         tokio::spawn(jobs.jobs(stop));
-        // G14: the quota sampler and activity scheduler run when the front door feeds them on.
         let writers_host = Arc::clone(host);
         let writers_stop = Arc::clone(&jobs_stop);
         let writers_agents = Arc::clone(&agents);
@@ -2290,7 +2221,6 @@ async fn serve_inner(
             .await
         });
     }
-    // R4: the owned readers' jobs, and the catalog seed before the first ingest pass.
     if let Some(root) = owned_reports_root {
         crate::status_owned::initialize_reports(root).await;
     }
@@ -2310,9 +2240,6 @@ async fn serve_inner(
         let stop = Arc::clone(&jobs_stop);
         tokio::spawn(async move { crate::answers_owned::jobs(jobs, stop).await });
     }
-    // Claude sign-in renewal: dormant until its settings exist. Holds the boot's
-    // single `local_work` slot, so `claude auth status` never overlaps a local helper
-    // (MEM7 lane 2: max concurrency 1).
     tokio::spawn(crate::claude_renew_job::jobs(
         state.0.boot.ccs_dir.clone(),
         Arc::clone(&jobs_stop),
@@ -2476,7 +2403,6 @@ mod dto_tests {
 
     #[test]
     fn short_name_matches_the_front_door() {
-        // tests/unit/web-server/rust-service-health.test.ts: shortName('/home/fixture/.ccs')
         assert_eq!(short_name(Path::new("/home/fixture/.ccs")), "0a2271d2066d");
     }
     #[test]

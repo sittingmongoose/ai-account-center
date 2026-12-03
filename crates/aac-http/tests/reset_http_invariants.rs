@@ -349,7 +349,6 @@ async fn reset_routes_enforce_session_origin_json_query_and_body_before_io() {
     let grant_key = "b".repeat(64);
     let token = "c".repeat(64);
 
-    // Anonymous -> 401; paired device token -> 403 device_scope across all reset routes.
     for (method, suffix, body) in [
         (Method::GET, "", None),
         (
@@ -393,7 +392,6 @@ async fn reset_routes_enforce_session_origin_json_query_and_body_before_io() {
         assert_eq!(read_json(dev_resp).await["code"], "device_scope");
     }
 
-    // OPTIONS returns Allow header and Cache-Control: no-store without body.
     let opts = srv
         .client
         .request(
@@ -414,8 +412,6 @@ async fn reset_routes_enforce_session_origin_json_query_and_body_before_io() {
         "no-store"
     );
 
-    // Query string, foreign/missing Origin, non-JSON Content-Type, invalid grantKey, extra provider fields
-    // are ALL rejected BEFORE touching the fake codex executable!
     let bad_query = srv
         .client
         .post(format!(
@@ -483,8 +479,6 @@ async fn reset_routes_enforce_session_origin_json_query_and_body_before_io() {
         assert_eq!(read_json(r).await["code"], "invalid-body");
     }
 
-    // X2 (TEST-AUDIT): a request with no `Origin` header at all is the CSRF case the fixtures
-    // could not build; the route still refuses it before any provider work.
     let no_origin = srv
         .client
         .post(format!(
@@ -499,9 +493,6 @@ async fn reset_routes_enforce_session_origin_json_query_and_body_before_io() {
     assert_eq!(no_origin.status(), StatusCode::FORBIDDEN);
     assert_eq!(read_json(no_origin).await["code"], "origin-required");
 
-    // A grant and a claim spend a real provider reset, so a plain hop is refused even with a
-    // valid session, origin and body (AUTH-AUDIT F2). A forwarded header is how a plain LAN
-    // hop reaches the guard; the session it mints is recorded as plain, so auth still admits it.
     let plain_login = srv
         .client
         .post(format!("{}/api/auth/login", srv.base))
@@ -567,14 +558,12 @@ async fn reset_live_codex_any_usage_prepare_wrong_caller_and_claim_over_http() {
             ccs,
             "claimacct",
             "acct-claim-1",
-            // 60% weekly usage (not 100%) — banked Codex credit must be usable at any usage.
             json!({"primary": 2, "secondary": 60, "spent": false}),
         );
     })
     .await;
     let instance_dir = srv.ccs.join("codex-instances/claimacct");
 
-    // Connect a browser WebSocket client to confirm prepare + claim emit reset-claims-changed.
     let ws_url = format!("{}/ws", srv.base.replace("http://", "ws://"));
     let mut ws_req = ws_url.into_client_request().unwrap();
     ws_req
@@ -585,7 +574,6 @@ async fn reset_live_codex_any_usage_prepare_wrong_caller_and_claim_over_http() {
         .insert(header::COOKIE, srv.cookie_a.parse().unwrap());
     let (mut ws, _) = connect_async(ws_req).await.unwrap();
 
-    // 1. Inventory read lists the available Codex reset grant at 60% weekly usage.
     let inv_resp = srv
         .client
         .get(format!(
@@ -608,7 +596,6 @@ async fn reset_live_codex_any_usage_prepare_wrong_caller_and_claim_over_http() {
     assert_eq!(grants[0]["claimable"], true);
     let grant_key = grants[0]["grantKey"].as_str().unwrap().to_owned();
 
-    // 2. Prepare mints a 64-hex one-shot confirmation token bound to browser A.
     let prep_resp = srv
         .client
         .post(format!(
@@ -626,7 +613,6 @@ async fn reset_live_codex_any_usage_prepare_wrong_caller_and_claim_over_http() {
     let token_a = prep["confirmationToken"].as_str().unwrap().to_owned();
     assert_eq!(token_a.len(), 64);
 
-    // WebSocket receives reset-claims-changed with a 32-hex id.
     let ws_frame = tokio::time::timeout(Duration::from_secs(5), ws.next())
         .await
         .unwrap()
@@ -639,7 +625,6 @@ async fn reset_live_codex_any_usage_prepare_wrong_caller_and_claim_over_http() {
     assert_eq!(ws_msg["type"], "reset-claims-changed");
     assert_eq!(ws_msg["id"].as_str().unwrap().len(), 32);
 
-    // Outstanding token refuses a second prepare BEFORE any provider read.
     let reads_before_second_prep = fs::read_to_string(instance_dir.join("read-count"))
         .unwrap()
         .lines()
@@ -670,8 +655,6 @@ async fn reset_live_codex_any_usage_prepare_wrong_caller_and_claim_over_http() {
         "outstanding-token refusal must happen before provider read"
     );
 
-    // 3. Wrong browser session (browser B) using browser A's token is refused AND burns the token,
-    // without invoking provider send.
     let wrong_caller = srv
         .client
         .post(format!(
@@ -690,7 +673,6 @@ async fn reset_live_codex_any_usage_prepare_wrong_caller_and_claim_over_http() {
     assert_eq!(wrong_json["sent"], false);
     assert!(!instance_dir.join("send-count").exists());
 
-    // Even browser A cannot reuse the burned token.
     let replay = srv
         .client
         .post(format!(
@@ -707,7 +689,6 @@ async fn reset_live_codex_any_usage_prepare_wrong_caller_and_claim_over_http() {
     assert_eq!(read_json(replay).await["reason"], "confirmation-invalid");
     assert!(!instance_dir.join("send-count").exists());
 
-    // 4. Fresh prepare + valid claim by browser A redeems exactly once and confirms refill.
     let prep2 = read_json(
         srv.client
             .post(format!(
@@ -811,8 +792,6 @@ async fn step3_reset_claims_read_and_claim_through_the_pinned_t3_login() {
     )
     .unwrap();
 
-    // Fake Codex script whose fixture state lives OUTSIDE CODEX_HOME (since step 3 runs Codex
-    // in a fresh private temp CODEX_HOME containing only sanitized auth.json + config.toml).
     let step3_fake_codex = format!(
         r#"#!/usr/bin/python3
 import json, os, stat, sys
@@ -890,7 +869,6 @@ for line in sys.stdin:
             }}))
             .unwrap(),
         );
-        // The quarantine moved every saved copy away; only the switch and the registry remain.
         write_private(
             &ccs.join("logins-step3.json"),
             &json!({"version":1,"since":"2026-11-27T18:00:00Z","codex":{
@@ -926,11 +904,9 @@ for line in sys.stdin:
         }
     };
 
-    // No pin: the honest step 3 refusal, and Codex is never started.
     let lone = inventory("loneacct").await;
     assert_eq!(lone["status"], "unavailable", "{lone}");
     assert_eq!(lone["reason"], "step3-reset-unavailable");
-    // The T3 login's email disagrees with the pin: refused as another account before Codex starts.
     let mail = inventory("mailacct").await;
     assert_eq!(mail["status"], "unavailable", "{mail}");
     assert_eq!(mail["reason"], "identity-changed");
@@ -939,7 +915,6 @@ for line in sys.stdin:
         "unpinned and mismatched-email profiles must never start Codex"
     );
 
-    // Pinned and signed in: the inventory lists the grant read through the sanitized temp home.
     let inv = inventory("claimacct").await;
     assert_eq!(inv["status"], "ok", "{inv}");
     let grants = inv["grants"].as_array().unwrap();
@@ -948,7 +923,6 @@ for line in sys.stdin:
     let grant_key = grants[0]["grantKey"].as_str().unwrap().to_owned();
     assert!(read_count_file.exists());
 
-    // Prepare and the approved claim: one send, confirmed, through the sanitized temp home.
     let prep = read_json(
         srv.client
             .post(format!(
@@ -1010,8 +984,6 @@ for line in sys.stdin:
         assert!(!seen.exists(), "temp CODEX_HOME must be deleted");
     }
 
-    // M1 HTTP check: if T3 switches claimacct's home to account B, a subsequent read refuses
-    // without ever launching Codex on account B.
     let launches_before_swap = launches.len();
     let home = srv.ccs.parent().unwrap();
     seed_t3_login(home, "claimacct", "acct-step3-b", "user-b");
@@ -1040,8 +1012,6 @@ async fn step3_reset_claims_401_workspace_discovery_never_refreshes_or_modifies_
         },
     };
 
-    // Local 127.0.0.1 OAuth endpoint: accepts refresh grants like the real authority,
-    // counting every attempted refresh.
     let oauth_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let oauth_port = oauth_listener.local_addr().unwrap().port();
     let oauth_hits = Arc::new(AtomicUsize::new(0));
@@ -1073,11 +1043,6 @@ async fn step3_reset_claims_401_workspace_discovery_never_refreshes_or_modifies_
     )
     .unwrap();
 
-    // Fake codex reproducing Codex 0.172.0's workspace discovery 401 recovery:
-    // - Managed auth_mode ("chatgpt"/absent): 1st 401 reloads auth.json; 2nd 401 POSTs to
-    //   /oauth/token and rewrites CODEX_HOME/auth.json with rotated tokens and last_refresh.
-    // - External token auth_mode ("chatgptAuthTokens"): never invokes OAuth refresh, fails
-    //   account/read with Codex 0.172.0's exact unauthorized error.
     let fake_codex = format!(
         r#"#!/usr/bin/python3
 import json, os, stat, sys, urllib.request
@@ -1208,7 +1173,6 @@ for line in sys.stdin:
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs() as i64;
-        // Exact H1 input: access JWT has 1 hour left (>15 min guard), last_refresh is 1 day ago (<7 day guard).
         let renewed = chrono::DateTime::from_timestamp(now - 86_400, 0)
             .unwrap()
             .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -1255,8 +1219,6 @@ for line in sys.stdin:
     let t3_auth_path = t3_folder.join("auth.json");
     let before_bytes = fs::read(&t3_auth_path).unwrap();
 
-    // 1. Read path hitting workspace discovery 401: zero OAuth refreshes, byte-identical T3 file,
-    // honest step3-reset-renewal-due refusal, private sanitized temp home deleted afterwards.
     let inv_resp = srv
         .client
         .get(format!(
@@ -1282,9 +1244,6 @@ for line in sys.stdin:
     assert_eq!(inv["status"], "unavailable", "{inv}");
     assert_eq!(inv["reason"], "step3-reset-renewal-due", "{inv}");
 
-    // 2. Send path hitting 401 after the claim's fresh pre-read:
-    // launch 2 = inventory (200), launch 3 = prepare (200), launch 4 = claim pre-read (200),
-    // launch 5 = send's account/read (401!).
     fs::write(
         &mode_path,
         json!({"fail_all": false, "fail_on_launch": 5, "spent": false}).to_string(),
@@ -1361,7 +1320,6 @@ for line in sys.stdin:
         "401 on send's account/read must never submit consume"
     );
 
-    // Once the login recovers (no longer 401), no pending hold blocks a subsequent prepare.
     fs::write(
         &mode_path,
         json!({"fail_all": false, "fail_on_launch": null, "spent": false}).to_string(),
@@ -1407,8 +1365,6 @@ for line in sys.stdin:
         .unwrap()
         .to_owned();
 
-    // 3. Once the consume RPC itself can go out, even an unauthorized/401 error on consume must
-    // remain ambiguous (`claimed-unconfirmed`, `pending: true`) rather than `not-sent`.
     fs::write(
         &mode_path,
         json!({"fail_all": false, "fail_on_launch": null, "fail_consume": true, "spent": false})
@@ -1443,8 +1399,6 @@ for line in sys.stdin:
         "consume RPC was actually attempted once"
     );
 
-    // Inspect every Codex launch: never ran in T3's live home, always private 0700 sanitized temp
-    // home with stripped refresh token, and every temp home was deleted after exit.
     let launches: Vec<Value> = fs::read_to_string(&log_path)
         .unwrap()
         .lines()
@@ -1670,7 +1624,6 @@ for line in sys.stdin:
         );
     }
 
-    // Switch off (saved-copy path): child preserves its existing inherited environment.
     let saved_env_log = env_dir.path().join("saved-env.jsonl");
     let saved_codex = format!(
         r#"#!/usr/bin/python3
@@ -1762,8 +1715,6 @@ async fn step3_killed_dashboard_orphaned_codex_home_is_reclaimed_on_restart() {
     let seen_home_file = root.join("seen-home.txt");
     let child_pid_file = root.join("child-pid.txt");
 
-    // Stalling fake codex: records its CODEX_HOME and PID, then waits so SIGKILL hits
-    // dashboard #1 while the sanitized temp home is live on disk.
     let stall_codex = format!(
         r#"#!/usr/bin/python3
 import os, time
@@ -1806,7 +1757,6 @@ time.sleep(30)
             .await;
     });
 
-    // Wait until the sanitized CODEX_HOME has been created and Codex is running in it.
     let orphan_home = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             if let Ok(text) = fs::read_to_string(&seen_home_file)
@@ -1820,7 +1770,6 @@ time.sleep(30)
     .await
     .expect("fake codex started and wrote CODEX_HOME");
 
-    // SIGKILL dashboard #1 mid-read so TempDir::drop never runs.
     srv1.child.kill().await.unwrap();
     let _ = inflight.await;
     if let Ok(pid_text) = fs::read_to_string(&child_pid_file)
@@ -1843,7 +1792,6 @@ time.sleep(30)
         orphan_home.display()
     );
 
-    // Place a non-prefix dir and a symlink decoy inside the same runtime parent dir.
     let runtime_parent = orphan_home.parent().unwrap();
     let keep_dir = runtime_parent.join("unrelated-keep-me");
     fs::create_dir_all(&keep_dir).unwrap();
@@ -1854,7 +1802,6 @@ time.sleep(30)
     let symlink_decoy = runtime_parent.join("aac-codex-reset-symlink-decoy");
     std::os::unix::fs::symlink(&outside_target, &symlink_decoy).unwrap();
 
-    // Restart dashboard #2 on the same ccs + xdg root: startup reclaims the orphaned home!
     let _srv2 = ResetServer::start_in_root(None, root.clone(), None, &[], |_| {}).await;
 
     assert!(
@@ -1917,7 +1864,6 @@ async fn reset_ambiguous_send_persisted_hold_and_check_again_read_only() {
     .await;
     let token = prep["confirmationToken"].as_str().unwrap().to_owned();
 
-    // Ambiguous send makes 1 send attempt and records an unresolved pending attempt.
     let claim = srv
         .client
         .post(format!(
@@ -1945,8 +1891,6 @@ async fn reset_ambiguous_send_persisted_hold_and_check_again_read_only() {
         1
     );
 
-    // Even when subsequent source read fails, GET inventory recovers the pending attempt cleanly
-    // without leaking provider text, and a new prepare is refused BEFORE provider read!
     write_private(
         &instance_dir.join("fixture-state.json"),
         &json!({"primary": 20, "secondary": 80, "spent": false, "failRead": true}).to_string(),
@@ -1997,8 +1941,6 @@ async fn reset_ambiguous_send_persisted_hold_and_check_again_read_only() {
         "persisted hold must block prepare before any provider read"
     );
 
-    // Now simulate the provider actually refilled; browser B runs read-only check-again ->
-    // confirms without ever issuing a second provider send!
     write_private(
         &instance_dir.join("fixture-state.json"),
         &json!({"primary": 0, "secondary": 0, "spent": true}).to_string(),
@@ -2029,7 +1971,6 @@ async fn reset_ambiguous_send_persisted_hold_and_check_again_read_only() {
         "check-again must be strictly read-only and never invoke provider send"
     );
 
-    // Verify request-id correlation and reset URL alias/query scrubbing in logs/current.jsonl.
     let probe_resp = srv
         .client
         .get(format!(
@@ -2050,7 +1991,6 @@ async fn reset_ambiguous_send_persisted_hold_and_check_again_read_only() {
         .to_owned();
     assert!(!req_id.is_empty());
 
-    // Poll briefly for fire-and-forget request log flush and verify scrubbing + requestId match.
     let log_path = srv.ccs.join("logs/current.jsonl");
     let mut matched_entry: Option<Value> = None;
     for _ in 0..40 {
@@ -2078,7 +2018,6 @@ async fn reset_ambiguous_send_persisted_hold_and_check_again_read_only() {
         Some("/api/accounts/[account]/reset-claims")
     );
 
-    // Direct check on non-Codex/non-Claude/non-Z.ai provider -> honest read-only refusal.
     let ro = read_json(
         srv.client
             .get(format!(
@@ -2109,7 +2048,6 @@ fn reset_url_scrubbing_matches_security_contract() {
             "url={url}"
         );
     }
-    // Raw, percent-encoded, and double-encoded device/hub tokens are scrubbed; ordinary URLs stay intact.
     let token = format!("aacd_{}", "a".repeat(43));
     assert!(!aac_log::scrub_logged_url(&format!("/api/health?t={token}")).contains(&token));
     assert!(
@@ -2279,14 +2217,13 @@ elif action == 'send':
     let pkg_str = pkg.to_string_lossy().into_owned();
     let kh_str = known_hosts.to_string_lossy().into_owned();
     let srv = ResetServer::start_with_env(
-        None, // NO codex binary in container!
+        None,
         &[
             ("AAC_DASHBOARD_COMPUTER", "none"),
             ("AAC_AGENT_PACKAGE_ROOT", &pkg_str),
             ("AAC_AGENT_KNOWN_HOSTS_FILE", &kh_str),
         ],
         |ccs| {
-            // Put fake ssh in the server's bin_dir (`ccs` is `<root>/home/.ccs`).
             let bin_dir = ccs.parent().unwrap().parent().unwrap().join("bin");
             let ssh_bin = bin_dir.join("ssh");
             fs::write(&ssh_bin, &fake_ssh).unwrap();
@@ -2314,7 +2251,6 @@ elif action == 'send':
     )
     .await;
 
-    // 1. Inventory read over SSH succeeds even though container has no T3 homes and no codex CLI.
     let inv = read_json(
         srv.client
             .get(format!(
@@ -2330,7 +2266,6 @@ elif action == 'send':
     assert_eq!(inv["status"], "ok", "{inv}");
     let grant_key = inv["grants"][0]["grantKey"].as_str().unwrap().to_owned();
 
-    // 2. Prepare + pre-consume 401 on send -> not-sent, pending false, step3-reset-renewal-due!
     let prep = read_json(
         srv.client
             .post(format!(
@@ -2372,7 +2307,6 @@ elif action == 'send':
         "{refused}"
     );
 
-    // 3. Re-prepare and complete an approved claim over SSH -> claimed & confirmed!
     fs::write(
         &state_file,
         json!({"primary": 42, "secondary": 12, "spent": false, "mode": "ok"}).to_string(),
@@ -2410,8 +2344,6 @@ elif action == 'send':
     assert_eq!(claimed["outcome"], "claimed", "{claimed}");
     assert_eq!(claimed["verification"], "confirmed", "{claimed}");
 
-    // 4. Post-consume failure stays ambiguous (pending: true), NEVER not-sent, and read-only
-    //    Check Again over SSH confirms once the provider reflects the spend.
     fs::write(
         &state_file,
         json!({"primary": 42, "secondary": 12, "spent": false, "mode": "ok"}).to_string(),
@@ -2500,7 +2432,6 @@ elif action == 'send':
     );
     assert_eq!(ambig_checked["pending"], false, "{ambig_checked}");
 
-    // Verify zero tokens ever crossed SSH.
     let calls: Vec<Value> = fs::read_to_string(&ssh_log)
         .unwrap()
         .lines()
@@ -2706,7 +2637,6 @@ elif action == 'send':
     assert_eq!(inv["status"], "ok", "{inv}");
     let grant_key = inv["grants"][0]["grantKey"].as_str().unwrap().to_owned();
 
-    // Helper: prepare and submit claim under the chosen send mode.
     let prepare_and_claim = |mode: &str| {
         let client = srv.client.clone();
         let base = srv.base.clone();
@@ -2748,7 +2678,6 @@ elif action == 'send':
         }
     };
 
-    // 1. Pre-consume identity-changed (rotated T3 login before launch) -> not-sent, pending false.
     let rot_claim = prepare_and_claim("rotated").await;
     assert_eq!(rot_claim["outcome"], "not-sent", "H1 rotation: {rot_claim}");
     assert_eq!(rot_claim["pending"], false, "H1 rotation: {rot_claim}");
@@ -2757,8 +2686,6 @@ elif action == 'send':
         "H1 rotation: {rot_claim}"
     );
 
-    // 2. Remote launcher refuses changed agent hash before exec (exit 87, empty stdout) ->
-    //    not-sent, pending false (clears hold so prepare succeeds right after).
     let hash_claim = prepare_and_claim("hash-refused").await;
     assert_eq!(
         hash_claim["outcome"], "not-sent",
@@ -2769,8 +2696,6 @@ elif action == 'send':
         "H1 hash-refused: {hash_claim}"
     );
 
-    // 2b. Post-consume failure (app-server-error after consume could have gone out) on a separate
-    //     account -> MUST stay claimed-unconfirmed with pending: true, then Check Again settles.
     fs::write(
         &state_file,
         json!({"mode": "ok", "spent": false}).to_string(),
@@ -2858,7 +2783,6 @@ elif action == 'send':
     assert_eq!(checked["outcome"], "claimed", "{checked}");
     assert_eq!(checked["pending"], false, "{checked}");
 
-    // 3. Lost reply (SSH exit 255) on rotacct -> MUST stay claimed-unconfirmed with pending: true!
     let lost_claim = prepare_and_claim("lost-reply").await;
     assert_eq!(
         lost_claim["outcome"], "claimed-unconfirmed",
@@ -2868,7 +2792,6 @@ elif action == 'send':
         lost_claim["pending"], true,
         "H1 lost-reply must preserve pending hold: {lost_claim}"
     );
-    // Verify dashboard transmitted beforeGrants on every off-host send.
     let logged_sends: Vec<Value> = fs::read_to_string(&send_log)
         .unwrap()
         .lines()
@@ -2900,8 +2823,6 @@ elif action == 'send':
         "{blocked_json}"
     );
 
-    // 4. On-host real T3 rotation between claim's fresh pre-read and send through HTTP:
-    //    must settle as not-sent with identity-changed and pending: false (0 consume calls).
     let onhost_dir = tempfile::tempdir().unwrap();
     let onhost_consume = onhost_dir.path().join("consume.log");
     let onhost_launches = onhost_dir.path().join("launches.log");
@@ -2953,7 +2874,6 @@ for line in sys.stdin:
         let home = ccs.parent().unwrap();
         let (folder, key) = seed_t3_login(home, "roton", "acct-rot-on", "user-rot-on");
         let auth_path = folder.join("auth.json");
-        // Write a rotated auth.json (different access_token exp, same principal) for the hook.
         let mut rotated: Value =
             serde_json::from_str(&fs::read_to_string(&auth_path).unwrap()).unwrap();
         let encode = |v: Value| URL_SAFE_NO_PAD.encode(v.to_string());
@@ -3015,7 +2935,6 @@ for line in sys.stdin:
     )
     .await;
     let on_tok = on_prep["confirmationToken"].as_str().unwrap().to_owned();
-    // Arm the rotation hook so T3 rotates the login right after claim's fresh read, before send!
     fs::write(
         &onhost_rotate_flag,
         t3_auth_path.to_string_lossy().as_bytes(),
@@ -3052,7 +2971,6 @@ for line in sys.stdin:
         !onhost_consume.exists(),
         "H1 on-host rotation must never invoke consume"
     );
-    // And a fresh inventory + prepare after the rotation must see no pending hold and succeed!
     let next_inv = read_json(
         srv_on
             .client
@@ -3142,7 +3060,6 @@ for line in sys.stdin:
         )
     };
 
-    // ---- Part 1: On-host HTTP end-to-end ----
     {
         let work = tempfile::tempdir().unwrap();
         let mode_file = work.path().join("mode.txt");
@@ -3232,7 +3149,6 @@ for line in sys.stdin:
         assert_eq!(inv["status"], "ok", "{inv}");
         let gk = inv["grants"][0]["grantKey"].as_str().unwrap().to_owned();
 
-        // Phase 1 (on-host): transient non-401 error on rateLimits/read during send!
         let prep1 = read_json(
             srv.client
                 .post(format!(
@@ -3248,7 +3164,6 @@ for line in sys.stdin:
         )
         .await;
         let tok1 = prep1["confirmationToken"].as_str().unwrap().to_owned();
-        // Next launch (cur + 1) is claim's fresh read; launch (cur + 2) is claim's SEND!
         let cur = fs::read_to_string(&launches)
             .unwrap_or_default()
             .lines()
@@ -3282,7 +3197,6 @@ for line in sys.stdin:
             "Finding 1 (on-host): pre-consume error must never call consume"
         );
 
-        // Hold cleared -> subsequent prepare succeeds (200 OK)!
         fs::write(
             &mode_file,
             json!({"fail_rate_limits_on_launch": null, "fail_consume": false}).to_string(),
@@ -3308,7 +3222,6 @@ for line in sys.stdin:
         let prep2 = read_json(prep2_resp).await;
         let tok2 = prep2["confirmationToken"].as_str().unwrap().to_owned();
 
-        // Phase 2 (on-host): exact same JSON-RPC error on consume -> claimed-unconfirmed, pending: true.
         fs::write(
             &mode_file,
             json!({"fail_rate_limits_on_launch": null, "fail_consume": true}).to_string(),
@@ -3347,7 +3260,6 @@ for line in sys.stdin:
         assert_eq!(read_json(blocked).await["reason"], "check-again-required");
     }
 
-    // ---- Part 2: Off-host HTTP end-to-end through REAL `aac_agent::codex_reset::handle_request_at` ----
     {
         use std::io::{Read, Write};
         use std::net::TcpListener;
@@ -3398,8 +3310,6 @@ for line in sys.stdin:
         .unwrap();
         fs::set_permissions(&fake_codex_bin, fs::Permissions::from_mode(0o755)).unwrap();
 
-        // Loopback bridge executing the REAL `aac_agent::codex_reset::handle_request_at` on every
-        // off-host SSH call, with zero env mutation.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let stop = Arc::new(AtomicBool::new(false));
@@ -3417,8 +3327,6 @@ for line in sys.stdin:
                         let _ = stream.read_to_end(&mut buf);
                         let payload: Value = serde_json::from_slice(&buf).unwrap_or(Value::Null);
                         let req = &payload["request"];
-                        // Trigger the configured send-only error ONLY on `action == "send"`,
-                        // leaving `capture` and `read` healthy so prepare & fresh read succeed!
                         let action = req["action"].as_str().unwrap_or("");
                         let prev_mode = fs::read_to_string(&mode_file_srv).unwrap_or_default();
                         let effective_mode = if action == "send" {
@@ -3524,7 +3432,6 @@ sys.stdout.buffer.write(b''.join(chunks))
         assert_eq!(inv["status"], "ok", "{inv}");
         let gk = inv["grants"][0]["grantKey"].as_str().unwrap().to_owned();
 
-        // Phase 1 (off-host): transient non-401 JSON-RPC error on rateLimits/read during send.
         fs::write(&mode_file, "ok").unwrap();
         let prep1 = read_json(
             srv.client
@@ -3569,7 +3476,6 @@ sys.stdout.buffer.write(b''.join(chunks))
             "Finding 1 (off-host): pre-consume error must never call consume"
         );
 
-        // Hold cleared -> subsequent prepare succeeds (200 OK)!
         fs::write(&mode_file, "ok").unwrap();
         let prep2_resp = srv
             .client
@@ -3591,7 +3497,6 @@ sys.stdout.buffer.write(b''.join(chunks))
         let prep2 = read_json(prep2_resp).await;
         let tok2 = prep2["confirmationToken"].as_str().unwrap().to_owned();
 
-        // Phase 2 (off-host): exact same JSON-RPC error on consume -> claimed-unconfirmed, pending: true.
         fs::write(&mode_file, "fail-consume").unwrap();
         let claim2 = read_json(
             srv.client
@@ -3785,8 +3690,6 @@ for line in sys.stdin:
                         Some(&path_env),
                         now_ms,
                     );
-                    // Hook: damage/remove the local registry (or switch) JUST BEFORE returning
-                    // the claim's successful fresh-read reply!
                     if action == "read"
                         && ans.get("snapshot").is_some()
                         && let Some((ccs_dir, fault)) = armed_fault_srv.lock().unwrap().take()
@@ -3933,7 +3836,6 @@ sys.stdout.buffer.write(b''.join(chunks))
     assert_eq!(inv2["status"], "ok", "{inv2}");
     let gk2 = inv2["grants"][0]["grantKey"].as_str().unwrap().to_owned();
 
-    // Split across two accounts to stay under the ledger's per-account 3 claims/min budget.
     for (profile, gk, fault) in [
         ("astraf1", gk1.as_str(), LookupFault::DamageRegistry),
         (
@@ -3945,7 +3847,6 @@ sys.stdout.buffer.write(b''.join(chunks))
         ("astraf2", gk2.as_str(), LookupFault::DropSelectedProfile),
         ("astraf2", gk2.as_str(), LookupFault::DamageSwitch),
     ] {
-        // Prepare while local metadata is healthy.
         let prep_resp = srv
             .client
             .post(format!(
@@ -3966,7 +3867,6 @@ sys.stdout.buffer.write(b''.join(chunks))
         let prep = read_json(prep_resp).await;
         let tok = prep["confirmationToken"].as_str().unwrap().to_owned();
 
-        // Arm the fault to fire just before the claim's successful fresh-read reply returns.
         *armed_fault.lock().unwrap() = Some((srv.ccs.clone(), fault));
         let claim_resp = srv
             .client
@@ -4004,7 +3904,6 @@ sys.stdout.buffer.write(b''.join(chunks))
             "{fault:?}: fresh-read fault hook must have fired"
         );
 
-        // Restore local registry and switch; verify hold is cleared.
         let reg_path = srv.ccs.join("codex-profiles.yaml");
         let _ = fs::remove_file(&reg_path);
         write_private(&reg_path, &healthy_registry);
@@ -4029,9 +3928,6 @@ sys.stdout.buffer.write(b''.join(chunks))
         );
     }
 
-    // Confirm prepare succeeds on both accounts after restoring metadata, and a post-dispatch
-    // consume error STILL remains ambiguous (`claimed-unconfirmed`, `pending: true`, 1 SSH send,
-    // 1 consume).
     let prep_restored_1 = srv
         .client
         .post(format!(
@@ -4111,8 +4007,6 @@ sys.stdout.buffer.write(b''.join(chunks))
     stop.store(true, Ordering::Relaxed);
     let _ = bridge.join();
 
-    // Switch OFF (legacy saved-copy): removing `codex-profiles.yaml` between the claim's fresh
-    // read and `send_claim` preserves legacy ambiguous settlement unchanged.
     let sw_off_dir = tempfile::tempdir().unwrap();
     let sw_off_arm = sw_off_dir.path().join("remove-registry-path");
     let sw_off_consume = sw_off_dir.path().join("consume.log");

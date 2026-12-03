@@ -1,10 +1,5 @@
-/* black-translucent uses white system symbols in every theme. These viewport-fixed, noninteractive surfaces
-   keep them readable through loading, scroll, and body-level overlays. env() covers first paint; --safe-top
-   also carries the measured display-only override used by the frame kit. Embedded content has no OS strip. */
 :root {
   --system-status-bg: #0C1217;
-  /* The Duo's rail (app.css .rail) is the status surface beside its strip in either theme: its colour and the line on
-     its page side. The rail and the cover over its top share them, so it reads as one column from the top edge. */
   --system-rail-bg: #131B23;
   --system-rail-rule: #24313D;
 }
@@ -22,10 +17,6 @@ body::before {
   height: max(env(safe-area-inset-top, 0px), var(--safe-top, 0px));
   background: var(--system-status-bg);
 }
-/* Before the frame starts, the Duo's side strip may already contain its clock and signal ring, under a Live
-   Activity when one is running (down to 242 pt folded). The frame replaces this conservative height with its
-   measured reserve (device.rs rail_reserve), and paints only its chosen rail side, including transient zero-inset
-   readings. */
 body::after {
   height: 252px;
   border-style: solid;
@@ -37,9 +28,6 @@ body::after {
   width: var(--band-reserve);
 }
 :root[data-chrome] body::after { display: none; }
-/* In the rail's chrome the cover is the rail's own top: the same surface and edge line over the strip's reserve, so the
-   clock and signal ring sit on the rail with no block above it. It stacks with the rail, under every scrim (the lowest
-   is z-index 34), so an open sheet dims the whole column alike. */
 :root[data-chrome='rail'] body::after {
   display: block;
   left: auto;
@@ -61,7 +49,6 @@ body::after {
 :root[data-chrome='none'] body::before,
 :root[data-chrome='none'] body::after { display: none; }
 
-/* This must work before WASM/FrameShell can start, including the no-script and failed-start messages. */
 .start-message {
   box-sizing: border-box;
   min-height: 100dvh;

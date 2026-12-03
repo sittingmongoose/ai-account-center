@@ -4,9 +4,7 @@
  Title="AI Account Center" Width="760" Height="850" MinHeight="320"
  WindowStyle="None" ResizeMode="NoResize" AllowsTransparency="True" UseLayoutRounding="True"
  Background="Transparent" ShowInTaskbar="False" Topmost="True">
- <!-- Daylight Atlas Windows panel (trays/ concept, Windows view): today's layout and order. Header; Claude, Codex,
-      Antigravity; the other providers; footer (Dashboard, Refresh, Settings). Settings slides over the list inside the panel; the gear toggles it, the X and
-      Escape close it. -->
+
  <Border x:Name="Root" CornerRadius="9" BorderThickness="1" Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Rule}">
   <Border.RenderTransform><TranslateTransform x:Name="RootShift" /></Border.RenderTransform>
   <Grid>
@@ -28,8 +26,7 @@
      </ScrollViewer>
      <Border x:Name="Fade" Height="34" VerticalAlignment="Bottom" IsHitTestVisible="False" Opacity="0" />
     </Grid>
-    <!-- The sign-in screen (SignInView, built in code): the card, the graticule and the atlas motif. Settings draws
-         above it, so the gear works there too; X and Escape return to it. -->
+
     <Grid x:Name="SignInLayer" Visibility="Collapsed" Background="{DynamicResource Panel}">
      <Grid.RenderTransform><TranslateTransform x:Name="SignInShift" /></Grid.RenderTransform>
     </Grid>

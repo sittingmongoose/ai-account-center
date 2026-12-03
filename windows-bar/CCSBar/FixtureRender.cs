@@ -13,11 +13,6 @@ using System.Windows.Media.Imaging;
 
 namespace CCSBar;
 
-/// <summary>
-/// Offline render checks (--render-fixture DIR): the real panel drawn from the bundled sanitized fixture
-/// (example.com identities, captured 2026-10-01) in Light and Dark, with Settings and expanded details.
-/// Never connects anywhere or changes an account.
-/// </summary>
 public static class FixtureRender
 {
     private sealed class FixtureFile { public string CapturedAt { get; set; } = ""; public AccountDashboard Dashboard { get; set; } = new(); }
@@ -33,8 +28,6 @@ public static class FixtureRender
     private static AccountDashboard Clone(AccountDashboard dashboard) =>
         JsonSerializer.Deserialize<AccountDashboard>(JsonSerializer.Serialize(dashboard, Formatting.Json), Formatting.Json)!;
 
-    /// <summary>One theme per process: RenderTargetBitmap keeps a brush's first colour on its own channel, so a
-    /// Light and a Dark capture in one process would not show the retinted brushes (the live window does).</summary>
     public static async Task<CheckReport> Run(App app, string directory, string? only = null)
     {
         var report = new CheckReport();
@@ -59,8 +52,6 @@ public static class FixtureRender
             report.Checks[$"{name}_tabular_instrument_sans_resolves"] = FontResolves();
             report.Checks[$"{name}_section_columns_and_names_aligned"] = Columns(window, measures, name);
             report.Checks[$"{name}_rows_head_with_the_label_and_follow_with_the_email"] = Headings(window, fixture);
-            // Account switching was removed on 2026-11-14: no Activate, auto-switch toggle or threshold anywhere, and the
-            // footer's left side stays empty.
             report.Checks[$"{name}_no_switch_controls"] = window.FooterNotePanel.Content is null
                 && FindUid(window.ContentPanel, "mutation:activate") is null
                 && FindUid(window.ContentPanel, "mutation:toggle") is null
@@ -86,12 +77,10 @@ public static class FixtureRender
                 MissingFableReads(healthyMax, "Not reported yet") && MissingFableReads(cachedMax, "Not reported yet");
             report.Checks[$"{name}_missing_fable_after_failed_read"] = MissingFableReads(failedMax, "Unavailable");
 
-            // Two Antigravity accounts share the same quota columns.
             var twoAg = Clone(fixture);
             var first = twoAg.Accounts.First(account => account.Provider == "antigravity");
             var second = Clone(new AccountDashboard { Accounts = { first } }).Accounts[0];
             second.Id = "antigravity:example-2"; second.Email = "antigravity-2@example.com"; second.Label = "Antigravity account 2";
-            // A same-day reset beside a two-decimal value: the tightest compact cell (live data showed "5:1...").
             second.Windows.First(window => window.Key == "cli-gemini-weekly").ResetAt = capturedAt.AddHours(5).AddMinutes(15).ToString("O");
             twoAg.Accounts.Insert(twoAg.Accounts.IndexOf(first) + 1, second);
             window.ApplyDashboardSample(twoAg);
@@ -102,7 +91,6 @@ public static class FixtureRender
             var tight = compact.FirstOrDefault(meter => meter.Key == "antigravity:example-2|cli-gemini-weekly");
             report.Notes[$"{name}_tight_reset_shown"] = tight?.ResetShown ?? "missing";
             report.Checks[$"{name}_compact_resets_shown_whole"] = tight is not null && compact.All(meter => !meter.ResetClipped);
-            // Hide one of the two accounts and keep the other visible.
             var agHidden = Clone(twoAg);
             agHidden.Accounts.First(account => account.Id == "antigravity:example-2").TrayHidden = true;
             window.ApplyDashboardSample(agHidden);
@@ -111,10 +99,6 @@ public static class FixtureRender
             report.Checks[$"{name}_antigravity_tray_hidden_row_is_left_out"] = FindUid(window.ContentPanel, "row:antigravity:example-2") is null
                 && agRow is not null;
 
-            // Antigravity plan display (ANTIGRAVITY-SPEC): the fixture's three plans on the four columns — the Pro
-            // account shows all four meters, the Free account's missing 5-hour cells read "Weekly only" and "Not on
-            // plan", and the Workspace row says it has no quota. Then the expanded details: pools ordered Gemini
-            // 5-hour first, whole pool titles, and the plan's details.
             window.ApplyDashboardSample(Clone(fixture));
             await Settle(window);
             SavePng(window, Path.Combine(directory, $"panel-{name}-antigravity-plans.png"));
@@ -129,8 +113,6 @@ public static class FixtureRender
                 && planMeters.Any(meter => meter.Key == "antigravity:example-3|cli-gemini-weekly" && meter.Target is 22.5);
             report.Checks[$"{name}_antigravity_no_quota_row_line"] = planSection is not null
                 && All(planSection).OfType<TextBlock>().Any(text => text.Text == "No Antigravity quota on this plan");
-            // Without third-party models one "Not on plan" marker spans both Claude/GPT columns (a Free account
-            // after the removal date).
             var withoutThird = Clone(fixture);
             var free = withoutThird.Accounts.First(account => account.Id == "antigravity:example-3");
             free.AntigravityPlan!.ThirdPartyModels = false;
@@ -159,10 +141,7 @@ public static class FixtureRender
             SavePng(window, Path.Combine(directory, $"panel-{name}-antigravity-details.png"));
             window.ToggleDetailsForCheck("antigravity:example-1");
 
-            // Hidden providers are honoured; an unknown provider still renders, with the neutral mark.
             var hidden = Clone(fixture);
-            // "Show in tray" off for Kimi Code hides it; "Show on dashboard" off for Muse does not; an account hidden in the
-            // tray is left out.
             hidden.Settings ??= new AccountRefreshSettings();
             hidden.Settings.TrayHiddenProviders = new() { "kimi-code" };
             hidden.Providers = new() { new DashboardProvider { Id = "muse", Visible = false, TrayVisible = true } };
@@ -175,7 +154,6 @@ public static class FixtureRender
             report.Checks[$"{name}_unknown_provider_renders"] = FindUid(window.ContentPanel, "provider:newcode") is not null;
             report.Checks[$"{name}_status_counts_visible_providers"] = window.StatusText.Text.StartsWith("9 of 9", StringComparison.Ordinal);
 
-            // A provider card's details list only the accounts shown in the tray, on the first click as on a redraw.
             var detailHidden = Clone(fixture);
             var zaiShown = detailHidden.Accounts.First(account => account.Provider == "zai");
             var zaiHidden = Clone(new AccountDashboard { Accounts = { zaiShown } }).Accounts[0];
@@ -193,8 +171,6 @@ public static class FixtureRender
             window.ToggleDetailsForCheck("prov:zai");
             await Settle(window);
 
-            // Owner, 2026-11-21: each OpenCode Go account is its own row with its own meters, status and Details, never
-            // "1 of N" under one row; one account's Details lists only that account.
             var goTwo = Clone(fixture);
             var goSecond = goTwo.Accounts.First(account => account.Id == "opencode-go:example-2");
             goSecond.Status = "unavailable"; goSecond.Windows.Clear(); goSecond.Message = "Account usage is temporarily unavailable.";
@@ -216,8 +192,6 @@ public static class FixtureRender
             window.ToggleDetailsForCheck("prov:opencode-go:opencode-go:example-1");
             await Settle(window);
             bool Shows(string text) => All(window.ContentPanel).OfType<TextBlock>().Any(block => block.Text.Contains(text, StringComparison.Ordinal));
-            // Details of a provider row with several accounts heads each one with its address; one account's own Details
-            // lists that account alone, so no head and the other account never appears.
             var goDetails = FindUid(window.ContentPanel, "details");
             report.Checks[$"{name}_opencode_go_row_details_are_its_own"] = goDetails is not null
                 && FindUid(window.ContentPanel, "provider:opencode-go:opencode-go:example-1") is { } goFirst && FindUid(goFirst, "details") is not null
@@ -237,7 +211,6 @@ public static class FixtureRender
                 && FindUid(goSingleCard!, "meta:opencode-go:example-1") is not null;
             await Settle(window);
 
-            // Card OCG1, the owner's shape: Account 2, Account 3 and one stored key's row, each its own row with its own name.
             var three = Clone(fixture);
             var goTemplate = three.Accounts.First(account => account.Provider == "opencode-go");
             three.Accounts.RemoveAll(account => account.Provider == "opencode-go");
@@ -270,7 +243,6 @@ public static class FixtureRender
                 && Meta("opencode-go:usage:beadcafe").StartsWith("beadcafe · ", StringComparison.Ordinal)
                 && keyOnlyCard is { } keyRow && FindUid(keyRow, "meta:opencode-go:usage:beadcafe") is not null;
 
-            // Details: full-row expansion under Claude 1.
             window.ApplyDashboardSample(Clone(fixture));
             window.ToggleDetailsForCheck("claude:example-1");
             await Settle(window);
@@ -278,7 +250,6 @@ public static class FixtureRender
             report.Checks[$"{name}_row_click_opens_details"] = FindUid(window.ContentPanel, "details") is not null;
             window.ToggleDetailsForCheck("claude:example-1");
 
-            // Settings: opens in the panel with an X; the gear is pressed; Escape closes it, a second Escape hides.
             window.OpenSettings();
             await Settle(window);
             SavePng(window, Path.Combine(directory, $"settings-{name}.png"));
@@ -288,7 +259,6 @@ public static class FixtureRender
             report.Checks[$"{name}_escape_closes_settings"] = !window.SettingsOpen && window.SettingsButton.IsChecked == false;
             window.OpenSettings(); window.CloseSettings();
             report.Checks[$"{name}_gear_toggles_settings"] = !window.SettingsOpen;
-            // The real controls: a gear click opens Settings (pressed), a second click closes it; the X closes it.
             Click(window.SettingsButton); await Settle(window);
             var gearOpened = window.SettingsOpen && window.SettingsButton.IsChecked == true;
             Click(window.SettingsButton); await Settle(window);
@@ -302,19 +272,13 @@ public static class FixtureRender
 
             await PairedSettings(report, fixture, directory, name);
 
-            // Animated Settings (the 2026-10-02 crash: the Appearance segmented thumb animated Width from
-            // NaN, which throws only with real motion on): a real gear click opens Settings, the theme
-            // segment switches (the thumb springs), the panel renders, and Escape closes it. Signed in and
-            // with two Antigravity accounts.
             window.ApplyDashboardSample(Clone(fixture));
             await SettingsAnimated(report, window, directory, name + "_settings_opens_animated_signed_in");
             window.ApplyDashboardSample(Clone(twoAg));
             await SettingsAnimated(report, window, directory, name + "_settings_opens_animated_two_antigravity");
 
-            // The restyled notification-area menu (WinForms ContextMenuStrip with the Atlas renderer).
             report.Checks[$"{name}_tray_menu_styled"] = TrayMenu(Path.Combine(directory, $"tray-menu-{name}.png"));
 
-            // A sample that arrives while the panel is hidden is visible on open.
             var hiddenFirst = new MainWindow(new Preferences { Theme = name, Hotkey = false }, loadConnection: false) { ShowActivated = false, Width = 760, Height = 850 };
             hiddenFirst.UseFixtureConnection();
             hiddenFirst.SimulateHideForCheck();
@@ -328,12 +292,10 @@ public static class FixtureRender
 
             await SignInStates(report, measures, directory, name);
 
-            // First run: the sign-in screen.
             var signIn = new MainWindow(new Preferences { Theme = name, Hotkey = false }, loadConnection: false) { ShowActivated = false, Left = 40, Top = 40, Width = 760, Height = 850 };
             signIn.Show(); signIn.ShowSignIn(firstRun: true);
             await Settle(signIn);
             SavePng(signIn, Path.Combine(directory, $"signin-{name}.png"));
-            // The gear works on the sign-in screen: Settings slides over it (its form rests), Escape returns to it.
             Click(signIn.SettingsButton); await Settle(signIn);
             var overSignIn = signIn.SettingsOpen && signIn.Body.Children.IndexOf(signIn.SettingsLayer) > signIn.Body.Children.IndexOf(signIn.SignInLayer) && !signIn.SignInLayer.IsEnabled;
             PressEscape(signIn); await Settle(signIn);
@@ -349,7 +311,6 @@ public static class FixtureRender
         return report;
     }
 
-    /// <summary>Samples a meter every frame as it eases from 9% to 63%.</summary>
     private static async Task MotionChecks(CheckReport report, AccountDashboard fixture, Dictionary<string, double> measures)
     {
         Motion.Enabled = true;
@@ -384,11 +345,6 @@ public static class FixtureRender
         finally { window.AllowClose = true; window.Close(); Motion.Enabled = false; }
     }
 
-    /// <summary>Settings with real motion on, as on an interactive desktop (2026-10-02: opening Settings
-    /// killed the tray because the Appearance segmented thumb animated Width from NaN, which only throws when the
-    /// animation clock ticks). A real gear click opens Settings, the theme segment switches (the thumb springs),
-    /// the panel renders, and Escape closes it. Any dispatcher exception fails the check and is recorded by type
-    /// with the first line of its message (WPF animation errors name properties only, never data).</summary>
     private static async Task SettingsAnimated(CheckReport report, MainWindow window, string directory, string key)
     {
         Motion.Enabled = true;
@@ -434,7 +390,6 @@ public static class FixtureRender
         finally { window.Dispatcher.UnhandledException -= OnUnhandled; Motion.Enabled = false; }
     }
 
-    /// <summary>The segmented thumb sits on a segment: as wide as its button, starting on its x.</summary>
     private static bool ThumbOnSelected(Segmented? segmented, MainWindow window)
     {
         if (segmented is null) return false;
@@ -446,8 +401,6 @@ public static class FixtureRender
                 && Math.Abs(button.TranslatePoint(new Point(0, 0), window).X - thumbX) <= 1);
     }
 
-    /// <summary>Refreshes must not pile up theme handlers (hidden or shown), and an idle panel must not use the CPU:
-    /// nothing animates or polls between samples, shown or hidden.</summary>
     private static async Task RuntimeChecks(CheckReport report, AccountDashboard fixture, Dictionary<string, double> measures)
     {
         Motion.Enabled = true;
@@ -482,18 +435,12 @@ public static class FixtureRender
                 process.Refresh();
                 return (process.TotalProcessorTime - cpu).TotalMilliseconds / clock.Elapsed.TotalMilliseconds * 100;
             }
-            // A refresh while hidden (the 60 s background sample) runs no spin; a visible panel spins.
             window.HidePopup();
             window.SetRefreshingForCheck(true); var spunHidden = window.RefreshSpinning; window.SetRefreshingForCheck(false);
             window.ShowPanel(); await Settle(window);
             window.SetRefreshingForCheck(true); var spunShown = window.RefreshSpinning; window.SetRefreshingForCheck(false);
             report.Checks["refresh_spins_only_while_visible"] = !spunHidden && spunShown;
-            // Let the last motion and the runtime's own warm-up (tiered JIT of the 40 renders above) finish first.
             await Task.Delay(3000);
-            // TotalProcessorTime advances in 15.625 ms ticks: over the old 8 s window the 1.5% bound
-            // was under four ticks, and a loaded PC (96% CPU) read 0.6-3.1% here. A 30 s window is
-            // ~1.9k ticks, and 10% is 3 s of CPU - a real spin, not scheduler noise. Measured on this
-            // PC: 0.83% shown, 1.20% hidden over 30 s.
             window.ShowPanel(); await Settle(window);
             var shownIdle = await CpuPercent(30);
             window.HidePopup();
@@ -506,10 +453,6 @@ public static class FixtureRender
         finally { window.AllowClose = true; window.Close(); Motion.Enabled = false; }
     }
 
-    /// <summary>F6 in the real panel. A Claude window whose reset passed after its sample shows "Reset at ... · new
-    /// reading pending" with the unavailable (dashed) track and no number; a reading taken after its reset and a reset
-    /// still ahead show normally; a provider card and Details say "Pending" with the reset; and the refresh timer's
-    /// first step flips a window whose reset passes while the panel is open.</summary>
     private static async Task ResetPendingRender(CheckReport report, AccountDashboard fixture, DateTimeOffset capturedAt, string directory)
     {
         var saved = Formatting.Now;
@@ -524,11 +467,11 @@ public static class FixtureRender
             var one = sample.Accounts.First(account => account.Id == "claude:example-1");
             one.SampledAt = capturedAt.AddHours(-2).ToString("O");
             var week = one.Windows.First(item => item.Key == "seven_day");
-            week.ResetAt = capturedAt.AddHours(-1).ToString("O");            // passed after the sample: pending
+            week.ResetAt = capturedAt.AddHours(-1).ToString("O");
             var fable = one.Windows.First(item => item.Key == "seven_day_fable");
-            fable.ResetAt = capturedAt.AddHours(-3).ToString("O");           // passed before the sample: the reading stands
+            fable.ResetAt = capturedAt.AddHours(-3).ToString("O");
             var two = sample.Accounts.First(account => account.Id == "claude:example-2");
-            var twoWeek = two.Windows.First(item => item.Key == "seven_day"); // still ahead: the reading stands
+            var twoWeek = two.Windows.First(item => item.Key == "seven_day");
             var codexTwo = sample.Accounts.First(account => account.Id == "codex:example-2");
             codexTwo.SampledAt = capturedAt.AddHours(-2).ToString("O");
             codexTwo.Windows.First(item => item.Key == "seven_day").ResetAt = capturedAt.AddHours(-1).ToString("O");
@@ -562,7 +505,6 @@ public static class FixtureRender
             SavePng(window, Path.Combine(directory, "reset-pending-light.png"));
             window.ToggleDetailsForCheck("claude:example-1");
 
-            // The panel stays open while a reset passes: the timer's first step redraws only that window.
             Formatting.Now = () => capturedAt.AddSeconds(5);
             var soon = Clone(fixture);
             soon.Accounts.First(account => account.Id == "claude:example-2").Windows.First(item => item.Key == "seven_day").ResetAt = capturedAt.AddSeconds(35).ToString("O");
@@ -581,9 +523,6 @@ public static class FixtureRender
         finally { Formatting.Now = saved; window.AllowClose = true; window.Close(); }
     }
 
-    /// <summary>The fifteen sign-in states (TSIGN-C), each shown directly in the real panel: the expected title, the
-    /// card inside the sign-in area and clear of the footer, no text cut off, the primary's label centred, and the regions
-    /// each state opens. One PNG per state for review.</summary>
     private static async Task SignInStates(CheckReport report, Dictionary<string, double> measures, string directory, string name)
     {
         var expected = new (SignInState State, string Title, string[] Open, string? Variant)[]
@@ -649,8 +588,6 @@ public static class FixtureRender
         }
     }
 
-    /// <summary>Settings › Connection on a paired tray: the paired lines, Re-pair and Disconnect, then Disconnect's inline
-    /// confirm. The dashboard's view of this computer is given, so the render sends nothing.</summary>
     private static async Task PairedSettings(CheckReport report, AccountDashboard fixture, string directory, string name)
     {
         var window = new MainWindow(new Preferences { Theme = name, Hotkey = false }, loadConnection: false) { ShowActivated = false, Left = 40, Top = 40, Width = 760, Height = 850 };
@@ -685,7 +622,6 @@ public static class FixtureRender
         finally { window.AllowClose = true; window.Close(); }
     }
 
-    /// <summary>No single-line text in the element is wider than its own box (wrapped text is laid out to fit).</summary>
     private static bool NoClippedText(FrameworkElement root)
     {
         foreach (var block in All(root).OfType<TextBlock>().Where(block => block.IsVisible && block.ActualWidth > 0 && block.TextWrapping == TextWrapping.NoWrap && block.Text.Length > 0))
@@ -744,7 +680,6 @@ public static class FixtureRender
         encoder.Save(output);
     }
 
-    /// <summary>A real click: ButtonBase.OnClick (a ToggleButton toggles first, then raises Click).</summary>
     private static void Click(System.Windows.Controls.Primitives.ButtonBase button) =>
         typeof(System.Windows.Controls.Primitives.ButtonBase).GetMethod("OnClick", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.Invoke(button, null);
 
@@ -779,8 +714,6 @@ public static class FixtureRender
 
     private static double Y(FrameworkElement element, Window window) => element.TranslatePoint(new Point(0, 0), window).Y;
 
-    /// <summary>Every account section's name starts on one x, and the first meter (and its caption) starts on one x,
-    /// whatever the number of meters.</summary>
     private static bool Columns(MainWindow window, Dictionary<string, double> measures, string tag)
     {
         var names = new List<double>(); var meters = new List<double>();
@@ -798,9 +731,6 @@ public static class FixtureRender
         return names.Max() - names.Min() <= 0.5 && meters.Max() - meters.Min() <= 0.5;
     }
 
-    /// <summary>Bars name each account by its Label, then its email (AAC-FOLLOWUPS bars-name-heading): every drawn
-    /// account row's heading is its Label and its second line carries its address, and a row whose Label is its address
-    /// draws it once.</summary>
     private static bool Headings(MainWindow window, AccountDashboard fixture)
     {
         var rows = fixture.Accounts.Where(account => account.Provider is "claude" or "codex" or "antigravity").ToArray();

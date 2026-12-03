@@ -1,8 +1,3 @@
-//! `readonly/TEST-AUDIT.md` SMALL-1: `ACCOUNT_PROVIDERS` is a hand copy of the providers table and
-//! aac-store sits outside the workspace drift scan, so nothing compared the two. This is the
-//! equality the row asks for; the crate's provider *alias* tables still have to be derived from
-//! aac-providers before the crate can leave the scan's skip list.
-
 use std::path::Path;
 
 #[test]

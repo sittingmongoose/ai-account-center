@@ -59,10 +59,6 @@ impl Root {
     }
 }
 
-// The scanner's Key marker includes an explicit '?' indicator, unlike the parser's Scalar
-// marker. Pair each scalar token with its entry indicator, or its own marker for a bare flow
-// key. Keep the indicator optional so a literal scalar value can be distinguished from a
-// mapping key. The parser below decides which keys belong to the root or to security settings.
 fn scalar_sites(source: &str) -> Result<BTreeMap<usize, Option<Marker>>, Failure> {
     let mut scanner = Scanner::new(source.chars());
     let mut sites = BTreeMap::new();
@@ -99,14 +95,9 @@ fn is_merge_key(key: &str, style: TScalarStyle, tag: Option<&Tag>) -> bool {
     }
 }
 
-// Parse events iteratively. Aliases remain single events, including recursive aliases; budgets
-// apply even to opaque sections. Refuse multiple documents, complex/duplicate/merged root keys
-// and root tags/anchors rather than reconstructing an ambiguous active document.
 fn root_entries(source: &str) -> Result<Root, Failure> {
     let sites = scalar_sites(source)?;
     let mut parser = Parser::new_from_str(source);
-    // The parser's character iterator advances its marker index once per Unicode scalar.
-    // Convert those indices to UTF-8 byte boundaries before retaining any source spans.
     let offsets: Vec<_> = source
         .char_indices()
         .map(|(byte, _)| byte)
@@ -127,7 +118,6 @@ fn root_entries(source: &str) -> Result<Root, Failure> {
     for _ in 0..100_000 {
         let (event, mark) = parser.next_token().map_err(|_| damaged())?;
         let start = *offsets.get(mark.index()).ok_or_else(damaged)?;
-        // Reject inheritance here, before active values are deserialized and defaulted.
         if security_section && (depth > 1 || (depth == 1 && !expect_key)) {
             match &event {
                 Event::Alias(..) => return Err(unsupported_security_yaml()),
@@ -261,8 +251,6 @@ fn root_entries(source: &str) -> Result<Root, Failure> {
 pub(super) fn separate_retired(
     original: &str,
 ) -> Result<(String, BTreeMap<String, String>), Failure> {
-    // Match the TS loader's single leading-BOM normalization. Scanner, parser and active
-    // deserialization all use this same view; Config retains the untouched original bytes.
     let source = original.strip_prefix('\u{feff}').unwrap_or(original);
     if source.trim().is_empty() {
         return Ok((source.into(), BTreeMap::new()));

@@ -1,12 +1,3 @@
-//! The inline flows and the sign-in jobs (`public/accounts-controller.mjs`): Add (a profile name, an API key, a
-//! pasted web session, a Claude profile), Sign in again, the supervised job that polls every two seconds and asks for
-//! the code it needs, Cancel, Retry, Re-check, Open on a computer, the Antigravity terminal watch, and the flows a
-//! reload adopts again so a running sign-in's code and Cancel are never lost.
-//!
-//! Every flow is one object in `state.flows`, keyed by provider, and carries its `serial`: an answer that arrives
-//! after its flow was replaced or closed changes nothing. A pasted cookie that needs a workspace or team chosen is
-//! held in `secrets` (memory only) until the choice is saved, never in the state the view reads.
-
 use super::super::checks;
 use super::super::refusals::Ctx;
 use super::super::routes;
@@ -17,7 +8,6 @@ use super::{
 use serde_json::{Value, json};
 
 impl Controller {
-    /// One provider's flow, if it has one.
     pub(super) fn flow(&self, provider: &str) -> Option<&Value> {
         self.state.flows.get(provider)
     }
@@ -29,7 +19,6 @@ impl Controller {
             .unwrap_or(0.0) as i64
     }
 
-    /// Replace a provider's flow with a new one (`setFlow`).
     pub(super) fn set_flow(&mut self, provider: &str, flow: Value) -> Vec<Effect> {
         self.serial += 1;
         let mut object = flow.as_object().cloned().unwrap_or_default();
@@ -41,7 +30,6 @@ impl Controller {
         vec![Effect::Changed]
     }
 
-    /// Merge a patch into the flow that still is `serial` (`put`), and draw.
     pub(super) fn put_flow(&mut self, provider: &str, serial: i64, patch: Value) -> Vec<Effect> {
         if self.flow_serial(provider) != serial {
             return Vec::new();
@@ -60,14 +48,12 @@ impl Controller {
         vec![Effect::Changed]
     }
 
-    /// Stop a provider's timer (`stopPolling`).
     fn stop_polling(&self, provider: &str) -> Effect {
         Effect::Cancel {
             provider: provider.to_string(),
         }
     }
 
-    /// Close a provider's flow (`closeFlow`): its timer, its held cookie, its job (never re-opened by a registry read).
     pub(super) fn close_flow(&mut self, provider: &str) -> Vec<Effect> {
         let job = self
             .flow(provider)
@@ -83,8 +69,6 @@ impl Controller {
         vec![self.stop_polling(provider), Effect::Changed]
     }
 
-    // ------------------------------------------------------------------ reading the registry's jobs
-    /// A sign-in still running on the server that this page shows no flow for opens its flow again (`resumeJobs`).
     pub(super) fn resume_jobs(&mut self) -> Vec<Effect> {
         let jobs: Vec<Value> = self
             .state
@@ -100,7 +84,6 @@ impl Controller {
         fx
     }
 
-    /// Follow a running job in its provider's flow; `replace` lets it take over a flow that is open (`resumeJob`).
     fn resume_job(&mut self, job: &Value, replace: bool) -> Vec<Effect> {
         let provider = text(job, "provider").to_string();
         let id = text(job, "id").to_string();
@@ -133,7 +116,6 @@ impl Controller {
         self.start_job(&provider, flow, job.clone())
     }
 
-    /// Start following a job (`startJob`): its flow, then its timer, or the reload a finished one wants.
     fn start_job(&mut self, provider: &str, flow: Value, job: Value) -> Vec<Effect> {
         let mut object = flow.as_object().cloned().unwrap_or_default();
         object.insert("step".into(), Value::String("job".into()));
@@ -155,7 +137,6 @@ impl Controller {
         fx
     }
 
-    /// Read a running job again (`pollJob`), from the frame's timer.
     pub(super) fn poll_job(&mut self, provider: &str) -> Vec<Effect> {
         let Some(flow) = self.flow(provider).cloned() else {
             return Vec::new();
@@ -185,7 +166,6 @@ impl Controller {
         serial: i64,
         result: Result<(u16, Value), ErrAnswer>,
     ) -> Vec<Effect> {
-        // the answer belongs to the flow that asked, or to the same job in a newer flow
         let same_flow = self.flow_serial(&provider) == serial;
         let same_job = self
             .flow(&provider)
@@ -262,7 +242,6 @@ impl Controller {
                     fx.push(Effect::Changed);
                     return fx;
                 }
-                // a passing network failure: keep polling
             }
         }
         if self
@@ -279,7 +258,6 @@ impl Controller {
         fx
     }
 
-    // ------------------------------------------------------------------ Add and Sign in again
     pub(super) fn begin(&mut self, provider: &str) -> Vec<Effect> {
         if provider == "claude" {
             let taken = self.taken_claude();
@@ -316,7 +294,6 @@ impl Controller {
         )
     }
 
-    /// Sign an account in again (`signInAgain`), in its provider's flow.
     pub(super) fn sign_in_again(&mut self, id: &str, base: Option<Value>) -> Vec<Effect> {
         let base = base.unwrap_or_else(
             || json!({ "type": "job-again", "accountId": id, "email": self.name_of(id) }),
@@ -376,7 +353,6 @@ impl Controller {
         fx
     }
 
-    /// A 409 `job_running` names the sign-in already running: the page shows that one (`adoptRunning`).
     fn adopt_running(&mut self, provider: &str, error: &ErrAnswer) -> Option<Vec<Effect>> {
         let job_id = text(&error.payload, "jobId").to_string();
         if error.code() != "job_running" || job_id.is_empty() {
@@ -415,7 +391,6 @@ impl Controller {
         fx
     }
 
-    /// A 202 `{ job }` or a 200 `{ guide }` opens the matching flow (`followAnswer`).
     fn follow_answer(&mut self, provider: &str, answer: &Value, base: &Value) -> Vec<Effect> {
         if let Some(job) = answer.get("job").filter(|job| job.is_object()) {
             return self.start_job(provider, base.clone(), job.clone());
@@ -434,7 +409,6 @@ impl Controller {
         Vec::new()
     }
 
-    /// A job that was cancelled while its Add was in flight is cancelled on the server too (`followCreatedJob`).
     fn follow_created_job(&mut self, provider: &str, answer: &Value, base: &Value) -> Vec<Effect> {
         let serial = base.get("serial").and_then(Value::as_f64).unwrap_or(0.0) as i64;
         if !self.cancelled.remove(&serial) {
@@ -455,7 +429,6 @@ impl Controller {
         )]
     }
 
-    /// The Antigravity terminal flow a `preflight_failed` opens, with the one command the page shows.
     fn open_antigravity_terminal(&mut self, id: &str, error: &ErrAnswer) -> Option<Vec<Effect>> {
         if self.provider_of(id) != "antigravity" || error.code() != "preflight_failed" {
             return None;
@@ -491,7 +464,6 @@ impl Controller {
         Some(fx)
     }
 
-    /// Baseline the profile's `verifiedAt`, then poll until the import lands or the watch lapses (`watchTerminal`).
     fn watch_terminal(&mut self, provider: &str, serial: i64) -> Vec<Effect> {
         vec![self.call(
             routes::agy_profiles(),
@@ -562,7 +534,6 @@ impl Controller {
                 return fx;
             }
             let verified = terminal_verified_at(&payload, &self.account_id_of(&provider));
-            // `terminalBaseline` absent is the page's `undefined`: the first poll sets it instead
             let baseline = self
                 .flow(&provider)
                 .and_then(|flow| flow.get("terminalBaseline"))
@@ -616,8 +587,6 @@ impl Controller {
             .unwrap_or_default()
     }
 
-    /// Footer "Sign in" of an app or browser-session provider: add its one account first when it has none
-    /// (`sessionSignIn`).
     pub(super) fn session_sign_in(&mut self, provider: &str) -> Vec<Effect> {
         let existing = self.accounts_of(provider).into_iter().next().or_else(|| {
             self.state
@@ -690,7 +659,6 @@ impl Controller {
         fx
     }
 
-    // ------------------------------------------------------------------ submitting a flow's field
     pub(super) fn submit(&mut self, provider: &str, input: &str, extra: &str) -> Vec<Effect> {
         let Some(flow) = self.flow(provider).cloned() else {
             return Vec::new();
@@ -703,7 +671,6 @@ impl Controller {
         let step = text(&flow, "step").to_string();
         let job = flow.get("job").cloned().unwrap_or(Value::Null);
 
-        // the code a supervised sign-in asks for
         if step == "job" && text(&job, "state") == "awaiting_code" {
             let code = input.trim().to_string();
             if code.is_empty() {
@@ -1092,7 +1059,6 @@ impl Controller {
         fx
     }
 
-    // ------------------------------------------------------------------ a pasted web session
     pub(super) fn open_paste_session(&mut self, value: &str) -> Vec<Effect> {
         let raw = value.to_string();
         let account = self.account_of(&raw);
@@ -1109,7 +1075,6 @@ impl Controller {
             return Vec::new();
         };
         self.secrets.remove(&provider);
-        // A provider word opens an unbound paste; a row id binds the session to that account.
         self.set_flow(
             &provider,
             json!({
@@ -1269,7 +1234,6 @@ impl Controller {
         fx
     }
 
-    // ------------------------------------------------------------------ cancel, retry, re-check, open
     pub(super) fn cancel_flow(&mut self, provider: &str) -> Vec<Effect> {
         let Some(flow) = self.flow(provider).cloned() else {
             return Vec::new();
@@ -1327,7 +1291,6 @@ impl Controller {
                         self.info("Sign-in cancelled".into(), "Nothing was saved.".to_string()),
                     );
                 } else {
-                    // the Add's own job: dismissed so a later registry read never opens it again
                     let id = text(&job, "id").to_string();
                     if !id.is_empty() {
                         self.dismissed.insert(id);
@@ -1346,7 +1309,6 @@ impl Controller {
                     );
                     fx.push(toast);
                     if !close {
-                        // the sign-in is still running: follow it anyway
                         let base = self.flow(&provider).cloned().unwrap_or(Value::Null);
                         fx.extend(self.start_job(&provider, base, job));
                     }
@@ -1563,7 +1525,6 @@ impl Controller {
         fx
     }
 
-    /// Claude Add's host choice: create the profile, then open it where the user will sign in (`createClaude`).
     pub(super) fn create_claude(&mut self, host: &str) -> Vec<Effect> {
         let Some(flow) = self.flow("claude").cloned() else {
             return Vec::new();
@@ -1634,7 +1595,6 @@ impl Controller {
         }
         let serial = self.flow_serial("claude");
         if !creating {
-            // the retry of an automatic open that failed
             return match result {
                 Ok(_) => {
                     let mut fx =
@@ -1721,7 +1681,6 @@ impl Controller {
         fx
     }
 
-    /// Copy the code (or the terminal command) and say what happened (`flow-copy`).
     pub(super) fn copy_code(&mut self, provider: &str) -> Vec<Effect> {
         let Some(flow) = self.flow(provider) else {
             return Vec::new();
@@ -1747,7 +1706,6 @@ impl Controller {
         }]
     }
 
-    /// The clipboard's answer (`copied`).
     pub(super) fn copied(&mut self, ok: bool) -> Vec<Effect> {
         let code = self.copied_code;
         let (title, body) = match (ok, code) {
@@ -1771,8 +1729,6 @@ impl Controller {
     }
 }
 
-/// The inventory's `verifiedAt` for one terminal flow's profile (`terminalVerifiedAt`): inventory ids are bare
-/// profile names, account ids carry the `antigravity:profile:` prefix.
 pub fn terminal_verified_at(inventory: &Value, account_id: &str) -> Option<String> {
     let profiles = inventory.get("profiles").and_then(Value::as_array)?;
     let name = account_id.rsplit(':').next().unwrap_or("");

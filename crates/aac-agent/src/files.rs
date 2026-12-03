@@ -85,8 +85,6 @@ mod tests {
 
     #[test]
     fn declines_are_recorded_where_a_shared_rule_refuses() {
-        // The canonical spelling is the host's: a single root on Unix, a drive root with
-        // backslashes on Windows (a forward-slash or UNC spelling is rewritten there).
         #[cfg(unix)]
         for raw in ["/home/a", "/", "/tmp/fixture-1"] {
             assert!(crate::proof::scope(|| serde_json::json!(canonical_home(raw))) == true);
@@ -101,7 +99,6 @@ mod tests {
             "/tmp/fixture/",
             "relative",
             "",
-            // The other host's canonical shape is never proved here either.
             r"C:\Users\\a",
             r"C:\Users\a\",
             "C:relative",
@@ -131,7 +128,6 @@ mod tests {
             read_regular(&dir.path().join("none"), 9),
             Regular::Missing
         ));
-        // A folder on the way that is a file reads as missing, as Python's NotADirectoryError.
         assert!(matches!(
             read_regular(&file.join("below"), 9),
             Regular::Missing
@@ -147,7 +143,6 @@ mod tests {
             assert!(matches!(read_regular(&link, 1 << 20), Regular::Unusual));
             let fifo = dir.path().join("fifo");
             let name = std::ffi::CString::new(fifo.to_string_lossy().as_bytes())?;
-            // SAFETY: a valid NUL-terminated path in a private temporary directory.
             assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
             assert!(matches!(read_regular(&fifo, 1 << 20), Regular::Unusual));
             assert!(open_regular(&fifo, 9).is_none());

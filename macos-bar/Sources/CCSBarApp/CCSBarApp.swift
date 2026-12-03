@@ -1,8 +1,6 @@
 import SwiftUI
 import AppKit
 
-/// AI Account Center's menu-bar app. An AppKit entry point owns the status item and the Liquid Glass
-/// panel directly, so the panel can also be opened by the global shortcut and by launching the app again.
 @main
 enum CCSBarMain {
   @MainActor static func main() {
@@ -61,18 +59,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     prefs.apply()
     let controller = PanelController(model: AccountsViewModel(), prefs: prefs)
     self.controller = controller
-    // A launch from Spotlight, Launchpad, Finder or the Dock opens the panel; the login item does not.
     if !launchedByLoginAgent { DispatchQueue.main.async { controller.open() } }
   }
 
-  /// Launching the app again while it runs (Spotlight, Launchpad, Finder, the Dock or `open -a`) opens the panel.
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
     controller?.open()
     return false
   }
 
-  /// launchd starts the login item with the agent's own label as its XPC service name; LaunchServices
-  /// launches carry an "application." name instead.
   private var launchedByLoginAgent: Bool {
     ProcessInfo.processInfo.environment["XPC_SERVICE_NAME"] == "party.sittingmongoose.ccs.accounts-bar"
   }

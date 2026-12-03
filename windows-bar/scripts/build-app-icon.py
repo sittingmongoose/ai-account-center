@@ -1,8 +1,3 @@
-# Builds CCSBar/Resources/Icons/AppIcon.ico, the Windows app icon (exe, window, Start menu and Desktop shortcuts),
-# from the approved Apex Soft app icon exports (the light plate, the same art as the Mac AppIcon-source.png).
-# The plate keeps the mark legible on any wallpaper, Start menu or taskbar; the bare TrayLight/TrayDark glyphs stay
-# notification-area art only. Usage: python3 build-app-icon.py <logos/export folder> <output .ico>
-# Needs Pillow only for the sizes the export does not ship (20, 24, 40), resized from the 1024 px master.
 import io, struct, sys
 from pathlib import Path
 from PIL import Image

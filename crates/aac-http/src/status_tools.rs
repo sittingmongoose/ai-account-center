@@ -474,8 +474,6 @@ fn local_backend(
             "p1000"
         };
         let config = Path::new(&format!("/etc/{kind}-agent.json")).to_path_buf();
-        // This branch is Linux-only at run time, but it must still compile on Windows, which
-        // has no user id: the fallback there is never reached.
         #[cfg(unix)]
         let user_runtime = || Path::new("/run/user").join(aac_files::path::uid().to_string());
         #[cfg(not(unix))]
@@ -1208,8 +1206,6 @@ mod tests {
 
     #[test]
     fn the_1070ti_fleet_name_maps_without_a_hostname() {
-        // container-status-gaps (b): browser-check calls the machine by its fleet name `gtx1070ti`, which is not one
-        // of its hostnames, so a fleet entry that carries only the name lost its browser and phone slots.
         assert_eq!(
             fleet_computer(&json!({"name": "gtx1070ti"})),
             Some("1070ti")
@@ -1247,8 +1243,6 @@ mod tests {
             ("1070ti".to_owned(), Ok(sample())),
         ]);
 
-        // 1. When Simlock is unavailable (None), phones stay unknown (absent, not null) and
-        //    no machine gets an error note; 1070ti is still mapped from hostnames.
         let raw = browser_slots_json(&fleet, "", states.clone(), None, 200.0);
         let rows = aac_status::produce::browsers::parse_slots_with_workers(&raw, None).unwrap();
         let ids: Vec<&str> = rows.iter().map(|r| r.machine.as_str()).collect();
@@ -1270,8 +1264,6 @@ mod tests {
             aac_status::produce::browsers::problems(&merged)
         );
 
-        // 2. When Simlock gateway returns workers + fleet aggregate, each worker uses its own
-        //    capacity (fleet aggregate must not overwrite vm) and 1070ti gets its phone count.
         let gateway = json!({
             "capacity": {
                 "ios": {"running": 0, "reserved": 0, "maxRunning": 6},
@@ -1354,11 +1346,8 @@ mod tests {
         assert!(recorded.contains("curl -sS --fail"), "{recorded}");
         assert!(recorded.contains("-K -"), "{recorded}");
 
-        // Invalid machine id is rejected before spawning ssh.
         assert!(remote_simlock_command("vm;id").is_err());
 
-        // Exit code 90/91 map to clean missing config/credential errors, while curl HTTP fail (22)
-        // stays a generic gateway error instead of being misclassified as damaged config.
         let exit90 = temp.path().join("exit90");
         std::fs::write(&exit90, "#!/bin/sh\nexit 90\n").unwrap();
         let mut p90 = std::fs::metadata(&exit90).unwrap().permissions();

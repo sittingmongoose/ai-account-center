@@ -218,7 +218,6 @@ fn health_carries_the_build_identity_only_in_a_private_header() -> Result<()> {
     assert_eq!(build["storeSchema"], json!(2));
     assert!(build["commit"].as_str().is_some_and(|c| !c.is_empty()));
     assert_eq!(build.as_object().map(|o| o.len()), Some(4));
-    // Only health carries it.
     let diag = s.get("/api/diag", &admin())?;
     assert_eq!(diag.status, 200);
     assert!(diag.header("x-aac-service-build").is_none());
@@ -237,7 +236,6 @@ fn every_decline_names_its_reason() -> Result<()> {
             r.json()?,
         ))
     };
-    // An absent file, a shape the DTO refuses, a number outside the proved domain.
     assert_eq!(
         decline("/api/accounts/settings", None)?,
         (
@@ -253,7 +251,6 @@ fn every_decline_names_its_reason() -> Result<()> {
     fs::write(&settings, r#"{"refreshIntervalSeconds":90}"#)?;
     let ok = s.get("/api/accounts/settings", &admin())?;
     assert_eq!((ok.status, ok.header("x-aac-decline")), (200, None));
-    // Read routes: a refused envelope, a composer's own reason, an unsupported snapshot.
     let read = json!({"error":"TypeScript read fallback required"});
     assert_eq!(
         decline("/api/views/home", Some(b"[]"))?,
@@ -304,7 +301,6 @@ fn a_stuck_read_declines_at_its_deadline_and_never_runs_more_than_eight_blocking
         .status()?;
     assert!(built.success(), "the slow-read shim needs a C compiler");
     let receipt = scratch.path().join("receipt");
-    // The root is made first so the shim can name the settings file's real path.
     let dir = support::private_root("aac-http-")?;
     let root = fs::canonicalize(dir.path())?;
     fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
@@ -366,8 +362,6 @@ fn a_stuck_read_declines_at_its_deadline_and_never_runs_more_than_eight_blocking
     assert_eq!(deadline + busy, 20, "{reasons:?}");
     assert!((1..=8).contains(&deadline), "{reasons:?}");
     assert!(started.elapsed() < Duration::from_millis(1400));
-    // The stuck reads still finish in the background (each read sleeps, so a task takes a few
-    // seconds); the pool frees again once they end.
     let freed = Instant::now() + Duration::from_secs(15);
     let again = loop {
         let reply = s.get("/api/accounts/settings", &admin())?;
@@ -376,12 +370,10 @@ fn a_stuck_read_declines_at_its_deadline_and_never_runs_more_than_eight_blocking
         }
         std::thread::sleep(Duration::from_millis(200));
     };
-    // Still a slow read, so: its deadline, not busy.
     assert_eq!(
         (again.status, again.header("x-aac-decline")),
         (503, Some("deadline"))
     );
-    // The pool never held more than 8 blocking reads.
     let peak = fs::read_to_string(&receipt)?
         .lines()
         .filter_map(|l| l.strip_prefix("inflight ")?.parse::<usize>().ok())
@@ -408,7 +400,6 @@ fn short_socket(base: &Path, root: &Path) -> Result<PathBuf> {
 fn an_over_long_root_starts_on_a_short_private_socket_folder() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut long = fs::canonicalize(dir.path())?;
-    // Roots of 63 to 200 bytes (Fable's longpath.py stopped at 94).
     while long.as_os_str().len() < 200 {
         long.push("u".repeat(30));
     }
@@ -433,14 +424,11 @@ fn an_over_long_root_starts_on_a_short_private_socket_folder() -> Result<()> {
         .to_path_buf();
     let s = Service::start_at(root.clone(), socket.clone(), &[], vec![dir])?;
     assert_eq!(s.get("/api/diag", &admin())?.status, 200);
-    // When the service ends, its socket, boot folder and empty short folder go with it, even if
-    // the front door that made them is gone.
     s.finish()?;
     assert!(!socket.exists());
     assert!(!folder.exists(), "the empty short folder is removed");
     drop(base);
 
-    // A short folder made for another root is refused: the service exits without binding.
     let other = tempfile::tempdir()?;
     let base = tempfile::Builder::new()
         .prefix("aac-l1-")
@@ -448,7 +436,6 @@ fn an_over_long_root_starts_on_a_short_private_socket_folder() -> Result<()> {
     let wrong = short_socket(base.path(), &fs::canonicalize(other.path())?)?;
     assert!(Service::start_at(root.clone(), wrong.clone(), &[], vec![]).is_err());
     assert!(!wrong.exists());
-    // So is a group-readable one.
     let base = tempfile::Builder::new()
         .prefix("aac-l1-")
         .tempdir_in("/tmp")?;
@@ -465,7 +452,6 @@ fn an_over_long_root_starts_on_a_short_private_socket_folder() -> Result<()> {
 fn feeds_and_events_reach_only_the_front_door() -> Result<()> {
     let s = Service::start(&[])?;
     let feed = br#"{"generation":"g1","data":{"rows":[1,2]},"facts":null}"#;
-    // Sessions, devices and the public envelope never reach the internal routes.
     for who in [
         admin(),
         principal("device", "dev_fixture", "device"),
@@ -479,9 +465,7 @@ fn feeds_and_events_reach_only_the_front_door() -> Result<()> {
         );
         assert_eq!(s.get("/internal/events", &who)?.status, 401);
     }
-    // And the front door never reaches the public read routes as itself.
     assert_eq!(s.get("/api/accounts/settings", &front_door())?.status, 401);
-    // Open the event stream, then push a generation without facts.
     let mut events = UnixStream::connect(&s.socket)?;
     events.set_read_timeout(Some(Duration::from_secs(5)))?;
     write!(
@@ -506,7 +490,6 @@ fn feeds_and_events_reach_only_the_front_door() -> Result<()> {
         put.json()?,
         json!({"source":"home","generation":"g1","facts":false})
     );
-    // Chunked NDJSON: a size line, then the event.
     let mut event = String::new();
     while !event.contains("facts-needed") {
         line.clear();
@@ -542,9 +525,6 @@ fn feeds_and_events_reach_only_the_front_door() -> Result<()> {
     );
     Ok(())
 }
-
-// ---------------------------------------------------------------- R1: Home from fed generations
-// Each check failed before R1: the feed store kept no payload and Home read only the envelope body.
 
 const FED_DASHBOARD: &str = r#"{"schemaVersion":1,"updatedAt":"","settings":{"refreshIntervalSeconds":60},"accounts":[{"id":"claude:a","provider":"claude","sampledAt":"2026-11-14T10:00:00.000Z","windows":[{"key":"five_hour","resetAt":"2026-11-14T12:00:00.000Z","usedPercent":42.5},{"key":"seven_day","resetAt":"2026-11-20T12:00:00.000Z","usedPercent":1e-7}]}],"server":{"version":"0.0.0","commit":null,"views":["home"]}}"#;
 const FED_FACTS: &str = r#"{"order":{"claude:a":0},"epochs":{"2026-11-14T12:00:00.000Z":1794650400000,"2026-11-20T12:00:00.000Z":1795168800000,"2026-11-14T10:00:00.000Z":1794643200000}}"#;
@@ -616,13 +596,10 @@ fn home_is_answered_from_the_fed_generations_with_its_etag() -> Result<()> {
     let reply = fed_home(&s, &feed(["1", "1", "1"]), "")?;
     assert_eq!(reply.status, 200, "{}", reply.body);
     assert_eq!(reply.header("x-aac-view"), Some("home@3"));
-    // The profiles are the desktop-profiles read's rows, each with its Open's progress (p2 has none).
     let rows = s.get("/api/claude/desktop-profiles", &admin())?.json()?["profiles"].clone();
     let mut profiles = rows.as_array().ok_or("rows")?.clone();
     profiles[0]["openOperation"] = serde_json::from_str::<Value>(FED_OPENS)?[0][1].clone();
     profiles[1]["openOperation"] = Value::Null;
-    // The request's clock: its updatedAt, and the 5-hour reset passed at `now` (sampled before it), as
-    // markPassedResets marks it; the weekly one has not. 1e-7 is written as Node writes it.
     let dashboard = FED_DASHBOARD
         .replace(
             r#""updatedAt":"""#,
@@ -637,8 +614,6 @@ fn home_is_answered_from_the_fed_generations_with_its_etag() -> Result<()> {
         Value::Array(profiles)
     );
     assert_eq!(reply.body, want);
-    // R1b (review L2): the tag digests everything the bytes are a function of: the same inputs give the same tag
-    // (and the same bytes); another clock, page context or manifest gives another.
     let tag = reply.header("etag").map(str::to_owned).ok_or("no etag")?;
     assert!(
         tag.len() == 68 && tag.starts_with("W/\"") && tag.ends_with('"'),
@@ -649,12 +624,10 @@ fn home_is_answered_from_the_fed_generations_with_its_etag() -> Result<()> {
         (again.body.as_str(), again.header("etag")),
         (want.as_str(), Some(tag.as_str()))
     );
-    // Before the reset, nothing is marked.
     let early = feed(["1", "1", "1"]).replace("1794650400000", "1794650399999");
     let reply = fed_home(&s, &early, "")?;
     assert!(!reply.body.contains("resetPassed"), "{}", reply.body);
     assert_ne!(reply.header("etag"), Some(tag.as_str()));
-    // A changed manifest (same generations) is read, its rows served, and the tag moves.
     let file = s.root.join("claude-desktop-profiles.json");
     fs::write(&file, FED_MANIFEST.replace("Claude 2", "Claude Two"))?;
     let changed = fed_home(&s, &feed(["1", "1", "1"]), "")?;
@@ -663,9 +636,6 @@ fn home_is_answered_from_the_fed_generations_with_its_etag() -> Result<()> {
     Ok(())
 }
 
-// G17: the Rust feed producer produces the generations the TS producer pushes, and the fed answer from them
-// is byte-equal to the push path's. The facts here are the real `Date.parse` epochs of the fixture's strings
-// (Node: 2026-11-14T10:00Z = 1794650400000, 12:00Z = 1794657600000, 2026-11-20T12:00Z = 1795176000000).
 const PRODUCER_FACTS: &str = r#"{"order":{"claude:a":0},"epochs":{"2026-11-14T10:00:00.000Z":1794650400000,"2026-11-14T12:00:00.000Z":1794657600000,"2026-11-20T12:00:00.000Z":1795176000000}}"#;
 
 #[test]
@@ -700,7 +670,6 @@ fn home_inputs_produce_the_generations_the_ts_producer_pushes() -> Result<()> {
     )?;
     assert_eq!(produced.status, 200, "{}", produced.body);
     assert_eq!(produced.header("x-aac-view"), Some("home@3"));
-    // The push path with the same real facts answers the very bytes.
     let t = Service::start(&[])?;
     write_manifest(&t)?;
     for (source, data, facts) in [
@@ -712,7 +681,6 @@ fn home_inputs_produce_the_generations_the_ts_producer_pushes() -> Result<()> {
     }
     let pushed = fed_home(&t, &feed(["1", "1", "1"]), "")?;
     assert_eq!(produced.body, pushed.body);
-    // Unchanged inputs name the same generations (the change keys hold).
     let again = s.call(
         "PUT",
         "/internal/home-inputs",
@@ -720,7 +688,6 @@ fn home_inputs_produce_the_generations_the_ts_producer_pushes() -> Result<()> {
         Some(body.as_bytes()),
     )?;
     assert_eq!(again.json()?, ids);
-    // A sort word outside the proved collation domain declines; the TS producer answers there.
     let mut bad = inputs.clone();
     bad["dashboard"]["accounts"][0]["id"] = json!("claude:é");
     let refused = s.call(
@@ -731,7 +698,6 @@ fn home_inputs_produce_the_generations_the_ts_producer_pushes() -> Result<()> {
     )?;
     assert_eq!(refused.status, 503);
     assert_eq!(refused.header("x-aac-decline"), Some("collation"));
-    // Only the front door's service principal reaches the producer.
     let forbidden = s.call(
         "PUT",
         "/internal/home-inputs",
@@ -753,26 +719,21 @@ fn home_declines_a_missing_stale_or_unproven_generation() -> Result<()> {
         )
     };
     let stale = (503, Some("stale".to_owned()));
-    // A missing feed declines: nothing was pushed to this boot.
     assert_eq!(named(fed_home(&s, &feed(["1", "1", "1"]), "")?), stale);
     push_home(&s, "1")?;
     assert_eq!(fed_home(&s, &feed(["1", "1", "1"]), "")?.status, 200);
-    // A push during a request: the request names generation 1, the service now holds 2.
     assert_eq!(
         push(&s, "home-dashboard-mac-0", "2", FED_DASHBOARD, FED_FACTS)?.json()?["generation"],
         json!("2")
     );
     assert_eq!(named(fed_home(&s, &feed(["1", "1", "1"]), "")?), stale);
-    // Concurrent pushes: generation 1 arriving after 2 is not taken, and the reply says 2 is held.
     assert_eq!(
         push(&s, "home-dashboard-mac-0", "1", FED_DASHBOARD, FED_FACTS)?.json()?["generation"],
         json!("2")
     );
     assert_eq!(fed_home(&s, &feed(["2", "1", "1"]), "")?.status, 200);
-    // Another transport's dashboard is another source: not pushed, so stale.
     let secure = feed(["2", "1", "1"]).replace("\"secure\":false", "\"secure\":true");
     assert_eq!(named(fed_home(&s, &secure, "")?), stale);
-    // A generation that cannot be served exactly declines with its reason (a missing epoch fact).
     push(
         &s,
         "home-dashboard-mac-0",
@@ -784,12 +745,10 @@ fn home_declines_a_missing_stale_or_unproven_generation() -> Result<()> {
         named(fed_home(&s, &feed(["3", "1", "1"]), "")?),
         (503, Some("locale".to_owned()))
     );
-    // A query, a body or an unreadable feed is not the fed read.
     assert_eq!(
         named(fed_home(&s, "{\"platform\":\"mac\"}", "")?),
         (503, Some("shape".to_owned()))
     );
-    // Sessions only: the front door's own principal never reads Home.
     let mut stream = UnixStream::connect(&s.socket)?;
     write!(
         stream,
@@ -809,7 +768,6 @@ fn a_restarted_service_holds_no_feed_until_the_front_door_pushes_again() -> Resu
     write_manifest(&s)?;
     push_home(&s, "1")?;
     assert_eq!(fed_home(&s, &feed(["1", "1", "1"]), "")?.status, 200);
-    // The service dies mid-feed (one source pushed of three); a new boot holds nothing.
     drop(s);
     let s = Service::start(&[])?;
     write_manifest(&s)?;
@@ -827,9 +785,6 @@ fn a_restarted_service_holds_no_feed_until_the_front_door_pushes_again() -> Resu
     Ok(())
 }
 
-// R2: Status from fed generations. Six sources, each a JSON object of some of the composer's input members; the
-// facts source carries the presentation facts of the whole set. The oracle is the envelope read of the same
-// members and facts (the M3 path TS's handler uses today), written as Node writes it.
 const STATUS_NOW: i64 = 1_794_650_400_500;
 const STATUS_REPORTS: &str = r#"{"reports":{"root":"/fixture/share","state":"ok","scannedAt":1794650390000,"complete":true,"threads":[],"tasks":[],"cards":[],"problems":[],"boards":{}}}"#;
 const STATUS_COLLECTED: &str = r#"{"registry":{"data":[{"name":"mail-worker","kind":"codex","machine":"vm","about":"Fixture task","lastSeen":"2026-11-14T11:59:00.000Z","readAt":1794650370000,"problem":null}],"asOf":1794650400000,"error":null},"machines":{"vm":{"data":null,"asOf":1794650370000,"error":{"reason":"Fixture host unavailable.","since":1794650350000}},"mac":{"data":null,"asOf":null,"error":null}},"browsers":{"data":null,"asOf":null,"error":null},"simlock":{"data":null,"asOf":null,"error":null},"usage":null}"#;
@@ -872,7 +827,6 @@ fn status_facts(parts: &[&str], extra: Option<i64>) -> Result<Value> {
         .enumerate()
         .map(|(i, w)| (w, json!(i)))
         .collect();
-    // UTC words: the fixture's times all fall on Nov 14 between 11 AM and noon.
     let mut dates = serde_json::Map::new();
     for t in times {
         let seconds = t.div_euclid(1000) % 86_400;
@@ -987,10 +941,8 @@ fn status_is_answered_from_the_fed_generations_byte_equal_to_the_envelope_read()
         let (want, etag) = status_envelope(&s, now)?;
         assert_eq!(reply.body, want, "now {now}");
         assert_eq!(reply.header("etag"), Some(etag.as_str()), "now {now}");
-        // The clock-only members move with `now`; the rest is its generations'.
         assert!(reply.body.contains("\"ageSeconds\""), "{}", reply.body);
     }
-    // The same second and generations: the ETag is the identity's, whether or not it was kept.
     let a = fed_status(&s, &status_feed(["1"; 6], STATUS_NOW))?;
     let b = fed_status(&s, &status_feed(["1"; 6], STATUS_NOW + 2))?;
     assert_eq!(a.header("etag"), b.header("etag"));
@@ -1007,7 +959,6 @@ fn status_declines_a_missing_stale_or_unproven_generation() -> Result<()> {
         )
     };
     let reason = |word: &str| (503, Some(word.to_owned()));
-    // Nothing pushed to this boot.
     assert_eq!(
         named(fed_status(&s, &status_feed(["1"; 6], STATUS_NOW))?),
         reason("stale")
@@ -1017,7 +968,6 @@ fn status_declines_a_missing_stale_or_unproven_generation() -> Result<()> {
         fed_status(&s, &status_feed(["1"; 6], STATUS_NOW))?.status,
         200
     );
-    // A push during a request: the request names 1, the service now holds 2 of the reports.
     assert_eq!(
         push(&s, "status-reports", "2", STATUS_REPORTS, "{}")?.json()?["generation"],
         json!("2")
@@ -1026,19 +976,16 @@ fn status_declines_a_missing_stale_or_unproven_generation() -> Result<()> {
         named(fed_status(&s, &status_feed(["1"; 6], STATUS_NOW))?),
         reason("stale")
     );
-    // A late push of 1 is not taken; the reply names 2, and the request naming 2 is served.
     assert_eq!(
         push(&s, "status-reports", "1", STATUS_REPORTS, "{}")?.json()?["generation"],
         json!("2")
     );
     let ids = ["2", "1", "1", "1", "1", "1"];
     assert_eq!(fed_status(&s, &status_feed(ids, STATUS_NOW))?.status, 200);
-    // A clock `toISOString` cannot write (before 1970): the request's own date fact cannot be made.
     assert_eq!(
         named(fed_status(&s, &status_feed(ids, -1))?),
         reason("date")
     );
-    // Facts that miss a word the composer ranks: the view cannot be proved (`date`), TS answers.
     let thin = status_facts(&[STATUS_REPORTS], None)?.to_string();
     push(&s, "status-facts", "3", STATUS_CONTEXT, &thin)?;
     let ids = ["2", "1", "1", "1", "1", "3"];
@@ -1046,7 +993,6 @@ fn status_declines_a_missing_stale_or_unproven_generation() -> Result<()> {
         named(fed_status(&s, &status_feed(ids, STATUS_NOW))?),
         reason("date")
     );
-    // A generation that does not round-trip as Node writes it, or holds an Object.prototype name, is held declined.
     for (generation, data) in [
         ("4", r#"{"reports":1.0}"#),
         ("5", r#"{"reports":{"constructor":[]}}"#),
@@ -1065,15 +1011,12 @@ fn status_declines_a_missing_stale_or_unproven_generation() -> Result<()> {
             reason("shape")
         );
     }
-    // Status sources take numeric generations and known names only.
     assert_eq!(
         push(&s, "status-reports", "g6", STATUS_REPORTS, "{}")?.status,
         503
     );
     assert_eq!(push(&s, "status-other", "6", "{}", "{}")?.status, 503);
-    // An unreadable feed header is not the fed read.
     assert_eq!(named(fed_status(&s, "{\"now\":1}")?), reason("shape"));
-    // Sessions only: the front door's own principal never reads Status.
     let mut stream = UnixStream::connect(&s.socket)?;
     write!(
         stream,
@@ -1152,7 +1095,6 @@ fn a_new_status_generation_is_not_served_from_the_previous_view() -> Result<()> 
     );
     assert_ne!(second.body, first.body);
     assert_ne!(second.header("etag"), first.header("etag"));
-    // The same generations again, one millisecond later: the kept view, with this instant filled in.
     let again = fed_status(&s, &status_feed(ids, STATUS_NOW + 1))?;
     assert_eq!(again.status, 200, "{}", again.body);
     assert!(again.body.contains("Other task"), "{}", again.body);
@@ -1162,7 +1104,6 @@ fn a_new_status_generation_is_not_served_from_the_previous_view() -> Result<()> 
         second.header("etag"),
         "the identity does not include generatedAt"
     );
-    // The replaced id is not answered from the cache.
     assert_eq!(
         fed_status(&s, &status_feed(["1"; 6], STATUS_NOW))?.header("x-aac-decline"),
         Some("stale")

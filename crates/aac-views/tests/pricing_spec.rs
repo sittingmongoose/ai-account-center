@@ -235,7 +235,7 @@ fn refresh_flow_matches_on_replayed_fetches() {
             assert_eq!(bytes, step.cache_bytes, "{}: cache bytes", case.name);
             assert_eq!(fetches, step.fetches_so_far, "{}: fetch count", case.name);
         }
-        let _ = write_bytes; // js_json parity for file bytes is asserted through the reads above
+        let _ = write_bytes;
     }
 }
 

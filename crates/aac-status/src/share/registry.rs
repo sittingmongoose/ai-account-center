@@ -1,7 +1,3 @@
-//! The pm-mail registry reader (`PmMailRegistryReader` in status-collectors.ts): one JSON
-//! file per registered thread in the inbox registry folder, read-only, every 30 s. A file
-//! that is JSON but no thread entry is not a problem: pm-mail keeps other files here.
-
 use super::{PERSISTENT_SHARE_ERROR, ShareFs, TransientMisses, compare, js_text, stat_key};
 use crate::computers;
 use crate::secret_policy::find_secret;
@@ -13,7 +9,6 @@ use std::path::PathBuf;
 
 const REGISTRY_FILE_CAP: usize = 64 * 1024;
 
-/// One named part of a source that failed while the rest was read (`ReadProblem`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct RegistryProblem {
     pub item: String,
@@ -27,7 +22,6 @@ impl RegistryProblem {
     }
 }
 
-/// The next problem for an item, keeping `since` while the reason stays the same.
 fn next_problem(before: Option<&RegistryProblem>, item: &str, reason: &str, now: u64) -> RegistryProblem {
     RegistryProblem {
         item: item.to_string(),
@@ -39,7 +33,6 @@ fn next_problem(before: Option<&RegistryProblem>, item: &str, reason: &str, now:
     }
 }
 
-/// JavaScript's `trim` whitespace set (the one `shortText` trims).
 fn trim_js(text: &str) -> &str {
     text.trim_matches(|c: char| {
         matches!(
@@ -50,8 +43,6 @@ fn trim_js(text: &str) -> &str {
     })
 }
 
-/// `shortText`: control characters become spaces, the result is trimmed, a secret refuses
-/// it whole, and a long text is cut with an ellipsis (UTF-16 units, as JavaScript slices).
 fn short_text(value: Option<&Json>, max: usize) -> Option<String> {
     let Some(Json::String(value)) = value else {
         return None;
@@ -80,8 +71,6 @@ fn short_text(value: Option<&Json>, max: usize) -> Option<String> {
     }
 }
 
-/// A registry host name or working folder -> one of the registered machines, or null
-/// (`registryMachine`): the packaged table first, then the fixed heuristics.
 pub fn registry_machine(host: Option<&Json>, cwd: Option<&Json>) -> Option<&'static str> {
     let h = host.and_then(Json::as_str).unwrap_or_default().to_lowercase();
     if let Some(known) = named_computer(&h) {
@@ -120,8 +109,6 @@ pub fn registry_machine(host: Option<&Json>, cwd: Option<&Json>) -> Option<&'sta
     None
 }
 
-/// `namedComputer`: an exact id, alias or name first; then the first non-legacy host whose
-/// name the given string contains (the legacy hosts after, in shipped order).
 fn named_computer(lower: &str) -> Option<&'static Json> {
     let registry = computers::registry().as_object()?;
     for (id, row) in registry {
@@ -155,7 +142,6 @@ fn named_computer(lower: &str) -> Option<&'static Json> {
     None
 }
 
-/// `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`
 fn thread_name(value: &str) -> bool {
     let mut chars = value.chars();
     match chars.next() {
@@ -165,7 +151,6 @@ fn thread_name(value: &str) -> bool {
     value.chars().count() <= 64 && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
-/// One registry file -> a thread row, or null when it is not one (`parseRegistryEntry`).
 pub fn parse_registry_entry(raw: &Json) -> Option<Json> {
     let rec = raw.as_object()?;
     let name = rec.get("name").and_then(Json::as_str)?;
@@ -187,8 +172,6 @@ pub fn parse_registry_entry(raw: &Json) -> Option<Json> {
     }))
 }
 
-/// One scan's answer: the thread rows (each with its read time and problem), every named
-/// problem, and whether anything changed.
 pub struct RegistryScan {
     pub threads: Vec<Json>,
     pub problems: Vec<RegistryProblem>,
@@ -227,7 +210,6 @@ impl PmMailRegistryReader {
                 *changed = true;
             }
             entry.problem = Some(problem);
-            // Read again next scan, whatever the file's stat says then.
             entry.key = String::new();
             return;
         }
@@ -239,7 +221,6 @@ impl PmMailRegistryReader {
             .insert(name.to_string(), next_problem(before.as_ref(), name, reason, since));
     }
 
-    /// Resolves the thread rows, or a fixed-word error when the folder cannot be listed.
     pub fn scan(&mut self, fs: &dyn ShareFs, now: u64) -> Result<RegistryScan, &'static str> {
         let changed = self.scan_changes(fs, now)?;
         Ok(self.snapshot(changed))
@@ -268,7 +249,6 @@ impl PmMailRegistryReader {
                 Err(error) => {
                     seen.insert(name.clone());
                     if error.kind() == std::io::ErrorKind::NotFound {
-                        // Gone between the listing and the stat: pm-mail's rename-over.
                         if let Some(since) = self.misses.miss(&name, now) {
                             self.fail(&name, PERSISTENT_SHARE_ERROR, since, &mut changed);
                         }
@@ -298,8 +278,6 @@ impl PmMailRegistryReader {
             }
             let bytes = match fs.read(&file, REGISTRY_FILE_CAP) {
                 Ok(bytes) => bytes,
-                // The reader parses what readRegularFile hands back (cap + 1 bytes); a file
-                // grown past that is truncated text, which is not valid JSON.
                 Err(super::ReadError::OverCap) => {
                     self.fail(&name, "is not valid JSON", now, &mut changed);
                     continue;
@@ -309,7 +287,6 @@ impl PmMailRegistryReader {
                     continue;
                 }
             };
-            // The registry reader decodes UTF-8 lossily, as `bytes.toString('utf8')` does.
             let text = String::from_utf8_lossy(&bytes);
             let raw: Json = match serde_json::from_str(&text) {
                 Ok(raw) => raw,
@@ -318,8 +295,6 @@ impl PmMailRegistryReader {
                     continue;
                 }
             };
-            // A file that is JSON but no thread entry is not a problem: pm-mail keeps other
-            // files here.
             let thread = parse_registry_entry(&raw);
             let before = self.files.get(&name);
             if before.is_none()

@@ -12,46 +12,25 @@ using System.Windows.Threading;
 
 namespace CCSBar;
 
-/// <summary>
-/// The sign-in screen's flows (CONTRACT-auth-devices sections 5 to 10, the trays concept's sign-in states): the address
-/// check, pairing with the password, first-run setup with the code, the trusted-local-network refusals, the upgrade of
-/// a stored version 1 password (Securing), a remote sign-out, Re-pair and Disconnect. Nothing is saved until pair
-/// answered 201 and the new key worked once; a working connection is never replaced by one that has not.
-/// </summary>
 public partial class MainWindow
 {
     private SignInView? signInView;
-    /// <summary>Bumped by every new flow; a flow's continuations stop when it moved on.</summary>
     private int siRun;
     private CancellationTokenSource? siCancel;
     private Task siTask = Task.CompletedTask;
-    /// <summary>Sign in the old way, with the password (version 1): the dashboard predates pairing, or pairing is turned
-    /// off and the owner chose the password option.</summary>
     private bool siLegacy;
-    /// <summary>The dashboard's last /api/auth/check said it can pair trays (its words after a password sign-in).</summary>
     private bool siSupportsPairing;
-    /// <summary>
-    /// From the moment a pair request is sent until its key is saved, adopted or refused. The dashboard replaces this
-    /// install's record as soon as it answers 201, which revokes a Re-pair's current key before the new key is ever
-    /// used, so nothing may walk away from the answer: Cancel and Escape rest, and Settings' Re-pair and Disconnect wait.
-    /// </summary>
     private bool pairHeld;
     internal bool PairHeld => pairHeld;
     private DateTimeOffset lastRotateAttempt = DateTimeOffset.MinValue, lastDeviceRead = DateTimeOffset.MinValue;
-    /// <summary>The time of the last good sample, for the signed-out note.</summary>
     private DateTimeOffset? lastGoodSample;
 
     internal SignInView SignIn => signInView ??= CreateSignIn();
-    /// <summary>The running sign-in flow (the checks and the E2E driver await it).</summary>
     internal Task SignInFlowTask => siTask;
     internal bool SignInVisible => signInVisible;
-    /// <summary>How long the address check waits for an answer.</summary>
     internal TimeSpan AddressTimeout { get; set; } = TimeSpan.FromSeconds(10);
-    /// <summary>The pause on the success state before the hand-off (shortened by the checks).</summary>
     internal TimeSpan SuccessPause { get; set; } = TimeSpan.FromSeconds(1);
-    /// <summary>The pace of the visible step ticks (shortened by the checks).</summary>
     internal TimeSpan StepPace { get; set; } = TimeSpan.FromMilliseconds(220);
-    /// <summary>The pauses before a new key's devices/me is asked again after a network error (shortened by the checks).</summary>
     internal TimeSpan[] KeyProofBackoff { get; set; } = { TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3) };
 
     private static string AppVersion => Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.0.0";
@@ -75,7 +54,6 @@ public partial class MainWindow
         return view;
     }
 
-    /// <summary>What the header, the footer note and the tray tooltip say while the sign-in screen shows.</summary>
     internal string? SignInStatus
     {
         get
@@ -101,14 +79,10 @@ public partial class MainWindow
         _ => "Usage appears after this tray is paired",
     };
 
-    /// <summary>What a launch shows for the stored file: a signed-out version 2 file opens on its sign-out screen
-    /// (Disconnect on the first run with the address filled in), and no file opens on the first run.</summary>
     internal void ShowSignInForStoredConnection() => ShowSignIn(connection is { IsSignedOut: true } stub ? StateFor(stub) : SignInState.FirstRun);
 
-    /// <summary>Settings › Change, or the first run. Kept for the older call sites.</summary>
     public void ShowSignIn(bool firstRun) => ShowSignIn(firstRun || connection is null ? SignInState.FirstRun : SignInState.Password, repair: client is not null);
 
-    /// <summary>Shows the sign-in screen in place of the account list, in a state, with the dashboard's entrance.</summary>
     public void ShowSignIn(SignInState state, bool repair = false, bool entrance = true)
     {
         CancelConnectionCheck();
@@ -181,7 +155,6 @@ public partial class MainWindow
 
     private bool Alive(int run) => run == siRun && signInVisible;
 
-    /// <summary>Enter or the primary: what it does depends on the state, as in the concept's siSubmit.</summary>
     private void SiSubmit()
     {
         var view = SignIn;
@@ -196,8 +169,6 @@ public partial class MainWindow
         }
     }
 
-    /// <summary>Cancel (Re-pair, Pair or Change from Settings) and "Keep current connection": the current connection keeps
-    /// working. Never once the pair request is out: its answer may already have replaced the current key.</summary>
     private void SiAlt()
     {
         if (pairHeld || !SignIn.Model.HasCurrent || client is null) return;
@@ -208,7 +179,6 @@ public partial class MainWindow
         _ = Refresh(true);
     }
 
-    /// <summary>Holds (or releases) a pair request's answer: see <see cref="pairHeld"/>.</summary>
     private void HoldPair(bool held)
     {
         pairHeld = held;
@@ -216,7 +186,6 @@ public partial class MainWindow
         RenderFooter(); UpdateStatus(); SampleChanged?.Invoke();
     }
 
-    /// <summary>Applies a state with a message that is not the state's own (a refusal with no screen of its own).</summary>
     private void SiNote(SignInState state, string bold, string? sub, string? field = null, bool info = false)
     {
         var view = SignIn;
@@ -226,10 +195,7 @@ public partial class MainWindow
         if (field is not null) view.Shake();
     }
 
-    // ------------------------------------------------------------------ 1 · the address
 
-    /// <summary>Continue: the address gets http:// when it has no scheme; the tray's own check refuses a public
-    /// address before anything is sent; then GET /api/auth/check (10 s) decides the next state. Nothing is saved.</summary>
     private async Task SiContinue(int run, CancellationToken cancel)
     {
         var view = SignIn;
@@ -246,7 +212,6 @@ public partial class MainWindow
         view.SetBusy(true);
         if (uri.Scheme == "http")
         {
-            // Plain HTTP carries the password: only to an address on the local network, checked before asking anything.
             var local = await LocalNetwork.ResolvesLocally(uri.Host, TimeSpan.FromSeconds(5));
             if (!Alive(run)) return;
             if (local is null) { view.Model.TimedOut = false; view.Apply(SignInState.Unreachable); return; }
@@ -255,7 +220,6 @@ public partial class MainWindow
         await SiAsk(run, new Uri(origin + "/"), cancel);
     }
 
-    /// <summary>GET /api/auth/check at an address and the state it leads to.</summary>
     private async Task SiAsk(int run, Uri origin, CancellationToken cancel)
     {
         var view = SignIn;
@@ -278,7 +242,6 @@ public partial class MainWindow
         Decide(check);
     }
 
-    /// <summary>The state an answer from /api/auth/check leads to (CLIENT API SHEET 4.1, the corrected tray copy).</summary>
     private void Decide(AuthCheck check)
     {
         var view = SignIn;
@@ -286,7 +249,6 @@ public partial class MainWindow
         siSupportsPairing = check.SupportsPairing;
         view.Model.SetupCodeRequired = check.SetupCodeRequired != false;
         view.Model.Legacy = siLegacy;
-        // Pairing turned off: a tray without a device key may sign in with its password instead (never a paired one).
         view.Model.PasswordFallback = !view.Model.Repair && client is not { Paired: true };
         SignInState next;
         if (check.AccessMode == "open")
@@ -307,7 +269,6 @@ public partial class MainWindow
         view.FocusFor(next);
     }
 
-    /// <summary>State 5's Try again: asks the dashboard once more.</summary>
     private async Task SiRecheck(int run, CancellationToken cancel)
     {
         var view = SignIn;
@@ -315,7 +276,6 @@ public partial class MainWindow
         await SiAsk(run, new Uri(view.Model.Verified + "/"), cancel);
     }
 
-    // ------------------------------------------------------------------ pairing with the password
 
     private async Task SiPair(int run, CancellationToken cancel)
     {
@@ -333,7 +293,6 @@ public partial class MainWindow
         try
         {
             AuthAnswer answer;
-            // Not cancellable: the dashboard acts on the request the moment it arrives.
             try { answer = await api.Pair(username, password, Environment.MachineName, lastInstallId = InstallIdFor(), AppVersion, CancellationToken.None); }
             catch (DashboardReachException failure)
             {
@@ -345,12 +304,6 @@ public partial class MainWindow
         finally { HoldPair(false); }
     }
 
-    /// <summary>
-    /// The pair request got no answer. With no connection made, it never arrived. Timed out or cut off, the dashboard may
-    /// have acted on it, and for a Re-pair that would have replaced the current key: the current key is asked once.
-    /// Still working, the screen says the connection is unchanged; refused, this tray is signed out (its new key never
-    /// arrived) and says so; no answer either, the screen says it can't tell.
-    /// </summary>
     private async Task SiPairLost(int run, DashboardReachException failure, DashboardClient? current)
     {
         var survived = !failure.NeverSent && current is not null ? await StillWorks(current) : true;
@@ -368,8 +321,6 @@ public partial class MainWindow
         view.Apply(SignInState.Unreachable);
     }
 
-    /// <summary>Whether a key this tray already holds still works: true, false (a 401 device code), or null (no answer
-    /// within the address check's time limit).</summary>
     private async Task<bool?> StillWorks(DashboardClient current)
     {
         if (!current.Paired) return true;
@@ -384,17 +335,11 @@ public partial class MainWindow
         catch { return null; }
     }
 
-    /// <summary>The installId this tray pairs with: the one it already holds (so pairing again replaces that record and
-    /// revokes its old key), else the one this session already sent (a retry replaces an attempt whose key was never
-    /// saved, instead of leaving it behind), else a new random one.</summary>
     private string InstallIdFor() =>
         connection?.InstallId is { Length: 36 } kept && Guid.TryParse(kept, out _) ? kept
         : lastInstallId is { Length: 36 } sent && Guid.TryParse(sent, out _) ? sent
         : Guid.NewGuid().ToString("D");
 
-    /// <summary>What pair's answer leads to. A 201 is always finished (verified, saved and adopted), even when the screen
-    /// moved on meanwhile: the dashboard has already replaced this install's record. Any other answer is shown only
-    /// while its flow is still the one on screen.</summary>
     private async Task SiPairAnswer(int run, Uri origin, string username, string password, AuthAnswer answer, SignInFlow flow, CancellationToken cancel)
     {
         var view = SignIn;
@@ -417,12 +362,10 @@ public partial class MainWindow
                 RateLimit(answer.RetryAfter ?? TimeSpan.FromMinutes(15));
                 return;
             case 403 when answer.Code == "secure_transport_required":
-                // The dashboard does not trust this connection: read why (switch off, or not a local peer).
                 view.SetBusy(true);
                 await SiAsk(run, origin, cancel);
                 return;
             case 404 or 405:
-                // A dashboard that predates pairing: keep working the old way (contract section 8).
                 siLegacy = true; siSupportsPairing = false; view.Model.Legacy = true;
                 await SiLegacy(run, origin, username, password);
                 return;
@@ -453,16 +396,6 @@ public partial class MainWindow
         view.Apply(SignInState.RateLimited);
     }
 
-    /// <summary>
-    /// After pair 201: the steps tick through while the tray proves the new key works (GET /api/auth/devices/me, asked
-    /// again after a network error), then saves it with DPAPI (version 2, no password), forgets the password and swaps
-    /// in the paired client. Success, then the hand-off into the account list.
-    /// The dashboard answered 201, so it has already replaced this install's record, and a Re-pair's current key stopped
-    /// working with that answer. From here the new key is therefore proved, saved and adopted to the end whatever the
-    /// screen does meanwhile; only the visible steps follow the screen. When the new key gets no answer, a Re-pair asks
-    /// whether the current key survived: if it did (another dashboard answered the pair), nothing is saved; if it did not,
-    /// the new key is the only one that can work, so it is saved and used, and the next refresh proves it.
-    /// </summary>
     private async Task SiFinish(int run, Uri origin, string username, PairedDevice device, SignInFlow flow)
     {
         var view = SignIn;
@@ -479,7 +412,6 @@ public partial class MainWindow
         var candidate = new ConnectionSettings
         {
             Version = 2, BaseURL = origin.GetLeftPart(UriPartial.Authority), Username = username, DeviceId = device.DeviceId, DeviceToken = device.Token,
-            // The installId that was sent with this pairing, so pairing again replaces this record.
             InstallId = lastInstallId ?? InstallIdFor(), PairedAt = device.PairedAt ?? DateTimeOffset.UtcNow.ToString("O"), RotateAfter = device.RotateAfter,
         };
         var verified = new DashboardClient(candidate);
@@ -489,7 +421,6 @@ public partial class MainWindow
         else
         {
             var refused = failure is DeviceSignedOutException;
-            // Only a Re-pair has a key to lose; another dashboard answering the pair leaves it working.
             var survived = current is null ? true : await StillWorks(current);
             var replaced = survived == false || survived is null && ConnectionSettings.SameOrigin(candidate.BaseURL, current!.BaseURL.ToString());
             if (!replaced)
@@ -502,7 +433,6 @@ public partial class MainWindow
             }
             if (refused)
             {
-                // The new key was refused and the current one is gone: this tray is signed out, and says why.
                 verified.Dispose();
                 SignedOutRemotely(new DeviceSignedOutException("device_revoked"));
                 SiNote(SignIn.Model.State, "The new device key did not work.", "The dashboard had already replaced the current one. Pair again.");
@@ -520,7 +450,6 @@ public partial class MainWindow
                 if (Shown()) SiNote(SignInState.Password, "Windows could not save the device key.", "Nothing was changed. Try again.");
                 return;
             }
-            // The current key is already gone: the new one is used for this session.
             saved = false;
         }
         try { SecureStore.DeleteRollback(ConnectionStorePath); } catch { }
@@ -530,8 +459,6 @@ public partial class MainWindow
         AdoptClient(candidate, verified);
         var done = flow == SignInFlow.Secure ? "Secured · this tray now signs in with a device key" : "Paired · signed in with a device key";
         if (saved && !unproved && Shown()) { await SiSucceed(run, done); return; }
-        // Not proved yet, not saved, or the screen moved on: no success screen; the list shows what a refresh finds (a
-        // 401 there signs the tray out, with the signed-out screen).
         if (Shown()) CloseSignIn();
         await Refresh(true);
         if (!ReferenceEquals(client, verified)) return;
@@ -540,8 +467,6 @@ public partial class MainWindow
             : "Paired. The dashboard isn't answering yet, so the new key is checked at the next refresh.");
     }
 
-    /// <summary>GET /api/auth/devices/me with a new key, asked again after a network error (<see cref="KeyProofBackoff"/>):
-    /// the device record, or the failure (a 401 device code refused the key).</summary>
     private async Task<(DeviceRecord? Record, Exception? Failure)> ProveKey(DashboardClient keyed)
     {
         for (int attempt = 0; ; attempt++)
@@ -558,7 +483,6 @@ public partial class MainWindow
 
     private string? lastInstallId;
 
-    /// <summary>The verified connection replaces the running one; a sample or an Open from the old one is dropped.</summary>
     private void AdoptClient(ConnectionSettings candidate, DashboardClient verified)
     {
         var previous = client;
@@ -570,8 +494,6 @@ public partial class MainWindow
         if (!ReferenceEquals(previous, verified)) previous?.Dispose();
     }
 
-    /// <summary>Success: the button turns calm with its check and the bar fills; the list loads underneath, then the
-    /// screen fades away and the list staggers in with every meter sweeping from 0.</summary>
     private async Task SiSucceed(int run, string flash)
     {
         var view = SignIn;
@@ -583,8 +505,6 @@ public partial class MainWindow
         Handoff(flash);
     }
 
-    /// <summary>The hand-off (the header never moves): the sign-in screen fades and lifts away in 340 ms, then the
-    /// list loads in with the first-open stagger while every meter sweeps from 0, ease-out and never past its reading.</summary>
     private void Handoff(string flash)
     {
         signInVisible = false;
@@ -616,7 +536,6 @@ public partial class MainWindow
         RenderFooter(); SampleChanged?.Invoke();
     }
 
-    // ------------------------------------------------------------------ 2 · first-run setup with the code
 
     private async Task SiSetup(int run, CancellationToken cancel)
     {
@@ -670,7 +589,6 @@ public partial class MainWindow
         }
     }
 
-    /// <summary>The concept's setup validation, before anything is sent.</summary>
     internal static (string Field, string Text)? SetupProblem(string username, string password, string confirm, string code, bool codeRequired = true)
     {
         if (!System.Text.RegularExpressions.Regex.IsMatch(username, "^[A-Za-z][A-Za-z0-9_-]{2,63}$")) return ("user", "Start the username with a letter; use 3 or more letters, numbers, - or _.");
@@ -683,10 +601,7 @@ public partial class MainWindow
         return null;
     }
 
-    // ------------------------------------------------------------------ a dashboard that predates pairing
 
-    /// <summary>The old way, kept for a dashboard without pairing: verify the password sign-in, then save it (version
-    /// 1), exactly as Change did before pairing (<see cref="SubmitConnection"/>).</summary>
     private async Task SiLegacy(int run, Uri origin, string username, string password)
     {
         var view = SignIn;
@@ -704,16 +619,7 @@ public partial class MainWindow
         FlashStatus(siSupportsPairing ? "Signed in with your password. Turn on Trust this local network to pair this tray." : "Signed in with your password. This dashboard can't pair trays yet.");
     }
 
-    // ------------------------------------------------------------------ 9 · securing: upgrade a stored version 1 password
 
-    /// <summary>
-    /// On launch with a version 1 connection (a stored password, no key), at most once per launch and every 24 hours:
-    /// when the dashboard can pair this computer, copy the file to the rollback, pair with the stored credentials, write
-    /// version 2 without the password, then prove the key with GET /api/auth/devices/me. On 200 the rollback and the
-    /// password are deleted; on a 401 device code version 1 comes back from the rollback and the cookie sign-in stays; on
-    /// a network error both are kept and the check runs again on the next poll (the rollback lives at most 24 hours).
-    /// A dashboard without pairing, or one that does not trust this connection, leaves version 1 working as it is.
-    /// </summary>
     internal async Task MigrateIfDue(bool force = false)
     {
         if (connection is not { HasPassword: true, IsPaired: false } legacy || client is null) return;
@@ -725,11 +631,10 @@ public partial class MainWindow
         using (var api = new AuthApi(origin, AddressTimeout))
         {
             try { check = await api.Check(); }
-            catch (DashboardReachException) { return; } // offline now: try again at the next launch
+            catch (DashboardReachException) { return; }
         }
         if (!check.SupportsPairing || !check.CanPair || check.AccessMode != "login")
         {
-            // No pairing on this dashboard, or it does not trust this connection yet: keep version 1 for now.
             preferences.LastPairAttempt = now.ToString("O"); preferences.Save();
             return;
         }
@@ -740,19 +645,15 @@ public partial class MainWindow
         finally { HoldPair(false); }
     }
 
-    /// <summary>Migration steps 1 to 4 (<see cref="MigrateIfDue"/>), from the rollback copy to the first request with the
-    /// new key; held like any pair request, so nothing walks away from its answer.</summary>
     private async Task Secure(ConnectionSettings legacy, Uri origin, DateTimeOffset now)
     {
         var view = SignIn;
         view.Model.Flow = SignInFlow.Secure;
         var run = siRun;
         var path = ConnectionStorePath;
-        // 1. The rollback copy (same bytes, same DPAPI scope and entropy).
         try { SecureStore.KeepRollback(path); }
         catch { CloseSignIn(); return; }
         view.SetStep(1);
-        // 2. Pair with the stored credentials.
         AuthAnswer answer;
         using (var api = new AuthApi(origin, TimeSpan.FromSeconds(20)))
         {
@@ -771,7 +672,6 @@ public partial class MainWindow
             if (run != siRun) return;
             if (answer.Status == HttpStatusCode.Unauthorized && answer.Code == "invalid_credentials")
             {
-                // The stored password no longer works: no retry; the pairing screen with the username filled in.
                 ShowSignIn(SignInState.Password);
                 SiNote(SignInState.Password, "The saved password no longer works.", "Sign in to pair this tray.");
                 return;
@@ -779,7 +679,6 @@ public partial class MainWindow
             CloseSignIn();
             return;
         }
-        // 3. Version 2 replaces version 1: the key, no password.
         var paired = new ConnectionSettings
         {
             Version = 2, BaseURL = origin.GetLeftPart(UriPartial.Authority), Username = legacy.Username, DeviceId = device.DeviceId, DeviceToken = device.Token,
@@ -788,7 +687,6 @@ public partial class MainWindow
         try { SecureStore.Save(paired, path); }
         catch { SecureStore.DeleteRollback(path); if (run == siRun) CloseSignIn(); return; }
         view.SetStep(2);
-        // 4. One request with the new key.
         var keyed = new DashboardClient(paired);
         try
         {
@@ -809,14 +707,11 @@ public partial class MainWindow
         }
         catch (Exception)
         {
-            // A network error: keep both files; the paired client checks again on the next poll.
             AdoptClient(paired, keyed);
             if (run == siRun) CloseSignIn();
         }
     }
 
-    /// <summary>A pending migration (a rollback file next to a version 2 store): on the next good poll the key is
-    /// checked once more. 200 deletes the rollback; a rollback older than 24 hours is deleted anyway.</summary>
     private async Task SettleRollback()
     {
         var path = ConnectionStorePath;
@@ -825,20 +720,13 @@ public partial class MainWindow
         var generation = connectionGeneration;
         try { await paired.DeviceMe(); if (ReferenceEquals(client, paired) && generation == connectionGeneration) SecureStore.DeleteRollback(path); }
         catch (DeviceSignedOutException) when (ReferenceEquals(client, paired) && generation == connectionGeneration) { throw; }
-        catch { /* still offline (keep both and check again on the next poll), or the connection was replaced */ }
+        catch {  }
     }
 
-    // ------------------------------------------------------------------ 7 · rotation
 
-    /// <summary>After a good poll: refresh rotateAfter from devices/me every 6 hours, and rotate once it has passed
-    /// (at most once an hour). The new key is written atomically before its first use; a deferred rotation (this
-    /// connection is not trusted right now) keeps the current key and tries again later.</summary>
     internal async Task MaintainDeviceKey(bool force = false)
     {
         if (client is not { Paired: true } paired || connection is not { IsPaired: true } current) return;
-        // A Re-pair, a Disconnect or a sign-out that lands while a request below is out replaces the connection: the
-        // file it left is never overwritten with this older device's key, and whatever then happens to that device's
-        // request (a 401, or the request cut off when its client is disposed) is not news.
         var generation = connectionGeneration;
         bool Current() => ReferenceEquals(client, paired) && generation == connectionGeneration;
         try { await MaintainKey(paired, current, Current, force); }
@@ -869,19 +757,12 @@ public partial class MainWindow
             Version = 2, BaseURL = current.BaseURL, Username = current.Username, DeviceId = current.DeviceId, DeviceToken = rotated.Token,
             InstallId = current.InstallId, PairedAt = current.PairedAt, RotateAfter = rotated.RotateAfter, Extra = current.Extra,
         };
-        // Saved before the first use: a crash here leaves the old key, which stays valid until the new one is used.
         SecureStore.Save(next, ConnectionStorePath);
         paired.UseToken(rotated.Token);
         connection = next;
     }
 
-    // ------------------------------------------------------------------ 10 · signed out remotely
 
-    /// <summary>
-    /// A 401 device code (section 9): the key is deleted (the address and username stay), polling stops and the
-    /// signed-out screen shows why. Never retried. During a migration whose key has not worked yet, version 1 comes
-    /// back from the rollback instead.
-    /// </summary>
     private void SignedOutRemotely(DeviceSignedOutException signedOut)
     {
         var path = ConnectionStorePath;
@@ -932,7 +813,6 @@ public partial class MainWindow
         _ => SignInState.SignedOut,
     };
 
-    /// <summary>Every failure path passes here first: a sign-out is handled, and true is returned.</summary>
     private bool HandledSignOut(Exception error)
     {
         if (error is not DeviceSignedOutException { IsDeviceCode: true } signedOut) return false;
@@ -940,12 +820,7 @@ public partial class MainWindow
         return true;
     }
 
-    // ------------------------------------------------------------------ renders and checks: a state shown directly
 
-    /// <summary>Render checks only: shows a state directly with example values (the concept's siPreset). Example
-    /// addresses use the documentation-safe 192.168.1.x and example.net names. A variant shows a state's other forms:
-    /// "upgrade" (a version 1 tray pairing from Settings), "legacy" (the password sign-in), "fallback" (pairing off,
-    /// with the password option) and "uncertain" (a Re-pair whose pair request got no answer).</summary>
     internal void PresetSignInForCheck(SignInState state, bool repair = false, string? variant = null)
     {
         const string lan = "http://192.168.1.20:3000";
@@ -978,12 +853,7 @@ public partial class MainWindow
         RenderFooter(); UpdateStatus();
     }
 
-    // ------------------------------------------------------------------ Disconnect
 
-    /// <summary>Settings › Disconnect: DELETE /api/auth/devices/me, then the key is deleted here and the first-run
-    /// screen shows "Disconnected at ..." with the last address filled in. A dashboard that cannot be reached, or does
-    /// not confirm, still loses the key here (a dashboard that moved would otherwise strand this tray on an address it
-    /// can never revoke); the screen then says the dashboard could not be told. Returns the message to show, or null.</summary>
     internal async Task<string?> DisconnectTray()
     {
         if (client is not { Paired: true } paired || connection is not { } current) return "This tray is not paired.";

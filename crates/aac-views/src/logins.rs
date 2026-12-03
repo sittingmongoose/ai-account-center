@@ -277,8 +277,6 @@ fn renewal_row(
     let ends = instant(row.get("signInEndsAt"));
     let last = instant(row.get("lastRenewAt"));
     let settings_unsafe = unsafe_set.contains(&(host.clone(), profile.clone()));
-    // Central Logins step 3: this profile runs on a delivered static token, so its retired sign-in
-    // file is no sign-out. Nothing renews it and nothing is asked of the owner.
     if !settings_unsafe && let Some(token) = tokens.get(&(host.clone(), profile.clone())) {
         return Some(static_row(&host, &profile, token, now));
     }
@@ -709,7 +707,6 @@ pub fn compose(
         {
             continue;
         }
-        // Claude accounts the renewal report covers are listed per computer from it already.
         if login.provider == "claude" && claude_emails.contains(&login.account) {
             continue;
         }
@@ -757,7 +754,7 @@ mod tests {
     use serde_json::json;
     use tool_inventory::{Location, Read, ToolInventory, ToolLogin, ToolProvider};
 
-    const NOW: i64 = 1_795_000_000_000; // 2026-11-18
+    const NOW: i64 = 1_795_000_000_000;
 
     fn iso(ms: i64) -> String {
         aac_num::ecma::to_iso_string(ms).expect("test value")
@@ -1092,7 +1089,6 @@ mod tests {
         assert_eq!(mac.health_text, "Static token");
         assert_eq!(mac.ends_at.as_deref(), Some("2027-11-29T00:00:00.000Z"));
         assert_eq!(mac.ends_text, "in 375 days");
-        // The renewal host keeps its own reading.
         let ubuntu = view
             .rows
             .iter()

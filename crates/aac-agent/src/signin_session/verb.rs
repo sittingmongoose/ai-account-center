@@ -462,7 +462,6 @@ fn cancel(journal: &Journal, job_id: &str) -> Result<Value, Failure> {
 #[cfg(unix)]
 fn kill_and_verify(journal: &Journal, entry: &Entry) {
     use crate::signin_session::process::{group_alive, process_alive, signal_group};
-    // The owner journals the child pids on its first flush; wait briefly for them.
     let mut current = entry.clone();
     let wait_until = std::time::Instant::now() + std::time::Duration::from_millis(1_000);
     while current.relay_pid.is_none() && std::time::Instant::now() < wait_until {
@@ -474,14 +473,12 @@ fn kill_and_verify(journal: &Journal, entry: &Entry) {
     let Some(relay) = current.relay_pid else {
         return;
     };
-    // Discover the CLI's pid before the relay dies (Linux lists its children).
     let mut cli_pid = current.cli_pid;
     if cli_pid.is_none() {
         cli_pid = linux_children(relay).into_iter().next();
     }
     if group_alive(relay) {
         signal_group(relay, nix::sys::signal::Signal::SIGTERM);
-        // The relay SIGKILLs the CLI one second after its SIGTERM; wait past that.
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1_500);
         while group_alive(relay) && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(50));
@@ -502,7 +499,6 @@ fn kill_and_verify(journal: &Journal, entry: &Entry) {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
         }
-        // Record the verified pid so a later get can name the removed child.
         let mut updated = current.clone();
         updated.cli_pid = Some(pid);
         let _ = journal.record(&updated);
@@ -543,7 +539,6 @@ pub async fn run_session(
     journal.recover(now);
     journal.prune(now);
 
-    // The runner's limits: one running job per provider, three in all.
     let running = journal.running(now);
     if let Some(same) = running
         .iter()
@@ -561,7 +556,6 @@ pub async fn run_session(
         ));
     }
 
-    // The CLI session is the only process tree this verb owns; reap orphaned grandchildren.
     #[cfg(target_os = "linux")]
     let _ = nix::sys::prctl::set_child_subreaper(true);
 
@@ -641,14 +635,11 @@ pub async fn run_session(
                     }
                     Some(Control::Cancel { cancel: false }) => {}
                     None => {
-                        // The front door's stdin closed: shutdown, nothing resumes.
                         handle.request_stop(State::Failed, Some(ErrorCode::ServerRestarted));
                     }
                 }
             }
             _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {
-                // The spawner runs on the session task: pick up the child pids here and
-                // journal them, so a second call or recovery can name and kill the CLI.
                 let mut changed = false;
                 if entry.relay_pid.is_none()
                     && let Ok(slot) = pid_slot.lock()
@@ -658,8 +649,6 @@ pub async fn run_session(
                     changed = true;
                 }
                 if entry.cli_pid.is_none() && entry.relay_pid.is_some() {
-                    // A plain-pipe child is the CLI itself; the PTY relay's child is the
-                    // CLI, listed by the kernel (Linux; elsewhere the group kill covers it).
                     let cli = if pty {
                         entry.relay_pid.and_then(|relay| linux_children(relay).into_iter().next())
                     } else {
@@ -706,7 +695,6 @@ pub async fn run_session(
             }
         }
     }
-    // The session task owns the CLI handle; dropping the control side ends any leftover work.
     drop(handle);
     match terminal {
         Some(value) => Ok((value, stopped)),
@@ -842,7 +830,6 @@ pub async fn interactive(
                         }
                     },
                     Ok(None) => {
-                        // EOF: closing the control side is the shutdown signal.
                         eof = true;
                         control_tx = None;
                     }
@@ -860,8 +847,6 @@ pub async fn interactive(
         }
     }
 
-    // Completion can win select while earlier progress is still queued; drain it in order
-    // before the terminal frame, the way the service's own agent transport does.
     while let Ok(job) = progress_rx.try_recv() {
         let event = Event::Progress {
             protocol: PROTOCOL_VERSION,
@@ -872,8 +857,6 @@ pub async fn interactive(
     }
 
     if deadline_hit {
-        // The transport budget passed: stop the session, journal the stop, report timeout.
-        // The adapter sizes the deadline past the job's own timeout, so this is the backstop.
         drop(control_tx);
         let _ = tokio::time::timeout(std::time::Duration::from_secs(5), &mut session).await;
         let event = Event::Failure {
@@ -888,8 +871,6 @@ pub async fn interactive(
     match outcome {
         Ok((value, stopped)) => {
             if stopped {
-                // The final job was the last progress event; the terminal frame is the
-                // cancelled failure the transport acknowledges.
                 let event = Event::Failure {
                     protocol: PROTOCOL_VERSION,
                     id: request.id.clone(),

@@ -134,8 +134,6 @@ pub(super) async fn verify(
     )
     .await
     .map_err(|_| refused())?;
-    // codesign writes its metadata to stderr; this fixed verification reads it
-    // locally and never exposes the text through any result.
     let metadata = cx
         .run(
             &CommandSpec::new([
@@ -261,7 +259,6 @@ async fn claude_release_url(
         let Some(target) = entry.get("updateTo").and_then(Value::as_object) else {
             continue;
         };
-        // Python `str(target.get("version") or "")`.
         let named = match target.get("version") {
             Some(Value::String(text)) => text.clone(),
             Some(Value::Number(number)) if number.as_f64() != Some(0.0) => number.to_string(),
@@ -373,7 +370,6 @@ fn writable(path: &Path) -> bool {
         let Ok(name) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
             return false;
         };
-        // SAFETY: a valid NUL-terminated path; access() only reads it.
         unsafe { libc::access(name.as_ptr(), libc::W_OK) == 0 }
     }
     #[cfg(not(unix))]
@@ -540,8 +536,6 @@ async fn flow(
     swap.backup = Some(backup.clone());
     copy_tree(candidate, &stage).map_err(|_| UpdateFailure::failed())?;
     verify(cx, &stage, install.app_id).await?;
-    // The app may have been opened while the package downloaded: look again right
-    // before the swap and never replace it under a user.
     if desktop_running(cx, install).await? {
         return Ok(quit_first(install));
     }

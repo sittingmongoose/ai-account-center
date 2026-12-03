@@ -2,13 +2,10 @@ import SwiftUI
 import AppKit
 import CCSBarCore
 
-/// Shared per-open context: the values meters start from and the stagger of the open.
 struct OpenContext {
   var from: [String: Double] = [:]
   var firstOpen = false
   var animate = true
-  /// The live login per provider (Codex, Antigravity) when the panel opened, so the check draws in only
-  /// when the dashboard reports a different live login while the panel is open.
   var activeAtOpen: [String: String] = [:]
 
   func motion(_ key: String, block: Int) -> MeterMotion {
@@ -18,14 +15,12 @@ struct OpenContext {
   }
 }
 
-/// Column layout for one account section; the header captions use the same grid.
 struct SectionLayout {
   let provider: String
   let columns: [(key: String, label: String)]
   var identity: CGFloat { provider == "antigravity" ? TrayMetrics.antigravityIdentityColumn : TrayMetrics.identityColumn }
   var gap: CGFloat { provider == "antigravity" ? TrayMetrics.antigravityColumnGap : TrayMetrics.columnGap }
   var slot: CGFloat { provider == "claude" ? TrayMetrics.claudeSlot : TrayMetrics.actionSlot }
-  /// Codex and Antigravity report which saved account is the live login (the dashboard's Active mark); Claude does not.
   var marksLiveLogin: Bool { provider != "claude" }
 
   static func make(_ provider: String, accounts: [DashboardAccount]) -> SectionLayout {
@@ -41,7 +36,6 @@ struct SectionLayout {
   }
 }
 
-/// One Claude, Codex or Antigravity account row. The whole row opens Details; nested controls act alone.
 struct AccountRow: View {
   @ObservedObject var model: AccountsViewModel
   let account: DashboardAccount
@@ -54,7 +48,6 @@ struct AccountRow: View {
   @Environment(\.trayPreviewHover) private var previewHover
 
   private var isActive: Bool { layout.marksLiveLogin && account.isActive }
-  /// Hover from the pointer, or the row a still render is asked to show hovered.
   private var rowHovered: Bool { hovered || previewHover == account.id }
 
   var body: some View {
@@ -67,8 +60,6 @@ struct AccountRow: View {
             .font(.system(size: 12)).foregroundStyle(palette.label3)
             .frame(maxWidth: .infinity, alignment: .leading)
         } else if account.antigravityNoQuota {
-          // A plan with no Antigravity entitlement (quotaPolicy "none") and nothing reported reads as
-          // one honest line instead of meters, like the needs-sign-in line.
           Text("No Antigravity quota on this plan")
             .font(.system(size: 12)).foregroundStyle(palette.label3)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -77,15 +68,11 @@ struct AccountRow: View {
             cell(column.key).frame(maxWidth: .infinity, alignment: .leading)
           }
         }
-        // The slot keeps its width when it shows nothing (an inactive Codex row), so the meter columns never shift.
         ZStack(alignment: layout.provider == "claude" ? .trailing : .leading) {
           Color.clear.frame(width: layout.slot, height: 1)
           actions(palette)
         }
         .frame(width: layout.slot, alignment: layout.provider == "claude" ? .trailing : .leading)
-        // The disclosure chevron reserves a trailing column inside the row (the pattern the provider
-        // rows already used), so it sits inside the hover highlight and the active row's platter
-        // instead of overhanging the row's trailing edge, and the meters never move when it appears.
         Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(palette.label3)
           .frame(width: TrayMetrics.chevronColumn)
           .opacity(rowHovered || showDetails ? 1 : 0).offset(x: rowHovered || showDetails ? 0 : -3)
@@ -120,12 +107,10 @@ struct AccountRow: View {
   }
 
   private func meta(_ palette: TrayPalette) -> Text {
-    // A running Claude Open takes the row's secondary line, in the row's own secondary-text style, until it ends.
     if account.provider == "claude", let progress = model.openProgress[account.id] {
       return Text(verbatim: progress.text)
     }
     if let signIn = account.signInNeededText {
-      // Claude: which computer needs a sign-in before Open; the email follows it.
       let needed = Text(verbatim: signIn).foregroundColor(palette.warnText).fontWeight(.semibold)
       guard let email = account.emailLine else { return needed }
       return Text("\(needed) · \(email)")
@@ -135,8 +120,6 @@ struct AccountRow: View {
       let detail = [account.emailLine ?? "", TrayFormat.platformName(account.provenance)].filter { !$0.isEmpty }
       return detail.isEmpty ? needed : Text("\(needed) · \(detail.joined(separator: " · "))")
     }
-    // The heading is the name the person gave this account, so its email takes the second line: an address leaves the
-    // 168 pt line no room for the plan, the computer and the reading time, and those stay in the tooltip and Details.
     var parts: [String]
     if let email = account.emailLine {
       parts = [email]
@@ -189,10 +172,6 @@ struct AccountRow: View {
     }
   }
 
-  /// An Antigravity column this account does not report: an honest muted cell from the plan facts
-  /// ("Weekly only" on a weekly-only plan's 5-hour cell, "Not on plan" when the plan has no Claude/GPT
-  /// models), or the existing unavailable treatment when the plan does not explain the gap. Never a
-  /// fake 0%.
   private func missingCell(_ column: String) -> some View {
     let missing = account.antigravityMissingCell(column)
     return MeterView(key: "\(account.id)|\(column)", window: nil, unavailableText: missing.text,
@@ -210,7 +189,6 @@ struct AccountRow: View {
     case "claude":
       ClaudeOpenPair(model: model, account: account)
     case "codex":
-      // The live ~/.codex login on Ubuntu: a fact the dashboard marks Active too.
       if account.isActive {
         ActiveLabel(platform: account.provenance, draw: open.activeAtOpen["codex"] != nil && open.activeAtOpen["codex"] != account.id,
           probe: "slot|active-\(account.id)")
@@ -220,8 +198,6 @@ struct AccountRow: View {
     }
   }
 
-  /// The dashboard's own slot: the Active mark on the live login, or Finish setup for a login still signing in.
-  /// Nothing else: with switching gone (2026-11-14) no row asks for, or reports the lack of, an active account.
   @ViewBuilder private func antigravityAction(_ palette: TrayPalette) -> some View {
     if account.isActive {
       ActiveLabel(platform: account.provenance, draw: open.activeAtOpen["antigravity"] != nil && open.activeAtOpen["antigravity"] != account.id,
@@ -233,8 +209,6 @@ struct AccountRow: View {
   }
 }
 
-/// Open on Mac / Open on Windows: two visually separate glass buttons with a clear gap. Behaviour,
-/// tooltips and the in-button progress spinner are unchanged; only the joined capsule is gone.
 struct ClaudeOpenPair: View {
   @ObservedObject var model: AccountsViewModel
   let account: DashboardAccount
@@ -286,8 +260,6 @@ struct ClaudeOpenPair: View {
   }
 }
 
-/// The section header: mark, name, count (Antigravity adds whose quota its columns are: T3's), and the column
-/// captions over their meters.
 struct SectionHeader: View {
   @ObservedObject var model: AccountsViewModel
   let layout: SectionLayout
@@ -295,8 +267,6 @@ struct SectionHeader: View {
 
   var body: some View {
     withPalette { palette in
-      // Several Antigravity accounts: "In T3 (Antigravity CLI)" takes the whole first line and the captions a second;
-      // one account keeps one line with the short "In T3 (CLI)".
       let twoLine = layout.provider == "antigravity" && accounts.count > 1
       VStack(alignment: .leading, spacing: 4) {
         HStack(spacing: layout.gap) {
@@ -314,7 +284,6 @@ struct SectionHeader: View {
           }
         }
       }
-      // Inside the section platter, which adds the 4 pt group inset: the captions stay over their meters.
       .padding(.leading, TrayMetrics.rowLeading)
       .padding(.trailing, TrayMetrics.rowTrailing)
       .padding(.top, TrayMetrics.sectionHeaderTop)
@@ -327,7 +296,6 @@ struct SectionHeader: View {
       Text(column.label).font(.system(size: 11, weight: .medium)).foregroundStyle(palette.label2)
         .lineLimit(1).minimumScaleFactor(0.85).frame(maxWidth: .infinity, alignment: .leading)
     }
-    // The slot, then the rows' reserved chevron column, so the captions stay exactly over their meters.
     Color.clear.frame(width: layout.slot, height: 1)
     Color.clear.frame(width: TrayMetrics.chevronColumn, height: 1)
   }
@@ -337,7 +305,6 @@ struct SectionHeader: View {
       Text(ProviderMark.name(layout.provider)).font(.system(size: 14, weight: .semibold)).foregroundStyle(palette.label)
       Text("\(accounts.count)").font(.system(size: 12)).monospacedDigit().foregroundStyle(palette.label2)
       if layout.provider == "antigravity" {
-        // The tray shows the quota the Antigravity CLI in T3 spends; the app's is in the dashboard's Details.
         Text(long ? "In T3 (Antigravity CLI)" : "In T3 (CLI)").font(.system(size: 12)).foregroundStyle(palette.label2)
       }
     }.lineLimit(1)

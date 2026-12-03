@@ -227,7 +227,6 @@ pub(crate) fn crc32_combine(mut crc1: u32, crc2: u32, mut len2: usize) -> u32 {
     }
     let mut odd = [0u32; 32];
     let mut even = [0u32; 32];
-    // IEEE CRC-32 reversed polynomial.
     odd[0] = 0xedb8_8320;
     let mut row = 1u32;
     for slot in odd.iter_mut().skip(1) {
@@ -393,7 +392,6 @@ fn deflate_prefix_sync(prefix: &[u8]) -> Option<Bytes> {
             _ => {}
         }
     }
-    // `Z_SYNC_FLUSH` always emits the 4-byte empty stored-block terminator on a byte boundary.
     if out.len() < 4 || &out[out.len() - 4..] != b"\x00\x00\xff\xff" {
         return None;
     }
@@ -483,8 +481,6 @@ impl SpliceGzip {
         out.extend_from_slice(&GZIP_HEADER);
         match (&self.prefix, &self.suffix) {
             (PrefixPart::Raw(prefix), SuffixPart::DeflateFinal(suffix)) => {
-                // Combine small prefix + replacement into one non-final stored block, then
-                // append the pre-deflated standalone suffix.
                 let mut head = Vec::with_capacity(prefix.len() + replacement.len());
                 head.extend_from_slice(prefix);
                 head.extend_from_slice(replacement);
@@ -746,7 +742,6 @@ mod tests {
 
     #[test]
     fn splice_gzip_round_trips_prefix_middle_and_suffix_splits() {
-        // 1. Near-start splice (Status `generatedAt`).
         let mut status =
             String::from(r#"{"version":1,"generatedAt":"2026-11-25T10:00:00.000Z","rows":["#);
         for i in 0..800 {
@@ -772,7 +767,6 @@ mod tests {
             );
         }
 
-        // 2. Near-end splice (Scoreboard `cacheAgeSeconds`).
         let mut sb = String::from(r#"{"version":1,"models":["#);
         for i in 0..1500 {
             if i > 0 {
@@ -795,7 +789,6 @@ mod tests {
             );
         }
 
-        // 3. Middle splice (both prefix and suffix >= 256 bytes).
         let mid_raw = format!(
             "{}{}{}",
             "prefix-repeat-".repeat(200),

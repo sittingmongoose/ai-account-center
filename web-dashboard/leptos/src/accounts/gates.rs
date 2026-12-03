@@ -1,19 +1,7 @@
-//! Whether a provider-level control is live, coming, or off with its reason (`public/accounts-view.mjs`
-//! `gate`, `webSessionGate`, `hasWebSessionCap`, `gated`, `providerLabel`).
-//!
-//! The server's own answer is read first and wins: a capability it sets to `true` is live. What it does not
-//! advertise is *coming* — the control is drawn dimmed with a caption — unless the server states a rule that ends
-//! it: one account per provider in this version, the most accounts the page allows, or a sign-in it reports as
-//! unavailable (those words, and whether they are coming, come from `account_refusals`).
-//!
-//! A gate is the decision alone: `live`, `coming`, `reason`. Turning it into a control (`gated`) belongs with the
-//! rows that draw it, because that is where a slot's label, icon and probe are chosen.
-
 use super::model::Action;
 use serde_json::Value;
 use std::sync::OnceLock;
 
-/// The provider-level actions the page gates. The key is the server's own word in `capabilities`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GateKind {
     Add,
@@ -35,7 +23,6 @@ impl GateKind {
     }
 }
 
-/// One decision: live (enabled), coming (dimmed with its caption) or off (its reason says why for good).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Gate {
     pub live: bool,
@@ -69,7 +56,6 @@ impl Gate {
     }
 }
 
-/// The provider's own name (`accounts-view.mjs` `providerLabel`): the registry's label, else the id itself.
 pub fn provider_name(id: &str) -> String {
     const PROVIDERS: &str = include_str!("../../../../config/tables/providers.json");
     static TABLE: OnceLock<Option<Value>> = OnceLock::new();
@@ -83,7 +69,6 @@ pub fn provider_name(id: &str) -> String {
     label.unwrap_or(id).to_string()
 }
 
-/// The server's facts for one provider (`providers[]` in the dashboard answer), or nothing on an older server.
 pub fn provider_entry<'a>(data: &'a Value, id: &str) -> Option<&'a Value> {
     data.get("providers")?
         .as_array()?
@@ -99,7 +84,6 @@ fn number(entry: &Value, key: &str) -> Option<f64> {
     entry.get(key).and_then(Value::as_f64)
 }
 
-/// Whether a provider-level action can run now, and if not, why.
 pub fn gate(entry: Option<&Value>, kind: GateKind, provider: &str) -> Gate {
     let Some(entry) = entry else {
         return Gate::coming("This server does not list what this provider can do yet.".into());
@@ -157,7 +141,6 @@ pub fn gate(entry: Option<&Value>, kind: GateKind, provider: &str) -> Gate {
     Gate::coming("Not on this server yet.".into())
 }
 
-/// Whether the server advertises pasted web-session support for this provider (Qwen, OpenCode Zen, Muse).
 pub fn has_web_session_cap(entry: Option<&Value>) -> bool {
     entry
         .and_then(capabilities)
@@ -166,7 +149,6 @@ pub fn has_web_session_cap(entry: Option<&Value>) -> bool {
         .is_some()
 }
 
-/// One pasted session's gate: `None` when the provider has no such support to gate.
 pub fn web_session_gate(entry: Option<&Value>, provider: &str) -> Option<Gate> {
     if !has_web_session_cap(entry) {
         return None;
@@ -191,9 +173,6 @@ pub fn web_session_gate(entry: Option<&Value>, provider: &str) -> Option<Gate> {
     })
 }
 
-/// One action slot with the page's defaults (`accounts-view.mjs` `action()`): a plain button, off, with no words.
-/// The page's `span: 1` is not here: how wide a slot spans is the drawing layer's business, and the seam's `Action`
-/// does not carry it.
 pub fn action() -> Action {
     Action {
         kind: "button".into(),
@@ -202,8 +181,6 @@ pub fn action() -> Action {
     }
 }
 
-/// A control drawn from a gate (`accounts-view.mjs` `gated`): live and enabled with its live tip, or off with the
-/// gate's coming flag and its reason. The live branch leaves `coming` as the caller set it, exactly as the page does.
 pub fn gated(mut fields: Action, gate: &Gate, live_tip: &str) -> Action {
     if gate.live {
         fields.enabled = true;
@@ -242,7 +219,6 @@ mod tests {
         let entry =
             json!({ "id": "claude", "capabilities": { "add": true, "signInAgain": false } });
         assert_eq!(gate(Some(&entry), GateKind::Add, "claude"), Gate::live());
-        // false is not live, and a string "true" is not either (the page compares with `=== true`).
         assert!(!gate(Some(&entry), GateKind::SignInAgain, "claude").live);
         let coerced = json!({ "capabilities": { "add": "true" } });
         assert!(!gate(Some(&coerced), GateKind::Add, "claude").live);
@@ -270,7 +246,6 @@ mod tests {
             recheck.reason,
             "Re-check is not on this server yet; readings follow the refresh interval."
         );
-        // A provider the registry does not know is named by its id, not by an invented label.
         let unknown = gate(Some(&entry), GateKind::Remove, "mystery");
         assert_eq!(
             unknown.reason,
@@ -306,7 +281,6 @@ mod tests {
             decision.reason,
             "The Codex command-line tool is not installed on the dashboard computer."
         );
-        // Available says nothing; an unknown reason has no words, so the fallback answers both.
         let available = json!({
             "signIn": { "available": true, "unavailableReason": "not_implemented" },
             "capabilities": {},
@@ -334,7 +308,6 @@ mod tests {
             "one account is final: {decision:?}"
         );
         assert_eq!(decision.reason, "Claude reads one account in this version.");
-        // An empty provider may still add its first, and a server that allows many accounts ignores the rule.
         let empty = json!({ "capabilities": { "multiAccount": false }, "accountCount": 0 });
         assert_eq!(
             gate(Some(&empty), GateKind::Add, "claude").reason,
@@ -359,7 +332,6 @@ mod tests {
             gate(Some(&almost), GateKind::Add, "codex").reason,
             "Not on this server yet."
         );
-        // A count that is not a number is not a full provider (finite() in the page).
         let text_count = json!({ "capabilities": { "multiAccount": false }, "accountCount": "9" });
         assert_eq!(
             gate(Some(&text_count), GateKind::Add, "codex").reason,
@@ -404,7 +376,6 @@ mod tests {
         assert_eq!(defaults.kind, "button");
         assert_eq!(defaults.style, "default");
         assert!(!defaults.enabled && !defaults.coming && defaults.tip.is_empty());
-        // Everything else keeps the seam's own defaults.
         let mut rest = defaults.clone();
         rest.kind = String::new();
         rest.style = String::new();
@@ -437,7 +408,6 @@ mod tests {
         assert!(!off.enabled && !off.coming, "a final reason is not coming");
         assert_eq!(off.tip, "Claude reads one account in this version.");
 
-        // The live branch keeps `coming` as the caller set it: `gated` does not clear a flag it was handed.
         let mut preset = action();
         preset.coming = true;
         assert!(gated(preset, &Gate::live(), "").coming);

@@ -324,7 +324,6 @@ async fn run(
                         finish!(state, code);
                     }
                     None => {
-                        // The control side dropped: the front door is gone.
                         stopped = true;
                         finish!(State::Failed, Some(ErrorCode::ServerRestarted));
                     }
@@ -375,7 +374,6 @@ async fn run(
                         }
                     }
                     ProcessEvent::Exit(code, failure) => {
-                        // An external cancel killed the CLI: end cancelled, not denied.
                         if let Some(request) = external_stop.as_ref().and_then(|f| f()) {
                             stopped = request.0 == State::Cancelled;
                             finish!(request.0, request.1);
@@ -402,7 +400,6 @@ async fn run(
                         if code != Some(0) {
                             finish!(State::Failed, Some(ErrorCode::ProviderDenied));
                         }
-                        // Exit 0: the install boundary. Timers off; the front door commits.
                         job.state = State::Verifying;
                         job.updated_at = iso(clock());
                         emit(&job, &events);
@@ -560,7 +557,6 @@ mod tests {
         let result = result.unwrap();
         assert_eq!(result["installPending"], true);
         assert_eq!(result["job"]["state"], "verifying");
-        // The install boundary keeps the verification facts; TS clears them at finish.
         assert_eq!(
             result["job"]["verification"]["url"],
             "https://auth.openai.com/codex/device"
@@ -612,7 +608,6 @@ mod tests {
                 "https://accounts.google.com/o/oauth2/auth?code=4/0Abc\n".into(),
             ))
             .unwrap();
-        // The URL alone reaches awaiting_code for a supervised flow.
         let mut jobs = wait_state(&mut events, "awaiting_code").await;
         handle.submit_code("4/0AbcXYZ");
         let written = fake.input.recv().await.unwrap();
@@ -642,9 +637,6 @@ mod tests {
         );
         let fake = fake.lock().await;
         fake.tx.send(ProcessEvent::Data(OUTPUT.into())).unwrap();
-        // Wait for the session to reach `waiting`, as the sibling cases do, instead of guessing that
-        // 10 ms is enough for the parser. What is cancelled has to be a live verification: with a
-        // parse that never ran, `verification: null` after the cancel held for the wrong reason.
         let mut jobs = wait_state(&mut events, "waiting").await;
         assert_eq!(
             jobs.last().unwrap()["verification"]["userCode"],
@@ -791,7 +783,6 @@ mod tests {
         );
         let mut fake = fake.lock().await;
         handle.submit_code("4/0Abc");
-        // No URL yet: the code is ignored, no write happens.
         let _ = wait_state(&mut events, "starting").await;
         assert!(fake.input.try_recv().is_err());
         fake.tx
@@ -800,7 +791,6 @@ mod tests {
         let _ = wait_state(&mut events, "awaiting_code").await;
         handle.submit_code("4/0Abc");
         assert_eq!(fake.input.recv().await.unwrap(), "4/0Abc\n");
-        // A second code is not expected once the first was sent.
         handle.submit_code("4/0Abc");
         let _ = wait_state(&mut events, "verifying").await;
         assert!(fake.input.try_recv().is_err());

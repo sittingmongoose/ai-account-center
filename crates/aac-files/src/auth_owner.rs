@@ -57,7 +57,6 @@ impl SessionOwner {
         let mut pending = tempfile::Builder::new()
             .prefix(".sessions-owner-")
             .tempfile_in(parent)?;
-        // The pre-cut predicate always reclaims a claim with missing identity.
         let identity = process::host_boot()
             .filter(|(_, boot)| *boot > 0)
             .ok_or_else(busy)?;
@@ -82,8 +81,6 @@ impl SessionOwner {
         if !Self::proven_dead(&held, &identity) {
             return Err(busy());
         }
-        // New reclaimers serialize on the kernel lease. Keep the old directory
-        // protocol during replacement so pre-cut reclaimers still see it.
         let lease = crate::open_lock(&parent.join("sessions.owner.takeover.lock"))?;
         fs2::FileExt::try_lock_exclusive(&lease).map_err(|_| busy())?;
         let _compatibility_gate = SessionTakeover::take(parent.join("sessions.owner.lock"))?;
@@ -191,7 +188,6 @@ impl Claim {
 
     fn refresh(&self, file: &File) -> Result<(), Failure> {
         self.verify()?;
-        // Touch the original descriptor. A replacement at this path never gets our heartbeat.
         if file.set_modified(SystemTime::now()).is_err() {
             self.lost.store(true, Ordering::Release);
             return Err(busy());
@@ -227,8 +223,6 @@ impl SessionTakeover {
             Err(error) => return Err(error.into()),
         }
 
-        // Pre-cut listeners made an empty directory without an owner record.
-        // Keep their one-minute grace period and only remove the observed empty directory.
         let held = fs::symlink_metadata(&path)?;
         if !Self::reclaimable(&held) {
             return Err(busy());
@@ -249,8 +243,6 @@ impl SessionTakeover {
         #[cfg(target_os = "linux")]
         {
             use std::os::unix::fs::DirBuilderExt;
-            // The sticky bit distinguishes a gate created under the kernel lease
-            // from an old mkdir-only gate. It carries no state of its own.
             fs::DirBuilder::new().mode(0o1700).create(path)
         }
         #[cfg(not(target_os = "linux"))]
@@ -320,7 +312,6 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            // A private group umask must not make the fixture's auth folder look unsafe.
             fs::set_permissions(&auth, fs::Permissions::from_mode(0o700)).expect("auth mode");
         }
         root
@@ -345,8 +336,6 @@ mod tests {
             1,
             "the identity is sampled once, at acquisition"
         );
-        // A fresh estimate now rounds to the next minute. The reference store took its own
-        // claim for another process's and dropped every sign-in; the stored bytes must stand.
         for _ in 0..3 {
             owner.verify().expect("the claim is still ours");
         }

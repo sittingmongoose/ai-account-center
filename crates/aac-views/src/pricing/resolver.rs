@@ -166,8 +166,6 @@ fn unknown_model_pricing() -> Pricing {
     }
 }
 
-// --------------------------------------------------------------- normalization
-
 /// `stripProviderPrefix` (`model-pricing.ts`): everything after the first `/`.
 pub fn strip_provider_prefix(model: &str) -> String {
     let trimmed = model.trim();
@@ -602,7 +600,6 @@ mod tests {
         let second = resolver.memoised_default_account_analytics_pricing("claude-opus-4-6", None);
         assert_eq!(first, second);
         assert!(first.is_some());
-        // Overfill past the cap: the map clears whole, and answers stay correct after it.
         for i in 0..5000 {
             resolver.memoised_default_account_analytics_pricing(&format!("model-{i}"), None);
         }
@@ -613,21 +610,18 @@ mod tests {
     #[test]
     fn provider_context_gates_the_policy_and_models_dev_paths() {
         let mut resolver = cacheless();
-        // No provider and no prefix: the static table answers directly.
         assert_eq!(
             resolver
                 .get_model_pricing_with_source("claude-sonnet-4-5", None, None)
                 .source,
             Source::Builtin
         );
-        // An empty provider option is falsy in JavaScript: it must not open the provider paths.
         assert_eq!(
             resolver
                 .get_model_pricing_with_source("claude-sonnet-4-5", Some(""), None)
                 .source,
             Source::Builtin
         );
-        // A provider/ prefix on the model opens them even without an explicit option.
         assert_eq!(
             resolver
                 .get_model_pricing_with_source("anthropic/claude-sonnet-4-5", None, None)

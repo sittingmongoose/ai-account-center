@@ -191,8 +191,8 @@ fn varint(bytes: &[u8], offset: &mut usize) -> Option<usize> {
 
 fn schema_columns(page: &[u8], start: usize) -> Option<Vec<&str>> {
     let mut cursor = start;
-    varint(page, &mut cursor)?; // payload length
-    varint(page, &mut cursor)?; // rowid
+    varint(page, &mut cursor)?;
+    varint(page, &mut cursor)?;
     let header_start = cursor;
     let header_end = header_start.checked_add(varint(page, &mut cursor)?)?;
     let mut value_at = header_end;

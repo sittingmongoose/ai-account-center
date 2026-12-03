@@ -60,7 +60,6 @@ pub fn parse_date_ms(text: &str) -> Option<i64> {
     let day: u32 = caps.get(3)?.as_str().parse().ok()?;
     let date = NaiveDate::from_ymd_opt(year, month, day)?;
     let Some(hour_match) = caps.get(4) else {
-        // Date-only ISO forms are UTC midnight.
         return Some(date.and_hms_opt(0, 0, 0)?.and_utc().timestamp_millis());
     };
     let mut hour: u32 = hour_match.as_str().parse().ok()?;
@@ -68,7 +67,6 @@ pub fn parse_date_ms(text: &str) -> Option<i64> {
     let second: u32 = caps.get(6).map_or(0, |m| m.as_str().parse().unwrap_or(0));
     let mut extra_day = false;
     if hour == 24 {
-        // ISO allows 24:00:00 as the next day's midnight.
         if minute != 0 || second != 0 {
             return None;
         }
@@ -115,7 +113,6 @@ pub fn parse_date_ms(text: &str) -> Option<i64> {
                     .timestamp_millis(),
             )
         }
-        // No zone on a date-time: JS reads it in the local zone.
         None => Some(
             Local
                 .from_local_datetime(&datetime)

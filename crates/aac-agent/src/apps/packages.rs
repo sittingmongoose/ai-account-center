@@ -83,7 +83,6 @@ async fn bundle_version(
     if !plist.is_file() {
         return None;
     }
-    // Decode both XML and binary plists with the system reader. It writes JSON to stdout.
     let mut argv = args(&["-convert", "json", "-o", "-", "--"]);
     argv.push(plist.into_os_string());
     let result = probe.run(&host.system("/usr/bin/plutil"), &argv, 20).await;

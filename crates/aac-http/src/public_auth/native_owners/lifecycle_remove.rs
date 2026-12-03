@@ -408,10 +408,6 @@ async fn remove(native: &NativeOwners, source: &Source) -> Result<(), Refusal> {
         && matches!(source.credential, Credential::Discover)
         && let Some(parent_id) = producer::recheck::discovered_key_id(&source.id)
     {
-        // omp owns the key itself. AAC's removal records a durable `"hidden"` discovered-key
-        // entry in `account-usage-accounts.json` (independent of `hiddenAccountIds`, which is
-        // the Show on Dashboard toggle); the approval still guards it, and no byte of omp's
-        // database is written.
         let digest = source
             .id
             .rsplit_once(':')
@@ -467,7 +463,6 @@ async fn remove(native: &NativeOwners, source: &Source) -> Result<(), Refusal> {
     }
     let store = KeyStore { native, source };
     let root = native.agents.root();
-    // Keep the same registry lease for the mutation and its compensation.
     let (writer, entries) = claim_registry_async(root, &native.owners)
         .await
         .map_err(|_| Refusal::Failed)?;
@@ -496,9 +491,6 @@ async fn remove(native: &NativeOwners, source: &Source) -> Result<(), Refusal> {
         }
     })
     .await?;
-    // A removed account takes its pasted console session with it, only once the removal has
-    // committed: a refused or compensated removal keeps the account and its session. Discover
-    // entries keep the pinned rows' sessions: those belong to rows that still exist.
     if source.provider == "opencode-go" && key.is_some() {
         forget_wallet_session(native, &source.id);
     }
@@ -723,7 +715,6 @@ mod tests {
         let (native, jobs) = start_native(&root).await;
         let account = "opencode-go:acct:52f3251b";
 
-        // The key lives on a Mac no agent answers for: Discard fails, Publish puts it back.
         let remote = named_key("mac", Some("fixture-mac"));
         let (writer, _) = super::claim_registry_async(&root, &native.owners)
             .await
@@ -741,7 +732,6 @@ mod tests {
         );
         assert!(wallet_kept(&root, account), "and its wallet session");
 
-        // The entry changed since the review: the removal is refused, the session stays.
         let reviewed = named_key("ubuntu", None);
         assert!(matches!(
             remove(&native, &reviewed).await,
@@ -749,7 +739,6 @@ mod tests {
         ));
         assert!(wallet_kept(&root, account));
 
-        // A committed removal takes the session with it.
         let (writer, _) = super::claim_registry_async(&root, &native.owners)
             .await
             .unwrap();
@@ -778,8 +767,6 @@ mod tests {
 
     #[test]
     fn the_discover_entry_review_stops_reading_unnamed_keys_and_deletes_none() {
-        // N2: removing the OpenCode Go discover entry deletes no key; it stops reading every
-        // stored key no account names.
         let discover = source("opencode-go", Credential::Discover);
         assert_eq!(
             remove_effects(&discover, "Ubuntu"),
@@ -788,7 +775,6 @@ mod tests {
                 "No stored key is deleted.",
             ]
         );
-        // A named key's own removal still deletes that one stored key.
         let named = source(
             "opencode-go",
             Credential::AacKey {
@@ -802,7 +788,6 @@ mod tests {
                 "Its pasted wallet session, if any, is deleted.",
             ]
         );
-        // A discover entry of a provider that does not expand stored keys keeps the generic review.
         let zai = source("zai", Credential::Discover);
         assert_eq!(
             remove_effects(&zai, "Ubuntu"),

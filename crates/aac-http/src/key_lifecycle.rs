@@ -56,8 +56,6 @@ where
             }
             let probe = perform(Probe).await;
             if !matches!(probe, Ok(true)) {
-                // The registry row is a retry record while it still names the key.
-                // A delete may only follow a completed Unpublish.
                 perform(Unpublish).await?;
                 perform(Discard).await?;
             }

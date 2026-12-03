@@ -1,6 +1,3 @@
-//! Quota history (each account's main window as a step sparkline, grouped by provider; a row opens its focus chart)
-//! and Upcoming resets and expiries (two balanced columns of whole days).
-
 use super::view::*;
 use super::{Ax, CardHead, runs};
 use crate::ui::charts::*;
@@ -108,7 +105,6 @@ fn QuotaRow(r: QRow, quota: Memo<Quota>) -> impl IntoView {
     }
 }
 
-/// Where a pointer at box x `x` falls on the focus chart: its stop, from the look-up table (one entry per 4 px).
 fn stop_at(f: &Focus, x: f64, sx: f64) -> i32 {
     if f.lut.is_empty() || sx <= 0.0 {
         return -1;
@@ -117,9 +113,6 @@ fn stop_at(f: &Focus, x: f64, sx: f64) -> i32 {
     f.lut[i]
 }
 
-/// Keep compare end labels apart in screen pixels. Their x and y scale with the chart, but the text and its plate do
-/// not, so a briefly compressed chart can otherwise overlap two labels that were clear at the model's own size. This is
-/// only a display safeguard: analytics-quota.mjs still chooses the labels' line-aware positions.
 fn separate_end_labels(labels: &[Label], sy: f64, chart_h: f64) -> Vec<Label> {
     let mut out = labels.to_vec();
     let mut ends = out
@@ -171,7 +164,6 @@ fn separate_end_labels(labels: &[Label], sy: f64, chart_h: f64) -> Vec<Label> {
     out
 }
 
-/// The legend sample of a focus series (its dash), the projection and the threshold.
 fn legend_path(kind: &str, dash: i32) -> &'static str {
     match (kind, dash) {
         ("proj", _) => "M1 5L2.5 5M6.5 5L8 5M12 5L13.5 5M17.5 5L19 5",

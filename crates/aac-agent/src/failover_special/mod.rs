@@ -302,7 +302,6 @@ impl GoogleTransport for ReqwestGoogleTransport {
             })?;
             let status = resp.status().as_u16();
             if status == 429 {
-                // Never read 429 error bodies; propagate Retry-After immediately.
                 let hdr = resp
                     .headers()
                     .get("retry-after")
@@ -318,7 +317,6 @@ impl GoogleTransport for ReqwestGoogleTransport {
                 ));
             }
             if status == 400 {
-                // `desktop_helpers.is_invalid_grant`: read at most 4096 bytes.
                 let mut err_body = Vec::new();
                 while let Ok(Some(chunk)) = resp.chunk().await {
                     let remaining = 4096usize.saturating_sub(err_body.len());

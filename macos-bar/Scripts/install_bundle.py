@@ -1,9 +1,4 @@
 #!/usr/bin/env python3
-"""Install the renamed macOS bundle without touching private CCS connection data.
-
-Filesystem helpers are importable so migration/rollback can be checked without
-codesigning, launchctl, process signals, or an actual user installation.
-"""
 from __future__ import annotations
 
 import argparse
@@ -60,13 +55,11 @@ class InstallPaths:
 
 
 def path_exists(path: Path) -> bool:
-    """Unlike Path.exists(), a dangling alias is still an occupied path."""
     return os.path.lexists(path)
 
 
 @dataclass(frozen=True)
 class PathIdentity:
-    """Remember the actual filesystem object, not just its install pathname."""
     root: tuple[int, int, int]
     link: str | None = None
     info: tuple[int, int, int, int, int] | None = None
@@ -101,7 +94,6 @@ class PathIdentity:
 
 @dataclass(frozen=True)
 class FileIdentity:
-    """Identify a regular preference file by inode, metadata and exact content."""
     metadata: tuple[int, int, int, int, int, int]
     digest: bytes
 
@@ -132,16 +124,15 @@ class FileIdentity:
 
 
 def rename_into_empty(source: Path, destination: Path) -> None:
-    """Atomic no-overwrite rename, including a last-moment occupied destination."""
     library = ctypes.CDLL(None, use_errno=True)
     if sys.platform == "darwin":
         rename = library.renamex_np
         rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
-        result = rename(os.fsencode(source), os.fsencode(destination), 0x00000004)  # RENAME_EXCL
+        result = rename(os.fsencode(source), os.fsencode(destination), 0x00000004)
     elif sys.platform.startswith("linux") and hasattr(library, "renameat2"):
         rename = library.renameat2
         rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
-        result = rename(-100, os.fsencode(source), -100, os.fsencode(destination), 1)  # RENAME_NOREPLACE
+        result = rename(-100, os.fsencode(source), -100, os.fsencode(destination), 1)
     else:
         raise OSError(errno.ENOTSUP, "An atomic no-overwrite rename is unavailable.", str(destination))
     if result != 0:
@@ -150,7 +141,6 @@ def rename_into_empty(source: Path, destination: Path) -> None:
 
 
 def ensure_plain_directory(path: Path) -> None:
-    """Create a directory without following a substituted parent symlink."""
     if path_exists(path):
         if path.is_symlink() or not path.is_dir():
             raise InstallError("Installation directory is a symlink or non-directory: " + str(path))
@@ -162,15 +152,12 @@ def ensure_plain_directory(path: Path) -> None:
 def new_backup_directory(paths: InstallPaths) -> Path:
     ensure_plain_directory(paths.backups)
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
-    # ".noindex" keeps Spotlight and Launchpad from offering an old copy of the app in place of
-    # the installed one; the backup itself is unchanged.
     backup = paths.backups / (timestamp + "-" + uuid4().hex + ".noindex")
     backup.mkdir(mode=0o700)
     return backup
 
 
 def cleanup_owned_path(path: Path, identity: PathIdentity | FileIdentity, backup: Path) -> None:
-    """Delete only the same object, with a second check inside a private backup."""
     if not path_exists(path):
         return
     if not identity.matches(path):
@@ -214,7 +201,6 @@ def validate_bundle(path: Path) -> None:
 
 
 def inspect_install_path(path: Path, *, legacy: bool = False) -> str:
-    """Return absent/app/alias, rejecting unrelated files or link destinations."""
     if not path_exists(path):
         return "absent"
     if path.is_symlink():
@@ -230,7 +216,6 @@ def inspect_install(paths: InstallPaths) -> tuple[str, str]:
 
 
 def read_agent(paths: InstallPaths) -> tuple[bytes | None, int | None, bool]:
-    """Keep a disabled existing install disabled; a clean install defaults on."""
     target_state, legacy_state = inspect_install(paths)
     existing_install = target_state != "absent" or legacy_state != "absent"
     if not path_exists(paths.agent):
@@ -305,7 +290,6 @@ def installation_lock(paths: InstallPaths) -> Iterator[None]:
 
 
 class BundleTransaction:
-    """Move old bundles aside and install by rename, with explicit rollback."""
     def __init__(self, paths: InstallPaths):
         self.paths = paths
         self.backup: Path | None = None
@@ -366,8 +350,6 @@ class BundleTransaction:
             if not identity.matches(path):
                 collisions.append(str(path))
                 return False
-            # Recheck the object after moving it into the private backup directory.
-            # This avoids deleting a replacement made between the check and rename.
             holding = self.backup / (".rollback-" + uuid4().hex + "-" + path.name)
             try:
                 rename_into_empty(path, holding)
@@ -381,8 +363,6 @@ class BundleTransaction:
                 else:
                     shutil.rmtree(holding)
             except OSError:
-                # Leave any incomplete cleanup in the private backup, never clobber
-                # a path that appeared while rollback was running.
                 collisions.append(str(path))
                 return False
             return True
@@ -398,7 +378,6 @@ class BundleTransaction:
         unresolved: list[tuple[Path, Path]] = []
         for original, backup in reversed(self.moved):
             identity = self.backup_identities[backup]
-            # Never overwrite a replacement, even one with the same bundle ID.
             if path_exists(original) or not identity.matches(backup):
                 collisions.append(str(original))
                 unresolved.append((original, backup))
@@ -421,7 +400,6 @@ def run_command(arguments: Sequence[str]) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(list(arguments), check=True, capture_output=True, text=True)
     except subprocess.CalledProcessError as error:
-        # Never echo inherited command output or authentication material.
         raise InstallError("Installation command failed: " + Path(arguments[0]).name) from error
 
 
@@ -460,7 +438,6 @@ class ProcessIdentity:
 
 
 def process_identities(runner: Callable) -> dict[int, ProcessIdentity]:
-    # lstart is stable for a macOS process lifetime; comm keeps spaces in app paths.
     rows = runner(["/bin/ps", "-axo", "pid=,lstart=,comm="]).stdout.splitlines()
     identities: dict[int, ProcessIdentity] = {}
     for row in rows:
@@ -523,7 +500,6 @@ def stop_exact_processes(paths: InstallPaths, runner: Callable = run_command) ->
     matched = [identity for identity in process_identities(runner).values() if identity.executable in executables]
     stopped = 0
     for identity in matched:
-        # Revalidate the bundle and then PID birth/executable immediately before the signal.
         validate_installed_program(paths, identity.executable)
         if process_identities(runner).get(identity.pid) != identity:
             continue
@@ -533,7 +509,6 @@ def stop_exact_processes(paths: InstallPaths, runner: Callable = run_command) ->
             continue
         stopped += 1
         for _ in range(50):
-            # A reused PID is a different process, not an app still waiting to exit.
             if process_identities(runner).get(identity.pid) != identity:
                 break
             time.sleep(0.1)
@@ -549,7 +524,6 @@ def install(source: Path, *, launch: bool = False, home: Path | None = None, run
         previous_identity = FileIdentity.capture(paths.agent) if previous_agent is not None else None
         if previous_identity is not None and previous_identity.digest != hashlib.sha256(previous_agent).digest():
             raise InstallError("The launch preference changed during preflight; it was left unchanged.")
-        # Copy and sign-check before stopping anything or moving an installed app.
         prepared = prepare_stage(source, paths, runner)
         stage = prepared.path
         domain = "gui/" + str(os.getuid())
@@ -570,7 +544,6 @@ def install(source: Path, *, launch: bool = False, home: Path | None = None, run
             loaded_program = loaded_service_program(paths, service, runner)
             was_loaded = loaded_program is not None
             if was_loaded:
-                # Refresh ownership just before bootout, rather than trusting the label.
                 current_program = loaded_service_program(paths, service, runner)
                 if current_program is not None:
                     if current_program != loaded_program:
@@ -580,7 +553,6 @@ def install(source: Path, *, launch: bool = False, home: Path | None = None, run
             stopped = stop_exact_processes(paths, runner)
             transaction.install(stage, expected_identity=prepared.identity)
             if enabled or previous_agent is not None:
-                # Save the original bytes before touching the preference pathname.
                 if previous_agent is not None:
                     original_agent_backup = transaction.backup / (BUNDLE_ID + ".plist")
                     original_agent_identity = atomic_write(original_agent_backup, previous_agent,
@@ -594,13 +566,11 @@ def install(source: Path, *, launch: bool = False, home: Path | None = None, run
                                                      previous_mode or 0o644, overwrite=False)
             if launch:
                 if effective_enabled:
-                    # Bootstrap respects launchctl's existing override; never enable it here.
                     bootstrap_attempted = True
                     runner(["/bin/launchctl", "bootstrap", domain, str(paths.agent)])
                 else:
                     runner(["/usr/bin/open", str(paths.target)])
         except BaseException as error:
-            # Stop only this newly installed launch-agent instance before undoing.
             cleanup_errors: list[InstallError] = []
             if bootstrap_attempted:
                 try:
@@ -633,7 +603,6 @@ def install(source: Path, *, launch: bool = False, home: Path | None = None, run
                 transaction.rollback()
             except InstallError as cleanup:
                 cleanup_errors.append(cleanup)
-            # Restore the previously running installation when restoration is possible.
             if not cleanup_errors and unloaded_previous and previous_agent is not None:
                 try:
                     runner(["/bin/launchctl", "bootstrap", domain, str(paths.agent)])

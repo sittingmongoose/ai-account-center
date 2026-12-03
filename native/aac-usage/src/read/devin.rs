@@ -1,10 +1,3 @@
-//! Devin CLI (DESIGN 16.3): `$XDG_DATA_HOME/devin/cli/sessions.db`, else
-//! `~/.local/share/devin/cli/sessions.db`. One query over `message_nodes` selects, through
-//! `json_extract` only, each reply's message and request ids, time, model and its four token counts
-//! (`metadata.metrics`), with the session's working folder; message text, tool calls and extensions
-//! stay inside SQLite. A reply is stored up to five times (copies when a conversation is
-//! compacted): each counts once, by its message id (else its request id).
-
 use super::sqlite;
 use crate::collector::Collector;
 use crate::discover::{Env, env_dir};
@@ -23,7 +16,6 @@ pub fn database(home: &Path, env: &Env) -> PathBuf {
     if xdg.exists() {
         return xdg;
     }
-    // A Windows install keeps the database under the profile folders instead (Argon L3).
     crate::discover::windows_data_dirs(env, "devin")
         .into_iter()
         .map(|dir| dir.join("cli").join("sessions.db"))
@@ -45,7 +37,6 @@ const REPLIES: &str = "SELECT m.session_id, \
      AND json_extract(m.chat_message, '$.metadata.metrics.output_tokens') IS NOT NULL \
      ORDER BY m.created_at";
 
-/// A reply's time: its own ISO stamp, else the node's epoch seconds (or milliseconds).
 fn epoch_ms(stamp: &Sql, node: &Sql) -> Option<i64> {
     if let Some(text) = sqlite::text(stamp)
         && let Some(ms) = util::iso_ms(&text)
@@ -59,9 +50,6 @@ fn epoch_ms(stamp: &Sql, node: &Sql) -> Option<i64> {
     }
 }
 
-/// Devin's cache counters: the format leaves them out when there were none (on the VM, cache
-/// creation is never logged and cache reads are missing on 168 of 3,584 replies), so a missing one
-/// reads 0. Input and output are required: a reply without them is unreadable (FIX-ROUND-BIG 5).
 fn cache_count(value: &Sql) -> Option<u64> {
     match value {
         Sql::Null => Some(0),
@@ -69,15 +57,11 @@ fn cache_count(value: &Sql) -> Option<u64> {
     }
 }
 
-/// "not_installed" without the database, else "ok" (or "error" when it cannot be read).
 pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static str {
     let db = database(home, env);
     let parent = db.parent().unwrap_or(&db).to_path_buf();
-    // Noted before its probe, so a probe failure is reported on this root (RECHECK-BIG-1 M3).
     collector.note_root("devin", &parent, "default");
-    // Probed first (FIX-ROUND-BIG 9): a database that does not answer is named, never read.
     if collector.gate_files("devin", std::slice::from_ref(&db)).is_empty() {
-        // The probe names the database; the report names its folder. Carry the cause over.
         if let Some((state, cause)) = collector.root_failures.get(&("devin".to_string(), db.clone())).copied() {
             collector.root_failure("devin", &parent, state, cause);
         }
@@ -90,7 +74,6 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     );
     let filekey = util::filekey("devin", &db);
     let Some(current) = sqlite::print_of(&db) else {
-        // Probed readable above, so this is a read failure to name, not an absence (M3).
         collector.read_failure("devin", filekey);
         return "error";
     };
@@ -120,9 +103,6 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         collector.confirm_file("devin", &filekey);
         return "ok";
     }
-    // The rows are counted as they stream: a database with many replies is never collected into
-    // one result set first (Astra L5). The shared open's progress handler stops the query at the
-    // scan's deadline.
     let Ok(mut statement) = connection.prepare(REPLIES) else {
         collector.read_failure("devin", filekey);
         return "error";
@@ -140,10 +120,6 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     let mut seen: HashSet<String> = HashSet::new();
     let mut incomplete: HashMap<String, Option<i64>> = HashMap::new();
     let mut unreadable = sqlite::Unreadable::default();
-    // Per-message sends resume from the last sent node's created_at (the query's order; the
-    // message time itself may come from the reply's own stamp). Completed changed-store
-    // resumes look back 30 minutes (matching seconds vs milliseconds) so streaming replies and
-    // overlapping sessions still emit; cap-cut resumes stay exact and inclusive at the mark.
     let (prior_mark, lookback) = collector
         .store_message_mark("devin", &filekey)
         .map(|(mark, complete)| (mark as i64, complete))
@@ -172,8 +148,6 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         let Some(session) = sqlite::text(&reply[0]) else {
             continue;
         };
-        // A record outside the requested window cannot make that window incomplete. An undated
-        // record stays unreadable below because its window is unknown.
         let at = epoch_ms(&reply[3], &reply[4]);
         if at.is_some_and(|at| at < collector.min_date_ms) {
             continue;
@@ -182,8 +156,6 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             unreadable.record(at);
             continue;
         };
-        // Fable L13: a reply is identified by its session and its id. Two sessions that reuse an
-        // id are two replies, and a compaction copy inside one session is still one.
         let scoped = format!("{session}:{id}");
         if seen.contains(&scoped) {
             continue;
@@ -195,8 +167,6 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             cache_count(&reply[8]),
             cache_count(&reply[9]),
         ) else {
-            // Incomplete copies stay pending. A dated reply remains in range until its last
-            // copy ages out, and an undated copy has no known expiry.
             incomplete
                 .entry(scoped)
                 .and_modify(|seen| *seen = seen.zip(at).map(|(a, b)| a.max(b)))
@@ -212,18 +182,14 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             .or_else(|| sqlite::text(&reply[11]))
             .unwrap_or_else(|| "unknown-devin-model".into());
         let model = util::clean_model(Some(&Value::String(raw_model))).unwrap_or_else(|| "unknown-devin-model".into());
-        // Devin's input_tokens holds no cache traffic (VM, deduplicated: 11.7M input, 181M cache reads).
         let tokens = [input, output, read, write];
         collector.add("devin", &filekey, &model, None, &hour, tokens, 0.0);
-        // A row cap that drops a reply leaves the database unconfirmed (FIX-ROUND-BIG 5).
         if collector.row_cap {
             return "ok";
         }
         let session_key = util::session_key("devin", Some(&session));
         collector.sadd("devin", &filekey, session_key.as_deref(), &model, None, at, tokens, 0.0);
         collector.note_session("devin", &session, sqlite::text(&reply[10]));
-        // Fable L13: the key carries the session as well as the message, so two sessions that
-        // reuse a message id never collapse into one message.
         let node = match &reply[4] {
             Sql::Integer(value) => Some(*value),
             _ => None,

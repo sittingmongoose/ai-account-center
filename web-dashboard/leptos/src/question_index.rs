@@ -1,7 +1,3 @@
-//! Bounded navigation for a large question deck; filtering never changes drafts or the review set. Cards are
-//! grouped by their batch (or, outside a batch, by the thread that asked), and each leads with its label, the short
-//! name agents use for it ("WL2"): the stored label verbatim, or for a card that stored none the id after `--`,
-//! which is what chats quote. Search finds a card by its label, that suffix or its full id.
 use crate::api::{Batch, Card};
 use leptos::prelude::*;
 
@@ -11,7 +7,6 @@ const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
-/// A batch id in words: "work-lanes-2026-11-11" reads "Work lanes · Nov 11"; an id without a date keeps its words.
 pub fn batch_words(id: &str) -> String {
     let id = id.trim();
     let (head, date) = match id.len().checked_sub(10).map(|at| id.split_at(at)) {
@@ -49,7 +44,6 @@ pub fn batch_words(id: &str) -> String {
     }
 }
 
-/// What groups a card: its batch, else the thread that asked it.
 pub fn group_key(c: &Card) -> String {
     match c.batch.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
         Some(batch) => format!("batch:{batch}"),
@@ -64,7 +58,6 @@ pub fn group_key(c: &Card) -> String {
     }
 }
 
-/// The cards with each group together, groups in the order their first card came, cards in their own order.
 pub fn grouped(cards: &[Card]) -> Vec<Card> {
     let mut keys: Vec<String> = Vec::new();
     for c in cards {
@@ -78,8 +71,6 @@ pub fn grouped(cards: &[Card]) -> Vec<Card> {
         .collect()
 }
 
-/// A group's heading: the batch in words (its own label when the server has one) and the threads that asked;
-/// outside a batch, the thread alone.
 pub fn group_heading(card: &Card, cards: &[Card], batches: &[Batch]) -> String {
     let key = group_key(card);
     let mut threads: Vec<String> = Vec::new();
@@ -124,8 +115,6 @@ pub fn group_heading(card: &Card, cards: &[Card], batches: &[Batch]) -> String {
     }
 }
 
-/// The card a chat named, exactly (any case): its label ("WL2", "PM7-Q1"), the id after `--` ("Q1"), or the full
-/// writer-prefixed id ("vm.pm7-build--Q1"). A label wins over another card's id suffix.
 pub fn label_match(cards: &[Card], query: &str) -> Option<usize> {
     let q = query.trim();
     if q.is_empty() {
@@ -171,7 +160,6 @@ pub fn QuestionIndex(
     on_select: Callback<usize>,
     meta: impl Fn(&Card) -> AnyView + Copy + Send + Sync + 'static,
     ready: impl Fn(&Card) -> bool + Copy + Send + Sync + 'static,
-    /// The heading of the group the card at this position starts.
     heading: impl Fn(usize) -> String + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
     let query = RwSignal::new(String::new());
@@ -213,7 +201,6 @@ pub fn QuestionIndex(
                 prop:value=move || query.get()
                 on:input=move |e| {
                     let typed = event_target_value(&e);
-                    // An exact label goes straight to its card.
                     if let Some(i) = cards.with_untracked(|c| label_match(c, &typed)) {
                         on_select.run(i);
                     }
@@ -339,7 +326,6 @@ mod tests {
             "Work lanes · Nov 11 · from Lanes lead"
         );
         assert_eq!(group_heading(&g[2], &g, &[]), "From Tools lead");
-        // the server's own batch label wins over the id in words
         let named = vec![Batch {
             id: "work-lanes-2026-11-11".into(),
             label: "Work lanes, part 2".into(),
@@ -368,10 +354,8 @@ mod tests {
         assert_eq!(label_match(&cards, "wl2"), Some(1));
         assert_eq!(label_match(&cards, " WL2 "), Some(1));
         assert_eq!(label_match(&cards, "WL"), None);
-        // A card that stored no label goes by the id after `--`, as chats quote it (2026-11-13).
         assert_eq!(label_match(&cards, "Q9"), Some(2));
         assert_eq!(cards[2].short(), "Q9");
-        // The stored label, or the full writer-prefixed id a chat or a tool printed.
         assert_eq!(label_match(&cards, "PM7-Q1"), Some(3));
         assert_eq!(label_match(&cards, "vm.pm7-build--Q1"), Some(3));
         assert_eq!(label_match(&cards, "Q1"), Some(3));

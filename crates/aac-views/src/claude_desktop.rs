@@ -129,7 +129,6 @@ fn profile(value: &Value) -> Admit<(Option<&str>, Value)> {
     if let Some(mac) = &mac {
         let mut row = public_launcher(mac);
         if id.is_some() {
-            // canOpenClaudeMacProfile
             let path = mac.path.unwrap_or("");
             let open = mac.ssh.is_some() && path.starts_with('/') && path.ends_with(".app");
             row.insert("canOpen".into(), json!(open));
@@ -139,7 +138,6 @@ fn profile(value: &Value) -> Admit<(Option<&str>, Value)> {
     if let Some(windows) = &windows {
         let mut row = public_launcher(windows);
         if id.is_some() {
-            // canOpenClaudeWindowsProfile: the id already has CLAUDE_PROFILE_ID_PATTERN's shape.
             row.insert("canOpen".into(), json!(windows.ssh.is_some()));
         }
         if let Some(start_menu) = windows.start_menu {
@@ -199,11 +197,9 @@ fn cached_sample(history: Option<&str>) -> Admit<[(&'static str, Value); 3]> {
     let Some(history) = history else {
         return Ok(missing());
     };
-    // Rust strings are well formed, so the UTF-8 length is Buffer.byteLength's.
     if history.len() > MAX_HISTORY_BYTES {
         return Ok(unavailable());
     }
-    // A text JSON.parse may accept (deep nesting, numbers past f64) is decided by TS.
     let history: Value = serde_json::from_str(history).map_err(|_| Refuse)?;
     let Some(history) = history.as_object() else {
         return Ok(unavailable());
@@ -246,7 +242,6 @@ fn cached_sample(history: Option<&str>) -> Admit<[(&'static str, Value); 3]> {
     if utilization.is_empty() {
         return Ok(unavailable());
     }
-    // An integral time value of at most 8.64e15 is exact in i64.
     #[allow(clippy::cast_possible_truncation)]
     let word = req(aac_num::ecma::to_iso_string(at as i64))?;
     Ok(sample("cached", json!(word), utilization))

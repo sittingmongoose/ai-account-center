@@ -1,6 +1,3 @@
-//! Conservative HTTP view assembly over the existing collectors' immutable read models.
-//! Source acquisition, last-good caches and secret screening retain their existing owners.
-//! The front door compares each candidate against its TS answer before admitting it.
 use serde_json::{Value as V, json};
 
 fn rows<'a>(value: &'a V, key: &str) -> Option<&'a Vec<V>> {
@@ -19,9 +16,6 @@ fn zero_counts() -> V {
     }
     counts
 }
-/// The last-known numbers a headline must leave out: every stale stream's counts, summed. A stale stream keeps its
-/// place under its project, its label and its own numbers; a headline that added them would call an older reading
-/// current. A board-only stream carries no counts (`null`) and adds nothing, so its stale chip cannot cost the view.
 pub fn stale_counts(projects: &[V]) -> V {
     let mut stale = zero_counts();
     for project in projects {
@@ -54,10 +48,6 @@ fn owner(update: &V) -> Option<String> {
     }
 }
 
-/// Rebuild the Status headline and the strip over it from its source panels. A snapshot read can be handed the
-/// headline and strip of an older generation — one composed while a stream that has since gone stale was still
-/// current — so the strip is composed again from the adjusted headline, by the same shared composer the envelope
-/// read uses.
 pub fn status(snapshot: &V) -> Option<V> {
     let mut result = snapshot.clone();
     result["headline"] = headline(snapshot)?;
@@ -65,9 +55,6 @@ pub fn status(snapshot: &V) -> Option<V> {
     Some(result)
 }
 
-/// [`status`] on a view the caller owns: the headline is set in place (R2: the copy of the whole view cost about a
-/// millisecond on the large share). The strip over that headline is the caller's: each composer sets it itself
-/// (`read_status::headline_strip` for the shared view, its port for the fed generations).
 pub fn status_owned(mut snapshot: V) -> Option<V> {
     snapshot["headline"] = headline(&snapshot)?;
     Some(snapshot)
@@ -107,8 +94,6 @@ fn headline(snapshot: &V) -> Option<V> {
         dropped += count(c, "dropped")?;
         completed += count(c, "landed")? + count(c, "done")?;
     }
-    // The project list keeps a stale stream's numbers; every headline sum leaves them out (saturating, so a document
-    // that already left them out reads the same).
     let last_known = stale_counts(projects);
     let behind = |field: &str| last_known[field].as_u64().unwrap_or(0);
     let blocked = blocked.saturating_sub(behind("blocked"));
@@ -183,8 +168,6 @@ fn headline(snapshot: &V) -> Option<V> {
             .filter(|task| !task.trim().is_empty())
             .map(|t| format!(", task {t}"))
             .unwrap_or_default();
-        // A board entry (no task of its own) is not a "pinned thread" (RECHECK-1 L8): say how many
-        // loops there are on pinned threads, and let the name say which thread or board.
         let board_only = loops
             .iter()
             .any(|u| u["looping"]["task"].as_str().is_none_or(|task| task.trim().is_empty()));
@@ -237,8 +220,6 @@ fn headline(snapshot: &V) -> Option<V> {
     }))
 }
 
-/// Recompose the existing native Scoreboard fields from the same immutable base view. When
-/// the TS native reader was unavailable these fields remain absent; Rust never invents them.
 pub fn scoreboard(snapshot: &V) -> Option<V> {
     if snapshot["version"] != 1 {
         return None;

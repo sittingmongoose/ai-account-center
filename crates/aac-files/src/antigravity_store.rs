@@ -307,10 +307,6 @@ pub enum MaskedCredentialState {
     Unsafe,
 }
 
-// ---------------------------------------------------------------------------
-// Strict JSON parser (rejects duplicate keys, non-finite numbers, deep nesting)
-// ---------------------------------------------------------------------------
-
 struct StrictValueSeed(usize);
 
 impl<'de> DeserializeSeed<'de> for StrictValueSeed {
@@ -413,10 +409,6 @@ pub fn parse_strict_json_object(raw: &[u8]) -> Result<Map<String, Value>, AuthEr
     }
 }
 
-// ---------------------------------------------------------------------------
-// ISO-8601 timestamp helpers (matches Python datetime.fromisoformat + year 2000..=2100)
-// ---------------------------------------------------------------------------
-
 /// Parse a timezone-aware ISO-8601 timestamp (`Z` or `±HH:MM[:SS]`) into `(utc_ms, local_year)`.
 /// Accepts `T` or space separator and optional fractional seconds.
 pub fn parse_iso_datetime_utc_ms(text: &str) -> Option<(i64, i64)> {
@@ -467,7 +459,6 @@ pub fn parse_iso_datetime_utc_ms(text: &str) -> Option<(i64, i64)> {
         if frac.is_empty() || frac.len() > 9 {
             return None;
         }
-        // Truncate/pad to milliseconds, matching Python datetime microsecond storage.
         let mut ms_val = 0i64;
         for i in 0..3 {
             let d = frac.get(i).copied().unwrap_or(b'0') - b'0';
@@ -520,10 +511,6 @@ fn format_iso_micros_z(epoch_seconds: f64) -> Option<String> {
         "{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}.{micros:06}Z"
     ))
 }
-
-// ---------------------------------------------------------------------------
-// Credential parsing, identity verification, in-memory renewal
-// ---------------------------------------------------------------------------
 
 fn has_token_control_or_space(text: &str) -> bool {
     text.bytes().any(|b| b <= 0x20 || b == 0x7f)
@@ -758,12 +745,7 @@ where
     PrivateCredential::new(encoded).map_err(|_| unusable())
 }
 
-// ---------------------------------------------------------------------------
-// SecureFileStore (Linux RENAME_EXCHANGE verified native fallback file store)
-// ---------------------------------------------------------------------------
-
 /// Ubuntu's verified native fallback file store (`auth_platforms.py:SecureFileStore`).
-// Windows never reads the file: the adapter needs POSIX ownership checks.
 #[cfg_attr(not(unix), allow(dead_code))]
 pub struct SecureFileStore {
     home: PathBuf,
@@ -1111,10 +1093,6 @@ fn random_hex_16() -> Result<String, AuthError> {
     Ok(out)
 }
 
-// ---------------------------------------------------------------------------
-// Pure-Rust Ubuntu D-Bus Secret Service probe (zero external dbus crates)
-// ---------------------------------------------------------------------------
-
 /// Read Ubuntu Secret Service metadata only; never activates, unlocks, or creates a keyring item.
 pub fn probe_ubuntu_backend() -> UbuntuBackendProbe {
     #[cfg(target_os = "linux")]
@@ -1233,7 +1211,6 @@ fn dbus_probe_linux(
     stream.set_read_timeout(Some(timeout)).map_err(|_| ())?;
     stream.set_write_timeout(Some(timeout)).map_err(|_| ())?;
 
-    // SASL EXTERNAL auth
     let uid_ascii = uid.to_string();
     let mut uid_hex = String::with_capacity(uid_ascii.len() * 2);
     for b in uid_ascii.as_bytes() {
@@ -1274,7 +1251,6 @@ fn dbus_probe_linux(
         Err(())
     };
 
-    // 1. Hello()
     let _ = call(
         "org.freedesktop.DBus",
         "/org/freedesktop/DBus",
@@ -1284,7 +1260,6 @@ fn dbus_probe_linux(
         &[],
     )?;
 
-    // 2. NameHasOwner("org.freedesktop.secrets")
     let mut body = Vec::new();
     dbus_write_string(&mut body, "org.freedesktop.secrets");
     let (endian, reply) = call(
@@ -1308,7 +1283,6 @@ fn dbus_probe_linux(
         });
     }
 
-    // 3. GetNameOwner("org.freedesktop.secrets")
     let (endian, reply) = call(
         "org.freedesktop.DBus",
         "/org/freedesktop/DBus",
@@ -1319,7 +1293,6 @@ fn dbus_probe_linux(
     )?;
     let (owner, _) = dbus_read_string(endian, &reply, 0)?;
 
-    // 4. GetConnectionUnixUser(owner)
     let mut owner_body = Vec::new();
     dbus_write_string(&mut owner_body, &owner);
     let (endian, reply) = call(
@@ -1343,13 +1316,11 @@ fn dbus_probe_linux(
         });
     }
 
-    // 5. SearchItems({"service": "gemini", "username": "antigravity"})
     let mut search_body = Vec::new();
     let mut entries = Vec::new();
     dbus_write_dict_entry_ss(&mut entries, "service", SERVICE);
     dbus_write_dict_entry_ss(&mut entries, "username", ACCOUNT);
     search_body.extend_from_slice(&(entries.len() as u32).to_le_bytes());
-    // Align to 8 bytes for dict-entry array elements (offset 4 -> pad 4 bytes).
     search_body.extend_from_slice(&[0u8; 4]);
     search_body.extend_from_slice(&entries);
     let (endian, reply) = call(
@@ -1589,7 +1560,6 @@ fn dbus_read_message(
     dbus_read_exact_into(stream, buf, total)?;
     let raw: Vec<u8> = buf.drain(..total).collect();
 
-    // Parse header fields array starting at offset 16, length fields_len.
     let mut reply_serial = None;
     let fields = &raw[16..16 + fields_len];
     let mut pos = 0usize;
@@ -1609,7 +1579,7 @@ fn dbus_read_message(
             return Err(());
         }
         let sig = &fields[pos..pos + sig_len];
-        pos += sig_len + 1; // skip NUL
+        pos += sig_len + 1;
         match sig {
             b"u" => {
                 pos = dbus_align_pos(pos, 4);
@@ -1642,10 +1612,6 @@ fn dbus_read_message(
     let body = raw[header_padded..total].to_vec();
     Ok((endian, msg_type, reply_serial, body))
 }
-
-// ---------------------------------------------------------------------------
-// UbuntuFileStore (fallback file store guarded by UbuntuBackendProbe)
-// ---------------------------------------------------------------------------
 
 /// Production Ubuntu fallback store with pre/post native-backend guard (`auth_platforms.py:UbuntuFileStore`).
 pub struct UbuntuFileStore<P = fn() -> UbuntuBackendProbe> {
@@ -1711,10 +1677,6 @@ impl<P: Fn() -> UbuntuBackendProbe> UbuntuFileStore<P> {
         self.file.rollback(receipt)
     }
 }
-
-// ---------------------------------------------------------------------------
-// Native credential worker protocol (`native_credential_worker.py`)
-// ---------------------------------------------------------------------------
 
 fn store_unavailable() -> AuthError {
     AuthError::auth("antigravity-private-store-unavailable")
@@ -1924,10 +1886,6 @@ where
     Ok(out)
 }
 
-// ---------------------------------------------------------------------------
-// Private installed-app OAuth client reader (`desktop_usage.py:antigravity_oauth_client`)
-// ---------------------------------------------------------------------------
-
 const OAUTH_UNAVAILABLE: &str =
     "Antigravity's private app OAuth metadata is unavailable on this computer.";
 
@@ -2036,7 +1994,6 @@ pub fn read_antigravity_oauth_client(home: &Path) -> Result<OAuthClient, AuthErr
     } else {
         return Err(fail());
     };
-    // Must be an integer 1, NOT float 1.0 (serde_json distinguishes u64/i64 from f64).
     let is_int_one = match schema_val {
         Value::Number(n) => {
             (n.is_u64() && n.as_u64() == Some(1)) || (n.is_i64() && n.as_i64() == Some(1))
@@ -2061,10 +2018,6 @@ pub fn read_antigravity_oauth_client(home: &Path) -> Result<OAuthClient, AuthErr
         client_secret: client_secret.to_owned(),
     })
 }
-
-// ---------------------------------------------------------------------------
-// Masked credential inspection & read (`signin_driver.py` + `signin-sandbox.ts`)
-// ---------------------------------------------------------------------------
 
 /// Inspect the staged OAuth token file without following links or leaking its contents.
 pub fn masked_credential_state(token_path: &Path) -> MaskedCredentialState {
@@ -2187,10 +2140,6 @@ pub fn read_masked_credential(token_path: &Path) -> Result<Vec<u8>, AuthError> {
     }
     Ok(bytes)
 }
-
-// ---------------------------------------------------------------------------
-// Runtime bundle health (`scripts/antigravity/runtime_health.py`)
-// ---------------------------------------------------------------------------
 
 /// Read-only inspection and formatting for installed runtime bundle parser health.
 pub mod runtime_health {

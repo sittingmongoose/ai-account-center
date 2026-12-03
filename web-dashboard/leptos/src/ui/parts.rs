@@ -1,10 +1,7 @@
-//! Plates, meters, bars, segmented controls and the other pieces every section is made of.
-
 use super::icons::Icon;
 use crate::api::{Run, Source};
 use leptos::prelude::*;
 
-/// A piece of a line: `strong` is bold; a tone colours it (warn, crit, good, acc).
 pub fn runs_view(runs: Vec<Run>) -> impl IntoView {
     runs.into_iter()
         .map(|r| {
@@ -18,7 +15,6 @@ pub fn runs_view(runs: Vec<Run>) -> impl IntoView {
         .collect_view()
 }
 
-/// The 8 px track with a fill. `kind` is the fill's class: "", "warn", "crit", "acc", "ink", "claude" or "codex".
 #[component]
 pub fn Track(
     pct: f64,
@@ -34,13 +30,11 @@ pub fn Track(
     }
 }
 
-/// The dashed track of a value that isn't known.
 #[component]
 pub fn TrackNa(#[prop(optional)] thin: bool) -> impl IntoView {
     view! { <div class="track na" class:thin=thin></div> }
 }
 
-/// Severity fill from a used percentage: warn from 80, crit from 95.
 pub fn severity(pct: f64) -> &'static str {
     if pct >= 95.0 {
         "crit"
@@ -51,7 +45,6 @@ pub fn severity(pct: f64) -> &'static str {
     }
 }
 
-/// The Home meter, smaller: a value with its unit, a severity-coloured track and an optional foot.
 #[component]
 pub fn Meter(
     value: String,
@@ -70,7 +63,6 @@ pub fn Meter(
     }
 }
 
-/// A rate with its likely range: the band is the 90% interval, the notch is the value.
 #[component]
 pub fn RangeBar(low: f64, high: f64, value: f64) -> impl IntoView {
     let (l, h) = (
@@ -87,7 +79,6 @@ pub fn RangeBar(low: f64, high: f64, value: f64) -> impl IntoView {
     }
 }
 
-/// A chevron that opens or closes what follows it.
 #[component]
 pub fn Disclosure(open: RwSignal<bool>, label: String) -> impl IntoView {
     view! {
@@ -97,7 +88,6 @@ pub fn Disclosure(open: RwSignal<bool>, label: String) -> impl IntoView {
     }
 }
 
-/// A plate's segmented control. `options` are (id, label); the selected item sits on paper with a hairline.
 #[component]
 pub fn Segmented(
     options: Vec<(String, String)>,
@@ -120,7 +110,6 @@ pub fn Segmented(
     }
 }
 
-/// One line of a source that isn't `ok`, under a plate's head: why its reading can't be trusted right now.
 pub fn source_note(source: Option<Source>, missing: &'static str) -> Option<AnyView> {
     match source {
         Some(s) if s.is_ok() => None,
@@ -136,7 +125,6 @@ pub fn source_note(source: Option<Source>, missing: &'static str) -> Option<AnyV
     }
 }
 
-/// A plate's foot note: an info icon and one sentence, with an optional time on the right.
 #[component]
 pub fn FootNote(
     #[prop(into)] text: String,

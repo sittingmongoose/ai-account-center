@@ -1,25 +1,16 @@
-//! Small controls from the Slint component library: the toggle, the waiting spinner, a check line and the "coming" word.
-//! Shared by Accounts & Settings, Details and Home.
-
 use leptos::prelude::*;
 
-/// A switch. It flips at once when pressed (as Slint's Toggle does) and follows the saved value again whenever that
-/// value or `enabled` changes, so a refused save draws the saved state when it ends.
 #[component]
 pub fn Toggle(
     #[prop(into)] on: Signal<bool>,
     #[prop(into)] enabled: Signal<bool>,
     #[prop(optional, into)] label: Option<String>,
-    /// The accessible name when there is no visible label.
-    #[prop(optional, into)]
-    aria: Option<String>,
+    #[prop(optional, into)] aria: Option<String>,
     #[prop(optional, into)] tip: Option<Signal<String>>,
     #[prop(optional, into)] probe: Option<String>,
     #[prop(optional)] small: bool,
     on_toggle: Callback<bool>,
-    /// A tap on the toggle while it is off and inert: the caller shows the reason.
-    #[prop(optional)]
-    on_reason: Option<Callback<()>>,
+    #[prop(optional)] on_reason: Option<Callback<()>>,
 ) -> impl IntoView {
     let shown = RwSignal::new(on.get_untracked());
     Effect::new(move |_| {
@@ -52,7 +43,6 @@ pub fn Toggle(
     }
 }
 
-/// The waiting spinner: a ring and a turning arc (it turns only while it is on screen).
 #[component]
 pub fn Spinner() -> impl IntoView {
     view! {
@@ -63,13 +53,11 @@ pub fn Spinner() -> impl IntoView {
     }
 }
 
-/// The caption beside a control the server has no flow or route for yet.
 #[component]
 pub fn ComingWord() -> impl IntoView {
     view! { <span class="coming">"coming"</span> }
 }
 
-/// A check box with its label and an optional note under it (the concept's `.aa-check`).
 #[component]
 pub fn CheckLine(
     checked: RwSignal<bool>,

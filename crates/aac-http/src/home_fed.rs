@@ -105,7 +105,6 @@ fn profiles(
             digest: kept.digest,
         });
     }
-    // GET /api/claude/desktop-profiles's Rust read; a manifest it refuses stays with the TS reader.
     let composed =
         crate::profile_reads::compose_manifest(manifest.as_deref()).ok_or(Decline::Unsupported)?;
     let rows = Arc::new(fed::profiles_with_opens(&composed, held)?);
@@ -234,7 +233,6 @@ mod tests {
 
     #[test]
     fn the_context_is_what_encode_uri_component_wrote() {
-        // Node: encodeURIComponent('{"a":"Jan 5 12:07 AM é"}')
         let text = "%7B%22a%22%3A%22Jan%205%E2%80%AF12%3A07%20AM%20%C3%A9%22%7D";
         assert_eq!(
             uri_decode(text).as_deref(),

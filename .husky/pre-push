@@ -1,18 +1,11 @@
 #!/usr/bin/env bash
-# Husky v9 invokes hooks via `sh -e` (see .husky/_/h), ignoring this shebang.
-# Re-exec under bash so `set -o pipefail` and `[[ ... ]]` below work portably.
 if [ -z "${BASH_VERSION:-}" ]; then
   exec bash "$0" "$@"
 fi
 
 set -euo pipefail
 
-# Every source push uses the retained product checks. The parity script uses
-# the current branch as its push target unless CCS_PR_BASE explicitly overrides it.
 
-# Skip gate entirely for delete-only pushes. Git passes refs on stdin as
-# "<local-ref> <local-sha> <remote-ref> <remote-sha>"; deletes have local-sha = 40 zeros.
-# Running a full test suite just to delete a merged branch is pure waste.
 STDIN_CONTENT="$(cat || true)"
 if [[ -n "$STDIN_CONTENT" ]]; then
   NON_DELETE_COUNT="$(printf '%s\n' "$STDIN_CONTENT" | awk 'NF >= 2 && $2 !~ /^0+$/' | wc -l | tr -d ' ')"
@@ -22,7 +15,5 @@ if [[ -n "$STDIN_CONTENT" ]]; then
   fi
 fi
 
-# On a host that disables local Rust builds, the gate runs the source guards
-# and can run the fast bucket with a prebuilt runner. Build hosts run the full gate.
 echo "[i] Running AI Account Center source checks before push..."
 bun run validate:ci-parity

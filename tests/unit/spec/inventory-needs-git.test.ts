@@ -6,7 +6,6 @@ import path from 'node:path';
 
 const script = path.resolve(import.meta.dir, '../../spec/inventory.mjs');
 
-/** The inventory script copied outside any checkout, as an owned build copy or a tarball has it. */
 function runOutsideCheckout() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-inventory-'));
   try {
@@ -16,7 +15,6 @@ function runOutsideCheckout() {
     return spawnSync(process.execPath, [copy], {
       cwd: dir,
       encoding: 'utf8',
-      // Nothing above the temporary folder may answer as a repository (a temp dir can sit inside one).
       env: { ...process.env, GIT_CEILING_DIRECTORIES: path.dirname(dir) },
     });
   } finally {
@@ -24,7 +22,6 @@ function runOutsideCheckout() {
   }
 }
 
-/** Tool-issue l5-transport-T8: an owned non-Git build copy failed here with a bare `Command failed`. */
 describe('tests/spec/inventory.mjs outside a Git checkout', () => {
   it('names the checkout it needs instead of failing inside execFileSync', () => {
     const result = runOutsideCheckout();
@@ -35,11 +32,6 @@ describe('tests/spec/inventory.mjs outside a Git checkout', () => {
   });
 });
 
-/**
- * The inventory script in an ignored copy inside another checkout (review round 1). Git answers for the outer
- * repository and its file list holds nothing under the ignored copy, so the copy listed 0 test files and
- * validated an empty inventory.
- */
 function runInIgnoredBuildCopy() {
   const outer = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-inventory-nested-'));
   const copy = path.join(outer, 'build-copy', 'tests', 'spec', 'inventory.mjs');
@@ -58,7 +50,6 @@ function runInIgnoredBuildCopy() {
     const result = spawnSync(process.execPath, [copy, '--regenerate'], {
       cwd: path.join(outer, 'build-copy'),
       encoding: 'utf8',
-      // Nothing above the temporary folder may answer as a repository (a temp dir can sit inside one).
       env: { ...process.env, GIT_CEILING_DIRECTORIES: path.dirname(outer) },
     });
     return { result, written: fs.existsSync(written) };

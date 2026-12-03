@@ -1400,10 +1400,6 @@ impl PortalTransport for ReqwestPortalTransport {
     }
 }
 
-// =========================================================================
-// muse_native.py exact port
-// =========================================================================
-
 fn ensure_native_root(root: &Path) -> Result<(), MuseError> {
     let abs = aac_files::path::python::normpath(root);
     let mut ancestors: Vec<&Path> = abs.ancestors().collect();

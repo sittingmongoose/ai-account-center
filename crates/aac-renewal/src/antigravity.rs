@@ -221,7 +221,6 @@ pub async fn live_login_to_renew(
             Err(_) => None,
         };
     }
-    // Google could not verify it: only the same grant still names this account.
     let saved = registry.read_credential(&profile.id).ok()?;
     if same_grant(&native, &saved) {
         Some(fingerprint)
@@ -276,13 +275,11 @@ pub async fn renew_live_login(
     {
         return Ok(LiveRenewalOutcome::Renewed);
     }
-    // Checked below: the exchange may have finished before the failure.
     if let Ok(current) = live.read().await
         && credential_fingerprint(&current) == credential_fingerprint(&credential)
     {
         return Ok(LiveRenewalOutcome::Renewed);
     }
-    // Unknown: treated as not installed.
     match registry.restore_profile(previous) {
         Err(()) => Ok(LiveRenewalOutcome::LiveLoginNotUpdated),
         Ok(()) => Ok(LiveRenewalOutcome::WriteFailed),
@@ -450,7 +447,6 @@ mod tests {
     async fn live_login_to_renew_rules() {
         let cred = credential("rt-live");
         let fingerprint = credential_fingerprint(&cred);
-        // No live login.
         let live = FakeLive {
             credential: Mutex::new(None),
             exists: false,
@@ -469,7 +465,6 @@ mod tests {
                 .await
                 .is_none()
         );
-        // The saved revision itself.
         let live = FakeLive {
             credential: Mutex::new(Some(cred.clone())),
             exists: true,
@@ -489,7 +484,6 @@ mod tests {
                 .as_deref(),
             Some(fingerprint.as_str())
         );
-        // Google verifies the profile's identity.
         let registry = FakeRegistry {
             revision: None,
             saved: None,
@@ -508,7 +502,6 @@ mod tests {
                 .await
                 .is_some()
         );
-        // Google verifies another account.
         let mut other = identity();
         other.subject = "sub-2".into();
         let live = FakeLive {
@@ -520,7 +513,6 @@ mod tests {
                 .await
                 .is_none()
         );
-        // Google cannot verify: the same grant still names the account.
         let live = FakeLive {
             credential: Mutex::new(Some(cred.clone())),
             exists: true,
@@ -559,7 +551,6 @@ mod tests {
             index: 0,
             record: serde_json::json!({"id": "p1"}),
         };
-        // Happy path.
         let live = FakeLive {
             credential: Mutex::new(Some(credential("rt-old"))),
             exists: true,
@@ -586,7 +577,6 @@ mod tests {
             .expect("outcome"),
             LiveRenewalOutcome::Renewed
         );
-        // Install fails but the exchange finished: still renewed.
         let live = FakeLive {
             credential: Mutex::new(Some(new_cred.clone())),
             exists: true,
@@ -607,7 +597,6 @@ mod tests {
             .expect("outcome"),
             LiveRenewalOutcome::Renewed
         );
-        // Install fails, live unchanged: restore -> write_failed.
         let live = FakeLive {
             credential: Mutex::new(Some(credential("rt-old"))),
             exists: true,
@@ -629,7 +618,6 @@ mod tests {
             LiveRenewalOutcome::WriteFailed
         );
         assert_eq!(*registry.restored.lock().expect("lock"), 1);
-        // Restore also fails: live_login_not_updated.
         let registry = FakeRegistry {
             revision: None,
             saved: None,
@@ -649,7 +637,6 @@ mod tests {
             .expect("outcome"),
             LiveRenewalOutcome::LiveLoginNotUpdated
         );
-        // save fails: nothing changed, the error propagates.
         assert!(
             renew_live_login(&live, &registry, &snapshot, new_cred, "fp-old", || Err(()))
                 .await

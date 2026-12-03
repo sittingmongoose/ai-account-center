@@ -1,8 +1,6 @@
 use super::{error, proof};
 use serde_json::{Value, json};
 fn python_float_text(raw: &str) -> Option<f64> {
-    // Python float(str): surrounding whitespace, signs, decimal/exponent forms and digit
-    // underscores. Underscores are valid only between digits; Rust's parser does not know them.
     let text = raw.trim();
     if text.is_empty() {
         return None;
@@ -16,7 +14,7 @@ fn python_float_text(raw: &str) -> Option<f64> {
     };
     let lower = body.to_ascii_lowercase();
     if matches!(lower.as_str(), "inf" | "infinity" | "nan") {
-        return None; // callers need finite nonnegative values
+        return None;
     }
     let bytes = body.as_bytes();
     let mut cleaned = String::with_capacity(body.len());
@@ -36,7 +34,6 @@ fn python_float_text(raw: &str) -> Option<f64> {
     (n.is_finite() && n >= 0.).then_some(n)
 }
 fn api_number(v: &Value) -> Option<f64> {
-    // plan_common.api_number/percent: float(value), finite and nonnegative.
     match v {
         Value::Number(n) => n.as_f64().filter(|n| n.is_finite() && *n >= 0.),
         Value::String(s) => python_float_text(s),
@@ -559,7 +556,6 @@ fn zai(p: &Value) -> Value {
             .unwrap_or("")
             .to_lowercase()
             .replace("_limit", "");
-        // plan_usage.py `"{}".format(count)` on a float: its repr ("5.0").
         let count_key = count
             .map(aac_num::py::repr)
             .unwrap_or_else(|| "None".into());
@@ -603,9 +599,6 @@ fn zai(p: &Value) -> Value {
             && let Some(details) = item["usageDetails"].as_array()
         {
             for d in details.iter().take(30) {
-                // plan_usage.py tests `detail.get("modelCode") not in labels`: a list or object code
-                // is unhashable there, raises TypeError, and the whole collector reports an error.
-                // Skipping it would publish the parent quota as current data instead: delegate.
                 if d.is_object() && (d["modelCode"].is_array() || d["modelCode"].is_object()) {
                     return proof::fallback();
                 }
@@ -657,8 +650,6 @@ fn plan_label(v: &Value) -> Value {
     {
         json!(s)
     } else {
-        // plan_common.plan_label: a tier the table does not list yet keeps the provider's own
-        // short, word-shaped name; a longer or key-shaped string stays unknown.
         v.as_str()
             .and_then(plan_name)
             .map_or(Value::Null, |name| json!(name))
@@ -700,8 +691,6 @@ pub(super) fn packs(p: &Value, now: i64) -> Value {
         return Value::Null;
     }
     let mut windows = Vec::new();
-    // Wonder L13: outside `iso_seconds`' domain the comparison instant is unproven; decline the
-    // whole verb as the neighbouring `round` fallback does, never compare against "".
     let Some(current) = aac_num::py::iso_seconds(now) else {
         proof::reject();
         return Value::Null;
@@ -1087,8 +1076,6 @@ mod tests {
 #[cfg(test)]
 mod zai_feature_code_tests {
     use super::*;
-    // Final Astra max MED-1: plan_usage.py raises on an unhashable `modelCode` in the first 30
-    // TIME_LIMIT details (a collector error), so Rust must delegate there and only there.
     fn payload(kind: &str, details: Value) -> Value {
         json!({"success": true, "code": 200, "data": {"level": "pro", "limits": [{
             "type": kind, "number": 5, "unit": 3, "usage": 100, "currentValue": 25,
@@ -1116,7 +1103,6 @@ mod zai_feature_code_tests {
                 let out = proof::scope(|| zai(&payload("TIME_LIMIT", at(index, code.clone()))));
                 assert_eq!(out, proof::fallback(), "{code} at {index}");
             }
-            // Python reads only details[:30], and only on TIME_LIMIT.
             let past = proof::scope(|| zai(&payload("TIME_LIMIT", at(30, code.clone()))));
             assert!(served(&past), "{code} at 30: {past}");
             let tokens = proof::scope(|| zai(&payload("TOKENS_LIMIT", at(0, code.clone()))));
@@ -1141,7 +1127,6 @@ mod zai_feature_code_tests {
 
 #[cfg(test)]
 mod rounding_tests {
-    // Exact binary ties and neighbours are written out in full on purpose.
     #![allow(clippy::excessive_precision)]
     /// CPython's own answers (recorded when the Python collector still ran; the generator harness is retired) through
     /// the window the collector builds: every sampled exact tie at eight places, both neighbouring doubles of each,
@@ -1162,7 +1147,6 @@ mod rounding_tests {
             let got = aac_num::py::round(x, 8).expect("finite");
             assert_eq!(got.to_bits(), want.to_bits(), "round({x}, 8)");
         }
-        // The Kimi witness through the window the collector builds (3 of 2048 used).
         let null = serde_json::Value::Null;
         let w = super::window(
             "k",
@@ -1229,7 +1213,6 @@ mod packs_clock_tests {
 
     #[test]
     fn an_out_of_domain_clock_declines_the_pack_inventory() {
-        // Year 10000 and year 0: `iso_seconds` has no answer there.
         for now in [253_402_300_800_i64, -62_167_219_200_i64] {
             let outcome = proof::scope(|| packs(&payload(), now));
             assert_eq!(outcome, proof::fallback(), "now {now}");

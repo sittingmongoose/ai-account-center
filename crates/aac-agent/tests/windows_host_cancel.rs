@@ -37,18 +37,15 @@ impl Drop for Release {
 
 #[allow(unsafe_code)]
 fn process_handle(pid: u32) -> io::Result<OwnedHandle> {
-    // SAFETY: OpenProcess takes a numeric pid. The fixture keeps this process alive until release.
     let handle = unsafe { OpenProcess(SYNCHRONIZE, 0, pid) };
     if handle.is_null() {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: a non-null result is a fresh owned process handle.
     Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
 }
 
 #[allow(unsafe_code)]
 fn wait(process: &OwnedHandle, ms: u32) -> u32 {
-    // SAFETY: the caller holds a live SYNCHRONIZE handle throughout the wait.
     unsafe { WaitForSingleObject(process.as_raw_handle(), ms) }
 }
 
@@ -88,8 +85,6 @@ async fn exercise(finish: Finish) -> Result<(), Box<dyn std::error::Error>> {
         .status()?;
     assert!(compiled.success(), "build the scratch worker");
 
-    // Select the recorder from the copied executable's directory and redirect every root the
-    // session script uses, even if the real PowerShell is found instead of the recorder.
     let mut child = tokio::process::Command::new(&agent)
         .current_dir(dir)
         .env_clear()
@@ -138,8 +133,6 @@ async fn exercise(finish: Finish) -> Result<(), Box<dyn std::error::Error>> {
     let mut line = String::new();
     timeout(Duration::from_secs(6), output.read_line(&mut line)).await??;
     let status = timeout(Duration::from_secs(2), child.wait()).await??;
-    // The liveness witness is measured before releasing a survivor. Release and wait before
-    // asserting so a regression leaves neither fixture process running.
     let stopped = workers
         .iter()
         .all(|worker| wait(worker, 1000) == WAIT_OBJECT_0);

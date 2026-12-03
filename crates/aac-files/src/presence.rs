@@ -133,7 +133,6 @@ fn delete_marker_handle(file: &File) -> io::Result<()> {
         FILE_DISPOSITION_INFO, FileDispositionInfo, SetFileInformationByHandle,
     };
     let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
-    // The handle owns the checked file and the buffer has the layout required by this call.
     let result = unsafe {
         SetFileInformationByHandle(
             file.as_raw_handle(),

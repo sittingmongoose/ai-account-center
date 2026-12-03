@@ -1,37 +1,4 @@
 #!/usr/bin/env node
-/**
- * Writes a realistic agent reports folder for the Status tab's page and phone tests.
- *
- *   node scripts/status-fixture.mjs <reports-dir> [--ccs-dir <dir>] [--with-problems] [--with-kinds]
- *     [--no-video] [--no-quota]
- *
- * <reports-dir> gets v1/writers/** (2 projects, 4 streams with tasks.json and 1 board-only stream,
- * 8 threads in mixed states, 5 open cards including a batch of 3 with recommendations, and 2 cards
- * already answered), stream boards under boards/, and a pm-mail registry copy under
- * pm-mail-registry/ (2 threads that do not report yet).
- *
- * The 2 answers and 1 note (a note alone, which closes its card as a written response) live in the server's private store, so
- * they need the server's ccs folder:
- * `--ccs-dir <dir>` (else CCS_DIR, else CCS_HOME/.ccs). The script writes
- * <dir>/status/answer-key.pem (created when absent), appends the records to
- * <dir>/status/answers.jsonl and writes their signed copies to <reports-dir>/v1/answers/.
- * One card (F-Q3) has option images under the writer's images/ folder.
- *
- * Start the test server with:
- *   AAC_AGENT_REPORTS_DIR=<reports-dir> AAC_PM_MAIL_REGISTRY_DIR=<reports-dir>/pm-mail-registry \
- *   AAC_STATUS_DOORBELL=off CCS_DIR=<dir>
- * so it reads only the fixture and never sends pm-mail.
- *
- * v1/quota/report.json gets a quota-watch report (quota-report@1) with neutral account labels:
- * per-stream estimates for the day, week and window, budgets (one over its limit), unattributed
- * use and an unscanned machine (`--no-quota` skips it).
- * F-Q3 also gets a short H.264 MP4 with a poster when ffmpeg is installed (`--no-video` skips it),
- * for the Range-request playback check on phones. `--with-kinds` adds an objection, an action, a
- * judgement and a sample card (9 open cards then).
- * `--with-problems` adds a malformed tasks.json and a card with NUL bytes (the unreadable state).
- * Times are relative to now, so run it just before the test. It refuses a folder that already
- * holds v1/writers.
- */
 import {
   createHash,
   createPrivateKey,
@@ -93,10 +60,6 @@ const option = (key, label, gets = null, costs = null, media = [], sections = []
   sections,
 });
 
-/**
- * A 3-second H.264 MP4 (and its poster) from ffmpeg, when ffmpeg is installed: the phone test
- * needs a real video to check Range playback. Without ffmpeg the card shows only images.
- */
 function writeVideo(dir) {
   const video = path.join(dir, 'pip-resize.mp4');
   const poster = path.join(dir, 'pip-resize.png');
@@ -122,13 +85,11 @@ function writeVideo(dir) {
   return made;
 }
 
-/** A 2x2 PNG, so the page has a real option image to show. */
 const TINY_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP4z8DwHwyBNAMDA8MZBgBVlgf5j5xnFAAAAABJRU5ErkJggg==',
   'base64'
 );
 
-/** A quota-watch share report (quota-report@1) with neutral account labels. */
 function quotaReport(at) {
   const method = 'token-share-at-list-price';
   const row = (stream, account, meter, unit, value) => ({
@@ -287,7 +248,6 @@ function quotaReport(at) {
   };
 }
 
-/** Writes the fixture; returns what it wrote (for tests). */
 export function writeStatusFixture(
   root,
   {
@@ -320,12 +280,10 @@ export function writeStatusFixture(
     return file;
   };
 
-  // Threads (8): mixed states, one stale, one blocked on the owner.
   const thread = (writer, ago, fields) => {
     const name = writer.slice(writer.indexOf('.') + 1);
     writeJson(path.join(writers, writer, 'thread.json'), {
       ...head('agent-reports/thread@1', writer, ago),
-      // A thread that ended its turn cannot heartbeat: done, idle, waiting and paused may say null.
       ttlSeconds: fields.ttlSeconds === undefined ? 1800 : fields.ttlSeconds,
       agent: {
         name,
@@ -408,7 +366,6 @@ export function writeStatusFixture(
     parent: 'pm-fo-lead',
   });
 
-  // Streams with tasks.json (4).
   const item = (id, title, state, ago, extra = {}) => ({
     id,
     title,
@@ -528,7 +485,6 @@ export function writeStatusFixture(
     ]
   );
 
-  // Cards: 5 open (a batch of 3 with recommendations) and 2 to be answered.
   const cards = {};
   const card = (writer, local, ago, fields) => {
     const id = `${writer}--${local}`;
@@ -917,7 +873,6 @@ export function writeStatusFixture(
 
   if (withQuota) writeJson(path.join(v1, 'quota', 'report.json'), quotaReport(at));
 
-  // pm-mail registry copy: 2 threads not reporting yet, 1 quiet for days (left out).
   const registry = path.join(root, 'pm-mail-registry');
   fs.mkdirSync(registry, { recursive: true });
   const reg = (name, ago, about, machine) =>
@@ -934,7 +889,6 @@ export function writeStatusFixture(
   reg('aac-mac-bar', 45 * MIN, 'Mac bar quota colours', 'mac');
   reg('old-scout', 4 * 24 * HOUR, 'Scouting run from last week', 'vm');
 
-  // Answers: the private store and the signed share copies.
   let storeDir = null;
   if (ccsDir) {
     storeDir = path.join(ccsDir, 'status');
@@ -952,7 +906,6 @@ export function writeStatusFixture(
         ago: 20 * HOUR,
       },
       { id: answeredIds[0], choice: ['A'], note: '', via: 'recommended', ago: 3 * HOUR },
-      // A note alone is a written response: it closes the card (owner rule, 2026-11-11).
       {
         id: 'vm.aac-status-lead--Q2',
         choice: [],

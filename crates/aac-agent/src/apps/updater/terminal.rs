@@ -181,7 +181,6 @@ pub(crate) async fn restart_cli(
                     shell_join(&command_words),
                 ];
                 let environment = restart_environment(context);
-                // forking: tmux daemonizes, so a simple unit would lose track of the server.
                 let argv = shared::systemd_user_service_argv(
                     &cx.host,
                     &unit,
@@ -293,7 +292,6 @@ async fn broker_mac(
         if listener.set_nonblocking(false).is_err() {
             return false;
         }
-        // accept() has no timeout; the caller stops waiting after 25 s and the socket is removed.
         let Ok((mut connection, _)) = listener.accept() else {
             return false;
         };
@@ -447,7 +445,6 @@ pub fn terminal_child(args: &[std::ffi::OsString]) -> i32 {
         }
         #[cfg(not(unix))]
         {
-            // Windows has no exec: run the CLI in this console and pass its exit code on.
             command.status().ok()?.code()
         }
     };

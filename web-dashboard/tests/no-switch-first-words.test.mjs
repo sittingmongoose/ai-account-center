@@ -1,6 +1,3 @@
-// Account switching was removed (2026-11-13), so no product text may still send the user to
-// "sign in to another account first" or "switch first", and the live login signs in again in place.
-// Scans the shipped sources, help text and current docs (not tests, not the CHANGELOG history).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
@@ -29,7 +26,6 @@ function files(...paths) {
     try { return statSync(full).isDirectory() ? walk(full) : [full]; } catch { return []; }
   });
 }
-/** Repo-relative, forward slashes on every host: the expected names are written that way. */
 const repoPath = (file) => relative(root, file).split(sep).join('/');
 function hits(list, pattern) {
   const found = [];
@@ -45,8 +41,6 @@ const PRODUCT = files('scripts', 'crates', 'native', 'web-dashboard/public', 'we
 const PAGE = files('web-dashboard/public', 'web-dashboard/leptos/src');
 
 test('every root the scan names contributed files', () => {
-  // `walk` and `files` swallow fs errors into `[]`, so a renamed or unreadable root would make the
-  // negative scans below pass over nothing. Each root must contribute, and the scan must hold them all.
   const roots = ['scripts', 'crates', 'native', 'web-dashboard/public', 'web-dashboard/leptos/src',
     'macos-bar/Sources', 'windows-bar', 'docs', 'README.md', 'CONTRIBUTING.md'];
   for (const r of roots) assert.ok(files(r).length > 0, `${r} resolved to nothing`);

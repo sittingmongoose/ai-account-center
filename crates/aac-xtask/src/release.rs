@@ -28,8 +28,6 @@ pub fn verify_artifacts(root: &Path, installed: &Path) -> Result<Vec<String>> {
     if read_json(&installed.join("config/agent-artifacts.json"))? != pins {
         return Err("Installed agent catalog differs".into());
     }
-    // The release ships the targets its catalog pins, which is not every supported target
-    // (the Intel Mac keeps the Cursor reader only): require exactly the pinned ones.
     let release: Vec<&str> = pins["artifacts"]
         .as_array()
         .ok_or("Missing agent pins")?
@@ -126,7 +124,6 @@ fn copy_inside(
     dest: &Path,
     listed: &BTreeMap<String, Listed>,
 ) -> Result<()> {
-    // The build's verified copy under dist/ui is the only worker runtime to ship.
     if relative == Path::new(crate::ui::LEGACY_PUBLIC_SW_RUNTIME) {
         return Ok(());
     }
@@ -156,7 +153,6 @@ fn copy_inside(
             return Ok(());
         }
     }
-    // Removed TS output can survive an incremental build; only keep emitted live sources.
     if let Some(tail) = rel.strip_prefix("dist/")
         && !["ui/", "native/", "app-updates/"]
             .iter()
@@ -170,8 +166,6 @@ fn copy_inside(
             return Ok(());
         }
     }
-    // A checkout that still carries an old NAPI addon must never stage it: the bindings are gone
-    // and the image refuses any `.node` file.
     if rel.starts_with("dist/native/aac-store.") || rel.starts_with("dist/native/aac-status.") {
         return Ok(());
     }
@@ -179,7 +173,6 @@ fn copy_inside(
     let dest = base.join(relative);
     let scanner = Kind::of_dist(&rel);
     if from.is_dir() {
-        // A scanner folder keeps no empty directory for a target no manifest lists.
         if scanner.is_none() {
             fs::create_dir_all(&dest)?;
         }
@@ -230,7 +223,6 @@ fn stage_source(
     if let Some(e) = expected {
         lineage::require_landed(root, source, e)?;
     }
-    // Every containment check runs before the preflight executes anything from the checkout.
     let checkout = fs::canonicalize(root)?;
     let dest = std::path::absolute(dest)?;
     let dest = fs::canonicalize(dest.parent().ok_or("staging parent")?)?
@@ -240,7 +232,6 @@ fn stage_source(
     }
     if source["commit"].is_string() {
         let candidate = root.join(format!("dist/native/aac-http{}", suffix()));
-        // A candidate that resolves outside the checkout is refused before it can run.
         if candidate.exists() {
             require_inside(&checkout, &candidate)?;
         }
@@ -254,12 +245,7 @@ fn stage_source(
             );
         }
     }
-    // The dashboard the package will carry is verified here, before anything is copied: whatever
-    // `dist/ui` holds is what ships, so a missing, stale or drifted file must stop the staging
-    // boundary itself rather than a check the release lane need not run.
     bundle::verify(&root.join("dist/ui"))?;
-    // Bundle integrity alone accepts a complete dashboard built from an older source tree, so the
-    // source and shell stamps are compared with this checkout as well (B6).
     crate::ui::validate_stamps(root)?;
     build::verify_local_dist(root, &root.join("dist/native/aac-usage"))?;
     fs::create_dir(&dest)?;
@@ -539,7 +525,6 @@ fn rebuild(root: &Path, args: &[String]) -> Result<()> {
     )?;
     let installed = prefix.join("node_modules/@sittingmongoose/ai-account-center");
     verify_artifacts(root, &installed)?;
-    // The installed copy proves its own scanner against its own package root, not the checkout.
     build::verify_local_dist_within(root, &installed.join("dist/native/aac-usage"), &installed)?;
     let metadata = read_json(&installed.join("dist/build-info.json"))?;
     if metadata["commit"] != expected
@@ -656,8 +641,6 @@ fn smoke(
     }
     #[cfg(windows)]
     {
-        // The child has its own process group; target only that group with CTRL_BREAK.
-        // SAFETY: the API takes integer identifiers, with no pointer lifetime requirements.
         #[allow(
             unsafe_code,
             reason = "Windows console API targets the isolated smoke-test process group"
@@ -765,7 +748,6 @@ mod tests {
         );
         assert!(!dest.join("dist/linked/leak.css").exists());
 
-        // A link that stays inside the checkout is still a package source.
         fs::remove_file(root.join("dist/linked")).expect("fixture");
         copy_listed(&root, "dist", &dest).expect("fixture");
         assert_eq!(

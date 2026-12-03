@@ -52,8 +52,6 @@ impl Producer {
         history: &[Option<Value>],
         force: bool,
     ) -> Vec<[Option<Value>; 2]> {
-        // Both lists come from the same validated manifest snapshot and keep its row order.
-        // Check identity at the join before using a private launcher for a public account.
         stream::iter(
             profiles
                 .iter()
@@ -83,8 +81,6 @@ impl Producer {
         let Some(target) = super::failover::claude_target(&self.root, private) else {
             return [None, None];
         };
-        // The TS dashboard probed the Mac launcher before publishing the rows; a profile
-        // without a Mac launcher answers unknown and never names Mac.
         let mac_signed_out = self.mac_signed_out(private, force).await.unwrap_or(false);
         let display = &with_label(display, private);
         let mut out: [Option<Value>; 2] = [None, None];
@@ -92,9 +88,6 @@ impl Producer {
             let Some(template) = rows::claude(display, desktop, None, history) else {
                 continue;
             };
-            // The first call in a generation reads; the other desktop's call projects the
-            // same verified reading from the coordinator's state, as the TS service did for
-            // a second dashboard.
             let row = self.failover().collect(&target, &template).await;
             let covered = row.get("claudeDesktopSignedOut").is_some()
                 || (mac_signed_out && self.failover().claude_login_covers(&target));
@@ -245,7 +238,6 @@ mod tests {
         if let Some(label) = label {
             profile["label"] = json!(label);
         }
-        // The observation key does not follow the display name.
         assert_eq!(
             producer
                 .failover()

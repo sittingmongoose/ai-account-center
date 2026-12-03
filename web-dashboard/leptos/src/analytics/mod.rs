@@ -1,10 +1,3 @@
-//! Analytics, drawn natively in the app frame (PLAN step 7). The frame asks the dashboard for the served view
-//! (`controller.rs`, POST /api/views/analytics, composed by aac-views as `ANALYTICS_VIEW_VERSION` 7) and keeps the
-//! page state (`page.rs`), the reads and the timers. It sends the views (`feed.rs`: `analytics`, `analytics-motion`,
-//! `analytics-head`, `analytics-loading`) and this page lays them out and sends the page's action kinds back
-//! (`analytics-range`, `analytics-focus` ...). The charts that are laid out in pixels (the trend, daily cost and the
-//! focus chart) report their boxes (`analytics-layout`), as the Slint page did. No Slint dashboard is loaded for it.
-
 pub mod controller;
 pub mod feed;
 mod head;
@@ -23,27 +16,21 @@ use leptos::prelude::*;
 use std::sync::Arc;
 use view::*;
 
-/// What every card reads: the parsed view and the controller's way back.
 #[derive(Clone, Copy)]
 pub struct Ax {
     pub feed: Feed,
     pub view: Memo<Option<Arc<AnalyticsView>>>,
-    /// The page has had a useful answer (numbers, or a settled failure): sticky until the view is cleared.
     pub ready: Memo<bool>,
     pub load: Memo<LoadState>,
-    /// Whether the numbers on screen are current, and whether newer ones are on their way (the updating strip).
     pub fresh: Memo<Fresh>,
-    /// The header: the view's, then each `analytics-head` between refreshes.
     pub head: RwSignal<Head>,
 }
 
 impl Ax {
-    /// Runs one of the page's action kinds (nothing is done once this page's controller is gone).
     pub fn act(&self, kind: &str, value: &str) {
         self.feed.act(kind, value);
     }
 
-    /// A part of the view, memoized so a card redraws only when its own part changed.
     pub fn part<T: Clone + Default + PartialEq + Send + Sync + 'static>(
         &self,
         pick: impl Fn(&AnalyticsView) -> T + Send + Sync + 'static,
@@ -59,7 +46,6 @@ fn start(feed: Feed) -> Ax {
         if json.is_empty() {
             return None;
         }
-        // An unreadable push keeps what was on screen.
         parse(&json)
             .map(Arc::new)
             .or_else(|| prev.cloned().flatten())
@@ -100,11 +86,8 @@ fn start(feed: Feed) -> Ax {
     }
 }
 
-/// A part this short is kept on one line; a longer one wraps inside itself.
 const WHOLE_PART: usize = 40;
 
-/// Text runs split into the parts between " · ": a line breaks between parts, never inside a short one, so no word
-/// is left alone on a line ("639M" / "cache"). Strong runs bold; warn and crit tones coloured (calm is plain ink).
 pub fn runs(list: Vec<Run>) -> impl IntoView {
     let mut groups: Vec<Vec<Run>> = vec![Vec::new()];
     for r in list {
@@ -150,7 +133,6 @@ pub fn runs(list: Vec<Run>) -> impl IntoView {
         .collect_view()
 }
 
-/// Plain text split the same way (subtitles, notes).
 pub fn parts(text: &str) -> impl IntoView + use<> {
     runs(vec![Run {
         text: text.to_string(),
@@ -159,7 +141,6 @@ pub fn parts(text: &str) -> impl IntoView + use<> {
     }])
 }
 
-/// A card's head: title, subtitle (and an optional note) at the left, its tools at the right.
 #[component]
 pub fn CardHead(
     #[prop(into)] title: Signal<String>,
@@ -179,7 +160,6 @@ pub fn CardHead(
     }
 }
 
-/// The Lucide icon a scope line names.
 pub fn line_icon(name: &str) -> &'static str {
     match name {
         "terminal" => "terminal",
@@ -187,7 +167,6 @@ pub fn line_icon(name: &str) -> &'static str {
         "users" => "users",
         "layers" => "layers",
         "clock" => "clock",
-        // the history store: what it keeps, and the backfill
         "database" => "server",
         "download" => "download",
         _ => "info",
@@ -201,7 +180,6 @@ pub fn AnalyticsPage() -> impl IntoView {
     provide_context(ax);
     models::provide_detail();
     let error = Memo::new(move |_| ax.load.with(|l| l.error.clone()));
-    // numbers older than this visit's newest answer are dimmed until current ones land, never shown as current
     let stale = Memo::new(move |_| ax.ready.get() && ax.fresh.with(|f| f.shown && f.stale));
     crate::frame::mark_ready_when(crate::Page::Analytics, move || {
         ax.ready.get() || error.with(|e| !e.is_empty())
@@ -212,7 +190,6 @@ pub fn AnalyticsPage() -> impl IntoView {
                 <head::Header/>
                 <FreshStrip/>
                 <p class="banner" role="status" hidden=move || error.with(|e| e.is_empty())>{move || error.get()}</p>
-                // a failed first read is explained by the line above; the placeholders are for a read under way
                 <Show when=move || ax.ready.get() fallback=move || error.with(|e| e.is_empty()).then(|| view! { <LoadingCards/> })>
                     <Kpis/>
                     <trend::TrendCard/>
@@ -234,10 +211,6 @@ pub fn AnalyticsPage() -> impl IntoView {
     }
 }
 
-/// The updating strip under the header: while newer numbers are on their way, or the ones on screen are older than
-/// this visit's newest answer, one compact line says so ("Updating · data from 2m ago") over a running bar; when they
-/// could not be updated, it says that instead ("Couldn't update · data from 25m ago"). Always one line (an ellipsis
-/// past its width); the whole sentence is its tip. Gone once the numbers are current and nothing is being read.
 #[component]
 fn FreshStrip() -> impl IntoView {
     let ax = expect_context::<Ax>();
@@ -263,7 +236,6 @@ fn FreshStrip() -> impl IntoView {
     }
 }
 
-/// Before the first useful answer: the page's plain splash. No computer list: the numbers appear as soon as they land.
 #[component]
 fn LoadingCards() -> impl IntoView {
     view! {
@@ -272,8 +244,6 @@ fn LoadingCards() -> impl IntoView {
         </div>
     }
 }
-
-// ---------------------------------------------------------------- KPIs and tokens by provider
 
 #[component]
 fn Kpis() -> impl IntoView {
@@ -309,7 +279,6 @@ fn Kpis() -> impl IntoView {
                 {move || {
                     let (items, note) = providers.with(|p| (p.items.clone(), p.note.clone()));
                     let n = items.len();
-                    // the note stays on the last item's line
                     items.into_iter().enumerate().map(|(i, t)| view! {
                         <span class="prov-item" data-tip=t.tip>
                             {(!t.mark.is_empty()).then(|| view! { <ProviderMark provider=t.mark.clone() size=16/> })}
@@ -355,7 +324,6 @@ mod tests {
         assert!(parse("").is_none());
         assert!(parse("{\"version\":6}").is_none());
         assert!(parse("not json").is_none());
-        // nulls where text and lists are expected read as empty, never fail the view
         let v = parse("{\"version\":7,\"usage\":{\"kpis\":null,\"head\":{\"read\":null}},\"agenda\":{\"a\":null}}")
             .expect("nulls tolerated");
         assert!(v.usage.kpis.is_empty() && v.usage.head.read.is_empty() && v.agenda.a.is_empty());

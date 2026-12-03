@@ -72,7 +72,6 @@ fn aliases_discover_the_canonical_pending_attempt_and_history_without_weakening_
     after.observed_at_ms += 1;
     after.grants[0].left = 0;
     after.windows.insert("primary".into(), 0.0);
-    // Alias discovery does not authorize evidence from another saved profile/host binding.
     assert_eq!(
         store.read_check("route-b", &attempt, &after, NOW + 2).unwrap()["outcome"],
         "claimed-unconfirmed"
@@ -85,7 +84,6 @@ fn aliases_discover_the_canonical_pending_attempt_and_history_without_weakening_
     store.read_check("route-a", &attempt, &correct, NOW + 2).unwrap();
     assert_eq!(store.pending("route-b", NOW).unwrap()["attemptKey"], Value::Null);
     assert_eq!(store.history("route-b").unwrap(), store.history("route-a").unwrap());
-    // Even an inventory with no grants retains canonical discovery after restart.
     drop(store);
     let mut store = Store::open(&dir.path().join("claims.sqlite")).unwrap();
     let mut empty = b;

@@ -1,35 +1,20 @@
-//! A row's source column (`public/accounts-view.mjs` `sourceLines`).
-//!
-//! Two short lines under an account's name: what the credential is, and where it lives. They are read from the
-//! server's own words before the provider's default: a pasted console session says so, an account's key says where
-//! it is stored and its last four characters, and only a provider with nothing to say falls back to its card's
-//! source line (`kinds::account_kind(provider).src`) and the computer the account was read on.
-//!
-//! Everything here is plain values: the tests below run on the host, and the page passes the same JSON it draws.
-
 use super::kinds::account_kind;
 use crate::words;
 use serde_json::Value;
 
-/// The text of a JSON field, or `""` where the page's `text()` would say the same.
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
-/// `hostLabel(account)` in the page: the computer the account was read on, by its own label.
 fn host_label(account: &Value) -> String {
-    // The page spreads `account?.host ?? account?.platform`: a host that is there wins even when it is empty.
     match account.get("host").and_then(Value::as_str) {
         Some(host) => words::platform_label(host),
         None => words::platform_label(text(account, "platform")),
     }
 }
 
-/// The row's source column: two lines, or nothing for a provider the page has no card for.
 pub fn source_lines(provider: &str, account: &Value, registry: Option<&Value>) -> Vec<String> {
     let Some(def) = account_kind(provider) else {
-        // The page would throw on an unknown provider (`ACCOUNT_KINDS[provider].src`); a row with no source is
-        // the quieter answer to the same missing fact.
         return Vec::new();
     };
     if provider == "claude" {
@@ -86,8 +71,6 @@ pub fn source_lines(provider: &str, account: &Value, registry: Option<&Value>) -
         }
         Some("stored-key") => vec!["Key stored on this computer".into(), host_label(account)],
         Some(kind) if def.kind == "apikey" => {
-            // An API-key card whose credential is not the dashboard's own key: the app signed in, or — for
-            // OpenCode Go — the discovery entry that stands for stored keys no account names.
             if provider == "opencode-go" && kind == "discover" {
                 vec!["Stored keys no account names".into(), host_label(account)]
             } else {
@@ -103,8 +86,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// Two lines compared as text: the first is the page's own sentence, the second is the computer's label, which
-    /// comes from the registry (`words::platform_label`) — written out here rather than typed again.
     fn pair(first: &str, host: &str) -> Vec<String> {
         vec![first.to_string(), words::platform_label(host)]
     }
@@ -121,7 +102,6 @@ mod tests {
             source_lines("claude", &two, None),
             vec!["Claude desktop profile".to_string(), signed]
         );
-        // No platform list: the computer the account was read on.
         assert_eq!(
             source_lines("claude", &json!({ "host": "windows" }), None),
             pair("Claude desktop profile", "windows")
@@ -150,7 +130,6 @@ mod tests {
             ),
             pair("Pasted portal session", "mac")
         );
-        // A cursor account with nothing to say: the card's own source line and the computer.
         assert_eq!(
             source_lines("cursor", &json!({ "host": "linux" }), None),
             pair("Cursor desktop app", "linux")
@@ -196,7 +175,6 @@ mod tests {
             source_lines("mistral", &json!({ "host": "mac" }), Some(&app)),
             pair("Signed in through the app", "mac")
         );
-        // A card that is not an API key still reads its own source line, whatever the credential says.
         assert_eq!(
             source_lines("cursor", &json!({ "host": "mac" }), Some(&app)),
             pair("Cursor desktop app", "mac")

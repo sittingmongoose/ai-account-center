@@ -61,7 +61,6 @@ pub(super) fn apt_package_sources(policy: &str) -> Vec<String> {
     policy
         .lines()
         .filter_map(|line| {
-            // A source row reads "<priority> <url or path>"; a version row starts with the version.
             let fields: Vec<&str> = line.split_whitespace().collect();
             (fields.len() > 1
                 && fields[0].bytes().all(|byte| byte.is_ascii_digit())
@@ -136,8 +135,6 @@ async fn flow(
         .await?
         .stdout;
     let candidate = candidate(&policy).ok_or_else(|| UpdateFailure::new("version_unknown"))?;
-    // An Ubuntu upgrade turns third-party sources off. Without one apt only knows the
-    // installed copy, so "current" would be a false answer.
     if apt_package_sources(&policy).is_empty() {
         return Ok(result(
             install,
@@ -150,7 +147,6 @@ async fn flow(
         ));
     }
     let codex = install.app_id == "codex-desktop";
-    // Codex Desktop's own record: no other app that reaches here keeps one.
     let retry_restart = codex && {
         let marker = shared::pending_marker(&super::restart_marker(cx, install.app_id));
         shared::marker_owes_restart(&marker) || shared::marker_applies_to(&marker, before)
@@ -179,7 +175,6 @@ async fn flow(
         if !trusted_codex_candidate(&madison, &candidate) {
             return Err(UpdateFailure::new("signature_failed"));
         }
-        // Same bounded bridge budget as the Codex CLI (lock, idle wait, apt).
         let seconds = cx.remaining().as_secs().clamp(30, 420);
         let restart_only = retry_restart && not_newer;
         let expected = if restart_only {

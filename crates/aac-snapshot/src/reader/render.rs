@@ -153,7 +153,6 @@ fn window(w: &Value, a: &Value, now: i64, limit: f64) -> String {
     {
         parts.push(b);
     }
-    // D3 = C: a long span the readings watched with no movement says so, in words read by agents.
     if w["burn"]["last7DaysState"] == "watched" {
         parts.push("watched over the last 7 days, no change".into());
     }
@@ -240,8 +239,6 @@ fn sign_in(v: &Value, o: &Options, now: i64) -> String {
     let mut out = "\nSign-in health\n".to_string();
     for r in list {
         let state = s(r, "state");
-        // Central Logins step 3: this profile signs in with a delivered static token and nothing
-        // renews it. Its end is the token's own.
         let stat = !s(r, "staticToken").is_empty();
         let live = matches!(state, "ok" | "warn" | "critical");
         let crossed = live && time(r, "loggedOutAt").is_some_and(|t| t <= now);

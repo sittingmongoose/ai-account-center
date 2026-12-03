@@ -1,8 +1,3 @@
-// The native Analytics page in the app frame (PLAN step 7, web-dashboard/leptos/src/analytics/): the frame reads its own
-// data (the runtime's analytics controller, no Slint dashboard), keeps the page state and builds the view with bridge.js's
-// builders (ANALYTICS_VIEW_VERSION 7); the page draws it and sends its action kinds back. These check every block is drawn from made-up data
-// (../device/analytics-fixture.mjs), that the controls reach bridge.js and come back drawn, that the charts' labels
-// never overlap (DOM measurement), and the layout in each format with no sideways scroll.
 import { checkRecordedRequestFailures, recordRequestFailures } from '../request-failures.mjs';
 import { analyticsRequestContext } from '../rust-home-builder.mjs';
 import { analyticsFixture } from '../device/analytics-fixture.mjs';
@@ -10,7 +5,6 @@ import { dashboard as richDashboard } from '../accounts-fixture.mjs';
 
 const at = (minutes) => new Date(Date.now() + minutes * 60_000).toISOString();
 
-/** A pop's open transition starts at opacity 0: wait for it to be fully painted before clicking in. */
 const painted = (t, selector, label) =>
 	t.until(label, (s) => {
 		const e = document.querySelector(s);
@@ -44,11 +38,6 @@ const FORMATS = [
 	{ name: 'duo-landscape', width: 951, height: 669, safe: '0,84,34,0', mobile: true },
 ];
 
-/**
- * The served view for a made-up answer: the kit's own Rust composer (GET /api/views/analytics's private fixture read),
- * exactly as the product's route composes it. A view the composer refuses is the route's own retryable 503, never a
- * blank page.
- */
 export async function serveView(t, payloadFor) {
 	await t.page.route((u) => new URL(u).pathname === '/api/views/analytics', async (r) => {
 		const request = r.request();
@@ -71,7 +60,6 @@ async function stubData(t, { keptDays = 120, gapAll = false } = {}) {
 	});
 }
 
-/** The Analytics tab drawn natively, with its first view. */
 async function openAnalytics(t, safe = '') {
 	await t.goto(`/app/analytics?e2e${safe ? `&safe=${safe}` : ''}`, { settleMs: 300 });
 	await t.until('the frame is drawn, signed in', () => !!document.querySelector('.shell') && !document.querySelector('.signin-page') && !document.querySelector('.boot-splash'), null, { timeout: 30000, hard: true });
@@ -79,15 +67,12 @@ async function openAnalytics(t, safe = '') {
 		const page = document.querySelector('.ax-page');
 		return !!page && page.querySelectorAll('.kpi').length === 5 && !!page.querySelector('.trend-svg path[d^="M"]') && page.querySelectorAll('.qh-group').length > 0;
 	}, null, { timeout: 60000, hard: true });
-	// The page reports its chart boxes after it draws; the charts (and their labels) are composed for those pixels.
-	// Measuring before that answer lands reads a view laid out for other boxes, so wait for the two to agree.
 	await t.until('the view is composed for the boxes the page reported', () => {
 		const s = window.aacFrameAnalytics?.state?.();
 		return !!s && s.hasPayload && !!s.composedSizes && JSON.stringify(s.composedSizes) === JSON.stringify(s.sizes);
 	}, null, { timeout: 30000, hard: true });
 }
 
-/** Text boxes that overlap inside each chart (SVG and HTML labels), measured in the DOM. */
 async function overlaps(t) {
 	return t.page.evaluate(() => {
 		const groups = {
@@ -103,7 +88,6 @@ async function overlaps(t) {
 		for (const [name, sel] of Object.entries(groups)) {
 			const boxes = [...document.querySelectorAll(sel)]
 				.filter((el) => el.textContent.trim() && getComputedStyle(el).visibility !== 'hidden')
-				// the text's own extent, not its box (a grid cell's box spans its column)
 				.map((el) => { const range = document.createRange(); range.selectNodeContents(el); return { text: el.textContent.trim(), r: range.getBoundingClientRect() }; })
 				.filter((b) => b.r.width > 0);
 			for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
@@ -117,10 +101,8 @@ async function overlaps(t) {
 	});
 }
 
-// the frame's controller keeps the last view it built (?e2e)
 const viewState = (t) => t.page.evaluate(() => window.__aacLastAnalytics?.state ?? null);
 
-/** The fixture while a scan runs on every computer: half the tools still scanning, the remote scans out. */
 const scanningEverywhere = (range) => {
 	const answer = analyticsFixture({ range, accounts: ACCOUNTS });
 	(answer.activity.sources || []).forEach((source, i) => { if (source.tool !== 'cursor' && i % 2 === 0) source.state = 'scanning'; });
@@ -129,7 +111,6 @@ const scanningEverywhere = (range) => {
 	return answer;
 };
 
-/** The fixture with every source settled (none still scanning), so current numbers carry no updating words. */
 const settled = (range) => {
 	const answer = analyticsFixture({ range, accounts: ACCOUNTS });
 	for (const source of answer.activity.sources || []) if (source.state === 'scanning') source.state = 'ok';
@@ -141,10 +122,6 @@ async function stubSettled(t) {
 	await serveView(t, (url) => settled(url.searchParams.get('range') || '7d'));
 }
 
-/**
- * Holds the page's data reads (analytics, dashboard, preferences) until `release()`, so a visit
- * can be checked before any of them has answered. Returns the release and how many reads are held.
- */
 async function holdData(t, answer = settled) {
 	let release;
 	const gate = new Promise((resolve) => { release = resolve; });
@@ -167,7 +144,6 @@ async function holdData(t, answer = settled) {
 	return { release: () => release(), held };
 }
 
-/** What the page shows about its numbers being current: the updating strip, and whether the numbers are dimmed. */
 const freshness = () => {
 	const strip = document.querySelector('.ax-fresh');
 	const page = document.querySelector('.ax-page');
@@ -176,7 +152,6 @@ const freshness = () => {
 		values: [...document.querySelectorAll('.ax-page .kpi-val')].map((e) => e.textContent.trim()),
 		strip: strip ? strip.textContent.trim() : null,
 		tip: strip?.dataset.tip ?? null,
-		// one line: the note is no taller than one line of its text, and the strip ends inside the window
 		noteLines: (() => { const n = strip?.querySelector('.ax-fresh-note'); if (!n) return 0; return Math.round(n.getBoundingClientRect().height / parseFloat(getComputedStyle(n).lineHeight || '16')); })(),
 		stripRight: strip ? Math.round(strip.getBoundingClientRect().right) : 0,
 		width: innerWidth,
@@ -190,8 +165,6 @@ const freshness = () => {
 
 export const tests = {
 	async 'analytics: the signed-in browser can read the native endpoint'(t) {
-		// The kit always boots the native launcher, so this runs every time (B-3: it used to wait for
-		// a --set cut=1 that the config read nowhere, so it never ran).
 		await t.app.open({ page: 'analytics' });
 		const reply = await t.page.evaluate(async () => {
 			const response = await fetch('/api/accounts/analytics?platform=mac&range=7d&tz=UTC');
@@ -297,7 +270,6 @@ export const tests = {
 		await t.check('the first open draws current numbers with no strip', first.kpis === 5 && !first.stale && first.strip === null, JSON.stringify(first));
 		await t.until('the numbers are kept in this browser', () => !!localStorage.getItem('aac.analytics.saved.v1'), null, { timeout: 10000, hard: true });
 
-		// the second open: every data read is held, so anything drawn comes from what this browser kept
 		const { release, held } = await holdData(t);
 		const started = Date.now();
 		await t.goto('/app/analytics?e2e', { settleMs: 0 });
@@ -327,7 +299,6 @@ export const tests = {
 				await stubSettled(t);
 				await openAnalytics(t, f.safe);
 				await t.until('kept', () => !!localStorage.getItem('aac.analytics.saved.v1'), null, { timeout: 10000, hard: true });
-				// the next answers come from a scan running on every computer: the longest progress words
 				const { release } = await holdData(t, scanningEverywhere);
 				await t.goto(`/app/analytics?e2e&safe=${f.safe}`, { settleMs: 0 });
 				await t.until('the kept numbers under the strip', () => document.querySelectorAll('.ax-page .kpi').length === 5 && !!document.querySelector('.ax-fresh'), null, { timeout: 30000, hard: true });
@@ -344,13 +315,10 @@ export const tests = {
 		}
 	},
 
-	// The controller is in the runtime (J-02a): no module load can land late. A session that ended stops only its own
-	// controller; the next session's runs and is shown (review L4).
 	async "analytics: a session that ended never stops the next session's page"(t) {
 		await t.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
 		await t.app.signIn();
 		await stubData(t);
-		// Hold the first view read so sign-out cancels that specific request regardless of fixture speed.
 		let release;
 		const gate = new Promise((resolve) => { release = resolve; });
 		const isView = (url) => new URL(url).pathname === '/api/views/analytics';
@@ -380,14 +348,11 @@ export const tests = {
 		const state = await t.page.evaluate(() => window.aacFrameAnalytics?.state?.() ?? null);
 		await t.check('the next session\'s controller still runs, shown', !!state && state.stopped === false && state.shown === true, JSON.stringify(state));
 		await t.page.click('.ax-tools-row .seg button:has-text("30D")');
-		// B-10: the drawn control decides, not the controller's own snapshot: a page that stops
-		// reflecting the range (or loses the 30D button) fails here.
 		await t.until('the drawn range says 30D', () => {
 			const on = document.querySelector('.ax-tools-row .seg button.on');
 			return !!on && /30D/.test(on.textContent.trim()) && document.querySelectorAll('.ax-page .kpi').length === 5;
 		}, null, { timeout: 10000, hard: true });
 		await t.noFailedRequests('no requests failed in the next session');
-		// The hints socket may fail one upgrade before its sign-out retry stops.
 		await t.noConsoleErrors('console: only the hints socket retrying while signed out', { allow: [/WebSocket connection to 'ws:\/\/127\.0\.0\.1:\d+\/ws' failed: HTTP Authentication failed/] });
 	},
 
@@ -468,14 +433,12 @@ export const tests = {
 			const thisMonth = await t.page.textContent('.cal-month');
 			await t.page.click('.cal-nav button[aria-label="Previous month"]');
 			await t.until('the previous month is shown', (m) => document.querySelector('.cal-month')?.textContent !== m, thisMonth, { timeout: 5000 });
-			// the 10th of last month, then the 1st of this month
 			await t.page.click('.cal-day:not([disabled]) >> text="10"');
 			await t.page.click('.cal-nav button[aria-label="Next month"]');
 			await t.page.click('.cal-day:not([disabled]) >> text="1"');
 			await t.page.click('.cal-acts .btn.primary');
 			await t.until('custom range drawn', () => document.querySelector('.date-btn .on') !== null, null, { timeout: 15000 });
 			await t.until('the controller holds a custom range', () => window.__aacLastAnalytics?.state?.range === 'custom', null, { timeout: 10000 });
-			// the range runs from the 10th of last month to the 1st of this one
 			const date = await t.page.evaluate(() => window.__aacLastAnalytics?.usage?.head?.date ?? document.querySelector('.date-btn .tnum')?.textContent ?? '');
 			await t.check('the range spans two months', /^\w{3} 10 to \w{3} 1$/.test(date.trim()), date);
 		});
@@ -488,7 +451,6 @@ export const tests = {
 			await t.page.locator('.ax-tools-row .seg button:has-text("7D")').click();
 			const box = await t.page.locator('.trend-hit').boundingBox();
 			await t.page.mouse.move(box.x + box.width * 0.6, box.y + box.height / 2);
-			// a fine pointer reads it in the floating card; a touch screen in the readout row
 			await t.until('a reading is shown', () => {
 				const card = document.querySelector('.trend-hit .ro-card');
 				const bar = document.querySelector('.trend-card .ro-bar .ro-time');
@@ -505,7 +467,6 @@ export const tests = {
 		await stubData(t, { gapAll: true });
 		await openAnalytics(t, f.safe);
 		await t.until('the gap is marked', () => !!document.querySelector('.trend-card rect.ax-gap'), null, { timeout: 15000 });
-		// the trend sits below the fold on the folded Duo
 		await t.page.locator('.trend-hit').scrollIntoViewIfNeeded();
 		const band = await t.page.locator('.trend-card rect.ax-gap').first().boundingBox();
 		const hit = await t.page.locator('.trend-hit').boundingBox();
@@ -517,9 +478,6 @@ export const tests = {
 		await t.check('no made-up $0.00', !/\$0\.00/.test(bar), bar);
 	},
 
-	// D4 / analytics-gap-line: the usage line never runs through an unread stretch. On a 402 px phone and at
-	// 1920x1080 the drawn Tokens and Cost paths are the view's own, they break at the band, and no subpath is
-	// drawn inside it. The readout next to the gap still says "Not read" (the check above, at the folded Duo).
 	async 'analytics: the trend line breaks at a gap on a phone and at 1920x1080'(t) {
 		for (const f of [
 			{ name: 'iphone-874', width: 402, height: 874, safe: '0,0,34,0' },
@@ -531,7 +489,6 @@ export const tests = {
 				await stubData(t, { gapAll: true });
 				await openAnalytics(t, f.safe);
 				await t.until('the gap is marked', () => !!document.querySelector('.trend-card rect.ax-gap'), null, { timeout: 15000 });
-				// the paths are laid out for the box: the first view is built at the 1320 default until it reports
 				await t.until('the trend is laid out for its box', () => {
 					const svg = document.querySelector('.trend-card svg.axes');
 					const box = document.querySelector('.trend-box');
@@ -567,7 +524,6 @@ export const tests = {
 					await t.check(`${f.name} ${key}: the line breaks at the gap`, subs.length >= 2, `${subs.length} subpaths`);
 					const crossing = band ? subs.filter((s) => s.some(([x]) => x > band.x0 + 0.5 && x < band.x1 - 0.5)).length : -1;
 					await t.check(`${f.name} ${key}: no subpath is drawn through the band`, crossing === 0, `${crossing} crossing`);
-					// nothing flat at zero in the band's place: a gap is not a $0 reading
 					const inside = band ? subs.filter((s) => s.every(([x]) => x >= band.x0 + 0.5 && x <= band.x1 - 0.5)) : [];
 					await t.check(`${f.name} ${key}: no series drawn inside the band`, inside.length === 0, `${inside.length} inside`);
 				}
@@ -576,9 +532,6 @@ export const tests = {
 		}
 	},
 
-	// AAC-FOLLOWUPS compare-chart-label-overlap (hotfix 28 device check): Compare weekly across four Claude accounts,
-	// three at the same 20% and one long address at 93%. On the iPhone the stacked end labels sat under 1 px apart and
-	// the long address's label was dropped. Every line is named at its end, clear of every other chart label.
 	async 'analytics compare: every line is named at its end, clear of the other labels, on phones and desktop'(t) {
 		const cmpAccounts = [
 			account('claude-one', 'claude', 'one.claude@example.invalid', 'max', [quota('seven_day', 'Weekly usage', 20, 10080, 3000)]),
@@ -600,7 +553,6 @@ export const tests = {
 				await t.until('focus chart drawn', () => !!document.querySelector('.focus-box svg path'), null, { timeout: 15000 });
 				await t.page.locator('.focus .switch').click();
 				await t.until('compare is on', () => document.querySelector('.focus .switch')?.getAttribute('aria-checked') === 'true', null, { timeout: 10000 });
-				// laid out for its box: the labels stop moving (TOOL-ISSUES 39), checked over three polls in a row
 				await t.until('compare labels settled', () => {
 					const now = JSON.stringify([...document.querySelectorAll('.focus-box svg text')].map((el) => [el.textContent, el.getAttribute('x'), el.getAttribute('y')]));
 					const s = (window.__cmpSettle ||= { last: '', same: 0 });
@@ -638,15 +590,8 @@ export const tests = {
 			await t.step(f.name, async () => {
 				await t.newContext({ viewport: { width: f.width, height: f.height }, isMobile: f.mobile, hasTouch: f.mobile, serviceWorkers: 'block' });
 				await t.app.signIn();
-				// two years kept, so "All" has weekly buckets over two years; and no computer read from five to three
-				// days ago, so the 7D trend carries a gap band whose caption shares a line with "Logs read"
 				await stubData(t, { keptDays: 730, gapAll: true });
 				await openAnalytics(t, f.safe);
-				// The trend is drawn for its box only after the controller has rebuilt the view for the reported
-				// size (the first view is laid out at the 1320x380 default until then, so the SVG's width already
-				// matches the box while its labels are still the default-width ones: TOOL-ISSUES 40). Wait for the
-				// view's own laid-out width and height to be the box's, and for the chart's plot scale to be 1:1
-				// (the paths are scaled, not relaid out, until the reported size's view arrives).
 				await t.until('the trend is laid out for its box', () => {
 					const svg = document.querySelector('.trend-card svg.axes');
 					const box = document.querySelector('.trend-box');
@@ -665,9 +610,6 @@ export const tests = {
 				await t.equal(`${f.name}: no sideways scroll`, wide, 0);
 				await t.equal(`${f.name}: no chart label overlaps another`, await overlaps(t), []);
 				await t.audit(`analytics ${f.name}`);
-				// The standard audit caps its walk at 12 intermediate stops. Size
-				// the overflow walk from the document so tall layouts get every
-				// overlapping viewport between the first and last.
 				const maxStops = await t.page.evaluate(() => {
 					const page = document.scrollingElement;
 					return Math.ceil((page.scrollHeight - page.clientHeight) / (innerHeight * 0.8));
@@ -675,14 +617,12 @@ export const tests = {
 				if (maxStops > 12) {
 					await t.noOverflow(`${f.name}: no overflow or clipped text along the entire page`, { maxStops });
 				}
-				// the long ranges: 90 days (month starts on a phone) and All over two years (weekly buckets)
 				for (const [button, sub] of [['90D', /Daily buckets/], ['All', /Weekly buckets/]]) {
 					await t.page.locator(`.ax-tools-row .seg button:has-text("${button}")`).click();
 					await t.until(`${button} drawn`, (re) => new RegExp(re).test(document.querySelector('.trend-card')?.textContent || ''), sub.source, { timeout: 20000 });
 					await t.until(`${button} axis laid out`, () => document.querySelectorAll('.trend-card svg.axes text').length > 3, null, { timeout: 10000 });
 					await t.equal(`${f.name} ${button}: no chart label overlaps another`, await overlaps(t), []);
 					if (button === 'All') {
-						// two years kept: the range label names both years, whole, inside the window
 						const d = await t.page.evaluate(() => {
 							const b = document.querySelector('.date-btn');
 							return { text: b?.querySelector('.tnum')?.textContent.trim() ?? '', cut: !b || b.scrollWidth > b.clientWidth + 1 || b.getBoundingClientRect().right > innerWidth };
@@ -700,8 +640,6 @@ export const tests = {
 		}
 	},
 
-	// analytics-loading-host-list: while the first read is under way the page shows its plain splash only —
-	// no per-computer "queued" lines under the spinner.
 	async 'analytics: the loading splash is plain, with no computer list'(t) {
 		for (const f of [
 			{ name: 'desktop', width: 1440, height: 900 },
@@ -710,7 +648,6 @@ export const tests = {
 			await t.step(f.name, async () => {
 				await t.newContext({ viewport: { width: f.width, height: f.height }, isMobile: !!f.mobile, hasTouch: !!f.mobile, deviceScaleFactor: 1, serviceWorkers: 'block' });
 				await t.app.signIn();
-				// a first visit (nothing kept) whose data reads are all held: the page can only show its loading state
 				const { release } = await holdData(t, scanningEverywhere);
 				await t.goto(`/app/analytics?e2e${f.safe ? `&safe=${f.safe}` : ''}`, { settleMs: 300 });
 				await t.until('the loading splash is on screen, the boot splash gone', () => !!document.querySelector('.route:not([hidden]) .ax-loading .page-splash') && !document.querySelector('.boot-splash') && !document.querySelector('.signin-page'), null, { timeout: 30000, hard: true });
@@ -730,8 +667,6 @@ export const tests = {
 		}
 	},
 
-	// cl-test-coverage-L2 / wave4-Astra-L4: TipLayer's Effect must measure the rendered `.tip-card`
-	// width and clamp it inside the viewport and rail bounds on both left and right edges.
 	async 'analytics: tip-card stays inside content and rail bounds at edges'(t) {
 		for (const f of [
 			{ name: 'duo-landscape', width: 951, height: 669, safe: '0,84,34,0', mobile: true },
@@ -805,12 +740,8 @@ export const tests = {
 			});
 		}
 	},
-	// r50 device pass, shot 36: a tall tip on an element just under the phone's sticky top bar opened upward, under the
-	// status bar and the clock. The card now picks above or below from its measured height, inside the band between the
-	// header and the tab bar (or the insets), wherever the element sits.
 	async 'analytics: a tall tip stays between the header and the tab bar'(t) {
 		for (const f of [
-			// the installed app under the status bar and clock (shot 36), and with no top inset
 			{ name: 'iphone', width: 402, height: 874, safe: '62,0,34,0', mobile: true },
 			{ name: 'iphone-no-inset', width: 402, height: 874, safe: '0,0,34,0', mobile: true },
 			{ name: 'duo-folded', width: 466, height: 678, safe: '0,84,34,0', mobile: true },
@@ -824,8 +755,6 @@ export const tests = {
 				await openAnalytics(t, f.safe);
 				const dots = await t.page.evaluate(() => document.querySelectorAll('.ax-page .info-dot[data-tip]').length);
 				await t.check(`${f.name}: the KPI (i) tips are drawn`, dots > 0, `${dots}`);
-				// each (i) dot, scrolled to just under the header (the shot: about 14 px below it), a little lower (where a
-				// card that opened upward still reached the header), mid-page and near the tab bar
 				for (let i = 0; i < dots; i++) {
 					for (const spot of ['under-header', 'header+40', 'header+78', 'middle', 'bottom']) {
 						const placed = await t.page.evaluate(([i, spot]) => {
@@ -869,8 +798,6 @@ export const tests = {
 		}
 	},
 
-	// r50 device pass, shots 19, 63, 64, 66: phones keep the 340 px reading width; a wide window lets a long tip use
-	// up to 560 px, so a one- or two-line explanation is not wrapped to three or four; no word sits alone on a last line.
 	async 'analytics: tips are wider on wide windows and leave no orphaned word'(t) {
 		for (const f of [
 			{ name: 'iphone', width: 402, height: 874, safe: '0,0,34,0', mobile: true, cap: 340 },
@@ -883,7 +810,6 @@ export const tests = {
 				await t.app.signIn();
 				await stubData(t);
 				await openAnalytics(t, f.safe);
-				// the long tips on screen at the top of the page and in the provider row (Kimi Code, Qwen in shot 63)
 				const count = await t.page.evaluate(() => [...document.querySelectorAll('.ax-page .prov-item[data-tip], .ax-page .info-dot[data-tip]')].length);
 				await t.check(`${f.name}: long tips found`, count > 0, `${count}`);
 				let wide = 0;
@@ -903,7 +829,6 @@ export const tests = {
 						const card = document.querySelector('.route:not([hidden]) .tip-card:not([hidden])');
 						const st = getComputedStyle(card);
 						const inner = card.clientWidth - parseFloat(st.paddingLeft) - parseFloat(st.paddingRight);
-						// the words on one line, in the card's own font
 						const probe = document.createElement('span');
 						probe.style.cssText = `position:fixed;left:-9999px;top:0;white-space:nowrap;font:${st.font};letter-spacing:${st.letterSpacing}`;
 						probe.textContent = card.textContent;
@@ -912,7 +837,6 @@ export const tests = {
 						probe.remove();
 						const lineH = parseFloat(st.lineHeight);
 						const lines = Math.round((card.clientHeight - parseFloat(st.paddingTop) - parseFloat(st.paddingBottom)) / lineH);
-						// the last word's line against the word before it
 						const node = card.firstChild;
 						let orphan = false;
 						if (node && node.nodeType === 3 && lines > 1) {
@@ -931,7 +855,6 @@ export const tests = {
 					await t.check(`${f.name} tip ${i}: max width ${m.maxWidth}px is ${f.cap}px or less`, m.maxWidth <= f.cap + 0.5);
 					if (f.cap > 340) {
 						await t.check(`${f.name} tip ${i}: a wide window allows ${f.cap}px (max width ${m.maxWidth}px)`, m.maxWidth >= f.cap - 0.5);
-						// a tip with two lines' worth of words or less is never wrapped to three or four
 						if (m.natural <= 2 * (f.cap - 18) - 24) await t.check(`${f.name} tip ${i}: ${m.lines} line(s) for ${m.natural.toFixed(0)} px of words ("${m.text.slice(0, 60)}...")`, m.lines <= 2);
 						if (m.width > 340.5) wide++;
 					}
@@ -942,8 +865,6 @@ export const tests = {
 		}
 	},
 
-	// r50 device pass, shot 29: the Quota history row's no-history note ran into "Unavailable" and onto the next
-	// provider's header, and the "Max 5-hour" chips broke as "5-/hour" on the long-named Claude row.
 	async 'analytics: quota history rows keep their words inside the row'(t) {
 		const rich = richDashboard({ rich: true });
 		for (const f of [
@@ -976,10 +897,6 @@ export const tests = {
 					return { label: row.querySelector('.qh-label')?.textContent ?? '', na: row.querySelector('.qh-na')?.textContent ?? '', box: { top: box.top, bottom: box.bottom, left: box.left, right: box.right }, parts, chips };
 				}));
 				await t.check(`${f.name}: quota rows drawn`, rows.length > 3, `${rows.length}`);
-				// r50 device recheck, shot 06: the "Google Antigravity CLI" group head wrapped to 2-3 lines at 402 px and on
-				// the folded Duo. Every group head is one 40 px line now, and which head shows the counts is the stylesheet's
-				// container query on the content box: under 600 px of content the counts leave whatever the window is. The
-				// Duo on its side is 951 px wide but its 84 px rail leaves 867 px of content, so its heads keep the counts.
 				const groups = await t.page.evaluate(() => {
 					const content = document.querySelector('.content');
 					const box = content?.getBoundingClientRect();

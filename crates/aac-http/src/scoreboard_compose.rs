@@ -461,8 +461,6 @@ fn collect_valid_reviews<'a>(
     for b in buckets {
         for rev in &b.agg.joined_reviews {
             let in_f = review_in_filter(filter, rev);
-            // Reviews outside the filter only join when `fromMs` admits them
-            // (matches `scoreboard_owned.rs` `reviews_query`).
             if !in_f && !filter.from_ms.is_none_or(|f| rev.review_cursor_ms >= f) {
                 continue;
             }
@@ -494,9 +492,6 @@ fn collect_valid_reviews<'a>(
             });
         }
     }
-    // File-derived deterministic order: ascending `(target_cursor_ms, target_id)` outer, and
-    // within each target: ascending `review_ended_epoch` with `docs` before `join` and ascending
-    // `(review_cursor_ms, review_id)` — independent of internal dictionary ids `r`.
     out.sort_by(|a, b| {
         a.rev
             .target_cursor_ms
@@ -519,8 +514,6 @@ fn compute_cost(
     for b in buckets {
         samples.extend(b.agg.cost_samples.iter());
     }
-    // Sum cost rates in file-derived `(cursor_ms, run_id)` order across arrival orders,
-    // rebuilds, and buckets merged into one displayed column.
     samples.sort_by(|a, b| {
         a.cursor_ms
             .cmp(&b.cursor_ms)
@@ -723,7 +716,6 @@ fn compute_quality(valid_reviews: &[ValidJoinedReview<'_>], unit: &str) -> Optio
 }
 
 fn compute_overclaim(valid_reviews: &[ValidJoinedReview<'_>], unit: &str) -> Option<V> {
-    // Group by target_r for done runs whose reviews include at least one decisive non-disputed review.
     let mut by_target: HashMap<u32, bool> = HashMap::new();
     for vr in valid_reviews {
         let rev = vr.rev;
@@ -795,8 +787,6 @@ fn compute_measures(
         .iter()
         .flat_map(|b| b.agg.metric_rows.iter())
         .collect();
-    // Sum catalog metrics in file-derived `(cursor_ms, run_id)` order across arrival orders,
-    // bucket merges, and rebuilds (order-independent IEEE-754 sums).
     all_metric_rows.sort_by(|a, b| {
         a.cursor_ms
             .cmp(&b.cursor_ms)
@@ -1286,8 +1276,6 @@ fn base_rows(
         };
         let pos = match group_idx.get(&key) {
             Some(&p) => {
-                // When distinct buckets collide on `|`, select display metadata from the earliest
-                // contributing run by `(cursor_ms, run_id)` to match `read_scoreboard::base_rows`.
                 if cand_cursor < groups[p].earliest_cursor {
                     groups[p].earliest_cursor = cand_cursor;
                     groups[p].model = b.norm_model.clone();
@@ -1383,7 +1371,6 @@ fn base_rows(
             "observed": observed,
             "benchmarks": benchmarks,
         });
-        // The share reader's row carries the surface's words only when every run of the row agrees on it; same bytes here.
         if let Some(surface) = group_surface(g.buckets.iter().map(|b| b.key))
             && let Some(obj) = row.as_object_mut()
         {
@@ -1529,8 +1516,6 @@ fn judged_rows(base: &[V], task: &V, usage: &V, catalog: &V, ctx: &ClockCtx<'_>)
             "observed": observed,
             "benchmarks": benchmarks,
         });
-        // The row's surface words travel with the row: the page reads them from here, not from `runtime`, exactly as
-        // the share reader's own judged row carries them (`read_scoreboard::judged_rows`).
         if let Some(surface) = base.get("runtimeLabel")
             && let Some(obj) = row.as_object_mut()
         {
@@ -1913,8 +1898,6 @@ fn catalog_source_of(
     ))
 }
 
-// Match `read_scoreboard::native_input`: emit integral JS Numbers as integer tokens before
-// deserializing `aac_status::scoreboard::ViewIn`.
 fn native_input(value: &V) -> V {
     match value {
         V::Number(number) => {
@@ -1942,7 +1925,6 @@ pub(crate) fn compose(input: &ComposeInput<'_>) -> Result<ComposedView, Decline>
     let ctx = ClockCtx::new(input.time_zone, input.now, input.now_clock).ok_or(Decline::Shape)?;
     let problems = build_problems(input.read, input.pass_problems, input.safe_paths);
 
-    // Prototype-name gate on all small metadata (same rule as `compose_fed_parts` + `held_docs`).
     if is_proto_str(input.root)
         || is_proto_str(input.time_zone)
         || input.filter_from.is_some_and(is_proto_str)
@@ -2011,7 +1993,6 @@ pub(crate) fn compose(input: &ComposeInput<'_>) -> Result<ComposedView, Decline>
             recent_candidates.push((run, norm_id.clone(), norm_effort.clone()));
         }
 
-        // Exact precedence of `read_scoreboard.rs:1081-1106`.
         if !norm_id.is_empty() && !kind.is_empty() && !known_types.contains(kind) {
             *missing_types.entry(kind.to_owned()).or_insert(0) += bucket_n;
         } else if !norm_id.is_empty()
@@ -2027,7 +2008,6 @@ pub(crate) fn compose(input: &ComposeInput<'_>) -> Result<ComposedView, Decline>
             && known_models.contains(norm_id.as_str())
             && known_types.contains(kind);
 
-        // Count `index.ignored` for reviews inside the filtered buckets.
         for own in &agg.own_review_refs {
             let target_in_filter = own.target_effective
                 && own.target_r.is_some()
@@ -2089,7 +2069,6 @@ pub(crate) fn compose(input: &ComposeInput<'_>) -> Result<ComposedView, Decline>
         }
     }
 
-    // Order `negative_quota` by file-derived `(cursor_ms, run_id)`.
     negative_quota.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
 
     let unreadable = problems
@@ -2330,8 +2309,6 @@ mod tests {
             surface_label(Some("mistral-vibe"), Some("acp")).as_deref(),
             Some("Mistral Vibe")
         );
-        // agent-report 1.9.6 writes Vibe's provider as `mistral` and Devin's as `devin` beside its own harness; both
-        // name the surface from the provider/tool tables, never from the harness id.
         assert_eq!(
             surface_label(Some("mistral"), Some("acp")).as_deref(),
             Some("Mistral Vibe")
@@ -2379,7 +2356,6 @@ mod tests {
             proc_ver: String::new(),
             benchmark: String::new(),
         };
-        // One surface, however many runs: the row says the surface's words.
         assert_eq!(
             group_surface([key("mistral-vibe")].iter()).as_deref(),
             Some("Mistral Vibe")
@@ -2388,15 +2364,12 @@ mod tests {
             group_surface([key("mistral-vibe"), key("mistral-vibe")].iter()).as_deref(),
             Some("Mistral Vibe")
         );
-        // Two surfaces of one harness id: the row keeps the harness id's word, never one surface's name for both.
         assert_eq!(
             group_surface([key("mistral-vibe"), key("devin")].iter()),
             None
         );
         assert_eq!(group_surface([key("mistral-vibe"), key("")].iter()), None);
-        // A harness id every surface shares no word for keeps no label either.
         assert_eq!(group_surface([key("")].iter()), None);
-        // Devin writes its own id as harness too: the provider names the surface, so a Devin bucket is labelled.
         let devin = BucketKey {
             harness: "devin".into(),
             provider: "devin".into(),
@@ -2405,7 +2378,6 @@ mod tests {
             ..key("devin")
         };
         assert_eq!(group_surface([devin].iter()).as_deref(), Some("Devin"));
-        // The key stays model|harness|effort (and the process when the task is scored by process).
         assert_eq!(
             row_key("openai/gpt-6.1-sol", "acp", "high", false, "", ""),
             "openai/gpt-6.1-sol|acp|high"

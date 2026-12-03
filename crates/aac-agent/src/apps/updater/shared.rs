@@ -748,7 +748,6 @@ fn zip_entries(source: &mut impl At) -> Result<Vec<ZipEntry>, Need> {
     let mut size = bad(le32(&tail, end + 12))?;
     let mut start = bad(le32(&tail, end + 16))?;
     if count == 0xffff || size == 0xffff_ffff || start == 0xffff_ffff {
-        // ZIP64: the locator sits right before the end record.
         let locator = bad(end.checked_sub(20))?;
         if !tail[locator..].starts_with(&[0x50, 0x4b, 0x06, 0x07]) {
             return Err(Need::Bad);
@@ -785,7 +784,6 @@ fn parse_directory(directory: &[u8], count: u64) -> Option<Vec<ZipEntry>> {
         let mut offset = le32(directory, at + 42)?;
         let raw_name = directory.get(at + 46..at + 46 + name_len)?.to_vec();
         let extra = directory.get(at + 46 + name_len..at + 46 + name_len + extra_len)?;
-        // ZIP64 extended information: only the fields whose 32-bit value is saturated, in order.
         let mut cursor = 0;
         while cursor + 4 <= extra.len() {
             let id = le16(extra, cursor)?;
@@ -804,7 +802,6 @@ fn parse_directory(directory: &[u8], count: u64) -> Option<Vec<ZipEntry>> {
         }
         let name = match std::str::from_utf8(&raw_name) {
             Ok(name) => name.to_owned(),
-            // Python decodes names without the UTF-8 flag as CP437; every byte maps to one character.
             Err(_) => raw_name.iter().map(|byte| char::from(*byte)).collect(),
         };
         entries.push(ZipEntry {
@@ -976,7 +973,6 @@ pub(crate) fn check_mac_archive(package: &Path) -> Result<(), UpdateFailure> {
             links.insert(key, target);
         }
     }
-    // An extractor must never write through an alias, whatever the order.
     for parts in &all_parts {
         for end in 1..parts.len() {
             let parent: Vec<&str> = parts[..end].iter().map(String::as_str).collect();
@@ -1045,7 +1041,6 @@ fn flag_in(view: &str) -> bool {
     if CREDENTIAL_FLAG.is_match(&view) {
         return true;
     }
-    // `(?<![\w-])-p...`: the regex crate has no look-behind, so check the byte before each match.
     SHORT_PASSWORD.find_iter(&view).any(|found| {
         view[..found.start()]
             .chars()
@@ -1087,7 +1082,6 @@ pub(crate) fn scrub_paths(host: &Host, text: &str) -> String {
     });
     let mut text = text.to_owned();
     for form in home_forms(&host.home.to_string_lossy()) {
-        // Case-insensitive, and only a whole folder name: the next character is a separator or the end.
         let Ok(pattern) = regex::Regex::new(&format!("(?i){}", regex::escape(&form))) else {
             continue;
         };

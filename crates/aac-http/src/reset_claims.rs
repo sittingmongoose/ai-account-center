@@ -43,8 +43,6 @@ impl ResetClaims {
         let mut held = self.0.lock().map_err(|_| Decline::Internal)?;
         if held.is_none() {
             let rows = aac_files::registry::rows().map_err(|_| Decline::Internal)?;
-            // Another role's row, or another process's live lease: the TS route answers its
-            // own storage-unavailable reply, as it does when the native file cannot open.
             *held = Some(
                 owners
                     .claim(rows, ROW, root, None)
@@ -67,8 +65,6 @@ impl ResetClaims {
         body: &[u8],
     ) -> Result<Value, Decline> {
         let path = self.path(root, owners)?;
-        // G11: the account resolution and the provider send run here too; their reads write
-        // this same file through the native capture transactions.
         let answer = if source_op(body) {
             crate::reset_source_route::call(
                 &crate::reset_source_route::SourceContext::from_env(root, None),
@@ -150,14 +146,12 @@ mod tests {
             root.join("account-usage/reset-claims/claims.sqlite")
                 .exists()
         );
-        // A second claimant (another boot) is refused while this one holds the lease.
         assert_eq!(
             ResetClaims::default()
                 .apply(&root, &owners, body.as_bytes())
                 .unwrap_err(),
             Decline::Unsupported
         );
-        // A refusal carries the native fixed word.
         let refused = claims.apply(&root, &owners, b"{}").unwrap();
         assert_eq!(refused, json!({"ok": false, "code": "shape"}));
     }

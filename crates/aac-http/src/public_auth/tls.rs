@@ -16,7 +16,6 @@ use std::{
 };
 
 fn tls_path(raw: &str) -> Option<PathBuf> {
-    // As in the TS TLS config, a home-relative configured path is intentional.
     if let Some(relative) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
         let home = std::env::home_dir()?;
         Some(home.join(relative))
@@ -33,7 +32,6 @@ fn configured(listener: &Value, ip: IpAddr) -> Option<(SocketAddr, Vec<u8>, Vec<
     if port == 0 {
         return None;
     }
-    // Certificate renewal commonly updates a stable symlink to a versioned public file.
     let cert_path = tls_path(listener["cert_path"].as_str()?)?
         .canonicalize()
         .ok()?;
@@ -61,7 +59,6 @@ pub(super) async fn listener(
         tracing::warn!("auth.tls.listener_off");
         return None;
     };
-    // Select ring explicitly so another workspace consumer may enable a different provider.
     let _ = rustls::crypto::ring::default_provider().install_default();
     let Ok(config) = RustlsConfig::from_pem(cert, key).await else {
         tracing::warn!("auth.tls.listener_off");

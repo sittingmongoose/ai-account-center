@@ -8,7 +8,6 @@ $exe = Join-Path $destination 'AIAccountCenter.exe'
 $legacyDestination = Join-Path $env:LOCALAPPDATA 'CCS Bar\app'
 $legacyExe = Join-Path $legacyDestination 'CCSBar.exe'
 . (Join-Path $PSScriptRoot 'Install-TaskGuard.ps1')
-# Refuse foreign task definitions before staging or executing any installer input.
 $ownedTasks = Get-AiAccountCenterInstallTasks $exe $legacyExe
 if (-not (Test-Path (Join-Path $publish 'CCSBar.exe'))) { throw 'Build AI Account Center before installing it.' }
 $stamp = [DateTimeOffset]::UtcNow.ToString('yyyyMMddTHHmmssZ') + '-' + [Guid]::NewGuid().ToString('N').Substring(0,8)
@@ -22,7 +21,6 @@ foreach ($item in Get-ChildItem -LiteralPath $publish) {
     else { Copy-Item -LiteralPath $item.FullName -Destination $stagedApp -Recurse -Force }
 }
 Copy-Item (Join-Path $source 'LICENSE') (Join-Path $stagedApp 'LICENSE') -Force
-# Validate the renamed self-contained apphost before touching the installed app.
 $verifyReport = Join-Path $stageRoot 'staged-checks.json'
 $verification = Start-Process -FilePath $stagedExe -ArgumentList @('--check', ('"' + $verifyReport + '"')) -PassThru -Wait
 if ($verification.ExitCode -ne 0 -or -not (Test-Path $verifyReport) -or -not (Get-Content -Raw $verifyReport | ConvertFrom-Json).passed) { throw 'Staged AI Account Center verification failed. The installed app was not changed.' }
@@ -42,8 +40,6 @@ foreach ($taskName in @('AI Account Center', 'CCS Bar')) {
 }
 if (Test-Path $destination) { Copy-Item -LiteralPath $destination -Destination (Join-Path $backup 'primary-app') -Recurse -Force }
 if (Test-Path $legacyDestination) { Copy-Item -LiteralPath $legacyDestination -Destination (Join-Path $backup 'legacy-app') -Recurse -Force }
-# Save shortcut state and identify only files this installation would introduce. Start-menu shortcuts and the
-# Desktop shortcut reopen the tray: launching again tells the running instance to show its panel.
 $shell = New-Object -ComObject WScript.Shell
 $startMenu = [Environment]::GetFolderPath('Programs')
 $desktop = [Environment]::GetFolderPath('Desktop')
@@ -55,8 +51,6 @@ $shortcuts = @(
 foreach ($entry in $shortcuts) {
     if (Test-Path -LiteralPath $entry.Path) { Copy-Item -LiteralPath $entry.Path -Destination (Join-Path $backup $entry.Backup) -Force }
 }
-# The plated Apex Soft app icon for shortcuts: legible on any wallpaper, Start menu or taskbar theme, and it stays
-# right when the theme changes later. The bare tray glyphs are notification-area art only.
 $shortcutIcon = Join-Path $destination 'Resources\Icons\AppIcon.ico'
 $introducedDirectories = @()
 foreach ($rootPath in @($destination, $legacyDestination)) {
@@ -76,11 +70,9 @@ foreach ($file in Get-ChildItem -LiteralPath $stagedApp -Recurse -File) {
         if (-not (Test-Path -LiteralPath $target)) { $introducedFiles += [PSCustomObject]@{Path=$target;Hash=(Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash} }
     }
 }
-# Revalidate immediately before task/process/install mutation; failures need no rollback.
 $currentOwnedTasks = Get-AiAccountCenterInstallTasks $exe $legacyExe
 Assert-AiAccountCenterTaskSetUnchanged $ownedTasks $currentOwnedTasks
 try {
-    # Backups are complete before the running app is stopped.
     foreach ($taskName in $taskStates.Keys) { Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue }
     Get-CimInstance Win32_Process -Filter "Name='CCSBar.exe' OR Name='AIAccountCenter.exe'" | Where-Object { $_.ExecutablePath -eq $exe -or $_.ExecutablePath -eq $legacyExe } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     New-Item -ItemType Directory -Force -Path $destination | Out-Null
@@ -89,15 +81,12 @@ try {
         $relative = $file.FullName.Substring($stagedApp.Length).TrimStart('\')
         if ((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath (Join-Path $destination $relative) -Algorithm SHA256).Hash) { throw 'Installed app verification failed.' }
     }
-    # The old executable remains a current binary alias. Both paths use the
-    # existing singleton/event names and private DPAPI store. No credentials move.
     New-Item -ItemType Directory -Force -Path $legacyDestination | Out-Null
     foreach ($item in Get-ChildItem -LiteralPath $stagedApp) {
         if ($item.Name -eq 'AIAccountCenter.exe') { Copy-Item -LiteralPath $item.FullName -Destination $legacyExe -Force }
         else { Copy-Item -LiteralPath $item.FullName -Destination $legacyDestination -Recurse -Force }
     }
     $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-    # The logon task starts the tray hidden in the notification area; shortcuts start it with its panel open.
     $action = New-ScheduledTaskAction -Execute $exe -Argument '--background' -WorkingDirectory $destination
     $principal = New-ScheduledTaskPrincipal -UserId $identity -LogonType Interactive -RunLevel Limited
     $settings = if ($previousTask) { $previousTask.Settings } else {
@@ -107,7 +96,6 @@ try {
     $registration = @{ TaskName='AI Account Center'; Action=$action; Principal=$principal; Settings=$settings; Description='AI Account Center accounts and usage tray.'; Force=$true }
     if ($startupTriggers.Count -gt 0) { $registration.Trigger = $startupTriggers }
     Register-ScheduledTask @registration | Out-Null
-    # Keep the old task as a manual alias without a second logon trigger.
     $aliasSettings = if ($legacyTask) { $legacyTask.Settings } else {
         New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
     }
@@ -125,10 +113,8 @@ try {
 }
 catch {
     $installFailure = $_
-    # Do not stop or overwrite a foreign task even while recovering an install.
     try { [void](Get-AiAccountCenterInstallTasks $exe $legacyExe) }
     catch { throw ('Task ownership could not be verified during rollback. Backups remain at ' + $backup + '.') }
-    # Unlock only our binaries before restoring the prior installation.
     foreach ($taskName in @('AI Account Center', 'CCS Bar')) { Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue }
     Get-CimInstance Win32_Process -Filter "Name='CCSBar.exe' OR Name='AIAccountCenter.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -eq $exe -or $_.ExecutablePath -eq $legacyExe } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     foreach ($file in $introducedFiles) {

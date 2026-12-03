@@ -121,9 +121,6 @@ impl SshRemote {
             };
         };
         let mut argv: Vec<String> = vec!["ssh".into(), if tty { "-tt" } else { "-T" }.into()];
-        // No multiplexing, ever: renew opens its own connection per command and holds no master
-        // (the dashboard transport's multiplexers are the only ones), so an operator's `~/.ssh/config`
-        // ControlMaster cannot resurrect one here. Same words the reset route pins.
         for option in [
             "BatchMode=yes",
             "ConnectTimeout=8",
@@ -451,8 +448,6 @@ mod tests {
                 false,
             )
             .expect("start");
-        // CLAUDE-3: one bounded wait on the child's reader; the loop of 50 x 100 ms re-reads a
-        // channel that has already delivered, and costs up to five seconds when it has not.
         s.read(Duration::from_secs(5));
         assert!(s.text().contains("prompt > "), "{:?}", s.text());
         s.write_line("abc").expect("write");

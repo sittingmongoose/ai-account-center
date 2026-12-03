@@ -196,7 +196,6 @@ impl ProjectedAccount {
             ("label", json!(self.label)),
             ("email", js::opt_str(self.email.as_deref())),
         ];
-        // Only when set, so an export without one keeps its exact shape.
         if let Some(email) = &self.owner_email {
             members.push(("ownerEmail", json!(email)));
         }
@@ -310,7 +309,6 @@ fn quota_host(account: &Value) -> String {
     }
     let words = on_words(member(account, "source").as_str().unwrap_or(""));
     let mut hosts = dashboard_hosts();
-    // Longest label first; ties keep registry order (a stable sort).
     hosts.sort_by_key(|host| std::cmp::Reverse(host_label(host).len()));
     for id in hosts {
         let label = host_label(id).to_lowercase();
@@ -448,8 +446,6 @@ fn window_of(
         .filter(|s| STATUSES.contains(s))
         .unwrap_or("ok");
     let cached = status == "cached";
-    // A window the provider could not read has no reading time of its own: the account's sample
-    // time must never make a failed pool look fresh (REVIEW-r15b M3).
     let unavailable = !matches!(status, "ok" | "cached");
     let reset_passed = member(window, "resetPassed") == &json!(true)
         || reset_passed_at(window, now, account_sampled_at);

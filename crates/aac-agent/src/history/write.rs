@@ -236,7 +236,7 @@ pub(super) fn append(bound: &Bound<'_>, args: &Value) -> Checked<Value> {
     }
     if args.get("transactionSource").is_some() {
         return Err(());
-    } // No executable source is accepted by the native writer.
+    }
     let (registry, _, _) = bound.bind()?;
     let mut protected = Vec::new();
     for n in [

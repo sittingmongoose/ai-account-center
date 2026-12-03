@@ -174,13 +174,11 @@ fn memo_lock() -> std::sync::MutexGuard<'static, Option<MemoMap>> {
 fn memo_remember(instance: &str, key: &str, owners: Arc<Owners>) {
     let mut held = memo_lock();
     let map = held.get_or_insert_with(HashMap::new);
-    // Re-`save` of a held key refreshes it without growing the map.
-    if !map.contains_key(&(instance.to_owned(), key.to_owned())) && map.len() >= MEMO_ENTRIES {
-        // Evict one entry (any): the service's three keys stay the steady set,
-        // and an evicted map is simply re-read on demand next pass.
-        if let Some(evict) = map.keys().next().cloned() {
-            map.remove(&evict);
-        }
+    if !map.contains_key(&(instance.to_owned(), key.to_owned()))
+        && map.len() >= MEMO_ENTRIES
+        && let Some(evict) = map.keys().next().cloned()
+    {
+        map.remove(&evict);
     }
     map.insert((instance.to_owned(), key.to_owned()), owners);
 }
@@ -256,7 +254,6 @@ pub(super) fn keep_historical_originals(store: &Engine, part: &mut Part<'_>) -> 
         let Some((name, false)) = row_identity(row, &part.identities) else {
             return false;
         };
-        // Copy the shared map only to add a name it lacks.
         if !owners.contains_key(name) {
             Arc::make_mut(&mut owners).insert(name, part.host);
             changed = true;
@@ -546,7 +543,6 @@ mod tests {
     #[test]
     fn analytics_claude_scanner_mirror_counts_one_aggregate_event() {
         let now = aac_store::engine::now_ms() as i64;
-        // The real reader emits only an hourly row for a message without a session ID.
         let event = json!({
             "type": "assistant",
             "timestamp": aac_store::usage::iso(now - 3_600_000),
@@ -658,7 +654,6 @@ mod tests {
             Arc::ptr_eq(&first, &second),
             "loads of an unchanged map share the one parse"
         );
-        // A save refreshes the shared map for the next load.
         let mut updated = Owners::new();
         updated.insert("same-basename-digest", "mac");
         save(&engine, LIVE, &updated).expect("re-save");

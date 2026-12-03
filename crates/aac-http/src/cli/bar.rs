@@ -249,8 +249,6 @@ pub fn run(args: &[String], deps: &Deps) -> i32 {
     }
 }
 
-// ── version ──────────────────────────────────────────────────────────────────
-
 fn read_recorded_version(ccs: &Path) -> Option<String> {
     let file = ccs.join("bar").join(".version");
     let stat = fs::symlink_metadata(&file).ok()?;
@@ -301,8 +299,6 @@ fn version(deps: &Deps) -> i32 {
     0
 }
 
-// ── launch ───────────────────────────────────────────────────────────────────
-
 fn launch(args: &[String], deps: &Deps) -> i32 {
     if !args.is_empty() {
         err("[X] Usage: ai-account-center bar\n");
@@ -338,8 +334,6 @@ fn launch(args: &[String], deps: &Deps) -> i32 {
         }
     }
 }
-
-// ── install ──────────────────────────────────────────────────────────────────
 
 fn validate_source_entry(entry: &Path) -> Result<(), String> {
     let stat = fs::symlink_metadata(entry).map_err(|e| e.to_string())?;
@@ -618,8 +612,6 @@ fn install(args: &[String], deps: &Deps) -> i32 {
     }
 }
 
-// ── uninstall ────────────────────────────────────────────────────────────────
-
 struct PreservedTarget {
     source: PathBuf,
     name: String,
@@ -691,7 +683,7 @@ fn require_safe_file(file: &Path) -> Result<fs::Metadata, String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        #[allow(unsafe_code)] // libc::getuid reads the caller's uid; no memory is touched.
+        #[allow(unsafe_code)]
         let uid = unsafe { libc::getuid() };
         if stat.uid() != uid {
             return Err(refuse());
@@ -782,7 +774,7 @@ fn process_identity(deps: &Deps, pid: u32) -> Option<String> {
 fn current_uid() -> Result<u32, String> {
     #[cfg(unix)]
     {
-        #[allow(unsafe_code)] // libc::getuid reads the caller's uid; no memory is touched.
+        #[allow(unsafe_code)]
         Ok(unsafe { libc::getuid() })
     }
     #[cfg(not(unix))]
@@ -1147,7 +1139,7 @@ mod tests {
         assert_eq!(launch(&[], &deps), 1);
         assert_eq!(launch(&["extra".into()], &deps), 1);
         deps.platform = "darwin".into();
-        assert_eq!(launch(&[], &deps), 1); // not installed
+        assert_eq!(launch(&[], &deps), 1);
         fs::create_dir_all(&deps.apps_dir).unwrap();
         make_fixture_app(&deps.apps_dir, MAC_APP_NAME);
         let opened = std::rc::Rc::new(Cell::new(false));
@@ -1169,13 +1161,12 @@ mod tests {
             install(&["--launch".into(), "--no-launch".into()], &deps),
             1
         );
-        assert_eq!(install(&[], &deps), 1); // linux refusal
+        assert_eq!(install(&[], &deps), 1);
         deps.platform = "win32".into();
         assert_eq!(install(&[], &deps), 1);
         deps.platform = "darwin".into();
         assert_eq!(install(&["--await-quit".into()], &deps), 1);
-        assert_eq!(install(&[], &deps), 1); // missing packaged source
-        // A complete packaged source plus a fake installer and installed app succeeds.
+        assert_eq!(install(&[], &deps), 1);
         let source = deps.package_root.join("macos-bar");
         for file in MAC_REQUIRED_FILES {
             let path = source.join(file);
@@ -1194,7 +1185,7 @@ mod tests {
         }));
         deps.prompt_launch = Some(Box::new(|| false));
         assert_eq!(install(&["--no-launch".into()], &deps), 0);
-        assert_eq!(ran.get(), 2); // package_app.sh + install_user.sh
+        assert_eq!(ran.get(), 2);
         assert_eq!(
             fs::read_to_string(deps.ccs.join("bar/.version")).unwrap(),
             "3.1.0"
@@ -1242,15 +1233,13 @@ mod tests {
         }));
     }
 
-    // The launchd branch compares the plist's plain executable path with the resolved app path;
-    // Windows resolves to the verbatim `\\?\` spelling, and the Mac agent never runs there.
     #[cfg(unix)]
     #[test]
     fn uninstall_preserves_targets_in_a_backup() {
         let (_dir, mut deps) = fixture_deps("linux");
-        assert_eq!(uninstall(&[], &deps), 1); // macOS only
+        assert_eq!(uninstall(&[], &deps), 1);
         deps.platform = "darwin".into();
-        assert_eq!(uninstall(&[], &deps), 0); // nothing installed
+        assert_eq!(uninstall(&[], &deps), 0);
         uninstall_fixture(&mut deps, true);
         assert_eq!(uninstall(&[], &deps), 0);
         assert!(!deps.apps_dir.join(MAC_APP_NAME).exists());
@@ -1286,7 +1275,6 @@ mod tests {
         deps.identity = Some(Box::new(|_| Some("Mon Jan  1 00:00:00 2026".into())));
         assert_eq!(uninstall(&[], &deps), 1);
         assert!(deps.apps_dir.join(MAC_APP_NAME).exists());
-        // A foreign launch agent refuses before anything moves.
         let (_dir2, mut deps2) = fixture_deps("darwin");
         uninstall_fixture(&mut deps2, false);
         let agents = deps2.home.join("Library/LaunchAgents");

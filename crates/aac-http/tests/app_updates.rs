@@ -104,16 +104,12 @@ fn fixture_transport_and_service_api() {
         let errors = fs::read_to_string(root.join("fixture-errors")).unwrap_or_default();
         eprintln!("{errors}");
     }
-    // The child holds the whole service contract, so its exit status alone would also be green for a
-    // filter that matched nothing: require its own report that one case ran and passed.
     let ran = String::from_utf8_lossy(&child.stdout);
     assert!(
         child.status.success() && ran.contains("test result: ok. 1 passed"),
         "the isolated service case did not run and pass:\n{ran}\n{}",
         String::from_utf8_lossy(&child.stderr)
     );
-    // libtest exits 0 when a filter matches nothing, so a renamed or moved child would leave
-    // this parent green with the service case never run (TEST-AUDIT HD-4).
     assert!(
         stdout.contains("test service_fixture_child ... ok"),
         "the child did not run its test: {stdout}"
@@ -122,7 +118,6 @@ fn fixture_transport_and_service_api() {
         stdout.contains("test result: ok. 1 passed"),
         "the isolated service case did not run and pass:\n{stdout}"
     );
-    // L5 hashes a long control directory down to a private directory in /tmp.
     let hash = aac_core::sha256_hex(root.join("run/agent-ssh").as_os_str().as_encoded_bytes());
     let uid = fs::metadata(&root)
         .map(|meta| {
@@ -244,7 +239,6 @@ async fn service_fixture_child() {
             "the next job and cancel should reuse the validated agent on {host}"
         );
     }
-    // Hold the next Windows run channel before its first request reaches the agent.
     fs::write(root.join("hold-windows-connection"), "fixture").expect("hold Windows SSH");
     assert_eq!(owner.start().await.status, 202);
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -325,7 +319,6 @@ async fn service_fixture_child() {
     retry_failed_rows(&root, &owner).await;
     old_agent_after_admission(&root, &owner).await;
 
-    // Start a fresh boot with no Mac pin and a pinned Windows binary missing on the host.
     let mut catalog = serde_json::from_slice::<Value>(
         &fs::read(root.join("catalog.json")).expect("fixture catalog"),
     )

@@ -1,5 +1,3 @@
-//! Regression fixtures for the installed Analytics unreadable/cached report, 2026-11-14.
-//! No real tool homes are read. Permission checks require an unprivileged Unix user.
 #[cfg(unix)]
 use aac_usage::discover;
 use aac_usage::{discover::Env, protocol};
@@ -100,8 +98,6 @@ fn empty_rollout_is_fully_read_and_is_revisited_if_it_grows() {
     assert_eq!(grown["kinds"]["codex"]["unfinished"][0]["reason"], "no_session_id");
 }
 
-// REVIEW-cheap M3: a folder under a mount that did not answer is a read failure, decided from the
-// avoided list alone. (The removed extra stat was shown with strace; this pins the outcome.)
 #[test]
 fn folder_under_an_unanswered_mount_is_a_read_failure_without_a_folder_claim() {
     use aac_usage::{collector::Collector, fsx};
@@ -139,8 +135,6 @@ fn unlistable_symlinked_directory_is_a_folder_failure() {
     assert!(collector.usage_partial.contains("codex"));
 }
 
-/// Fable L10: a root that is a link onto a missing target reaches the report as
-/// `link_unreachable` with its cause, through the same probe every other root takes.
 #[cfg(unix)]
 #[test]
 fn a_root_that_is_a_link_to_a_missing_target_is_link_unreachable() {

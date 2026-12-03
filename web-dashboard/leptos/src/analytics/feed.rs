@@ -1,13 +1,3 @@
-//! Analytics' own data: the frame reads the served view (`POST /api/views/analytics`) through the Rust controller
-//! (`controller.rs`, once `public/frame-analytics.mjs`), as Status reads `/api/status`, and the server composes it
-//! (`ANALYTICS_VIEW_VERSION` 7). No block is built here.
-//!
-//! `start` makes the page's controller (a previous one is stopped) with the browser as its host: fetch with the
-//! controller's lifetime, timers, localStorage and `Intl`. Its views land in the feed's signals and the page's
-//! actions go back through `Feed::act`. A page drives and stops only the controller it made (its id): a page gone
-//! after sign-out never touches the next session's (review L4). With `?e2e`, `window.__aacLastAnalytics` keeps the
-//! last view and `window.aacFrameAnalytics.state()` the controller's state (the browser kit reads both).
-
 use super::controller::{Analytics, Host, LocalFuture, Reply};
 use leptos::prelude::*;
 use serde::Deserialize;
@@ -18,28 +8,17 @@ use std::rc::Rc;
 use std::time::Duration;
 use wasm_bindgen::JsValue;
 
-/// The latest of each view, as raw JSON (the page parses its own types). Empty until the first answer: the page shows
-/// its loading state, never zeros.
 #[derive(Clone, Copy)]
 pub struct Feed {
-    /// Analytics, `ANALYTICS_VIEW_VERSION` 7; `usage.trend.paths` is the shape to end on.
     pub analytics: RwSignal<String>,
-    /// How the trend reaches that shape: "morph" (glide) or "static". Arrives just before `analytics`.
     pub motion: RwSignal<String>,
-    /// The header between refreshes.
     pub head: RwSignal<String>,
-    /// `{"loading": bool, "error": "..."}`.
     pub loading: RwSignal<String>,
-    /// `{"shown", "updating", "stale", "asOf", "note"}`: whether the numbers on screen are current and whether newer ones
-    /// are on their way (the page's updating strip).
     pub fresh: RwSignal<String>,
-    /// The frame header's line for this tab (`{statusLead, statusStrong, statusMore}`, as the dashboard words it).
     pub chrome: RwSignal<String>,
-    /// The id of the controller this page installed; 0 until then.
     pub(crate) controller: RwSignal<u64>,
 }
 
-/// The frame header's line, as the controller sends it.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ChromeLine {
@@ -64,7 +43,6 @@ impl Feed {
         }
     }
 
-    /// One view from the controller. Unknown keys are ignored; a page already gone takes nothing.
     pub(crate) fn receive(&self, key: &str, json: String) {
         crate::ui::reconcile_overlay_focus(|| {
             let _ = match key {
@@ -79,17 +57,13 @@ impl Feed {
         });
     }
 
-    /// Runs one of the page's action kinds. False, and nothing done, when this page's controller is gone.
     pub fn act(&self, kind: &str, value: &str) -> bool {
         let id = self.controller.try_get_untracked().unwrap_or(0);
         controller_for(id).is_some_and(|c| c.act(kind, value, None))
     }
 
-    /// The header's Refresh on this tab: `done` is told once its reads have answered or failed, or at once when this
-    /// page's controller is gone and nothing ran.
     pub fn refresh_then(&self, done: crate::refreshing::Done) -> bool {
         let id = self.controller.try_get_untracked().unwrap_or(0);
-        // `Done` is `Copy`: the callback holds its own copy, told once the refresh finishes
         let taken = controller_for(id).is_some_and(|c| {
             c.act(
                 "analytics-refresh",
@@ -103,7 +77,6 @@ impl Feed {
         taken
     }
 
-    /// The frame header's line for this tab.
     pub fn chrome_line(&self) -> Memo<ChromeLine> {
         let chrome = self.chrome;
         Memo::new(move |_| {
@@ -118,8 +91,6 @@ impl Default for Feed {
     }
 }
 
-/// The ids a dashboard view shows (every string `id`: accounts and providers), sorted and once each. Hiding, showing
-/// or removing an account changes them; a clock tick (the view's relative times) does not.
 pub(crate) fn view_ids(json: &str) -> Option<Vec<String>> {
     fn walk(v: &serde_json::Value, out: &mut Vec<String>) {
         match v {
@@ -147,14 +118,11 @@ pub(crate) fn view_ids(json: &str) -> Option<Vec<String>> {
 }
 
 thread_local! {
-    /// The page's controller and its id (one at a time: making one stops the previous).
     static CURRENT: RefCell<Option<(u64, Analytics)>> = const { RefCell::new(None) };
     static NEXT_ID: Cell<u64> = const { Cell::new(0) };
-    /// The ids of the last dashboard view the frame was sent.
     static DASHBOARD_IDS: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
 }
 
-/// The controller with this id, if it is still the page's.
 fn controller_for(id: u64) -> Option<Analytics> {
     CURRENT.with(|c| {
         c.borrow()
@@ -164,10 +132,6 @@ fn controller_for(id: u64) -> Option<Analytics> {
     })
 }
 
-/// The dashboard sent Home and Accounts a new view (the dashboard controller). When the accounts in it changed (one
-/// hidden, shown or removed), the Analytics controller reads the dashboard again while its tab is away, so it never
-/// comes back with an account drawn the old way (`Analytics::dashboard_changed`); a view that only ticked reads
-/// nothing.
 pub(crate) fn dashboard_view(json: &str) {
     let current = CURRENT.with(|c| c.borrow().as_ref().map(|(_, a)| a.clone()));
     DASHBOARD_IDS.with(|last| follow_dashboard(&mut last.borrow_mut(), json, current.as_ref()));
@@ -188,7 +152,6 @@ pub(super) fn follow_dashboard(
     }
 }
 
-/// The browser, as the controller's host.
 struct Browser {
     feed: Feed,
     ended: Box<dyn Fn(String)>,
@@ -210,7 +173,6 @@ impl Host for Browser {
         let path = path.to_string();
         let signal = self.lifetime.as_ref().map(web_sys::AbortController::signal);
         Box::pin(async move {
-            // The context includes the account dashboard and can exceed an HTTP header's size limit.
             let method = if context.is_some() { "POST" } else { "GET" };
             let reply = crate::api::send_dashboard(method, &path, context, &[], signal.as_ref())
                 .await
@@ -327,8 +289,6 @@ impl Host for Browser {
         crate::intl::zone_facts(zone, now, crate::intl::ANALYTICS_ZONE_DAYS)
     }
 
-    /// The probe and the zone name are asked for in en-US: the served view's words (aac-num) are en-US whatever the
-    /// browser's locale is, and the server declines any other punctuation.
     fn probe(&self) -> Value {
         crate::intl::home_format_probe(Some("en-US"))
     }
@@ -340,7 +300,6 @@ impl Host for Browser {
     }
 }
 
-/// `window.aacFrameAnalytics`: the controller's id and its state, for the browser kit.
 fn install_hook(id: u64, controller: &Analytics) {
     let hook = js_sys::Object::new();
     let _ = js_sys::Reflect::set(&hook, &"id".into(), &JsValue::from_f64(id as f64));
@@ -352,12 +311,8 @@ fn install_hook(id: u64, controller: &Analytics) {
     let _ = js_sys::Reflect::set(&window(), &"aacFrameAnalytics".into(), &hook);
 }
 
-/// Makes the page's controller and follows its views. `shown` says whether the Analytics tab is on screen (reads
-/// and timers run only then); `ended` runs when a read found the session gone (its reason: revoked, or empty).
-/// Everything stops with the owner (sign-out).
 pub fn start(shown: Signal<bool>, ended: impl Fn(String) + 'static) -> Feed {
     let feed = Feed::new();
-    // a previous controller is stopped
     if let Some((_, old)) = CURRENT.with(|c| c.borrow_mut().take()) {
         old.stop();
     }
@@ -427,7 +382,6 @@ pub fn start(shown: Signal<bool>, ended: impl Fn(String) + 'static) -> Feed {
     feed
 }
 
-/// `/[?&]name\b/` over the address's search.
 fn has_flag(search: &str, name: &str) -> bool {
     search.match_indices(name).any(|(at, _)| {
         let before = search[..at].chars().last();

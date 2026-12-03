@@ -1,6 +1,3 @@
-// The frame kit must enforce the behaviours it names (review L4): the U1 sheet check must fail
-// when there is no pinned thread, not pass silently, and the L1 Details-beside-a-left-rail rule
-// needs a rect check. Guards the kits statically (browsers are not run tonight).
 import test from 'node:test';
 import { EventEmitter } from 'node:events';
 import assert from 'node:assert/strict';

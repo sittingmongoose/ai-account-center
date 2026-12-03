@@ -16,8 +16,6 @@ fn refused() -> Failure {
 
 fn filename(root: &Path, scope: &str) -> Result<PathBuf, Failure> {
     require_absolute(root)?;
-    // Fixed queues: Claude trash purge and Static Logins delivery (one
-    // registry, one turn at a time); provider key queues are `key:<provider>`.
     let name = if scope == "claude-purge" || scope == "logins" {
         scope.to_owned()
     } else {
@@ -64,7 +62,7 @@ pub fn open(root: &Path, scope: &str) -> Result<File, Failure> {
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     #[cfg(windows)]
-    options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    options.custom_flags(0x0020_0000);
     let file = options.open(&path)?;
     verify(&path, &file)?;
     Ok(file)

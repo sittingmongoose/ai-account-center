@@ -111,7 +111,7 @@ fn lstat_if_present(file: &Path) -> Result<Option<std::fs::Metadata>, String> {
 fn current_uid() -> Option<u32> {
     #[cfg(unix)]
     {
-        #[allow(unsafe_code)] // libc::getuid reads the caller's uid; no memory is touched.
+        #[allow(unsafe_code)]
         Some(unsafe { libc::getuid() })
     }
     #[cfg(not(unix))]
@@ -196,7 +196,6 @@ fn decode_xml_text(value: &str) -> Result<String, String> {
 /// The non-expanding XML plist reader: no DTD, no external entity, bounded depth.
 pub fn parse_xml_plist(source: &str) -> Result<Value, String> {
     let mut xml = source.to_string();
-    // Strip the XML declaration, comments and DOCTYPE exactly as the reference does.
     xml = strip_pattern(&xml, "<?xml", "?>");
     xml = strip_pattern(&xml, "<!--", "-->");
     xml = strip_doctype(&xml);
@@ -306,7 +305,6 @@ pub fn parse_xml_plist(source: &str) -> Result<Value, String> {
         let Some(end) = rest.find('>') else {
             return Err(fail());
         };
-        // /^<plist(?:\s+[^>]*)?>/ — only whitespace may follow the name.
         let between = &rest[6..end];
         if !between.is_empty() && !between.starts_with(char::is_whitespace) {
             return Err(fail());
@@ -344,7 +342,6 @@ fn strip_pattern(source: &str, open: &str, close: &str) -> String {
 }
 
 fn strip_doctype(source: &str) -> String {
-    // <!DOCTYPE[^>[\]]*> — stops at the first '>', '[' or ']'.
     let mut out = String::new();
     let mut rest = source;
     while let Some(start) = rest.find("<!DOCTYPE") {
@@ -541,7 +538,6 @@ mod tests {
         assert!(parse_xml_plist("<plist><dict></plist>").is_err());
         assert!(parse_xml_plist("<plist version='1.0'><string>x</string></plist>").is_err());
         assert!(parse_xml_plist("<plist><dict><key>a</key><bad/></dict></plist>").is_err());
-        // An internal DTD subset is refused, never expanded.
         assert!(
             parse_xml_plist(
                 "<!DOCTYPE plist [<!ENTITY x SYSTEM 'file:///etc/passwd'>]><plist><dict/></plist>"
@@ -575,8 +571,6 @@ mod tests {
         Err("no native commands in fixtures".into())
     }
 
-    // "Unexecutable" is a POSIX mode bit: every Windows file is readable and the app branch this
-    // guards is the macOS one.
     #[cfg(unix)]
     #[test]
     fn inspection_enforces_ownership_and_identity() {

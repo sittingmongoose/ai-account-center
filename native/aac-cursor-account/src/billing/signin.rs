@@ -1,4 +1,3 @@
-//! Read Cursor-owned credentials in place. The token lives only for this process's read.
 use crate::{api, util};
 use aac_files::read::{Read, ReadPolicy};
 use rusqlite::{Connection, OpenFlags};
@@ -90,8 +89,6 @@ fn desktop(path: &Path) -> Option<String> {
     .ok()?
 }
 
-/// Cursor CLI's own sign-in file (another tool's data): a regular file of at most 64 KiB, read
-/// through the shared reader, which refuses a link at the name and a FIFO swapped in.
 fn cli(path: &Path) -> Option<String> {
     let Read::Bytes(bytes, _) = aac_files::read::read(path, &ReadPolicy::capped(MAX_AUTH)) else {
         return None;

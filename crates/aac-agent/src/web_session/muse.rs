@@ -674,7 +674,6 @@ mod tests {
             }),
         };
 
-        // Email-verified happy path + userId SHA-256 pin.
         let reading = collect(
             &fake,
             &muse_cookies(),
@@ -700,7 +699,6 @@ mod tests {
         assert_eq!(reading.windows[1]["label"], "Weekly limit");
         assert_eq!(reading.windows[1]["usedPercent"], json!(30.0));
 
-        // Email mismatch fails closed.
         assert_eq!(
             collect(
                 &fake,
@@ -717,7 +715,6 @@ mod tests {
             MuseError::AccountMismatch
         );
 
-        // Plan mismatch fails closed.
         assert_eq!(
             collect(
                 &fake,
@@ -734,7 +731,6 @@ mod tests {
             MuseError::PlanMismatch
         );
 
-        // Email-less /api/auth/me succeeds ONLY when bound_user_hash + bound_team match.
         let emailless = FakeMuse {
             me: json!({ "userId": "u-99" }),
             ..fake
@@ -755,7 +751,6 @@ mod tests {
         .unwrap();
         assert_eq!(pinned.binding_mode, "user");
 
-        // Wrong userId pin fails closed with AccountMismatch.
         let wrong_user = FakeMuse {
             me: json!({ "userId": "u-different" }),
             ..emailless
@@ -778,7 +773,6 @@ mod tests {
             MuseError::AccountMismatch
         );
 
-        // 429 honors Retry-After cleanly.
         let limited = FakeMuse {
             me: json!({ "email": "owner@example.test", "userId": "u-99" }),
             quota_status: 429,

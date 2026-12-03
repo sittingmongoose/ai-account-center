@@ -142,7 +142,6 @@ fn rows<'a>(table: &'a Map<String, Value>, key: &str) -> &'a Map<String, Value> 
         .as_object()
         .unwrap_or_else(|| panic!("{key}: not an object"));
     for (id, row) in rows {
-        // Field-mapping keys are JSON member names (camelCase); every other key is an id.
         let ok = if key == "usageLogFieldMapping" {
             id.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
                 && id.bytes().all(|b| b.is_ascii_alphanumeric())
@@ -292,8 +291,6 @@ fn write_providers(out: &mut String, table: &Map<String, Value>) {
     )
     .expect("write");
 }
-
-// ------------------------------------------------------- consumer views
 
 /// One ordered id list of a table: names rows it lists, never repeats one.
 fn id_list(table: &Map<String, Value>, key: &str, known: &Map<String, Value>) -> Vec<String> {

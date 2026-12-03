@@ -182,7 +182,6 @@ fn desktop_candidates_with(
         profiles.retain(|p| p.get("id") != Some(&selected["id"]));
         profiles.insert(0, entry);
     }
-    // (root, selectors, address, identifier), in Python's dict order.
     let mut roots: Vec<(PathBuf, Vec<String>, Option<String>, String)> = vec![];
     let put = |roots: &mut Vec<(PathBuf, Vec<String>, Option<String>, String)>,
                entry: (PathBuf, Vec<String>, Option<String>, String)| {
@@ -411,8 +410,6 @@ fn desktop_root(
             }
             match desktop_cache_state(&account, &cache) {
                 DesktopCacheState::Expired => needed(out),
-                // A cache with no login for its own account (another account's entries
-                // only) is unavailable, as capture reports it, never signed out.
                 DesktopCacheState::Absent => out.incomplete.extend(selectors.iter().cloned()),
                 DesktopCacheState::Live => {}
             }
@@ -521,7 +518,6 @@ async fn collect(candidate: &Value, c: &Context) -> Value {
     let result = collect_inner(candidate, c, &mut observed).await;
     let mut out = match result {
         Ok(Collected { sample, hold: None }) => json!({"sample":sample,"failureCode":null}),
-        // Python's cooldown: the sample stands, and the provider's 429 still holds the account.
         Ok(Collected {
             sample,
             hold: Some(retry),
@@ -628,9 +624,6 @@ async fn collect_inner(
     }
     let plan = normalize::claude_plan(&account, &org, &candidate["plan"]);
     let plan_class = normalize::claude_plan_class(&account, &org, plan.as_deref());
-    // The web-only extras come from the same OAuth sign-in: the usage answer carries the reset
-    // grants and the weekly session reset, and the prepaid balance has its own OAuth route. An
-    // unread balance stays unavailable, never zero; it never fails the quota it rides on.
     let reset = if normalize::has_reset_grants(&windows) {
         "ok"
     } else {
@@ -664,7 +657,6 @@ async fn collect_inner(
         sample["planClass"] = json!(class);
     }
     sample["optionalExtras"] = json!({"resetCredits":reset,"prepaidBalance":prepaid_status});
-    // Ties retained extras to this sign-in and its stored revision (`optionalExtrasContext`).
     sample["optionalExtrasContext"] = json!(aac_core::sha256_hex(
         json!([
             "claude-optional-oauth-v1",
@@ -814,7 +806,6 @@ mod tests {
         );
         let settings = format!(
             "{{\"ratio\": 0.5, \"providerInstances\": {{\"claude_me\": {{\"driver\": \"claudeAgent\", \"displayName\": \"Claude \u{b7} me\", \"config\": {{\"homePath\": {}}}}}}}}}",
-            // A JSON string, so a Windows path's backslashes are escaped.
             serde_json::to_string(&t3.to_string_lossy()).unwrap()
         );
         std::fs::create_dir_all(home.join(".t3/userdata")).unwrap();
@@ -899,7 +890,6 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let worker = std::thread::spawn(move || {
-            // Give up after a few seconds so a run that never connects cannot hang the test.
             listener.set_nonblocking(true).unwrap();
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
             let mut seen = vec![];
@@ -1115,8 +1105,6 @@ mod tests {
             "work@example.test",
             "synthetic-work-token",
         );
-        // Capture the default candidate before corrupting `.credentials.json` so collect can
-        // verify it returns `unavailable` (never `source_changed`) once damaged.
         let before = run(&json!({
             "version": 1,
             "action": "inventory",
@@ -1504,8 +1492,6 @@ mod tests {
         emails.sort();
         assert_eq!(emails, ["personal@example.test", "work@example.test"]);
 
-        // 1. Corrupt `.credentials.json` alongside valid `.claude.json`: both Desktop profiles
-        //    stay intact; only the Code root's selectors are marked incomplete.
         write(
             &home.join(".claude.json"),
             json!({"oauthAccount":{"accountUuid":"77777777-7777-7777-7777-777777777777",
@@ -1537,7 +1523,6 @@ mod tests {
             "{with_bad_creds}"
         );
 
-        // 2. Corrupt `.claude.json`: both Desktop profiles still stay intact.
         std::fs::write(home.join(".claude.json"), b"{\"oauthAccount\": ").unwrap();
         let with_bad_state = inv();
         assert_ne!(with_bad_state, proof::fallback(), "{with_bad_state}");
@@ -1559,8 +1544,6 @@ mod tests {
             "{with_bad_state}"
         );
 
-        // 3. Corrupt `Claude-work/config.json`: `default` stays healthy, only `work` + Code are
-        //    marked incomplete.
         std::fs::write(work_dir.join("config.json"), b"{\"lastKnownAccountUuid\": ").unwrap();
         let with_bad_work = inv();
         assert_ne!(with_bad_work, proof::fallback(), "{with_bad_work}");
@@ -1718,7 +1701,6 @@ mod tests {
                 cbData: 0,
                 pbData: std::ptr::null_mut(),
             };
-            // SAFETY: test-only DPAPI call with valid blobs; output freed below.
             let ok = unsafe {
                 CryptProtectData(
                     &input,
@@ -1731,10 +1713,8 @@ mod tests {
                 )
             };
             assert_ne!(ok, 0);
-            // SAFETY: the API returned cbData bytes at pbData.
             let wrapped =
                 unsafe { std::slice::from_raw_parts(out.pbData, out.cbData as usize) }.to_vec();
-            // SAFETY: allocated by CryptProtectData.
             unsafe { LocalFree(out.pbData as _) };
             let b64 = base64::engine::general_purpose::STANDARD;
             let entry_key = format!(
@@ -1818,7 +1798,6 @@ mod tests {
             "{baseline}"
         );
 
-        // 1. Corrupt `.credentials.json` alongside valid `.claude.json`.
         write(
             &home.join(".claude.json"),
             json!({"oauthAccount":{"accountUuid":"77777777-7777-7777-7777-777777777777",
@@ -1843,7 +1822,6 @@ mod tests {
             "{with_bad_creds}"
         );
 
-        // 2. Corrupt `.claude.json`.
         std::fs::write(home.join(".claude.json"), b"{\"oauthAccount\": ").unwrap();
         let with_bad_state = inv();
         assert!(with_bad_state.get("failed").is_none(), "{with_bad_state}");
@@ -1858,7 +1836,6 @@ mod tests {
             "{with_bad_state}"
         );
 
-        // 3. Also corrupt `Claude-work/config.json`: `default` stays healthy, `work` is incomplete.
         std::fs::write(work_dir.join("config.json"), b"{\"lastKnownAccountUuid\": ").unwrap();
         let with_bad_work = inv();
         assert!(with_bad_work.get("failed").is_none(), "{with_bad_work}");

@@ -282,7 +282,6 @@ fn proxy_off(file: &Path) -> i32 {
             .unwrap_or_default();
         if block.get("trusted_proxy").and_then(Value::as_str) == Some(LAN_KIND) {
             block.remove("trusted_proxy");
-            // The public origin was the proxy's address; it means nothing without it.
             block.remove("public_origin");
         }
         block.remove("trusted_proxy_addresses");

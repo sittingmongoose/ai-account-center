@@ -63,8 +63,6 @@ where
             _ = clock.tick() => {}
         }
         for step in Step::ALL {
-            // Let the active effect finish on shutdown. In particular, a host
-            // purge may have reserved its row and already reached a host.
             tokio::select! {
                 biased;
                 _ = &mut shutdown => return,

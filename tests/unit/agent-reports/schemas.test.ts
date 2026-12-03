@@ -29,14 +29,11 @@ const ALLOWED_KEYWORDS = new Set([
   'maximum',
   'oneOf',
   'anyOf',
-  // agent-report 1.9 card sections: table width rules (allOf of if/then) and the unknown-type catch-all (not)
   'allOf',
   'if',
   'then',
   'not',
   'description',
-  // only `"format": "date-time"` beside a timestamp's pattern, or `"format": "date"` beside a day's pattern
-  // (contract v3 day-only deadlines); agent-report and AAC both check real calendar dates
   'format',
 ]);
 

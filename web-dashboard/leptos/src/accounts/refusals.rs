@@ -1,21 +1,8 @@
-//! The refusal words for the server's codes (`public/account-actions.mjs` `errorText`).
-//!
-//! Every failed request says three things: a short title, one sentence about what happened and whether anything
-//! changed, and the server's code. The words are the page's own — never the server's sentence — and each arm below
-//! is the sentence `account-actions.mjs` says for that code, filled with the context the caller has: which provider,
-//! which operation, which account name, which computer.
-//!
-//! `error_text` answers for **every** code the page knows: the test module reads `account-actions.mjs` at compile
-//! time, takes the codes out of its `errorText` switch, and asserts none of them falls through to the generic
-//! fallback. That is what keeps a code added on the server from turning into "Try again." here.
-
 use serde_json::Value;
 use std::sync::OnceLock;
 
-/// The provider names the page uses (`account-actions.mjs` `PROVIDER_LABELS`: the registry's labels).
 const PROVIDERS: &str = include_str!("../../../../config/tables/providers.json");
 
-/// What a refusal says: the title, the sentence, and the code it came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refusal {
     pub title: String,
@@ -23,32 +10,22 @@ pub struct Refusal {
     pub code: String,
 }
 
-/// The caller's context, one field per hole in the sentences (`account-actions.mjs` `ctx`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Ctx<'a> {
-    /// The provider the request was about (`ctx.provider`).
     pub provider: &'a str,
-    /// The operation (`ctx.what`: `replace`, `signin-again`).
     pub what: &'a str,
-    /// The name the request typed (`ctx.name`).
     pub name: &'a str,
-    /// The computer the request named (`ctx.host`), when the payload does not name one.
     pub host: &'a str,
 }
 
-/// What went wrong, as the page receives it (`account-actions.mjs` `error`).
 #[derive(Clone, Copy, Debug)]
 pub struct Failure<'a> {
-    /// The HTTP status, when there was an answer.
     pub status: Option<f64>,
-    /// The answer's own object, or a bare error object.
     pub payload: &'a Value,
-    /// The request never reached the dashboard.
     pub network: bool,
 }
 
 impl<'a> Failure<'a> {
-    /// A refusal answer: a status and its object.
     pub fn answered(status: f64, payload: &'a Value) -> Self {
         Failure {
             status: Some(status),
@@ -57,7 +34,6 @@ impl<'a> Failure<'a> {
         }
     }
 
-    /// No answer at all.
     pub fn unreachable() -> Self {
         Failure {
             status: None,
@@ -67,7 +43,6 @@ impl<'a> Failure<'a> {
     }
 }
 
-/// `account-actions.mjs` `errorText`: the words for one failure, in the page's own voice.
 pub fn error_text(failure: Failure<'_>, ctx: Ctx<'_>) -> Refusal {
     let payload = failure.payload;
     let code = field(payload, "code");
@@ -88,7 +63,6 @@ pub fn error_text(failure: Failure<'_>, ctx: Ctx<'_>) -> Refusal {
     };
 
     match code {
-        // ------------------------------------------------ the session and request guards
         "auth_required" => plain(
             "Signed out",
             "This browser is no longer signed in. Sign in again to continue.",
@@ -122,7 +96,6 @@ pub fn error_text(failure: Failure<'_>, ctx: Ctx<'_>) -> Refusal {
             "Something failed on the dashboard",
             "Nothing was changed. Try again.",
         ),
-        // ------------------------------------------------ dashboard sign-in
         "auth_not_configured" => plain(
             "Sign-in is not set up",
             "Set up sign-in on the dashboard computer first.",
@@ -245,7 +218,6 @@ pub fn error_text(failure: Failure<'_>, ctx: Ctx<'_>) -> Refusal {
             "Username not accepted",
             "Start with a letter; use 3 or more letters, numbers, - or _.",
         ),
-        // ------------------------------------------------ visibility
         "visibility_unavailable" => plain(
             "Visibility unavailable",
             "The saved choices could not be read safely, so nothing was changed; the last saved choices stay in force. Fix or remove ~/.ccs/account-visibility.json to change them again.",
@@ -254,7 +226,6 @@ pub fn error_text(failure: Failure<'_>, ctx: Ctx<'_>) -> Refusal {
             "Not saved",
             "The visibility choice could not be saved safely. Try again.",
         ),
-        // ------------------------------------------------ account lifecycle
         "registry_unavailable" => plain(
             "Account list unavailable",
             "The account list could not be read safely. Nothing was changed.",
@@ -511,12 +482,10 @@ pub fn error_text(failure: Failure<'_>, ctx: Ctx<'_>) -> Refusal {
             "Password changed",
             "This browser may need to sign in again.",
         ),
-        // ------------------------------------------------ no code: the shape of the failure
         _ => no_answer(failure, t("That did not work".into(), String::new())),
     }
 }
 
-/// The three fallbacks a failure without a known code gets: a 5xx, a 404, no answer, and the rest.
 fn no_answer(failure: Failure<'_>, carried: Refusal) -> Refusal {
     let t = |title: &str, body: &str| Refusal {
         title: title.to_string(),
@@ -545,9 +514,6 @@ fn no_answer(failure: Failure<'_>, carried: Refusal) -> Refusal {
     t("That did not work", "Try again.")
 }
 
-/// `account-actions.mjs` `unavailableText`: why an action is not available, in plain words.
-/// Whether that answer is "coming" (the page draws the control dimmed with the caption) rather than final.
-/// `unavailableText` says it in its own record: only `not_implemented` answers `coming: true`.
 pub fn unavailable_coming(reason: &str) -> bool {
     reason == "not_implemented"
 }
@@ -577,11 +543,8 @@ pub fn unavailable_text(reason: &str, provider: &str) -> String {
     }
 }
 
-/// `ANTIGRAVITY_SIGNIN` of `account-actions.mjs`: the one command the page shows as a terminal step.
 const ANTIGRAVITY_SIGNIN: &str = "ai-account-center antigravity signin";
 
-/// `account-actions.mjs` `terminalCommand`: a fallback the page may show as a terminal command, when the answer
-/// says it is a terminal step on Ubuntu and the command is one this repository ships.
 fn terminal_command(payload: &Value) -> String {
     let Some(fallback) = payload.get("fallback") else {
         return String::new();
@@ -590,7 +553,6 @@ fn terminal_command(payload: &Value) -> String {
         return String::new();
     }
     let command = field(fallback, "command");
-    // `TERMINAL_COMMAND`: only this repository's own Antigravity sign-in, with the Antigravity profile rule.
     let Some(profile) = command.strip_prefix(ANTIGRAVITY_SIGNIN) else {
         return String::new();
     };
@@ -608,7 +570,6 @@ fn terminal_command(payload: &Value) -> String {
     }
 }
 
-/// The provider's own name (`account-actions.mjs` `label`): the registry's label, else "This provider".
 fn provider_label(provider: &str) -> String {
     static TABLE: OnceLock<Option<Value>> = OnceLock::new();
     let table = TABLE.get_or_init(|| serde_json::from_str(PROVIDERS).ok());
@@ -621,7 +582,6 @@ fn provider_label(provider: &str) -> String {
     label.unwrap_or("This provider").to_string()
 }
 
-/// `HOSTS` of `account-actions.mjs`: the registry's labels, with `the Mac` for the Mac.
 fn host_label(named: &str, fallback: &str) -> String {
     let id = if !named.is_empty() { named } else { fallback };
     if id == "mac" {
@@ -634,12 +594,10 @@ fn host_label(named: &str, fallback: &str) -> String {
         .unwrap_or_else(|| "A computer".into())
 }
 
-/// `account-actions.mjs` `plural`: `1 try`, `2 tries`.
 fn plural(n: i64, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// `account-actions.mjs` `waitText`: seconds, minutes, or "a moment".
 fn wait_text(seconds: Option<f64>) -> String {
     match seconds {
         Some(s) if s > 0.0 => {
@@ -653,7 +611,6 @@ fn wait_text(seconds: Option<f64>) -> String {
     }
 }
 
-/// `value[0].toUpperCase() + value.slice(1)` for the two computer names it is used on.
 fn capitalised(value: &str) -> String {
     let mut chars = value.chars();
     match chars.next() {
@@ -662,7 +619,6 @@ fn capitalised(value: &str) -> String {
     }
 }
 
-/// `text(value)` of a field: a string, else empty.
 fn field<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or("")
 }
@@ -799,7 +755,6 @@ mod tests {
                 body
             );
         }
-        // The sign-in form's own code says "the next one pauses sign-in", not "a 15-minute pause".
         assert_eq!(
             error_text(
                 Failure::answered(
@@ -907,7 +862,6 @@ mod tests {
                 "Run this on Ubuntu: {command}. The dashboard picks the account up when it is done."
             )
         );
-        // A fallback for another host is not a terminal step the page can show.
         assert_eq!(
             error_text(
                 Failure::answered(

@@ -1,6 +1,3 @@
-//! The Status page: questions first, then the pinned threads (concept C v2, pins.rs), machines, phones and
-//! spend. Every number and state word comes from the server's view; this file only lays them out.
-
 use crate::api::*;
 use crate::cards::CardsPanel;
 use crate::fmt;
@@ -34,7 +31,6 @@ fn other_problems(view: &StatusView, ids: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// The page line and sentence, and the band's summary sentence.
 fn headline_runs(view: &StatusView) -> Vec<Run> {
     view.headline.runs.clone()
 }
@@ -43,9 +39,7 @@ fn headline_runs(view: &StatusView) -> Vec<Run> {
 pub fn StatusPage(embedded: bool) -> impl IntoView {
     let live = expect_context::<Live>();
     let summary_open = RwSignal::new(None::<String>);
-    // A pinned thread's Answer shows its card in the question deck (pins.rs, cards.rs).
     provide_context(crate::pins::CardJump(RwSignal::new(None)));
-    // The summary counts (summary.rs); None from a server older than the strip, which keeps the sentence.
     let strip = Memo::new(move |_| live.view.with(|v| v.as_ref().and_then(headline_strip)));
     let info = ChromeInfo {
         updated: Signal::derive(move || {
@@ -111,8 +105,6 @@ pub fn StatusPage(embedded: bool) -> impl IntoView {
     }
 }
 
-/// A plate that starts folded below 760 px with its heading and one-line summary; tapping the heading opens it.
-/// Above 760 px the arrow is hidden and the body always shows (CSS).
 #[component]
 fn FoldedPlate(class: &'static str, children: Children) -> impl IntoView {
     let open = RwSignal::new(false);
@@ -144,15 +136,12 @@ fn Chev() -> impl IntoView {
     }
 }
 
-// ---- Pinned threads (concept C v2 lives in pins.rs; these are shared with it and Details) -------------------------
-
 fn unreadable_words(p: &PinnedUpdate) -> String {
     p.unreadable_note
         .clone()
         .unwrap_or_else(|| "Could not be read.".to_string())
 }
 
-/// The sentence over a last good copy: why it is old, then that it is cached and from when.
 pub(crate) fn cached_notice(p: &PinnedUpdate) -> impl IntoView + use<> {
     let note = unreadable_words(p);
     let from = p
@@ -167,8 +156,6 @@ pub(crate) fn cached_notice(p: &PinnedUpdate) -> impl IntoView + use<> {
     }
 }
 
-/// The readers mark a folder and its cached children, and the status reader can carry the same
-/// failure under status.json. Use the failing folder's path for all of those observations.
 fn problem_path<'a>(
     file: &'a str,
     reason: &str,
@@ -268,7 +255,6 @@ pub(crate) fn report_problem_lines(view: &StatusView) -> Vec<String> {
         let reason = p.reason.trim().trim_end_matches('.');
         let file = p.file.trim();
         let path = problem_path(file, reason, &folders);
-        // A missing file label gives no identity. Preserve distinct reasons in that case.
         if seen.insert((path, path.is_empty().then_some(reason))) {
             let title = (path == file)
                 .then(|| refusals.get(file).copied())
@@ -281,8 +267,6 @@ pub(crate) fn report_problem_lines(view: &StatusView) -> Vec<String> {
 
 fn headline_strip(view: &StatusView) -> Option<Strip> {
     let mut strip = view.headline.strip.clone()?;
-    // Older servers send these details only in the summary. Keep that fallback until the
-    // response also includes the complete list for the report-problems disclosure.
     if !view.report_problems.is_empty()
         && let Some(source) = view
             .sources
@@ -298,7 +282,6 @@ fn headline_strip(view: &StatusView) -> Option<Strip> {
     Some(strip)
 }
 
-/// The sheet's grabber: drag the sheet down to close it (past 80 px, or a quick flick down); otherwise it springs back.
 #[component]
 pub(crate) fn SheetGrab(offset: RwSignal<f64>, on_close: Callback<()>) -> impl IntoView {
     let start = StoredValue::new(None::<(f64, f64)>);
@@ -337,7 +320,6 @@ pub(crate) fn SheetGrab(offset: RwSignal<f64>, on_close: Callback<()>) -> impl I
     }
 }
 
-/// The sheet follows a drag on its grabber without easing; at rest it has no transform.
 pub(crate) fn sheet_drag_style(offset: f64) -> String {
     if offset > 0.0 {
         format!("transform:translateY({offset:.0}px);transition:none")
@@ -346,7 +328,6 @@ pub(crate) fn sheet_drag_style(offset: f64) -> String {
     }
 }
 
-/// The machine a pin's T3 runs on, as the page names it.
 pub(crate) fn computer(id: &str) -> Option<&'static serde_json::Value> {
     static COMPUTERS: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(|| {
         serde_json::from_str(include_str!("../../public/computers.json"))
@@ -361,8 +342,6 @@ pub(crate) fn computer(id: &str) -> Option<&'static serde_json::Value> {
 pub(crate) fn machine_label(id: &str) -> Option<&'static str> {
     computer(id)?["shortLabel"].as_str()
 }
-
-// ---- Machines --------------------------------------------------------------------------------------------------
 
 fn slots_lines(m: &Machine) -> (String, String) {
     let slots = |s: &Option<Slots>| s.as_ref().and_then(|s| s.running.zip(s.max));
@@ -591,8 +570,6 @@ fn MachineCard(m: Machine) -> impl IntoView {
     }
 }
 
-// ---- Phones ----------------------------------------------------------------------------------------------------
-
 fn platform_label(platform: &str) -> &'static str {
     match platform {
         "ios" => "iPhone",
@@ -602,7 +579,6 @@ fn platform_label(platform: &str) -> &'static str {
     }
 }
 
-/// A row's words from the server; the local words stand in for a server that sends none.
 fn capacity_label(c: &Capacity) -> String {
     if c.label.is_empty() {
         platform_label(&c.platform).to_string()
@@ -611,7 +587,6 @@ fn capacity_label(c: &Capacity) -> String {
     }
 }
 
-/// The platform rows in their order, then the overall cap (`global`) last, so it is never one of them.
 fn phone_capacity_rows(capacity: &[Capacity]) -> Vec<&Capacity> {
     let mut platforms = Vec::new();
     let mut overall = Vec::new();
@@ -697,9 +672,6 @@ fn PhonesPanel() -> impl IntoView {
     }
 }
 
-// ---- Spend by stream -------------------------------------------------------------------------------------------
-
-/// A cell's bar and text. `small` draws a trace share in the quieter weight.
 fn spend_cell(cell: &Option<SpendCell>, hue: &str) -> impl IntoView + use<> {
     match cell {
         None => view! { <td class="cellnone">"–"</td> }.into_any(),
@@ -725,7 +697,6 @@ fn spend_cell(cell: &Option<SpendCell>, hue: &str) -> impl IntoView + use<> {
     }
 }
 
-/// A label whose words each stay whole, so "Claude 5-hour" breaks at the space, never inside "5-hour".
 fn whole_words(label: &str) -> impl IntoView + use<> {
     label
         .split(' ')
@@ -763,7 +734,6 @@ fn spend_block(row: &SpendRowView, columns: &[SpendColumn]) -> impl IntoView + u
         let cell = row.cells.get(i)?.clone()?;
         let col = columns.get(i)?.clone();
         let share = cell.share;
-        // two limits of one account can share a short name (the weekly and the Fable weekly): then the long one
         let shared = columns.iter().filter(|c| c.short == col.short).count() > 1;
         let key = if shared {
             format!("{} · {}", col.label, col.account_label)
@@ -794,7 +764,6 @@ fn spend_block(row: &SpendRowView, columns: &[SpendColumn]) -> impl IntoView + u
     }
 }
 
-/// The limit columns only bucket rows ("Not tied to a stream") fill, when there are stream rows at all.
 fn folded_columns(rows: &[SpendRowView], count: usize) -> Vec<usize> {
     let streams = rows.iter().filter(|r| !r.bucket).collect::<Vec<_>>();
     if streams.is_empty() {
@@ -875,7 +844,6 @@ fn SpendPanel() -> impl IntoView {
                 (Some(_), None) => view! { <p class="plate-note">"Spend by stream is unavailable."</p> }.into_any(),
                 (Some(d), Some(p)) => {
                     let columns = p.columns.clone();
-                    // Limits only the untied row used fold into that row, so the table keeps to the plate.
                     let folded = folded_columns(&p.rows, columns.len());
                     let kept = (0..columns.len()).filter(|i| !folded.contains(i)).collect::<Vec<_>>();
                     let head = kept.iter().map(|&i| { let c = &columns[i]; view! { <th><span class="cap">{whole_words(&c.label)}</span><span class="acct">{c.account_label.clone()}</span></th> } }).collect_view();
@@ -909,7 +877,6 @@ fn SpendPanel() -> impl IntoView {
                     let cols2 = columns.clone();
                     let cols3 = columns.clone();
                     view! {
-                        // below 760 px the period switch sits in the body (the head's tools are hidden there)
                         {(opts.get_untracked().len() > 1).then(|| view! {
                             <div class="spend-period not-wide rows"><Segmented options=opts.get_untracked() selected=current_id on_select=on_select label="Period"/></div>
                         })}
@@ -963,7 +930,6 @@ mod tests {
             r#"{"error":"signin_required","message":"These tabs need dashboard sign-in turned on."}"#,
         );
         assert_eq!(e.sentence(), "These tabs need dashboard sign-in turned on.");
-        // any other 403, or an answer that isn't the refusal's shape, keeps the code
         assert_eq!(
             crate::api::answer_error(403, r#"{"error":"forbidden"}"#),
             FetchError::Server(403)
@@ -982,7 +948,6 @@ mod tests {
             row("Not tied to a stream", true, &[true, true, false]),
         ];
         assert_eq!(folded_columns(&rows, 3), vec![0]);
-        // no stream rows: nothing folds (the table is the untied row alone)
         assert!(folded_columns(&rows[2..], 3).is_empty());
     }
 
@@ -1054,7 +1019,6 @@ mod tests {
             "All phones at once"
         );
         assert_eq!(capacity_label(&cap("watch", "", false)), "Other");
-        // The server's words win when it sends them.
         assert_eq!(
             capacity_label(&cap("android", "Android emulator", false)),
             "Android emulator"

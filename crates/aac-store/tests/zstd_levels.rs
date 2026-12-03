@@ -1,5 +1,3 @@
-//! Prints the compression ratio and time of a sealed segment at several zstd levels. Run with
-//! AAC_SEGMENT=<raw .seglog path> cargo test --release --no-default-features --test zstd_levels -- --ignored --nocapture
 #[test]
 #[ignore]
 fn zstd_levels() {

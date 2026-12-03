@@ -1,6 +1,3 @@
-//! A card's optional sections. A card carries only what its question needs; each type here draws one kind of
-//! section. A type this page doesn't know is shown as such, never dropped silently.
-
 use crate::api::{Block, Media};
 use crate::media::MediaList;
 use crate::ui::Icon;
@@ -43,7 +40,6 @@ fn paragraphs(body: &str) -> impl IntoView + use<> {
         .collect_view()
 }
 
-/// One quote exactly as the card wrote it, with its origin and page link.
 fn quote_figure(q: &Value) -> AnyView {
     let where_ = text_of(q, "where");
     let source = text_of(q, "source");
@@ -89,7 +85,6 @@ struct QuotePartition {
     more: bool,
 }
 
-/// Product names of the hidden quotes, most quoted first and alphabetically on a tie (the Scout fold line's rule).
 fn quote_products(items: &[Value], indexes: &[usize]) -> Vec<String> {
     let mut counts = std::collections::BTreeMap::<String, usize>::new();
     for i in indexes {
@@ -105,8 +100,6 @@ fn quote_products(items: &[Value], indexes: &[usize]) -> Vec<String> {
     products.into_iter().map(|(name, _)| name).collect()
 }
 
-/// Which quotes face the card and which fold. Without deciding-quote metadata every quote folds, as the follow-up asks;
-/// with it the deciding quotes stay visible in card order and only the rest fold.
 fn partition_quotes(block: &Block) -> QuotePartition {
     let mut keyed = std::collections::BTreeSet::new();
     for wanted in &block.key {
@@ -149,8 +142,6 @@ fn quote_fold_label(count: usize, products: &[String], more: bool) -> String {
     }
 }
 
-/// An option's quotes: deciding quotes face the card when the card names them; the rest stay behind a button with
-/// aria-expanded. Without deciding metadata the whole list folds behind the same kind of button.
 #[component]
 fn OptionQuotes(block: Block) -> impl IntoView {
     let partition = partition_quotes(&block);
@@ -264,8 +255,6 @@ fn body_of(block: &Block, fold_quotes_for_option: bool) -> AnyView {
             <ul class="links">{block.items.iter().map(|i| view! { <li>{link_view(text_of(i, "label"), text_of(i, "url"))}</li> }).collect_view()}</ul>
         }
         .into_any(),
-        // Verbatim words copied by code: shown exactly as written, with where they came from. In an option the list
-        // folds behind its count and products; key quotes the asker names stay on the card.
         "quote" => quote_body(block, fold_quotes_for_option),
         "planChange" => view! {
             <div class="plan-change">
@@ -286,7 +275,6 @@ fn body_of(block: &Block, fold_quotes_for_option: bool) -> AnyView {
     }
 }
 
-/// Web links open in a new tab; anything else (a share path) is shown to copy.
 fn link_view(label: String, url: String) -> AnyView {
     if url.starts_with("https://") || url.starts_with("http://") {
         view! { <a href=url target="_blank" rel="noopener noreferrer">{label}</a> }.into_any()
@@ -296,7 +284,6 @@ fn link_view(label: String, url: String) -> AnyView {
     }
 }
 
-/// Open sections for the current card, identified by the option (if any), type, title and occurrence.
 type BlockKey = (Option<String>, String, Option<String>, usize);
 
 #[derive(Clone, Copy)]
@@ -308,7 +295,6 @@ impl BlockFolds {
     }
 }
 
-/// `fold_all`: every section starts folded under its title (phones, where the decision comes first).
 #[component]
 pub fn Blocks(
     blocks: Vec<Block>,

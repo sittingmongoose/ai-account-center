@@ -31,8 +31,6 @@ if [[ -z "$CURRENT_BRANCH" || "$CURRENT_BRANCH" == "HEAD" ]]; then
   echo "[i] Detached HEAD detected. Running source checks without a branch ancestry check."
 fi
 
-# The current product source branch is also the default push target. A PR can
-# explicitly select another base without assuming historical main/dev lanes.
 BASE_BRANCH="${CCS_PR_BASE:-$CURRENT_BRANCH}"
 
 echo "[i] Pre-push CI parity gate"
@@ -51,14 +49,8 @@ if git show-ref --verify --quiet "refs/remotes/origin/$BASE_BRANCH"; then
   fi
 fi
 
-# Personal details (owner account names, computer names, home-network
-# prefixes) must not come back into tracked files. Hash-based, about 2 s.
-# The JS guard runs here, before the no-local-build exit, because the VM
-# pre-push cannot build Rust; `check personal` runs the same policy on
-# the landing gate and Push CI (guard_parity keeps the two in agreement).
 node scripts/personal-detail-guard.js
 
-# Child tests and Python imports use a private home and a clean environment.
 prepare_test_fixture() {
   TEST_FIXTURE_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/ai-account-center-parity.XXXXXX")"
   trap 'rm -rf "$TEST_FIXTURE_ROOT"' EXIT
@@ -74,19 +66,6 @@ run_fixture_check() {
     PYTHONDONTWRITEBYTECODE=1 "$@"
 }
 
-# Rust never compiles on the VM (ubuntuserver), nor on any machine that sets
-# AAC_NO_LOCAL_RUST_BUILD=1. Every later step runs cargo there: build:server and
-# perf:memory through `cargo run -p aac-xtask`, ui:validate through cargo fmt, and the
-# test buckets through the build they need. So such a push stops here, after the source
-# guards above, with a clear note instead of a cargo build (or a forced --no-verify).
-# The full gate runs on the Nas1/1070ti landing host, and Push CI runs it plus
-# `cargo test --workspace` on every push.
-# precheck-m0-blind-T1: when this branch has no Rust change, the M0 spec steps below
-# still run here against the installed main natives (dist/native/aac-http), so a
-# catalog/table change cannot pass this gate and fail the landing gate. Any Rust
-# change makes those natives stale, so the steps are then named precisely as
-# NOT CHECKED instead of running against the wrong binaries. M0_BIN defaults to the
-# installed natives; AAC_M0_NATIVE_BINARY only overrides it (the gate test uses it).
 if [[ "$(hostname)" == "ubuntuserver" || "${AAC_NO_LOCAL_RUST_BUILD:-}" == "1" ]]; then
   M0_STEPS="the spec inventory, shared tables, number vectors, tray parity and public-contract replay (tests/spec/run.mjs)"
   M0_BIN="${AAC_M0_NATIVE_BINARY:-$ROOT_DIR/dist/native/aac-http}"
@@ -125,16 +104,9 @@ if [[ "$(hostname)" == "ubuntuserver" || "${AAC_NO_LOCAL_RUST_BUILD:-}" == "1" ]
   exit 0
 fi
 echo "[i] Running CI-parity local checks..."
-# Personal details (owner account names, computer names, home-network prefixes) must not
-# come back into tracked files. Hash-based, about 2 s; the policy is Rust (`check personal`).
 cargo run --locked -q -p aac-xtask -- check personal
-# `set -euo pipefail` above makes every step fail fast. Keep these commands
-# explicit so parity drift is visible when CI changes.
 bun run build:all
 bun run ui:validate
-# The history store's Rust crate (docs/store.md 9.4): format, lints, the crash-cut and
-# corruption suites. The dashboard links it as a library, so there is no module to build.
-# AAC_STORE_RUST=off skips it on a machine that may not run Rust builds.
 if [[ "${AAC_STORE_RUST:-on}" == "off" ]]; then
   echo "[!] AAC_STORE_RUST=off: skipping the history store's Rust checks."
 elif command -v cargo >/dev/null 2>&1; then
@@ -143,9 +115,6 @@ else
   echo "[!] cargo is not installed: skipping the history store's Rust checks."
 fi
 
-# The status readers' Rust crate (crates/aac-status): format, lints and the reader suites.
-# The dashboard links it as a library, so there is no module to build. AAC_STATUS_RUST=off
-# skips it on a machine that may not run Rust builds.
 if [[ "${AAC_STATUS_RUST:-on}" == "off" ]]; then
   echo "[!] AAC_STATUS_RUST=off: skipping the status readers' Rust checks."
 elif command -v cargo >/dev/null 2>&1; then
@@ -154,9 +123,6 @@ else
   echo "[!] cargo is not installed: skipping the status readers' Rust checks."
 fi
 
-# The Leptos dashboard crate (web-dashboard/leptos): clippy -D warnings on the
-# pinned toolchain in that folder. AAC_LEPTOS_RUST=off skips it on a machine
-# that may not run Rust builds.
 if [[ "${AAC_LEPTOS_RUST:-on}" == "off" ]]; then
   echo "[!] AAC_LEPTOS_RUST=off: skipping the Leptos clippy check."
 elif command -v cargo >/dev/null 2>&1; then
@@ -166,10 +132,6 @@ else
   echo "[!] cargo is not installed: skipping the Leptos clippy check."
 fi
 
-# The dashboard's own Rust unit tests (roster grouping, scoreboard readings) run on the host with the
-# crate's pinned toolchain. ui:validate checks the crate's formatting and the node tests only, so
-# without this step a stale Leptos expectation lands green. AAC_LEPTOS_RUST=off skips it on a machine
-# that may not run Rust builds; the dashboard still builds from dist/ui.
 if [[ "${AAC_LEPTOS_RUST:-on}" == "off" ]]; then
   echo "[!] AAC_LEPTOS_RUST=off: skipping the dashboard's Leptos Rust tests."
 elif command -v cargo >/dev/null 2>&1; then
@@ -178,8 +140,6 @@ else
   echo "[!] cargo is not installed: skipping the dashboard's Leptos Rust tests."
 fi
 
-# Resolve the binary while Cargo can use the host's toolchain and target
-# directory. Cargo reports the executable path even with a custom target dir.
 XTASK_BINARY="${AAC_XTASK_BINARY:-}"
 if [[ -z "$XTASK_BINARY" ]]; then
   XTASK_BINARY="$(
@@ -204,7 +164,6 @@ if [[ -z "$XTASK_BINARY" ]]; then
   )"
 fi
 
-# build:all must have produced the marker so the isolated slow run uses the built dist.
 if [[ ! -f dist/build-info.json ]]; then
   echo "[X] build:all did not produce dist/build-info.json; the slow bucket requires built artifacts."
   exit 1
@@ -218,10 +177,6 @@ case "$(uname -s)" in
     ;;
 esac
 
-# Optional memory budget check (Phase 4, step 1): opt-in with AAC_PERF_MEMORY=on
-# on the Nas1 landing gate (5-minute poll exceeds the Push CI 5-minute add-on limit).
-# Both stages: the quiet baseline and the realistic stage (collection features on against
-# loopback stand-ins; config/memory-budget.json stages.realistic).
 if [[ "${AAC_PERF_MEMORY:-off}" == "on" ]]; then
   bun run perf:memory
   bun run perf:memory --stage realistic

@@ -98,7 +98,6 @@ pub struct ScratchEntry {
 /// Free space plus the biggest top-level entries, largest first.
 pub fn check(dir: &Path, require_gb: f64, top: usize) -> Result<(f64, Vec<ScratchEntry>, bool)> {
     let free = free_gb(dir)?;
-    // An unreadable scratch folder has nothing to report; free space still counts.
     let names: Vec<PathBuf> = fs::read_dir(dir)
         .map(|rd| rd.flatten().map(|e| e.path()).collect())
         .unwrap_or_default();
@@ -216,8 +215,6 @@ mod tests {
         let (free, _entries, ok) = check(&root, 0.0, 5).expect("check");
         assert!(ok);
         assert!(free > 0.0);
-        // Free space moves between two reads on a busy machine; the check must
-        // report a reading, not a frozen one.
         assert!((free - free_gb(&root).expect("free")).abs() < 1.0);
     }
 

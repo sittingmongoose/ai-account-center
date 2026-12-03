@@ -546,8 +546,6 @@ async fn the_native_runner_records_a_tool_and_exit_code_on_windows() {
         common::Native.run(&spec, &record).await.expect("ok").stdout,
         "ok\r\n"
     );
-    // The unix twin ends on its timeout, so the last deciding run carries no exit code; the
-    // Windows twin ends the same way to compare the same record.
     let slow = root.path().join("slow.cmd");
     std::fs::write(&slow, "@echo off\r\nping -n 3 127.0.0.1 >NUL\r\n").expect("slow");
     let slow = slow.to_string_lossy().into_owned();
@@ -591,7 +589,6 @@ async fn a_timed_out_windows_child_never_reaches_its_next_line() {
         .await
         .expect_err("timeout");
     assert_eq!(failure.code, "timeout");
-    // The child's own bound is about a second; give it twice that to prove it stopped.
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert!(
         !marker.exists(),
@@ -668,7 +665,6 @@ fn write_zip(path: &Path, entries: &[(&str, Option<&str>)]) {
 
 #[test]
 fn mac_archive_rejects_symlink_ancestors_chains_and_cycles_in_any_order() {
-    // app_update_t3_test.test_mac_archive_rejects_symlink_ancestors_chains_and_cycles_in_any_order
     let fixtures: [&[(&str, Option<&str>)]; 6] = [
         &[
             ("a", Some(".")),
@@ -731,7 +727,6 @@ fn process(pid: u32, ppid: u32, exe: &str, args: &[&str]) -> Process {
 
 #[test]
 fn family_does_not_select_generic_node_or_other_native_binaries() {
-    // app_updates_test.test_family_does_not_select_generic_node_or_other_native_binaries
     let root = tempfile::tempdir().expect("root");
     let host = host(root.path(), Platform::Ubuntu);
     let install = Installed::new(
@@ -831,7 +826,6 @@ fn prompt_arguments_are_not_replayed_and_restart_env_is_idle() {
 
 #[test]
 fn tool_ids_are_fixed_words() {
-    // app_update_fix_round2_test.test_h1_tool_ids_are_fixed_words
     let argv = |items: &[&str]| items.iter().map(OsString::from).collect::<Vec<_>>();
     assert_eq!(
         common::tool_id(&argv(&["/usr/bin/systemctl", "--user"]), None),
@@ -866,8 +860,6 @@ fn tool_ids_are_fixed_words() {
             .split(' ')
             .all(|tool| common::REASON.is_match(tool))
     );
-    // The vocabulary itself, in its one order: a count of 37 passed with a wrong or a missing word
-    // as long as the total matched (TEST-AUDIT UPD-13).
     assert_eq!(
         common::TOOLS.split(' ').collect::<Vec<_>>(),
         [

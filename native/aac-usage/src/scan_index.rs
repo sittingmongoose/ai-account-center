@@ -1,5 +1,3 @@
-//! Durable, bounded optional-root discovery. Only directory names and traversal progress are
-//! saved; log contents, credentials and reader fingerprints never enter this index.
 use crate::{discover, fsx, util};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -67,10 +65,6 @@ fn stamp(path: &Path) -> std::io::Result<String> {
 fn excluded(name: &str) -> bool {
     name.starts_with('.') || fsx::skipped(name) || name == "PM-Experiments" || fsx::personal_or_cloud(name)
 }
-/// Whether the candidate folder is a checkout root or sits inside one below `home`: its
-/// log-shaped files are fixtures (DESIGN 16.5), including when an earlier build's index saved it
-/// before this check existed, and including a candidate whose own folder is fine but whose
-/// resolved ancestry holds a checkout (REVIEW-r17b-2).
 fn is_checkout(home: &Path, path: &Path) -> bool {
     let mut cursor = path;
     loop {
@@ -120,8 +114,6 @@ impl Index {
                 after: None,
             });
         }
-        // A parent already processed earlier in this cycle may have changed between pulls.
-        // Requeue that directory so a new entry before the lexical cursor cannot be missed.
         let changed: Vec<_> = self
             .used
             .iter()
@@ -171,8 +163,6 @@ impl Index {
             };
             names.sort();
             self.used.insert(frame.path.clone());
-            // Save the complete listing before cutting its processing. The lexical cursor is
-            // stable across process restarts; new names before it are picked up next cycle.
             self.listings.insert(
                 frame.path.clone(),
                 Listing {
@@ -236,10 +226,6 @@ impl Index {
             self.listings.retain(|path, _| self.used.contains(path));
         }
     }
-    /// The roots this walk may hand to the readers. A candidate saved by an earlier build is
-    /// checked again before it is returned: a resumed index can already hold a folder that has
-    /// since become a checkout, and `within_home` deliberately skips the candidate's own `.git`
-    /// (REVIEW-r15b M5).
     fn result(&mut self) -> discover::ExperimentRoots {
         let mut result = discover::ExperimentRoots {
             optional_limited: !self.pending.is_empty(),

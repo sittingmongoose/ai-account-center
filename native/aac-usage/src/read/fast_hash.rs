@@ -1,11 +1,3 @@
-//! Fast streaming 128-bit integrity digest (dual-seed XXH64) with serializable midstate.
-//!
-//! Used for compressed-archive verification and Codex decoded-prefix binding so CPUs without
-//! hardware SHA-NI never livelock inside 1-2 s scan deadlines (REVIEW-aac-codex-decoded-3).
-//! Two independent standard XXH64 streams (seeds `0` and `PRIME64_1`) process every byte in a
-//! single 32-byte-stripe pass; `finish_hex` binds `(total_len, h0, h1)` with a domain tag via
-//! one 39-byte SHA-256 call to emit a 64-character hex digest.
-
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
 
@@ -18,7 +10,6 @@ const P5: u64 = 0x27D4_EB2F_1656_67C5;
 const SEED_A: u64 = 0;
 const SEED_B: u64 = P1;
 const DOMAIN: &[u8; 15] = b"aac-xxh64x2-v1:";
-/// Midstate: 4 + 4 lanes and the byte length. Base64 without padding: 96 characters.
 const MIDSTATE_BYTES: usize = 32 + 32 + 8;
 const MIDSTATE_TEXT_LEN: usize = 96;
 
@@ -178,7 +169,6 @@ impl DualXxh64 {
         )
     }
 
-    /// 64-character lowercase hex digest binding both 64-bit streams and exact byte length.
     pub(crate) fn finish_hex(&self) -> String {
         let (h0, h1) = self.finish_u128();
         let mut payload = [0u8; DOMAIN.len() + 24];
@@ -189,11 +179,6 @@ impl DualXxh64 {
         crate::util::sha256_hex(&payload)
     }
 
-    /// The hasher's midstate without its unprocessed tail: both lane sets and the byte length
-    /// (72 raw bytes, base64-encoded). It carries no input bytes, so a checkpoint that leaves the
-    /// computer holds no decoded log text (R67 deep review, usage privacy). The `total_len % 32`
-    /// tail bytes that a stripe has not absorbed yet are read back from the verified decoded copy
-    /// on resume ([`DualXxh64::resume`]).
     pub(crate) fn encode_midstate(&self) -> String {
         let mut raw = Vec::with_capacity(MIDSTATE_BYTES);
         for lane in self.a {
@@ -206,8 +191,6 @@ impl DualXxh64 {
         STANDARD_NO_PAD.encode(&raw)
     }
 
-    /// Whether `encoded` has the tail-free midstate form: exactly 72 raw bytes. The release 67
-    /// form (73 bytes plus up to 31 raw tail bytes) is refused, so it is never carried on.
     pub(crate) fn is_midstate(encoded: &str) -> bool {
         encoded.len() == MIDSTATE_TEXT_LEN
             && STANDARD_NO_PAD
@@ -215,9 +198,6 @@ impl DualXxh64 {
                 .is_ok_and(|raw| raw.len() == MIDSTATE_BYTES)
     }
 
-    /// The hasher at `total_len` from a midstate and the `total_len % 32` bytes just before
-    /// `total_len`, which the caller reads from a verified copy. The caller still checks the
-    /// result's digest against the saved prefix hash, which also covers those tail bytes.
     pub(crate) fn resume(encoded: &str, tail: &[u8]) -> Option<Self> {
         if encoded.len() != MIDSTATE_TEXT_LEN {
             return None;
@@ -249,7 +229,6 @@ impl DualXxh64 {
         })
     }
 
-    /// How many tail bytes [`DualXxh64::resume`] needs for a midstate at `total_len`.
     pub(crate) fn tail_len(total_len: u64) -> usize {
         (total_len % 32) as usize
     }
@@ -342,20 +321,15 @@ mod tests {
         let mut five = DualXxh64::new();
         five.update(&data[..37]);
         let encoded = five.encode_midstate();
-        // The tail must be exactly `total_len % 32` bytes.
         assert!(DualXxh64::resume(&encoded, &data[33..37]).is_none());
         assert!(DualXxh64::resume(&encoded, &data[31..37]).is_none());
         assert!(DualXxh64::resume(&encoded, &data[32..37]).is_some());
-        // A wrong tail byte resumes, but its digest no longer matches the saved prefix hash.
         let mut wrong = data[32..37].to_vec();
         wrong[4] ^= 1;
         let resumed = DualXxh64::resume(&encoded, &wrong).expect("shape is valid");
         assert_ne!(resumed.finish_hex(), five.finish_hex());
     }
 
-    /// R67 deep review (usage privacy): the release 67 state appended the hasher's unprocessed
-    /// tail, up to 31 raw decoded bytes. The midstate never holds input bytes, and the old form
-    /// (73 bytes plus the tail) is not accepted as one.
     #[test]
     fn the_midstate_holds_no_input_bytes_and_refuses_the_release_67_form() {
         let marker = b"PRIVATE-TAIL-MARKER";

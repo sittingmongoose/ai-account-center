@@ -201,9 +201,6 @@ async fn handle_put(
         },
         Surface::Qwen | Surface::Muse => None,
     };
-    // A wallet session is kept only for an account the dashboard shows: one naming no
-    // account would never be shown or removed, so it is refused before it is verified or
-    // stored.
     if let Some(account) = wallet_account.as_deref() {
         match wallet_account_known(native, account).await {
             Ok(true) => {}
@@ -493,8 +490,6 @@ async fn verify_before_commit(
 }
 
 async fn handle_delete(native: &NativeOwners, surface: Surface, request: Request) -> Reply {
-    // B1: deleting the stored session is a destructive change, so it asks the shared predicate
-    // (secure, and not a plain hop a trusted network made look secure), not `secure_transport`.
     let secure = request
         .extensions()
         .get::<DashboardAccess>()
@@ -506,8 +501,6 @@ async fn handle_delete(native: &NativeOwners, surface: Surface, request: Request
     if !secure {
         return super::no_store(secure_error());
     }
-    // One account's wallet session (`{"accountId": "..."}`), the legacy global
-    // session (empty body), or nothing else.
     let wallet_account = match surface {
         Surface::OpencodeWallet => match body.get("accountId") {
             Some(Value::String(s)) if body.len() == 1 => {
@@ -789,7 +782,6 @@ mod tests {
             std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
         let (native, jobs) = start_native(&root).await;
-        // The OpenCode Go discover account the wallet pastes below name.
         let (writer, _) = claim_registry(&root, &native.owners).unwrap();
         save_registry(
             &writer,
@@ -811,7 +803,6 @@ mod tests {
 
         let secret = "auth=super-secret-fixture-cookie-999";
 
-        // 1. Insecure transport refused with 403
         let req = json_request(
             Method::PUT,
             "/api/accounts/web-session/opencode-wallet",
@@ -822,7 +813,6 @@ mod tests {
         assert_eq!(reply.status(), 403);
         assert_eq!(reply.headers()["cache-control"], "no-store");
 
-        // 2. Bad origin refused with 403
         let req = json_request(
             Method::PUT,
             "/api/accounts/web-session/opencode-wallet",
@@ -832,7 +822,6 @@ mod tests {
         let reply = handle_put(&native, Surface::OpencodeWallet, req, None).await;
         assert_eq!(reply.status(), 403);
 
-        // 2b. No Origin header at all, while the assumed origin would match: still refused (X2).
         let req = json_request(
             Method::PUT,
             "/api/accounts/web-session/opencode-wallet",
@@ -842,7 +831,6 @@ mod tests {
         let reply = handle_put(&native, Surface::OpencodeWallet, req, None).await;
         assert_eq!(reply.status(), 403);
 
-        // 3. Device token refused with 403
         let req = json_request(
             Method::PUT,
             "/api/accounts/web-session/opencode-wallet",
@@ -852,7 +840,6 @@ mod tests {
         let reply = handle_put(&native, Surface::OpencodeWallet, req, None).await;
         assert_eq!(reply.status(), 403);
 
-        // 4. Muse dca: token refused before network, nothing saved
         let req = json_request(
             Method::PUT,
             "/api/accounts/web-session/muse",
@@ -863,7 +850,6 @@ mod tests {
         assert_eq!(reply.status(), 422);
         assert!(web_session::load(&root, Surface::Muse).unwrap().is_none());
 
-        // 5. An OpenCode wallet paste names its account, or nothing is saved.
         let req = json_request(
             Method::PUT,
             "/api/accounts/web-session/opencode-wallet",
@@ -886,7 +872,6 @@ mod tests {
                 .is_none()
         );
 
-        // 6. Upstream 401 -> 422 session_rejected, nothing saved, never echoes secret
         let (bad_endpoint, bad_srv) = spawn_upstream(|_| (401, "{}".into())).await;
         let req = json_request(
             Method::PUT,
@@ -907,7 +892,6 @@ mod tests {
         );
         bad_srv.abort();
 
-        // 7. Multi-workspace -> 409 choose_workspace, nothing saved
         let (multi_endpoint, multi_srv) = spawn_upstream(|url| {
             if url.ends_with("/orgs") {
                 return (
@@ -948,8 +932,6 @@ mod tests {
                 .is_none()
         );
 
-        // 7b. W3: a well-formed account id that names no account is refused before the
-        // session is verified or stored.
         let req = json_request(
             Method::PUT,
             "/api/accounts/web-session/opencode-wallet",
@@ -978,7 +960,6 @@ mod tests {
             .is_none()
         );
 
-        // 8. Verified PUT with workspaceId and accountId -> 200, saved per account
         let req = json_request(
             Method::PUT,
             "/api/accounts/web-session/opencode-wallet",
@@ -1007,8 +988,6 @@ mod tests {
         );
         multi_srv.abort();
 
-        // 9. GET returns metadata summaries only, zero secret; the per-account
-        // wallet session is not the legacy global slot.
         let mut get_req = Request::builder()
             .method(Method::GET)
             .uri("/api/accounts/web-session")
@@ -1025,8 +1004,6 @@ mod tests {
         assert!(body["sessions"]["opencode-wallet"].is_null());
         assert!(body["sessions"]["qwen"].is_null());
 
-        // 9b. B1/AU-1: deleting a stored session is destructive, so a plain hop from a peer the
-        // trust ranges do not cover is refused and the saved session is left where it is.
         let del_req = json_request(
             Method::DELETE,
             "/api/accounts/web-session/opencode-wallet",
@@ -1045,7 +1022,6 @@ mod tests {
             "a refused deletion keeps the saved session"
         );
 
-        // 10. DELETE removes one account's session and nothing else
         let del_req = json_request(
             Method::DELETE,
             "/api/accounts/web-session/opencode-wallet",
@@ -1064,9 +1040,6 @@ mod tests {
                 .is_none()
         );
 
-        // 11. The owner's case: the same deletion from a signed-in private-LAN peer over plain
-        // HTTP, where the install trusts its local network, passes the destructive gate (the
-        // slot is already gone, so it honestly reports nothing deleted rather than refusing).
         let del_req = json_request(
             Method::DELETE,
             "/api/accounts/web-session/opencode-wallet",

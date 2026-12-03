@@ -127,7 +127,6 @@ mod tests {
             )
             .is_ok()
         );
-        // Another host or another folder refuses; the expiry is bound into the MAC.
         assert!(verify(Some(&token), "mac", "party-20261002T080000Z", 1_000_000_000).is_err());
         assert!(
             verify(
@@ -148,7 +147,6 @@ mod tests {
             )
             .is_ok()
         );
-        // A tampered expiry keeps the old MAC: refused.
         let tampered = format!("1000120001.{}", token.split_once('.').expect("mac").1);
         assert!(
             verify(
@@ -159,7 +157,6 @@ mod tests {
             )
             .is_err()
         );
-        // Expired.
         assert!(
             verify(
                 Some(&token),
@@ -169,7 +166,6 @@ mod tests {
             )
             .is_err()
         );
-        // Missing, malformed, forged.
         assert!(verify(None, "windows", "party-20261002T080000Z", 1_000_000_000).is_err());
         assert!(verify(Some(""), "windows", "party-20261002T080000Z", 1_000_000_000).is_err());
         assert!(

@@ -276,7 +276,6 @@ impl Diagnostics {
     /// `npm error ...`, `ERR!`), else its last line; token-like text scrubbed, at most 300
     /// characters, and a line holding anything token-like is dropped. Never the whole output.
     pub(crate) fn installer_output(&mut self, output: &str) {
-        // A line the shared scrubber would change may carry a credential: it is left out whole.
         let lines: Vec<&str> = output
             .lines()
             .map(str::trim)
@@ -687,8 +686,6 @@ async fn run_bounded(spec: &CommandSpec) -> Bounded {
     if let Some(cwd) = &spec.cwd {
         command.current_dir(cwd);
     }
-    // POSIX: its own process group, so a timeout stops the group. Windows: no
-    // console window unless asked for.
     #[cfg(unix)]
     command.process_group(0);
     #[cfg(windows)]
@@ -761,7 +758,6 @@ async fn stop_group(pid: Option<u32>, tree: bool) {
 
 fn exit_code(status: &std::process::ExitStatus) -> i64 {
     if let Some(code) = status.code() {
-        // Windows HRESULTs are unsigned 32-bit values; keep them as such.
         if cfg!(windows) {
             return i64::from(code as u32);
         }
@@ -798,8 +794,6 @@ async fn read_tail(
                         let start = kept.len() - cap;
                         kept.drain(..start);
                     } else {
-                        // Over the cap: keep reading so the child never blocks; the
-                        // caller sees an oversized capture and refuses it.
                         kept.truncate(cap + 1);
                     }
                 }

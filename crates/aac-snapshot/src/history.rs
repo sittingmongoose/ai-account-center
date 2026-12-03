@@ -131,8 +131,6 @@ impl BurnRate {
                 ("coverage7Days", js::number(long.coverage7_days)),
                 ("coverage30Days", js::number(long.coverage30_days)),
             ]);
-            // The word for a span that was watched and did not move: neither a number nor "unknown". Added only
-            // when it is that word, so a span with no such fact leaves the file's members as they were.
             if long.last7_state == "watched" {
                 members.push(("last7DaysState", json!("watched")));
             }
@@ -447,8 +445,6 @@ impl QuotaHistory {
                     },
                 ));
         })?;
-        // `historyRecords` sorts every record by time; the reader then orders each identity's
-        // records by their parsed time. Both sorts are stable, so this is the same order.
         let by_identity = by_identity
             .into_iter()
             .map(|(identity, mut list)| {
@@ -699,10 +695,6 @@ fn current_period(readings: &[Reading], extra_boundaries: &[i64]) -> Vec<Reading
         let Some(reset) = reading.reset_at else {
             continue;
         };
-        // A missing reset timestamp must not hide a transition between announcements.
-        // If the old reset was still ahead when last reported, its known boundary can
-        // retain intervening post-reset readings. Otherwise only the new announcement
-        // establishes the start of the new series.
         if let Some((earlier_at, earlier_reset)) = previous_reset
             && (reset - earlier_reset).abs() > RESET_SHIFT_MS
         {
@@ -912,8 +904,6 @@ pub fn usage_history(
         let account_identity = crate::js::account_identity(row);
         let records = history.map_or(&[][..], |h| h.records(&account_identity));
         let mut per_window: IndexMap<String, BurnRate> = IndexMap::new();
-        // Every window measured in the last 7 days keeps its history; only windows in the
-        // current reading get a reading and a pace.
         let mut windows: IndexMap<String, HistoryWindow<'_>> = IndexMap::new();
         for record in records {
             if record.sampled_at.is_some_and(|at| at >= since) {
@@ -934,7 +924,6 @@ pub fn usage_history(
             }
         }
         for (id, window) in &windows {
-            // A current window always replaced the stored one under its identity.
             let live = match window {
                 HistoryWindow::Live(live) => Some(*live),
                 HistoryWindow::Stored(_) => None,
@@ -1093,8 +1082,6 @@ mod tests {
 
     #[test]
     fn a_period_restart_is_not_burn() {
-        // OpenCode Go weekly, 2026-11-19: 21:32 still named the weekly reset that had just
-        // passed and read 0%; 21:35 named the next week's reset and read 39%. Not 300%/h.
         let restart = burn_rate(
             &[
                 reading(3, 0.0, Some(NOW - 5 * MINUTE)),
@@ -1108,7 +1095,6 @@ mod tests {
         assert_eq!(restart.pace, None);
         assert_eq!(restart.projected_full_at, None);
         assert_eq!(restart.runs_out_before_reset, None);
-        // A reset drop still splits, and the 24-hour rate is not measured across it.
         let reset = burn_rate(
             &[
                 reading(10, 90.0, None),
@@ -1120,7 +1106,6 @@ mod tests {
         );
         assert_eq!(reset.period_started_at, js::iso_of(NOW - 4 * MINUTE));
         assert_eq!(reset.last24_hours, None);
-        // Within one reported period an ordinary series keeps its rate.
         let period = NOW + 60 * MINUTE;
         let steady = [
             reading(10, 20.0, Some(period)),

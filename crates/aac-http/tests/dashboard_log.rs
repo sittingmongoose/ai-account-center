@@ -39,7 +39,6 @@ async fn dashboard_start_writes_service_warnings_to_the_dashboard_log() {
     }
     fs::set_permissions(&ccs, fs::Permissions::from_mode(0o700)).unwrap();
     fs::set_permissions(&xdg, fs::Permissions::from_mode(0o700)).unwrap();
-    // `~/.ccs` is a file, so the running build cannot be recorded there: the service warns.
     fs::write(home.join(".ccs"), "not a directory").unwrap();
     fs::write(
         package.join("dist/build-info.json"),
@@ -134,7 +133,6 @@ async fn dashboard_start_writes_service_warnings_to_the_dashboard_log() {
             && entry["message"] == "private service ready"),
         "service info entry in {found:#?}"
     );
-    // The readers' entry shape: every line keeps its id, time, run and context.
     for entry in &found {
         for key in [
             "id",

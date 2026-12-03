@@ -9,7 +9,6 @@ pub fn is_dead(pid: u32) -> bool {
     }
     #[cfg(unix)]
     {
-        // Signal 0 only asks the OS about the PID. EPERM and all other errors are unverified.
         let result = unsafe { libc::kill(pid as libc::pid_t, 0) };
         result == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
     }

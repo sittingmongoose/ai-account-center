@@ -121,8 +121,6 @@ pub fn run(args: &[String], ccs: &Path) -> i32 {
     }
 }
 
-// ── profile names ────────────────────────────────────────────────────────────
-
 fn name_error(name: &str) -> Option<String> {
     if name.is_empty() {
         return Some("Profile name is required.".into());
@@ -145,8 +143,6 @@ fn name_error(name: &str) -> Option<String> {
     }
     None
 }
-
-// ── arg parsing (commands/types.ts) ──────────────────────────────────────────
 
 struct ParsedArgs {
     profile_name: Option<String>,
@@ -176,7 +172,7 @@ fn parse_args(args: &[String]) -> ParsedArgs {
             }
             "--shell" => {
                 parsed.unknown_flags.push(arg.clone());
-                index += 1; // consume the shell value like the TS parser
+                index += 1;
             }
             _ if arg.starts_with("--shell=") => parsed.unknown_flags.push(arg.clone()),
             _ if arg.starts_with('-') && arg != "--" => parsed.unknown_flags.push(arg.clone()),
@@ -227,8 +223,6 @@ fn reject_unsupported(parsed: &ParsedArgs) -> Option<i32> {
     }
     Some(exit_with_error(&details.join("; "), 1))
 }
-
-// ── JWT identity (decode-id-token.ts) ────────────────────────────────────────
 
 fn base64url_decode(segment: &str) -> Option<Vec<u8>> {
     use base64::Engine;
@@ -301,8 +295,6 @@ fn decode_id_token(id_token: &str) -> Identity {
         account_id: claim_string(auth, "chatgpt_account_id"),
     }
 }
-
-// ── registry (codex-profile-registry.ts) ─────────────────────────────────────
 
 fn registry_path(ccs: &Path) -> PathBuf {
     ccs.join("codex-profiles.yaml")
@@ -414,7 +406,6 @@ struct RegistryLock {
 
 fn acquire_registry_lock(dir: &Path) -> Result<RegistryLock, String> {
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    // proper-lockfile locks the directory with a sibling `<dir>.lock`, not a child.
     let path = dir.with_file_name(format!(
         "{}.lock",
         dir.file_name().and_then(|n| n.to_str()).unwrap_or("dir")
@@ -516,8 +507,6 @@ fn has_profile(ccs: &Path, name: &str) -> bool {
         .and_then(|data| data.get("profiles").and_then(Value::as_object).cloned())
         .is_some_and(|profiles| profiles.contains_key(name))
 }
-
-// ── paths and shared config (codex-profile-paths.ts, codex-config-symlink.ts) ─
 
 fn home_dir() -> PathBuf {
     std::env::var_os("HOME")
@@ -662,8 +651,6 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-// ── torn-write-safe source read (C3) ─────────────────────────────────────────
-
 fn read_auth_json_safe(source: &Path) -> Result<Value, String> {
     let mut last = String::from("unknown");
     for attempt in 0..MAX_READ_RETRIES {
@@ -704,8 +691,6 @@ fn read_auth_json_safe(source: &Path) -> Result<Value, String> {
     ))
 }
 
-// ── Codex-running detection (ps table, best-effort) ──────────────────────────
-
 fn executable_basename(token: &str) -> String {
     let trimmed = token.trim_matches(|c| c == '"' || c == '\'');
     let normalized = trimmed.replace('\\', "/");
@@ -745,7 +730,7 @@ fn likely_codex_command(command: &str) -> bool {
     })
 }
 
-#[allow(unsafe_code)] // libc::getuid reads the caller's uid; no memory is touched.
+#[allow(unsafe_code)]
 fn select_codex_pid(stdout: &str) -> Option<String> {
     let own_pid = std::process::id().to_string();
     #[cfg(unix)]
@@ -813,8 +798,6 @@ fn detect_codex_running() -> Option<String> {
     }
 }
 
-// ── atomic copy helpers ──────────────────────────────────────────────────────
-
 fn atomic_write_file(dest: &Path, content: &str) -> Result<(), String> {
     let tmp = dest.with_file_name(format!(
         "{}.tmp.{}.{}",
@@ -879,8 +862,6 @@ fn copy_dir_if_present(src: &Path, dest: &Path) -> Result<i64, String> {
     }
     Ok(count)
 }
-
-// ── the command ──────────────────────────────────────────────────────────────
 
 fn import_default(args: &[String], ccs: &Path) -> i32 {
     clean_orphan_tmp_files(ccs);
@@ -994,7 +975,6 @@ fn import_default(args: &[String], ccs: &Path) -> i32 {
     let identity = id_token.map(decode_id_token).unwrap_or_default();
     let email_display = identity.email.as_deref().unwrap_or("(unknown)");
 
-    // Register under the directory lock (read-modify-write, atomic save).
     let registry_file = registry_path(ccs);
     let dir = registry_file.parent().unwrap_or(ccs);
     let _lock = match acquire_registry_lock(dir) {
@@ -1019,8 +999,6 @@ fn import_default(args: &[String], ccs: &Path) -> i32 {
         .and_then(Value::as_object_mut)
         .expect("validated registry");
     if profiles.contains_key(&name) {
-        // updateProfile spreads the partial: an absent email/account_id clears the key,
-        // plan_type is always written (null when the token carries none).
         let existing = profiles
             .get_mut(&name)
             .and_then(Value::as_object_mut)
@@ -1271,7 +1249,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(unsafe_code)] // Test-only env isolation under ENV_LOCK; restored before return.
+    #[allow(unsafe_code)]
     fn import_default_end_to_end() {
         let _guard = ENV_LOCK.lock().unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -1315,7 +1293,6 @@ mod tests {
             json!("work@example.test")
         );
         assert_eq!(registry["profiles"]["work"]["type"], json!("codex"));
-        // A second import without --force refuses; with --force it backs up and updates.
         assert_eq!(
             import_default(&["work".into(), "--force-while-running".into()], &ccs),
             7
@@ -1341,7 +1318,6 @@ mod tests {
             })
             .collect();
         assert_eq!(backups.len(), 1);
-        // CLIProxy format refuses without retry, and never points to retired `ccs cliproxy`.
         fs::write(legacy.join("auth.json"), r#"{"type":"codex"}"#).unwrap();
         let cliproxy_err = read_auth_json_safe(&legacy.join("auth.json")).unwrap_err();
         assert!(cliproxy_err.starts_with("CLIPROXY_FORMAT:"));
@@ -1353,7 +1329,6 @@ mod tests {
             import_default(&["other".into(), "--force-while-running".into()], &ccs),
             7
         );
-        // Missing legacy auth refuses with the login hint.
         fs::remove_file(legacy.join("auth.json")).unwrap();
         assert_eq!(
             import_default(&["other".into(), "--force-while-running".into()], &ccs),

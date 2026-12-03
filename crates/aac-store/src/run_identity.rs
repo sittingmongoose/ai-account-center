@@ -1,22 +1,12 @@
-//! Run identity (Scoreboard v2 DESIGN.md sections 1 to 3): the model, its family, the effort
-//! and the harness of a run, each as its own dimension with where it came from. Ported from
-//! `src/web-server/scoreboard/model-identity.ts` (its tests are the behaviour spec) and
-//! extended: effort spellings, more suffix forms, case-insensitive unique matches, harness
-//! inference and correction, and vendor families. Unknown stays null; a name that resolves
-//! whole is never split, so `qwen3.8-max` stays a model.
-
 use serde::Serialize;
 use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
-/// Effort levels in order. Anything after them is an unrecognized spelling, then unknown.
 pub const EFFORT_ORDER: [&str; 8] = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultrathink"];
 
-/// Words that mean "no level recorded".
 const EFFORT_UNSET: [&str; 8] = ["default", "auto", "unset", "unknown", "n/a", "na", "null", "inherit"];
 
-/// One canonical effort level for a written spelling (case, `-`, `_` and spaces ignored).
 pub fn effort_level(word: &str) -> Option<&'static str> {
     let key: String = word
         .trim()
@@ -37,7 +27,6 @@ pub fn effort_level(word: &str) -> Option<&'static str> {
     })
 }
 
-/// The order of an effort for sorting: levels first, then other spellings, then unknown.
 pub fn effort_rank(effort: Option<&str>) -> u32 {
     match effort {
         None => 100,
@@ -49,10 +38,8 @@ pub fn effort_rank(effort: Option<&str>) -> u32 {
     }
 }
 
-/// A shared catalog version: `models.json` and `model-aliases.json`, addressed by content.
 #[derive(Clone, Debug, Default)]
 pub struct Catalog {
-    /// SHA-256 hex of `aac-run-catalog-v1`, NUL, models text, NUL, aliases text.
     pub hash: String,
     pub models: Vec<CatalogModel>,
     pub aliases: BTreeMap<String, String>,
@@ -85,7 +72,6 @@ fn strings(v: Option<&Json>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// `models.json` (`catalog-models@1`) rows, or None when the text is not that file.
 pub fn parse_models(text: &str) -> Option<Vec<CatalogModel>> {
     let doc: Json = serde_json::from_str(text).ok()?;
     if doc.get("schema").and_then(Json::as_str) != Some("catalog-models@1") {
@@ -115,7 +101,6 @@ pub fn parse_models(text: &str) -> Option<Vec<CatalogModel>> {
     Some(out)
 }
 
-/// `model-aliases.json` (`agent-reports/model-aliases@1`), or None when the text is not that file.
 pub fn parse_aliases(text: &str) -> Option<(BTreeMap<String, String>, Vec<String>)> {
     let doc: Json = serde_json::from_str(text).ok()?;
     if doc.get("schema").and_then(Json::as_str) != Some("agent-reports/model-aliases@1") {
@@ -129,8 +114,6 @@ pub fn parse_aliases(text: &str) -> Option<(BTreeMap<String, String>, Vec<String
 }
 
 impl Catalog {
-    /// A catalog from both files' text. A file that does not parse is None here; the caller
-    /// keeps the last good version instead (a broken write never re-keys history).
     pub fn from_texts(models: Option<&str>, aliases: Option<&str>) -> Option<Catalog> {
         let parsed_models = match models {
             Some(t) => parse_models(t)?,
@@ -200,7 +183,6 @@ impl Catalog {
         (found.len() == 1).then(|| found.remove(0))
     }
 
-    /// Rules 1 to 3 of model-identity.ts, then their unique case-insensitive form.
     fn whole(&self, id: &str) -> Option<(String, &'static str)> {
         if let Some(m) = self.exact(id) {
             return Some((m, "exact"));
@@ -215,7 +197,6 @@ impl Catalog {
     }
 }
 
-/// The vendor families, in the page's order (DESIGN.md 1.4).
 pub const FAMILIES: [(&str, &str, &str, &str); 9] = [
     ("anthropic", "anthropic", "Anthropic · Claude", "Claude"),
     ("openai", "openai", "OpenAI · GPT, Codex", "GPT"),
@@ -228,7 +209,6 @@ pub const FAMILIES: [(&str, &str, &str, &str); 9] = [
     ("moonshot", "moonshot", "Moonshot · Kimi", "Kimi"),
 ];
 
-/// A family's id, label, short label and order.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Family {
     pub id: String,
@@ -237,7 +217,6 @@ pub struct Family {
     pub order: u32,
 }
 
-/// The family of a canonical model: its vendor prefix, else the catalog's own family word.
 pub fn family_of(catalog: &Catalog, model_id: &str) -> Option<Family> {
     let vendor = model_id.split_once('/').map(|(v, _)| v).unwrap_or("");
     if let Some((i, (_, id, label, short))) = FAMILIES.iter().enumerate().find(|(_, f)| f.0 == vendor) {
@@ -267,12 +246,10 @@ pub fn family_of(catalog: &Catalog, model_id: &str) -> Option<Family> {
     })
 }
 
-/// The family id of a model, for the stored row.
 pub fn family_id(catalog: &Catalog, model_id: Option<&str>) -> Option<String> {
     model_id.and_then(|m| family_of(catalog, m)).map(|f| f.id)
 }
 
-/// Canonical harness words for written spellings.
 fn harness_word(written: &str) -> Option<&'static str> {
     let key: String = written.trim().to_lowercase().replace(['_', ' '], "-");
     Some(match key.as_str() {
@@ -292,7 +269,6 @@ fn harness_word(written: &str) -> Option<&'static str> {
     })
 }
 
-/// Which vendor families a harness can run; None means any.
 fn harness_accepts(harness: &str) -> Option<&'static [&'static str]> {
     match harness {
         "codex" => Some(&["openai"]),
@@ -307,7 +283,6 @@ fn harness_accepts(harness: &str) -> Option<&'static [&'static str]> {
     }
 }
 
-/// The one harness a vendor's models run in by default, when there is exactly one.
 fn vendor_harness(vendor: &str) -> Option<&'static str> {
     match vendor {
         "anthropic" => Some("claude-code"),
@@ -319,7 +294,6 @@ fn vendor_harness(vendor: &str) -> Option<&'static str> {
     }
 }
 
-/// What a run says about its model, as written.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Written {
     pub model: Option<String>,
@@ -327,37 +301,29 @@ pub struct Written {
     pub harness: Option<String>,
 }
 
-/// One run's identity under one catalog version (DATA-ARCHITECTURE section 2 names).
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Identity {
     pub model_raw: Option<String>,
-    /// The canonical catalog id; None when the model is unmapped or missing.
     pub model_id: Option<String>,
-    /// exact, alias, bare, case, suffix, unmapped or none.
     pub model_source: String,
     pub model_family: Option<String>,
     pub effort_raw: Option<String>,
     pub effort: Option<String>,
-    /// reported, suffix, unset, unrecognized or none.
     pub effort_source: String,
     pub effort_conflict: bool,
     pub harness_raw: Option<String>,
     pub harness: Option<String>,
-    /// reported, inferred, corrected, unrecognized or unknown.
     pub harness_source: String,
     pub model_catalog_hash: String,
 }
 
 impl Identity {
-    /// The model as the view shows it: canonical, else as written.
     pub fn model_shown(&self) -> Option<&str> {
         self.model_id.as_deref().or(self.model_raw.as_deref())
     }
 }
 
-/// A trailing effort word whose base resolves whole: `-high`, `_xhigh`, ` max`, `@low`,
-/// `:medium`, `(max)`, `[high]`. Exactly one candidate, else none.
 fn suffix_split(catalog: &Catalog, id: &str) -> Option<(String, &'static str)> {
     let mut found: Vec<(String, &'static str)> = Vec::new();
     let mut add = |m: String, e: &'static str| {
@@ -391,7 +357,6 @@ fn suffix_split(catalog: &Catalog, id: &str) -> Option<(String, &'static str)> {
             add(m, level);
         }
     }
-    // The table's own effort suffixes, exactly as model-identity.ts reads them.
     for suffix in catalog.effort_suffixes.iter().cloned().chain(
         catalog
             .models
@@ -409,7 +374,6 @@ fn suffix_split(catalog: &Catalog, id: &str) -> Option<(String, &'static str)> {
     (found.len() == 1).then(|| found.remove(0))
 }
 
-/// A run's identity under `catalog` (DESIGN.md section 3).
 pub fn identify(catalog: &Catalog, written: &Written) -> Identity {
     let model_raw = written
         .model
@@ -440,7 +404,6 @@ pub fn identify(catalog: &Catalog, written: &Written) -> Identity {
     }
     out.model_family = family_id(catalog, out.model_id.as_deref());
 
-    // Effort: the run's own field wins; the id's suffix fills it only when the field is empty.
     let written_effort = written.effort.as_deref().map(str::trim).filter(|s| !s.is_empty());
     match written_effort {
         Some(word) if EFFORT_UNSET.contains(&word.to_lowercase().as_str()) => {
@@ -464,8 +427,6 @@ pub fn identify(catalog: &Catalog, written: &Written) -> Identity {
         }
     }
 
-    // Harness: as written when it can run the model's family; a launch path or nothing is
-    // inferred from the family; a harness that cannot run the family is corrected.
     let vendor = out
         .model_id
         .as_deref()
@@ -513,7 +474,6 @@ pub fn identify(catalog: &Catalog, written: &Written) -> Identity {
 mod tests {
     use super::*;
 
-    /// A catalog shaped like the share's, with synthetic content only.
     fn catalog() -> Catalog {
         let models = serde_json::json!({ "schema": "catalog-models@1", "models": [
             { "model": "anthropic/claude-opus-5-5", "label": "Opus 5.5", "family": "Claude", "runtimes": ["claude-code"], "efforts": ["high", "xhigh", "max"] },
@@ -624,7 +584,6 @@ mod tests {
         assert_eq!(bare.model_id.as_deref(), Some("alibaba/qwen3.8-max"));
         let preview = id("alibaba/qwen4-max-preview", None, None);
         assert_eq!(preview.model_id.as_deref(), Some("alibaba/qwen4-max-preview"));
-        // An unknown name that ends in -max stays unmapped, kept as written, family null.
         let unknown = id("foo-max", None, None);
         assert_eq!(
             (unknown.model_id.as_deref(), unknown.model_source.as_str()),
@@ -635,7 +594,6 @@ mod tests {
             (None, None)
         );
         assert_eq!(unknown.model_shown(), Some("foo-max"));
-        // A listed -max name with an effort suffix after it splits at the outer word only.
         let both = id("qwen3.8-max-high", None, None);
         assert_eq!(
             (both.model_id.as_deref(), both.effort.as_deref()),
@@ -689,7 +647,6 @@ mod tests {
             id("builtin:zai-coding-plan\\GLM-5.3", None, None).model_id.as_deref(),
             Some("zai/glm-5.3")
         );
-        // A prefix the table does not list is not stripped; a dangling alias resolves nothing.
         assert_eq!(id("party/gpt-6.1-sol", None, None).model_source, "unmapped");
         assert_eq!(id("dangling", None, None).model_source, "unmapped");
         assert_eq!(identify(&catalog(), &Written::default()).model_source, "none");
@@ -752,8 +709,6 @@ mod tests {
         );
     }
 
-    /// DESIGN.md 1.1: every model string written in the share's runs (2026-11-13) under the
-    /// packaged catalog, which equals the share's. Model names only, no run content.
     #[test]
     fn every_written_model_string_maps_as_the_design_table_says() {
         let packaged = Catalog::from_texts(
@@ -1020,9 +975,6 @@ mod tests {
         assert_eq!(a.len(), 64);
     }
 
-    /// DeepSeek V4.1 Flash runs in OMP and ACP: the share catalog's runtime words must be harness
-    /// words `harness_word` canonicalizes, the synthetic fixture must not drift from the share
-    /// catalog, and those runs must identify as the DeepSeek family with their harness reported.
     #[test]
     fn deepseek_runs_in_omp_and_acp_and_the_fixture_matches_the_share_catalog() {
         let packaged = Catalog::from_texts(

@@ -108,7 +108,6 @@ pub fn sanitized_auth_bytes(login: &ToolCodexLogin) -> Res<Vec<u8>> {
 
 #[cfg(unix)]
 fn current_uid() -> u32 {
-    // SAFETY: `geteuid` has no preconditions and cannot fail.
     #[allow(unsafe_code)]
     unsafe {
         libc::geteuid()
@@ -351,9 +350,6 @@ fn reclaim_in_parents(parents: Vec<PathBuf>) {
                     continue;
                 }
             }
-            // Apply the owner liveness rule everywhere the dashboard and short-lived SSH agent
-            // share a runtime parent, so a native dashboard startup never deletes a live SSH
-            // reset home.
             let age = meta
                 .modified()
                 .ok()
@@ -455,8 +451,6 @@ impl SanitizedCodexHome {
     }
 }
 
-// ---- remote host command (`aac-agent --codex-reset`) ------------------------------------------
-
 fn is_executable_file(candidate: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(candidate) else {
         return false;
@@ -468,7 +462,6 @@ fn is_executable_file(candidate: &Path) -> bool {
     {
         use std::{ffi::CString, os::unix::ffi::OsStrExt};
         CString::new(candidate.as_os_str().as_bytes()).is_ok_and(|path| {
-            // SAFETY: the path is NUL-terminated and remains alive for the call.
             #[allow(unsafe_code)]
             let ok = unsafe { libc::access(path.as_ptr(), libc::X_OK) } == 0;
             ok
@@ -615,8 +608,6 @@ pub fn handle_request_at(
         return unavailable("shape");
     };
 
-    // Validate required send shape (including mandatory non-null `beforeGrants`) BEFORE touching
-    // any credential or runtime directory.
     let send_inputs = if action == "send" {
         let Some(expected_account) = obj
             .get("expectedAccount")
@@ -703,7 +694,6 @@ pub fn handle_request_at(
                 Err(code) => return unavailable(code),
             };
             let auth_binding = aac_core::sha256_hex(&sanitized);
-            // Enforce exact captured binding BEFORE creating a temp home or launching Codex.
             if auth_binding != expected_binding {
                 return unavailable("stale-inventory");
             }
@@ -768,8 +758,6 @@ pub fn handle_request_at(
                 Err(code) => return not_sent(code),
             };
             let auth_binding = aac_core::sha256_hex(&sanitized);
-            // H2: always require and verify the approved attempt's sourceBinding against this
-            // exact immutable snapshot BEFORE creating any temp home or launching Codex.
             let Some(expected_source_binding) = write
                 .get("sourceBinding")
                 .and_then(Value::as_str)
@@ -810,11 +798,8 @@ pub fn handle_request_at(
                 write,
                 &binary,
             ) {
-                // A provider consume result can never fabricate `not-sent`.
                 Ok(value) if value["outcome"] == "not-sent" => unavailable("app-server-shape"),
                 Ok(value) => json!({"result": value}),
-                // Any failure strictly before `account/rateLimitResetCredit/consume` proves
-                // nothing was sent and settles as `not-sent`.
                 Err(aac_status::reset_source::CodexSendError {
                     phase: aac_status::reset_source::CodexSendPhase::BeforeConsume,
                     code,
@@ -823,7 +808,6 @@ pub fn handle_request_at(
                 } else {
                     code
                 }),
-                // Once consume may have gone out, every failure stays unavailable (ambiguous).
                 Err(aac_status::reset_source::CodexSendError {
                     phase: aac_status::reset_source::CodexSendPhase::ConsumeDispatched,
                     code,

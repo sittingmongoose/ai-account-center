@@ -1,14 +1,3 @@
-//! Accounts & Settings (PLAN step 6), drawn from the dashboard's Accounts & Settings view v3 (`public/accounts-view.mjs`)
-//! through the seam (dash.rs). Every word, every enabled, refused or "coming" control and every server call stays
-//! where it is: the view says what to draw, and each control sends the same action kind and value the Slint page sent
-//! (`accounts-controller.mjs` and the dashboard controller run them, with the one-use remove and restore tokens and
-//! the sign-in jobs that survive a reload).
-//!
-//! Layout: every card (Update apps first, then one per provider, then the settings groups) goes into as many columns
-//! as the width allows, filled in order and balanced by each card's expected height (`layout::columns`). The expected
-//! heights leave out what changes while you work in a card (an open flow, a confirmation line, the password form), so
-//! a card never jumps to another column while you type in it.
-
 mod actions;
 pub mod checks;
 pub mod controller;
@@ -34,15 +23,12 @@ use leptos::prelude::*;
 use model::AccountsView;
 use wasm_bindgen::JsCast;
 
-/// Sends one of the dashboard's action kinds (dash.rs; nothing is sent while the dashboard is not ready).
 pub(crate) type Act = Callback<(String, String)>;
 
-/// The page's state every card reads: the view, the global busy flag, the open Details row and the action sender.
 #[derive(Clone, Copy)]
 pub(crate) struct Page {
     pub view: Memo<Option<AccountsView>>,
     pub busy: Signal<bool>,
-    /// The account whose Details is open (its row is selected).
     pub selected: Memo<String>,
     pub act: Act,
     pub ctx: FrameCtx,
@@ -54,7 +40,6 @@ impl Page {
     }
 }
 
-/// The width the cards share: the page's content box, measured on resize (0 while the tab is hidden).
 fn measure(el: &web_sys::HtmlElement) -> f64 {
     let style = window().get_computed_style(el).ok().flatten();
     let pad = |name: &str| {
@@ -93,11 +78,8 @@ pub fn AccountsPage(ctx: FrameCtx) -> impl IntoView {
     };
     provide_context(page);
 
-    // The columns follow the page's own width.
     let root = NodeRef::<leptos::html::Div>::new();
     let width = RwSignal::new(0.0_f64);
-    // Also run from a frame callback: one queued just before a quick sign-out finds the page gone (its NodeRef and
-    // signals disposed) and does nothing (Sol max L1).
     let remeasure = move || {
         let Some(Some(el)) = root.try_get_untracked() else {
             return;
@@ -113,7 +95,6 @@ pub fn AccountsPage(ctx: FrameCtx) -> impl IntoView {
     };
     let on_resize = window_event_listener(leptos::ev::resize, move |_| remeasure());
     on_cleanup(move || on_resize.remove());
-    // Shown again after another tab (its width was 0 while hidden), and the first layout.
     Effect::new(move |_| {
         if ctx.route.get() == crate::Page::Accounts {
             let again = wasm_bindgen::closure::Closure::once_into_js(remeasure);
@@ -126,7 +107,6 @@ pub fn AccountsPage(ctx: FrameCtx) -> impl IntoView {
         }
     });
 
-    // Each card's lasting height, measured after it is drawn (see `lasting_heights`).
     let measured = RwSignal::new(std::collections::HashMap::<String, f64>::new());
     let plan = Memo::new(move |prev: Option<&Option<Vec<Vec<CardKey>>>>| {
         let w = width.get();
@@ -134,12 +114,10 @@ pub fn AccountsPage(ctx: FrameCtx) -> impl IntoView {
         let cards = measured.with(|m| layout::with_measured(cards, m));
         Some(layout::choose(prev.and_then(|p| p.as_ref()), &cards, w))
     });
-    // After each draw (a new view, a new cut, a new width), measure the cards again on the next frame.
     Effect::new(move |_| {
         plan.track();
         view.track();
         let again = wasm_bindgen::closure::Closure::once_into_js(move || {
-            // the page may be gone by the next frame (a quick sign-out): then there is nothing to measure
             let Some(Some(el)) = root.try_get_untracked() else {
                 return;
             };
@@ -174,7 +152,6 @@ pub fn AccountsPage(ctx: FrameCtx) -> impl IntoView {
                 <For each={move || (0..plan.with(|p| p.as_ref().map(|c| c.len()).unwrap_or(0))).collect::<Vec<usize>>()}
                     key=|i| *i
                     children=move |i| {
-                        // each column keeps its cards; a card that moves to another column is drawn there anew
                         let keys = Memo::new(move |_| plan.with(|p| p.as_ref().and_then(|c| c.get(i).cloned()).unwrap_or_default()));
                         view! {
                             <div class="ac-col">
@@ -190,8 +167,6 @@ pub fn AccountsPage(ctx: FrameCtx) -> impl IntoView {
     }
 }
 
-/// Each card's height without what opens while it is used (a flow, a line under a row, the password form, an app's
-/// details), by its slot's `data-card`.
 fn lasting_heights(root: &web_sys::Element) -> std::collections::HashMap<String, f64> {
     let all = |el: &wasm_bindgen::JsValue, selector: &str| -> Vec<web_sys::Element> {
         js_sys::Reflect::get(el, &"querySelectorAll".into())
@@ -242,7 +217,6 @@ fn card_view(page: Page, key: CardKey) -> AnyView {
     }
 }
 
-/// A card's head: its title and an optional meta line in ink-3.
 #[component]
 pub(crate) fn CardHead(
     title: &'static str,

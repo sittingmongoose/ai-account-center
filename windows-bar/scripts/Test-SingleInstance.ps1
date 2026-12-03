@@ -1,8 +1,3 @@
-# Reopen check: a second launch (Start menu, desktop shortcut) shows the running tray's panel instead of starting
-# another tray, and the logon task's --background start stays hidden. Runs a published build against an isolated
-# state folder (AAC_TRAY_STATE_DIR) holding a loopback fixture connection that nothing answers, so the real tray, its
-# connection and its tasks are untouched. Evidence is the build's milestone trace (AAC_TRAY_TRACE: milestone names
-# only), because a non-interactive SSH session cannot put a window on screen.
 param([Parameter(Mandatory = $true)][string]$PublishDirectory)
 $ErrorActionPreference = 'Stop'
 $exe = Join-Path (Resolve-Path $PublishDirectory) 'CCSBar.exe'
@@ -26,7 +21,6 @@ try {
     $before = Lines
     $results['background_start_runs_and_listens'] = -not $first.HasExited -and ($before -contains 'listening')
     $results['background_start_stays_hidden'] = -not ($before | Where-Object { $_ -like 'panel shown*' })
-    # The logon task firing again (or its CCS Bar alias) while the tray runs must not pop the running panel.
     $again = Start-Process -FilePath $exe -ArgumentList '--background' -PassThru
     $againExited = $again.WaitForExit(15000)
     Start-Sleep -Seconds 1

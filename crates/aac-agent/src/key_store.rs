@@ -24,7 +24,6 @@ fn windows_protect(plaintext: &[u8]) -> Result<Vec<u8>, Failure> {
             cbData: 0,
             pbData: std::ptr::null_mut(),
         };
-        // CRYPTPROTECT_UI_FORBIDDEN: never prompt.
         if CryptProtectData(
             &input,
             std::ptr::null(),
@@ -56,7 +55,6 @@ fn refused() -> Failure {
 }
 
 pub(crate) fn run(args: &Value) -> Result<Value, Failure> {
-    // No helper stands behind this verb: an unproven request is refused (G-02).
     if !proof::proven(args)
         || args.as_object().is_none_or(|m| {
             m.keys().any(|k| {
@@ -140,10 +138,6 @@ pub(crate) fn run(args: &Value) -> Result<Value, Failure> {
     payload.push(b'\n');
     #[cfg(unix)]
     {
-        // The registry row `account-keys` (config/private-files.json): `key_store.py`'s folder
-        // rule (parents at the umask, `keys` 0700, a real folder of this user, tightened), a
-        // lease on that folder (a lock file would join the listing Python counts), then one
-        // 0600 file staged with O_EXCL beside the target, fsynced, renamed and the folder synced.
         let store =
             aac_files::registry::claim_as_agent("account-keys", &home.join(".ccs"), Some(&name))
                 .map_err(|_| refused())?;
@@ -152,7 +146,7 @@ pub(crate) fn run(args: &Value) -> Result<Value, Failure> {
     }
     #[cfg(windows)]
     {
-        let payload = windows_protect(&payload[..payload.len() - 1])?; // DPAPI covers the exact compact JSON text, without the Unix newline.
+        let payload = windows_protect(&payload[..payload.len() - 1])?;
         let directory = home.join(".ccs/account-usage/keys");
         fs::create_dir_all(&directory).map_err(|_| refused())?;
         let meta = fs::symlink_metadata(&directory).map_err(|_| refused())?;

@@ -175,8 +175,6 @@ mod tests {
             crlf: false,
         }];
         sync_files(target.path(), source.path(), &files).expect("sync");
-        // A fixed old instant makes "untouched" mean the same thing on a filesystem with 1 s
-        // timestamp granularity, where a rewrite and no rewrite are otherwise indistinguishable.
         let pinned = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
         fs::OpenOptions::new()
             .write(true)

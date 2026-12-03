@@ -158,7 +158,6 @@ pub(crate) fn iso_micros(value: &str) -> Option<i64> {
                 while b.get(end).is_some_and(u8::is_ascii_digit) {
                     end += 1;
                 }
-                // Python 3.11+ also reads an empty fraction ("...:00.Z") as zero.
                 let frac = &text[start..end.min(start + 6)];
                 micro = format!("{frac:0<6}").parse().ok()?;
                 i = end;
@@ -230,8 +229,6 @@ pub(crate) fn reset_at(v: &Value) -> Value {
     let Some(micros) = iso_micros(s) else {
         return Value::Null;
     };
-    // The year check is on the parsed (local) value; offsets keep it inside the same range
-    // except within a day of the edges, where Python's own check also reads the local year.
     let local_year = {
         let t = s.replace('Z', "+00:00");
         t.get(0..4).and_then(|y| y.parse::<i64>().ok())
@@ -409,10 +406,6 @@ fn limits_window(entry: &Map<String, Value>, used: &Number) -> Option<Value> {
         return unscoped.then(|| window("five_hour", "Five-hour usage", json!(300)));
     }
     if kind == "weekly_all" {
-        // A weekly_all carries the account's whole week only when nothing scopes it. A surface-
-        // or model-scoped weekly_all (only `id`/`display_name` may appear under `model`, so it
-        // passed `model_scope_ok`) is not the global window: mapping it to `seven_day` claimed a
-        // shared weekly limit the entry never named (`cl-claude-scope-L1L2`, weekly_all half).
         if !reset_unscoped(raw_scope) {
             return None;
         }

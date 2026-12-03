@@ -270,8 +270,6 @@ fn file_identity(home: &Path) -> Option<String> {
                     meta.nlink()
                 ));
             } else {
-                // native-credential-transport.ts: the parent folders must only not be
-                // world-writable (mode & 2); they are not required to be exactly 0700.
                 if meta.mode() & 0o002 != 0 {
                     return None;
                 }

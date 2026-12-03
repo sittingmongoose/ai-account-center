@@ -1,8 +1,3 @@
-// index.html's recoverRuntime, run as written against fake CacheStorage: when the current runtime can't be fetched,
-// the page starts an older retained runtime from CacheStorage. An older runtime (before J-02a) needs its own
-// frame-analytics.mjs and time-format.mjs, so a generation missing either must be passed over for the next complete
-// one; a runtime from J-02a on loads no page module and says so (its glue exports `aacNoPageModules`).
-// No browser, no wasm: the page's helpers it calls are stubbed and record what recovery chose.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -24,7 +19,6 @@ const response = (body, type = 'text/javascript') => ({
   arrayBuffer: async () => new TextEncoder().encode(body).buffer,
 });
 
-/** One retained generation: a runtime under /pkg/<id>/, its page and stylesheet, and the page modules named. */
 function generation(id, { glue = LEGACY_GLUE, modules = [] } = {}) {
   const pkg = `/pkg/${id}`;
   const files = new Map([
@@ -42,7 +36,6 @@ function generation(id, { glue = LEGACY_GLUE, modules = [] } = {}) {
   };
 }
 
-/** Runs recoverRuntime over `generations` (in CacheStorage order); returns what it started and with which modules. */
 async function recover(generations) {
   const started = [];
   let installed = null;

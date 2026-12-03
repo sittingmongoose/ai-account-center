@@ -28,7 +28,6 @@ impl FailoverDeps for Effects {
         request: &'a Value,
     ) -> Pin<Box<dyn Future<Output = Result<Value, ()>> + Send + 'a>> {
         Box::pin(async move {
-            // The TS coordinator names the helper verb by the request's action.
             let verb = match request.get("action").and_then(Value::as_str) {
                 Some("inventory") => "failover-inventory",
                 Some("collect") => "failover-collect",

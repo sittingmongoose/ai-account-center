@@ -353,7 +353,6 @@ fn write_log(
         context.insert("familyMarkersKept".into(), Value::Bool(kept));
     }
     let context = Value::Object(context);
-    // The outcome trail must never break renewal.
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &options.log {
         Some(sink) => sink(level, "codex.renewal", attempt.message, &context),
         None if level == "warn" => {
@@ -447,7 +446,6 @@ async fn renew_under_lock(
             identity_reason.unwrap_or(CodexRenewalReason::InvalidResponse),
         ));
     };
-    // Compare-and-swap: only the bytes read under this lock may be replaced.
     let current = read_auth_bytes(&profile.auth_path);
     let regular = std::fs::symlink_metadata(&profile.auth_path)
         .map(|m| m.is_file())
@@ -467,8 +465,6 @@ async fn renew_under_lock(
     if replace_file_atomically(&profile.auth_path, &merged).is_err() {
         return Ok(failed(CodexRenewalReason::WriteFailed));
     }
-    // The TS path invalidates its dashboard profiles cache here; the Rust
-    // profile reads answer from disk per request, so there is nothing to drop.
     let before = profile.fingerprint.as_ref().expect("due profile has one");
     Ok(CodexRenewalAttemptOutcome {
         reason: CodexRenewalReason::Renewed,
@@ -542,7 +538,6 @@ pub async fn renew_codex_profile(
         return result(&outcome, None);
     }
     let mut written: Option<CodexRenewalRecord> = None;
-    // History is advisory; the outcome is still logged and returned.
     let update = (|| -> Result<(), ()> {
         let keep = registered_names(options)?;
         let at = started_at;
@@ -607,7 +602,6 @@ pub async fn renew_due_codex_profiles(
         .collect();
     let mut attempts: Vec<CodexRenewalAttempt> = Vec::new();
     let gap = options.gap_ms.unwrap_or(DEFAULT_GAP_MS);
-    // One line per profile per cycle: renew_codex_profile logs the due ones.
     for plan in &plans {
         if plan.decision == CodexRenewalDecision::Due {
             continue;
@@ -806,9 +800,6 @@ impl CodexRenewalDryRun {
                     .map(|profile| {
                         let entry = profile.entry.to_json();
                         let obj = entry.as_object().cloned().unwrap_or_default();
-                        // TS dry-run profile order: name, decision, state, reason,
-                        // message, accessExpiresAt, dueAt, lastRenewedAt, lastOutcome,
-                        // nextAttemptAt, hasSessionId, hasAuthTime, guards, sameAccountProfiles.
                         let mut ordered = Map::new();
                         for key in ["name", "decision"] {
                             if let Some(v) = obj.get(key) {

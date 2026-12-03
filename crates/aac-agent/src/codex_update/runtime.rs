@@ -233,7 +233,6 @@ impl<B: Backend> Runtime<B> {
                 .iter()
                 .filter(|p| !p.proxy() && !p.daemon() && !children.iter().any(|n| n.same(p)))
             {
-                // The update bridge excludes fresh terminal CLIs. Unowned stdio servers remain busy.
                 if !p.args.iter().any(|a| a == "app-server") {
                     continue;
                 }
@@ -319,7 +318,7 @@ impl<B: Backend> Runtime<B> {
         {
             self.backend.remove_socket().await?;
         }
-        self.dispose().await; // Codex cannot bind its socket while either lock is held.
+        self.dispose().await;
         for p in self.launchers.clone().iter().filter(|p| p.daemon()) {
             if !self
                 .scan()

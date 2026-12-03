@@ -451,7 +451,6 @@ mod tests {
         assert_eq!(codex.meta, json!({"state":"ok"}));
         let prints = codex.fingerprints.as_ref().expect("prints");
         assert_eq!(prints.len(), 2, "both prints are kept");
-        // The bad print's fields stay as text; the number reader answers no value.
         let odd = prints["odd"].fields();
         assert_eq!(odd.size.map(|f| f.get()), Some("\"1\""));
         assert_eq!(

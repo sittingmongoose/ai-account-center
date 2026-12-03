@@ -1,6 +1,3 @@
-//! One scan's state: fingerprints read and confirmed, hourly rows, session rows, caps and the
-//! deadline. The Python helper's `Collector`, field for field.
-
 use crate::prior::{CompactHash, CompactShaIndex, PriorKindMap, PriorPrint, PriorState, decode_sha256_hex};
 use crate::util::{self, Print, ReadProgress};
 use serde_json::{Map, Value};
@@ -15,7 +12,6 @@ pub const MAX_SROWS: usize = 50_000;
 pub const MAX_CLAUDE_KEYS: usize = 100_000;
 pub const MAX_MESSAGES: usize = 20_000;
 
-/// Four token kinds in the helper's order: input, output, cache read, cache write.
 pub type Tokens = [u64; 4];
 
 #[derive(Clone, Debug)]
@@ -47,16 +43,13 @@ pub struct SessionRow {
 type RowKey = (String, String, String, String, String, bool);
 type SessionRowKey = (String, String, String, String, String, bool);
 
-/// Identity evidence of one session (DESIGN 11.1a): its full hash and, when the log states one, its cwd.
 #[derive(Clone, Debug, Default)]
 pub struct SessionEvidence {
     pub hash: String,
     pub cwd: Option<String>,
-    /// T3 Code's thread and provider instance for this session, from T3's own record (Cursor).
     pub t3: Option<(String, String)>,
 }
 
-/// One usage event for `messages[]` (history contract 1.4a).
 #[derive(Clone, Debug)]
 pub struct Message {
     pub kind: String,
@@ -68,7 +61,6 @@ pub struct Message {
     pub provider: Option<String>,
     pub tokens: Tokens,
     pub cost: f64,
-    /// The reader's inclusive resume position. Kept off the wire.
     pub offset: Option<u64>,
 }
 
@@ -89,84 +81,46 @@ pub struct Collector {
     pub discovery_truncated: bool,
     pub wal_unread: bool,
     pub files_seen: usize,
-    /// While Some, Claude and Codex parsers only collect record keys into it (T3 copy references).
     pub capture: Option<HashSet<String>>,
-    /// While Some, records whose key it holds are not counted.
     pub skip: Option<HashSet<String>>,
     pub agy_unreadable: usize,
     pub codex_compressed_unread: HashSet<String>,
     pub usage_partial: HashSet<String>,
     pub read_failures: HashMap<String, BTreeSet<String>>,
     pub replaced_files: BTreeSet<String>,
-    /// Discovery: each kind's roots with their origin, and files found per real root.
     pub root_origins: HashMap<String, Vec<(PathBuf, String)>>,
     pub root_counts: HashMap<(String, PathBuf), (usize, i64)>,
-    /// Identity evidence per published session key.
     pub sessions: BTreeMap<String, SessionEvidence>,
     pub capture_cwd: bool,
-    /// Per-message records, when the request asked for them.
     pub messages_wanted: bool,
     pub(crate) messages_before_ms: Option<i64>,
     pub messages: Vec<Message>,
     pub messages_cut: bool,
-    /// Per (kind, filekey), the line offset of the last message actually emitted this scan. A
-    /// message cap that cuts the answer stores this instead of the whole file, so the next scan
-    /// sends the messages after it rather than the same first ones again (Astra/Sol L1).
     pub msg_cursor: HashMap<(String, String), u64>,
-    /// Files an earlier call left part-read, unchanged since: (kind, filekey) -> (decoded offset to
-    /// resume at, the reader's carry-over state). DESIGN 16.1.
     pub resume: HashMap<(String, String), (u64, Value)>,
-    /// Compressed logs the decoder could not read this call: path and size, for naming.
     pub unreadable_logs: Vec<(PathBuf, u64)>,
-    /// Codex logs with no valid session header this call: path and size, for naming
-    /// ("partly read: no session id", RECHECK-BIG-1 M1). Never counted.
     pub no_session_logs: Vec<(PathBuf, u64)>,
-    /// Tests only: log lines left before the scan counts as past its deadline.
     pub lines_left: Option<u64>,
-    /// Records (Cursor runs, Devin replies) whose numbers could not be read, per kind.
     pub unreadable_records: HashMap<String, usize>,
-    /// Kinds opened immutable while a write-ahead log held data (its rows wait there).
     pub kind_wal_unread: HashSet<String>,
-    /// Cursor SDK run stores found; with any, presence does not report Cursor apart.
     pub run_stores: usize,
     pub cursor_incremental: bool,
     pub cursor_snapshot: Option<&'static str>,
-    /// Roots (log folders, databases) that are there but could not be read (DESIGN 16.4,
-    /// FIX-ROUND-BIG 4 and 9): (kind, path) -> (root state, cause). Never stat'ed again.
     pub root_failures: HashMap<(String, PathBuf), (&'static str, &'static str)>,
-    /// Folders inside a root that exist but could not be listed, per kind (digests of their paths).
     pub unreadable_folders: HashMap<String, BTreeSet<String>>,
-    /// Newest usage event per (kind, filekey) dated by a logged event, never by a file time
-    /// (Antigravity's untimed step falls back to the database mtime: that is an estimate).
     pub verified_clocks: BTreeMap<(String, String), i64>,
-    /// Kinds whose newest number was dated by a file-time estimate at least once this scan.
     pub estimated_clocks: HashSet<String>,
-    /// Files holding at least one number dated by a file-time estimate this scan: the disclosure
-    /// travels on their prints and survives an unchanged rescan.
     pub estimated_files: BTreeSet<(String, String)>,
-    /// Usage-shaped records a reader could not decode: (kind, filekey). Carried on the print.
     pub unread_usage: BTreeSet<(String, String)>,
-    /// A discovery bound that left roots unlooked-at, per kind: (what was read, how many were
-    /// found, None when the search stopped before it could count them all). FIX-ROUND-BIG 6.
     pub search_limits: HashMap<String, (usize, Option<usize>)>,
-    /// Network or FUSE mounts that did not answer their probe this scan.
     pub unanswered_mounts: usize,
-    /// Roots their probe found absent: never touched again this scan (the report included).
     pub absent_roots: HashSet<(String, PathBuf)>,
     pub store_incremental: bool,
-    /// Per kind, the folders only the optional experiment walk found this scan (each with its
-    /// real path): files read under them are marked `optionalRoot` on their print.
     pub optional_roots: HashMap<String, Vec<(PathBuf, PathBuf)>>,
     settled_paths: HashMap<String, SettledPathIndex>,
     settled_slot: u64,
-    /// Keys of settled files this scan confirmed without reading them, per kind, mapped to their
-    /// checked slot. The underlying `PriorPrint` stays in `self.prior` without cloning (R4).
     pub settled: BTreeMap<String, BTreeMap<CompactHash, u64>>,
-    /// Settled paths of copy-grouped kinds (Codex, Claude, Muse) the walk found: their copy groups
-    /// are ranked with them before they stay settled (FINAL-NEON M1). kind -> (path -> print key).
     settled_hits: HashMap<String, HashMap<PathBuf, CompactHash>>,
-    /// Folders whose whole listing was settled logs the last time they were listed, so the walk can
-    /// stat one folder where it listed a folder and stat'ed every entry.
     seals: crate::seal::Seals,
     pub(crate) decoded: Option<crate::read::decoded::Cache>,
 }
@@ -199,7 +153,6 @@ impl SettledPathIndex {
     }
 }
 
-/// The owner and all readers use one ten-minute cadence.
 pub const SETTLED_CHECK_MS: u64 = 10 * 60 * 1000;
 
 pub fn settled_print(print: &Value, cutoff: i64) -> bool {
@@ -208,20 +161,14 @@ pub fn settled_print(print: &Value, cutoff: i64) -> bool {
         && print["newestUsageMs"].as_i64().is_some_and(|usage| usage < cutoff)
         && print.get("readThrough").is_none()
         && print["usageSkipped"] != true
-        // Undecodable usage-shaped records are re-checked every scan (FINAL-NEON H1).
         && print["unreadUsage"] != true
-        // A half-paged file (msgThrough without msgHead) must finish sending its messages first.
         && !(print["msgThrough"].as_u64().is_some() && !print["msgHead"].is_string())
 }
 
-/// Kinds whose files are grouped as copies of one conversation or session before an owner is
-/// read. A settled file of these kinds still takes part in that ranking.
 pub fn copy_grouped(kind: &str) -> bool {
     matches!(kind, "codex" | "claude" | "muse")
 }
 
-/// Kinds whose reads resume where the deadline cut them (DESIGN 16.1): Codex, whose largest logs
-/// are single-frame zstd streams of several GB.
 pub fn resumable(kind: &str) -> bool {
     kind == "codex"
 }
@@ -332,7 +279,6 @@ impl Collector {
         self.lines_left == Some(0) || Instant::now() >= self.deadline
     }
 
-    /// Tests only: one more log line read (see `lines_left`).
     pub fn count_line(&mut self) {
         if let Some(left) = self.lines_left.as_mut() {
             *left = left.saturating_sub(1);
@@ -350,8 +296,6 @@ impl Collector {
         key: &str,
         capture_prefix_at: Option<u64>,
     ) -> Option<crate::read::decoded::Copy> {
-        // Cache work is capped inside this deadline and charged to it: the scan always
-        // stops at its requested deadline, so `spent` is never added back here.
         let (copy, _spent) = self
             .decoded
             .as_mut()?
@@ -371,7 +315,6 @@ impl Collector {
         self.prior.kinds.get(kind)
     }
 
-    /// The owner already read this path through EOF and settled every measured hour.
     pub fn skip_settled(&mut self, kind: &str, root: &Path, path: &Path) -> bool {
         if self.settled_paths.is_empty() {
             return false;
@@ -397,8 +340,6 @@ impl Collector {
         true
     }
 
-    /// A settled file this scan confirmed without reading it: its key leaves the write path with the
-    /// slot it was confirmed in, and a copy-grouped kind ranks its copy group with it.
     fn confirm_settled(&mut self, kind: &str, root: &Path, path: &Path, key: CompactHash, mtime: i64) {
         if copy_grouped(kind) {
             self.settled_hits
@@ -415,7 +356,6 @@ impl Collector {
         count.1 = count.1.max(mtime);
     }
 
-    /// A path still settled for this store: its print's key and mtime, without touching the file.
     fn settled_print_entry(&self, kind: &str, path: &Path) -> Option<(CompactHash, i64)> {
         let lookup = util::filekey(kind, path);
         let prints = self.prior.kinds.get(kind)?;
@@ -424,8 +364,6 @@ impl Collector {
         Some((key.clone(), print.mtime_ms().unwrap_or(0)))
     }
 
-    /// Every file a seal names is still settled, and each still stands where its print says. Read
-    /// once per confirmation slot: a log that grew since its hours settled is found here.
     fn sealed_files_unchanged(&self, kind: &str, folder: &Path, entry: &crate::seal::Entry) -> bool {
         let Some(prints) = self.prior.kinds.get(kind) else {
             return false;
@@ -446,10 +384,6 @@ impl Collector {
         })
     }
 
-    /// A sealed folder, confirmed without a listing (`seal`): its whole listing was settled logs when
-    /// it was sealed, its own stamp is the one taken then, and every file it names is still settled
-    /// and unchanged. Returns the paths the walk's found list gains (a copy-grouped kind ranks its
-    /// settled copies), or None when the folder must be listed as usual.
     pub fn sealed_folder(
         &mut self,
         kind: &str,
@@ -463,10 +397,7 @@ impl Collector {
         let slot = self.settled_slot;
         let verified = match self.seals.entry(kind, folder) {
             None => return None,
-            // Some entry was added or removed, or the folder was replaced: list it again.
             Some(entry) if entry.stamp() != stamp => false,
-            // Confirmed in this slot already: no file is stat'ed, as a settled file's own
-            // confirmation stats none either.
             Some(entry) if entry.slot() == slot => true,
             Some(entry) => self.sealed_files_unchanged(kind, folder, entry),
         };
@@ -506,41 +437,33 @@ impl Collector {
         Some(paths)
     }
 
-    /// Take the durable seal index at `path` for this scan.
     pub fn open_seals(&mut self, path: &Path) {
         self.seals = crate::seal::Seals::load(path);
     }
 
-    /// Write the seal index back when a seal changed this scan.
     pub fn save_seals(&mut self) {
         self.seals.save();
     }
 
-    /// Every entry of this folder was a settled log and `stamp` came from the same listing: it is
-    /// not listed again until that stamp changes or the confirmation slot moves.
     pub fn seal_folder(&mut self, kind: &str, folder: &Path, stamp: crate::seal::Stamp, files: &[Box<str>]) {
         let slot = self.settled_slot;
         self.seals.note(kind, folder, stamp, slot, files);
     }
 
-    /// The folder was listed and is not sealed (or no longer is): its seal leaves the index.
     pub fn unseal_folder(&mut self, kind: &str, folder: &Path) {
         self.seals.forget(kind, folder);
     }
 
-    /// The print key of a settled path this scan skipped, for copy-group ranking.
     pub fn settled_key(&self, kind: &str, path: &Path) -> Option<&CompactHash> {
         self.settled_hits.get(kind)?.get(path)
     }
 
-    /// The settled print of a path this scan skipped.
     pub fn settled_print_of(&self, kind: &str, path: &Path) -> Option<&PriorPrint> {
         let key = self.settled_key(kind, path)?;
         self.settled.get(kind)?.get(key)?;
         self.prior.get_hash(kind, key)
     }
 
-    /// A settled path's (device, inode) from its print, without touching the file; others by stat.
     pub fn known_identity(&self, kind: &str, path: &Path) -> Option<(u64, u64)> {
         if let Some(identity) = self
             .settled_print_of(kind, path)
@@ -551,8 +474,6 @@ impl Collector {
         crate::fsx::identity(path)
     }
 
-    /// A settled path whose copy group must be read again (another copy outranks it, or its group
-    /// holds an unsettled member): it leaves the settled set and is read like any other file.
     pub fn unsettle(&mut self, kind: &str, path: &Path) {
         let Some(key) = self.settled_hits.get_mut(kind).and_then(|m| m.remove(path)) else {
             return;
@@ -573,7 +494,6 @@ impl Collector {
     }
 
     pub fn count_root(&mut self, kind: &str, directory: &Path, paths: &[PathBuf]) {
-        // Settled paths were counted when the walk confirmed them.
         let paths: Vec<&PathBuf> = paths
             .iter()
             .filter(|path| self.settled_key(kind, path).is_none())
@@ -583,7 +503,6 @@ impl Collector {
             if let Ok(meta) = std::fs::metadata(path) {
                 newest = newest.max(util::mtime_ms(&meta));
             }
-            // SQLite activity can live entirely in the WAL while the main file stays old.
             if let Ok(meta) = std::fs::metadata(format!("{}-wal", util::path_text(path))) {
                 newest = newest.max(util::mtime_ms(&meta));
             }
@@ -596,8 +515,6 @@ impl Collector {
         entry.1 = entry.1.max(newest);
     }
 
-    /// A file that was found but could not be read: counted once, as failed, never also as found
-    /// (FIX-ROUND-BIG 3).
     pub fn read_failure(&mut self, kind: &str, key: String) {
         if let Some(pending) = self.pending.get_mut(kind) {
             pending.remove(&key);
@@ -606,12 +523,7 @@ impl Collector {
         self.usage_partial.insert(kind.to_string());
     }
 
-    /// A folder inside a root that exists but cannot be listed: the kind is partial and says how
-    /// many (FIX-ROUND-BIG 4). Its cached rows stay.
     pub fn unreadable_folder(&mut self, kind: &str, directory: &Path) {
-        // Error paths can lose the entry's type (a failed stat, a raced file, a socket or a
-        // SQLite sidecar). Count a folder only with evidence that it is one. Never re-probe
-        // an avoided mount; unknown entries remain failures without a false folder claim.
         if crate::fsx::avoided(directory) || !crate::fsx::metadata(directory).is_ok_and(|meta| meta.is_dir()) {
             self.read_failure(kind, util::filekey(kind, directory));
             return;
@@ -623,15 +535,12 @@ impl Collector {
         self.usage_partial.insert(kind.to_string());
     }
 
-    /// A root that is there but could not be read: named on the root, and the kind is partial.
     pub fn root_failure(&mut self, kind: &str, path: &Path, state: &'static str, cause: &'static str) {
         self.root_failures
             .insert((kind.to_string(), path.to_path_buf()), (state, cause));
         self.usage_partial.insert(kind.to_string());
     }
 
-    /// A discovery bound cut this kind's search: `read` of `found` (None: more than could be
-    /// counted). The kind is partial, so nothing it did not reach is dropped or taken over.
     pub fn search_limit(&mut self, kind: &str, read: usize, found: Option<usize>) {
         let entry = self.search_limits.entry(kind.to_string()).or_insert((read, found));
         entry.0 = entry.0.max(read);
@@ -643,14 +552,10 @@ impl Collector {
         self.usage_partial.insert(kind.to_string());
     }
 
-    /// The filekey when the file needs parsing (new or changed); None when unchanged, capped or
-    /// unreadable. `deps` (a copy's references) is folded into the tail print.
     pub fn note_file(&mut self, kind: &str, path: &Path, deps: Option<&str>) -> Option<String> {
         self.note_file_as(kind, path, util::filekey(kind, path), deps)
     }
 
-    /// `note_file` under a key that names the file's conversation or session rather than its path
-    /// (FIX-ROUND-BIG 1): a copy anywhere, or the file moved, keeps the same rows.
     pub fn note_file_as(&mut self, kind: &str, path: &Path, key: String, deps: Option<&str>) -> Option<String> {
         self.files_seen += 1;
         if self.files_seen > MAX_FILES {
@@ -702,15 +607,10 @@ impl Collector {
                 .get(kind)
                 .and_then(|m| prior.and_then(|p| m.append_state_json(p)));
         }
-        // Old fingerprints carry no usage clock. Read them once to establish one; keeping an
-        // unchanged old print forever would keep both its usage and freshness unverified.
         let clock_known = prior.is_some_and(PriorPrint::has_newest_usage_key);
-        // An unchanged file an earlier call left part-read is read on from where it stopped.
         let resume = if same && resumable(kind) {
             prior.and_then(|prior| {
                 let through = prior.read_through()?;
-                // A reply page can end before the aggregate read stopped. Re-read the rows
-                // from the start so the unsent messages are visited too.
                 if self.messages_wanted && prior.msg_through().unwrap_or(0) < through {
                     return None;
                 }
@@ -723,9 +623,6 @@ impl Collector {
         let needs_checkpoint = current.path_key.is_some() && prior.is_some_and(|p| !p.has_path_key());
         let resuming = resume.is_some();
         let compressed = util::path_text(path).ends_with(".zst");
-        // Messages already sent stay sent while the file only grew: its first sent bytes unchanged.
-        // A compressed log's `msgThrough` is a decoded offset, so its head digest covers the
-        // compressed file prefix and stands only while the compressed file itself is unchanged.
         if plain_codex {
             if same
                 && !resuming
@@ -751,18 +648,12 @@ impl Collector {
                     current.msg_head = Some(head.to_hex_string());
                 }
             } else if prior.msg_head().is_none() && same {
-                // A message-capped send: its cursor is a decoded offset, which no raw head can
-                // confirm. The unchanged fingerprint (size, mtime, tail) already proves the file
-                // only grew, so the cursor is kept and the next scan reads on from it.
                 current.msg_through = Some(through);
             }
         }
         if let Some(point) = resume {
             self.resume.insert((kind.to_string(), key.clone()), point);
         }
-        // A file whose messages were not all sent yet (a cut answer, or prints from before messages
-        // were asked for) is read again, even when it did not change. A capped send carries its
-        // cursor with no head; a whole send carries both.
         let unsent = self.messages_wanted && (current.msg_through.is_none() || current.msg_head.is_none());
         self.pending
             .entry(kind.to_string())
@@ -797,7 +688,6 @@ impl Collector {
         });
     }
 
-    /// Where a resumed read of this file starts (0 for a whole read), and the state to restore.
     pub fn resume_point(&self, kind: &str, key: &str) -> (u64, Value) {
         self.resume
             .get(&(kind.to_string(), key.to_string()))
@@ -805,10 +695,6 @@ impl Collector {
             .unwrap_or((0, Value::Null))
     }
 
-    /// The deadline cut a resumable read at `through` (after the last complete line), having
-    /// started at `from`. With progress, the file's print records how far it got and its rows
-    /// stay in the answer, so the next call reads on from there; without, the file stays unvisited
-    /// and the server keeps what it had.
     pub fn cut_file(&mut self, kind: &str, key: &str, from: u64, through: u64, state: Value, path: &Path) {
         if through <= from {
             return;
@@ -841,7 +727,6 @@ impl Collector {
             .insert(key.to_string(), print);
     }
 
-    /// A resumed read reached the end: its rows continue the earlier ones from `from`.
     pub fn finish_resumed(&mut self, kind: &str, key: &str, from: u64) {
         if from == 0 {
             return;
@@ -854,11 +739,6 @@ impl Collector {
         }
     }
 
-    /// After a whole read: this file's messages are sent through its end. `through` is the decoded
-    /// end when the reader knows it (a compressed log's own byte size is not an offset into its
-    /// messages, Wonder L5); otherwise the file's size, which is the same thing for a plain file.
-    /// A message cap that cut the answer stores the last emitted line's offset and no head: the
-    /// next scan reads on from there (Astra/Sol L1).
     pub fn sent_through(&mut self, kind: &str, key: &str, path: &Path, through: Option<u64>) {
         if !self.messages_wanted {
             return;
@@ -868,9 +748,6 @@ impl Collector {
         };
         if self.messages_cut {
             let Some(offset) = self.msg_cursor.remove(&(kind.to_string(), key.to_string())) else {
-                // The cap was reached before this file emitted a message: keep it unsent with a
-                // headless cursor (0 if it had none) so it cannot settle and look like a pre-66
-                // print before its messages are sent.
                 self.set_pending(kind, key, |print| {
                     if print.msg_through.is_none() {
                         print.msg_through = Some(0);
@@ -879,10 +756,6 @@ impl Collector {
                 });
                 return;
             };
-            // A capped send's cursor is a decoded offset, which no raw head can confirm; the
-            // missing head is what tells the next scan to read on (Astra/Sol L1). One past the
-            // last sent line's start: the parsers take a line at or after the cursor, so the line
-            // that was sent is not sent again.
             self.set_pending(kind, key, |print| {
                 print.msg_through = Some(offset.saturating_add(1));
                 print.msg_head = None;
@@ -903,7 +776,6 @@ impl Collector {
         });
     }
 
-    /// Mark a fully parsed file fresh; truncated files stay unconfirmed.
     pub fn confirm_file(&mut self, kind: &str, key: &str) {
         let Some(mut pending) = self.pending.get(kind).and_then(|m| m.get(key)).cloned() else {
             return;
@@ -943,7 +815,6 @@ impl Collector {
         self.pending.get(kind).is_some_and(|m| m.contains_key(key))
     }
 
-    /// False when the record is captured as a key or is a known copy.
     pub fn keep_record(&mut self, key: Option<String>) -> bool {
         if let Some(capture) = self.capture.as_mut() {
             if let Some(key) = key {
@@ -1006,7 +877,6 @@ impl Collector {
         row.events += 1;
     }
 
-    /// Add `events` usage events at once (zcode's grouped SQL rows).
     #[allow(clippy::too_many_arguments)]
     pub fn add_many(
         &mut self,
@@ -1081,8 +951,6 @@ impl Collector {
         );
     }
 
-    /// `sadd` for a date the reader had to estimate from the file's time: the session row still
-    /// carries the number, but the date never enters the measured freshness clock.
     #[allow(clippy::too_many_arguments)]
     pub fn sadd_estimated(
         &mut self,
@@ -1109,13 +977,10 @@ impl Collector {
         );
     }
 
-    /// A usage-shaped record the reader could not decode: its tokens are unmeasured until a later
-    /// scan reads it. The evidence travels on the file's print.
     pub fn note_unread_usage(&mut self, kind: &str, filekey: &str) {
         self.unread_usage.insert((kind.to_string(), filekey.to_string()));
     }
 
-    /// One session aggregate per session, model, route and logged-cost split. False when capped.
     #[allow(clippy::too_many_arguments)]
     pub fn sadd_range(
         &mut self,
@@ -1203,7 +1068,6 @@ impl Collector {
         true
     }
 
-    /// Drop every row and session row of one file (a failed or discarded read).
     pub fn drop_file_rows(&mut self, keys: &HashSet<String>) {
         self.verified_clocks.retain(|(_, filekey), _| !keys.contains(filekey));
         self.estimated_files.retain(|(_, filekey)| !keys.contains(filekey));
@@ -1242,7 +1106,6 @@ impl Collector {
         self.messages.retain(|m| !keys.contains(&m.filekey));
     }
 
-    /// Keep only rows of confirmed files for `kind` (called before dropping `kind`'s state).
     pub fn keep_confirmed_kind(&mut self, kind: &str) {
         let confirmed = self.fresh.get(kind);
         let unconfirmed: HashSet<String> = self
@@ -1263,7 +1126,6 @@ impl Collector {
         }
     }
 
-    /// Release all per-kind collector state once `kind`'s response section and discovery are finalized (R4).
     pub fn drop_kind(&mut self, kind: &str) {
         self.prior.kinds.remove(kind);
         self.settled.remove(kind);
@@ -1298,7 +1160,6 @@ impl Collector {
         }
     }
 
-    /// Record a session's identity evidence (full hash, cwd with home as ~).
     pub fn note_session(&mut self, kind: &str, raw_id: &str, cwd: Option<String>) {
         let (Some(key), Some(hash)) = (
             util::session_key(kind, Some(raw_id)),
@@ -1324,22 +1185,17 @@ impl Collector {
         )
     }
 
-    /// A kind's log folders with each probed first (DESIGN 16.4, FIX-ROUND-BIG 4 and 9): the real
-    /// paths of those that answer; one that is there but cannot be listed, or does not answer
-    /// within 2 s, is recorded on its root (and the kind is partial), never read.
     pub fn reachable_dirs(&mut self, kind: &str, dirs: &[PathBuf]) -> Vec<PathBuf> {
         let wait = self.probe_wait();
         self.reachable(kind, crate::fsx::probe_dirs(dirs, wait))
     }
 
-    /// The given paths (not their real paths) whose probe answered: folders.
     pub fn gate_dirs(&mut self, kind: &str, dirs: &[PathBuf]) -> Vec<PathBuf> {
         let wait = self.probe_wait();
         let probes = crate::fsx::probe_dirs(dirs, wait);
         self.gate(kind, probes)
     }
 
-    /// The given paths (not their real paths) whose probe answered: database files.
     pub fn gate_files(&mut self, kind: &str, files: &[PathBuf]) -> Vec<PathBuf> {
         let wait = self.probe_wait();
         let probes = crate::fsx::probe_files(files, wait);
@@ -1374,7 +1230,6 @@ impl Collector {
         found
     }
 
-    /// T3 Code's thread for a session, from T3's own provider-thread record (`t3_native_ref`).
     pub fn note_t3(&mut self, kind: &str, raw_id: &str, thread: &str, instance: &str) {
         let Some(key) = util::session_key(kind, Some(raw_id)) else {
             return;
@@ -1384,7 +1239,6 @@ impl Collector {
         }
     }
 
-    /// One usage event as a per-message record, past the file's `msgThrough` offset only.
     #[allow(clippy::too_many_arguments)]
     pub fn message(
         &mut self,
@@ -1423,34 +1277,20 @@ impl Collector {
             cost,
             offset,
         });
-        // Only a message that was really sent moves the cursor: a message the cap dropped is
-        // read again next scan (Astra/Sol L1).
         if let Some(offset) = offset {
             self.msg_cursor.insert((kind.to_string(), filekey.to_string()), offset);
         }
         true
     }
 
-    /// Bounded lookback on a completed changed-store resume so overlapping turns, streaming
-    /// replies, and late Antigravity step updates stamped slightly before the shared watermark
-    /// still emit as messages (the Store deduplicates repeats by key).
     pub const STORE_RESUME_LOOKBACK_SECS: i64 = 30 * 60;
     pub const STORE_RESUME_LOOKBACK_MS: i64 = Self::STORE_RESUME_LOOKBACK_SECS * 1000;
 
-    /// A whole-store reader's resume mark from its prior print: the ordering value (the last
-    /// sent row's time, in the reader's own unit) its next send starts from, and whether a
-    /// prior completed send stands (`"store"` or `"dirty"` — both use the bounded lookback
-    /// window; a cap-cut send has no head and resumes exact/inclusive at the mark). None
-    /// before the first send.
     pub fn store_message_mark(&self, kind: &str, key: &str) -> Option<(u64, bool)> {
         self.prior_print(kind, key)
             .and_then(|prior| prior.msg_through().map(|through| (through, prior.msg_head().is_some())))
     }
 
-    /// Whether a whole-store reader's messages still owe a send: messages are asked for, an
-    /// earlier read fingerprinted the store, and that print recorded no send, a cap-cut send
-    /// (headless), or a changed `messages: false` read (`"dirty"`). Such a store is read again
-    /// even when it did not change, and the send resumes from the mark.
     pub fn store_messages_unsent(&self, kind: &str, key: &str) -> bool {
         self.messages_wanted
             && self.prior_print(kind, key).is_some_and(|prior| {
@@ -1458,12 +1298,6 @@ impl Collector {
             })
     }
 
-    /// Record a whole-store send's resume mark on its pending print. A complete send also
-    /// records `"store"`; a cap-cut send keeps the mark alone, so the next scan reads the
-    /// store again and continues exact/inclusive from the mark. On a changed `messages: false`
-    /// read, keep the prior mark as `"dirty"` (or headless if cap-cut) so the next
-    /// `messages: true` scan sends only the new/lookback rows instead of re-sending the whole
-    /// window.
     pub fn note_store_message_mark(&mut self, kind: &str, key: &str, mark: u64, complete: bool) {
         if self.messages_wanted && self.capture.is_none() {
             self.set_pending(kind, key, |print| {
@@ -1475,9 +1309,6 @@ impl Collector {
         }
     }
 
-    /// Preserve an earlier whole-store send's mark across a changed `messages: false` read:
-    /// a completed `"store"` head becomes `"dirty"` so the next `messages: true` scan visits
-    /// the store with bounded lookback; a headless cap-cut mark stays headless.
     pub fn carry_store_messages_dirty(&mut self, kind: &str, key: &str) {
         let kept = self.prior_print(kind, key).and_then(|prior| {
             prior
@@ -1492,9 +1323,6 @@ impl Collector {
         }
     }
 
-    /// Keep an earlier send's mark on an unchanged store's new print, so confirming the store
-    /// as it stands does not forget where its messages got to. Call only on the unchanged
-    /// path: a changed store's new rows have sent nothing yet.
     pub fn carry_store_messages_sent(&mut self, kind: &str, key: &str) {
         let kept = self.prior_print(kind, key).and_then(|prior| {
             prior
@@ -1521,8 +1349,6 @@ fn settled_metadata_matches(path: &Path, print: &PriorPrint) -> bool {
             .is_some_and(|(device, inode)| print.file_identity_eq_pair(device, inode))
 }
 
-/// A compressed log's decoded size when its first frame header states it (Codex's do); for a plain
-/// file, its size.
 pub fn decoded_size(path: &Path) -> Option<u64> {
     if !util::path_text(path).ends_with(".zst") {
         return std::fs::metadata(path).ok().map(|m| m.len());

@@ -1,5 +1,3 @@
-//! Profile-bound, short-lived Codex app-server transport. No HTTPS consume guess.
-//! Protocol evidence: local t3code-ref generated V2 schema (creditId is mandatory here).
 use crate::reset::{Grant, Identity, Result, Snapshot, Store};
 use aac_files::read::{self as files, ReadPolicy};
 use base64::Engine;
@@ -28,9 +26,6 @@ impl Drop for Rpc {
         let _ = self.child.wait();
     }
 }
-/// Non-auth environment variables forwarded to a step-3 isolated Codex child. Everything else
-/// (including workload identity `OPENAI_FEDERATION_*` / `OPENAI_IDENTITY_*` / `OPENAI_SPIFFE_*` /
-/// `SPIFFE_*`, ambient `OPENAI_*` / `CODEX_*` / `AWS_*`, `XDG_*`, and `CCS_*`) is cleared.
 const ISOLATED_ENV_ALLOWLIST: &[&str] = &[
     "PATH",
     "USER",
@@ -136,8 +131,6 @@ impl Rpc {
         }
     }
 }
-/// Fixed-code classification of unauthorized/401 JSON-RPC errors on read RPCs (`account/read` and
-/// `account/rateLimits/read`). Raw error messages never cross the boundary.
 fn is_unauthorized_rpc_error(error: &Value) -> bool {
     let Some(msg) = error["message"].as_str() else {
         return false;
@@ -150,13 +143,8 @@ fn is_unauthorized_rpc_error(error: &Value) -> bool {
         || lower.contains("authentication required")
         || lower.contains("could not be refreshed")
 }
-/// The saved login: a regular file of at most 1 MiB, never a link (L2 one file policy).
 const AUTH_POLICY: ReadPolicy<'static> = ReadPolicy::capped(1024 * 1024);
 
-/// The saved login's bytes through the one hardened read (L2): a link, FIFO or other file swapped
-/// in after the check is never opened or followed. Missing or unreadable is `signed-out`; a link,
-/// a non-file or an oversized file is `unsafe-profile`, as before. A file replaced between its check
-/// and its open (Codex rewrites it on refresh) is read again; one that keeps changing is unproved.
 fn auth_bytes(path: &Path) -> Result<Vec<u8>> {
     let mut outcome = files::Read::Unproved;
     for _ in 0..3 {
@@ -203,7 +191,6 @@ fn auth(home: &str) -> Result<(String, String, String)> {
         .ok_or("signed-out")?;
     Ok((account.to_owned(), email.to_owned(), hash(&raw)))
 }
-/// Deterministic `sourceBinding` digest over an auth-file digest, identity and grant list.
 pub fn source_binding_for_auth_binding(auth_binding: &str, identity: &Identity, grants: &[Grant]) -> Result<String> {
     Ok(hash(
         serde_json::to_string(&json!([auth_binding, identity, grants]))
@@ -212,9 +199,6 @@ pub fn source_binding_for_auth_binding(auth_binding: &str, identity: &Identity, 
     ))
 }
 
-/// Verify that `raw_auth` produces the exact `sourceBinding` committed on the reserved `attempt`
-/// BEFORE launching Codex. Returns `Ok(false)` when the attempt row is missing or any binding
-/// component differs.
 pub fn attempt_matches_auth_bytes(
     db_path: &Path,
     account: &str,
@@ -233,7 +217,6 @@ pub fn attempt_matches_auth_bytes(
     let state = source_binding_for_auth_binding(&binding, &before.identity, &before.grants)?;
     Ok(state == expected_source_binding)
 }
-/// Production caller supplies a manifest-resolved exact local home; never a request path.
 pub fn codex(home: &str, profile: &str, host: &str, write: Option<&Value>) -> Result<Value> {
     codex_with_binary(home, profile, host, write, Path::new("codex"))
 }
@@ -261,8 +244,6 @@ struct CodexTarget<'a> {
     isolated_env: bool,
 }
 
-/// Offline fixtures supply their own executable; the Node ABI never accepts one.
-/// Unticketed transport reads cannot establish Store inventory authority.
 pub fn codex_with_binary(home: &str, profile: &str, host: &str, write: Option<&Value>, binary: &Path) -> Result<Value> {
     codex_inner(
         CodexTarget {
@@ -278,7 +259,6 @@ pub fn codex_with_binary(home: &str, profile: &str, host: &str, write: Option<&V
     )
 }
 
-/// The production capture boundary also serves fake-process source regressions.
 pub fn codex_read_with_binary(
     home: &str,
     profile: &str,
@@ -300,7 +280,6 @@ pub fn codex_read_with_binary(
     )
 }
 
-/// Ticketed read pinned to `expected_account` BEFORE Codex launches or any route binding commits.
 pub fn codex_read_for_account_with_binary(
     home: &str,
     expected_account: &str,
@@ -323,8 +302,6 @@ pub fn codex_read_for_account_with_binary(
     )
 }
 
-/// Ticketed read for a step-3 sanitized temporary home: pins `expected_account` before launch
-/// and starts Codex with an explicit minimal non-auth environment.
 pub fn codex_isolated_read_with_binary(
     home: &str,
     expected_account: &str,
@@ -354,9 +331,6 @@ pub fn codex_isolated_read_with_binary(
     Ok(result)
 }
 
-/// Isolated step-3 Codex read for a remote agent host where the reset ledger lives on the
-/// dashboard (the dashboard captures the identity & allocates `read_ticket` around this call).
-/// Pins `expected_account` before launch and starts Codex with an explicit minimal non-auth env.
 pub fn codex_isolated_read_remote_with_binary(
     home: &str,
     expected_account: &str,
@@ -385,26 +359,18 @@ pub fn codex_isolated_read_remote_with_binary(
     Ok(result)
 }
 
-/// Execution phase when a Codex reset send fails.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CodexSendPhase {
-    /// Failed strictly before `account/rateLimitResetCredit/consume` was sent (proven no-send).
     BeforeConsume,
-    /// Failed once `account/rateLimitResetCredit/consume` may have gone out (must stay ambiguous).
     ConsumeDispatched,
 }
 
-/// Typed failure from a Codex reset send carrying whether consume could have gone out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CodexSendError {
     pub phase: CodexSendPhase,
     pub code: &'static str,
 }
 
-/// Approved consume for a step-3 sanitized temporary home: verifies `expected_account` and
-/// `write["identity"]` before launch, starts Codex with an explicit minimal non-auth environment,
-/// and reports the exact execution phase on failure so pre-consume errors settle as `not-sent`
-/// while failures once consume may have gone out stay ambiguous.
 pub fn codex_isolated_send_with_binary(
     home: &str,
     expected_account: &str,
@@ -538,8 +504,6 @@ fn codex_inner_phased(
     let mut windows = BTreeMap::new();
     for k in ["primary", "secondary"] {
         if let Some(n) = limits[k]["usedPercent"].as_f64() {
-            // primary/secondary are positions. A window the provider says is 5 hours or a week is named that way,
-            // so the confirmation can say which limit it is; anything else keeps its position name.
             let named = match limits[k]["windowDurationMins"].as_i64() {
                 Some(300) => "five_hour",
                 Some(10_080) => "seven_day",
@@ -565,8 +529,6 @@ fn codex_inner_phased(
             .as_str()
             .filter(|s| !s.is_empty())
             .ok_or_else(|| pre("exact-grant-unavailable"))?;
-        // A credit can be used at any usage. OpenAI chooses which limits it refills, so its target is every
-        // limit the provider reports; nothing here promises which of them will refill.
         let clears = windows.keys().cloned().collect::<Vec<_>>();
         let known = g["resetType"] == "codexRateLimits";
         grants.push(Grant {
@@ -579,8 +541,6 @@ fn codex_inner_phased(
                 g["resetType"].as_str().and_then(crate::reset_inventory::provider_words)
             },
             clears,
-            // `redeeming` is in progress, not a finished spend: it keeps its count but can't be used or sent, and
-            // only `redeemed` shows the decrement that confirms a claim.
             left: if g["status"] == "redeemed" { 0 } else { 1 },
             expires_at_ms: g["expiresAt"].as_i64().and_then(|n| n.checked_mul(1000)),
             usable: g["status"] == "available",
@@ -629,8 +589,6 @@ fn codex_inner_phased(
                 code,
             });
     }
-    // Reads have the same saved-login boundary as writes. A replaced or removed
-    // login makes the whole response stale, even when the old process answered correctly.
     if auth(home).map_err(|_| pre("stale-inventory"))? != (identity.account.clone(), email.clone(), binding) {
         return Err(pre("stale-inventory"));
     }
@@ -647,7 +605,6 @@ fn codex_inner_phased(
     }))
 }
 
-/// Private adapter ABI; all paths are server-resolved registry paths.
 pub fn dispatch(args: &str) -> Result<Value> {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]

@@ -1,7 +1,3 @@
-//! Session stats (counts, per-provider rows and the most recent sessions), Recent sessions (the ones after them) and
-//! Tokens and cache (each type's share of tokens and of cost, the cache hit-rate gauge, savings, cache cost, and reads
-//! against writes).
-
 use super::view::*;
 use super::{Ax, CardHead};
 use crate::ui::charts::*;
@@ -62,7 +58,6 @@ pub fn RecentCard() -> impl IntoView {
     }
 }
 
-/// A session list: who served it, its models, tokens, cost and when it was last active.
 #[component]
 fn SessList(#[prop(into)] rows: Signal<Vec<SessRow>>, empty: &'static str) -> impl IntoView {
     view! {
@@ -78,7 +73,6 @@ fn SessList(#[prop(into)] rows: Signal<Vec<SessRow>>, empty: &'static str) -> im
                 }
                 list.into_iter().map(|r| view! {
                     <div class="sl-row" data-tip=r.tip.clone()>
-                        // the provider's mark leads its models, as in Cost by model; a route no provider claims says Other
                         <span class="sl-models">
                             {if r.tool.is_empty() || r.tool == "other" {
                                 view! { <span class="q3 sl-other">"Other"</span> }.into_any()
@@ -97,7 +91,6 @@ fn SessList(#[prop(into)] rows: Signal<Vec<SessRow>>, empty: &'static str) -> im
     }
 }
 
-/// The hit-rate gauge (the Slint `Gauge`): a 240 degree arc in a 160 x 132 box, with ticks every 60 degrees.
 fn gauge(frac: f64) -> impl IntoView {
     let (cx, cy, r) = (80.0f64, 74.0f64, 58.0f64);
     let at = |deg: f64, rad: f64| {

@@ -79,7 +79,6 @@ fn invalid() -> Response {
         .into_response()
 }
 
-// The authenticated front door sets this private header after checking TLS.
 pub(crate) const SECURE_HEADER: &str = "x-aac-dashboard-secure";
 
 pub(crate) fn latest(

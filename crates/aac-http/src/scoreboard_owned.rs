@@ -468,10 +468,6 @@ fn normalized_doc(raw: Json, patch: &Option<aac_status::model_identity::Resolved
     if let Some(patch) = patch {
         doc["model"]["id"] = json!(patch.id);
         doc["model"]["effort"] = json!(patch.effort);
-        // The provider stays as the run wrote it: the resolved id folds a vendor into the id, but `acp` runs name
-        // their surface there (`mistral-vibe`), and the row's words are read from that pair (`scoreboard-acp-word`).
-        // The lookup has already read the written id, so this doc's id is the model word as written, resolved or not,
-        // and the surface beside it must not qualify it a second time (`read_measures::model_id`).
         doc["model"]["normalized"] = json!(true);
         if patch.resolved {
             doc["model"]["resolved"] = json!(true);
@@ -862,7 +858,6 @@ fn find_age_zero_offset(bytes: &[u8]) -> Option<usize> {
     if bytes.len() < NEEDLE.len() {
         return None;
     }
-    // `cacheAgeSeconds` is written near the tail of the view; search from the end.
     for i in (0..=bytes.len() - NEEDLE.len()).rev() {
         if &bytes[i..i + NEEDLE.len()] == NEEDLE {
             let after = bytes.get(i + NEEDLE.len()).copied();
@@ -952,7 +947,6 @@ fn render_cached_view(
         view["refreshing"] = json!(true);
         if let Some(sources) = view["sources"].as_array_mut() {
             for source in sources {
-                // A null age (no scan yet) stays null: no fabricated age.
                 if let Some(age) = source["ageSeconds"].as_f64() {
                     let aged = age + age_seconds;
                     source["ageSeconds"] = json!(aged);
@@ -1459,8 +1453,6 @@ impl ScoreboardOwned {
                     location,
                     fingerprint: sha256_text(&Json::Array(failures.clone()).to_string()),
                 });
-            // Seed runs once at boot. Keep its diagnostics available if the history
-            // engine closes and the Scoreboard falls back to the share.
             if matches!(
                 seed.as_ref().map(|head| head.location),
                 Some(InputLocation::Store(_))
@@ -1484,7 +1476,6 @@ impl ScoreboardOwned {
             return;
         }
         let problems = check_problems(runs);
-        // Without receipts the rows are the picked runs' (as `record_check` reads `runs`).
         let picked: Option<Vec<usize>> = (!held.has_accepted_receipts()).then(|| picked.to_vec());
         let held = Arc::clone(held);
         let check = Arc::clone(&self.check);
@@ -1591,8 +1582,6 @@ impl ScoreboardOwned {
                     if (gen_read, file_rev_read) < *newest || (generation, file_rev) < *newest {
                         return;
                     }
-                    // Advance watermark only to the coherent snapshot for which `check_probs` was
-                    // built so a concurrent newer write is not suppressed by stale problems.
                     *newest = (generation, file_rev);
                     let mut check = check.lock().unwrap_or_else(|p| p.into_inner());
                     let iter = receipts.iter().map(|r| CompactRunReceipt {
@@ -1775,8 +1764,6 @@ impl ScoreboardOwned {
         let (changed, health_changed) = {
             let mut at = self.pass.lock().unwrap_or_else(|p| p.into_inner());
             let pass = self.read_pass(at.as_ref());
-            // A folder problem that continues keeps its first observed time; a successful
-            // listing drops it, and a new problem starts at this pass (M3).
             let problems = merge_pass_problems(&pass.problems, problems);
             let health_changed = refused_now
                 || (file_rev_changed && pass.generation == generation)
@@ -1922,7 +1909,6 @@ impl ScoreboardOwned {
             }
         };
         let (read_incarnation, snapshot) = store.runs_history().await.ok()?;
-        // File-derived order preserves tie breaks across the two composers.
         let mut rows: Vec<Arc<RunEntry>> = snapshot
             .facts()
             .iter()
@@ -2200,9 +2186,6 @@ impl ScoreboardOwned {
             let at = self.pass.lock().unwrap_or_else(|p| p.into_inner());
             (self.read_pass(at.as_ref()), self.safe_paths())
         };
-        // After a restart the scan's path map starts empty, but a refused file that shares its
-        // path with a retained run is still that run's file: the refusal names it again so the
-        // row's warning matches. Other refused paths stay withheld (M2).
         let mut retained_paths: HashMap<String, &str> = HashMap::new();
         for row in &held.rows {
             let file = row.file();
@@ -2253,7 +2236,6 @@ impl ScoreboardOwned {
         } else {
             Vec::new()
         };
-        // Built by moving the rows in (`json!` would serialize, a deep copy of every row).
         let writers = writers.len();
         let state = if let Some(share) = &held.share {
             share.state.as_str()
@@ -2320,7 +2302,6 @@ impl ScoreboardOwned {
                     .collect()
             })
             .unwrap_or_default();
-        // The catalog's efforts live in each model row; collect them per model for the lookup.
         let efforts: Vec<Vec<String>> = catalog["models"]
             .as_array()
             .map(|rows| {
@@ -2486,9 +2467,6 @@ impl ScoreboardOwned {
                     .collect()
             })
             .unwrap_or_default();
-        // The front door's facts input, leaf for leaf: its skeleton (with `root` empty, as
-        // it sent), the catalog, the runs state and every doc (raw, with the normalized
-        // model words, synthesized row keys and normalized unknown outcomes named alongside).
         let skeleton = json!({
             "now": feed.now,
             "timeZone": feed.time_zone,
@@ -2539,9 +2517,6 @@ impl ScoreboardOwned {
             tokio::task::spawn_blocking(move || -> Result<(String, Presentation), Decline> {
                 let offsets = crate::zone_facts::server_zone_facts(&time_zone, feed_now)
                     .ok_or(Decline::Shape)?;
-                // Collect full facts only from the small metadata objects (`skeleton`, `catalog`,
-                // `runs`, `patch_words`), and extract ONLY the compared words + parsed timestamps
-                // from each run row (skipping prose, evidence, notes, sha256, and `accepted`).
                 let mut acc = aac_status::produce::facts::Acc::default();
                 let mut words: indexmap::IndexSet<String> = indexmap::IndexSet::new();
                 for value in [&skeleton, &catalog_owned, &runs_owned, &patch_words] {
@@ -2598,8 +2573,6 @@ impl ScoreboardOwned {
                                 .process()
                                 .map(|(id, ver)| (id, ver.unwrap_or("")))
                                 .unwrap_or(("", ""));
-                            // The row's key is the grouping rule's (`read_scoreboard::row_key`), which is what the
-                            // composer compares; the surface's words are the row's label, never part of its key.
                             words.insert(aac_status::read_scoreboard::row_key(
                                 model_id, harness, effort, None,
                             ));
@@ -2648,8 +2621,6 @@ impl ScoreboardOwned {
                                 .unwrap_or("");
                             let proc_id = doc["process"]["id"].as_str().unwrap_or("");
                             let proc_ver = doc["process"]["version"].as_str().unwrap_or("");
-                            // The same grouping rule as the share reader's rows (`read_scoreboard::row_key`), so the
-                            // rank of a key the composer compares is always present.
                             words.insert(aac_status::read_scoreboard::row_key(
                                 model_id, harness, effort, None,
                             ));
@@ -2665,8 +2636,6 @@ impl ScoreboardOwned {
                         }
                     }
                 }
-                // Dates and epochs only: the order below ranks the compared words, so the
-                // accumulator's own ranking would sort a subset and be thrown away.
                 let (base_dates, base_epochs) =
                     aac_status::produce::facts::Facts::dates_epochs(&acc, Some(&offsets.zone));
                 let mut dates = Map::with_capacity(base_dates.len());
@@ -2732,9 +2701,6 @@ impl ScoreboardOwned {
         let feed_text = feed_text.to_string();
         let cache_key = cache_key.to_string();
         tokio::spawn(async move {
-            // The slot taken above is released however the refresh ends — including the
-            // early returns (a fresh view, a moved generation) that never reach the
-            // refresh's own guard.
             let _slot = Composing {
                 set: &owner.composing,
                 key: cache_key,
@@ -2794,8 +2760,6 @@ impl ScoreboardOwned {
             &["generation", "catalogHash", "facts"],
         )
         .map_err(|_| Decline::Shape)?;
-        // An explicit null snapshot name is a shape error, not "unnamed" (serde's
-        // Option cannot tell the two apart; the feed is small, so read it again).
         let explicit_null = serde_json::from_slice::<Json>(feed_text.as_bytes())
             .map(|raw| {
                 raw.get("generation") == Some(&Json::Null)
@@ -2806,7 +2770,6 @@ impl ScoreboardOwned {
             return Err(Decline::Shape);
         }
         let (generation, catalog_hash) = self.generation();
-        // A feed that names a snapshot must name this one; an unnamed feed takes it.
         if feed.generation.is_some_and(|named| named != generation)
             || feed
                 .catalog_hash
@@ -2832,9 +2795,6 @@ impl ScoreboardOwned {
         }
         let query = Json::Object(query);
         let now = feed.now.max(0) as u64;
-        // Store-backed aggregate fast path: compose from pre-aggregated `run_sb_*` tables +
-        // bounded recent windows, recomposing ONLY when run generation, catalog content/health,
-        // pass problems, or filter changes (no 60 s timer recompute on unchanged data).
         if feed.facts.is_none()
             && let Some(store) = &self.store
             && let (Some(store_incarnation), Some(store_file_rev)) =
@@ -2895,19 +2855,11 @@ impl ScoreboardOwned {
                 ));
             }
         }
-        // The held snapshot answers every filter: the store is read once per generation,
-        // and a share snapshot refreshes behind the held one. The cache keys and the facts
-        // are derived from the snapshot actually held and this answer's one catalog
-        // snapshot, in this zone — never from a pre-read hint. Share-only snapshots
-        // ignore history filters (they are advertised unavailable).
         let mut held = self.held(Some(now)).await?;
         if refresh && held.share.is_some() && self.share_scan_running.load(Ordering::SeqCst) {
-            // Compose over the snapshot the in-flight rescan lands, not the old one.
             self.wait_share_scan_done().await;
             held = self.held(Some(now)).await?;
         }
-        // The sequence of the snapshot this answer is composed from, not a later read: a
-        // rescan that lands after `held` returned must not stamp this view with its sequence.
         let seq = held.seq;
         let catalog = self.catalog_snapshot();
         if catalog.is_null() {
@@ -2928,7 +2880,6 @@ impl ScoreboardOwned {
             ])
             .to_string()
         };
-        // The filter alone, without the generation: its last good view (see `last_good`).
         let filter_key = if share_only {
             format!("share:{}", feed.time_zone)
         } else {
@@ -2941,16 +2892,11 @@ impl ScoreboardOwned {
             ])
             .to_string()
         };
-        // The 60 s view cache: a hit fills only cacheAgeSeconds, as the TS service does. A
-        // stale hit answers at once (marked stale and refreshing) and refreshes behind
-        // it; a refresh itself composes.
         let hit = {
             let views = self.views.lock().unwrap_or_else(|p| p.into_inner());
             views.get(&cache_key).cloned()
         };
         if let Some(hit) = hit {
-            // Fresh only on the snapshot it was composed from: a landed rescan makes
-            // even a young view stale (served marked, refreshed behind).
             if hit.seq == seq && now.saturating_sub(hit.at) < CACHE_MS {
                 return Ok(render_cached_view(
                     &hit,
@@ -2971,12 +2917,6 @@ impl ScoreboardOwned {
                 ));
             }
         }
-        // One compose per view-cache key. A request that finds its key being composed (its
-        // first request outlived the budget and still runs) serves the last good view for
-        // its filter while that compose finishes; only a filter with no good view is `busy`.
-        // A spawned refresh finds its slot taken by `spawn_refresh`, whose guard owns the
-        // release (no second guard here: two removals could free a newer compose's slot);
-        // a direct refresh takes and owns the slot itself.
         let _composing: Option<Composing<'_>> = {
             let mut composing = self.composing.lock().unwrap_or_else(|p| p.into_inner());
             let owned = if composing.contains(&cache_key) && refresh {
@@ -3024,9 +2964,6 @@ impl ScoreboardOwned {
                 || feed.source != "all"
                 || feed.task_type.is_some());
         let runs = self.state_rows(&held, &picked, now, false, false).await?;
-        // The facts generation the request names, pushed by its caller, or the facts
-        // computed over this snapshot and runs state when none was pushed. The request's
-        // own `now` comes from its header words.
         let (presentation, order_key) = self.presentation(&feed, &held, &catalog, &runs).await?;
         self.record_check_held(&held, &picked, &runs);
         let map_doc_err = |err: DocLoadError| {
@@ -3041,8 +2978,6 @@ impl ScoreboardOwned {
         if picked.iter().any(|&index| prepared.proto[index]) {
             return Err(Decline::Unsupported);
         }
-        // Reviews outside the filter still join its rows; their validated files come along so the
-        // composer can disclose a review source this pass could not read (2026-11-23 A).
         let (join_reviews, join_review_files) = if filtered {
             let picked_ids: std::collections::HashSet<&str> =
                 picked.iter().map(|&index| held.rows[index].id()).collect();
@@ -3057,7 +2992,6 @@ impl ScoreboardOwned {
                 if picked_ids.contains(entry.id()) {
                     continue;
                 }
-                // Store rows check `review.of` directly from `RunFact` without touching redb.
                 if let Some(fact) = entry.store_fact()
                     && !fact
                         .review()
@@ -3098,8 +3032,6 @@ impl ScoreboardOwned {
         let mut rows_owned: Vec<Json> = Vec::with_capacity(picked.len());
         let mut docs_owned: Vec<Json> = Vec::with_capacity(picked.len());
         for (&index, raw) in picked.iter().zip(picked_docs) {
-            // `compose_core` reads only `id`, `model.id`, `task.type`, and `endedAt` from `rows[i]["doc"]`
-            // (for unscored examples); avoid cloning the entire raw run document.
             rows_owned.push(json!({
                 "doc": {
                     "id": raw["id"],
@@ -3140,7 +3072,6 @@ impl ScoreboardOwned {
             .unwrap_or_default();
         let importing = self.pass_state().more;
         let seed_failures = self.seed_failures();
-        // Moved in, not `json!`-serialized (a deep copy of every row and doc).
         let mut data = Map::new();
         data.insert("now".to_string(), json!(feed.now));
         data.insert("timeZone".to_string(), json!(feed.time_zone));
@@ -3174,9 +3105,6 @@ impl ScoreboardOwned {
             }),
         );
         let data = Json::Object(data);
-        // A miss is a facts generation older than the data (the catalog's 30 s scan moves its
-        // `scannedAt` without a new generation): `stale`, so the front door pushes fresh facts
-        // and today's handler answers this one request.
         let view = match aac_status::read_scoreboard::compose_fed_parts(
             &data,
             &rows,
@@ -3322,7 +3250,6 @@ impl ScoreboardOwned {
         ])
         .to_string();
 
-        // Warm hit: no 60 s timer expiry on unchanged store generation / catalog / problems.
         if !refresh {
             let hit = {
                 let views = self.views.lock().unwrap_or_else(|p| p.into_inner());
@@ -3339,8 +3266,6 @@ impl ScoreboardOwned {
             }
         }
 
-        // The first caller after an input change also gets stale data immediately, while
-        // the same singleflight owner refreshes the aggregate behind that response.
         if !refresh {
             let hit = self
                 .last_good
@@ -3350,7 +3275,6 @@ impl ScoreboardOwned {
                 .cloned();
             if let Some(hit) = hit
                 && hit.swr_safe
-                // A repair can change file state without changing effective run generation.
                 && (hit.generation != generation || hit.seq == store_file_rev)
             {
                 self.spawn_refresh(feed_text, &admitted_cache_key);
@@ -3364,7 +3288,6 @@ impl ScoreboardOwned {
             }
         }
 
-        // Singleflight compose per cache key; concurrent callers receive the last good view.
         let _composing: Option<Composing<'_>> = {
             let mut composing = self.composing.lock().unwrap_or_else(|p| p.into_inner());
             let owned = if composing.contains(&admitted_cache_key) && refresh {
@@ -3422,7 +3345,6 @@ impl ScoreboardOwned {
         let mut seed_hash = sha256_text(&Json::Array(seed_failures.clone()).to_string());
 
         let (from_ms, to_ms) = if feed.to_ms.is_some_and(|t| t < 0) {
-            // Empty range when `toMs < 0` (all stored cursors are non-negative `u64`).
             (Some(1u64), Some(0u64))
         } else {
             (
@@ -3479,7 +3401,6 @@ impl ScoreboardOwned {
                 .await
             {
                 Ok(read) => read,
-                // Store unavailable (closed / lock_held): fall through to share-only fallback.
                 Err(_) => return None,
             };
             let read_cat = read.catalog_hash.as_deref().unwrap_or("");
@@ -3504,8 +3425,6 @@ impl ScoreboardOwned {
                 read_opt = Some(read);
                 break;
             }
-            // Snapshot moved between admission and store read: re-snapshot coherent inputs and
-            // retry if pass problems / safe paths or the store moved again.
             let fresh_catalog = self.catalog_snapshot();
             if !fresh_catalog.is_null() {
                 catalog = fresh_catalog;
@@ -3554,8 +3473,6 @@ impl ScoreboardOwned {
         let read_cat = read.catalog_hash.as_deref().unwrap_or("");
         let read_file_rev = read.write_seq;
         let read_incarnation = store.engine_incarnation().unwrap_or(store_incarnation);
-        // Cache under the exact MVCC snapshot `(gen, cat, file_rev, incarnation)` that `read`
-        // returned (where `file_rev` was read inside the same `ReadTransaction` as `RUN_FILE`).
         let final_cache_key = build_cache_key(
             read_gen,
             read_cat,
@@ -3584,8 +3501,6 @@ impl ScoreboardOwned {
             }
         }
 
-        // Schedule readers-check publication BEFORE view composition so declined views (such as
-        // an exact prototype name in a run title) still publish accepted receipts (Sol #4).
         let check_problems =
             crate::scoreboard_compose::build_problems(&read, &pass_problems, &safe_paths_map);
         self.record_check_store(Arc::clone(store), check_problems, read_gen, read_file_rev);
@@ -3831,8 +3746,6 @@ fn read_share_run(
     match aac_store::run_schema::parse_run_text(text, writer) {
         Err(invalid) => ShareFile::Problem(invalid.0, false),
         Ok(doc) => {
-            // The bytes just read are the row either way; they are only cached when the
-            // file still is what the pre-read stat saw (same length, same print).
             let cacheable = bytes.len() as u64 == size
                 && fs
                     .stat(abs)
@@ -3877,7 +3790,6 @@ fn scan_share_runs_cached(
         Ok(entries) => entries,
         Err(error) => {
             let state = if is_missing(&error) {
-                // The writers folder itself is gone: its cached outcomes go with it.
                 cache.retain(|key| !key.starts_with("files/"))?;
                 "missing"
             } else {
@@ -4044,8 +3956,6 @@ fn scan_share_runs_cached(
             problems.push(share_problem(rel, SECRET_NAME_REASON, now));
             continue;
         }
-        // Unchanged since its last read: the held outcome stands (its row keeps the
-        // first-seen stamp of that read).
         let key = format!("files/{rel}");
         if !print.is_empty()
             && let Some(bytes) = cache.get(&key)?
@@ -4090,12 +4000,10 @@ fn scan_share_runs_cached(
             }
         }
     }
-    // Only what this scan visited stays cached (files past the caps leave with it).
     cache.retain(|key| {
         key.strip_prefix("files/")
             .is_none_or(|rel| visited_files.contains(rel))
     })?;
-    // The newest copy of each run id (seq, then writtenAt, then file), as before.
     let mut best: HashMap<String, Arc<RunEntry>> = HashMap::new();
     for entry in parsed {
         let newer = match best.get(entry.id()) {
@@ -4114,9 +4022,6 @@ fn scan_share_runs_cached(
     }
     let mut records: Vec<Arc<RunEntry>> = best.into_values().collect();
     records.sort_by(|left, right| left.id().cmp(right.id()));
-    // Correction chains are rare: with no `corrects` and no `void` anywhere, resolution
-    // is the identity (verified against `resolve`), so the entries pass through shared
-    // instead of being cloned through JSON. Otherwise the legacy path runs unchanged.
     let plain = records
         .iter()
         .all(|entry| entry.corrects().is_none() && !entry.has_void());
@@ -4205,7 +4110,6 @@ pub(crate) fn ingest_request(scan: &Json, now: u64, safe_paths: &mut SafePaths) 
             let path = file["path"].as_str().unwrap_or_default();
             let text = file["text"].as_str().unwrap_or_default();
             remember(path);
-            // A file's name can hold a credential too: refused, its name kept nowhere.
             if aac_status::secret_policy::find_secret(path).is_some() {
                 refused.push(json!({
                     "path": path,
@@ -4511,7 +4415,6 @@ fn compose_decline_reason(
             let effort = doc["model"]["effort"].as_str().unwrap_or("");
             let proc_id = doc["process"]["id"].as_str().unwrap_or("");
             let proc_ver = doc["process"]["version"].as_str().unwrap_or("");
-            // The composer compares these keys, so the ranking above must hold exactly them (`read_scoreboard::row_key`).
             let base_key = aac_status::read_scoreboard::row_key(model, harness, effort, None);
             let proc_key = aac_status::read_scoreboard::row_key(
                 model,
@@ -4918,8 +4821,6 @@ mod tests {
             None,
         ));
         *owner.held_runs.lock().unwrap_or_else(|p| p.into_inner()) = Some(held);
-        // The tempdir must outlive the owner (its catalog reads the root): leak it into the
-        // test process, as the other owner tests keep theirs alive in scope.
         std::mem::forget(root);
         owner
     }
@@ -5047,8 +4948,6 @@ mod tests {
     }
 
     async fn wait_composing_empty(owner: &ScoreboardOwned) {
-        // A debug compose over thousands of runs takes tens of seconds; a leaked slot
-        // never empties at all, so the budget only has to outlast a real compose.
         for _ in 0..12_000 {
             if owner
                 .composing
@@ -5186,7 +5085,6 @@ mod tests {
         let held = owner.held(Some(t1)).await.expect("first scan");
         assert_eq!(first_seen(&held, "vm.lead--a"), Some(t1));
         assert_eq!(first_seen(&held, "vm.lead--b"), Some(t1));
-        // Past the 60 s share reuse window the owner rescans: unchanged files keep t1.
         let t2 = t1 + 61_000;
         let held = held_after_scan(&owner, t2).await;
         assert_eq!(
@@ -5195,7 +5093,6 @@ mod tests {
             "an unchanged file is not reread"
         );
         assert_eq!(first_seen(&held, "vm.lead--b"), Some(t1));
-        // Rewriting one file (a longer title changes its print) rereads only that file.
         let changed = BENCH
             .replace("vm.lead--bench", "vm.lead--b")
             .replace("\"Task bench\"", "\"Task b, rewritten longer\"");
@@ -5272,7 +5169,6 @@ mod tests {
             .answer(&feed_text(now, "0::swr"))
             .await
             .expect("first answer");
-        // A refresh for this view is in flight (the composing set holds its key).
         let key = owner
             .views
             .lock()
@@ -5324,7 +5220,6 @@ mod tests {
             .answer(&feed_text(now + 35_000, "0::t1"))
             .await
             .expect("answer after the catalog rescan");
-        // A pushed generation for the current snapshot is honored, not shadowed.
         front_door_facts(&owner, now + 35_000, "0::warm").await;
         for _ in 0..300 {
             if !owner.share_scan_running.load(Ordering::SeqCst) {
@@ -5417,10 +5312,8 @@ mod tests {
             .next()
             .expect("view key")
             .clone();
-        // Fresh-view early return (1 s later, inside the 60 s cache).
         owner.spawn_refresh(&feed_text(now + 1_000, "0::slot"), &key);
         wait_composing_empty(&owner).await;
-        // Generation-mismatch early return.
         let stale_feed =
             feed_text(now + 120_000, "0::slot").replace("\"generation\":0", "\"generation\":999");
         owner.spawn_refresh(&stale_feed, &key);
@@ -5739,8 +5632,6 @@ mod tests {
             .answer(&feed_text_bare(now, "UTC"))
             .await
             .expect("answer over the store snapshot");
-        // Verify RunEntry::Store shares the exact Arc<RunFact> pointer (no string/doc copies)
-        // and loads full documents on demand from redb.
         let bench_entry = held
             .rows
             .iter()
@@ -5797,7 +5688,6 @@ mod tests {
         write_bench(root.path());
         let owner = owner(root.path().to_path_buf(), None);
         owner.catalog_pass(now);
-        // A scan that claims to be running but will never finish or notify.
         owner.share_scan_running.store(true, Ordering::SeqCst);
         let waited = tokio::time::timeout(
             std::time::Duration::from_secs(600),
@@ -5833,10 +5723,6 @@ mod tests {
             .replace("vm.lead--bench", "vm.lead--new-tie")
             .replace("\"Task bench\"", "\"Task newtie quixotic\"");
         std::fs::write(dir.join("vm.lead--new-tie.json"), new_run).expect("new run");
-        // Hold the rescan "in flight" by hand so the refresh provably starts before it
-        // lands, without needing thousands of files to slow the real scan down. The
-        // finisher performs the actual scan after a delay, then ends it the way the
-        // detached task does (snapshot held, flag cleared, waiters woken).
         owner.share_scan_running.store(true, Ordering::SeqCst);
         let finisher = Arc::clone(&owner);
         tokio::spawn(async move {
@@ -5845,7 +5731,6 @@ mod tests {
             finisher.share_scan_running.store(false, Ordering::SeqCst);
             finisher.share_scan_done.notify_waiters();
         });
-        // The stale-while-revalidate request: old view now, refresh behind it.
         owner
             .answer(&feed_text(now + 65_000, "0::m2"))
             .await
@@ -6012,9 +5897,6 @@ mod tests {
             "rss warm-20 {:?} {rss:.1} MiB (hwm {hwm:.1})",
             started.elapsed()
         );
-        // Twenty warm answers are cache reads: they must not accumulate. A doubling of the steady
-        // state itself does not show up as growth (it is already in `cold`), so the absolute ceiling
-        // is the other half of the same regression.
         assert!(
             warm - cold < WARM_GROWTH_CEILING_MIB,
             "twenty warm answers grew RSS by {:.1} MiB ({cold:.1} -> {warm:.1}), ceiling \
@@ -6235,7 +6117,6 @@ mod tests {
             std::fs::write(dir.join(format!("vm.lead--{suffix}.json")), doc.to_string())
                 .expect("run file");
         }
-        // No store: the share fallback answers, so the owner's own facts meet the reader.
         let owner = owner(root.path().to_path_buf(), None);
         owner.seed().await;
         owner.catalog_pass(now);
@@ -6287,7 +6168,6 @@ mod tests {
             .answer(&feed_text_bare(now, "America/New_York"))
             .await
             .expect("first answer");
-        // An ingest pass problem appears with a new `since` timestamp without changing generation.
         owner.edit_pass(|pass| {
             pass.problems.push(json!({
                 "file": "writers/vm.lead/runs/2026-11-04/broken.json",
@@ -6364,7 +6244,6 @@ mod tests {
         owner.catalog_pass(now);
         let held = held_after_scan(&owner, now).await;
         let before = facts_for(&owner, &held, now, "UTC").await;
-        // A later share scan lands a newer snapshot while this caller still holds the old one.
         let _newer = held_after_scan(&owner, now + 65_000).await;
         let after = facts_for(&owner, &held, now + 65_000, "UTC").await;
         assert_eq!(
@@ -6398,7 +6277,6 @@ mod tests {
             .1
             .catalog_hash()
             .expect("the store names its catalog");
-        // A catalog-only transition the owner's pass has not caught up with yet.
         owner.edit_pass(|pass| pass.catalog_hash = "00ff".repeat(8));
         let held = owner.held(Some(now)).await.expect("held");
         assert_eq!(
@@ -6482,8 +6360,6 @@ mod tests {
         let store_dir = ccs.path().join("store");
         std::fs::create_dir_all(&store_dir).expect("store dir");
         let base: serde_json::Value = serde_json::from_str(BENCH).expect("bench doc");
-        // One observed build run and one review run targeting it whose prose title holds
-        // "constructor" (as in live ea-rev-toolbatch1-solhigh.json).
         let mut target = base.clone();
         target["id"] = json!("vm.lead--build-1");
         target["source"] = json!("observed");
@@ -6537,7 +6413,6 @@ mod tests {
             .expect("filtered read with review prose proto word must answer 200");
         let view: serde_json::Value = serde_json::from_slice(&bytes).expect("view");
         assert_eq!(view["version"], json!(1));
-        // Confirm the review actually joined onto the filtered build row.
         let build_reviews = view["uses"]
             .as_array()
             .into_iter()
@@ -6702,7 +6577,6 @@ mod tests {
                     .all(|p| p["file"] != json!(label)),
                 "a good run is not refused: {state}"
             );
-            // An invalid replacement of the same file is refused, and the refusal names it.
             std::fs::write(&path, [0xff_u8, 0xfe, 0x00]).expect("invalid replacement");
             owner.ingest_pass_at(true, at + 60_000).await;
             let (state, kept) = held_state(&owner, at + 60_000).await;
@@ -6716,8 +6590,6 @@ mod tests {
                 "the refusal names the file this pass: {state}"
             );
         }
-        // The owner restarts over the store: its in-memory path map is empty, the refusal is
-        // still on record, and the scan skips the unchanged refused file.
         let at = at + 120_000;
         let owner = owner(root.path().to_path_buf(), Some(host));
         owner.catalog_pass(at);
@@ -6735,7 +6607,6 @@ mod tests {
             1,
             "the persisted refusal names the retained run's path after a restart: {state}"
         );
-        // The exact original bytes return: the refusal ends with them.
         std::fs::write(&path, &good).expect("exact-byte repair");
         owner.ingest_pass_at(true, at + 60_000).await;
         let (state, kept) = held_state(&owner, at + 60_000).await;
@@ -7138,9 +7009,6 @@ mod tests {
         std::fs::create_dir_all(&drev).expect("drev");
         std::fs::create_dir_all(root.path().join("v1/catalog")).expect("catalog");
 
-        // Build runs covering done, failed, unknown outcome, cost (credits/usd/quota/negative quota/estimate),
-        // scope, flags, custom metrics, benchmark, unscored (no-model, no-type, unknown-model, unknown-type),
-        // reviews (pass, fail, cannot-verify, overturned, disputed), and corrections (valid, void, refused).
         let base: Json = serde_json::from_str(BENCH).expect("base");
         let write_doc = |dir: &Path, id: &str, doc: &Json| {
             std::fs::write(dir.join(format!("{id}.json")), doc.to_string()).expect("write doc");
@@ -7198,7 +7066,6 @@ mod tests {
             write_doc(if i < 3 { &d1 } else { &d2 }, &id, &r);
         }
 
-        // Reviews (pass, overturned, disputed, cannot-verify, and one targeting unknown run -> ignored).
         for (idx, (target, verdict, overturned, disputed)) in [
             ("vm.lead--b-0", "pass", false, false),
             ("vm.lead--b-1", "fail", true, false),
@@ -7232,7 +7099,6 @@ mod tests {
             write_doc(&drev, &id, &rev);
         }
 
-        // Benchmark run, unknown-outcome run, unscored runs, correction + void + refused correction, invalid file.
         write_bench(root.path());
         let mut unk_out = base.clone();
         unk_out["id"] = json!("vm.lead--unk-out");
@@ -7265,7 +7131,6 @@ mod tests {
             write_doc(&d2, id, &u);
         }
 
-        // Valid correction replacing b-4, plus refused correction naming missing target, plus invalid JSON file.
         let mut corr = base.clone();
         corr["id"] = json!("vm.lead--b-4-corr");
         corr["source"] = json!("observed");
@@ -7573,7 +7438,6 @@ mod tests {
             ],
             &[],
         );
-        // Six runs each: the job must clear the catalog's five-run bar for its rows to reach the by-model view.
         write_surface_runs(
             root.path(),
             "vm.lead--medium",
@@ -7602,7 +7466,6 @@ mod tests {
             share_rows, store_rows,
             "the share fallback answers other rows"
         );
-        // Each key is the grouping rule's (model, harness, effort) and the row's words travel beside it.
         let mut keys: Vec<&str> = share_rows.iter().map(|(key, ..)| key.as_str()).collect();
         keys.sort_unstable();
         assert_eq!(
@@ -7619,8 +7482,6 @@ mod tests {
                 .all(|(_, _, runtime, label, _)| { runtime == "acp" && label == "Mistral Vibe" }),
             "the ACP rows keep the harness id and the surface's words: {share_rows:#?}"
         );
-        // The by-model label these rows feed is pinned in `crates/aac-status/tests/scoreboard.rs`; this
-        // fixture never clears the review bar, so its by-model view has no rows to assert here.
     }
 
     /// The owner's label rule (card TL-AR196-BOTHNAMES) through both answers: a Devin run (provider and harness
@@ -7722,7 +7583,6 @@ mod tests {
         assert_eq!(owner.compose_count.load(Ordering::Relaxed), 1);
         let encodes_before = owner.encode_count.load(Ordering::Relaxed);
 
-        // Catalog ticks every 30 s with unchanged content, and polls arrive well past 60 s.
         owner.catalog_pass(now + 30_000);
         let (bytes1, etag1) = owner
             .answer(&feed_text_bare(now + 65_000, "UTC"))
@@ -7762,7 +7622,6 @@ mod tests {
         let view2: Json = serde_json::from_slice(&bytes2).expect("view2");
         assert_eq!(view2["cacheAgeSeconds"].as_f64(), Some(200.0));
 
-        // Now ingest 1 new run: generation advances and triggers exactly one new compose.
         let dir = root.path().join("v1/writers/vm.lead/runs/2026-11-04");
         let added = BENCH
             .replace("vm.lead--bench", "vm.lead--after-200s")
@@ -7872,9 +7731,6 @@ mod tests {
             panic!("model {model} build cost not found");
         };
 
-        // Exact witness from review finding H3: end-time order A (0.0001), B (0.0002), C (0.29985),
-        // ingested out of order: A, then C, then B.
-        // Same-bucket test on `openai/gpt-6.1-sol`:
         std::fs::write(
             d.join("a.json"),
             make_cost_run(
@@ -7915,8 +7771,6 @@ mod tests {
         .expect("write b");
         own.ingest_pass_at(true, now + 3000).await;
 
-        // Cross-bucket test on `anthropic/claude-opus-5-5` (distinct `process.id` buckets merged
-        // into one displayed `build` column):
         std::fs::write(
             d.join("xa.json"),
             make_cost_run(
@@ -7978,8 +7832,6 @@ mod tests {
             "cross-bucket merged sum must report 0.1001, not 0.1"
         );
 
-        // Trigger a full aggregate rebuild via a seq=2 revision of `vm.h3--b` with the same cost
-        // and confirm both models STILL report 0.1001 and match legacy byte-for-byte after rebuild.
         let mut rev_b = make_cost_run(
             "vm.h3--b",
             "openai/gpt-6.1-sol",
@@ -8045,7 +7897,6 @@ mod tests {
             r
         };
 
-        // 1. Ingest scored build A at shared path.
         std::fs::write(
             &shared_file,
             make_run("vm.agg--build-a", "build", "2026-11-05T10:00:00Z").to_string(),
@@ -8053,7 +7904,6 @@ mod tests {
         .expect("write build a");
         own.ingest_pass_at(true, now + 1000).await;
 
-        // 2. Overwrite same path with valid test run B (different ID) and ingest.
         std::fs::write(
             &shared_file,
             make_run("vm.agg--test-b", "test", "2026-11-05T11:00:00Z").to_string(),
@@ -8061,7 +7911,6 @@ mod tests {
         .expect("write test b");
         own.ingest_pass_at(true, now + 2000).await;
 
-        // 3. Overwrite same path with malformed JSON and ingest refusal.
         std::fs::write(&shared_file, "{corrupt-json").expect("write corrupt");
         own.ingest_pass_at(true, now + 3000).await;
 
@@ -8082,7 +7931,6 @@ mod tests {
         })
         .to_string();
 
-        // Warm check (with `safe_paths` populated).
         let (agg_bytes, agg_etag) = own.answer(&build_feed).await.expect("warm build answer");
         let (legacy_bytes, legacy_etag) = answer_legacy_for_parity(&own, &build_feed).await;
         assert_eq!(
@@ -8098,10 +7946,8 @@ mod tests {
             "refused path with retained build A must NOT count as unscored.unreadable"
         );
 
-        // Simulated restart check (fresh `ScoreboardOwned` with empty `safe_paths` map).
         let restarted = owner(root.path().to_path_buf(), Some(Arc::clone(&store)));
         restarted.catalog_pass(now + 10_000);
-        // Set generation to match store without re-populating `safe_paths`.
         {
             let cur = own.generation();
             restarted.edit_pass(|pass| {
@@ -8150,8 +7996,6 @@ mod tests {
         let (gen_g, cat_g) = own.generation();
         let dir = root.path().join("v1/writers/vm.lead/runs/2026-11-04");
 
-        // Helper to commit a brand-new run directly to the store (advancing store generation
-        // without advancing `own.pass` yet, simulating the exact admission -> read race).
         let commit_direct = |store: &Arc<StoreHost>, name: &str, id: &str| {
             let store = Arc::clone(store);
             let dir = dir.clone();
@@ -8186,8 +8030,6 @@ mod tests {
             }
         };
 
-        // 1. Named request (naming generation G): store moves to G+1 during barrier -> must decline Stale
-        // and leave the view cache empty.
         let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
         let (release_tx, release_rx) = tokio::sync::oneshot::channel();
         *own.before_store_read.lock().expect("barrier lock") = Some((entered_tx, release_rx));
@@ -8228,9 +8070,6 @@ mod tests {
             "declined named request must not cache anything under G"
         );
 
-        // 2. Unnamed request admitted at G while store moves to G+2: must succeed with G+2 runs
-        // AND cache under G+2 (NOT under G), so once `ingest_pass` publishes G+2 the next unnamed
-        // request is a warm cache hit with zero extra compose!
         let (entered_tx2, entered_rx2) = tokio::sync::oneshot::channel();
         let (release_tx2, release_rx2) = tokio::sync::oneshot::channel();
         *own.before_store_read.lock().expect("barrier lock 2") = Some((entered_tx2, release_rx2));
@@ -8251,7 +8090,6 @@ mod tests {
         let view_g2: Json = serde_json::from_slice(&bytes_g2).expect("view g2 json");
         assert_eq!(view_g2["history"]["runs"], json!(3));
 
-        // Verify the cached key carries `gen_g2`, NOT `gen_g`.
         let keys: Vec<String> = own
             .views
             .lock()
@@ -8267,8 +8105,6 @@ mod tests {
             "cache key must record returned generation {gen_g2}, not admitted {gen_g}"
         );
         let composes_before = own.compose_count.load(Ordering::Relaxed);
-        // Once `ingest_pass` catches `own.pass` up to `gen_g2`, a subsequent unnamed request hits
-        // the exact cached entry with zero second compose!
         own.ingest_pass_at(true, now + 3000).await;
         assert_eq!(own.generation().0, gen_g2);
         let (bytes_warm, _) = own
@@ -8330,7 +8166,6 @@ mod tests {
         own.catalog_pass(now);
         own.ingest_pass_at(true, now).await;
 
-        // Warm `/internal/scoreboard/inputs` so HeldRuns is cached from the store.
         let warm = own.inputs().await.expect("warm inputs");
         assert_eq!(warm["shareOnly"], json!(false));
         assert_eq!(warm["runs"]["runs"].as_array().expect("runs").len(), 1);
@@ -8340,40 +8175,33 @@ mod tests {
         );
         assert_eq!(warm["docs"][0]["id"], json!("vm.lead--bench"));
 
-        // Close the engine through the supported store dispatch before any new pass.
         store
             .call("close".to_string(), "{}".to_string())
             .await
             .expect("close engine");
 
-        // Second inputs() must NEVER return Ok with null documents or shareOnly=false.
-        match own.inputs().await {
-            Ok(after) => {
-                assert_eq!(
-                    after["shareOnly"],
-                    json!(true),
-                    "closed store must not claim shareOnly=false: {after}"
-                );
-                let rows = after["runs"]["runs"].as_array().expect("runs array");
-                assert_eq!(
-                    rows.len(),
-                    1,
-                    "share fallback must recover the run: {after}"
-                );
-                assert_eq!(
-                    rows[0]["doc"]["id"],
-                    json!("vm.lead--bench"),
-                    "run row doc must never be null: {after}"
-                );
-                assert_eq!(
-                    after["docs"][0]["id"],
-                    json!("vm.lead--bench"),
-                    "docs[0] must never be null: {after}"
-                );
-            }
-            Err(_) => {
-                // An explicit retryable decline is also honest (never 200 with null docs).
-            }
+        if let Ok(after) = own.inputs().await {
+            assert_eq!(
+                after["shareOnly"],
+                json!(true),
+                "closed store must not claim shareOnly=false: {after}"
+            );
+            let rows = after["runs"]["runs"].as_array().expect("runs array");
+            assert_eq!(
+                rows.len(),
+                1,
+                "share fallback must recover the run: {after}"
+            );
+            assert_eq!(
+                rows[0]["doc"]["id"],
+                json!("vm.lead--bench"),
+                "run row doc must never be null: {after}"
+            );
+            assert_eq!(
+                after["docs"][0]["id"],
+                json!("vm.lead--bench"),
+                "docs[0] must never be null: {after}"
+            );
         }
     }
 
@@ -8421,7 +8249,6 @@ mod tests {
         own.seed().await;
         own.catalog_pass(now);
 
-        // Commit 1: build B.
         std::fs::write(
             d_lead.join("vm.lead--b.json"),
             make_run(
@@ -8436,7 +8263,6 @@ mod tests {
         .expect("b");
         own.ingest_pass_at(true, now + 1_000).await;
 
-        // Commit 2: review R0 targeting future run R2 (previously reserved R2's numeric RUN_ID).
         std::fs::write(
             d_rev.join("mac.reviews--r0.json"),
             make_run(
@@ -8457,7 +8283,6 @@ mod tests {
         .expect("r0");
         own.ingest_pass_at(true, now + 2_000).await;
 
-        // Commit 3: passing review R1 of B at 11:00:00Z.
         std::fs::write(
             d_rev.join("mac.reviews--r1.json"),
             make_run(
@@ -8478,7 +8303,6 @@ mod tests {
         .expect("r1");
         own.ingest_pass_at(true, now + 3_000).await;
 
-        // Commit 4: failing review R2 of B at the EXACT SAME endedAt (11:00:00Z).
         std::fs::write(
             d_rev.join("mac.reviews--r2.json"),
             make_run(
@@ -8536,7 +8360,6 @@ mod tests {
             })
             .collect();
 
-        // Close store, delete aac.redb (ledger-only restore), and reopen.
         store
             .call("close".to_string(), "{}".to_string())
             .await
@@ -8685,7 +8508,6 @@ mod tests {
         assert_eq!(row["seq"], json!(2));
         assert_eq!(row["sha256"], json!(sha_a2));
 
-        // Overwrite with malformed JSON -> refused receipt.
         std::fs::write(&shared, "{broken").expect("broken");
         own.ingest_pass_at(true, now + 5_000).await;
         own.answer(&feed_text_bare(now + 6_000, "UTC"))
@@ -8694,7 +8516,6 @@ mod tests {
         let refused_row = wait_check_row(&check_file, "refused", None, None).await;
         assert!(refused_row["reason"].as_str().is_some());
 
-        // Exact-byte repair back to A2 -> accepted receipt with seq=2, sha=A2 again.
         std::fs::write(&shared, &a2).expect("repair a2");
         own.ingest_pass_at(true, now + 7_000).await;
         own.answer(&feed_text_bare(now + 8_000, "UTC"))
@@ -8799,9 +8620,6 @@ mod tests {
             r
         };
 
-        // Ingest out of order: A (10:00, 0.0000001), C (12:00, 3001499999.9999995), B (11:00, 0.0000002).
-        // Both addition orders produce integral precision(of, 10) = 3001500000 (admitted by ViewIn::MeasureIn),
-        // while (A+B)+C / 3e10 = 0.10005 -> 0.1001 and (A+C)+B / 3e10 = 0.10004999999999999 -> 0.1.
         std::fs::write(
             d.join("a.json"),
             make_scout("vm.metric--a", "2026-11-05T10:00:00Z", 0.0000001).to_string(),
@@ -8855,7 +8673,6 @@ mod tests {
         );
         assert_eq!(agg_etag, legacy_etag);
 
-        // Trigger a full rebuild via seq=2 revision of B and confirm value stays 0.1001.
         let mut rev_b = make_scout("vm.metric--b", "2026-11-05T11:00:00Z", 0.0000002);
         rev_b["seq"] = json!(2);
         std::fs::write(d.join("b.json"), rev_b.to_string()).expect("b rev2");
@@ -8882,7 +8699,6 @@ mod tests {
         let path_p = dir.join("vm.lead--bench.json");
         let path_q = dir.join("vm.lead--bench-v2.json");
 
-        // Record seq=1 at P and seq=2 at Q (or just seq=1 at P) so P is already in safe_paths.
         let good_p = BENCH.to_string();
         let good_q = BENCH.replace("\"seq\":1", "\"seq\":2");
         std::fs::write(&path_p, &good_p).expect("write p");
@@ -8898,11 +8714,9 @@ mod tests {
         own.catalog_pass(now);
         own.ingest_pass_at(true, now).await;
 
-        // Corrupt P and ingest refusal.
         std::fs::write(&path_p, "{corrupt-json").expect("corrupt p");
         own.ingest_pass_at(true, now + 1_000).await;
 
-        // Install a barrier right after `db.begin_read()` in `read_for_scoreboard`.
         let (entered_tx, entered_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         store
@@ -8913,7 +8727,6 @@ mod tests {
                 let _ = release_rx.recv();
             }));
 
-        // Start a cold Scoreboard request while P is refused; it pauses after `begin_read()`.
         let feed = feed_text_bare(now + 2_000, "UTC");
         let own_bg = Arc::clone(&own);
         let feed_bg = feed.clone();
@@ -8923,18 +8736,15 @@ mod tests {
             .await
             .expect("join entered");
 
-        // Restore P's exact seq-1 bytes and finish the exact-byte repair while request 1 is paused.
         std::fs::write(&path_p, &good_p).expect("exact-byte repair p");
         own.ingest_pass_at(true, now + 3_000).await;
 
-        // Release request 1 and let it finish.
         release_tx.send(()).expect("release barrier");
         let _ = paused_req
             .await
             .expect("paused join")
             .expect("paused request answer");
 
-        // The VERY FIRST request started after the repair must return a clean view (unreadable == 0).
         let (clean_bytes, _) = own
             .answer(&feed_text_bare(now + 4_000, "UTC"))
             .await
@@ -8978,14 +8788,12 @@ mod tests {
         own.catalog_pass(now);
         own.ingest_pass_at(true, now).await;
 
-        // Warm `HeldRuns` from the open store.
         let warm = own.inputs().await.expect("warm inputs");
         assert_eq!(
             warm["runs"]["runs"][0]["doc"]["id"],
             json!("vm.lead--bench")
         );
 
-        // Delete the `RUN_PAYLOAD` block directly while the engine stays open.
         let engine = store.engine_for_test().expect("open engine");
         aac_store::runs::wipe_payload_blocks_for_test(&engine).expect("wipe payload block");
 
@@ -9071,8 +8879,6 @@ mod tests {
             r
         };
 
-        // Note: `"alpha" < "alpha|beta"` lexicographically in `BucketKey` B-tree order, even though
-        // `("alpha|beta", "gamma")` ended EARLIER (10:00Z vs 11:00Z). Ingest later run first too.
         let ccs = tempfile::tempdir().expect("ccs");
         let store_dir = ccs.path().join("store");
         std::fs::create_dir_all(&store_dir).expect("store dir");
@@ -9165,9 +8971,6 @@ mod tests {
             r
         };
 
-        // Put A (10:00) and C (12:00) in bucket ("alpha", "beta|gamma") (sorts FIRST in BTreeMap)
-        // and B (11:00) in bucket ("alpha|beta", "gamma") (sorts SECOND). Without cross-bucket
-        // sorting, bucket order sums (A+C)+B -> 0.1 instead of (A+B)+C -> 0.1001.
         std::fs::write(
             d.join("a.json"),
             make_scout(
@@ -9264,7 +9067,6 @@ mod tests {
         let own = owner(root.path().to_path_buf(), Some(Arc::clone(&store)));
         own.seed().await;
         own.catalog_pass(now);
-        // Initial production-like pass (`force_full = false`).
         own.ingest_pass_at(false, now).await;
 
         let (raw0, etag0) = own
@@ -9291,7 +9093,6 @@ mod tests {
             "healthy row has no sourceState"
         );
 
-        // Damage the file in place (NUL bytes, parent directory mtime unchanged).
         std::fs::write(&run_path, b"{\"schema\":\0\0\0").expect("damage run file");
         let t_fail = now + PASS_MS;
         own.catalog_pass(t_fail);
@@ -9334,7 +9135,6 @@ mod tests {
             aac_num::ecma::to_iso_string(t_fail as i64).as_deref()
         );
 
-        // Exact-byte repair clears the refusal on the next regular ingest pass.
         std::fs::write(&run_path, &original).expect("repair run file");
         let t_fix = now + 2 * PASS_MS;
         own.catalog_pass(t_fix);
@@ -9405,7 +9205,6 @@ mod tests {
         let view0: Json = serde_json::from_slice(&raw0).expect("view0");
         assert_eq!(view0["sources"][0]["state"], json!("ok"));
 
-        // 1. File becomes chmod 0o000 (size and mtime unchanged).
         let orig_file_perm = std::fs::metadata(&run_path)
             .expect("file meta")
             .permissions();
@@ -9422,7 +9221,6 @@ mod tests {
         let view1: Json = serde_json::from_slice(&raw1).expect("view1");
         let unreadable_enforced = std::fs::read(&run_path).is_err();
         std::fs::set_permissions(&run_path, orig_file_perm).expect("restore file perm");
-        // Skip assertion only when running as root (UID 0 can still read mode 000 files).
         if unreadable_enforced {
             let t2 = now + 2 * PASS_MS;
             own.catalog_pass(t2);
@@ -9438,7 +9236,6 @@ mod tests {
             assert!(bench_row(&view2).get("sourceState").is_none());
         }
 
-        // 2. Date folder becomes chmod 0o000 (folder mtime unchanged).
         let orig_dir_perm = std::fs::metadata(&day_dir).expect("dir meta").permissions();
         let _restored = RestoreOnDrop::new(&day_dir, orig_dir_perm.clone());
         std::fs::set_permissions(&day_dir, std::fs::Permissions::from_mode(0o000))

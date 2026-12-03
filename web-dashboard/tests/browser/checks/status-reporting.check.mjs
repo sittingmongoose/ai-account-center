@@ -1,8 +1,3 @@
-// What agents report, as the Status page shows it (2026-11-13, status-reporting FINDINGS.md): a card's label as a
-// chip leading every card (open deck, index, review, answered), waits on others beside an owner wait, the human
-// update's age apart from the heartbeat's, a quiet thread's last doing line, and a shared stream board named as such.
-// Synthetic data only: GET /api/status answers with a made-up view built on web-dashboard/leptos/fixtures, and
-// POST /api/status/answers is answered in the page, so nothing reaches an answer store.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,23 +5,18 @@ import { fileURLToPath } from 'node:url';
 const LEPTOS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../leptos');
 const fixture = (name) => JSON.parse(fs.readFileSync(path.join(LEPTOS, 'fixtures', name), 'utf8'));
 
-// iPhone 17 Pro, the Duo open upright, and a desktop window (status-page.check.mjs's poses).
 const FORMATS = [
   { name: 'phone', w: 402, h: 812, safe: '0,0,34,0', mobile: true },
   { name: 'duo-open', w: 669, h: 869, safe: '0,0,34,0', mobile: true },
   { name: 'desktop', w: 1440, h: 900, safe: '0,0,0,0', mobile: false },
-  // The Duo folded with its rail: the narrowest sheet, where a long time once squeezed a fact to a word a line.
   { name: 'duo-folded', w: 466, h: 678, safe: '0,84,34,0', mobile: true },
 ];
 
 const OWNER_WAIT = 'Open the preview and answer card SM-0 and the design questions SM-1 to SM-8';
 const SUMMARY = 'The review said READY; the press test is paused until the browsers are free.';
 const DOING = "Reading the scout's notes for batch 3 of the onboarding review.";
-// pm7-build's real shape on 2026-11-13: the hook rewrote thread.json 20 min ago and carries this doing line; the status
-// (and these words) is 2 h old. Wave 8 kept the words but dropped from the roster that the thread was active.
 const ALIVE_DOING = 'Morning: PM7 12a is on main and the dialog fix waits on card Q7; batch 2 is fixing one review finding.';
 
-/** Three open cards as agents label them: a plain label, a label unlike its id, and one that stored none. */
 function cards() {
   const seed = { ...fixture('status-design-view.json').cards.open[2] };
   const card = (id, label, title, writer, askedBy) => ({
@@ -65,7 +55,6 @@ const update = (fields) => ({
   ...fields,
 });
 
-/** The settings-managers shape, as the composer sends it now; a quiet thread with no status file; a shared board. */
 function pins() {
   const now = Date.now();
   const iso = (ago) => new Date(now - ago * 1000).toISOString();
@@ -109,7 +98,6 @@ function pins() {
         id: 'pin-carried',
         title: 'Carried doing line',
         who: 'Puppet Master · rebase-worker · Opus 5.5 high',
-        // The hook carries thread.json's doing line; it differs from the 20-hour-old summary.
         now: 'Rebasing the lane branch onto main.',
         summary: 'Batch 3 is in review.',
         blocked: { text: 'None.', waitingOnYou: false },
@@ -128,7 +116,6 @@ function pins() {
         updated: { text: 'Updated 2 days ago', at: iso(2 * 86400 + 600), ageSeconds: 2 * 86400 + 600 },
         heartbeat: { text: 'Active 2 days ago', at: iso(2 * 86400 + 600), ageSeconds: 2 * 86400 + 600 },
         looping: { answer: 'cantTell', text: "Can't tell." },
-        // Its last task list, from the same 2-day-old report: a quiet sheet still shows it, with its age.
         percent: { text: '50%', done: 1, of: 2 },
         left: [{ id: 'SCOUT-3', title: 'Scout batch 3', state: 'working' }],
         done: [{ id: 'SCOUT-2', title: 'Scout batch 2', state: 'done' }],
@@ -188,7 +175,6 @@ function pins() {
         heartbeat: { text: 'Active 20 min ago', at: iso(1200), ageSeconds: 1200 },
         reported: {
           state: 'working',
-          // not vm.pm7-build: that writer has an open card here, which would make it wait on the owner
           writer: 'vm.background-build',
           next: 'Land batch 2 once its review passes.',
           stages: [
@@ -213,7 +199,6 @@ function view() {
     spendByStream: fixture('spend-by-stream.json'),
     cards: { ...base.cards, open: cards(), answered, batches: [] },
     pinned: pins(),
-    // The Projects lead's board that Split v3 works on: its items and the list's own time (20 h old).
     projects: [
       ...(base.projects ?? []),
       {
@@ -253,7 +238,6 @@ async function openStatus(t, format, data) {
   await t.page.waitForSelector('#cards');
 }
 
-/** The label chip of the first element matching `scope`: text, place and whether it shares its line with the title. */
 function chip(t, scope) {
   return t.page.evaluate((scope) => {
     const host = document.querySelector(scope);
@@ -263,7 +247,6 @@ function chip(t, scope) {
     const lead = el.closest('.q-lead');
     const cs = getComputedStyle(el);
     const titleFont = getComputedStyle(host).fontFamily;
-    // The label is the first thing in its title: nothing drawn before it.
     const first = (() => {
       const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
       for (let n = walker.nextNode(); n; n = walker.nextNode()) {
@@ -272,7 +255,6 @@ function chip(t, scope) {
       }
       return false;
     })();
-    // The label and the title's first word on one line: the lead run is a single line box.
     const leadRects = lead ? [...lead.getClientRects()] : [];
     const word = lead ? lead.lastChild : null;
     const range = document.createRange();
@@ -296,8 +278,6 @@ const NEXT = '.q-send > button:nth-of-type(2)';
 const CARD = 'article.q-card';
 
 export const tests = {
-  // The owner, 2026-11-13: "I don't see the card labels on the decision card that were asked for. So when a chat
-  // references a card, the label matches."
   async 'status card label chip leads every card'(t) {
     const data = view();
     const want = ['R8', 'PM7-Q1', 'Q9'];
@@ -314,12 +294,10 @@ export const tests = {
         if (i === 0 && format.name === 'duo-open') await t.shot('label-chip-duo-open', 'Duo open: the open card leads with its label chip');
         if (i < want.length - 1) await t.page.click(NEXT);
       }
-      // The full writer-prefixed id is in the card's technical detail, for a chat that quoted it.
       await t.page.click(`${CARD} .q-more .disclosure`);
       await t.text(`${CARD} .q-tech .q-id`, /Card id: vm\.lanes--Q9/);
     }
 
-    // The question index leads each row with the chip, and finds a card by label, id suffix or full id.
     await openStatus(t, FORMATS[2], data);
     await t.page.waitForSelector(CARD);
     await t.check('index rows lead with their labels', async () =>
@@ -330,14 +308,12 @@ export const tests = {
     }
     await t.page.fill('.q-list input[type="search"]', '');
 
-    // Review step: the chip leads the reviewed card's title.
     await t.page.click(`${CARD} .opt-pick >> nth=0`);
     await t.page.click('.q-send .primary');
     await t.page.waitForSelector('.review');
     const review = await chip(t, '.review .review-title');
     await t.check('review: the reviewed card leads with its chip', review?.text === 'R8' && review.first && review.oneLine, JSON.stringify(review));
 
-    // Answered history: the chip leads each answered card.
     await openStatus(t, FORMATS[2], data);
     await t.page.click('.q-foot-actions .disclosure');
     const answered = await chip(t, 'ul.answered li b');
@@ -377,7 +353,6 @@ export const tests = {
         await t.check(`${format.name}: Waiting on shows ${head}`, waiting.includes(head) && waiting.includes(words), waiting);
       await t.check(`${format.name}: not "Nothing else" while others are waited on`, !/Nothing else/.test(waiting), waiting);
       if (format.mobile) {
-        // A long time ("was due Nov 12, 1:20 AM") goes under its fact; the fact keeps most of the sheet's width.
         const fit = await t.page.evaluate((s) => {
           const fx = document.querySelector(`${s} .fx`).getBoundingClientRect();
           const dds = [...document.querySelectorAll(`${s} .fx dd:not(.t)`)].map((d) => d.getBoundingClientRect().width);
@@ -398,7 +373,6 @@ export const tests = {
       await t.page.locator('.c2-row', { hasText: 'Settings managers' }).click();
       await t.page.waitForSelector(`${sheet} .fx`);
       const facts = await t.page.$$eval(`${sheet} .fx > *`, (els) => els.map((e) => e.textContent.trim()));
-      // Concept A: the thread's head says when its words changed (a clock) and when it was last active.
       const said = t.page.locator(`${sheet} .c2-state .c2-said`);
       const saidText = (await said.textContent()).replace(/\s+/g, ' ').trim();
       await t.check(`${format.name}: the head says both times, the human update first`, /^updated \S.* · active 2 min ago$/.test(saidText), saidText);
@@ -407,7 +381,6 @@ export const tests = {
       const n = facts.indexOf('Now');
       await t.check(`${format.name}: the carried Now line says its age`, /^as of 35 h ago$/.test(facts[n + 2]), facts[n + 2]);
       if (format.mobile) await t.shot('waits-and-ages-phone', 'phone: the waits and the two ages in the sheet');
-      // A carried doing line that differs from the summary is dated the same way (review 1, L4).
       if (format.mobile) await t.page.keyboard.press('Escape');
       await t.page.locator('.c2-row', { hasText: 'Carried doing line' }).click();
       await t.page.waitForFunction((s) => document.querySelector(`${s} .c2-name`)?.textContent === 'Carried doing line', sheet);
@@ -415,7 +388,6 @@ export const tests = {
       const c = carried.indexOf('Now');
       await t.check(`${format.name}: a carried doing line says the summary's age`, carried[c + 1] === 'Rebasing the lane branch onto main.' && carried[c + 2] === 'as of 20 h ago', JSON.stringify(carried.slice(c, c + 3)));
       if (format.mobile) await t.page.keyboard.press('Escape');
-      // The roster row's corner says the summary's age, never the heartbeat's 2 min.
       const cornerEl = t.page.locator('.c2-row', { hasText: 'Settings managers' }).locator('.c2-age');
       const corner = (await cornerEl.textContent()).trim();
       await t.check(`${format.name}: the roster row says when the summary was written`, /^updated \S/.test(corner) && !/2 min/.test(corner), corner);
@@ -432,14 +404,12 @@ export const tests = {
       await t.page.waitForSelector(`${sheet} .c2-quiet`);
       await t.text(`${sheet} .c2-quiet`, /No status update for 2 days\./);
       await t.text(`${sheet} .c2-quiet`, new RegExp(`Its last doing line, 2 d ago: ${DOING.replace(/[.']/g, '.')}`));
-      // Quiet hides nothing it reported (2026-11-13): its tasks and progress stay under the note, the doing line once.
       const tasks = await t.page.locator(`${sheet} .c2-sec`, { hasText: 'Open work' }).last().innerText().catch(() => '');
       await t.check(`${format.name}: a quiet sheet still lists its tasks`, tasks.includes('Scout batch 3'), tasks);
       await t.check(`${format.name}: a quiet sheet still shows its progress`, (await t.page.locator(`${sheet} .c2-sec`, { hasText: 'Stages' }).innerText().catch(() => '')).includes('1 of 2 tasks done'));
       const said = await t.page.locator(sheet).innerText();
       await t.equal(`${format.name}: the doing line shows once`, said.split("Reading the scout's notes").length - 1, 1);
       if (format.mobile) await t.page.keyboard.press('Escape');
-      // A quiet thread that reported nothing but words keeps its note alone, not three "nothing reported" sections.
       await t.page.locator('.c2-row', { hasText: 'Old notes' }).click();
       await t.page.waitForFunction((s) => document.querySelector(`${s} .c2-name`)?.textContent === 'Old notes', sheet);
       await t.text(`${sheet} .c2-quiet`, /No status update for 3 days\..*Its last doing line, 3 d ago: Filed the last notes\./);
@@ -448,9 +418,6 @@ export const tests = {
     }
   },
 
-  // Opt-in: `--set realView=<view.json>` draws a Status view built offline from a read-only copy of the reports share
-  // (never the share itself, never a real answer), and checks the same things on real cards and pins. Without it the
-  // test only records that it was skipped.
   async 'status on a real reports copy'(t) {
     if (!t.args.realView) {
       await t.record('real view', true, 'skipped: pass --set realView=<view.json> to draw a real reports copy');
@@ -465,7 +432,6 @@ export const tests = {
       await t.check(`${format.name}: the first real card leads with its stored label`, got?.text === labels.get(got?.id) && got.first && got.oneLine, JSON.stringify(got));
       await t.shot(`real-card-${format.name}`, `${format.name}: a real open card with its label chip`);
     }
-    // The index lists every real card's label, verbatim, as the reports stored it.
     await openStatus(t, FORMATS[2], data);
     await t.page.waitForSelector(CARD);
     const shown = await t.page.$$eval('.q-list .q-item .q-label', (l) => l.map((x) => [x.getAttribute('title'), x.textContent]));
@@ -489,15 +455,11 @@ export const tests = {
     await t.text('.c2-pane .c2-prob', /On the shared Projects board kept by vm\.projects-lead, P-BATCH2/);
   },
 
-  // 2026-11-13 regression (owner: "even less data on threads that were decent before"). On the owner's real pins wave 8
-  // dropped: the roster's activity age, a shared-board worker's task-list time and the task and rounds of its loop line,
-  // and on a phone each wait's time. Every other line stayed; these checks keep all of it.
   async 'status a live thread with an older summary keeps everything it showed'(t) {
     for (const format of [FORMATS[2], FORMATS[0]]) {
       await openStatus(t, format, view());
       const sheet = format.mobile ? '.c2-sheet-host .c2-sheet' : '.c2-pane .c2-sheet';
       const row = t.page.locator('.c2-row', { hasText: 'Background build' });
-      // The roster: the words' age, and under it that the thread was active 20 min ago (the old corner's news).
       await t.check(`${format.name}: the corner says when the words were written`, /^updated \S/.test((await row.locator('.c2-age').textContent()).trim()));
       await t.check(`${format.name}: the corner's title says the words' age`, /^updated 2 h ago/.test(await row.locator('.c2-ages').getAttribute('title')));
       await t.check(`${format.name}: the row says its next step`, (await row.locator('.c2-next').textContent()).includes('Land batch 2 once its review passes.'));
@@ -522,7 +484,6 @@ export const tests = {
       await t.check(`${format.name}: closed rows are under Finished`, /2 more finished earlier/.test(finished), finished);
       await t.check(`${format.name}: the task list says how old it is`, /as of .*, 2 h old/.test(tasks), tasks);
       if (format.mobile) await t.page.keyboard.press('Escape');
-      // A thread with no stages shows its open work by state in the row (concept A), not a percent.
       const settings = t.page.locator('.c2-row', { hasText: 'Settings managers' });
       await t.equal(`${format.name}: a row without stages counts its open work`, (await settings.locator('.c2-stage').textContent()).trim(), '1 blocked · 1 in review');
       await t.count(`.c2-row:has-text("Settings managers") .c2-strip i.fill`, 2, `${format.name}: one strip segment per state`);
@@ -551,10 +512,6 @@ export const tests = {
     }
   },
 
-  // SR2 = C (owner, 2026-11-18): concept A with Coming up. Every thread's next step with a time sits in Coming up,
-  // soonest first; a row says Next with its time in bold and its open work by state; the opened thread has Needs you,
-  // Now and Next, Finished today with times, and its open work as one table (task, what is happening, waits on, due).
-  // A thread that needs the owner answers from its row.
   async 'status concept A with Coming up'(t) {
     const PHONE_390 = { name: 'phone-390', w: 390, h: 844, safe: '0,0,34,0', mobile: true };
     for (const format of [FORMATS[2], FORMATS[0], PHONE_390, FORMATS[3]]) {
@@ -562,8 +519,6 @@ export const tests = {
       const now = Date.now();
       const at = (s) => new Date(now + s * 1000).toISOString();
       const est = (iso) => new Date(iso).toLocaleTimeString('en-US', { timeZone: 'Etc/GMT+5', hour: 'numeric', minute: '2-digit' });
-      // A day-only next step as agent-report 1.9 writes it (a real writer's field set, values made up): nextBy is
-      // 23:59:59 New York on that day, nextByDay the date, and the server words it "by <day>".
       const estDay = (ms) => Math.floor((ms - 5 * 3600_000) / 86_400_000);
       const dayAhead = estDay(now) + 2;
       const dayIso = new Date(dayAhead * 86_400_000).toISOString().slice(0, 10);
@@ -588,7 +543,6 @@ export const tests = {
       const carried = data.pinned.updates.find((u) => u.id === 'pin-carried');
       carried.reported.writer = 'vm.lanes';
       carried.displayState = 'needsYou';
-      // A clock time on a later day: the server says "<weekday> 9:30 AM", wider than the phone's 58 px time column.
       const tomorrow930 = (estDay(now) + 1) * 86_400_000 + (5 + 9.5) * 3600_000;
       const clockWords = `${new Date(tomorrow930).toLocaleDateString('en-US', { weekday: 'short', timeZone: 'Etc/GMT+5' })} 9:30 AM`;
       data.pinned.updates.push({
@@ -602,7 +556,6 @@ export const tests = {
         reported: { state: 'working', writer: 'vm.real-clock', next: 'Real clock step', nextBy: new Date(tomorrow930).toISOString(), nextByDay: null },
         nextTime: { text: clockWords, late: false },
       });
-      // A late next step: the server's words are "late, was due <time>".
       carried.reported.next = 'The lanes decision is filed';
       carried.reported.nextBy = at(-3 * 3600);
       carried.reported.nextByDay = null;
@@ -610,7 +563,6 @@ export const tests = {
       await openStatus(t, format, data);
       const sheet = format.mobile ? '.c2-sheet-host .c2-sheet' : '.c2-pane .c2-sheet';
 
-      // Coming up: the timed next step, as a time, a step and its thread; the rest counted, not placed.
       await t.page.waitForSelector('.c2-coming:not([hidden])');
       const chip = t.page.locator('.c2-cu', { hasText: 'Land batch 2 once its review passes.' });
       await t.check(`${format.name}: Coming up names the thread`, (await chip.textContent()).includes('Background build'));
@@ -619,21 +571,17 @@ export const tests = {
       await t.count('.c2-cu', 4, `${format.name}: only the steps with a time are placed`);
       await t.equal(`${format.name}: a later day's clock says the server's words`, (await t.page.locator('.c2-cu', { hasText: 'Real clock step' }).locator('b').textContent()).trim(), clockWords);
       if (format.mobile) {
-        // Each step starts clear of its time, however wide the time (review M2: "Thu 9:30 AMReal clock step").
         const gaps = await t.page.$$eval('.c2-cu', (cs) => cs.map((c) => ({
           time: c.querySelector('b').textContent.trim(),
           gap: Math.round(c.querySelector('.c2-cu-next').getBoundingClientRect().left - c.querySelector('b').getBoundingClientRect().right),
         })));
         await t.check(`${format.name}: every Coming up step starts at least 8 px after its time`, gaps.every((g) => g.gap >= 8), JSON.stringify(gaps));
       }
-      // A day-only step says the server's words under its day, never an end-of-day clock time (review H1).
       const dayOnly = t.page.locator('.c2-cu', { hasText: 'Settings managers land on main' });
       await t.equal(`${format.name}: a day-only step says its day`, (await dayOnly.locator('b').textContent()).trim(), `by ${weekday}`);
       await t.check(`${format.name}: no end-of-day clock time anywhere in Coming up`, !/11:59 PM|10:59 PM/.test(await t.page.locator('.c2-coming').textContent()));
       const dayHead = await dayOnly.evaluate((el) => el.closest('.c2-cu-day').querySelector('h4').textContent.trim());
       await t.check(`${format.name}: the day-only step sits under its own day`, !/^Today$|^Tomorrow$/.test(dayHead), dayHead);
-      // A late step: a "late" mark and the time, the server's whole words on hover, the time column at most two lines
-      // and no word alone on a line (review M1).
       const late = t.page.locator('.c2-cu', { hasText: 'The lanes decision is filed' });
       await t.equal(`${format.name}: a late step's mark`, (await late.locator('.c2-cu-late').textContent()).trim(), 'late');
       await t.equal(`${format.name}: a late step's time`, (await late.locator('b .nw').textContent()).trim(), est(carried.reported.nextBy));
@@ -648,7 +596,6 @@ export const tests = {
       await t.check(`${format.name}: thread names in Coming up are whole, never cut`, names);
       if (format.mobile) await t.crop(`concept-a-coming-up-${format.name}`, '.c2-coming', `${format.name}: Coming up with a late step, a timed step and a day-only step`);
 
-      // The row: Next with its time, the open work by state, what finished today.
       const row = t.page.locator('.c2-row', { hasText: 'Background build' });
       await t.equal(`${format.name}: the row's Next time`, (await row.locator('.c2-next .c2-when').textContent()).trim(), alive.nextTime.text);
       await t.check(`${format.name}: the row's corner says when it said it`, /^said \S/.test((await row.locator('.c2-age').textContent()).trim()));
@@ -662,11 +609,9 @@ export const tests = {
       if (format.mobile) await t.shot(`concept-a-roster-${format.name}`, `${format.name}: Coming up as rows, then each thread its own plate with Next, its time and the open work by state`);
       else await t.shot('concept-a-desktop', 'desktop: Coming up above the roster; the opened thread with Needs you, Now, Next, Finished today and the open work table');
 
-      // Picking a step in Coming up opens its thread.
       await chip.click();
       await t.page.waitForFunction((s) => document.querySelector(`${s} .c2-name`)?.textContent === 'Background build', sheet);
       const facts = await t.page.$$eval(`${sheet} .fx dt`, (d) => d.map((x) => x.textContent.trim()));
-      // The row's wait on Sol review also sits under Waiting on, as every wait did before.
       await t.check(`${format.name}: Needs you, Waiting on, Now and Next`, JSON.stringify(facts) === JSON.stringify(['Needs you', 'Waiting on', 'Now', 'Next']), JSON.stringify(facts));
       await t.text(`${sheet} .fx`, /Nothing/);
       await t.check(`${format.name}: the head says said and active`, /^said \S.* · active 20 min ago$/.test((await t.page.locator(`${sheet} .c2-said`).textContent()).replace(/\s+/g, ' ').trim()));
@@ -693,7 +638,6 @@ export const tests = {
         await t.crop('concept-a-pinned-desktop', '.sec-pinned', 'desktop: the Pinned threads plate as concept A with Coming up');
       }
 
-      // A thread that needs the owner: its row asks, and Answer shows that thread's card in the deck.
       const ask = t.page.locator('.c2-item', { hasText: 'Carried doing line' });
       await t.text('.c2-item:has-text("Carried doing line") .c2-ask', /stopped until you answer/);
       await ask.locator('.c2-answer').click();
@@ -720,7 +664,6 @@ export const tests = {
         const top = (el) => el.getBoundingClientRect().top;
         return {
           sweepTime: time?.textContent.trim() ?? null,
-          // drawn inside its own wait, under its words, not beside another wait
           inside: !!time && top(time) >= top(sweep) && time.getBoundingClientRect().bottom <= sweep.getBoundingClientRect().bottom + 0.5,
           right: right?.textContent.trim() ?? null,
         };

@@ -148,7 +148,6 @@ pub(crate) fn local_midnight(date: &str, time_zone: &str) -> Option<i64> {
         let at = chrono::DateTime::from_timestamp_millis(ms)?;
         Some(at.with_timezone(&zone).date_naive())
     };
-    // The day is inside [UTC midnight - 26 h, UTC midnight + 26 h] for every zone.
     let utc = target.and_hms_opt(0, 0, 0)?.and_utc().timestamp_millis();
     let (mut lo, mut hi) = (utc - 26 * 3_600_000, utc + 26 * 3_600_000);
     if local(hi)? < target {
@@ -162,8 +161,6 @@ pub(crate) fn local_midnight(date: &str, time_zone: &str) -> Option<i64> {
             lo = mid;
         }
     }
-    // The first whole second whose local date is the target (a skipped midnight starts the
-    // day at the transition instant, which is whole-second in every IANA zone).
     let mut at = lo - (lo.rem_euclid(1000));
     while local(at)? < target {
         at += 1000;
@@ -179,8 +176,8 @@ mod tests {
     /// A winter and a summer instant in a zone with daylight saving and one without.
     #[test]
     fn the_offsets_are_the_zones_own_rules() {
-        let winter = 1_767_225_600_000; // 2026-01-01T00:00:00Z
-        let summer = 1_780_000_000_000; // 2026-05-01T00:00:00Z-ish
+        let winter = 1_767_225_600_000;
+        let summer = 1_780_000_000_000;
         let new_york = server_zone_facts("America/New_York", winter).unwrap();
         assert_eq!(new_york.zone.offset_minutes(winter), Some(-300));
         assert_eq!(new_york.zone.offset_minutes(summer), Some(-240));

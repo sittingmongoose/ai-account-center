@@ -24,9 +24,6 @@ fn native_usage_entrypoint_reads_only_the_explicit_snapshot() {
         doc["accounts"].as_array().expect("filtered accounts").len(),
         1
     );
-    // HD-1: the burn check read through an index chain, so a missing window, an empty
-    // `windows` array or an account without windows all satisfied it. Pin the window the
-    // reader must have kept before asking what it did to the burn.
     let windows = doc["accounts"][0]["windows"]
         .as_array()
         .expect("the account keeps its windows");

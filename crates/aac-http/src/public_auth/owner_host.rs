@@ -248,8 +248,6 @@ impl OwnerHost {
             let owners = std::sync::Arc::new(
                 crate::owners::Owners::start(config, crate::feed::Feeds::new()).ok()?,
             );
-            // The hosted store opens once, before any route reads it (the service does this in
-            // its boot); a request must never wait behind an unopened Engine.
             if let Some(store) = owners.store.clone() {
                 let opener = store.clone();
                 let _ = tokio::task::spawn_blocking(move || opener.open_at_boot()).await;
@@ -257,7 +255,6 @@ impl OwnerHost {
             }
             crate::status_owned::initialize_reports(reports).await;
             if let Some(owner) = &owners.scoreboard_owned {
-                // The first request sees a catalog and runs from the same prepared generation.
                 owner.seed().await;
                 owner.prepare_local().await;
             }
@@ -325,8 +322,6 @@ impl OwnerHost {
         &self,
         cache: &crate::account_usage::AccountUsageCache,
     ) {
-        // The full historical replay exercises the account collector separately
-        // while its Status golden represents a page with no account sample.
         #[cfg(feature = "parity-fixtures")]
         if std::env::var("AAC_RUST_CUT_FIXTURE_NO_STATUS_USAGE").as_deref() == Ok("1") {
             return;
@@ -488,7 +483,6 @@ impl OwnerHost {
             use aac_views::decline::Decline;
             use axum::http::{HeaderValue, header::CONTENT_TYPE};
 
-            // This dispatch is in-process only. The public router has no private Cursor route.
             let _ = headers;
             let path = uri.split_once('?').map_or(uri, |(path, _)| path);
             if (method, path) != ("PUT", "/internal/collection-cursor") {
@@ -839,7 +833,6 @@ impl OwnerHost {
         let socket_dir = socket
             .parent()
             .ok_or_else(|| Error::other("the private dashboard socket has no parent directory"))?;
-        // Prepare this boot's socket directory exactly once, with exclusive leaf creation.
         prepare_run_dir(&ccs, &socket).map_err(|error| {
             Error::new(
                 error.kind(),
@@ -872,9 +865,6 @@ impl OwnerHost {
             }
             result
         }));
-        // The embedded service binds its private socket and delivers its in-process router handle
-        // before running optional share scans, so public startup stays prompt and requests cross
-        // in process without a Unix socket hop.
         let local = match tokio::time::timeout(Duration::from_secs(10), ready_rx).await {
             Ok(Ok(local)) => local,
             Ok(Err(_)) => {
@@ -967,7 +957,6 @@ fn socket_layout(
             return path;
         }
     }
-    // SAFETY: geteuid has no preconditions and touches no memory.
     let uid = unsafe { libc::geteuid() };
     Path::new("/tmp")
         .join(format!("aac-{uid}"))
@@ -1129,7 +1118,6 @@ mod tests {
                 .await
                 .is_err()
         );
-        // The descriptor was probed at 0, 1, 3, 7, 15 and 31 seconds.
         assert_eq!(
             host.descriptor_lookups
                 .load(std::sync::atomic::Ordering::Relaxed),
@@ -1176,8 +1164,6 @@ mod tests {
             &std::fs::metadata(descriptor).unwrap().permissions(),
         );
         assert_eq!(mode & 0o777, 0o600);
-        // The socket here is a regular file, so the link's socket check refuses it: the test
-        // proves the descriptor, not a live link.
         assert!(ServiceLink::load(&ccs).is_none());
         remove_descriptor(&lease, &"d".repeat(24));
         assert!(descriptor.exists());
@@ -1271,7 +1257,6 @@ mod tests {
         for meta in [&run, &leaf] {
             assert!(meta.is_dir());
             assert_eq!(meta.mode() & 0o777, 0o700);
-            // SAFETY: geteuid has no preconditions.
             assert_eq!(meta.uid(), unsafe { libc::geteuid() });
         }
         assert_eq!(
@@ -1360,7 +1345,6 @@ mod tests {
         std::fs::create_dir(&folder).unwrap();
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
         let meta = std::fs::symlink_metadata(&folder).unwrap();
-        // SAFETY: geteuid has no preconditions.
         let euid = unsafe { libc::geteuid() };
         assert!(owned_0700(&meta, euid));
         assert!(!owned_0700(&meta, euid.wrapping_add(1)));

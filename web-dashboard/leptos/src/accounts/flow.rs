@@ -1,19 +1,9 @@
-//! The flow panel under a provider (Slint `FlowPanel`; words and states from `flowView` in accounts-view.mjs): the
-//! step bar, title and body, one field (a profile name, an email, a masked API key with an optional label, a pasted
-//! code, or DELETE), the verification page and code, the waiting line, success or the error, and its buttons.
-//!
-//! What is typed stays here until it is submitted: `flow-submit` carries "<provider>\n<field>\n<label>" once, and a key
-//! or a code field is cleared at once, so the page never keeps it. A new flow (its key) starts from the suggested
-//! value; a step that asks for a different kind of input starts from its own.
-
 use super::Page;
 use super::actions::ActionControl;
 use super::model::{Action, Flow};
 use crate::ui::*;
 use leptos::prelude::*;
 
-/// Whether Enter may send the flow's submit: enabled, and not busy – neither the page nor the
-/// submit itself (review L2). The button keeps its own rule; Enter never re-sends a running submit.
 pub(crate) fn can_submit_action(enabled: bool, action_busy: bool, page_busy: bool) -> bool {
     enabled && !action_busy && !page_busy
 }
@@ -24,7 +14,6 @@ pub fn FlowPanel(page: Page, provider: String, flow: Memo<super::model::Flow>) -
     let label = RwSignal::new(String::new());
     let key = Memo::new(move |_| flow.with(|f| f.key.clone()));
     let kind = Memo::new(move |_| flow.with(|f| f.input_kind.clone()));
-    // A new flow starts from its suggested value with an empty label.
     Effect::new(move |prev: Option<String>| {
         let k = key.get();
         if prev.as_ref() != Some(&k) {
@@ -33,8 +22,6 @@ pub fn FlowPanel(page: Page, provider: String, flow: Memo<super::model::Flow>) -
         }
         k
     });
-    // A step that asks for another kind of input starts from its own seed (the supervised Antigravity flow asks a
-    // name, then a code).
     Effect::new(move |prev: Option<String>| {
         let k = kind.get();
         if prev.is_some() && prev.as_ref() != Some(&k) {
@@ -43,7 +30,6 @@ pub fn FlowPanel(page: Page, provider: String, flow: Memo<super::model::Flow>) -
         k
     });
     let busy = page.busy;
-    // Enter in a field sends only when the submit is enabled and not busy (review L2).
     let can_submit = move || {
         flow.with_untracked(|f| {
             f.actions
@@ -62,7 +48,6 @@ pub fn FlowPanel(page: Page, provider: String, flow: Memo<super::model::Flow>) -
                 label.get_untracked()
             ),
         );
-        // a key or a code is sent once and never kept here
         let secret = flow.with_untracked(|f| f.input_password || f.input_kind == "code");
         if secret {
             input.set(String::new());
@@ -157,9 +142,6 @@ pub fn FlowPanel(page: Page, provider: String, flow: Memo<super::model::Flow>) -
                                         </button>
                                     }.into_any()
                                 } else {
-                                    // Opening the verification page and copying the code need this tap's user activation, which a
-                                    // message to the dashboard's hidden page doesn't carry: the frame does them itself, the same
-                                    // way (an https page only; the code on screen). The terminal command is copied by the dashboard.
                                     let (url, code) = flow.with_untracked(|f| (f.code_url.clone(), f.code_text.clone()));
                                     if a.act == "flow-open-url" && url.starts_with("https://") {
                                         let label = a.label.clone();
@@ -194,8 +176,6 @@ pub fn FlowPanel(page: Page, provider: String, flow: Memo<super::model::Flow>) -
     }
 }
 
-/// The step bar: one segment per step, done and current in the accent, with the current step's name (every name when
-/// there is room).
 #[component]
 fn Steps(steps: Vec<String>, cur: u32) -> impl IntoView {
     let cur = cur as usize;
@@ -216,7 +196,6 @@ fn Steps(steps: Vec<String>, cur: u32) -> impl IntoView {
     }
 }
 
-/// The verification page and the code (device-code and supervised sign-ins).
 fn code_box(f: &Flow, provider: &str) -> AnyView {
     view! {
         <div class="code-box" data-probe=format!("flow-code:{provider}")>
@@ -233,14 +212,12 @@ fn code_box(f: &Flow, provider: &str) -> AnyView {
     .into_any()
 }
 
-/// Opens the sign-in job's verification page in a new tab (accounts-controller.mjs `flow-open-url`: https only).
 fn open_page(url: &str) {
     if url.starts_with("https://") {
         let _ = window().open_with_url_and_target_and_features(url, "_blank", "noopener");
     }
 }
 
-/// Copies the code on screen, with the words accounts-controller.mjs `flow-copy` uses.
 fn copy_code(page: Page, code: &str) {
     use wasm_bindgen::JsCast;
     let ctx = page.ctx;
@@ -281,7 +258,6 @@ fn copy_code(page: Page, code: &str) {
     }
 }
 
-/// The older way to copy, for browsers without the clipboard API: a hidden field, selected and copied.
 fn copy_by_selection(text: &str) -> bool {
     use wasm_bindgen::JsCast;
     let doc = document();
@@ -315,7 +291,6 @@ mod tests {
     #[test]
     fn enter_sends_only_when_enabled_and_not_busy() {
         assert!(can_submit_action(true, false, false));
-        // The submit itself running must not send again (review L2).
         assert!(!can_submit_action(true, true, true));
         assert!(!can_submit_action(true, false, true));
         assert!(!can_submit_action(false, false, false));

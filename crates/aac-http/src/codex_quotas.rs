@@ -147,8 +147,6 @@ pub(crate) fn saved_profiles(root: &Path) -> Result<Vec<Value>, ()> {
 
 /// The public quota answer from the saved profiles and the collector rows the caller holds.
 pub(crate) fn answer(root: &Path, dashboard_rows: Vec<Value>, now: i64) -> Option<Value> {
-    // An unreadable or invalid registry declines; only a known empty or absent one answers
-    // with no profiles.
     let profiles = saved_profiles(root).ok()?;
     if profiles.is_empty() {
         return aac_views::codex_profiles::quotas(empty_envelope(json!({
@@ -241,7 +239,6 @@ mod tests {
     #[test]
     fn an_unreadable_registry_is_not_an_empty_inventory() {
         let directory = tempfile::tempdir().expect("temporary root");
-        // A directory where the registry file belongs reads as a non-NotFound fault.
         std::fs::create_dir(directory.path().join("codex-profiles.yaml")).expect("fault");
         assert!(
             answer(directory.path(), Vec::new(), NOW).is_none(),

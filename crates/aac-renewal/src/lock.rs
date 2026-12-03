@@ -42,8 +42,6 @@ mod tests {
         }
         #[cfg(not(unix))]
         {
-            // Without a way to age a folder on Windows, a planted fresh lock
-            // stays busy; the stale path is exercised on the Linux gate.
             let _ = old;
             assert!(try_acquire_codex_activation_lock(dir.path()).is_err());
         }

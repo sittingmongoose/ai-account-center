@@ -128,10 +128,6 @@ fn the_six_generations_are_the_front_doors_bytes() {
     for (at, date) in rust_dates {
         assert_eq!(Some(date), ts_dates.get(at), "date {at}");
     }
-    // The other direction: a date word this build stopped emitting for an instant is a dropped
-    // fact, not a difference. The one documented exception is the reference `Intl`, which writes a
-    // date for any instant while this build keeps none outside the display zone's proved window
-    // (TEST-AUDIT HD-3).
     let mut dropped = Vec::new();
     for at in ts_dates.keys() {
         if rust_dates.contains_key(at) {

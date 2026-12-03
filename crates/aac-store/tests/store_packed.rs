@@ -1,7 +1,3 @@
-//! The packed day values (docs/store.md 3.1, 11.4): day-value queries against a full scan,
-//! retention across a day value, crash cuts over the projection, late readings, the rebuild from
-//! projector version 1, compaction and the size budget.
-
 mod common;
 
 use aac_store::db;
@@ -16,7 +12,6 @@ use std::path::Path;
 const MIN: i64 = 60_000;
 const HOUR: i64 = 3_600_000;
 const DAY: i64 = 86_400_000;
-/// Midnight UTC, so fixtures control which days they cross.
 const MIDNIGHT: i64 = 1_793_000_000_000 - 1_793_000_000_000 % DAY;
 
 fn identity(n: u32) -> String {
@@ -53,7 +48,6 @@ fn record(engine: &Engine, observations: Vec<Json>) -> Json {
     call(engine, "record", json!({ "observations": observations }))
 }
 
-/// Every row of the usage projection.
 fn dump(engine: &Engine) -> Vec<(String, Vec<u8>, Vec<u8>)> {
     engine
         .with_db(|database| {
@@ -81,7 +75,6 @@ fn dump(engine: &Engine) -> Vec<(String, Vec<u8>, Vec<u8>)> {
         .unwrap()
 }
 
-/// Raw points of one series as (start, last seen, used percent).
 fn raw(engine: &Engine, key: &str, from: i64, to: i64) -> Vec<(i64, i64, f64)> {
     let answer = call(
         engine,
@@ -97,15 +90,13 @@ fn raw(engine: &Engine, key: &str, from: i64, to: i64) -> Vec<(i64, i64, f64)> {
         .collect()
 }
 
-/// Five days over midnights: changes every few minutes, a span lasting past two midnights, a
-/// silent stretch that splits a span, and one window changing every minute on one day.
 fn varied(start: i64) -> Vec<Json> {
     let mut out = Vec::new();
     let mut used = 3.0;
     for minute in 0..5 * 1440 {
         let t = start + minute * MIN;
         if (2880..3000).contains(&minute) {
-            continue; // the dashboard was off for two hours
+            continue;
         }
         if minute % 11 == 0 && !(1000..4000).contains(&minute) {
             used = (used + 1.25) % 90.0;
@@ -127,8 +118,6 @@ fn varied(start: i64) -> Vec<Json> {
     out
 }
 
-/// The raw list is what the old per-reading table held; every ranged answer must match a filter
-/// of it, wherever the range falls against day values.
 #[test]
 fn day_values_answer_like_a_scan_of_every_span() {
     let dir = temp_dir("packed-scan");
@@ -141,7 +130,6 @@ fn day_values_answer_like_a_scan_of_every_span() {
         assert!(all.len() > 5, "{key}");
         assert!(all.windows(2).all(|w| w[0].0 < w[1].0), "{key} is ordered");
         assert!(all.windows(2).all(|w| w[0].1 <= w[1].0), "{key} spans do not overlap");
-        // Ranges on, just before and just after span starts and midnights, plus a stride.
         let mut edges: Vec<i64> = all.iter().step_by(all.len() / 40 + 1).map(|p| p.0).collect();
         edges.extend((0..6).map(|d| MIDNIGHT + d * DAY));
         let mut ranges = Vec::new();
@@ -157,8 +145,6 @@ fn day_values_answer_like_a_scan_of_every_span() {
             let expected: Vec<_> = all.iter().filter(|p| p.0 >= from && p.0 <= to).cloned().collect();
             assert_eq!(raw(&engine, key, from, to), expected, "{key} {from}..{to}");
         }
-        // "At time T": the last span starting at or before T, valid 10 minutes past its last
-        // sighting.
         for &edge in &edges {
             for t in [edge - 1, edge, edge + 1, edge + 30 * MIN] {
                 let expected = all
@@ -178,7 +164,6 @@ fn day_values_answer_like_a_scan_of_every_span() {
             }
         }
     }
-    // Hourly rollups: any hour range is a filter of the whole list, and the day rollups agree.
     let hours = |from: i64, to: i64| {
         call(
             &engine,
@@ -208,7 +193,6 @@ fn day_values_answer_like_a_scan_of_every_span() {
             .collect();
         assert_eq!(hours(from, to), expected, "{from}..{to}");
     }
-    // A limit stops at the same point as a scan and says it did.
     let limited = call(
         &engine,
         "seriesPoints",
@@ -218,7 +202,6 @@ fn day_values_answer_like_a_scan_of_every_span() {
     assert_eq!(limited["series"][0]["points"].as_array().unwrap().len(), 7);
     let oldest = call(&engine, "oldest", json!({}));
     assert_eq!(oldest.as_i64(), Some(start));
-    // Times past every key day clamp instead of wrapping.
     assert!(!raw(&engine, "minutes", lo, i64::MAX).is_empty());
     engine.close().unwrap();
     drop(engine);
@@ -233,7 +216,6 @@ fn retention_removes_expired_spans_inside_a_day_value() {
     let mut observations = Vec::new();
     for minute in 0..3 * 1440 {
         let t = start + minute * MIN;
-        // A change every 7 minutes for two days, then a long span that lasts into day three.
         let used = if minute < 2 * 1440 {
             (minute / 7) as f64 % 100.0
         } else {
@@ -245,7 +227,6 @@ fn retention_removes_expired_spans_inside_a_day_value() {
     let before = raw(&engine, "five_hour", start, start + 9 * DAY);
     let spans_before = call(&engine, "counts", json!({}))["reading"].as_u64().unwrap();
     assert_eq!(spans_before as usize, before.len());
-    // A cutoff in the middle of day one: 90-day retention, measured from this "now".
     let now = start + 90 * DAY + 12 * HOUR + 3 * MIN;
     let cutoff = now - 90 * DAY;
     let answer = call(&engine, "maintain", json!({ "nowMs": now }));
@@ -265,23 +246,18 @@ fn retention_removes_expired_spans_inside_a_day_value() {
         Some(kept[0].0),
         "oldest follows retention"
     );
-    // A second pass finds nothing more; a later one empties whole days and keeps the open span.
     let again = call(&engine, "maintain", json!({ "nowMs": now }));
     assert_eq!(again["pruned"]["removedRows"], 0);
     call(&engine, "maintain", json!({ "nowMs": start + 300 * DAY }));
     let counts = call(&engine, "counts", json!({}));
     assert_eq!(counts["reading"], 1, "{counts}");
     assert_eq!(counts["reading_days"], 0, "{counts}");
-    // Rollups are kept for good.
     assert!(counts["rollup_hour"].as_u64().unwrap() >= 72, "{counts}");
     engine.close().unwrap();
     drop(engine);
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A crash can cut the log's unacknowledged tail at any byte while redb holds the previous
-/// commit. Every cut must give the projection of exactly the whole frames that survive, with the
-/// tick's day values neither half-applied nor doubled.
 #[test]
 fn a_cut_at_every_byte_of_a_tick_leaves_whole_day_values() {
     let base = temp_dir("packed-cut-base");
@@ -303,7 +279,6 @@ fn a_cut_at_every_byte_of_a_tick_leaves_whole_day_values() {
     let prefix = fs::read(find(&active_dir(&base), ".active").pop().unwrap()).unwrap();
     let after = {
         let engine = open(&base);
-        // This tick closes a span into its day value and starts a new one.
         record(&engine, vec![obs(1, start + 100 * MIN, w(44.5))]);
         let d = dump(&engine);
         drop(engine);
@@ -325,7 +300,6 @@ fn a_cut_at_every_byte_of_a_tick_leaves_whole_day_values() {
         let engine = open(&dir);
         let expected = if cut == full.len() { &after } else { &before };
         assert!(dump(&engine) == *expected, "cut at byte {cut}, rebuild {rebuild}");
-        // The store keeps working after the cut, and no sequence or span is reused.
         record(&engine, vec![obs(1, start + 110 * MIN, w(60.0))]);
         assert_eq!(raw(&engine, "five_hour", start, reset).last().unwrap().2, 60.0);
         drop(engine);
@@ -335,8 +309,6 @@ fn a_cut_at_every_byte_of_a_tick_leaves_whole_day_values() {
     fs::remove_dir_all(&snapshot).unwrap();
 }
 
-/// A day closed before its last samples arrive keeps its rollups as closed. A rebuild reads the
-/// readings first, then the close; the close must win for the whole day.
 #[test]
 fn a_rebuild_matches_when_samples_arrive_after_their_day_closed() {
     let dir = temp_dir("packed-late");
@@ -351,7 +323,6 @@ fn a_rebuild_matches_when_samples_arrive_after_their_day_closed() {
     };
     record(&engine, (0..20 * 60).map(tick).collect());
     call(&engine, "maintain", json!({ "nowMs": MIDNIGHT + DAY + 3 * HOUR }));
-    // Hours 20 to 23 of the closed day arrive late, then the next day goes on.
     record(&engine, (20 * 60..26 * 60).map(tick).collect());
     let args = json!({ "fromMs": MIDNIGHT, "toMs": MIDNIGHT + 2 * DAY, "resolution": "hour" });
     let hours = call(&engine, "seriesPoints", args.clone());
@@ -379,8 +350,6 @@ fn a_rebuild_matches_when_samples_arrive_after_their_day_closed() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A trimmed file doubles at the next commit, so compaction runs only when the file is over
-/// twice its used pages.
 #[test]
 fn compaction_runs_only_when_it_saves_space() {
     let dir = temp_dir("packed-compact");
@@ -400,7 +369,6 @@ fn compaction_runs_only_when_it_saves_space() {
     let file = || fs::metadata(dir.join("aac.redb")).unwrap().len();
     let grown = file();
     assert_eq!(engine.get_meta("last_compact_ms").unwrap(), None);
-    // Retention empties the readings, leaving most of the file free.
     let freed = call(
         &engine,
         "maintain",
@@ -411,7 +379,6 @@ fn compaction_runs_only_when_it_saves_space() {
     let stamped = engine.get_meta("last_compact_ms").unwrap();
     assert!(stamped.is_some());
     assert!(file() < grown, "{} against {grown}", file());
-    // Just compacted, the file is about twice its pages: asked again, it is left alone.
     let trimmed = file();
     let again = call(
         &engine,
@@ -426,8 +393,6 @@ fn compaction_runs_only_when_it_saves_space() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// The budget behind "bytes per reading below the JSON history's": a change-every-few-minutes
-/// series stays near a dozen bytes per closed span.
 #[test]
 fn a_day_value_stays_small_per_span() {
     let dir = temp_dir("packed-budget");

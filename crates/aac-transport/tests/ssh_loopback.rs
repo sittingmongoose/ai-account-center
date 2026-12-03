@@ -135,7 +135,6 @@ async fn capability_cache_follows_a_same_path_executable_replacement() {
     let old = text(policy.argv(&key, false).await.unwrap());
     assert!(!old.iter().any(|arg| arg == "KnownHostsCommand=none"));
     let inode = std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&ssh).unwrap());
-    // In-place rewrite: same path and inode, new size/mtime/ctime.
     client(&ssh, MODERN_CLIENT);
     assert_eq!(
         inode,

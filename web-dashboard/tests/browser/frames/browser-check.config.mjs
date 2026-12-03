@@ -1,7 +1,3 @@
-// Whole-page images of the Leptos Status and Scoreboard pages in the five approved formats, from the design fixtures
-// (web-dashboard/leptos/fixtures, made-up data) on the fixture server, for layout review against the mockups.
-//   browser-check run web-dashboard/tests/browser/frames --set out=<folder>
-// Needs web-dashboard/leptos/pkg built (see web-dashboard/leptos/NOTES.md). Output: <page>-<format>-<theme>.png.
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -35,7 +31,6 @@ export default async (ctx) => {
     }),
     viewport: { width: 1440, height: 900 },
     isolate: true,
-    // The fixture server has no /ws: the page's hint socket retrying is expected.
     consoleErrors: { fail: true, allow: [/WebSocket.*(?:failed|handshake)/i] },
     failedRequests: { fail: true },
     beforeEach: checkRequestFailures('net::ERR_ABORTED', [

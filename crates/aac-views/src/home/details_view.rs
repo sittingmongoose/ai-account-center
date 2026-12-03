@@ -464,7 +464,6 @@ mod tests {
         assert_eq!(d.reset_rows.len(), 1);
         assert_eq!(d.reset_rows[0].left, 2);
         assert_eq!(d.reset_rows[0].state, "ready");
-        // The banked row is an amount: drawn as an amount, and not again as a balance line.
         assert!(d.meters.is_empty());
         assert_eq!(d.amounts.len(), 1);
         assert!(d.balances.is_empty());
@@ -532,7 +531,6 @@ mod tests {
         assert_eq!(mac.profile, "party");
         let mut windows = context();
         windows.platform = "windows".into();
-        // A Windows page takes the launcher's own URI when the profile says it can open there.
         let other = value(
             r#"{"accounts":[{"id":"claude:b","provider":"claude","email":"b@example.test","status":"ok","capabilities":{"claudeProfileId":"other"},"windows":[]}]}"#,
         );

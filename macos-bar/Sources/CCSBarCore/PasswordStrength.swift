@@ -1,7 +1,5 @@
 import Foundation
 
-/// The setup step's strength meter (the concept's `siStrength`): a level 0 to 5, the share of the track it fills, a
-/// word and a hint. The dashboard's own rule is 8 code points to 72 bytes.
 public struct PasswordStrength: Equatable, Sendable {
   public let level: Int
   public let fill: Double
@@ -29,7 +27,6 @@ public struct PasswordStrength: Equatable, Sendable {
     return PasswordStrength(level: 2, fill: 0.36, word: "Weak", hint: "Add length or mix letters, digits and symbols")
   }
 
-  /// The setup form's own checks before anything is sent: the field and its message, or nil.
   public static func setupProblem(username: String, password: String, confirm: String, code: String,
     codeRequired: Bool) -> (field: String, message: String)? {
     if username.range(of: "^[A-Za-z][A-Za-z0-9_-]{2,63}\\z", options: .regularExpression) == nil {

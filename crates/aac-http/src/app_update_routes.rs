@@ -86,8 +86,6 @@ impl BoundJobs {
             .try_acquire_owned()
             .map_err(|_| Decline::Busy)?;
         let owner = self.owner.clone();
-        // Once admitted, a socket timeout can hide the outcome but cannot interrupt
-        // the job owner's acknowledgment or release this request's permit early.
         tokio::spawn(async move {
             let _slot = slot;
             operation.call(owner.as_ref()).await

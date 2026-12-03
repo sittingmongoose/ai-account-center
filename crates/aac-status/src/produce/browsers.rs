@@ -1,39 +1,26 @@
-//! G16c: `browser-check slots --json` as the Status feed carries it.
-//!
-//! A port of `status-collectors.ts` (`parseBrowserSlots`, `mergeBrowserRows`, `sessionUrl`,
-//! `shortText`): one row per known computer, nulls kept null (never a zero), a host that could
-//! not be read with unknown counts and its failure named, a good row's notes named as a
-//! problem, and a session's URL reduced to host and path (no query, no fragment, file URLs
-//! show their path). The one secret filter runs on every shown tool text.
-
 use super::{ReadProblem, next_problem};
 use serde::Serialize;
 use serde_json::Value as Json;
 use std::collections::{HashMap, HashSet};
 
-/// The fixed refusal when the answer is not `{rows: [...]}`.
 pub const UNKNOWN_SHAPE: &str = "browser-check answered in an unknown shape.";
 
-/// `{running, max}`, each unknown as null.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Counts {
     pub running: Option<i64>,
     pub max: Option<i64>,
 }
 
-/// One browser session as the page shows it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
     pub id: Option<String>,
-    /// Host and path only (a file URL shows its path).
     pub url: Option<String>,
     pub owner: Option<String>,
     pub recording: bool,
     pub age_seconds: Option<i64>,
 }
 
-/// The host's Simlock phones (running counts reserved ones).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Phones {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -42,7 +29,6 @@ pub struct Phones {
     pub android: Option<Counts>,
 }
 
-/// One host's `browser-check` reading.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BrowserMachine {
@@ -53,18 +39,13 @@ pub struct BrowserMachine {
     pub gpu_pct: Option<i64>,
     pub mem_gb: Option<f64>,
     pub sessions: Vec<Session>,
-    /// Absent when browser-check left the field out; null when it said `phones: null`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub phones: Option<Option<Phones>>,
-    /// What browser-check said is wrong with counts it did read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notes: Option<Vec<String>>,
-    /// Why the host could not be read; the counts above are unknown.
     pub error: Option<String>,
-    /// Set by the service: when these counts were read, null before a first good reading.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub read_at: Option<Option<i64>>,
-    /// Set by the service: this host's current failure while the counts are the last good.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<Option<ReadProblem>>,
 }
@@ -81,8 +62,6 @@ fn int(value: Option<&Json>) -> Option<i64> {
     })
 }
 
-/// `shortText`: controls to spaces, trimmed, a secret refused, cut to `max` (`max - 1` and
-/// `...` past it).
 #[must_use]
 pub fn short_text(value: Option<&Json>, max: usize) -> Option<String> {
     let text = value?.as_str()?;
@@ -99,8 +78,6 @@ pub fn short_text(value: Option<&Json>, max: usize) -> Option<String> {
     }
 }
 
-/// `new URL(value)` reduced to what the page shows: a file URL's decoded path, or an
-/// http(s) host and path. Anything else (another scheme, an unparseable URL) is null.
 #[must_use]
 pub fn session_url(value: Option<&Json>) -> Option<String> {
     let text = value?.as_str()?;
@@ -114,7 +91,6 @@ pub fn session_url(value: Option<&Json>) -> Option<String> {
     let lower = scheme.to_ascii_lowercase();
     if lower == "file" {
         let rest = rest.strip_prefix("//").unwrap_or(rest);
-        // The authority (normally empty) ends at the first `/`; the rest is the path.
         let at = rest.find('/').unwrap_or(rest.len());
         let path = rest[at..].split(['?', '#']).next().unwrap_or("");
         let decoded = decode_uri_component(path)?;
@@ -148,8 +124,6 @@ fn scheme_is(scheme: &str) -> bool {
         && bytes.all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b))
 }
 
-/// `decodeURIComponent`: percent-decoded UTF-8; an invalid escape is null (the URL parse
-/// throws, and the session has no shown URL).
 fn decode_uri_component(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -188,18 +162,10 @@ fn phones(value: Option<&Json>) -> Option<Option<Phones>> {
     }
 }
 
-/// `parseBrowserSlots`: one row per known machine, in the answer's order.
-///
-/// # Errors
-/// The answer is not an object with a `rows` array (`UNKNOWN_SHAPE`).
 pub fn parse_slots(raw: &Json) -> Result<Vec<BrowserMachine>, &'static str> {
     parse_slots_with_workers(raw, None)
 }
 
-/// Read browser slots using the gateway's exact worker inventory when available.
-///
-/// # Errors
-/// The answer is not an object with a `rows` array.
 pub fn parse_slots_with_workers(raw: &Json, workers: Option<&[&str]>) -> Result<Vec<BrowserMachine>, &'static str> {
     let rows = raw.get("rows").and_then(Json::as_array).ok_or(UNKNOWN_SHAPE)?;
     let mut result = Vec::new();
@@ -307,9 +273,6 @@ pub fn parse_slots_with_workers(raw: &Json, workers: Option<&[&str]>) -> Result<
     Ok(result)
 }
 
-/// `mergeBrowserRows`: a host that answered keeps its new counts and read time; a host that
-/// failed keeps its last good counts with their time and the failure, or has unknown counts
-/// and no read time when it never answered.
 #[must_use]
 pub fn merge_rows(before: Option<&[BrowserMachine]>, rows: Vec<BrowserMachine>, now: i64) -> Vec<BrowserMachine> {
     let index: HashMap<&str, &BrowserMachine> = before
@@ -366,8 +329,6 @@ pub fn merge_rows(before: Option<&[BrowserMachine]>, rows: Vec<BrowserMachine>, 
         .collect()
 }
 
-/// The rows' named notes as problems, each with the host as its item (`collectBrowsers`
-/// reports `rows.flatMap(row => row.problem ? [row.problem] : [])`).
 #[must_use]
 pub fn problems(rows: &[BrowserMachine]) -> Vec<ReadProblem> {
     rows.iter()
@@ -545,7 +506,6 @@ mod tests {
             merged[0].problem.as_ref().and_then(Option::as_ref).map(|p| p.since),
             Some(2000)
         );
-        // A host that never answered has unknown counts and no read time.
         let first = parse_slots(&json!({
             "rows": [{ "machine": { "name": "mac", "label": "Mac" }, "state": { "error": "gone" } }]
         }))

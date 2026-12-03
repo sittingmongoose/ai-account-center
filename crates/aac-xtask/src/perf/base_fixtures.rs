@@ -416,7 +416,6 @@ pub fn write_status_fixture_for_perf(root: &Path, now_ms: i64) -> Result<(), Box
 
     let closure_board = make_board("C-closure", 3 * HOUR_MS)?;
 
-    // Helper for threads
     struct ThreadSpec<'a> {
         writer: &'a str,
         ago: i64,
@@ -564,7 +563,6 @@ pub fn write_status_fixture_for_perf(root: &Path, now_ms: i64) -> Result<(), Box
         )?;
     }
 
-    // Streams with tasks.json (4)
     let task_item = |id: &str,
                      title: &str,
                      state: &str,
@@ -1003,14 +1001,12 @@ pub fn write_status_fixture_for_perf(root: &Path, now_ms: i64) -> Result<(), Box
         )?;
     }
 
-    // Images for F-Q3
     let images = writers.join("vm.pm-fo-lead").join("images");
     fs::create_dir_all(&images)?;
     let tiny_png = base64::engine::general_purpose::STANDARD.decode(TINY_PNG_B64)?;
     fs::write(images.join("fo33-inside.png"), &tiny_png)?;
     fs::write(images.join("fo33-under-axis.png"), &tiny_png)?;
 
-    // Cards helper
     let mut write_card =
         |writer: &str, local: &str, ago: i64, fields: Json| -> Result<(), Box<dyn Error>> {
             let id = format!("{writer}--{local}");
@@ -1325,7 +1321,6 @@ pub fn write_status_fixture_for_perf(root: &Path, now_ms: i64) -> Result<(), Box
         }),
     )?;
 
-    // withKinds = true
     write_card(
         "vm.pm-fo-lead",
         "O1",
@@ -1433,14 +1428,12 @@ pub fn write_status_fixture_for_perf(root: &Path, now_ms: i64) -> Result<(), Box
         }),
     )?;
 
-    // Quota report
     write_json_pretty(
         &v1.join("quota").join("report.json"),
         &quota_report(now_ms),
         2,
     )?;
 
-    // pm-mail registry
     let registry = root.join("pm-mail-registry");
     fs::create_dir_all(&registry)?;
     for (name, ago, about, machine) in [
@@ -2299,7 +2292,6 @@ pub fn write_scoreboard_fixture_for_perf(
         write_sb_run(root, doc)?;
     }
 
-    // Older copy of WN-1 with lower seq
     let target_id = format!("{SB_LEAD}--WN-1");
     if let Some(first) = runs.iter().find(|d| d["id"].as_str() == Some(&target_id)) {
         let ended_ms = aac_num::ecma::parse_instant(first["endedAt"].as_str().unwrap_or(""))

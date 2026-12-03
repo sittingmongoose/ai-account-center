@@ -1,6 +1,3 @@
-// The Leptos pages' stylesheet: its theme colours are set for light and for dark alike, and the shapes the redesign
-// removed stay gone (DESIGN-SYSTEM.md section 1: no pills, chips, dots, side bars or tinted boxes). The colour block was
-// generated from the Slint theme (theme.slint) while Slint shipped; since Slint was retired it is the colours' source.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -26,7 +23,6 @@ function rustFiles(dir) {
 	});
 }
 
-/** `--name: value;` pairs of one block. */
 function declared(block) {
 	return new Map([...block.matchAll(/--([a-z0-9-]+): ([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
 }
@@ -50,7 +46,6 @@ test('the theme block is there once, with a light set and two identical dark set
 	}
 });
 
-// ---- Banned shapes (DESIGN-SYSTEM.md section 1) ----------------------------------------------------------------
 
 test('no pill radii', () => {
 	assert.equal(/999px|9999px/.test(css), false, 'a 999px radius makes a pill');
@@ -80,7 +75,6 @@ test('no side bars in a state colour', () => {
 	}
 });
 
-// Every background that uses a state colour outside a meter fill, each judged by the rule it is written in.
 function tintedBackgrounds(source) {
 	const hits = [];
 	for (const m of source.matchAll(/background(?:-color)?:([^;}]+)/g)) {
@@ -102,7 +96,6 @@ test('a tinted background is caught even when a meter fill uses the same colour'
 	assert.deepEqual(tintedBackgrounds(`${css}\n.review-alert { background-color: var(--crit); }`), ['.review-alert']);
 });
 
-// ---- Rules that keep the type right ------------------------------------------------------------------------------
 
 test('every font-weight also sets the wght axis (iOS WebKit ignores font-weight on these fonts)', () => {
 	for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
@@ -121,24 +114,18 @@ test('the compact sizes below desktop are the approved ones', () => {
 });
 
 test('the iframe gets no rail or band space', () => {
-	// data-chrome="none" reserves nothing: the shell's own chrome already sits outside the content.
 	assert.match(css, /data-chrome='none'\] \.shell \{ grid-template-rows: minmax\(0, 1fr\); background: transparent; \}/);
 	const rail = css.indexOf("[data-chrome='rail'] .content");
 	assert.ok(rail > 0, 'the bottom inset applies only to the rail and band layouts');
 });
 
 test('the Duo band hides page heads it already names, never the Analytics head with its controls', () => {
-	// The exception must live in the hiding rule itself: a later `.page-head.ax-top` rule loses to its two :not()s.
 	const hide = css.match(/:root\[data-chrome='band'\] \.page-head([^{]*)\{ display: none; \}/g) || [];
 	assert.equal(hide.length, 1, 'one band rule hides page heads');
 	assert.match(hide[0], /:not\(\.ax-top\)/);
 });
 
 test('the quota group head keeps one line, and a phone keeps the name', () => {
-	// r50 device recheck: "Google Antigravity CLI" wrapped to 2-3 lines at 402 px and on the folded Duo. The rule that
-	// keeps the head on one line is the parent's own nowrap (the name inherits it); a child's overflow only clips what
-	// wrapped already, so that is asserted here as well as the nowrap, never instead of it. Below 600 px of content the
-	// counts leave and the name has the line to itself.
 	const laidOut = [...css.matchAll(/\.qh-ghead \{([^}]*)\}/g)].map((m) => m[1]);
 	assert.ok(laidOut.length > 0, 'a rule lays out the group head');
 	const oneLine = laidOut.filter((body) => /white-space: nowrap/.test(body));

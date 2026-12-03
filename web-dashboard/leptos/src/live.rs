@@ -1,11 +1,3 @@
-//! Keeping the view live: read /api/status on start, on the frame's `/ws` "status-changed" hint while the page is on
-//! screen, when it comes back on screen (the shell's `aac-visible`, or the document's own visibility) or back online,
-//! and every `pollSeconds` while it is on screen. A hidden page reads nothing, so the server's collectors can idle. A
-//! failed read keeps the last good view on screen, marked as old; nothing is ever shown as live after a failure.
-//!
-//! The socket itself belongs to the frame (`hints.rs`), shared with the reset channel: this page subscribes to the
-//! status kind and keeps its own on-screen/refusal rules at the callback.
-
 use crate::api::{FetchError, StatusView, fetch_status};
 use crate::owned;
 use leptos::prelude::*;
@@ -17,15 +9,11 @@ use std::time::Duration;
 #[derive(Clone, Copy)]
 pub struct Live {
     pub view: RwSignal<Option<StatusView>>,
-    /// Date.now() of the last good read.
     pub fetched_at_ms: RwSignal<f64>,
-    /// Ticks every 15 s so ages keep running between reads.
     pub now_ms: RwSignal<f64>,
     pub error: RwSignal<Option<FetchError>>,
-    /// Date.now() of the last read attempt that failed (the banner says since when).
     pub failed_since_ms: RwSignal<Option<f64>>,
     pub loading: RwSignal<bool>,
-    /// The header's Refresh presses waiting for the read under way (refreshing.rs).
     refreshed: RwSignal<Vec<crate::refreshing::Done>>,
 }
 
@@ -34,9 +22,7 @@ impl Live {
         ((self.now_ms.get() - self.fetched_at_ms.get()) / 1000.0).floor() as i64
     }
 
-    /// The header's Refresh: reads again (or joins the read under way) and tells `done` once it has answered.
     pub fn reload_then(&self, done: crate::refreshing::Done) {
-        // a page already gone reads nothing: nothing to wait for
         if self.refreshed.try_update(|all| all.push(done)).is_none() {
             done.finished();
             return;
@@ -46,7 +32,6 @@ impl Live {
 
     pub fn reload(&self) {
         let live = *self;
-        // A page the frame has unmounted (at sign-out) reads nothing: its signals are gone.
         if live.loading.try_get_untracked().unwrap_or(true) {
             return;
         }
@@ -90,22 +75,14 @@ fn visible() -> bool {
     crate::page_on_screen(crate::Page::Status)
 }
 
-/// A refusal the server explains (sign-in turned off) doesn't change by asking again, so every automatic re-read
-/// stays quiet on it: the poll, and the event-driven reads (visibility, shown-again, online, socket hint). A manual
-/// refresh skips this check; it is how the page recovers once sign-in is turned on, without a reload.
 pub fn refused(error: &RwSignal<Option<FetchError>>) -> bool {
     error.with_untracked(|e| matches!(e, Some(FetchError::Refused(_))))
 }
 
-/// Automatic Status re-reads (poll, visibility, shown-again, online, socket) after the first load.
-/// A refused answer stays at that one read; events do not add a second.
 pub(crate) fn automatic_reread(on_screen: bool, error: &RwSignal<Option<FetchError>>) -> bool {
     on_screen && !refused(error)
 }
 
-/// The Status page's automatic re-read callback: the poll, `visibilitychange`, the shell's shown-again
-/// event, `online`, and the socket's open all register this body. It owns the refusal guard, so a page
-/// the server refused adds no read on any of them (a manual Refresh still asks).
 pub(crate) fn on_status_event(
     on_screen: impl Fn() -> bool + 'static,
     error: RwSignal<Option<FetchError>>,
@@ -130,13 +107,11 @@ pub fn start() -> Live {
     };
     live.reload();
 
-    // Ages keep running between reads.
     let _ = set_interval(
         move || live.now_ms.set(js_sys::Date::now()),
         Duration::from_secs(15),
     );
 
-    // Safety poll while visible; a missed hint only delays.
     let poll = Rc::new(Cell::new(0u32));
     let polled = poll.clone();
     let reread = on_status_event(visible, live.error, move || live.reload());
@@ -158,15 +133,12 @@ pub fn start() -> Live {
         Duration::from_secs(5),
     );
 
-    // Coming back to the page reads at once (a refusal the server explains still doesn't). These, and the hint
-    // socket, stop with the page (owned.rs).
     owned::listen(
         &document(),
         "visibilitychange",
         on_status_event(visible, live.error, move || live.reload()),
     );
 
-    // Shown again by the shell, or back online: read at once.
     for event in [crate::SHOWN_EVENT, "online"] {
         owned::listen(
             &window(),
@@ -175,8 +147,6 @@ pub fn start() -> Live {
         );
     }
 
-    // The frame's one /ws connection (hints.rs): a `status-changed` hint reads under the same on-screen/refusal rule
-    // as the events. The subscription ends with the page, and the socket with the last subscriber.
     let subscription = crate::hints::subscribe(
         crate::hints::STATUS,
         on_status_event(visible, live.error, move || live.reload()),
@@ -194,19 +164,15 @@ mod tests {
         let owner = Owner::new();
         owner.set();
         let error = RwSignal::new(None::<FetchError>);
-        // healthy: visibility, shown-again, online and socket hints all read
         assert!(!refused(&error));
-        // any other failure still reads (the next read may succeed)
         error.set(Some(FetchError::Offline));
         assert!(!refused(&error));
         error.set(Some(FetchError::Server(403)));
         assert!(!refused(&error));
-        // a refusal the server explains: the events read nothing; a manual refresh asks anyway
         error.set(Some(FetchError::Refused(
             "These tabs need dashboard sign-in turned on.".into(),
         )));
         assert!(refused(&error));
-        // a later good read clears it, and the events read again
         error.set(None);
         assert!(!refused(&error));
     }
@@ -219,20 +185,17 @@ mod tests {
         owner.set();
         let error = RwSignal::new(None::<FetchError>);
         let screen = Rc::new(Cell::new(true));
-        // the first load always reads
         let reads = Rc::new(Cell::new(1u32));
         let read = {
             let reads = reads.clone();
             move || reads.set(reads.get() + 1)
         };
-        // the bodies the page registers: the poll, visibilitychange, shown-again, online, and the hint callback
         let events: Vec<_> = (0..5)
             .map(|_| {
                 let screen = screen.clone();
                 on_status_event(move || screen.get(), error, read.clone())
             })
             .collect();
-        // a refusal the server explains: no event or hint adds a second read on screen
         error.set(Some(FetchError::Refused(
             "These tabs need dashboard sign-in turned on.".into(),
         )));
@@ -244,20 +207,17 @@ mod tests {
             1,
             "a refused answer must re-read once, not twice"
         );
-        // healthy and on screen: each of the five callbacks reads once
         error.set(None);
         for event in &events {
             event();
         }
         assert_eq!(reads.get(), 6);
-        // hidden: the events read nothing, even when healthy
         screen.set(false);
         for _ in 0..2 {
             events[0]();
             events[4]();
         }
         assert_eq!(reads.get(), 6);
-        // back on screen: the next event and the next hint read once each
         screen.set(true);
         events[1]();
         events[4]();

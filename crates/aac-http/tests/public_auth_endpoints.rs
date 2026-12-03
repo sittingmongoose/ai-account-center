@@ -436,7 +436,6 @@ async fn auth_open_mode_localhost_remote_write_and_bar_guards() {
     }))
     .await;
 
-    // Loopback open-mode check reports open + local + wsAllowed.
     let check_local = read_json(
         srv.req(Method::GET, "/api/auth/check")
             .send()
@@ -450,7 +449,6 @@ async fn auth_open_mode_localhost_remote_write_and_bar_guards() {
     assert_eq!(check_local["accessMode"], "open");
     assert_eq!(check_local["wsAllowed"], true);
 
-    // Remote LAN check reports open, non-local, and wsAllowed=false.
     let check_lan = read_json(
         srv.req(Method::GET, "/api/auth/check")
             .header(PEER_HEADER, "192.168.1.50")
@@ -463,14 +461,12 @@ async fn auth_open_mode_localhost_remote_write_and_bar_guards() {
     assert_eq!(check_lan["isLocalAccess"], false);
     assert_eq!(check_lan["wsAllowed"], false);
 
-    // Auth-only endpoints report 409 auth_not_configured while auth is off.
     for path in ["/api/auth/session", "/api/auth/network"] {
         let resp = srv.req(Method::GET, path).send().await.unwrap();
         assert_eq!(resp.status(), StatusCode::CONFLICT, "{path}");
         assert_eq!(read_json(resp).await["code"], "auth_not_configured");
     }
 
-    // Remote read-only GET is allowed when auth is disabled.
     let lan_get = srv
         .req(Method::GET, "/api/accounts/dashboard")
         .header(PEER_HEADER, "192.168.1.50")
@@ -479,7 +475,6 @@ async fn auth_open_mode_localhost_remote_write_and_bar_guards() {
         .unwrap();
     assert_eq!(lan_get.status(), StatusCode::OK);
 
-    // Remote mutating methods are blocked with 403 BEFORE route dispatch.
     let hits_before = srv.downstream_hits.load(Ordering::SeqCst);
     for method in [Method::POST, Method::PUT, Method::PATCH, Method::DELETE] {
         let resp = srv
@@ -492,7 +487,6 @@ async fn auth_open_mode_localhost_remote_write_and_bar_guards() {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::FORBIDDEN, "remote {method}");
     }
-    // Loopback with foreign Host or cross-origin is also blocked on writes.
     let foreign_host = srv
         .req(Method::PUT, "/api/accounts/settings")
         .header(header::HOST, "192.168.1.50:3000")
@@ -516,8 +510,6 @@ async fn auth_open_mode_localhost_remote_write_and_bar_guards() {
         "blocked writes must not reach downstream handlers"
     );
 
-    // Bar local-access guard in open mode:
-    // 1. Remote LAN GET /api/bar/auth is refused with 403 and mints no token file.
     let bar_remote = srv
         .req(Method::GET, "/api/bar/auth")
         .header(PEER_HEADER, "192.168.1.50")
@@ -532,7 +524,6 @@ async fn auth_open_mode_localhost_remote_write_and_bar_guards() {
         "refused remote bar probe must not mint proof file"
     );
 
-    // 2. Cross-origin local probe is refused before minting.
     let bar_bad_origin = srv
         .req(Method::GET, "/api/bar/auth")
         .header(header::ORIGIN, "http://evil.example")
@@ -543,13 +534,11 @@ async fn auth_open_mode_localhost_remote_write_and_bar_guards() {
     assert_eq!(bar_bad_origin.status(), StatusCode::FORBIDDEN);
     assert!(!srv.root.join("bar/.auth-token").exists());
 
-    // 3. Local probe without nonce returns liveness only and no proof header.
     let bar_plain = srv.req(Method::GET, "/api/bar/auth").send().await.unwrap();
     assert_eq!(bar_plain.status(), StatusCode::OK);
     assert!(bar_plain.headers().get("x-ccs-bar-token").is_none());
     assert_eq!(read_json(bar_plain).await, json!({"status": "ok"}));
 
-    // 4. Local probe with short nonce (<16 hex chars) returns no proof.
     let bar_short = srv
         .req(Method::GET, "/api/bar/auth")
         .header("x-ccs-bar-nonce", "abcd")
@@ -559,7 +548,6 @@ async fn auth_open_mode_localhost_remote_write_and_bar_guards() {
     assert_eq!(bar_short.status(), StatusCode::OK);
     assert!(bar_short.headers().get("x-ccs-bar-token").is_none());
 
-    // 5. Local probe with valid hex nonce returns HMAC-SHA256 proof matching bar/.auth-token.
     let nonce = "abcdef0123456789deadbeef";
     let bar_proof = srv
         .req(Method::GET, "/api/bar/auth")
@@ -585,7 +573,6 @@ async fn auth_open_mode_localhost_remote_write_and_bar_guards() {
 
 #[tokio::test]
 async fn auth_first_run_setup_loopback_lan_and_env_managed() {
-    // Part A: LAN first-run setup requires secure transport + one-time setup code.
     let srv_lan = InProcessServer::start_with_doc(json!({
         "version": 2,
         "dashboard_auth": { "enabled": true }
@@ -625,7 +612,6 @@ async fn auth_first_run_setup_loopback_lan_and_env_managed() {
     assert_eq!(setup_get["sessionTimeoutHours"], 168);
     assert_eq!(setup_get["setupCodeRequired"], false);
 
-    // Invalid username / weak password refused with explicit codes.
     let bad_user = srv_lan
         .req(Method::POST, "/api/auth/setup")
         .header(header::ORIGIN, srv_lan.origin())
@@ -646,7 +632,6 @@ async fn auth_first_run_setup_loopback_lan_and_env_managed() {
     assert_eq!(weak_pw.status(), StatusCode::BAD_REQUEST);
     assert_eq!(read_json(weak_pw).await["code"], "weak_password");
 
-    // Plain HTTP from LAN refused BEFORE checking setup code.
     let lan_plain = srv_lan
         .req(Method::POST, "/api/auth/setup")
         .header(PEER_HEADER, "192.168.1.50")
@@ -661,7 +646,6 @@ async fn auth_first_run_setup_loopback_lan_and_env_managed() {
         "secure_transport_required"
     );
 
-    // TLS from LAN without setup code -> setup_code_required.
     let lan_no_code = srv_lan
         .req(Method::POST, "/api/auth/setup")
         .header(PEER_HEADER, "192.168.1.50")
@@ -674,7 +658,6 @@ async fn auth_first_run_setup_loopback_lan_and_env_managed() {
     assert_eq!(lan_no_code.status(), StatusCode::FORBIDDEN);
     assert_eq!(read_json(lan_no_code).await["code"], "setup_code_required");
 
-    // Wrong LAN setup code counts against the login rate limiter.
     let lan_wrong_code = srv_lan
         .req(Method::POST, "/api/auth/setup")
         .header(PEER_HEADER, "192.168.1.50")
@@ -689,7 +672,6 @@ async fn auth_first_run_setup_loopback_lan_and_env_managed() {
     assert_eq!(wrong_body["code"], "setup_code_invalid");
     assert_eq!(wrong_body["triesLeft"], 4);
 
-    // Valid LAN setup code over TLS completes setup, sets Secure cookie, consumes file.
     let lan_ok = srv_lan
         .req(Method::POST, "/api/auth/setup")
         .header(PEER_HEADER, "192.168.1.50")
@@ -708,7 +690,6 @@ async fn auth_first_run_setup_loopback_lan_and_env_managed() {
     );
     assert!(!setup_file.exists(), "setup-code file must be consumed");
 
-    // Second setup attempt is refused as already_configured.
     let second = srv_lan
         .req(Method::POST, "/api/auth/setup")
         .header(header::ORIGIN, srv_lan.origin())
@@ -719,7 +700,6 @@ async fn auth_first_run_setup_loopback_lan_and_env_managed() {
     assert_eq!(second.status(), StatusCode::CONFLICT);
     assert_eq!(read_json(second).await["code"], "already_configured");
 
-    // /api/auth/setupx is private (401 without session), not confused with /api/auth/setup.
     let setupx = srv_lan
         .req(Method::GET, "/api/auth/setupx")
         .send()
@@ -727,7 +707,6 @@ async fn auth_first_run_setup_loopback_lan_and_env_managed() {
         .unwrap();
     assert_eq!(setupx.status(), StatusCode::UNAUTHORIZED);
 
-    // Part B: Loopback setup succeeds WITHOUT a setup code and auto-signs in.
     let srv_local = InProcessServer::start_with_doc(json!({
         "version": 2,
         "dashboard_auth": { "enabled": true }
@@ -751,7 +730,6 @@ async fn auth_first_run_setup_loopback_lan_and_env_managed() {
     assert_eq!(sess.status(), StatusCode::OK);
     assert_eq!(read_json(sess).await["username"], USERNAME);
 
-    // Part C: Environment-managed credentials refuse setup & password change cleanly.
     let hash = bcrypt::hash(PASSWORD, 4).unwrap();
     let env_srv = SpawnedPublic::start(
         Some(json!({"version": 2})),
@@ -807,7 +785,6 @@ async fn auth_first_run_setup_loopback_lan_and_env_managed() {
         .unwrap();
     assert_eq!(env_pw.status(), StatusCode::CONFLICT);
     assert_eq!(read_json(env_pw).await["code"], "managed_by_env");
-    // Must not generate a setup code for a configured server.
     assert!(!env_srv.root.join("auth/setup-code").exists());
 }
 
@@ -815,7 +792,6 @@ async fn auth_first_run_setup_loopback_lan_and_env_managed() {
 async fn auth_login_logout_sessions_lifetime_and_restart_persistence() {
     let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
 
-    // Missing/bad bodies & UTF-8 length mismatch username fail cleanly.
     let empty_login = srv
         .req(Method::POST, "/api/auth/login")
         .json(&json!({}))
@@ -845,7 +821,6 @@ async fn auth_login_logout_sessions_lifetime_and_restart_persistence() {
     assert_eq!(utf8_user.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(read_json(utf8_user).await["code"], "invalid_credentials");
 
-    // Remember-me ON sets persistent Expires=; Remember-me OFF sets browser-session cookie.
     let rem_on_resp = srv
         .req(Method::POST, "/api/auth/login")
         .json(&json!({"username": USERNAME, "password": PASSWORD}))
@@ -876,7 +851,6 @@ async fn auth_login_logout_sessions_lifetime_and_restart_persistence() {
     );
     let cookie_b = extract_cookie(&rem_off_resp).unwrap();
 
-    // GET /api/auth/session reports default 7-day lifetime and otherBrowsers=1.
     let sess_a = read_json(
         srv.req(Method::GET, "/api/auth/session")
             .header(header::COOKIE, &cookie_a)
@@ -891,7 +865,6 @@ async fn auth_login_logout_sessions_lifetime_and_restart_persistence() {
     assert_eq!(sess_a["otherBrowsers"], 1);
     assert_eq!(sess_a["managedBy"], "config");
 
-    // Query string on /api/auth/session refused.
     let sess_q = srv
         .req(Method::GET, "/api/auth/session?x=1")
         .header(header::COOKIE, &cookie_a)
@@ -901,7 +874,6 @@ async fn auth_login_logout_sessions_lifetime_and_restart_persistence() {
     assert_eq!(sess_q.status(), StatusCode::BAD_REQUEST);
     assert_eq!(read_json(sess_q).await["code"], "unexpected_query");
 
-    // Session lifetime validation: only [1, 7, 30, 90, 365] accepted; Origin required; loopback alias allowed.
     let bad_days = srv
         .req(Method::PUT, "/api/auth/session-lifetime")
         .header(header::COOKIE, &cookie_a)
@@ -937,7 +909,6 @@ async fn auth_login_logout_sessions_lifetime_and_restart_persistence() {
     assert_eq!(lt["hours"], 720);
     assert_eq!(lt["options"], json!([1, 7, 30, 90, 365]));
 
-    // Pair a device so we verify it survives restart + external credential change.
     let pair = srv
         .req(Method::POST, "/api/auth/devices/pair")
         .json(&json!({
@@ -952,7 +923,6 @@ async fn auth_login_logout_sessions_lifetime_and_restart_persistence() {
     assert_eq!(pair.status(), StatusCode::CREATED);
     let device_token = read_json(pair).await["token"].as_str().unwrap().to_owned();
 
-    // Logout browser A clears cookie and invalidates session A immediately.
     let logout_a = srv
         .req(Method::POST, "/api/auth/logout")
         .header(header::COOKIE, &cookie_a)
@@ -974,10 +944,8 @@ async fn auth_login_logout_sessions_lifetime_and_restart_persistence() {
         StatusCode::UNAUTHORIZED
     );
 
-    // Login browser C so after restart we have 2 live sessions (B and C) and 1 logged-out (A).
     let cookie_c = srv.login(USERNAME, PASSWORD, Some(true)).await;
 
-    // Restart DashboardAuth on the same root -> B & C survive, A stays dead, otherBrowsers=1.
     let (_keep_dir, root) = srv.stop_and_keep_root().await;
     let srv2 = InProcessServer::reopen(root.clone()).await;
     assert_eq!(
@@ -1000,8 +968,6 @@ async fn auth_login_logout_sessions_lifetime_and_restart_persistence() {
     assert_eq!(sess_c["otherBrowsers"], 1);
     assert_eq!(sess_c["sessionLifetimeDays"], 30);
 
-    // External password hash change in config.yaml triggers credential stamp revocation for browsers
-    // while keeping paired tray device tokens valid.
     let mut cfg: Value =
         serde_yaml::from_str(&fs::read_to_string(root.join("config.yaml")).unwrap()).unwrap();
     cfg["dashboard_auth"]["password_hash"] =
@@ -1040,7 +1006,6 @@ async fn auth_password_change_session_revocation_and_rate_limits() {
     let mut browser_a = srv.login(USERNAME, PASSWORD, Some(true)).await;
     let browser_b = srv.login(USERNAME, PASSWORD, Some(true)).await;
 
-    // Pair a tray device to verify password change keeps paired trays working.
     let pair = srv
         .req(Method::POST, "/api/auth/devices/pair")
         .json(&json!({
@@ -1055,7 +1020,6 @@ async fn auth_password_change_session_revocation_and_rate_limits() {
     assert_eq!(pair.status(), StatusCode::CREATED);
     let device_token = read_json(pair).await["token"].as_str().unwrap().to_owned();
 
-    // Guard matrix on POST /api/auth/password:
     assert_eq!(
         srv.req(Method::POST, "/api/auth/password")
             .header(header::ORIGIN, srv.origin())
@@ -1111,8 +1075,6 @@ async fn auth_password_change_session_revocation_and_rate_limits() {
     assert_eq!(same_pw.status(), StatusCode::BAD_REQUEST);
     assert_eq!(read_json(same_pw).await["code"], "same_password");
 
-    // A loopback-born cookie is refused on a plain LAN hop before the route runs (F1), so the
-    // route's own secure gate is pinned with a session minted on that plain hop.
     let lan_browser = {
         let r = srv
             .req(Method::POST, "/api/auth/login")
@@ -1138,7 +1100,6 @@ async fn auth_password_change_session_revocation_and_rate_limits() {
         read_json(lan_plain_pw).await["code"],
         "secure_transport_required"
     );
-    // Drop the plain-LAN session again so the browser counts further down are unchanged.
     assert_eq!(
         srv.req(Method::POST, "/api/auth/logout")
             .header(PEER_HEADER, "192.168.1.50")
@@ -1150,7 +1111,6 @@ async fn auth_password_change_session_revocation_and_rate_limits() {
         StatusCode::OK
     );
 
-    // Password change with signOutOtherBrowsers=false keeps browser B alive & preserves config blocks.
     let new_pw_1 = "rotated-password-round-1";
     let change_keep = srv
         .req(Method::POST, "/api/auth/password")
@@ -1184,7 +1144,6 @@ async fn auth_password_change_session_revocation_and_rate_limits() {
             .status(),
         StatusCode::OK
     );
-    // Replaced password no longer works for login or device pairing.
     assert_eq!(
         srv.req(Method::POST, "/api/auth/login")
             .json(&json!({"username": USERNAME, "password": PASSWORD}))
@@ -1208,12 +1167,10 @@ async fn auth_password_change_session_revocation_and_rate_limits() {
             .status(),
         StatusCode::UNAUTHORIZED
     );
-    // Preserved dashboard_network and retired cliproxy section in config.yaml.
     let raw_yaml = fs::read_to_string(srv.root.join("config.yaml")).unwrap();
     assert!(raw_yaml.contains("10.0.0.0/8"));
     assert!(raw_yaml.contains("preserved-verbatim"));
 
-    // Password change with default signOutOtherBrowsers=true signs out browser B, keeps tray.
     let new_pw_2 = "rotated-password-round-2";
     let change_revoke = srv
         .req(Method::POST, "/api/auth/password")
@@ -1247,7 +1204,6 @@ async fn auth_password_change_session_revocation_and_rate_limits() {
         StatusCode::OK
     );
 
-    // 5 wrong current passwords -> 401 counting triesLeft, 6th -> 429 with Retry-After.
     for expected_left in (0..=4).rev() {
         let wrong = srv
             .req(Method::POST, "/api/auth/password")
@@ -1273,7 +1229,6 @@ async fn auth_password_change_session_revocation_and_rate_limits() {
     assert_eq!(limited_pw.status(), StatusCode::TOO_MANY_REQUESTS);
     assert!(limited_pw.headers().get(header::RETRY_AFTER).is_some());
 
-    // Revoke-others rate limit: 10 allowed per 15 min, 11th -> 429.
     for _ in 0..10 {
         let rev = srv
             .req(Method::POST, "/api/auth/sessions/revoke-others")
@@ -1298,7 +1253,6 @@ async fn auth_password_change_session_revocation_and_rate_limits() {
         .unwrap();
     assert_eq!(rev_limited.status(), StatusCode::TOO_MANY_REQUESTS);
 
-    // Login rate limit: 5 wrong logins from one peer -> 6th returns 429 and blocks pair too.
     let peer_ip = "192.168.1.77";
     for expected_left in (0..=4).rev() {
         let fail = srv
@@ -1346,7 +1300,6 @@ async fn auth_device_pairing_scope_rotation_revocation_and_hardening() {
     let browser = srv.login(USERNAME, PASSWORD, Some(true)).await;
     let other_browser = srv.login(USERNAME, PASSWORD, Some(true)).await;
 
-    // Pair accepts native client without Origin, rejects foreign Origin and invalid platform.
     let bad_origin = srv
         .req(Method::POST, "/api/auth/devices/pair")
         .header(header::ORIGIN, "http://foreign.example")
@@ -1393,7 +1346,6 @@ async fn auth_device_pairing_scope_rotation_revocation_and_hardening() {
     let token1 = p1["token"].as_str().unwrap().to_owned();
     assert!(token1.starts_with("aacd_") && token1.len() == 48);
 
-    // devices.json is 0600 and stores only the SHA-256 hash, never the raw token.
     let devices_file = srv.root.join("auth/devices.json");
     assert_eq!(
         fs::metadata(&devices_file).unwrap().permissions().mode() & 0o777,
@@ -1406,7 +1358,6 @@ async fn auth_device_pairing_scope_rotation_revocation_and_hardening() {
     );
     assert!(disk.contains(&sha256_hex(&token1)));
 
-    // Re-pairing with the same installId revokes token1 immediately.
     let pair2 = srv
         .req(Method::POST, "/api/auth/devices/pair")
         .json(&json!({
@@ -1433,7 +1384,6 @@ async fn auth_device_pairing_scope_rotation_revocation_and_hardening() {
     assert_eq!(old_try.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(read_json(old_try).await["code"], "device_revoked");
 
-    // Device token allowlist: allowed tray routes succeed, browser-only routes return 403 device_scope.
     for allowed in [
         "/api/accounts/dashboard",
         "/api/claude/desktop-profiles",
@@ -1474,7 +1424,6 @@ async fn auth_device_pairing_scope_rotation_revocation_and_hardening() {
         assert_eq!(read_json(resp).await["code"], "device_scope");
     }
 
-    // Browser cannot call GET/DELETE /api/auth/devices/me.
     let browser_me = srv
         .req(Method::GET, "/api/auth/devices/me")
         .header(header::COOKIE, &browser)
@@ -1484,7 +1433,6 @@ async fn auth_device_pairing_scope_rotation_revocation_and_hardening() {
     assert_eq!(browser_me.status(), StatusCode::FORBIDDEN);
     assert_eq!(read_json(browser_me).await["code"], "device_required");
 
-    // Token leakage guards: query string (raw or percent-encoded) and JSON body (nested/key) -> 400 token_in_query.
     for bad_query in [
         format!("/api/auth/check?credential={token2}"),
         format!("/api/auth/check?credential=%61{}", &token2[1..]),
@@ -1507,7 +1455,6 @@ async fn auth_device_pairing_scope_rotation_revocation_and_hardening() {
         assert_eq!(read_json(r).await["code"], "token_in_query");
     }
 
-    // Malformed Authorization header fails 401 invalid_token and NEVER falls back to valid browser cookie.
     let no_fallback = srv
         .req(Method::GET, "/api/auth/session")
         .header(header::COOKIE, &browser)
@@ -1518,7 +1465,6 @@ async fn auth_device_pairing_scope_rotation_revocation_and_hardening() {
     assert_eq!(no_fallback.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(read_json(no_fallback).await["code"], "invalid_token");
 
-    // Rotation: old token stays valid until new token is used once, then old token is rejected.
     let rot = srv
         .req(Method::POST, "/api/auth/devices/me/rotate")
         .header(header::AUTHORIZATION, format!("Bearer {token2}"))
@@ -1555,7 +1501,6 @@ async fn auth_device_pairing_scope_rotation_revocation_and_hardening() {
     assert_eq!(old_after_use.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(read_json(old_after_use).await["code"], "invalid_token");
 
-    // GET /api/auth/devices omits hashes; DELETE /api/auth/devices/:id requires Origin and revokes immediately.
     let list = read_json(
         srv.req(Method::GET, "/api/auth/devices")
             .header(header::COOKIE, &browser)
@@ -1597,7 +1542,6 @@ async fn auth_device_pairing_scope_rotation_revocation_and_hardening() {
         StatusCode::UNAUTHORIZED
     );
 
-    // Cap at 20 active devices -> 21st returns 409 too_many_devices WITHOUT spending login budget.
     let mut cap_tokens = Vec::new();
     for i in 0..20 {
         let r = srv
@@ -1630,7 +1574,6 @@ async fn auth_device_pairing_scope_rotation_revocation_and_hardening() {
         assert_eq!(read_json(over).await["code"], "too_many_devices");
     }
 
-    // DELETE /api/auth/devices/me disconnects one tray itself.
     assert_eq!(
         srv.req(Method::DELETE, "/api/auth/devices/me")
             .header(header::AUTHORIZATION, format!("Bearer {}", cap_tokens[0]))
@@ -1650,7 +1593,6 @@ async fn auth_device_pairing_scope_rotation_revocation_and_hardening() {
         StatusCode::UNAUTHORIZED
     );
 
-    // Refuses devices.json with unsafe group/other permissions (0644 -> 503).
     fs::set_permissions(&devices_file, fs::Permissions::from_mode(0o644)).unwrap();
     let unsafe_store = srv
         .req(Method::GET, "/api/auth/devices/me")
@@ -1665,7 +1607,6 @@ async fn auth_device_pairing_scope_rotation_revocation_and_hardening() {
     );
     fs::set_permissions(&devices_file, fs::Permissions::from_mode(0o600)).unwrap();
 
-    // revoke-all with signOutOtherBrowsers=false revokes all remaining devices and keeps other browser.
     let revoke_all = srv
         .req(Method::POST, "/api/auth/devices/revoke-all")
         .header(header::COOKIE, &browser)
@@ -1691,7 +1632,6 @@ async fn auth_device_pairing_scope_rotation_revocation_and_hardening() {
 
 #[tokio::test]
 async fn auth_origin_trusted_networks_and_lan_https_proxy() {
-    // Pick an RFC1918 proxy address guaranteed not to collide with this machine's local interfaces.
     let proxy_ip = "172.31.250.251";
     let srv = InProcessServer::start_with_doc(configured_auth_doc(Some(json!({
         "dashboard_network": {
@@ -1716,7 +1656,6 @@ async fn auth_origin_trusted_networks_and_lan_https_proxy() {
 
     let browser_local = srv.login(USERNAME, PASSWORD, Some(true)).await;
 
-    // 1. Origin rules: same host+port & loopback aliases allowed; mismatched port / 127-DNS / null rejected.
     let port = srv.addr.port();
     for (origin, expected) in [
         (format!("http://127.0.0.1:{port}"), StatusCode::OK),
@@ -1745,7 +1684,6 @@ async fn auth_origin_trusted_networks_and_lan_https_proxy() {
         assert_eq!(r.status(), expected, "origin={origin}");
     }
 
-    // 2. Trusted network off by default: LAN peer refused BEFORE password check; turning ON from LAN refused.
     let lan_pair_off = srv
         .req(Method::POST, "/api/auth/devices/pair")
         .header(PEER_HEADER, "192.168.1.50")
@@ -1790,7 +1728,6 @@ async fn auth_origin_trusted_networks_and_lan_https_proxy() {
         "loopback_required"
     );
 
-    // Turn local network trust ON from direct loopback. Invalid ranges (127.0.0.0/8, /7) were filtered out.
     let turn_on_local = srv
         .req(Method::PUT, "/api/auth/network")
         .header(header::COOKIE, &browser_local)
@@ -1813,8 +1750,6 @@ async fn auth_origin_trusted_networks_and_lan_https_proxy() {
     assert!(!ranges.contains(&"127.0.0.0/8"));
     assert!(!ranges.contains(&"1.0.0.0/7"));
 
-    // With trust ON: private LAN, IPv4-mapped IPv6 LAN, and listed CGNAT are secure; public & link-local are NOT;
-    // forwarded headers from a non-proxy LAN peer STRIP local-network trust.
     for (peer, expected_secure) in [
         ("192.168.1.50", true),
         ("::ffff:192.168.1.50", true),
@@ -1848,7 +1783,6 @@ async fn auth_origin_trusted_networks_and_lan_https_proxy() {
         "forwarded headers from non-proxy LAN peer must strip trust"
     );
 
-    // Pair a tray over plain trusted LAN -> works on LAN, REFUSED through LAN HTTPS proxy (plain_http_token).
     let lan_pair = srv
         .req(Method::POST, "/api/auth/devices/pair")
         .header(PEER_HEADER, "192.168.1.50")
@@ -1867,8 +1801,6 @@ async fn auth_origin_trusted_networks_and_lan_https_proxy() {
         .unwrap()
         .to_owned();
 
-    // 3. LAN HTTPS Proxy tests:
-    // Anonymous /api/auth/setup through proxy hides owner settings; reports proxied + real rightmost client IP.
     let proxy_setup_anon = read_json(
         srv.req(Method::GET, "/api/auth/setup")
             .header(PEER_HEADER, proxy_ip)
@@ -1887,7 +1819,6 @@ async fn auth_origin_trusted_networks_and_lan_https_proxy() {
     assert!(proxy_setup_anon.get("managedBy").is_none());
     assert!(proxy_setup_anon.get("trustedLocalNetwork").is_none());
 
-    // Without X-Forwarded-Proto: https or valid client IP, proxy connection is NOT secure.
     let proxy_no_proto = read_json(
         srv.req(Method::GET, "/api/auth/check")
             .header(PEER_HEADER, proxy_ip)
@@ -1899,7 +1830,6 @@ async fn auth_origin_trusted_networks_and_lan_https_proxy() {
     .await;
     assert_eq!(proxy_no_proto["secureTransport"], false);
 
-    // Session signed in over plain LAN is refused through LAN HTTPS proxy, still works on LAN.
     let lan_sess_via_proxy = srv
         .req(Method::GET, "/api/auth/session")
         .header(PEER_HEADER, proxy_ip)
@@ -1921,7 +1851,6 @@ async fn auth_origin_trusted_networks_and_lan_https_proxy() {
         StatusCode::OK
     );
 
-    // Tray token paired over plain LAN is refused through LAN HTTPS proxy with 403 plain_http_token.
     let lan_tray_via_proxy = srv
         .req(Method::GET, "/api/auth/devices/me")
         .header(PEER_HEADER, proxy_ip)
@@ -1937,7 +1866,6 @@ async fn auth_origin_trusted_networks_and_lan_https_proxy() {
         "plain_http_token"
     );
 
-    // Login through LAN HTTPS proxy sets Secure cookie and works through proxy (and canTurnOn=false).
     let proxy_login = srv
         .req(Method::POST, "/api/auth/login")
         .header(PEER_HEADER, proxy_ip)
@@ -1951,7 +1879,6 @@ async fn auth_origin_trusted_networks_and_lan_https_proxy() {
     assert!(full_set_cookie(&proxy_login).unwrap().contains("; Secure;"));
     let proxy_cookie = extract_cookie(&proxy_login).unwrap();
 
-    // Tray paired through proxy works through proxy, then downgraded over plain LAN fails through proxy!
     let proxy_pair = srv
         .req(Method::POST, "/api/auth/devices/pair")
         .header(PEER_HEADER, proxy_ip)
@@ -1983,7 +1910,6 @@ async fn auth_origin_trusted_networks_and_lan_https_proxy() {
             .status(),
         StatusCode::OK
     );
-    // Use once over plain trusted LAN -> taints credential transport to plain.
     assert_eq!(
         srv.req(Method::GET, "/api/auth/devices/me")
             .header(PEER_HEADER, "192.168.1.50")
@@ -2006,7 +1932,6 @@ async fn auth_origin_trusted_networks_and_lan_https_proxy() {
     assert_eq!(tainted.status(), StatusCode::FORBIDDEN);
     assert_eq!(read_json(tainted).await["code"], "plain_http_token");
 
-    // Proxy rate-limit bucket isolation: locking out forwarded client 198.51.100.1 does NOT block .2 or loopback.
     for _ in 0..5 {
         let fail = srv
             .req(Method::POST, "/api/auth/login")
@@ -2041,7 +1966,6 @@ async fn auth_origin_trusted_networks_and_lan_https_proxy() {
         .unwrap();
     assert_eq!(ok_c2.status(), StatusCode::OK);
 
-    // Turning network trust OFF works from a LAN browser session, and proxy cannot turn it ON.
     let off_from_lan = srv
         .req(Method::PUT, "/api/auth/network")
         .header(PEER_HEADER, "192.168.1.50")
@@ -2068,7 +1992,6 @@ async fn auth_origin_trusted_networks_and_lan_https_proxy() {
     assert_eq!(on_from_proxy.status(), StatusCode::FORBIDDEN);
     assert_eq!(read_json(on_from_proxy).await["code"], "loopback_required");
 
-    // 4. Non-canonical API casing cannot bypass auth wall and leaks no data even with a session.
     assert_eq!(
         srv.req(Method::GET, "/API/accounts/settings")
             .send()
@@ -2129,7 +2052,6 @@ async fn auth_loopback_session_cookie_is_not_portable_to_a_plain_lan_peer() {
     let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
     let local = srv.login(USERNAME, PASSWORD, None).await;
 
-    // The audit's replay: the same cookie from another host on the network, same Host header.
     let replay = srv
         .req(Method::GET, "/api/auth/session")
         .header(PEER_HEADER, "192.168.1.50")
@@ -2144,7 +2066,6 @@ async fn auth_loopback_session_cookie_is_not_portable_to_a_plain_lan_peer() {
         "a loopback-born session is refused from a plain LAN peer"
     );
 
-    // Local use is unchanged.
     assert_eq!(
         srv.req(Method::GET, "/api/auth/session")
             .header(header::COOKIE, &local)
@@ -2155,7 +2076,6 @@ async fn auth_loopback_session_cookie_is_not_portable_to_a_plain_lan_peer() {
         StatusCode::OK
     );
 
-    // A session minted from the plain LAN still works on that plain LAN hop.
     let lan_login = srv
         .req(Method::POST, "/api/auth/login")
         .header(PEER_HEADER, "192.168.1.50")
@@ -2176,8 +2096,6 @@ async fn auth_loopback_session_cookie_is_not_portable_to_a_plain_lan_peer() {
         StatusCode::OK
     );
 
-    // The refresh of a loopback-born session over TLS carries `Secure`; the plain sign-in
-    // response does not, so the plain listener still works.
     assert!(
         !full_set_cookie(&lan_login).unwrap().contains("; Secure"),
         "a plain hop never marks the cookie Secure"
@@ -2238,7 +2156,6 @@ async fn auth_native_tls_listener_and_audit_log_redaction() {
         .unwrap();
     assert!(gen_cert.success(), "openssl self-signed cert generation");
 
-    // Part 1: 0644 private key keeps TLS listener OFF while plain HTTP still serves.
     fs::set_permissions(&key_path, fs::Permissions::from_mode(0o644)).unwrap();
     let free_port = StdTcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .unwrap()
@@ -2274,8 +2191,6 @@ async fn auth_native_tls_listener_and_audit_log_redaction() {
     assert_eq!(plain_ok.status(), StatusCode::OK);
     drop(srv_bad_perm);
 
-    // Part 2: 0600 key starts native TLS listener; HTTPS setup consumes code, sets Secure cookie,
-    // and never leaks setup code, password, or session cookie to stderr audit logs.
     let dir2 = tempfile::tempdir().unwrap();
     let root2 = fs::canonicalize(dir2.path()).unwrap();
     fs::set_permissions(&root2, fs::Permissions::from_mode(0o700)).unwrap();
@@ -2339,7 +2254,6 @@ async fn auth_native_tls_listener_and_audit_log_redaction() {
         .build()
         .unwrap();
 
-    // Plain HTTP with foreign Host reports secureTransport=false.
     let plain_check = read_json(
         client
             .get(format!("{}/api/auth/check", srv_tls.base))
@@ -2351,7 +2265,6 @@ async fn auth_native_tls_listener_and_audit_log_redaction() {
     .await;
     assert_eq!(plain_check["secureTransport"], false);
 
-    // HTTPS setup succeeds with setupCode, sets Secure cookie, deletes setup-code file.
     let https_setup = client
         .post(format!("https://{tls_addr}/api/auth/setup"))
         .header(header::HOST, "dashboard.example.test")
@@ -2377,7 +2290,6 @@ async fn auth_native_tls_listener_and_audit_log_redaction() {
         "setup-code must be removed after setup"
     );
 
-    // Allow stderr reader to flush and verify zero credential leakage.
     tokio::time::sleep(Duration::from_millis(50)).await;
     let logs = srv_tls.stderr.lock().unwrap().clone();
     let cookie_pair = set_cookie.split(';').next().unwrap();

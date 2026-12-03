@@ -671,7 +671,6 @@ fn row_words(cx: &Ctx, row: &Value, now: i64) -> R<String> {
     if is_str(last, "renewed") {
         match valid_date(get(Some(row), "lastRenewAt"))? {
             Some(at) => parts.push(format!("renewed {}", cx.fmt.day(at)?)),
-            // A renewed row with no readable time is said its own way, as the JS `else if` does.
             None => parts.push("last try: renewed".into()),
         }
     } else if truthy(last) {
@@ -988,7 +987,6 @@ mod tests {
             facts(acc(&empty)),
             vec![("Models".to_string(), "None".to_string())]
         );
-        // No plan, another provider, or a plan without a model list: no row.
         assert!(facts(acc(&json!({"provider": "antigravity"}))).is_empty());
         assert!(
             facts(acc(
@@ -1002,13 +1000,11 @@ mod tests {
             ))
             .is_empty()
         );
-        // Two Claude versions sort and join with "/".
         let two = json!({"provider": "antigravity", "antigravityPlan": {"models": ["Claude Opus 5.5", "Claude Sonnet 5.4"]}});
         assert_eq!(
             facts(acc(&two)),
             vec![("Models".to_string(), "Claude 5.4/5.5".to_string())]
         );
-        // A model the groups do not name keeps its own words, in order.
         let extra = json!({"provider": "antigravity", "antigravityPlan": {"models": ["Gemini 4 Neon", "Llama 7"]}});
         assert_eq!(
             facts(acc(&extra)),
@@ -1034,10 +1030,8 @@ mod tests {
         for line in note.split('\n') {
             assert!(line.encode_utf16().count() <= 40, "{line:?}");
         }
-        // The paragraphs are lines of one note: no blank lines unless a paragraph is empty.
         assert!(note.starts_with("Refreshes every 5 hours"));
         assert!(!note.contains("\n\n"));
-        // The four sharing classes get the family line; another class does not; no plan keeps the note empty.
         let pro = json!({"provider": "antigravity", "antigravityPlan": {"class": "pro", "models": ["Gemini 4 Neon"]}});
         assert!(antigravity_plan_note(acc(&pro)).contains("Family members"));
         let free = json!({"provider": "antigravity", "antigravityPlan": {"class": "free", "models": ["Gemini 4 Neon"]}});
@@ -1046,7 +1040,6 @@ mod tests {
             antigravity_plan_note(acc(&json!({"provider": "antigravity"}))),
             ""
         );
-        // A line reaching 40 keeps its last word; the next word moves to its own line.
         let exact = json!({"provider": "antigravity", "antigravityPlan": {"summary": "1234567890123456789012345678901234 56789"}});
         let note = antigravity_plan_note(acc(&exact));
         let lines: Vec<&str> = note.split('\n').collect();
@@ -1074,7 +1067,6 @@ mod tests {
             notice[0].value,
             "T3 (Antigravity CLI) quota could not be read this time; its pools show Unavailable. The other readings are live."
         );
-        // Both services failing is two notices; the app's keyword is its own.
         let both = json!({
             "provider": "antigravity",
             "windows": [{"key": "cli-x", "status": "unavailable"}, {"key": "gemini-x", "status": "unavailable"}]
@@ -1230,7 +1222,6 @@ mod tests {
             vec![("5-hour quota", "ready", 2), ("5-hour quota", "used", 1)]
         );
         assert!(rows.iter().all(|r| r.key.starts_with("zai:a|reset-packs-")));
-        // The pack keys are windows; a plain usage window is not.
         assert!(is_reset_window(acc(&zai), &wins(&zai)[0]));
         assert!(!is_reset_window(
             acc(&json!({"id":"z","provider":"zai"})),
@@ -1267,7 +1258,6 @@ mod tests {
         );
         assert!(g.rows[1].mono);
 
-        // Fetched shows only when it differs from Sampled by more than 90 s.
         let later = json!({"provider": "claude", "status": "cached", "sampledAt": "2026-11-11T14:46:00Z",
             "fetchedAt": "2026-11-11T14:47:00Z", "source": "Verified quota", "host": "windows", "message": ""});
         let later = reading_group(&ctx(), acc(&later), "").expect("group");
@@ -1278,7 +1268,6 @@ mod tests {
         let apart = reading_group(&ctx(), acc(&apart), "").expect("group");
         let labels: Vec<&str> = apart.rows.iter().map(|r| r.label.as_str()).collect();
         assert_eq!(labels, vec!["Read from", "Fetched"]);
-        // A reading with no message says the word for its status; no sample is said, not invented.
         let bare =
             reading_group(&ctx(), acc(&json!({"status": "ok", "host": "mac"})), "").expect("group");
         assert_eq!(bare.rest, "Read from the provider at the last refresh.");
@@ -1353,10 +1342,8 @@ mod tests {
             "ends Nov 21, 2:47 PM · renewed Nov 10 · renews from Nov 17"
         );
         assert_eq!(facts[3].value, "ends Dec 1, 2:47 PM · renews from Nov 27");
-        // Mac first is signInsFor's order, not the DTO's.
         assert_eq!(facts[2].label, "Sign-in · Mac gmail");
 
-        // A missing end is said, never invented.
         let missing = data(renewal(
             json!([{ "host": "mac", "profile": "gmail", "email": "a@example.com",
             "state": "ok", "signInEndsAt": null }]),
@@ -1365,7 +1352,6 @@ mod tests {
         let facts = claude_sign_in_facts(&ctx(), &missing, Some("a@example.com")).expect("facts");
         assert_eq!(facts.last().expect("row").value, "end not reported");
 
-        // No runner, no new words.
         assert!(
             claude_sign_in_facts(&ctx(), &json!({}), Some("a@example.com"))
                 .expect("facts")
@@ -1393,7 +1379,6 @@ mod tests {
         assert_eq!(facts[0].value, "A CAPTCHA in its Chrome window");
         let note = claude_sign_in_note(&d, Some("a@example.com")).expect("note");
         assert_eq!(note, "Solve the CAPTCHA.");
-        // An unknown reason falls back to its own words.
         let unknown = data(renewal(
             json!([sign_in("mac", "party", "2026-11-21T14:47:00Z", json!({}))]),
             json!({"needsYou": [{"email": "a@example.com", "reason": "some_new_reason"}]}),
@@ -1410,7 +1395,6 @@ mod tests {
             facts[0].value,
             "Stopped: the runner on Mac last reported Nov 11, 2:46 PM"
         );
-        // A stale runner with no readable report says "long ago", never a made-up time.
         let unreadable = data(renewal(
             json!([sign_in("mac", "party", "2026-11-21T14:47:00Z", json!({}))]),
             json!({"stale": true, "generatedAt": null}),
@@ -1542,7 +1526,6 @@ mod tests {
         );
         assert_eq!(g.rows[2].renews, "Not automatic");
         assert_eq!(g.rows[2].profile, "default");
-        // Two needing a look says "need".
         let two = data(renewal(
             json!([
                 sign_in(
@@ -1565,7 +1548,6 @@ mod tests {
             .expect("group")
             .expect("some");
         assert_eq!(g.lead, "2 of 3 need a look.");
-        // No runner, no group.
         assert!(
             claude_sign_in_group(&ctx(), &json!({}), Some("a@example.com"))
                 .expect("group")

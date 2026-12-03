@@ -113,7 +113,6 @@ pub(crate) fn prepare(source: &str, data: &RawValue, facts: &RawValue) -> Result
     let allowed = members(source);
     let mut at = 0;
     for key in object.keys() {
-        // In TS's order, each at most once (a JSON object may repeat a key; serde keeps the last).
         let found = allowed[at..]
             .iter()
             .position(|m| *m == key.as_str())
@@ -135,8 +134,6 @@ pub(crate) fn prepare(source: &str, data: &RawValue, facts: &RawValue) -> Result
         None
     };
     if source == COLLECTED {
-        // Move the members out of the parsed tree into the typed share; the tree
-        // itself is dropped, so the generation holds one copy, not two.
         let Value::Object(mut object) = value else {
             return Err(Decline::Shape);
         };
@@ -439,8 +436,6 @@ fn compose_generations(
     day: String,
 ) -> Result<Composed, Decline> {
     let key_ids = cache_ids(held, stamps);
-    // Named generations only: `current` already refused an id the service does not hold. The date
-    // is checked before a hit so a clock `toISOString` cannot write still declines.
     let date = Date::of_now(now_ms, clock.clone(), day.clone()).ok_or(Decline::Date)?;
     if let Some(hit) = crate::status_cache::hit(&key_ids, &clock, &day, now_ms)
         && let Some(bytes) = hit.body.render_raw(date.iso_text())
@@ -474,7 +469,6 @@ fn compose_generations(
             owned_reports = Some(native.as_ref());
         }
         if let Some(view) = &part.collected {
-            // The typed share, in the envelope's member order (`members(COLLECTED)`).
             if let Some(reg) = &view.registry {
                 registry_source = Some(reg);
                 if let RegistrySource::Wire(value) = reg {
@@ -816,8 +810,6 @@ impl StatusCompose {
                                 .await
                                 .unwrap_or(Err(Decline::Internal)),
                         };
-                        // Remove before waking waiters so a waiter that needs a fresh compose
-                        // for a different millisecond cannot re-join this completed flight.
                         drop(guard);
                         let _ = tx.send(Some(outcome));
                     });
@@ -848,9 +840,6 @@ impl StatusCompose {
             {
                 return Ok(view);
             }
-            // One-sided: a follower may reuse the leader's bytes only when its own clock is at
-            // or after the leader's instant, so `generatedAt` is never in the follower's future
-            // (review L3).
             if share_concurrent_window
                 && now_ms >= composed.composed_now
                 && now_ms - composed.composed_now <= 1_000
@@ -871,7 +860,6 @@ impl StatusCompose {
                 }
             }
         }
-        // Final fallback if a second-boundary race required a fresh compose directly.
         let iso = date.iso_text().to_owned();
         let work = move || compose_generations(&held, stamps, now_ms, clock, day);
         let composed = match limits {
@@ -906,7 +894,6 @@ mod tests {
             .is_ok()
         );
         for (source, data, facts, reason) in [
-            // Another member, a member out of order, a repeated member, not an object.
             (REPORTS, r#"{"reports":{},"x":1}"#, "{}", Decline::Shape),
             (
                 QUOTA,
@@ -921,7 +908,6 @@ mod tests {
                 Decline::Shape,
             ),
             (REPORTS, "[1]", "{}", Decline::Shape),
-            // An exact Object.prototype name as a key or a string anywhere declines.
             (
                 REPORTS,
                 r#"{"reports":{"constructor":1}}"#,
@@ -940,12 +926,10 @@ mod tests {
                 "{}",
                 Decline::Shape,
             ),
-            // Text Node would not write (an escape it does not use, a number it spells otherwise).
             (REPORTS, r#"{"reports":"a\/b"}"#, "{}", Decline::Shape),
             (REPORTS, r#"{"reports":1.0}"#, "{}", Decline::Shape),
             (REPORTS, r#"{"reports":1E21}"#, "{}", Decline::Shape),
             (REPORTS, r#"{ "reports":1}"#, "{}", Decline::Shape),
-            // Data sources carry no facts; the facts source carries exactly the envelope's three maps.
             (REPORTS, r#"{"reports":{}}"#, "null", Decline::Shape),
             (FACTS, r#"{"timeZone":"UTC"}"#, "{}", Decline::Shape),
             (
@@ -980,11 +964,9 @@ mod tests {
         let card = r#"{"reports":{"threads":[],"tasks":[],"cards":[{"id":"vm.lead--E5-1","state":"withdrawn","title":"Entailment proof","blocks":"recipe_tuple / original_scope constructor refusals reach it first","notes":["C8-B1 constructor, cuts","a toString() call","valueOf.x and hasOwnProperty-check"]}],"problems":[]}}"#;
         assert!(prepare(REPORTS, &raw(card), &raw("{}")).is_ok());
         assert!(fed_part(&serde_json::from_str(card).expect("json")).is_some());
-        // The one exact-name rule the composer keeps everywhere agrees: prose is not a name.
         assert!(!aac_status::read_context::proto_named(
             &serde_json::from_str(card).expect("json")
         ));
-        // Round trip and member checks still apply to such prose.
         let spaced = card.replacen("{\"reports\"", "{ \"reports\"", 1);
         assert_eq!(
             prepare(REPORTS, &raw(&spaced), &raw("{}")).err(),
@@ -995,7 +977,6 @@ mod tests {
             prepare(REPORTS, &raw(&extra), &raw("{}")).err(),
             Some(Decline::Shape)
         );
-        // Every exact name still declines, as a key or as a string.
         for name in aac_status::read_context::PROTO_NAMES {
             let as_key = format!(r#"{{"reports":{{"{name}":1}}}}"#);
             let as_text = format!(r#"{{"reports":["{name}"]}}"#);
@@ -1015,7 +996,6 @@ mod tests {
     #[test]
     fn the_etag_is_reused_only_for_the_same_identity() {
         let a = etag("k".into(), b"{\"a\":1}");
-        // Node: createHash('sha256').update('{"a":1}').digest('hex')
         assert_eq!(
             a,
             "W/\"015abd7f5cc57a2dd94b7590f04ad8084273905ee33ec5cebeae62276a97f862\""
@@ -1023,8 +1003,6 @@ mod tests {
         assert_eq!(etag("k".into(), b"{\"a\":1}"), a);
         assert_ne!(etag("k".into(), b"{\"a\":2}"), a);
         assert_eq!(etag("other".into(), b"{\"a\":1}"), a);
-        // One changed identity byte is a different tag. The cache stores that tag with the bytes
-        // it was hashed from and will not serve it for another generation.
         let mut flipped = b"{\"a\":1}".to_vec();
         flipped[5] ^= 1;
         assert_ne!(etag("k".into(), &flipped), a);

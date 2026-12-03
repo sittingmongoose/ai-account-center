@@ -1,21 +1,3 @@
-/**
- * L1 measurement: a large synthetic AAC home, deterministic and fixture-only (no real account,
- * credential or path). The M3 design measures every route group on it under Node:
- *   - 50 Claude desktop profiles, 30 hidden accounts, preferences and the refresh setting (the
- *     private files the profile and account reads answer from);
- *   - 200 agent reports (thread, tasks and card documents of 50 writers) and 5,000 finished runs
- *     (run@1), in the share layout `<share>/v1/writers/<writer>/...` the Status and Scoreboard
- *     readers scan;
- *   - 30 accounts x 12 windows x 90 days of Analytics observations, as the store's `record`
- *     inputs (one JSON line per observation; R3/R5 ingest them), every 6 hours by default;
- *   - R1: the same 30 accounts x 12 windows as dashboard rows (`dashboard-accounts.json`), which the
- *     measurement server feeds to the real dashboard service for Home.
- *
- *   node tests/spec/large-home.mjs <dir> [--profiles 50] [--reports 200] [--runs 5000]
- *        [--accounts 30] [--windows 12] [--days 90] [--cadence-hours 6]
- * Writes <dir>/.ccs, <dir>/share, <dir>/analytics/observations.jsonl and <dir>/dashboard-accounts.json, and
- * prints a summary.
- */
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -42,7 +24,6 @@ const NOW = Date.parse('2026-11-06T16:30:00.000Z');
 const HOUR = 3_600_000;
 const iso = (ms) => new Date(ms).toISOString();
 
-// A small seeded generator, so the same arguments always write the same home.
 let seed = 0x5eed1234;
 const random = () => {
   seed = (seed * 1664525 + 1013904223) >>> 0;
@@ -62,7 +43,6 @@ const ccs = path.join(root, '.ccs');
 const share = path.join(root, 'share');
 fs.mkdirSync(ccs, { recursive: true, mode: 0o700 });
 
-// Private files of the profile and account reads.
 write(path.join(ccs, 'claude-desktop-profiles.json'), {
   version: 1,
   profiles: Array.from({ length: N.profiles }, (_, i) => ({
@@ -100,7 +80,6 @@ write(path.join(ccs, 'dashboard-preferences.json'), {
 });
 write(path.join(ccs, 'account-refresh-settings.json'), { refreshIntervalSeconds: 60 });
 
-// Agent reports: per writer a thread document, a task board, and cards.
 const writers = Array.from({ length: Math.max(1, Math.ceil(N.reports / 4)) }, (_, i) =>
   `${pick(['vm', 'mac', 'nas1'])}.agent-${i}`
 );
@@ -182,7 +161,6 @@ for (const [w, writer] of writers.entries()) {
   }
 }
 
-// Finished runs, spread over the last 30 days.
 const models = [
   ['anthropic', 'claude-opus-5-5', 'claude-code'],
   ['anthropic', 'claude-sonnet-5-5', 'claude-code'],
@@ -215,7 +193,6 @@ for (let i = 0; i < N.runs; i++) {
   );
 }
 
-// Analytics observations: the store's `record` inputs.
 const lines = [];
 const start = NOW - N.days * 24 * HOUR;
 const windows = Array.from({ length: N.windows }, (_, k) => ({
@@ -253,9 +230,6 @@ for (let t = start; t <= NOW; t += N.cadenceHours * HOUR)
   }
 write(path.join(root, 'analytics', 'observations.jsonl'), lines.join('\n') + '\n');
 
-// R1: the dashboard's account rows (30 accounts x 12 windows by default), as the additional-accounts collector
-// publishes them (provider ids from the table's additional providers). The measurement server feeds them to the
-// real AccountDashboardService through that collector's snapshot, so Home's measurements run on this size.
 const DASHBOARD_PROVIDERS = ['muse', 'cursor', 'kimi-code', 'qwen', 'zai', 'opencode-go'];
 const dashboardAccounts = Array.from({ length: N.accounts }, (_, i) => {
   const provider = DASHBOARD_PROVIDERS[i % DASHBOARD_PROVIDERS.length];
@@ -278,7 +252,6 @@ const dashboardAccounts = Array.from({ length: N.accounts }, (_, i) => {
       kind: 'rate_limit',
       usedPercent: Math.round(random() * 10000) / 100,
       windowMinutes: [300, 10080, 43200][k % 3],
-      // Some resets have passed since the reading (markPassedResets marks them per response).
       resetAt: iso(sampled + (k - 2) * HOUR),
     })),
   };

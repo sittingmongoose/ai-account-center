@@ -824,9 +824,6 @@ impl NativeOwners {
         headers: axum::http::HeaderMap,
         head: bool,
     ) -> Reply {
-        // Open mode has no sessions: its reads are open to the network, exactly as the composed
-        // front door forwards them (owner's F4 = B). With auth on, an unsigned browser keeps the
-        // front door's 401. This route is GET/HEAD only (`dashboard_route`).
         if access.auth_enabled && matches!(access.principal, DashboardPrincipal::Anonymous) {
             return no_store(super::plain(401, "Authentication required"));
         }
@@ -849,8 +846,6 @@ impl NativeOwners {
                 .unwrap_or_else(|_| unavailable())
         };
         let reply = read(cache.clone(), uri.clone(), headers.clone()).await;
-        // A reader that arrives before the first generation asks for one and waits, so the
-        // Accounts page never answers "unavailable" during a cold start (TS collects on demand).
         if reply.status() != 503 {
             return reply;
         }
@@ -1028,8 +1023,6 @@ impl Usage {
             .flatten()
             .cloned()
             .collect();
-        // Central Logins step 3: a profile the switch left on a delivered static token is healthy,
-        // and the row says which token, its end and that nothing renews it.
         let stat = crate::signins::Static::read(&self.root);
         let rows = crate::signins::project_static(rows, &stat, super::now());
         *self.signin_rows.lock().unwrap_or_else(|p| p.into_inner()) = Some(rows.clone());

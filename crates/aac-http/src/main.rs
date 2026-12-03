@@ -46,11 +46,6 @@ fn main() {
         Some("--lifecycle-plan") => std::process::exit(aac_http::lifecycle_policy::run()),
         _ => {}
     }
-    // Two async workers; at most 24 blocking threads: the 8 read, 4 store, 4 fed-Status and
-    // 4 reset-claims permits, plus spare. The permits, not this cap, are the bound the routes
-    // rely on. `thread_keep_alive` is pinned to Tokio's 10s default: longer keep-alive
-    // retains idle theaps (MEM4 M7: +19 MiB) and shorter churns harder (M15: 78 vs 25
-    // theaps), so the default is the churn optimum (MEM6 live: 233 blocking TIDs/30min).
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .max_blocking_threads(24)
@@ -70,7 +65,6 @@ fn main() {
             eprintln!("aac-http: {error}");
             std::process::exit(1);
         }
-        // The optional event feed uses a blocking stdin reader.
         std::process::exit(0);
     }
     #[cfg(unix)]
@@ -150,7 +144,6 @@ fn file_lease() -> i32 {
         Err(TryLockError::WouldBlock) => 73,
         Err(TryLockError::Error(_)) => 74,
     }
-    // The parent keeps its copy of the open file description.
 }
 
 #[cfg(unix)]
@@ -172,12 +165,10 @@ async fn run() {
         std::process::exit(1);
     };
     line.clear();
-    // G21: the service's tracing events become entries of the dashboard log under its root.
     aac_log::install(
         std::sync::Arc::new(aac_log::Log::new(boot.ccs_dir.clone())),
         "rust-service",
     );
-    // Parent death closes the pipe. TS also sends SIGTERM on normal cleanup.
     let shutdown = async move {
         let mut byte = [0u8; 1];
         let signal = async {
@@ -208,6 +199,5 @@ async fn run() {
         eprintln!("aac-http: private service failed: {error}");
         std::process::exit(1);
     }
-    // Tokio stdin uses a blocking reader; do not wait for it after a termination signal.
     std::process::exit(0);
 }

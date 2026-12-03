@@ -134,7 +134,6 @@ impl HttpTransport for ReqwestTransport {
                 .and_then(|value| value.to_str().ok())
                 .map(str::to_owned);
             let mut out = Vec::new();
-            // Error bodies are deliberately never read, decoded, or logged.
             if status < 400 {
                 while let Some(chunk) = response.chunk().await.map_err(|_| HttpError::Network)? {
                     if Instant::now() > self.deadline {

@@ -1,14 +1,3 @@
-//! The local checks the page runs before it sends anything (`public/account-actions.mjs`, the "local checks" block).
-//!
-//! Every one of these is the server's rule, said in the page's own words: a profile name the CLI would accept, a
-//! Claude profile id, the account email a new profile will sign in as, an API key, a pasted web-session Cookie
-//! header, an account's display name and email, and the password-change form. Each returns `None` when the value is
-//! acceptable, or the exact sentence the page shows, so a check is a refusal and never a silent rewrite.
-//!
-//! They take plain values (never the browser), which is what lets the tests below hold the JavaScript's own cases.
-
-/// `account-actions.mjs` `profileNameProblem`: the CLI's own rule — letters, digits, `-` and `_`, starting with a
-/// letter or digit — with Antigravity's stricter 48-character lowercase form and Codex's two reserved words.
 pub fn profile_name_problem(name: &str, taken: &[&str], provider: &str) -> Option<String> {
     let value = name.trim();
     if value.is_empty() {
@@ -40,7 +29,6 @@ pub fn profile_name_problem(name: &str, taken: &[&str], provider: &str) -> Optio
     None
 }
 
-/// `account-actions.mjs` `claudeIdProblem`: the server's `^[a-z][a-z0-9-]{1,31}$`.
 pub fn claude_id_problem(id: &str, taken: &[&str]) -> Option<String> {
     let value = id.trim();
     if value.is_empty() {
@@ -55,7 +43,6 @@ pub fn claude_id_problem(id: &str, taken: &[&str]) -> Option<String> {
     None
 }
 
-/// `account-actions.mjs` `claudeEmailProblem`: the account a new Claude profile will sign in as.
 pub fn claude_email_problem(value: &str) -> Option<String> {
     let email = value.trim();
     if email.is_empty() {
@@ -67,8 +54,6 @@ pub fn claude_email_problem(value: &str) -> Option<String> {
     None
 }
 
-/// `account-actions.mjs` `keyProblem`: 8 to 512 printable ASCII characters, no whitespace. The key is never echoed
-/// (no message contains it).
 pub fn key_problem(key: &str) -> Option<String> {
     if key.is_empty() {
         return Some("Paste the key first.".into());
@@ -88,8 +73,6 @@ pub fn key_problem(key: &str) -> Option<String> {
     None
 }
 
-/// `account-actions.mjs` `webSessionProblem`: a pasted Cookie header, checked against the surface it is for and never
-/// echoed. `surface` is `muse`, `opencode-wallet` or `qwen`; any other surface only gets the general checks.
 pub fn web_session_problem(raw: &str, surface: &str) -> Option<String> {
     let value = raw.trim();
     if value.is_empty() {
@@ -135,8 +118,6 @@ pub fn web_session_problem(raw: &str, surface: &str) -> Option<String> {
     None
 }
 
-/// `account-actions.mjs` `labelProblem`: an account's display name, checked the way the server checks a label (1 to
-/// 48 characters, something non-space, no control or format characters).
 pub fn label_problem(name: &str) -> Option<String> {
     let value = name.trim();
     if value.is_empty() {
@@ -151,8 +132,6 @@ pub fn label_problem(name: &str) -> Option<String> {
     None
 }
 
-/// `account-actions.mjs` `emailProblem`: the owner's display email beside a name (one `@`, a dot in the domain with
-/// something on both sides, no spaces or control characters, at most 254 characters). Empty clears the email.
 pub fn email_problem(email: &str) -> Option<String> {
     let value = email.trim();
     if value.is_empty() {
@@ -176,7 +155,6 @@ pub fn email_problem(email: &str) -> Option<String> {
     None
 }
 
-/// `account-actions.mjs` `suggestName`: the next free `prefix-N`, skipping a name in use.
 pub fn suggest_name(prefix: &str, taken: &[&str]) -> String {
     let lower: Vec<String> = taken.iter().map(|name| name.to_lowercase()).collect();
     let start = taken.len() + 1;
@@ -189,8 +167,6 @@ pub fn suggest_name(prefix: &str, taken: &[&str]) -> String {
     format!("{prefix}-new")
 }
 
-/// `account-actions.mjs` `passwordProblem`: the password-change form, as the field it is about and the sentence to
-/// show, or `None`. The length rules are the server's: 8 characters at least, 72 bytes at most (bcrypt's limit).
 pub fn password_problem(
     current: &str,
     next: &str,
@@ -220,8 +196,6 @@ pub fn password_problem(
     None
 }
 
-/// A profile id or name of lowercase letters, digits, `-` and `_`: `min` to `max` of them, starting with a letter
-/// (`letter_first`) or a letter/digit.
 fn lower_words(value: &str, min: usize, max: usize, letter_first: bool) -> bool {
     let mut chars = value.chars();
     let Some(first) = chars.next() else {
@@ -237,7 +211,6 @@ fn lower_words(value: &str, min: usize, max: usize, letter_first: bool) -> bool 
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
 }
 
-/// `/\s@/`-free `name@domain.tld` shape (`account-actions.mjs` `claudeEmailProblem`'s expression).
 fn email_shaped(value: &str) -> bool {
     let mut parts = value.splitn(2, '@');
     let (Some(local), Some(domain)) = (parts.next(), parts.next()) else {
@@ -254,8 +227,6 @@ fn email_shaped(value: &str) -> bool {
         }
 }
 
-/// The control, format, line- and paragraph-separator characters the page's classes refuse — `\p{Cc}`, `\p{Cf}`,
-/// `\p{Zl}` and `\p{Zp}`, the last three spelled out because std has no Unicode general-category table.
 fn forbidden_in_words(c: char) -> bool {
     c.is_control()
         || matches!(
@@ -285,7 +256,6 @@ fn forbidden_in_words(c: char) -> bool {
         )
 }
 
-/// `/(?:^|[;=\s])dca:/i` without the regex crate: the token at the start or after a separator.
 fn token_start(value: &str, token: &str) -> bool {
     let lower = value.to_lowercase();
     let token = token.to_lowercase();
@@ -301,13 +271,10 @@ fn token_start(value: &str, token: &str) -> bool {
     false
 }
 
-/// `value.startsWith(token)` without case sensitivity.
 fn lowercase_starts(value: &str, token: &str) -> bool {
     value.to_lowercase().starts_with(&token.to_lowercase())
 }
 
-/// `/(?:^|;\s*)(?:a|b)=/i`: one of the named cookies is present — at the start, or after a `;` with only
-/// whitespace between it and the name (the page's own expression).
 fn cookie_named(value: &str, names: &[&str]) -> bool {
     let lower = value.to_lowercase();
     for name in names {
@@ -328,7 +295,6 @@ fn cookie_named(value: &str, names: &[&str]) -> bool {
     false
 }
 
-/// `session/words.rs` `strength`: the change-password strength hint, one keystroke's worth.
 pub fn strength(password: &str) -> serde_json::Value {
     use serde_json::json;
     let pw = password;
@@ -396,7 +362,6 @@ mod tests {
 
     #[test]
     fn profile_names_follow_the_clis_rule_and_the_two_reserved_words() {
-        // account-actions.test.mjs:111-114 and :178-184.
         assert_eq!(
             profile_name_problem("", &[], "codex").as_deref(),
             Some("Name the profile first.")
@@ -510,10 +475,8 @@ mod tests {
                 .unwrap()
                 .contains("larger than allowed")
         );
-        // `/(?:^|;\s*)(name)=/` is not "anywhere": a value after a `=` is not a cookie header line.
         assert!(web_session_problem("other=llama_dev_sess=1", "muse").is_some());
         assert!(web_session_problem("auth=written-in-a-book", "opencode-wallet").is_none());
-        // Nothing in a message is the pasted value.
         for (raw, surface) in [("sk-secret-value", "muse"), ("dca:secret", "muse")] {
             let message = web_session_problem(raw, surface).expect("a refusal");
             assert!(!message.contains("secret"), "{message}");
@@ -540,7 +503,6 @@ mod tests {
             label_problem("a\u{8}b"),
             Some("That name has a character a name cannot contain.".to_string())
         );
-        // U+0600 is a format character (\p{Cf}), not a control: the class list has to name it.
         assert!(label_problem("a\u{600}b").is_some());
         assert!(email_problem("a\u{600}b@example.com").is_some());
         assert_eq!(email_problem(""), None, "empty clears the email");
@@ -588,7 +550,6 @@ mod tests {
             password_problem("a", "abcdefgh", "abcdefgi"),
             Some(("conf", "Doesn't match the new password.".to_string()))
         );
-        // 72 bytes is the limit, not 72 characters: a four-byte character counts four.
         let long = "\u{1f600}".repeat(19);
         assert!(
             password_problem("a", &long, &long)

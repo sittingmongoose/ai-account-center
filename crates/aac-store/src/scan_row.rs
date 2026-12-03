@@ -1,9 +1,3 @@
-//! The usage scanner's compact row (`aac-usage-scan` `rows`/`srows`) as a typed value.
-//!
-//! The Analytics writer holds every cached row of every computer across a pass (about 100k rows
-//! for a busy computer). As `serde_json::Value` objects each row cost about 1 KB; typed, with
-//! the repeated strings (tool, file, model, provider, hour) shared through one interner, a row
-//! costs about 200 bytes. The JSON keys stay the scanner's, so saved checkpoints keep their form.
 use serde::de::{self, Deserializer, MapAccess, Visitor};
 use serde::ser::{SerializeMap, Serializer};
 use serde::{Deserialize, Serialize};
@@ -13,14 +7,12 @@ use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 
-/// One shared copy of each distinct string.
 #[derive(Default)]
 pub struct Interner {
     strings: HashSet<Arc<str>>,
 }
 
 impl Interner {
-    /// The shared copy of `text`.
     pub fn intern(&mut self, text: &str) -> Arc<str> {
         if let Some(held) = self.strings.get(text) {
             return Arc::clone(held);
@@ -30,7 +22,6 @@ impl Interner {
         held
     }
 
-    /// Forget strings no row holds any more.
     pub fn prune(&mut self) {
         self.strings.retain(|held| Arc::strong_count(held) > 1);
     }
@@ -40,7 +31,6 @@ thread_local! {
     static INTERNER: RefCell<Option<Interner>> = const { RefCell::new(None) };
 }
 
-/// Run `parse` with `interner` serving every row string it deserializes, and hand it back.
 pub fn with_interner<T>(interner: Interner, parse: impl FnOnce() -> T) -> (T, Interner) {
     let previous = INTERNER.with(|cell| cell.replace(Some(interner)));
     let out = parse();
@@ -50,8 +40,6 @@ pub fn with_interner<T>(interner: Interner, parse: impl FnOnce() -> T) -> (T, In
     (out, interner)
 }
 
-/// The shared copy of `text` from the interner [`with_interner`] installed, or a fresh one: for
-/// other typed readers (file keys of the scanner's prints) that share the rows' strings.
 pub fn shared(text: &str) -> Arc<str> {
     INTERNER.with(|cell| match cell.borrow_mut().as_mut() {
         Some(interner) => interner.intern(text),
@@ -59,39 +47,24 @@ pub fn shared(text: &str) -> Arc<str> {
     })
 }
 
-/// One compact usage row: an hour row (`h`) or a session row (`s`, `a`, `z`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ScanRow {
-    /// `k`: the scanner kind (tool).
     pub kind: Arc<str>,
-    /// `f`: the file key.
     pub file: Arc<str>,
-    /// `m`: the model.
     pub model: Arc<str>,
-    /// `p`: the routing provider, when the log named one.
     pub provider: Option<Arc<str>>,
-    /// `h`: the UTC hour ("YYYY-MM-DD HH") of an hour row.
     pub hour: Option<Arc<str>>,
-    /// `s`: the session of a session row.
     pub session: Option<Arc<str>>,
-    /// `a`: a session row's first activity (ms).
     pub first: Option<i64>,
-    /// `z`: a session row's last activity (ms).
     pub last: Option<i64>,
-    /// `i`, `o`, `cr`, `cw`: input, output, cache read and cache write tokens.
     pub tokens: [u64; 4],
-    /// `c`: the logged cost.
     pub cost: f64,
-    /// `n`: the event count.
     pub events: u64,
-    /// `costBasis`: a legacy row's cost basis ("reported" or "unknown").
     pub cost_basis: Option<Arc<str>>,
 }
 
-/// The token fields, in [`ScanRow::tokens`] order.
 const TOKEN_KEYS: [&str; 4] = ["i", "o", "cr", "cw"];
 
-/// A finite positive number floored, else 0 (the collector's `count`).
 fn count(value: &Value) -> u64 {
     if let Some(n) = value.as_u64() {
         return n;
@@ -129,7 +102,6 @@ impl ScanRow {
         }
     }
 
-    /// A row of a scanner answer, its strings shared through `interner`.
     pub fn from_value(row: &Value, interner: &mut Interner) -> Self {
         let mut out = ScanRow::default();
         if let Some(fields) = row.as_object() {
@@ -141,12 +113,10 @@ impl ScanRow {
         out
     }
 
-    /// The row as the scanner's JSON object.
     pub fn to_value(&self) -> Value {
         serde_json::to_value(self).unwrap_or(Value::Null)
     }
 
-    /// The provider, empty when none.
     pub fn provider_str(&self) -> &str {
         self.provider.as_deref().unwrap_or("")
     }
@@ -197,14 +167,11 @@ impl<'de> Deserialize<'de> for ScanRow {
                 let mut row = ScanRow::default();
                 let mut intern = |text: &str| shared(text);
                 while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
-                    // One field at a time: a small value, never the whole row as a tree.
                     let value: Value = map.next_value()?;
                     row.set(&key, &value, &mut intern);
                 }
                 Ok(row)
             }
-            // Anything but an object (a damaged legacy cache) reads as a row of no tool, which
-            // no tool's report ever counts, as the JSON-object rows behaved.
             fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<ScanRow, A::Error> {
                 while seq.next_element::<de::IgnoredAny>()?.is_some() {}
                 Ok(ScanRow::default())
@@ -232,28 +199,16 @@ impl<'de> Deserialize<'de> for ScanRow {
     }
 }
 
-/// One per-message record of the scanner's answer (`messages[]`, history contract 1.4a):
-/// one usage event behind the compact rows, with its dedupe key and exact time. Only an
-/// answer to a request that asked for messages carries them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ScanMessage {
-    /// `k`: the scanner kind (tool).
     pub kind: Arc<str>,
-    /// `f`: the file key.
     pub file: Arc<str>,
-    /// `key`: the dedupe key (first 16 hex of the message digest).
     pub key: Arc<str>,
-    /// `at`: when the event happened (epoch ms).
     pub at: Option<i64>,
-    /// `s`: the published session key, when the log ties the event to a session.
     pub session: Option<Arc<str>>,
-    /// `m`: the model.
     pub model: Arc<str>,
-    /// `p`: the routing provider, when the log named one.
     pub provider: Option<Arc<str>>,
-    /// `i`, `o`, `cr`, `cw`: input, output, cache read and cache write tokens.
     pub tokens: [u64; 4],
-    /// `c`: the logged cost (0 when the log records none).
     pub cost: f64,
 }
 
@@ -277,7 +232,6 @@ impl ScanMessage {
         }
     }
 
-    /// A message of a scanner answer held as JSON, its strings shared through `interner`.
     pub fn from_value(row: &Value, interner: &mut Interner) -> Self {
         let mut out = ScanMessage::default();
         if let Some(fields) = row.as_object() {
@@ -325,7 +279,6 @@ impl<'de> Deserialize<'de> for ScanMessage {
                 }
                 Ok(msg)
             }
-            // Anything but an object reads as a message of no tool, which no report counts.
             fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<ScanMessage, A::Error> {
                 while seq.next_element::<de::IgnoredAny>()?.is_some() {}
                 Ok(ScanMessage::default())

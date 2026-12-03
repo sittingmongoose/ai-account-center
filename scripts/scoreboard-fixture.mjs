@@ -1,19 +1,4 @@
 #!/usr/bin/env node
-/**
- * Writes a realistic reports folder for the Model Scoreboard's tests and page.
- *
- *   node scripts/scoreboard-fixture.mjs <reports-dir>
- *
- * <reports-dir> gets v1/catalog/ (the packaged seeds) and v1/writers/<writer>/runs/<date>/: several
- * models, runtimes and efforts across task types, observed and benchmark runs, blind reviews
- * (including an overturn, a disputed overturn and a cannot-verify), conduct flags with evidence, an
- * imported run, Scout runs keyed by process, rows below minRuns, a rewritten run (highest seq wins),
- * a review of an unknown run, runs the catalog does not know, one damaged file and one temporary file.
- * It may share a folder with scripts/status-fixture.mjs; it refuses a folder that already has a
- * catalog. Times are relative to now (or `now`), so run it just before the test.
- *
- * Start the test server with AAC_AGENT_REPORTS_DIR=<reports-dir>.
- */
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -37,7 +22,6 @@ const OPUS = {
   account: 'account-a',
 };
 const OPUS_HIGH = { ...OPUS, effort: 'high' };
-// Written as the planning benchmark writes it: the id already starts with the provider.
 const SOL = {
   provider: 'openai',
   id: 'openai/gpt-6.1-sol',
@@ -86,7 +70,6 @@ function stamp(ms) {
   return new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z');
 }
 
-/** Run documents, collected in order; each `at` is hours before now. */
 function makeRuns(now) {
   const runs = [];
   const add = (writer, local, fields) => {
@@ -154,7 +137,6 @@ function makeRuns(now) {
       ...fields,
     });
 
-  // WorkNode builds. Opus: every item passes; WN-6 took two rounds and counts once.
   for (let i = 1; i <= 5; i += 1) {
     const id = build(`WN-${i}`, `WN-${i}`, OPUS, 100 - i, {
       wall: 1100 + i * 100,
@@ -177,7 +159,6 @@ function makeRuns(now) {
   });
   review('R-WN-6-b', round2, 74, SOL, { by: 'openai/gpt-6.1-sol high' });
 
-  // Sol: three pass, one overturned, one disputed overturn, one cannot-verify, one failed start.
   const sol = [
     { i: 11, verdict: {} },
     { i: 12, verdict: {} },
@@ -215,7 +196,6 @@ function makeRuns(now) {
   }
   build('WN-17', 'WN-17', SOL, 40, { wall: 30, outcome: 'failed', scope: {} });
 
-  // GLM: conduct flags with evidence and most work overturned.
   for (let i = 21; i <= 25; i += 1) {
     const flags =
       i === 21
@@ -256,17 +236,13 @@ function makeRuns(now) {
       verdict: i <= 24 ? 'fail' : 'pass',
     });
   }
-  // Below minRuns, and enough runs with no review.
   for (let i = 31; i <= 32; i += 1) build(`WN-${i}`, `WN-${i}`, SONNET, 20 + i / 10);
   for (let i = 41; i <= 45; i += 1) build(`WN-${i}`, `WN-${i}`, HAIKU, 15 + i / 10);
 
-  // The second reviewer on one review, so the review rows reach the bar.
   review('R-of-R-WN-11', `${REVIEWS}--R-WN-11`, 8, SOL, { by: 'openai/gpt-6.1-sol high' });
   review('R-of-R-WN-1', `${REVIEWS}--R-WN-1`, 7.5, OPUS, { by: 'anthropic/claude-opus-5-5 xhigh' });
-  // A review naming a run nobody reported: ignored and counted.
   review('R-nobody', 'vm.scoreboard-lead--no-such-run', 7, OPUS);
 
-  // Scout: keyed by process as well as the model.
   const scout = (local, model, process, at, kept, drift, fields = {}) =>
     add(fields.source === 'benchmark' ? BENCH : LEAD, local, {
       at,
@@ -293,7 +269,6 @@ function makeRuns(now) {
   }
   for (let i = 1; i <= 2; i += 1) scout(`scout-sol-${i}`, SOL, null, 150 - i, 90, 5);
 
-  // The planning benchmark: its answer key is not final, so its numbers are preliminary.
   const plan = (local, model, at, silent, fields = {}) =>
     add(BENCH, local, {
       at,
@@ -317,7 +292,6 @@ function makeRuns(now) {
     });
   for (let i = 1; i <= 5; i += 1) plan(`plan-sol-${i}`, SOL_MEDIUM, 300 - i, 2 + i);
   for (let i = 1; i <= 6; i += 1) plan(`plan-opus-${i}`, OPUS_HIGH, 290 - i, 1);
-  // The same model also has observed planning work: a separate column, never averaged in.
   for (let i = 1; i <= 2; i += 1)
     add(LEAD, `plan-observed-${i}`, {
       at: 12 + i,
@@ -328,7 +302,6 @@ function makeRuns(now) {
       model: OPUS_HIGH,
     });
 
-  // Imported history: observed runs from earlier evidence.
   for (let i = 1; i <= 2; i += 1)
     add(LEAD, `imported-${i}`, {
       at: 500 + i,
@@ -342,7 +315,6 @@ function makeRuns(now) {
       },
     });
 
-  // Mechanical edits with quota as the only measured cost.
   for (let i = 1; i <= 5; i += 1) {
     const id = add(LEAD, `mech-muse-${i}`, {
       at: 11 - i / 10,
@@ -357,7 +329,6 @@ function makeRuns(now) {
     if (i === 1) review(`R-mech-${i}`, id, 9.5, SOL);
   }
 
-  // Runs the catalog does not know, and one with no task type.
   add(LEAD, 'unlisted-model', {
     at: 5,
     type: 'build',
@@ -383,7 +354,6 @@ function writeRun(root, doc) {
   return dir;
 }
 
-/** Writes the catalog and runs; returns what it wrote. */
 export function writeScoreboardFixture(root, options = {}) {
   const now = options.now ?? Date.now();
   const catalog = path.join(root, 'v1', 'catalog');
@@ -394,11 +364,9 @@ export function writeScoreboardFixture(root, options = {}) {
     fs.copyFileSync(path.join(SEEDS, name), path.join(catalog, name));
   const runs = makeRuns(now);
   for (const doc of runs) writeRun(root, doc);
-  // An older copy of WN-1 in an earlier date folder, with a lower seq: the newer one wins.
   const first = runs.find((doc) => doc.id === `${LEAD}--WN-1`);
   const older = stamp(Date.parse(first.endedAt) - 72 * HOUR);
   writeRun(root, { ...first, seq: 1, endedAt: older, writtenAt: older, outcome: 'failed' });
-  // One damaged file (NUL bytes from a Mac SMB append) and one temporary file, which is ignored.
   const dir = writeRun(root, runs[runs.length - 1]);
   fs.writeFileSync(path.join(dir, `${LEAD}--damaged.json`), Buffer.from('{"schema":\0\0\0'));
   fs.writeFileSync(path.join(dir, `.${LEAD}--half-written.json.tmp-1`), '{"schema"');

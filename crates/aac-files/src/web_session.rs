@@ -1266,8 +1266,6 @@ pub(crate) mod dpapi {
             cbData: 0,
             pbData: null_mut(),
         };
-        // SAFETY: input and entropy point to valid immutable slices for the call; output is
-        // allocated by Windows and released via LocalFree before returning.
         let ok = unsafe {
             CryptProtectData(
                 &input,
@@ -1282,7 +1280,6 @@ pub(crate) mod dpapi {
         if ok == 0 || output.pbData.is_null() {
             return None;
         }
-        // SAFETY: CryptProtectData succeeded and initialized pbData[..cbData].
         let bytes = unsafe {
             let slice = std::slice::from_raw_parts(output.pbData, output.cbData as usize);
             let copied = slice.to_vec();
@@ -1307,7 +1304,6 @@ pub(crate) mod dpapi {
             cbData: 0,
             pbData: null_mut(),
         };
-        // SAFETY: input and entropy point to valid buffers; output is released via LocalFree.
         let ok = unsafe {
             CryptUnprotectData(
                 &input,
@@ -1322,7 +1318,6 @@ pub(crate) mod dpapi {
         if ok == 0 || output.pbData.is_null() {
             return None;
         }
-        // SAFETY: CryptUnprotectData succeeded and initialized pbData[..cbData].
         let bytes = unsafe {
             let slice = std::slice::from_raw_parts(output.pbData, output.cbData as usize);
             let copied = slice.to_vec();
@@ -1391,7 +1386,6 @@ mod tests {
         assert_eq!(loaded.meta, parsed.meta);
         assert_eq!(loaded.secret, parsed.secret);
 
-        // OMP packed CN object also parses and infers region "cn".
         let omp = json!({
             "cookie": "login_aliyunid_csrf=cn%20tok; cna=xyz",
             "baseUrl": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
@@ -1414,7 +1408,6 @@ mod tests {
 
     #[test]
     fn opencode_and_muse_strip_unlisted_cookies_and_reject_device_tokens() {
-        // OpenCode keeps only `auth` and `__Host-console_session`.
         let raw =
             "cf_clearance=dropme; __Host-console_session=sess-value-1; auth=auth-val-2; _ga=drop";
         let oc = parse_pasted(
@@ -1434,7 +1427,6 @@ mod tests {
         assert!(header.contains("__Host-console_session=sess-value-1"));
         assert!(header.contains("auth=auth-val-2"));
 
-        // Missing allowlisted cookie is rejected.
         assert_eq!(
             parse_pasted(
                 Surface::OpencodeWallet,
@@ -1446,7 +1438,6 @@ mod tests {
             SessionError::MissingRequiredCookie
         );
 
-        // Muse rejects CLI `dca:` tokens and keeps only `llama_dev_sess` / `llm_sess`.
         assert_eq!(
             parse_pasted(
                 Surface::Muse,
@@ -1560,7 +1551,6 @@ mod tests {
             "opencode-go:usage"
         );
 
-        // Deleting one account's session leaves the other's file untouched.
         delete_for_account_as_agent(&root, Surface::OpencodeWallet, "opencode-go:usage").unwrap();
         assert!(
             load_for_account(&root, Surface::OpencodeWallet, "opencode-go:usage")
@@ -1573,7 +1563,6 @@ mod tests {
                 .is_some()
         );
 
-        // A file whose bytes belong to another account is not adopted (no guessing).
         let spare = parse_pasted(
             Surface::OpencodeWallet,
             "auth=auth-val-3",
@@ -1586,7 +1575,6 @@ mod tests {
             Err(SessionError::InvalidMetadata)
         );
 
-        // The pre-per-account single file (no account binding) still decodes.
         let legacy = std::fs::read_dir(root.join("account-usage/sessions"))
             .unwrap()
             .filter_map(Result::ok)
@@ -1606,7 +1594,6 @@ mod tests {
             .expect("legacy global session still loads");
         assert_eq!(legacy_loaded.meta.account_id, None);
 
-        // Two accounts never share one file, and Qwen/Muse refuse account bindings.
         assert_eq!(
             load_for_account(&root, Surface::Qwen, "opencode-go:usage"),
             Err(SessionError::InvalidMetadata)

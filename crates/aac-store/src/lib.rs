@@ -1,8 +1,3 @@
-//! AI Account Center storage library (docs/store.md). A storage library only: it appends,
-//! projects, queries and maintains. Routes, authentication, collectors and every product rule
-//! stay in the TypeScript server.
-
-// Tuples of paths, hashes and sizes read better inline than as one-use type aliases.
 #![allow(clippy::type_complexity)]
 
 pub mod activity;
@@ -35,16 +30,13 @@ pub mod scoreboard_agg;
 pub mod scoreboard_inputs;
 #[path = "../../../native/shared/secret_policy.rs"]
 pub mod secret_policy;
-// Compatibility for callers from the original capture implementation.
 pub use secret_policy as report_secret;
 pub mod secret;
 pub mod storage_health;
 pub mod usage;
 
-/// The store's handle contract version, checked by every in-process host.
 pub const BINDING_VERSION: u32 = 2;
 
-/// R3 handoff guard. Both store handles must carry this exact compiled identity.
 pub fn build_identity() -> serde_json::Value {
     serde_json::json!({
         "commit": env!("AAC_BUILD_COMMIT"),

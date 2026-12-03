@@ -1,7 +1,3 @@
-//! Recheck 1 of the five-model review fixes (RECHECK-BIG-1.md, FIX-ROUND-BIG-2.md in the share
-//! folder 2026-11-13-analytics-discovery): one test per remaining item (M1 to M4), each failing
-//! at 106f05a5c. Synthetic fixtures only.
-
 use aac_usage::discover::Env;
 use aac_usage::protocol::{self, Request};
 #[cfg(unix)]
@@ -41,7 +37,6 @@ fn scan(home: &Path, kinds: &[&str], prior: Option<&Value>) -> Value {
     protocol::scan(&ask(kinds, prior), home, &env(home))
 }
 
-/// Input, output, cache read, cache write and events of one kind's rows.
 fn sums(answer: &Value, kind: &str) -> [u64; 5] {
     let mut out = [0; 5];
     for row in answer["rows"].as_array().unwrap().iter().filter(|r| r["k"] == kind) {
@@ -52,7 +47,6 @@ fn sums(answer: &Value, kind: &str) -> [u64; 5] {
     out
 }
 
-/// A Codex rollout with one cumulative token count per entry of `totals` (input; output 10 each).
 fn rollout(session: &str, totals: &[u64]) -> String {
     let mut lines = vec![
         json!({"timestamp": AT, "type": "session_meta", "payload": {"id": session, "model_provider": "openai"}}),
@@ -90,17 +84,11 @@ fn allow(path: &Path, mode: u32) {
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
 }
 
-/// The permission cases below need a folder only its non-owner can see, which root cannot build,
-/// so an unprivileged run is required rather than skipped.
 #[cfg(unix)]
 fn require_unprivileged() {
     assert_ne!(unsafe { libc::geteuid() }, 0, "run permission regressions unprivileged");
 }
 
-// ----- M1: Codex identity is the session header, never the file name ------------------------------
-
-/// RECHECK-BIG-1 M1: two logs of one session under different file names with cumulative prefixes
-/// of one and two events. True: 2 events, 300 input. 106f05a5c: 3 events, 400 input.
 #[test]
 fn codex_copies_with_an_opaque_session_id_count_once() {
     let home = tempfile::tempdir().unwrap();
@@ -117,8 +105,6 @@ fn codex_copies_with_an_opaque_session_id_count_once() {
     assert_eq!(sums(&answer, "codex"), [300, 20, 0, 0, 2], "{answer}");
 }
 
-/// M1: the file name's id never decides. Two names, one payload id: once. One name in two
-/// folders, two payload ids: both conversations count.
 #[test]
 fn codex_identity_comes_from_the_header_not_the_name() {
     let home = tempfile::tempdir().unwrap();
@@ -150,8 +136,6 @@ fn codex_identity_comes_from_the_header_not_the_name() {
     assert_eq!(sums(&answer2, "codex"), [300, 20, 0, 0, 2], "{answer2}");
 }
 
-/// M1: a log with no valid session header is a named partial result, never counted (and its
-/// copies never counted separately).
 #[test]
 fn a_codex_log_without_a_session_header_is_named_and_never_counted() {
     let home = tempfile::tempdir().unwrap();
@@ -165,7 +149,6 @@ fn a_codex_log_without_a_session_header_is_named_and_never_counted() {
     );
     write(&h.join(".codex/sessions").join(rollout_name(ID)), &headerless);
     write(&h.join(".codex/archived_sessions").join(rollout_name(ID)), &headerless);
-    // A header whose id is empty is no header either.
     let empty_id = rollout("", &[100]);
     write(
         &h.join(".codex/sessions")
@@ -184,8 +167,6 @@ fn a_codex_log_without_a_session_header_is_named_and_never_counted() {
     );
 }
 
-// ----- M2: Muse copies under a renamed folder count once ------------------------------------------
-
 fn muse_session(input: u64) -> String {
     format!(
         "{}\n",
@@ -194,8 +175,6 @@ fn muse_session(input: u64) -> String {
     )
 }
 
-/// RECHECK-BIG-1 M2: a hard link of a Muse session under a different session folder name.
-/// True: 100 input, 1 event. 106f05a5c: 200 input, 2 events.
 #[cfg(unix)]
 #[test]
 fn a_muse_hard_link_under_a_renamed_folder_counts_once() {
@@ -209,7 +188,6 @@ fn a_muse_hard_link_under_a_renamed_folder_counts_once() {
     let answer = scan(h, &["muse"], None);
     assert_eq!(sums(&answer, "muse"), [100, 10, 0, 0, 1], "{answer}");
     assert_eq!(answer["kinds"]["muse"]["fingerprints"].as_object().unwrap().len(), 1);
-    // Ownership is stable: the next scan confirms the same owner and adds nothing.
     let again = scan(h, &["muse"], Some(&answer));
     assert_eq!(sums(&again, "muse"), [0, 0, 0, 0, 0], "{again}");
     assert_eq!(
@@ -218,7 +196,6 @@ fn a_muse_hard_link_under_a_renamed_folder_counts_once() {
     );
 }
 
-/// M2: the same for a byte-identical copy under a renamed folder.
 #[test]
 fn a_muse_byte_copy_under_a_renamed_folder_counts_once() {
     let home = tempfile::tempdir().unwrap();
@@ -235,11 +212,9 @@ fn a_muse_byte_copy_under_a_renamed_folder_counts_once() {
     assert_eq!(sums(&answer, "muse"), [100, 10, 0, 0, 1], "{answer}");
 }
 
-/// Muse settles from here: the session's file time and usage date are before the settle line.
 const MUSE_FILE_MS: u64 = 1_790_100_000_000;
 const MUSE_SETTLED_BEFORE: u64 = 1_791_000_000_000;
 
-/// The writer's request: `_store` is always present; `settled_before` 0 leaves the day open.
 fn store_scan(home: &Path, prior: Option<&Value>, settled_before: u64) -> Value {
     let mut request = ask(&["muse"], prior);
     request.fingerprints.insert(
@@ -258,8 +233,6 @@ fn age(path: &Path) {
         .unwrap();
 }
 
-/// What the writer's cache keeps across answers (scan_state::Cache::apply on complete reads):
-/// rows of files that were read again replace theirs, files no longer named drop theirs.
 #[derive(Default)]
 struct Persisted {
     rows: Map<String, Value>,
@@ -305,14 +278,10 @@ impl Persisted {
     }
 }
 
-/// RECHECK-FINAL-ASTRA M1: a copy of a settled Muse session added later under a renamed folder,
-/// as a hard link or as bytes, still counts once: one persisted session and one 100/10 hour.
 fn settled_copy_counts_once(link: bool, earlier_copy: bool) {
     copy_counts_once(link, earlier_copy, true);
 }
 
-/// RECHECK-ROUND3 M1: the same while the owner's day is still open (nothing settled). The
-/// published owner keeps the session in both path orders.
 fn copy_counts_once(link: bool, earlier_copy: bool, settle: bool) {
     let settled_before = if settle { MUSE_SETTLED_BEFORE } else { 0 };
     let settled_scan = |home: &Path, prior: Option<&Value>| store_scan(home, prior, settled_before);
@@ -390,8 +359,6 @@ fn a_muse_byte_copy_of_an_unsettled_owner_counts_once() {
     }
 }
 
-// ----- M3: enumeration errors are named, never an empty success -----------------------------------
-
 #[cfg(unix)]
 fn cursor_db(home: &Path, project: &str, store: &str) -> PathBuf {
     let db = home
@@ -422,9 +389,6 @@ fn cursor_db(home: &Path, project: &str, store: &str) -> PathBuf {
     db
 }
 
-/// RECHECK-BIG-1 M3: `sdk-agent-store` at mode 000 after a good read. The next answer names the
-/// folder and is partial (so the server keeps the cached usage). 106f05a5c: "not_installed",
-/// no partial flag, no roots, no failures.
 #[cfg(unix)]
 #[test]
 fn an_unreadable_nested_cursor_folder_is_named_and_partial() {
@@ -448,7 +412,6 @@ fn an_unreadable_nested_cursor_folder_is_named_and_partial() {
     assert!(!roots.is_empty(), "{answer}");
 }
 
-/// R2-M3: stat of index.db cannot traverse a denied store/ child. This is not absence.
 #[cfg(unix)]
 #[test]
 fn an_unreadable_cursor_store_child_is_named_and_partial_until_recovery() {
@@ -465,21 +428,18 @@ fn an_unreadable_cursor_store_child_is_named_and_partial_until_recovery() {
     assert_ne!(denied["kinds"]["cursor"]["state"], "not_installed", "{denied}");
     assert_eq!(denied["kinds"]["cursor"]["partial"], true, "{denied}");
     assert_eq!(denied["kinds"]["cursor"]["unreadableFolders"], 1, "{denied}");
-    // The server retains unvisited fingerprints whenever the kind is partial.
     let healed = scan(h, &["cursor"], Some(&first));
     assert_ne!(healed["kinds"]["cursor"]["partial"], true, "{healed}");
     assert_eq!(
         healed["kinds"]["cursor"]["fingerprints"],
         first["kinds"]["cursor"]["fingerprints"]
     );
-    // A genuinely removed store is absence, so its cached usage may be dropped.
     fs::remove_file(db).unwrap();
     let gone = scan(h, &["cursor"], Some(&first));
     assert_eq!(gone["kinds"]["cursor"]["state"], "not_installed", "{gone}");
     assert_ne!(gone["kinds"]["cursor"]["partial"], true, "{gone}");
 }
 
-/// R2-M3: a directory metadata filter must name errors too (ELOOP), but skip NotFound.
 #[cfg(unix)]
 #[test]
 fn cursor_directory_metadata_errors_are_partial_but_missing_targets_are_absent() {
@@ -499,7 +459,6 @@ fn cursor_directory_metadata_errors_are_partial_but_missing_targets_are_absent()
     assert_ne!(absent["kinds"]["cursor"]["partial"], true, "{absent}");
 }
 
-/// The shared log walkers use the same stat-error rule for every line-log reader.
 #[cfg(unix)]
 #[test]
 fn log_reader_metadata_failures_are_partial_and_missing_targets_are_absent() {
@@ -549,7 +508,6 @@ fn an_omp_profile_with_unreadable_parent_is_partial_until_recovery() {
     assert_ne!(healed["kinds"]["omp"]["partial"], true, "{healed}");
 }
 
-/// M3: one project's store folder unreadable; another project's store still reads.
 #[cfg(unix)]
 #[test]
 fn a_cursor_store_beside_an_unreadable_one_still_reads() {
@@ -566,8 +524,6 @@ fn a_cursor_store_beside_an_unreadable_one_still_reads() {
     assert_eq!(answer["kinds"]["cursor"]["partial"], true, "{answer}");
 }
 
-/// M3 in another reader: the OMP marker search over `~/PM-Experiments` cannot list one folder.
-/// 106f05a5c skipped it silently.
 #[cfg(unix)]
 #[test]
 fn an_unreadable_folder_in_the_omp_marker_search_is_counted() {
@@ -596,8 +552,6 @@ fn an_unreadable_folder_in_the_omp_marker_search_is_counted() {
     );
 }
 
-/// M3 in discovery: a T3 account base that cannot be listed is named, not silently empty.
-/// 106f05a5c: no T3 roots, no partial flag.
 #[cfg(unix)]
 #[test]
 fn an_unreadable_t3_base_is_counted_for_claude() {
@@ -618,10 +572,6 @@ fn an_unreadable_t3_base_is_counted_for_claude() {
     );
 }
 
-// ----- M4: the longest readable copy owns the session ----------------------------------------------
-
-/// RECHECK-BIG-1 M4: the longer archive copy cannot be opened; the readable live copy counts.
-/// True: 2 events, 300 input, 1 failed file. 106f05a5c: 0 events.
 #[cfg(unix)]
 #[test]
 fn an_unreadable_longest_codex_copy_falls_back_to_a_readable_one() {
@@ -642,7 +592,6 @@ fn an_unreadable_longest_codex_copy_falls_back_to_a_readable_one() {
     assert_eq!(answer["kinds"]["codex"]["partial"], true, "{answer}");
 }
 
-/// M4: a compressed copy that does not decode never hides a readable plain one.
 #[test]
 fn an_undecodable_codex_copy_falls_back_to_a_readable_one() {
     let home = tempfile::tempdir().unwrap();
@@ -661,7 +610,6 @@ fn an_undecodable_codex_copy_falls_back_to_a_readable_one() {
     assert_eq!(answer["kinds"]["codex"]["readFailures"], 1, "{answer}");
 }
 
-/// M4 for Muse: the longer copy of a session cannot be opened; the shorter readable one counts.
 #[cfg(unix)]
 #[test]
 fn an_unreadable_longest_muse_copy_falls_back_to_a_readable_one() {

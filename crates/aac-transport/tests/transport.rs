@@ -167,7 +167,6 @@ from pathlib import Path
 (Path(__file__).parent/'scp-selected.json').write_text(json.dumps(sys.argv[1:]))
 sys.exit(1)
 "#;
-    // The production -S names the probed SSH; record it, then let the recorder stand in for it.
     let wrapper = r#"#!/usr/bin/python3
 import subprocess,sys
 from pathlib import Path
@@ -261,7 +260,6 @@ async fn ssh_policy_matches_the_design_for_short_and_scan_calls() {
             "-o",
             "ServerAliveInterval=5",
             "-o",
-            // R5a (S3): unified to 6 for both scan and non-scan -> one mux per host
             "ServerAliveCountMax=6",
             "-o",
             "StrictHostKeyChecking=yes",
@@ -331,9 +329,6 @@ async fn timeout_cancel_and_output_cap_terminate_processes() {
         let mut options = fixture.options();
         options.output_cap = 1024;
         if mode == "timeout" {
-            // The reaping check below reads the pid from the fake ssh's start trace, so the
-            // deadline has to outlast an interpreter start; 0.1 s ended the call before the
-            // fixture recorded anything and the old test then checked no reaping at all.
             options.deadline = tokio::time::Instant::now() + Duration::from_secs(1);
         }
         let cancel = options.cancel.clone();
@@ -341,7 +336,6 @@ async fn timeout_cancel_and_output_cap_terminate_processes() {
         let call = fixture.computer.execute(&argv, &[], &options);
         let cancellation = async {
             if mode == "cancel" {
-                // Cancel once the child has said it started, not after a guessed wait.
                 let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
                 while !fixture
                     .traces()
@@ -618,8 +612,6 @@ sys.exit(result.returncode)
 #[tokio::test]
 async fn clones_limit_a_computer_to_four_concurrent_channels() {
     let fixture = Fixture::new();
-    // Each fake ssh holds until the test releases it (TRANS-13), so what overlaps is decided by
-    // the channel limit alone: four start and stay, the fifth cannot start until one permit frees.
     fixture.scenario(json!({"mode":"gate"}));
     let mut calls = Vec::new();
     for _ in 0..12 {
@@ -634,8 +626,6 @@ async fn clones_limit_a_computer_to_four_concurrent_channels() {
                 .await
         }));
     }
-    // Read the trace while the fake processes append to it: a line caught half written is not an
-    // event yet, so it is skipped rather than panicking the poll.
     let started = |fixture: &Fixture| {
         std::fs::read_to_string(fixture.root.path().join("trace.jsonl"))
             .unwrap_or_default()
@@ -660,8 +650,6 @@ async fn clones_limit_a_computer_to_four_concurrent_channels() {
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    // Held for a window of its own: a fifth invocation appearing here would already be over the
-    // limit, whatever it did next.
     tokio::time::sleep(Duration::from_millis(250)).await;
     assert_eq!(
         started(&fixture),
@@ -830,7 +818,6 @@ async fn mem7_scan_arguments_are_sent_byte_for_byte_inside_the_envelope_and_let_
     scenario["value"] = json!({"version": 2});
     fixture.scenario(scenario);
     let client = AgentClient::new(fixture.computer.clone(), artifact);
-    // Raw spellings (spacing, escapes, number forms) are kept as the caller wrote them.
     let text = format!(
         r#"{{ "kinds":["codex"], "minDateMs":0e0, "fingerprints":{{"a\u00e9":{{"x":1.50}}}}, "fixture":"{}" }}"#,
         "x".repeat(200_000)
@@ -852,8 +839,6 @@ async fn mem7_scan_arguments_are_sent_byte_for_byte_inside_the_envelope_and_let_
         .await
         .unwrap();
     assert!(matches!(terminal, RawTerminal::Result(value) if value == br#"{"version": 2}"#));
-    // The frame the dashboard wrote before (the envelope, then the arguments' text) and its
-    // line end.
     let expected = format!(
         r#"{{"protocol":1,"verb":"scan-usage","id":"g14-activity-1-ubuntu-codex","deadlineMs":120000,"args":{text}}}"#
     ) + "\n";
@@ -931,9 +916,6 @@ async fn windows_shipping_uses_the_reported_localappdata_path() {
         let fixture = Fixture::for_os(OperatingSystem::Windows);
         let (artifact, mut scenario) = fixture.artifact();
         let hash = scenario["hash"].as_str().unwrap().to_owned();
-        // The fake prepare step derives the part path from LOCALAPPDATA the way the launcher does;
-        // the test only says where LOCALAPPDATA points, so the expectation is the transport's own.
-        // The second root keeps characters outside the legacy Windows code pages in the reply.
         scenario["localAppData"] = json!(local_app_data);
         fixture.scenario(scenario);
         let client = AgentClient::new(fixture.computer.clone(), artifact);
@@ -954,11 +936,8 @@ async fn windows_shipping_uses_the_reported_localappdata_path() {
 #[tokio::test]
 async fn windows_shipping_refuses_a_part_path_it_did_not_derive() {
     let cases = [
-        // Not absolute on either Windows form.
         "http://attacker.invalid/aac-agent-HASH.part",
-        // Right drive, wrong file name.
         "R:\\ai-account-center\\bin\\other.part",
-        // Control character smuggled through the reply.
         "R:\\ai-account-center\u{1}\\bin\\aac-agent-HASH.part",
     ];
     for case in cases {
@@ -1385,7 +1364,6 @@ async fn a_client_replaced_while_a_call_waits_for_a_channel_is_refused_not_launc
     {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    // The fifth call builds its argv for the probed client, then waits for a channel.
     let waiting = call(fixture.computer.clone());
     tokio::time::sleep(Duration::from_millis(300)).await;
     let staging = fixture.root.path().join("ssh.next");
@@ -1453,33 +1431,25 @@ fn age_control_socket(path: &Path) {
 #[tokio::test]
 async fn s3_stale_cm_sockets_are_purged_and_live_kept() {
     let dir = tempfile::tempdir().unwrap();
-    // Live master: keep listener alive.
     let live_path = dir.path().join("cm-live-aaaa-%C");
     let _live = std::os::unix::net::UnixListener::bind(&live_path).unwrap();
 
-    // Stale: bind then drop listener -> file remains but connect refuses.
-    // Age it past the 2 s guard so cleanup may purge it.
     let stale_path = dir.path().join("cm-stale-bbbb-%C");
     {
         let l = std::os::unix::net::UnixListener::bind(&stale_path).unwrap();
         drop(l);
     }
-    // Ensure the file still exists and connect fails (dead master).
     assert!(stale_path.exists());
     assert!(std::os::unix::net::UnixStream::connect(&stale_path).is_err());
-    // Age the stale file past the 2 s mid-creation guard.
     age_control_socket(&stale_path);
 
-    // Fresh stale (should survive because of the 2 s guard).
     let fresh_path = dir.path().join("cm-fresh-cccc-%C");
     {
         let l = std::os::unix::net::UnixListener::bind(&fresh_path).unwrap();
         drop(l);
     }
     assert!(fresh_path.exists());
-    // Fresh file's mtime is now (<2 s), so it must survive.
 
-    // Unrelated file must survive.
     let other = dir.path().join("not-a-mux");
     std::fs::write(&other, b"x").unwrap();
 
@@ -1504,7 +1474,6 @@ async fn s3_stale_cm_sockets_are_purged_and_live_kept() {
 #[tokio::test]
 async fn close_foreign_masters_exits_live_and_purges_dead() {
     let dir = tempfile::tempdir().unwrap();
-    // Fake ssh: records each invocation line, exits 0.
     let log = dir.path().join("calls.log");
     let ssh = dir.path().join("ssh");
     std::fs::write(
@@ -1514,10 +1483,8 @@ async fn close_foreign_masters_exits_live_and_purges_dead() {
     .unwrap();
     std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
 
-    // Live master from another instance.
     let live_path = dir.path().join("cm-live-aaaa-%C");
     let _live = std::os::unix::net::UnixListener::bind(&live_path).unwrap();
-    // Dead master: bind then drop.
     let dead_path = dir.path().join("cm-dead-bbbb-%C");
     {
         let l = std::os::unix::net::UnixListener::bind(&dead_path).unwrap();
@@ -1525,15 +1492,12 @@ async fn close_foreign_masters_exits_live_and_purges_dead() {
     }
     assert!(dead_path.exists());
     age_control_socket(&live_path);
-    // Age past the 2 s mid-creation guard.
     age_control_socket(&dead_path);
-    // Fresh file, mid-creation: must survive.
     let fresh_path = dir.path().join("cm-fresh-cccc-%C");
     {
         let l = std::os::unix::net::UnixListener::bind(&fresh_path).unwrap();
         drop(l);
     }
-    // Non-socket and non-cm-* entries: untouched.
     let not_socket = dir.path().join("cm-notasocket");
     std::fs::write(&not_socket, b"x").unwrap();
     let other = dir.path().join("not-a-mux");
@@ -1563,20 +1527,16 @@ async fn close_foreign_masters_exits_live_and_purges_dead() {
 #[test]
 fn close_foreign_masters_is_best_effort() {
     let dir = tempfile::tempdir().unwrap();
-    // A cm-* socket younger than the 2 s mid-creation guard: possibly being created right now.
     let fresh = dir.path().join("cm-3333333333333333-fresh");
     drop(std::os::unix::net::UnixListener::bind(&fresh).unwrap());
-    // A cm-* entry that is not a socket at all.
     let regular = dir.path().join("cm-not-a-socket");
     std::fs::write(&regular, b"x").unwrap();
-    // A live socket that is not a master.
     let other = dir.path().join("not-a-mux");
     let _listener = std::os::unix::net::UnixListener::bind(&other).unwrap();
     let ssh = dir.path().join("missing-ssh");
 
     SshPolicy::close_foreign_masters(dir.path(), &ssh, None);
     SshPolicy::close_foreign_masters(dir.path(), Path::new("/nonexistent-ssh"), None);
-    // Not a directory: no entries to read, and still no panic.
     SshPolicy::close_foreign_masters(&regular, &ssh, None);
 
     assert!(fresh.exists(), "a master inside the 2 s window was removed");

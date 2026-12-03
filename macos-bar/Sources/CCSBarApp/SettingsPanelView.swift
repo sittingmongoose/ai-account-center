@@ -30,8 +30,6 @@ enum LaunchAtLogin {
   }
 }
 
-/// Settings, inside the panel: it slides over the account list, has its own X, and the footer gear and
-/// Escape close it too.
 struct SettingsPanelView: View {
   @ObservedObject var model: AccountsViewModel
   @ObservedObject var prefs: TrayPreferences
@@ -61,8 +59,6 @@ struct SettingsPanelView: View {
             connectionCard(palette)
             card {
               Text("Menu bar").font(.system(size: 13, weight: .semibold)).foregroundStyle(palette.label).padding(.bottom, 8)
-              // The preview names the full account identity; a long one truncates with an
-              // ellipsis rather than wrapping, so the row stays one line.
               row(title: "Show", sub: menuBarPreview, subLineLimit: 1) {
                 Picker("Menu bar provider", selection: $prefs.menuBarProvider) {
                   ForEach(menuBarProviders, id: \.self) { provider in
@@ -188,8 +184,6 @@ struct SettingsPanelView: View {
     }
   }
 
-  /// Every provider present in the data, in tray order. A stored choice that is no longer reported
-  /// stays listed until it is re-picked, so the picker never shows a blank selection.
   private var menuBarProviders: [String] {
     var providers = (model.dashboard?.providerGroups ?? []).map(\.id)
     if !providers.contains(prefs.menuBarProvider) && prefs.menuBarProvider != MenuBarReading.nothingProvider {
@@ -202,12 +196,8 @@ struct SettingsPanelView: View {
     model.dashboard?.visibleAccounts.filter { $0.provider == "claude" } ?? []
   }
 
-  /// The Show hover tag: what the picker does, then the account the menu bar shows now (full identity),
-  /// from the same reading as the Show preview.
   private var menuBarShowHelp: String { MenuBarReading.showHelp(for: model.menuBarReading(prefs)) }
 
-  /// The Value hover tag: it names exactly the account the Show preview names (a reading is shown),
-  /// else the generic tag.
   private var menuBarValueHelp: String { MenuBarReading.valueHelp(for: model.menuBarReading(prefs)) }
 
   private var menuBarPreview: String {
@@ -221,8 +211,6 @@ struct SettingsPanelView: View {
     }
   }
 
-  /// Settings › Connection: "Paired as Mac tray, last synced ...", the computer and the saved address, and this
-  /// connection as the dashboard sees it (`GET /api/auth/check`), with Re-pair and Disconnect.
   @ViewBuilder private func connectionCard(_ palette: TrayPalette) -> some View {
     card {
       Text("Connection").font(.system(size: 13, weight: .semibold)).foregroundStyle(palette.label).padding(.bottom, 8)
@@ -278,7 +266,6 @@ struct SettingsPanelView: View {
     }
   }
 
-  /// "This connection: 192.168.10.23, trusted local network", read when Settings opens.
   private var thisConnection: String {
     guard let check = model.connectionCheck else {
       return model.checkingConnectionInfo ? "This connection: checking" : "This connection: unavailable"
@@ -326,7 +313,6 @@ struct SettingsPanelView: View {
     }
   }
 
-  /// Disconnect asks inline: the dashboard revokes the key, the tray forgets it, usage stops.
   @ViewBuilder private func disconnectConfirm(_ palette: TrayPalette) -> some View {
     HStack(alignment: .center, spacing: 12) {
       VStack(alignment: .leading, spacing: 2) {
@@ -390,7 +376,6 @@ struct SettingsPanelView: View {
     return hidden.isEmpty ? "None" : hidden.joined(separator: ", ")
   }
 
-  /// Providers switched off with "Show in tray", plus accounts hidden one by one.
   private func trayHiddenLine(_ dashboard: AccountDashboard?) -> String {
     guard let dashboard else { return "Unavailable" }
     var parts = dashboard.trayHiddenProviders.sorted().map(ProviderMark.name)
@@ -425,7 +410,6 @@ struct SettingsPanelView: View {
   }
 }
 
-/// Key caps for the open shortcut. Modifier keys are SF Symbols (option, command), never text glyphs.
 struct ShortcutKeys: View {
   enum Key: Hashable { case symbol(String), letter(String) }
   let keys: [Key]

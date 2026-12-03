@@ -86,9 +86,6 @@ pub(super) fn route(method: &Method, path: &str) -> Option<Action> {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Refusals: fixed words, never an echo of the input.
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Refuse {
     InvalidBody,
@@ -173,11 +170,6 @@ fn refusal(why: Refusal) -> Refuse {
         Refusal::Unknown => Refuse::NotStatic,
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// The fingerprint and expiry registry. No secret field exists. It never claims more than a
-// computer's own answer showed: each holder keeps the fingerprint last seen there, and a login
-// whose computers disagree has no current generation until a delivery settles it.
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -281,7 +273,6 @@ impl Registry {
                     && p.profiles.iter().all(|name| valid_name(name))
                     && p.tools.as_deref().is_none_or(tool_use::valid_pin_tools)
             })
-            // One computer is pinned to one target: a key or a target never appears twice.
             && doc.computers.iter().enumerate().all(|(i, p)| {
                 doc.computers[i + 1..]
                     .iter()
@@ -505,9 +496,6 @@ impl Entry {
         }
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Agent calls, behind a seam the tests drive with real agent homes.
 
 /// One computer a login can be delivered to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -961,11 +949,6 @@ async fn put_one(
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Requests. Each target carries what the page showed for it (`expect`): `absent`, or the
-// fingerprint of the copy that computer holds. The registry must agree, so a page that read an
-// older registry is refused; the agent compares again under its lease.
-
 pub(super) struct Put {
     pub(super) login_id: Option<String>,
     pub(super) kind: Kind,
@@ -1032,8 +1015,6 @@ fn target_list(
 fn agrees(entry: Option<&Entry>, computer: &str, expect: &str) -> bool {
     match entry.and_then(|e| e.holder(computer)) {
         None => expect == "absent",
-        // Only a value the last contact actually read there can be confirmed: an unchecked,
-        // unreadable or wrong-computer holder needs a check first.
         Some(h) => h.seen == "seen" && h.fingerprint.as_deref() == Some(expect),
     }
 }
@@ -1081,7 +1062,6 @@ pub(super) fn parse_put(
         ],
     )?;
     let provider = word(body, "provider")?;
-    // The type is judged first: a rotating sign-in is refused whatever else the body holds.
     let kind = static_kind(word(body, "kind")?, provider)?;
     let secret = word(body, "secret")?;
     credential::admit_secret(kind, secret).map_err(refusal)?;
@@ -1205,7 +1185,6 @@ async fn write_targets(
             "wrong-computer" => entry.mark(id, "wrong-computer"),
             "unreadable" => entry.hold(id, None, None, now, "unreadable"),
             "mismatch" if entry.holder(id).is_some() => entry.mark(id, "other-account"),
-            // `changed`, `unreachable`, `refused`, `unenrolled`: the holder keeps what it last read.
             _ => {}
         }
         results.push(result(id, state));
@@ -1354,8 +1333,6 @@ pub(super) async fn copy_with_accounts(
             key,
             ..
         } if fp == source_fp => key,
-        // What the source turned out to hold is recorded before answering, so the page never
-        // shows it "ok" with Copy offered again.
         Probe::Ready {
             held: Held::Unreadable,
             ..
@@ -1677,8 +1654,6 @@ pub(super) async fn check(calls: &dyn Calls, registry: &mut Registry, known: &[T
                 }
             }
         }
-        // A recorded value and end that no computer holds together any more (every holder
-        // read) are dropped, so neither is shown as current; the agreed pair is adopted below.
         if entry.fingerprint.is_some()
             && entry.holders.iter().all(|h| h.seen == "seen")
             && !ends
@@ -1688,7 +1663,6 @@ pub(super) async fn check(calls: &dyn Calls, registry: &mut Registry, known: &[T
             entry.fingerprint = None;
             entry.expires_at = None;
         }
-        // With no current generation, adopt one only when every computer read agrees on it.
         if entry.fingerprint.is_none()
             && let Some((first, end)) = ends.first().cloned()
             && ends.iter().all(|(fp, e)| fp == &first && e == &end)
@@ -1728,7 +1702,6 @@ pub(super) async fn trust(
         .and_then(|p| p.seen.clone())
         .filter(|seen| seen.key == key)
         .ok_or(Refuse::Confirm)?;
-    // Only a same-OS computer still answering, whose key no other target owns.
     match inventory(calls, registry, target).await {
         Inventory::Other(now_seen) if now_seen == shown => {}
         _ => return Err(Refuse::Confirm),
@@ -2090,12 +2063,8 @@ pub(super) async fn unapply(
     })
 }
 
-// ---------------------------------------------------------------------------------------------
-// The view.
-
 fn ends(kind: Kind, expires_at: Option<&str>, at: i64) -> (String, String) {
     let Some(ms) = expires_at.and_then(aac_num::ecma::parse_instant) else {
-        // A token's end is known only when the owner gave it; never guessed from the delivery.
         return match kind {
             Kind::ClaudeToken => ("End not known".into(), "unknown".into()),
             Kind::ApiKey => ("No set end".into(), "ok".into()),
@@ -2106,7 +2075,6 @@ fn ends(kind: Kind, expires_at: Option<&str>, at: i64) -> (String, String) {
     if ms <= at {
         ("Ended".into(), "ended".into())
     } else if days == 0 {
-        // Under a day: whole hours, at least one.
         let hours = ((ms - at) / 3_600_000).max(1);
         (plural(hours, "hour"), "expiring".into())
     } else if days <= EXPIRING_DAYS {
@@ -2372,9 +2340,6 @@ pub(super) fn view_with_signins(
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// The HTTP handler.
-
 /// The delivered Claude static tokens under a boot root, by computer and fingerprint, for sign-in
 /// health: the account each was delivered for and the end the owner gave. A computer that never
 /// answered is not here, and no secret is either.
@@ -2412,7 +2377,6 @@ fn read_registry(native: &NativeOwners) -> Result<(aac_files::OwnedStore, Regist
         .map_err(|_| Refuse::Unavailable)?;
     let registry = match store.read() {
         Ok(bytes) => Registry::parse(&bytes).ok_or(Refuse::Registry)?,
-        // A missing file is an empty registry (the first delivery makes it).
         Err(e) if e.cause == Cause::NotInstalled => Registry {
             version: 1,
             ..Registry::default()
@@ -2832,8 +2796,6 @@ mod tests {
                 }
                 match aac_agent::login_verb(verb, &args) {
                     Ok(mut value) => {
-                        // The agent answers with the OS this test runs on; the fixture's
-                        // computers are Linux ones, so each answers as its own computer would.
                         if let Some(os) = self.os.get(&target.id) {
                             value["os"] = json!(os);
                         } else if value.get("os").is_some() {
@@ -3254,7 +3216,6 @@ mod tests {
         let v = view(&reg, &known, accounts(), AT);
         let nas1 = v.computers.iter().find(|c| c.id == "nas1").unwrap();
         assert_eq!(nas1.state, "other");
-        // The agent refuses a write naming another computer's key even when asked directly.
         let entry_args = json!({"loginId":"0a1b2c3d","kind":"claude-token","provider":"claude",
             "account":"claude:me","secret":TOKEN,"expiresAt":null,"expect":"absent",
             "computer": reg.pin("nas1").unwrap().key, "home": fake.home("other").to_str().unwrap()});
@@ -3264,7 +3225,6 @@ mod tests {
                 .cause,
             Cause::IdentityMismatch
         );
-        // Trusting it needs the key the page showed, and that computer must still answer.
         let shown = nas1.seen_key.clone();
         assert_eq!(
             trust(
@@ -3312,7 +3272,6 @@ mod tests {
             .unwrap();
         assert_eq!(states(&partial), ["delivered", "unreachable"]);
         fake.down.clear();
-        // The page shows nas1 still holding the old value, by its fingerprint.
         let v = view(&reg, &known, accounts(), AT);
         let nas1 = v.logins[0]
             .holders
@@ -3323,7 +3282,6 @@ mod tests {
             (nas1.state.as_str(), nas1.fingerprint.as_str()),
             ("differs", fp(TOKEN).as_str())
         );
-        // Confirming the new value for nas1 is refused: the page must name what is there.
         assert_eq!(
             copy(
                 &fake,
@@ -3339,7 +3297,6 @@ mod tests {
             .err(),
             Some(Refuse::Confirm)
         );
-        // Removing the stale copy, confirming its own fingerprint, works (Sol's reproduction).
         let removed = remove(
             &fake,
             &mut reg,
@@ -3352,7 +3309,6 @@ mod tests {
         .unwrap();
         assert_eq!(states(&removed), ["removed"]);
         assert!(!fake.file("nas1", &id).exists());
-        // And finishing the replace by a copy works (Astra's reproduction), from a fresh absent.
         let copied = copy(
             &fake,
             &mut reg,
@@ -3368,7 +3324,6 @@ mod tests {
         assert_eq!(states(&copied), ["delivered"]);
         let v = view(&reg, &known, accounts(), AT);
         assert!(v.logins[0].holders.iter().all(|h| h.state == "ok"));
-        // A copy straight over a stale holder, naming its old value, also works.
         let put = parse_put(
             &replace_body(&id, THIRD, &[("ubuntu", &fp(OTHER))]),
             &accounts(),
@@ -3413,7 +3368,6 @@ mod tests {
         check(&fake, &mut reg, &known, AT + 2000).await;
         let holder = reg.logins[0].holder("ubuntu").unwrap().clone();
         assert_eq!(holder.fingerprint.as_deref(), Some(fp(OTHER).as_str()));
-        // No computer holds the recorded value any more: the check adopts what is there.
         assert_eq!(reg.logins[0].state(&holder), "ok");
         assert_eq!(
             reg.logins[0].fingerprint.as_deref(),
@@ -3471,7 +3425,6 @@ mod tests {
             ]
         );
         assert_eq!(v.logins[0].fingerprint, "");
-        // When every computer agrees, the rebuild adopts that value; registry round-trips.
         let fake = Fake::new(&["ubuntu", "nas1"]);
         let mut reg = enrolled(&fake, &known).await;
         let before = first(&fake, &mut reg, &known, &["ubuntu", "nas1"]).await;
@@ -3564,7 +3517,6 @@ mod tests {
         let mut reg = enrolled(&fake, &known).await;
         let entry = first(&fake, &mut reg, &known, &["ubuntu", "nas1"]).await;
         let id = entry.login_id.clone();
-        // Naming a value the registry does not hold for that computer: refused.
         let put = parse_put(
             &replace_body(&id, OTHER, &[("ubuntu", "absent")]),
             &accounts(),
@@ -3582,7 +3534,6 @@ mod tests {
             deliver(&fake, &mut reg, &known, put, AT).await.err(),
             Some(Refuse::Confirm)
         );
-        // A computer whose copy changed behind the page's back is left alone.
         let mut args = entry.args();
         args["secret"] = json!(THIRD);
         args["expiresAt"] = Value::Null;
@@ -3598,7 +3549,6 @@ mod tests {
         .unwrap();
         let receipt = deliver(&fake, &mut reg, &known, put, AT).await.unwrap();
         assert_eq!(states(&receipt), ["changed", "delivered"]);
-        // Another account or kind under the same id: identity mismatch.
         let mut b2 = replace_body(&id, "zai.TESTONLY.key0000", &[("nas1", &fp(OTHER))]);
         b2.insert("kind".into(), json!("api-key"));
         b2.insert("provider".into(), json!("zai"));
@@ -3657,9 +3607,6 @@ mod tests {
                 true,
                 403,
             ),
-            // X2: same-origin assumed with no Origin header — the case a cross-site form
-            // post produces, and the one every fixture could not build because
-            // origin_present was derived from same_origin.
             (
                 DashboardPrincipal::Browser {
                     username: "fixture".into(),
@@ -3709,7 +3656,6 @@ mod tests {
                 let body = String::from_utf8_lossy(&bytes);
                 assert!(!body.contains("TESTONLY"));
                 if same_origin && !origin_present {
-                    // The refusal has to be the origin gate, not a later body or session check.
                     assert!(body.contains("origin"), "{action:?}: {body}");
                 }
             }
@@ -3764,8 +3710,6 @@ mod tests {
         assert_eq!(ends(Kind::ClaudeToken, Some(&far), AT).1, "ok");
     }
 
-    // ---- Fix round 2 (recheck 1): each test failed on 4c89ff8f1. ----
-
     fn file_exists(fake: &Fake, home: &str) -> bool {
         fake.home(home).join(".ccs/logins").exists()
     }
@@ -3777,7 +3721,6 @@ mod tests {
     async fn fix2_h1_a_key_pinned_to_one_target_is_never_pinned_to_another() {
         let mut fake = Fake::new(&["ubuntu", "nas1"]);
         let known = known();
-        // nas1 misrouted to ubuntu at its very first check.
         fake.routes.insert("nas1".into(), "ubuntu".into());
         let mut reg = registry();
         check(&fake, &mut reg, &known, AT).await;
@@ -3785,11 +3728,8 @@ mod tests {
         assert_eq!(keys.len(), 1, "one key pinned twice: {:?}", reg.computers);
         let put = parse_put(&put_body(TOKEN, &["nas1"]), &accounts(), &known).unwrap();
         let receipt = deliver(&fake, &mut reg, &known, put, AT).await.unwrap();
-        // X7: `assert_ne!(["delivered"])` accepted changed/unreachable/empty too; the misrouted
-        // target must be named as the wrong computer, not merely "not delivered".
         assert_eq!(states(&receipt), ["wrong-computer"]);
         assert!(!file_exists(&fake, "ubuntu"));
-        // Enrolled correctly, then swapped: trusting the other computer's key is refused.
         fake.routes.clear();
         let mut reg = enrolled(&fake, &known).await;
         fake.routes.insert("nas1".into(), "ubuntu".into());
@@ -3797,7 +3737,6 @@ mod tests {
         let swapped = deliver(&fake, &mut reg, &known, put, AT).await.unwrap();
         assert_eq!(states(&swapped), ["wrong-computer"]);
         assert!(!file_exists(&fake, "ubuntu"));
-        // Ubuntu's key is pinned to ubuntu: nas1 is refused as taken, with nothing to trust.
         assert!(reg.pin("nas1").unwrap().seen.is_none());
         let v = view(&reg, &known, accounts(), AT);
         let nas1 = v.computers.iter().find(|c| c.id == "nas1").unwrap();
@@ -3837,9 +3776,6 @@ mod tests {
         assert_ne!(nas1.state, "enrolled");
         assert_eq!(nas1.seen_key, "", "no Trust for another operating system");
         let key = reg.pin("nas1").unwrap().key.clone();
-        // X6: a bare `is_err()` accepted any refusal (shape, identity, a typo'd body). A wrong
-        // operating system is refused for the confirmation, exactly as the sibling case is. The
-        // check above has blanked the observation, so the refusal comes from the pin gate.
         assert_eq!(
             trust(
                 &fake,
@@ -3852,7 +3788,6 @@ mod tests {
             Err(Refuse::Confirm)
         );
         assert_eq!(reg.pin("nas1").unwrap().key, pinned.key);
-        // Same OS, another computer, then answers without `computer`: still "other".
         fake.os.clear();
         fake.routes.insert("nas1".into(), "ubuntu".into());
         let mut reg = enrolled(&Fake::new(&["ubuntu", "nas1"]), &known).await;
@@ -3974,7 +3909,6 @@ mod tests {
             entry.login_id
         ));
         let backup = std::fs::read(&previous).unwrap();
-        // Retry against the old registry with the end left empty.
         let put = parse_put(
             &replace_body(&entry.login_id, OTHER, &[("ubuntu", &fp(TOKEN))]),
             &accounts(),
@@ -4014,8 +3948,6 @@ mod tests {
         );
     }
 
-    // ---- Fix round 3 (recheck 2): each test failed on 6e1e09a0c. ----
-
     fn replace_with_end(
         id: &str,
         secret: &str,
@@ -4039,7 +3971,6 @@ mod tests {
         let put = parse_put(&b, &accounts(), &known).unwrap();
         deliver(&fake, &mut reg, &known, put, AT).await.unwrap();
         let id = reg.logins[0].login_id.clone();
-        // Same token, later end, on ubuntu only; then ubuntu's copy is removed.
         fake.down.push("nas1".into());
         let put = parse_put(
             &replace_with_end(&id, TOKEN, &[("ubuntu", &fp(TOKEN))], "2028-11-19"),
@@ -4099,7 +4030,6 @@ mod tests {
             Some("2026-11-19T00:00:00Z")
         );
         assert_ne!(view(&reg, &known, accounts(), AT).logins[0].health, "ok");
-        // Interrupted commit of an end-only change on one computer: the check takes the disk's end.
         let fake = Fake::new(&["ubuntu", "nas1"]);
         let mut reg = enrolled(&fake, &known).await;
         let mut b = put_body(TOKEN, &["ubuntu"]);

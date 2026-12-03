@@ -1,12 +1,3 @@
-//! The usage meter of Home and Details (Slint `components/meter.slint`): a track with ticks at a quarter, half and three
-//! quarters, a severity fill under a white wash, an overage segment past 100%, and a dashed
-//! track with words for a window that has no reading (never a zero bar).
-//!
-//! Motion (README-ARCHITECTURE.md, Motion): on its first reading a meter sweeps from 0 after its `delay` while its number
-//! counts up, and its colour climbs the ramp with the moving value, so a mid-sweep "24%" is never red. A later reading
-//! moves from the one before, at once. Every move uses the non-overshooting ease-out `cubic-bezier(0.2, 0.8, 0.2, 1)`:
-//! the fill never shows more than the reading, not even for a frame. Nothing runs once a move has settled.
-
 use super::charts::{page_bounds, page_safe, tip_centre};
 use leptos::prelude::*;
 use std::cell::{Cell, RefCell};
@@ -17,12 +8,8 @@ use wasm_bindgen::prelude::Closure;
 type MeterRun = (f64, f64, f64, f64);
 type MeterFrame = Closure<dyn FnMut(f64)>;
 
-/// One window's reading as view-model.mjs `meterView` words it (aac-api `MeterView`, shared with the Rust server). `key`
-/// empty is an intentionally empty slot (a Pro account in the Fable column); `has_value` false is a real window with
-/// no reading.
 pub use aac_api::home::MeterView;
 
-/// Severity of a used share (theme.slint `severity`): calm under 80, warn from 80, crit from 95, over past 100.
 pub fn severity_of(used: f64) -> &'static str {
     if used > 100.0 {
         "over"
@@ -35,8 +22,6 @@ pub fn severity_of(used: f64) -> &'static str {
     }
 }
 
-/// `cubic-bezier(0.2, 0.8, 0.2, 1)` at progress `x` (0..1). Its control points stay at or under 1, so it never
-/// overshoots.
 pub fn ease_out(x: f64) -> f64 {
     fn curve(t: f64, p1: f64, p2: f64) -> f64 {
         let u = 1.0 - t;
@@ -59,14 +44,12 @@ pub fn ease_out(x: f64) -> f64 {
     curve(t, 0.8, 1.0)
 }
 
-/// The meter sweep's length (Slint `Motion.meter`).
 const SWEEP_MS: f64 = 1050.0;
 
 thread_local! {
     static MOTION: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
-/// Whether a media query matches (`window.matchMedia`), false where it can't be asked.
 pub fn media_matches(query: &str) -> bool {
     let win = window();
     js_sys::Reflect::get(&win, &"matchMedia".into())
@@ -78,8 +61,6 @@ pub fn media_matches(query: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Motion is on unless the system asks for less, or a headless capture runs without `?motion` (the screenshot
-/// guard the Slint dashboard had).
 pub fn motion_on() -> bool {
     MOTION.with(|m| {
         if let Some(on) = m.get() {
@@ -103,12 +84,9 @@ pub fn motion_on() -> bool {
     })
 }
 
-/// Drives one value to its target with the ease-out, frame by frame, and stops when it lands. A plain browser frame
-/// loop (not a Leptos timer), so a re-render around it never cancels a move half way (NOTES.md).
 #[derive(Clone)]
 struct Mover {
     shown: RwSignal<f64>,
-    /// from, to, start time (ms), delay (ms)
     run: Rc<RefCell<Option<MeterRun>>>,
     frame: Rc<RefCell<Option<MeterFrame>>>,
     looping: Rc<Cell<bool>>,
@@ -138,7 +116,6 @@ impl Mover {
         self.looping.set(true);
         let me = self.clone();
         let tick = Closure::<dyn FnMut(f64)>::new(move |_t: f64| {
-            // The meter is gone: its value went with it.
             if me.shown.try_get_untracked().is_none() {
                 me.looping.set(false);
                 return;
@@ -173,8 +150,6 @@ impl Mover {
     }
 }
 
-/// How a meter is laid out: in a row's cell (number and "used" over the bar, the reset under it), or inline (a card's
-/// or Details' label and number on one line over the bar).
 #[derive(Clone, Copy, Default, PartialEq)]
 pub enum MeterMode {
     #[default]
@@ -197,8 +172,6 @@ struct FocusReveal {
 impl FocusReveal {
     fn new(anchor: web_sys::HtmlElement) -> Self {
         let motion = Rc::new(Cell::new(RevealMotion::Scrolled));
-        // Focus can queue scroll events on multiple ancestors. Leave a rendering update
-        // for those events and wait until a frame without scroll ends the reveal.
         Self::finish_when_still(motion.clone());
         Self { anchor, motion }
     }
@@ -220,7 +193,6 @@ struct OpenMeterTip {
     reveal: Option<FocusReveal>,
 }
 
-/// Track the active native popover so page motion can reposition or dismiss it.
 #[derive(Clone, Copy)]
 struct MeterTips {
     open: StoredValue<Option<OpenMeterTip>, LocalStorage>,
@@ -273,11 +245,9 @@ pub(crate) fn provide_meter_tips() {
     for event in ["resize", super::device::LAYOUT_EVENT, crate::PAGE_EVENT] {
         crate::owned::listen(&win, event, move || tips.dismiss());
     }
-    // A new gesture ends the focus reveal even if it arrives before the next paint.
     for event in ["wheel", "touchmove", "pointerdown", "keydown"] {
         crate::owned::listen(&win, event, move || tips.on_input());
     }
-    // The dashboard content itself can scroll. Capture its event as well as document scroll.
     let scroll = Closure::<dyn Fn(web_sys::Event)>::new(move |ev: web_sys::Event| {
         let within_card = ev
             .target()
@@ -302,7 +272,6 @@ pub(crate) fn provide_meter_tips() {
     provide_context(tips);
 }
 
-/// Give the card the same horizontal bounds as Analytics tips and use whichever side has room.
 fn position_tip(anchor: &web_sys::HtmlElement, card: &web_sys::HtmlElement) {
     let Some(root) = document().document_element() else {
         return;
@@ -347,8 +316,6 @@ fn meter_text(full: &str, short: &str) -> impl IntoView + use<> {
     }
 }
 
-/// One meter bound to a reading that may change; `owner` names whose reading it is in the hover card ("Claude ·
-/// a@example.com").
 #[component]
 pub fn UsageMeter(
     #[prop(into)] view: Signal<MeterView>,
@@ -365,7 +332,6 @@ pub fn UsageMeter(
     let tip = NodeRef::<leptos::html::Div>::new();
     let show = move |from_focus: bool| {
         if let (Some(anchor), Some(card)) = (anchor.get_untracked(), tip.get_untracked()) {
-            // A pointer entering during the browser's reveal scroll can hit this same meter.
             if !from_focus && card.matches(":popover-open").unwrap_or(false) {
                 return;
             }
@@ -600,7 +566,6 @@ mod tests {
         }
         assert!((ease_out(1.0) - 1.0).abs() < 1e-6);
         assert!(ease_out(0.0).abs() < 1e-6);
-        // ease-out: well past half way at half time
         assert!(ease_out(0.5) > 0.8);
     }
 

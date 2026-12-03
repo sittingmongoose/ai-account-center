@@ -11,15 +11,12 @@ use url::form_urlencoded;
 
 use super::{DAY_MS, iso, json_response};
 
-// Recorded from the fixture server's Intl resolver (Node 26.14.0, ICU 78.3)
-// for the chrono-tz 0.10.4 named zones and Intl's legacy short aliases.
 static ALIASES: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("zone-aliases.json")).expect("zone aliases")
 });
 
 pub(super) fn empty(query: &str, now: DateTime<Utc>) -> Response {
     let params = form_urlencoded::parse(query.as_bytes()).collect::<Vec<_>>();
-    // URLSearchParams.get returns the first occurrence of a parameter, including an empty value.
     let get = |key| {
         params
             .iter()
@@ -141,8 +138,6 @@ fn custom_bounds(from: Option<&str>, to: Option<&str>, zone: Tz) -> Option<(i64,
 }
 
 fn local_midnight(date: NaiveDate, zone: Tz) -> Option<i64> {
-    // The old Intl server applied the offset twice so a DST change between the
-    // UTC guess and local midnight used the offset at the local boundary.
     let guess = date.and_hms_opt(0, 0, 0)?.and_utc();
     let offset = |at: DateTime<Utc>| at.with_timezone(&zone).naive_local() - at.naive_utc();
     let first = guess - offset(guess);

@@ -1,4 +1,3 @@
-//! Borrow the validated native report rows or the equivalent rows from a wire feed.
 use crate::produce::answered::{CardRow, active_blocker, resolved_card_waits};
 use crate::produce::facts::Acc;
 use crate::read_context::{Context, rows};
@@ -9,7 +8,6 @@ use std::sync::Arc;
 
 static NULL: Value = Value::Null;
 
-/// Native report rows and the Status-specific resolution of owner waits.
 #[derive(Debug)]
 pub struct ReportView {
     state: Arc<reports::AgentReportsState>,
@@ -25,7 +23,6 @@ struct SerializedRow {
 }
 
 impl ReportView {
-    /// Share unchanged row projections with the previous report view.
     pub fn new(state: Arc<reports::AgentReportsState>, closed: &HashSet<String>, previous: Option<&Self>) -> Self {
         let cards: Vec<_> = state
             .cards
@@ -87,7 +84,6 @@ impl ReportView {
         }
     }
 
-    /// Visit one row at a time in the same order as the wire reports object.
     pub(crate) fn facts(&self, acc: &mut Acc) {
         for key in ["root", "state", "scannedAt", "complete"] {
             acc.read(&self.metadata[key], true);
@@ -117,8 +113,6 @@ impl ReportView {
         acc.read(&self.metadata["boards"], true);
     }
 
-    /// The raw feed text remains available to the internal feed protocol. The compositor
-    /// reads the shared rows directly and never parses this text back into a report tree.
     pub fn source_text(&self) -> (String, bool) {
         use std::fmt::Write;
         let mut out = String::from("{\"reports\":{");
@@ -148,8 +142,6 @@ impl ReportView {
     }
 
     fn row_key(&self, kind: ReportKind, row: &Arc<reports::SeenReport>) -> (usize, bool) {
-        // Both snapshots keep their Arcs alive, so a newly allocated row cannot reuse
-        // the address of a row in the previous snapshot.
         (
             Arc::as_ptr(row) as usize,
             matches!(kind, ReportKind::Threads) && self.cleared.contains(&row.writer),

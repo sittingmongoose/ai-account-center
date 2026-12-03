@@ -127,8 +127,6 @@ pub(crate) fn build_systemd_run_args(spec: &LaunchSpec, unit: &str) -> Vec<Strin
         }
     }
     argv.push("--".into());
-    // systemd-run looks up word 0 itself and does not expand it; the sh step takes the path
-    // as an ordinary argument when it holds a '$' or a loader setting must be restored.
     if spec.exe.contains('$') || names.iter().any(|key| key.starts_with(LOADER_ENV_PREFIX)) {
         argv.push("/bin/sh".into());
         argv.push("-c".into());
@@ -229,8 +227,6 @@ fn parse_spec(args: &Value) -> Result<LaunchSpec, Failure> {
                     let value = value
                         .as_str()
                         .ok_or_else(|| refused("invalid launch request"))?;
-                    // The reference drops NUL-carrying entries instead of failing; other
-                    // control bytes ride along as spawn carries them. Non-ASCII is unproven.
                     if !name.bytes().all(|c| c <= 0x7f) || !value.bytes().all(|c| c <= 0x7f) {
                         proof::reject();
                         return Err(refused("invalid launch request"));
@@ -239,7 +235,6 @@ fn parse_spec(args: &Value) -> Result<LaunchSpec, Failure> {
                 }
                 spec.env = Some(env);
             }
-            // Fixture overrides exist only in parity builds (AppLauncherDeps' test seams).
             #[cfg(feature = "parity-fixtures")]
             "platform" | "systemdRunPath" | "pid" | "suffix" => {}
             _ => {
@@ -314,8 +309,6 @@ fn execute(
                 command.env(key, value);
             }
         }
-        // Node's `detached: true` plus `unref`: a new process group, and the child outlives
-        // this process. Rust never kills on drop, which is the unref.
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -324,7 +317,6 @@ fn execute(
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            // CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS, as Node's detached spawn.
             command.creation_flags(0x0000_0200 | 0x0000_0008);
         }
         let child = command.spawn().map_err(|_| {
@@ -377,8 +369,6 @@ fn execute(
 }
 
 pub(crate) fn run(args: &Value) -> Result<Value, Failure> {
-    // The proof scope covers the whole verb: an unproven spelling is refused. No
-    // launcher stands behind the verb any more (the TS launcher is deleted, G-02).
     let mut outcome: Result<Value, Failure> = Ok(json!({}));
     let value = proof::scope(|| {
         outcome = run_inner(args);
@@ -393,8 +383,6 @@ pub(crate) fn run(args: &Value) -> Result<Value, Failure> {
 
 fn run_inner(args: &Value) -> Result<Value, Failure> {
     let spec = parse_spec(args)?;
-    // Production: this computer's own platform, pid and a fresh suffix; the systemd-run
-    // probe. Parity builds may pin each of them, as AppLauncherDeps does for the TS tests.
     #[cfg(feature = "parity-fixtures")]
     let (platform, systemd_run_path, pid, suffix) = {
         let platform = match args.get("platform") {
@@ -477,7 +465,6 @@ mod tests {
 
     #[test]
     fn loader_trampoline_is_the_reference_text() {
-        // The TS constant, written out once here so a drift in either copy fails the table.
         let reference = [
             "if [ \"$${AAC_LOADER_LD_PRELOAD+x}\" ]; then export LD_PRELOAD=\"$$AAC_LOADER_LD_PRELOAD\"; unset AAC_LOADER_LD_PRELOAD; fi",
             "if [ \"$${AAC_LOADER_LD_LIBRARY_PATH+x}\" ]; then export LD_LIBRARY_PATH=\"$$AAC_LOADER_LD_LIBRARY_PATH\"; unset AAC_LOADER_LD_LIBRARY_PATH; fi",

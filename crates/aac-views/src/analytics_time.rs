@@ -101,7 +101,6 @@ pub fn weekday_sun0(zone: &Zone, ms: i64) -> Option<usize> {
 /// This is the boundary every bucket is cut from, and it is what `dayStart` means.
 pub fn day_start(zone: &Zone, ms: i64) -> Option<i64> {
     let want = parts(zone, ms)?.civil_ms();
-    // the script's `offset(t)`: the wall clock of `t` less `t`, in whole milliseconds
     let offset = |at: i64| -> Option<i64> { Some(wall_second(zone, at)? - at) };
     let mut start = want - offset(want)?;
     start = want - offset(start)?;
@@ -179,12 +178,10 @@ pub fn bucket_week(zone: &Zone, ms: i64, weeks: i64) -> Option<i64> {
 pub fn civil_day_start(zone: &Zone, year: i64, month: i64, day: i64) -> Option<i64> {
     let date = civil_ms(year, month, day);
     let date_of = |at: i64| -> Option<i64> { Some(parts(zone, at)?.civil_ms()) };
-    // the common case: noon UTC is inside the local day and its midnight is the date's first instant
     let quick = day_start(zone, date + 12 * H)?;
     if date_of(quick)? == date && date_of(quick - 1)? != date {
         return Some(quick);
     }
-    // a probe inside the local day: the offset range (−12..+14 h) puts UTC noon on the date for nearly every zone
     let mut inside = None;
     for hours in [12, 0, 6, 18, 24, -6] {
         let at = date + hours * H;
@@ -196,7 +193,6 @@ pub fn civil_day_start(zone: &Zone, year: i64, month: i64, day: i64) -> Option<i
     let Some(inside) = inside else {
         return day_start(zone, date);
     };
-    // step back an hour at a time to the last hour before the date begins, then bisect that hour to the millisecond
     let mut after = inside;
     let mut before = inside - H;
     for _ in 0..20_000 {
@@ -263,7 +259,6 @@ pub fn week_bucket_count(zone: &Zone, from: i64, to: i64, weeks: i64) -> Option<
     }
     let weeks = weeks.max(1);
     let first = bucket_week(zone, from, weeks)?;
-    // an end exactly on a bucket's Monday midnight would start a bucket the enumeration's `t < e` excludes
     let last = week_index(zone, to - 1)?;
     Some(((last - first).div_euclid(weeks) + 1).max(0) as usize)
 }
@@ -303,7 +298,6 @@ mod tests {
     #[test]
     fn days_and_buckets_are_the_scripts_own() {
         let zone = new_york();
-        // 2025-11-05T10:50Z: "4 AM" local, after the fall back
         assert_eq!(
             parts(&zone, 1_762_335_000_000).map(|p| (p.hour, p.minute)),
             Some((4, 30))
@@ -353,7 +347,6 @@ mod tests {
             next_bucket(&zone, 1_762_335_000_000, 2 * WEEK),
             Some(1_763_355_600_000)
         );
-        // 2026-11-02T00:00Z: local midnight of a November Sunday, the plain case
         assert_eq!(day_start(&zone, 1_793_572_800_000), Some(1_793_505_600_000));
         assert_eq!(
             add_days(&zone, 1_793_572_800_000, 1),
@@ -363,7 +356,6 @@ mod tests {
             add_days(&zone, 1_793_572_800_000, -1),
             Some(1_793_419_200_000)
         );
-        // 2026-03-08T08:30Z: the hour after the spring forward (a 23-hour local day)
         assert_eq!(day_start(&zone, 1_772_958_600_000), Some(1_772_946_000_000));
         assert_eq!(
             add_days(&zone, 1_772_958_600_000, 1),
@@ -371,8 +363,6 @@ mod tests {
         );
         assert_eq!(hour(&zone, 1_772_958_600_000), Some(4));
         assert_eq!(hour(&zone, 1_772_955_000_000), Some(3));
-        // `zonedMonthStart` is midnight arithmetic on the day start, seven days at a time: node writes
-        // 1772341200000 (2026-03-01T05:00Z, March's first instant) for the March reading
         assert_eq!(
             month_start(&zone, 1_772_958_600_000),
             Some(1_772_341_200_000)
@@ -392,10 +382,8 @@ mod tests {
     #[test]
     fn weeks_land_on_their_civil_monday() {
         let zone = new_york();
-        // 2025-11-05 is a Wednesday in week 1296 after 2001-01-01
         assert_eq!(week_index(&zone, 1_762_335_000_000), Some(1296));
         assert_eq!(week_monday(&zone, 1296), Some(1_762_146_000_000));
-        // 2025-11-01 (a Saturday) through 2025-11-10: two Mondays, so two one-week buckets
         assert_eq!(
             week_bucket_count(&zone, 1_761_969_600_000, 1_762_750_800_000, 1),
             Some(2)
@@ -415,13 +403,11 @@ mod tests {
     #[test]
     fn a_skipped_date_is_stepped_over() {
         let zone = apia_2011();
-        // 2011-12-29T12:00Z is 2011-12-29 02:00 local, ten hours behind UTC until the switch to +14
         assert_eq!(
             iso_day(&zone, 1_325_160_000_000).as_deref(),
             Some("2011-12-29")
         );
         assert_eq!(day_start(&zone, 1_325_160_000_000), Some(1_325_152_800_000));
-        // the next day is the 31st: the 30th never existed
         assert_eq!(
             add_days(&zone, 1_325_160_000_000, 1),
             Some(1_325_239_200_000)

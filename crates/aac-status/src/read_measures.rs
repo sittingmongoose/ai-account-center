@@ -1,5 +1,3 @@
-//! Scoreboard measure composition over accepted immutable run documents. Missing costs, unknown
-//! outcomes, disputed reviews and absent denominators preserve the TS null/coverage semantics.
 use crate::read_context::{Context, array, js_whitespace, median, number, rounded, s};
 use aac_num::view;
 use serde_json::{Value as V, json};
@@ -9,17 +7,11 @@ pub struct Index {
     by_target: HashMap<String, Vec<V>>,
     pub ignored: usize,
 }
-/// A run's canonical model id: the id alone when it already names its provider or has none.
 pub fn model(run: &V) -> V {
     let id = model_id(run);
     if id.is_empty() { V::Null } else { json!(id) }
 }
 
-/// The canonical model id without allocating a JSON value. The written id when it already names its provider, has
-/// none, or is the doc's display-normalized id (`model.resolved` or `model.normalized`: the run's lookup read the
-/// written id and left the surface beside it); else the recorded provider qualifies the written id, as a raw
-/// document's reader has always read it. A surface (provider, harness, label) is a fact beside the model, never part
-/// of it, so every model word this returns is a word the composer can rank.
 pub(super) fn model_id(run: &V) -> std::borrow::Cow<'_, str> {
     let id = s(&run["model"]["id"]);
     let p = s(&run["model"]["provider"]);
@@ -33,7 +25,6 @@ pub(super) fn model_id(run: &V) -> std::borrow::Cow<'_, str> {
     }
 }
 impl Index {
-    /// The index of runs none of which carries a review.
     pub fn empty() -> Self {
         Self {
             by_target: HashMap::new(),
@@ -41,10 +32,6 @@ impl Index {
         }
     }
 
-    /// Reviews by the run they review. `join` are review runs outside a filtered view that still
-    /// review its runs: they join, but are never rows and never counted as ignored. A review
-    /// counts only when its own run is scored (sb-R3) — a catalog model and task type, the same
-    /// row rules — so an unscored run's verdict moves no blind-review measure.
     pub fn new(
         docs: &[&V],
         join: &[V],

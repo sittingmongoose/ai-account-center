@@ -1,21 +1,9 @@
-// Browser memory: what one dashboard tab costs Chrome, page by page and after sitting open.
-//
-//   browser-check run web-dashboard/tests/browser/checks --grep 'browser memory'
-//   (--set idleSeconds=120 sets the idle wait on Home; --set out=<file> also writes the numbers there;
-//    --set limitMB=<n> fails when the idle Home renderer PSS exceeds n MB; without it the numbers are recorded, not judged)
-//
-// For each tab (Home, Accounts, Analytics, Status, Scoreboard), opened in turn inside one frame, it records the page's
-// JS heap (CDP Performance.getMetrics), DOM node count, the WebAssembly memory the app holds (sum of every
-// WebAssembly.Memory the page created, read via a wrapper installed before the app loads), and the proportional set
-// size (PSS) of every Chrome process from /proc (Linux only): renderer, GPU, browser and utility processes. Recorded,
-// not judged unless --set limitMB is given. The server runs on the kit's temporary home, so data-heavy pages are smaller than on a real install.
 import fs from 'node:fs';
 import path from 'node:path';
 
 const VIEWPORT = { width: 1440, height: 900 };
 const PAGES = ['home', 'accounts', 'analytics', 'status', 'scoreboard'];
 
-// Count every wasm linear memory the page creates (wasm-bindgen instantiates one; it can grow later).
 const WASM_PROBE = `(() => {
 	const seen = (window.__wasmMemories = []);
 	const wrap = (fn, pick) => async function (...a) { const r = await fn.apply(this, a); try { const i = pick(r); const m = i && i.exports && i.exports.memory; if (m instanceof WebAssembly.Memory) seen.push(m); } catch {} return r; };
@@ -84,8 +72,6 @@ export const tests = {
 		fs.writeFileSync(path.join(t.run.dir, 'browser-memory.json'), JSON.stringify(out, null, 2));
 		if (t.args.out) fs.writeFileSync(path.resolve(t.args.out), JSON.stringify(out, null, 2));
 		const line = (r) => `${r.label}: heap ${r.jsHeapUsedMB} MB, wasm ${r.wasmMB} MB, renderer ${r.rendererPssMB} MB, chrome ${r.chromeTotalPssMB} MB`;
-		// B-5: the idle Home is judged against the first Home sample, not only a row count that the
-		// loop guarantees. A page whose heap or DOM doubles while it sits open fails with both numbers.
 		const home = rows.find((r) => r.label === 'home');
 		const idle = rows[rows.length - 1];
 		const problems = [];
@@ -97,7 +83,6 @@ export const tests = {
 			if (idle.domNodes > home.domNodes * 2 + 2000) problems.push(`idle Home DOM ${idle.domNodes} nodes against ${home.domNodes} at first draw`);
 		}
 		await t.check('memory: every page measured, and the idle Home does not grow without bound', problems.length === 0, problems.join('; '), { note: rows.map(line).join('; ') });
-		// Recorded by default; --set limitMB=<n> judges the idle Home renderer total PSS against n MB.
 		if (t.args.limitMB !== undefined) {
 			const limit = Number(t.args.limitMB);
 			if (!Number.isFinite(limit) || limit < 0) {

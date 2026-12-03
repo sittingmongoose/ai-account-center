@@ -1,12 +1,7 @@
-// Accounts & Settings as a native page in the app frame (PLAN step 6, leptos/src/accounts): the real test server and
-// sign-in, with the account routes answered in the page (a fake server: made-up accounts, keys and codes, nothing
-// real is touched). Each flow checks what the page draws by DOM selector and exactly which requests it sends: the
-// same ones the Slint page sent through bridge.js and accounts-controller.mjs (now run by public/frame-dashboard.mjs).
 
 import { fakeServer, serve, changes, dashboard, updateJob } from '../accounts-fixture.mjs';
 import { readFileSync } from 'node:fs';
 
-/** The computer registry (public/computers.json, the copy the runtime embeds), in the file's own order. */
 const COMPUTERS = JSON.parse(readFileSync(new URL('../../../public/computers.json', import.meta.url), 'utf8'));
 const HOST_IDS = Object.keys(COMPUTERS);
 const HOST_LABELS = Object.fromEntries(HOST_IDS.map((id) => [id, COMPUTERS[id].label]));
@@ -23,16 +18,10 @@ async function open(t, server, { width = 1440, height = 900, phone = false, duo 
 
 const row = (id) => `.acc-item[data-row="${id}"]`;
 
-/** A request body as a value with its keys sorted: the controller builds its JSON in Rust now, and a JSON object has
- * no key order (the page's own body wrote provider first, serde's map writes it last; the same object either way). */
 const sortedBody = (body) => (body && typeof body === 'object' && !Array.isArray(body))
 	? Object.fromEntries(Object.keys(body).sort().map((key) => [key, sortedBody(body[key])]))
 	: Array.isArray(body) ? body.map(sortedBody) : body;
 
-// What the Update apps table shows, as a reader sees it: every text that is drawn (not the 1 px words kept for screen
-// readers), each word's line boxes and the column it must stay inside (its cell, computer head or app name). Each
-// head's visible name, title and state; each cell's drawn words, its column's width, the visible name and title of the
-// head it is drawn beneath, and how wide each of `words` (the job's versions) is drawn in that cell's own font.
 function measureUpdateTable(words = []) {
 	const table = document.querySelector('[data-probe="update-card"] .upd-table');
 	if (!table) return null;
@@ -65,13 +54,11 @@ function measureUpdateTable(words = []) {
 		return out.filter(Boolean).join(' ');
 	};
 	const hosts = headEls.map((h) => shown(h));
-	// a head as a reader sees it: the name drawn in it, its tip and the state drawn under it
 	const headInfo = headEls.map((h) => ({ name: shown(h.querySelector('.ut-hname')), title: h.title, state: [...h.children].filter((c) => !c.matches('.ut-hname')).map(shown).filter(Boolean).join(' ') }));
 	const ctx = document.createElement('canvas').getContext('2d');
 	const rows = [...table.querySelectorAll('.ut-item')].map((item) => ({
 		app: shown(item.querySelector('.ut-app')),
 		cells: [...item.querySelectorAll('.ut-cell')].map((c) => {
-			// the computer a cell is drawn under: the head whose column holds the cell's middle, by the name it shows
 			const r = c.getBoundingClientRect();
 			const mid = (r.left + r.right) / 2;
 			const at = headEls.findIndex((h) => { const b = h.getBoundingClientRect(); return mid >= b.left && mid <= b.right; });
@@ -87,28 +74,20 @@ function measureUpdateTable(words = []) {
 				crit: c.classList.contains('w-crit'), warn: c.classList.contains('w-warn'), tip: c.title };
 		}),
 	}));
-	// a drawn head, name or state its box cuts off (an ellipsis or a clip, sideways or below)
 	const cut = [...table.querySelectorAll('.ut-host *, .ut-app *, .ut-app, .ut-cell, .ut-cell *')]
 		.filter((el) => drawn(el) && el.textContent.trim() && getComputedStyle(el).overflow !== 'visible' && (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1))
 		.map((el) => el.textContent.trim());
 	return { broken, spill, overlap, cut, hosts, heads: headInfo, rows, compact: table.classList.contains('compact'), sideways: document.documentElement.scrollWidth > innerWidth + 1, appHead: shown(table.querySelector('.ut-head .ut-app')) };
 }
 
-// The computers in the table's order (Mac and Windows first) and each one's short head (update.rs `short_labels`):
-// its first word, the first three letters of a longer one; two that would share a head keep their full names.
 const TABLE_HOSTS = ['mac', 'windows', ...HOST_IDS.filter((id) => id !== 'mac' && id !== 'windows')];
 const SHORT_LABELS = (() => {
 	const short = TABLE_HOSTS.map((id) => { const first = HOST_LABELS[id].split(/\s+/)[0] || ''; return [...first].length > 6 ? [...first].slice(0, 3).join('') : first; });
 	return Object.fromEntries(TABLE_HOSTS.map((id, i) => [id, !short[i] || short.filter((s) => s === short[i]).length > 1 ? HOST_LABELS[id] : short[i]]));
 })();
-// The computer a visible head name stands for ('' when none): its full name on a desktop, its short head on a phone.
 const hostByName = (name, compact) => TABLE_HOSTS.find((id) => name === (compact ? SHORT_LABELS[id] : HOST_LABELS[id])) || '';
-// The versions an updated cell may name, in both forms: compact "→v", wide "→ v".
 const updateWords = (job) => job.results.filter((r) => r.status === 'updated' && r.version).flatMap((r) => [`→${r.version}`, `→ ${r.version}`]);
 
-// Deep review 2026-11-26 (Astra, Medium): before any cell is judged, every column's visible name, its full name (the
-// head's tip) and its computer-level state must agree, in the table's order: a header whose shown name was swapped
-// while its tip stayed, or a "no results" moved under another computer, is caught here.
 function updateHeadMismatches(m, job) {
 	const bad = [];
 	const compact = m?.compact !== false;
@@ -126,10 +105,6 @@ function updateHeadMismatches(m, job) {
 	return bad;
 }
 
-// What each app x computer cell must say, from the fixture job: the phone's short word or the desktop's words, and its
-// tone. A computer without a row for an app shows "–". An update names its version where the whole version fits its
-// column in the cell's font, else says "updated" (near the edge either is right: the page's estimate errs towards
-// "updated"); its full version stays in the cell's label.
 function expectedUpdateCells(job, phone) {
 	const want = new Map();
 	for (const r of job.results) {
@@ -153,8 +128,6 @@ function expectedUpdateCells(job, phone) {
 	return want;
 }
 
-// The words an updated cell may show in its column: its version while that fits with room to spare, "updated" once it
-// does not fit, either within 10% of the edge.
 function versionWords(c, w) {
 	const width = c.widths[w.text];
 	if (typeof width !== 'number') return [w.text];
@@ -162,8 +135,6 @@ function versionWords(c, w) {
 	return width >= c.col * 0.9 - 1 ? [w.text, 'updated'] : [w.text];
 }
 
-// Every drawn cell against what the job says for its app under the computer whose visible head it sits beneath; every
-// app x computer pair must be drawn exactly once. An updated cell must keep its full version in its label.
 function updateCellMismatches(m, want) {
 	const bad = [];
 	const seen = new Set();
@@ -187,16 +158,12 @@ function updateCellMismatches(m, want) {
 }
 
 export const tests = {
-	// Wave 3 step 11: the Accounts & Settings view is built by the Rust page runtime, not by the
-	// page's JS builder. `builtBy` is set on the e2e view only, so this fails if the export is missing or refuses.
 	async 'accounts: the view is built in the runtime'(t) {
 		const server = fakeServer();
 		await open(t, server);
 		const built = await t.page.evaluate(() => window.__aacLastAccounts?.builtBy || '');
 		await t.check('the Accounts view comes from the runtime, not the page fallback', built === 'runtime');
 	},
-	// Astra max M1 (post-landing fix): the frame's dashboard controller stays in the window after sign-out, unlike the
-	// old iframe, so a save queued behind a held reply must die with its session. Ordinary clicks; synthetic answers.
 	async 'accounts: a save queued before sign-out is never sent with the next session'(t) {
 		await t.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
 		await t.app.signIn();
@@ -232,7 +199,6 @@ export const tests = {
 			await t.goto('/app/accounts?e2e', { settleMs: 300 });
 			await t.page.waitForSelector('[data-probe="show:codex"]');
 			await t.page.evaluate(() => { window.__oldController = window.aacFrameDashboard; });
-			// Claude's Show in tray off (its reply is held), then Codex's Show on dashboard off: queued behind it
 			await t.page.click('[data-probe="tray:claude"]');
 			await t.page.click('[data-probe="show:codex"]');
 			await t.equal('only the first save has reached the server', patches.length, 1);
@@ -244,7 +210,6 @@ export const tests = {
 			await t.page.click('.signin-card button[type="submit"]');
 			await t.page.waitForSelector('[data-probe="show:codex"]');
 			await t.check('the old controller stopped; a new one owns the page', await t.page.evaluate(() => window.__oldController.state().stopped && window.__oldController.id !== window.aacFrameDashboard.id));
-			// the new session hides Codex, then shows it again, before the old reply arrives
 			await t.page.click('[data-probe="show:codex"]');
 			await t.until('the new session hides Codex', () => document.querySelector('[data-probe="show:codex"]')?.getAttribute('aria-checked') === 'false', null, { timeout: 5000, hard: true });
 			await t.page.click('[data-probe="show:codex"]');
@@ -263,9 +228,6 @@ export const tests = {
 		await t.app.provokedRequests([/\/api\/accounts\/visibility$/], 'the sign-out aborts the queued save');
 	},
 
-	// Sol max L1 (post-landing fix): a layout callback the Accounts page queued for its next frame must do nothing when the
-	// page has gone by then (a quick sign-out disposes it first). Before the fix it read the disposed NodeRef and the
-	// runtime trapped ("already been disposed", then "RuntimeError: unreachable").
 	async 'accounts: a sign-out just after Accounts lays out leaves no uncaught error'(t) {
 		const server = fakeServer();
 		await open(t, server);
@@ -275,8 +237,6 @@ export const tests = {
 		for (let round = 1; round <= 3; round++) {
 			await t.page.click('.chrome .nav a[href="/app/home"]');
 			await t.page.waitForTimeout(250);
-			// back to Accounts, then signed out before its next frame: its layout callbacks are already queued. The next
-			// frames come late here (as on a busy phone), so the page is gone when they run, every time.
 			await t.page.evaluate(async () => {
 				window.__kitFrame ||= window.requestAnimationFrame;
 				const frame = window.__kitFrame.bind(window);
@@ -286,10 +246,8 @@ export const tests = {
 				window.dispatchEvent(new CustomEvent('aac-dash', { detail: { key: 'signed-out', json: JSON.stringify({ state: 'default', reason: '' }) } }));
 			});
 			await t.page.waitForSelector('.signin-card', { timeout: 10000 });
-			// the late frames run now, on the page that went
 			await t.page.waitForTimeout(900);
 			await t.page.evaluate(() => { window.requestAnimationFrame = window.__kitFrame; });
-			// the server session is still valid: the frame's sign-in finds it again
 			await t.page.evaluate(() => window.aacFrameSession.recheck());
 			await t.until(`round ${round}: Accounts is drawn again`, () => document.querySelectorAll('.prov[data-provider]').length >= 9, null, { timeout: 30000, hard: true });
 		}
@@ -305,7 +263,6 @@ export const tests = {
 			document.querySelectorAll('.prov').length === 10 && !!document.querySelector('[data-probe="signin-card"]') && !!document.querySelector('[data-probe="update-card"]')));
 		await t.check('no dashboard iframe, no bridge.js, no dashboard wasm', await t.page.evaluate(() => !document.querySelector('iframe.slint-frame') && !performance.getEntriesByType('resource').some((e) => /\/bridge\.js|ccs_account_dashboard/.test(e.name))));
 		await t.check('Update apps spans the page above the columns', await t.page.evaluate(() => document.querySelector('.ac-page .ac-card')?.dataset.probe === 'update-card' && !!document.querySelector('.ac-top [data-probe="update-card"]')));
-		// a desktop column is at least 480 px (accounts/layout.rs), so 1440 has two (density lane 2026-11-29)
 		await t.check('two columns at 1440', await t.page.evaluate(() => document.querySelectorAll('.ac-col').length === 2));
 		await t.text(`${row('codex:one')} .acc-email`, 'codex.active@example.invalid');
 		await t.check('the live Codex account carries no Active mark', await t.page.evaluate(() =>
@@ -325,7 +282,6 @@ export const tests = {
 		await t.text('.prov[data-provider="codex"] .cb-url', 'https://auth.openai.com/codex/device');
 		await t.visible('.prov[data-provider="codex"] [data-probe="flow-open-url:codex"]', 'Open verification page');
 		await t.visible('.prov[data-provider="codex"] [data-probe="flow-copy:codex"]', 'Copy code');
-		// both need the tap's own user activation, so the frame does them (the dashboard's hidden page could not)
 		await t.page.context().route((u) => String(u).startsWith('https://auth.openai.com/'), (r) => r.fulfill({ status: 200, contentType: 'text/html', body: '<title>verification</title>' }));
 		const popup = t.page.waitForEvent('popup', { timeout: 10000 });
 		await t.page.click('.prov[data-provider="codex"] [data-probe="flow-open-url:codex"]');
@@ -418,7 +374,6 @@ export const tests = {
 	},
 
 	async 'accounts: the live Antigravity login signs in again in place'(t) {
-		// The Antigravity row is one of the rich fixture's accounts.
 		const server = fakeServer({ rich: true });
 		await open(t, server);
 		const again = `${row('antigravity:a1')} [data-probe="signin-again:antigravity:a1"]`;
@@ -429,9 +384,6 @@ export const tests = {
 		await t.equal('no refusal line', await t.page.$$eval(`${row('antigravity:a1')} .row-line.refuse`, (els) => els.length), 0);
 	},
 
-	// Deep review 2026-11-26 (Medium): a refresh draws the new dashboard and inventory before the registry answers.
-	// A saved Antigravity profile that has just become the live login on Ubuntu keeps the "renewed too" tip while the
-	// registry's reply is held (its last reply had no refusal yet), and keeps it once the reply lands with the refusal.
 	async 'accounts: a newly live Antigravity login keeps its renewal tip while the registry catches up'(t) {
 		const server = fakeServer({ rich: true });
 		const id = 'antigravity:profile:a1';
@@ -453,7 +405,7 @@ export const tests = {
 			profiles: [{ id: 'a1', email: 'agy.workspace@example.invalid', plan: 'pro', hostId: 'ubuntu', available: true, selected: live }] })));
 		await t.page.route((u) => new URL(u).pathname === '/api/accounts/registry', async (r) => {
 			registryReads++;
-			const refused = live;   // the answer as of when it was asked
+			const refused = live;
 			if (hold) await hold;
 			const accounts = board().accounts.map((a) => ({ id: a.id, provider: a.provider, actions: { remove: true, signInAgain: true, replaceKey: true, recheck: true },
 				removeRefusal: a.id === 'codex:one' || (a.id === id && refused) ? 'account_active' : null }));
@@ -464,7 +416,6 @@ export const tests = {
 		const tip = () => t.page.$eval(again, (el) => el.closest('[title]')?.getAttribute('title') || '').catch(() => '');
 		await t.until('the saved Antigravity profile is drawn with its Sign in again', (sel) => !!document.querySelector(sel), again, { timeout: 45000, hard: true });
 		await t.until('a saved, not live, profile is told to sign in from a terminal', (sel) => /Sign in from a terminal on Ubuntu/.test(document.querySelector(sel)?.closest('[title]')?.getAttribute('title') || ''), again, { timeout: 15000 });
-		// it becomes the live login on Ubuntu; the next registry reply is held
 		let release;
 		hold = new Promise((resolve) => { release = resolve; });
 		live = true;
@@ -486,8 +437,6 @@ export const tests = {
 	async 'accounts: a long name stays on one line with its pencil right after it on a phone'(t) {
 		const server = fakeServer({ rich: true });
 		await open(t, server, { width: 402, height: 874, phone: true });
-		// Device pass r45: the pencil beside a long name keeps the name on one line (an ellipsis when it must) and sits
-		// right after it, not at the far end of the row.
 		const nameLine = await t.page.evaluate((r) => {
 			const name = document.querySelector(`${r} .acc-email`);
 			const pen = document.querySelector(`${r} [data-probe^="rename:"]`);
@@ -507,7 +456,6 @@ export const tests = {
 	async 'accounts: renaming an account sends only the new name and keeps the page on screen'(t) {
 		const server = fakeServer();
 		await open(t, server, { width: 402, height: 874, phone: true });
-		// the selectors travel into the page as arguments: page functions see only the page
 		const sel = {
 			row: row('codex:two'),
 			pencil: `${row('codex:two')} [data-probe="rename:codex:two"]`,
@@ -532,32 +480,26 @@ export const tests = {
 			return !!button && !!name && button.top < name.bottom && button.bottom > name.top;
 		}, sel));
 		await pencil('first open');
-		// Device pass r45: iOS zooms the page on a text field under 16px and keeps the zoom after it closes.
 		const field = await t.page.evaluate((s) => {
 			const el = document.querySelector(s.input);
 			return el ? { size: parseFloat(getComputedStyle(el).fontSize), height: el.getBoundingClientRect().height } : null;
 		}, sel);
 		await t.check('the rename field is 16px on a touch screen, so iOS never zooms', !!field && field.size >= 16, JSON.stringify(field));
-		// 36 px on touch, the height of the row's other buttons there (density lane 2026-11-29: 28 px was too small to read)
 		await t.check('and the field stays a single line a finger can hit', !!field && field.height >= 34 && field.height <= 40, JSON.stringify(field));
 		await t.snap('accounts-rename-open-402x874');
-		// an empty name is refused where it is typed, sending nothing
 		await t.page.fill(sel.input, '   ');
 		await t.page.keyboard.press('Enter');
 		await t.until('the inline refusal', (s) => document.querySelector(s.error)?.textContent === 'Name the account first.', sel, { timeout: 5000 });
 		await t.equal('no request was sent', changes(server).length, 0);
 		await t.check('Enter in the field never opens the row\'s Details', await t.page.evaluate((s) => !document.querySelector('.details') && !document.querySelector(s.row)?.classList.contains('sel'), sel));
-		// Escape cancels the field
 		await t.page.fill(sel.input, 'Second account');
 		await t.page.keyboard.press('Escape');
 		await t.until('Escape closes the field', (s) => !document.querySelector(s.input) && !!document.querySelector(s.pencil), sel, { timeout: 5000 });
 		await t.equal('still no request was sent', changes(server).length, 0);
-		// a server refusal says why under the row, and the old name stays
 		await pencil('after Escape');
 		await t.page.fill(sel.input, 'Busy name');
 		await t.page.keyboard.press('Enter');
 		await t.until('the server refusal under the row', (s) => /Another change to these saved logins is running/.test(document.querySelector(s.refusal)?.textContent || ''), sel, { timeout: 10000 });
-		// Enter saves through the label route
 		await pencil('after the server refusal');
 		await t.page.fill(sel.input, 'Second account');
 		await t.page.keyboard.press('Enter');
@@ -571,13 +513,11 @@ export const tests = {
 			allow: [/^Failed to load resource: the server responded with a status of 409 \(Conflict\) http:\/\/127\.0\.0\.1:\d+\/api\/accounts\/codex%3Atwo$/],
 		});
 		await t.snap('accounts-rename-saved-402x874');
-		// nothing runs past either edge of the phone page while the field is open or after the save
 		await t.check('the phone page never scrolls sideways', await t.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), await t.page.evaluate(() => `${document.documentElement.scrollWidth} vs ${innerWidth}`));
 		await t.app.provokedRequests([/\/api\/accounts\/codex%3Atwo$/], 'the stubbed rename conflict (409)');
 	},
 
 	async 'accounts: a name is the heading over its email, and a key without one takes an email beside its name'(t) {
-		// An OpenCode Go key: its provider reports no email, so the pencil opens Name and Email (name-heading brief).
 		const key = {
 			id: 'opencode-go:acct:0123abcd', provider: 'opencode-go', providerLabel: 'OpenCode Go', label: 'Account 2', email: null,
 			plan: 'go', platform: 'ubuntu', host: 'ubuntu', source: 'fixture', status: 'ok', message: null,
@@ -610,13 +550,11 @@ export const tests = {
 		await t.check('the email field is a real email input under the name field', fields[1]?.type === 'email' && fields[1].top > fields[0].top, JSON.stringify(fields));
 		await t.check('both fields stay inside the phone width', fields.every((f) => f && f.right <= 402), JSON.stringify(fields));
 		await t.snap('name-heading-email-open-402x874');
-		// a bad email is refused where it is typed, sending nothing
 		await t.page.fill(sel.email, 'not-an-email');
 		await t.page.keyboard.press('Enter');
 		await t.until('the inline email refusal', (s) => document.querySelector(s.error)?.textContent === 'That email does not look like name@example.com.', sel, { timeout: 5000 });
 		await t.equal('no request was sent', changes(server).length, 0);
 		await t.check('Enter in the email field never opens the row\'s Details', await t.page.evaluate((s) => !document.querySelector('.details') && !document.querySelector(s.row)?.classList.contains('sel'), sel));
-		// Enter saves name and email together
 		await t.page.fill(sel.email, 'go.key@example.invalid');
 		await t.page.keyboard.press('Enter');
 		await t.until('the email toast', () => [...document.querySelectorAll('.toast')].some((el) => /Email saved for Account 2/.test(el.textContent)), null, { timeout: 10000 });
@@ -630,7 +568,6 @@ export const tests = {
 		await t.check('name and email each take one line, the email under the name', lines.every((l) => l.oneLine) && lines[1].top > lines[0].top, JSON.stringify(lines));
 		await t.page.evaluate((s) => document.querySelector(s.row)?.scrollIntoView({ block: 'center' }), sel);
 		await t.snap('name-heading-opencode-key-402x874');
-		// Claude reports its own email: its pencil opens the name alone, and the name becomes the heading over the email
 		const claudeRow = row('claude:one');
 		await t.page.click(`${claudeRow} [data-probe="rename:claude:one"]`);
 		await t.page.waitForSelector(`${claudeRow} [data-probe="rename-input:claude:one"]`, { timeout: 5000 });
@@ -648,9 +585,6 @@ export const tests = {
 	},
 
 	async 'accounts: desktop density at the owner\'s widths: facts never squeezed, readable rename fields, tray marks clear of their names'(t) {
-		// Owner report, 2026-11-29 (a 1760 px window at 90% zoom, 1955 CSS px): the name and email fields were tiny and wrapped,
-		// an OpenCode Go key's facts ran five lines in a narrow column beside its buttons, and the paired trays' marks
-		// touched their names. An OpenCode Go key without an email (Replace key and Paste wallet session) is the widest row.
 		const key = {
 			id: 'opencode-go:acct:0123abcd', provider: 'opencode-go', providerLabel: 'OpenCode Go', label: 'Account 2', email: null,
 			plan: 'go', platform: 'ubuntu', host: 'ubuntu', source: 'fixture', status: 'ok', message: null,
@@ -672,7 +606,6 @@ export const tests = {
 					const lh = parseFloat(getComputedStyle(info).lineHeight) || 18;
 					return { id: row.closest('.acc-item')?.dataset.row, inner: Math.round(inner), info: Math.round(r.width), lines: Math.round(r.height / lh), pad: parseFloat(cs.paddingLeft) };
 				});
-				// every name line is one line (an ellipsis when it must), never broken at the @
 				const names = [...document.querySelectorAll('.prov .acc-name-line .acc-email')].map((el) => ({ text: el.textContent, h: el.getBoundingClientRect().height, lh: parseFloat(getComputedStyle(el).lineHeight) || 19 }));
 				return { cols: document.querySelectorAll('.ac-col').length, cards, rows, names, sideways: document.documentElement.scrollWidth > innerWidth + 1 };
 			});
@@ -686,7 +619,6 @@ export const tests = {
 			const broken = page.names.filter((n) => n.h > n.lh * 1.5);
 			await t.check(`${width}: every account name is one line`, broken.length === 0, JSON.stringify(broken));
 			await t.check(`${width}: no sideways scroll`, !page.sideways);
-			// the rename fields of the key: full row width, readable, Save and Cancel together
 			const sel = { row: row(key.id), pencil: `${row(key.id)} [data-probe="rename:${key.id}"]`, name: `${row(key.id)} [data-probe="rename-input:${key.id}"]`, email: `${row(key.id)} [data-probe="rename-email:${key.id}"]`,
 				save: `${row(key.id)} [data-probe="rename-save:${key.id}"]`, cancel: `${row(key.id)} [data-probe="rename-cancel:${key.id}"]` };
 			await t.page.click(sel.pencil);
@@ -702,7 +634,6 @@ export const tests = {
 			await t.check(`${width}: the fields stay inside their card`, [f.name, f.email, f.save, f.cancel].every((b) => b.left >= f.card.left && b.right <= f.card.right), JSON.stringify(f));
 			if (width === 1955) await t.crop('density-opencode-rename-1955', '.prov[data-provider="opencode-go"]', 'The owner\'s width: OpenCode Go card with the rename open; facts on one or two lines beside the switches; Name and Email readable; Save and Cancel together');
 			await t.page.keyboard.press('Escape');
-			// the paired trays: each mark is drawn inside its box and clear of the name
 			const marks = await t.page.evaluate(() => [...document.querySelectorAll('.devices .dv-row')].map((r) => {
 				const g = r.querySelector('.glyph').getBoundingClientRect();
 				const svg = r.querySelector('.glyph svg').getBoundingClientRect();
@@ -791,18 +722,6 @@ export const tests = {
 		await t.shot('update-retry-after', 'After Retry failed: only Nas1 and Antigravity CLI, no retry offered');
 	},
 
-	// Device pass 2026-11-25 (item 5): on a 402 px iPhone the seven computer heads ran together ("WINDOWSUBUNTUNAS1")
-	// and cells broke inside words ("curren/t", "install/er failed"). At phone and folded-Duo widths every head and
-	// state stays inside its own column and no word is broken; every app x computer state is still shown, failures as
-	// words. Desktop keeps its full words.
-	// Fix round 2 (device recheck): the open Duo (669 px, a 640 px card) drew the wide table and cut its failures with an
-	// ellipsis ("installer …", "quit to fi…"); a 760 px window did the same. Below the width where every computer column
-	// holds its full words the table is compact, and no head, name or state is ever cut.
-	// Deep review 2026-11-26: the real results are in the job (the Windows MSIX 26.1113.36452.0, the T3 nightly
-	// 0.1.10-nightly.20261113.4616, a timed-out computer, the two Muse model-refresh failures), down to a 375 px phone.
-	// No version, "timed out" or chip is cut: a version that does not fit says "updated" and keeps its full words in the
-	// cell's label and the details; a failed model refresh reads as a failure that says whether the app updated; every
-	// column's shown name, title and state agree before any cell is judged by the name above it.
 	async 'accounts: Update apps on a phone: no head overlap, no word broken, every state shown'(t) {
 		const sizes = [[375, 812, true, false, 'small phone'], [390, 844, true, false, 'phone'], [402, 874, true, false, 'phone'], [466, 678, true, true, 'folded Duo'], [669, 869, true, false, 'open Duo'], [760, 900, false, false, 'window']];
 		const job = updateJob({ restartFailed: true, contract: true });
@@ -833,15 +752,13 @@ export const tests = {
 			await t.check(`${at}: the step for the user is shown as a word`, !!m && m.rows.some((r) => r.app === 'Codex Desktop' && r.cells.some((c) => c.warn && c.text === 'quit')));
 			await t.check(`${at}: a computer without results says so once, under its head`, !!m && m.hosts.filter((h) => /no results$/.test(h)).length === 3);
 			await t.check(`${at}: no sideways page scroll`, !!m && !m.sideways);
-			// Review r1 (Medium), deep review (Medium): each cell is judged under the computer whose visible head name it is
-			// drawn beneath, so a failure under the wrong computer fails, by cells or by heads.
 			const want = expectedUpdateCells(job, m?.compact !== false);
 			const bad = updateCellMismatches(m, want);
 			await t.check(`${at}: every cell says what the run reported for its app on the computer above it`, bad.length === 0, bad.slice(0, 6).join('; '));
 			const swap = () => t.page.evaluate(() => {
 				const item = [...document.querySelectorAll('.ut-item')].find((i) => i.querySelector('.ut-app')?.textContent.trim() === 'Antigravity CLI');
 				const cells = [...item.querySelectorAll('.ut-cell')];
-				const [a, b] = [cells[2], cells[3]];   // Ubuntu, Nas1
+				const [a, b] = [cells[2], cells[3]];
 				const mark = document.createComment('swap');
 				a.replaceWith(mark); b.replaceWith(a); mark.replaceWith(b);
 			});
@@ -850,10 +767,9 @@ export const tests = {
 			await swap();
 			await t.check(`${at}: the cell check catches a failure moved under the wrong computer`,
 				swapped.some((b) => b.startsWith('Antigravity CLI | Ubuntu: "failed"')) && swapped.some((b) => b.startsWith('Antigravity CLI | Nas1: "✓"')), swapped.join('; '));
-			// only the shown Ubuntu and Nas1 names trade places; their tips stay
 			const swapNames = () => t.page.evaluate(() => {
 				const heads = [...document.querySelectorAll('[data-probe="update-card"] .ut-host')];
-				const [a, b] = [heads[2], heads[3]];   // Ubuntu, Nas1
+				const [a, b] = [heads[2], heads[3]];
 				for (const sel of ['.ut-hname .cap', '.ut-hs']) {
 					const [x, y] = [a.querySelector(sel), b.querySelector(sel)];
 					[x.textContent, y.textContent] = [y.textContent, x.textContent];
@@ -867,7 +783,6 @@ export const tests = {
 			await t.check(`${at}: swapping only the shown computer names puts Nas1's failure under "Ubuntu" and is caught`,
 				renamedCells.some((b) => b.startsWith('Antigravity CLI | Ubuntu: "failed"')) && renamedHeads.some((b) => b.startsWith('column 3:')) && renamedHeads.some((b) => b.startsWith('column 4:')),
 				[...renamedHeads, ...renamedCells].slice(0, 8).join('; '));
-			// Odroid's "no results" moved under Ubuntu
 			const moveNone = (back) => t.page.evaluate((back) => {
 				const heads = [...document.querySelectorAll('[data-probe="update-card"] .ut-host')];
 				const odroid = heads.find((h) => h.title === 'Odroid');
@@ -882,7 +797,6 @@ export const tests = {
 				moved.some((b) => b.includes('(Ubuntu): state')) && moved.some((b) => b.includes('(Odroid): state')), moved.join('; '));
 			const restored = await measure();
 			await t.check(`${at}: the swaps were put back`, updateCellMismatches(restored, want).join('; ') === bad.join('; ') && updateHeadMismatches(restored, job).join('; ') === heads.join('; '));
-			// Deep review (High): long versions never cut; "updated" where one does not fit, the version in the label
 			for (const r of job.results.filter((r) => r.status === 'updated' && r.version.length > 8)) {
 				const cell = appRow(m, r.appLabel)?.cells.find((c) => c.host === HOST_LABELS[r.platform]);
 				await t.check(`${at}: ${r.appLabel} on ${HOST_LABELS[r.platform]} names ${r.version} only if it fits, else says "updated", and keeps the version in its label and tip`,
@@ -890,7 +804,6 @@ export const tests = {
 			}
 			const timedOut = appRow(m, 'OMP')?.cells.find((c) => c.host === 'Nas1');
 			await t.check(`${at}: the timed-out computer reads "timed out" in full, as a warning`, timedOut?.text === 'timed out' && timedOut.warn && timedOut.label === 'Timed out', JSON.stringify(timedOut));
-			// Deep review (High): both Muse model-refresh failures are failures, told apart
 			const muse = appRow(m, 'Muse Code');
 			const moved2 = muse?.cells.find((c) => c.host === 'Ubuntu');
 			const stale = muse?.cells.find((c) => c.host === 'Mac');
@@ -905,7 +818,6 @@ export const tests = {
 			}, null, { timeout: 5000 });
 			await toggle('Muse Code');
 			await t.until(`${at}: Muse Code's details close`, () => !document.querySelector('.ut-details'), null, { timeout: 5000 });
-			// Review r1 (High): a failed restart reads as a failure, never as "restart" (an instruction)
 			const restart = appRow(m, restartRow.appLabel)?.cells.find((c) => c.host === 'Windows');
 			await t.check(`${at}: a failed restart shows "failed" in red`, restart?.text === 'failed' && restart.crit, JSON.stringify(restart));
 			await t.check(`${at}: its cell still says "restart failed" to screen readers and in its tip`,
@@ -927,8 +839,6 @@ export const tests = {
 		}
 	},
 
-	// 1920 stays as it was (both long versions fit there); 1280 is the narrowest common desktop where seven computers
-	// still get the wide table, whose longer words (the no-results line) wrap between words instead of being cut.
 	async 'accounts: Update apps on a 1920 desktop keeps its full words in one line per app'(t) {
 		for (const [width, height] of [[1920, 1080], [1280, 800]]) {
 			const at = `${width} px`;

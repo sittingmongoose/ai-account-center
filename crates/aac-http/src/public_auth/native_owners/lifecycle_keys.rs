@@ -415,7 +415,7 @@ impl KeyStore<'_> {
 
     fn duplicate(&self, secret: &str, exclude: Option<&str>) -> Result<bool, Failure> {
         if self.source.ssh_host.is_some() {
-            return Ok(false); // The reference remote store publishes no fingerprint inventory.
+            return Ok(false);
         }
         let root = self.native.agents.root();
         let directory = root.join("account-usage/keys");
@@ -863,9 +863,6 @@ mod tests {
             )),
         )
         .unwrap();
-        // The boot maintenance sweep claims the same key stores this test writes; stop it before
-        // the writes so a sweep tick cannot answer StorageUnavailable (measured on Windows: 2 of
-        // 8 sequential runs failed with the sweep alive).
         jobs.stop().await;
         let provider = "zai";
         let old = "fixture-key-before";
@@ -982,7 +979,6 @@ mod tests {
         save_registry(&writer, &[parent, metadata]).unwrap();
         drop(writer);
 
-        // Save a wallet session on the discovered row id to confirm adoption migrates it.
         let mut wallet = aac_files::web_session::parse_pasted(
             aac_files::web_session::Surface::OpencodeWallet,
             "auth=fixture-wallet-cookie",
@@ -1052,7 +1048,6 @@ mod tests {
             .is_some()
         );
 
-        // Adopting a never-renamed discovered key adds its registry entry only on publish.
         let second = adoption_source(&root, "opencode-go:usage:dddddddd").unwrap();
         assert!(
             !registry_entries(&root)

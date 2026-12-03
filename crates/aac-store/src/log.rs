@@ -1,7 +1,3 @@
-//! One append-only log (docs/store.md 2.4 to 2.6): an active segment, sealed segments that are
-//! never edited, zstd copies of sealed segments, and a manifest holding the durable watermark
-//! and the sequence lease. Recovery decides from bytes and the manifest, never from file times.
-
 use crate::error::{Error, Result};
 use crate::event::Event;
 use crate::fail;
@@ -31,7 +27,6 @@ pub struct SegmentEntry {
     pub raw_sha256: String,
     pub zst_bytes: u64,
     pub compressed: bool,
-    /// `sealed`, `degraded` (holds a disclosed hole) or `missing`.
     pub state: String,
     pub loss: Option<String>,
 }
@@ -53,17 +48,12 @@ pub struct Manifest {
     pub active: Option<ActiveEntry>,
     pub lease_high: u64,
     pub retired_below: u64,
-    /// The survivor-prefix chain over every retired event (`""` when none retired). Absent in a
-    /// manifest written before it was kept, or rebuilt after loss: the chain is then unknown.
     #[serde(default)]
     pub retired_digest: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug)]
 pub struct Finding {
-    /// The log the finding belongs to (`readings` or `ledger`). Empty for engine-level findings
-    /// and for findings persisted before the identity was kept: those stay distinct from every
-    /// named log, so a legacy loss never suppresses a fresh one.
     pub log: String,
     pub kind: String,
     pub detail: String,
@@ -101,7 +91,6 @@ pub struct Log {
     failed: bool,
 }
 
-/// One frame found by a scan.
 pub struct Scanned {
     pub offset: usize,
     pub len: usize,
@@ -109,16 +98,12 @@ pub struct Scanned {
     pub observed_ms: u64,
 }
 
-/// A contiguous scan from offset 0: every valid frame, then where and why it stopped.
 pub struct Scan {
     pub frames: Vec<Scanned>,
     pub valid_end: usize,
     pub stop: Option<(usize, Problem)>,
 }
 
-/// The frames of a sealed segment whose SHA-256 matches its manifest: every byte is what was
-/// validated when it sealed, so only the frame prefixes and CRCs are checked, not each event.
-/// `None` at the first frame that does not decode.
 fn walk(buf: &[u8]) -> Option<Vec<Scanned>> {
     let mut frames = Vec::new();
     let mut offset = 0usize;
@@ -137,10 +122,6 @@ fn walk(buf: &[u8]) -> Option<Vec<Scanned>> {
     Some(frames)
 }
 
-/// The frames of a sealed segment, only when they decode and run from its first sequence to its
-/// last. A matching hash proves only that the bytes are the ones sealed. A tail cut still seals
-/// under the acknowledged end (verify then reports it). A file whose length is not the
-/// acknowledged length while both ends remain is sealed `degraded` instead of hashed as intact.
 fn sealed_frames(entry: &SegmentEntry, bytes: &[u8]) -> Option<Vec<Scanned>> {
     let frames = walk(bytes)?;
     let ends = (frames.first().map(|f| f.seq), frames.last().map(|f| f.seq));
@@ -148,9 +129,6 @@ fn sealed_frames(entry: &SegmentEntry, bytes: &[u8]) -> Option<Vec<Scanned>> {
 }
 
 const SEALED_INCOMPLETE: &str = "sealed frames are damaged or incomplete";
-/// A seal whose file is not the acknowledged length. A sequence gap with that
-/// length is still valid: a restart may jump the lease, and a failed write
-/// already resets `active.len` to the bytes that remain.
 const ACK_LENGTH_LOSS: &str = "acknowledged length";
 
 pub fn scan(buf: &[u8]) -> Scan {
@@ -194,8 +172,6 @@ pub fn scan(buf: &[u8]) -> Scan {
     }
 }
 
-/// Every fully validated frame, resynchronizing past holes at the next frame that passes every
-/// check (docs/store.md 2.6). Returns the frames and the byte ranges that held no valid frame.
 pub fn salvage(buf: &[u8]) -> (Vec<Scanned>, Vec<(usize, usize)>) {
     let mut frames: Vec<Scanned> = Vec::new();
     let mut holes = Vec::new();
@@ -265,7 +241,6 @@ fn zst_name(start: u64, end: u64) -> String {
     format!("{}.zst", sealed_name(start, end))
 }
 
-/// A file's size, modified and changed times and identity, as one comparable string.
 fn file_stamp(meta: &fs::Metadata) -> Option<String> {
     #[cfg(unix)]
     {
@@ -289,7 +264,6 @@ fn file_stamp(meta: &fs::Metadata) -> Option<String> {
     }
 }
 
-/// (start, end, kind) of a segment file name.
 fn parse_name(name: &str) -> Option<(u64, Option<u64>, &'static str)> {
     let rest = name.strip_prefix("seg-")?;
     let (generation, rest) = rest.split_once('-')?;
@@ -346,13 +320,11 @@ fn encode_manifest(manifest: &Manifest) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Raw bytes of a sealed segment, decompressed when needed, with its SHA-256.
 pub fn read_segment_bytes(dir: &Path, entry: &SegmentEntry) -> Result<Vec<u8>> {
     if entry.compressed {
         let file = File::open(dir.join(zst_name(entry.start_seq, entry.end_seq)))?;
         let mut decoder = zstd::stream::read::Decoder::new(file)?;
         let mut out = Vec::with_capacity(entry.raw_bytes as usize);
-        // At most the segment size plus a frame: a bomb cannot grow past it.
         (&mut decoder)
             .take(SEGMENT_MAX_BYTES + 2 * frame::MAX_PAYLOAD as u64)
             .read_to_end(&mut out)?;
@@ -378,7 +350,6 @@ impl Log {
             .or_else(|| self.manifest.segments.iter().map(|s| s.end_seq).max())
     }
 
-    /// Opens (or creates) the log in `dir`, recovering it first. `short` prefixes event ids.
     pub fn open(dir: &Path, name: &str, short: &str) -> Result<(Log, Vec<Finding>)> {
         fsx::private_dir(dir)?;
         fsx::remove_temporaries(dir)?;
@@ -430,7 +401,6 @@ impl Log {
             failed: false,
         };
         log.reconcile(&mut findings)?;
-        // Abandon the rest of the previous lease: a sequence is never issued twice.
         let seen = log.last_seq().map(|s| s + 1).unwrap_or(1);
         log.next_seq = log.manifest.lease_high.max(seen);
         log.manifest.lease_high = log.next_seq + LEASE_BLOCK;
@@ -448,7 +418,6 @@ impl Log {
         }
         let exists = |name: &str| files.iter().any(|f| f.0 == name);
 
-        // Sealed segments the manifest lists.
         let mut segments = std::mem::take(&mut self.manifest.segments);
         for entry in segments.iter_mut() {
             let raw = sealed_name(entry.start_seq, entry.end_seq);
@@ -463,12 +432,10 @@ impl Log {
                         Some((entry.start_seq, entry.end_seq)),
                     ));
                 } else if exists(&raw) {
-                    // Compression finished but the raw copy was not removed yet.
                     fs::remove_file(self.dir.join(&raw))?;
                 }
             } else if exists(&raw) {
                 if exists(&zst) {
-                    // A compressed copy the manifest never published.
                     fs::remove_file(self.dir.join(&zst))?;
                 }
             } else {
@@ -503,8 +470,6 @@ impl Log {
         }
         self.manifest.segments = segments;
 
-        // Files the manifest does not list: retired leftovers, a seal that renamed before the
-        // manifest was published, or segments an unreadable manifest lost.
         let listed: Vec<u64> = self.manifest.segments.iter().map(|s| s.start_seq).collect();
         let active_start = self.manifest.active.as_ref().map(|a| a.start_seq);
         for (name, start, end, kind) in files.iter().cloned() {
@@ -517,7 +482,6 @@ impl Log {
                 continue;
             }
             if kind == "zst" && files.iter().any(|f| f.1 == start && f.3 == "seglog") {
-                // Prefer the raw file; the compressed copy was never published.
                 fs::remove_file(self.dir.join(&name))?;
                 continue;
             }
@@ -554,7 +518,6 @@ impl Log {
         }
         self.manifest.segments.sort_by_key(|s| s.start_seq);
 
-        // The active segment.
         let active_file = files.iter().find(|f| f.3 == "active").map(|f| (f.0.clone(), f.1));
         let others: Vec<_> = files.iter().filter(|f| f.3 == "active").skip(1).cloned().collect();
         if let Some((name, ..)) = others.into_iter().next() {
@@ -576,7 +539,6 @@ impl Log {
             Some((name, start)) => {
                 let watermark = match &self.manifest.active {
                     Some(a) if a.start_seq == start => a.watermark_offset,
-                    // Adopted without a manifest entry: every valid frame is kept.
                     _ => 0,
                 };
                 self.recover_active(&name, start, watermark, findings)?;
@@ -637,13 +599,10 @@ impl Log {
         file.read_to_end(&mut bytes)?;
         let mut result = scan(&bytes);
         if result.stop.is_none() && (bytes.len() as u64) < watermark {
-            // A clean cut at a frame boundary, but below the durable watermark: acknowledged
-            // frames are gone, which is loss, never a torn tail.
             result.stop = Some((bytes.len(), Problem::Incomplete));
         }
         if let Some((offset, problem)) = &result.stop {
             if *offset as u64 >= watermark {
-                // A torn or unacknowledged tail: keep the valid frames, cut the rest.
                 file.set_len(*offset as u64)?;
                 file.sync_all()?;
                 findings.push(Finding::new(
@@ -657,7 +616,6 @@ impl Log {
                 ));
                 bytes.truncate(*offset);
             } else {
-                // Loss at or below the durable watermark: never repaired, sealed degraded.
                 drop(file);
                 let (frames, holes) = salvage(&bytes);
                 let end = frames.last().map(|f| f.seq).unwrap_or(start);
@@ -725,7 +683,6 @@ impl Log {
         fsx::write_atomic(&self.dir.join(MANIFEST_FILE), &bytes)
     }
 
-    /// Reserves the next sequence for `event`, extending the durable lease first when needed.
     pub fn assign(&mut self, event: &mut Event) -> Result<()> {
         if self.failed {
             fail!("writer_closed", "the {} log stopped after a failed write", self.name);
@@ -740,8 +697,6 @@ impl Log {
         Ok(())
     }
 
-    /// Writes assigned events durably: frames, `sync_all`, then the manifest watermark.
-    /// Only when this returns are the events acknowledged.
     pub fn write(&mut self, events: &[Event]) -> Result<()> {
         if self.failed {
             fail!("writer_closed", "the {} log stopped after a failed write", self.name);
@@ -760,7 +715,6 @@ impl Log {
                 .unwrap_or((0, 0));
             if let Some(active) = self.active.as_mut() {
                 let _ = active.file.set_len(offset);
-                // Only acknowledged frames remain, so a later seal names what the file holds.
                 active.len = offset;
                 active.last_seq = (offset > 0).then_some(seq);
             }
@@ -812,12 +766,6 @@ impl Log {
         self.write_manifest()
     }
 
-    /// Closes the active segment: fsync, rename to its sealed name, publish the manifest.
-    ///
-    /// When the file's length is not the acknowledged `active.len` and the bytes still run from
-    /// the first sequence to the last, the segment is sealed `degraded`. Removing a whole interior
-    /// record keeps both ends, so a hash of what remains would hide the hole. A shorter tail does
-    /// not keep the last sequence; that stays a normal seal and verify reports it.
     pub fn seal(&mut self) -> Result<()> {
         let Some(active) = self.active.take() else {
             return Ok(());
@@ -869,7 +817,6 @@ impl Log {
         self.write_manifest()
     }
 
-    /// Length-mismatch seals, so a check on this process can disclose them before the next open.
     pub fn length_loss_findings(&self) -> Vec<Finding> {
         self.manifest
             .segments
@@ -886,7 +833,6 @@ impl Log {
             .collect()
     }
 
-    /// Sealed raw segments waiting for compression: (start, raw path, expected SHA-256).
     pub fn compress_candidates(&self) -> Vec<(u64, PathBuf, String)> {
         self.manifest
             .segments
@@ -902,8 +848,6 @@ impl Log {
             .collect()
     }
 
-    /// Compresses a sealed file to a temporary file and proves it decodes to the same bytes.
-    /// Needs no lock: sealed files never change.
     pub fn compress_file(raw: &Path, sha: &str) -> Result<(PathBuf, u64)> {
         let bytes = fs::read(raw)?;
         if fsx::sha256_hex(&bytes) != sha {
@@ -927,7 +871,6 @@ impl Log {
         Ok((temp, len))
     }
 
-    /// Publishes a verified compressed copy, then removes the raw file.
     pub fn finish_compress(&mut self, start: u64, temp: &Path, zst_bytes: u64) -> Result<()> {
         let Some(entry) = self
             .manifest
@@ -948,8 +891,6 @@ impl Log {
         fsx::sync_dir(&self.dir)
     }
 
-    /// Retires the oldest sealed segments up to and including `through_start`: the manifest
-    /// first, then the files (an interrupted retire finishes at the next open).
     pub fn retire_through(&mut self, through_start: u64) -> Result<Vec<SegmentEntry>> {
         let keep: Vec<SegmentEntry> = self
             .manifest
@@ -968,7 +909,6 @@ impl Log {
         if gone.is_empty() {
             return Ok(gone);
         }
-        // The chain moves past the retired events, so projections built from them still match.
         let mut digest = self.base_digest();
         for entry in &gone {
             let (bytes, frames, _) = self.segment_frames(entry);
@@ -997,7 +937,6 @@ impl Log {
         Ok(gone)
     }
 
-    /// Re-hashes every sealed segment; a mismatch marks it degraded (bytes untouched).
     pub fn verify_sealed(&mut self) -> Result<Vec<Finding>> {
         let mut findings = Vec::new();
         let mut changed = false;
@@ -1030,13 +969,6 @@ impl Log {
         Ok(findings)
     }
 
-    /// A digest naming exactly what this log holds, for the clean-shutdown fast path: every
-    /// segment (bounds, frames, sizes, hash, compression, state), the retirement and its chain,
-    /// and each segment file's on-disk stamp (size, modified and changed times, inode). Any write
-    /// to a segment file changes its changed time, which no user tool can set back, so a file
-    /// touched while the store was closed never matches. `None` when the log has an active
-    /// segment, an unknown retirement chain, a segment that is not plainly sealed or a file that
-    /// cannot be read, so a log carrying disclosed loss is always checked in full.
     pub fn verified_fingerprint(&self) -> Option<String> {
         if self.active.is_some()
             || self.manifest.active.is_some()
@@ -1075,9 +1007,6 @@ impl Log {
             .map(|bytes| fsx::sha256_hex(&bytes))
     }
 
-    /// Calls `visit` for every event with a sequence above `after`, in order: sealed segments
-    /// (decompressed, hash-checked, degraded ones salvaged), then the active segment.
-    /// The survivor-prefix chain over the retired events, or `None` when it is not known.
     pub fn base_digest(&self) -> Option<String> {
         if self.manifest.retired_below == 0 {
             return Some(String::new());
@@ -1085,7 +1014,6 @@ impl Log {
         self.manifest.retired_digest.clone()
     }
 
-    /// Records that projections rebuilt from the surviving events start their chain at `digest`.
     pub fn set_base_digest(&mut self, digest: &str) -> Result<()> {
         if self.base_digest().as_deref() == Some(digest) {
             return Ok(());
@@ -1094,7 +1022,6 @@ impl Log {
         self.write_manifest()
     }
 
-    /// A sealed segment's bytes and its valid frames, with what was wrong with it.
     fn segment_frames(&self, entry: &SegmentEntry) -> (Vec<u8>, Vec<Scanned>, Option<Finding>) {
         let range = Some((entry.start_seq, entry.end_seq));
         if entry.state == "missing" {
@@ -1120,8 +1047,6 @@ impl Log {
                 .as_deref()
                 .is_some_and(|loss| loss.starts_with(ACK_LENGTH_LOSS))
         {
-            // Both ends still decode, so a hash of the remaining bytes is not proof the
-            // acknowledged record is there. Disclose the seal's loss and keep the survivors.
             let frames = salvage(&bytes).0;
             let detail = entry.loss.clone().unwrap_or_default();
             return (
@@ -1131,8 +1056,6 @@ impl Log {
             );
         }
         if entry.state == "sealed" && fsx::sha256_hex(&bytes) == entry.raw_sha256 {
-            // Frames that do not decode or do not reach the segment's ends are loss, disclosed,
-            // never a silent salvage (see `sealed_frames`).
             return match sealed_frames(entry, &bytes) {
                 Some(frames) => (bytes, frames, None),
                 None => {
@@ -1148,7 +1071,6 @@ impl Log {
         (bytes, frames, finding)
     }
 
-    /// Visits every surviving frame after `after` (all of them with `None`), oldest first.
     fn each_frame(
         &self,
         after: Option<u64>,
@@ -1181,13 +1103,10 @@ impl Log {
         Ok(findings)
     }
 
-    /// Visits every surviving event after `after` (all of them with `None`), oldest first.
     pub fn read_after(&self, after: Option<u64>, mut visit: impl FnMut(Event) -> Result<()>) -> Result<Vec<Finding>> {
         self.each_frame(after, |f| visit(Event::decode(f)?))
     }
 
-    /// Visits every surviving event's sequence and id, reading only the header of each frame the
-    /// scan has already checked (its CRCs included).
     pub fn read_ids(&self, mut visit: impl FnMut(u64, &str)) -> Result<Vec<Finding>> {
         fn event_id(bytes: &[u8], f: &Scanned) -> Result<String> {
             let at = f.offset;
@@ -1247,8 +1166,6 @@ impl Log {
         })
     }
 
-    /// Paths of every file a backup needs: sealed segment files (immutable) and the active
-    /// segment's acknowledged length.
     pub fn backup_files(&self) -> (Vec<(String, PathBuf, String, u64)>, Option<(String, PathBuf, u64)>) {
         let sealed = self
             .manifest

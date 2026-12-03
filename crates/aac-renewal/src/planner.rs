@@ -466,8 +466,6 @@ pub fn evaluate_codex_renewal_guards(
 ) -> CodexRenewalGuards {
     let mut guards = CodexRenewalGuards::default();
     let Some(fingerprint) = &profile.fingerprint else {
-        // The live/inUse checks still run for a fingerprint-less profile in TS?
-        // No: TS computes live and inUse before the early return.
         return guards_with_live_in_use(snapshot, profile, guards);
     };
     guards = guards_with_live_in_use(snapshot, profile, guards);
@@ -605,7 +603,6 @@ pub fn plan_codex_profile_renewal(
             if live_fp.and_then(|f| f.binding.as_ref()).is_none()
                 && live_fp.and_then(|f| f.email.as_ref()).is_none()
             {
-                // A live token login without a readable account could be any saved profile.
                 return entry(
                     CodexRenewalDecision::Skip,
                     CodexRenewalReason::LiveUnverifiable,

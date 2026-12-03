@@ -117,10 +117,6 @@ impl AppUpdater for Cli {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Detection (Python `_candidates`, `_managed_copy`, `detect_cli`, `_strays`).
-// ---------------------------------------------------------------------------
-
 fn candidates(host: &Host, name: &str) -> Vec<PathBuf> {
     let home = &host.home;
     let mut paths = if host.platform == Platform::Windows {
@@ -144,18 +140,14 @@ fn candidates(host: &Host, name: &str) -> Vec<PathBuf> {
             host.system("/usr/local/bin").join(name),
         ]
     };
-    if let Some(located) = host.which(name) {
-        // Process census/update must name the native executable, never the PATH
-        // launcher shim; native version/help/update controls remain pass-through.
-        if !(name == "agy"
+    if let Some(located) = host.which(name)
+        && !(name == "agy"
             && host.platform == Platform::Ubuntu
             && located == home.join(MANAGED_AGY))
-        {
-            paths.insert(0, located);
-        }
+    {
+        paths.insert(0, located);
     }
     if host.platform != Platform::Windows && managed_release(name).is_some() {
-        // Every PATH copy is a candidate, so a stray ahead on PATH is seen beside the managed install.
         let mut copies: Vec<PathBuf> = host
             .path
             .iter()
@@ -261,8 +253,6 @@ pub(super) async fn detect_cli(cx: &Context, app: &'static str, name: &str) -> O
     };
     let unsupported = |path: PathBuf| installed(path, None, "unsupported");
     if platform == Platform::Windows && app == "muse-code" {
-        // Meta's install.ps1 writes only muse.cmd (a hand-added `muse` shim is also
-        // accepted). Probe its PowerShell launcher directly: CreateProcess cannot run .cmd.
         let expected = host.local.join("Programs/muse");
         let launcher = expected.join(".muse-launcher.ps1");
         if path
@@ -337,8 +327,6 @@ pub(super) async fn detect_cli(cx: &Context, app: &'static str, name: &str) -> O
     };
     let resolved = real(&path);
     let home = &host.home;
-    // Python: `str(home / root) in str(resolved)`, case-folded on Windows. The resolved
-    // form of the root is accepted too, for a home reached through a link.
     let resolved_text = |root: &Path| {
         let text = resolved.to_string_lossy().into_owned();
         [root.to_path_buf(), real(root)].iter().any(|root| {
@@ -530,10 +518,6 @@ fn blocked_current(
     Some(row)
 }
 
-// ---------------------------------------------------------------------------
-// Claude's official channel pointers (Python `claude_pointer`, `claude_current`).
-// ---------------------------------------------------------------------------
-
 async fn claude_pointer(cx: &Context, channel: &str) -> Option<String> {
     let url = format!("{CLAUDE_RELEASES}{channel}");
     let raw = cx
@@ -596,16 +580,11 @@ fn claude_current(cx: &Context, install: &Installed, newest: Option<String>) -> 
     ))
 }
 
-// ---------------------------------------------------------------------------
-// Readiness (Python `check_readiness`, CLI part).
-// ---------------------------------------------------------------------------
-
 async fn check_readiness(cx: &Context, install: &Installed) -> Result<(), (Status, &'static str)> {
     if install.manager == "unsupported" {
         return Err((Status::Failed, "unsupported"));
     }
     if install.app_id == "muse-code" && install.platform == Platform::Windows {
-        // Never stopped or restarted on Windows (see update_cli), so nothing to check.
         return Ok(());
     }
     let judged = async {
@@ -621,10 +600,6 @@ async fn check_readiness(cx: &Context, install: &Installed) -> Result<(), (Statu
         Err(failure) => Err((Status::Failed, failure.code)),
     }
 }
-
-// ---------------------------------------------------------------------------
-// Muse (Python `resolve_muse_shell`, `muse_update_busy`, the catalog warm).
-// ---------------------------------------------------------------------------
 
 fn resolve_muse_shell(host: &Host) -> Result<Option<PathBuf>, UpdateFailure> {
     if host.platform == Platform::Windows {
@@ -671,15 +646,12 @@ mod windows_alive {
 
     /// Python `_pid_alive` on Windows: the process exists and has not exited (STILL_ACTIVE).
     pub(super) fn pid_alive(pid: u32) -> bool {
-        // SAFETY: OpenProcess has no pointer arguments; a null result is checked.
         let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
         if handle.is_null() {
             return false;
         }
         let mut status = 0u32;
-        // SAFETY: the handle is valid and `status` outlives the call.
         let running = unsafe { GetExitCodeProcess(handle, &mut status) } != 0 && status == 259;
-        // SAFETY: the handle came from OpenProcess and is closed once.
         unsafe { CloseHandle(handle) };
         running
     }
@@ -786,7 +758,6 @@ async fn muse_warm_catalog(
         Err(failure) => {
             let (quota, reset) = muse_quota_reset(&failure.output);
             if quota {
-                // Muse is installed and signed in; only its quota is used up.
                 return Err(UpdateFailure {
                     quota_reset: reset,
                     ..UpdateFailure::new("muse_quota_exhausted")
@@ -802,10 +773,6 @@ async fn muse_warm_catalog(
 async fn mac_muse_warm(cx: &Context, timeout: Duration) -> Result<(), UpdateFailure> {
     super::desktop::mac_gui_command(cx, super::desktop::GuiAction::MuseWarm, timeout).await
 }
-
-// ---------------------------------------------------------------------------
-// The installers (Python `npm_view_latest`, `perform_cli_update`).
-// ---------------------------------------------------------------------------
 
 /// Python `_clamp(seconds, deadline)`: at most the deadline's remaining time, never under 30 s.
 fn clamp30(cx: &Context, seconds: u64) -> Duration {
@@ -877,7 +844,6 @@ async fn perform_cli_update(cx: &Context, install: &Installed) -> Result<(), Upd
         return Ok(());
     }
     if install.manager == "npm" {
-        // npm itself, under the install's own prefix: never `codex update`, which runs whichever npm PATH finds.
         let prefix = npm_prefix(install);
         let (node, cli) =
             shared::resolve_npm(host, &prefix).ok_or_else(|| UpdateFailure::new("unsupported"))?;
@@ -908,10 +874,6 @@ async fn perform_cli_update(cx: &Context, install: &Installed) -> Result<(), Upd
     cx.run(&spec).await?;
     Ok(())
 }
-
-// ---------------------------------------------------------------------------
-// The update itself (Python `update_cli`).
-// ---------------------------------------------------------------------------
 
 /// What `update_cli`'s exception handlers need to know about a run that stopped early.
 #[derive(Default)]
@@ -1062,9 +1024,6 @@ async fn update_steps(
     };
     let platform = install.platform;
     let table = processes::scan(cx).await?;
-    // Linux Codex's shared daemon needs the startup-lock and idle protocol, not an
-    // idle TUI restart: the fixed bridge handles it. An npm-global Codex has no
-    // AAC shared daemon and takes the ordinary CLI path below.
     if install.app_id == "codex-cli"
         && platform == Platform::Ubuntu
         && install.manager != "npm"
@@ -1079,11 +1038,8 @@ async fn update_steps(
         mut targets,
         mut background,
     } = if install.app_id == "muse-code" && platform == Platform::Windows {
-        // T3's muse-acp adapter hosts `muse serve` from this folder: never stop or restart it.
         CliInstances::default()
     } else {
-        // Terminal instances reopen idle. Background sessions keep running, except
-        // the explicitly forced Windows npm Codex update below.
         processes::cli_instances(cx, install, &table).await?
     };
     terminal::check_terminal(cx, &contexts).await?;
@@ -1097,7 +1053,6 @@ async fn update_steps(
         if let Some(latest) = &newest
             && shared::npm_version_key(latest)? <= shared::npm_version_key(before)?
         {
-            // Already current: never stop running sessions for a no-op.
             if !contexts.is_empty() {
                 unmark(pending);
             }
@@ -1112,7 +1067,6 @@ async fn update_steps(
             ));
         }
         if !background.is_empty() && install.app_id == "codex-cli" && newest.is_none() {
-            // Unknown registry metadata is no reason to interrupt work.
             return Ok(row(
                 install,
                 Status::Unknown,
@@ -1124,8 +1078,6 @@ async fn update_steps(
             ));
         }
         if !background.is_empty() && install.app_id != "codex-cli" {
-            // npm cannot replace files a running process holds open on Windows,
-            // and a background session is never stopped: change nothing.
             return Ok(row(
                 install,
                 Status::ActionRequired,
@@ -1137,9 +1089,6 @@ async fn update_steps(
             ));
         }
         if !contexts.is_empty() || !background.is_empty() {
-            // Windows cannot replace a running npm tree, so mapped instances stop
-            // before npm runs. Explicit Update apps forces only this installed Codex
-            // npm family off Windows' locked files, never T3 itself.
             if install.app_id == "codex-cli" {
                 let latest = processes::scan(cx).await?;
                 let found = processes::cli_instances(cx, install, &latest).await?;
@@ -1156,7 +1105,6 @@ async fn update_steps(
                         0,
                     ));
                 }
-                // Only direct package file holders qualify for a forced stop.
                 let holders: std::collections::HashSet<u32> =
                     processes::family(&cx.host, install, &latest, false)
                         .iter()
@@ -1225,7 +1173,6 @@ async fn update_steps(
     let muse = install.app_id == "muse-code";
     let directory = install.path.parent().unwrap_or(Path::new(""));
     if muse && now != before {
-        // Changed binary: never warm while the launcher's own updater holds the lock.
         if muse_update_busy(directory) {
             catalog_ok = false;
         } else {
@@ -1241,12 +1188,9 @@ async fn update_steps(
     }
     if now == before && !needs_restart {
         if muse && muse_update_busy(directory) {
-            // The launcher's own updater holds the lock, so Meta's installer skipped
-            // this run. Report busy, never a false "current"; the lock stays.
             return Err(UpdateFailure::new("busy"));
         }
         if run.pre_stopped {
-            // Stopped for the install; relaunch the same version. Nothing newer to retry towards.
             unmark(pending);
             let sessions = match terminal::restart_cli(cx, &refreshed, &contexts).await {
                 Ok(sessions) => sessions,
@@ -1281,7 +1225,6 @@ async fn update_steps(
             return Ok(value);
         }
         if muse && !muse_catalog_fresh(&cx.host, started) {
-            // Same version, stale catalog: heal it here without claiming an update.
             match muse_warm_catalog(cx, &refreshed, started).await {
                 Ok(true) => {}
                 Ok(false) => return Err(UpdateFailure::new("model_catalog_unrefreshed")),
@@ -1302,7 +1245,6 @@ async fn update_steps(
             }
         }
         if marker_version.as_deref() == Some(before) {
-            // Stale pre-stop bookkeeping from an earlier run.
             unmark(pending);
         }
         if let Some(blocked) = blocked_current(&refreshed, Some(before), true, 0) {
@@ -1340,7 +1282,6 @@ async fn update_steps(
             ));
         }
     };
-    // Background sessions keep the previous version until they are started again.
     let code = (!background.is_empty()).then_some("background_sessions_kept");
     let mut value = row(
         install,
@@ -1356,12 +1297,10 @@ async fn update_steps(
     unmark(pending);
     if !catalog_ok {
         if catalog_code == "muse_quota_exhausted" {
-            // Muse updated and its sessions restarted; only the warm met a used-up quota.
             value.message_code = Some(catalog_code.into());
             set_quota_reset(&mut value, catalog_reset);
             return Ok(value);
         }
-        // The binary changed but the warm did not refresh the catalog: never "updated".
         value.status = Status::RestartFailed;
         value.message_code = Some(catalog_code.into());
     }
@@ -1421,7 +1360,6 @@ async fn codex_daemon_update(
         }
     }
     if payload.status == Status::Current {
-        // The bridge judged only the managed copy; a shadowing copy is the one that runs.
         match current_block(install) {
             Some("older") => {
                 payload.status = Status::ActionRequired;

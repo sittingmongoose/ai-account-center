@@ -509,7 +509,6 @@ fn options(prepared: &Prepared, case: &Case) -> CodexProfileRenewalOptions {
         sleep: Arc::new(|_ms| Box::pin(async move {})),
         ..Default::default()
     };
-    // The TS sandbox always records the outcome trail; mirror it.
     let sink = LOG_SINK.with(Arc::clone);
     options.log = Some(Arc::new(move |level, event, message, context| {
         let mut entry = Map::new();
@@ -656,7 +655,6 @@ impl FetchScript {
                     .lock()
                     .expect("calls")
                     .push(Value::Object(call_record));
-                // Actions run inside the fetch, before the answer (the TS CAS test).
                 let actions: Vec<Value> =
                     std::mem::take(&mut *script.actions.lock().expect("actions"));
                 for action in actions {
@@ -883,7 +881,6 @@ fn profile_status(
 
 /// Run one case and produce its normalized answer.
 pub async fn run_case(case: &Case) -> Value {
-    // Each case gets a fresh log trail (the sink is thread-local).
     LOG_SINK.with(|logs| logs.lock().expect("logs").clear());
     let prepared = prepare(case);
     let root = prepared.root.path().to_path_buf();

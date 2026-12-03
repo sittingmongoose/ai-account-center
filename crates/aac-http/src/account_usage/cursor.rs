@@ -219,8 +219,6 @@ impl Reader {
                 .map(Arc::new);
         }
         let request = Request::parse(bytes)?;
-        // The read holds the write claim until the checkpoint and observation are saved, even
-        // when the transport times out or the caller disconnects.
         let reader = self.clone();
         let task = tokio::spawn(async move { reader.read(root, owners, request).await });
         tokio::time::timeout(wait, task)
@@ -352,7 +350,6 @@ impl Reader {
                     None,
                 )
                 .map_err(|_| Decline::Busy)?;
-            // Loaded under the claim and saved before this read lock is released: one writer.
             let billing_store = super::cursor_billing::open(&read_root);
             Ok((
                 previous,
@@ -437,7 +434,6 @@ fn analytics_status(observation: &Value) -> Value {
         observation["cause"].as_str(),
         Some("signin_needed" | "events_not_visible" | "events_unverified")
     ) {
-        // The computer this dashboard runs on; none names no computer (`null`).
         status["computer"] = crate::dashboard_host::this_computer()
             .map_or(Value::Null, |computer| {
                 aac_status::computers::registry()[computer]["label"].clone()
@@ -682,7 +678,6 @@ mod tests {
         assert!(!billing_enabled(Some(other), None, installed.path()));
         assert!(billing_enabled(Some(one), None, checkout.path()));
         assert!(billing_enabled(Some(one), Some(test), checkout.path()));
-        // A package without build-info.json is not an installed build.
         let bare = tempfile::tempdir().unwrap();
         assert!(!billing_enabled(None, None, bare.path()));
     }
@@ -720,7 +715,6 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();
         let root = home.path();
-        // The fake reader counts the passes it was handed and returns the next checkpoint.
         let fake = root.join("fake-reader");
         std::fs::write(
             &fake,
@@ -743,7 +737,6 @@ mod tests {
             )
         };
         for seen in [0, 1, 2] {
-            // Each pass is a restarted service: only the store carries the checkpoint over.
             let engine = open();
             let store = cursor_billing::open_with(&engine, root);
             let answer = read_billing(
@@ -760,7 +753,6 @@ mod tests {
             engine.close().unwrap();
         }
         assert!(!root.join("cache").exists());
-        // A store that cannot be used answers its cause without starting the reader.
         let busy = read_billing(
             root,
             Some(root.join("missing-reader")),

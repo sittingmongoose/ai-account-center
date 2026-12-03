@@ -1,8 +1,3 @@
-//! Static logins (Central Logins step 2): deliver a Claude `setup-token` token or an API key to the computers the
-//! owner ticks, copy one to the rest, replace or remove it. **Write-only:** the secret is typed into a password field,
-//! sent once in one request body and cleared from the page the moment it is sent; nothing the server answers carries
-//! it (`aac_api::login_delivery` has no field for one), so it can never be shown again. Every change is confirmed on a
-//! second step that names what will happen and the fingerprint the page showed.
 use crate::api::{FetchError, send};
 use aac_api::login_delivery::{
     DELIVERY_VIEW_VERSION, DeliveredLogin, DeliveryAccount, DeliveryReceipt, DeliveryView,
@@ -13,21 +8,16 @@ use serde_json::json;
 
 pub(crate) const PATH: &str = "/api/accounts/logins/delivery";
 
-/// The form's fields. The secret lives here only until [`Form::take_body`] sends it; `Debug` never prints it.
 #[derive(Clone, Default, PartialEq)]
 pub(crate) struct Form {
-    /// A replace keeps the login's id and the fingerprint the page showed.
     pub login_id: Option<String>,
-    /// For a replace: what the page showed on each computer that holds this login (its fingerprint).
     pub shown: Vec<(String, String)>,
     pub kind: String,
     pub provider: String,
     pub account: String,
     pub secret: String,
-    /// `YYYY-MM-DD` or empty.
     pub expires_on: String,
     pub computers: Vec<String>,
-    /// Computers that cannot be ticked, each with the reason the page shows.
     pub blocked: Vec<(String, String)>,
 }
 
@@ -50,7 +40,6 @@ impl std::fmt::Debug for Form {
     }
 }
 
-/// `[{"computer":..,"expect":..}]`.
 fn targets(list: &[(String, String)]) -> serde_json::Value {
     serde_json::Value::Array(
         list.iter()
@@ -59,7 +48,6 @@ fn targets(list: &[(String, String)]) -> serde_json::Value {
     )
 }
 
-/// Why a computer cannot be written now (it is not enrolled, or another computer answered), if so.
 pub(crate) fn computer_blocked(c: &aac_api::login_delivery::DeliveryComputer) -> Option<String> {
     match c.state.as_str() {
         "enrolled" => None,
@@ -71,7 +59,6 @@ pub(crate) fn computer_blocked(c: &aac_api::login_delivery::DeliveryComputer) ->
     }
 }
 
-/// Why a holder of the login being replaced cannot be confirmed, if so: only a value the last check read there can.
 fn holder_blocked(state: &str) -> Option<&'static str> {
     match state {
         "ok" | "differs" | "other-end" => None,
@@ -83,7 +70,6 @@ fn holder_blocked(state: &str) -> Option<&'static str> {
 }
 
 impl Form {
-    /// A new login: every enrolled computer can be ticked.
     pub(crate) fn new_login(computers: &[aac_api::login_delivery::DeliveryComputer]) -> Self {
         Self {
             kind: "claude-token".into(),
@@ -95,9 +81,6 @@ impl Form {
         }
     }
 
-    /// A replace: each computer whose value the last check read is ticked and named; a computer that holds this
-    /// login in a state nobody can confirm (not read, unreadable, wrong computer), or that is not enrolled, cannot be
-    /// ticked, with the reason.
     pub(crate) fn replacing(
         login: &DeliveredLogin,
         computers: &[aac_api::login_delivery::DeliveryComputer],
@@ -140,7 +123,6 @@ impl Form {
         self.ready() && !marked_never(accounts, &self.account)
     }
 
-    /// Ready to review: every field the server needs.
     pub(crate) fn ready(&self) -> bool {
         !self.kind.is_empty()
             && !self.account.is_empty()
@@ -153,7 +135,6 @@ impl Form {
                 .any(|c| self.blocked.iter().any(|(b, _)| b == c))
     }
 
-    /// Each ticked computer with what the page showed there: the copy it holds, else `absent`.
     pub(crate) fn expects(&self) -> Vec<(String, String)> {
         self.computers
             .iter()
@@ -168,7 +149,6 @@ impl Form {
             .collect()
     }
 
-    /// The request body, built once: the secret is moved out of the form, so the page no longer holds it.
     pub(crate) fn take_body(&mut self) -> String {
         let secret = std::mem::take(&mut self.secret);
         let confirm = if self.login_id.is_some() {
@@ -190,7 +170,6 @@ impl Form {
     }
 }
 
-/// Computers that can be written now: enrolled ones.
 pub(crate) fn writable(computers: &[aac_api::login_delivery::DeliveryComputer]) -> Vec<String> {
     computers
         .iter()
@@ -199,8 +178,6 @@ pub(crate) fn writable(computers: &[aac_api::login_delivery::DeliveryComputer]) 
         .collect()
 }
 
-/// The body that copies the current value from a computer holding it to every enrolled computer that lacks it or
-/// holds another value, naming what each one holds. `None` when no computer holds the current value or none needs it.
 pub(crate) fn copy_body(login: &DeliveredLogin, computers: &[String]) -> Option<String> {
     if login.fingerprint.is_empty() {
         return None;
@@ -220,7 +197,6 @@ pub(crate) fn copy_body(login: &DeliveredLogin, computers: &[String]) -> Option<
 
 pub(crate) const REMOVE_CONFIRM: &str = "Remove this login from every computer where its value is shown. An unreadable file or another value there is left alone. Removing does not revoke it: if it may have leaked, revoke it at the provider too.";
 
-/// The body that removes a login from every enrolled computer where the last check read its value.
 pub(crate) fn remove_body(login: &DeliveredLogin, computers: &[String]) -> Option<String> {
     let list: Vec<(String, String)> = login
         .holders
@@ -238,8 +214,6 @@ pub(crate) fn remove_body(login: &DeliveredLogin, computers: &[String]) -> Optio
     })
 }
 
-/// Enrolled computers that do not hold the current value, with what each holds (`absent` when nothing). A computer
-/// whose file cannot be read, or that holds another account, is left out: nothing can be confirmed there.
 pub(crate) fn missing(login: &DeliveredLogin, computers: &[String]) -> Vec<(String, String)> {
     computers
         .iter()
@@ -256,14 +230,12 @@ pub(crate) fn missing(login: &DeliveredLogin, computers: &[String]) -> Vec<(Stri
         .collect()
 }
 
-/// A fingerprint in short: its first 8 hex digits.
 pub(crate) fn short(fp: &str) -> &str {
     fp.strip_prefix("sha256:")
         .and_then(|h| h.get(..8))
         .unwrap_or(fp)
 }
 
-/// "Mac ok · Nas1 differs 00112233": where it is, in words.
 pub(crate) fn holders_line(login: &DeliveredLogin, labels: &[(String, String)]) -> String {
     if login.holders.is_empty() {
         return "On no computer".into();
@@ -292,7 +264,6 @@ pub(crate) fn holders_line(login: &DeliveredLogin, labels: &[(String, String)]) 
         .join(" · ")
 }
 
-/// The receipt in short lines: "nas1: Delivered".
 pub(crate) fn receipt_lines(receipt: &DeliveryReceipt, labels: &[(String, String)]) -> Vec<String> {
     receipt
         .results
@@ -446,7 +417,6 @@ fn kind_label(kind: &str) -> &'static str {
     }
 }
 
-/// The delivery confirmation's sentence, built from the immutable reviewed form.
 fn deliver_text(form: &Form, labels: &[(String, String)]) -> String {
     let n = form.computers.len();
     if form.login_id.is_some() {
@@ -476,7 +446,6 @@ fn deliver_text(form: &Form, labels: &[(String, String)]) -> String {
     }
 }
 
-/// The server's own sentence for a refusal (fixed words; it never echoes the request), else its status.
 pub(crate) fn refusal(status: u16, text: &str) -> String {
     serde_json::from_str::<serde_json::Value>(text)
         .ok()
@@ -493,14 +462,12 @@ pub(crate) fn parse_view(text: &str) -> Result<DeliveryView, FetchError> {
     Ok(view)
 }
 
-/// Whether the server admits this connection for credential transport, and the secure origin it names.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CredentialTransport {
     pub secure: bool,
     pub secure_origin: String,
 }
 
-/// `GET /api/auth/check`'s transport facts. A missing or false `secureTransport` fails closed.
 pub(crate) fn parse_transport(text: &str) -> Result<CredentialTransport, FetchError> {
     let value: serde_json::Value = serde_json::from_str(text).map_err(|_| FetchError::Malformed)?;
     Ok(CredentialTransport {
@@ -538,7 +505,6 @@ fn loopback_address() -> String {
     }
 }
 
-/// The secure address the server names, or this dashboard's loopback address when it has no HTTPS origin.
 pub(crate) fn secure_address(origin: &str, loopback: &str) -> String {
     let origin = origin.trim();
     if origin.is_empty() {
@@ -548,7 +514,6 @@ pub(crate) fn secure_address(origin: &str, loopback: &str) -> String {
     }
 }
 
-/// The panel's fail-closed transport note; `None` only when the server has said this connection is secure.
 pub(crate) fn transport_lock_note(
     answer: Option<&Result<CredentialTransport, FetchError>>,
     loopback: &str,
@@ -588,7 +553,6 @@ async fn fetch() -> Result<DeliveryView, FetchError> {
     parse_view(&text)
 }
 
-/// One write: the receipt lines, or the refusal in words.
 async fn post(action: &str, body: String) -> Result<Option<DeliveryReceipt>, String> {
     let url = format!("{PATH}/{action}");
     match send("POST", &url, Some(body)).await {
@@ -603,10 +567,8 @@ async fn post(action: &str, body: String) -> Result<Option<DeliveryReceipt>, Str
     }
 }
 
-/// What the second step asks the owner to confirm.
 #[derive(Clone, Debug, PartialEq)]
 enum Pending {
-    /// The immutable form and sentence the owner reviewed. `Form`'s `Debug` redacts the secret.
     Deliver(Form, String),
     Copy(String, String),
     Remove(String, String),
@@ -616,7 +578,6 @@ enum Pending {
     Never(String, String),
 }
 
-/// The static-logins section inside the Logins plate.
 #[component]
 pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx, changed: RwSignal<u32>) -> impl IntoView {
     let state = RwSignal::new(None::<Result<DeliveryView, FetchError>>);
@@ -624,7 +585,6 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx, changed: RwSignal<u32>)
     let form = RwSignal::new(Form::default());
     let open = RwSignal::new(false);
     let pending = RwSignal::new(None::<Pending>);
-    // Bumped each time a form is opened, so the open form is drawn again from the current view.
     let form_gen = RwSignal::new(0u32);
     let busy = RwSignal::new(false);
     let outcome = RwSignal::new(None::<Result<Vec<String>, String>>);
@@ -675,8 +635,6 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx, changed: RwSignal<u32>)
     let run = move |action: &'static str, body: String| {
         busy.set(true);
         pending.set(None);
-        // Any action (Check computers included) closes an open form and forgets what it held, so a
-        // form built from an older view is never shown or sent; it is opened again from the new one.
         open.set(false);
         form.set(Form::default());
         leptos::task::spawn_local(async move {
@@ -745,7 +703,6 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx, changed: RwSignal<u32>)
             {move || state.with(|s| match s {
                 Some(Ok(v)) => v.computers.iter().filter(|c| matches!(c.state.as_str(), "other" | "other-os" | "taken")).map(|c| {
                     if c.state != "other" {
-                        // Refused with no trust step: say so plainly, nothing to press.
                         let line = match c.state.as_str() {
                             "taken" => format!("{}: answers as {}, already pinned to another computer. Nothing is sent to it.", c.label, c.host),
                             _ => format!("{}: another operating system answered. Nothing is sent to it.", c.label),
@@ -828,7 +785,6 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx, changed: RwSignal<u32>)
                                     let id2 = c.id.clone();
                                     let reason = form.with_untracked(|f| f.blocked.iter().find(|(b, _)| b == &c.id).map(|(_, r)| r.clone()));
                                     let open_box = reason.is_none();
-                                    // The enrolled computer's own host name, so the owner sees which machine answers.
                                     let host = if c.state == "enrolled" && !c.host.is_empty() { format!(" · {}", c.host) } else { String::new() };
                                     let note = reason.map(|r| format!(" ({r})")).unwrap_or_default();
                                     view! {
@@ -886,7 +842,6 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx, changed: RwSignal<u32>)
                                             outcome.set(Some(Err(NEVER_REFUSED.to_owned())));
                                         }
                                         Pending::Deliver(reviewed, _) => {
-                                            // The secret leaves the page here: the body takes it out of the reviewed snapshot.
                                             let mut reviewed = reviewed.clone();
                                             let body = reviewed.take_body();
                                             open.set(false);
@@ -1073,7 +1028,6 @@ mod tests {
         }
     }
 
-    /// Red/green: the page sends the secret once and keeps no copy of it.
     #[test]
     fn the_form_gives_up_its_secret_when_it_sends() {
         let mut form = Form {
@@ -1099,7 +1053,6 @@ mod tests {
         assert!(!form.ready());
     }
 
-    /// L2 H1: transport capability fails closed and names the secure address to use.
     #[test]
     fn l2_h1_transport_capability_fails_closed_and_names_the_secure_address() {
         let secure = parse_transport(
@@ -1126,7 +1079,6 @@ mod tests {
         assert!(parse_transport("garbage").is_err());
     }
 
-    /// L2 M1: the confirmation belongs to the reviewed form, not a later edit.
     #[test]
     fn l2_m1_the_reviewed_delivery_is_an_immutable_snapshot() {
         let labels = vec![
@@ -1158,7 +1110,6 @@ mod tests {
         assert!(!format!("{reviewed:?}").contains("TESTONLY"));
     }
 
-    /// A replace names, per computer, the value the page showed there.
     #[test]
     fn a_replace_confirms_what_each_computer_holds() {
         let mut form = Form {
@@ -1188,9 +1139,6 @@ mod tests {
         assert!(REMOVE_CONFIRM.contains("at the provider"));
     }
 
-    /// Red/green (review): copy names the source's value and what each destination holds; an
-    /// unreadable computer is never a destination or a removal target; a login whose computers
-    /// disagree offers no copy.
     #[test]
     fn copy_and_remove_bodies_name_each_computers_value() {
         let all = vec![
@@ -1460,8 +1408,6 @@ mod tests {
         }
     }
 
-    /// Recheck M3: a replace never names a holder the last check did not read: it cannot be ticked, the reason is
-    /// shown, and a form that ticks it is not ready (so the secret is never sent and lost to a refusal).
     #[test]
     fn fix2_m3_a_replace_blocks_an_unchecked_or_unreadable_holder() {
         let mut l = login();
@@ -1501,8 +1447,6 @@ mod tests {
         );
     }
 
-    /// Recheck M4 and H1: a computer another one answered for is never pre-ticked or used as a copy source or a
-    /// removal target; a computer refused for answering with another target's key says which host answered.
     #[test]
     fn fix2_m4_h1_only_enrolled_computers_are_ticked_or_used() {
         let mut l = login();

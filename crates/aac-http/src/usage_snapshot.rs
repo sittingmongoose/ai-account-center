@@ -114,10 +114,6 @@ impl UsageSnapshot {
                 (!attention.is_empty()).then(|| json!(attention))
             }),
             rollup_write: Arc::new(move |event, directory, write| {
-                // R2: the publisher calls this only when the hourly write is due. Build the
-                // rollups now (not on every sample) and stream each file straight to the share
-                // writer. A pushed sample writes its own values; an active native sample reads
-                // the hosted store; neither is a no-op that still marks the hour written.
                 let source = rollup_source
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -223,8 +219,6 @@ impl UsageSnapshot {
             };
             let sign_in_since = payload["signIn"]["since"].as_i64();
             let mut event = event;
-            // The native trigger sends the accounts only; this service's own store answers the
-            // history, long burn and rollups, under the publisher's active-sample guard.
             let native = payload["event"]["history"].is_null() && payload["rollups"].is_null();
             let active = native && sample_active(&boot_root, event.accounts.len());
             if active {
@@ -242,9 +236,6 @@ impl UsageSnapshot {
                     Some(payload["signInRenewal"].clone())
                 },
             };
-            // R2: the rollups are not built here. An active native sample reads the hosted
-            // store when the hourly write is due; a pushed sample carries its own values. A
-            // failed pushed pre-fetch retries next sample, exactly as the TS dep did.
             let rollup_source = if active {
                 store
                     .as_ref()
@@ -259,7 +250,6 @@ impl UsageSnapshot {
                     }
                 }
             };
-            // Every sample's readings count, even one whose write is skipped.
             publisher.note(&event);
             if let Some(mut inner) = publisher.try_begin() {
                 *facts_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(facts);
@@ -310,7 +300,6 @@ fn parse_rollups(value: &Value) -> Result<Option<(Value, Value)>, ()> {
     if value.is_null() {
         return Ok(None);
     }
-    // A failed pre-fetch retries on the next sample, as the TS publisher's rollup dep does.
     if value["failed"].as_bool() == Some(true) {
         return Err(());
     }
@@ -334,8 +323,6 @@ fn enrich(store: Option<&crate::store_host::StoreHost>, event: &mut SampleEvent)
         return;
     };
     if event.history.is_none() {
-        // Read straight into typed records: the store's 7-day thinned history once held the whole
-        // range as a JSON tree here, and the publisher built a second one for history.json.
         let query = aac_store::usage::HistoryQuery {
             from_ms: event.sampled_at.saturating_sub(SNAPSHOT_HISTORY_MS).max(0) as u64,
             to_ms: event.sampled_at.max(0) as u64,

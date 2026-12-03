@@ -1,16 +1,4 @@
 #!/bin/sh
-# Lane E (M3D4 staged, M3D5 pinned): place the hash-pinned aac-agent in AAC's cache folder on
-# this computer. The lead runs this on each live remote computer (Nas1, the Mac); the Rust
-# service admits only an already installed, pinned agent and never uploads one itself. The VM
-# is Local: its packaged dist/agent binary is used in place, so nothing is installed there.
-# This script never builds (the VM must not build Rust) and never edits config or trust files.
-#
-# Usage: sh scripts/agent-install.sh <binary> <sha256>
-#   <binary>  the packaged aac-agent for this computer (dist/agent/<target>/aac-agent)
-#   <sha256>  its pinned digest from config/agent-artifacts.json
-#
-# Verifies the source digest, stages a .part copy, verifies it again, renames atomically, then
-# requires the --version handshake {name, version, protocol, target} for this OS.
 set -eu
 
 binary=${1:?usage: agent-install.sh <binary> <sha256>}

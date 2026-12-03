@@ -238,7 +238,6 @@ async fn both_budgets_are_monthly_windows_with_amounts_and_the_plan_name() {
     assert_eq!(sample["plan"], "Individual");
     let windows = sample["windows"].as_array().unwrap();
     assert_eq!(windows.len(), 2, "no hourly or weekly window is invented");
-    // Main pool: $300 monthly Vibe budget (`rate_limit`, headline meter + burn/pace).
     let vibe = &windows[0];
     assert_eq!(vibe["key"], "vibe-monthly");
     assert_eq!(vibe["label"], "Vibe monthly");
@@ -250,7 +249,6 @@ async fn both_budgets_are_monthly_windows_with_amounts_and_the_plan_name() {
     assert_eq!(vibe["limit"], 300.0);
     assert_eq!(vibe["unit"], "USD");
     assert_eq!(vibe["kind"], "rate_limit");
-    // Side line: $30 monthly API budget (`spend`, smaller side line on Home).
     let api = &windows[1];
     assert_eq!(api["key"], "api-monthly");
     assert_eq!(api["label"], "API monthly");
@@ -262,7 +260,6 @@ async fn both_budgets_are_monthly_windows_with_amounts_and_the_plan_name() {
     assert_eq!(api["limit"], 30.0);
     assert_eq!(api["unit"], "USD");
     assert_eq!(api["kind"], "spend");
-    // The key never reaches the sample.
     assert!(!out.to_string().contains(FIXTURE_KEY));
 }
 
@@ -343,7 +340,6 @@ async fn a_rejected_key_needs_sign_in() {
 #[tokio::test]
 async fn omp_vibe_sign_in_key_is_discovered_but_an_environment_key_is_not() {
     let s = scope();
-    // A pay-as-you-go console key usually sits in MISTRAL_API_KEY: never read it.
     let mut env_map = env(&s.home);
     env_map.insert(
         "MISTRAL_API_KEY".into(),

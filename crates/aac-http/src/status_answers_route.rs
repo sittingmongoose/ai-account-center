@@ -299,12 +299,9 @@ mod tests {
             row["card"]["options"],
             json!([{"key": "A", "label": "First"}])
         );
-        // The projection's own answer, not "it is a string": a pending entry is `pending` with no
-        // instant (TEST-AUDIT HD-14).
         assert_eq!(row["answer"]["delivery"]["state"], "pending");
         assert_eq!(row["answer"]["delivery"]["at"], Json::Null);
         assert_eq!(row["answer"]["delivery"]["detail"], "Delivering.");
-        // A delivered answer carries the doorbell's instant and the `rang` word.
         let mut delivered = entry(card.clone(), answer.clone());
         delivered.share = aac_status::answers_engine::StepState {
             state: "done".into(),

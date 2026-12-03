@@ -197,7 +197,6 @@ fn or_null(value: Option<&Value>) -> Value {
 
 /// `100 - percent`, or null.
 fn complement(value: Option<&Value>) -> Value {
-    // `100 - n` is a JavaScript number: an integral result stringifies without a fraction.
     value.and_then(Value::as_f64).map_or(Value::Null, |n| {
         let rest = 100.0 - n;
         if rest.fract() == 0.0 {
@@ -238,7 +237,6 @@ fn pool_window_inner(value: &Value, time: TimeSource<'_>) -> Admit<Option<(Objec
     {
         return Ok(None);
     }
-    // `String(value.kind)`: an array could join to one of the words; that coercion is TS's.
     let kind = match window.get("kind") {
         Some(Value::Array(_)) => return Err(Refuse),
         Some(Value::String(kind))
@@ -292,7 +290,6 @@ fn pool_window_inner(value: &Value, time: TimeSource<'_>) -> Admit<Option<(Objec
         text_or_null(display_text(window.get("unit"), 24)),
     );
     out.insert("kind".into(), kind);
-    // Own members: TS refuses to send an own member whose value is undefined.
     if window.contains_key("remaining") {
         out.insert("remaining".into(), or_null(remaining));
     }
@@ -727,7 +724,6 @@ pub fn plan_at(
         .and_then(known)
         .or(tier_class)
         .or_else(|| plan.and_then(known));
-    // An explicit trial or multiplier refines a generic plan type within its family.
     if let (Some(found), Some(tier)) = (plan_class, tier_class)
         && ((found.class == "ultra" && tier.class.starts_with("ultra-"))
             || (found.class == "pro" && tier.class == "pro-trial"))
@@ -777,14 +773,12 @@ fn account(value: &Value, now: f64, clock: f64, time: TimeSource<'_>) -> Admit<V
         None | Some(Value::Null) => false,
         Some(Value::Array(ids)) => ids.iter().any(|id| id.as_str() == Some("ubuntu")),
         Some(Value::String(ids)) => ids.contains("ubuntu"),
-        // A value without an `includes` method makes TS throw.
         Some(_) => return Err(Refuse),
     };
     let mut windows = Vec::new();
     if let Some(Value::Array(list)) = value.get("windows") {
         for window in list.iter().take(MAX_WINDOWS) {
             if let Some((mut window, reset)) = pool_window_inner(window, time)? {
-                // readingPredatesReset(resetAt, account.sampledAt, now); a window has no sampledAt.
                 let passed = crate::js::reading_predates_reset(
                     reset,
                     sampled_at.as_ref().map(|(_, sampled)| *sampled),
@@ -1065,7 +1059,6 @@ mod tests {
             models("Gemini Code Assist Standard", after)["models"],
             json!(["Gemini 3.8 Flash"])
         );
-        // An empty tier shows no plan at all, never a guessed one.
         assert_eq!(plan_display(None, Some(before), 0.0), (Value::Null, None));
         assert_eq!(public_plan(None), Value::Null);
         assert_eq!(public_plan(Some(&json!(""))), Value::Null);
@@ -1085,7 +1078,6 @@ mod fact_tests {
             "id":"a","email":"a@example.com","plan":null,"hostId":"ubuntu",
             "available":true,"selected":false,
             "verifiedAt":"2026-11-15T13:30:00+05:30"}]});
-        // The epoch fact is present but its ISO word is not: the context marks the read invalid.
         let only_epoch: Presentation = serde_json::from_value(json!({
             "dates": {},
             "epochs": {"2026-11-15T13:30:00+05:30": 1_794_729_600_000_i64},
@@ -1153,7 +1145,6 @@ mod fact_tests {
             .as_deref(),
             Some("pro")
         );
-        // `known` matches labels/aliases, not class keys: an unmatched planType leaves no class.
         assert_eq!(class(None, json!({"planType":"enterprise-plus"})), None);
         let (plan, detail) = plan_at(Some("Free"), sampled.as_ref(), None, 0.0);
         assert_eq!(plan, json!("Free"));

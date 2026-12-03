@@ -1,47 +1,21 @@
-//! Home (PLAN step 5): the Claude section, the Codex and Antigravity sections, and the other providers as cards, drawn
-//! from the dashboard's view model v3 (`public/view-model.mjs` `dashboardViewModel`), which the dashboard controller
-//! (`public/frame-dashboard.mjs`) builds and sends (`dash.rs`). Every number, word and "unavailable" decision is in
-//! that view; this page lays it out and animates it. Intent goes back as the dashboard's own action kinds, so every
-//! server call stays in the controller.
-//!
-//! Layout follows the space the page has (container queries, `style/app.css` "Home"): each section is a table (the
-//! account, one column per window, the action slot) once it is wide enough for its columns, and a stacked row (the
-//! account line, then the meters side by side) below that; two sections share a row from 760 px below desktop and
-//! from 1600 px on desktop; provider cards tile in equal-width rows with no gap at the end of a row.
-
 use crate::Page;
 use crate::dash::DashCtx;
 use crate::frame::FrameCtx;
 use crate::ui::*;
 use leptos::prelude::*;
 
-/// The view model version this page draws (view-model.mjs `VIEW_MODEL_VERSION`, aac-api `HOME_VIEW_VERSION`). Another
-/// version is refused, not half drawn.
 pub const VIEW_MODEL_VERSION: u32 = aac_api::home::HOME_VIEW_VERSION;
 
-// ---------------------------------------------------------------- view model v3 (README-ARCHITECTURE.md)
-
-// The types are the ones the Rust server writes (crates/aac-api, D7): the page reads the server's view and the
-// controller's own JavaScript view through the same structs, so a shape drift is a compile error.
 pub use aac_api::home::{HomeView as DashboardView, RowView, SectionView};
 
-/// What the page can draw from the seam's `dashboard` JSON.
 #[derive(Clone, Debug, PartialEq)]
-#[allow(clippy::large_enum_variant)] // Ready is the full Home view; boxing it would change every match.
+#[allow(clippy::large_enum_variant)]
 pub enum HomeState {
-    /// Nothing pushed yet.
     Waiting,
-    /// A view of another version, or one that can't be read: refused with a sentence, never half drawn.
     Refused(String),
     Ready(DashboardView),
 }
 
-/// What the page draws from the seam's `dashboard` JSON and the served answer's own refusal line
-/// (`home-refusal`). The page composes nothing: a served view is drawn, a reason is drawn as the server
-/// wrote it, and an answer with neither a view nor a reason is the preparing state.
-///
-/// A reason beats a view: the frame sets the reason before it takes a view away, and clears it before it
-/// pushes a new one, so a stale view is never drawn under a fresh refusal.
 pub fn parse(json: &str, refusal: &str) -> HomeState {
     if !refusal.is_empty() {
         return HomeState::Refused(refusal.to_owned());
@@ -59,13 +33,8 @@ pub fn parse(json: &str, refusal: &str) -> HomeState {
     }
 }
 
-// ---------------------------------------------------------------- the cards' rows
-
-/// The most cards a row takes at each column count the CSS offers (`--L1` .. `--L7`).
 pub const CARD_COLUMNS: usize = 7;
 
-/// Spreads `n` cards over the fewest rows of at most `cols`, the longer rows first, every row the full width
-/// (Slint `HomePage`): returns the grid's column count (the rows' least common multiple) and each card's span.
 pub fn card_rows(n: usize, cols: usize) -> (usize, Vec<usize>) {
     if n == 0 {
         return (1, Vec::new());
@@ -93,10 +62,6 @@ pub fn card_rows(n: usize, cols: usize) -> (usize, Vec<usize>) {
     (lcm, spans)
 }
 
-// ---------------------------------------------------------------- small helpers
-
-/// Where an address may wrap, as whole chunks: before the "@", and before the final domain (its last two labels)
-/// when the domain has more. Never inside a domain label. Anything without an "@" is one chunk.
 pub fn address_chunks(text: &str) -> Vec<String> {
     let Some(at) = text.rfind('@') else {
         return vec![text.to_string()];
@@ -117,8 +82,6 @@ pub fn address_chunks(text: &str) -> Vec<String> {
     chunks
 }
 
-/// An address that wraps only between its chunks. The local part may still wrap where it must (a hyphen, or a word
-/// too long for the column); the domain chunks never do.
 fn breakable(text: &str) -> impl IntoView + use<> {
     let chunks = address_chunks(text);
     let n = chunks.len();
@@ -138,8 +101,6 @@ fn breakable(text: &str) -> impl IntoView + use<> {
 fn on_key_activate(ev: &web_sys::KeyboardEvent) -> bool {
     matches!(ev.key().as_str(), "Enter" | " ")
 }
-
-// ---------------------------------------------------------------- the page
 
 #[component]
 pub fn HomePage() -> impl IntoView {
@@ -202,14 +163,12 @@ pub fn HomePage() -> impl IntoView {
     }
 }
 
-/// The rows before a section, for the load-in delay of its meters (rows one and a half staggers apart, page-wide).
 fn rows_before(vm: &Option<DashboardView>, index: usize) -> usize {
     vm.as_ref()
         .map(|v| v.sections.iter().take(index).map(|s| s.rows.len()).sum())
         .unwrap_or(0)
 }
 
-/// The load-in delay of a meter in row `row` (page-wide reading order), in ms.
 fn meter_delay(row: usize) -> u32 {
     140 + row as u32 * 48
 }
@@ -238,8 +197,6 @@ fn Section(id: String, index: usize, vm: Memo<Option<DashboardView>>) -> impl In
             <SectionHead sec=sec/>
             {move || empty().map(|text| view! { <p class="hempty">{text}</p> })}
             <Show when=move || !sec.with(|s| s.rows.is_empty())>
-                // More than six windows (Antigravity's two quota services) never becomes a table: it stays
-                // stacked with each cell named, so ten columns never overflow the section.
                 <div class=move || match cols.get() { n if n > 6 => "htable cols-many".to_string(), n => format!("htable cols-{n}") } style=style>
                     <div class="hhead" aria-hidden="true">
                         <span class="cap">"Account"</span>
@@ -293,7 +250,6 @@ fn SectionHead(sec: Memo<SectionView>) -> impl IntoView {
     }
 }
 
-/// The meter legend behind one "?" (it used to be a permanent strip).
 #[component]
 fn Legend() -> impl IntoView {
     let open = RwSignal::new(false);
@@ -352,10 +308,6 @@ fn Legend() -> impl IntoView {
     }
 }
 
-/// The words in a meter cell the row has no reading for, when the server sent none in the cell's `naText` (it words
-/// the cell by the account's read). "Not reported" only when the account's own read succeeded (Live, or an honestly
-/// Cached reading) and the provider sent nothing for that window. After a failed, refused or unknown read the
-/// window's value cannot be proven, so the cell says "Unavailable" (phone UI review, 2026-12-02).
 pub fn empty_cell_words(status: &str) -> &'static str {
     match status {
         "Live" | "Cached" => "Not reported",
@@ -400,9 +352,6 @@ fn Row(id: String, sec: Memo<SectionView>, delay: u32) -> impl IntoView {
         }
     };
     let n_cells = Memo::new(move |_| row.with(|r| r.cells.len()));
-    // A row whose own line already says why it has no meters (an Antigravity plan with no quota) leaves its empty
-    // cells blank; elsewhere an empty cell says "Not reported" or, after a failed read, "Unavailable"
-    // (`empty_cell_words`), so it never reads as zero (lead decision, DEVICE-PROD).
     let explained = Memo::new(move |_| {
         row.with(|r| !r.amounts_runs.is_empty() && r.cells.iter().all(|c| c.key.is_empty()))
     });
@@ -416,12 +365,7 @@ fn Row(id: String, sec: Memo<SectionView>, delay: u32) -> impl IntoView {
                 let view = Signal::derive(move || {
                     row.with(|r| r.cells.get(i).cloned().unwrap_or_default())
                 });
-                // A Memo, so a new reading reaches the meter through `view` and never rebuilds it: rebuilding made
-                // every meter replay its first sweep from 0 on each refresh (owner report 2026-11-20, the page
-                // "flashes" every 30-60 s). Only a cell turning empty or back rebuilds.
                 let empty = Memo::new(move |_| view.with(|v| v.key.is_empty()));
-                // The server words a missing window by the account's read (`naText`); an older answer without them
-                // falls back to the row's status words.
                 let words = Memo::new(move |_| {
                     view.with(|v| {
                         if v.na_text.is_empty() {
@@ -432,7 +376,6 @@ fn Row(id: String, sec: Memo<SectionView>, delay: u32) -> impl IntoView {
                     })
                 });
                 let owner = owner.clone();
-                // The column's name over the cell, shown when a section with many windows stacks (its heads would wrap).
                 let caption = move || {
                     sec.with(|s| {
                         s.columns
@@ -467,8 +410,6 @@ fn Row(id: String, sec: Memo<SectionView>, delay: u32) -> impl IntoView {
             })
             .collect_view()
     };
-    // The action slot: Claude's Open buttons, or Finish setup for a profile still signing in. Rebuilt only when its
-    // kind changes, so a reading's refresh never replays the slot's draw-on.
     let slot_kind = Memo::new(move |_| {
         if is_claude {
             0
@@ -518,7 +459,6 @@ fn Row(id: String, sec: Memo<SectionView>, delay: u32) -> impl IntoView {
     }
 }
 
-/// Claude's Open on Mac and Open on Windows: a control that can't open keeps its place and says why when tapped.
 #[component]
 fn OpenButtons(row: Memo<RowView>, reason: RwSignal<String>) -> impl IntoView {
     let dash = expect_context::<DashCtx>();
@@ -561,8 +501,6 @@ fn OpenButtons(row: Memo<RowView>, reason: RwSignal<String>) -> impl IntoView {
     };
     view! { <span class="hopens">{button("mac")}{button("windows")}</span> }
 }
-
-// ---------------------------------------------------------------- other providers
 
 #[component]
 fn Cards(vm: Memo<Option<DashboardView>>) -> impl IntoView {
@@ -634,7 +572,6 @@ fn ProviderCard(
             })
         })
     };
-    // Its place in the list can move when another card comes or goes.
     let place = {
         let id = id.clone();
         Memo::new(move |_| {
@@ -737,17 +674,12 @@ mod tests {
 
     #[test]
     fn cards_fill_every_row_and_put_the_longer_rows_first() {
-        // 4 cards, 3 a row at most: two rows of two, not three and one.
         assert_eq!(card_rows(4, 3), (2, vec![1, 1, 1, 1]));
-        // 5 cards, 3 a row: 3 then 2, on a grid of 6.
         assert_eq!(card_rows(5, 3), (6, vec![2, 2, 2, 3, 3]));
-        // 7 cards, 4 a row: 4 then 3, on a grid of 12.
         assert_eq!(card_rows(7, 4), (12, vec![3, 3, 3, 3, 4, 4, 4]));
-        // fewer cards than columns: one row of them
         assert_eq!(card_rows(2, 7), (2, vec![1, 1]));
         assert_eq!(card_rows(1, 1), (1, vec![1]));
         assert_eq!(card_rows(0, 3), (1, vec![]));
-        // every row adds up to the grid
         for n in 1..=12 {
             for c in 1..=CARD_COLUMNS {
                 let (cols, spans) = card_rows(n, c);
@@ -795,20 +727,16 @@ mod tests {
 
     #[test]
     fn a_served_refusal_is_drawn_in_the_servers_words_and_beats_a_stale_view() {
-        // The reason alone: the no-generation answer's preparing state is gone, and the line is the server's own.
         let line = "Home cannot be shown: this browser's number or date formats could not be proven. Refresh to try again.";
         assert_eq!(parse("", line), HomeState::Refused(line.into()));
-        // A view the page still held from an earlier read is never drawn under a newer refusal.
         assert_eq!(
             parse(r#"{"version":3,"sections":[],"cards":[]}"#, line),
             HomeState::Refused(line.into())
         );
-        // The frame clears the reason before it pushes a view: then the view draws.
         assert!(matches!(
             parse(r#"{"version":3,"sections":[],"cards":[]}"#, ""),
             HomeState::Ready(_)
         ));
-        // Neither a view nor a reason: the answer has nothing to draw yet, so the page keeps preparing.
         assert_eq!(parse("", ""), HomeState::Waiting);
     }
 

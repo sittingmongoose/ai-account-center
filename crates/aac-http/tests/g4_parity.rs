@@ -299,8 +299,6 @@ async fn g4_corpus_matches_the_typescript_coordinator() {
     let corpus = load_corpus();
     let scenarios = corpus.as_array().expect("scenarios");
     let mut checked = 0;
-    // The TypeScript corpus hashes this exact path. All runs lock the same root, regardless of
-    // TMPDIR, so concurrent processes cannot share coordinator state.
     let fixture_root = PathBuf::from("/tmp/aac-g4-parity");
     let lock_path = fixture_root.with_extension("lock");
     let _lock_file = std::fs::OpenOptions::new()
@@ -391,7 +389,6 @@ async fn g4_corpus_matches_the_typescript_coordinator() {
                     ));
                 }
             }
-            // Collect-request hosts.
             let collected: Vec<String> = state
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -414,7 +411,6 @@ async fn g4_corpus_matches_the_typescript_coordinator() {
                 expected_hosts,
                 collected,
             );
-            // Cooldown + observation files.
             let dir = ccs_dir.join("account-usage-failover");
             let (cooldowns, cache) = read_dir_json(&dir);
             let expected_cooldowns = expected["cooldowns"]
@@ -521,8 +517,6 @@ async fn discovered_identities_list_each_stored_key_once() {
         vec![(id("a"), true), (id("b"), false), (id("c"), false)]
     );
     assert!(found.unread.is_empty());
-    // A named key slot the helper could not read is reported, never treated as free; an
-    // unreadable store gives no answer at all.
     {
         let mut fixture = state.lock().expect("fixture state");
         fixture.now += 31_000.0;
@@ -668,7 +662,6 @@ async fn reading_identity_after_restart_peeks_the_saved_reading_without_a_read()
     assert_eq!(row["status"], "ok", "{row}");
     let failover_dir = dir.path().join("account-usage-failover");
     let before = read_dir_json(&failover_dir);
-    // Restart: a fresh coordinator has no state in memory; the disk cache still names the key.
     let restarted = coordinator();
     let calls = state.lock().expect("fixture state").calls.len();
     assert_eq!(
@@ -679,9 +672,6 @@ async fn reading_identity_after_restart_peeks_the_saved_reading_without_a_read()
     );
     assert_eq!(state.lock().expect("fixture state").calls.len(), calls);
     assert_eq!(read_dir_json(&failover_dir), before);
-    // A reading saved for one identity never answers a target pinned to another. With no file
-    // under the pinned key that None is trivial; T1 also writes the saved reading under the
-    // pinned target's OWN key with the other identity, so the identity check itself must refuse.
     let mut other = target.clone();
     other.expected_identity = Some(identity(
         &json!({"kind":"opencode-go-key","key":"b".repeat(64)}),
@@ -709,7 +699,6 @@ async fn reading_identity_after_restart_peeks_the_saved_reading_without_a_read()
     };
     let pinned_before = snapshot(&failover_dir);
     assert_eq!(restarted.reading_identity(&other), None);
-    // The pinned peek writes nothing and creates no file, exactly like the unpinned one.
     assert_eq!(snapshot(&failover_dir), pinned_before);
     assert_eq!(state.lock().expect("fixture state").calls.len(), calls);
 }
@@ -726,8 +715,6 @@ async fn reading_identity_ignores_old_disk_reading_after_cache_write_is_refused(
     let before = read_dir_json(&failover_dir);
     assert!(before.1.is_some(), "an old reading was saved");
 
-    // Ownership stays with TypeScript, so this coordinator can read the existing file
-    // but cannot persist the loss of the reading when the source's identity changes.
     let owners = Owners::defaults(registry::rows().expect("registry"));
     let cache_name = format!("{}.json", writer.key(&target));
     assert!(
@@ -795,7 +782,6 @@ async fn claude_code_covers_a_signed_out_desktop_across_restart() {
         )
     };
 
-    // Each case gets a fresh account root. Rejected Code must clear existing coverage.
     for (name, mut peers, starts_signed_out) in [
         ("bootstrap", vec![code.clone()], true),
         ("after-desktop", vec![code.clone()], false),

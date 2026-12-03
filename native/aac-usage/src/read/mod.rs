@@ -1,5 +1,3 @@
-//! Reading logs: whole files, line by line, with the Python helper's caps and copy rules.
-
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
@@ -26,44 +24,25 @@ use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-/// Per-file parser state (the Python helper's `box`).
 #[derive(Default)]
 pub struct LineBox {
-    // Codex
     pub session: Option<String>,
     pub provider: Option<String>,
     pub model: Option<String>,
     pub cwd: Option<String>,
     pub previous: Option<[f64; 4]>,
-    /// Running digest of the decoded bytes up to `through` in a compressed Codex read:
-    /// the archive version a cut checkpoint binds its saved offset and parser state to.
     pub(crate) codex_prefix: Option<DualXxh64>,
     plain_message_prefix: Option<Sha256>,
     plain_message_cut: Option<u64>,
-    /// That version as restored with the saved parser state (at `through`), before the
-    /// resumed read revalidates the prefix and takes over the running hash.
     pub codex_prefix_saved: Option<String>,
-    /// The hasher's midstate at `through` (lanes and length, never log bytes), carried across
-    /// warm decoded-copy resumes so only the 0-31 tail bytes before `through` and the newly read
-    /// bytes past it are hashed.
     pub codex_prefix_state_saved: Option<String>,
-    /// Whole-archive fingerprint of the verified decoded copy currently backing this read.
     pub codex_archive_fp: Option<String>,
-    /// Keyed binding of `(archiveFingerprint, through, prefixHash, prefixState)` restored
-    /// from saved state; verified on warm-copy resume before taking the O(1) seek path.
     pub codex_archive_bind_saved: Option<String>,
-    // Claude: the response in progress (key, model, hour, tokens, epoch ms, session, offset).
     pub claude_pending: Option<claude::Pending>,
-    /// Byte offset of the line being parsed (per-message keys and `msgThrough`).
     pub offset: u64,
-    /// Lines before this offset were sent as messages by an earlier scan.
     pub message_from: u64,
-    /// Decoded byte offset after the last complete line: where a read starts (a resumed one past
-    /// 0) and, after a cut, where the next one resumes (DESIGN 16.1).
     pub through: u64,
-    /// Set when a resumed read could not trust its saved place and read the file from 0 instead.
     pub restarted: bool,
-    /// Whether the last line ended at a safe append boundary.
     pub line_ended: bool,
     pub claude_checkpoint: Option<String>,
     pub claude_previous: Option<String>,
@@ -93,8 +72,6 @@ impl LineBox {
         }
     }
 
-    /// Codex's carry-over between lines, for a read the deadline cut. No identifier: the session
-    /// travels as a digest only, checked against the log's own first line on resume.
     pub fn codex_state(&self) -> Value {
         let (prefix_hash, prefix_state, bind) = match self.codex_prefix.as_ref() {
             Some(hasher) => {
@@ -130,7 +107,6 @@ impl LineBox {
         state
     }
 
-    /// Restore the model, provider and running totals saved by `codex_state`.
     pub fn restore_codex(&mut self, state: &Value) {
         let text = |key: &str, limit: usize| {
             state
@@ -151,20 +127,14 @@ impl LineBox {
     }
 }
 
-/// The session as a resume check: 16 hex of sha256("aac-resume-v1:" + id), never the id.
 pub fn session_digest(session: &str) -> String {
     util::sha256_hex(format!("aac-resume-v1:{session}").as_bytes())[..16].to_string()
 }
 
-/// Cryptographic binding of a checkpoint's `(through, prefixHash, prefixState)` to the
-/// scanner-private whole-archive fingerprint of the verified decoded copy. Neither
-/// `through` nor the incremental hasher state can be tampered with or reused across a
-/// rewritten archive without breaking this tag.
 fn archive_bind(archive_fp: &str, through: u64, prefix_hash: &str, prefix_state: &str) -> String {
     util::sha256_hex(format!("aac-archive-bind-v1:{archive_fp}:{through}:{prefix_hash}:{prefix_state}").as_bytes())
 }
 
-/// A 64-character hex digest carried in a saved parser state, when valid.
 fn saved_hex64(state: &Value, key: &str) -> Option<String> {
     state
         .get(key)
@@ -173,8 +143,6 @@ fn saved_hex64(state: &Value, key: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// A saved hasher midstate, when it has the tail-free form. A release 67 state (which carried up
-/// to 31 raw decoded bytes) is dropped here, so it is neither used nor written back out.
 fn saved_prefix_state(state: &Value) -> Option<String> {
     state
         .get("prefixState")
@@ -183,9 +151,6 @@ fn saved_prefix_state(state: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The hasher at `skip` from a saved midstate: the `skip % 32` bytes just before `skip` are read
-/// back from the verified decoded copy, leaving `reader` at `skip`. None when the midstate does
-/// not fit `skip` or the bytes cannot be read; the caller then takes a slower path.
 fn resume_midstate<R: Read + Seek>(reader: &mut R, offset: u64, skip: u64, state: &str) -> Option<DualXxh64> {
     let tail_len = DualXxh64::tail_len(skip);
     let mut tail = [0u8; 32];
@@ -194,17 +159,13 @@ fn resume_midstate<R: Read + Seek>(reader: &mut R, offset: u64, skip: u64, state
     DualXxh64::resume(state, &tail[..tail_len]).filter(|hasher| hasher.total_len() == skip)
 }
 
-/// Warm decoded-copy resumes that continued from a saved midstate (path 1 in [`read_into`]).
 static WARM_SEEKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// How many warm resumes continued from a saved midstate in this process (a test probe: the
-/// slower paths give the same totals, so only this shows the midstate path ran).
 #[doc(hidden)]
 pub fn warm_midstate_resumes() -> u64 {
     WARM_SEEKS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Feeds discarded decoded bytes into the prefix hash instead of a sink.
 struct HashWriter<'a>(&'a mut DualXxh64);
 
 impl Write for HashWriter<'_> {
@@ -228,9 +189,6 @@ pub enum Outcome {
 pub type Parse = fn(&str, &mut Collector, &str, &str, &mut LineBox);
 pub type Flush = fn(&mut Collector, &str, &str, &mut LineBox);
 
-/// Python's `_newest_first`: newest mtime first, ties by path. A file gone since the listing is
-/// dropped; one stat cannot read for another reason stays (last), so its read attempt names the
-/// failure instead of the file vanishing silently (RECHECK-BIG-1 M3).
 pub fn newest_first(paths: &[PathBuf]) -> Vec<PathBuf> {
     let mut stamped: Vec<(i128, String, PathBuf)> = paths
         .iter()
@@ -244,7 +202,6 @@ pub fn newest_first(paths: &[PathBuf]) -> Vec<PathBuf> {
     stamped.into_iter().map(|(_, _, p)| p).collect()
 }
 
-/// True when `path` is simply gone (listed, then removed): no failure to name for it.
 pub fn gone(path: &Path) -> bool {
     matches!(
         std::fs::symlink_metadata(path),
@@ -252,7 +209,6 @@ pub fn gone(path: &Path) -> bool {
     )
 }
 
-/// Python's `_note_oversized`: the same 512-byte envelope rules as the server.
 pub fn note_oversized(collector: &mut Collector, kind: &str, filekey: &str, chunk: &[u8]) {
     let prefix = String::from_utf8_lossy(&chunk[..chunk.len().min(512)]);
     let prefix = prefix.trim_start_matches('\u{feff}');
@@ -272,7 +228,6 @@ pub fn note_oversized(collector: &mut Collector, kind: &str, filekey: &str, chun
     }
 }
 
-/// `^\s*\{\s*("timestamp"\s*:\s*"[^"\\]*"\s*,\s*)?("ordinal"\s*:\s*\d+\s*,\s*)?"type"\s*:\s*"([^"\\]+)"`
 fn envelope_type(text: &str) -> Option<String> {
     let chars: Vec<char> = text.chars().collect();
     let mut i = 0usize;
@@ -290,7 +245,6 @@ fn envelope_type(text: &str) -> Option<String> {
             false
         }
     };
-    // "key" \s* : \s*
     let key = |i: &mut usize, name: &str| -> bool {
         let mut j = *i;
         if !literal(&mut j, &format!("\"{name}\"")) {
@@ -304,7 +258,6 @@ fn envelope_type(text: &str) -> Option<String> {
         *i = j;
         true
     };
-    // "[^"\\]*" ; returns the content when `nonempty` allows it
     let string = |i: &mut usize, nonempty: bool| -> Option<String> {
         let mut j = *i;
         if !literal(&mut j, "\"") {
@@ -354,7 +307,6 @@ fn envelope_type(text: &str) -> Option<String> {
     string(&mut i, true)
 }
 
-/// Python's `_read_open_file`: one file whole; "ok", "cut" (deadline or row cap) or "unreadable".
 pub fn read_lines<R: Read>(
     collector: &mut Collector,
     kind: &str,
@@ -393,8 +345,6 @@ pub fn read_lines<R: Read>(
         };
         if body.len() > MAX_LINE_BYTES {
             note_oversized(collector, kind, filekey, &chunk);
-            // Skip the oversized line without decoding content. Its bytes enter the prefix
-            // hash only once the whole line is past, matching `through`.
             let mut skipped_hash = line_box.codex_prefix.clone();
             let mut skipped_message_prefix = line_box.plain_message_prefix.clone();
             if let Some(hasher) = skipped_message_prefix.as_mut() {
@@ -434,10 +384,6 @@ pub fn read_lines<R: Read>(
             }
             continue;
         }
-        // OMP's records are written whole and cut at arbitrary bytes, so a tear can split a
-        // multi-byte character. Its text is parsed lossily instead of skipped: the torn record is
-        // classified and a whole record joined after it is still counted. Other formats keep the
-        // strict read.
         let line: Cow<'_, str> = match std::str::from_utf8(&chunk) {
             Ok(line) => Cow::Borrowed(line),
             Err(_) if kind == "omp" => Cow::Owned(String::from_utf8_lossy(&chunk).into_owned()),
@@ -467,7 +413,6 @@ pub fn read_lines<R: Read>(
     Outcome::Ok
 }
 
-/// Python's `_read_file`: a compressed Codex rollout is decoded in-process (no external tool needed).
 pub fn read_file(
     collector: &mut Collector,
     kind: &str,
@@ -480,7 +425,6 @@ pub fn read_file(
     read_file_with(collector, kind, path, filekey, parse, flush, &mut line_box)
 }
 
-/// `read_file` with a prepared per-file state (OMP and Muse carry the file's session).
 pub fn read_file_with(
     collector: &mut Collector,
     kind: &str,
@@ -494,8 +438,6 @@ pub fn read_file_with(
     let mut outcome = read_into(collector, kind, path, filekey, parse, flush, line_box);
     let mut saved_from = from;
     if line_box.claude_retry {
-        // The append finished updating the same response. A whole read replaces that row
-        // according to Claude's existing response deduplication rule.
         *line_box = LineBox::default();
         outcome = read_into(collector, kind, path, filekey, parse, flush, line_box);
         saved_from = 0;
@@ -506,8 +448,6 @@ pub fn read_file_with(
     outcome
 }
 
-/// Check the saved identity and both ends of the previous extent. Read the short probes
-/// from the file's old extent, even when the last or first block has grown since then.
 fn append_from(collector: &Collector, kind: &str, path: &Path, key: &str, line: &mut LineBox) -> u64 {
     if collector.messages_wanted
         || collector.capture.is_some()
@@ -605,12 +545,6 @@ fn save_append(collector: &mut Collector, kind: &str, path: &Path, key: &str, li
     });
 }
 
-/// Read one file from `line_box.through` (0, or where an earlier call stopped), leaving in
-/// `line_box.through` the offset after the last complete line. A compressed log is decoded from
-/// its start and the bytes before `through` discarded without parsing (a single zstd frame cannot
-/// be entered in the middle); a plain file is entered by seeking. A resumed Codex read first takes
-/// the session and cwd from the log's own first line and checks them against the saved digest; a
-/// mismatch or a place past the end reads the file from 0 instead (`restarted`). DESIGN 16.1.
 pub fn read_into(
     collector: &mut Collector,
     kind: &str,
@@ -721,9 +655,6 @@ fn read_into_inner(
         .and_then(|state| state.get("sessionDigest"))
         .and_then(Value::as_str)
         .map(str::to_owned);
-    // A compressed checkpoint is bound to the decoded prefix it was saved from. A state
-    // without that version (older scanner, hand-built checkpoint) is never resumed: the
-    // print's size/mtime/edge samples cannot prove the already-read bytes are the same.
     let saved_prefix = saved_state
         .as_ref()
         .and_then(|s| saved_hex64(s, "prefixHash"))
@@ -757,15 +688,6 @@ fn read_into_inner(
             {
                 return restart(collector, line_box);
             }
-            // The copy is whole-archive verified against `copy.fingerprint`.
-            // 1. If the checkpoint carries a valid `archiveBind` keyed by this exact
-            //    whole-archive fingerprint and a matching `prefixState` midstate, re-hash only
-            //    the 0-31 tail bytes before `skip` from the copy and continue at `skip`, without
-            //    re-reading `[0, skip)`.
-            // 2. If the copy was just prepared in this call, `[0, skip)` was already hashed
-            //    in memory during preparation (`copy.prefix_at_skip`), so verify it and seek.
-            // 3. Otherwise (first transition onto a pre-existing warm copy), hash `[0, skip)`
-            //    from the copy with the fast digest before resuming.
             let verified_hasher = if let (Some(bind), Some(state_str)) =
                 (saved_archive_bind.as_deref(), saved_prefix_state.as_deref())
                 && archive_bind(&copy.fingerprint, skip, saved_prefix, state_str) == bind
@@ -815,7 +737,6 @@ fn read_into_inner(
             line_box.through = skip;
             return read_lines(collector, kind, reader, filekey, parse, flush, line_box);
         }
-        // Looking up or preparing a copy sampled the same opened archive.
         if file.seek(SeekFrom::Start(0)).is_err() {
             return Outcome::Unreadable;
         }
@@ -833,8 +754,6 @@ fn read_into_inner(
         if expected.as_deref() != line_box.session.as_deref().map(session_digest).as_deref() {
             return restart(collector, line_box);
         }
-        // The discarded prefix is hashed as it passes: the saved state is trusted only
-        // when those exact decoded bytes are still there (REVIEW-aac-agent16 Medium 1).
         match discard(collector, &mut reader, skip - head, &mut HashWriter(&mut hasher)) {
             Discarded::Done => {}
             Discarded::Cut => {
@@ -878,8 +797,6 @@ fn read_into_inner(
     read_lines(collector, kind, reader, filekey, parse, flush, line_box)
 }
 
-/// A resumed read's first line: the session and cwd come from the log's own `session_meta`, never
-/// from saved state. Returns its length, or None when it is not a whole line before `skip`.
 fn head_line<R: BufRead>(
     collector: &mut Collector,
     kind: &str,
@@ -905,7 +822,6 @@ fn head_line<R: BufRead>(
     if text.contains("\"session_meta\"") {
         let (model, provider, previous) = (line_box.model.take(), line_box.provider.take(), line_box.previous);
         codex::parse_line(text.trim_start_matches('\u{feff}'), collector, kind, filekey, line_box);
-        // The saved model and totals stand; the head line only names the session and its folder.
         line_box.model = model.or(line_box.model.take());
         line_box.provider = provider.or(line_box.provider.take());
         line_box.previous = previous;
@@ -926,7 +842,6 @@ enum Discarded {
     Failed,
 }
 
-/// Decode and drop `count` bytes into `writer`, 8 MiB at a time, stopping at the deadline.
 fn discard<R: Read, W: Write>(collector: &Collector, reader: &mut R, count: u64, writer: &mut W) -> Discarded {
     let mut left = count;
     while left > 0 {
@@ -943,7 +858,6 @@ fn discard<R: Read, W: Write>(collector: &Collector, reader: &mut R, count: u64,
     Discarded::Done
 }
 
-/// Where copies of a log's records can be: a log of the same name, or (Codex) the same conversation id.
 pub fn copy_key(kind: &str, path: &Path) -> String {
     let name = path
         .file_name()
@@ -960,8 +874,6 @@ pub fn copy_key(kind: &str, path: &Path) -> String {
     name
 }
 
-/// Python's `_deps_print`: a digest of each copy reference's key and print. None when the deadline
-/// passes before every copy is printed (each print opens the file and reads its head and tail).
 pub fn deps_print(kind: &str, copies: &[PathBuf], deadline: Instant) -> Option<String> {
     let mut sorted: Vec<&PathBuf> = copies.iter().collect();
     sorted.sort_by_key(|p| path_text(p));
@@ -983,11 +895,6 @@ pub fn deps_print(kind: &str, copies: &[PathBuf], deadline: Instant) -> Option<S
     Some(util::sha256_hex(lines.join("\n").as_bytes()))
 }
 
-/// One identity rule per tool (FIX-ROUND-BIG 1 and 2): files grouped by what they hold (`key`: a
-/// Codex conversation, a Muse session), and of each group only the single longest readable copy is
-/// read, then the newest, then the first by path. Copies are never added together; a shorter copy
-/// is a prefix the owner already holds (logs only grow), and a copy that diverged loses its own
-/// tail rather than being guessed at. Hard links and plain copies fall out the same way.
 pub fn owners(paths: &[PathBuf], key: &dyn Fn(&Path) -> String, length: &dyn Fn(&Path) -> Option<u64>) -> Vec<PathBuf> {
     ranked_groups(paths, key, length)
         .into_iter()
@@ -995,9 +902,6 @@ pub fn owners(paths: &[PathBuf], key: &dyn Fn(&Path) -> String, length: &dyn Fn(
         .collect()
 }
 
-/// `owners` with every candidate kept, best first (RECHECK-BIG-1 M4): the owner is the longest
-/// copy that actually opens and decodes, so a reader tries these in order and stops at the first
-/// whole read. A copy stat cannot read ranks last, so its attempt still names the failure.
 pub fn ranked_groups(
     paths: &[PathBuf],
     key: &dyn Fn(&Path) -> String,
@@ -1018,7 +922,6 @@ pub fn ranked_groups(
         .collect()
 }
 
-/// Copies in owner order: longest first, then newest, then first by path.
 pub fn rank_candidates(members: Vec<PathBuf>, length: &dyn Fn(&Path) -> Option<u64>) -> Vec<PathBuf> {
     let mut ranked: Vec<(u64, i128, PathBuf)> = members
         .into_iter()
@@ -1035,7 +938,6 @@ pub fn rank_candidates(members: Vec<PathBuf>, length: &dyn Fn(&Path) -> Option<u
     ranked.into_iter().map(|(_, _, path)| path).collect()
 }
 
-/// What a log holds, by bytes: a compressed Codex log's decoded size when its frame states it.
 pub fn content_length(path: &Path) -> Option<u64> {
     if path_text(path).ends_with(".zst") {
         collector::decoded_size(path)
@@ -1044,7 +946,6 @@ pub fn content_length(path: &Path) -> Option<u64> {
     }
 }
 
-/// A file's key in the answer: Codex logs by conversation, every other log by path.
 pub fn file_key(kind: &str, path: &Path) -> String {
     if kind == "codex" {
         codex::file_key(path)
@@ -1053,9 +954,6 @@ pub fn file_key(kind: &str, path: &Path) -> String {
     }
 }
 
-/// Python's `_t3_files`: non-default files to read, each mapped to the default and earlier non-default
-/// files that may hold copies of its records. A file that is a default file (a link or hard link to
-/// it) or an earlier non-default file is not listed.
 pub fn other_files(
     collector: &mut Collector,
     kind: &str,
@@ -1104,7 +1002,6 @@ pub fn other_files(
     copies
 }
 
-/// The record keys the copy references hold, or None when the deadline cut the read.
 pub fn record_keys(
     collector: &mut Collector,
     kind: &str,
@@ -1122,8 +1019,6 @@ pub fn record_keys(
     collector.capture.take()
 }
 
-/// Python's `_scan_kind_files` (Codex and Claude): default dirs, then non-default dirs through the
-/// copy rule, newest first. True when the scan stopped early.
 pub fn scan_kind_files(
     collector: &mut Collector,
     kind: &str,
@@ -1167,16 +1062,11 @@ pub fn scan_kind_files(
         return claude::scan_groups(collector, &paths, parse, flush);
     }
     if kind == "codex" {
-        // One owner per conversation across every folder, defaults and copies alike, identified by
-        // the log's own session header (FIX-ROUND-BIG 1, RECHECK-BIG-1 M1 and M4).
         return scan_codex_groups(collector, &paths, parse, flush);
     }
-    // The server's exact-copy rule: same size, head and tail. Unreadable files go to the read path.
     let mut seen: HashSet<Option<(u64, String, String)>> = HashSet::new();
     let mut distinct = Vec::new();
     for path in &paths {
-        // Each print opens the file: on a slow disk with thousands of files this pass alone can
-        // outlast the budget, and ssh would then time the whole computer out.
         if collector.expired() {
             collector.truncated = true;
             return true;
@@ -1216,7 +1106,6 @@ pub fn scan_kind_files(
             };
             collector.skip = Some(known);
         }
-        // A resumable kind reads on from where an earlier call stopped (DESIGN 16.1).
         let (from, state) = if collector::resumable(kind) {
             collector.resume_point(kind, &filekey)
         } else {
@@ -1230,7 +1119,6 @@ pub fn scan_kind_files(
             line_box.restore_codex(&state);
         }
         let outcome = read_into(collector, kind, &path, &filekey, parse, flush, &mut line_box);
-        // A saved place that could not be trusted was read from 0: its rows replace, not add.
         let from = if line_box.restarted { 0 } else { from };
         collector.skip = None;
         match outcome {
@@ -1247,7 +1135,6 @@ pub fn scan_kind_files(
             }
             Outcome::Unreadable => {
                 collector.read_failure(kind, filekey.clone());
-                // A failed decoder may have emitted a prefix. None of it is fresh.
                 collector.drop_file_rows(&HashSet::from([filekey]));
             }
         }
@@ -1255,13 +1142,7 @@ pub fn scan_kind_files(
     false
 }
 
-/// Codex reads (RECHECK-BIG-1 M1 and M4): conversations are grouped by the validated
-/// `session_meta` payload id of each log's own header, never by its file name. A log whose head
-/// holds no valid header is named ("partly read: no session id") and never counted, so its copies
-/// can never count separately. Of each conversation only one copy is read: the longest that
-/// actually opens and decodes, trying the next candidate when one fails. True when cut short.
 fn scan_codex_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse, flush: Option<Flush>) -> bool {
-    // Groups by conversation key. A settled log is grouped by its print's key, unread.
     let mut order: Vec<String> = Vec::new();
     let mut groups: HashMap<String, Vec<PathBuf>> = HashMap::new();
     for path in paths {
@@ -1291,8 +1172,6 @@ fn scan_codex_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse,
                 if gone(path) {
                     continue;
                 }
-                // A readable, empty rollout has no conversation or usage to attribute. It is
-                // completely read, not a damaged header. Reinspect it next scan in case it grew.
                 if crate::fsx::open_regular(path)
                     .and_then(|file| file.metadata())
                     .is_ok_and(|meta| meta.len() == 0)
@@ -1323,7 +1202,6 @@ fn scan_codex_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse,
             .filter(|p| collector.settled_key("codex", p).is_some())
             .cloned()
             .collect();
-        // A settled conversation with no other copy stays settled, untouched.
         if !settled.is_empty() && members.len() == 1 {
             continue;
         }
@@ -1338,8 +1216,6 @@ fn scan_codex_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse,
             continue;
         }
         let candidates = rank_candidates(recent, &content_length);
-        // Its settled owner still ranks first: confirmed unread, as an unchanged owner would be.
-        // Otherwise another copy outranks it and the conversation is read again (FINAL-NEON M1).
         if candidates
             .first()
             .is_some_and(|p| collector.settled_key("codex", p).is_some())
@@ -1364,7 +1240,6 @@ fn scan_codex_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse,
                 collector.truncated = true;
                 return true;
             }
-            // A copy that cannot even be printed is rejected by name; the next copy is tried.
             if util::fingerprint(path).is_none() {
                 if !gone(path) {
                     collector.read_failure("codex", filekey.clone());
@@ -1374,9 +1249,8 @@ fn scan_codex_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse,
             let Some(key) = collector.note_file_as("codex", path, filekey.clone(), None) else {
                 if collector.is_pending("codex", &filekey) {
                     collector.confirm_file("codex", &filekey);
-                    break; // unchanged: this copy is the confirmed owner
+                    break;
                 }
-                // It printed above, so only the file cap refuses it here.
                 collector.truncated = true;
                 return true;
             };
@@ -1416,7 +1290,6 @@ fn scan_codex_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse,
                     break;
                 }
                 Outcome::Unreadable => {
-                    // Named, its rows dropped, and the next copy is tried: still one owner.
                     collector.read_failure("codex", filekey.clone());
                     collector.drop_file_rows(&HashSet::from([key]));
                 }

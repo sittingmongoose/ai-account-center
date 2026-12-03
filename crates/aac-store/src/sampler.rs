@@ -1,12 +1,3 @@
-//! G14 quota-history sampler, ported from `account-analytics-service.ts` (`sample`/`recordInStore`)
-//! and `store/usage-backfill.ts` (`backfillUsageHistory`).
-//!
-//! The live sampler coalesces both platforms' dashboards into one reading per account identity
-//! ([`merge_accounts`]), turns the bounded accounts into observations ([`sample_observations`]) and
-//! hands them to the store ([`record_sample`]). The JSON history is imported once, first
-//! ([`backfill`]); the store decides which readings are new. File enumeration and reading stay with
-//! the host (it owns `aac-files`); this module shapes, dedupes, sorts and records, so it tests
-//! against a real Engine without a socket or a provider call.
 use crate::engine::Engine;
 use crate::error::Result;
 use crate::observe::{
@@ -17,13 +8,10 @@ use aac_num::ecma::parse_instant;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 
-/// `MAX_ACCOUNTS_PER_SAMPLE`: one tick reads at most this many accounts.
 pub const MAX_ACCOUNTS_PER_SAMPLE: usize = 64;
-/// The backfill's record batch (`usage-backfill.ts` `BATCH`).
 const BATCH: usize = 2000;
 pub(crate) const REJECTIONS: &str = "ts:backfill_rejections";
 
-/// `Date.parse(account.sampledAt ?? account.fetchedAt ?? '')`: null falls back, empty does not.
 fn sampled_ms(account: &Value) -> Option<i64> {
     let text = match &account["sampledAt"] {
         Value::Null => &account["fetchedAt"],
@@ -36,8 +24,6 @@ fn available(account: &Value) -> bool {
     matches!(account["status"].as_str(), Some("ok") | Some("cached"))
 }
 
-/// Coalesce both platforms' dashboards into one account per identity: an available reading wins
-/// over an unavailable one, then the newer `sampledAt ?? fetchedAt`. First appearance keeps order.
 pub fn merge_accounts(dashboards: &[Value]) -> Vec<Value> {
     let mut order: Vec<String> = Vec::new();
     let mut unique: HashMap<String, Value> = HashMap::new();
@@ -79,8 +65,6 @@ pub fn merge_accounts(dashboards: &[Value]) -> Vec<Value> {
         .collect()
 }
 
-/// The bounded accounts' observations at `now`, with infinite retention (the live sampler keeps
-/// every reading; the store decides what is new).
 pub fn sample_observations(accounts: &[Value], now: i64) -> Vec<Sampled> {
     accounts
         .iter()
@@ -89,49 +73,30 @@ pub fn sample_observations(accounts: &[Value], now: i64) -> Vec<Sampled> {
         .collect()
 }
 
-/// One live tick: record the coalesced accounts' observations. The store's `record` decides
-/// sampled/seen/skipped/rejected; an error leaves the caller to mark the source unavailable.
 pub fn record_sample(engine: &Engine, accounts: &[Value], now: i64) -> Result<usage::RecordResult> {
     usage::record(engine, sample_observations(accounts, now))
 }
 
-/// One backfill source the host read: its label, content hash and raw record objects.
 pub struct BackfillSource {
-    /// The import label (`archive/<rel>` or `quota-history-v1.json`).
     pub label: String,
-    /// SHA-256 of the file's bytes (hex): the once-only import marker.
     pub sha256: String,
-    /// The raw record objects `recordsFromText` read from the file.
     pub records: Vec<Value>,
 }
 
-/// The backfill's tally, as `backfill_report` persists it.
 #[derive(Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackfillReport {
-    /// Sources considered (readable files).
     pub files: u64,
-    /// Sources whose hash was already imported.
     pub files_already_imported: u64,
-    /// Files the host could not read or parse (counted by the host).
     pub files_unreadable: u64,
-    /// Observations queued for the store.
     pub records: u64,
-    /// Records the whitelist or the observation shape refused.
     pub records_skipped: u64,
-    /// Readings the store sampled (new).
     pub sampled: u64,
-    /// Readings the store saw unchanged.
     pub seen: u64,
-    /// Readings the store skipped as duplicates.
     pub duplicates: u64,
-    /// Readings the store rejected.
     pub rejected: u64,
 }
 
-/// Import the JSON history once, oldest first across every file, then mark each imported source.
-/// `providers` maps live account identities to their provider (else the record's own prefix);
-/// `files_unreadable` is the host's count of files it could not read. `now` stamps the markers.
 pub fn backfill(
     engine: &Engine,
     sources: &[BackfillSource],
@@ -182,12 +147,9 @@ pub fn backfill(
                 json!({"file":source.label,"count":rejects.len()}),
             );
         }
-        // Keep the source index and reason, without making the rejected reading a measurement.
         let value = json!({ "file": source.label, "records": decoded_count, "at": now, "rejects": rejects });
         imported.push((marker, value));
     }
-    // Oldest first across every file, so archive and main file interleave correctly; an overlap
-    // between them is skipped by the store as a duplicate sample.
     pending.sort_by_key(|o| (o.sampled_at_ms, o.observed_at_ms));
     report.records = pending.len() as u64;
     for chunk in pending.chunks(BATCH) {
@@ -218,7 +180,6 @@ pub fn backfill(
     Ok(report)
 }
 
-/// The live providers map the backfill uses: each coalesced account's identity to its provider.
 pub fn providers_of(accounts: &[Value]) -> HashMap<String, String> {
     let mut providers = HashMap::new();
     for account in accounts {
@@ -232,15 +193,12 @@ pub fn providers_of(accounts: &[Value]) -> HashMap<String, String> {
     providers
 }
 
-/// One full tick as the host runs it: import the history once (the caller guards the once flag),
-/// then record the live readings. Returns the store's tally for the live readings.
 pub fn tick(engine: &Engine, dashboards: &[Value], now: i64) -> Result<(Vec<Value>, usage::RecordResult)> {
     let accounts = merge_accounts(dashboards);
     let result = record_sample(engine, &accounts, now)?;
     Ok((accounts, result))
 }
 
-/// Re-exported for the host's backfill file reading: the archive shapes' record extractor.
 pub fn records_from_text(text: &str) -> (Vec<Value>, bool) {
     observe::records_from_text(text)
 }

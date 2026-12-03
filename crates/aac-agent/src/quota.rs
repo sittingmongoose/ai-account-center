@@ -3,8 +3,6 @@ mod parse;
 use crate::{files, proof};
 use aac_core::{Cause, Failure, UtcMs};
 use aac_files::read::{Ancestors, ReadPolicy};
-// Plan-common's retry policy, including its invalid-header default, is the table's
-// `planRetryAfter`; the plan providers and their labels are its `quota: true` rows.
 use aac_providers::{PLAN_RETRY_AFTER, ProviderId};
 use serde_json::{Value, json};
 use std::{
@@ -75,7 +73,6 @@ impl Http for Client {
             .and_then(|h| h.to_str().ok())
             .map(str::to_owned);
         let mut body = Vec::new();
-        // Error bodies are deliberately never read, decoded or included in diagnostics.
         if status < 400 {
             while let Some(chunk) = response.chunk().await.map_err(|_| ())? {
                 let take = chunk.len().min(CAP + 1 - body.len());
@@ -140,7 +137,6 @@ fn key_credential(provider: &str, home: &Path, selector: &Value) -> Value {
             return Value::Null;
         }
         let path = directory.join(format!("{provider}-{id}.json"));
-        // Any record that is not one private ordinary file reads as unreadable, as before.
         let private = ReadPolicy::capped(4096).mode(aac_files::read::Mode::Private);
         let files::Regular::Read(bytes, _) = files::read_with(&path, &private) else {
             return Value::Null;
@@ -420,8 +416,6 @@ fn safari_cookies(contents: &[u8], allowed: &[&str], now: f64) -> Vec<SafariCook
             })();
             match parsed {
                 Ok(cookie) => result.push(cookie),
-                // Python rejects the complete file on malformed offsets/UTF-8,
-                // while well-formed cookies outside the scope are skipped.
                 Err(true) => return vec![],
                 Err(false) => {}
             }
@@ -633,8 +627,6 @@ fn credential_candidates(
         .get("kind")
         .and_then(Value::as_str)
         .is_none_or(|k| k == "discover");
-    // A pasted console session (B1) is the dashboard's own write-only store: it wins over every
-    // discovered store, so selection never changes identity behind the user's back.
     if provider == "qwen"
         && is_discover
         && let Ok(Some(stored)) =
@@ -788,7 +780,6 @@ async fn fetch_body(
     now: i64,
     body: Option<&[u8]>,
 ) -> Result<Value, Value> {
-    // A request/body/deadline failure cannot establish Python's socket-timeout result.
     let response = client.get(url, headers, body).await.map_err(|_| {
         error(
             "error",
@@ -853,8 +844,6 @@ async fn fetch_body(
     }
     Ok(v)
 }
-// One publication boundary for every textual DTO value, including future providers.
-// Changed/redacted/uncheckable text is dropped, never replaced with provider diagnostics.
 fn publish(mut value: Value) -> Value {
     fn check(value: &mut Value) {
         match value {
@@ -889,8 +878,6 @@ fn publish(mut value: Value) -> Value {
     value
 }
 pub(crate) async fn run(args: &Value) -> Result<Value, Failure> {
-    // No helper stands behind this verb: an unproven request is refused at the boundary
-    // instead of delegated as a fallback answer (G-02).
     match run_inner(args).await.map(publish) {
         Ok(value) if value == proof::fallback() => {
             Err(Failure::new(Cause::Refused, "unsupported quota request"))
@@ -920,7 +907,6 @@ async fn run_inner(args: &Value) -> Result<Value, Failure> {
     let Some(row) = aac_providers::provider(provider).filter(|p| p.quota) else {
         return Err(Failure::new(Cause::Refused, "unsupported quota provider"));
     };
-    // The plan readers below; a `quota: true` row without one is refused at the boundary.
     if !matches!(
         row.id,
         ProviderId::KimiCode | ProviderId::Qwen | ProviderId::Zai | ProviderId::OpencodeGo
@@ -949,8 +935,6 @@ async fn run_inner(args: &Value) -> Result<Value, Failure> {
         .map(str::to_owned)
         .or_else(|| std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).ok())
         .unwrap_or_default();
-    // Python hashes `str(Path.home())` (or the given home) into the OpenCode session header
-    // and joins store paths under it; only a spelling pathlib leaves unchanged is proved.
     if proof::scope(|| json!(files::canonical_home(&home))) == proof::fallback() {
         return Ok(proof::fallback());
     }
@@ -991,8 +975,6 @@ async fn run_inner(args: &Value) -> Result<Value, Failure> {
     {
         return Ok(proof::fallback());
     }
-    // Credential discovery does blocking file IO: run it (and its proof scope) on a worker, so the
-    // request deadline and cancellation still answer while a store read is stuck.
     let selected = {
         let (provider, home, selector) = (
             provider.to_owned(),
@@ -1164,7 +1146,6 @@ async fn run_inner(args: &Value) -> Result<Value, Failure> {
         result["windows"] = outcome["windows"].clone();
         result["sampledAt"] = json!(stamp);
         if provider == "zai" {
-            // Reset pack shapes are a separate grammar; never manufacture an empty balance.
             match fetch(
                 &client,
                 "https://api.z.ai/api/biz/customer-package-reset/list?targetType=PERSONAL",

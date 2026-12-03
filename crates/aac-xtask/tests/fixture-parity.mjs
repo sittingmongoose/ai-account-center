@@ -1,4 +1,3 @@
-// Old generators are the parity oracle only; the Rust commands never execute Node.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -66,7 +65,6 @@ for (const now of [Date.parse('2026-11-26T23:59:59.123Z'), Date.parse('2027-01-0
       for (const name of files(js)) {
         const a = fs.readFileSync(path.join(js, name));
         const b = fs.readFileSync(path.join(rs, name));
-        // Paths are the sole intentional byte difference.
         assert.deepEqual(
           Buffer.from(b.toString('binary').replaceAll(rs, 'ROOT'), 'binary'),
           Buffer.from(a.toString('binary').replaceAll(js, 'ROOT'), 'binary'),
@@ -131,7 +129,6 @@ for (const name of files(path.join(root, 'v1/answers'))) {
 if (process.platform !== 'win32')
   for (const name of ['answer-key.pem', 'answers.jsonl'])
     assert.equal(fs.statSync(path.join(ccs, 'status', name)).mode & 0o777, 0o600);
-// A pre-existing oracle key must be reused and existing delivery history appended.
 const publicBefore = fs.readFileSync(path.join(root, 'v1/keys/aac-answers.pub'));
 const again = path.join(dir, 'again');
 run('status', again, now, ['--no-video', '--ccs-dir', ccs]);
@@ -140,7 +137,6 @@ assert.equal(
   fs.readFileSync(path.join(ccs, 'status/answers.jsonl'), 'utf8').trim().split('\n').length,
   18
 );
-// Human CLI output stays byte-compatible after replacing the requested output paths.
 for (const [kind, withStore] of [
   ['status', false],
   ['status', true],
@@ -174,7 +170,6 @@ for (const [kind, withStore] of [
     old.stdout.replaceAll(left, 'ROOT').replaceAll(leftStore, 'STORE')
   );
 }
-// The JS kit adapter must preserve its option defaults and ignore inherited store paths.
 process.env.AAC_XTASK = binary;
 process.env.CCS_DIR = '/do-not-touch-fixture-store';
 const adapter = await import('../../../web-dashboard/tests/browser/native-fixtures.mjs');
@@ -191,7 +186,6 @@ const adaptedScoreboard = adapter.writeScoreboardFixture(path.join(dir, 'adapter
   now,
 });
 assert.equal(adaptedScoreboard.runs.length, 92);
-// Node must accept the native PEM key and append signed records to the same history.
 writeStatusFixture(path.join(dir, 'node-key-reuse'), { now, ccsDir: ccs });
 assert.equal(
   fs.readFileSync(path.join(ccs, 'status/answers.jsonl'), 'utf8').trim().split('\n').length,

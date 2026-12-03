@@ -148,7 +148,6 @@ fn resolve_range(
         }
         _ => return Err(Decline::Unsupported),
     };
-    // The shape checks the route already ran; a from/to on a non-custom preset never reaches here.
     if preset != "custom" && (query.contains_key("from") || query.contains_key("to")) {
         return Err(Decline::Unsupported);
     }
@@ -336,17 +335,13 @@ pub fn compose(envelope: Envelope, store: &mut dyn AnalyticsStore) -> R<Value> {
     let table = arr(input.get("providerTable").ok_or(Decline::Shape)?)?.clone();
     let dashboard = obj(input.get("dashboard"))?.clone();
 
-    // The bounds the TS reader read, re-read here: the oldest stored activity hour or quota
-    // sample, never later than the retained window. A failed read is a null candidate, as there.
     let (oldest, quota_oldest) = bounds(store, now);
-    // Numeric comparison: the envelope's JSON integer and this float are the same time.
     let sent = opt_num(obj(input.get("bounds"))?.get("oldest"))?;
     if sent != Some(oldest) {
         return Err(Decline::Stale);
     }
     let retained_from = oldest;
 
-    // The provisional range, re-resolved: any disagreement with the TS read is stale.
     let provisional = resolve_range(&query, now, retained_from, Some(oldest), &tz, zone.as_ref())?;
     let expected = Range::decode(input.get("provisional")).map_err(|_| Decline::Stale)?;
     if provisional != expected {
@@ -369,7 +364,6 @@ pub fn compose(envelope: Envelope, store: &mut dyn AnalyticsStore) -> R<Value> {
             guard_coverage: input.get("guardCoverage").cloned(),
             clock: None,
             provisional,
-            // The envelope path reads the JSON history, as it always has: the reference read.
             history_mode: HistoryMode::Json,
         },
         store,
@@ -447,7 +441,6 @@ fn compose_native_mode(
             query,
             now,
             tz,
-            // The store answered its bounds and history; a failed history read declines below.
             available: true,
             live,
             zone,
@@ -574,11 +567,9 @@ fn answer(owned: Owned, store: &mut dyn AnalyticsStore) -> R<Value> {
         )
     };
     let retained_from = oldest;
-    // The activity block: the guarded selection's fixed projection, or the store's own range.
     let (activity_block, coverage_oldest, providers_with_activity, resolution) =
         if activity::activity_selection(&query)? {
             let mut answered = read_activity()?;
-            // Before this run's first pass the grid comes from the store's last reads.
             if live.sources.as_array().is_some_and(Vec::is_empty) {
                 let history = answered.activity.get("history").ok_or(Decline::Shape)?;
                 let grid = activity::grid_from_store(history)?;
@@ -607,7 +598,6 @@ fn answer(owned: Owned, store: &mut dyn AnalyticsStore) -> R<Value> {
                             .collect::<R<_>>()?;
                     (coverage, providers)
                 }
-                // The native read: the store's own range and attribution answer the coverage.
                 None => {
                     let answered = read_activity()?;
                     (answered.oldest_hour_at, answered.providers_with_activity)
@@ -652,7 +642,6 @@ fn answer(owned: Owned, store: &mut dyn AnalyticsStore) -> R<Value> {
         provisional.clone()
     };
 
-    // The quota history, read here for the final range (90 days of it, thinned to the buckets).
     let quota_from = analytics::js_max(range.from, now - STORE_RETENTION_MS);
     let bucket_ms = ms_u64(range.bucket_minutes * 60_000.0)?;
     let history_query = json!({
@@ -680,7 +669,6 @@ fn answer(owned: Owned, store: &mut dyn AnalyticsStore) -> R<Value> {
         }
     };
 
-    // The composition input, in the part-3 envelope's shape, with the facts built from the store.
     let mut instants = vec![now, range.from, range.to, available_from];
     if oldest_quota.is_finite() {
         instants.push(oldest_quota);

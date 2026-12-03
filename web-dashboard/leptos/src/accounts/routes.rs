@@ -1,24 +1,9 @@
-//! The requests Accounts and Settings send (`public/account-actions.mjs`, the `requests` table).
-//!
-//! One builder per action, so a caller names the action instead of writing a path: the method, the path with its id
-//! encoded the way the page encodes it (`encodeURIComponent`), and the JSON body. A write always carries a body,
-//! `{}` included — the server wants `application/json` even when there is nothing to say; only a read has no body.
-//!
-//! Bodies come out with their keys in alphabetical order (`serde_json`'s map). A JSON object has no order, so the
-//! bytes differ from the page's and the value does not; a test compares values.
-//!
-//! The routes are not this page's invention: the three tests at the bottom hold them against the page's own action
-//! names, against the two route inventories (`config/rust-service-routes.json`, `tests/spec/routes.json`) and
-//! against the native host's router (`crates/aac-http/src/public_auth/lifecycle_host.rs`), so a path that no
-//! service answers cannot pass.
-
 use serde_json::{Value, json};
 
 const VISIBILITY: &str = "/api/accounts/visibility";
 const ADD: &str = "/api/accounts/add";
 const PREFERENCES: &str = "/api/accounts/preferences";
 
-/// One request as the page sends it: the method, the path (its ids encoded) and the JSON body, if it has one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Request {
     pub method: &'static str,
@@ -44,8 +29,6 @@ impl Request {
     }
 }
 
-/// `encodeURIComponent`, which is what the page puts in a path: everything but `A-Z a-z 0-9 - _ . ! ~ * ' ( )` is
-/// percent-encoded, byte by byte, so a non-ASCII id becomes its UTF-8 bytes.
 pub fn enc(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for b in value.bytes() {
@@ -68,25 +51,17 @@ pub fn enc(value: &str) -> String {
     out
 }
 
-/// What a rename sends for the owner's email: the row may have no field at all, or it may be cleared with a `null`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Email<'a> {
-    /// The row offers no email field: the key is not in the body.
     Absent,
-    /// The field is empty: the key is `null`, which clears it.
     Clear,
-    /// The owner typed an address.
     Set(&'a str),
 }
 
-// ---------------------------------------------------------------- accounts and visibility
-
-/// Every provider and account, with what each one is doing.
 pub fn registry() -> Request {
     Request::read("/api/accounts/registry".into())
 }
 
-/// The providers hidden from the dashboard (the server merges a partial body, so another browser's list is kept).
 pub fn visibility(hidden_providers: &[String]) -> Request {
     Request::write(
         "PUT",
@@ -95,7 +70,6 @@ pub fn visibility(hidden_providers: &[String]) -> Request {
     )
 }
 
-/// The providers hidden from the tray.
 pub fn tray_visibility(hidden_providers: &[String]) -> Request {
     Request::write(
         "PUT",
@@ -104,7 +78,6 @@ pub fn tray_visibility(hidden_providers: &[String]) -> Request {
     )
 }
 
-/// One account's own switches: the accounts hidden from the dashboard.
 pub fn account_visibility(hidden_account_ids: &[String]) -> Request {
     Request::write(
         "PUT",
@@ -113,7 +86,6 @@ pub fn account_visibility(hidden_account_ids: &[String]) -> Request {
     )
 }
 
-/// And the same for the tray.
 pub fn tray_account_visibility(hidden_account_ids: &[String]) -> Request {
     Request::write(
         "PUT",
@@ -122,7 +94,6 @@ pub fn tray_account_visibility(hidden_account_ids: &[String]) -> Request {
     )
 }
 
-/// One switch: what to hide and what to show for that key, in one round trip.
 pub fn visibility_delta(key: &str, hide: &[String], show: &[String]) -> Request {
     let mut delta = serde_json::Map::new();
     delta.insert("hide".into(), json!(hide));
@@ -132,7 +103,6 @@ pub fn visibility_delta(key: &str, hide: &[String], show: &[String]) -> Request 
     Request::write("PATCH", VISIBILITY.into(), Value::Object(body))
 }
 
-/// A Codex profile by name (`codex --profile-name`).
 pub fn add_codex(profile_name: &str) -> Request {
     Request::write(
         "POST",
@@ -141,7 +111,6 @@ pub fn add_codex(profile_name: &str) -> Request {
     )
 }
 
-/// A Claude profile by id, with the label and the email a new profile signs in as when the form offers them.
 pub fn add_claude(profile_id: &str, name: Option<&str>, email: Option<&str>) -> Request {
     let mut body = serde_json::Map::new();
     body.insert("provider".into(), json!("claude"));
@@ -155,7 +124,6 @@ pub fn add_claude(profile_id: &str, name: Option<&str>, email: Option<&str>) -> 
     Request::write("POST", ADD.into(), Value::Object(body))
 }
 
-/// Open a Claude profile on one platform.
 pub fn open_claude(profile_id: &str, platform: &str) -> Request {
     Request::write(
         "POST",
@@ -164,7 +132,6 @@ pub fn open_claude(profile_id: &str, platform: &str) -> Request {
     )
 }
 
-/// An API key (or a Climate key) for one provider, with the row's display name when it has one.
 pub fn add_key(provider: &str, key: &str, name: Option<&str>) -> Request {
     let mut body = serde_json::Map::new();
     body.insert("provider".into(), json!(provider));
@@ -175,7 +142,6 @@ pub fn add_key(provider: &str, key: &str, name: Option<&str>) -> Request {
     Request::write("POST", ADD.into(), Value::Object(body))
 }
 
-/// Rename one account, and set, clear or leave alone the owner's display email.
 pub fn rename_account(id: &str, label: &str, email: Email<'_>) -> Request {
     let mut body = serde_json::Map::new();
     body.insert("label".into(), json!(label));
@@ -195,12 +161,10 @@ pub fn rename_account(id: &str, label: &str, email: Email<'_>) -> Request {
     )
 }
 
-/// A provider's own account, signed in through the browser (Claude, Antigravity, …).
 pub fn add_session(provider: &str) -> Request {
     Request::write("POST", ADD.into(), json!({ "provider": provider }))
 }
 
-/// A supervised profile: the provider and the profile name the CLI runs under.
 pub fn add_supervised(provider: &str, profile_name: &str) -> Request {
     Request::write(
         "POST",
@@ -209,7 +173,6 @@ pub fn add_supervised(provider: &str, profile_name: &str) -> Request {
     )
 }
 
-/// Sign one account in again (the answer carries the job to poll).
 pub fn sign_in_again(id: &str) -> Request {
     Request::write(
         "POST",
@@ -218,7 +181,6 @@ pub fn sign_in_again(id: &str) -> Request {
     )
 }
 
-/// Replace one account's key.
 pub fn replace_key(id: &str, key: &str) -> Request {
     Request::write(
         "PUT",
@@ -227,12 +189,10 @@ pub fn replace_key(id: &str, key: &str) -> Request {
     )
 }
 
-/// The pasted web sessions, one per surface.
 pub fn web_sessions() -> Request {
     Request::read("/api/accounts/web-session".into())
 }
 
-/// Save one surface's pasted session (the body is the surface's own shape).
 pub fn save_web_session(surface: &str, body: Value) -> Request {
     Request::write(
         "PUT",
@@ -241,7 +201,6 @@ pub fn save_web_session(surface: &str, body: Value) -> Request {
     )
 }
 
-/// Forget one surface's session, or only one account's copy of it.
 pub fn delete_web_session(surface: &str, account_id: Option<&str>) -> Request {
     let path = format!("/api/accounts/web-session/{}", enc(surface));
     match account_id {
@@ -250,7 +209,6 @@ pub fn delete_web_session(surface: &str, account_id: Option<&str>) -> Request {
     }
 }
 
-/// Remove: the question (what goes with it), then the commit with the one-use token.
 pub fn remove_ask(id: &str) -> Request {
     Request::write(
         "POST",
@@ -259,7 +217,6 @@ pub fn remove_ask(id: &str) -> Request {
     )
 }
 
-/// The commit; `confirm` is the typed account name when the server asked for it.
 pub fn remove_commit(id: &str, confirmation_token: &str, confirm: Option<&str>) -> Request {
     let mut body = serde_json::Map::new();
     body.insert("confirmationToken".into(), json!(confirmation_token));
@@ -273,7 +230,6 @@ pub fn remove_commit(id: &str, confirmation_token: &str, confirm: Option<&str>) 
     )
 }
 
-/// Open the account in its tool.
 pub fn open_app(id: &str, platform: &str) -> Request {
     Request::write(
         "POST",
@@ -282,7 +238,6 @@ pub fn open_app(id: &str, platform: &str) -> Request {
     )
 }
 
-/// Re-check one account's usage now (the body says what to re-check, when the row knows).
 pub fn recheck(id: &str, body: Option<Value>) -> Request {
     Request::write(
         "POST",
@@ -291,7 +246,6 @@ pub fn recheck(id: &str, body: Option<Value>) -> Request {
     )
 }
 
-/// Restore from the trash: the question, then the commit.
 pub fn restore_ask(trash_id: &str) -> Request {
     Request::write(
         "POST",
@@ -308,7 +262,6 @@ pub fn restore_commit(trash_id: &str, confirmation_token: &str) -> Request {
     )
 }
 
-/// Purge one trashed account for good: the question (how much it costs), then the commit.
 pub fn purge_ask(trash_id: &str) -> Request {
     Request::write(
         "POST",
@@ -325,12 +278,10 @@ pub fn purge_commit(trash_id: &str, confirmation_token: &str, confirm: &str) -> 
     )
 }
 
-/// Antigravity's local profiles.
 pub fn agy_profiles() -> Request {
     Request::read("/api/antigravity/profiles".into())
 }
 
-/// One sign-in job: what the browser is doing, and whether it wants a code.
 pub fn job(job_id: &str) -> Request {
     Request::read(format!("/api/accounts/signin-jobs/{}", enc(job_id)))
 }
@@ -351,19 +302,14 @@ pub fn submit_code(job_id: &str, code: &str) -> Request {
     )
 }
 
-// ---------------------------------------------------------------- the owner's session
-
-/// Whether the page is signed in, and as whom.
 pub fn session() -> Request {
     Request::read("/api/auth/session".into())
 }
 
-/// The devices signed in to this server.
 pub fn devices() -> Request {
     Request::read("/api/auth/devices".into())
 }
 
-/// Whether the local network may sign in without a password.
 pub fn network() -> Request {
     Request::read("/api/auth/network".into())
 }
@@ -376,7 +322,6 @@ pub fn set_network(trust_local_network: bool) -> Request {
     )
 }
 
-/// How long a session lasts, in days.
 pub fn session_lifetime(days: i64) -> Request {
     Request::write(
         "PUT",
@@ -385,7 +330,6 @@ pub fn session_lifetime(days: i64) -> Request {
     )
 }
 
-/// The page's own preferences (theme, density, what each card shows).
 pub fn preferences() -> Request {
     Request::read(PREFERENCES.into())
 }
@@ -398,7 +342,6 @@ pub fn patch_preferences(preferences: Value) -> Request {
     Request::write("PATCH", PREFERENCES.into(), preferences)
 }
 
-/// Claude's history snapshots: keep the ones in use, drop the rest.
 pub fn cleanup_snapshots() -> Request {
     Request::write(
         "POST",
@@ -407,7 +350,6 @@ pub fn cleanup_snapshots() -> Request {
     )
 }
 
-/// Change the dashboard's password, and say whether the other browsers go.
 pub fn password(
     current_password: &str,
     new_password: &str,
@@ -452,15 +394,12 @@ pub fn logout() -> Request {
 mod tests {
     use super::*;
 
-    /// An id or a name a route builder encodes, kept in one place so the route test can find it again.
     const ID: &str = "id 1/x";
 
     fn list(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| value.to_string()).collect()
     }
 
-    /// Every action the page has, with one request built from it. The name is the JavaScript key it ports, so the
-    /// first test can prove there is one builder per action and no action without one.
     fn page_requests() -> Vec<(&'static str, Request)> {
         let hidden = list(&["cursor"]);
         let ids = list(&["a1"]);
@@ -522,8 +461,6 @@ mod tests {
         ]
     }
 
-    /// A route template as one shape: every `:name` and `{name}` becomes `:param`, so a builder's path can be
-    /// compared with an inventory's template whatever the parameter is called.
     fn normalize(path: &str) -> String {
         let mut out = Vec::new();
         for segment in path.split('/') {
@@ -534,11 +471,9 @@ mod tests {
         out.join("/")
     }
 
-    /// The path a builder makes, with the sentinel id turned back into a parameter.
     fn shape(request: &Request) -> String {
         let sentinel = enc(ID);
         let path = request.path.replace(&format!("/{sentinel}"), "/:param");
-        // An id is one segment; a surface name and a job id are one too, so the sentinel is the only thing to undo.
         assert!(
             !path.contains(&sentinel),
             "{} keeps the sentinel in a place the test cannot undo",
@@ -554,7 +489,6 @@ mod tests {
         const NATIVE: &str =
             include_str!("../../../../crates/aac-http/src/public_auth/lifecycle_host.rs");
 
-        // The two inventories name a method; the native host's router answers any method on a path.
         let mut declared: Vec<(Option<String>, String)> = Vec::new();
         for table in [RUST_TABLE, TS_TABLE] {
             let rows: Vec<Value> = serde_json::from_str(table).expect("a route table");
@@ -600,7 +534,6 @@ mod tests {
 
     #[test]
     fn ids_are_encoded_the_way_the_page_encodes_them() {
-        // account-actions.mjs's `enc` is encodeURIComponent.
         assert_eq!(enc("id 1/x"), "id%201%2Fx");
         for (plain, encoded) in [
             ("a-b_c.d", "a-b_c.d"),
@@ -640,7 +573,6 @@ mod tests {
 
     #[test]
     fn the_bodies_carry_only_what_the_js_sends() {
-        // addClaude's `...(name ? {label} : {})`: an empty field sends no key at all.
         assert_eq!(
             add_claude("work", None, Some("")).body,
             Some(json!({ "provider": "claude", "profileId": "work" }))
@@ -649,12 +581,10 @@ mod tests {
             add_key("cursor", "sk-x", None).body,
             Some(json!({ "provider": "cursor", "key": "sk-x" }))
         );
-        // The visibility table is merged: four writes, one route, four different keys.
         assert_eq!(
             visibility_delta("trayHiddenAccountIds", &list(&["a"]), &list(&["b"])).body,
             Some(json!({ "trayHiddenAccountIds": { "hide": ["a"], "show": ["b"] } }))
         );
-        // A rename with no email field, an empty one, and a typed one.
         assert_eq!(
             rename_account("a", "Work", Email::Absent).body,
             Some(json!({ "label": "Work" }))
@@ -667,13 +597,11 @@ mod tests {
             rename_account("a", "Work", Email::Set("x@y.z")).body,
             Some(json!({ "label": "Work", "email": "x@y.z" }))
         );
-        // Delete a session for one account, or for the surface.
         assert_eq!(
             delete_web_session("claude", None).body,
             Some(json!({})),
             "no account means the whole surface"
         );
-        // A remove asks for the token; a purge commit also wants the typed name.
         assert_eq!(
             remove_commit("a", "tok", None).body,
             Some(json!({ "confirmationToken": "tok" }))
@@ -690,7 +618,6 @@ mod tests {
                 "signOutOtherBrowsers": false,
             }))
         );
-        // A re-check with nothing to say still sends `{}`.
         assert_eq!(recheck("a", None).body, Some(json!({})));
         assert_eq!(
             recheck("a", Some(json!({ "stream": "codex" }))).body,

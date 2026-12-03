@@ -1,7 +1,3 @@
-//! Usage readings (docs/store.md phase 1): the sampler's observations become `usage.sampled`
-//! (something changed) or `usage.seen` (unchanged, at most once per five-minute bucket), and the
-//! usage projector keeps readings as spans, account states, reset periods and rollups.
-
 use crate::db::{self, Bytes, Index, Key};
 use crate::engine::{Batch, DAY_MS, Engine, LogId, Projector, ReplayReadings, begin, civil_from_days, now_ms};
 use crate::error::Result;
@@ -16,12 +12,10 @@ use serde_json::{Value as Json, json};
 
 pub const HOUR_MS: u64 = 3_600_000;
 const BUCKET_MS: u64 = 5 * 60_000;
-/// Readings further apart than this are a gap, not coverage.
 const COVER_GAP_MS: u64 = 10 * 60_000;
 const RESET_SHIFT_MS: u64 = 10 * 60_000;
 const RESET_DROP_POINTS: f64 = 1.0;
 const MAX_WINDOWS: usize = 256;
-/// A day closes this long after it ends, so late samples of that day still count.
 const CLOSE_GRACE_MS: u64 = 2 * HOUR_MS;
 const PRUNE_BATCH: usize = 10_000;
 const DAY_CLOSED_SERIES_PER_EVENT: usize = 128;
@@ -85,24 +79,20 @@ pub struct Seen {
     pub import_ref: Option<String>,
 }
 
-/// One `usage.sampled` event: every changed account of one sampling tick.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct SampledBatch {
     pub observations: Vec<Sampled>,
 }
 
-/// One `usage.seen` event: every unchanged account of one sampling tick.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct SeenBatch {
     pub accounts: Vec<Seen>,
 }
 
-/// At most this many accounts share one event.
 const ACCOUNTS_PER_EVENT: usize = 64;
 
-/// A persisted string: bounded, no control characters, nothing shaped like a credential.
 pub(crate) fn text_ok(s: &str, max: usize) -> bool {
     !s.is_empty() && s.len() <= max && !s.chars().any(|c| c.is_control()) && !crate::secret::looks_secret(s)
 }
@@ -111,8 +101,6 @@ fn opt_text_ok(s: &Option<String>, max: usize) -> bool {
     s.as_ref().map(|v| text_ok(v, max)).unwrap_or(true)
 }
 
-/// An account id: as `text_ok`, except that exactly `<provider>:<email address>` is an account
-/// id, not userinfo (`secret::account_id_looks_secret`).
 fn account_id_ok(s: &str) -> bool {
     !s.is_empty() && s.len() <= 128 && !s.chars().any(|c| c.is_control()) && !crate::secret::account_id_looks_secret(s)
 }
@@ -145,8 +133,6 @@ impl Sampled {
         Ok(())
     }
 
-    /// What decides "unchanged": the windows (every field, in order) and the account's source,
-    /// platform and active flag, as the JSON history compared them.
     fn digest(&self) -> Result<String> {
         let basis = json!({
             "windows": serde_json::to_value(&self.windows)?,
@@ -158,7 +144,6 @@ impl Sampled {
     }
 }
 
-/// Every persisted string of a window passes the text checks.
 fn window_ok(w: &WindowObs) -> bool {
     let models_ok = w
         .model_ids
@@ -175,8 +160,6 @@ fn window_ok(w: &WindowObs) -> bool {
         && opt_text_ok(&w.pool_label, 80)
         && models_ok
 }
-
-// ----------------------------------------------------------------------------- stored values
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Vals {
@@ -229,9 +212,6 @@ impl Vals {
     }
 }
 
-/// A reading span: the same values observed from its start time through `last_seen`. The open
-/// span of each series lives only in `latest`; it enters its `reading_day` value when it closes,
-/// so an unchanged sighting rewrites one small row and a change rewrites one day value.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Row {
     pub vals: Vals,
@@ -349,7 +329,6 @@ impl Row {
     }
 }
 
-/// Hourly and daily rollup (docs/store.md 3.1).
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Rollup {
@@ -362,18 +341,13 @@ pub struct Rollup {
     pub max_used: Option<f64>,
     pub covered_ms: u64,
     pub rows: u32,
-    /// Fresh (non-cached, percent-bearing) sightings that found the percentage unchanged. Coverage alone cannot
-    /// tell this from a cached reading's: an hour with this and no `first_used` was watched and did not move.
     pub fresh_rows: u32,
-    /// A fresh percentage changed or a reset was observed, even when neither added consumption.
     pub changed: bool,
     pub resets: u32,
     pub late_rows: u32,
     pub last_reset_ms: Option<i64>,
 }
 
-// A rollup covers at most one day. Reserve the top bit of the fresh-sighting count for
-// movement, keeping both the packed value and the day-close ledger readable by older builds.
 const ROLLUP_CHANGED: u32 = 1 << 31;
 
 impl Rollup {
@@ -385,13 +359,9 @@ impl Rollup {
         self.changed
             || self.consumed > 0.0
             || self.resets > 0
-            // Differing extrema also prove a change in older archives without the flag.
             || self.min_used.zip(self.max_used).is_some_and(|(low, high)| low < high)
     }
 
-    /// A presence mask, then only the present fields. Percentages keep f32 precision
-    /// (rollups are summaries shown to two decimals), whole ones in a byte or two; credits keep
-    /// f64 precision. Self-delimiting, so a day's hours follow each other in one value.
     pub fn encode_into(&self, out: &mut Vec<u8>) {
         let mut mask = 0u64;
         let reading_flags = self.reading_flags();
@@ -494,7 +464,6 @@ impl Rollup {
         Ok(r)
     }
 
-    /// One `rollup_day` value.
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(32);
         self.encode_into(&mut out);
@@ -576,8 +545,6 @@ pub struct AccountState {
 }
 
 impl AccountState {
-    /// v2: version, status/platform/active flags, source dictionary id, three i64 times.
-    /// The log remains the authority; old MessagePack v1 rows can coexist during migration.
     pub fn encode(&self, txn: &WriteTransaction) -> Result<Vec<u8>> {
         let Some(status) = STATUSES.iter().position(|s| *s == self.status) else {
             fail!("corrupt", "account state status");
@@ -627,14 +594,10 @@ impl AccountState {
     }
 }
 
-/// Bounded, resumable value migration. Keys and event logs never change. Rollback rewrites
-/// v2 states to their original v1 representation before lowering the schema admission marker.
 pub fn migrate_account_states(engine: &Engine, legacy: bool) -> Result<Json> {
     if !legacy && engine.get_meta("account_state_format")?.as_deref() == Some("2") {
         return Ok(json!({ "rewrittenStates": 0, "valueVersion": 2 }));
     }
-    // Rollback is offline and excludes writers for the entire conversion, including the
-    // final marker change. Forward migration yields the writer between bounded batches.
     let _rollback_lock = legacy.then(|| engine.lock_logs());
     let mut rewritten = 0;
     let mut repacked = false;
@@ -668,7 +631,6 @@ pub fn migrate_account_states(engine: &Engine, legacy: bool) -> Result<Json> {
                 txn.open_table(db::ACCOUNT_STATE)?
                     .insert(key.as_slice(), value.as_slice())?;
             }
-            // Only a finished rollback permits an older build to open this file.
             if last.is_none() {
                 if !legacy {
                     repacked = repack_account_states(&txn)?;
@@ -692,9 +654,6 @@ pub fn migrate_account_states(engine: &Engine, legacy: bool) -> Result<Json> {
     Ok(json!({ "rewrittenStates": rewritten, "repackedStates": repacked, "valueVersion": if legacy { 1 } else { 2 } }))
 }
 
-/// Replacing values leaves their old B-tree leaf allocation intact. Repack a small fragmented
-/// state table once, at migration completion, then let normal file compaction reclaim its pages.
-/// A single atomic rename preserves concurrent reader snapshots; the row cap bounds writer work.
 fn repack_account_states(txn: &WriteTransaction) -> Result<bool> {
     const STAGED: Bytes = redb::TableDefinition::new("__capture_state_repack");
     {
@@ -732,8 +691,6 @@ pub struct Period {
     pub emitted: bool,
 }
 
-// ----------------------------------------------------------------------------- table helpers
-
 fn get(txn: &WriteTransaction, def: Bytes, key: &[u8]) -> Result<Option<Vec<u8>>> {
     let table = txn.open_table(def)?;
     let value = table.get(key)?.map(|v| v.value().to_vec());
@@ -766,7 +723,6 @@ fn day_closed(txn: &WriteTransaction, t: u64) -> Result<bool> {
     has_index(txn, db::DAY_CLOSED, Key::new().u32(day_of(t)).as_slice())
 }
 
-/// Applies `f` to the hour and day rollups holding `t`, unless that day is closed.
 fn with_rollups(txn: &WriteTransaction, a: u32, w: u32, t: u64, f: impl Fn(&mut Rollup)) -> Result<bool> {
     if day_closed(txn, t)? {
         return Ok(false);
@@ -796,7 +752,6 @@ fn with_rollups(txn: &WriteTransaction, a: u32, w: u32, t: u64, f: impl Fn(&mut 
 }
 
 fn note_late(txn: &WriteTransaction, a: u32, w: u32, t: u64) -> Result<()> {
-    // A closed day's rollups are final; the late reading is only counted.
     let key = Key::new().u32(a).u32(w).u32(day_of(t));
     if let Some(b) = get(txn, db::ROLLUP_DAY, key.as_slice())? {
         let mut rollup = Rollup::decode(&b)?;
@@ -806,7 +761,6 @@ fn note_late(txn: &WriteTransaction, a: u32, w: u32, t: u64) -> Result<()> {
     Ok(())
 }
 
-/// Adds the observed span `[from, to]` to coverage when the readings are close enough.
 fn cover(txn: &WriteTransaction, a: u32, w: u32, from: u64, to: u64) -> Result<()> {
     if to <= from || to - from > COVER_GAP_MS {
         return Ok(());
@@ -828,7 +782,6 @@ fn upcoming(reset: Option<i64>, at: i64) -> bool {
     reset.map(|r| r > at).unwrap_or(false)
 }
 
-/// Whether a reset happened between two readings (the rules of agent-usage-history.ts).
 pub fn is_reset(prev_t: i64, prev: &Vals, t: i64, now: &Vals) -> bool {
     is_reset_with_shift(prev_t, prev, t, now, true)
 }
@@ -854,11 +807,8 @@ fn is_reset_with_shift(prev_t: i64, prev: &Vals, t: i64, now: &Vals, allow_expir
     up - u > if both_upcoming { RESET_DROP_POINTS } else { 0.0 }
 }
 
-// ----------------------------------------------------------------------------- the projector
-
 pub struct UsageProjector;
 
-/// Bump when projection rules change: the usage tables are then rebuilt from the logs.
 pub const USAGE_PROJECTOR_VERSION: u32 = 4;
 
 impl Projector for UsageProjector {
@@ -888,7 +838,6 @@ impl Projector for UsageProjector {
             "usage.day_closed" => {
                 project_day_closed(txn, &msgpack::to_json(&event.payload), None)?;
             }
-            // Disclosed findings come back with a rebuild (2.6).
             "store.integrity_detected" => {
                 return Ok(vec![crate::engine::finding_from_json(&msgpack::to_json(
                     &event.payload,
@@ -947,7 +896,6 @@ impl Projector for UsageProjector {
             txn.delete_table(def)?;
         }
         db::set_meta(txn, "closed_through_day", "")?;
-        // The dictionaries hold only this projector's strings: a rebuild starts them again.
         txn.delete_table(db::DICT)?;
         txn.delete_table(db::DICT_REV)?;
         for kind in [
@@ -1180,7 +1128,6 @@ fn read_latest(txn: &WriteTransaction, a: u32, w: u32) -> Result<Option<Latest>>
     })
 }
 
-/// Writes the series' open span to `latest`.
 fn write_latest(txn: &WriteTransaction, a: u32, w: u32, latest: &Latest) -> Result<()> {
     let mut b = Vec::with_capacity(80);
     b.extend_from_slice(&latest.t_first.to_be_bytes());
@@ -1189,7 +1136,6 @@ fn write_latest(txn: &WriteTransaction, a: u32, w: u32, latest: &Latest) -> Resu
     put(txn, db::LATEST, Key::new().u32(a).u32(w).as_slice(), &b)
 }
 
-/// Adds a closed span to its day value (a span starting at the same time is replaced).
 fn close_span(txn: &WriteTransaction, a: u32, w: u32, t_first: u64, row: &Row) -> Result<()> {
     let day = day_of(t_first);
     let key = Key::new().u32(a).u32(w).u32(day);
@@ -1227,7 +1173,6 @@ fn project_sampled(txn: &WriteTransaction, s: &Sampled) -> Result<()> {
     let p = db::intern(txn, db::KIND_PROVIDER, &s.account.provider)?;
     upsert_account(txn, a, &s.account, s.sampled_at_ms)?;
 
-    // The account's state span.
     let al_key = Key::new().u32(a);
     let previous: Option<AccountLatest> = match get(txn, db::ACCOUNT_LATEST, al_key.as_slice())? {
         Some(b) => Some(db::unpack(&b)?),
@@ -1252,8 +1197,6 @@ fn project_sampled(txn: &WriteTransaction, s: &Sampled) -> Result<()> {
                 && old.is_active == state.is_active
                 && old.source == state.source
                 && old.platform == state.platform;
-            // An unchanged state continues its span only while sightings are close together:
-            // a longer silence is a gap, and a gap starts a new span.
             let close = s.sampled_at_ms - old.last_seen <= COVER_GAP_MS as i64;
             if same && close && s.sampled_at_ms >= prev.state_t {
                 old.last_seen = old.last_seen.max(s.sampled_at_ms);
@@ -1265,7 +1208,6 @@ fn project_sampled(txn: &WriteTransaction, s: &Sampled) -> Result<()> {
         }
     }
     if !extended {
-        // A new state span (on the same key as the previous one, the newer observation wins).
         put(
             txn,
             db::ACCOUNT_STATE,
@@ -1287,8 +1229,6 @@ fn project_sampled(txn: &WriteTransaction, s: &Sampled) -> Result<()> {
                 if l.row.vals.same(&vals) && t >= l.t_first && t.saturating_sub(l.row.last_seen) <= COVER_GAP_MS =>
             {
                 cover(txn, a, w, l.row.last_seen, t)?;
-                // A fresh percentage seen again unchanged is a watched hour, not an unread one; the sighting
-                // carries no delta. Cached readings and coverage alone stay out of this count.
                 if !closed && !vals.cached && vals.used_pct.is_some() {
                     with_rollups(txn, a, w, t, |r| r.fresh_rows += 1)?;
                 }
@@ -1300,7 +1240,6 @@ fn project_sampled(txn: &WriteTransaction, s: &Sampled) -> Result<()> {
                 if let Some(l) = &prev {
                     cover(txn, a, w, l.row.last_seen, t)?;
                 }
-                // Consumption and reset periods use measured, fresh percentages only.
                 if let (Some(u), false) = (vals.used_pct, vals.cached) {
                     let prev_used = prev
                         .as_ref()
@@ -1392,19 +1331,18 @@ fn project_sampled(txn: &WriteTransaction, s: &Sampled) -> Result<()> {
                     if !closed {
                         with_rollups(txn, a, w, t, |r| r.note_used(u))?;
                     }
-                } else if let (Some(rem), false, Some(l)) = (vals.remaining, vals.cached, prev.as_ref()) {
-                    // Balances: decreases are spending, increases are credit added.
-                    if let (Some(old), false) = (l.row.vals.remaining, l.row.vals.cached) {
-                        let delta = rem - old;
-                        if !closed {
-                            with_rollups(txn, a, w, t, |r| {
-                                if delta < 0.0 {
-                                    r.credits_spent += -delta;
-                                } else {
-                                    r.credits_added += delta;
-                                }
-                            })?;
-                        }
+                } else if let (Some(rem), false, Some(l)) = (vals.remaining, vals.cached, prev.as_ref())
+                    && let (Some(old), false) = (l.row.vals.remaining, l.row.vals.cached)
+                {
+                    let delta = rem - old;
+                    if !closed {
+                        with_rollups(txn, a, w, t, |r| {
+                            if delta < 0.0 {
+                                r.credits_spent += -delta;
+                            } else {
+                                r.credits_added += delta;
+                            }
+                        })?;
                     }
                 }
                 if closed {
@@ -1414,7 +1352,6 @@ fn project_sampled(txn: &WriteTransaction, s: &Sampled) -> Result<()> {
                 }
                 let row = Row { vals, last_seen: t };
                 if let Some(l) = prev.as_ref().filter(|l| l.t_first != t) {
-                    // The previous span closes, with its final sighting.
                     close_span(txn, a, w, l.t_first, &l.row)?;
                 }
                 if prev.as_ref().map(|l| l.t_first != t).unwrap_or(true) {
@@ -1467,7 +1404,6 @@ fn project_seen(txn: &WriteTransaction, seen: &Seen) -> Result<()> {
             state.last_observed = seen.observed_at_ms;
             put(txn, db::ACCOUNT_STATE, state_key.as_slice(), &state.encode(txn)?)?;
         } else {
-            // After a gap the same state starts a new span, so the gap stays visible.
             state.observed_ms = seen.observed_at_ms;
             state.last_seen = seen.sampled_at_ms;
             state.last_observed = seen.observed_at_ms;
@@ -1482,8 +1418,6 @@ fn project_seen(txn: &WriteTransaction, seen: &Seen) -> Result<()> {
     }
     for &w in &latest.window_ids {
         if let Some(mut l) = read_latest(txn, a, w)? {
-            // A Seen event is a fresh read that found the account unchanged: its windows were
-            // watched and did not move. Cached windows and windows without a percentage are not.
             let watched = !closed && !l.row.vals.cached && l.row.vals.used_pct.is_some();
             if t.saturating_sub(l.row.last_seen) <= COVER_GAP_MS {
                 cover(txn, a, w, l.row.last_seen, t)?;
@@ -1535,10 +1469,6 @@ fn project_seen(txn: &WriteTransaction, seen: &Seen) -> Result<()> {
     put(txn, db::ACCOUNT_LATEST, al_key.as_slice(), &db::pack(&latest)?)
 }
 
-/// A rollup in `usage.day_closed`: a positional array (consumed, credits spent, credits added,
-/// first used, last used, lowest used, highest used, covered ms, rows, resets, late rows, last
-/// reset, fresh sightings with the movement flag), so a day of hourly rows stays small in the
-/// ledger kept for good.
 fn rollup_to_json(r: &Rollup) -> Json {
     json!([
         r.consumed,
@@ -1558,8 +1488,6 @@ fn rollup_to_json(r: &Rollup) -> Json {
 }
 
 fn rollup_from_json(v: &Json) -> Result<Rollup> {
-    // A 12-element array predates `fresh_rows`: it reads 0, so an old rollup stays "unknown" rather than
-    // claiming a watch this build never recorded.
     let Some(a) = v.as_array().filter(|a| (12..=13).contains(&a.len())) else {
         fail!("corrupt", "day_closed rollup is not a 12- or 13-element array");
     };
@@ -1584,10 +1512,6 @@ fn rollup_from_json(v: &Json) -> Result<Rollup> {
     })
 }
 
-/// How an hour or day rollup's *percentage* series read: a move was recorded (`measured`), a fresh
-/// percentage was seen and did not move (`watched`), or no fresh percentage was recorded at all
-/// (`unknown`). Credit movement is measured independently in its own fields and never turns the
-/// percentage series into a measurement or a zero (REVIEW-r15b M4).
 fn rollup_state(r: &Rollup) -> &'static str {
     if r.has_movement() {
         "measured"
@@ -1598,8 +1522,6 @@ fn rollup_state(r: &Rollup) -> &'static str {
     }
 }
 
-/// A reset-rule change only adds consumption and resets. The rest of the day and every hourly
-/// rollup must agree before reusing the replay. Late and retired readings leave the snapshot in force.
 fn same_rollup_input(saved: &Rollup, rebuilt: &Rollup) -> bool {
     rebuilt.consumed >= saved.consumed
         && rebuilt.resets >= saved.resets
@@ -1610,17 +1532,12 @@ fn same_rollup_input(saved: &Rollup, rebuilt: &Rollup) -> bool {
                 consumed: saved.consumed,
                 resets: saved.resets,
                 last_reset_ms: saved.last_reset_ms,
-                // `fresh_rows` is a summary this build adds; a day closed before it keeps its saved value (read as 0,
-                // "unknown") instead of replaying every old day on the first open.
                 fresh_rows: saved.fresh_rows,
-                // The archived format may predate movement evidence. Retained readings can
-                // add that evidence just as they can prove a reset.
                 changed: saved.changed,
                 ..rebuilt.clone()
             }
 }
 
-// These rows survive a restart between a ledger checkpoint and the final reconciliation.
 const CLOSED_ROLLUP_CORRECTIONS: Bytes = Bytes::new("closed_rollup_corrections");
 const CLOSED_REPLAY_DAYS: Bytes = Bytes::new("closed_replay_days");
 const CLOSED_REPLAY_ARCHIVED: Index = Index::new("closed_replay_archived");
@@ -1676,15 +1593,12 @@ struct ResetCorrection {
 
 #[derive(Serialize, Deserialize, Default)]
 struct DayCorrections {
-    /// True once that day's `usage.day_closed` restored its archived snapshot rather than
-    /// keeping the rebuilt fast-path rollups or leaving the day open.
     archived: bool,
     hours: Vec<(u8, HourCorrection)>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct HourCorrection {
-    /// True when `retained_hour_correction` verified the hour's full pre-close prefix.
     verified: bool,
     deltas: Vec<(u64, f64)>,
     consumed_if_all_kept: Option<f64>,
@@ -1770,8 +1684,6 @@ fn record_cross_day_resets(
     Ok(())
 }
 
-/// Verify the retained prefix of an archived hour against both reset rules. The archived row
-/// count excludes readings that arrived after the close.
 fn retained_hour_correction<'a>(
     mut previous: Option<&'a Row>,
     spans: &'a [(u64, Row)],
@@ -1788,7 +1700,6 @@ fn retained_hour_correction<'a>(
             let corrected = is_reset(prev.last_seen as i64, &prev.vals, *t as i64, &row.vals);
             let legacy = is_reset_with_shift(prev.last_seen as i64, &prev.vals, *t as i64, &row.vals, false);
             if corrected && prev.vals.same(&row.vals) {
-                // An unchanged gap can be a sighting rather than a measurement.
                 return None;
             }
             if corrected && !legacy {
@@ -1820,9 +1731,6 @@ fn retained_hour_correction<'a>(
     })
 }
 
-/// Apply corrections and prune unarchived provisional closed-day rollups only after every close
-/// part has been replayed. A later close can restore a partially retired period over a split
-/// observed in an earlier day's readings, and a multipart close can span replay checkpoints.
 fn finish_closed_rollups(db: &redb::Database) -> Result<()> {
     let (has_corrections, has_replay_days) = {
         let read = db.begin_read()?;
@@ -1993,7 +1901,6 @@ fn restore_closed_rollups(
     let key = Key::new().u32(a).u32(w).u32(day);
     let key = key.as_slice();
     let Some(replay) = replay else {
-        // A normal close snapshots the very rollups already in redb.
         return Ok(true);
     };
     record_cross_day_resets(txn, series, day, recovered_resets)?;
@@ -2025,8 +1932,6 @@ fn restore_closed_rollups(
         return Ok(true);
     }
 
-    // During replay, all retained readings are seen before the close. The difference between
-    // that count and the archived count is exact when the day's readings are all present.
     let late_rows = rebuilt_day.as_ref().map_or(0, |r| r.rows).checked_sub(saved_day.rows);
     let late_rows = late_rows.filter(|_| complete_day);
     if let Some(count) = late_rows {
@@ -2069,8 +1974,6 @@ fn restore_closed_rollups(
                 Err(index) => day_corr.hours.insert(index, (*hour, entry)),
             }
         } else {
-            // A complete archived period can also prove its resets when only part of an
-            // hour survives.
             let deltas: Vec<_> = recovered_resets
                 .iter()
                 .copied()
@@ -2098,7 +2001,6 @@ fn restore_closed_period(
     if saved.end_ms < 0 || (saved.end_ms as u64) < start {
         fail!("corrupt", "day_closed period ends before it starts");
     }
-    // The normal day close already has this exact row. It only needs the emitted marker.
     if read_period(txn, a, w, start)?.as_ref() == Some(&saved) {
         saved.emitted = true;
         write_period(txn, a, w, start, &saved)?;
@@ -2121,8 +2023,6 @@ fn restore_closed_period(
             let (key, value) = item?;
             let other_start = db::be_u64(key.value(), 8);
             let period: Period = db::unpack(value.value())?;
-            // Two distinct observations can have the same timestamp. A following period that
-            // continues beyond the saved interval can share its endpoint.
             if other_start == saved.end_ms as u64 && other_start != start && period.end_ms > saved.end_ms {
                 continue;
             }
@@ -2135,8 +2035,6 @@ fn restore_closed_period(
         .collect();
     let combined = overlaps.iter().map(|(_, period)| period.consumed).sum::<f64>();
     let old_consumed = combined - reset_deltas.iter().map(|(_, extra)| extra).sum::<f64>();
-    // A split adds the previous reading's used points to consumption. Verify that undoing all
-    // splits recovers the saved interval as well as its sample count and measured values.
     if let (Some((first_start, first)), Some((_, last))) = (overlaps.first(), overlaps.last())
         && overlaps.len() > 1
         && *first_start == start
@@ -2161,8 +2059,6 @@ fn restore_closed_period(
         }
         return Ok(reset_deltas);
     }
-    // The snapshot owns this interval. Remove partial replay rows before restoring it so the
-    // same sample never appears twice.
     if overlaps.iter().any(|(other, _)| *other != start) {
         if let Some(mut latest) = read_latest(txn, a, w)?
             && latest.period_start != start
@@ -2182,17 +2078,6 @@ fn restore_closed_period(
     Ok(Vec::new())
 }
 
-/// An open period rebuilt from the surviving readings can start later than its true start:
-/// retention retired the readings its first deltas were measured from, and the close archive
-/// proves the series was already active before the rebuilt start. Disclose the unavailable
-/// head with the period's bounds — the gap rule `span_at` uses for a burn query's start (7.2) —
-/// instead of letting the consumed total silently begin at the first surviving reading.
-/// Mirrors `late_rows_unavailable`; the total itself stays as rebuilt, never invented.
-///
-/// One event can rebuild several periods, and the finding key is only log, kind and range: two
-/// accounts whose periods start at different times would otherwise collapse into whichever
-/// arrived first (and the persisted copy could be the other one). Every affected period is named
-/// in one diagnostic, with its account, window and bounds.
 fn open_period_heads(txn: &WriteTransaction, payload: &Json) -> Result<Vec<Finding>> {
     let readings = txn.open_table(db::READING_DAY)?;
     let mut affected: Vec<(String, String, u64, i64, u64)> = Vec::new();
@@ -2208,7 +2093,6 @@ fn open_period_heads(txn: &WriteTransaction, payload: &Json) -> Result<Vec<Findi
         let Some(period) = read_period(txn, a, w, start)? else {
             continue;
         };
-        // A final period keeps its archived total or a visible reset: its head is proven.
         if period.is_final {
             continue;
         }
@@ -2216,12 +2100,9 @@ fn open_period_heads(txn: &WriteTransaction, payload: &Json) -> Result<Vec<Findi
             continue;
         };
         let first_ms = db::unpack::<SeriesMeta>(&meta)?.first_ms.max(0) as u64;
-        // The series began at or after the rebuilt start: no earlier reading to lose.
         if first_ms >= start {
             continue;
         }
-        // A kept reading before the start proves the head (the reset that opened this period
-        // is visible); only a gap discloses, as `span_at` does for a burn query's start.
         let open = open_spans_for(&txn.open_table(db::LATEST)?, [(a, w)])?;
         if span_at(&readings, &open, (a, w), start.saturating_sub(1))?.is_some() {
             continue;
@@ -2281,7 +2162,6 @@ fn project_day_closed(txn: &WriteTransaction, payload: &Json, replay: Option<Rep
         let account: AccountObs = serde_json::from_value(series["account"].clone())?;
         let window: WindowObs = serde_json::from_value(series["window"].clone())?;
         let day_rollup = rollup_from_json(&series["day_rollup"])?;
-        // Compare the whole day so it cannot acquire hours from late readings on replay.
         let mut hours = Vec::new();
         for hour in series["hours"].as_array().into_iter().flatten() {
             let h = hour["hour"].as_u64().unwrap_or(u64::MAX);
@@ -2324,9 +2204,6 @@ fn project_day_closed(txn: &WriteTransaction, payload: &Json, replay: Option<Rep
     Ok(complete)
 }
 
-// ----------------------------------------------------------------------------- engine operations
-
-/// What the store did with each observation.
 #[derive(Serialize, Default)]
 pub struct RecordResult {
     pub sampled: usize,
@@ -2335,9 +2212,6 @@ pub struct RecordResult {
     pub rejected: usize,
 }
 
-/// Decides and records observations, oldest first (docs/store.md 2.2, the JSON history's rules):
-/// an unchanged account is `usage.seen` at most once per five-minute bucket; a change is
-/// `usage.sampled`; an older or duplicate sample is skipped.
 pub fn record(engine: &Engine, observations: Vec<Sampled>) -> Result<RecordResult> {
     let mut result = RecordResult::default();
     let mut pending: Vec<Sampled> = Vec::new();
@@ -2356,8 +2230,6 @@ pub fn record(engine: &Engine, observations: Vec<Sampled>) -> Result<RecordResul
             let mut seen: Vec<Seen> = Vec::new();
             let mut waiting: std::collections::HashSet<String> = std::collections::HashSet::new();
             for obs in chunk {
-                // An account already waiting in this tick's events is decided against its
-                // projected state, so the waiting events go first.
                 if waiting.contains(&obs.account.identity) || waiting.len() >= ACCOUNTS_PER_EVENT {
                     flush(batch, &mut sampled, &mut seen)?;
                     waiting.clear();
@@ -2391,7 +2263,6 @@ pub fn record(engine: &Engine, observations: Vec<Sampled>) -> Result<RecordResul
     Ok(result)
 }
 
-/// Appends one tick's waiting observations: one `usage.sampled`, then one `usage.seen`.
 fn flush(batch: &mut Batch<'_>, sampled: &mut Vec<Sampled>, seen: &mut Vec<Seen>) -> Result<()> {
     if !sampled.is_empty() {
         let first = sampled.iter().map(|o| o.sampled_at_ms).min().unwrap_or(0);
@@ -2439,7 +2310,6 @@ fn decide(batch: &Batch<'_>, obs: &Sampled) -> Result<Decision> {
         None => None,
     };
     let Some(prev) = previous else {
-        // An initial unavailable row is not a measured zero.
         return Ok(if obs.windows.is_empty() {
             Decision::Skip
         } else {
@@ -2467,7 +2337,6 @@ fn decide(batch: &Batch<'_>, obs: &Sampled) -> Result<Decision> {
     Ok(Decision::Sampled)
 }
 
-/// Appends `usage.day_closed` for every finished UTC day not yet closed (2 hours after it ends).
 pub fn close_days(engine: &Engine, now: u64) -> Result<Json> {
     let mut closed = Vec::new();
     loop {
@@ -2530,8 +2399,6 @@ fn day_series(txn: &WriteTransaction, day: u32) -> Result<Vec<Json>> {
     Ok(out)
 }
 
-/// One series' entry in a day's close: its metadata, hourly and day rollups, and its final reset
-/// periods not yet emitted by a close. `None` when the series has no rollup that day.
 fn series_close(txn: &WriteTransaction, (a, w): (u32, u32), day: u32) -> Result<Option<Json>> {
     let Some(day_rollup) = get(txn, db::ROLLUP_DAY, Key::new().u32(a).u32(w).u32(day).as_slice())? else {
         return Ok(None);
@@ -2577,8 +2444,6 @@ fn series_close(txn: &WriteTransaction, (a, w): (u32, u32), day: u32) -> Result<
     })))
 }
 
-/// Deletes readings and account states older than the retention (docs/store.md 5). Rollups,
-/// periods and each series' open span stay. Returns how many spans and states went.
 pub fn prune(engine: &Engine, now: u64) -> Result<Json> {
     if engine.config.retention_days == 0 {
         return Ok(json!({ "removedRows": 0, "cutoffMs": null, "policy": "forever" }));
@@ -2589,9 +2454,6 @@ pub fn prune(engine: &Engine, now: u64) -> Result<Json> {
         let _logs = engine.lock_logs();
         let n = engine.with_db(|db| {
             let txn = begin(db)?;
-            // Day values that can hold an expired span: per series, every day through the
-            // cutoff's. A span still seen after the cutoff stays, so a day value is rewritten or
-            // left as it is unless all its spans have expired.
             let mut victims: Vec<(Vec<u8>, Option<Vec<u8>>)> = Vec::new();
             let mut deleted = 0;
             {
@@ -2632,7 +2494,6 @@ pub fn prune(engine: &Engine, now: u64) -> Result<Json> {
                     };
                 }
             }
-            // Account states: every row that ended before the cutoff, except the current one.
             let mut states = Vec::new();
             {
                 let latest = txn.open_table(db::ACCOUNT_LATEST)?;
@@ -2669,8 +2530,6 @@ pub fn prune(engine: &Engine, now: u64) -> Result<Json> {
     Ok(json!({ "removedRows": removed, "cutoffMs": cutoff }))
 }
 
-/// Retires sealed readings segments past retention once every projector has consumed them, the
-/// days they hold are closed in the ledger, and (when backups run) a backup holds them.
 pub fn retire_segments(engine: &Engine, now: u64, backed_up_through: Option<u64>) -> Result<Json> {
     if engine.config.retention_days == 0 {
         return Ok(json!({ "retired": 0, "policy": "forever" }));
@@ -2679,7 +2538,6 @@ pub fn retire_segments(engine: &Engine, now: u64, backed_up_through: Option<u64>
     let (consumed, closed_through) = engine.with_db(|db| {
         let read = db.begin_read()?;
         let table = read.open_table(db::CHECKPOINT)?;
-        // Every projector of the readings log must have consumed a segment before it goes.
         let mut cp = u64::MAX;
         for name in ["usage/readings", "activity/readings"] {
             let seq = db::read_checkpoint(&table, name)?
@@ -2693,7 +2551,6 @@ pub fn retire_segments(engine: &Engine, now: u64, backed_up_through: Option<u64>
             .and_then(|v| String::from_utf8_lossy(v.value()).parse().ok());
         Ok((cp, closed))
     })?;
-    // Analytics usage history: a segment may hold raw changes of a day not yet closed in the ledger.
     let activity_open = crate::activity::oldest_open_day(engine)?;
     let mut logs = engine.lock_logs();
     let log = logs.get(LogId::Readings);
@@ -2721,8 +2578,6 @@ pub fn retire_segments(engine: &Engine, now: u64, backed_up_through: Option<u64>
     }
     Ok(json!({ "retired": gone.len() }))
 }
-
-// ----------------------------------------------------------------------------- queries
 
 pub fn iso(ms: i64) -> String {
     let secs = ms.div_euclid(1000);
@@ -2781,8 +2636,6 @@ fn window_json(window: &WindowMeta, series: &SeriesMeta, row: &Row) -> Json {
 
 type OpenSpans = std::collections::HashMap<(u32, u32), (u64, Row)>;
 
-/// Each series' open span, from `latest`. An open span is newer than every span of its series
-/// in `reading_day`.
 fn open_spans(read: &redb::ReadTransaction) -> Result<OpenSpans> {
     let mut out = OpenSpans::new();
     for item in read.open_table(db::LATEST)?.iter()? {
@@ -2798,7 +2651,6 @@ fn open_spans(read: &redb::ReadTransaction) -> Result<OpenSpans> {
     Ok(out)
 }
 
-/// The open spans of the given series only: one `latest` read each.
 fn open_spans_for<T: ReadableTable<&'static [u8], &'static [u8]>>(
     latest: &T,
     series: impl IntoIterator<Item = (u32, u32)>,
@@ -2815,7 +2667,6 @@ fn open_spans_for<T: ReadableTable<&'static [u8], &'static [u8]>>(
     Ok(out)
 }
 
-/// The accounts a query names by identity, through `dict_rev`: no account row is read.
 fn accounts_named(read: &redb::ReadTransaction, identities: &[String]) -> Result<Vec<u32>> {
     let rev = read.open_table(db::DICT_REV)?;
     let mut ids = Vec::new();
@@ -2829,7 +2680,6 @@ fn accounts_named(read: &redb::ReadTransaction, identities: &[String]) -> Result
     Ok(ids)
 }
 
-/// The windows with this key: the window table is read (one small row per window), no series.
 fn windows_keyed(read: &redb::ReadTransaction, key: &str) -> Result<Vec<u32>> {
     let mut ids = Vec::new();
     for item in read.open_table(db::WINDOW)?.iter()? {
@@ -2842,11 +2692,6 @@ fn windows_keyed(read: &redb::ReadTransaction, key: &str) -> Result<Vec<u32>> {
     Ok(ids)
 }
 
-/// The series a filtered query reads, in key order, with their `series` rows, chosen through the
-/// indexes (docs/store.md 3.2): identities through `dict_rev` and an account prefix, a provider
-/// through `series_by_provider`, a window key through the window table and then the keys of
-/// `series_by_provider`. Only an `account_ids` filter reads account rows (accounts are few, and
-/// `account_id` is not interned). Without filters, every series.
 fn select_series(
     read: &redb::ReadTransaction,
     identities: Option<&[String]>,
@@ -2902,7 +2747,6 @@ fn select_series(
             }
         }
     } else if windows.is_some() {
-        // Every series of these windows, from the provider index's keys alone.
         for item in read.open_table(db::SERIES_BY_PROVIDER)?.iter()? {
             let (k, _) = item?;
             let (a, w) = (db::be_u32(k.value(), 4), db::be_u32(k.value(), 8));
@@ -2929,13 +2773,10 @@ fn select_series(
     Ok(out)
 }
 
-/// A time's UTC day as a key field; times past the last key day clamp to it.
 fn day_key(t: u64) -> u32 {
     (t / DAY_MS).min(u32::MAX as u64) as u32
 }
 
-/// Visits a series' spans starting in `[from, to]`, oldest first, until `visit` says stop. Reads
-/// one `reading_day` value per day in the range (a seek per day, then the whole day's value).
 fn visit_spans<T: ReadableTable<&'static [u8], &'static [u8]>>(
     readings: &T,
     open: &OpenSpans,
@@ -2966,7 +2807,6 @@ fn visit_spans<T: ReadableTable<&'static [u8], &'static [u8]>>(
     Ok(())
 }
 
-/// The series' last span starting at or before `t`: a reverse seek by day.
 fn span_at<T: ReadableTable<&'static [u8], &'static [u8]>>(
     readings: &T,
     open: &OpenSpans,
@@ -2990,7 +2830,6 @@ fn span_at<T: ReadableTable<&'static [u8], &'static [u8]>>(
     Ok(None)
 }
 
-/// The oldest reading's start time: one seek per series (every series has a `latest` row).
 fn oldest_reading<R, L>(readings: &R, latest: &L) -> Result<Option<u64>>
 where
     R: ReadableTable<&'static [u8], &'static [u8]>,
@@ -3017,7 +2856,6 @@ where
     Ok(oldest)
 }
 
-/// Visits a series' hourly rollups for hours in `[from, to]` (hour indexes): one value per day.
 fn visit_hours<T: ReadableTable<&'static [u8], &'static [u8]>>(
     hours: &T,
     (a, w): (u32, u32),
@@ -3043,8 +2881,6 @@ fn visit_hours<T: ReadableTable<&'static [u8], &'static [u8]>>(
     Ok(())
 }
 
-/// How `history_records` thins: the last record per account and bucket, or the JSON history's
-/// own rule (every record in the last hour, 5-minute buckets to a day, hourly beyond).
 #[derive(Deserialize, Clone, Copy)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Thinning {
@@ -3066,14 +2902,10 @@ pub struct HistoryQuery {
     pub identities: Option<Vec<String>>,
 }
 
-/// Rebuilds the JSON history's account observations (`AccountAnalyticsObservation`) for a time
-/// range from the spans: one full account record at every time any of its spans starts or ends.
 pub fn history_records(engine: &Engine, query: &HistoryQuery) -> Result<Json> {
     read_history_records(engine, query, false)
 }
 
-/// The native Analytics reader can include the stored provider for each historical identity.
-/// The binding's historyRecords keeps its existing response shape.
 pub fn history_records_with_provider(engine: &Engine, query: &HistoryQuery) -> Result<Json> {
     read_history_records(engine, query, true)
 }
@@ -3110,31 +2942,18 @@ fn read_history_records(engine: &Engine, query: &HistoryQuery, include_provider:
     Ok(Json::Array(records.into_iter().map(|(_, r)| r).collect()))
 }
 
-/// One series of an account's history: its window id, window and series metadata, and its
-/// readings (span start, row) over the queried range.
 pub type HistoryWindowRows = (u32, WindowMeta, SeriesMeta, Vec<(u64, Row)>);
 
-/// One rebuilt account record, as `historyRecords` would write it, before any JSON is made.
 pub struct HistoryVisit<'a> {
-    /// The account's position in the visit order: a new value starts a new account.
     pub account_index: usize,
-    /// The account.
     pub account: &'a AccountMeta,
-    /// The account's series, in the order a record writes its windows.
     pub windows: &'a [HistoryWindowRows],
-    /// The record time (`sampledAt`), epoch milliseconds.
     pub at: u64,
-    /// The account state the record falls in.
     pub state: &'a AccountState,
-    /// The rebuilt observation time (`observedAt`), epoch milliseconds.
     pub observed: i64,
-    /// Each series with a reading at `at`: its index in `windows` and the reading, in order.
     pub readings: &'a [(usize, &'a Row)],
 }
 
-/// Rebuilds the account records `history_records` returns and hands each one to `visit`, in
-/// each account's bucket order (accounts in table order). `history_records` sorts them by time;
-/// a typed reader can do the same without building a JSON tree for the whole range.
 pub fn visit_history_records(
     engine: &Engine,
     query: &HistoryQuery,
@@ -3151,7 +2970,6 @@ pub fn visit_history_records(
         let latest_table = read.open_table(db::ACCOUNT_LATEST)?;
         let latest_rows = read.open_table(db::LATEST)?;
         let (from, to) = (query.from_ms, query.to_ms);
-        // Named accounts through `dict_rev`; otherwise every account.
         let selected: Vec<(u32, AccountMeta)> = match &query.identities {
             Some(ids) => {
                 let mut out = Vec::new();
@@ -3172,8 +2990,6 @@ pub fn visit_history_records(
             }
         };
         for (account_index, (a, meta)) in selected.into_iter().enumerate() {
-            // Account state spans overlapping the range: the span open at `from` (one reverse
-            // seek; spans do not overlap, so no earlier one reaches it), then those starting in it.
             let mut spans: Vec<(u64, AccountState)> = Vec::new();
             let prefix = Key::new().u32(a);
             let at_from = Key::new().u32(a).u64(from);
@@ -3195,7 +3011,6 @@ pub fn visit_history_records(
             if spans.is_empty() {
                 continue;
             }
-            // Window order: the latest observation's order first, then the rest by id.
             let mut order: Vec<u32> = match latest_table.get(Key::new().u32(a).as_slice())? {
                 Some(v) => db::unpack::<AccountLatest>(v.value())?.window_ids,
                 None => Vec::new(),
@@ -3247,9 +3062,6 @@ pub fn visit_history_records(
                     times.push(r.last_seen);
                 }
             }
-            // Inside each continuously observed span, readings on the thinning grid: the JSON
-            // history kept an unchanged reading every five minutes (hourly beyond a day), and
-            // burn rates need a reading near each horizon's start.
             for (t0, s) in &spans {
                 let last = s.last_seen as u64;
                 let mut tau = *t0;
@@ -3258,7 +3070,6 @@ pub fn visit_history_records(
                         Thinning::None => break,
                         Thinning::Bucket { bucket_ms } => bucket_ms.max(60_000),
                         Thinning::History => {
-                            // An unchanged account was recorded once per five-minute bucket.
                             let age = query.now_ms.saturating_sub(tau);
                             if age <= DAY_MS { BUCKET_MS } else { HOUR_MS }
                         }
@@ -3275,8 +3086,6 @@ pub fn visit_history_records(
             times.retain(|t| *t >= from && *t <= to);
             times.sort_unstable();
             times.dedup();
-            // Pick the newest covered timestamp per bucket BEFORE constructing JSON. Span
-            // starts are sorted and non-overlapping, so each lookup is a binary search.
             let mut buckets = std::collections::BTreeMap::new();
             let mut i = 0;
             for tau in times {
@@ -3311,8 +3120,6 @@ pub fn visit_history_records(
             }
             for (tau, state_index) in buckets.into_values() {
                 let (state_t, state) = &spans[state_index];
-                // Inside a span only its first and last observation times are kept: a rebuilt
-                // reading takes the span's first offset from its sample time, within the two.
                 let observed = if *state_t == tau {
                     state.observed_ms
                 } else if tau == state.last_seen as u64 {
@@ -3351,7 +3158,6 @@ pub fn visit_history_records(
     })
 }
 
-/// The oldest reading time, or null.
 pub fn oldest(engine: &Engine) -> Result<Json> {
     engine.with_db(|db| {
         let read = db.begin_read()?;
@@ -3371,7 +3177,6 @@ pub struct SeriesRef {
     pub window: String,
 }
 
-/// Consumed points, rate and coverage over each span ending `now`, from hourly rollups.
 pub fn burn_long(engine: &Engine, series: &[SeriesRef], spans_ms: &[u64], now: u64) -> Result<Json> {
     engine.with_db(|db| {
         let read = db.begin_read()?;
@@ -3409,15 +3214,8 @@ pub fn burn_long(engine: &Engine, series: &[SeriesRef], spans_ms: &[u64], now: u
                     })?;
                 }
                 let open = open_spans_for(&latest, [(a, w)])?;
-                // A delta after a gap can belong partly before the requested start,
-                // even when its later reading falls in a complete interior bucket.
                 let mut uncertain = match span_at(&readings, &open, (a, w), from)? {
                     Some((_, row)) => row.last_seen < from,
-                    // No kept reading at or before `from`. Retention removes only spans that
-                    // ended before its cutoff, which is never later than `from` for a span within
-                    // retention, so the start fell in a gap: unknown, as it was before pruning,
-                    // while the hourly rollups still hold the crossing delta (7.2). A series that
-                    // began after `from` has no earlier reading to lose.
                     None => match series_table.get(Key::new().u32(a).u32(w).as_slice())? {
                         Some(v) => (db::unpack::<SeriesMeta>(v.value())?.first_ms.max(0) as u64) < from,
                         None => true,
@@ -3427,8 +3225,6 @@ pub fn burn_long(engine: &Engine, series: &[SeriesRef], spans_ms: &[u64], now: u
                 if interior_start * HOUR_MS < now {
                     boundaries.push((interior_end * HOUR_MS, now));
                 }
-                // Only partial buckets use raw spans. Never scale a whole bucket's
-                // consumption into an interval it did not measure.
                 for (lo, hi) in boundaries {
                     if hi <= lo {
                         continue;
@@ -3484,8 +3280,6 @@ pub fn burn_long(engine: &Engine, series: &[SeriesRef], spans_ms: &[u64], now: u
                     }
                 }
                 let coverage = (covered as f64 / span.max(1) as f64).min(1.0);
-                // A correction or reset can move the quota without adding any consumed points.
-                // Classify the exact change before formatting the consumption and rate.
                 let (consumed, rate, state) = if !uncertain && changed {
                     (
                         Some(measured_number(consumed)),
@@ -3515,8 +3309,6 @@ fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
 
-/// A measured number at display precision, except that a positive value too small for two
-/// decimals keeps its own digits: a measured move is never reported as a zero (REVIEW-r15b M4).
 fn measured_number(v: f64) -> f64 {
     let rounded = round2(v);
     if rounded == 0.0 && v > 0.0 { v } else { rounded }
@@ -3531,12 +3323,10 @@ pub struct SeriesQuery {
     pub window_key: Option<String>,
     pub from_ms: u64,
     pub to_ms: u64,
-    /// `raw`, `hour` or `day`.
     pub resolution: String,
     pub limit: Option<usize>,
 }
 
-/// Points or rollups per series (the `/api/usage/history` route).
 pub fn series_points(engine: &Engine, query: &SeriesQuery) -> Result<Json> {
     let limit = query.limit.unwrap_or(20_000).min(20_000);
     engine.with_db(|db| {
@@ -3647,7 +3437,6 @@ pub struct SeriesListQuery {
     pub to_ms: u64,
 }
 
-/// The series seen between two times, from series metadata alone: no point limit applies.
 pub fn series_list(engine: &Engine, query: &SeriesListQuery) -> Result<Json> {
     engine.with_db(|db| {
         let read = db.begin_read()?;
@@ -3686,7 +3475,6 @@ pub fn series_list(engine: &Engine, query: &SeriesListQuery) -> Result<Json> {
     })
 }
 
-/// Every series' reading at time `t` (a reading stays valid 10 minutes past its last sighting).
 pub fn usage_at(engine: &Engine, t: u64) -> Result<Json> {
     engine.with_db(|db| {
         let read = db.begin_read()?;
@@ -3718,7 +3506,6 @@ pub fn usage_at(engine: &Engine, t: u64) -> Result<Json> {
     })
 }
 
-/// Reset periods of the series in a time range (newest last).
 pub fn periods(engine: &Engine, series: &[SeriesRef], from: u64, to: u64) -> Result<Json> {
     engine.with_db(|db| {
         let read = db.begin_read()?;
@@ -3746,7 +3533,6 @@ pub fn periods(engine: &Engine, series: &[SeriesRef], from: u64, to: u64) -> Res
     })
 }
 
-/// Size figures for budgets: rows per table.
 pub fn counts(engine: &Engine) -> Result<Json> {
     engine.with_db(|db| {
         let read = db.begin_read()?;
@@ -3759,8 +3545,6 @@ pub fn counts(engine: &Engine) -> Result<Json> {
         ] {
             out.insert(name.into(), json!(read.open_table(def)?.len()?));
         }
-        // Spans and hourly rollups are counted inside their day values; every open span is one
-        // reading too.
         let days = read.open_table(db::READING_DAY)?;
         let mut spans = read.open_table(db::LATEST)?.len()?;
         for item in days.iter()? {
@@ -3775,7 +3559,6 @@ pub fn counts(engine: &Engine) -> Result<Json> {
         }
         out.insert("rollup_hour".into(), json!(hour_rows));
         out.insert("rollup_hour_days".into(), json!(hours.len()?));
-        // Where the file's bytes go: stored row bytes, B-tree metadata, unused space in pages.
         let mut tables = serde_json::Map::new();
         for (name, def) in [
             ("reading_day", db::READING_DAY),
@@ -3805,8 +3588,6 @@ pub fn counts(engine: &Engine) -> Result<Json> {
 mod rollup_compat_tests {
     use super::*;
 
-    /// A day closed before `fresh_rows` wrote 12 elements. It must still read (fresh_rows 0, so the hour says
-    /// unknown rather than claiming a watch), and the new 13-element form must round-trip.
     #[test]
     fn an_old_twelve_element_rollup_reads_fresh_rows_as_zero() {
         let old = json!([0.0, 0.0, 0.0, null, null, null, null, 3_600_000u64, 2, 0, 0, null]);

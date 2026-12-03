@@ -14,13 +14,10 @@ using System.Windows.Media.Animation;
 
 namespace CCSBar;
 
-/// <summary>Settings (in the panel, sliding over the list) and the sign-in screen.</summary>
 public partial class MainWindow
 {
     public bool SettingsOpen => settingsVisible;
 
-    /// <summary>Settings slides in from the right (340 ms ease-out) while the list recedes; the gear stays pressed
-    /// and turns 60 degrees (a control, so it may spring).</summary>
     public void OpenSettings()
     {
         if (settingsVisible) return;
@@ -29,14 +26,12 @@ public partial class MainWindow
         Motion.To(gearTurn, RotateTransform.AngleProperty, 60, 420, Motion.Spring);
         try { RenderSettings(); }
         catch (Exception error) { RenderSettingsError(error); }
-        // Over the sign-in screen, its form (and its Enter-to-connect default button) rests until Settings closes.
         SignInLayer.IsEnabled = false;
         SettingsLayer.Visibility = Visibility.Visible;
         var width = Math.Max(1, Body.ActualWidth > 0 ? Body.ActualWidth : Width);
         Motion.To(SettingsShift, TranslateTransform.XProperty, 0, 340, Motion.Out, from: width);
         Motion.To(ListShift, TranslateTransform.XProperty, -28, 340, Motion.Out);
         Motion.To(ListLayer, OpacityProperty, 0, 240, Motion.Out);
-        // The sign-in screen recedes the same way under Settings.
         Motion.To(SignInShift, TranslateTransform.XProperty, -28, 340, Motion.Out);
         Motion.To(SignInLayer, OpacityProperty, 0, 240, Motion.Out);
         int i = 0;
@@ -91,7 +86,6 @@ public partial class MainWindow
     private void RenderSettings()
     {
         SettingsPanel.Children.Clear();
-        // Header with the visible X.
         var head = new Grid { Margin = new Thickness(4, 2, 0, 10), MinHeight = 34 };
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -101,7 +95,6 @@ public partial class MainWindow
         Grid.SetColumn(close, 1); head.Children.Add(close);
         SettingsPanel.Children.Add(head);
 
-        // Appearance: Light / Dark / Auto, live.
         var appearance = Segment(new[] { ("light", "Light", (string?)"sun"), ("dark", "Dark", "moon"), ("auto", "Auto", "monitor") }, preferences.Theme);
         appearance.Changed += value =>
         {
@@ -112,12 +105,10 @@ public partial class MainWindow
 
         SettingsPanel.Children.Add(SettingCard(ConnectionCard()));
 
-        // Start with Windows: the installer's logon task.
         var startupCard = SettingCard(Row("Start with Windows", "Checking the logon task.", Ui.Text("Checking", 12, "Ink3")));
         SettingsPanel.Children.Add(startupCard);
         _ = ReadStartup(startupCard);
 
-        // Keyboard shortcut: optional global hotkey.
         var hotkeyToggle = new ToggleSwitch(preferences.Hotkey, "");
         var hotkeySub = Ui.Text("", 12, "Ink3", wrap: true);
         void PaintHotkey(string? state)
@@ -141,7 +132,6 @@ public partial class MainWindow
         hotkeySub.Margin = new Thickness(0, 1, 0, 0); shortcutText.Children.Add(hotkeySub);
         SettingsPanel.Children.Add(SettingCard(Row(shortcutText, hotkeyToggle)));
 
-        // From the dashboard (read only).
         var facts = new StackPanel();
         var factsTitle = new TextBlock { FontSize = 13, Foreground = Theme.Brush("Ink") };
         factsTitle.Inlines.Add(new Run("From the dashboard") { FontWeight = FontWeights.SemiBold }); factsTitle.Inlines.Add(new Run("  read only") { FontSize = 12, Foreground = Theme.Brush("Ink3") });
@@ -152,7 +142,6 @@ public partial class MainWindow
         {
             var refresh = dashboard.Settings?.ValidatedInterval ?? 60;
             kv.Children.Add(Fact("Usage refresh", "Every " + (refresh < 120 ? refresh + " s" : Math.Round(refresh / 60.0) + " min"), true).Row);
-            // The trays follow only "Show in tray"; "Show on dashboard" is the dashboard's own switch.
             var hidden = dashboard.Hidden.Select(provider => Formatting.ProviderName(provider)).ToList();
             var oneByOne = dashboard.TrayHiddenAccountCount;
             if (oneByOne > 0) hidden.Add(oneByOne + (oneByOne == 1 ? " account" : " accounts"));
@@ -166,7 +155,6 @@ public partial class MainWindow
         facts.Children.Add(kv);
         SettingsPanel.Children.Add(SettingCard(facts));
 
-        // About.
         var about = new Grid();
         about.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(44) });
         about.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -192,12 +180,6 @@ public partial class MainWindow
         SettingsPanel.Children.Add(SettingCard(about));
     }
 
-    /// <summary>
-    /// Settings › Connection. Paired: "Paired as Windows tray, last synced …", the computer and the saved address, and
-    /// "This connection: …" as the dashboard sees it (GET /api/auth/check, read when Settings opens), with Re-pair and
-    /// Disconnect (an inline confirm). A version 1 tray says it still uses its saved password and offers Pair; an
-    /// unpaired tray offers Pair.
-    /// </summary>
     private FrameworkElement ConnectionCard()
     {
         var card = new StackPanel { Uid = "settings-connection" };
@@ -224,11 +206,8 @@ public partial class MainWindow
             var via = new TextBlock { FontSize = 12, Foreground = Theme.Brush("Ink3"), Margin = new Thickness(0, 1, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis, Text = "This connection: checking", Uid = "settings-this-connection" };
             words.Children.Add(via);
             FillConnectionLine(via, client.BaseURL);
-            // While a pair request's answer is being finished, neither may start: it could undo what that answer did.
             var repair = Ui.Button("Re-pair"); repair.Uid = "settings-repair"; repair.IsEnabled = !pairHeld;
             repair.Click += (_, _) => { if (pairHeld) return; CloseSettings(animate: false); ShowSignIn(SignInState.Password, repair: true); };
-            // A dashboard that moved: the address step with the saved address filled in, the current key kept until a new
-            // address answers and pairs.
             var change = Ui.Button("Change address"); change.Uid = "settings-change-address"; change.IsEnabled = !pairHeld; change.Margin = new Thickness(8, 0, 0, 0);
             change.Click += (_, _) => { if (pairHeld) return; CloseSettings(animate: false); ShowSignIn(SignInState.FirstRun, repair: true); };
             var disconnect = Ui.Button("Disconnect"); disconnect.Foreground = Theme.Brush("CritText"); disconnect.Margin = new Thickness(8, 0, 0, 0); disconnect.Uid = "settings-disconnect"; disconnect.IsEnabled = !pairHeld;
@@ -242,9 +221,7 @@ public partial class MainWindow
             where.Inlines.Add(new Run(dashboard is null ? "Connecting" : staleSample ? "Last refresh failed" : "Connected") { Foreground = Theme.Brush(staleSample ? "WarnText" : "GoodText"), FontWeight = FontWeights.SemiBold });
             where.Inlines.Add(new Run(" · " + client.BaseURL.GetLeftPart(UriPartial.Authority) + (dashboard is null ? "" : " · last synced " + Formatting.Relative(dashboard.UpdatedAt))));
             var pair = Ui.Button("Pair", "AtlasPrimaryButton"); pair.Uid = "settings-pair"; pair.IsEnabled = !pairHeld;
-            // A version 1 tray pairs from here: the saved password keeps working until pairing finishes (Upgrade).
             pair.Click += (_, _) => { if (pairHeld) return; CloseSettings(animate: false); ShowSignIn(SignInState.Password, repair: true); };
-            // And it changes the dashboard address the same way a paired tray does: the address step, filled in.
             var change = Ui.Button("Change address"); change.Uid = "settings-change-address"; change.IsEnabled = !pairHeld; change.Margin = new Thickness(8, 0, 0, 0);
             change.Click += (_, _) => { if (pairHeld) return; CloseSettings(animate: false); ShowSignIn(SignInState.FirstRun, repair: true); };
             buttons.Children.Add(pair); buttons.Children.Add(change);
@@ -267,8 +244,6 @@ public partial class MainWindow
         return card;
     }
 
-    /// <summary>"This connection: 192.168.10.31, trusted local network" (or "not trusted"), as the dashboard sees this
-    /// computer right now, so the owner can confirm once that the home VPN counts.</summary>
     private async void FillConnectionLine(TextBlock line, Uri origin)
     {
         if (ConnectionLineForRender is { } given) { line.Text = ConnectionLine(given); return; }
@@ -281,7 +256,6 @@ public partial class MainWindow
         catch { line.Text = "This connection: the dashboard did not answer"; }
     }
 
-    /// <summary>Renders only: the dashboard's view of this computer, given instead of asked, so a render sends nothing.</summary>
     internal AuthCheck? ConnectionLineForRender { get; set; }
 
     internal static string ConnectionLine(AuthCheck check)
@@ -293,14 +267,12 @@ public partial class MainWindow
         return check.SecureTransport == true ? $"This connection: {peer}, secure connection" : $"This connection: {peer}, not trusted";
     }
 
-    /// <summary>Disconnect asks inline first (the concept's confirm line), then revokes and forgets the key.</summary>
     private FrameworkElement DisconnectConfirm(Border slot)
     {
         var line = new Grid { Uid = "settings-disconnect-line" };
         line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(23) });
         line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        // The gap sits outside the box, so the confirm keeps clear of the "This connection" line above it.
         var box = new Border { Background = Theme.Brush("CritSoft"), BorderBrush = Theme.Brush("CritLine"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 9, 10, 9), Margin = new Thickness(0, 10, 0, 0), Child = line };
         var glyph = Icons.Icon("unplug", 15, Theme.Brush("CritText")); glyph.VerticalAlignment = VerticalAlignment.Center; glyph.HorizontalAlignment = HorizontalAlignment.Left;
         line.Children.Add(glyph);
@@ -326,11 +298,8 @@ public partial class MainWindow
         return box;
     }
 
-    /// <summary>Checks only: the Settings Connection card's buttons and lines, by Uid.</summary>
     internal FrameworkElement? SettingsElement(string uid) => FixtureRender.FindUid(SettingsPanel, uid);
 
-    /// <summary>Building Settings must never kill the tray: a failure shows inline (with the X, so Escape and
-    /// the gear still close it). The type name only, never the message, which can carry paths or data.</summary>
     private void RenderSettingsError(Exception error)
     {
         SettingsPanel.Children.Clear();
@@ -398,27 +367,15 @@ public partial class MainWindow
         return row;
     }
 
-    // ------------------------------------------------------------------ the version 1 password sign-in (verify, then save)
 
-    /// <summary>Where a verified connection is saved: the DPAPI store (<see cref="SecureStore.SettingsPath"/>), or a
-    /// fixture file in an isolated folder for the checks.</summary>
     internal string ConnectionStorePath { get; set; } = SecureStore.SettingsPath;
-    /// <summary>How long a connection check may take before it counts as a failure.</summary>
     internal TimeSpan ConnectionCheckTimeout { get; set; } = TimeSpan.FromSeconds(15);
     internal bool CheckingConnection => connectionCheck is not null;
     internal DashboardClient? ClientForCheck => client;
     internal ConnectionSettings? ConnectionForCheck => connection;
 
-    /// <summary>Cancel, or Escape: stops a running connection check. Nothing is saved and the running client stays.</summary>
     internal void CancelConnectionCheck() => connectionCheck?.Cancel();
 
-    /// <summary>
-    /// Sign-in and Change: verify, then save. A temporary client built from the entered address and login signs in
-    /// and reads the dashboard (<see cref="DashboardClient.Verify"/>). Only when that works is the connection written
-    /// through the existing DPAPI writer (same path, entropy and JSON) and the live client replaced by the verified
-    /// one. A wrong address, a rejected login, a timeout or Cancel leaves the stored file and the running client
-    /// exactly as they were. Returns null on success, or the message to show under the form.
-    /// </summary>
     internal async Task<string?> SubmitConnection(string address, string username, string password)
     {
         if (connectionCheck is not null) return "A connection check is already running.";
@@ -426,8 +383,6 @@ public partial class MainWindow
         ConnectionSettings candidate;
         try
         {
-            // A blank password keeps the saved one, but only for the same dashboard: it is never sent to a new address
-            // (DEPLOY-REVIEW-1 F4). It is checked again with the address and username.
             var keep = password.Length == 0 && connection?.Password is { Length: > 0 } saved && ConnectionSettings.SameOrigin(address, connection.BaseURL) ? saved : null;
             if (password.Length == 0 && keep is null) return "Enter the password for this dashboard. " + unchanged;
             candidate = new ConnectionSettings { BaseURL = address.Trim(), Username = username.Trim(), Password = password.Length > 0 ? password : keep, Extra = connection?.Extra };
@@ -447,7 +402,6 @@ public partial class MainWindow
             connection = candidate; client = verified; verified = null;
             connectionGeneration++;
             dashboard = null; staleSample = false; lastFailure = DateTimeOffset.MinValue; statusFlash = null;
-            // The replaced connection's Open stops reading it and its row rests; it is never resumed.
             openProgress.Clear();
             previous?.Dispose();
             return null;

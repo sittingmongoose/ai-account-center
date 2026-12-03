@@ -708,10 +708,9 @@
     },
     {
       "file": "crates/aac-http/src/account_usage/coordinator.rs",
-      "kind": "helper",
-      "evidence": [
-        "helper"
-      ]
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
     },
     {
       "file": "crates/aac-http/src/account_usage/cursor.rs",
@@ -4116,10 +4115,9 @@
     },
     {
       "file": "web-dashboard/tests/browser/checks/seam.check.mjs",
-      "kind": "HTTP",
-      "evidence": [
-        "HTTP"
-      ]
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
     },
     {
       "file": "web-dashboard/tests/browser/checks/sheet-scrim.check.mjs",
@@ -4129,10 +4127,9 @@
     },
     {
       "file": "web-dashboard/tests/browser/checks/smoke.check.mjs",
-      "kind": "HTTP",
-      "evidence": [
-        "HTTP"
-      ]
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
     },
     {
       "file": "web-dashboard/tests/browser/checks/splash.check.mjs",

@@ -100,7 +100,6 @@ fn decline_reason(reply: &ServiceReply) -> Option<&str> {
 /// answered from the same read; a worker-less boot has nobody else).
 fn decline_because(reason: &'static str) -> Reply {
     tracing::warn!(reason, "native group route declined");
-    // The CLI dashboard has no tracing subscriber; its stderr is the operator's log.
     eprintln!("aac-http: native group route declined ({reason})");
     super::decline()
 }
@@ -345,7 +344,6 @@ async fn store_route(
         let Some(store) = owners.store.as_ref() else {
             return store_unavailable();
         };
-        // Still opening is a retryable failure, never "no store on this computer".
         match store.usage_read_ready().await {
             Ok(()) => {}
             Err(Decline::Busy) => return store_failed(),
@@ -662,8 +660,6 @@ async fn answers_post(
 /// The display zone the Status producers format in: the saved preference, else the reference's
 /// default. A zone the database does not hold declines (the reference's `Intl` throw).
 fn status_zone(root: &Path) -> Option<(String, crate::zone_facts::ZoneOffsets)> {
-    // The preferences reader answers the saved zone; an absent file is the reference's default
-    // (the TypeScript reader falls back the same way), never a missing zone.
     let now = i64::try_from(now_ms()).ok()?;
     crate::zone_facts::status_zone(root, now)
 }
@@ -742,10 +738,6 @@ async fn status(
     if !routes.hosted().await {
         return decline_because("service");
     }
-    // The first owned Status request can beat the service's first report scan; retry a cold
-    // `unsupported`/`stale`/`busy` for a moment instead of declining to nobody. One hop may now
-    // wait up to the route's own budget, so the retries stop once a hop has had the whole
-    // service link's 10 s: a service still declining after that has no answer for this page.
     let started = std::time::Instant::now();
     for attempt in 0..6 {
         match routes
@@ -904,13 +896,6 @@ async fn scoreboard(
         }
         None => Json::Null,
     };
-    // The feed names no snapshot: the service answers for the snapshot it holds and keeps
-    // its facts there, so the inputs body (the whole run set, past the service link's
-    // reply cap at real size) never crosses to this door. `stale` means the snapshot
-    // moved under the compose (retry reads the new one); `busy` and `deadline` mean a
-    // compose is still running and filling the owner's view cache. A cold boot's first
-    // seed, or a store that is off or lock-held while the share scan starts, can take a
-    // moment: retry briefly, then answer honestly.
     let feed = json!({
         "now": now,
         "clock": clock,

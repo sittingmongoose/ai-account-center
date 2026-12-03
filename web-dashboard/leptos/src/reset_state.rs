@@ -1,28 +1,3 @@
-//! One canonical account's reset state: four concerns, each with one owner. The current text is a pure function of
-//! the first three and owns no state of its own.
-//!
-//! 1. **Server snapshot admission** (`snapshot`, `attempts`, [`AccountState::observe`]). A snapshot is admitted
-//!    only if it is valid, names the same canonical account, has a higher revision (or the same revision with
-//!    identical content) and does not lower the latest attempt order. A stale snapshot may add a dated receipt to
-//!    history, but never rolls back evidence, pending attempts, tokens or locks.
-//! 2. **Action provenance** (`action`). Every local prepare/claim gets an increasing id and an immutable starting
-//!    frontier: the admitted latest attempt/result when it began, written once in [`AccountState::begin_action`].
-//!    Only a callback carrying that id records its answer, and an answer whose evidence predates the frontier is not
-//!    its answer. The claim's own receipt (its id, the new attempt key it created, and the canonical identity that
-//!    `ResetCtx::receive` checks) records `Completed` whether or not the snapshot carrying it was admitted: admission
-//!    and provenance are separate decisions. A completed action never takes a later refusal or failure.
-//! 3. **Unanswered-send obligation, U1** (`unanswered`, `read_after_ms`, [`AccountState::lock`]). Unchanged rules: a
-//!    send stays open from `begin_send` until its own *admitted* receipt, its own admitted `sent:false` refusal, or an
-//!    admitted successful read that started at or after its proof deadline. Provenance never lifts it.
-//! 4. **Current text** ([`AccountState::current`]):
-//!    - Current-tense numbers come only from current source readings; no receipt percentage is read here.
-//!    - A durable receipt is current only as the answer to this context's own claim, and only while the admitted
-//!      latest attempt is that same attempt; its admitted result is what is said. Otherwise it is dated history.
-//!    - Any other answer (preparing, refused, not sent, unanswered) is current only while the admitted latest
-//!      attempt/result is still exactly the action's starting frontier.
-//!    - A newer local action replaces an older one; a genuinely newer server attempt/result supersedes both.
-//!    - While U1 is open its sentence is said. A current definitive own answer (completed, `sent:false` refusal,
-//!      not sent) is said first; when only that answer's own send is still open, U1 asks only to check again.
 use super::{ClaimResult, Refusal, Said, refusal_said, result_said};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -93,7 +68,6 @@ impl Evidence {
         {
             return false;
         }
-        // The durable store permits one pending attempt per canonical account, always the newest.
         match self.pending_attempts.as_slice() {
             [] => !latest.pending,
             [pending] => {
@@ -130,7 +104,6 @@ impl Unresolved {
     pub fn has_claim_evidence(&self) -> bool {
         self.key.is_some() || !self.confirmation_keys.is_empty()
     }
-    /// Only the originating dialog can consume its own sole outstanding token.
     pub fn owns_confirmation(&self, key: &str) -> bool {
         self.key.is_none() && self.confirmation_keys.as_slice() == [key]
     }
@@ -139,12 +112,8 @@ impl Unresolved {
     }
 }
 
-// ---- wording the projection uses (tests compare against these, never against copies) -----------------------------
-
-/// U1's sentence while a send has no confirmed answer.
 pub(super) const UNANSWERED_SEND: &str =
     "A reset request has no confirmed answer yet. The reset may have been used; check again.";
-/// U1's sentence when the only open send already has this context's definitive answer.
 pub(super) const OWN_SEND_WINDOW: &str = "Check again before using another reset.";
 pub(super) const PREPARING: &str = "No reset has been sent for this confirmation.";
 pub(super) const NEEDS_READ: &str = "AAC needs a current account read before a reset can be used.";
@@ -163,9 +132,6 @@ pub(super) fn unanswered_answer(reason: Option<&str>) -> String {
     )
 }
 
-// ---- 2. action provenance -----------------------------------------------------------------------------------------
-
-/// One server attempt and its result, as far as ordering answers needs.
 #[derive(Clone, Debug, PartialEq)]
 struct Mark {
     order: u64,
@@ -174,7 +140,6 @@ struct Mark {
     pending: bool,
 }
 impl Mark {
-    /// Only validated results are marked, so their order always parses.
     fn of(result: Option<&ClaimResult>) -> Option<Self> {
         result.map(|r| Self {
             order: counter(&r.attempt_order).unwrap_or_default(),
@@ -183,7 +148,6 @@ impl Mark {
             pending: r.pending,
         })
     }
-    /// Server progress is monotonic: attempts are appended in order and settle once.
     fn progress(mark: Option<&Self>) -> (u64, bool) {
         mark.map_or((0, false), |m| (m.order, !m.pending))
     }
@@ -195,21 +159,16 @@ enum ActionAnswer {
     Refused(Refusal),
     NotSent(String),
     Unanswered(Option<String>),
-    /// The claim's own receipt: the new attempt it created.
-    Completed {
-        attempt_key: String,
-    },
+    Completed { attempt_key: String },
 }
 
 #[derive(Clone, Debug, PartialEq)]
 struct LocalAction {
     id: u64,
-    /// The admitted latest attempt/result when this action began. Written only by `begin_action`.
     frontier: Option<Mark>,
     answer: ActionAnswer,
 }
 impl LocalAction {
-    /// An answer cannot predate its own question.
     fn answered_by(&self, evidence: Option<&Evidence>) -> bool {
         evidence.is_none_or(|e| {
             Mark::progress(Mark::of(e.latest_attempt.as_ref()).as_ref())
@@ -218,21 +177,16 @@ impl LocalAction {
     }
 }
 
-/// How a current own answer combines with an open U1 obligation.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Combine {
-    /// It settles what happened to its own send (or that nothing was sent).
     Definitive,
-    /// Said before the U1 sentence.
     Prefix,
-    /// The U1 sentence says all there is.
     Hidden,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AccountState {
     snapshot: Option<Evidence>,
-    /// Kept independently, so settling one identity cannot erase another identity's evidence.
     attempts: BTreeMap<String, AttemptRef>,
     receipts: BTreeMap<String, (u64, ClaimResult)>,
     unanswered: BTreeMap<u64, f64>,
@@ -250,7 +204,6 @@ impl AccountState {
             .as_ref()
             .and_then(|s| s.latest_attempt.as_ref())
     }
-    /// The only place a frontier is written.
     pub fn begin_action(&mut self, id: u64) {
         if self.action.as_ref().is_none_or(|a| id > a.id) {
             if let Some(snapshot) = &self.snapshot
@@ -271,7 +224,6 @@ impl AccountState {
             });
         }
     }
-    /// Records an answer for the action with this id. Whether it is current is decided only when projecting.
     fn answer(&mut self, id: u64, evidence: Option<&Evidence>, answer: ActionAnswer) {
         if let Some(action) = &mut self.action
             && action.id == id
@@ -302,7 +254,6 @@ impl AccountState {
         answer.evidence = None;
         self.answer(id, evidence, ActionAnswer::Refused(answer));
     }
-    /// The action's own answer, when the admitted state says it is still current.
     fn own(&self, provider: &str) -> Option<(Said, Combine)> {
         let action = self.action.as_ref()?;
         let latest = self.latest();
@@ -423,7 +374,6 @@ impl AccountState {
             self.unknown(after);
         }
     }
-    /// Stale snapshots can add receipts/history outside this method, but cannot mutate current state.
     pub fn observe(&mut self, evidence: &Evidence, read_started_ms: Option<f64>) -> bool {
         if !evidence.valid() {
             return false;
@@ -463,7 +413,6 @@ impl AccountState {
         }
         true
     }
-    /// Admission, U1 and provenance are three separate decisions about one receipt.
     pub fn receipt(
         &mut self,
         result: &ClaimResult,
@@ -500,14 +449,11 @@ impl AccountState {
             self.receipts
                 .insert(result.attempt_key.clone(), (revision, receipt));
         }
-        // 1. Admission: only a snapshot not older than the admitted one becomes current server state.
         let accepted = self.observe(evidence, read_started_ms);
         if let Some(id) = send {
-            // 3. U1, unchanged: only an admitted own receipt acknowledges its send.
             if accepted {
                 self.unanswered.remove(&id);
             }
-            // 2. Provenance, independent of admission: a claim's own answer names the new attempt it created.
             if self
                 .action
                 .as_ref()
@@ -527,7 +473,6 @@ impl AccountState {
     pub fn not_sent(&mut self, id: u64) {
         self.unanswered.remove(&id);
     }
-    /// 4. The current text: a pure function of the admitted snapshot, the action and U1.
     pub fn current(&self, provider: &str) -> Option<Said> {
         let own = self.own(provider);
         if !self.unanswered.is_empty() {
@@ -587,7 +532,6 @@ impl AccountState {
             .filter(|r| r.pending)
             .and_then(|_| plain_bad(STILL_UNCONFIRMED))
     }
-    /// Every durable receipt is dated history, except the one currently said as this context's own answer.
     pub fn older_receipts(&self) -> Vec<String> {
         let own = self.action.as_ref().and_then(|a| match &a.answer {
             ActionAnswer::Completed { attempt_key }
@@ -652,8 +596,6 @@ mod frontier_invariants {
         canonical.inherit_sends(&mut prior);
         assert_eq!(canonical.action.as_ref().unwrap().frontier, original);
     }
-    /// Provenance and admission are separate: a stale own receipt completes its action without becoming the snapshot,
-    /// without lifting U1, and is current only while the admitted state proves the same attempt.
     #[test]
     fn an_own_receipt_completes_its_action_without_admitting_its_snapshot_or_lifting_u1() {
         let t = trace();
@@ -685,7 +627,6 @@ mod frontier_invariants {
             state.current("codex").unwrap().text,
             format!("Reset applied and confirmed. {OWN_SEND_WINDOW}")
         );
-        // A receipt for another action id, or one naming the frontier attempt itself, is not this action's answer.
         let mut other = AccountState::default();
         other.observe(&ev("before"), Some(1.));
         other.begin_send(8, 1000.);

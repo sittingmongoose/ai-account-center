@@ -282,8 +282,6 @@ impl Trash {
         {
             return Refusal::STALE.reply();
         }
-        // An admitted mutation settles its host receipts and registry write even if
-        // the caller closes the HTTP connection.
         let outcome = tokio::spawn(async move {
             let reply = match action {
                 Action::Purge => {
@@ -636,8 +634,6 @@ fn profile_document(root: &Path, id: &str) -> Result<Value, Refusal> {
     let mut document = crate::claude_open::js::parse(&bytes).ok_or(Refusal::WRITE)?;
     if id == "claude-pending" {
         manifest::parse_pending(&document).ok_or(Refusal::WRITE)?;
-        // Existing pending entries predating email verification normalized the
-        // optional email to null on each store read.
         let profiles = document["profiles"].as_array_mut().ok_or(Refusal::WRITE)?;
         for entry in profiles {
             let order = [

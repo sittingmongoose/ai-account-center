@@ -379,7 +379,6 @@ mod tests {
 
     #[test]
     fn bootstrap_matches_the_reference() {
-        // Captured from the TS constant: Buffer.from(BOOTSTRAP_TEXT, 'utf16le').toString('base64').
         let reference = "JABzACAAPQAgAFsAQwBvAG4AcwBvAGwAZQBdADoAOgBJAG4ALgBSAGUAYQBkAFQAbwBFAG4AZAAoACkAOwAgACYAIAAoAFsAcwBjAHIAaQBwAHQAYgBsAG8AYwBrAF0AOgA6AEMAcgBlAGEAdABlACgAJABzACkAKQA7ACAAZQB4AGkAdAAgACQATABBAFMAVABFAFgASQBUAEMATwBEAEUA";
         assert_eq!(encoded_command(BOOTSTRAP_TEXT), reference);
     }

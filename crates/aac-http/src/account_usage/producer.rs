@@ -392,7 +392,6 @@ impl Producer {
         if profiles.is_empty() {
             return vec![];
         }
-        // Central Logins step 3: with the switch on, only tool-owned logins are read.
         match mode {
             codex_instances::Mode::Saved => {}
             mode => return self.instance_codex_rows(profiles, mode, now).await,
@@ -441,8 +440,6 @@ impl Producer {
                     }
                     None => (None, None),
                 };
-                // A rejected login is the TS reauth row, never the bare profile's
-                // local session fallback (that fallback is for an unreadable login).
                 let sample = if name == "default"
                     && failure.as_deref() != Some("needs_sign_in")
                     && candidate.is_some()
@@ -525,8 +522,6 @@ impl Producer {
                 crate::dashboard_host::codex_t3_target(here, crate::dashboard_host::this_os());
             (p, a.map(str::to_owned))
         } else {
-            // Accept only one plain matching SSH alias for the T3 computer; refuse overrides,
-            // IPv6, damaged tables, and renewal mismatches with a plain reason and zero agent calls.
             let id = aac_status::computers::t3_codex_computer_id();
             match aac_status::computers::resolve_ssh_route(&self.root, id) {
                 Ok(route) => {
@@ -695,7 +690,6 @@ impl Producer {
                 })
                 .collect::<Vec<_>>()
         };
-        // Consistent order also covers two linked accounts used as one another's fallback.
         let mut held = Vec::with_capacity(locks.len());
         for lock in locks {
             held.push(lock.lock_owned().await);
@@ -1201,7 +1195,6 @@ mod tests {
             &ccs.join("codex-instances/party/auth.json"),
             &login_buffer(&bravo),
         );
-        // Codex is using bravo; gmail's saved login also lives in a custom home.
         private_bytes(&home.join(".codex/auth.json"), &login_buffer(&bravo));
         private_bytes(
             &home.join(".codex-t3/gmail/auth.json"),
@@ -1361,8 +1354,6 @@ mod tests {
         });
         producer.failover = Arc::new(FailoverCoordinator::new(deps.clone(), owners));
 
-        // One key first (the old single-row shape), then a second key: a carry-over would
-        // rewrite the bare id on the first pass and hide that row.
         for (pass, keys, rows) in [
             (1, vec!["a"], vec!["opencode-go:usage:aaaaaaaa"]),
             (
@@ -1473,9 +1464,6 @@ mod tests {
             )])
         };
 
-        // 1. Off-host (`AAC_DASHBOARD_COMPUTER=none`) + step 3 ON: selects the stable T3 computer
-        //    id (`"ubuntu"`) through the effective computer config (so agent_transport resolves
-        //    private `computers.json` / `config.yaml` overrides) and omits container `ccsDir`.
         let calls = Arc::new(std::sync::Mutex::new(Vec::<(
             String,
             Option<String>,
@@ -1539,8 +1527,6 @@ mod tests {
             calls_off[1].3
         );
 
-        // 1b. Off-host with private computers.json disabling ubuntu's SSH route refuses without
-        //     issuing any agent call.
         let no_ssh_dir = tempfile::tempdir().unwrap();
         std::fs::write(
             no_ssh_dir.path().join("computers.json"),
@@ -1567,7 +1553,6 @@ mod tests {
         assert_eq!(rows_no_ssh[0]["status"], "unavailable");
         assert_eq!(no_ssh_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
 
-        // 2. On-host (`Some("ubuntu")`) + step 3 ON: stays local (`alias: None`) with `ccsDir`.
         let calls_on = Arc::new(std::sync::Mutex::new(Vec::<(
             String,
             Option<String>,
@@ -1614,7 +1599,6 @@ mod tests {
         assert_eq!(calls_on[1].1, None);
         assert_eq!(calls_on[1].3["ccsDir"], json!(root));
 
-        // 3. Switch OFF (`Mode::Saved`) even when off-host: byte-identical local saved-copy read.
         let calls_saved = Arc::new(std::sync::Mutex::new(Vec::<(
             String,
             Option<String>,
@@ -1891,7 +1875,6 @@ mod tests {
             );
         }
 
-        // Plain matching case (`ubuntu-vm` == `ubuntu-vm`) still routes and reads cleanly.
         let ok_dir = tempfile::tempdir().unwrap();
         fs::create_dir_all(ok_dir.path().join("claude-renew")).unwrap();
         fs::write(

@@ -1,4 +1,3 @@
-// A scratch-only Windows helper used as the PowerShell program in the cancellation test.
 use std::{
     env, fs, io,
     path::PathBuf,

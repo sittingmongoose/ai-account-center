@@ -3,10 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 const workflowDirectory = path.resolve(import.meta.dir, '../../../../.github/workflows');
-// This pure Compose diff check must cover fork PRs without executing their source.
 const forkSafeWorkflows = new Set(['breaking-change-guard.yml']);
-// There is no self-hosted runner for this repository, so a self-hosted label is a lane that never
-// starts. Row 112: the Mac packaging lane named one (`[self-hosted, macos, ccs-bar]`) and never ran.
 const hostedRunner = /^\s*runs-on: (ubuntu|windows)-latest\s*$/m;
 const hostedMacRunner = /^\s*runs-on: macos-(?:latest|\d+)\s*$/m;
 
@@ -130,14 +127,10 @@ describe('workflow execution safety', () => {
     const jobSettings = packageJob!.source.split('\n    steps:')[0];
     const steps = packageJob!.source.split('\n    steps:')[1] ?? '';
 
-    // A hosted image is clean every run and ships several Xcodes, so the job selects one that
-    // macos-bar/Package.swift can build with (macOS 26, Xcode 26 or later) and names the image it
-    // needs when the runner is older, instead of inheriting the Mac someone set up by hand.
     expect(jobSettings).toContain('timeout-minutes:');
     expect(steps).toContain('xcode-select --switch');
     expect(steps).toContain('XCODE_MINIMUM_MAJOR');
     expect(steps).toContain('MACOS_MINIMUM_MAJOR');
-    // The package is ad-hoc signed, so the lane holds no Apple credential and no notarization key.
     expect(workflow).toContain('CCS_BAR_SIGNING: adhoc');
     expect(workflow).not.toMatch(/notarytool|CCS_BAR_SIGN_IDENTITY|MACOS_CERTIFICATE/);
   });

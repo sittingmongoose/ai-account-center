@@ -618,8 +618,6 @@ impl Requests {
                 store["settledPacked"][kind] = json!(pack_settled(&settled)?);
                 packed.insert(kind.clone());
             }
-            // Carry unfinished cursors first. Other files can be re-read to recover any
-            // fingerprint omitted to fit the existing scanner frame.
             files.sort_by_key(|(order, _, _)| *order);
         }
         let base = json_len(&Frame {
@@ -703,8 +701,6 @@ fn open(store: &Engine, host: &str) -> Result<Opened> {
             mark_checked(store, host, sum);
             return Ok(Opened::Parts(header, sum));
         }
-        // A rolled-back build wrote the revision 1 document after the migration: it is the
-        // newer state. Its parts are replaced on the next save.
         let mut cache = Cache::read_legacy(store, host, legacy.as_deref())?;
         cache.saved.parts = header
             .parts
@@ -924,7 +920,6 @@ impl Checkpoint {
         if whole {
             for kind in self.kinds.clone() {
                 let prints = self.prints(store, host, &kind)?;
-                // `"<kind>":<prints>,` before the store settings.
                 total += json_len(kind.as_str()) + json_len(&prints) + 2;
                 if total > REQUEST_BYTES {
                     whole = false;
@@ -1054,7 +1049,6 @@ pub(super) fn read_kept(
         .iter()
         .map(|(key, sum)| (key.as_str(), sum))
         .collect();
-    // Sized as saved: grown a part at a time, the rows would double past their count.
     let mut rows = Vec::with_capacity(kept.rows);
     let mut srows = Vec::with_capacity(kept.srows);
     let mut identities = Identities::default();
@@ -1444,10 +1438,6 @@ impl Change<'_, '_, '_> {
         if incoming.is_empty() {
             return Ok(true);
         }
-        // Match the Store's identity (hour and key). A later scan can revise a record
-        // while it waits for the cells; the next ingest needs only its latest value.
-        // If an original copy and a mirror copy on the same host share an identity,
-        // keep it unmirrored so mirror pruning never drops the original.
         let pending_len = pending.len();
         let mut merged: BTreeMap<(Option<u64>, String), StagedMessage> = BTreeMap::new();
         for mut entry in pending.into_iter().chain(incoming.iter().cloned()) {
@@ -1677,9 +1667,7 @@ impl Change<'_, '_, '_> {
         let mut prior_count = 0;
         let mut accepted: HashSet<Arc<str>> = HashSet::new();
         let mut rejected: HashSet<Arc<str>> = HashSet::new();
-        // Accepted files read whole (no `readFrom`): their cached rows are replaced.
         let mut whole: HashSet<Arc<str>> = HashSet::new();
-        // The files the loop keeps a print of.
         let mut kept: HashSet<Arc<str>> = HashSet::new();
         for (bucket, entries) in &by_bucket {
             let prior = self.prior(kind, *bucket, held.contains(bucket))?;
@@ -1715,9 +1703,6 @@ impl Change<'_, '_, '_> {
                 }
             }
         }
-        // Cursor deduplicates run IDs across every database it reads. With a full
-        // inventory, only confirmed paths may contribute, even if some records in
-        // those databases were unreadable. A limited inventory keeps missing paths.
         if snapshot == CursorSnapshot::Delta && (!rejected.is_empty() || prior_count != kept.len())
         {
             return Ok(false);
@@ -1740,8 +1725,6 @@ impl Change<'_, '_, '_> {
                 replace_rows.insert(Arc::clone(&row.file));
             }
         }
-        // Without an enumerated read, the saved prints the loop did not replace stay: their
-        // rows stay with them.
         let retain = |row: &ScanRow| {
             &*row.kind != kind
                 || !replace_rows.contains(&row.file) && (!enumerated || kept.contains(&row.file))
@@ -1786,7 +1769,6 @@ impl Change<'_, '_, '_> {
         let windowed = cache.windowed || self.loaded;
         if cache.windowed {
             self.windowed = true;
-            // The apply added the tool's prints entry (a whole cache's map keeps its order).
             if !self.checkpoint.kinds.iter().any(|held| held == kind) {
                 self.checkpoint.kinds.push(kind.to_owned());
             }
@@ -1986,7 +1968,6 @@ impl Change<'_, '_, '_> {
             wrote = Some(header_sum);
         }
         if self.written.keys > 0 && wrote.is_none() {
-            // Parts changed under an unchanged header: the check of the next load is by header.
             wrote = self.checkpoint.saved.header;
         }
         Ok((std::mem::take(&mut self.written), wrote))
@@ -2306,7 +2287,6 @@ impl Cache {
             .collect();
         let mut accepted: HashSet<Arc<str>> = HashSet::new();
         let mut rejected: HashSet<Arc<str>> = HashSet::new();
-        // Accepted files read whole (no `readFrom`): their cached rows are replaced.
         let mut whole: HashSet<Arc<str>> = HashSet::new();
         let mut prints = Prints::default();
         for (key, print) in fresh.0 {
@@ -2356,9 +2336,6 @@ impl Cache {
             self.fingerprints.insert(kind.to_owned(), prior);
             return false;
         }
-        // Cursor deduplicates run IDs across every database it reads. With a full
-        // inventory, only confirmed paths may contribute, even if some records in
-        // those databases were unreadable. A limited inventory keeps missing paths.
         let enumerated = snapshot != CursorSnapshot::Legacy
             || complete
             || kind == "cursor"
@@ -2468,7 +2445,6 @@ fn fold(rows: &mut Vec<ScanRow>, session: bool) {
         );
         match positions.get(&key) {
             Some(&position) => {
-                // Rows before `write` are the first rows kept; the merged ones are dropped.
                 let (kept, rest) = rows.split_at_mut(read);
                 let (previous, row) = (&mut kept[position], &rest[0]);
                 for (left, right) in previous.tokens.iter_mut().zip(row.tokens) {
@@ -2709,7 +2685,6 @@ mod tests {
         let original = scan();
         assert_eq!(events(&original), 4_100);
         apply(&original, true, 4_100, "fixture-original");
-        // A run added to both copies and a run added only to the second copy both count once.
         insert(&open(&a), 4_100, "fixture-original", USAGE);
         insert(&open(&b), 4_100, "fixture-original", USAGE);
         insert(&open(&b), 4_101, "fixture-original", USAGE);
@@ -2725,7 +2700,6 @@ mod tests {
         assert_eq!(events(&quiet), 0);
         apply(&quiet, true, 4_103, "fixture-original");
 
-        // Once the first copy disappears, the second copy owns all its visible runs.
         fs::remove_file(&a).expect("remove first copy");
         let remaining = scan();
         assert_eq!(events(&remaining), 4_102);
@@ -2736,8 +2710,6 @@ mod tests {
         apply(&copied_again, true, 4_102, "fixture-original");
         fs::remove_file(&a).expect("remove cached copy before a partial read");
 
-        // Open the writer only on this separate fixture. The copied replacement has a
-        // nonempty WAL and an unusable shared-memory path on every permission profile.
         let stage = home.path().join("replacement.db");
         let writer = open(&stage);
         schema(&writer);
@@ -2765,7 +2737,6 @@ mod tests {
         assert_eq!(events(&recovered), 2);
         apply(&recovered, true, 2, "fixture-replacement");
 
-        // An unreadable store does not suppress its readable neighbor or retain older rows.
         let neighbor = db("c");
         let neighbor_writer = open(&neighbor);
         schema(&neighbor_writer);
@@ -2885,15 +2856,12 @@ mod tests {
         let store = fixture_store(home.path());
         let mut cache = Cache::default();
         assert!(cache.apply_value("codex", &two_files(5, 7), true, 0));
-        // Two parts and the header.
         assert_eq!(cache.save(&store, "fixture").expect("first save").keys, 3);
         assert_eq!(cache.save(&store, "fixture").expect("same bytes").keys, 0);
-        // A fresh load knows the stored bytes: an unchanged pass skips its write.
         let mut loaded = Cache::load(&store, "fixture").expect("load");
         assert_eq!(content(&loaded), content(&cache));
         assert!(loaded.apply_value("codex", &two_files(5, 7), true, 0));
         assert_eq!(loaded.save(&store, "fixture").expect("unchanged").keys, 0);
-        // One file changed: only its part is written.
         let mut stored = Cache::load(&store, "fixture").expect("reload");
         assert!(stored.apply_value("codex", &two_files(5, 9), true, 0));
         assert_eq!(stored.save(&store, "fixture").expect("changed").keys, 1);
@@ -2902,8 +2870,6 @@ mod tests {
         tokens.sort_unstable();
         assert_eq!(tokens, [5, 9]);
         assert_eq!(content(&reloaded), content(&stored));
-        // A file gone from a complete read: its part is removed with it (and the header lists
-        // one part fewer).
         let (one, _) = two_buckets();
         let mut fewer = Cache::load(&store, "fixture").expect("reload");
         assert!(fewer.apply_value("codex", &files(5, None), true, 0));
@@ -2926,7 +2892,6 @@ mod tests {
         let document = old.encode().expect("revision 1 document");
         analytics_cache::put(&store, &legacy_key("fixture"), &document).expect("old build save");
 
-        // The first load reads the document; the save writes parts and keeps it.
         forget_checked();
         let mut migrated = Cache::load(&store, "fixture").expect("migrate");
         assert_eq!(migrated.encode().expect("encode"), document);
@@ -2944,7 +2909,6 @@ mod tests {
         assert_eq!(header.revision, 2);
         assert_eq!(header.migrated_from, Some(hex(&digest(&document))));
 
-        // The new build moves on; the kept document is not read back.
         let mut newer = Cache::load(&store, "fixture").expect("parts");
         assert!(newer.apply_value("codex", &two_files(5, 9), true, 0));
         assert_eq!(newer.save(&store, "fixture").expect("one part").keys, 1);
@@ -2952,14 +2916,12 @@ mod tests {
         let restarted = Cache::load(&store, "fixture").expect("restart");
         assert_eq!(content(&restarted), content(&newer));
 
-        // A rolled-back build reads the kept document (as it saved it) and writes a newer one.
         let mut rolled_back = Cache::decode(&document).expect("old build load");
         assert!(rolled_back.apply_value("codex", &two_files(6, 11), true, 0));
         let rolled_document = rolled_back.encode().expect("old build encode");
         analytics_cache::put(&store, &legacy_key("fixture"), &rolled_document)
             .expect("old build save");
 
-        // Rolled forward again: the newer document wins and replaces the parts.
         forget_checked();
         let mut forward = Cache::load(&store, "fixture").expect("roll forward");
         assert_eq!(forward.encode().expect("encode"), rolled_document);
@@ -3145,7 +3107,7 @@ mod tests {
         use std::time::{Duration, UNIX_EPOCH};
         const DAY: i64 = 86_400_000;
         let now: i64 = 1_795_212_000_000;
-        let used: i64 = 1_794_657_600_000; // 2026-11-14T12:00:00Z
+        let used: i64 = 1_794_657_600_000;
         let home = tempfile::tempdir().expect("fixture home");
         let path = home.path().join(
             ".codex/sessions/2026/11/14/rollout-2026-11-14T12-00-00-3e43c7f5-744b-4790-9d0b-06042ecf0a20.jsonl",
@@ -3220,7 +3182,6 @@ mod tests {
         let mut cache = Cache::default();
         let (full, full_report) = pass(&mut cache);
         assert_eq!(full_report["state"], "ok");
-        // An older print disclosed an estimated clock: settling must carry the disclosure.
         let disclosed = RawValue::from_string("true".into()).expect("true");
         for print in cache.fingerprints["codex"].values_mut() {
             *print = print.with("estimatedClock", &disclosed);
@@ -3372,7 +3333,6 @@ mod tests {
             kept_value(&changed.kept.expect("kept")),
             kept_value(&whole_kept)
         );
-        // The Claude part read back from the saved checkpoint is the same part.
         let read = read_kept(parts, &changed.kept_parts.expect("kept parts")).expect("read back");
         assert_eq!(kept_value(&read), kept_value(&whole_kept));
     }
@@ -3409,19 +3369,13 @@ mod tests {
         );
         let (whole, parts) = (fixture_store(one.path()), fixture_store(two.path()));
         seed_parts(&[&whole, &parts]);
-        // Every tool read again.
         let all: Vec<(&str, Value)> = PARK_KINDS
             .iter()
             .enumerate()
             .map(|(index, kind)| (*kind, tool_read(kind, 95 + index * 10, 2)))
             .collect();
         both_ways(&whole, &parts, &all, 0);
-        // Unchanged: nothing to write.
         both_ways(&whole, &parts, &all, 0);
-        // The first tool's read is still pending (its apply stops before the window), the second
-        // runs the window over every tool (the hour 03 rows and every session fall out of it),
-        // and Claude has no answer: the save windows the first and the last as the whole
-        // cache's apply did.
         let mut pending = tool_read("codex", 95, 3);
         pending["kinds"]["codex"]["state"] = json!("pending");
         let cutoff = aac_views::js::parse_date("2026-11-03T04:00:00Z")
@@ -3433,7 +3387,6 @@ mod tests {
             &[("codex", pending), ("omp", tool_read("omp", 80, 3))],
             cutoff,
         );
-        // A tool new to the checkpoint, and one tool's read only.
         both_ways(
             &whole,
             &parts,
@@ -3494,7 +3447,6 @@ mod tests {
             ),
             text(whole.args(&kinds, &cache.fingerprints))
         );
-        // The whole frame's length is the frame without prints plus each tool's entry.
         let (frame, settings) = Requests::frame(args, &settled, 600_000);
         let mut total = json_len(&Frame {
             args: &frame,
@@ -3510,7 +3462,6 @@ mod tests {
                 prints: PrintsArg::All(&cache.fingerprints, &settings),
             })
         );
-        // One request per tool: each built from that tool's prints alone.
         let split = Requests::assemble(frame, settings, &settled, &kinds, false, HashSet::new());
         for kind in &kinds {
             let batch = [kind.clone()];
@@ -3547,7 +3498,6 @@ mod tests {
             }
             Ok(((), true))
         };
-        // Another save of this computer (a newer header).
         let mut checkpoint = Checkpoint::load(&store, "fixture").expect("load");
         request(&mut checkpoint);
         let mut other = Cache::load(&store, "fixture").expect("load");
@@ -3560,7 +3510,6 @@ mod tests {
             .expect("refused");
         assert_eq!(refused.code, "changed");
         assert_eq!(stored(&store), before);
-        // Nothing to save: the store is not written.
         let mut checkpoint = Checkpoint::load(&store, "fixture").expect("load");
         let changed = checkpoint
             .change(&store, "fixture", 0, None, unchanged)
@@ -3570,7 +3519,6 @@ mod tests {
             Written::default()
         );
         assert_eq!(stored(&store), before);
-        // One part's bytes replaced under the same header after its request was built.
         let mut checkpoint = Checkpoint::load(&store, "fixture").expect("load");
         request(&mut checkpoint);
         let header: Header = serde_json::from_slice(
@@ -3610,7 +3558,6 @@ mod tests {
             "msgHead": "mh-a"
         }));
 
-        // Brand-new file under back-pressure: must get msgThrough=0, no msgHead, and not settle.
         let new_file = keep_old_message_cursor("codex", saved.clone(), None);
         let new_val = new_file.to_value();
         assert_eq!(
@@ -3627,7 +3574,6 @@ mod tests {
             "brand-new back-pressured file must not settle before messages send: {new_val}"
         );
 
-        // If that still-unsent brand-new file grows on a later paused pass, it must stay msgThrough=0 headless.
         let saved_grown = make_print(json!({
             "pathKey": "pk-1",
             "size": 700,
@@ -3646,7 +3592,6 @@ mod tests {
         assert!(grown_val.get("msgHead").is_none());
         assert!(!scan_print::settled(&grown_new.fields(), cutoff));
 
-        // Rewritten previously tracked file (head changed) under back-pressure: must stay msgThrough=0 headless.
         let old_sealed = make_print(json!({
             "pathKey": "pk-1",
             "size": 500,
@@ -3667,7 +3612,6 @@ mod tests {
         assert!(rewritten_val.get("msgHead").is_none());
         assert!(!scan_print::settled(&rewritten.fields(), cutoff));
 
-        // Real pre-66 print (old exists with no msgThrough key at all): must stay without cursor keys and settle.
         let old_pre66 = make_print(json!({
             "pathKey": "pk-1",
             "size": 500,
@@ -3702,8 +3646,6 @@ mod tests {
         let store = fixture_store(home.path());
         assert!(!messages_backpressured(&store, "fixture", "codex").expect("absent"));
 
-        // Non-StagedMessage JSON elements prove messages_backpressured counts the array without
-        // decoding StagedMessage structs.
         let make_array = |n: usize| {
             let mut out = String::with_capacity(n * 2 + 2);
             out.push('[');
@@ -3807,7 +3749,6 @@ mod tests {
             json!({"leaky":cut_codex_print(&old, 100),"clean":cut_codex_print(&new, 200)}),
         );
 
-        // The historical scans' path.
         let mut cache = Cache::default();
         assert!(cache.apply_value("codex", &answer, true, 0));
         let leaky = cache.fingerprints["codex"]["leaky"].to_value();
@@ -3829,7 +3770,6 @@ mod tests {
         );
         assert!(!holds(&cache.encode().expect("document"), &old));
 
-        // The live writer's path.
         let home = tempfile::tempdir().expect("fixture home");
         let store = fixture_store(home.path());
         let mut checkpoint = Checkpoint::load(&store, "fixture").expect("checkpoint");
@@ -3863,7 +3803,6 @@ mod tests {
         let new = midstate();
         let home = tempfile::tempdir().expect("fixture home");
         let store = fixture_store(home.path());
-        // What a release 67 writer stored: prints with the tail, as written.
         let mut cache = Cache::default();
         cache
             .fingerprints
@@ -3875,13 +3814,11 @@ mod tests {
                 )
                 .0,
             );
-        // The revision 1 document left for a rollback, then the parts migrated from it.
         let document = cache.encode().expect("revision 1 document");
         analytics_cache::put(&store, &legacy_key("fixture"), &document).expect("old build save");
         forget_checked();
         let mut migrated = Cache::load(&store, "fixture").expect("migrate");
         migrated.save(&store, "fixture").expect("parts");
-        // A historical scan's checkpoint, and an unrelated cache value that mentions nothing.
         analytics_cache::put(&store, "history/7/fixture/codex", &document).expect("history save");
         analytics_cache::put(
             &store,
@@ -3931,7 +3868,6 @@ mod tests {
         scan_print::drop_tail_bytes(&mut scrubbed);
         assert_ne!(scrubbed, expected);
 
-        // The parts load as parts: the revision 1 document is not taken for a newer state.
         forget_checked();
         let loaded = Cache::load(&store, "fixture").expect("load parts");
         assert!(
@@ -3943,7 +3879,6 @@ mod tests {
             loaded.fingerprints["codex"]["clean"].to_value(),
             cut_codex_print(&new, 200)
         );
-        // A rolled-back build reads the document and the historical checkpoint.
         let legacy = analytics_cache::get(&store, &legacy_key("fixture"))
             .expect("get")
             .expect("document");
@@ -3967,7 +3902,6 @@ mod tests {
         )
         .expect("header json");
         assert_eq!(header.migrated_from, Some(hex(&digest(&legacy))));
-        // A live pass loads it, and a second clearing finds nothing.
         Checkpoint::load(&store, "fixture").expect("live load");
         assert!(clear_codex_tail_bytes(&store).expect("again").is_empty());
         assert_eq!(scanner_values(&store), after);

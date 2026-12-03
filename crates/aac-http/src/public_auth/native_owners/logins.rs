@@ -54,7 +54,6 @@ pub(super) async fn handle(native: &NativeOwners, request: Request) -> Reply {
     let result = tokio::task::spawn_blocking(move || {
         let at = now();
         let stamp = storage::iso(at)?;
-        // Cache only: a missing generation lists no accounts rather than starting a collection.
         let accounts = cache.merged_accounts(&stamp, at).unwrap_or_default();
         let delivered = super::login_delivery::delivered_logins(&root, &accounts, at);
         let inventory = crate::signins::tool_inventory::load(&root);

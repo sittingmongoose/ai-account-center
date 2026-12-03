@@ -113,7 +113,6 @@ pub fn parse_trusted_proxy_addresses(
             Some(text) if !text.is_empty() && text.len() <= 64 && !text.contains('%') => text,
             _ => return Err(refuse(ProblemReason::NotAnAddress, Some(index))),
         };
-        // net.isIP first: no trimming, brackets or zones are admitted for an entry.
         let Ok(ip) = text.parse::<IpAddr>() else {
             return Err(refuse(ProblemReason::NotAnAddress, Some(index)));
         };

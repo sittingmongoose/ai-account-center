@@ -73,12 +73,6 @@ fn confirmed(before: &Snapshot) -> Snapshot {
 fn revision(v: &serde_json::Value) -> u64 {
     v["evidence"]["revision"].as_str().unwrap().parse().unwrap()
 }
-/// The committed browser fixture for `name`, compared with `value`.
-///
-/// `AAC_RESET_FIXTURE_DIR` records the same bytes into that folder as well, and the comparison
-/// still runs: an environment variable must not turn this parity check into a rewrite
-/// (readonly/TEST-AUDIT.md STATUS-5). To re-pin, record into a folder, copy the files over the
-/// committed ones, and re-run.
 fn golden(name: &str, value: &serde_json::Value) {
     if let Ok(dir) = std::env::var("AAC_RESET_FIXTURE_DIR") {
         std::fs::write(
@@ -213,7 +207,6 @@ fn revisions_survive_upgrade_from_the_old_schema_and_multiple_connections() {
     assert_eq!(first.pending("a", NOW).unwrap()["evidence"], b["evidence"]);
 }
 
-// RECHECK-3 M1: the inventory is newer and has no attempt, but begin can still arrive.
 #[test]
 fn recorded_outstanding_tokens_cover_delayed_begin_and_new_clients() {
     let (dir, mut store) = open();
@@ -374,7 +367,6 @@ fn token_burn_and_other_token_expiry_are_independently_ordered() {
             .unwrap_err(),
         "claim-token-outstanding"
     );
-    // Preserve independent burn coverage for a legacy database with two issued tokens.
     let db = rusqlite::Connection::open(_dir.path().join("claims.sqlite")).unwrap();
     use sha2::Digest;
     let token = nonce(332);
@@ -509,7 +501,6 @@ fn recorded_pre_prepare_read_requires_invalidation_and_second_prepare_is_refused
         store.gate("route", key, NOW + 2, true).unwrap_err(),
         "claim-token-outstanding"
     );
-    // The originating token remains actionable; a second page cannot issue another.
     let current = store.read_inventory("route", &before, NOW + 3, &nonce(904)).unwrap();
     store
         .begin(
@@ -539,7 +530,6 @@ fn wall() -> i64 {
         .as_millis() as i64
 }
 
-// RECHECK-4 M2: unchanged 120-second TTL, real SQLite lock wait, production ABI.
 #[test]
 fn review_dispatch_must_recheck_expiry_after_database_lock_wait() {
     let (dir, mut store) = open();
@@ -557,10 +547,6 @@ fn review_dispatch_must_recheck_expiry_after_database_lock_wait() {
     let args = serde_json::json!({"dbPath":dbpath,"op":"begin","account":"route","nowMs":wall(),"key":key,"caller":"local","token":prep["confirmationToken"],"snapshot":before,"entropy":nonce(912)}).to_string();
     let lock = rusqlite::Connection::open(&dbpath).unwrap();
     lock.execute_batch("BEGIN IMMEDIATE").unwrap();
-    // The token expires while the begin waits: rewrite its row inside the lock this connection holds, so
-    // the new expiry becomes visible at exactly the moment the waiting execution may read it -- COMMIT.
-    // No sleep and no wall-clock assertion: a store that judged expiry before the lock would still see the
-    // old, live token and admit the begin.
     for table in ["confirmations", "claim_tokens"] {
         let changed = lock
             .execute(
@@ -589,14 +575,11 @@ fn execution_and_pending_sample_their_clock_after_begin_immediate_waits() {
             .unwrap();
         let path = dir.path().join("claims.sqlite");
         let confirm_key = prep["confirmationKey"].as_str().unwrap().to_owned();
-        // Open first, so this wait occurs in execution's BEGIN, after migration has finished.
         let mut executor = Store::open_with_clock(&path, |_| Ok(wall())).unwrap();
         let lock = rusqlite::Connection::open(&path).unwrap();
         lock.execute_batch("BEGIN IMMEDIATE").unwrap();
         before.observed_at_ms = wall();
         let queued_at = wall();
-        // Expire the token inside the held lock, so it is expired by the time execution may read it and
-        // still live for anything that judged it before the wait. Nobody sleeps waiting for the wall clock.
         for table in ["confirmations", "claim_tokens"] {
             let changed = lock
                 .execute(
@@ -701,7 +684,6 @@ fn source_tickets_refuse_old_same_or_different_identity_and_replay_without_mutat
         let newest = store.inventory("route", &y, NOW, &nonce(961)).unwrap();
         drop(store);
         let mut store = Store::open(&dir.path().join("claims.sqlite")).unwrap();
-        // Timestamp equality and apparent later wall times cannot replace ticket ordering.
         for (index, mut stale) in [x, old_same, y.clone()].into_iter().enumerate() {
             stale.observed_at_ms = NOW + 10;
             assert_eq!(
@@ -755,7 +737,6 @@ fn migration_retires_wall_clock_fences_and_rejects_unticketed_inflight_reads() {
     assert_ne!(recovered["canonicalAccountKey"], before["canonicalAccountKey"]);
 }
 
-// RECHECK-6: every sample is fresh under its current injected clock, including after rollback.
 #[test]
 fn clock_correction_recovers_replacement_after_restart_without_waiting_for_old_wall_time() {
     for corrected_time in [NOW, NOW + 30_001, NOW + 3_600_000, NOW + 86_400_000] {
@@ -849,18 +830,13 @@ fn concurrent_read_issuance_races_allocation_and_keeps_orders_unique() {
         })
     });
     entered_rx.recv().unwrap();
-    // While the holder is inside its step, other connections are refused honestly.
     for _ in 0..3 {
         let mut other = Store::open(&db).unwrap();
         assert_eq!(other.captured_ticket("route").unwrap_err(), "already-running");
     }
     release_tx.send(()).unwrap();
     holder.join().unwrap().unwrap();
-    // Open the stores sequentially so their schema migrations do not compete for the SQLite
-    // write lock. The barrier below synchronizes ticket issuance on the open connections.
     let stores: Vec<_> = (0..4).map(|_| Store::open(&db).unwrap()).collect();
-    // Allocation is one global clock: four connections capturing four distinct routes
-    // behind one barrier race source_read_clock and must each take a unique order.
     let barrier = std::sync::Arc::new(std::sync::Barrier::new(stores.len()));
     let workers: Vec<_> = stores
         .into_iter()
@@ -1058,10 +1034,6 @@ fn captures_for_different_accounts_overlap_outside_the_transaction_and_allocatio
             })
             .unwrap()
     });
-    // The capture closure no longer holds the write lock, so the second capture
-    // starts while the first is still stalled in its credential read. A held lock
-    // would never deliver the signal, so this is a deadlock timeout, not a latency
-    // bound: generous enough for a loaded runner to spawn and open a store.
     assert!(second_seen.recv_timeout(std::time::Duration::from_secs(10)).is_ok());
     release.send(()).unwrap();
     let (x, xt) = first.join().unwrap();
@@ -1069,8 +1041,6 @@ fn captures_for_different_accounts_overlap_outside_the_transaction_and_allocatio
     assert_eq!(x, "identity-x");
     assert_eq!(y, "identity-y");
     let (xs, ys) = (xt.sequence.parse::<u64>().unwrap(), yt.sequence.parse::<u64>().unwrap());
-    // Allocation still serializes through the one read clock: both commits get a
-    // distinct rising order regardless of which transaction committed first.
     assert_ne!(xs, ys);
     assert_eq!(xs.min(ys), 1);
     assert_eq!(xs.max(ys), 2);
@@ -1099,20 +1069,15 @@ fn capture_crash_child_fixture() {
     };
     let mut store = Store::open(std::path::Path::new(&path)).unwrap();
     let _: Result<((), ReadTicket)> = store.capture_read("route", || {
-        // Name ourselves in the barrier: the parent checks that the marker it finds belongs to the child it
-        // spawned, so a leftover file cannot stand in for a child that never got here.
         std::fs::write(
             std::env::var("AAC_CAPTURE_CRASH_READY").unwrap(),
             std::process::id().to_string(),
         )
         .unwrap();
-        // Bounded: if the parent dies before killing us, this fixture still ends instead of spinning for
-        // the rest of the run.
         let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while std::time::Instant::now() < until {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        // Nobody killed us: give the capture back instead of spinning for the rest of the run.
         Err("the parent never killed this capture")
     });
 }
@@ -1124,7 +1089,6 @@ fn a_crashed_capture_process_cannot_retain_the_critical_section() {
     let db = dir.path().join("claims.sqlite");
     let ready = dir.path().join("ready");
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-        // The fixture is #[ignore]d so the harness reports it as ignored, not as a passing test.
         .args(["--exact", "capture_crash_child_fixture", "--nocapture", "--ignored"])
         .env("AAC_CAPTURE_CRASH_DB", &db)
         .env("AAC_CAPTURE_CRASH_READY", &ready)
@@ -1188,7 +1152,6 @@ fn captured_replacement_without_quotas_recovers_its_own_pending_history_and_surv
     let (_, ticket) = store
         .capture_identity_read("route", || Ok(((), y.identity.clone())))
         .unwrap();
-    // No quota inventory is accepted after this capture, exactly as on a provider failure.
     drop(store);
     let mut store = Store::open(&dir.path().join("claims.sqlite")).unwrap();
     let failed = store.pending("route", NOW + 2).unwrap();
@@ -1218,7 +1181,6 @@ fn captured_replacement_without_quotas_recovers_its_own_pending_history_and_surv
         .capture_identity_read("route", || Ok(((), y.identity.clone())))
         .unwrap();
     assert_eq!(store.pending("route", NOW + 2).unwrap(), same);
-    // Returning to X starts another identity epoch; an old X quota read cannot be reused.
     store
         .capture_identity_read("route", || Ok(((), x.identity.clone())))
         .unwrap();

@@ -1,28 +1,9 @@
-//! G16c: the Status presentation facts, computed here instead of the TypeScript envelope.
-//!
-//! The fed Status generations carry one `status-facts` generation whose facts are
-//! `{dates, epochs, order}`: the clock and day words of every instant, the `Date.parse`
-//! epochs of every ISO-shaped string, and the `localeCompare` ranks of every word. The
-//! TypeScript `status-feed.ts` computed all three with this engine's `Intl`
-//! (`rust-read-input.ts` `readFacts` / `localeRanks` / `dateWordsIn`). This module computes
-//! them from the same values, with one boundary: the display zone's UTC offsets (an engine
-//! fact no server can reproduce from a zone name alone) come in as rows, and every word is
-//! then written from them (`aac_num::intl::Zone`, the layer Home's fed path already uses).
-//!
-//! Domains, as everywhere in this crate: a time whose ISO text or zone word is outside the
-//! proved window keeps no date fact, and a composer that then reads that fact declines, and
-//! the TypeScript handler answers. Every word ranks, by the one total collation
-//! (`aac_num::intl::collate`): printable ASCII in its proved `localeCompare` order, any other
-//! word past it by code point. No fact is guessed and none is defaulted.
-
 use aac_num::ecma;
 use aac_num::intl::Zone;
 use indexmap::{IndexMap, IndexSet};
 use serde::Deserialize;
 use serde_json::Value as Json;
 
-/// One instant's date facts: `new Date(ms).toISOString()`, and the display zone's
-/// `{hour:'numeric', minute:'2-digit'}` and `{month:'short', day:'numeric'}` words.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DateWords {
     pub iso: String,
@@ -30,8 +11,6 @@ pub struct DateWords {
     pub day: String,
 }
 
-/// The display zone's offsets as the front door's `Intl` found them (`serverZoneFacts`): a
-/// window `[from, to]` and `(start ms, offset minutes)` rows over it, starts increasing.
 #[derive(Debug, Clone, Deserialize)]
 pub struct ZoneFacts {
     pub from: i64,
@@ -40,17 +19,11 @@ pub struct ZoneFacts {
 }
 
 impl ZoneFacts {
-    /// The zone, or `None` when the rows are outside the proved shape (then the request
-    /// declines `fact` and TypeScript answers).
     pub fn zone(&self) -> Option<Zone> {
         Zone::proven(self.from, self.to, &self.offsets)
     }
 }
 
-/// What one parsed value contributes: the words it ranks, the instants it names, and the
-/// epochs of its ISO strings. Insertion order is the order facts are written in (the
-/// TypeScript envelope's first-seen order; this crate's JSON objects are key-sorted, so the
-/// order can differ from Node's without changing any fact's value).
 #[derive(Debug, Default)]
 pub struct Acc {
     words: IndexSet<String>,
@@ -59,9 +32,6 @@ pub struct Acc {
 }
 
 impl Acc {
-    /// `readFacts`: every string as a word (and its part after the first `.`), every
-    /// ISO-shaped string's finite `Date.parse`, and every safe-integer millisecond instant.
-    /// Traversal walks objects in key order and arrays in order.
     pub fn read(&mut self, value: &Json, rank_all: bool) {
         match value {
             Json::String(text) => self.read_text(text, rank_all),
@@ -111,7 +81,6 @@ impl Acc {
     }
 }
 
-/// The facts one set of generations contributes: `readFacts`' union plus the words' ranks.
 #[derive(Debug, Default, Clone)]
 pub struct Facts {
     pub dates: IndexMap<i64, DateWords>,
@@ -120,8 +89,6 @@ pub struct Facts {
 }
 
 impl Facts {
-    /// The facts of `values` (the feed sources' data, in the envelope's source order) in
-    /// `zone`.
     pub fn of(values: &[&Json], zone: Option<&Zone>) -> Facts {
         let mut acc = Acc::default();
         for value in values {
@@ -130,8 +97,6 @@ impl Facts {
         Facts::build(&acc, zone)
     }
 
-    /// The facts of one accumulator. A time the engine cannot write (`toISOString` outside
-    /// its domain, or a zone word outside the offsets' window) keeps no date fact.
     #[must_use]
     pub fn build(acc: &Acc, zone: Option<&Zone>) -> Facts {
         let (dates, epochs) = Self::dates_epochs(acc, zone);
@@ -142,9 +107,6 @@ impl Facts {
         }
     }
 
-    /// The date and epoch facts alone, for a caller that ranks its own word set (the
-    /// Scoreboard facts rank the compared words extracted per row, not every word the
-    /// accumulator read, so ranking here too would sort twice and keep neither).
     #[must_use]
     pub fn dates_epochs(acc: &Acc, zone: Option<&Zone>) -> (IndexMap<i64, DateWords>, IndexMap<String, i64>) {
         let mut dates = IndexMap::new();
@@ -170,8 +132,6 @@ impl Facts {
         )
     }
 
-    /// The facts object (`status-facts`' facts text). Written here, in this order, so the
-    /// service's feed body is one function's output: `JSON.stringify` of the reference.
     #[must_use]
     pub fn to_json(&self) -> Json {
         let dates: serde_json::Map<String, Json> = self
@@ -196,8 +156,6 @@ impl Facts {
         Json::Object(out)
     }
 
-    /// The facts text `JSON.stringify` writes, in Node's member order (`dates`, `epochs`,
-    /// `order`) and each map in first-seen order.
     #[must_use]
     pub fn to_text(&self) -> String {
         let dates: Vec<String> = self
@@ -240,17 +198,10 @@ fn json_date(date: &DateWords) -> Json {
     Json::Object(map)
 }
 
-/// `JSON.stringify`'s text for one string (the escaping serde_json uses is Node's for every
-/// character these words carry; a character neither admits is not a word that reaches here).
 fn quote(text: &str) -> String {
     Json::String(text.to_owned()).to_string()
 }
 
-/// `localeRanks`: every word ranked once, by the one total collation
-/// (`aac_num::intl::collation_key`): printable ASCII in its proved `localeCompare` order
-/// (`aac_num::intl::ascii_compare`, checked against Node), any other word past it by code
-/// point. Each word is weighed once (its key), not twice per comparison, and no second
-/// ranking overwrites this one: the service publishes these ranks as they are.
 #[must_use]
 pub fn ranks<'a>(words: impl IntoIterator<Item = &'a String>) -> IndexMap<String, usize> {
     let mut seen = IndexSet::new();
@@ -268,8 +219,6 @@ pub fn ranks<'a>(words: impl IntoIterator<Item = &'a String>) -> IndexMap<String
         .collect()
 }
 
-/// The words one value contributes, for a caller that ranks a smaller set (the envelope's
-/// `extras`); Status ranks every word, so the producers use [`Facts::of`].
 #[must_use]
 pub fn words_of(value: &Json) -> IndexSet<String> {
     let mut acc = Acc::default();
@@ -283,7 +232,6 @@ mod tests {
     use serde_json::json;
 
     fn zone() -> Zone {
-        // UTC, one row, a wide window.
         ZoneFacts {
             from: 1_700_000_000_000,
             to: 1_900_000_000_000,
@@ -304,14 +252,12 @@ mod tests {
         });
         let facts = Facts::of(&[&data], Some(&zone()));
         assert_eq!(facts.epochs.get("2026-11-14T12:00:00.000Z"), Some(&1_794_657_600_000));
-        // The epoch and the safe-integer instant both become date facts.
         assert!(facts.dates.contains_key(&1_794_657_600_000));
         assert!(facts.dates.contains_key(&1_790_000_000_000));
         let date = &facts.dates[&1_790_000_000_000];
         assert_eq!(date.iso, "2026-09-21T14:13:20.000Z");
         assert_eq!(date.clock, "2:13 PM");
         assert_eq!(date.day, "Sep 21");
-        // Words: the full string and the part after its first dot.
         assert!(facts.order.contains_key("vm.lead"));
         assert!(facts.order.contains_key("lead"));
         assert!(facts.order.contains_key("a.b"));
@@ -326,15 +272,11 @@ mod tests {
         let data = json!(["b", "a-b", "a_1", "A", "é", weekly, hourly]);
         let facts = Facts::of(&[&data], Some(&zone()));
         let order = &facts.order;
-        // A < a_1 < a-b < b in the reference's ASCII order (`_` precedes `-`, a prefix first).
         assert!(order["A"] < order["a_1"]);
         assert!(order["a_1"] < order["a-b"]);
         assert!(order["a-b"] < order["b"]);
-        // Every word ranks: past printable ASCII the total collation orders by code point,
-        // so a composer comparing a middle-dot usage label no longer declines.
         assert!(order["b"] < order["é"], "{order:?}");
         assert!(order[hourly] < order[weekly], "{order:?}");
-        // The dates/epochs split the Scoreboard facts use carries the same facts.
         let mut acc = Acc::default();
         acc.read(&data, true);
         let (dates, epochs) = Facts::dates_epochs(&acc, Some(&zone()));
@@ -348,9 +290,7 @@ mod tests {
         let facts = Facts::of(&[&data], Some(&zone()));
         let text = facts.to_text();
         assert!(text.starts_with("{\"dates\":{\"1794657600000\":{\"iso\":\"2026-11-14T12:00:00.000Z\",\"clock\":\"12:00 PM\",\"day\":\"Nov 14\"}},"));
-        // The ISO word's part after its first dot is a word too, and sorts before it.
         assert!(text.ends_with("\"order\":{\"000Z\":0,\"2026-11-14T12:00:00.000Z\":1,\"a\":2,\"b\":3}}"));
-        // The parsed value is the same facts.
         let parsed: Facts = Facts {
             dates: facts.dates.clone(),
             epochs: facts.epochs.clone(),

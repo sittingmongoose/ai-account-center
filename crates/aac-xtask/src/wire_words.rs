@@ -185,8 +185,6 @@ fn python_words(root: &Path) -> Result<Vec<(String, String)>> {
 pub fn run(root: &Path, args: &[String]) -> Result<()> {
     let mut words: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
 
-    // Rows whose source file no longer exists are carried forward from the committed table as
-    // frozen provenance, so regenerating never drops a word a native reader still accepts.
     let committed: Value = serde_json::from_str(&fs::read_to_string(root.join(WORDS))?)?;
     for row in committed.as_array().ok_or("committed wire table")? {
         let word = row["word"].as_str().ok_or("wire word")?;
@@ -198,7 +196,6 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         }
     }
 
-    // Reset replies now come from the native HTTP route's refusal allowlist.
     let reset_source = fs::read_to_string(root.join(RESET_ROUTE))?;
     let safe = Regex::new(r"const SAFE_REASONS: &\[&str\] = &\[([^\]]+)\];")?;
     let reasons = safe
@@ -236,13 +233,10 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         .collect::<Vec<_>>();
     rows.sort_by(|a, b| collate(&a.word, &b.word));
 
-    // The summary counts every provenance source across all rows, exactly as the retired
-    // JavaScript command did (`450 wire words from 191 sources`).
     let sources = rows
         .iter()
         .flat_map(|row| row.sources.iter().map(|s| source_path(s)))
         .collect::<BTreeSet<_>>();
-    // Only live sources are fingerprinted; retired ones have no file left to drift.
     let mut fingerprints = BTreeMap::new();
     for path in &sources {
         if root.join(path).exists() {

@@ -1,8 +1,3 @@
-//! The status documents reader (`status-docs.ts`): `writers/<writer>/status.json`
-//! (`agent-reports/status@1`), scanned under the agent-reports rules. The projection is this
-//! crate's own `status_doc::parse_status_file`; the reader adds the share scan, the v2
-//! validation the TypeScript wrapper ran before the native call, and the last-good-copy state.
-
 use super::{
     MISSING_GRACE_MS, PERSISTENT_LISTING_ERROR, Problem, SEQ_WENT_BACK, ShareFs, TransientMisses, compare,
     folder_row_problem, is_missing, is_transient,
@@ -14,12 +9,9 @@ use serde_json::{Value as Json, json};
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-/// The agent-reports reader's plain listing failure.
 const LISTING_ERROR: &str = "folder could not be listed";
-/// How the agent-reports reader words a writer folder that is not a writer id.
 const NOT_A_WRITER: &str = "folder name is not a writer name";
 
-/// As many writers as the agent-reports reader reads, and how many documents stay retained.
 pub const STATUS_DOCS_LIMITS: Limits = Limits {
     writers: 1000,
     retained: 1000,
@@ -69,7 +61,6 @@ impl Entry {
     }
 }
 
-/// The reader's snapshot: what the pinned panel's status documents hold.
 #[derive(Clone)]
 pub struct StatusDocsState {
     pub state: &'static str,
@@ -89,8 +80,6 @@ pub struct StatusDocsReader {
     retained_over: Option<(usize, usize, u64)>,
 }
 
-/// The document's parse: the byte rules (with the one secret policy), the v2 validation the
-/// TypeScript wrapper ran, then this crate's projection. The refusal is the reader's reason.
 fn parse_status(bytes: &[u8], writer: &str) -> Result<(Json, String, u64, Option<i64>), String> {
     let raw = share_json_from_bytes(bytes, STATUS_SIZE_CAP)?;
     let doc = obj(Some(&raw), "document").map_err(|invalid| invalid.0)?;
@@ -129,7 +118,7 @@ impl StatusDocsReader {
         };
         let changed = held.map(|h| (h.reason.as_str(), h.since)) != Some((problem.reason.as_str(), problem.since));
         entry.problem = Some(problem);
-        entry.stat_key = None; // Retry the read next scan.
+        entry.stat_key = None;
         changed
     }
 
@@ -156,7 +145,6 @@ impl StatusDocsReader {
         changed
     }
 
-    /// One rescan; resolves whether anything changed.
     pub fn scan(&mut self, fs: &dyn ShareFs, now: u64) -> bool {
         let writers_dir = self.root.join("v1").join("writers");
         let listed = match fs.list(&writers_dir) {
@@ -190,8 +178,6 @@ impl StatusDocsReader {
             }
         }
         self.listing_misses.keep_only(&failed_listings);
-        // A writer folder no longer listed was withdrawn: the same removal grace as a
-        // missing status.json. Writers past the scan's limit were not tried, not withdrawn.
         let listed: HashSet<String> = writers.into_iter().chain(rejected).collect();
         let keys: Vec<String> = self.entries.keys().cloned().collect();
         for rel in keys {
@@ -205,8 +191,6 @@ impl StatusDocsReader {
                 changed = true;
             }
         }
-        // The retained documents themselves are bounded: past the bound the oldest-written
-        // are dropped, and that is named as a problem, never done silently.
         let over = self.entries.len().saturating_sub(self.limits.retained);
         if over > 0 {
             let mut oldest: Vec<(String, i64, String)> = self
@@ -230,20 +214,17 @@ impl StatusDocsReader {
         changed
     }
 
-    /// The writers root itself could not be listed: every cached document is marked with
-    /// the two-scan rule; the state stays missing/error as the folder says.
     fn root_listing_failed(&mut self, error: &std::io::Error, now: u64) -> bool {
         let next = if is_missing(error) { "missing" } else { "error" };
         let mut changed = self.state != next;
         self.state = next;
         self.scanned_at = Some(now);
-        // The writer folders were not tried this scan: their own miss counts start over.
         let mut writers_only = HashSet::new();
         writers_only.insert("writers".to_string());
         self.listing_misses.keep_only(&writers_only);
         let (reason, since) = if is_transient(error) {
             match self.listing_misses.miss("writers", now) {
-                None => return changed, // The share's race: keep the last good copies quiet.
+                None => return changed,
                 Some(first) => (PERSISTENT_LISTING_ERROR, first),
             }
         } else {
@@ -259,7 +240,6 @@ impl StatusDocsReader {
         changed
     }
 
-    /// One writer's `status.json`. Resolves whether anything the view shows changed.
     fn scan_writer(&mut self, fs: &dyn ShareFs, writer: &str, now: u64, failed_listings: &mut HashSet<String>) -> bool {
         let rel = format!("writers/{writer}/status.json");
         let folder = self.root.join("v1").join("writers").join(writer);
@@ -287,7 +267,6 @@ impl StatusDocsReader {
             }
         };
         if !listed.iter().any(|entry| entry.name == "status.json") {
-            // Not listed is not withdrawn until the grace passes.
             return match self.entries.get_mut(&rel) {
                 None => false,
                 Some(entry) => {
@@ -395,8 +374,6 @@ impl StatusDocsReader {
         true
     }
 
-    /// ENOENT or ESTALE once is the share's race; the same error on the scan before too is
-    /// a file this reader cannot read (the status reader's own short words).
     fn read_error_problem(
         misses: &mut std::collections::HashMap<String, u64>,
         rel: &str,
@@ -467,7 +444,6 @@ impl StatusDocsReader {
     }
 }
 
-/// The agent-reports reader's newest-folder selection, over the writer folders.
 fn newest_folders(names: Vec<String>, limit: usize, fs: &dyn ShareFs, dir: &std::path::Path) -> Vec<String> {
     if names.len() <= limit {
         return names;
@@ -488,7 +464,6 @@ fn newest_folders(names: Vec<String>, limit: usize, fs: &dyn ShareFs, dir: &std:
     dated.into_iter().map(|(name, _)| name).collect()
 }
 
-/// The snapshot as the pinned panel's status documents member.
 pub fn state_json(state: &StatusDocsState) -> Json {
     json!({
         "state": state.state,

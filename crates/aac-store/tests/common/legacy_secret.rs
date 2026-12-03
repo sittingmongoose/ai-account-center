@@ -1,36 +1,26 @@
-//! The store's credential detector as it was before the shared policy (frozen, test-only).
-//! `store_capture.rs` checks that the shared policy refuses every shape this one did, so the
-//! deletion of these thresholds from `src/secret.rs` cannot lose a protection. Never used by
-//! the library: AAC's one detector is `config/secret-policy.json`.
 #![allow(dead_code, clippy::type_complexity)]
 
 fn word(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
 }
 
-/// At least `min` bytes from `at` satisfy `class`.
 fn run(bytes: &[u8], at: usize, min: usize, class: impl Fn(u8) -> bool) -> bool {
     bytes.len() >= at + min && bytes[at..at + min].iter().all(|&b| class(b))
 }
 
-/// Length of the run of `class` bytes from `at`.
 fn span(bytes: &[u8], at: usize, class: impl Fn(u8) -> bool) -> usize {
     bytes[at.min(bytes.len())..].iter().take_while(|&&b| class(b)).count()
 }
 
-/// Whether `text` holds something shaped like a credential.
 pub fn looks_secret(text: &str) -> bool {
     let b = text.as_bytes();
     (0..b.len()).any(|i| secret_at(b, i))
 }
 
-/// Characters of a credential value after an authorization scheme.
 fn credential(c: u8) -> bool {
     c.is_ascii_alphanumeric() || b"._~+/=-".contains(&c) || c == b'_'
 }
 
-/// An authorization credential: 16 or more credential characters with a digit or both cases,
-/// so a scheme word followed by ordinary words ("Token requests") is not one.
 fn credential_at(b: &[u8], at: usize) -> bool {
     let len = span(b, at, credential);
     let value = &b[at..at + len];
@@ -40,13 +30,11 @@ fn credential_at(b: &[u8], at: usize) -> bool {
 }
 
 fn secret_at(b: &[u8], i: usize) -> bool {
-    // Credential prefixes count only at the start of a token: `sk-` inside `task-` is a word.
     if i > 0 && word(b[i - 1]) {
         return false;
     }
     let rest = &b[i..];
     let after = |prefix: &str| rest.starts_with(prefix.as_bytes()).then(|| i + prefix.len());
-    // An authorization scheme followed by a credential.
     for scheme in ["Bearer", "Basic", "Token"] {
         if let Some(at) = after(scheme) {
             let gap = span(b, at, |c| c.is_ascii_whitespace());
@@ -73,7 +61,6 @@ fn secret_at(b: &[u8], i: usize) -> bool {
             return true;
         }
     }
-    // Slack tokens: xox[bpoa]-, then 10 or more of [A-Za-z0-9-].
     if rest.len() > 4
         && rest.starts_with(b"xox")
         && b"bpoa".contains(&rest[3])
@@ -82,7 +69,6 @@ fn secret_at(b: &[u8], i: usize) -> bool {
     {
         return true;
     }
-    // GitHub tokens: gh[opsu]_, then 36 or more alphanumerics.
     if rest.len() > 3
         && rest.starts_with(b"gh")
         && b"opsu".contains(&rest[2])
@@ -91,7 +77,6 @@ fn secret_at(b: &[u8], i: usize) -> bool {
     {
         return true;
     }
-    // A JSON web token: eyJ... . eyJ... .
     if let Some(at) = after("eyJ") {
         let first = span(b, at, word);
         let second = at + first + 1;
@@ -104,7 +89,6 @@ fn secret_at(b: &[u8], i: usize) -> bool {
             return true;
         }
     }
-    // key=value credentials, plain or URL-encoded.
     for key in [
         "api_key",
         "api-key",

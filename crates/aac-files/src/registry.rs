@@ -147,7 +147,6 @@ impl Row {
 }
 
 fn plain_path(path: &str) -> bool {
-    // Existing credential leaves. Wildcards and all other dotted leaves remain refused.
     if matches!(path, ".session-secret" | "bar/.auth-token") {
         return true;
     }
@@ -289,9 +288,6 @@ impl Owners {
     /// The boot's `files` map: every row exactly once, each owner its row's own or, for a row
     /// that moves with a group, the Rust service.
     pub fn from_boot(rows: &[Row], files: &BTreeMap<String, String>) -> Result<Self, Failure> {
-        // The refusal names the row and the two words: the service logs this once at boot, and a
-        // reviewer who reads only "boot owners differ from the registry" cannot tell which of a
-        // dozen rows disagrees (HD-13).
         fn refused(why: &str) -> Failure {
             Failure::new(
                 Cause::Refused,
@@ -409,7 +405,6 @@ mod tests {
             row("catalog-seed").unwrap().moves_with.as_deref(),
             Some("scoreboard")
         );
-        // The default owner map keeps all groups with TS.
         let defaults = Owners::defaults(rows);
         for row in rows {
             assert_eq!(row.owner, Role::Ts);
@@ -537,15 +532,12 @@ mod tests {
             Owners::from_boot(&rows, &files).unwrap(),
             Owners::defaults(&rows)
         );
-        // A row that moves with a group may be the service's; no other row may.
         files.insert(rows[1].id.clone(), "rust-service".into());
         let owners = Owners::from_boot(&rows, &files).unwrap();
         assert_eq!(owners.owner(&rows[1].id), Some(Role::RustService));
         let mut flipped = files.clone();
         flipped.insert("usage-hub-key".into(), "rust-service".into());
         assert!(Owners::from_boot(&rows, &flipped).is_err());
-        // HD-13: the refusal names the row and the two words, so a boot log says which row is
-        // wrong without a second read of the registry.
         let failure = Owners::from_boot(&rows, &flipped).unwrap_err();
         for word in [
             "usage-hub-key",
@@ -567,7 +559,6 @@ mod tests {
         assert!(failure.detail.as_str().contains(&rows[2].id), "{failure}");
         let failure = Owners::from_boot(&rows, &unknown).unwrap_err();
         assert!(failure.detail.as_str().contains("zz-unknown"), "{failure}");
-        // Only the owner claims: TS's row is never the service's.
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         assert!(owners.claim(&rows, &rows[0].id, &root, None).is_err());

@@ -114,8 +114,6 @@ impl Backend {
                 let _ = connection.await;
             });
             let response = sender.send_request(request).await.ok()?;
-            // No reuse across requests. The HTTP driver drops the idle connection when the
-            // sender is dropped; a streamed response keeps it alive until its body ends.
             drop(task);
             Some(response)
         })
@@ -127,7 +125,6 @@ impl Backend {
         };
         let (mut parts, body) = response.into_parts();
         clean(&mut parts.headers);
-        // Rust is the sole public session writer.
         parts.headers.remove("set-cookie");
         Reply::from_parts(parts, Body::new(body))
     }

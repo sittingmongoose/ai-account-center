@@ -5,10 +5,6 @@
 //! (`src/web-server/views/home-context.ts` `homeReadInput`). No Claude Open is in progress: while one runs the page
 //! draws its own view (the progress line lives only in the browser).
 
-// The page builds these words ahead of the rows that call them (Details' groups, the frame's
-// chrome line, the session's words): until those rows land, the wasm build has no consumer, so
-// the dead-code lint would fire on every word. The server build uses them all, and the rows
-// that follow remove this allowance as they add their caller.
 #![cfg_attr(not(feature = "server"), allow(dead_code))]
 mod antigravity;
 pub mod details;
@@ -137,7 +133,6 @@ impl Ctx {
             return Ok("Unknown".into());
         };
         lookup(&[], id)?;
-        // `{ ...HOST_LABELS, linux: 'Linux' }`
         if id == "linux" {
             return Ok("Linux".into());
         }
@@ -464,8 +459,6 @@ fn meter(cx: &Ctx, account: Acc, w: Option<&Win>, label: &str) -> R<MeterView> {
     )
 }
 
-// ---------------------------------------------------------------- sections
-
 fn five_of<'a>(meters: &[Win<'a>]) -> Option<Win<'a>> {
     meters
         .iter()
@@ -789,8 +782,6 @@ fn codex_section(cx: &Ctx, accounts: &[Acc]) -> R<SectionView> {
         let weekly = ws.iter().find(|w| w.key() == Some("seven_day"));
         let mut cells = Vec::new();
         if has_five {
-            // A five-hour window the reading has, even one without a usable percentage (a failed or refused read of
-            // it), keeps its meter, which says Unavailable; only a window the reading lacks is an empty cell.
             cells.push(match five {
                 Some(w) => meter(cx, account, Some(w), "5-hour")?,
                 None => missing_cell(account),
@@ -860,8 +851,6 @@ fn antigravity_section(
     inventory: &Value,
 ) -> R<SectionView> {
     let native = antigravity::native(cx, every, Some(inventory))?;
-    // Home shows only T3's (Antigravity CLI) pools; the app's stay in Details
-    // (antigravity-data.mjs `antigravityHomeWindows`).
     let meters: Vec<Vec<Win>> = accounts
         .iter()
         .map(|a| {
@@ -871,7 +860,6 @@ fn antigravity_section(
                 .collect())
         })
         .collect::<R<_>>()?;
-    // antigravity-data.mjs `antigravityColumns`
     let flat: Vec<&Win> = meters.iter().flatten().collect();
     for w in &flat {
         if w.key().is_none() {
@@ -888,7 +876,6 @@ fn antigravity_section(
     } else {
         Vec::new()
     };
-    // Extra T3 pools (such as Gemini 4 Argon), in the order the accounts report them.
     for w in &flat {
         let key = w.key().unwrap_or("");
         if !cols.iter().any(|(k, _)| k == key) {
@@ -1022,8 +1009,6 @@ fn antigravity_section(
         rows,
     })
 }
-
-// ---------------------------------------------------------------- cards
 
 /// `text(plan).replace(new RegExp('^' + escaped(label) + '\\s*', 'i'), '')` for the ASCII registry labels.
 fn without_label<'p>(plan: &'p str, label: &str) -> &'p str {
@@ -1181,8 +1166,6 @@ fn provider_cards(cx: &Ctx, accounts: &[Acc], hidden: &[&str]) -> R<Vec<CardView
     Ok(cards)
 }
 
-// ---------------------------------------------------------------- chrome
-
 fn interval_label(seconds: u32) -> String {
     if seconds < 60 {
         format!("{seconds} s")
@@ -1281,8 +1264,6 @@ pub fn chrome_view(
         status_lead: "Updated".into(),
         status_strong: strong,
         status_more: more.into(),
-        // The frame shows no tooltip on this line (the JS `statusTip` had no reader), and the time word in it would
-        // need the page's zone facts for nothing: empty rather than a sentence without its instant.
         status_tip: String::new(),
         ..base
     }
@@ -1299,7 +1280,7 @@ mod page_words_tests {
     fn fed_words_read_the_injected_clock_and_zone() {
         let zone = Zone::proven(0, aac_num::ecma::MAX_TIME, &[[0, 0]])
             .expect("a UTC zone over the whole time domain");
-        let at = 1_767_225_600_000; // 2026-01-01T00:00:00Z
+        let at = 1_767_225_600_000;
         let fmt = Fmt::fed(Arc::new(Ranks::new()), STYLES[0], zone, at);
         assert_eq!(
             fmt.clock(at).expect("a clock word for a proven instant"),

@@ -196,7 +196,6 @@ pub fn initialize(dir: &Path) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    // Never repair or replace a dangling link during installation.
     if fs::symlink_metadata(dir).is_ok() {
         return Err(invalid("Account configuration path is unavailable."));
     }
@@ -223,7 +222,6 @@ pub fn home() -> Option<PathBuf> {
 pub fn ccs_dir_from(env: impl Fn(&str) -> Option<OsString>) -> io::Result<PathBuf> {
     let cwd = std::env::current_dir()?;
     let resolve = |selected: PathBuf| {
-        // Windows drive-relative paths use the selected drive's working directory.
         #[cfg(windows)]
         let selected = if !selected.has_root()
             && matches!(

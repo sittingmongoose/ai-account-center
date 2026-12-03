@@ -475,7 +475,6 @@ pub fn compare_login_family(
     let Some(theirs) = &other.fingerprint else {
         return FamilyComparison::Unrelated;
     };
-    // Without a refresh token a copy can never rotate or replay the family.
     if theirs.refresh_digest.is_none() {
         return FamilyComparison::Unrelated;
     }

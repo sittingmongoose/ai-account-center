@@ -28,7 +28,6 @@ fn commit_word(text: &str) -> bool {
 
 fn stamp_commit() {
     println!("cargo:rerun-if-env-changed=AAC_BUILD_COMMIT");
-    // Rebuild when the checkout's HEAD or its branch ref moves.
     for path in [
         git(&["rev-parse", "--git-path", "HEAD"]),
         git(&["symbolic-ref", "-q", "HEAD"]).and_then(|r| git(&["rev-parse", "--git-path", &r])),

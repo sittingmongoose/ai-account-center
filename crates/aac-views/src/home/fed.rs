@@ -111,7 +111,6 @@ pub fn prepare_dashboard(data: &[u8], facts: &[u8]) -> Result<Dashboard, Decline
         .ok_or(Decline::Shape)?;
     let mut marks = Vec::with_capacity(accounts.len());
     for account in accounts {
-        // `account.windows.map(...)`: anything but an object with a window list throws in TS.
         let account = account.as_object().ok_or(Decline::Shape)?;
         let windows = account
             .get("windows")
@@ -122,7 +121,6 @@ pub fn prepare_dashboard(data: &[u8], facts: &[u8]) -> Result<Dashboard, Decline
             row.push(match window {
                 Value::Null => return Err(Decline::Shape),
                 Value::Object(w) => {
-                    // `window.sampledAt ?? account.sampledAt`
                     let sampled = match w.get("sampledAt") {
                         None | Some(Value::Null) => account.get("sampledAt"),
                         own => own,
@@ -134,14 +132,12 @@ pub fn prepare_dashboard(data: &[u8], facts: &[u8]) -> Result<Dashboard, Decline
                         member: w.contains_key("resetPassed"),
                     }
                 }
-                // A primitive or a list has no `resetAt`: never passed, written as is.
                 _ => Mark::default(),
             });
         }
         marks.push(row);
     }
     let parts = template(&value, &marks);
-    // The bytes the template writes as held must be the text Node wrote: every byte served is Node's.
     let mut held = Vec::with_capacity(data.len());
     for part in &parts {
         match part {
@@ -233,7 +229,6 @@ pub fn profiles_with_opens(manifest: &Value, opens: &Opens) -> Result<Value, Dec
             Some(Value::String(id)) if !id.is_empty() => {
                 let operation = opens.0.get(id).cloned().unwrap_or(Value::Null);
                 let mut with: Map<String, Value> = row.clone();
-                // A spread keeps an existing member's position; a new one goes last.
                 with.insert("openOperation".into(), operation);
                 out.push(Value::Object(with));
             }
@@ -298,9 +293,6 @@ fn template(value: &Value, marks: &[Vec<Mark>]) -> Vec<Part> {
                                         w.raw(b",");
                                     }
                                     match window {
-                                        // A window whose text can differ from the held one (its reset can
-                                        // pass, or it holds `resetPassed: true`, which a window that never
-                                        // passes loses): both texts now, a hole in the parts.
                                         Value::Object(members)
                                             if mark.reset.is_some() || mark.held =>
                                         {
@@ -380,7 +372,6 @@ pub fn details(request: Request<'_>, id: &str) -> Result<aac_api::details::Detai
 /// The finished answer of one Home request (the bytes `res.json` would write), or the reason it declines. Its
 /// `ETag` is the caller's: a digest of everything these bytes are a function of.
 pub fn respond(request: Request) -> Result<Vec<u8>, Decline> {
-    // The view's own serializer: the Home spec proves its bytes are JSON.stringify's.
     let view = match request.context {
         None => b"null".to_vec(),
         Some(ctx) => {
@@ -457,14 +448,12 @@ mod tests {
 
     #[test]
     fn passed_resets_follow_mark_passed_resets_with_the_request_clock() {
-        // account-window-reset.test.ts semantics: passed once now reaches the reset and the reading predates it.
-        let reset = 1_794_650_400_000_i64; // 2026-11-14T12:00:00.000Z
+        let reset = 1_794_650_400_000_i64;
         let data = dashboard(json!([
             {"key": "five", "resetAt": "2026-11-14T12:00:00.000Z"},
             {"key": "held", "resetAt": "2026-11-14T12:00:00.000Z", "resetPassed": true, "z": 1},
             {"key": "after", "resetAt": "2026-11-14T12:00:00.000Z", "sampledAt": "2026-11-14T12:30:00.000Z"},
             5,
-            // Held as passed but without a reset: markPassedResets removes the flag at any clock.
             {"key": "never", "resetPassed": true}
         ]));
         let held = prepare_dashboard(
@@ -496,7 +485,6 @@ mod tests {
         let windows = json!([{"resetAt": "2026-11-14T12:00:00.000Z"}]);
         let all = json!({"2026-11-14T12:00:00.000Z": 1, "2026-11-14T10:00:00.000Z": null});
         assert!(prepare_dashboard(&dashboard(windows.clone()), &facts(all.clone())).is_ok());
-        // Text Node would not write (a number spelled another way): the bytes would not be Node's.
         let mut odd = dashboard(windows.clone());
         let at = odd.windows(2).position(|w| w == b":1").map_or(0, |i| i + 1);
         odd.splice(at..=at, b"1.0".iter().copied());
@@ -504,7 +492,6 @@ mod tests {
             prepare_dashboard(&odd, &facts(all.clone())).err(),
             Some(Decline::Number)
         );
-        // A missing epoch fact, a window markPassedResets throws on, no placeholder clock.
         assert_eq!(
             prepare_dashboard(&dashboard(windows.clone()), &facts(json!({}))).err(),
             Some(Decline::Locale)

@@ -30,17 +30,14 @@ fn add(bytes: isize) {
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         add(layout.size() as isize);
-        // SAFETY: forwarded unchanged to the system allocator.
         unsafe { System.alloc(layout) }
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         add(-(layout.size() as isize));
-        // SAFETY: the pointer came from `alloc` with this layout.
         unsafe { System.dealloc(ptr, layout) }
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         add(new_size as isize - layout.size() as isize);
-        // SAFETY: forwarded unchanged to the system allocator.
         unsafe { System.realloc(ptr, layout, new_size) }
     }
 }
@@ -124,7 +121,6 @@ fn the_pass_refresh_of_a_fresh_cache_does_not_reparse_it() {
         "the fixture is live-sized: {size} bytes"
     );
     let refresh = RegistryRefresh::new(dir.path());
-    // The resident memo the resolver and route already hold.
     assert!(
         RegistryCache::new(cache_path(dir.path()))
             .read(false, NOW)
@@ -164,10 +160,8 @@ fn the_pass_refresh_of_a_stale_cache_with_a_failed_fetch_does_not_reparse_it() {
 fn the_pass_refresh_keeps_the_refresh_outcomes() {
     let dir = tempfile::tempdir().expect("temp dir");
     let refresh = RegistryRefresh::new(dir.path());
-    // No cache and a failed fetch: nothing usable, nothing written.
     assert!(!refresh.ensure(false, NOW, || Err(())));
     assert!(!cache_path(dir.path()).exists());
-    // A fetched registry is written exactly as the payload-returning refresh writes it.
     let body = br#"{"p":{"id":" P ","models":{"m":{"cost":{"input":1,"output":2}}}}}"#.to_vec();
     let fetched = |body: &Vec<u8>| {
         let body = body.clone();
@@ -182,7 +176,6 @@ fn the_pass_refresh_keeps_the_refresh_outcomes() {
         ensured,
         std::fs::read(cache_path(other.path())).expect("cache file")
     );
-    // A non-ok answer keeps the fresh cache it already has.
     assert!(refresh.ensure(true, NOW, || Ok(Fetched {
         ok: false,
         body: Vec::new()
@@ -268,8 +261,6 @@ fn a_successful_fetch_and_write_does_not_build_the_tree() {
     );
     let fetched = body();
     let size = fetched.len();
-    // The response body is counted: it is allocated inside the measured step, as the live
-    // fetch allocates it.
     let (written, bytes) = peak(|| {
         refresh.ensure(false, NOW, || {
             Ok(Fetched {
@@ -288,7 +279,6 @@ fn a_successful_fetch_and_write_does_not_build_the_tree() {
         "the fetch and write peaked at {} MiB (measured 22.8 MiB)",
         bytes / MIB
     );
-    // The bytes are the ones the tree path writes.
     let other = tempfile::tempdir().expect("temp dir");
     let mut tree = RegistryCache::new(cache_path(other.path()));
     let payload: Value = serde_json::from_slice(&fetched).expect("body parses");

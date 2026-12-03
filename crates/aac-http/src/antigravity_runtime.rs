@@ -318,7 +318,6 @@ pub(crate) fn validate_state(value: &Value) -> Option<(RegistryState, i64)> {
                 fingerprint: fingerprint.to_owned(),
                 identity,
             },
-            // A label that is not a valid account name is ignored, never a refusal of the registry.
             label: row
                 .get("label")
                 .and_then(Value::as_str)
@@ -842,7 +841,6 @@ mod tests {
     fn the_route_answer_reads_the_registry_without_ts_input() {
         let cases: Value = serde_json::from_str(CASES).unwrap();
         let expected: Value = serde_json::from_str(EXPECTED).unwrap();
-        // The empty registry has no probes to attach, so the wall-clock route answer is exact.
         let case = &cases["cases"][3];
         let (_temp, ccs) = materialize(case);
         let answered = inventory_now(&ccs).expect("the fixture registry reads");
@@ -858,7 +856,6 @@ mod tests {
         directory(&ccs.join("antigravity-profiles"));
         assert!(read_state(ccs).is_none());
         assert!(!has_profiles(ccs));
-        // A registry whose filename revision disagrees with its body is corrupt, not newer.
         write(
             &ccs.join("antigravity-profiles")
                 .join("registry-000000000002.json"),
@@ -876,7 +873,6 @@ mod tests {
             counted.fetch_add(1, Ordering::SeqCst);
             None
         })));
-        // A second configuration is refused, as the TS factory guard refuses it.
         assert!(!cache.configure(Box::new(|_| Some(1))));
         let scope = Path::new("/fixture/antigravity-scope");
         assert_eq!(cache.get(scope, 1_000), None);

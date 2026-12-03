@@ -19,7 +19,6 @@ def bind(library, name, result, *arguments):
 
 make_app = bind(ax, "AXUIElementCreateApplication", ptr, c.c_int)
 copy_attribute = bind(ax, "AXUIElementCopyAttributeValue", c.c_int, ptr, ptr, c.POINTER(ptr))
-# This is the same CGWindowID bridge used by agent-desktop for its w- identifiers.
 window_number = bind(ax, "_AXUIElementGetWindow", c.c_int, ptr, c.POINTER(c.c_uint32))
 make_string = bind(cf, "CFStringCreateWithCString", ptr, ptr, c.c_char_p, c.c_uint32)
 read_string = bind(cf, "CFStringGetCString", c.c_bool, ptr, c.c_char_p, index, c.c_uint32)
@@ -52,8 +51,6 @@ def text(value):
 
 
 def document_url(window):
-    # Follow native containers to the first level of web documents. Stop at each
-    # document root so iframe and page-authored controls cannot supply the URL.
     remaining = 256
     documents = []
 

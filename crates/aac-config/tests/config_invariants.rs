@@ -27,7 +27,6 @@ fn options(seed_dir: &Path, ccs_home: &Path) -> LoadOptions {
 
 #[test]
 fn disabled_auth_block_persists_across_unrelated_mutation_and_absent_block_is_not_invented() {
-    // 1. Existing disabled dashboard_auth with custom settings survives unrelated active update.
     let original = concat!(
         "version: 2\n",
         "dashboard_auth:\n",
@@ -54,7 +53,6 @@ fn disabled_auth_block_persists_across_unrelated_mutation_and_absent_block_is_no
         json!(["10.0.0.0/8"])
     );
 
-    // 2. Saving a configuration without dashboard_auth does not invent an auth block.
     let minimal = "version: 2\ndashboard_network:\n  trust_local_network: false\n";
     let (mut active2, _) = split_active(minimal).unwrap();
     active2["dashboard_network"]["trust_local_network"] = json!(true);
@@ -127,14 +125,12 @@ fn config_dir_precedence_ccs_home_ccs_dir_and_cli_override() {
     let ccs_dir = root.path().join("direct-ccs-dir");
     let cli_dir = root.path().join("cli-config-dir");
 
-    // 1. Default appends .ccs to ccs_home.
     let opts = options(root.path(), &default_home);
     assert_eq!(
         Config::load(&opts).unwrap().private_dir(),
         default_home.join(".ccs")
     );
 
-    // 2. CCS_HOME appends .ccs.
     let mut opts_home = options(root.path(), &default_home);
     opts_home
         .environment
@@ -144,14 +140,12 @@ fn config_dir_precedence_ccs_home_ccs_dir_and_cli_override() {
         ccs_home.join(".ccs")
     );
 
-    // 3. CCS_DIR is used directly (no .ccs appended) and beats CCS_HOME.
     let mut opts_dir = opts_home.clone();
     opts_dir
         .environment
         .insert("CCS_DIR".into(), ccs_dir.to_string_lossy().into());
     assert_eq!(Config::load(&opts_dir).unwrap().private_dir(), ccs_dir);
 
-    // 4. CLI config_dir has highest precedence over both CCS_DIR and CCS_HOME.
     let mut opts_cli = opts_dir;
     opts_cli.cli = json!({ "config_dir": cli_dir });
     assert_eq!(Config::load(&opts_cli).unwrap().private_dir(), cli_dir);
@@ -168,7 +162,6 @@ fn partial_and_older_version_configs_load_without_retired_sections() {
     let private = root.path().join(".ccs");
     std::fs::create_dir(&private).unwrap();
 
-    // Older partial YAML with retired cliproxy section loads cleanly and omits retired sections.
     std::fs::write(
         private.join("config.yaml"),
         "version: 1\ndashboard:\n  port: 3777\ncliproxy:\n  enabled: true\n",

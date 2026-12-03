@@ -56,7 +56,6 @@ pub fn providers_view(
         return Ok(none());
     }
     let rows = rows_in(data, range, &state.prov);
-    // `by`: provider → {in, out, cache, cost, unk}, first-seen order.
     let mut by: Vec<(String, [f64; 4], bool)> = Vec::new();
     for row in &rows {
         let slot = match by.iter_mut().find(|(p, _, _)| *p == row.p) {
@@ -141,7 +140,6 @@ pub fn providers_view(
     if items.is_empty() {
         return Ok(none());
     }
-    // pack into lines: the first after the caption, the rest under it; the note ends the last line
     let room = (width.unwrap_or(1320.0) - LINE_LABEL - 8.0).max(120.0);
     let mut lines: Vec<Vec<Value>> = Vec::new();
     let mut line: Vec<Value> = Vec::new();

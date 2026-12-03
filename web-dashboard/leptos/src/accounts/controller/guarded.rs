@@ -1,16 +1,9 @@
-//! Remove, restore and the trash (`public/accounts-controller.mjs`): each one is two calls and one confirmation, as
-//! the page had it — ask (the server's one-use token), then commit (the token, plus the typed word a default Claude
-//! profile or a permanent delete asks for). A refusal the server names opens a line under the row, never a toast, and
-//! the line keeps its words when the answer arrives. The server's own guards and the typed confirmations are the
-//! same ones; nothing here can skip a confirmation because the token only comes from the ask.
-
 use super::super::refusals::Ctx;
 use super::super::routes;
 use super::{Controller, Effect, ErrAnswer, Pending, is_refusal, text};
 use serde_json::{Value, json};
 
 impl Controller {
-    /// The day word of an instant, in the display zone (`dayFmt`).
     pub(super) fn day_word(&self, iso: &str) -> Option<String> {
         let ms = (self.clock.parse)(iso)?;
         Some((self.clock.format)(
@@ -20,7 +13,6 @@ impl Controller {
         ))
     }
 
-    // ------------------------------------------------------------------ remove
     pub(super) fn ask_remove(&mut self, id: &str) -> Vec<Effect> {
         self.line(id, json!({ "kind": "asking" }));
         vec![
@@ -60,7 +52,6 @@ impl Controller {
                     );
                     fx.push(toast);
                 } else if text(&confirmation, "expectsTyped") == "email" {
-                    // a default Claude profile removes only after its account email is typed
                     self.state.lines.remove(&id);
                     let provider = self.provider_of(&id);
                     let name = self.name_of(&id);
@@ -208,7 +199,6 @@ impl Controller {
         fx
     }
 
-    // ------------------------------------------------------------------ restore
     pub(super) fn ask_restore(&mut self, trash_id: &str) -> Vec<Effect> {
         let key = format!("trash:{trash_id}");
         self.line(&key, json!({ "kind": "asking" }));
@@ -362,7 +352,6 @@ impl Controller {
         fx
     }
 
-    // ------------------------------------------------------------------ purge (a permanent delete)
     pub(super) fn ask_purge(&mut self, trash_id: &str) -> Vec<Effect> {
         let entry = self
             .state
@@ -454,7 +443,6 @@ impl Controller {
         fx
     }
 
-    /// Delete now: the typed DELETE, then the commit (`commitPurge`).
     pub(super) fn commit_purge(&mut self, provider: &str, typed: &str) -> Vec<Effect> {
         let Some(flow) = self.flow(provider).cloned() else {
             return Vec::new();
@@ -490,7 +478,6 @@ impl Controller {
         fx
     }
 
-    /// A default Claude profile: commit its removal with the typed account email (`commitRemoveEmail`).
     pub(super) fn commit_remove_email(&mut self, provider: &str, typed: &str) -> Vec<Effect> {
         let Some(flow) = self.flow(provider).cloned() else {
             return Vec::new();
@@ -538,7 +525,6 @@ impl Controller {
         match result {
             Ok((_, payload)) => {
                 if !purge {
-                    // the default Claude profile's removal: its flow closes and the account is gone
                     let who = self
                         .flow(&provider)
                         .map(|flow| text(flow, "name").to_string())

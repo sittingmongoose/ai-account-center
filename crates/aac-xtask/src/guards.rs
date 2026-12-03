@@ -203,7 +203,6 @@ pub fn crlf(root: &Path) -> Result<Vec<String>> {
             continue;
         }
         let bytes = fs::read(&p)?;
-        // Extensionless scripts are shipped, but native scanner binaries can also land here.
         if !name.contains('.') && bytes.contains(&0) {
             continue;
         }
@@ -299,7 +298,6 @@ pub fn without_code(text: &str) -> String {
 pub fn docs(root: &Path) -> Result<Vec<String>> {
     let p = policy();
     let mut failures = Vec::new();
-    // The TypeScript server tree (src/) was deleted; its retired paths must not come back.
     if root.join("src").exists() {
         failures
             .push("src/ is retired; the product is Rust, Leptos and the native bars".to_owned());

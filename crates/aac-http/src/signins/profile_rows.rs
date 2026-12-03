@@ -88,7 +88,6 @@ fn stamp(value: &Value) -> Option<&str> {
     {
         return None;
     }
-    // A wall date is checked independently of the supplied offset.
     let wall = format!("{}Z", &input[..19]);
     let instant = aac_views::js::parse_date(&wall).ok().flatten()?;
     if aac_num::ecma::to_iso_string(instant)?.get(..19)? != &input[..19] {
@@ -139,8 +138,6 @@ fn row(value: &Value, machine: &str) -> Option<Map<String, Value>> {
     }
     row.insert("state".into(), json!(state));
     row.insert("fixCommand".into(), json!(fix));
-    // Central Logins step 3: the delivered static token a profile's `settings.json` names, as its
-    // fingerprint only. Anything but the dashboard's own fingerprint shape is dropped.
     if let Some(token) = value["staticToken"]
         .as_str()
         .filter(|token| aac_files::credential::valid_fingerprint(token))

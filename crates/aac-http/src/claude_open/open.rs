@@ -151,7 +151,6 @@ fn check_path<'a>(value: Option<&'a str>, platform: &str) -> Result<&'a str, Ope
     let absolute = if platform == "mac" {
         value.starts_with('/')
     } else {
-        // path.win32.isAbsolute: a drive letter plus separator, or a UNC double separator.
         let bytes = value.as_bytes();
         (bytes.len() >= 3
             && bytes[0].is_ascii_alphabetic()
@@ -256,13 +255,11 @@ pub fn windows_open_command(
     let mut command = encode(Vec::new());
     if let Some(list) = account_list
         && list.iter().any(|id| id == profile_id)
+        && let Ok(lines) = windows_account_list_script(list)
     {
-        // An invalid list, or one past the command-line limit, is left for later.
-        if let Ok(lines) = windows_account_list_script(list) {
-            let with_list = encode(lines);
-            if with_list.len() <= MAX_WINDOWS_COMMAND {
-                command = with_list;
-            }
+        let with_list = encode(lines);
+        if with_list.len() <= MAX_WINDOWS_COMMAND {
+            command = with_list;
         }
     }
     Ok(command)
@@ -469,7 +466,6 @@ impl ClaudeOpen {
             }
         };
         let Some(sender) = sender else {
-            // Join the pending Open: its outcome is this click's outcome.
             let mut receiver = join.ok_or(OpenErrorKind::Other)?;
             loop {
                 if let Some(outcome) = *receiver.borrow_and_update() {
@@ -503,7 +499,6 @@ impl ClaudeOpen {
         platform: &str,
         observer: &dyn OpenObserver,
     ) -> Result<(), OpenErrorKind> {
-        // The optional neutral index copy runs within this same coalesced authorized Open.
         let history_sync = sync_service::synchronize_before_open(
             &self.ccs_dir,
             &target.profile,
@@ -525,8 +520,6 @@ impl ClaudeOpen {
         if platform == "mac" {
             self.open_mac(&target.launcher).await
         } else {
-            // Rebuild the launcher's account list from the current profiles in the same call,
-            // so a stale list never blocks this Open. Best effort only.
             let account_list = (|| -> Option<Vec<String>> {
                 let manifest = list_profiles(&self.ccs_dir).ok()?;
                 let pending = read_pending_profiles(&self.ccs_dir).ok()?;
@@ -597,8 +590,6 @@ impl ClaudeOpen {
         }
         let command = windows_open_command(profile_id, account_list)?;
         let (_, payload) = command.rsplit_once(' ').ok_or(OpenErrorKind::Other)?;
-        // The SSH transport wraps argv in PowerShell. Send the generated program on stdin
-        // so wrapping it cannot exceed Windows' command-line limit.
         let argv = [
             "powershell.exe",
             "-NoProfile",
@@ -643,7 +634,6 @@ impl ClaudeOpen {
             let managed = match managed {
                 Ok(managed) => managed,
                 Err(kind) => {
-                    // Only the hold of an Open running now is joined; every other refusal stands.
                     if kind == OpenErrorKind::HistoryHeld
                         && let Some(joined) = running()
                     {
@@ -656,14 +646,11 @@ impl ClaudeOpen {
                 return Ok(Some(joined));
             }
             if !managed {
-                // No managed history copy: the ordinary Open, answered when it is done.
                 let this = Arc::clone(self);
                 this.open_profile(id, platform, &NoOpenObserver).await?;
                 return Ok(None);
             }
-            // The same refusals as before, answered before any work starts.
             self.resolve_target(id, platform)?;
-            // Every managed Open is tracked, so a polling client sees its progress too.
             Ok(running().or_else(|| {
                 let this = Arc::clone(self);
                 let id = id.to_string();
@@ -680,7 +667,6 @@ impl ClaudeOpen {
             Some(joined) => Some(joined),
             None => match start_or_join().await {
                 Ok(operation) => operation,
-                // Only the hold of an Open running now is joined; a durable hold keeps 409.
                 Err(OpenErrorKind::HistoryHeld) => match running() {
                     Some(joined) => Some(joined),
                     None => return refusal(OpenErrorKind::HistoryHeld),
@@ -703,7 +689,6 @@ impl ClaudeOpen {
                 }),
             };
         }
-        // Wait for this Open's end and answer as before: 200, or the same refusal.
         let outcome = match self.operations.settled(&scope, id, platform) {
             Some(wait) => wait.await,
             None => Ok(()),

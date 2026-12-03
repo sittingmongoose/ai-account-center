@@ -193,7 +193,6 @@ impl Config {
                     .unwrap_or_else(|| options.ccs_home.clone())
                     .join(".ccs")
             });
-        // Like TS path.resolve, consult cwd only for a selected relative path, once before IO.
         let base = if selected.is_absolute() {
             PathBuf::new()
         } else {
@@ -373,8 +372,6 @@ fn read_computers(input: Value) -> Result<Vec<ComputerConfig>, Failure> {
                     row["transport"] = if let Some(alias) =
                         row.get("sshAlias").and_then(Value::as_str)
                     {
-                        // Legacy seeds retain the alias but do not invent an identity key. An explicit
-                        // endpoint key is required before transport can use this migrated definition.
                         json!({"kind": "ssh", "host": alias, "user": null, "port": null, "key": ""})
                     } else {
                         json!({"kind": "local"})

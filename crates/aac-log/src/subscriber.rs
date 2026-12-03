@@ -50,7 +50,6 @@ struct LogSubscriber {
 }
 
 impl Subscriber for LogSubscriber {
-    // TRACE has no entry level and the HTTP stack emits it per frame; it is never written.
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
         *metadata.level() <= tracing::Level::DEBUG
     }

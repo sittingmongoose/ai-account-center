@@ -12,8 +12,6 @@ fn own_no_send_receipt_clears_only_its_own_unanswered_obligation() {
             if another_send {
                 rc.begin_send(&canonical, 103.);
             }
-            // Reuse real native receipt ordering/evidence; only the settled
-            // outcome is the new no-send outcome (native-tested separately).
             let mut result: ClaimResult = serde_json::from_value(t["retry"].clone()).unwrap();
             result.outcome = "not-sent".into();
             result.provider_success = false;
@@ -65,11 +63,9 @@ fn no_old_success(rc: ResetCtx) -> String {
     said.text
 }
 fn answer_refusal(rc: ResetCtx, canonical: &str, id: u64, r: Refusal) {
-    // The same completion function is used by confirm(), not a parallel test projection.
     rc.claim_answer(canonical, id, Answer::Refused(r), 103.);
 }
 
-// Max-6 M1: the real router/native quota-drift witness, with and without a hint or earlier claim.
 #[test]
 fn real_no_send_refusal_survives_refresh_hints_navigation_and_keeps_success_only_in_history() {
     for prior in [false, true] {
@@ -121,7 +117,6 @@ fn real_no_send_refusal_survives_refresh_hints_navigation_and_keeps_success_only
 
 #[test]
 fn every_pre_send_refusal_is_current_after_refresh_with_or_without_an_earlier_attempt() {
-    // Expiry and a consumed token deliberately share the native confirmation-invalid code.
     let cases = [
         ("quota drift", "grant-changed", "grant changed"),
         ("expired token", "confirmation-invalid", "expired"),
@@ -244,7 +239,6 @@ fn a_refusal_after_a_newer_inventory_still_supersedes_the_same_old_attempts_succ
     Owner::new().with(|| {
         let (rc, canonical) = start(&t);
         let id = rc.begin_send(&canonical, 102.);
-        // Successful proof after the full local send interval arrives before the refusal callback.
         rc.take(ROUTE, inventory(&t, "recovered"), 120103.);
         no_old_success(rc);
         answer_refusal(rc, &canonical, id, refusal(&t));
@@ -420,7 +414,6 @@ fn start_on(t: &serde_json::Value, provider: &str, fetch: bool) -> (ResetCtx, St
 fn expired_token_inventory(t: &serde_json::Value, grant_kind: &str) -> Inventory {
     let mut inv = inventory(t, "withToken");
     if let Some(tokens) = inv.evidence.as_mut().and_then(|e| e.claim_tokens.as_mut()) {
-        // Client clock is past expiry; the snapshot still lists the key.
         tokens.until_ms = Some(1.0);
     }
     if grant_kind != "banked" {
@@ -433,8 +426,6 @@ fn expired_token_inventory(t: &serde_json::Value, grant_kind: &str) -> Inventory
     inv
 }
 
-/// Spec resets-token-fence: Open it again must be allowed to read while the
-/// retained lock still blocks spending. Client time must not clear tokens.
 fn assert_open_again_may_read(rc: ResetCtx) {
     assert!(!rc.dialog_open(), "dialog is closed before open()");
     assert!(
@@ -461,7 +452,6 @@ fn assert_open_again_may_read(rc: ResetCtx) {
 
 #[test]
 fn expired_claude_weekly_confirmation_may_read_for_open() {
-    // resets-Astra-4-L6
     let t = trace(false);
     Owner::new().with(|| {
         let (rc, _) = start_on(&t, "claude", false);
@@ -472,7 +462,6 @@ fn expired_claude_weekly_confirmation_may_read_for_open() {
 
 #[test]
 fn expired_claude_weekly_after_reopening_details_may_read_for_open() {
-    // resets-Sol-5-L6
     let t = trace(false);
     Owner::new().with(|| {
         let (rc, _) = start_on(&t, "claude", false);
@@ -485,7 +474,6 @@ fn expired_claude_weekly_after_reopening_details_may_read_for_open() {
 
 #[test]
 fn expired_codex_credit_confirmation_may_read_for_open() {
-    // resets-Astra-5-L6 — native state test named in the spec
     let t = trace(false);
     Owner::new().with(|| {
         let (rc, _) = start_on(&t, "codex", false);
@@ -504,7 +492,6 @@ fn expired_codex_credit_confirmation_may_read_for_open() {
 
 #[test]
 fn expired_confirmation_after_successful_inventory_may_read_for_open() {
-    // resets-Astra-6-L6 — expiry control adapted to fix9: inventory must be ok
     let t = trace(false);
     Owner::new().with(|| {
         let (rc, _) = start_on(&t, "codex", false);
@@ -518,7 +505,6 @@ fn expired_confirmation_after_successful_inventory_may_read_for_open() {
 
 #[test]
 fn expired_confirmation_after_a_hint_may_read_for_open() {
-    // resets-Sol-6-L6
     let t = trace(false);
     Owner::new().with(|| {
         let (rc, _) = start_on(&t, "codex", false);
@@ -530,7 +516,6 @@ fn expired_confirmation_after_a_hint_may_read_for_open() {
 
 #[test]
 fn expired_confirmation_after_navigation_back_may_read_for_open() {
-    // resets-Astra-7-L6
     let t = trace(false);
     Owner::new().with(|| {
         let (rc, _) = start_on(&t, "claude", false);
@@ -543,7 +528,6 @@ fn expired_confirmation_after_navigation_back_may_read_for_open() {
 
 #[test]
 fn expired_confirmation_with_fresh_page_load_suppressed_may_read_for_open() {
-    // resets-Sol-7-L6
     let t = trace(false);
     Owner::new().with(|| {
         let (rc, _) = start_on(&t, "codex", false);
@@ -565,10 +549,6 @@ fn expired_confirmation_with_fresh_page_load_suppressed_may_read_for_open() {
     });
 }
 
-/// Spec resets-owner-liveness: a claim or Check again is in flight, then the
-/// owner is cleaned up (sign-out or frame disposal) and the answer arrives
-/// afterwards. `spawn_local` tasks outlive owner cleanup, so the completion
-/// must drop the answer instead of touching a disposed signal.
 fn started_then_disposed(t: &serde_json::Value) -> (ResetCtx, String, u64) {
     Owner::new().with(|| {
         let (rc, canonical) = start(t);
@@ -583,13 +563,12 @@ fn retry_result(t: &serde_json::Value) -> ClaimResult {
 
 #[test]
 fn a_receipt_after_owner_cleanup_is_dropped_not_a_panic() {
-    // resets-Sol-3-L4
     let t = trace(false);
     let (rc, canonical, send) = Owner::new().with(|| {
         let (rc, canonical) = start(&t);
         let send = rc.begin_send(&canonical, 102.);
         (rc, canonical, send)
-    }); // owner dropped: ResetCtx signals are disposed
+    });
     let result: ClaimResult = serde_json::from_value(t["retry"].clone()).unwrap();
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         rc.claim_answer(&canonical, send, Answer::Ok(result), 104.);
@@ -603,7 +582,6 @@ fn a_receipt_after_owner_cleanup_is_dropped_not_a_panic() {
 
 #[test]
 fn a_refusal_with_evidence_after_owner_cleanup_is_dropped_not_a_panic() {
-    // resets-Astra-4-L5
     let t = trace(false);
     let (rc, canonical, send) = started_then_disposed(&t);
     let r = refusal(&t);
@@ -621,7 +599,6 @@ fn a_refusal_with_evidence_after_owner_cleanup_is_dropped_not_a_panic() {
 
 #[test]
 fn a_claim_ok_after_sign_out_is_dropped_not_a_panic() {
-    // resets-Sol-4-L4: sign-out disposes the frame owner while the claim is in flight.
     let t = trace(true);
     let (rc, canonical, send) = started_then_disposed(&t);
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -636,11 +613,9 @@ fn a_claim_ok_after_sign_out_is_dropped_not_a_panic() {
 
 #[test]
 fn a_check_again_ok_after_owner_cleanup_is_dropped_not_a_panic() {
-    // resets-Sol-5-L4: Check again completes through receive with no send id.
     let t = trace(false);
     let (rc, canonical, _send, attempt) = Owner::new().with(|| {
         let (rc, canonical) = start(&t);
-        // The server lists the pending attempt, so Check again has a key to ask about.
         rc.take(ROUTE, inventory(&t, "duringRetry"), 101.);
         let send = rc.begin_send(&canonical, 102.);
         let attempt = rc.unresolved.get_untracked().key.unwrap();
@@ -660,7 +635,6 @@ fn a_check_again_ok_after_owner_cleanup_is_dropped_not_a_panic() {
 
 #[test]
 fn a_late_receipt_and_history_after_disposed_aliases_are_dropped_not_a_panic() {
-    // resets-Astra-5-L5: the alias lookup and the history read must resolve, not panic.
     let t = trace(false);
     let (rc, canonical, send) = started_then_disposed(&t);
     let late = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -679,7 +653,6 @@ fn a_late_receipt_and_history_after_disposed_aliases_are_dropped_not_a_panic() {
 
 #[test]
 fn claim_and_check_ok_after_owner_cleanup_are_both_dropped_not_a_panic() {
-    // resets-Astra-6-L5: both completion bodies (confirm and check_again).
     let t = trace(false);
     let (rc, canonical, send) = started_then_disposed(&t);
     let claimed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -695,7 +668,6 @@ fn claim_and_check_ok_after_owner_cleanup_are_both_dropped_not_a_panic() {
 
 #[test]
 fn a_refund_and_refusal_completion_after_owner_cleanup_are_dropped_not_a_panic() {
-    // resets-Sol-6-L4: a not-sent refund and a refusal without evidence.
     let t = trace(false);
     let (rc, canonical, send) = started_then_disposed(&t);
     let mut refund = retry_result(&t);
@@ -728,7 +700,6 @@ fn a_refund_and_refusal_completion_after_owner_cleanup_are_dropped_not_a_panic()
 
 #[test]
 fn failed_and_lost_receipt_reconciliation_after_owner_cleanup_is_dropped_not_a_panic() {
-    // resets-Astra-7-L5: the Failed/Lost arms and the evidence reconciliation.
     let t = trace(false);
     let (rc, canonical, send) = started_then_disposed(&t);
     let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -759,7 +730,6 @@ fn failed_and_lost_receipt_reconciliation_after_owner_cleanup_is_dropped_not_a_p
 
 #[test]
 fn update_state_and_project_after_owner_cleanup_are_dropped_not_a_panic() {
-    // resets-Sol-7-L4: the shared state write and the view projection.
     let t = trace(false);
     let (rc, canonical, send) = started_then_disposed(&t);
     let updated = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -773,7 +743,6 @@ fn update_state_and_project_after_owner_cleanup_are_dropped_not_a_panic() {
 
 #[test]
 fn a_live_owner_still_receives_and_shows_the_receipt() {
-    // Control for every row above: with the owner alive the receipt is stored and shown.
     let t = trace(false);
     Owner::new().with(|| {
         let (rc, canonical) = start(&t);
@@ -792,29 +761,22 @@ fn a_live_owner_still_receives_and_shows_the_receipt() {
     });
 }
 
-/// Spec resets-checking-flag: the busy state belongs to the check's own identity, not the page.
-/// Retiring A's ticket must never set or clear B's, and a stale answer must not clear a newer check.
 #[test]
 fn a_check_ticket_is_scoped_to_its_identity_and_retires_only_itself() {
-    // resets-Astra-L1 .. resets-Sol-7-L2: one shared boolean kept every account busy until reload.
     let t = trace(false);
     Owner::new().with(|| {
         let (rc, canonical) = start(&t);
         let a = rc.begin_check(&canonical);
         assert_eq!(rc.check_ticket(), Some((canonical.clone(), a)));
-        // Navigation to B: A's live ticket must not make B busy.
         rc.show("codex:other", "codex", false);
         assert_eq!(rc.check_ticket(), None);
-        // A's answer lands after navigation and retires only A's ticket.
         rc.retire_check(&canonical, a);
         assert_eq!(rc.check_ticket(), None);
         assert!(rc.checking.get_untracked().is_empty());
-        // B's own check stays live when a stale A answer arrives.
         let b = rc.begin_check("codex:other");
         assert_eq!(rc.check_ticket(), Some(("codex:other".into(), b)));
         rc.retire_check(&canonical, a);
         assert_eq!(rc.check_ticket(), Some(("codex:other".into(), b)));
-        // Back on A, a newer check is not cleared by the old ticket either.
         rc.show(ROUTE, "codex", false);
         let a2 = rc.begin_check(&canonical);
         assert!(a2 > a, "check ids are monotonic");
@@ -827,8 +789,6 @@ fn a_check_ticket_is_scoped_to_its_identity_and_retires_only_itself() {
 
 #[test]
 fn a_check_ticket_retiring_after_owner_cleanup_is_dropped_not_a_panic() {
-    // The owner-liveness guarantee extends to the ticket: a late completion after sign-out
-    // or frame disposal must not touch a disposed signal.
     let t = trace(false);
     let (rc, canonical, id) = Owner::new().with(|| {
         let (rc, canonical) = start(&t);
@@ -849,22 +809,17 @@ fn a_check_ticket_retiring_after_owner_cleanup_is_dropped_not_a_panic() {
     );
 }
 
-/// Spec resets-checking-flag M1: one ticket for the page let a check on B overwrite A's ticket, so
-/// A's own Check again came back enabled while A's read was still in flight (two reads for A).
-/// The busy state must be one ticket per identity: B's check touches only B's entry.
 #[test]
 fn another_accounts_check_leaves_a_live_check_on_the_first_busy() {
     let t = trace(false);
     Owner::new().with(|| {
         let (rc, canonical) = start(&t);
         let a = rc.begin_check(&canonical);
-        // Open B and start (then settle) its own check while A's read is still held.
         rc.show("codex:other", "codex", false);
         let b = rc.begin_check("codex:other");
         assert_eq!(rc.check_ticket(), Some(("codex:other".into(), b)));
         rc.retire_check("codex:other", b);
         assert_eq!(rc.check_ticket(), None);
-        // Back on A: its own read never finished, so A must still be busy.
         rc.show(ROUTE, "codex", false);
         assert_eq!(
             rc.check_ticket(),
@@ -872,16 +827,12 @@ fn another_accounts_check_leaves_a_live_check_on_the_first_busy() {
             "A's read is still in flight, so A must stay busy"
         );
         assert!(rc.check_busy(), "A's Check again must stay disabled");
-        // And A's own retirement still ends it.
         rc.retire_check(&canonical, a);
         assert_eq!(rc.check_ticket(), None);
         assert!(!rc.check_busy());
     });
 }
 
-/// cl-owner-liveness-L (L3): checking liveness via `states` misreported dead while `states` was
-/// write-locked; checking `account` keeps `owner_alive()` accurate inside a `states` mutation and
-/// false once the owner is disposed.
 #[test]
 fn owner_alive_stays_true_while_states_is_write_locked() {
     let t = trace(false);
@@ -903,15 +854,11 @@ fn owner_alive_stays_true_while_states_is_write_locked() {
     );
 }
 
-/// cl-owner-liveness-L (L1): pin the `owner_alive` early returns on `update_state`, `receive`,
-/// and `refused` (with and without evidence). Dropping any guard turns these assertions red even
-/// though `try_with_value` prevents panics.
 #[test]
 fn owner_alive_early_returns_reject_disposed_refusals_receipts_and_state_updates() {
     let t = trace(false);
     let (rc, canonical, send) = started_then_disposed(&t);
 
-    // `update_state` must not run the closure at all once the owner is disposed.
     let mut ran = false;
     let updated = rc.update_state(&canonical, |_| {
         ran = true;
@@ -920,13 +867,11 @@ fn owner_alive_early_returns_reject_disposed_refusals_receipts_and_state_updates
     assert!(!ran, "update_state must skip change on a disposed owner");
     assert!(!updated);
 
-    // `receive` with a valid, matching-evidence receipt must return false on a disposed owner.
     assert!(
         !rc.receive(&canonical, &retry_result(&t), Some(send)),
         "receive must return false on a disposed owner"
     );
 
-    // `refused` with and without evidence must return false on a disposed owner.
     let with_evidence = refusal(&t);
     assert!(with_evidence.evidence.is_some());
     assert!(
@@ -941,9 +886,6 @@ fn owner_alive_early_returns_reject_disposed_refusals_receipts_and_state_updates
     );
 }
 
-/// cl-owner-liveness-L (L2): verify mismatched-evidence rejection on a live owner (where
-/// `owner_alive()` is true), proving the evidence guard itself rejects foreign receipts and leaves
-/// the active send lock intact.
 #[test]
 fn mismatched_evidence_receipt_is_rejected_on_a_live_owner() {
     let t = trace(false);
@@ -964,9 +906,6 @@ fn mismatched_evidence_receipt_is_rejected_on_a_live_owner() {
     });
 }
 
-/// cl-token-fence L4: a synthetic double click in one JS task (`b.click(); b.click()`) must start
-/// one read, not two. A person cannot make it: the first click moves the dialog out of the expired
-/// state and the button is gone on the next render.
 #[test]
 fn a_second_reopen_click_in_one_task_starts_no_second_read() {
     use std::cell::Cell;

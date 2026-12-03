@@ -1,6 +1,3 @@
-//! One error type for the store. `code` is a fixed word the TypeScript side matches on;
-//! `message` is for logs and never carries payload content.
-
 use std::fmt;
 
 pub struct Error {
@@ -29,8 +26,6 @@ impl fmt::Display for Error {
     }
 }
 
-/// Every library error (I/O, redb, serde) becomes `io` unless a call site maps it first.
-/// `Error` itself does not implement `std::error::Error`, so this blanket impl is coherent.
 impl<E: std::error::Error + Send + Sync + 'static> From<E> for Error {
     fn from(error: E) -> Self {
         Error::new("io", error.to_string())

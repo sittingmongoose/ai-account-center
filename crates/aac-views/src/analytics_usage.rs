@@ -1056,7 +1056,6 @@ pub fn activity_data(payload: &Value, now: i64) -> R<ActivityData> {
         }
     }
     providers.sort_by(|a, b| by_provider_order(a, b));
-    // each provider's blended per-type rate over the logged window
     let mut blend: Vec<(String, Blend)> = Vec::new();
     for p in &providers {
         let list: Vec<&Model> = models.iter().filter(|m| &m.provider == p).collect();
@@ -1192,7 +1191,6 @@ pub fn activity_data(payload: &Value, now: i64) -> R<ActivityData> {
     };
     let history = history_facts(act.get("history"));
     let available_from = parse(range.and_then(|r| r.get("availableFrom")));
-    // `activityData`: the window the logs cover, whose ends follow this request's clock.
     let first_hour = hours.first().map(|r| r.t);
     let win0 = match api_from {
         Some(from) => {

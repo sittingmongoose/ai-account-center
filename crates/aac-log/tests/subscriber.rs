@@ -17,7 +17,6 @@ fn installed_events_become_entries_once_and_trace_is_never_written() {
         Arc::new(Log::new(first.path().to_path_buf())),
         "rust-service"
     ));
-    // A second boot in the same process keeps the first subscriber.
     assert!(!aac_log::install(
         Arc::new(Log::new(second.path().to_path_buf())),
         "other"

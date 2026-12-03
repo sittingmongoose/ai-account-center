@@ -1,9 +1,3 @@
-// Static logins (Central Logins step 2) under the Logins list on Accounts & Settings. The real routes: the view answers
-// with no secret, and a write refuses a rotating sign-in (or the plain-HTTP address) without echoing what was posted.
-// The panel, on the device fixture (web-dashboard/leptos/fixtures/login-delivery-view.json, invented names only):
-// every delivered login drawn on a desktop and a phone, the form's secret is a password field that is cleared the
-// moment it is sent, the confirmation names the fingerprint, and no page text ever holds the secret.
-// LOOK: the three screenshots.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,7 +25,6 @@ const authCheck = (secure) => ({
 	connection: { peer: '192.0.2.44', trusted: false, proxied: false },
 });
 
-/** A real signed-in session, with GET /api/auth/check afterwards speaking for the fixture's connection. */
 const signedInTransport = async (t, secure) => {
 	await t.newContext({ viewport: { width: 1360, height: 900 }, deviceScaleFactor: 1, serviceWorkers: 'block' });
 	await t.app.signIn();
@@ -105,7 +98,6 @@ export const tests = {
 			const r = await fetch('/api/accounts/logins/delivery', { credentials: 'same-origin', cache: 'no-store' });
 			return { status: r.status, store: r.headers.get('cache-control'), text: await r.text() };
 		});
-		// A test server whose private-file writes are not the Rust service's says so honestly (503).
 		await t.check('GET answers the view or an honest 503', [200, 503].includes(answer.status), answer.status);
 		await t.check('no-store', /no-store/.test(answer.store || ''), answer.store);
 		await t.check('no credential-shaped text in the view', !LEAK.test(answer.text), answer.text.slice(0, 200));
@@ -147,20 +139,16 @@ export const tests = {
 		await t.page.locator('.ld').scrollIntoViewIfNeeded();
 		await t.crop('delivery-desktop', '.ld', 'Static logins at 1920: three rows (account, kind, fingerprint, end, where, actions), the expiring one in amber, Copy to the rest only where a computer lacks it; under the first token one line of its profiles per computer');
 		await noSideways(t, 'no sideways scroll at 1920');
-		// Replace on a login with an unchecked holder: that computer cannot be ticked, and says why; hosts are shown.
 		await t.page.locator(ROWS).first().locator('[data-probe="ld-replace"]').click();
 		await t.check('an unchecked holder cannot be ticked in a replace', await t.page.locator('[data-probe="ld-comp:nas1"]').isDisabled());
 		await t.check('the reason is shown', /Nas1.*check computers first/.test(await t.page.locator('.ld-comps').innerText()));
 		await t.check('enrolled computers show their host name', /Ubuntu · ubuntu-test/.test(await t.page.locator('.ld-comps').innerText()));
 		await t.crop('delivery-replace-unchecked', '.ld', 'Replace form: Nas1 cannot be ticked (not read at the last check: check computers first); Ubuntu and Mac ticked with host names; Windows refused (another computer answered)');
-		// Switching to Deliver while Replace is open draws a fresh form: Kind and Account can be chosen again.
 		await t.page.locator('[data-probe="ld-new"]').click();
 		await t.check('switching forms rebuilds the form', !(await t.page.locator('[data-probe="ld-kind"]').isDisabled()) && !(await t.page.locator('[data-probe="ld-comp:nas1"]').isDisabled()));
-		// Check computers closes an open form (nothing secret is kept), so a stale form is never sent.
 		await t.page.route((u) => new URL(u).pathname === '/api/accounts/logins/delivery/check', (r) => r.fulfill({ json: { ...FIXTURE, generatedAt: new Date().toISOString() } }));
 		await t.page.locator('[data-probe="ld-check"]').click();
 		await t.until('Check computers closes the open form', () => !document.querySelector('.ld-form'));
-		// Deliver a new token to Mac.
 		await t.page.locator('[data-probe="ld-new"]').click();
 		await t.check('the secret field is a password field', await t.page.locator('[data-probe="ld-secret"]').getAttribute('type') === 'password');
 		await t.page.locator('[data-probe="ld-account"]').selectOption('claude:sam');
@@ -196,7 +184,6 @@ export const tests = {
 		await t.check('secret entry is disabled on plain HTTP', await t.page.locator('[data-probe="ld-secret"]').isDisabled());
 		await t.page.locator('[data-probe="ld-account"]').selectOption('claude:sam');
 		await t.page.locator('[data-probe="ld-comp:ubuntu"]').check();
-		// Even if the disabled markup is bypassed, the panel must still refuse review and sending.
 		await t.page.evaluate((secret) => {
 			const el = document.querySelector('[data-probe="ld-secret"]');
 			el.value = secret;
@@ -242,7 +229,6 @@ export const tests = {
 		const text = await t.page.locator('[data-probe="ld-confirm"]').innerText();
 		await t.check('the confirmation names Ubuntu', text.includes('Ubuntu (replaces 00112233)'), text);
 		await t.check('the destination controls are locked', await t.page.locator('[data-probe="ld-comp:mac"]').isDisabled() && await t.page.locator('[data-probe="ld-comp:ubuntu"]').isDisabled());
-		// DOM click is a no-op on the fixed disabled controls, but switches the selection on the unfixed one.
 		await t.page.evaluate(() => {
 			document.querySelector('[data-probe="ld-comp:ubuntu"]')?.click();
 			document.querySelector('[data-probe="ld-comp:mac"]')?.click();

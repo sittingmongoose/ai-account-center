@@ -9,11 +9,6 @@ using System.Windows.Interop;
 
 namespace CCSBar;
 
-/// <summary>
-/// Optional global shortcut (Ctrl+Alt+A) that opens or hides the panel while the tray runs. Registered on a hidden
-/// tool window, so it works with the panel hidden. When another app already owns the combination,
-/// registration fails and Settings says so; nothing is overridden.
-/// </summary>
 public sealed class Hotkey : IDisposable
 {
     public const string Display = "Ctrl+Alt+A";
@@ -21,7 +16,6 @@ public sealed class Hotkey : IDisposable
     private const uint ModAlt = 0x1, ModControl = 0x2, ModNoRepeat = 0x4000, KeyA = 0x41;
     private HwndSource? source;
     public bool Registered { get; private set; }
-    /// <summary>The Win32 error of the last failed registration (1409: another app owns the combination).</summary>
     public int LastError { get; private set; }
     public bool InUseElsewhere => !Registered && LastError == 1409;
     public event Action? Pressed;
@@ -29,7 +23,6 @@ public sealed class Hotkey : IDisposable
     public bool Register()
     {
         if (Registered) return true;
-        // A hidden top-level tool window (never shown): it receives WM_HOTKEY while the panel is hidden.
         source ??= new HwndSource(new HwndSourceParameters("AI Account Center hotkey") { WindowStyle = unchecked((int)0x80000000), ExtendedWindowStyle = 0x80, Width = 0, Height = 0, PositionX = -32000, PositionY = -32000 });
         source.AddHook(Hook);
         Registered = RegisterHotKey(source.Handle, Id, ModControl | ModAlt | ModNoRepeat, KeyA);
@@ -58,20 +51,14 @@ public sealed class Hotkey : IDisposable
     [DllImport("user32.dll", SetLastError = true)] private static extern bool UnregisterHotKey(IntPtr hwnd, int id);
 }
 
-/// <summary>
-/// "Start with Windows" reads and toggles the installer's per-user logon task ("AI Account Center"). The task is
-/// created by Install.ps1; without it the setting explains how to install instead of inventing a second mechanism.
-/// </summary>
 public static class StartupTask
 {
     public const string Name = "AI Account Center";
 
-    /// <summary>True or false when the task exists; null when it does not or cannot be read.</summary>
     public static async Task<bool?> Enabled()
     {
         var output = await Run("/Query", "/TN", Name, "/XML");
         if (output is null) return null;
-        // Only <Settings><Enabled> is the task's state (triggers carry their own); it is omitted when true.
         var settings = output.IndexOf("<Settings>", StringComparison.Ordinal);
         var end = output.IndexOf("</Settings>", StringComparison.Ordinal);
         if (settings < 0 || end < settings) return true;

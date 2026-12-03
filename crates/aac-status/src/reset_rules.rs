@@ -1,4 +1,3 @@
-//! Pure reset behavior supplied by each supported provider.
 use crate::reset::{Grant, Result, Snapshot};
 use serde_json::{Value, json};
 
@@ -101,10 +100,8 @@ impl Rules for Claude {
                 return false;
             }
             if g.kind == "fable" {
-                // Scoped Fable and overall weekly percentages describe different allowances.
                 return readings("seven_day_overage_included").is_none_or(|(b, a)| a < b);
             }
-            // A limit absent from either read cannot supply refill evidence. Already-empty limits can stay empty.
             return g
                 .clears
                 .iter()
@@ -147,19 +144,10 @@ impl Rules for Codex {
         ))
     }
     fn verify(&self, _before: &Snapshot, g: &Grant, after: &Snapshot, provider_said_spent: bool) -> bool {
-        // A missing grant alone is not proof: Claude needs an explicit chosen-grant decrement. OpenAI, though,
-        // removes a redeemed Codex credit from its list (seen live on 2026-11-16: the claim refilled the weekly
-        // window and the credit vanished, and the account then stayed locked as unconfirmed). So for Codex, a
-        // credit OpenAI itself answered `reset` or `alreadyRedeemed` for, gone from a newer read of the same
-        // identity, was spent by this attempt.
         let Some(new) = after.grants.iter().find(|n| n.id == g.id) else {
             return provider_said_spent;
         };
         let spent = new.left.checked_add(1) == Some(g.left);
-        // OpenAI chooses which limits a credit refills, and a credit can be used at any usage, so no window
-        // movement is required: the exact credit `redeemed` is the proof. Windows that fell are reported as
-        // evidence by the receipt. A `redeeming` credit (same count, not usable) is still in progress; it counts
-        // only when OpenAI itself answered `reset` or `alreadyRedeemed` for this attempt.
         let redeeming = new.left == g.left && !new.usable;
         spent || (provider_said_spent && redeeming)
     }

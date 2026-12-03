@@ -87,7 +87,6 @@ fn regular(path: &Path, optional: bool, owned: bool) -> Checked<Option<Vec<u8>>>
 }
 
 fn entries(path: &Path, cap: usize) -> Checked<Vec<fs::DirEntry>> {
-    // An entry error or more than `cap` entries refuses the listing.
     let values: Vec<_> = aac_files::read::entries(path, cap)
         .map_err(|_| ())?
         .collect::<Result<_, _>>()
@@ -222,8 +221,6 @@ impl<'a> Bound<'a> {
                 .map(PathBuf::from)
                 .ok_or(())?,
         };
-        // The agent's one home rule (crate::files): Python reads `Path.home()`, which rewrites
-        // other spellings, so only an already-canonical home is proved here.
         if home.to_str().is_none()
             || !home.is_absolute()
             || home.components().any(|c| {
@@ -557,8 +554,6 @@ pub(crate) fn run(args: &Value) -> Result<Value, Failure> {
     })();
     if args["mode"] == "append" {
         let mut receipt=result.unwrap_or_else(|_|json!({"schemaVersion":2,"status":"refused","createdCount":0,"recoveryRequired":true,"ownedFilesRolledBack":false,"snapshotBindingVerified":false,"privateSnapshotsPreserved":false,"profileApplyEndpointImplemented":false,"vendorResumeImplemented":false,"distributedLeaseImplemented":false}));
-        // This acknowledgement is emitted only after every synchronous mutation and
-        // owned rollback has returned. There is no child metadata writer to outlive it.
         receipt["writerQuiescent"] = true.into();
         return Ok(receipt);
     }
@@ -577,8 +572,6 @@ fn mac_native() -> Checked<Value> {
     use std::process::{Command, Stdio};
     let root = Path::new("/Applications/Claude.app/Contents");
     let plist = regular(&root.join("Info.plist"), false, false)?.ok_or(())?;
-    // Convert the already checked bytes over stdin; no path or command comes from a request.
-    // Binary and XML plists use Apple's parser, just as Python uses its plist parser.
     let mut child = Command::new("/usr/bin/plutil")
         .args(["-convert", "json", "-o", "-", "-"])
         .stdin(Stdio::piped())
@@ -606,7 +599,6 @@ fn mac_native() -> Checked<Value> {
     }
     let archive = root.join("Resources/app.asar");
     directory(archive.parent().ok_or(())?)?;
-    // `before` is the descriptor's own metadata: the checked, opened inode.
     let (mut file, before) = crate::files::open_regular(&archive, 1_000_000_000).ok_or(())?;
     let mut header = [0u8; 16];
     file.read_exact(&mut header).map_err(|_| ())?;

@@ -124,7 +124,6 @@ pub fn validate_codex_profile_registry_data(parsed: &serde_json::Value) -> Resul
         if !valid_string(meta.get("created")) {
             return Err(());
         }
-        // last_used must be present: a string or null (undefined fails in TS).
         match meta.get("last_used") {
             Some(serde_json::Value::Null) | Some(serde_json::Value::String(_)) => {}
             _ => return Err(()),

@@ -1,7 +1,3 @@
-//! sb-R3 parity with the TypeScript oracle: reviews whose own runs are unscored (no catalog
-//! model or task type) count toward no blind-review measure, in view or joining from outside
-//! a filtered view. The fixture's `expected` is the TypeScript view; `envelope` is the same
-//! input as the service receives.
 use aac_status::scoreboard::{ViewIn, by_model};
 use serde_json::{Value, json};
 
@@ -11,7 +7,6 @@ fn unscored_run_reviews_move_no_measure() {
         serde_json::from_str(include_str!("../../../tests/fixtures/scoreboard-unscored-reviews.json")).unwrap();
     let envelope = serde_json::from_value(fixture["envelope"].clone()).unwrap();
     let actual = aac_status::read_scoreboard::compose(envelope).expect("unscored reviews compose");
-    // JSON numbers compare by value, just as a dashboard client compares 1 with 1.0.
     fn equal(a: &Value, b: &Value) -> bool {
         match (a, b) {
             (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
@@ -23,9 +18,6 @@ fn unscored_run_reviews_move_no_measure() {
         }
     }
     assert!(equal(&actual, &fixture["expected"]), "native/TS mismatch: {actual}");
-    // And the rule itself is visible, not just absent: item A stays failed, B and C stay
-    // passed (the joining unscored review moved B nowhere), only A is overturned. Counts are
-    // compared as numbers: the native view emits 2 where the oracle's JSON says 2.
     let rows = actual["uses"]
         .as_array()
         .unwrap()
@@ -109,8 +101,6 @@ fn building_view(rows: Vec<Value>) -> ViewIn {
 
 #[test]
 fn two_processes_on_the_same_version_keep_both_review_totals() {
-    // Four rows / 20 runs: scout-a and scout-b, each split across two files, same version.
-    // Runs already key by process id (10). Reviews must too (base keys version only → 5).
     let view = by_model(&building_view(vec![
         process_row("scout-a", 5),
         process_row("scout-a", 5),

@@ -277,7 +277,6 @@ mod tests {
         assert_eq!(memo.window(window), Some((0, 0)));
         assert_eq!(memo.account(window), None);
         assert_eq!(memo.window(account), None);
-        // An equal object elsewhere (another generation, a request's own data) is not this one.
         let copy = dashboard.clone();
         assert_eq!(
             memo.account(copy["accounts"][0].as_object().expect("a copy")),
@@ -315,7 +314,6 @@ mod tests {
             let _ = memo.text(Key::DateTime(i), || Ok(String::new()));
         }
         assert_eq!(memo.len(), CAP);
-        // Past the cap a result is still right, only not kept.
         assert_eq!(
             memo.text(Key::DateTime(-1), || Ok("x".into())),
             Ok("x".into())
@@ -331,7 +329,6 @@ mod tests {
             &first,
             &memos.get(&dashboard, &zone(0), crate::js::STYLES[0])
         ));
-        // Another zone or style is another memo; the oldest goes past SLOTS.
         assert!(!Arc::ptr_eq(
             &first,
             &memos.get(&dashboard, &zone(60), crate::js::STYLES[0])
@@ -343,8 +340,6 @@ mod tests {
         for offset in 1..=SLOTS as i64 {
             let _ = memos.get(&dashboard, &zone(offset * 30), crate::js::STYLES[0]);
         }
-        // The overfill above must leave the table full and no larger: a poisoned lock is a failure
-        // (it used to read as 0), and an emptied table is not the eviction this test claims.
         assert_eq!(
             memos
                 .0
@@ -361,8 +356,6 @@ mod tests {
 
     #[test]
     fn a_memo_holds_at_most_a_byte_budget_of_text() {
-        // Review L2: the entry cap counts entries, not their size; a memo of long source lines must stop
-        // keeping text at the byte budget, and still answer correctly past it.
         let memo = Memo::new(&json!({"accounts": []}), zone(0), crate::js::STYLES[0]);
         let long = "x".repeat(1024 * 1024);
         for i in 0..5 {
@@ -372,7 +365,6 @@ mod tests {
             );
         }
         assert!(memo.len() <= 4, "kept {} MiB of text", memo.len());
-        // Past the budget a result is still right, only not kept.
         assert_eq!(
             memo.text(Key::DateTime(-1), || Ok("x".into())),
             Ok("x".into())
@@ -381,7 +373,6 @@ mod tests {
             memo.text(Key::DateTime(-1), || Ok("y".into())),
             Ok("y".into())
         );
-        // One entry larger than the whole budget is never kept.
         let huge = "y".repeat(5 * 1024 * 1024);
         assert_eq!(memo.text(Key::DateTime(-2), || Ok(huge.clone())), Ok(huge));
         assert!(memo.len() <= 4);

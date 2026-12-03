@@ -27,16 +27,13 @@ describe('push ci workflow', () => {
     expect(workflow).not.toContain('ui/bun.lock');
     expect(workflow).not.toContain('restore-keys:');
     expect(workflow).toContain('name: ${{ matrix.check.name }}');
-    // No TypeScript production source remains, so no typecheck, lint or format step.
     expect(workflow).not.toContain('bun run typecheck');
     expect(workflow).not.toContain('bun run lint');
     expect(workflow).not.toContain('bun run format:check');
     expect(workflow).toContain("cmd: 'cargo run --locked -p aac-xtask -- check personal'");
     expect(workflow).toContain("cmd: 'cargo run --locked -p aac-xtask -- check inventory'");
-    // Every job installs straight from the lockfile: there is no dependency wrapper script.
     expect(workflow).not.toContain('scripts/ensure-deps.sh');
     expect(workflow.split('run: bun install --frozen-lockfile').length - 1).toBe(4);
-    // The whole Rust workspace is tested on every push, from the lockfile.
     expect(workflow).toContain('name: rust-tests');
     expect(workflow).toContain('run: cargo test --workspace --locked');
     expect(workflow).toContain('run: bun run build:all');
@@ -48,7 +45,6 @@ describe('push ci workflow', () => {
     expect(workflow).toContain('::warning::test:fast took ${elapsed_seconds}s');
     expect(workflow).toContain('crates/aac-xtask/src/test_run.rs');
     expect(workflow).toContain('run: bun run test:slow');
-    // The retained Qwen bridge collector and its fixture are deleted, so no job runs Python.
     expect(workflow).not.toContain('name: Test offline Qwen plan collector');
     expect(workflow).not.toContain('plan_usage_test.py');
     expect(workflow).not.toContain('CCS_E2E_SKIP_BUILD');
@@ -78,8 +74,6 @@ describe('push ci workflow', () => {
       'utf8'
     );
     const ignore = fs.readFileSync(resolvePath('../../../../.gitignore'), 'utf8');
-    // CI keeps BUN_INSTALL_CACHE_DIR inside the checkout; untracked scans (tests/spec/inventory.mjs
-    // uses `git ls-files --others --exclude-standard`) must not see the cached packages' tests.
     expect(workflow).toContain('BUN_INSTALL_CACHE_DIR: ${{ github.workspace }}/.bun/install/cache');
     expect(ignore).toMatch(/^\.bun\/$/m);
   });

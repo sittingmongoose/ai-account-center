@@ -163,7 +163,6 @@ impl WriteLease {
             })
         };
         let lease = retry_busy_lease(deadline, claim_all)?;
-        // Resume an earlier committed intent before reading or comparing the current files.
         if let Some(pending) = stored(root, TRANSACTION)? {
             let old: Documents =
                 crate::json_object::from_slice(&pending, &["primary", "companion"])
@@ -186,7 +185,6 @@ impl WriteLease {
             .can_replace_settings()
             .map_err(|_| Decline::Unsupported)?;
 
-        // Once the intent has been published, the next writer can finish materializing it.
         let mut pending = serde_json::to_vec(documents).map_err(|_| Decline::Internal)?;
         pending.push(b'\n');
         self.transaction
@@ -268,8 +266,6 @@ pub(crate) fn save_public(
         return Err(PublicError::Invalid);
     }
     let hosts = crate::account_reads::usage_hosts().ok_or(PublicError::Unavailable)?;
-    // The route refuses a generic JSONL source on a non-ubuntu computer before the shape
-    // checks, whichever member carried it.
     let named = value
         .get("usageLogSources")
         .and_then(Value::as_array)
@@ -293,8 +289,6 @@ pub(crate) fn save_public(
             return Err(PublicError::Invalid);
         }
         let lease = WriteLease::acquire(root, owners, deadline)?;
-        // Refuse unsafe leaves as the revision check did. The reader may otherwise default an
-        // unreadable preference, which would let a partial update discard the existing fields.
         stored(root, PRIMARY).map_err(|_| PublicError::Unavailable)?;
         stored(root, COMPANION).map_err(|_| PublicError::Unavailable)?;
         let mut current = crate::account_reads::preferences(root)
@@ -523,7 +517,6 @@ fn home_prefix(portable: &str) -> Option<usize> {
             return Some("/root/".len());
         }
     }
-    // Windows homes are already lowercased; the drive keeps its original letter.
     let bytes = portable.as_bytes();
     if bytes.len() > 8 && bytes[1] == b':' {
         let lower = portable.to_ascii_lowercase();
@@ -569,7 +562,6 @@ fn check_overlap(sources: &[Value], hosts: &[(String, String)]) -> Result<(), Pu
             .ok_or(PublicError::Invalid)?;
         let windows = os == "windows";
         let mut root = path.to_owned();
-        // The TS route resolved an existing Ubuntu root before the lexical overlap test.
         #[cfg(not(windows))]
         if host == "ubuntu"
             && let Ok(real) = std::fs::canonicalize(&root)
@@ -601,8 +593,6 @@ fn check_overlap(sources: &[Value], hosts: &[(String, String)]) -> Result<(), Pu
         let home = home_prefix(&portable);
         let relative = home.map(|end| portable[end..].to_owned());
         let read_roots = if current.tool == "jsonl" {
-            // Every usage-log tool with its own built-in roots; the generic JSONL format has
-            // none (its roots are the extra source's own).
             aac_providers::builtin_root_tools()
                 .flat_map(|tool| builtin_roots(tool, relative.as_deref()))
                 .collect::<Vec<_>>()

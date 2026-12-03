@@ -1,15 +1,3 @@
-//! G16c: the `composePinned` input the TypeScript collector built.
-//!
-//! `PinnedThreadsCollector.compose` assembled one object from the reports reader's rows,
-//! the answer history and the status documents, then the native composer decided every word.
-//! The reports' additive v2 members (`title`, `now`, `next`, `stages`, `deliverables`,
-//! `readmeQuestions`, `progress`) are validated and projected here (`report-v2.ts`), the
-//! owner waits resolved against closed cards (`activeBlocker`), every `Date.parse` done once,
-//! and the pin rows come from the merged pins.
-//!
-//! A document the projection refuses declines the whole composition (`None`), as the
-//! TypeScript `reportV2` throwing kept the previous panel.
-
 use super::answered::{ResolvedWaits, active_blocker};
 use crate::answers_engine::card_version;
 use crate::pinned::{
@@ -23,8 +11,6 @@ use aac_num::ecma;
 use serde_json::{Map, Value as Json};
 use std::collections::{BTreeMap, HashSet};
 
-/// The packaged catalog's `models.json` rows (`packagedModelRows`): the shipped file, never
-/// the share's copy, so a label is a function of the release.
 fn packaged_models() -> &'static Vec<(String, String)> {
     use std::sync::LazyLock;
     static MODELS: LazyLock<Vec<(String, String)>> = LazyLock::new(|| {
@@ -51,7 +37,6 @@ fn packaged_models() -> &'static Vec<(String, String)> {
     &MODELS
 }
 
-/// `modelLabelFor`: an exact catalog model, else the reporter's short form, else null.
 #[must_use]
 pub fn model_label_for(model: Option<&str>) -> Option<String> {
     let model = model?;
@@ -65,7 +50,6 @@ pub fn model_label_for(model: Option<&str>) -> Option<String> {
         .map(|(_, label)| label.clone())
 }
 
-/// The pinned input, as the collector built it. A row the projection refuses is `None`.
 pub struct Input {
     pub input: ComposeInput,
 }
@@ -114,8 +98,6 @@ fn array(value: Option<&Json>) -> &[Json] {
     value.and_then(Json::as_array).map(Vec::as_slice).unwrap_or_default()
 }
 
-/// `reportV2(doc)`: the additive report data the pinned updates may draw, validated field by
-/// field. `None` is the reference's `fail`.
 fn report_v2(doc: &Json) -> Option<Json> {
     let mut out = Map::new();
     for (key, cap) in [("title", 60), ("now", 140), ("next", 100)] {
@@ -333,11 +315,6 @@ fn pin(merged: &MergedPin) -> PinIn {
     }
 }
 
-/// `PinnedThreadsCollector.compose`'s input for these readings.
-///
-/// # Errors
-/// `None` when a report document fails the v2 projection, a required member is missing, or a
-/// thread's `writtenAt` is not text: the reference's composer throw.
 pub fn compose_input(
     reports: &AgentReportsState,
     docs: &StatusDocsState,
@@ -354,8 +331,6 @@ pub fn compose_input(
         let model = agent.get("model").and_then(Json::as_str);
         let mut additions = map(report_v2(doc)?)?;
         additions.extend(crate::share::report::report_v3(doc.as_object()?).ok()?);
-        // `progress` is a typed thread member; the reference's spread sets it once and the
-        // deserializer reads it there, so the composer's extra members never hold it.
         additions.remove("progress");
         threads.push(ThreadIn {
             additions,
@@ -557,7 +532,6 @@ mod tests {
 
     #[test]
     fn model_labels_come_from_the_packaged_catalog() {
-        // The packaged file ships at least one model; its short form finds the label too.
         let (model, label) = packaged_models().first().expect("packaged models");
         assert_eq!(model_label_for(Some(model)).as_deref(), Some(label.as_str()));
         let short = model.rsplit('/').next().unwrap();
@@ -577,7 +551,6 @@ mod tests {
         assert_eq!(value["title"], json!("Build"));
         assert_eq!(value["progress"]["done"], json!(2));
         assert!(value.get("unknown").is_none());
-        // An empty title, a control character and a bad progress are refused.
         assert!(report_v2(&json!({"title": ""})).is_none());
         assert!(report_v2(&json!({"title": "a\u{0}b"})).is_none());
         assert!(report_v2(&json!({"progress": {"done": 1}})).is_none());

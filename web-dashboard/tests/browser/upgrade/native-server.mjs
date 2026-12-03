@@ -1,12 +1,3 @@
-// Native Rust upgrade harness for web-dashboard/tests/browser/upgrade.
-// Serves the built Leptos app through the real native Rust dashboard server (dist/native/ai-account-center and
-// dist/native/aac-http, both compiled from crates/aac-http and serving static assets via public_auth/static_ui.rs).
-// Uses an isolated temporary CCS_HOME (never the user's real home or real account data) with real loopback auth
-// setup/login, real APIs and real /ws. A thin Node http router (standard library only, no Express and no TS static
-// helpers) multiplexes builds on one origin so a browser context can hold one service-worker scope and session cookie
-// while the server switches from an older build to a newer build, injects a single failing asset path, delays classic
-// routes, or replays the frozen previous-release service worker (fixtures/previous).
-//   node native-server.mjs <port> <repoRoot> <runTempDir>
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -28,7 +19,6 @@ const uiDir = process.env.AAC_UPGRADE_UI_DIR
   ? path.resolve(process.env.AAC_UPGRADE_UI_DIR)
   : path.join(repo, 'dist', 'ui');
 const OLD = path.join(__dirname, 'fixtures', 'previous');
-/** The previous release's shell stamp, as its installed worker carries it (any 12 hex digits other than ours). */
 const OLD_STAMP = 'f52e1a7c6000';
 
 for (const [label, target] of [
@@ -48,11 +38,6 @@ function readManifest(dir) {
   return JSON.parse(fs.readFileSync(path.join(dir, 'ui-build-manifest.json'), 'utf8'));
 }
 
-/**
- * Derives an older packaged UI from `sourceUiDir` inside the run's temporary folder (never mutating repo/dist):
- * its runtime folder and shell build id are flipped to distinct 12-hex ids, and precompressed variants are omitted
- * so Rust StaticUi serves the rewritten files directly.
- */
 function buildOlderUi(sourceUiDir, destDir) {
   const manifest = readManifest(sourceUiDir);
   const pkg = manifest.buildId;
@@ -178,7 +163,6 @@ function stopChildren() {
       try {
         child.kill('SIGTERM');
       } catch {
-        // already stopped
       }
     }
   }
@@ -214,7 +198,6 @@ const reports = path.join(home, 'agent-reports');
 fs.mkdirSync(path.join(home, '.ccs'), { recursive: true });
 fs.mkdirSync(path.join(reports, 'pm-mail-registry'), { recursive: true });
 
-// Seed synthetic Status and Scoreboard fixtures into the temporary home so no real share is read.
 {
   const { writeStatusFixture } = await import(pathToFileURL(path.join(repo, 'scripts', 'status-fixture.mjs')).href);
   writeStatusFixture(reports, { ccsDir: path.join(home, '.ccs'), withKinds: true });
@@ -243,13 +226,10 @@ const builds = {
   current: buildSummary(uiDir, currentManifest),
   older: buildSummary(olderUiDir, olderManifest),
 };
-// Keep 'second' as an alias for 'older' so callers using either name stay compatible.
 builds.second = builds.older;
 
 const backends = {};
 
-// Primary native Rust dashboard server (ai-account-center, built from crates/aac-http): owns the temporary CCS_HOME,
-// real loopback auth setup/login, real APIs, /ws, and serves the current built UI via Rust StaticUi.
 const mainPort = await freePort();
 const mainChild = spawnTracked(
   'current (ai-account-center)',
@@ -259,7 +239,6 @@ const mainChild = spawnTracked(
 );
 backends.current = mainPort;
 
-// Secondary native Rust static server (aac-http --public) serving the older UI build via the exact same Rust StaticUi.
 async function startStaticBackend(key, targetUiDir) {
   const staticPort = await freePort();
   const staticHome = path.join(runTempDir, `static-${key}`);
@@ -354,7 +333,6 @@ const server = http.createServer(async (req, res) => {
     pathname = '/';
   }
 
-  // Plain text: an HTML page here would be mirrored to the start page by the old worker.
   if (req.method === 'GET' && pathname === '/__upgrade/ready') {
     res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
     res.end('fixture only');
@@ -388,14 +366,12 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // One address that fails on demand (a new worker's install must then fail and leave the installed copy in charge).
   if (state.failPath && pathname === state.failPath) {
     res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
     res.end('Fixture failure.');
     return;
   }
 
-  // The frozen previous release's worker while the test replays it.
   if (state.oldWorker && req.method === 'GET' && pathname === '/sw.js') {
     const source = fs.readFileSync(path.join(OLD, 'sw.js'), 'utf8').replace('__AAC_BUILD_ID__', OLD_STAMP);
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' });
@@ -409,13 +385,11 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // Real auth, real APIs and /ws always go to the primary native Rust dashboard server.
   if (isApiPath(pathname)) {
     forwardHttp(req, res, mainPort);
     return;
   }
 
-  // A slow start: classic page routes (not /app/<tab>, not files) answer late, as a busy server does after an update.
   const classicRoute = !pathname.startsWith('/app') && !path.posix.basename(pathname).includes('.');
   const forwardUi = () => {
     const targetPort = backends[state.uiVersion];
@@ -438,7 +412,6 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-// Forward WebSocket upgrades (/ws) straight to the primary native Rust dashboard server.
 server.on('upgrade', (req, socket, head) => {
   const upstream = net.connect(mainPort, '127.0.0.1', () => {
     let lines = `${req.method} ${req.url} HTTP/1.1\r\n`;
@@ -470,7 +443,6 @@ function shutdown() {
         try {
           child.kill('SIGKILL');
         } catch {
-          // already gone
         }
       }
     }

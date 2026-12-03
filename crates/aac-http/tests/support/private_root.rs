@@ -25,7 +25,6 @@ pub fn private_root(prefix: &str) -> std::io::Result<tempfile::TempDir> {
             return Ok(dir);
         }
     }
-    // No short base exists: the caller still gets a root, and the socket path reports why it failed.
     private_root_in(&std::env::temp_dir(), prefix)
 }
 
@@ -39,8 +38,6 @@ fn private_root_in(base: &Path, prefix: &str) -> std::io::Result<tempfile::TempD
         .prefix(prefix)
         .permissions(std::fs::Permissions::from_mode(OWNER_ONLY))
         .tempdir_in(base)?;
-    // Created 0700. A umask that strips an owner bit is the only way `mkdir` can narrow that; the repair widens
-    // back up to 0700 and nothing ever widens a root past it, so there is no window at the ambient mode.
     if std::fs::metadata(dir.path())?.permissions().mode() & OWNER_ONLY != OWNER_ONLY {
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(OWNER_ONLY))?;
     }
@@ -57,7 +54,6 @@ const OWNER_ONLY: u32 = 0o700;
 /// caller's folder therefore enumerates — and deletes — the developer's own homes, and
 /// `AAC_RUST_RUN_DIR` takes priority over `XDG_RUNTIME_DIR` when the socket path is long, so both
 /// are pointed at this folder.
-// Not every test binary that includes this module spawns a child that reads a runtime folder.
 #[allow(dead_code)]
 pub fn runtime_dir(root: &Path) -> std::io::Result<PathBuf> {
     use std::os::unix::fs::PermissionsExt;

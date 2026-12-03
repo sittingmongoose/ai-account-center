@@ -389,7 +389,6 @@ mod tests {
             "etag-two",
             at,
         );
-        // Another generation, the same clock: not this view.
         assert!(cache.lookup(&ids(3), "12:00 PM", "Nov 14", 1_000).is_none());
         let other = cache
             .lookup(&ids(2), "12:00 PM", "Nov 14", 1_000)
@@ -398,7 +397,6 @@ mod tests {
         let other_raw = other.body.render_raw(iso).expect("two raw");
         assert!(other_raw.windows(3).any(|w| w == b"two"));
         assert_ne!(other.etag, "etag-one");
-        // The same generations, across the threshold: not the kept bytes.
         assert!(cache.lookup(&ids(1), "12:00 PM", "Nov 14", 500).is_none());
         let hit = cache
             .lookup(&ids(1), "12:00 PM", "Nov 14", 1_000)
@@ -408,7 +406,6 @@ mod tests {
             hit.body.render_raw(iso).expect("one raw").as_slice(),
             first.as_slice()
         );
-        // A different page clock is a different entry.
         assert!(cache.lookup(&ids(1), "12:01 PM", "Nov 14", 1_000).is_none());
     }
 

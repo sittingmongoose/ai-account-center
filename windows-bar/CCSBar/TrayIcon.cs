@@ -7,11 +7,6 @@ using Forms = System.Windows.Forms;
 
 namespace CCSBar;
 
-/// <summary>
-/// The notification-area icon (Apex Soft, light or dark taskbar art chosen by SystemUsesLightTheme), its tooltip
-/// (usage %), and the restyled right-click menu: a ContextMenuStrip with a Daylight Atlas renderer, Lucide images and
-/// Windows 11 rounded corners from DWM.
-/// </summary>
 public sealed class TrayIcon : IDisposable
 {
     private readonly Forms.NotifyIcon notify;
@@ -39,18 +34,14 @@ public sealed class TrayIcon : IDisposable
         return new Icon(stream, new Size(size, size));
     }
 
-    /// <summary>The plated Apex Soft app icon (scripts/build-app-icon.py): the exe, window and shortcut icon, legible on
-    /// any background. The bare glyphs below are notification-area art only.</summary>
     public static Stream AppIconStream() => typeof(TrayIcon).Assembly.GetManifestResourceStream("CCSBar.Icons.AppIcon.ico") ?? throw new InvalidOperationException("App icon resource missing.");
 
-    /// <summary>Apex Soft taskbar art: TrayLight.ico (dark ink) for a light taskbar, TrayDark.ico for a dark one.</summary>
     public static Stream IconStream(bool lightTaskbar)
     {
         var name = "CCSBar.Icons." + (lightTaskbar ? "TrayLight.ico" : "TrayDark.ico");
         return typeof(TrayIcon).Assembly.GetManifestResourceStream(name) ?? throw new InvalidOperationException("Tray icon resource missing.");
     }
 
-    /// <summary>Picks taskbar art by the system (taskbar) mode and re-themes the menu for the app mode.</summary>
     public void ApplyTheme()
     {
         lightTaskbar = SystemTheme.SystemUsesLightTheme();
@@ -66,13 +57,12 @@ public sealed class TrayIcon : IDisposable
     public void SetTooltip(string text)
     {
         var next = text.Length <= 127 ? text : text[..127];
-        if (notify.Text == next) return; // an unchanged tooltip never reaches the notification area (N6)
+        if (notify.Text == next) return;
         notify.Text = next;
     }
 
     private void BuildMenu() => Populate(menu, OpenRequested, DashboardRequested, RefreshRequested, SettingsRequested, QuitRequested);
 
-    /// <summary>A styled, empty tray menu (also used by the render checks).</summary>
     internal static Forms.ContextMenuStrip CreateStyledMenu() => new()
     {
         ShowImageMargin = true, Padding = new Forms.Padding(4), DropShadowEnabled = false, AutoSize = true,
@@ -85,7 +75,6 @@ public sealed class TrayIcon : IDisposable
         EnsureFonts();
         menu.Renderer = new AtlasMenuRenderer(); menu.BackColor = ToDrawing("Card");
         var ink3 = ToMedia("Ink3");
-        // The header is a disabled item, so the logo sits in the icon column like the menu icons.
         var head = new Forms.ToolStripMenuItem("AI Account Center", Icons.MenuBitmap("logo", 16, ToMedia("Ink"))) { Font = menuHead, Enabled = false, Padding = new Forms.Padding(2, 5, 2, 3) };
         menu.Items.Add(head);
         void Item(string text, string iconName, Action? action, bool bold = false)
@@ -116,7 +105,7 @@ public sealed class TrayIcon : IDisposable
 
     private static void RoundCorners(IntPtr handle)
     {
-        try { int preference = 2; DwmSetWindowAttribute(handle, 33, ref preference, sizeof(int)); } catch { /* Windows 10: square corners */ }
+        try { int preference = 2; DwmSetWindowAttribute(handle, 33, ref preference, sizeof(int)); } catch {  }
     }
 
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
@@ -161,7 +150,6 @@ public sealed class TrayIcon : IDisposable
             e.Graphics.DrawLine(pen, 6, y, e.Item.Width - 6, y);
         }
 
-        // Text and image share one vertical centre: both are placed against the full item height.
         protected override void OnRenderItemText(Forms.ToolStripItemTextRenderEventArgs e)
         {
             var bounds = new Rectangle(e.TextRectangle.X, 0, e.Item.Width - e.TextRectangle.X, e.Item.Height);
@@ -199,7 +187,6 @@ public sealed class TrayIcon : IDisposable
     }
 }
 
-/// <summary>Instrument Sans for GDI (WinForms menu): the embedded TTFs registered as private memory fonts.</summary>
 public static class PrivateFonts
 {
     private static System.Drawing.Text.PrivateFontCollection? collection;
@@ -221,7 +208,6 @@ public static class PrivateFonts
                         var pointer = Marshal.AllocCoTaskMem(bytes.Length);
                         Marshal.Copy(bytes, 0, pointer, bytes.Length);
                         collection.AddMemoryFont(pointer, bytes.Length);
-                        // GDI text (TextRenderer) needs the face registered with GDI as well.
                         uint installed = 0; AddFontMemResourceEx(pointer, (uint)bytes.Length, IntPtr.Zero, ref installed);
                     }
                 }

@@ -1,6 +1,3 @@
-//! Guarded reset claims. Inputs are PRIVATE collector snapshots, never browser bodies.
-//! The executor seam must prove identity on the credential host before returning a snapshot.
-//! No timer, switch handler or inventory read can dispatch a write.
 use crate::reset_rules::rules;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -116,26 +113,20 @@ fn public(s: &Snapshot, g: &Grant, key: &str, now: i64) -> Value {
     let kind = rules(&s.identity.provider).and_then(|r| r.kind(g));
     let (label, text) = kind.unwrap_or(("Other reset", "AAC does not know what this refills yet."));
     let known = kind.is_some();
-    // An unmapped kind keeps the provider's own (sanitised) words so it can be shown as the provider names it.
     let words = if known { None } else { g.words.as_deref() };
     json!({"grantKey":key,"kind":if known{g.kind.as_str()}else{"unknown"},"label":label,"refillsText":text,"providerWords":words,"resetsLeft":g.left,"expiresAtMs":g.expires_at_ms,"claimable":blocked(s,g,now).is_none(),"claimBlockedReason":blocked(s,g,now)})
 }
-/// Fable also returns usage to the overall weekly allowance even when it's absent from `clears`.
 fn verification_keys(g: &Grant) -> impl Iterator<Item = &str> {
     let weekly_giveback = (g.kind == "fable" && !g.clears.iter().any(|k| k == "seven_day")).then_some("seven_day");
     g.clears.iter().map(String::as_str).chain(weekly_giveback)
 }
 
-/// How much of each limit the grant targets is used in this read: the same read its confirmation is bound to.
 fn usage(s: &Snapshot, g: &Grant) -> Vec<Value> {
     verification_keys(g)
         .filter_map(|k| s.windows.get(k).map(|v| json!({"id":k,"usedPercent":v})))
         .collect()
 }
 fn fingerprint(s: &Snapshot, g: &Grant) -> Result<String> {
-    // Binds what decides spend safety: the identity, the exact grant (id, kind, the window keys it refills, count,
-    // expiry, availability), the executor and the saved-source binding. The fresh eligibility check handles
-    // usage requirements separately, so ordinary usage changes do not invalidate an eligible confirmation.
     Ok(hash(&encode(&(
         s.identity.clone(),
         g.clone(),
@@ -151,18 +142,12 @@ enum CapturePolicy<'a> {
     Fallback { expected: Option<(&'a str, &'a str)> },
 }
 
-/// Entropy comes only from the trusted Node crypto adapter, never request parameters.
-/// Each call must supply fresh 32-byte CSPRNG hex. It is not written to audit history.
 pub struct Store {
     db: Connection,
-    // The claims file this store opened; per-account capture leases live beside it.
     path: PathBuf,
-    // Direct Store tests inject their explicit clock; production refreshes after every lock.
     clock: fn(i64) -> Result<i64>,
 }
 impl Store {
-    /// Trusted execution clocks are sampled after acquiring each transaction. Direct
-    /// Store callers can inject deterministic clocks; the public ABI always uses wall time.
     pub fn open_with_clock(path: &Path, clock: fn(i64) -> Result<i64>) -> Result<Self> {
         let mut store = Self::open(path)?;
         store.clock = clock;
@@ -184,7 +169,6 @@ impl Store {
                 }
             }
         }
-        // Caller creates a dedicated owner-only directory under getCcsDir(), not a share.
         let mut db = sql(Connection::open(path))?;
         #[cfg(unix)]
         {
@@ -205,8 +189,6 @@ impl Store {
             CREATE TABLE IF NOT EXISTS budgets(account TEXT NOT NULL, at_ms INTEGER NOT NULL);
             CREATE TRIGGER IF NOT EXISTS history_no_delete BEFORE DELETE ON history BEGIN SELECT RAISE(ABORT,'permanent audit'); END;
             CREATE TRIGGER IF NOT EXISTS history_no_update BEFORE UPDATE ON history BEGIN SELECT RAISE(ABORT,'permanent audit'); END;"))?;
-        // Serialize the additive migration with all other connections. The clock is private
-        // protocol metadata; audit rows and attempt identities remain immutable.
         let tx = sql(db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate))?;
         let has_binding_revision = {
             let mut stmt = sql(tx.prepare("PRAGMA table_info(aliases)"))?;
@@ -231,10 +213,6 @@ impl Store {
             CREATE TABLE IF NOT EXISTS route_read_fences(account TEXT PRIMARY KEY, ticket INTEGER NOT NULL CHECK(ticket>0));
             CREATE TABLE IF NOT EXISTS route_capture_bindings(account TEXT PRIMARY KEY, lock_key TEXT NOT NULL, since_ticket INTEGER NOT NULL, account_changed INTEGER NOT NULL);
             DROP TABLE IF EXISTS route_sources;"))?;
-        // Old timestamp fences are deliberately retired. Ticketless in-flight reads
-        // cannot pass inventory; existing immutable targets/attempts remain readable.
-        // Recover tokens issued before this additive migration from their immutable target,
-        // never from a saved profile's current alias binding.
         let missing = {
             let mut stmt = sql(tx.prepare("SELECT c.token,c.expires,t.snapshot FROM confirmations c JOIN targets t ON t.key=c.target WHERE NOT EXISTS(SELECT 1 FROM claim_tokens k WHERE k.token=c.token)"))?;
             let rows = sql(stmt.query_map([], |r| {
@@ -300,8 +278,6 @@ impl Store {
         Ok(revision)
     }
 
-    /// Execution and recovery use the same server clock and expiry boundary. Expiration is
-    /// ordered evidence too: a stale read cannot restore or erase a newer token obligation.
     fn expire_tokens(db: &Connection, now: i64) -> Result<()> {
         let accounts = {
             let mut stmt = sql(db.prepare("SELECT DISTINCT lock_key FROM claim_tokens WHERE expires<=?"))?;
@@ -320,8 +296,6 @@ impl Store {
         Ok(())
     }
 
-    /// A complete account snapshot, read inside the same transaction as the enclosing response.
-    /// Counters are decimal strings so JavaScript never rounds a revision or attempt order.
     fn evidence(db: &Connection, canonical: &str) -> Result<Value> {
         let revision: i64 = sql(db.query_row("SELECT COALESCE((SELECT revision FROM reset_revisions WHERE lock_key=?),(SELECT value FROM reset_clock WHERE singleton=1))", [canonical], |r| r.get(0)))?;
         let latest: Option<(String, String)> = sql(db
@@ -361,22 +335,10 @@ impl Store {
         Ok(value)
     }
 
-    /// Capture the saved login first, outside any transaction, then allocate its
-    /// read order and bind the identity in one immediate transaction that opens
-    /// only after the callback returns. The callback must do only bounded
-    /// credential capture, never provider I/O, and must not open its own store.
-    /// One capture per route account runs at a time across the step and its
-    /// binding record (the per-account capture lease); a concurrent capture for
-    /// the same account is refused as `already-running` instead of racing the
-    /// binding, while other accounts and the store's other writers proceed.
-    /// Process exit or unwinding still rolls an open transaction back, and the
-    /// kernel releases the lease with the process.
     pub fn capture_read<T>(&mut self, account: &str, capture: impl FnOnce() -> Result<T>) -> Result<(T, ReadTicket)> {
         self.capture_inner(account, CapturePolicy::Primary, || Ok((capture()?, None)))
     }
 
-    /// Saved-login identity is authoritative before quotas are available. A failed
-    /// provider RPC must recover this account's obligations, never the previous login's.
     pub fn capture_identity_read<T>(
         &mut self,
         account: &str,
@@ -388,10 +350,6 @@ impl Store {
         })
     }
 
-    /// Fallback-host capture: once a route already has a captured identity (either earlier in
-    /// the same read via `expected` or already bound on the route), the fallback host must
-    /// match that exact account and organization or fail closed as `stale-inventory` without
-    /// issuing a ticket or replacing the route binding.
     pub fn capture_fallback_identity_read<T>(
         &mut self,
         account: &str,
@@ -404,16 +362,9 @@ impl Store {
         })
     }
 
-    /// The per-account capture lease: one empty private lock file per route account beside
-    /// the claims file, named by the account's hash so no account text reaches the folder.
-    /// Held from before the capture step until its ticket/binding transaction commits, so
-    /// no two captures for one account can interleave their step and record.
     fn capture_lease(db_path: &Path, account: &str) -> Result<std::fs::File> {
         let dir = db_path.parent().ok_or("storage-unavailable")?;
         let lock = dir.join(format!("reset-capture-{}.lock", hash(account)));
-        // A few short retries absorb a lock released microseconds ago (a prior capture on
-        // another connection) without weakening the refusal: a real concurrent capture
-        // holds the lease for its whole bounded helper run.
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
         loop {
             match aac_files::try_lock_file(&lock) {
@@ -436,11 +387,6 @@ impl Store {
         capture: impl FnOnce() -> Result<(T, Option<Identity>)>,
     ) -> Result<(T, ReadTicket)> {
         let _lease = Self::capture_lease(&self.path, account)?;
-        // The bounded credential capture runs before the exclusive section, so a
-        // stalled helper cannot delay the store's unrelated writers. The binding's
-        // forward-only revision snapshot taken here is what bind_capture compares inside
-        // the transaction: if any newer capture moved the binding while this one ran, this
-        // older capture is refused instead of rolling the newer binding back.
         let since_before = Self::capture_since_from(&self.db, account)?;
         let (captured, identity) = capture()?;
         let tx = sql(self
@@ -466,8 +412,6 @@ impl Store {
         Ok((captured, ticket))
     }
 
-    /// Bind a Z.ai read after the provider supplies the identity, only if no newer read
-    /// has started on the route. Its credential capture and ticket precede provider I/O.
     pub fn bind_zai_read(&mut self, account: &str, ticket: &ReadTicket, identity: &Identity) -> Result<()> {
         let tx = sql(self
             .db
@@ -489,8 +433,6 @@ impl Store {
         sql(tx.commit())
     }
 
-    /// Mark the one Z.ai dispatch immediately before its POST. Only an existing pending
-    /// attempt with an identical ledger-authored write can be marked, and only once.
     pub fn mark_zai_send(&mut self, write: &Value, now: i64) -> Result<()> {
         let attempt = write["attemptKey"].as_str().filter(|key| opaque(key)).ok_or("shape")?;
         let account = write["routeAccount"].as_str().ok_or("shape")?;
@@ -556,10 +498,6 @@ impl Store {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional())?;
-        // The capture ran outside the transaction. The binding's forward-only read-ticket
-        // revision detects any newer capture, even one that returned the route to its original
-        // canonical (X -> Y -> X): comparing canonical values alone cannot see that change, so
-        // this older capture must not replace the newer binding with its own read.
         let since_now = captured.as_ref().map(|(_, since, _)| *since);
         if previous.as_ref() != Some(&canonical) && since_before != since_now {
             return Err("identity-changed");
@@ -618,7 +556,6 @@ impl Store {
         {
             return Err("stale-inventory");
         }
-        // Refusal precedes every revision, alias and target mutation, including expiry pruning.
         Self::expire_tokens(&tx, now)?;
         sql(tx.execute(
             "INSERT INTO route_read_fences VALUES(?,?) ON CONFLICT(account) DO UPDATE SET ticket=excluded.ticket",
@@ -633,7 +570,6 @@ impl Store {
             "UPDATE route_capture_bindings SET account_changed=0 WHERE account=?",
             [account],
         ))?;
-        // Keep old targets so an open confirmation cannot silently select another grant.
         let mut rows = vec![];
         for (i, g) in s.grants.iter().enumerate() {
             let key = hash(&format!("{entropy}:{i}"));
@@ -682,7 +618,6 @@ impl Store {
         if key.is_some() {
             return Ok(key);
         }
-        // Pre-alias-schema attempts and inventory targets remain discoverable after upgrade.
         let snapshot: Option<String> = sql(db
             .query_row(
                 "SELECT before_json FROM attempts WHERE account=? ORDER BY rowid DESC LIMIT 1",
@@ -744,8 +679,6 @@ impl Store {
             Err("browser-session-required")
         }
     }
-    /// Refuse known holds/limits before the adapter performs any provider read.
-    /// The main prepare/begin transaction still rechecks them after the fresh read.
     pub fn gate(&self, account: &str, key: &str, now: i64, prepare: bool) -> Result<()> {
         let now = (self.clock)(now)?;
         let (snapshot, _) = self.target(account, key)?;
@@ -825,9 +758,6 @@ impl Store {
             &fresh.identity.account,
             &fresh.identity.organization,
         ))?);
-        // Cooldown wins over budgets, pending and outstanding tokens, matching
-        // gate(prepare=true): a held account is refused as "cooldown" before any
-        // confirmation is issued.
         let hold: Option<i64> = sql(tx
             .query_row("SELECT until_ms FROM holds WHERE account=?", [&lock_key], |r| r.get(0))
             .optional())?;
@@ -884,8 +814,6 @@ impl Store {
         sql(tx.commit())?;
         Ok(response)
     }
-    /// Atomically consumes confirmation and durably reserves the account BEFORE any I/O.
-    /// A crashed/ambiguous attempt stays pending forever until a read proves its result.
     #[expect(clippy::too_many_arguments, reason = "Preserve the existing explicit claim boundary")]
     pub fn begin(
         &mut self,
@@ -923,8 +851,6 @@ impl Store {
         if let Some(canonical) = canonical {
             Self::advance(&tx, &canonical)?;
         }
-        // Invalid confirmations are still consumed. Roll back only a failed reservation,
-        // then commit its burn; successful consumption and pending reservation commit together.
         sql(tx.execute_batch("SAVEPOINT reservation"))?;
         let reserved = (|| -> Result<Write> {
             let (who, acct, target, fp, expiry) = c.ok_or("confirmation-invalid")?;
@@ -993,13 +919,10 @@ impl Store {
             .and_then(|v| serde_json::from_str(&v).ok())
             .unwrap_or(Value::Null);
         let grant: Grant = serde_json::from_str(&g).map_err(|_| "shape")?;
-        // The target windows' usage in the read the claim was reserved on, just before the send. It is history,
-        // never current usage; usage may have moved since the confirmation was shown.
         let before: Value = serde_json::from_str(&before).unwrap_or(Value::Null);
         let sent_usage: Vec<Value> = verification_keys(&grant)
             .filter_map(|k| before["windows"][k].as_f64().map(|v| json!({"id":k,"usedPercent":v})))
             .collect();
-        // A Codex claim is confirmed by the credit alone, so its receipt names only the limits that fell.
         let fell_only = details["provider"] == "codex";
         let mut unobserved = Vec::new();
         let windows: Vec<Value> = if stored == "claimed" {
@@ -1049,7 +972,6 @@ impl Store {
         ))?;
         Self::with_evidence(tx, &canonical, Self::attempt_result(tx, account, attempt)?)
     }
-    /// Called after provider send; errors and unknown bodies MUST map to Ambiguous.
     pub fn finish(
         &mut self,
         account: &str,
@@ -1061,8 +983,6 @@ impl Store {
     ) -> Result<Value> {
         self.finish_refused(account, attempt, outcome, after, now, retry_after_ms, None)
     }
-    /// `finish` carrying the refusal reason a proven no-send named. Only one fixed
-    /// allowlisted code reaches the receipt; unknown words are dropped, never provider text.
     #[allow(clippy::too_many_arguments)]
     pub fn finish_refused(
         &mut self,
@@ -1091,7 +1011,6 @@ impl Store {
         }
         let before: Snapshot = serde_json::from_str(&before).map_err(|_| "shape")?;
         let g: Grant = serde_json::from_str(&g).map_err(|_| "shape")?;
-        // OpenAI itself answered `reset` or `alreadyRedeemed` for this attempt, now or earlier.
         let provider_said_spent = previous_success || matches!(outcome, Outcome::Reset | Outcome::PriorSuccess);
         let sent_at: Option<i64> = if before.identity.provider == "zai" {
             sql(tx
@@ -1173,8 +1092,6 @@ impl Store {
             {
                 details["weeklyResetAtMs"] = json!(at);
             }
-            // The reason is kept only for a settled no-send; earlier provider
-            // success for the same attempt keeps its own answer.
             if result == "not-sent"
                 && let Some(reason) = reason.filter(|r| refusal_reason(&details["provider"], r))
             {
@@ -1186,8 +1103,6 @@ impl Store {
         sql(tx.commit())?;
         Ok(response)
     }
-    /// The route account's unresolved attempt, if any: the browser needs its key to check it again after a reload or
-    /// from another signed-in session. Reading it sends nothing and consumes nothing.
     pub fn pending(&self, account: &str, now: i64) -> Result<Value> {
         let tx = sql(rusqlite::Transaction::new_unchecked(
             &self.db,
@@ -1219,7 +1134,6 @@ impl Store {
         sql(tx.commit())?;
         Ok(response)
     }
-    /// Read-only at the provider: this method has no Write return path.
     pub fn check(&mut self, account: &str, attempt: &str, after: &Snapshot, now: i64) -> Result<Value> {
         let canonical = self.account_canonical(account)?;
         let owner: String = sql(self.db.query_row(
@@ -1227,7 +1141,6 @@ impl Store {
             params![attempt, canonical, account, canonical],
             |r| r.get(0),
         ))?;
-        // verify() still compares the full original identity and source binding.
         self.finish(&owner, attempt, Outcome::Ambiguous, Some(after), now, None)
     }
     pub fn history(&self, account: &str) -> Result<Value> {
@@ -1239,7 +1152,6 @@ impl Store {
         sql(tx.commit())?;
         Ok(response)
     }
-    /// The immutable `before_json` snapshot committed when `begin` reserved `attempt`.
     pub fn attempt_snapshot(&self, account: &str, attempt: &str) -> Result<Option<Snapshot>> {
         let before: Option<String> = sql(self
             .db
@@ -1254,8 +1166,6 @@ impl Store {
             .transpose()
     }
     fn history_for(db: &Connection, canonical: &str) -> Result<Value> {
-        // Route names can be reused for another login. Audit ownership comes from the
-        // immutable target snapshot (prepare/attempt) or reserved attempt (verification).
         let mut targets = std::collections::HashSet::new();
         let mut stmt = sql(db.prepare("SELECT key,snapshot FROM targets"))?;
         let rows = sql(stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))))?;
@@ -1309,8 +1219,6 @@ pub enum Outcome {
     Unavailable,
     NotSent,
 }
-/// The fixed reasons a proven no-send can name in its receipt and audit details.
-/// Only these codes cross the helper boundary; provider text never becomes a reason.
 const REFUSAL_REASONS: &[&str] = &[
     "identity-unconfirmed",
     "signed-out",
@@ -1349,7 +1257,6 @@ impl Outcome {
         }
     }
 }
-/// Private transport request. Never serialize into an HTTP response or log.
 #[derive(Debug)]
 pub struct Write {
     pub method: &'static str,
@@ -1381,7 +1288,6 @@ fn newer_snapshot(before: &Snapshot, after: &Snapshot, now: i64) -> bool {
         .as_ref()
         .filter(|ticket| ticket.capture_version == 1)
         .and_then(ReadTicket::order);
-    // Retained attempts without a ticket precede the new source-read epoch.
     let before_order = before
         .read_ticket
         .as_ref()
@@ -1400,7 +1306,6 @@ fn wall_now() -> Result<i64> {
         .map_err(|_| "clock")
 }
 
-/// The ledger operations the reset claim route performs. `history` stays native-only.
 pub const SERVICE_OPS: [&str; 8] = [
     "pending",
     "inventory",
@@ -1412,13 +1317,6 @@ pub const SERVICE_OPS: [&str; 8] = [
     "check",
 ];
 
-/// The private Rust service's claims-file call (M5 lane K). The front door sends the same
-/// request as the native ABI minus `dbPath`: the claims file is the one the service owns and
-/// holds the writer lease for, never a path from the wire. Besides the ledger operations, the
-/// two ticketed source reads also write this file (the read ticket is allocated inside the
-/// capture transaction), so they move with it: `sourceCodexRead` is `resetCodexSource` without a
-/// write and `sourceClaudeRead` is `resetClaudeSource`. Each runs the native function unchanged.
-/// A source write never touches the file and stays with the front door.
 pub fn service_call(db_path: &Path, body: &[u8]) -> Result<Value> {
     let mut input: serde_json::Map<String, Value> = serde_json::from_slice(body).map_err(|_| "shape")?;
     let op = input.remove("op").ok_or("shape")?;
@@ -1461,7 +1359,6 @@ pub fn service_call(db_path: &Path, body: &[u8]) -> Result<Value> {
     }
 }
 
-/// Native ABI used only by the internal adapter. Errors are fixed codes, never raw provider bodies.
 pub fn dispatch(args: &str) -> Result<Value> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1485,8 +1382,6 @@ pub fn dispatch(args: &str) -> Result<Value> {
         reason: Option<String>,
     }
     let a: Input = serde_json::from_str(args).map_err(|_| "shape")?;
-    // The request timestamp never authorizes execution. Each transaction samples the
-    // trusted clock after acquiring its lock, including pending recovery.
     let _request_clock = a.now_ms;
     let mut s = Store::open_with_clock(Path::new(&a.db_path), |_| wall_now())?;
     let now_ms = wall_now()?;

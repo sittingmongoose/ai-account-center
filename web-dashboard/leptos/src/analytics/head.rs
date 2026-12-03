@@ -1,7 +1,3 @@
-//! The Analytics header: the scope line with its read time, "What this page covers" and "Included usage" (which logs
-//! on which computers are in the numbers), the range presets, the custom range calendar and the provider picker.
-//! Refresh is the frame's own button.
-
 use super::view::*;
 use super::{Ax, line_icon};
 
@@ -51,7 +47,6 @@ pub fn Header() -> impl IntoView {
                 <p class="headline ax-scope">
                     <span>{move || head.with(|h| h.scope.trim_end().to_string())}</span>" "
                     <b class="tnum" data-tip=move || head.with(|h| h.read_tip.clone())>{move || head.with(|h| h.read.clone())}</b>
-                    // whether it is updating is said by the strip under the header (mod.rs FreshStrip), not here
                 </p>
                 <div class="ax-discl">
                     <button class="disclosure" class:open=move || panel.get() == Panel::Scope aria-expanded=move || (panel.get() == Panel::Scope).to_string()
@@ -87,8 +82,6 @@ pub fn Header() -> impl IntoView {
     }
 }
 
-/// Which tools' logs on which computers are in these numbers, with each source's state and last scan. A grid on
-/// wide screens; grouped by tool where the registered computer columns would not fit whole.
 #[component]
 fn IncludedPanel(included: Memo<Included>) -> impl IntoView {
     let detail = RwSignal::new(String::new());
@@ -125,7 +118,6 @@ fn IncludedPanel(included: Memo<Included>) -> impl IntoView {
     }
 }
 
-/// The days from cell `l` to cell `h`, not counting the blank cells that start each month's grid.
 fn days_in(c: &Calendar, l: i32, h: i32) -> i32 {
     c.cells
         .iter()
@@ -133,7 +125,6 @@ fn days_in(c: &Calendar, l: i32, h: i32) -> i32 {
         .count() as i32
 }
 
-/// The month of cell `n` (the grid that shows it), or the last month.
 fn month_of(c: &Calendar, n: i32) -> i32 {
     c.cells
         .get(n.max(0) as usize)
@@ -143,8 +134,6 @@ fn month_of(c: &Calendar, n: i32) -> i32 {
         .max(0)
 }
 
-/// The custom range: whole local days back to the oldest stored day, one month at a time; a range can
-/// start in one month and end in another.
 #[component]
 fn DateButton() -> impl IntoView {
     let ax = expect_context::<Ax>();
@@ -157,7 +146,6 @@ fn DateButton() -> impl IntoView {
     let hi = RwSignal::new(-1i32);
     let hover = RwSignal::new(-1i32);
     let month = RwSignal::new(0i32);
-    // each opening starts from the page's range, on the month of its last day
     Effect::new(move |_| {
         if open.get() {
             let c = cal.get_untracked();
@@ -265,7 +253,6 @@ fn DateButton() -> impl IntoView {
                     }).collect_view()}
                 </div>
                 <div class="cal-nav">
-                    // braced: an unbraced closure with a comparison would end the tag early in `view!`
                     <button class="btn ghost sm icon-only" aria-label="Previous month" disabled={move || month.get() <= 0}
                         on:click={move |_| month.update(|m| *m = (*m - 1).max(0))}><Icon name="chev-left"/></button>
                     <b class="cal-month">{month_label}</b>
@@ -307,7 +294,6 @@ fn DateButton() -> impl IntoView {
     }
 }
 
-/// The provider picker: All and every provider that served usage in the range, each with its tokens.
 #[component]
 fn ProviderPicker() -> impl IntoView {
     let ax = expect_context::<Ax>();
@@ -363,11 +349,9 @@ mod tests {
         .unwrap();
         assert_eq!(month_of(&cal, 1), 0);
         assert_eq!(month_of(&cal, 2), 1);
-        // no picked day: the last month
         assert_eq!(month_of(&cal, -1), 1);
         assert!(cal.cells[0].pad);
         assert_eq!(cal.quick[0].hi, 2);
-        // a range across months counts days, not the blank cells between them
         assert_eq!(days_in(&cal, 0, 2), 2);
     }
 }

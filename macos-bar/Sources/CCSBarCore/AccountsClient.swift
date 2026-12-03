@@ -50,18 +50,12 @@ public enum TransportSafetyError: LocalizedError, Equatable, Sendable {
   }
 }
 
-/// Authenticated client. It talks only to CCS; providers and account secrets remain server-side.
-///
-/// A paired connection (version 2) sends its device key as `Authorization: Bearer` on every request and never logs
-/// in; a 401 with a device code ends it (`BarClientError.signedOut`). A version 1 connection keeps today's cookie login
-/// until it is paired (CONTRACT-auth-devices sections 6, 8 and 9).
 public actor AccountsClient {
   public let connection: BarConnection
   private let transport: BarHTTPTransport
   private var authenticated = false
   private var loginTask: Task<Void, Error>?
   private var loginBlockedUntil: Date?
-  /// The device key now in use. Rotation replaces it here only after the new key is saved (section 7).
   private var deviceToken: String?
 
   public init(connection: BarConnection, transport: BarHTTPTransport = BarSessionTransport()) {
@@ -70,10 +64,8 @@ public actor AccountsClient {
     deviceToken = connection.deviceToken
   }
 
-  /// True when this client signs in with a device key.
   public var usesDeviceKey: Bool { deviceToken != nil }
 
-  /// Rotation: the caller has written the new key privately; every later request uses it.
   public func adopt(token: String) {
     guard DeviceToken.isWellFormed(token) else { return }
     deviceToken = token
@@ -81,7 +73,6 @@ public actor AccountsClient {
 
   private func login() async throws {
     if authenticated { return }
-    // A paired tray has no password to log in with.
     guard connection.hasPassword, let password = connection.password else { throw BarClientError.authentication }
     if let block = loginBlockedUntil, block > Date() { throw BarClientError.rateLimited }
     if let task = loginTask { return try await task.value }
@@ -104,16 +95,11 @@ public actor AccountsClient {
       loginTask = nil
     } catch {
       loginTask = nil
-      // Automatic polling must not repeatedly consume the dashboard's login attempts.
       loginBlockedUntil = Date().addingTimeInterval(15 * 60)
       throw error
     }
   }
 
-  /// Sign-in and Change: proves this connection before anything is saved. One login (no retry and no failure
-  /// backoff), then GET /api/accounts/settings, a small read that always needs the session and answers with the
-  /// dashboard's refresh settings. Success leaves the client signed in, ready to become the live client. Failures
-  /// throw `ConnectionCheckError` (fixed text) or the transport's own error.
   public func verify() async throws {
     guard let password = connection.password, !password.isEmpty else { throw ConnectionCheckError.invalidDetails }
     let body = try JSONSerialization.data(withJSONObject: ["username": connection.username, "password": password])
@@ -151,21 +137,17 @@ public actor AccountsClient {
     try await exchange(path, method: method, body: body, retryUnauthorized: retryUnauthorized, headers: headers).data
   }
 
-  /// One request with its status, for the callers whose next step depends on it (the Claude Open's 200 or 202).
   private func exchange(_ path: String, method: String = "GET", body: Data? = nil, retryUnauthorized: Bool = true,
     headers: [String: String] = [:]) async throws -> (data: Data, status: Int) {
     var data: Data
     var response: HTTPURLResponse
     if let token = deviceToken {
       (data, response) = try await transport.send(bearer(makeRequest(path, method: method, body: body, headers: headers), token))
-      // A key rotated while this request was in flight: the old key may already be gone, so the request goes
-      // once more with the saved new key instead of signing the tray out.
       if response.statusCode == 401, let current = deviceToken, current != token {
         (data, response) = try await transport.send(bearer(makeRequest(path, method: method, body: body, headers: headers), current))
       }
       if response.statusCode == 401 {
         if let note = Self.signedOutNote(data) { throw BarClientError.signedOut(note) }
-        // An older dashboard that ignores device keys: say so plainly; there is no password to retry with.
         throw BarClientError.status(401, "The dashboard did not accept this tray's device key. Pair it again in Settings.")
       }
     } else {
@@ -187,11 +169,8 @@ public actor AccountsClient {
     return (data, response.statusCode)
   }
 
-  /// Only fixed client copy and recognized public codes may reach the UI.
-  /// Server error/message strings can contain private paths or credential data.
   private static func publicError(status: Int, path: String, code: String?) -> String {
     if path.hasPrefix("api/claude/desktop-profiles/") && path.hasSuffix("/open") {
-      // The guarded history copy could not be confirmed, so Claude was not opened (CONTRACT-serving-misc 4.4).
       if status == 409 && code == "history_unconfirmed" { return ClaudeOpenFlow.historyUnconfirmed }
       if [502, 503].contains(status) { return "Claude could not be opened on the selected computer. Check its profile setup and connection." }
       if status == 404 { return "The selected Claude profile is not available on that computer." }
@@ -221,11 +200,6 @@ public actor AccountsClient {
     try await get("api/accounts/dashboard?platform=mac&refresh=\(refresh ? "true" : "false")", as: AccountDashboard.self)
   }
 
-  /// Claude "Open on Mac" and "Open on Windows". `Prefer: respond-async` opts into the 202 progress answer; without
-  /// it the server waits and answers 200. The POST is sent once: an expired session is never re-sent as a second
-  /// Open.
-  /// The profile id comes from the dashboard's own data (`capabilities.claudeProfileId`); the tray keeps no list of
-  /// its own, and only checks that the id is a plain identifier before it goes into the path.
   @discardableResult
   public func openClaude(profile: String, platform: String = "mac") async throws -> ClaudeOpenStart {
     guard isProfileIdentifier(profile), ["mac", "windows"].contains(platform)
@@ -238,15 +212,11 @@ public actor AccountsClient {
     return .accepted(operationId: accepted?["operationId"] as? String ?? "", state: accepted?["state"] as? String ?? "checking")
   }
 
-  /// The Claude desktop profile list, read while an Open runs for its `openOperation` progress. It is on the tray's
-  /// device-token allowlist and carries no UUIDs, titles, transcript text, ssh details or paths.
   public func claudeDesktopProfiles() async throws -> [ClaudeDesktopProfile] {
     try await get("api/claude/desktop-profiles", as: ClaudeDesktopProfileList.self).profiles
   }
 
-  // MARK: This tray's own device (bearer only)
 
-  /// `GET /api/auth/devices/me`: proves the key works, and says when to rotate it.
   public func deviceSelf() async throws -> DeviceSelf {
     guard deviceToken != nil else { throw BarClientError.missingConnection }
     let data = try await request("api/auth/devices/me", retryUnauthorized: false)
@@ -254,7 +224,6 @@ public actor AccountsClient {
     return value
   }
 
-  /// `POST /api/auth/devices/me/rotate`: a new key, which the caller saves before `adopt(token:)` (section 7).
   public func rotateKey() async throws -> RotatedKey {
     guard deviceToken != nil else { throw BarClientError.missingConnection }
     let data = try await request("api/auth/devices/me/rotate", method: "POST",
@@ -264,7 +233,6 @@ public actor AccountsClient {
     return value
   }
 
-  /// `DELETE /api/auth/devices/me`: Disconnect. The dashboard revokes this key at once (204).
   public func disconnectDevice() async throws {
     guard deviceToken != nil else { throw BarClientError.missingConnection }
     _ = try await request("api/auth/devices/me", method: "DELETE", body: Data("{}".utf8), retryUnauthorized: false)
@@ -276,8 +244,6 @@ public actor AccountsClient {
     return request
   }
 
-  /// A 401 that carries one of the dashboard's device codes, as the note the sign-in screen shows. The optional
-  /// `revokedAt`, `revokedReason` and `revokedBy` say who signed the tray out and when, if the dashboard sends them.
   static func signedOutNote(_ data: Data, now: Date = Date()) -> SignedOutNote? {
     guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
       let code = object["code"] as? String, ["device_revoked", "device_expired", "invalid_token"].contains(code)

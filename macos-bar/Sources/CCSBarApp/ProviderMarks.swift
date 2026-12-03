@@ -1,8 +1,6 @@
 import SwiftUI
 import AppKit
 
-/// Bundled artwork. The packaged app reads Contents/Resources; a development or preview run can point
-/// AAC_ASSETS_DIR at macos-bar/Resources/Assets.
 enum TrayAssets {
   @MainActor private static var cache: [String: NSImage] = [:]
 
@@ -16,7 +14,6 @@ enum TrayAssets {
     }
     guard let url, let image = NSImage(contentsOf: url) else { return nil }
     if ext == "png" {
-      // Pick up an @2x companion so template glyphs stay crisp on Retina.
       let retina = url.deletingPathExtension().path + "@2x.png"
       if let hi = NSImage(contentsOfFile: retina) {
         hi.representations.forEach { rep in
@@ -30,16 +27,11 @@ enum TrayAssets {
   }
 }
 
-/// Official provider artwork, bare (never on a disc or plate), at one optical size. Light-surface
-/// variants are used in the Light appearance where the provider ships one. Kimi Code is its official
-/// app icon, plate included, by the owner's choice.
 struct ProviderMark: View {
   let provider: String
   var size: CGFloat = 20
   @Environment(\.colorScheme) private var scheme
 
-  /// Optical scales from the marks pipeline (AAC_MARK_META in marks.js), so one box looks equal across
-  /// providers. Kimi Code is 0.9 for its app icon with the plate (sources.json's 0.97 measures the bare mark).
   static let scale: [String: CGFloat] = [
     "claude": 0.93, "codex": 0.95, "antigravity": 0.97, "cursor": 0.89, "muse": 1.0,
     "kimi-code": 0.9, "qwen": 0.93, "zai": 0.92, "opencode-go": 0.84, "mistral": 0.9,
@@ -69,7 +61,6 @@ struct ProviderMark: View {
   }
 }
 
-/// Filled platform logos (Simple Icons, CC0), drawn as templates in the label colour.
 struct PlatformGlyph: View {
   let platform: String
   var size: CGFloat = 14
@@ -84,7 +75,6 @@ struct PlatformGlyph: View {
   }
 }
 
-/// The Apex Soft mark: the "A" in the label colour with its blue meter end.
 struct ApexMark: View {
   var size: CGFloat = 22
   var body: some View {
@@ -102,7 +92,6 @@ struct ApexMark: View {
   }
 }
 
-/// The app icon for About: the light or dark Apex Soft icon.
 struct AppIconImage: View {
   var size: CGFloat = 44
   @Environment(\.colorScheme) private var scheme

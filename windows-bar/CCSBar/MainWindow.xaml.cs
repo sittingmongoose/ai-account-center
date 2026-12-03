@@ -20,10 +20,6 @@ using System.Windows.Threading;
 
 namespace CCSBar;
 
-/// <summary>
-/// The Daylight Atlas Windows panel. Rows are rebuilt from each sample, but meters are kept by key
-/// across rebuilds so changed readings animate from what was on screen.
-/// </summary>
 public partial class MainWindow : Window
 {
     internal sealed record Column(string Key, string Caption, Func<DashboardAccount, QuotaWindow?> Pick);
@@ -49,41 +45,22 @@ public partial class MainWindow : Window
     private string? statusFlash;
     private Popup? openPopup;
     private readonly RotateTransform refreshTurn = new(), gearTurn = new();
-    /// <summary>The sign-in check in progress, if any; Cancel and Escape cancel it.</summary>
     private System.Threading.CancellationTokenSource? connectionCheck;
-    /// <summary>Bumped when a verified connection replaces the client, so a sample still in flight from the old
-    /// client is dropped instead of shown.</summary>
     private int connectionGeneration;
-    /// <summary>The windows drawn as "new reading pending" (F6), so the timer redraws only when one flips.</summary>
     private string pendingResets = "";
-    /// <summary>A sample arrived while the panel was hidden (N6): the next open rebuilds once instead of every tick
-    /// rebuilding a hidden tree.</summary>
     private bool renderDirty;
     private bool renderFailed;
-    /// <summary>True for the real tray (loaded its connection); checks, renders and the E2E driver pass false and
-    /// always paint, even hidden, so their assertions see a tree.</summary>
     private readonly bool liveConnection;
-    /// <summary>Checks only: SimulateHideForCheck sets it so the deferred-render path runs headless.</summary>
     private bool hiddenSimulated;
-    /// <summary>The failure card a hidden poll deferred while no sample had ever landed; the open flush draws it (N6).</summary>
     private (string Title, string Message)? pendingEmpty;
-    /// <summary>Counts full list rebuilds. The energy checks prove a hidden poll rebuilds nothing and a visible
-    /// refresh rebuilds exactly once (N6).</summary>
     private int renderPasses;
     internal int RenderPassesForCheck => renderPasses;
     internal void ResetRenderPassesForCheck() => renderPasses = 0;
-    /// <summary>The Claude Open now running for an account, keyed by account id, as its row's calm secondary text.
-    /// The entry is removed once the Open ends, so the row returns to its plan, platform and sample time.</summary>
     private readonly Dictionary<string, ClaudeOpenProgress> openProgress = new(StringComparer.Ordinal);
-    /// <summary>One Open per Claude account: a second click while one runs sends nothing at all.</summary>
     private readonly ClaudeOpenCoordinator openCoordinator = new();
-    /// <summary>How often a running Open is read: 1 s, then every 5 s after two minutes, giving up after three.</summary>
     private readonly ClaudeOpenPolling openPolling = new();
 
-    /// <summary>Raised after every new sample or connection change (the tray tooltip follows it).</summary>
     public event Action? SampleChanged;
-    /// <summary>Wired by App: the global hotkey's state and toggle, and Quit.</summary>
-    /// <summary>"registered", "in-use" (another app owns it), "unavailable" or "off".</summary>
     internal Func<string>? HotkeyState;
     internal Func<bool, string>? SetHotkey;
     internal Action? QuitRequested;
@@ -96,15 +73,12 @@ public partial class MainWindow : Window
     {
         this.preferences = preferences ?? new Preferences();
         liveConnection = loadConnection;
-        // A window that does not load the real connection (a check, a render, the E2E driver) never writes the real
-        // preferences either, unless it was given a file of its own.
         if (!loadConnection && this.preferences.StorePath is null) this.preferences.Detached = true;
         InitializeComponent();
         FontFamily = Theme.Sans;
         TextOptions.SetTextFormattingMode(this, TextFormattingMode.Ideal);
         Width = Math.Min(760, SystemParameters.WorkArea.Width - 24);
         Height = Math.Min(850, SystemParameters.WorkArea.Height - 24);
-        // Large surfaces take the shared brushes so a theme change cross-fades them with the cards.
         Root.Background = Theme.Brush("Panel"); Root.BorderBrush = Theme.Brush("Rule");
         Footer.Background = Theme.Brush("Panel"); Footer.BorderBrush = Theme.Brush("Rule");
         SettingsLayer.Background = Theme.Brush("Panel"); SignInLayer.Background = Theme.Brush("Panel");
@@ -126,7 +100,6 @@ public partial class MainWindow : Window
         Deactivated += (_, _) => { if (!popupOpen && !signInVisible) HidePopup(); };
         PreviewKeyDown += OnPreviewKeyDown;
         timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(60) };
-        // While the sign-in screen shows (Re-pair, Securing) the list is not polled behind it.
         timer.Tick += async (_, _) => { ReevaluateResets(); if (!signInVisible) await Refresh(false); };
         if (loadConnection)
         {
@@ -134,11 +107,8 @@ public partial class MainWindow : Window
             try
             {
                 connection = SecureStore.Load();
-                // A version 2 file without a key (signed out remotely, or Disconnect) opens on the sign-in screen.
                 if (connection is { IsSignedOut: false }) client = new DashboardClient(connection);
             }
-            // A stored file the tray no longer accepts (such as plain HTTP outside the local network) is not a locked one:
-            // say why, in the client's own words.
             catch (ArgumentException invalid) { statusFlash = "The saved connection can't be used. " + invalid.Message; }
             catch { statusFlash = "The stored connection could not be unlocked. Sign in again."; }
         }
@@ -147,21 +117,18 @@ public partial class MainWindow : Window
         UpdateStatus();
     }
 
-    /// <summary>Fixture renders only: a loopback connection object that is never requested.</summary>
     internal void UseFixtureConnection()
     {
         connection = new ConnectionSettings { BaseURL = "http://127.0.0.1:3000", Username = "fixture", Password = "fixture-only" };
         client = new DashboardClient(connection);
         timer.Stop(); RenderFooter();
     }
-    /// <summary>Fixture renders only: a paired loopback connection that is never requested (Settings › Connection).</summary>
     internal void UsePairedFixtureConnection()
     {
         connection = new ConnectionSettings { Version = 2, BaseURL = "http://127.0.0.1:3000", Username = "fixture", DeviceId = "dev_0000000000000000", DeviceToken = "aacd_" + new string('A', 43), InstallId = "00000000-0000-4000-8000-000000000000" };
         client = new DashboardClient(connection);
         timer.Stop(); RenderFooter();
     }
-    /// <summary>Checks only: a connection read from an isolated fixture store, which a verified Change replaces.</summary>
     internal void UseConnectionStoreForCheck(string path)
     {
         ConnectionStorePath = path;
@@ -176,12 +143,9 @@ public partial class MainWindow : Window
     internal void SetRefreshingForCheck(bool spinning) => SetRefreshing(spinning);
     internal bool RefreshSpinning => refreshTurn.HasAnimatedProperties;
     internal bool RenderDirtyForCheck => renderDirty;
-    /// <summary>Reopens that cleared the previous open's kept frame before mapping (FW4 tray flicker).</summary>
     private int retainedFrameClears;
     internal int RetainedFrameClearsForCheck => retainedFrameClears;
-    /// <summary>Checks only: pretends this is a hidden live panel, so the deferred-render path runs headless.</summary>
     internal void SimulateHideForCheck() { hiddenSimulated = true; renderDirty = false; }
-    /// <summary>Checks only: the deferred rebuild ShowPanel runs on open.</summary>
     internal void RenderDeferredForCheck() => FlushDeferredRender();
     internal Task OpenClaudeForCheck(DashboardAccount account, string platform) => OpenClaude(account, platform);
     internal string? StatusFlashForCheck => statusFlash;
@@ -194,7 +158,6 @@ public partial class MainWindow : Window
         return glyph;
     }
 
-    // ------------------------------------------------------------------ open, hide, position
 
     public async Task OpenPopup(bool settings = false)
     {
@@ -204,26 +167,16 @@ public partial class MainWindow : Window
         if (!signInVisible) await Refresh(true);
     }
 
-    /// <summary>Positions, shows and activates the panel with the open animation (no refresh).</summary>
     internal void ShowPanel()
     {
         var wasVisible = IsVisible;
         PositionPopup();
         if (!wasVisible)
         {
-            // The opening frame is ready before the window maps, so an open is one clean entrance. A hidden layered
-            // window keeps the last frame it showed, and Windows draws that frame again the moment the window maps,
-            // until WPF hands over a new one. With the N6 rebuild and the new tree's layout running after Show, the
-            // previous open's panel stood on screen for 3 to 5 frames and then vanished as the entrance began from
-            // transparent: the open flickered, reset and reopened (FW4 tray flicker).
-            // Samples that arrived while hidden painted nothing: rebuild once now, before the entrance animation
-            // reads the meters, so the panel opens with the latest reading (N6).
             if (renderDirty) FlushDeferredRender();
             var handle = new WindowInteropHelper(this).Handle;
             if (handle != IntPtr.Zero)
             {
-                // Lay the rebuilt tree out while hidden, so WPF's first frame after Show follows at once, and make the
-                // frame the window kept from the last open transparent, so mapping it shows nothing stale.
                 UpdateLayout();
                 ClearRetainedFrame(handle);
             }
@@ -236,23 +189,16 @@ public partial class MainWindow : Window
         Activate();
     }
 
-    /// <summary>Makes the frame a hidden layered window still holds fully transparent (constant alpha 0; the bitmap is
-    /// untouched), so mapping the window shows nothing until WPF's first new frame, whose own present sets the alpha
-    /// back to opaque. WPF does the same for a layered window enabled at zero size. Safe while hidden: WPF's render
-    /// thread does not present to a hidden window.</summary>
     private void ClearRetainedFrame(IntPtr handle)
     {
-        // It fails harmlessly when the window never handed a frame over (nothing is kept then).
         retainedFrameClears++;
-        var blend = new BlendFunction { BlendOp = 0 /* AC_SRC_OVER */, SourceConstantAlpha = 0 };
-        UpdateLayeredWindow(handle, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 0, ref blend, 2 /* ULW_ALPHA */);
+        var blend = new BlendFunction { BlendOp = 0 , SourceConstantAlpha = 0 };
+        UpdateLayeredWindow(handle, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 0, ref blend, 2 );
     }
 
     [StructLayout(LayoutKind.Sequential)] private struct BlendFunction { public byte BlendOp, BlendFlags, SourceConstantAlpha, AlphaFormat; }
     [DllImport("user32.dll")] private static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr hdcDst, IntPtr pptDst, IntPtr psize, IntPtr hdcSrc, IntPtr pptSrc, int crKey, ref BlendFunction pblend, int dwFlags);
 
-    /// <summary>The deferred visual pass an open runs: the list (or the deferred failure card) and the status
-    /// line, exactly once. One body for the product flush and its check helper, so they cannot drift (N6).</summary>
     private void FlushDeferredRender()
     {
         renderDirty = false;
@@ -264,7 +210,6 @@ public partial class MainWindow : Window
     public async Task TogglePopup()
     {
         if (IsVisible && IsActive) { HidePopup(); return; }
-        // A click on the tray icon first deactivates (and hides) the panel; do not reopen it on that same click.
         if (!IsVisible && (DateTime.UtcNow - lastHidden).TotalMilliseconds < 350) return;
         await OpenPopup();
     }
@@ -277,13 +222,12 @@ public partial class MainWindow : Window
         if (settingsVisible) CloseSettings(animate: false);
         foreach (var (key, meter) in meters) shownAtHide[key] = meter.Target;
         Hide();
-        if (busy) SetRefreshing(true); // stops the spin while hidden; it resumes if the panel opens before the sample lands
+        if (busy) SetRefreshing(true);
         lastHidden = DateTime.UtcNow;
     }
 
     private void PositionPopup()
     {
-        // Keep the entire panel inside the taskbar's monitor, including scaled desktops.
         var monitor = System.Windows.Forms.Screen.FromPoint(System.Windows.Forms.Control.MousePosition);
         var dpi = VisualTreeHelper.GetDpi(this);
         var area = monitor.WorkingArea;
@@ -293,15 +237,9 @@ public partial class MainWindow : Window
         Top = area.Bottom / dpi.DpiScaleY - Height - 12;
     }
 
-    /// <summary>Panel open: the window fades and rises 12 px, blocks follow staggered; bars sweep from 0 on the
-    /// first open of a session, and on later opens only readings that changed since the last open move.</summary>
     private void PlayOpen()
     {
         var first = !openedOnce; openedOnce = true;
-        // Every element starts from its entrance start, not from the last open's arrival. An animation still holding
-        // the last open's end value keeps showing it until the new one begins, so a block (always the footer) whose
-        // stagger delay had not passed stood at full opacity while the panel faded in, then dropped to transparent
-        // and faded in again (FW4 tray flicker). Clearing the held animation first lets the start value show.
         Root.BeginAnimation(OpacityProperty, null); Root.Opacity = 0;
         RootShift.BeginAnimation(TranslateTransform.YProperty, null); RootShift.Y = 12;
         Motion.To(Root, OpacityProperty, 1, 200, from: 0);
@@ -337,23 +275,17 @@ public partial class MainWindow : Window
         Escape();
     }
 
-    /// <summary>Escape, in order: a popup, Settings, a connection check, then the sign-in screen, then the panel.</summary>
     private void Escape()
     {
         if (openPopup is { IsOpen: true }) { openPopup.IsOpen = false; return; }
         if (settingsVisible) { CloseSettings(); return; }
         if (connectionCheck is not null) { CancelConnectionCheck(); return; }
-        // Re-pair, Pair and Change from Settings: Escape is Cancel (the current connection keeps working) until the pair
-        // request is sent; from then on it is ignored, so the answer is never abandoned. Anywhere else on the sign-in
-        // screen, including a migration that runs by itself, Escape only hides the panel.
         if (signInVisible && signInView?.Model.HasCurrent == true && client is not null) { if (!pairHeld) SiAlt(); return; }
         HidePopup();
     }
 
-    /// <summary>Checks only: Escape as the key handler runs it (the checks' windows are never shown).</summary>
     internal void EscapeForCheck() => Escape();
 
-    // ------------------------------------------------------------------ data
 
     public async Task Refresh(bool force)
     {
@@ -361,7 +293,6 @@ public partial class MainWindow : Window
         if (!force && DateTimeOffset.UtcNow - lastFailure < TimeSpan.FromMinutes(1)) return;
         busy = true; SetRefreshing(true);
         statusFlash = dashboard is null ? "Loading accounts" : "Refreshing usage";
-        // A hidden live poll leaves the tree alone: no mutation walk, no status text — the open flush covers both (N6).
         if (DeferRender) renderDirty = true;
         else { DisableMutations(); UpdateStatus(); }
         var generation = connectionGeneration;
@@ -373,11 +304,9 @@ public partial class MainWindow : Window
         }
         catch (Exception error) when (generation == connectionGeneration)
         {
-            // A 401 device code: the tray was signed out remotely. No retry, no stale list: the signed-out screen.
             if (error is DeviceSignedOutException { IsDeviceCode: true } signedOut) { busy = false; SetRefreshing(false); SignedOutRemotely(signedOut); return; }
             lastFailure = DateTimeOffset.UtcNow;
             statusFlash = DisplayError(error);
-            // A failure defers its visual pass while the live panel is hidden; the stale flag still feeds the tooltip (N6).
             if (dashboard is null)
             {
                 pendingEmpty = ("Usage is unavailable", "Check the dashboard connection in Settings, or try Refresh.");
@@ -386,22 +315,17 @@ public partial class MainWindow : Window
             }
             else MarkStale();
         }
-        catch (Exception) { /* The old connection's request, replaced by a verified Change while it ran. */ }
+        catch (Exception) {  }
         finally { FinishRequest(render: false); }
-        // A Change landed while this sample was in flight: read the new connection now.
         if (generation != connectionGeneration) { await Refresh(true); return; }
         if (sampled && client is { Paired: true })
         {
-            // A pending migration's rollback, and the device key's rotation (section 7), ride on a good poll.
             try { await SettleRollback(); await MaintainDeviceKey(); }
             catch (Exception error) when (generation == connectionGeneration) { HandledSignOut(error); }
             catch (Exception) { }
         }
     }
 
-    /// <summary>Shows a sample. Used by Refresh and by the offline fixture renderer. While the panel is hidden the
-    /// model, the timer interval and the tray tooltip update now, but the list rebuild and the status text are
-    /// deferred to the next open (N6: nothing re-renders while the tray is closed).</summary>
     public void ApplyDashboardSample(AccountDashboard sample)
     {
         dashboard = sample; pendingEmpty = null;
@@ -411,12 +335,8 @@ public partial class MainWindow : Window
         SampleChanged?.Invoke();
     }
 
-    /// <summary>True while the real tray's panel is hidden: samples update the data and the tooltip but the
-    /// visual rebuild waits for the next open (N6: nothing re-renders while closed, from the first background
-    /// tick). Check, render and E2E windows always paint, even hidden, so their assertions see a tree.</summary>
     private bool DeferRender => !IsVisible && (liveConnection || hiddenSimulated);
 
-    /// <summary>Paints the current sample now, or marks it dirty while the panel is hidden.</summary>
     private void PaintSample()
     {
         if (dashboard is not null && DeferRender) { renderDirty = true; pendingResets = PendingResets(dashboard); return; }
@@ -425,10 +345,6 @@ public partial class MainWindow : Window
         UpdateStatus();
     }
 
-    /// <summary>Ends a request: spinner off, status and tooltip refreshed. Switch and Action hand their sample to it
-    /// to render; Refresh renders in its own paths, so it passes render: false and the list is never rebuilt twice (N6).
-    /// A visible refresh's single pass rendered while still busy, so its tree was born disabled: the closing walk wakes
-    /// it without a rebuild. A pending deferred render rebuilds on the open instead.</summary>
     private void FinishRequest(bool render = true)
     {
         busy = false; SetRefreshing(false);
@@ -451,12 +367,10 @@ public partial class MainWindow : Window
     private void SetRefreshing(bool spinning)
     {
         RefreshButton.IsEnabled = !spinning && client is not null;
-        // Only a visible panel spins: a background refresh while hidden runs no animation clock (no idle CPU).
         if (spinning && Motion.Enabled && IsVisible)
             refreshTurn.BeginAnimation(RotateTransform.AngleProperty, new DoubleAnimation(0, 360, TimeSpan.FromMilliseconds(900)) { RepeatBehavior = RepeatBehavior.Forever });
         else
         {
-            // Ease out of the spin to the next full turn instead of snapping back.
             var angle = refreshTurn.Angle % 360;
             refreshTurn.BeginAnimation(RotateTransform.AngleProperty, null);
             refreshTurn.Angle = angle;
@@ -486,7 +400,6 @@ public partial class MainWindow : Window
         StatusText.ToolTip = Ui.Tip($"Updated {Formatting.Relative(dashboard.UpdatedAt)}. Every reading is the dashboard's sample." + (hiddenNames.Count > 0 ? " Hidden in the trays: " + string.Join(", ", hiddenNames) + "." : ""));
     }
 
-    // ------------------------------------------------------------------ rendering
 
     private void RenderDashboard()
     {
@@ -534,8 +447,6 @@ public partial class MainWindow : Window
         Dispatcher.BeginInvoke(new Action(() => { ContentScroll.ScrollToVerticalOffset(offset); UpdateFade(); }), DispatcherPriority.Loaded);
     }
 
-    /// <summary>The list blocks' entrance state while an open's entrance is still playing (only PlayOpen moves a
-    /// block's own opacity and offset), or null once every block has arrived.</summary>
     private List<(string Uid, double Opacity, double Y)>? EntranceInProgress()
     {
         if (!IsVisible || !Motion.Enabled) return null;
@@ -544,8 +455,6 @@ public partial class MainWindow : Window
         return blocks.Any(block => block.Opacity < 0.999 || Math.Abs(block.Y) > 0.01) ? blocks : null;
     }
 
-    /// <summary>The open's own refresh can land while the entrance still plays (a fast or debounced dashboard
-    /// answer): the rebuilt blocks carry on from where the old ones were, so rows never snap to full mid-fade.</summary>
     private void ContinueEntrance(List<(string Uid, double Opacity, double Y)> before)
     {
         var blocks = ContentPanel.Children.OfType<FrameworkElement>().ToList();
@@ -560,24 +469,17 @@ public partial class MainWindow : Window
             var shift = new TranslateTransform(0, y);
             block.RenderTransform = shift;
             block.Opacity = opacity;
-            // The time an ease-out from the entrance's start would still need from this value (240 ms fade, 380 ms rise).
             Motion.To(block, OpacityProperty, 1, 240 * Math.Cbrt(Math.Max(0, 1 - opacity)), from: opacity);
             if (Math.Abs(y) > 0.01) Motion.To(shift, TranslateTransform.YProperty, 0, 380 * Math.Cbrt(Math.Min(1, Math.Abs(y) / 8)), from: y);
         }
     }
 
-    /// <summary>Every window now drawn as "new reading pending" (F6), as one comparable string.</summary>
     private static string PendingResets(AccountDashboard sample) => string.Join("\n", sample.ShownAccounts.SelectMany(account =>
         account.Windows.Where(window => Formatting.PendingReset(account, window) is not null).Select(window => account.Id + "|" + window.Key)));
 
-    /// <summary>The refresh timer's first step (F6): a window whose reset passes while the panel is open turns into
-    /// "Reset at ... · new reading pending" on this tick, even when the refresh after it is skipped or fails. Nothing
-    /// is redrawn unless a window changed state.</summary>
     internal void ReevaluateResets()
     {
         if (dashboard is null || PendingResets(dashboard) == pendingResets) return;
-        // While hidden, defer the flip to the next open (PaintSample records renderDirty and fresh pendingResets)
-        // instead of re-rendering a closed panel on the tick (N6).
         PaintSample();
         SampleChanged?.Invoke();
     }
@@ -620,19 +522,14 @@ public partial class MainWindow : Window
         return meter;
     }
 
-    // ---------------- account sections: Claude, Codex, Antigravity
 
     private static QuotaWindow[] Meters(DashboardAccount account) => Formatting.VisibleWindows(account)
         .Where(window => window.Kind is not ("balance" or "extra_usage" or "spend") && window.Key != "session_reset_allowance")
         .Where(window => account.Provider != "qwen" || !Formatting.IsQwenDuplicateMetadata(window) && !window.Key.StartsWith("addon-", StringComparison.Ordinal))
         .ToArray();
 
-    // Internal so the check suite can prove the compact cells never borrow a scoped meter.
     internal static QuotaWindow? ClaudeWindow(DashboardAccount account, string key)
     {
-        // The 5-hour and Weekly compact cells bind the aggregate windows by exact key only: a weekly-scoped
-        // meter (seven_day_opus and friends) shares the week duration but is a separate meter in Details,
-        // never the core cell, in either report order.
         return Meters(account).FirstOrDefault(window => window.Key == key);
     }
 
@@ -647,7 +544,6 @@ public partial class MainWindow : Window
         }
         if (provider == "codex")
             return new() { new("5h", "5-hour", a => Formatting.CodexPrimaryWindows(a).FirstOrDefault(w => w.Key == "five_hour")), new("week", "Weekly", a => Formatting.CodexPrimaryWindows(a).FirstOrDefault(w => w.Key == "seven_day")) };
-        // Preserve the CLI columns when an older dashboard supplies only the app's readings.
         var windows = accounts.SelectMany(Meters).DistinctBy(window => window.Key).ToArray();
         var keys = windows.Select(window => window.Key).ToHashSet(StringComparer.Ordinal);
         bool noCli = keys.Count == 0 && accounts.Any(account =>
@@ -665,7 +561,6 @@ public partial class MainWindow : Window
         return result;
     }
 
-    /// <summary>The rows a provider's or an account's details may list: only the accounts shown in the tray.</summary>
     internal static DashboardAccount[] DetailAccounts(AccountDashboard sample, string provider) =>
         sample.ShownAccounts.Where(account => account.Provider == provider).ToArray();
 
@@ -692,7 +587,6 @@ public partial class MainWindow : Window
     private FrameworkElement SectionHeader(string provider, DashboardAccount[] accounts, List<Column> columns, double acts, bool separateCaptions)
     {
         var grid = Ui.SectionGrid(columns.Count, acts);
-        // The concept's header is 28 px including its 6 px top padding (border-box), so 22 px under the margin.
         grid.Margin = new Thickness(12, 6, 10, 0); grid.MinHeight = 22;
         var mark = Ui.Mark(provider, 16); grid.Children.Add(mark);
         var identity = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
@@ -703,10 +597,8 @@ public partial class MainWindow : Window
         identity.Children.Add(count);
         if (separateCaptions)
         {
-            // The source label shares the name line, with meter captions on the next line.
             var line = new DockPanel { Margin = new Thickness(12, 6, 10, 0), MinHeight = 22, LastChildFill = false };
             var head = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            // The mark sits centred in the grid's 22 px mark column and the name starts on the identity column (22 + 14).
             var mark2 = Ui.Mark(provider, 16); mark2.Margin = new Thickness(3, 0, 17, 0); head.Children.Add(mark2); head.Children.Add(identity);
             var source = Ui.Text(AntigravityCliLabel, 12, "Ink3");
             source.Margin = new Thickness(9, 0, 0, 0);
@@ -721,7 +613,6 @@ public partial class MainWindow : Window
             var last = i == columns.Count - 1;
             var caption = Ui.Text(columns[i].Caption, 11, "Ink3", FontWeights.Medium, trim: !last);
             caption.VerticalAlignment = VerticalAlignment.Center;
-            // A caption may run through its trailing gap: the next caption starts exactly two columns later.
             Grid.SetColumn(caption, Ui.MeterColumn(i));
             Grid.SetColumnSpan(caption, last ? 3 : 2);
             grid.Children.Add(caption);
@@ -766,7 +657,6 @@ public partial class MainWindow : Window
         }
         else if (provider == "antigravity" && account.AntigravityPlan is { QuotaPolicy: "none" } && !Meters(account).Any())
         {
-            // A plan without a bundled Antigravity quota: one honest line instead of meters (ANTIGRAVITY-SPEC).
             var quiet = Ui.Text("No Antigravity quota on this plan", 12, "Ink3", trim: true);
             quiet.VerticalAlignment = VerticalAlignment.Center;
             Grid.SetColumn(quiet, Ui.MeterColumn(0)); Grid.SetColumnSpan(quiet, Math.Max(1, columns.Count) * 2 - 1); grid.Children.Add(quiet);
@@ -776,8 +666,6 @@ public partial class MainWindow : Window
             var cell = Cell(provider, account, columns[i]);
             if (cell is null) continue;
             Grid.SetColumn(cell, Ui.MeterColumn(i));
-            // Meters are reused by key across samples, so every placement states its span: the pool marker covers
-            // both Claude/GPT columns when the whole pool is off the plan.
             var spanPool = columns[i].Key == "cli-3p-5h"
                 && columns.ElementAtOrDefault(i + 1) is { Key: "cli-3p-weekly" } weekly && weekly.Pick(account) is null
                 && cell is Meter { ValueShown: "Not on plan" };
@@ -790,7 +678,6 @@ public partial class MainWindow : Window
         return RowShell(grid, account.Id, separator, () => ToggleDetails(account.Id), "View usage details for " + (account.Email ?? account.Label), columns.Count);
     }
 
-    /// <summary>The row's secondary line. A Claude Open in progress takes it, in the same style, until it ends.</summary>
     private static TextBlock RowMeta(DashboardAccount account, string? openText)
     {
         if (openText is not null)
@@ -799,8 +686,6 @@ public partial class MainWindow : Window
             running.Uid = "account-meta:" + account.Id;
             return running;
         }
-        // The heading is the name the person gave this account, so its email takes the second line: an address leaves
-        // the 170 px line no room for this PC, the plan and the reading time; those stay in the tooltip and details.
         var parts = Formatting.AccountEmailLine(account) is { } email
             ? new[] { email }
             : new[] { Formatting.PlatformName(account.Provenance), Formatting.PlanLabel(account.Plan, account.Provider), Formatting.Relative(account.SampledAt ?? account.FetchedAt) }.Where(part => !string.IsNullOrEmpty(part)).ToArray();
@@ -808,7 +693,6 @@ public partial class MainWindow : Window
         text.Uid = "account-meta:" + account.Id;
         if (account.SignInNeededText is { } needed)
         {
-            // Claude: say which computer needs a sign-in before Open; the email follows it.
             text.Text = ""; text.Inlines.Add(new Run(needed) { Foreground = Theme.Brush("WarnText"), FontWeight = FontWeights.SemiBold });
             if (Formatting.AccountEmailLine(account) is { } address) text.Inlines.Add(new Run(" · " + address));
         }
@@ -851,11 +735,10 @@ public partial class MainWindow : Window
         if (provider == "antigravity" && window.Status == "unavailable")
             return MutedMeter(key, Formatting.WindowLabel(account, window), "Unavailable");
         var meter = ShowMeter(key, MeterKind.Compact, CompactSpec(account, window));
-        meter.Margin = new Thickness(0, 0, 8, 0); // the 8 px overage gutter (a muted cell keeps none, set in MutedMeter)
+        meter.Margin = new Thickness(0, 0, 8, 0);
         return meter;
     }
 
-    /// <summary>Use Home's plan reasons and require a live T3 reading before calling an extra pool unreported.</summary>
     internal static string AntigravityMissingLabel(DashboardAccount account, string key)
     {
         if (account.AntigravityPlan is { } plan)
@@ -869,8 +752,6 @@ public partial class MainWindow : Window
         return "Unavailable";
     }
 
-    /// <summary>A muted plan cell draws no track, so it skips the meter's 8 px overage gutter and its text keeps the
-    /// whole column. The margin is stated on every placement (meters are reused by key across samples).</summary>
     private Meter MutedMeter(string key, string tooltip, string text)
     {
         var meter = ShowMeter(key, MeterKind.Compact, new MeterSpec(null, tooltip, NaText: text));
@@ -883,14 +764,10 @@ public partial class MainWindow : Window
         if (Formatting.PendingReset(account, window) is DateTimeOffset reset) return PendingSpec(account, window, reset, MeterKind.Compact);
         var used = window.Unlimited || window.Enabled == false ? null : window.DisplayPercent;
         var na = window.Enabled == false ? "Disabled" : window.Unlimited ? "Unlimited" : "Unavailable";
-        // A retained (cached) window keeps its sample time in the tooltip; the compact row stays one line.
         return new MeterSpec(used, MeterTip(account, window), Reset: Formatting.ResetShort(window.ResetAt), ResetSoon: ResetSoon(window.ResetAt), NaText: na,
             ResetFallbacks: Formatting.ResetFallbacks(window.ResetAt));
     }
 
-    /// <summary>F6: a reading from before its window's reset. No number, no fill and no amount: the meter is
-    /// drawn as unavailable with "Reset at ... · new reading pending" (compact cells fit the longest form that fits;
-    /// labelled and detail meters say "Pending" beside the label and give the reset under the track).</summary>
     private static MeterSpec PendingSpec(DashboardAccount account, QuotaWindow window, DateTimeOffset reset, MeterKind kind, string? label = null)
     {
         var parts = new List<string> { Formatting.WindowLabel(account, window), Formatting.ResetPendingLong(reset), "The last reading was taken before this reset, so it is not shown" };
@@ -925,20 +802,16 @@ public partial class MainWindow : Window
         return string.Join(" · ", parts);
     }
 
-    /// <summary>The Open actions for a Claude profile, when the dashboard reports them.</summary>
     private FrameworkElement? ActionSlot(DashboardAccount account)
     {
         if (account.Provider != "claude") return null;
         var id = account.Capabilities.ClaudeProfileId;
         if (!Formatting.IsSafeClaudeProfile(id)) return null;
         var pair = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
-        // Both platform buttons rest for the whole Open, so no second one starts for this account.
         var openRunning = OpenRunning(account.Id);
         foreach (var platform in new[] { "mac", "windows" }.Where(account.Capabilities.ClaudePlatforms.Contains))
         {
             var name = platform == "mac" ? "Mac" : "Windows";
-            // Sign-in needed on this computer: the glyph takes the warning colour and the tip says Open shows the
-            // sign-in window. Open stays allowed.
             var signIn = account.SignInNeededPlatforms.Contains(platform);
             var button = new Button { Style = (Style)FindResource("IconButton"), Content = Icons.PlatformGlyph(platform, 16, Theme.Brush(signIn ? "WarnText" : "Ink2")), ToolTip = Ui.Tip(OpenTip(account, platform)), Margin = new Thickness(pair.Children.Count > 0 ? 6 : 0, 0, 0, 0), Uid = "mutation", IsEnabled = !openRunning, Tag = (Func<bool>)(() => !OpenRunning(account.Id)) };
             System.Windows.Automation.AutomationProperties.SetName(button, signIn ? "Open on " + name + ", sign-in needed" : "Open on " + name);
@@ -948,7 +821,6 @@ public partial class MainWindow : Window
         return pair;
     }
 
-    /// <summary>The Open tip: plain, or, when that computer's profile is not signed in, what Open will show.</summary>
     internal static string OpenTip(DashboardAccount account, string platform)
     {
         var name = platform == "mac" ? "Mac" : "Windows";
@@ -957,9 +829,6 @@ public partial class MainWindow : Window
             : "Open " + (account.Email ?? account.Label) + " in Claude on " + name;
     }
 
-    /// <summary>The row's action slot never toggles the row. The surface fills the slot cell and swallows a press on
-    /// a resting button or on the gaps around it (a disabled control is not hit, so the click would otherwise fall
-    /// through to the row), while an enabled control handles its own click first and this handler never runs.</summary>
     private static FrameworkElement SlotSurface(FrameworkElement slot)
     {
         var surface = new Grid { Background = Brushes.Transparent, Uid = "slot", VerticalAlignment = VerticalAlignment.Center };
@@ -969,8 +838,6 @@ public partial class MainWindow : Window
         return surface;
     }
 
-    /// <summary>Full-row click target with a hover tint (140 ms), a press tint, the track lift and the chevron.
-    /// Nested buttons keep their own action: they handle the mouse, so the row never sees their clicks.</summary>
     private FrameworkElement RowShell(FrameworkElement content, string id, bool separator, Action click, string tooltip, int meterColumns)
     {
         var root = new Grid { Background = Brushes.Transparent, Cursor = Cursors.Hand, Uid = "row:" + id, MinHeight = 45 };
@@ -1024,7 +891,6 @@ public partial class MainWindow : Window
         }
     }
 
-    // ---------------- other providers: one row per provider (today's representative rule)
 
     private static int StatusRank(string status) => status switch { "ok" => 0, "cached" => 1, "needs_sign_in" => 2, "unavailable" => 3, "error" => 4, _ => 5 };
 
@@ -1071,7 +937,6 @@ public partial class MainWindow : Window
     private UIElement ProviderCard(string provider, DashboardAccount[] accounts, bool accountRow = false)
     {
         var representative = Representative(accounts);
-        // One account's own row (OpenCode Go) is keyed by that account, so each opens its own Details.
         var rowId = accountRow ? "prov:" + provider + ":" + representative.Id : "prov:" + provider;
         var windows = Meters(representative).Take(3).ToArray();
         var qwen = provider == "qwen";
@@ -1087,7 +952,6 @@ public partial class MainWindow : Window
         identity.Children.Add(Ui.Text(Formatting.ProviderName(provider, representative.ProviderLabel), 13, "Ink", FontWeights.SemiBold, trim: true));
         if (accountRow)
         {
-            // The status and reading time stay whole; a long name is cut in the middle so its distinguishing end stays.
             var (who, state) = Formatting.AccountRowMeta(representative);
             var stateText = (who.Length > 0 ? " · " : "") + state;
             var line = new StackPanel { Orientation = Orientation.Horizontal };
@@ -1193,12 +1057,10 @@ public partial class MainWindow : Window
         popup.IsOpen = true;
     }
 
-    // ---------------- details (inline expansion, animated height)
 
     private void ToggleDetails(string id)
     {
         if (!expanded.Add(id)) expanded.Remove(id);
-        // Find the row and its details host in the current tree and animate in place.
         var row = FindByUid(ContentPanel, "row:" + id);
         if (row?.Parent is not StackPanel stack) { RenderDashboard(); return; }
         var index = stack.Children.IndexOf(row);
@@ -1213,7 +1075,6 @@ public partial class MainWindow : Window
         FrameworkElement body;
         if (id.StartsWith("prov:", StringComparison.Ordinal))
         {
-            // "prov:<provider>" is a provider row; "prov:<provider>:<account id>" is one account's own row.
             var rest = id[5..];
             var colon = rest.IndexOf(':');
             var provider = colon < 0 ? rest : rest[..colon];
@@ -1317,7 +1178,6 @@ public partial class MainWindow : Window
     {
         var all = Formatting.VisibleWindows(account).Where(window => account.Provider != "qwen" || !Formatting.IsQwenDuplicateMetadata(window)).ToArray();
         var meterWindows = all.Where(window => window.Kind is not ("balance" or "extra_usage" or "spend") && window.Key != "session_reset_allowance" && !(account.Provider == "qwen" && window.Key.StartsWith("addon-", StringComparison.Ordinal))).ToArray();
-        // Antigravity: each pool's 5-hour before its weekly, Gemini pool first, as the row columns order them.
         if (account.Provider == "antigravity") meterWindows = meterWindows.OrderBy(AntigravityWindowOrder).ToArray();
         var amounts = all.Except(meterWindows).ToArray();
         var panel = new StackPanel();
@@ -1367,8 +1227,6 @@ public partial class MainWindow : Window
                 var rollup = Formatting.IsResetPackRollup(account, window);
                 var value = Ui.Text((rollup ? Formatting.ResetPackRollupValue(window) : null) ?? AmountValue(window), 12.5, "Ink", FontWeights.SemiBold); Grid.SetColumn(value, 3); row.Children.Add(value);
                 var subParts = new List<string>();
-                // Reset grants name what they refill in the dashboard's words; the allowance names when the
-                // next reset is available from its ResetAt. It is an amount, never a meter reset.
                 var allowance = window.Key == "session_reset_allowance";
                 var refill = Formatting.ClearsText(window);
                 if (rollup) { var packs = Formatting.ResetPackRollupDetail(window); if (packs.Length > 0) subParts.Add(packs); }
@@ -1391,8 +1249,6 @@ public partial class MainWindow : Window
         return index >= 0 ? index : AntigravityKeys.Length;
     }
 
-    /// <summary>The expanded Antigravity details' plan block (ANTIGRAVITY-SPEC): the plan summary, the models on
-    /// the plan, and the family-pool note on pro and ultra. Accounts without antigravityPlan render as before.</summary>
     private static void AddAntigravityPlanDetails(StackPanel panel, DashboardAccount account)
     {
         var plan = account.AntigravityPlan;
@@ -1437,12 +1293,9 @@ public partial class MainWindow : Window
         var meta = Ui.Text(string.Join(" · ", parts), 11.5, "Ink3"); meta.Margin = new Thickness(0, 8, 0, 0); panel.Children.Add(meta);
     }
 
-    // ---------------- footer: Dashboard, Refresh, Settings
 
     private void RenderFooter()
     {
-        // Before pairing (and while the sign-in screen shows) the footer keeps Settings and Quit, so nothing is out of
-        // reach: a note, the gear and the power button, as the concept's unpaired footer.
         var unpaired = client is null || signInVisible;
         DashboardButton.Visibility = RefreshButton.Visibility = unpaired ? Visibility.Collapsed : Visibility.Visible;
         QuitButton.Visibility = unpaired ? Visibility.Visible : Visibility.Collapsed;
@@ -1458,23 +1311,16 @@ public partial class MainWindow : Window
             FooterNotePanel.Content = Ui.Text("Loading accounts", 12, "Ink3");
             return;
         }
-        // The footer's left side stays empty while connected.
         FooterNotePanel.Content = null;
     }
 
-    // ------------------------------------------------------------------ actions
 
-    /// <summary>Claude "Open on Mac" and "Open on Windows": both go through the backend POST, so a guarded history
-    /// copy can never be bypassed. The local ccs-claude:// URI is never started, not even when the dashboard cannot be
-    /// reached. A 202 turns into a read-poll whose progress the row shows; the Open buttons rest for the whole poll
-    /// and no second Open starts for the same account.</summary>
     private async Task OpenClaude(DashboardAccount account, string platform)
     {
         var id = account.Capabilities.ClaudeProfileId;
         if (!Formatting.IsSafeClaudeProfile(id)) { FlashStatus("Choose a configured Claude account."); return; }
         if (OpenRunning(account.Id)) return;
         var target = client;
-        // No connection at all: the Open says the dashboard cannot be reached and launches nothing.
         if (target is null) { FlashStatus(ClaudeOpenFlow.Unreachable); return; }
         var generation = connectionGeneration;
         SetOpenProgress(account.Id, new ClaudeOpenProgress(platform, ClaudeOpenFlow.Starting, false, false));
@@ -1487,36 +1333,27 @@ public partial class MainWindow : Window
                 async delay =>
                 {
                     await Task.Delay(delay);
-                    // A verified Change replaced the connection: stop reading it, and never resume after it.
                     if (generation != connectionGeneration) throw new OperationCanceledException();
                 });
         }
         catch (Exception error)
         {
             SetOpenProgress(account.Id, null);
-            // A replaced connection ends the Open quietly. Anything else: an Open the dashboard never answered says
-            // so, and Windows never starts the URI itself instead.
             if (generation != connectionGeneration) return;
             if (HandledSignOut(error)) return;
             FlashStatus(Unreachable(error) ? ClaudeOpenFlow.Unreachable : DisplayError(error));
             return;
         }
-        // A replaced connection ends the Open quietly: its row rests and nothing is flashed.
         if (generation != connectionGeneration) { SetOpenProgress(account.Id, null); return; }
-        // Nothing came back: another Open for this Claude profile refused it. This account's row rests again; an Open
-        // that is really running belongs to its own account's entry.
         if (outcome is null) { SetOpenProgress(account.Id, null); return; }
         if (!outcome.Opened) { SetOpenProgress(account.Id, null); FlashStatus(outcome.Text); return; }
         FlashStatus("Opening " + ShortName(account) + " in Claude on " + (platform == "mac" ? "Mac" : "Windows") + ".");
-        // "Opened" stays on the row for the same four seconds as the footer's own note, then the row rests.
         ClearOpenProgressLater(account.Id);
     }
 
     private string? OpenText(string accountId) => openProgress.TryGetValue(accountId, out var progress) ? progress.Text : null;
     private bool OpenRunning(string accountId) => openProgress.TryGetValue(accountId, out var progress) && progress.Running;
 
-    /// <summary>One Open's progress on its row: the secondary line shows it and the Open buttons rest until it ends.
-    /// The rows are rebuilt exactly as a new sample rebuilds them, so meters keep their places.</summary>
     internal void SetOpenProgress(string accountId, ClaudeOpenProgress? progress)
     {
         if (progress is null) openProgress.Remove(accountId); else openProgress[accountId] = progress;
@@ -1536,7 +1373,6 @@ public partial class MainWindow : Window
 
     private void FlashStatus(string text) { statusFlash = text; UpdateStatus(); ClearFlashLater(); }
 
-    /// <summary>The dashboard never answered: refused, name not resolved, or timed out.</summary>
     private static bool Unreachable(Exception error) => error is System.Net.Http.HttpRequestException or OperationCanceledException;
 
     private void ClearFlashLater()
@@ -1555,10 +1391,6 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>Wakes the mutation controls a request disabled, without a rebuild (the closing half of a visible
-    /// refresh's single pass, N6). Each control's own rule decides, so the states a rest must keep stay resting:
-    /// an Open in progress keeps its buttons off, and a stale sample keeps everything off until a fresh read.
-    /// Controls built without a gate stay off, as they were built.</summary>
     private void EnableMutations()
     {
         if (busy || staleSample) return;
@@ -1580,7 +1412,6 @@ public partial class MainWindow : Window
 
     private static string DisplayError(Exception error) => error is InvalidOperationException or ArgumentException ? error.Message : error is TaskCanceledException ? "The dashboard took too long to respond. Try Refresh." : "Could not reach the dashboard. Check Settings or try Refresh.";
 
-    // ------------------------------------------------------------------ fade under the list
 
     private void PaintFade()
     {
@@ -1594,7 +1425,6 @@ public partial class MainWindow : Window
         Motion.To(Fade, OpacityProperty, more ? 1 : 0, 200);
     }
 
-    // ------------------------------------------------------------------ footer buttons
 
     private async void RefreshClicked(object sender, RoutedEventArgs e) => await Refresh(true);
     private void SettingsClicked(object sender, RoutedEventArgs e)
@@ -1605,8 +1435,6 @@ public partial class MainWindow : Window
     private void QuitClicked(object sender, RoutedEventArgs e) => QuitRequested?.Invoke();
     public void OpenDashboard() { if (client is not null) Launch(new ProcessStartInfo(client.BaseURL.ToString()) { UseShellExecute = true }); }
 
-    /// <summary>Every shell launch this panel makes, in one place. The checks replace it to prove a Claude Open never
-    /// starts a ccs-claude:// URI, not even when the dashboard cannot be reached.</summary>
     internal static Func<ProcessStartInfo, Process?> Launch { get; set; } = static info => Process.Start(info);
 
     protected override void OnClosing(CancelEventArgs e)

@@ -1,8 +1,3 @@
-//! Browser listeners and sockets that last exactly as long as the reactive owner that made them. In the app frame
-//! Status and the Scoreboard unmount at sign-out and mount again at the next sign-in: whatever the old page started
-//! must stop with it, or it would read the disposed page's signals (a panic). Leptos's own timers already stop with
-//! their owner; browser listeners and the hint socket are held here and released by the owner's cleanup.
-
 use leptos::prelude::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -12,12 +7,9 @@ use wasm_bindgen::prelude::Closure;
 type Teardown = Box<dyn FnOnce()>;
 
 thread_local! {
-    /// Teardowns by id: `on_cleanup` needs a Send + Sync closure, and these hold browser objects, so the cleanup
-    /// carries only the id.
     static HELD: RefCell<(u32, HashMap<u32, Teardown>)> = RefCell::new((0, HashMap::new()));
 }
 
-/// Runs `teardown` when the current reactive owner is cleaned up (never, outside any owner).
 pub fn on_owner_cleanup(teardown: impl FnOnce() + 'static) {
     let id = HELD.with(|held| {
         let mut held = held.borrow_mut();
@@ -27,7 +19,6 @@ pub fn on_owner_cleanup(teardown: impl FnOnce() + 'static) {
         id
     });
     on_cleanup(move || {
-        // Taken out before it runs: a teardown may itself add or release one.
         let teardown = HELD.with(|held| held.borrow_mut().1.remove(&id));
         if let Some(teardown) = teardown {
             teardown();
@@ -35,7 +26,6 @@ pub fn on_owner_cleanup(teardown: impl FnOnce() + 'static) {
     });
 }
 
-/// `event` on `target` calls `f` until the current owner is cleaned up.
 pub fn listen(target: &web_sys::EventTarget, event: &'static str, f: impl Fn() + 'static) {
     let closure = Closure::<dyn Fn()>::new(f);
     let _ = target.add_event_listener_with_callback(event, closure.as_ref().unchecked_ref());

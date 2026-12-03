@@ -1,7 +1,3 @@
-//! Cost by model (every model with usage, by cost or by tokens, each bar split by token type) and Model usage (the
-//! donut by tokens or cost, with its legend). Selecting a model opens its detail: shares, token types, the input to
-//! output ratio and the rate it was priced at.
-
 use super::view::*;
 use super::{Ax, CardHead};
 use crate::ui::charts::*;
@@ -16,7 +12,6 @@ const TYPES: [(&str, &str); 4] = [
     ("cr", "Cache read"),
 ];
 
-/// The model whose detail is open (its key) and where it hangs from; one per page.
 #[derive(Clone, Copy)]
 pub struct Detail {
     pub open: RwSignal<bool>,
@@ -38,7 +33,6 @@ impl Detail {
     }
 }
 
-/// One model detail for the page: Cost by model's rows and the donut open the same one.
 pub fn provide_detail() {
     provide_context(Detail {
         open: RwSignal::new(false),
@@ -113,7 +107,6 @@ pub fn CbmCard() -> impl IntoView {
     }
 }
 
-/// The open model's detail, from Cost by model's rows (one popover for the page).
 #[component]
 pub fn DetailPopover() -> impl IntoView {
     let ax = expect_context::<Ax>();
@@ -123,7 +116,6 @@ pub fn DetailPopover() -> impl IntoView {
         let key = detail.key.get();
         rows.with(|r| r.iter().find(|m| m.key == key).cloned())
     });
-    // a model that left the list (another range or provider) closes its detail
     Effect::new(move |_| {
         if detail.open.get_untracked() && model.with(|m| m.is_none()) {
             detail.open.set(false);
@@ -171,9 +163,6 @@ fn ModelDetail(m: ModelRow, close: Callback<()>) -> impl IntoView {
     }
 }
 
-// ---------------------------------------------------------------- the donut
-
-/// One arc of the ring, from `a0` to `a1` radians clockwise from the top, with a hairline gap at each end.
 fn arc_path(c: f64, r0: f64, r1: f64, a0: f64, a1: f64) -> Option<String> {
     let (g0, g1) = (a0 + 0.01, a1 - 0.01);
     if g1 - g0 <= 0.002 {
@@ -190,7 +179,6 @@ fn arc_path(c: f64, r0: f64, r1: f64, a0: f64, a1: f64) -> Option<String> {
     ))
 }
 
-/// The ring's radii for a donut `size` px across, leaving space around the ring for percentage labels.
 fn radii(size: f64) -> (f64, f64) {
     let r1 = (size / 2.0 - 48.0).max(1.0);
     let r0 = (r1 - (size * 0.11).round().max(22.0)).max(0.0);
@@ -218,7 +206,6 @@ pub fn DonutCard() -> impl IntoView {
             observe_size(&el, move |w, _| width.set(w.round()));
         }
     });
-    // another range, provider or mode drops the pinned arc
     Effect::new(move |_| {
         mode.track();
         donut.with(|d| d.segs.len());
@@ -374,7 +361,6 @@ mod tests {
     fn arcs_leave_a_hairline_and_skip_slivers() {
         let p = arc_path(100.0, 50.0, 80.0, 0.0, std::f64::consts::FRAC_PI_2).expect("a quarter");
         assert!(p.starts_with("M100.80 20.00A80.00 80.00 0 0 1"), "{p}");
-        // more than half the ring takes the large arc
         assert!(
             arc_path(100.0, 50.0, 80.0, 0.0, 4.0)
                 .unwrap()

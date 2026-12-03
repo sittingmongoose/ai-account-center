@@ -1,18 +1,10 @@
-// The app frame's sign-in (web-dashboard/leptos/src/session) on a real test server with a temporary home and test
-// passwords only: first-run setup, sign-in, sign-out, a second tab, a wrong password, an ended and an expired
-// session, a session another browser revoked, and the limiter with its countdown. The steps run in order on one
-// server; the limiter step comes last, because it closes this server's sign-in for 15 minutes.
-//   browser-check run web-dashboard/tests/browser/frame-signin
-//   browser-check run web-dashboard/tests/browser/frame-signin --set width=402 --set height=874
 const USER = 'labadmin';
 const PASSWORD = 'Lab-Correct-Horse-Battery-9';
 
-/** A frame address; `?e2e` gives the kit's hooks (the dashboard controller's state is read from `aacFrameDashboard`). */
 async function page(t, path = '/app/home') {
 	await t.goto(`${path}?e2e`, { settleMs: 300 });
 }
 
-/** The sign-in page is shown and settled: its title, banner and message words. */
 async function signInPage(t, label, want = () => true) {
 	await t.until(`${label}: the sign-in page`, () => !!document.querySelector('.signin-card') && !document.querySelector('.shell'), null, { timeout: 30000, hard: true });
 	let words = null;
@@ -32,14 +24,10 @@ async function signInPage(t, label, want = () => true) {
 	return words;
 }
 
-/** The frame is signed in, and a dashboard on screen has finished its own start. A step that ends the session
- * right after must not race the dashboard's first read of it: that read would find the session gone, forget the
- * time it was last seen, and the next page could no longer say why (fix round 1 triage). */
 async function framed(t, label) {
 	await t.until(`${label}: the frame is drawn`, () => !!document.querySelector('.shell') && !document.querySelector('.signin-card'), null, { timeout: 30000, hard: true });
 	await t.until(`${label}: the dashboard on screen has started`, () => {
 		const route = [...document.querySelectorAll('.route')].find((r) => !r.hidden);
-		// Home and Accounts take the dashboard controller's views (public/frame-dashboard.mjs): it has read once
 		if (!route || !route.querySelector('.page.home, .ac-page')) return true;
 		const s = window.aacFrameDashboard?.state?.();
 		return !!s && s.authenticated === true && s.hasData === true;
@@ -58,25 +46,18 @@ async function serverSays(t) {
 	return t.page.evaluate(async () => (await (await fetch('/api/auth/check', { credentials: 'same-origin' })).json()));
 }
 
-/** Leaves the frame for a same-origin document with no scripts, so no page that reads the session is still open
- * when the next step ends it. An open page that found the session gone would forget when it was last seen, and
- * the page loaded next could no longer say why (fix round 1 triage: the reviewer's empty banners). */
 async function leaveTheFrame(t) {
 	await t.goto('/manifest.webmanifest', { settleMs: 100 });
 }
 
-/** The server forgets this browser's session behind the frame's back (as a restart, a password change or the
- * session's end would): the same sign-out call, made by the test, so the frame keeps what it knew. */
 async function endOnServer(t) {
 	const r = await t.page.evaluate(async () => (await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: '{}' })).status);
 	return t.check('the server ended the session', r === 200 && (await serverSays(t)).authenticated !== true, `logout answered ${r}`);
 }
 
-/** A reading of the page on screen, by whichever Refresh its chrome has: the desktop header's, or the phone's top bar. */
 async function refreshHere(t) {
 	for (const selector of ['.chrome button[aria-label="Refresh"]', '.topbar .refresh-btn']) {
 		const button = t.page.locator(selector);
-		// The phone layout keeps the header's button in the DOM, hidden: only the shown one is pressed.
 		if ((await button.count()) && (await button.isVisible())) {
 			await button.click();
 			return;
@@ -85,9 +66,6 @@ async function refreshHere(t) {
 	throw new Error('no Refresh control on this page');
 }
 
-/** Sign out through the frame's own control: the header's Account menu on a desktop, the frame's own Sign out call
- * on a phone-width page (whose chrome has the tab bar instead). `--set width=402 --set height=874` runs the whole
- * check at the Duo-sized pose; without them it runs at 1440x900. */
 async function signOutHere(t, page = t.page) {
 	if ((Number(t.args.width) || 1440) >= 1280) {
 		await page.click('.chrome .select-btn[aria-label="Account"]');
@@ -97,7 +75,6 @@ async function signOutHere(t, page = t.page) {
 	}
 }
 
-/** Another browser signs in and signs every other browser out (Settings, Sign out other browsers): the same call. */
 async function revokeFromAnotherBrowser(t) {
 	const base = new URL(t.run.baseURL);
 	const headers = { 'content-type': 'application/json', origin: base.origin };
@@ -144,8 +121,6 @@ export const tests = {
 		});
 
 		await t.step('the right password, with the keyboard', async () => {
-			// The phone keyboard's Next on Username moves to Password (iOS would submit the half-filled form), and
-			// Go on Password signs in.
 			await t.page.fill('input[name="username"]', USER);
 			await t.page.fill('input[name="password"]', '');
 			await t.page.focus('input[name="username"]');
@@ -169,8 +144,6 @@ export const tests = {
 		});
 
 		await t.step('a second tab shares the session, and signing out there ends this one', async () => {
-			// The session is one server session for every tab of this browser (leptos/src/session): a second tab opens
-			// signed in without asking, and its Sign out ends the first tab's session too.
 			await page(t, '/app/status');
 			await framed(t, 'second tab: the first tab');
 			const second = await t.page.context().newPage();
@@ -189,7 +162,6 @@ export const tests = {
 			} finally {
 				await second.close();
 			}
-			// The first tab still shows what it read; its next reading finds the session gone and says why.
 			await t.page.bringToFront();
 			await refreshHere(t);
 			const w = await signInPage(t, 'second tab: the first tab follows', (x) => !!x.banner);
@@ -211,7 +183,6 @@ export const tests = {
 		await t.step('a session that ran out', async () => {
 			await leaveTheFrame(t);
 			await endOnServer(t);
-			// The server last accepted this session longer ago than any session lasts.
 			await t.page.evaluate(() => localStorage.setItem('aac-session-seen-at', String(Date.now() - 400 * 24 * 3600 * 1000)));
 			await page(t);
 			const w = await signInPage(t, 'expired', (x) => !!x.banner);

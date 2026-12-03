@@ -60,7 +60,6 @@ pub(crate) struct HostRequest {
     pub token: Option<String>,
     pub home: Option<PathBuf>,
     pub now_ms: Option<u64>,
-    // Read only by the parity-fixture seam in `mac.rs` (any platform).
     #[cfg_attr(not(feature = "parity-fixtures"), allow(dead_code))]
     pub ps_output: Option<String>,
 }
@@ -221,7 +220,6 @@ fn parse_op(value: &Value) -> Result<Op, Failure> {
         Some("restore") => Ok(Op::Restore),
         Some("purge") => Ok(Op::Purge),
         Some("open") => Ok(Op::Open),
-        // The reference program's final sys.exit(2).
         _ => Err(Failure::new(Cause::Damaged, "A Claude host step failed.")),
     }
 }
@@ -325,9 +323,6 @@ pub(crate) async fn run_verb(args: Value) -> Result<Value, Failure> {
 }
 
 fn run(args: &Value, worker: &windows::Worker) -> Result<Value, Failure> {
-    // The proof scope covers the whole verb: a reject anywhere (an unknown key, an
-    // unproven spelling, a Python-only JSON number) refuses it. No helper stands
-    // behind this verb any more (G-02).
     let mut outcome: Result<Value, Failure> = Ok(json!({}));
     let value = proof::scope(|| {
         outcome = run_inner(args, worker);
@@ -346,7 +341,6 @@ fn run_inner(args: &Value, worker: &windows::Worker) -> Result<Value, Failure> {
         Some(now) => now,
         None => UtcMs::now()?.get(),
     };
-    // The purge permit is checked before any path is touched, on every platform.
     if req.op == Op::Purge {
         permit::verify(
             req.token.as_deref(),
@@ -374,9 +368,6 @@ fn run_inner(args: &Value, worker: &windows::Worker) -> Result<Value, Failure> {
             if fixture_home.is_none() && !cfg!(windows) {
                 return Err(refused("claude-host does not match this computer"));
             }
-            // Fixture homes cannot carry the shell-folder, COM and scheduled-task steps:
-            // those read the real Desktop/Programs folders and the real task store. The
-            // spec captures them as generated text; session, state and purge run for real.
             if fixture_home.is_some()
                 && matches!(
                     req.op,
@@ -430,8 +421,8 @@ mod tests {
         assert!(safe_path("C:\\Users\\x\\AppData\\Roaming\\Claude-party"));
         assert!(safe_path("C:\\Users\\José\\AppData\\Roaming\\Claude-party"));
         assert!(safe_path(&format!("C:\\Users\\{}\\x", "张".repeat(200))));
-        assert!(safe_path("a\u{301}")); // combining mark
-        assert!(safe_path("Ⅻ")); // number letter (Nl)
+        assert!(safe_path("a\u{301}"));
+        assert!(safe_path("Ⅻ"));
         assert!(!safe_path("C:\\x\\Claude-a'; Remove-Item C:\\"));
         assert!(!safe_path("C:\\x\\$env:TEMP"));
         assert!(!safe_path("C:\\x\\`n"));
@@ -444,7 +435,6 @@ mod tests {
         assert!(!safe_path(""));
         assert!(!safe_path(&"x".repeat(1025)));
         assert!(safe_path(&"x".repeat(1024)));
-        // Astral letters count one code point each, as /u quantifiers do.
         assert!(safe_path(&"𐀀".repeat(1024)));
         assert!(!safe_path(&"𐀀".repeat(1025)));
     }
@@ -590,7 +580,6 @@ mod tests {
             let host = case["host"].as_str().expect("host");
             let trash = case["trashName"].as_str().expect("trashName");
             let now = case["now"].as_u64().expect("now");
-            // The reference issues at now + CONFIRMATION_TTL_MS (120 s).
             assert_eq!(
                 permit::issue(host, trash, now + 120_000).as_deref(),
                 case["token"].as_str(),

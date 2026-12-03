@@ -201,7 +201,6 @@ pub fn accounts(
     hidden: Option<&HashSet<String>>,
     now: i64,
 ) -> R<Vec<Account>> {
-    // `history`: the analytics accounts with an id, first occurrence order (a duplicate id keeps the last answer).
     let mut history: Vec<(String, Value)> = Vec::new();
     for a in array(get(Some(payload), "accounts")) {
         let Some(object) = a.as_object() else {
@@ -224,8 +223,6 @@ pub fn accounts(
             &owned_hidden
         }
     };
-    // `current`: the dashboard's accounts when it carries a list (an empty list stays empty), else the
-    // history's own (`Array.isArray(ctx.dashboard?.accounts)`).
     let current: Vec<Map<String, Value>> = match get(dashboard, "accounts") {
         Some(Value::Array(rows)) => rows.iter().filter_map(|a| a.as_object().cloned()).collect(),
         _ => history
@@ -374,14 +371,12 @@ pub fn focus_windows(accounts: &[Account], index: usize) -> Vec<FocusRef> {
         _ => 3,
     };
     let main = acc.main_index();
-    // `ms.slice().sort((a, b) => order[a.period] - order[b.period] || a.scoped - b.scoped).slice(0, 3)`
     meters.sort_by(|&a, &b| {
         order(acc.windows[a].period)
             .cmp(&order(acc.windows[b].period))
             .then_with(|| (acc.windows[a].scoped as u8).cmp(&(acc.windows[b].scoped as u8)))
     });
     meters.truncate(3);
-    // `series.sort((a, b) => (a.w === prim) - (b.w === prim))`: the main window last among equals.
     meters.sort_by_key(|&i| Some(i) == main);
     meters
         .into_iter()
@@ -504,7 +499,6 @@ fn window_object(w: &QuotaWindow) -> &Map<String, Value> {
 pub fn agenda_events(accounts: &[Account], now: i64) -> R<Vec<Event>> {
     let mut out: Vec<Event> = Vec::new();
     for (index, account) in accounts.iter().enumerate() {
-        // `resets`: first-insertion order by the minute the windows reset in.
         let mut resets: Vec<(i64, Vec<usize>)> = Vec::new();
         let add_reset = |w: usize, resets: &mut Vec<(i64, Vec<usize>)>| {
             let at = account.windows[w].reset_at.expect("a reset instant");
@@ -576,7 +570,6 @@ pub fn agenda_events(accounts: &[Account], now: i64) -> R<Vec<Event>> {
             }
         }
         for (_, mut ws) in resets {
-            // `(x.kind === 'spend') - (y.kind === 'spend') || x.scoped - y.scoped || period order`
             let period_order = |p: &str| match p {
                 "5h" => 0,
                 "week" => 1,
@@ -700,7 +693,6 @@ pub fn agenda_view(accounts: &[Account], now: i64, zone: &Zone, style: intl::Sty
     let events = agenda_events(accounts, now)?;
     let today = analytics_time::day_start(zone, now).ok_or(Decline("zone"))?;
     let tomorrow = analytics_time::add_days(zone, today, 1).ok_or(Decline("zone"))?;
-    // `groups`: consecutive events by local day (the events are in time order).
     let mut groups: Vec<(i64, Vec<&Event>)> = Vec::new();
     for e in &events {
         let d = analytics_time::day_start(zone, e.t).ok_or(Decline("zone"))?;

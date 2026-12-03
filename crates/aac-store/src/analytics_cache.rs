@@ -1,4 +1,3 @@
-//! Analytics scanner state and verified copies of the files retired by the Rust cut.
 use crate::engine::{self, Engine};
 use crate::error::Result;
 use redb::{ReadableDatabase, ReadableTable, TableDefinition};
@@ -6,7 +5,6 @@ use serde_json::Value;
 
 pub(crate) const TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("analytics_cache");
 
-/// Durable input fingerprint; cache writes themselves never advance these checkpoints.
 pub fn answer_generation(engine: &Engine) -> Result<String> {
     engine.with_db(|db| {
         let txn = db.begin_read()?;
@@ -17,8 +15,6 @@ pub fn answer_generation(engine: &Engine) -> Result<String> {
             bytes.extend_from_slice(&(key.value().len() as u64).to_le_bytes());
             bytes.extend_from_slice(key.value().as_bytes());
             let cp: crate::db::Checkpoint = crate::msgpack::from_bytes(value.value())?;
-            // Sealing/reopening a segment may move its physical cursor without changing
-            // any projected facts. The logical position and survivor chain name the data.
             let logical = crate::msgpack::to_bytes(&(
                 cp.last_sequence_id,
                 cp.last_event_id,
@@ -29,8 +25,6 @@ pub fn answer_generation(engine: &Engine) -> Result<String> {
             bytes.extend_from_slice(&logical);
         }
         bytes.extend_from_slice(b"meta");
-        // Includes repair epochs and retention/schema changes, without table statistics or
-        // a write transaction. Conservative invalidation is preferable to stale attribution.
         let meta = txn.open_table(crate::db::META)?;
         for row in meta.iter()? {
             let (key, value) = row?;
@@ -91,7 +85,6 @@ pub fn update(engine: &Engine, key: &str, update: impl FnOnce(Option<&[u8]>) -> 
     })
 }
 
-/// Save one complete checkpoint before its corresponding usage is published.
 pub fn put_many(engine: &Engine, values: &[(String, Vec<u8>)]) -> Result<()> {
     if values.is_empty() {
         return Ok(());
@@ -109,8 +102,6 @@ pub fn put_many(engine: &Engine, values: &[(String, Vec<u8>)]) -> Result<()> {
     })
 }
 
-/// Read the present keys' bytes in one read transaction, handing each to `each` in turn (one
-/// value held at a time).
 pub fn read_each(engine: &Engine, keys: &[String], mut each: impl FnMut(&str, &[u8]) -> Result<()>) -> Result<()> {
     engine.with_db(|db| {
         let txn = db.begin_read()?;
@@ -124,8 +115,6 @@ pub fn read_each(engine: &Engine, keys: &[String], mut each: impl FnMut(&str, &[
     })
 }
 
-/// Write `values` and remove `removed` in one transaction: a checkpoint saved in parts changes
-/// all at once.
 pub fn replace_many(engine: &Engine, values: &[(String, Vec<u8>)], removed: &[String]) -> Result<()> {
     if values.is_empty() && removed.is_empty() {
         return Ok(());
@@ -146,15 +135,12 @@ pub fn replace_many(engine: &Engine, values: &[(String, Vec<u8>)], removed: &[St
     })
 }
 
-/// One write transaction over the cache: what [`rewrite`] hands its caller. Reads see the
-/// transaction's own writes.
 pub struct Rewrite<'t> {
     table: redb::Table<'t, &'static str, &'static [u8]>,
     commit: bool,
 }
 
 impl Rewrite<'_> {
-    /// The value at `key`, handed to `read` without a copy.
     pub fn read<T>(&self, key: &str, read: impl FnOnce(&[u8]) -> T) -> Result<Option<T>> {
         Ok(self.table.get(key)?.map(|value| read(value.value())))
     }
@@ -169,16 +155,11 @@ impl Rewrite<'_> {
         Ok(())
     }
 
-    /// Commit the transaction when the caller returns (otherwise every write is dropped).
     pub fn commit(&mut self) {
         self.commit = true;
     }
 }
 
-/// Run `change` in one write transaction: a checkpoint saved in parts changes all at once while
-/// its parts are read, changed and written one at a time. It commits only when `change` asked
-/// for it ([`Rewrite::commit`]) and returned `Ok`; the inner result is the commit's. Other
-/// writers wait while it runs, so `change` holds no await and no other store call.
 pub fn rewrite<T>(engine: &Engine, change: impl FnOnce(&mut Rewrite<'_>) -> Result<T>) -> Result<(T, Result<()>)> {
     engine.with_db(|db| {
         let txn = engine::begin(db)?;
@@ -199,9 +180,6 @@ pub fn rewrite<T>(engine: &Engine, change: impl FnOnce(&mut Rewrite<'_>) -> Resu
     })
 }
 
-/// In one write transaction, offer `change` every value whose key starts with one of `prefixes`
-/// (each prefix's keys in key order, prefixes in the given order) and write back the bytes it
-/// returns. Returns the rewritten keys; nothing commits when `change` returns no bytes or fails.
 pub fn rewrite_prefixed(
     engine: &Engine,
     prefixes: &[&str],
@@ -236,7 +214,6 @@ pub fn rewrite_prefixed(
     })
 }
 
-/// Drop a consumed scanner checkpoint after its completion receipt commits.
 pub fn remove(engine: &Engine, key: &str) -> Result<()> {
     engine.with_db(|db| {
         let txn = engine::begin(db)?;
@@ -246,8 +223,6 @@ pub fn remove(engine: &Engine, key: &str) -> Result<()> {
     })
 }
 
-/// A new value at a retired path keeps its own copy if migration was interrupted and the
-/// old application wrote the file again. The path index and its bytes commit together.
 pub fn archive(engine: &Engine, files: &[(String, Vec<u8>)]) -> Result<()> {
     engine.with_db(|db| {
         let txn = engine::begin(db)?;
@@ -286,7 +261,6 @@ pub fn archived(engine: &Engine, path: &str) -> Result<Option<Vec<u8>>> {
     })
 }
 
-/// The indexed legacy paths already staged by migration.
 pub fn archived_index(engine: &Engine, prefix: &str) -> Result<Vec<(String, String)>> {
     engine.with_db(|db| {
         let txn = db.begin_read()?;
@@ -303,7 +277,6 @@ pub fn archived_index(engine: &Engine, prefix: &str) -> Result<Vec<(String, Stri
     })
 }
 
-/// Apply the capture opt-out to every retained version of each imported computer cache.
 pub fn clear_remote_folders(engine: &Engine) -> Result<u64> {
     const PREFIX: &str = "blob/legacy/cache/analytics-remote-v1/";
     engine.with_db(|db| {

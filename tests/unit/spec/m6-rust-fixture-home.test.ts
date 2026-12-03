@@ -1,10 +1,3 @@
-/**
- * A spec fixture must hand the spawned server its own home, not the developer's.
- * The M6 fixture used to strip `CCS_*` and keep the inherited `HOME`, so a spec run could read
- * the real `~/.claude`, `~/.codex` and `~/.ccs`. Round 2: it also kept the inherited
- * `XDG_RUNTIME_DIR`, which cut startup reads when it sweeps reset folders. Row 4: it also kept the
- * inherited `AAC_RUST_RUN_DIR`, which outranks `XDG_RUNTIME_DIR` on long socket paths.
- */
 import { describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -14,7 +7,6 @@ import { fixtureEnvironment } from '../../spec/m6-rust-fixture';
 
 const realHome = path.join(os.tmpdir(), 'aac-m6-real-home-sentinel');
 
-/** Every home-shaped variable, pointing at the sentinel the way a real machine would. */
 const sentinel: Record<string, string> = {
   HOME: realHome,
   USERPROFILE: realHome,

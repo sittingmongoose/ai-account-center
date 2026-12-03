@@ -1,4 +1,3 @@
-//! Private Z.ai response normalization and claim rules. No provider I/O.
 use crate::reset::{Grant, Identity, Result, Snapshot};
 use crate::reset_inventory::provider_words;
 use crate::reset_rules::Rules;
@@ -7,7 +6,6 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 
 const UNAVAILABLE: &str = "inventory-unavailable";
-/// Z.ai reset claims are enabled (owner-approved), with every existing claim guard intact.
 pub const CLAIM_PROVEN: bool = true;
 pub const METHOD: &str = "zai.customer-package-reset.use";
 
@@ -47,7 +45,6 @@ fn variant(value: &Value) -> Option<&str> {
     })
 }
 
-/// Complete pack list and the identity headers the provider supplied for it.
 pub struct PackList {
     customer: String,
     pub organization: String,
@@ -118,7 +115,6 @@ impl PackList {
         })
     }
 
-    /// A dashboard-owned key's collection. The caller attaches its Store-issued ticket.
     pub fn snapshot(self, key_id: &str, host: &str, source_binding: String, started_at_ms: i64) -> Snapshot {
         let mut grants = self.grants;
         for g in &mut grants {
@@ -147,7 +143,6 @@ impl PackList {
     }
 }
 
-/// Preserve the known limits, including the monthly window that a weekly pack cannot clear.
 pub fn apply_quota(snapshot: &mut Snapshot, response: &Value) -> Result<()> {
     if !matches!(&response["success"], Value::Bool(true) | Value::Null) || !code(response) {
         return Err(UNAVAILABLE);
@@ -211,7 +206,6 @@ impl Rules for Zai {
         if attempt.len() != 64 || !attempt.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("entropy");
         }
-        // Use 128 bits of the attempt's random entropy and set the UUID v4 version and variant bits.
         let rest = u8::from_str_radix(&attempt[16..17], 16).map_err(|_| "entropy")?;
         let request = format!(
             "{}-{}-4{}-{:x}{}-{}",

@@ -225,7 +225,6 @@ async fn coordinate_locked(
             return Ok(Outcome::Row(row));
         }
         if cancel_deadline.is_some_and(|limit| now >= limit) {
-            // Only the coordinator that created the nonce holds the task lease.
             let _ = task_command(scheduler, STOP).await;
             return Ok(Outcome::Row(row_for(
                 app,
@@ -239,7 +238,6 @@ async fn coordinate_locked(
                 .await
                 .unwrap_or_default();
             if state.trim() == "finished" {
-                // The final file can arrive between the read and this query: prefer it.
                 if let Some(row) = final_row(root, &nonce, app) {
                     return Ok(Outcome::Row(row));
                 }

@@ -26,7 +26,6 @@ pub(crate) fn account() -> String {
     }
     #[cfg(unix)]
     {
-        // SAFETY: getpwuid returns a pointer into static storage or null; it is read at once.
         let name = unsafe {
             let pw = libc::getpwuid(libc::getuid());
             if pw.is_null() || (*pw).pw_name.is_null() {
@@ -86,7 +85,6 @@ mod ffi {
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 pub(crate) fn unlocked() -> bool {
-    // SAFETY: plain C calls with valid out pointers.
     unsafe {
         if ffi::SecKeychainSetUserInteractionAllowed(0) != 0 {
             return false;
@@ -113,7 +111,6 @@ fn over_ssh() -> bool {
 pub(crate) fn read(service: &str, account: &str, allow_cli: bool) -> Result<Vec<u8>, i32> {
     use std::ffi::c_void;
     let max = super::desktop::MAX_BYTES as u32;
-    // SAFETY: the service/account buffers outlive the call; the returned data is freed below.
     let rc = unsafe {
         if ffi::SecKeychainSetUserInteractionAllowed(0) != 0 {
             return Err(-1);
@@ -179,7 +176,6 @@ pub(crate) fn aes128_cbc_decrypt(key: &[u8; 16], iv: &[u8; 16], data: &[u8]) -> 
     }
     let mut out = vec![0u8; data.len() + 16];
     let mut moved = 0usize;
-    // SAFETY: every buffer is valid for its stated length. kCCDecrypt=1, AES128=0, PKCS7=1.
     let rc = unsafe {
         ffi::CCCrypt(
             1,
@@ -220,7 +216,6 @@ mod tests {
         let plain = br#"{"acct":"x"}"#;
         let mut sealed = vec![0u8; plain.len() + 16];
         let mut moved = 0usize;
-        // SAFETY: valid buffers; kCCEncrypt=0, AES128=0, PKCS7=1.
         let rc = unsafe {
             ffi::CCCrypt(
                 0,

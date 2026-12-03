@@ -165,8 +165,7 @@ mod tests {
         }
     }
 
-    // tests/unit/web-server/account-dashboard-codex-renewal.test.ts clock.
-    const NOW: i64 = 1_790_856_000_000; // 2026-10-01T12:00:00Z
+    const NOW: i64 = 1_790_856_000_000;
 
     #[test]
     fn failed_rows_need_sign_in() {

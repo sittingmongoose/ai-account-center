@@ -45,7 +45,6 @@ fn open_readonly(
         return Ok(None);
     }
     if !meta.is_file() {
-        // When symlinks are allowed (desktop_helpers.sqlite_rows), follow metadata to check is_file.
         if !reject_symlink && meta.file_type().is_symlink() {
             match fs::metadata(path) {
                 Ok(m) if m.is_file() => {}
@@ -135,7 +134,6 @@ pub(crate) fn omp_additional_rows(
                 data,
             });
         } else {
-            // A stored credential that cannot be decoded is not a removed sign-in.
             tracker.record_failure();
         }
     }

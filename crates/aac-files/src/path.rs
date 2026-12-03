@@ -27,8 +27,6 @@ pub mod python {
             rest.split(separator)
                 .all(|p| !p.is_empty() && p != "." && p != "..")
         };
-        // Windows: `WindowsPath` writes a drive root and backslashes ("C:\Users\x"); UNC and
-        // forward-slash spellings are rewritten, so they are not proved.
         let rooted = if cfg!(windows) {
             let b = raw.as_bytes();
             b.len() >= 3
@@ -226,7 +224,6 @@ pub fn safe_name(name: &str) -> bool {
 #[cfg(unix)]
 #[allow(unsafe_code)]
 pub fn uid() -> u32 {
-    // SAFETY: getuid has no arguments, memory access or failure state.
     unsafe { libc::getuid() }
 }
 
@@ -251,9 +248,6 @@ mod tests {
 
     #[test]
     fn home_spellings_python_normalizes_are_refused() {
-        // The rule is the same on every platform; the spellings Python writes are not. Windows
-        // `WindowsPath` writes a drive root and backslashes, so Unix spellings are unproved there
-        // and vice versa (the product rule is cfg(windows) in `canonical_home`).
         #[cfg(windows)]
         {
             for raw in [r"C:\Users\a", r"C:\", r"C:\tmp\fixture-1"] {
@@ -309,8 +303,6 @@ mod tests {
 
     #[test]
     fn node_resolve_is_lexical() -> Result<(), aac_core::Failure> {
-        // An absolute base is a drive root on Windows and a slash root elsewhere; the lexical
-        // rules after it are identical.
         #[cfg(windows)]
         {
             assert_eq!(
@@ -374,7 +366,6 @@ mod tests {
         assert!(!linked_below(dir.path(), &sub.join("x.json")));
         assert!(!linked_below(dir.path(), &dir.path().join("gone/x.json")));
         assert!(linked_below(dir.path(), Path::new("/elsewhere/x")));
-        // The leaf counts too: a final link, a link above it, or a dangling link.
         assert!(!linked_below(dir.path(), &link));
         assert!(linked_within(dir.path(), &link));
         assert!(linked_within(dir.path(), &alias));
@@ -385,7 +376,6 @@ mod tests {
         assert!(linked_within(dir.path(), &dir.path().join("dead")));
         assert!(linked_within(dir.path(), &dir.path().join("dead/x.json")));
         assert!(!foreign(&fs::symlink_metadata(&file)?));
-        // One hop of `_local_path`: in the scope, out of it, missing, or a second link.
         let scope = dir.path();
         let cases: [(&str, String); 7] = [
             ("in-dir", "sub".into()),

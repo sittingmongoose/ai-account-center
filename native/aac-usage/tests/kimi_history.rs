@@ -1,5 +1,3 @@
-//! Kimi Code rows in OMP session logs are attributed to `kimi-code`, not OMP.
-//! Synthetic homes only; never the real `~/.omp`.
 use aac_usage::discover::Env;
 use aac_usage::protocol::{self, Request};
 use aac_usage::read::kimi;

@@ -8,7 +8,7 @@ use aac_views::decline::Decline;
 use aac_views::js_json;
 use serde_json::{Map, Value, json};
 
-const NOW: u64 = 1_795_046_400_000; // 2026-11-19T00:00:00Z
+const NOW: u64 = 1_795_046_400_000;
 const DAY: u64 = 86_400_000;
 
 struct EmptyStore;
@@ -110,8 +110,6 @@ fn the_native_input_composes_a_complete_answer() {
     assert_eq!(answer["schemaVersion"], json!(1));
     assert_eq!(answer["range"]["preset"], json!("7d"));
     assert_eq!(answer["range"]["tz"], json!("UTC"));
-    // No CLI activity in an empty store: the projection's fixed unavailable block, not an
-    // error — the store is read and the answer is complete.
     assert_eq!(answer["activity"]["status"], json!("unavailable"));
     assert!(
         answer["activity"]["sources"]
@@ -119,7 +117,6 @@ fn the_native_input_composes_a_complete_answer() {
             .is_some_and(Vec::is_empty)
     );
     assert!(answer["accounts"].as_array().is_some_and(Vec::is_empty));
-    // The whole body is JSON text the HTTP layer can send unchanged.
     assert!(js_json::write(&answer).starts_with(b"{\"schemaVersion\":1,"));
 }
 
@@ -130,10 +127,8 @@ fn a_non_utc_zone_without_proven_offsets_declines() {
     assert_eq!(failed, Err(Decline::Zone));
 }
 
-// --- Collation hotfix: a non-ASCII activity label in an old (>30d) bucket ---
-
-const OLD_BUCKET: u64 = NOW - 40 * DAY; // outside the 7d/30d windows, inside 90d and all
-const RECENT_BUCKET: u64 = NOW - 2 * DAY; // inside the 7d window
+const OLD_BUCKET: u64 = NOW - 40 * DAY;
+const RECENT_BUCKET: u64 = NOW - 2 * DAY;
 
 /// A store with one activity bucket holding a row per model. `costs` sets each row's logged cost in
 /// nano-dollars: equal costs force the projection's ranking tie-breaks onto the name/key collation,
@@ -207,8 +202,6 @@ impl analytics_owned::AnalyticsStore for ActivityStore {
 fn fixture_input(range: &str, models: &[&str]) -> NativeInput {
     let mut native = input("UTC");
     native.query.insert("range".into(), json!(range));
-    // A pricing key per model on the anthropic route: null is a missing fact (no rate), which the
-    // projection accepts; an absent key would decline Unsupported before the collation sort runs.
     let mut pricing = Map::new();
     for model in models {
         pricing.insert(format!("{model}\0anthropic"), Value::Null);
@@ -219,9 +212,6 @@ fn fixture_input(range: &str, models: &[&str]) -> NativeInput {
 
 #[test]
 fn a_non_ascii_activity_label_answers_90d_and_all() {
-    // On 7d41daa85 the projection sort declined Collation on the non-ASCII model name, turning the
-    // 90d and all reads into 500s. The total collation answers them. The old bucket sits outside the
-    // 7d window, so the 7d answer never sees the label and is untouched.
     for range in ["90d", "all"] {
         let mut store = ActivityStore {
             bucket: OLD_BUCKET,
@@ -246,8 +236,6 @@ fn a_non_ascii_activity_label_answers_90d_and_all() {
 
 #[test]
 fn the_7d_ascii_activity_bytes_are_unchanged() {
-    // Parity guard: an all-ASCII 7d fixture must compose to the exact bytes the ASCII-only collation
-    // produced on 7d41daa85 (captured below), so the total collation reorders nothing ASCII.
     let mut store = ActivityStore {
         bucket: RECENT_BUCKET,
         models: vec!["ascii-model", "gpt-4o"],
@@ -310,7 +298,6 @@ fn analytics_deep_all_keeps_one_bound_when_older_activity_arrives() {
     assert_eq!(store.reads, 1);
 }
 
-// Fixed-clock quota fixtures pin the complete response bytes across the typed pipeline change.
 struct QuotaStore(Value);
 impl analytics_owned::AnalyticsStore for QuotaStore {
     fn activity_oldest(&mut self) -> Result<Option<u64>, Decline> {
@@ -365,8 +352,6 @@ fn quota_pipeline_sha256_parity() {
                 json!([[ ["provider","codex"], ["id","fixture"], ["status","ok"],
                     ["windows", [{"key":"weekly", "unit":"percent", "label":"Weekly", "usedPercent":50}]] ]])
             });
-            // The JSON composer is the reference this fixture pinned; the typed pipeline is
-            // compared against it byte for byte in `typed_quota_bytes_match_the_json_composer`.
             let answer = analytics_owned::compose_native_json(
                 native,
                 &mut QuotaStore(quota_fixture()),
@@ -382,8 +367,6 @@ fn quota_pipeline_sha256_parity() {
                 .map(|b| format!("{b:02x}"))
                 .collect();
             let expected = match (historical, preset) {
-                // Re-pinned for the history-L3 contract addition (each computer's answer now
-                // carries `toolGaps`): the composer is otherwise byte-identical.
                 (false, "24h") => {
                     "c94e7fac6fa47b1cb6a19002df52b28fe3d7a29215b69a3bc6115e8e88280671"
                 }
@@ -413,8 +396,6 @@ fn quota_pipeline_sha256_parity() {
         }
     }
 }
-
-// --- Typed quota pipeline: the same answer bytes from typed store rows ---
 
 use aac_views::analytics::{HistoryRecord, HistoryWindow};
 
@@ -492,7 +473,6 @@ fn stored_history() -> (Value, Vec<HistoryRecord>) {
     let mut rows = Vec::new();
     let mut typed = Vec::new();
     for i in 0..40u64 {
-        // The last three days, one record an hour, ending at the request clock.
         let sampled = NOW - 39 * 3_600_000 + i * 3_600_000;
         let cached = (i % 5 == 4).then(|| sampled as i64 - 7 * 60_000);
         let (weekly, weekly_typed) = stored_window(
@@ -613,7 +593,6 @@ fn typed_quota_bytes_match_the_json_composer() {
             );
         }
     }
-    // The comparison can fail: one changed typed field changes the bytes.
     let (json_rows, mut typed_rows) = stored_history();
     typed_rows[0].windows[0].used_percent = Some(1234.5);
     let mut native = input("UTC");

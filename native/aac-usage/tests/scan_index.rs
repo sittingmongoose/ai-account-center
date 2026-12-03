@@ -1,4 +1,3 @@
-//! Persistent optional discovery must advance past the first bounded page.
 use aac_usage::discover;
 use std::{fs, time::Duration};
 
@@ -27,7 +26,6 @@ fn durable_walk_advances_and_revalidates_appends_and_removals() {
     assert!(completed, "a new process must continue the durable frontier");
     fs::create_dir_all(home.path().join("new/claude")).unwrap();
     fs::write(home.path().join("new/claude/a.jsonl"), "{}\n").unwrap();
-    // Move outside the scanned tree, without deleting fixture files.
     fs::rename(home.path().join("lab-00"), cache.path().join("removed")).unwrap();
     let result = discover::experiment_roots_indexed(home.path(), cache.path(), Duration::from_secs(5), 20_000);
     assert!(!result.optional_limited);
@@ -83,7 +81,6 @@ fn changed_directory_rewinds_its_partial_listing() {
     let cache = tempfile::tempdir().unwrap();
     fs::create_dir_all(home.path().join("zzz")).unwrap();
     let first = discover::experiment_roots_indexed(home.path(), cache.path(), Duration::from_secs(5), 1);
-    // Even if that tiny initial walk completed, additions must invalidate its listing.
     let _ = first;
     fs::create_dir_all(home.path().join("aaa/codex")).unwrap();
     fs::write(home.path().join("aaa/codex/rollout-test.jsonl"), "{}\n").unwrap();
@@ -222,8 +219,6 @@ fn persistent_scans_preserve_reader_resume_append_and_truncate_parity() {
 fn a_kind_named_git_checkout_never_supplies_experiment_logs() {
     let home = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
-    // A project checkout whose own folder is named after a kind: DESIGN 16.5 enters no checkout,
-    // so a log-shaped file at its root is a fixture, not an experiment log folder.
     let checkout = home.path().join("lab/codex");
     fs::create_dir_all(checkout.join(".git")).unwrap();
     fs::write(checkout.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
@@ -266,8 +261,6 @@ fn a_saved_candidate_never_follows_a_replaced_parent_symlink() {
     );
 }
 
-/// REVIEW-r15b M5: a checkout nested inside a candidate folder is never an experiment log folder,
-/// so a candidate whose only logs sit in such a checkout is not admitted at all.
 #[test]
 fn a_checkout_nested_in_an_experiment_folder_is_never_a_log_folder() {
     let home = tempfile::tempdir().unwrap();
@@ -290,8 +283,6 @@ fn a_checkout_nested_in_an_experiment_folder_is_never_a_log_folder() {
     );
 }
 
-/// REVIEW-r15b M5: an index saved by an earlier build can already name a folder that is a
-/// checkout. A resumed walk re-checks and drops it, in the answer and in the saved index.
 #[test]
 fn a_resumed_index_never_returns_a_checkout_saved_before_the_check() {
     use serde_json::json;
@@ -325,8 +316,6 @@ fn a_resumed_index_never_returns_a_checkout_saved_before_the_check() {
     );
 }
 
-/// REVIEW-r17b-2: a resumed index that names a folder whose resolved ancestry holds a checkout
-/// is dropped too, even when the candidate's own folder carries no marker.
 #[test]
 fn a_resumed_index_drops_a_candidate_inside_a_checkout() {
     use serde_json::json;

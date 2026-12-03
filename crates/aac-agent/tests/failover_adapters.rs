@@ -88,8 +88,6 @@ fn write_private(root: &Path, relative: &str, bytes: &[u8]) -> PathBuf {
 /// bits above have no effect there).
 #[cfg(windows)]
 fn private_acl(path: &Path) {
-    // The local account name resolves under ssh too (USERDOMAIN may read WORKGROUP there),
-    // and icacls refuses verbatim \\?\ paths.
     let user = std::env::var("USERNAME").expect("USERNAME");
     let text = path.to_string_lossy();
     let plain = text.strip_prefix(r"\\?\").unwrap_or(&text);
@@ -408,10 +406,6 @@ fn test_env(home: &Path) -> BTreeMap<String, String> {
     map
 }
 
-// =========================================================================
-// failover_special tests
-// =========================================================================
-
 #[test]
 fn special_handles_exact_providers_and_rejects_unknown_or_synthetic() {
     assert!(special::handles("antigravity"));
@@ -445,7 +439,6 @@ fn special_allowed_google_urls_and_retry_after_bounds() {
         "https://unrelated.example.test"
     ));
 
-    // 2026-10-14T12:00:00Z = 1791979200
     let now = 1_791_979_200.0;
     assert_eq!(
         special::retry_after_seconds(Some("Wed, 14 Oct 2026 12:10:00 GMT"), now),
@@ -478,7 +471,6 @@ fn special_saved_profile_read_failure_attribution_and_corrupt_registry() {
     assert_eq!(inv.incomplete_selectors, vec!["antigravity-profile:first"]);
     assert!(inv.read_failures > 0);
 
-    // Malformed registry marks the profile family.
     let dir2 = tempfile::tempdir().unwrap();
     let home2 = dir2.path().canonicalize().unwrap();
     let ccs2 = home2.join(".ccs");
@@ -500,12 +492,10 @@ fn special_native_locator_revision_explicit_scope_and_omp_rows() {
     let home = dir.path().canonicalize().unwrap();
     let ccs = home.join(".ccs");
 
-    // Missing sources return empty without read failures.
     let empty = special::inventory("antigravity", &home, "ubuntu", Some(&ccs));
     assert!(empty.candidates.is_empty());
     assert_eq!(empty.read_failures, 0);
 
-    // Native without strong identity is excluded.
     write_private(
         &home,
         ".gemini/antigravity-cli/antigravity-oauth-token",
@@ -519,7 +509,6 @@ fn special_native_locator_revision_explicit_scope_and_omp_rows() {
             .is_empty()
     );
 
-    // Native with identity: locator stays constant across token rotation, revision changes.
     let token_path = write_private(
         &home,
         ".gemini/antigravity-cli/antigravity-oauth-token",
@@ -563,7 +552,6 @@ fn special_native_locator_revision_explicit_scope_and_omp_rows() {
         assert!(!pub_text.contains(secret), "leaked {secret}: {pub_text}");
     }
 
-    // Explicit ccs scope enumerates saved profiles without mutation.
     let alt = home.join("isolated-aac-scope");
     let (reg, _) = write_saved_agy_profile(&alt, "saved", EMAIL, SUBJECT, 1);
     let before = fs::read(&reg).unwrap();
@@ -574,7 +562,6 @@ fn special_native_locator_revision_explicit_scope_and_omp_rows() {
     );
     assert_eq!(fs::read(&reg).unwrap(), before);
 
-    // OMP rows: enabled rows separate, disabled skipped, unusable rows mark discover incomplete.
     let dir_omp = tempfile::tempdir().unwrap();
     let home_omp = dir_omp.path().canonicalize().unwrap();
     let row1 =
@@ -643,7 +630,6 @@ fn special_private_storage_permissions_and_symlinks_are_refused() {
         .to_string()
         .as_bytes(),
     );
-    // Positive control: 0o600 regular file is discovered.
     assert_eq!(
         special::inventory("antigravity", &home, "ubuntu", None)
             .candidates
@@ -693,7 +679,6 @@ async fn special_antigravity_collect_two_services_refresh_identity_rate_limit_an
     let candidate =
         special::inventory("antigravity", &home, "ubuntu", Some(&ccs)).candidates[0].clone();
 
-    // 1. Both services read in CLI-then-app order and labelled.
     let google = MockGoogle::new(vec![
         Ok(json!({"email": EMAIL, "id": SUBJECT, "verified_email": true})),
         Ok(json!({"cloudaicompanionProject": "invented-project"})),
@@ -740,7 +725,6 @@ async fn special_antigravity_collect_two_services_refresh_identity_rate_limit_an
         ]
     );
 
-    // 2. Subject mismatch blocks quota even with matching email.
     let google_mismatch = MockGoogle::new(vec![Ok(json!({
         "email": EMAIL, "id": "999", "verified_email": true
     }))]);
@@ -761,7 +745,6 @@ async fn special_antigravity_collect_two_services_refresh_identity_rate_limit_an
     );
     assert_eq!(google_mismatch.call_urls().len(), 1);
 
-    // 3. Daily host 429 reaches failover hold and app host is never asked.
     let google_429_cli = MockGoogle::new(vec![
         Ok(json!({"email": EMAIL, "id": SUBJECT, "verified_email": true})),
         Ok(json!({"cloudaicompanionProject": "private-project"})),
@@ -789,7 +772,6 @@ async fn special_antigravity_collect_two_services_refresh_identity_rate_limit_an
             .any(|u| u == &format!("{AGY_APP_BASE}retrieveUserQuotaSummary"))
     );
 
-    // 4. App host 429 after CLI answered still drops partial reading and keeps Retry-After.
     let google_429_app = MockGoogle::new(vec![
         Ok(json!({"email": EMAIL, "id": SUBJECT, "verified_email": true})),
         Ok(json!({"cloudaicompanionProject": "private-project"})),
@@ -813,7 +795,6 @@ async fn special_antigravity_collect_two_services_refresh_identity_rate_limit_an
     );
     assert!(!res.to_string().contains("private-project"));
 
-    // 5. 403 on one host publishes the other with failed pools marked unavailable.
     let google_403_cli = MockGoogle::new(vec![
         Ok(json!({"email": EMAIL, "id": SUBJECT, "verified_email": true})),
         Ok(json!({"cloudaicompanionProject": "private-project"})),
@@ -838,7 +819,6 @@ async fn special_antigravity_collect_two_services_refresh_identity_rate_limit_an
     assert_eq!(w[2]["key"], "gemini-weekly");
     assert!((w[2]["usedPercent"].as_f64().unwrap() - 10.0).abs() < 0.01);
 
-    // 6. Expired token refreshes in memory without rewriting native file.
     write_oauth_client(&home);
     write_private(
         &home,
@@ -876,7 +856,6 @@ async fn special_antigravity_collect_two_services_refresh_identity_rate_limit_an
     assert_eq!(fs::read(&token_path).unwrap(), before);
     assert!(!res.to_string().contains("renewed-private-access"));
 
-    // 7. Sign-in change during query discards sample with source_changed.
     let token_path_clone = token_path.clone();
     let home_clone = home.clone();
     let hook = move || {
@@ -916,7 +895,6 @@ async fn special_antigravity_collect_two_services_refresh_identity_rate_limit_an
         json!({"sample": null, "failureCode": "source_changed"})
     );
 
-    // 8. Unreadable sign-in after query returns unavailable (not source_changed).
     let fresh_cand =
         special::inventory("antigravity", &home, "ubuntu", Some(&ccs)).candidates[0].clone();
     let corrupt_hook = move || {
@@ -951,7 +929,6 @@ async fn special_opencode_wallet_inventory_collect_partial_rate_limit_and_race()
     let workspace = "wrk_fixture";
     let now = 1_792_000_000.0;
 
-    // Windows reports unavailable / empty.
     assert!(
         special::inventory("opencode-wallet", &home, "windows", Some(&ccs))
             .candidates
@@ -999,7 +976,6 @@ async fn special_opencode_wallet_inventory_collect_partial_rate_limit_and_race()
     assert_eq!(cand["selectors"], json!(["wallet"]));
     assert!(!public_fields(&cand).to_string().contains("PRIVATE"));
 
-    // Collect with prepaid debt + optional /go/status rate limit preserves balance & retry.
     let wallet_mock = MockWallet::new(vec![
         ("/console/api/orgs", Ok(json!([{"id": workspace}]))),
         (
@@ -1037,7 +1013,6 @@ async fn special_opencode_wallet_inventory_collect_partial_rate_limit_and_race()
     assert_eq!(res["sample"]["platform"], "ubuntu");
     assert!(!res.to_string().contains("PRIVATE-WALLET-COOKIE"));
 
-    // Token rotation during partial rate-limited collect emits source_changed + rateLimited: true.
     let cap_clone = capsule_file.clone();
     let rotate_hook = move || {
         let mut rotated: Value = serde_json::from_slice(&fs::read(&cap_clone).unwrap()).unwrap();
@@ -1068,7 +1043,6 @@ async fn special_opencode_wallet_inventory_collect_partial_rate_limit_and_race()
         })
     );
 
-    // Damaged capsule on disk marks wallet incomplete; absent capsule does not.
     fs::write(&capsule_file, b"{damaged").unwrap();
     let bad = special::inventory_with(
         "opencode-wallet",
@@ -1100,10 +1074,6 @@ async fn special_opencode_wallet_inventory_collect_partial_rate_limit_and_race()
     assert!(absent.incomplete_selectors.is_empty());
     assert_eq!(absent.read_failures, 0);
 }
-
-// =========================================================================
-// failover_additional tests
-// =========================================================================
 
 #[test]
 fn additional_handles_exact_providers_and_rejects_unknown_or_synthetic() {
@@ -1141,7 +1111,6 @@ fn additional_muse_inventory_attribution_capsule_identity_and_expiry() {
     let ccs = home.join("scope");
     let env_map = test_env(&home);
 
-    // Unreadable slot is attributed only to its own selector.
     write_private(
         &home,
         ".config/muse/auth.json",
@@ -1164,13 +1133,11 @@ fn additional_muse_inventory_attribution_capsule_identity_and_expiry() {
     );
     assert_eq!(inv.incomplete_selectors, vec!["config-home:1234abcd"]);
 
-    // Damaged capsule on disk skips the login instead of changing its identity to native.
     let capsule_path = write_private(&ccs, "account-usage/muse-console-session.json", b"{damaged");
     let inv_damaged = additional::inventory_with("muse", &home, "ubuntu", Some(&ccs), &env);
     assert!(inv_damaged.candidates.is_empty());
     assert!(inv_damaged.read_failures > 0);
 
-    // Real capsule establishes muse-team identity, survives expiry in inventory, changes with teamId.
     let stamp = 1_792_000_000.0;
     let capsule_val = json!({
         "schemaVersion": 1,
@@ -1224,7 +1191,6 @@ fn additional_muse_inventory_attribution_capsule_identity_and_expiry() {
     assert_eq!(first["identity"], expired["identity"]);
     assert_eq!(first["revision"], expired["revision"]);
 
-    // Clean capsule removal reverts honestly to native.
     fs::remove_file(&capsule_path).unwrap();
     let native =
         additional::inventory_with("muse", &home, "ubuntu", Some(&ccs), &env).candidates[0].clone();
@@ -1302,7 +1268,6 @@ async fn additional_muse_portal_budget_caching_upgrade_and_429() {
         json!({"tier": "Pro", "window_weighted_used": 10, "window_weighted_limit": 100, "as_of": now}),
     );
 
-    // 1. Fresh portal read -> status ok, refreshAfterSeconds 300.
     let first = additional::collect_with(
         &cand,
         &home,
@@ -1328,7 +1293,6 @@ async fn additional_muse_portal_budget_caching_upgrade_and_429() {
             .contains("sk-do-not-persist")
     );
 
-    // 2. Reuse inside 300s budget makes zero network calls.
     let cached = additional::collect_with(
         &cand,
         &home,
@@ -1348,7 +1312,6 @@ async fn additional_muse_portal_budget_caching_upgrade_and_429() {
     assert_eq!(plan_client.call_count(), 1);
     assert_eq!(portal.calls.lock().unwrap().len(), 3);
 
-    // 3. Plan upgrade + portal 429 invalidates old Pro quota and keeps observedPlan=Ultra + 429.
     *portal.quota_error.lock().unwrap() = Some(PortalError {
         code: "rate_limited",
         retry_after: Some(900.0),
@@ -1381,7 +1344,6 @@ async fn additional_cursor_new_tiers_legacy_tiers_email_conflict_and_rate_limit(
     let ccs = home.join("scope");
     let env_map = test_env(&home);
 
-    // Subject survives token rotation, changes on account switch.
     write_private(
         &home,
         ".config/Cursor/auth.json",
@@ -1410,7 +1372,6 @@ async fn additional_cursor_new_tiers_legacy_tiers_email_conflict_and_rate_limit(
     assert_eq!(first["locator"], second["locator"]);
     assert_ne!(first["revision"], second["revision"]);
 
-    // New tier (premium) collects shared total + additional spend.
     let client_new = MockPlanTransport::json_replies(vec![
         Ok(json!({"membershipType": "premium"})),
         Ok(json!({
@@ -1458,7 +1419,6 @@ async fn additional_cursor_new_tiers_legacy_tiers_email_conflict_and_rate_limit(
     assert_eq!(windows[1]["label"], "Additional usage spend");
     assert_eq!(windows[1]["used"], 2.5);
 
-    // Live email conflict rejects quota and clears observedPlan.
     let client_conflict = MockPlanTransport::json_replies(vec![
         Ok(json!({"membershipType": "pro"})),
         Ok(json!({"individualUsage": {"plan": {"used": 0, "limit": 100}}})),
@@ -1480,7 +1440,6 @@ async fn additional_cursor_new_tiers_legacy_tiers_email_conflict_and_rate_limit(
     assert_eq!(conflict["sample"], Value::Null);
     assert!(conflict.get("observedPlan").is_none());
 
-    // Optional profile rate limit preserves main quota and retryAfterSeconds.
     let client_opt_429 = MockPlanTransport::json_replies(vec![
         Ok(json!({"membershipType": "pro"})),
         Ok(json!({"individualUsage": {"plan": {"used": 10, "limit": 100}}})),
@@ -1515,7 +1474,6 @@ async fn additional_plans_kimi_zai_opencode_go_and_qwen() {
     let ccs = home.join("scope");
     let env_map = test_env(&home);
 
-    // 1. Z.ai saved key + optional reset-packs 429 preserves main quota and retry.
     write_private(
         &ccs,
         "account-usage/keys/zai-11111111.json",
@@ -1561,7 +1519,6 @@ async fn additional_plans_kimi_zai_opencode_go_and_qwen() {
     assert_eq!(zai_res["sample"]["status"], "ok");
     assert!(!zai_res["sample"]["windows"].as_array().unwrap().is_empty());
 
-    // 2. Second saved OpenCode Go key is collected without substituting first key.
     write_private(
         &ccs,
         "account-usage/keys/opencode-go-11111111.json",
@@ -1621,7 +1578,6 @@ async fn additional_plans_kimi_zai_opencode_go_and_qwen() {
             .any(|(k, v)| k == "Authorization" && v == "Bearer sk-fixture-second")
     );
 
-    // 3. Kimi expired OAuth (including string expiry) never calls provider.
     let expired_row = json!({"access": "expired-fixture", "expires": "1"}).to_string();
     write_omp_db(
         &home,
@@ -1655,7 +1611,6 @@ async fn additional_plans_kimi_zai_opencode_go_and_qwen() {
     assert_eq!(kimi_res["failureCode"], "needs_sign_in");
     assert_eq!(client_unused.call_count(), 0);
 
-    // 4. Qwen plain inference key is excluded; multiple DPAPI capsules are enumerated.
     write_private(
         &home,
         ".local/share/opencode/auth.json",
@@ -1719,10 +1674,6 @@ async fn additional_plans_kimi_zai_opencode_go_and_qwen() {
             .any(|c| c["selectors"] == json!(["browser-capsule:default", "discover"]))
     );
 }
-
-// =========================================================================
-// Differential Python-oracle golden digest verification & deep edge cases
-// =========================================================================
 
 fn make_binarycookies(cookies: &[(&str, &str, &str, &str, f64)]) -> Vec<u8> {
     let mut records: Vec<Vec<u8>> = Vec::new();
@@ -1797,7 +1748,6 @@ fn provider_golden_digests_all_eight_providers() {
     let ccs = home.join(".ccs");
     let now = 1_792_000_000.0;
 
-    // 1. Antigravity saved + native + OMP
     let raw_saved = json!({
         "auth_method": "consumer",
         "token": {
@@ -1862,7 +1812,6 @@ fn provider_golden_digests_all_eight_providers() {
         .as_bytes(),
     );
 
-    // OMP DB across all providers
     let row_agy = json!({
         "access": "omp-agy",
         "email": "carol@example.test",
@@ -1910,7 +1859,6 @@ fn provider_golden_digests_all_eight_providers() {
         ],
     );
 
-    // 2. Wallet capsule
     write_private(
         &ccs,
         "account-usage/opencode-console-session.json",
@@ -1933,7 +1881,6 @@ fn provider_golden_digests_all_eight_providers() {
         .as_bytes(),
     );
 
-    // 3. Muse native + slot + team capsule
     write_private(
         &home,
         ".config/muse/auth.json",
@@ -1971,7 +1918,6 @@ fn provider_golden_digests_all_eight_providers() {
         .as_bytes(),
     );
 
-    // 4. Cursor sqlite + auth.json
     let croot = home.join(".config/Cursor");
     let vscdb = croot.join("User/globalStorage/state.vscdb");
     fs::create_dir_all(vscdb.parent().unwrap()).unwrap();
@@ -2010,7 +1956,6 @@ fn provider_golden_digests_all_eight_providers() {
             .as_bytes(),
     );
 
-    // 5. OpenCode auth.json + aac-keys + Qwen capsules + Safari binarycookies
     write_private(
         &home,
         ".local/share/opencode/auth.json",
@@ -2099,7 +2044,6 @@ fn provider_golden_digests_all_eight_providers() {
 
     let pub_rows = |rows: Vec<Value>| -> Vec<Value> { rows.iter().map(public_fields).collect() };
 
-    // Exact Python oracle assertions across all 8 providers:
     assert_eq!(
         pub_rows(
             special::inventory_with("antigravity", &home, "ubuntu", Some(&ccs), &s_env).candidates
@@ -2393,7 +2337,6 @@ async fn special_saved_registry_edge_cases_and_identity_guards() {
     let home = dir.path().canonicalize().unwrap();
     let ccs = home.join(".ccs");
 
-    // Multiple distinct saved profiles keep distinct identities & selectors.
     let (_, first) = write_saved_agy_profile(&ccs, "first", EMAIL, SUBJECT, 1);
     let (_, second) = write_saved_agy_profile(&ccs, "second", "bob@example.test", "987654321", 1);
     write_private(
@@ -2419,7 +2362,6 @@ async fn special_saved_registry_edge_cases_and_identity_guards() {
     assert_eq!(rows[1]["selectors"], json!(["antigravity-profile:second"]));
     assert_ne!(rows[0]["identity"], rows[1]["identity"]);
 
-    // Duplicate profile IDs reject entire registry and mark antigravity-profile:*.
     write_private(
         &ccs,
         "antigravity-profiles/registry-000000000003.json",
@@ -2437,7 +2379,6 @@ async fn special_saved_registry_edge_cases_and_identity_guards() {
     assert!(dup_inv.candidates.is_empty());
     assert_eq!(dup_inv.incomplete_selectors, vec!["antigravity-profile:*"]);
 
-    // Newer corrupt registry never resurrects older valid registry.
     write_private(
         &ccs,
         "antigravity-profiles/registry-000000000004.json",
@@ -2450,7 +2391,6 @@ async fn special_saved_registry_edge_cases_and_identity_guards() {
         vec!["antigravity-profile:*"]
     );
 
-    // Verified email missing / false -> identity_mismatch; refresh 429 & identity 429 & empty quota.
     let dir2 = tempfile::tempdir().unwrap();
     let home2 = dir2.path().canonicalize().unwrap();
     let ccs2 = home2.join(".ccs");
@@ -2470,7 +2410,6 @@ async fn special_saved_registry_edge_cases_and_identity_guards() {
     let cand =
         special::inventory("antigravity", &home2, "ubuntu", Some(&ccs2)).candidates[0].clone();
 
-    // Refresh 429 stops before userinfo/quota and leaves native file untouched.
     let g_ref_429 = MockGoogle::new(vec![Err(GoogleHttpError::RateLimited(600))]);
     let r_ref_429 = special::collect_with(
         &cand,
@@ -2490,7 +2429,6 @@ async fn special_saved_registry_edge_cases_and_identity_guards() {
     assert_eq!(g_ref_429.call_urls(), vec![AGY_TOKEN_URL.to_owned()]);
     assert_eq!(fs::read(&tok_file).unwrap(), before);
 
-    // Non-expired candidate for verified_email missing, identity 429, and empty quota omission.
     write_private(
         &home2,
         ".gemini/antigravity-cli/antigravity-oauth-token",
@@ -2555,7 +2493,6 @@ async fn special_saved_registry_edge_cases_and_identity_guards() {
         json!({"sample": null, "failureCode": "unavailable"})
     );
 
-    // Wallet wrong workspace -> identity_mismatch; rate_limited without retry; expired capsule.
     let now = 1_792_000_000.0;
     write_private(
         &ccs2,
@@ -2627,7 +2564,6 @@ async fn special_saved_registry_edge_cases_and_identity_guards() {
         .await,
         json!({"sample": null, "failureCode": "rate_limited"})
     );
-    // Expired capsule is rejected and marks wallet incomplete because file exists.
     write_private(
         &ccs2,
         "account-usage/opencode-console-session.json",
@@ -2677,7 +2613,6 @@ async fn additional_muse_native_budget_capsule_races_and_mismatch() {
             .as_bytes(),
     );
 
-    // 1. Native real zero without capsule is cached in muse-native and reused inside budget.
     let native_cand = additional::inventory_with(
         "muse",
         &home,
@@ -2734,7 +2669,6 @@ async fn additional_muse_native_budget_capsule_races_and_mismatch() {
     assert_eq!(reused["sample"]["windows"][0]["usedPercent"], 0.0);
     assert_eq!(client_zero.call_count(), 1);
 
-    // 2. Live wrong email -> account_mismatch.
     let client_wrong = MockPlanTransport::json_replies(vec![Ok(json!({
         "user_email": "other@example.test",
         "subs_tier_name": "Pro",
@@ -2756,7 +2690,6 @@ async fn additional_muse_native_budget_capsule_races_and_mismatch() {
     assert_eq!(wrong["failureCode"], "account_mismatch");
     assert_eq!(wrong["sample"], Value::Null);
 
-    // 3. Foreign capsule (different email) leaves native identity unchanged.
     write_private(
         &ccs,
         "account-usage/muse-console-session.json",
@@ -2788,9 +2721,6 @@ async fn additional_muse_native_budget_capsule_races_and_mismatch() {
         "muse-native-credential"
     );
 
-    // 4. Matching capsule: portal cookie rotation preserves muse-team identity & changes revision;
-    //    different teamId changes identity; collecting stale candidate returns source_changed;
-    //    expired capsule retains identity in inventory but fails collect with no_browser_cookie.
     let write_cap = |team: &str, cookie_val: &str, exp: Option<f64>| {
         let mut cookie = json!({
             "name": "llama_dev_sess",
@@ -2833,7 +2763,6 @@ async fn additional_muse_native_budget_capsule_races_and_mismatch() {
     )
     .candidates[0]
         .clone();
-    // Collecting the old native_cand now that a matching capsule appeared must reject with source_changed!
     let native_raced = additional::collect_with(
         &native_cand,
         &home,
@@ -2865,7 +2794,6 @@ async fn additional_muse_native_budget_capsule_races_and_mismatch() {
     assert_eq!(team101_a["identity"], team101_b["identity"]);
     assert_ne!(team101_a["revision"], team101_b["revision"]);
 
-    // Stale team101_a fails collect with source_changed before making any provider calls.
     let stale_res = additional::collect_with(
         &team101_a,
         &home,
@@ -2910,7 +2838,6 @@ async fn additional_muse_native_budget_capsule_races_and_mismatch() {
     .await;
     assert_eq!(exp_collect["failureCode"], "no_browser_cookie");
 
-    // AdditionalAdapter entrypoint sanity check.
     let mut adapter = additional::AdditionalAdapter::new();
     let inv_obj = adapter
         .inventory_for("muse", "ubuntu", &home, &ccs)
@@ -2945,7 +2872,6 @@ async fn additional_cursor_all_plans_resets_and_optional_failures() {
     .candidates[0]
         .clone();
 
-    // All 4 new plans normalize shared pool appropriately.
     for (plan, expect_key) in [
         ("plus", "grok-shared-weekly"),
         ("premium", "grok-shared-weekly"),
@@ -2963,7 +2889,6 @@ async fn additional_cursor_all_plans_resets_and_optional_failures() {
         assert_eq!(w[0]["resetAt"], "2026-10-15T00:00:00Z");
     }
 
-    // Unknown tier with isMerged: true uses shared total; with isMerged: false uses legacy summary.
     let client_unknown_merged = MockPlanTransport::json_replies(vec![
         Ok(json!({"membershipType": "future_tier"})),
         Ok(
@@ -2990,7 +2915,6 @@ async fn additional_cursor_all_plans_resets_and_optional_failures() {
     assert_eq!(res_merged["failureCode"], Value::Null);
     assert_eq!(res_merged["sample"]["windows"][0]["usedPercent"], 33.0);
 
-    // Primary endpoint failure still exposes observedPlan when membership succeeded, and does not fabricate sample.
     let client_primary_fail = MockPlanTransport::json_replies(vec![
         Ok(json!({"membershipType": "ultra"})),
         Err(CollectionError {
@@ -3026,7 +2950,6 @@ async fn additional_plans_kimi_zai_go_qwen_edge_cases() {
     let env_map = test_env(&home);
     let now = 1_792_000_000.0;
 
-    // 1. plan_retry_after_seconds clamps to [30, 86400] with 600 default.
     assert_eq!(additional::plan_retry_after_seconds(Some("5"), now), 30.0);
     assert_eq!(
         additional::plan_retry_after_seconds(Some("999999"), now),
@@ -3045,7 +2968,6 @@ async fn additional_plans_kimi_zai_go_qwen_edge_cases() {
         600.0
     );
 
-    // 2. OpenCode Go: 403 -> provider_error (never needs_sign_in), 401 -> needs_sign_in, 429 -> rate_limited.
     write_private(
         &ccs,
         "account-usage/keys/opencode-go-aaaaaaaa.json",
@@ -3086,7 +3008,6 @@ async fn additional_plans_kimi_zai_go_qwen_edge_cases() {
     .await;
     assert_eq!(res_403["failureCode"], "provider_error");
 
-    // 3. Kimi Code: boosterWallet balance + transitional zero placeholder handling.
     write_private(
         &ccs,
         "account-usage/keys/kimi-code-bbbbbbbb.json",
@@ -3158,7 +3079,6 @@ async fn additional_plans_kimi_zai_go_qwen_edge_cases() {
         && w["limit"] == 50.0
         && w["enabled"] == true));
 
-    // 4. Z.ai reset packs: Beijing timestamp (+08:00 -> UTC) + expired pack filtering + network fallback.
     write_private(
         &ccs,
         "account-usage/keys/zai-cccccccc.json",
@@ -3216,7 +3136,6 @@ async fn additional_plans_kimi_zai_go_qwen_edge_cases() {
     assert_eq!(pack["limit"], 2.0);
     assert_eq!(pack["expiresAt"], "2026-10-20T00:00:00Z");
 
-    // 5. Qwen cookie order-invariance: "b=2; a=1" and "a=1; b=2" produce identical identity & revision.
     let dir_q1 = tempfile::tempdir().unwrap();
     let hq1 = dir_q1.path().canonicalize().unwrap();
     let dir_q2 = tempfile::tempdir().unwrap();
@@ -3258,7 +3177,6 @@ async fn additional_plans_kimi_zai_go_qwen_edge_cases() {
     assert_eq!(q1["identity"], q2["identity"]);
     assert_eq!(q1["revision"], q2["revision"]);
 
-    // Qwen CN region HTML SEC_TOKEN extraction & quota parsing.
     let dir_qcn = tempfile::tempdir().unwrap();
     let hqcn = dir_qcn.path().canonicalize().unwrap();
     let q_cn_row = json!({"key": json!({"cookie": "sid=cn", "baseUrl": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"}).to_string()}).to_string();

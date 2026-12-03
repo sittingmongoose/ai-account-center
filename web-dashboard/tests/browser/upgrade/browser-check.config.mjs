@@ -1,7 +1,3 @@
-// Upgrading an installed app against the native Rust dashboard server (dist/native/ai-account-center and
-// dist/native/aac-http, serving the built Leptos UI from dist/ui via Rust StaticUi). Uses a temporary CCS_HOME and
-// real loopback test login only, never real account data. Service workers are allowed here, unlike the other kits.
-//   browser-check run web-dashboard/tests/browser/upgrade
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -60,12 +56,10 @@ export default (ctx) => {
     viewport: { width: 1280, height: 900 },
     isolate: true,
     testTimeoutMs: 120000,
-    // Offline launches intentionally disconnect the network and /ws; tests assert zero online errors explicitly.
     consoleErrors: { fail: true, allow: [/WebSocket.*(?:failed|handshake)/i, /ERR_INTERNET_DISCONNECTED/] },
     failedRequests: { fail: true },
     beforeEach: allowRecordedRequestFailures,
     helpers: {
-      // Real loopback setup/login against the temporary CCS_HOME on native ai-account-center (test login only).
       async signIn(t, { username = 'labadmin', password = 'Lab-Correct-Horse-Battery-9' } = {}) {
         const origin = new URL(t.run.baseURL).origin;
         if (!t.page.url().startsWith(origin)) await t.goto('/__upgrade/ready', { settleMs: 0 });
@@ -83,7 +77,6 @@ export default (ctx) => {
         }, { username, password });
         return t.check('signed in', r.ok, `setup/login answered ${r.status}: ${r.body}`, { hard: true });
       },
-      // Control the native harness from Node so switching builds never navigates or disturbs the page or its worker.
       async control(t, values) {
         const res = await fetch(new URL('/__upgrade/control', t.run.baseURL), {
           method: 'POST',

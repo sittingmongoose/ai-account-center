@@ -61,7 +61,6 @@ fn active(dir: &str, env: &Object, names: &[&str], default: Option<&str>) -> Adm
     }
     let profile = env_text(env, "profile")?;
     if !profile.is_empty() {
-        // TS warns and answers null; the warning stays with TS.
         if !names.contains(&profile) {
             return Err(Refuse);
         }
@@ -262,7 +261,6 @@ pub fn quotas(envelope: Envelope) -> Admit<Value> {
         let profile = req(profile.as_object())?;
         let name = req(profile.get("name").and_then(Value::as_str))?;
         let named = |key: Option<&Value>| key.and_then(Value::as_str) == Some(name);
-        // `new Map(rows.map(...))`: a later row for the same profile wins.
         let row = rows
             .iter()
             .rev()

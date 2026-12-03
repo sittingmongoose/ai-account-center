@@ -1,6 +1,3 @@
-//! Private, bounded seekable copies of partially read Codex archives. A zstd frame cannot be
-//! entered at a decoded offset. Preparing the complete file once makes later resumes seekable.
-
 use super::fast_hash::DualXxh64;
 use crate::fsx::decoded_files;
 use crate::{fsx, util};
@@ -59,10 +56,7 @@ pub(crate) struct Copy {
     pub file: File,
     pub len: u64,
     pub offset: u64,
-    /// Whole-archive fingerprint binding identity and every compressed byte.
     pub fingerprint: String,
-    /// When this copy was prepared in this call and `capture_prefix_at` was reached, the
-    /// decoded-prefix hasher state at that exact offset (avoids re-reading `[0, skip)`).
     pub prefix_at_skip: Option<DualXxh64>,
 }
 
@@ -125,13 +119,6 @@ impl Cache {
         }
     }
 
-    /// Cache work is bounded by both clocks: validating a saved copy and preparing a new
-    /// one both hash compressed bytes, so each pass stops at the earlier of the per-scan
-    /// allowance and half the scan time left before `scan_deadline`, and its elapsed time
-    /// is charged to the allowance (never added back to the scan deadline). Past that
-    /// cap the caller streams with the rest of its budget. A private marker skips repeated
-    /// attempts for the same archive identity until it expires. A larger budget can retry a
-    /// timeout sooner. The returned reader is positioned at the first decoded byte.
     pub(crate) fn open(
         &mut self,
         source: &mut File,
@@ -158,8 +145,6 @@ impl Cache {
                 return None;
             }
 
-            // A saved copy can only be judged against a fresh whole-archive fingerprint.
-            // A cold miss skips that pass: preparation hashes the bytes it consumes.
             let mut known = None;
             if fs::symlink_metadata(&saved).is_ok_and(|meta| meta.is_file()) {
                 match fingerprint(source, path, deadline) {
@@ -207,9 +192,6 @@ impl Cache {
         (copy, spent)
     }
 
-    /// Keep the newest complete copies and bound negative-cache markers. The cache is
-    /// private and filenames are scoped to this module, so an old abandoned preparation
-    /// can be safely removed at the same time.
     fn make_room(&self) -> io::Result<()> {
         let mut complete = Vec::new();
         let mut skips = Vec::new();
@@ -304,9 +286,6 @@ impl Cache {
             let mut decoded = 0u64;
             let mut prefix = capture_prefix_at.filter(|&at| at > 0).map(|at| (at, DualXxh64::new()));
             let mut captured_prefix = None;
-            // One pass over the compressed bytes: the decoder's reader hashes and counts
-            // every byte it pulls, still under the preparation deadline, so the published
-            // fingerprint covers the exact source that was decoded (no second hash pass).
             let content = {
                 let mut hashing = HashReader {
                     inner: &mut *source,
@@ -437,7 +416,6 @@ fn write_negative_cache(path: &Path, parts: &SourceParts, reason: SkipReason) {
     let _ = decoded_files::remove(&temp);
 }
 
-/// Hashes and counts every byte the decoder pulls, refusing to read past the deadline.
 struct HashReader<'a> {
     inner: &'a mut File,
     digest: DualXxh64,
@@ -457,7 +435,6 @@ impl Read for HashReader<'_> {
     }
 }
 
-/// The parts of an archive's identity a fingerprint binds, beside its content hash.
 struct SourceParts {
     dev: u64,
     ino: u64,
@@ -494,10 +471,6 @@ fn fingerprint_parts(parts: &SourceParts, content: &str) -> String {
     util::sha256_hex(format!("{}:{}:{}:{}:{content}", parts.dev, parts.ino, parts.len, parts.mtime_ns).as_bytes())
 }
 
-/// Fast full-archive digest of every compressed byte of the already-open file, stopping at
-/// the deadline between chunks. A copy is reused only for the exact archive it was decoded
-/// from: an in-place rewrite that keeps the size and mtime (and so slips past an edge
-/// sample, REVIEW-r20 R20-3) still changes this digest.
 fn hash_whole(source: &mut File, size: u64, deadline: Instant) -> io::Result<String> {
     source.seek(SeekFrom::Start(0))?;
     let mut digest = DualXxh64::new();
@@ -620,7 +593,6 @@ mod tests {
     use super::*;
     const KEY: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
-    /// A scan deadline far enough out that only the allowance binds.
     fn far() -> Instant {
         Instant::now() + Duration::from_secs(60)
     }
@@ -680,7 +652,6 @@ mod tests {
         );
     }
 
-    /// One zstd skippable frame holding `fill` bytes: magic, little-endian size, payload.
     fn skippable(fill: &[u8]) -> Vec<u8> {
         let mut frame = Vec::with_capacity(8 + fill.len());
         frame.extend_from_slice(&0x184d_2a50u32.to_le_bytes());
@@ -689,10 +660,6 @@ mod tests {
         frame
     }
 
-    /// An archive whose first and last 64 KiB never reach the inner frame, so only a hash of
-    /// every compressed byte can tell two payloads apart (REVIEW-r20 R20-3). The inner frame
-    /// sits in a fixed-size slot, padded with a skippable frame, so both archives have the
-    /// same total size.
     fn sandwiched(payload: &[u8; 8192]) -> Vec<u8> {
         let inner = zstd::bulk::compress(payload, 1).unwrap();
         assert!(inner.len() + 8 <= 8192, "inner frame fits its slot");
@@ -777,8 +744,6 @@ mod tests {
         assert_eq!(fs::read_dir(&cache.root).unwrap().count(), 0);
     }
 
-    /// REVIEW-aac-agent16 Medium 2: the whole-archive hash stops at its deadline between
-    /// chunks instead of reading a huge source to the end.
     #[test]
     fn a_hash_past_its_deadline_is_refused() {
         let dir = tempfile::tempdir().unwrap();
@@ -794,10 +759,6 @@ mod tests {
         );
     }
 
-    /// REVIEW-aac-agent16 Medium 2 witness at the reviewer's scale: a valid 1 GiB
-    /// skippable frame behind a small session must not stall the cache. Either the copy
-    /// is prepared inside the allowance or the cache gives up and the caller streams.
-    /// Ignored by default: it writes a 1 GiB archive.
     #[test]
     #[ignore = "writes a 1 GiB archive; run explicitly"]
     fn a_giant_skippable_tail_never_stalls_the_cache() {
@@ -835,8 +796,6 @@ mod tests {
         }
     }
 
-    /// REVIEW-aac-codex-decoded Finding 2: with no scan time left the cache is skipped
-    /// outright, even with a valid saved copy and a full allowance.
     #[test]
     fn no_scan_time_left_serves_no_saved_copy() {
         let dir = tempfile::tempdir().unwrap();
@@ -852,9 +811,6 @@ mod tests {
         assert_eq!(spent, Duration::ZERO);
     }
 
-    /// REVIEW-aac-agent16 Medium 2: validating a saved copy hashes every compressed byte,
-    /// so with the per-scan allowance spent the cache must not even hash — the caller
-    /// streams instead.
     #[test]
     fn an_exhausted_allowance_serves_no_saved_copy() {
         let dir = tempfile::tempdir().unwrap();
@@ -885,9 +841,6 @@ mod tests {
         assert_eq!(fs::read_dir(&cache.root).unwrap().count(), 0);
     }
 
-    /// REVIEW-aac-codex-decoded-3: a timed-out cold preparation records a negative-cache
-    /// marker so subsequent scans at the same or shorter budget skip preparation immediately,
-    /// while a larger budget or a changed archive retries cleanly.
     #[test]
     fn timed_out_preparation_sets_negative_cache_and_larger_budget_retries() {
         let dir = tempfile::tempdir().unwrap();
@@ -896,7 +849,6 @@ mod tests {
         fs::write(&path, zstd::bulk::compress(&payload, 1).unwrap()).unwrap();
         let index = dir.path().join("scan");
 
-        // Tiny budget (1 ns) forces preparation timeout and writes `{KEY}.skip`.
         let mut tiny = Cache::beside(&index);
         tiny.remaining = Duration::from_nanos(1);
         let mut source = fsx::open_regular(&path).unwrap();
@@ -904,7 +856,6 @@ mod tests {
         let skip_marker = tiny.root.join(format!("{KEY}.skip"));
         assert!(skip_marker.is_file(), "negative-cache marker written on timeout");
 
-        // Same tiny budget (<= failed_budget_ms + slack) returns immediately without building.
         let mut same_budget = Cache::beside(&index);
         same_budget.remaining = Duration::from_millis(10);
         let mut source = fsx::open_regular(&path).unwrap();
@@ -912,7 +863,6 @@ mod tests {
         assert!(copy.is_none(), "negative cache suppresses doomed retry");
         assert!(spent < Duration::from_millis(100));
 
-        // Larger budget retries, prepares the copy, and clears the marker.
         let mut full = Cache::beside(&index);
         let mut source = fsx::open_regular(&path).unwrap();
         let (copy, _) = full.open(&mut source, &path, KEY, far(), Some(4096));
@@ -993,8 +943,6 @@ mod tests {
             .collect();
         let mut served = 0;
         for handle in handles {
-            // Losing a publication race may honestly serve nothing (the caller then streams);
-            // a served copy must always be the whole decoded archive, never torn bytes.
             if let Some((len, all)) = handle.join().unwrap() {
                 served += 1;
                 assert_eq!(len as usize, payload.len());
@@ -1024,7 +972,6 @@ mod tests {
         let mut cache = Cache::beside(&index);
         let single = zstd::bulk::compress(&[b'a'; 8192], 1).unwrap();
         let frame = zstd::bulk::compress(&[b'b'; 4096], 1).unwrap();
-        // Exercise both the advertised size and the decoded count across multiple frames.
         for (compressed, byte) in [(single, b'a'), ([&frame[..], &frame[..]].concat(), b'b')] {
             fs::write(&path, compressed).unwrap();
             let mut source = fsx::open_regular(&path).unwrap();
@@ -1033,8 +980,6 @@ mod tests {
             assert_eq!(fs::read_dir(&cache.root).unwrap().count(), 1);
             let marker = cache.root.join(format!("{KEY}.skip"));
             assert!(marker.is_file(), "oversized archives leave a skip marker");
-            // Give the retry a fresh budget and room. The file position witnesses that the
-            // cache leaves the source alone, while the normal stream can decode both frames.
             cache = Cache::beside(&index);
             source.rewind().unwrap();
             assert!(cache.open(&mut source, &path, KEY, far(), None).0.is_none());

@@ -1,55 +1,15 @@
-//! The Scoreboard's `byModel` field (CONTRACT-spend-bymodel.md section 2): the
-//! model-by-job matrix, the picks, the measures and the compare sentences, every word
-//! decided here. A line-for-line port of the Leptos page builder's reference
-//! (`reference/by-model-reference.mjs`, golden pair `scoreboard-view.json` ->
-//! `scoreboard-by-model.json`); where this comment and the golden output disagree, the
-//! golden output wins.
-//!
-//! A pure function over the Scoreboard view v1 the TypeScript server already builds
-//! (`buildScoreboardView` in src/web-server/scoreboard/scoreboard-view.ts): nothing is
-//! recomputed from raw runs. A view this port cannot read as expected is refused (the
-//! route then serves no `byModel` field), never a guessed figure or verdict. The one
-//! liberty taken against the reference: a measure the reference would crash on (a scout
-//! row without its facts-kept measure, a null where a median is divided) is refused the
-//! same way instead of panicking.
-//!
-//! Amendments of 2026-11-09 (fix round 1, after blind review), kept in step with the
-//! reference: a measure whose value — or, where the words quote bounds, whose low or
-//! high — is null is omitted, never printed as a measured 0%; an Avoid row without a
-//! cheating measure falls back to the "N runs" cell; a value outside the ±2^53 safe
-//! integer range refuses the view instead of printing a saturated number; ties order by
-//! plain Unicode code points.
-//!
-//! Fix round 2: "at the same speed and cost" is said only when both models' speed and
-//! cost are known finite numbers and each pair matches. Two unknown values are not a tie.
-//!
-//! Amendments of 2026-11-11 (pkg M, D3): the pick draws on the same row as the cell and
-//! the sheet (one row per model per job), so it never compares a model with itself or
-//! another process of the same model; a speed that formats to a zero time reads "–"
-//! (unknown), never a measured zero; "1 models" reads "1 model".
-//!
-//! Fix of 2026-11-21 (sb2-R1-N1): every run count reads singular for one ("1 run",
-//! "1 real run", "1 benchmark run"), in the cells, measures, compare, basis, picks,
-//! heads, intro and read note alike.
-
 use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-/// The catalog's minimum runs for a verdict; the view passes it, the words quote it.
 type MinRuns = i64;
-
-// ---------------------------------------------------------------------------------------------
-// Input (the Scoreboard view v1 the TypeScript side builds; only what the port reads)
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ViewIn {
     pub catalog: CatalogIn,
     pub uses: Vec<UseIn>,
     pub sources: Vec<SourceIn>,
-    /// Scoreboard v2: families, catalog model order and effort order (aac-store's
-    /// `runsIdentity`). Absent from a share-only view; the by-model words never read it.
     #[serde(default)]
     pub identity: Option<IdentityIn>,
 }
@@ -98,13 +58,11 @@ pub struct RowIn {
     pub model: String,
     pub label: String,
     pub runtime: Option<String>,
-    /// The surface's own name, when one harness id is shared by several (see [`runtime_text`]).
     #[serde(default)]
     pub runtime_label: Option<String>,
     pub effort: Option<String>,
     pub process: Option<ProcessIn>,
     pub n: CountsIn,
-    /// observed | benchmark | null: which column the headline stands on.
     #[serde(default)]
     pub basis: Option<String>,
     #[serde(default)]
@@ -149,7 +107,6 @@ pub struct ColumnIn {
     pub why: String,
     #[serde(default)]
     pub measures: HashMap<String, MeasureIn>,
-    /// The column's newest runs (only their end times are read, for recency).
     #[serde(default)]
     pub runs: Vec<ColumnRunIn>,
 }
@@ -161,8 +118,6 @@ pub struct ColumnRunIn {
     pub ended_at: Option<String>,
 }
 
-/// One measure of a column. `value`, `low` and `high` keep the JSON number exactly as the
-/// view wrote it, so a range passthrough prints an integer the same way the view did.
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct MeasureIn {
@@ -178,21 +133,17 @@ pub struct MeasureIn {
     pub of: Option<i64>,
     #[serde(default)]
     pub per: Option<i64>,
-    /// quality: the items that passed on their first review round, when the view says.
     #[serde(default)]
     pub first_try: Option<i64>,
     #[serde(default)]
     pub per_task: Option<StatIn>,
     #[serde(default)]
     pub estimate: Option<EstimateIn>,
-    /// cost: measured USD per accepted unit, apart from credits (the measure's own value).
     #[serde(default)]
     pub usd: Option<CreditsRateIn>,
 }
 
 impl MeasureIn {
-    /// The measure's value as a number, mirroring JavaScript's coercion of `null` to 0
-    /// where the reference compares one (`null >= 0.2` is `0 >= 0.2`).
     fn number(&self, value: &Json) -> Option<f64> {
         value.as_f64()
     }
@@ -201,9 +152,6 @@ impl MeasureIn {
         self.value.as_f64().is_some()
     }
 
-    /// The measure is known enough to print: its value and, where the words quote the
-    /// likely range, its low and high bounds are numbers. A null among them omits the
-    /// measure — it is never formatted as a measured zero (2026-11-09 amendment, A2).
     fn span_known(&self) -> bool {
         self.value.as_f64().is_some() && self.low.as_f64().is_some() && self.high.as_f64().is_some()
     }
@@ -242,9 +190,6 @@ pub struct SourceIn {
     pub detail: String,
 }
 
-// ---------------------------------------------------------------------------------------------
-// Output (the view the route passes through as the `byModel` field)
-
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ByModel {
@@ -256,8 +201,6 @@ pub struct ByModel {
     pub views: Vec<ViewOut>,
 }
 
-/// A run of the sentence type `/api/status` already uses. Only the fields the reference
-/// sets are ever set (`strong` for a bolded figure, `tone: crit` for a red Avoid).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Run {
     pub text: String,
@@ -342,8 +285,6 @@ pub struct ModelOut {
     pub effort: Option<String>,
     pub effort_text: String,
     pub runtime: String,
-    /// The row's words when its provider names the surface: "Mistral Vibe, DeepSeek V4.1 Flash, high" (the owner's
-    /// label rule, card TL-AR196-BOTHNAMES). Absent on every other row, so their bytes stay as they were.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub surface_label: Option<String>,
     pub mark: Option<&'static str>,
@@ -366,7 +307,6 @@ pub struct ModelOut {
 pub struct CellOut {
     pub verdict: String,
     pub word: String,
-    /// Chunks the page keeps whole: it breaks only between them, never mid-phrase.
     pub sub: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_state: Option<String>,
@@ -416,9 +356,6 @@ pub struct MeasureOut {
     pub range: Option<Json>,
 }
 
-// ---------------------------------------------------------------------------------------------
-// Words
-
 fn runtime_word(runtime: &str) -> &str {
     match runtime {
         "claude-code" => "Claude Code",
@@ -426,25 +363,16 @@ fn runtime_word(runtime: &str) -> &str {
         "zcode" => "zcode",
         "muse" => "Muse",
         "omp" => "OMP",
-        // A harness id, not a surface: ACP runs Devin, zcode, OMP and Mistral Vibe alike, so the acronym is all the
-        // id can say; a run's own provider names the surface (see [`surface_word`]). The catalog's other new runtime
-        // is OpenCode Go's own, and its word is the provider table's (`config/tables/providers.json`).
         "acp" => "ACP",
         "opencode-go" => "OpenCode Go",
         other => other,
     }
 }
 
-/// The harness ids that name a wire protocol, not a surface: ACP runs Devin, zcode, OMP and Mistral Vibe alike, and the
-/// runs written before the naming rule recorded it as `acpregistry`. The run's provider names the surface there.
 fn shared_harness(harness: &str) -> bool {
     matches!(harness, "acp" | "acpregistry")
 }
 
-/// How a run's provider reads as a surface word, from the tables: the provider table's label
-/// (`config/tables/providers.json`, "mistral" → "Mistral Vibe") and the tool table's labels for the surfaces that are
-/// not usage providers ("devin" → "Devin", the Devin CLI's own name). An id the tables do not name returns `None`, so a
-/// row keeps its harness word rather than guessing a vendor.
 fn provider_word(provider: &str) -> Option<&'static str> {
     Some(match provider {
         "mistral" | "mistral-vibe" | "vibe" => "Mistral Vibe",
@@ -461,11 +389,6 @@ fn provider_word(provider: &str) -> Option<&'static str> {
     })
 }
 
-/// The words a row carries when its harness id does not name its surface, else `None`: a shared harness id (`acp`,
-/// `acpregistry`) is named by the run's provider, and a surface id that is also its own harness id (`devin`/`devin`)
-/// is named by itself. Any other harness keeps its own word, whatever provider a filer typed beside it. The share
-/// reader's row, the Store composer's row and the by-model row key all ask this one question, so no two answers can
-/// drift and every other row keeps its bytes (`scoreboard-acp-word`).
 pub fn surface_label(provider: Option<&str>, harness: Option<&str>) -> Option<String> {
     let provider = provider.map(str::trim).filter(|provider| !provider.is_empty())?;
     let harness = harness.unwrap_or("").trim();
@@ -474,15 +397,10 @@ pub fn surface_label(provider: Option<&str>, harness: Option<&str>) -> Option<St
         .then(|| word.to_string())
 }
 
-/// The surface a run's own record names: its provider and harness, the pair every run already carries. A shared
-/// harness id cannot name its surface, so the provider's word stands there ("Mistral Vibe", "Devin", ...); for every
-/// other harness the known word for the harness id stands, and an id no arm knows stays as it is written.
 pub fn surface_word(provider: Option<&str>, harness: Option<&str>) -> String {
     surface_label(provider, harness).unwrap_or_else(|| runtime_word(harness.unwrap_or("").trim()).to_string())
 }
 
-/// The surface's words on a row: the run's own name when it gives one (the harness id `acp` is shared by several
-/// surfaces), else the known word for the id, else the id itself.
 fn runtime_text(runtime: Option<&str>, label: Option<&str>) -> String {
     match label.map(str::trim).filter(|label| !label.is_empty()) {
         Some(label) => label.to_string(),
@@ -496,8 +414,6 @@ fn mark_of(runtime: &str) -> Option<&'static str> {
         "codex" => Some("codex"),
         "zcode" => Some("zai"),
         "muse" => Some("muse"),
-        // No mark for "acp" on purpose: a Vibe or Devin badge would be wrong on the other vendors'
-        // rows (the same reason "omp" has none).
         _ => None,
     }
 }
@@ -506,8 +422,6 @@ fn mark_of(runtime: &str) -> Option<&'static str> {
 mod tests {
     use super::{mark_of, runtime_word};
 
-    /// Every runtime the catalog records gets a word of its own: an unmapped one prints raw
-    /// (`acp`), which is what the scoreboard did for Mistral Vibe's rows until this was measured.
     #[test]
     fn every_recorded_runtime_has_a_word() {
         for (runtime, word) in [
@@ -521,9 +435,7 @@ mod tests {
         ] {
             assert_eq!(runtime_word(runtime), word, "{runtime}");
         }
-        // A runtime nobody has taught this table about still passes through rather than guessing.
         assert_eq!(runtime_word("some-new-harness"), "some-new-harness");
-        // The shared protocol carries no vendor mark.
         assert_eq!(mark_of("acp"), None);
         assert_eq!(mark_of("claude-code"), Some("claude"));
     }
@@ -538,13 +450,10 @@ fn verdict_word(verdict: &str) -> &'static str {
     }
 }
 
-/// The unit word of a job's labels ("Time per task", "Cost per record"): the catalog's own
-/// word, exactly as written (the reference's JOBWORD map passes every word through).
 fn job_word(unit: &str) -> &str {
     unit
 }
 
-/// "Opus 5.5 · xhigh": the label with its effort, or the label alone with no effort.
 fn name(label: &str, effort: &Option<String>) -> String {
     match effort {
         Some(effort) => format!("{label} · {effort}"),
@@ -552,14 +461,10 @@ fn name(label: &str, effort: &Option<String>) -> String {
     }
 }
 
-/// JavaScript's Math.round for the non-negative figures this view uses.
 fn js_round(value: f64) -> f64 {
     aac_num::ecma::math_round(value)
 }
 
-/// JavaScript's largest safe integer (2^53): the range within which every figure this
-/// view prints is an honest whole number. Beyond it the float-to-integer casts saturate,
-/// so the input is refused instead (`range`).
 const SAFE_INTEGER: f64 = 9_007_199_254_740_992.0;
 
 fn out_of_range(_value: f64) -> Error {
@@ -569,8 +474,6 @@ fn out_of_range(_value: f64) -> Error {
     )
 }
 
-/// A rounded figure that must survive the cast to an integer; outside the safe integer
-/// range the text would be a fabricated number, so the input is refused.
 fn checked_round(value: f64) -> Result<i64> {
     if value.is_finite() && value.abs() <= SAFE_INTEGER {
         Ok(js_round(value) as i64)
@@ -579,12 +482,6 @@ fn checked_round(value: f64) -> Result<i64> {
     }
 }
 
-/// JavaScript's `value.toFixed(places)`: `aac_num::ecma::to_fixed`, the integer n for which n/10^places is
-/// closest to the exact binary value, the larger n on a tie, with the decimals kept ("0.0", not "0"). The
-/// copy this replaces compared n/10^places with the value in binary64 and misread values beside a tie: 0.185
-/// to two places wrote "0.19" where every JavaScript engine writes "0.18" (L3). Negative figures moved with
-/// the ties: the old remainder printed "0.-3" and "0.0", and JavaScript prints "-0.3" and "-0.0". The domain
-/// is unchanged: a figure whose scaled units leave the safe integer range refuses the input.
 fn to_fixed(value: f64, places: u32) -> Result<String> {
     let units = value * 10f64.powi(places as i32);
     if !units.is_finite() || units.abs() > SAFE_INTEGER {
@@ -597,9 +494,6 @@ fn pct(value: f64) -> Result<String> {
     Ok(format!("{}%", checked_round(value * 100.0)?))
 }
 
-/// A percent of a JSON number field. A null or non-number is never formatted as a
-/// measured zero: the caller shows the measure only when its figures are known, and a
-/// stray non-number refuses the compose (2026-11-09 amendment, A2).
 fn pct_json(value: &Json) -> Result<String> {
     match value.as_f64() {
         Some(number) => pct(number),
@@ -607,7 +501,6 @@ fn pct_json(value: &Json) -> Result<String> {
     }
 }
 
-/// A duration the `minutes` helper writes: whole seconds under two minutes, else minutes.
 fn minutes(seconds: f64) -> Result<String> {
     if seconds < 120.0 {
         Ok(format!("{} s", checked_round(seconds)?))
@@ -626,9 +519,6 @@ fn seconds(value: f64) -> Result<String> {
     }
 }
 
-/// A figure that formats to a zero time ("0.0 s", "0 s", "0 min") holds no usable figure: it reads
-/// "–" (unknown), never a measured zero — for the speed value and for the bounds its note quotes
-/// (2026-11-11, D3/L5).
 fn zero_time(text: &str) -> bool {
     matches!(text, "0.0 s" | "0 s" | "0 min")
 }
@@ -637,7 +527,6 @@ fn honest(text: String) -> String {
     if zero_time(&text) { "–".to_string() } else { text }
 }
 
-/// One decimal from 1 up, two below it.
 fn round1(value: f64) -> Result<String> {
     if value >= 1.0 {
         to_fixed(value, 1)
@@ -646,7 +535,6 @@ fn round1(value: f64) -> Result<String> {
     }
 }
 
-/// How a null count prints in the reference's sentences (JavaScript's `null`).
 fn fmt_opt(value: Option<i64>) -> String {
     value.map(|v| v.to_string()).unwrap_or_else(|| "null".to_string())
 }
@@ -655,12 +543,7 @@ fn shape(message: &str) -> Error {
     Error::new("shape", message)
 }
 
-// ---------------------------------------------------------------------------------------------
-// The row helpers (ports of the reference's key/bestRow/column/onlyRanked)
-
 fn row_key(row: &RowIn) -> String {
-    // A surface its harness id cannot name (`acp`) keeps its own model row here too: one caption never speaks for two
-    // surfaces, and the two rows' cells are not mixed (`scoreboard-acp-word`).
     let surface = row
         .runtime_label
         .as_deref()
@@ -680,7 +563,6 @@ fn row_version(row: &RowIn) -> &str {
     row.process.as_ref().and_then(|p| p.version.as_deref()).unwrap_or("")
 }
 
-/// Process identity for run and review totals: task, process id, and version.
 fn process_run_key(task_id: &str, row: &RowIn) -> String {
     format!(
         "{}|{}|{}",
@@ -690,8 +572,6 @@ fn process_run_key(task_id: &str, row: &RowIn) -> String {
     )
 }
 
-/// Sorts row indexes the way the reference picks one row per model at one effort for a
-/// job: ranked first, then the newest process version, then the most runs.
 fn sort_best(rows: &[RowIn], indexes: &mut [usize]) {
     indexes.sort_by(|&a, &b| {
         let ranked = (rows[b].ranked as i8).cmp(&(rows[a].ranked as i8));
@@ -701,14 +581,10 @@ fn sort_best(rows: &[RowIn], indexes: &mut [usize]) {
     });
 }
 
-/// Sorts row indexes by rank (the reference's `sort((a, b) => a.rank - b.rank)`; a null
-/// rank reads 0), keeping the board's order among equals.
 fn sort_by_rank(rows: &[RowIn], indexes: &mut [usize]) {
     indexes.sort_by_key(|i| rows[*i].rank.unwrap_or(0));
 }
 
-/// The evidence a row's headline stands on: its basis column, or the first ranked
-/// benchmark column.
 fn column(row: &RowIn) -> Option<&ColumnIn> {
     match row.basis.as_deref() {
         Some("observed") => row.observed.as_ref(),
@@ -721,17 +597,11 @@ fn column(row: &RowIn) -> Option<&ColumnIn> {
     }
 }
 
-/// The view says in words when a row is the only ranked one; that sentence is what the
-/// cell and the compare text key on.
 fn only_ranked(row: &RowIn) -> bool {
     let why = column(row).map(|c| c.why.as_str()).unwrap_or(row.why.as_str());
     why.contains("only ranked row")
 }
 
-// ---------------------------------------------------------------------------------------------
-// The cells
-
-/// A matrix cell. `sub` is a list of chunks the page keeps whole.
 fn cell(row: &RowIn, ranked1: bool, tried: usize, min_runs: MinRuns) -> Result<CellOut> {
     let mut out = cell_body(row, ranked1, tried, min_runs)?;
     let (source_state, as_of, age_seconds) = row_source_health(&[row]);
@@ -747,8 +617,6 @@ fn cell_body(row: &RowIn, ranked1: bool, tried: usize, min_runs: MinRuns) -> Res
     let quality = c.measures.get("quality");
     let n = c.n;
     if row.verdict == "avoid" {
-        // A missing cheating measure is unknown, not zero: the row may be Avoid on another
-        // measure, and the cell then says how many runs there were (2026-11-09, A3).
         if let Some(cheating) = c.measures.get("cheating")
             && cheating.number(&cheating.value).is_some_and(|v| v >= 0.2)
         {
@@ -777,12 +645,7 @@ fn cell_body(row: &RowIn, ranked1: bool, tried: usize, min_runs: MinRuns) -> Res
                 vec![format!("needs {min_runs}")],
             ));
         }
-        // A demoted row names how many reviews were read, in the bar's own count
-        // (reviewed items where a quality pass rate exists, else review runs); a row
-        // with no review runs at all says "none reviewed yet" (2026-11-11, M3/L-new-4).
         let quality = c.measures.get("quality");
-        // A null per means no item is decided (every latest review disputed): the count is
-        // zero, never a fallback to review runs, which would clear the bar on rounds alone.
         let reviewed = match quality {
             Some(q) => q.per.unwrap_or(0),
             None => c.reviews,
@@ -818,7 +681,6 @@ fn cell_body(row: &RowIn, ranked1: bool, tried: usize, min_runs: MinRuns) -> Res
     if let Some(q) = quality
         && q.per.is_some_and(|per| per >= 2)
     {
-        // The rounds each item took to pass reach the cell: how many needed no fix round.
         return Ok(CellOut::new(
             row.verdict.clone(),
             word,
@@ -844,15 +706,10 @@ fn cell_body(row: &RowIn, ranked1: bool, tried: usize, min_runs: MinRuns) -> Res
     ))
 }
 
-// ---------------------------------------------------------------------------------------------
-// The report blocks
-
-/// { low, high, value } as the view wrote the numbers, for the page's likely-range scale.
 fn band(measure: &MeasureIn) -> Json {
     json!({ "low": measure.low, "high": measure.high, "value": measure.value })
 }
 
-/// The unit word of a run count: singular for exactly one.
 fn runs_word(n: i64) -> &'static str {
     if n == 1 { "run" } else { "runs" }
 }
@@ -869,8 +726,6 @@ fn likely_between(measure: &MeasureIn) -> Result<String> {
     ))
 }
 
-/// The measures shown in a job's report block, in the contract's order, each only when
-/// its value is known.
 fn measures(job: &TaskIn, row: &RowIn, min_runs: MinRuns) -> Result<Vec<MeasureOut>> {
     let mut out: Vec<MeasureOut> = Vec::new();
     let c = column(row).ok_or_else(|| shape("a verdict row with no column to stand on"))?;
@@ -889,8 +744,6 @@ fn measures(job: &TaskIn, row: &RowIn, min_runs: MinRuns) -> Result<Vec<MeasureO
         let drift = m
             .get("verdict-drift")
             .ok_or_else(|| shape("a scout row with no verdict-drift measure"))?;
-        // Each scout measure shows only when its value and both bounds are known; a null
-        // among them omits the measure rather than printing a zero (2026-11-09, A2).
         for (label, measure) in [("Facts kept", facts), ("Verdicts changed on a re-check", drift)] {
             if !measure.span_known() {
                 continue;
@@ -993,7 +846,6 @@ fn measures(job: &TaskIn, row: &RowIn, min_runs: MinRuns) -> Result<Vec<MeasureO
         };
         let value = honest(formatted);
         let note = if let Some(stat) = per_task {
-            // A missing bound is not zero: the reference's number check refuses it.
             let lo = minutes(stat.low.ok_or_else(|| shape("a per-task speed with no value"))?)?;
             let hi = minutes(stat.high.ok_or_else(|| shape("a per-task speed with no value"))?)?;
             if zero_time(&lo) && zero_time(&hi) {
@@ -1109,7 +961,6 @@ fn measures(job: &TaskIn, row: &RowIn, min_runs: MinRuns) -> Result<Vec<MeasureO
     Ok(out)
 }
 
-/// The sentence under a job's measures: who else ran this job.
 fn compare(job: &TaskIn, row: &RowIn, row_index: usize, others: &[usize], _min_runs: MinRuns) -> Result<Vec<Run>> {
     let mut runs: Vec<Run> = Vec::new();
     let c = column(row).ok_or_else(|| shape("a verdict row with no column to stand on"))?;
@@ -1119,8 +970,6 @@ fn compare(job: &TaskIn, row: &RowIn, row_index: usize, others: &[usize], _min_r
     {
         let other = &job.rows[other_index];
         let oc = column(other).ok_or_else(|| shape("a verdict row with no column to stand on"))?;
-        // All four figures must be known finite numbers, and each pair must match.
-        // Two missing reads are not a measured tie (2026-11-09, R1).
         let known_finite = |column: &ColumnIn, id: &str| {
             column
                 .measures
@@ -1165,8 +1014,6 @@ fn compare(job: &TaskIn, row: &RowIn, row_index: usize, others: &[usize], _min_r
             && job.id == "scout"
         {
             let peer_bench = peer.benchmarks.iter().find(|b| b.ranked);
-            // Both facts-kept figures must be known: an unknown one omits the sentence,
-            // never prints a zero (2026-11-09 amendment, A2).
             let kept = bench.measures.get("facts-kept").filter(|m| m.span_known());
             let peer_kept = peer_bench
                 .and_then(|b| b.measures.get("facts-kept"))
@@ -1267,7 +1114,6 @@ fn compare(job: &TaskIn, row: &RowIn, row_index: usize, others: &[usize], _min_r
     Ok(runs)
 }
 
-/// The basis sentence of a job's report block: what the verdict stands on, in runs.
 fn report_basis(row: &RowIn) -> Result<String> {
     let c = column(row).ok_or_else(|| shape("a verdict row with no column to stand on"))?;
     if row.basis.as_deref() == Some("benchmark") {
@@ -1305,12 +1151,7 @@ fn report_basis(row: &RowIn) -> Result<String> {
     Ok(format!("{} real {}", c.n, runs_word(c.n)))
 }
 
-/// The pick for one job: the top recommended row, or why there is none.
 fn pick_for(job: &TaskIn, min_runs: MinRuns) -> Result<PickOut> {
-    // One row per model for this job — the same row the model's cell and sheet draw on
-    // (ranked first, then the newest process, then the most runs). The pick therefore
-    // never compares a model with itself or with another process of the same model
-    // (2026-11-11, D3).
     let mut chosen: Vec<usize> = Vec::new();
     let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
     for (i, row) in job.rows.iter().enumerate() {
@@ -1331,7 +1172,6 @@ fn pick_for(job: &TaskIn, min_runs: MinRuns) -> Result<PickOut> {
         .filter(|i| job.rows[*i].verdict == "recommended")
         .collect();
     if recommended.is_empty() {
-        // One chosen row per model, so the count of models tried is the count of these.
         let tried = chosen.len();
         let obs_top: Vec<usize> = chosen
             .iter()
@@ -1444,11 +1284,6 @@ fn pick_for(job: &TaskIn, min_runs: MinRuns) -> Result<PickOut> {
     })
 }
 
-// ---------------------------------------------------------------------------------------------
-// One view (the title-line switch: `pipeline` or `pm-users`)
-
-/// The task types a view shows, and from which use each one's verdicts come (the first
-/// use that lists it).
 fn view_jobs<'a>(view: &'a ViewIn, use_ids: &[&str]) -> Result<Vec<&'a TaskIn>> {
     let mut jobs: Vec<&TaskIn> = Vec::new();
     for use_id in use_ids {
@@ -1466,7 +1301,6 @@ fn view_jobs<'a>(view: &'a ViewIn, use_ids: &[&str]) -> Result<Vec<&'a TaskIn>> 
     Ok(jobs)
 }
 
-/// One model's work-in-progress while a view is built.
 struct ModelWork {
     key: String,
     model: String,
@@ -1474,7 +1308,6 @@ struct ModelWork {
     effort: Option<String>,
     runtime: Option<String>,
     runtime_label: Option<String>,
-    /// The chosen row of each job this model ran, by that job's own row index.
     rows: Vec<(String, usize)>,
     cells: HashMap<String, CellOut>,
     real: i64,
@@ -1482,14 +1315,10 @@ struct ModelWork {
     reviews: i64,
 }
 
-/// The view's jobs, the shown ones, and one row per model at one effort across them, sorted
-/// as the page shows them (shared by the view and its grouping keys).
 fn select_models<'a>(view: &'a ViewIn, use_ids: &[&str]) -> Result<(Vec<&'a TaskIn>, Vec<&'a TaskIn>, Vec<ModelWork>)> {
     let min_runs = view.catalog.min_runs;
     let jobs = view_jobs(view, use_ids)?;
     const ORDER: [&str; 4] = ["worknode-build", "review", "plan", "scout"];
-    // Which task types get a column: at least one row with a real verdict, in the
-    // design's order, then the catalog's.
     let mut shown: Vec<&TaskIn> = jobs
         .iter()
         .copied()
@@ -1497,7 +1326,6 @@ fn select_models<'a>(view: &'a ViewIn, use_ids: &[&str]) -> Result<(Vec<&'a Task
         .collect();
     shown.sort_by_key(|job| ORDER.iter().position(|o| *o == job.id).unwrap_or(ORDER.len()));
 
-    // One row per model at one effort across the view's jobs.
     let mut grouped: Vec<ModelWork> = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::new();
     for job in &shown {
@@ -1536,7 +1364,6 @@ fn select_models<'a>(view: &'a ViewIn, use_ids: &[&str]) -> Result<(Vec<&'a Task
         }
     }
 
-    // The cells, then the run counts behind each model row.
     let rank_one = |job: &TaskIn, row_index: usize| -> bool {
         let mut ranked: Vec<usize> = job
             .rows
@@ -1560,8 +1387,6 @@ fn select_models<'a>(view: &'a ViewIn, use_ids: &[&str]) -> Result<(Vec<&'a Task
         }
     }
     for model in grouped.iter_mut() {
-        // Runs: every run of this model at this effort, in every task type of every use,
-        // counted once by task type and process (the view repeats rows across uses).
         let mut seen: HashSet<String> = HashSet::new();
         let mut real = 0;
         let mut bench = 0;
@@ -1624,8 +1449,6 @@ fn build_view(view: &ViewIn, id: &str, label: &str, short: &str, use_ids: &[&str
         .iter()
         .map(|model| {
             let runtime = runtime_text(model.runtime.as_deref(), model.runtime_label.as_deref());
-            // The owner's label rule (card TL-AR196-BOTHNAMES): a run whose provider names its surface reads
-            // "<Provider>, <Model>, <effort>", provider first; a row without an effort omits that part.
             let surface = model
                 .runtime_label
                 .as_deref()
@@ -1739,7 +1562,6 @@ fn build_view(view: &ViewIn, id: &str, label: &str, short: &str, use_ids: &[&str
 
     let picks: Vec<PickOut> = shown.iter().map(|job| pick_for(job, min_runs)).collect::<Result<_>>()?;
 
-    // The foot: catalog task types without a column, then catalog models with no runs.
     let no_verdict: Vec<String> = view
         .catalog
         .task_types
@@ -1785,8 +1607,6 @@ fn build_view(view: &ViewIn, id: &str, label: &str, short: &str, use_ids: &[&str
         .filter(|m| !tested.contains(m.model.as_str()))
         .map(|m| m.label.clone())
         .collect();
-    // A run naming a model the catalog does not list is flagged in the foot, with its runs
-    // counted once per task type and process, the way a model row's own runs are (B11).
     let catalog_models: HashSet<&str> = view.catalog.models.iter().map(|m| m.model.as_str()).collect();
     let mut unknown: BTreeMap<String, (String, i64)> = BTreeMap::new();
     let mut seen_dedupe: HashSet<String> = HashSet::new();
@@ -1796,8 +1616,6 @@ fn build_view(view: &ViewIn, id: &str, label: &str, short: &str, use_ids: &[&str
                 if catalog_models.contains(row.model.as_str()) {
                     continue;
                 }
-                // Runs count once per task type, model row and process: the uses repeat the
-                // same rows, but one model run at two runtimes or efforts is two rows (L1).
                 let dedupe = format!(
                     "{}|{}|{}|{}",
                     task.id,
@@ -1846,8 +1664,6 @@ fn build_view(view: &ViewIn, id: &str, label: &str, short: &str, use_ids: &[&str
                 strong("No verdicts yet:"),
                 run(format!(" {}. ", no_verdict.join(", "))),
                 strong("In the catalog with no runs:"),
-                // A space after the sentence when another follows, so the page never runs two
-                // sentences together ("1.0.Models").
                 run(format!(
                     " {}.{}",
                     no_runs.join(", "),
@@ -1867,11 +1683,6 @@ fn build_view(view: &ViewIn, id: &str, label: &str, short: &str, use_ids: &[&str
     })
 }
 
-// ---------------------------------------------------------------------------------------------
-// The read note (parsed from the scoreboard-runs source detail, as the reference does)
-
-/// The first "N runs from M writers read ... (X observed, Y benchmark)" sentence, scanned
-/// the way the reference's regular expression finds it: earliest start that matches.
 fn scan_runs_sentence(text: &str) -> Option<(i64, String, i64, i64)> {
     fn try_at(rest: &str) -> Option<(i64, String, i64, i64)> {
         let (runs, after) = take_digits(rest)?;
@@ -1882,7 +1693,6 @@ fn scan_runs_sentence(text: &str) -> Option<(i64, String, i64, i64)> {
         let after = after.strip_prefix(" writer")?;
         let after = after.strip_prefix('s').unwrap_or(after);
         let after = after.strip_prefix(" read ")?;
-        // ([^(]+) followed by " (": every char up to the '(', the last one a space.
         let at = after.find('(')?;
         if at < 2 || !after[..at].ends_with(' ') {
             return None;
@@ -1900,7 +1710,6 @@ fn scan_runs_sentence(text: &str) -> Option<(i64, String, i64, i64)> {
     text.char_indices().find_map(|(start, _)| try_at(&text[start..]))
 }
 
-/// "N files unreadable": the count of damaged run files.
 fn scan_unreadable(text: &str) -> Option<i64> {
     fn try_at(rest: &str) -> Option<i64> {
         let (files, after) = take_digits(rest)?;
@@ -1920,7 +1729,6 @@ fn take_digits(text: &str) -> Option<(i64, &str)> {
     Some((value, &text[end..]))
 }
 
-/// The quiet sentences at the end of the page, and the band summary's short form.
 fn read_note(sources: &[SourceIn]) -> (Vec<Run>, Option<String>) {
     let detail = sources
         .iter()
@@ -1946,8 +1754,6 @@ fn read_note(sources: &[SourceIn]) -> (Vec<Run>, Option<String>) {
     (note, summary)
 }
 
-/// Known failing source states in severity order. `"ok"` and unknown states return `None`:
-/// rows never invent `"ok"`, `"cached"` or `"Unavailable"` from unrecognized strings.
 fn failing_source_severity(state: &str) -> Option<u8> {
     match state {
         "stale" => Some(1),
@@ -1958,10 +1764,6 @@ fn failing_source_severity(state: &str) -> Option<u8> {
     }
 }
 
-/// Per-row source health carried only from input rows that themselves trace to a failed source
-/// file (never copied from page-level `view.sources`). Worst known failure wins; ties keep the
-/// oldest failure (`age_seconds`) and its own `as_of`, never borrowing another row's timestamp
-/// or inventing a missing age.
 fn row_source_health(rows: &[&RowIn]) -> (Option<String>, Option<String>, Option<i64>) {
     let failing: Vec<(&str, &RowIn)> = rows
         .iter()
@@ -1986,11 +1788,6 @@ fn row_source_health(rows: &[&RowIn]) -> (Option<String>, Option<String>, Option
     (Some(picked.0.to_string()), picked.1.as_of.clone(), picked.1.age_seconds)
 }
 
-// ---------------------------------------------------------------------------------------------
-// The composer
-
-/// The composed `byModel` field: both views, the picks and the read note. Pure: the same
-/// view gives the same words.
 pub fn by_model(view: &ViewIn) -> Result<ByModel> {
     let mut normalized = view.clone();
     for usage in &mut normalized.uses {
@@ -2044,7 +1841,6 @@ pub fn by_model(view: &ViewIn) -> Result<ByModel> {
     })
 }
 
-/// Catalog-only identity resolution, including catalog-declared effort suffixes.
 fn normalize_model(id: &str, effort: Option<String>, models: &[CatalogModelIn]) -> (String, Option<String>) {
     let matches = |candidate: &str, model: &str| {
         candidate == model
@@ -2089,11 +1885,6 @@ mod identity_tests {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Grouping and sort keys (Scoreboard v2): Family > Model > Effort, and the page's sort columns.
-// A separate answer from `by_model`, whose words and golden pair stay as they are; the keys are
-// computed over the same rows the matrix shows (`select_models`).
-
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct IdentityIn {
     #[serde(default)]
@@ -2122,11 +1913,8 @@ pub struct FamilyOut {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct GroupsOut {
-    /// In order, ending with the family of models the catalog does not place.
     pub families: Vec<FamilyOut>,
-    /// Effort levels in order.
     pub efforts: Vec<String>,
-    /// View id to model row key (`model|runtime|effort`) to its keys.
     pub views: BTreeMap<String, BTreeMap<String, KeysOut>>,
 }
 
@@ -2136,19 +1924,14 @@ pub struct KeysOut {
     pub family: String,
     pub model_order: i64,
     pub effort_order: i64,
-    /// Cells recommended, fine and avoid.
     pub verdicts: [i64; 3],
-    /// The best rank of any of its cells (1 is best); null when none is ranked.
     pub rank: Option<i64>,
     pub runs: i64,
-    /// Blind-review items passed and decided, over the row's jobs; null when none was decided.
     pub passed: Option<i64>,
     pub decided: Option<i64>,
-    /// Measured cost per accepted unit in the first shown job that has one, with its unit.
     pub cost: Option<f64>,
     pub cost_unit: Option<String>,
     pub cost_job: Option<String>,
-    /// The newest run behind its cells (ISO time).
     pub last_run_at: Option<String>,
 }
 
@@ -2157,7 +1940,6 @@ const EFFORT_UNRECOGNIZED: i64 = 50;
 const EFFORT_UNKNOWN: i64 = 100;
 const MODEL_UNORDERED: i64 = 10_000;
 
-/// The grouping and sort keys of every model row of both views.
 pub fn group_keys(view: &ViewIn) -> Result<GroupsOut> {
     let mut normalized = view.clone();
     for usage in &mut normalized.uses {

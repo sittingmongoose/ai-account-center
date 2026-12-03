@@ -161,8 +161,6 @@ fn build_fed_case(
         updated_at: None,
         memos: None,
     });
-    // R1b: the same case through the generation's memo, twice: the first build fills it, the second reads only the
-    // kept clock-independent parts. All three must be the same view (or the same decline).
     let memos = Memos::default();
     let fed = |ctx: &HomeContext, memos: Option<&Memos>| {
         build_fed(FedInput {
@@ -190,9 +188,6 @@ fn build_fed_case(
             ));
         }
     }
-    // R1b (review L1): the memo was filled at the case's clock, and the rounds above reuse that clock. A
-    // memoized part that read the clock would pass them; compare memo builds against plain builds at moved
-    // clocks too: a minute, two hours, the next local midnight in the page zone, and past every window's reset.
     let mut deltas: Vec<i64> = vec![60_000, 7_200_000];
     if let Some(zone) = aac_num::intl::Zone::proven(ctx.zone.from, ctx.zone.to, &ctx.zone.offsets)
         && let Some((clock, _)) = zone.words(ctx.now)
@@ -338,7 +333,6 @@ fn every_home_case_is_equal_or_declined_as_listed() -> Result<(), String> {
         failures.join("\n")
     );
     assert!(table.cases.len() >= 100, "only {} cases", table.cases.len());
-    // Most of the table must build: a builder that declines everything would pass the rest of this test.
     assert!(
         built * 4 >= table.cases.len() * 3,
         "only {built} of {} cases built",
@@ -430,7 +424,6 @@ fn fuzzed_cases_are_equal_or_declined() -> Result<(), String> {
     let mut fed_words: BTreeMap<&str, usize> = BTreeMap::new();
     let (mut built, mut fed_built) = (0, 0);
     for case in &table.cases {
-        // D7's envelope path, then R1's fed path: each built view must be the JS view.
         for (fed, result) in [
             (false, build(envelope_of(case)?)),
             (true, build_fed_case(case)?),
@@ -557,7 +550,6 @@ fn every_opencode_go_account_is_its_own_card() -> Result<(), String> {
         .as_array_mut()
         .ok_or("accounts")?;
     let template = accounts[0].clone();
-    // Listed with ranks in the browser's collation order (the case's ranks must agree with it).
     for (rank, (id, label, live)) in [
         ("opencode-go:acct:2e034ec2", "Account 3", false),
         ("opencode-go:acct:52f3251b", "Account 2", true),
@@ -715,7 +707,6 @@ fn the_memo_keeps_the_clock_independent_parts_once() -> Result<(), String> {
     assert_eq!(Some(&first), case.expected.as_ref());
     let kept = memos.get(&case.dashboard, &zone, style).len();
     assert!(kept > 0, "nothing kept");
-    // Another clock: only the clock-dependent parts are computed again.
     ctx.now += 7 * 60_000;
     let later = build(&ctx, Some(&memos)).map_err(|d| d.0.to_string())?;
     assert_eq!(memos.get(&case.dashboard, &zone, style).len(), kept);

@@ -1,6 +1,3 @@
-//! The store engine (docs/store.md sections 2 and 4): one writer process, two logs, redb
-//! projections with checkpoints, maintenance, backups and restore.
-
 use crate::db::{self, Checkpoint};
 use crate::error::{Error, Result};
 use crate::event::Event;
@@ -14,29 +11,19 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, RwLock};
 
 pub const PROJECTOR_BATCH: usize = 4096;
-/// Monotonic process-local counter giving each opened `Engine` a unique incarnation id.
 static NEXT_INCARNATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 pub const DAY_MS: u64 = 86_400_000;
 const REDB_FILE: &str = "aac.redb";
-/// The store's release, written when this build creates a store: `1`. Stores written by the
-/// branch's unreleased test builds have logs, a redb file, or a pending/staged restore without a
-/// marker.
 const RELEASE_FILE: &str = "release";
 pub const STORE_RELEASE: u32 = 1;
 const UNRELEASED: &str =
     "This store was written by an unreleased test build; move it aside and AAC will start a new one.";
 const RESTORE_INTENT: &str = "restore.intent.json";
 const RESTORE_STAGING_PREFIX: &str = "restore-";
-/// The last measured redb and capture byte statistics, kept so a restart never walks the file.
 pub const STATS_META: &str = "redb_stats_v1";
-/// Measured byte statistics stay current this long; a status read after that starts one refresh.
 pub const STATS_REFRESH_MS: u64 = 6 * 60 * 60 * 1000;
-/// Written by a clean close in the same transaction as `clean_shutdown = true`, and removed by
-/// the next open in the same transaction that sets it back to `false`: what each plainly sealed
-/// log held and the checkpoints built from it when the store closed cleanly.
 pub const VERIFIED_GENERATION_META: &str = "verified_generation_v1";
 
-/// A digest of every checkpoint row (name and bytes), in key order.
 fn checkpoint_digest<T: ReadableTable<&'static str, &'static [u8]>>(table: &T) -> Result<String> {
     let mut bytes = Vec::new();
     for row in table.iter()? {
@@ -65,8 +52,6 @@ fn has_staged_restore(dir: &Path) -> Result<bool> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e.into()),
     }
-    // A staging folder that cannot be listed is refused by name: failing closed with a bare I/O
-    // error would leave the owner with "Permission denied" and no folder (cl-store-guards-L5).
     let entries = match fs::read_dir(&tmp) {
         Ok(entries) => entries,
         Err(e) => fail!(
@@ -91,12 +76,9 @@ fn has_staged_restore(dir: &Path) -> Result<bool> {
     Ok(false)
 }
 
-/// Admits a store of this release. Only a writer creates the marker for a new one.
 fn admit_release(dir: &Path, create: bool) -> Result<()> {
     let marker = dir.join(RELEASE_FILE);
     match fs::read_to_string(&marker) {
-        // Parsed as u64 so a marker above u32::MAX is still read as a number and reported as a
-        // newer store, not as an unreleased one.
         Ok(text) => {
             let written = text.trim();
             match written.parse::<u64>() {
@@ -105,8 +87,6 @@ fn admit_release(dir: &Path, create: bool) -> Result<()> {
                     "newer_store",
                     "store release {n} is newer than this build ({STORE_RELEASE})"
                 ),
-                // Digits too long for u64 are a number too: a number above this build's release
-                // is a newer store, never an unreleased test build's.
                 Err(_) if !written.is_empty() && written.bytes().all(|b| b.is_ascii_digit()) => {
                     let shown: String = written.chars().take(20).collect();
                     fail!(
@@ -118,11 +98,6 @@ fn admit_release(dir: &Path, create: bool) -> Result<()> {
             }
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            // A pending restore intent or staged `tmp/restore-*` entry is evidence of an existing
-            // store even when top-level `log/` and `aac.redb` are absent (for example an
-            // interrupted pre-release restore into a fresh destination). Refuse before writing the
-            // release marker or running `finish_restore` so nothing is promoted, stamped or
-            // removed.
             let has_data = path_present(&dir.join("log"))?
                 || path_present(&dir.join(REDB_FILE))?
                 || path_present(&dir.join(RESTORE_INTENT))?
@@ -158,20 +133,14 @@ impl LogId {
 #[derive(Clone, Debug)]
 pub struct Config {
     pub cache_bytes: usize,
-    /// redb `check_integrity()` runs at every start while the file is smaller than this.
     pub integrity_max_bytes: u64,
-    /// Zero keeps raw history forever; a positive value is an explicit legacy retention policy.
     pub retention_days: u64,
-    /// Analytics usage history: kept for good unless an explicit retention is set (docs/store.md 12).
     pub activity_retention_days: Option<u64>,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Config {
-            // MEM5 Lane C: 2 MiB redb page cache (Linux page cache backs `aac.redb`).
-            // Shipped only while the Status/Scoreboard/Analytics fixture timings stay
-            // within 10% (see REPORT-MEM5C).
             cache_bytes: 2 << 20,
             integrity_max_bytes: 512 << 20,
             retention_days: 0,
@@ -180,7 +149,6 @@ impl Default for Config {
     }
 }
 
-/// Which parts of the readings history can be compared with a day-close snapshot.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ReplayReadings {
     Complete,
@@ -188,13 +156,10 @@ pub enum ReplayReadings {
     Missing,
 }
 
-/// A projection of one or both logs. Its tables are derived: a version change drops and rebuilds them.
 pub trait Projector: Send + Sync {
     fn name(&self) -> &'static str;
     fn version(&self) -> u32;
     fn reads(&self, log: LogId) -> bool;
-    /// Projects one event. What it had to set aside (an event an older build accepted that
-    /// today's checks refuse) comes back as findings, and replay goes on.
     fn apply(&self, txn: &WriteTransaction, log: LogId, event: &Event) -> Result<Vec<Finding>>;
     fn apply_replay(
         &self,
@@ -215,11 +180,9 @@ pub trait Projector: Send + Sync {
         Ok(())
     }
 
-    /// Completes projection work that depends on the final state of both logs.
     fn finish_replay(&self, _db: &Database) -> Result<()> {
         Ok(())
     }
-    /// Drops this projector's tables before a rebuild.
     fn reset(&self, txn: &WriteTransaction) -> Result<()>;
 }
 
@@ -257,29 +220,23 @@ pub struct Engine {
     pub(crate) runs_history: Mutex<crate::runs::HistoryCache>,
     pub(crate) write_seq: std::sync::atomic::AtomicU64,
     pub(crate) runs_file_rev: std::sync::atomic::AtomicU64,
-    /// The last measured byte statistics (`STATS_META`): `status` reads them, never measures.
     measured_stats: Mutex<Option<Json>>,
     stats_refreshing: std::sync::atomic::AtomicBool,
     has_test_hooks: std::sync::atomic::AtomicBool,
     after_sb_begin_read_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     before_query_meta_read_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
-    /// Last, so it is released after the logs and redb (fields drop in declaration order).
     _lock: fsx::StoreLock,
 }
 
 impl Engine {
-    /// Monotonic counter bumped after committed log/compaction writes to invalidate cached stats.
     pub fn write_seq(&self) -> u64 {
         self.write_seq.load(std::sync::atomic::Ordering::Acquire)
     }
 
-    /// Unique process-local incarnation id of this opened `Engine` (changes on every open).
     pub fn incarnation(&self) -> u64 {
         self.incarnation
     }
 
-    /// Persisted run-file state revision (`RUN_META["file_rev"]`), advanced in the same redb write
-    /// transaction as every `run.*` commit, file-state repair, or aggregate rebuild.
     pub fn runs_file_rev(&self) -> u64 {
         self.runs_file_rev.load(std::sync::atomic::Ordering::Acquire)
     }
@@ -339,16 +296,11 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Opens the existing redb file with the bounded cache; it never creates one. Below the size
-/// limit every open verifies every page checksum (`set_check_integrity_on_open`), so an altered
-/// file fails with `Corrupted` instead of being trusted.
 fn open_database(path: &Path, config: &Config) -> std::result::Result<Database, redb::DatabaseError> {
     let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     let mut builder = Database::builder();
     builder.set_cache_size(config.cache_bytes);
     builder.set_check_integrity_on_open(size < config.integrity_max_bytes);
-    // The process still holds store.lock as the sole writer. Read-only maintenance
-    // commands can take redb snapshots while that writer is open.
     builder.set_concurrency_mode(redb::ConcurrencyMode::SingleWriter);
     builder.open(path)
 }
@@ -396,12 +348,8 @@ pub(crate) fn open_read_only(dir: &Path) -> Result<Option<redb::ReadOnlyDatabase
     Ok(Some(db))
 }
 
-/// Prefix of a redb file being made under `tmp/`.
 const REDB_MAKING: &str = "aac.redb.";
 
-/// Makes a new, empty redb under `tmp/` and renames it into place only after its first commit.
-/// redb writes its magic number last, so a kill mid-creation would otherwise leave an
-/// `aac.redb` that never opens; here it leaves a temporary file the next open removes.
 fn create_database(dir: &Path, config: &Config) -> Result<()> {
     let making = dir.join("tmp").join(format!("{REDB_MAKING}{}", fsx::random_hex(8)));
     {
@@ -418,7 +366,6 @@ fn create_database(dir: &Path, config: &Config) -> Result<()> {
     fsx::sync_dir(dir)
 }
 
-/// Removes redb files a killed creation left under `tmp/` (the store lock is held).
 fn remove_unfinished_redb(dir: &Path) -> Result<()> {
     for entry in fs::read_dir(dir.join("tmp"))?.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -429,7 +376,6 @@ fn remove_unfinished_redb(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// A write transaction with the store's durability settings.
 pub fn begin(db: &Database) -> Result<WriteTransaction> {
     let mut txn = db.begin_write()?;
     txn.set_durability(Durability::Immediate)?;
@@ -441,8 +387,6 @@ impl Engine {
     pub fn open(dir: &Path, config: Config, projectors: Vec<Box<dyn Projector>>) -> Result<Engine> {
         fsx::private_dir(dir)?;
         let lock = fsx::lock_store(dir)?;
-        // A store this build refuses is never changed: admission runs before the restore, so a
-        // pending intent does not act on a dev-build store first.
         admit_release(dir, true)?;
         finish_restore(dir)?;
         for sub in ["log", "quarantine", "tmp"] {
@@ -452,11 +396,7 @@ impl Engine {
         let mut findings: Vec<Finding> = Vec::new();
         let db_path = dir.join(REDB_FILE);
 
-        // A newer store is refused before anything is written: a read-only look at its version
-        // first (opening for write, or the integrity check, would change the file).
         if db_path.exists() {
-            // A read-only open skips the page checks, and redb may panic on a damaged page; a
-            // panic here only means "not readable", and the checked open below decides.
             let probe = std::panic::catch_unwind(|| -> u64 {
                 let Ok(read_only) = redb::Builder::new().open_read_only(&db_path) else {
                     return 0;
@@ -488,9 +428,6 @@ impl Engine {
         if !db_path.exists() {
             create_database(dir, &config)?;
         }
-        // Every table is derived from the logs, so a redb that fails to open for any reason but
-        // another holder (corrupt, never finished, empty, unreadable) is moved to quarantine and
-        // rebuilt; it is never deleted.
         let database = match open_database(&db_path, &config) {
             Ok(db) => db,
             Err(redb::DatabaseError::DatabaseAlreadyOpen) => fail!("lock_held", "the database is open elsewhere"),
@@ -533,15 +470,12 @@ impl Engine {
             instance_id = match db::get_meta(&txn, "instance_id")? {
                 Some(id) => id,
                 None => {
-                    // A rebuilt redb keeps the instance recorded by the logs' folder.
                     let id = read_instance_file(dir)?.unwrap_or_else(|| fsx::random_hex(16));
                     db::set_meta(&txn, "instance_id", &id)?;
                     id
                 }
             };
             let clean = db::get_meta(&txn, "clean_shutdown")?;
-            // One use: removed in the transaction that marks this run unclean, so a later
-            // crash can never reuse it.
             let recorded = txn
                 .open_table(db::META)?
                 .remove(VERIFIED_GENERATION_META)?
@@ -596,8 +530,6 @@ impl Engine {
         let initial_file_rev = crate::runs::read_file_rev(&engine)?;
         engine.note_runs_file_rev(initial_file_rev);
         merge_findings(&mut findings, replay_findings);
-        // What earlier opens disclosed stays disclosed until it is resolved (2.6), whatever the
-        // checkpoint: kept in redb, and rebuilt from the ledger's `store.integrity_detected`.
         let kept = engine.with_db(kept_findings)?;
         let ledgered: Vec<String> = kept.iter().filter(|(_, l)| *l).map(|(f, _)| finding_key(f)).collect();
         merge_findings(&mut findings, kept.into_iter().map(|(f, _)| f));
@@ -617,10 +549,6 @@ impl Engine {
         );
         opened.idempotency_key = None;
         engine.commit(LogId::Ledger, |batch| batch.push(opened).map(|_| ()))?;
-        // Each disclosed finding is already kept in redb with the rows it explains, marked not yet
-        // ledgered; each commit below ledgers a group and marks it, so a kill between groups
-        // leaves the rest to the next open, and none is written twice. One group holds at most
-        // a projector batch.
         for group in loss.chunks(PROJECTOR_BATCH - 1) {
             engine.commit(LogId::Ledger, |batch| {
                 for f in group {
@@ -653,7 +581,6 @@ impl Engine {
         format!("{}/{}", projector.name(), log.name())
     }
 
-    /// A projector's first checkpoint in a log: its chain starts where the log's retired events end.
     fn fresh_checkpoint(projector: &dyn Projector, log_id: LogId, log: &Log) -> Checkpoint {
         Checkpoint {
             log: log_id.name().into(),
@@ -664,16 +591,6 @@ impl Engine {
         }
     }
 
-    /// Checks every checkpoint against the events each log still holds (docs/store.md 2.6): a
-    /// projection built from events the log has lost, or whose chain cannot be checked, is stale.
-    /// Returns the stale projectors and the findings, the logs' own included.
-    ///
-    /// The clean-shutdown fast path: a log whose contents and segment files still match what the
-    /// last clean close recorded (`VERIFIED_GENERATION_META`), with the same checkpoints and no
-    /// finding from this open, is not re-read (`integrity.openCheck` names which path ran). Its checkpoints were
-    /// checked by the open that started that run and only advanced with this log's own writes
-    /// since. Anything else, or any doubt, is the full check. The weekly verify still re-hashes
-    /// every sealed segment.
     fn check_checkpoints(
         &self,
         logs: &mut Logs,
@@ -722,7 +639,6 @@ impl Engine {
             let log = logs.peek(log_id);
             let base = log.base_digest();
             let mut chain = base.clone();
-            // For each checkpoint: the last surviving event at or below it, and the chain there.
             let mut reached: Vec<Option<(u64, Option<String>)>> = vec![None; checkpoints.len()];
             let log_findings = log.read_ids(|sequence, event_id| {
                 chain = chain.as_deref().map(|c| db::chain_digest(c, sequence, event_id));
@@ -742,7 +658,6 @@ impl Engine {
                 let matches = match &reached[k] {
                     Some((seq, Some(digest))) => *seq == cp.last_sequence_id && *digest == cp.survivor_prefix_sha256,
                     Some((_, None)) => false,
-                    // Everything it was built from has retired: the retirement chain must end there.
                     None => {
                         base.as_deref() == Some(cp.survivor_prefix_sha256.as_str())
                             && retired_below == cp.last_sequence_id + 1
@@ -770,9 +685,6 @@ impl Engine {
                         ),
                     )
                 };
-                // Where the loss is: past the last surviving event when the tail is gone, and from
-                // the first damaged or missing segment at or below the checkpoint. When neither
-                // says, the whole range the checkpoint covers. Always ordered.
                 let end = cp.last_sequence_id;
                 let lower = retired_below.max(1).min(end);
                 let mut start = match &reached[k] {
@@ -799,15 +711,12 @@ impl Engine {
                 }
             }
             if reanchor {
-                // Rebuilt projections start their chain at the first surviving event.
                 logs.get(log_id).set_base_digest("")?;
             }
         }
         Ok((stale, findings))
     }
 
-    /// Brings every projector up to the end of both logs, rebuilding any whose version changed or
-    /// whose checkpoint does not match the surviving events.
     fn replay(&self, open_findings: &[Finding], verified: Option<&Json>) -> Result<Vec<Finding>> {
         let mut logs = self.lock_logs();
         self.with_db(|db| {
@@ -825,8 +734,6 @@ impl Engine {
                 ReplayReadings::Complete
             };
             let txn = begin(db)?;
-            // Kept in the same transaction as the rebuild they cause, so a kill before the ledger
-            // records them cannot leave a rebuilt store that no longer says why.
             for f in findings.iter().filter(|f| is_loss(&f.kind)) {
                 keep_finding(&txn, f, false)?;
             }
@@ -903,7 +810,6 @@ impl Engine {
                     pending.clear();
                     Ok(())
                 };
-                // The check above already reported what the logs hold; this pass only projects.
                 log.read_after(if floor == 0 { None } else { Some(floor) }, |event| {
                     for index in 0..checkpoints.len() {
                         let (projector, checkpoint) = &checkpoints[index];
@@ -928,15 +834,11 @@ impl Engine {
         })
     }
 
-    /// Runs `build` inside one redb write transaction: each pushed event gets its sequence,
-    /// is projected, then all are written durably to the log before the transaction (with the
-    /// advanced checkpoints) commits. A failed log write aborts the transaction.
     pub fn commit<T>(&self, log_id: LogId, build: impl FnOnce(&mut Batch<'_>) -> Result<T>) -> Result<T> {
         let mut logs = self.lock_logs();
         self.commit_locked(&mut logs, log_id, build)
     }
 
-    /// Commit while holding the log lock across a preflight read and several batches.
     pub(crate) fn commit_locked<T>(
         &self,
         logs: &mut MutexGuard<'_, Logs>,
@@ -1017,8 +919,6 @@ impl Engine {
             .any(|log| log.manifest().segments.iter().any(|s| s.state != "sealed"));
         drop(logs);
         let db_bytes = fs::metadata(self.dir.join(REDB_FILE)).map(|m| m.len()).unwrap_or(0);
-        // Measured off the read path (`refresh_stats`): a status read never opens a write
-        // transaction or walks the file, so it cannot queue behind a writer.
         let db_stats = match self.measured_stats() {
             Some(m) => {
                 let mut redb = m["redb"].clone();
@@ -1084,14 +984,10 @@ impl Engine {
         }))
     }
 
-    /// The last measured byte statistics: `{redb: {...}, capture: {...}, measuredAt}`, or
-    /// `None` before the first measurement of this store.
     pub fn measured_stats(&self) -> Option<Json> {
         self.measured_stats.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
-    /// True when no measurement exists or the last one is older than `STATS_REFRESH_MS`, and
-    /// no refresh is running.
     pub fn stats_due(&self, now: u64) -> bool {
         if self.stats_refreshing.load(std::sync::atomic::Ordering::Acquire) {
             return false;
@@ -1102,9 +998,6 @@ impl Engine {
         }
     }
 
-    /// Measures redb's page statistics and the capture tables' stored bytes (a walk of the whole
-    /// file) and keeps them in memory and in `STATS_META`. One refresh at a time; a second
-    /// caller returns at once. Runs on a caller's own thread, never inside a status read.
     pub fn refresh_stats(&self) -> Result<()> {
         use std::sync::atomic::Ordering;
         if self.stats_refreshing.swap(true, Ordering::AcqRel) {
@@ -1151,9 +1044,6 @@ impl Engine {
         })
     }
 
-    /// A drill-only checkpoint, armed by a file inside this fixture store. The ready file
-    /// proves an operation reached the named persistence boundary before the harness kills
-    /// its own process. No environment switch or route can enable this in a shipped binary.
     #[cfg(feature = "parity-fixtures")]
     fn drill_checkpoint(&self, point: &str) {
         let arm = self.dir.join(format!(".r3-pause-{point}"));
@@ -1175,7 +1065,6 @@ impl Engine {
         })
     }
 
-    /// Seals segments whose day has ended, then compresses sealed segments outside the lock.
     pub fn seal_and_compress(&self, now: u64) -> Result<Json> {
         let mut candidates = Vec::new();
         let mut noted = Vec::new();
@@ -1215,7 +1104,6 @@ impl Engine {
         Ok(json!({ "compressed": compressed }))
     }
 
-    /// Re-hashes sealed segments (weekly) and records any loss.
     pub fn verify(&self) -> Result<Json> {
         let mut found = Vec::new();
         {
@@ -1224,9 +1112,6 @@ impl Engine {
                 found.append(&mut logs.get(id).verify_sealed()?);
             }
         }
-        // Log each detection once, keyed by log, kind and bounds: a loss already in findings
-        // must stay disclosed but must not be re-ledgered by its first verification, while a
-        // different log's loss at the same bounds still gets its own event.
         let known: Vec<String> = self
             .findings
             .lock()
@@ -1255,7 +1140,6 @@ impl Engine {
             merge_findings(&mut self.findings.lock().unwrap(), fresh);
         }
         self.set_meta("last_verify_ms", &now_ms().to_string())?;
-        // A later check must still disclose previously detected loss.
         for known in self.findings.lock().unwrap().iter().filter(|f| is_loss(&f.kind)) {
             if !found.iter().any(|f| finding_key(f) == finding_key(known)) {
                 found.push(known.clone());
@@ -1264,9 +1148,6 @@ impl Engine {
         Ok(json!({ "findings": found }))
     }
 
-    /// redb `compact()`, with readers and the writer held off, when it can save space: a trimmed
-    /// file has no free pages, and below one 4 GiB region redb doubles the file at the next
-    /// commit that needs one, so a file up to twice its used pages is left alone.
     pub fn compact(&self) -> Result<bool> {
         let _logs = self.lock_logs();
         let mut guard = self.db.write().unwrap_or_else(|p| p.into_inner());
@@ -1283,7 +1164,6 @@ impl Engine {
         if fs::metadata(self.dir.join(REDB_FILE))?.len() <= used * 2 {
             return Ok(false);
         }
-        // Each pass moves pages toward the start; repeat until nothing more moves.
         let mut done = false;
         for _ in 0..16 {
             if !db.compact().map_err(|e| Error::new("io", e.to_string()))? {
@@ -1300,7 +1180,6 @@ impl Engine {
         Ok(done)
     }
 
-    /// Seals both logs and marks a clean shutdown. The engine is unusable afterwards.
     pub fn close(&self) -> Result<()> {
         let mut logs = self.lock_logs();
         logs.readings.seal()?;
@@ -1314,8 +1193,6 @@ impl Engine {
         if let Some(db) = guard.as_ref() {
             let txn = begin(db)?;
             db::set_meta(&txn, "clean_shutdown", "true")?;
-            // Each log that is plainly sealed records what it holds; a log with a degraded or
-            // missing segment records nothing, so the next open checks it in full again.
             let checkpoints = checkpoint_digest(&txn.open_table(db::CHECKPOINT)?)?;
             let mut recorded = serde_json::Map::new();
             for id in LogId::ALL {
@@ -1332,8 +1209,6 @@ impl Engine {
         Ok(())
     }
 
-    /// Writes a verified backup into the first root, then mirrors it into the others
-    /// (docs/store.md 4.7). Sealed segments are pooled once per root; each backup lists them.
     pub fn backup(&self, roots: &[PathBuf], with_redb: bool, keep_daily: usize, keep_with_redb: usize) -> Result<Json> {
         let Some(primary) = roots.first() else {
             fail!("invalid", "no backup root")
@@ -1360,7 +1235,6 @@ impl Engine {
                 let log = logs.peek(log_id);
                 let pool = primary.join("pool").join(log_id.name());
                 fsx::private_dir(&pool)?;
-                // Verify decoded bytes against the sealed manifest, even for degraded logs.
                 for entry in &log.manifest().segments {
                     if entry.state == "missing" {
                         fail!("backup_unverified", "live segment is missing");
@@ -1432,7 +1306,6 @@ impl Engine {
             "logs": logs_json,
             "files": files,
         });
-        // Verify every listed file before the backup is published.
         for file in manifest["files"].as_array().unwrap() {
             let rel = file["path"].as_str().unwrap();
             let path = if let Some(rest) = rel.strip_prefix(&format!("sets/{id}/")) {
@@ -1475,7 +1348,6 @@ impl Engine {
         );
         self.commit(LogId::Ledger, |batch| batch.push(event).map(|_| ()))?;
         self.set_meta("last_backup_ms", &now_ms().to_string())?;
-        // Readings segments up to here may retire: a verified backup holds them.
         self.set_meta("backup_readings_seq", &readings_sealed_through.to_string())?;
         if mirrors.iter().any(|m| m["ok"] == true) {
             self.set_meta("last_share_backup_ms", &now_ms().to_string())?;
@@ -1500,7 +1372,6 @@ pub struct Batch<'a> {
 }
 
 impl Batch<'_> {
-    /// Assigns the event its sequence, projects it into this transaction, and queues it.
     pub fn push(&mut self, mut event: Event) -> Result<u64> {
         if self.events.len() >= PROJECTOR_BATCH {
             fail!("too_large", "a batch holds at most {PROJECTOR_BATCH} events");
@@ -1531,8 +1402,6 @@ impl Batch<'_> {
     }
 }
 
-/// A finding that means history is missing: disclosed in the ledger, and the store
-/// reports itself degraded.
 pub fn is_loss(kind: &str) -> bool {
     kind.contains("degraded") || kind.contains("missing") || kind == "segment_unreadable"
 }
@@ -1547,9 +1416,6 @@ pub fn finding(log: &str, kind: &str, detail: &str) -> Finding {
     }
 }
 
-/// The key a finding is kept under: one entry per log, kind and range. The log is part of the
-/// identity because readings and ledger number their sequences independently: a readings loss
-/// and a ledger loss can share bounds and must stay separate disclosures.
 fn finding_key(f: &Finding) -> String {
     format!(
         "{}:{}:{}:{}",
@@ -1560,8 +1426,6 @@ fn finding_key(f: &Finding) -> String {
     )
 }
 
-/// Keeps a disclosed finding in redb, in the projection's own transaction. `ledgered` says the
-/// ledger already holds it as `store.integrity_detected`.
 fn keep_finding(txn: &WriteTransaction, f: &Finding, ledgered: bool) -> Result<()> {
     let key = finding_key(f);
     let mut table = txn.open_table(db::FINDING)?;
@@ -1577,7 +1441,6 @@ fn keep_finding(txn: &WriteTransaction, f: &Finding, ledgered: bool) -> Result<(
     Ok(())
 }
 
-/// The findings kept by earlier opens, with whether the ledger holds each.
 fn kept_findings(db: &Database) -> Result<Vec<(Finding, bool)>> {
     let read = db.begin_read()?;
     let table = read.open_table(db::FINDING)?;
@@ -1590,8 +1453,6 @@ fn kept_findings(db: &Database) -> Result<Vec<(Finding, bool)>> {
     Ok(out)
 }
 
-/// A finding read back from the ledger or from redb. Findings persisted before the log identity
-/// was kept read back with an empty log, which keys apart from every named log's findings.
 pub fn finding_from_json(v: &Json) -> Finding {
     Finding {
         log: v["log"].as_str().unwrap_or_default().to_string(),
@@ -1602,7 +1463,6 @@ pub fn finding_from_json(v: &Json) -> Finding {
     }
 }
 
-/// Adds findings not already listed (by kind and range).
 fn merge_findings(into: &mut Vec<Finding>, more: impl IntoIterator<Item = Finding>) {
     for f in more {
         let key = finding_key(&f);
@@ -1616,9 +1476,6 @@ fn quarantine(dir: &Path, path: &Path, reason: &str) -> Result<()> {
     let parent = dir.join("quarantine");
     fsx::private_dir(&parent)?;
     let base = format!("{}-{reason}", iso_compact(now_ms()));
-    // Each recovery gets its own folder, created exclusively: a second
-    // recovery in the same second must never reuse (and overwrite) the
-    // first quarantined copy, so retry with a fresh suffix on collision.
     let mut attempt = 0u32;
     let target = loop {
         let name = if attempt == 0 {
@@ -1667,7 +1524,6 @@ fn write_instance_file(dir: &Path, id: &str) -> Result<()> {
     fsx::write_atomic(&path, id.as_bytes())
 }
 
-/// `YYYYMMDDTHHMMSSZ` for ids and folder names (UTC, no clock crate).
 pub fn iso_compact(ms: u64) -> String {
     let secs = ms / 1000;
     let (y, m, d) = civil_from_days((secs / 86_400) as i64);
@@ -1680,7 +1536,6 @@ pub fn iso_compact(ms: u64) -> String {
     )
 }
 
-/// Howard Hinnant's days-to-civil algorithm.
 pub fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let z = z + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -1734,8 +1589,6 @@ fn mirror_backup(primary: &Path, root: &Path, id: &str, manifest: &Json) -> Resu
     fsx::sync_dir(&root.join("sets"))
 }
 
-/// Keeps the newest `keep_daily` backups plus the newest `keep_with_redb` holding a redb
-/// snapshot, then removes pooled segments no kept backup lists.
 pub fn prune_backups(root: &Path, keep_daily: usize, keep_with_redb: usize) -> Result<()> {
     let dir = root.join("sets");
     let mut backups: Vec<(String, Json)> = Vec::new();
@@ -1791,7 +1644,6 @@ pub fn prune_backups(root: &Path, keep_daily: usize, keep_with_redb: usize) -> R
     Ok(())
 }
 
-/// A name a backup may use for a file or folder: one path component of safe characters.
 fn backup_name_ok(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 128
@@ -1801,7 +1653,6 @@ fn backup_name_ok(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
 }
 
-/// A backup file path: `pool/<log>/<name>` or `sets/<id>/<name>`, nothing else.
 fn backup_rel_ok(rel: &str, id: &str) -> bool {
     let parts: Vec<&str> = rel.split('/').collect();
     match parts.as_slice() {
@@ -1811,7 +1662,6 @@ fn backup_rel_ok(rel: &str, id: &str) -> bool {
     }
 }
 
-/// `path` is a regular file (not a link) whose folders up to `root` are not links either.
 fn plain_file_under(root: &Path, path: &Path) -> bool {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return false;
@@ -1835,15 +1685,12 @@ fn plain_file_under(root: &Path, path: &Path) -> bool {
     }
 }
 
-/// What a validated backup restores: each file's source, its place in the staged store, its hash.
 struct RestorePlan {
     id: String,
     instance: Option<String>,
     copies: Vec<(PathBuf, PathBuf, String)>,
 }
 
-/// Validates a whole backup manifest before anything is changed: names, paths, hashes, and that
-/// every file it restores is listed with its hash, inside the backup root and not a link.
 fn plan_restore(backup_dir: &Path) -> Result<RestorePlan> {
     let refuse = |why: &str| -> Result<RestorePlan> { fail!("invalid", "the backup manifest {why}") };
     let text = fs::read_to_string(backup_dir.join("backup.json"))?;
@@ -1862,7 +1709,6 @@ fn plan_restore(backup_dir: &Path) -> Result<RestorePlan> {
     let Some(id) = manifest["id"].as_str().filter(|id| backup_name_ok(id)) else {
         return refuse("has an invalid id");
     };
-    // The backup folder is `<root>/sets/<id>`; the pool sits beside `sets`.
     let sets = backup_dir.parent();
     if backup_dir.file_name().and_then(|n| n.to_str()) != Some(id)
         || sets.and_then(|p| p.file_name()).and_then(|n| n.to_str()) != Some("sets")
@@ -1949,9 +1795,6 @@ fn plan_restore(backup_dir: &Path) -> Result<RestorePlan> {
     })
 }
 
-/// Restores a verified backup with the dashboard stopped (docs/store.md 4.7). The whole manifest
-/// is validated and every file hashed before anything changes; current files go to
-/// `quarantine/`; an interrupted restore is finished by the next open from its intent.
 pub fn restore(dir: &Path, backup_dir: &Path) -> Result<Json> {
     let plan = plan_restore(backup_dir)?;
     for (source, _, sha) in &plan.copies {
@@ -1962,11 +1805,8 @@ pub fn restore(dir: &Path, backup_dir: &Path) -> Result<Json> {
     }
     fsx::private_dir(dir)?;
     let _lock = fsx::lock_store(dir)?;
-    // A store of this release, or a new one, receives the restore; a dev-build store is refused
-    // before the pending restore is finished, so nothing it refuses is changed.
     admit_release(dir, true)?;
     finish_restore(dir)?;
-    // A fresh staging folder, named here and never from the manifest.
     fsx::private_dir(&dir.join("tmp"))?;
     let staging = dir
         .join("tmp")
@@ -1978,7 +1818,6 @@ pub fn restore(dir: &Path, backup_dir: &Path) -> Result<Json> {
             fsx::private_dir(parent)?;
         }
         fsx::copy_atomic(source, &target)?;
-        // The copy is what gets promoted, so it is the copy that must match.
         if fsx::sha256_file(&target)?.0 != *sha {
             fs::remove_dir_all(&staging)?;
             fail!("backup_unverified", "a backup file changed while it was copied");
@@ -1999,7 +1838,6 @@ pub fn restore(dir: &Path, backup_dir: &Path) -> Result<Json> {
     Ok(json!({ "restored": plan.id, "quarantine": quarantine_dir.display().to_string() }))
 }
 
-/// Completes a restore from its intent: move current files aside, promote the staged ones.
 fn finish_restore(dir: &Path) -> Result<()> {
     let intent_path = dir.join(RESTORE_INTENT);
     let Ok(text) = fs::read_to_string(&intent_path) else {
@@ -2008,7 +1846,6 @@ fn finish_restore(dir: &Path) -> Result<()> {
     let intent: Json = serde_json::from_str(&text)?;
     let staging = PathBuf::from(intent["staging"].as_str().unwrap_or_default());
     let quarantine_dir = PathBuf::from(intent["quarantine"].as_str().unwrap_or_default());
-    // The intent names folders this store created: anything else is refused, never moved.
     let inside = |path: &Path, parent: &str, prefix: &str| {
         path.parent() == Some(dir.join(parent).as_path())
             && path

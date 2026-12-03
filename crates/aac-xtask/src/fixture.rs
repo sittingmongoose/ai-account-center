@@ -104,7 +104,6 @@ fn materialize(seed: &str, root: &Path, now: i64, no_quota: bool) -> Result<Valu
             } else {
                 render(text, root, now)?
             };
-            // Scoreboard folders are derived from the shifted run end, including older copies.
             if name.contains("/runs/") {
                 let doc: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
                 if let Some(ended) = doc["endedAt"].as_str() {
@@ -364,7 +363,6 @@ pub fn write_scoreboard_fixture(root: &Path, now: Option<i64>) -> Result<Value> 
         now.unwrap_or_else(|| Utc::now().timestamp_millis()),
         false,
     )?;
-    // Keep catalog data tied to the shipped source, rather than a captured historical copy.
     for (name, bytes) in [
         (
             "benchmarks.json",

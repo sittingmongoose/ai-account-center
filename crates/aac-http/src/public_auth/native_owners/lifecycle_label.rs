@@ -68,8 +68,6 @@ pub(super) async fn handle(
     let provider_named = ["claude:", "codex:", "antigravity:profile:"]
         .iter()
         .any(|prefix| id.starts_with(prefix));
-    // Claude, Codex and Antigravity report the account's email themselves: only the name is
-    // the owner's there, and a body without a name changes nothing.
     let label = match (&change, provider_named) {
         (Change { email: Some(_), .. }, true) => {
             return error(
@@ -457,8 +455,6 @@ fn commit_claude(
             .claim(rows, store, root, None)
             .map_err(|_| SaveError::Write)
     };
-    // Hold both stores like the add flow does, so a sign-in landing between the
-    // two writes cannot lose the label.
     let pending_writer = claim("claude-pending")?;
     let inventory_writer = claim("claude-desktop-profiles")?;
     let mut missing = true;
@@ -513,8 +509,6 @@ fn commit_codex(root: &Path, name: &str, label: Option<String>) -> Result<Value,
         .update(name, vec![("label".to_owned(), field)])
         .map_err(|_| SaveError::Write)?;
     let bytes = codex_registry::emit(&current).ok_or(SaveError::Write)?;
-    // Write only a registry every reader accepts back: a name the YAML subset cannot carry
-    // exactly would otherwise leave every Codex profile unreadable.
     if codex_registry::parse(bytes.as_bytes())
         .is_none_or(|parsed| parsed.get(name) != current.get(name))
     {
@@ -546,7 +540,6 @@ pub(super) fn claim_registry(
             Err(_) => return Err(SaveError::Write),
         }
     };
-    // Re-resolve under the same registered lock the compatibility writer takes.
     let accounts = match sources::read_registry(root).map_err(|_| SaveError::Write)? {
         sources::Sources::V2(accounts) => accounts,
         sources::Sources::Legacy => {
@@ -609,8 +602,6 @@ pub(super) fn entry_view(
     let credential_kind = entry["credential"]["kind"].as_str()?;
     let view = aac_views::registry::compose(&json!({
         "providers":[{"id":source.provider,"capabilities":{"replaceKey":replace_key}}],
-        // The saved owner email rides with the row: an answer to a save names it as saved, without
-        // waiting for the next collect (the provider's own `email` still wins where it has one).
         "rows":[{"kind":"entry","row":{"email":email,"ownerEmail":source.email},"entry":entry,
             "credentialKind":credential_kind,"key":key,"museSignIn":false,"running":false}],
         "trash":[],"jobs":[]
@@ -812,12 +803,10 @@ mod tests {
             crate::claude_open::manifest::parse_pending(&doc).is_some(),
             "the edited pending store still parses"
         );
-        // Clearing the label restores the profile id as the display name.
         let account = commit_claude(&root, &owners, "work", None).unwrap();
         assert_eq!(account["label"], json!("work"));
         let doc = claude_document(&root, "claude-pending").unwrap();
         assert_eq!(doc["profiles"][0]["label"], Value::Null);
-        // A profile in neither store is unknown, and writes nothing.
         assert_eq!(
             commit_claude(&root, &owners, "ghost", Some("Nope".into())),
             Err(SaveError::Missing)
@@ -841,7 +830,6 @@ mod tests {
         assert_eq!(account["id"], json!("claude:work"));
         let doc = claude_document(&root, "claude-desktop-profiles").unwrap();
         assert_eq!(doc["profiles"][0]["label"], json!("New name"));
-        // The pending store is absent, so nothing is written there.
         assert_eq!(
             commit_claude(&root, &owners, "ghost", Some("Nope".into())),
             Err(SaveError::Missing)
@@ -866,7 +854,6 @@ mod tests {
         let meta = after.get("work").unwrap();
         let label = meta.iter().find(|(key, _)| key == "label").map(|(_, v)| v);
         assert_eq!(label, Some(&Field::Str("My Work".into())));
-        // Clearing removes the display name; the profile name is unchanged.
         let account = commit_codex(&root, "work", None).unwrap();
         assert_eq!(account["label"], json!("work"));
         let cleared = codex_registry::read(&file).unwrap();
@@ -1012,7 +999,6 @@ mod tests {
         let root = temp.path().canonicalize().unwrap();
         #[cfg(unix)]
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
-        // Claude: a pending profile.
         let launcher = json!({"launcherName":"Claude Work","launcherPath":"/Applications/Claude Work.app","profilePath":"/x/Claude-work","sshHost":"mac-1"});
         write_store(
             &root,
@@ -1020,10 +1006,8 @@ mod tests {
             &json!({"version":1,"profiles":[{"id":"work","label":"Old","mac":launcher,"windows":launcher,
                 "createdAt":"2026-11-20T00:00:00.000Z","expectedEmail":null}]}),
         );
-        // Codex: one saved profile.
         let codex = root.join("codex-profiles.yaml");
         std::fs::write(&codex, "version: '1.0'\ndefault: null\nprofiles:\n  two:\n    type: codex\n    created: '2026-11-19T00:00:00.000Z'\n    last_used: null\n").unwrap();
-        // Antigravity: one saved profile with its sign-in.
         let credential = b"fixture-credential-a";
         let fingerprint = runtime::sha256_hex(credential);
         let identity = json!({"email":"alpha@example.com","subject":"sub-alpha","plan":"Google AI Pro",
@@ -1073,10 +1057,6 @@ mod tests {
         )
         .unwrap();
 
-        // The boot maintenance sweep claims this root's own Antigravity `.transaction-lock`
-        // while it runs, and the rename answers 409 for as long as that claim lasts. Stop the
-        // sweep before the routes run: this test covers the route, and the busy answer it could
-        // otherwise produce is `lifecycle_antigravity`'s own held-lock case.
         jobs.stop().await;
 
         let (status, body) = answer(&native, "claude:work", r#"{"label":"Work Claude"}"#).await;
@@ -1106,7 +1086,6 @@ mod tests {
             r#"{"label":"Work Gemini"}"#,
         )
         .await;
-        // The answer names its own branch: a 409 says which lease refused the rename.
         assert_eq!(
             (status, &body["account"]["label"]),
             (200, &json!("Work Gemini")),
@@ -1119,7 +1098,6 @@ mod tests {
         );
         assert_eq!(std::fs::read(&saved).unwrap(), credential);
 
-        // Unknown accounts, bad names, and the session and origin checks still refuse.
         for id in ["claude:ghost", "codex:ghost", "antigravity:profile:ghost"] {
             let (status, body) = answer(&native, id, r#"{"label":"Nope"}"#).await;
             assert_eq!(
@@ -1188,8 +1166,6 @@ mod tests {
             "a refused request changes nothing"
         );
 
-        // R4: a name the Codex registry cannot carry is refused with the same clear 400 for
-        // every kind, and nothing is written.
         for id in ["claude:work", "codex:two", "antigravity:profile:alpha"] {
             let (status, reply) = answer(&native, id, r#"{"label":"Work\u00a0PC"}"#).await;
             assert_eq!(
@@ -1212,8 +1188,6 @@ mod tests {
             Some("Work Gemini")
         );
 
-        // R3: the route trims like the Accounts field, and a name of spaces only (any JS
-        // space, a non-breaking one too) is refused.
         let (status, body) = answer(&native, "codex:two", r#"{"label":"  Work  "}"#).await;
         assert_eq!((status, &body["account"]["label"]), (200, &json!("Work")));
         let meta = codex_registry::read(&codex)
@@ -1281,7 +1255,6 @@ mod tests {
                 .unwrap()
         };
 
-        // An email alone: saved (trimmed), the label and the id untouched.
         let (status, _) = answer(&native, "zai:usage", r#"{"email":"  me@example.com "}"#).await;
         assert_eq!(status, 200);
         let zai = entry("zai:usage");
@@ -1289,7 +1262,6 @@ mod tests {
             (zai.email.as_deref(), zai.label.as_deref()),
             (Some("me@example.com"), None)
         );
-        // A name alone keeps the email; both at once change both.
         assert_eq!(
             answer(&native, "zai:usage", r#"{"label":"Work Z"}"#)
                 .await
@@ -1316,7 +1288,6 @@ mod tests {
             (cursor.email.as_deref(), cursor.label.as_deref()),
             (Some("team@example.org"), Some("Team Cursor"))
         );
-        // A bad shape is refused in plain words and changes nothing.
         for bad in [
             "not-an-email",
             "a@b",
@@ -1336,7 +1307,6 @@ mod tests {
         let too_long = json!({ "email": format!("{}@example.com", "a".repeat(250)) }).to_string();
         assert_eq!(answer(&native, "zai:usage", &too_long).await.0, 400);
         assert_eq!(entry("zai:usage").email.as_deref(), Some("me@example.com"));
-        // Clearing: an empty field and null both remove the key from the file.
         assert_eq!(
             answer(&native, "zai:usage", r#"{"email":"   "}"#).await.0,
             200
@@ -1349,7 +1319,6 @@ mod tests {
         );
         assert!(stored("cursor:usage").get("email").is_none());
         assert_eq!(entry("cursor:usage").label.as_deref(), Some("Team Cursor"));
-        // Bodies with other keys or other types are refused.
         for body in [
             r#"{"email":5}"#,
             r#"{"email":"a@b.co","name":"x"}"#,
@@ -1362,7 +1331,6 @@ mod tests {
                 "{body}"
             );
         }
-        // Claude, Codex and Antigravity report their own email: refused before any lookup.
         for id in ["claude:work", "codex:two", "antigravity:profile:alpha"] {
             for body in [
                 r#"{"email":"me@example.com"}"#,
@@ -1376,7 +1344,6 @@ mod tests {
                 );
             }
         }
-        // Unknown registry ids, the session and the origin checks still refuse.
         let (status, reply) = answer(&native, "zai:acct:0badf00d", r#"{"email":"a@b.co"}"#).await;
         assert_eq!(
             (status, reply["code"].as_str()),
@@ -1436,7 +1403,6 @@ mod tests {
             )),
         )
         .unwrap();
-        // A cache whose sampler never runs here: only the route publishes while this test watches it.
         let owners = native.owners.clone();
         let native =
             native.with_test_producer(std::sync::Arc::new(Producer::new(root.clone(), owners)));
@@ -1504,13 +1470,11 @@ mod tests {
                 .cloned()
                 .unwrap()
         };
-        // Before the save, the generations carry the registered name.
         assert_eq!(
             account(&held(Desktop::Mac, false), "zai:usage")["label"],
             "Z.ai"
         );
 
-        // One PATCH: the name and the owner's email are on every held selector as it answers.
         let (status, body) = answer(
             &native,
             "zai:usage",
@@ -1530,7 +1494,6 @@ mod tests {
                 (Some("Work Z"), Some("me@example.test"))
             );
         }
-        // A provider that reports the email keeps it: the owner's is never shown over it.
         assert_eq!(
             answer(
                 &native,
@@ -1546,7 +1509,6 @@ mod tests {
         assert_eq!(cursor["email"], "provider@example.test");
         assert!(cursor.get("ownerEmail").is_none());
 
-        // Clearing the email drops it from the row at once; clearing the name shows the fallback.
         assert_eq!(
             answer(&native, "zai:usage", r#"{"email":null}"#).await.0,
             200
@@ -1596,7 +1558,6 @@ mod tests {
             native.with_test_producer(std::sync::Arc::new(Producer::new(root.clone(), owners)));
         let cache = native.usage.as_ref().unwrap().cache.clone();
         let id = "opencode-go:acct:52f3251b";
-        // The key's own registry entry: AAC's key slot for one stored OpenCode Go key.
         let entry = |id: &str, credential: sources::Credential, discovered_key: Option<&str>| {
             sources::Source {
                 id: id.into(),
@@ -1622,7 +1583,6 @@ mod tests {
         let (writer, _) = claim_registry(&root, &native.owners).unwrap();
         save_registry(&writer, &[parent, key]).unwrap();
         drop(writer);
-        // The held dashboard carries the key row; its provider reports no email.
         let visibility = json!({
             "hiddenProviders":[],"hiddenAccountIds":[],
             "trayHiddenProviders":[],"trayHiddenAccountIds":[]
@@ -1665,7 +1625,6 @@ mod tests {
             }
         }
 
-        // The save's answer names the row and carries the saved email as saved.
         let (status, body) = answer(
             &native,
             id,
@@ -1676,7 +1635,6 @@ mod tests {
         assert_eq!(body["account"]["id"], id);
         assert_eq!(body["account"]["ownerEmail"], "key@example.test");
 
-        // The registry view the Accounts page reads carries it in the same answer.
         let listing = registry_view(&native, native.lifecycle_jobs.as_ref().unwrap()).await;
         let row = listing["accounts"]
             .as_array()
@@ -1690,7 +1648,6 @@ mod tests {
             (Some("Work key"), Some("key@example.test"))
         );
 
-        // Clearing it takes it off both at once.
         assert_eq!(answer(&native, id, r#"{"email":null}"#).await.0, 200);
         let listing = registry_view(&native, native.lifecycle_jobs.as_ref().unwrap()).await;
         let row = listing["accounts"]
@@ -1881,7 +1838,6 @@ mod tests {
         assert_eq!(body["account"]["label"], "Minae");
         assert_eq!(body["account"]["ownerEmail"], "minae@example.test");
 
-        // Unknown discovered digest returns 404.
         let (status, _) = answer(
             &native,
             "opencode-go:usage:dddddddd",
@@ -1890,7 +1846,6 @@ mod tests {
         .await;
         assert_eq!(status, 404);
 
-        // Origin & auth guards remain enforced.
         let (status, _) = reply_json(
             handle(
                 &native,

@@ -27,9 +27,6 @@ async fn built_agent_hash_handshake_and_health_work_through_local_transport() {
     let binary = std::path::PathBuf::from(env!("CARGO_BIN_EXE_aac-agent"));
     let hash = sha256_hex(std::fs::read(&binary).unwrap());
     let size = std::fs::metadata(&binary).unwrap().len();
-    // The fixture must exercise the handshake, not take a refusal branch: Cargo.toml's dev and
-    // test profiles build without debug info for exactly this cap (m3-part2-T3). A fixture over it
-    // means the profile regressed; the product cap is not the thing to relax.
     assert!(
         size <= artifact_cap() as u64,
         "the fixture agent is {size} bytes, over the {}-byte shipping cap; keep the dev/test profiles without debug info",
@@ -208,7 +205,6 @@ async fn signin_reports_a_static_token_fingerprint_and_never_the_token() {
         row["staticToken"], "sha256:b5d781900a1859d1",
         "the dashboard's fingerprint of the delivered token"
     );
-    // A profile with no token says nothing about one.
     let plain = home.path().join(".claude-t3/me");
     std::fs::create_dir_all(&plain).unwrap();
     let mut output = Vec::new();
@@ -443,7 +439,7 @@ async fn signin_expiry_reads_t3_settings_and_credentials_with_non_ascii_and_floa
 async fn an_unreadable_settings_leaf_is_incomplete_discovery_not_a_verb_decline() {
     use std::os::unix::fs::PermissionsExt;
     if aac_files::path::uid() == 0 {
-        return; // Root bypasses the fixture's permission control.
+        return;
     }
     let home = tempfile::tempdir().unwrap();
     let userdata = home.path().join(".t3/userdata");
@@ -454,7 +450,6 @@ async fn an_unreadable_settings_leaf_is_incomplete_discovery_not_a_verb_decline(
     let payload = json!({"protocol":1,"verb":"signin-expiry","id":"leaf","deadlineMs":5000,"args":{"home":home.path(),"nowMs":1800000000123_i64}}).to_string()+"\n";
     let mut output = Vec::new();
     let code = aac_agent::run(tokio::io::BufReader::new(payload.as_bytes()), &mut output).await;
-    // Restore before asserting so the private fixture can always be removed.
     std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600)).unwrap();
     let event: serde_json::Value = serde_json::from_slice(&output).unwrap();
     if aac_files::read::search_capable() {
@@ -469,8 +464,6 @@ async fn an_unreadable_settings_leaf_is_incomplete_discovery_not_a_verb_decline(
             "read_failed() marks discovery incomplete: {value}"
         );
     } else {
-        // Without O_PATH/O_SEARCH the chain open needs read access, so a leaf denial may
-        // be the chain's: production refuses the whole verb there (G-02: never delegated).
         assert_eq!(code.unwrap(), 1);
         assert_eq!(event["type"], "failure", "{event}");
         assert_eq!(event["failure"]["cause"], "refused", "{event}");
@@ -554,7 +547,6 @@ fn aac_agent_runs_on_tuned_mimalloc() {
     assert!(output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        // Linux prints a process-init banner; the Mac prints only the option table.
         stderr.contains("mimalloc: process init: 0x") || stderr.contains("option 'purge_delay'"),
         "aac-agent did not start on mimalloc:\n{stderr}"
     );
@@ -595,11 +587,6 @@ fn run_and_measure_max_rss_kib(
 ) -> (bool, Vec<u8>, Vec<u8>, u64) {
     use std::io::{Read, Write};
 
-    // Linux `wait4` inherits the parent's `mm->hiwater_rss` across `fork()+execve()`, so if an
-    // earlier parallel test in this harness read the 34 MiB debug binary into memory, a direct
-    // `Command::spawn` + `wait4` reports the parent harness's RSS instead of `aac-agent`'s own
-    // `VmHWM`. Launching through a fresh tiny wrapper (`/usr/bin/time` ~1.5 MiB or `python3`
-    // `os.wait4` ~12 MiB) gives a clean `fork` origin and measures `aac-agent`'s exact `VmHWM`.
     let metric_file = home.join("agent-maxrss.txt");
     let mut cmd = if std::path::Path::new("/usr/bin/time").is_file() {
         let mut c = std::process::Command::new("/usr/bin/time");
@@ -694,8 +681,6 @@ fn scan_usage_live_shaped_settled_packed_stays_under_56_mib_vmhwm() {
     let settled_key = aac_usage::util::filekey_text("codex", "settled-sess");
     let settled_fp = aac_usage::util::fingerprint(&settled_file).unwrap();
 
-    // Stream-generate a live-shaped ~38.6 MiB uncompressed settledPacked JSON payload (45,001
-    // prints) without inflating the parent test process's RSS before spawning `aac-agent`.
     struct SettledJsonGen {
         first: String,
         idx: u32,
@@ -760,7 +745,6 @@ fn scan_usage_live_shaped_settled_packed_stays_under_56_mib_vmhwm() {
         dev = meta.dev(),
         ino = meta.ino(),
     );
-    // Drop the trailing `}` so subsequent generated entries append cleanly.
     let first_prefix = first_entry[..first_entry.len() - 1].to_owned();
     let packed = aac_usage::protocol::pack_settled_from_reader(SettledJsonGen {
         first: first_prefix,
@@ -819,11 +803,6 @@ fn scan_usage_live_shaped_settled_packed_stays_under_56_mib_vmhwm() {
     eprintln!(
         "aac-agent live-shaped settledPacked VmHWM: {max_rss_mib:.2} MiB ({max_rss_kib} KiB), wire frame: {frame_mib:.2} MiB"
     );
-    // The settledPacked payload above decodes to ~38.6 MiB of JSON and the scan's own tables ride
-    // on top of it, so this process's peak is the payload plus the parse. A GitHub runner measured
-    // 50.31 MiB (51_520 KiB) on 2026-11-29 against the 50 MiB bar this test used to carry: the bar
-    // was inside the measurement's own noise. 56 MiB leaves that margin and still catches the
-    // regression this budget exists for, a second full copy of the payload (about 89 MiB).
     const BUDGET_KIB: u64 = 56 * 1024;
     assert!(
         max_rss_kib <= BUDGET_KIB,
@@ -855,8 +834,6 @@ async fn large_history_frames_do_not_loosen_other_verb_limits() {
 
 #[tokio::test]
 async fn a_failover_frame_that_fails_the_strict_input_check_is_refused_honestly() {
-    // Non-ASCII text, a non-canonical number spelling and a duplicate key each fail the raw
-    // check. The answer keeps the action's shape and names the reason; it never asks Python.
     for (action, args) in [
         (
             "collect",
@@ -1082,7 +1059,6 @@ for line in sys.stdin:
     .unwrap();
     std::fs::set_permissions(&fake_codex, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-    // Intentionally omit `local_bin` from PATH to prove non-interactive SSH `~/.local/bin/codex` lookup.
     let call_agent = |req: serde_json::Value| -> (i32, String, serde_json::Value) {
         let mut child = Command::new(env!("CARGO_BIN_EXE_aac-agent"))
             .arg("--codex-reset")
@@ -1117,7 +1093,6 @@ for line in sys.stdin:
         (out.status.code().unwrap_or(-1), text, val)
     };
 
-    // 1. Capture: read-only, zero Codex launches, zero tokens on wire.
     let (code, _, cap) = call_agent(json!({
         "action": "capture",
         "pinIdentity": pin_identity,
@@ -1132,7 +1107,6 @@ for line in sys.stdin:
     assert_eq!(auth_binding.len(), 64);
     assert!(!launches_log.exists(), "capture must never launch codex");
 
-    // 2. Read: runs fake codex from ~/.local/bin/codex inside sanitized 0700 temp home with minimal env.
     let (code, _, read_out) = call_agent(json!({
         "action": "read",
         "pinIdentity": pin_identity,
@@ -1169,7 +1143,6 @@ for line in sys.stdin:
         auth_before
     );
 
-    // 3. Mismatched expectedAuthBinding refuses stale-inventory BEFORE launching codex.
     let (code, _, stale) = call_agent(json!({
         "action": "read",
         "pinIdentity": pin_identity,
@@ -1190,7 +1163,6 @@ for line in sys.stdin:
         1
     );
 
-    // 4. Send with valid write + beforeGrants succeeds.
     let write = json!({
         "method": "account/rateLimitResetCredit/consume",
         "body": {"creditId": "c1", "idempotencyKey": "4".repeat(64)},
@@ -1210,7 +1182,6 @@ for line in sys.stdin:
     assert_eq!(code, 0, "{sent}");
     assert_eq!(sent["result"]["outcome"], "reset", "{sent}");
 
-    // 5. Pre-consume 401 on send settles as not-sent with step3-reset-renewal-due.
     std::fs::write(&mode_file, "401-read").unwrap();
     let (code, _, pre401) = call_agent(json!({
         "action": "send",
@@ -1228,7 +1199,6 @@ for line in sys.stdin:
         json!({"outcome": "not-sent", "reason": "step3-reset-renewal-due"})
     );
 
-    // 6. Post-consume 401 stays error (ambiguous), NEVER not-sent.
     std::fs::write(&mode_file, "401-consume").unwrap();
     let (code, _, post401) = call_agent(json!({
         "action": "send",
@@ -1244,7 +1214,6 @@ for line in sys.stdin:
     assert_eq!(post401["unavailable"], true, "{post401}");
     assert_ne!(post401["outcome"], "not-sent");
 
-    // 7. M1: T3 rotates token between begin and send -> identity-changed BEFORE launching codex.
     std::fs::write(&mode_file, "ok").unwrap();
     write_auth((now_ms / 1000) + 172_800, Some(&stamp(now_ms)));
     let before_count = std::fs::read_to_string(&launches_log)
@@ -1276,7 +1245,6 @@ for line in sys.stdin:
         "rotated credential must fail binding check before launching codex"
     );
 
-    // 8. Dead-PID orphan reclamation cleans dead-PID dirs while keeping live-PID sibling & symlinks.
     let ccs = home.join(".ccs");
     let canonical_ccs = std::fs::canonicalize(&ccs).unwrap_or(ccs);
     let tag = &sha256_hex(canonical_ccs.to_string_lossy().as_bytes())[..12];
@@ -1396,7 +1364,6 @@ fn logins_quarantine_offhost_verifies_t3_codex_over_ssh_and_data_root_and_renewa
         r#"{"hosts":[{"name":"ubuntu","os":"linux","ssh":"ubuntu-vm"},{"name":"nas1","os":"linux","ssh":"nas1-agent"}]}"#,
     )
     .unwrap();
-    // Ubuntu has a duplicate Claude profile (`tokentest` shares email with `default`).
     std::fs::write(
         ccs.join("claude-renew").join("state.json"),
         r#"{"version":1,"profiles":{
@@ -1411,7 +1378,6 @@ fn logins_quarantine_offhost_verifies_t3_codex_over_ssh_and_data_root_and_renewa
     )
     .unwrap();
 
-    // Fake ssh verifies pinned hash command and executes the real `aac-agent` binary in `vm_home`.
     let ssh_log = dir.path().join("ssh-calls.jsonl");
     let fake_ssh = bin_dir.join("ssh");
     std::fs::write(
@@ -1467,8 +1433,6 @@ sys.exit(p.returncode)
 
     let ccs_str = ccs.to_str().unwrap();
 
-    // 1. No static token for duplicate ubuntu/tokentest AND no T3 Codex login on VM:
-    //    must accept --data-root, NOT give false "not this computer", and refuse (exit 1).
     let (code, stdout) = run_quarantine(&[
         "--codex",
         "--claude-renewal-host",
@@ -1486,9 +1450,6 @@ sys.exit(p.returncode)
         "off-host placement must not falsely claim 'not this computer': {stdout}"
     );
 
-    // 2. Deliver clean registry entry for ubuntu/jmtashjian (with VM's real pinned computer key
-    //    and hostname), plus matching live Claude static token on VM, STILL no T3 Codex login:
-    //    Codex dry run MUST refuse (exit 1, no false-positive EXIT=0).
     let vm_ccs = vm_home.join(".ccs");
     std::fs::create_dir_all(&vm_ccs).unwrap();
     std::fs::set_permissions(&vm_ccs, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -1519,8 +1480,6 @@ sys.exit(p.returncode)
         .to_string(),
     )
     .unwrap();
-    // Stale-delivery case (H3): matching T3 Codex login exists on VM, registry says seen,
-    // but Claude static token file is NOT present on VM -> MUST REFUSE (exit 1)!
     let vm_t3 = vm_home.join(".codex-t3").join("work");
     std::fs::create_dir_all(&vm_t3).unwrap();
     std::fs::write(vm_t3.join("auth.json"), &auth_bytes).unwrap();
@@ -1546,8 +1505,6 @@ sys.exit(p.returncode)
         "no email in stale-delivery refusal output: {stdout}"
     );
 
-    // Deliver the live static Claude token file on VM, remove T3 Codex login ->
-    // Codex dry run MUST refuse (exit 1, no false-positive EXIT=0).
     let claude_record = aac_files::credential::Record::new(
         aac_files::credential::Summary {
             login_id: "0a1b2c3d".into(),
@@ -1585,8 +1542,6 @@ sys.exit(p.returncode)
         "no email in refusal output: {stdout}"
     );
 
-    // 3. Seed matching T3 Codex login on VM -> dry run verifies BOTH Claude live token and
-    //    T3 Codex login over SSH and exits 0!
     std::fs::write(vm_t3.join("auth.json"), &auth_bytes).unwrap();
     std::fs::set_permissions(
         vm_t3.join("auth.json"),
@@ -1769,7 +1724,6 @@ for line in sys.stdin:
     };
     assert_eq!(launch_count(), 1);
 
-    // Rotate the access token while keeping the pinned principal unchanged.
     write_auth((now_ms / 1000) + 172_800);
 
     let write = json!({
@@ -1779,7 +1733,6 @@ for line in sys.stdin:
         "sourceBinding": source_binding,
     });
 
-    // H2 (a): omitted beforeGrants MUST be refused BEFORE temp write or Codex launch.
     let (code, omitted) = call_agent(json!({
         "action": "send",
         "pinIdentity": pin_identity,
@@ -1797,7 +1750,6 @@ for line in sys.stdin:
         "H2: omitted beforeGrants must refuse before launching codex: {omitted}"
     );
 
-    // H2 (b): null beforeGrants MUST be refused BEFORE temp write or Codex launch.
     let (code, null_grants) = call_agent(json!({
         "action": "send",
         "pinIdentity": pin_identity,
@@ -1816,7 +1768,6 @@ for line in sys.stdin:
         "H2: null beforeGrants must refuse before launching codex: {null_grants}"
     );
 
-    // H1: rotated credential with valid beforeGrants MUST return distinct pre-consume not-sent.
     let (code, rotated) = call_agent(json!({
         "action": "send",
         "pinIdentity": pin_identity,
@@ -1885,7 +1836,6 @@ fn logins_quarantine_offhost_claude_cut_refuses_stale_or_unreadable_delivery() {
     )
     .unwrap();
 
-    // Seed matching saved + T3 Codex login so Codex check succeeds and isolates the Claude check.
     let encode = |v: serde_json::Value| {
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v.to_string())
     };
@@ -1940,8 +1890,6 @@ fn logins_quarantine_offhost_claude_cut_refuses_stale_or_unreadable_delivery() {
     )
     .unwrap();
 
-    // Enroll the VM's real computer key + local hostname in logins-registry.json, with a
-    // registry entry marking claude:jmtashjian seen on ubuntu.
     let vm_key = aac_files::credential::computer_key(&vm_home.join(".ccs")).unwrap();
     let vm_host = aac_files::process::hostname()
         .filter(|h| aac_files::credential::valid_host(h))
@@ -2031,7 +1979,6 @@ sys.exit(p.returncode)
         )
     };
 
-    // 1. Stale delivery: registry says seen, but NO Claude token file exists on VM -> MUST REFUSE!
     let (code, stdout) = run_quarantine();
     assert_eq!(
         code, 1,
@@ -2039,7 +1986,6 @@ sys.exit(p.returncode)
     );
     assert!(!stdout.contains('@'), "no email in refusal: {stdout}");
 
-    // 2. Deliver matching static Claude token on VM -> MUST PASS, and zero tokens cross SSH.
     let record = aac_files::credential::Record::new(
         aac_files::credential::Summary {
             login_id: "0a1b2c3d".into(),
@@ -2082,7 +2028,6 @@ sys.exit(p.returncode)
         "H3: static token secret must NEVER cross SSH"
     );
 
-    // 3. Remove the file on VM (leaving registry unchanged) -> stale delivery MUST REFUSE again!
     std::fs::remove_file(&cred_path).unwrap();
     let (code, stdout) = run_quarantine();
     assert_eq!(
@@ -2090,7 +2035,6 @@ sys.exit(p.returncode)
         "H3: deleted token file on VM must refuse despite stale registry: {stdout}"
     );
 
-    // 4. Unreadable/corrupt credential file on VM -> MUST REFUSE!
     std::fs::write(&cred_path, b"{corrupt").unwrap();
     std::fs::set_permissions(&cred_path, std::fs::Permissions::from_mode(0o600)).unwrap();
     let (code, stdout) = run_quarantine();
@@ -2170,7 +2114,6 @@ fn logins_quarantine_offhost_follows_private_computers_json_and_refuses_stale_en
         "account_id": "acct-h4"
     }})
     .to_string();
-    // Saved copy + STALE VM only (replacement VM has NO T3 login yet).
     for path in [
         ccs.join("codex-instances").join("work").join("auth.json"),
         stale_vm_home
@@ -2186,7 +2129,6 @@ fn logins_quarantine_offhost_follows_private_computers_json_and_refuses_stale_en
         "version: '1'\ndefault: work\nprofiles:\n  work:\n    type: codex\n    created: '2026-11-01T00:00:00Z'\n    last_used: null\n",
     )
     .unwrap();
-    // Private computers.json routes `ubuntu` to `replacement-vm`.
     std::fs::write(
         ccs.join("computers.json"),
         json!({
@@ -2256,7 +2198,6 @@ sys.exit(p.returncode)
         )
     };
 
-    // 1. Only stale `ubuntu-vm` has the T3 login; `replacement-vm` does not -> MUST REFUSE!
     let (code, stdout) = run_quarantine();
     assert_eq!(
         code, 1,
@@ -2274,7 +2215,6 @@ sys.exit(p.returncode)
         .collect();
     assert_eq!(aliases, vec!["replacement-vm"]);
 
-    // 2. Seed matching T3 login on `replacement-vm` -> passes and never touches `ubuntu-vm`.
     let repl_t3 = replacement_vm_home.join(".codex-t3/work");
     std::fs::create_dir_all(&repl_t3).unwrap();
     std::fs::write(repl_t3.join("auth.json"), &auth_bytes).unwrap();
@@ -2300,7 +2240,6 @@ sys.exit(p.returncode)
         .collect();
     assert!(aliases.iter().all(|a| a == "replacement-vm"), "{aliases:?}");
 
-    // 3. Private computers.json with no SSH route for ubuntu off-host -> MUST REFUSE without SSH.
     std::fs::write(
         ccs.join("computers.json"),
         json!({"ubuntu": {"label": "Ubuntu", "os": "linux", "sshAlias": null}}).to_string(),
@@ -2451,7 +2390,6 @@ sys.exit(p.returncode)
         )
     };
 
-    // 1. Normal run: probe must pass `-F none`, and caller env marker must not leak to probe or exec.
     let (code, stdout) = run_quarantine();
     assert_eq!(code, 0, "{stdout}");
     let entries: Vec<serde_json::Value> = std::fs::read_to_string(&ssh_log)
@@ -2480,7 +2418,6 @@ sys.exit(p.returncode)
         }
     }
 
-    // 2. Stalling probe: must be killed and fail closed well under the 30s sleep (< 8s).
     std::fs::write(&probe_mode, "stall").unwrap();
     let started = std::time::Instant::now();
     let (code, stdout) = run_quarantine();
@@ -2649,8 +2586,6 @@ for line in sys.stdin:
         "sourceBinding": source_binding,
     });
 
-    // Phase 1: transient non-401 JSON-RPC error on `account/rateLimits/read` during send ->
-    // proven no-send (`outcome: "not-sent"`), 0 consume calls.
     std::fs::write(&mode_file, "fail-rate-limits").unwrap();
     let (code, pre_reply) = call_agent(json!({
         "action": "send",
@@ -2672,8 +2607,6 @@ for line in sys.stdin:
         "Finding 1: pre-consume error must never invoke consume"
     );
 
-    // Phase 2: exact same JSON-RPC error on `account/rateLimitResetCredit/consume` ->
-    // ambiguous (`unavailable: true, reason: "app-server-error"`), 1 consume call.
     std::fs::write(&mode_file, "fail-consume").unwrap();
     let (code, post_reply) = call_agent(json!({
         "action": "send",
@@ -2810,7 +2743,6 @@ fn logins_quarantine_offhost_refuses_yaml_sequence_hostname_override_ipv6_and_re
     )
     .unwrap();
 
-    // Enroll replacement VM and deliver static Claude token ONLY on replacement VM (Finding 3).
     let repl_key = aac_files::credential::computer_key(&repl_vm_home.join(".ccs")).unwrap();
     let old_key = aac_files::credential::computer_key(&old_vm_home.join(".ccs")).unwrap();
     let host_name = aac_files::process::hostname()
@@ -2926,8 +2858,6 @@ sys.exit(p.returncode)
             .count()
     };
 
-    // 1. Finding 3: renewal alias (`ubuntu-vm`) != dashboard computers.json (`replacement-vm`).
-    //    Live Claude static token exists ONLY on replacement-vm, NOT on old ubuntu-vm.
     std::fs::write(
         ccs.join("claude-renew/config.json"),
         r#"{"hosts":[{"name":"ubuntu","os":"linux","ssh":"ubuntu-vm"}]}"#,
@@ -2951,7 +2881,6 @@ sys.exit(p.returncode)
     );
     assert_eq!(ssh_calls(), 0, "Finding 3 refusal must happen before SSH");
 
-    // 2. Finding 2 (YAML sequence): column-zero sequence in config.yaml -> refuse before SSH.
     let _ = std::fs::remove_file(ccs.join("computers.json"));
     std::fs::write(
         ccs.join("config.yaml"),
@@ -2969,7 +2898,6 @@ sys.exit(p.returncode)
         "YAML sequence refusal must happen before SSH"
     );
 
-    // 3. Finding 2 (Hostname override): transport.host in computers.json -> refuse before SSH.
     let _ = std::fs::remove_file(ccs.join("config.yaml"));
     std::fs::write(
         ccs.join("computers.json"),
@@ -2995,7 +2923,6 @@ sys.exit(p.returncode)
         "Hostname override refusal must happen before SSH"
     );
 
-    // 4. Finding 2 (IPv6 route): unbracketed and bracketed IPv6 -> refuse before SSH.
     for ipv6 in ["2001:db8::1", "[::1]"] {
         std::fs::write(
             ccs.join("computers.json"),
@@ -3010,8 +2937,6 @@ sys.exit(p.returncode)
     }
     assert_eq!(ssh_calls(), 0, "IPv6 refusal must happen before SSH");
 
-    // 5. Plain matching case (packaged `ubuntu-vm` == renewal `ubuntu-vm`, live Claude token +
-    //    T3 Codex login on `ubuntu-vm`) -> exits 0!
     let _ = std::fs::remove_file(ccs.join("computers.json"));
     write_token(&old_vm_home.join(".ccs"));
     write_registry(&old_key);

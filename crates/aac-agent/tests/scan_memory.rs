@@ -49,7 +49,6 @@ fn knob(name: &str, default: usize) -> usize {
 fn iso(ms: i64) -> String {
     let secs = ms.div_euclid(1000);
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
-    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -254,7 +253,6 @@ fn a_live_shaped_claude_settle_pass_peak() {
                "fingerprints": {"_store": store, "claude": prints}})
     };
 
-    // Pass 1: cold (no checkpoint), as after an install.
     let store = json!({"settledBefore": {"claude": cutoff}, "settledSlot": slot});
     let (cold, cold_kib) = run_agent(&binary, home.path(), &frame(base(json!({}), store)));
     assert_eq!(
@@ -268,8 +266,6 @@ fn a_live_shaped_claude_settle_pass_peak() {
         .unwrap_or_default();
     drop(cold);
 
-    // Pass 2: the ten-minute settle pass, the dashboard's shape: settled prints packed, the rest
-    // inline, the next slot (every settled file's metadata is checked again), new lines written.
     let (mut settled, mut open) = (Map::new(), Map::new());
     for (key, print) in prints {
         if aac_usage::collector::settled_print(&print, cutoff) {
@@ -299,7 +295,6 @@ fn a_live_shaped_claude_settle_pass_peak() {
     assert_eq!(read["state"], "ok", "{read}");
     assert_eq!(read["settledPacked"], true);
     let answer_bytes = serde_json::to_vec(&settle).unwrap().len();
-    // Pass 3: the next steady pass (same slot), nothing new.
     let (_, steady_kib) = run_agent(&binary, home.path(), &settle_frame);
     let mib = |kib: u64| kib as f64 / 1024.0;
     eprintln!(
@@ -380,8 +375,6 @@ fn agy_step(i: u64, at_s: u64, pad: usize) -> Vec<u8> {
 #[test]
 #[ignore = "benchmark: run on purpose with a release aac-agent (see the module comment)"]
 fn a_live_shaped_antigravity_pass_peak() {
-    // The VM's conversation databases (MEM4 follow-up, 2026-11-27): ten, the largest 27, 18,
-    // 17, 11 and 10.5 MiB. Each step row carries its metadata blob and its conversation text.
     let sizes_mib: Vec<usize> = std::env::var("AAC_R4_AGY_MIB")
         .ok()
         .map(|v| v.split(',').filter_map(|s| s.parse().ok()).collect())

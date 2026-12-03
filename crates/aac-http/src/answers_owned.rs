@@ -38,7 +38,6 @@ impl AnswerHost for ServiceHost {
         let root = self.reports_root.clone();
         let id = card_id.to_owned();
         let (tx, rx) = std::sync::mpsc::channel();
-        // A hung share keeps its thread; the send goes on without it, as the TS deadline did.
         std::thread::spawn(move || {
             let reader = AgentReportsReader::new(root, Limits::default());
             let _ = tx.send(reader.read_card_now(&NodeFs, &id));
@@ -286,13 +285,11 @@ impl AnswersOwned {
             Some(_) => return Err("shape"),
         };
         let owner = Arc::clone(self);
-        // Never cancelled once started: a record is a write.
         let (results, claim) = tokio::task::spawn_blocking(move || {
             let mut engine = lock(&owner.engine);
             let submitted = engine.submit_set(&entries, &device, client.as_deref());
             match submitted {
                 Ok(submitted) => {
-                    // The claim passes to the ring in one step, as `submitSet`'s `finally` does.
                     let claim = engine.claim_rings(&submitted.recorded);
                     Ok((submitted.results, claim))
                 }
@@ -432,7 +429,6 @@ mod tests {
             owner.submit(b"{\"entries\":[]}").await.unwrap_err(),
             "shape"
         );
-        // The ring pass (no pm-mail name: a skip, never a ring) runs after the reply.
         tokio::time::sleep(Duration::from_millis(200)).await;
         let journal = std::fs::read_to_string(ccs.join("status/answers.jsonl")).unwrap();
         for line in [
@@ -565,7 +561,6 @@ mod tests {
         let stdin = std::fs::read_to_string(&stdin_out).unwrap();
         assert_eq!(stdin, "Choice: A\nNote: ship it\n");
 
-        // Unsafe recipient names are refused before spawning ssh.
         let bad_name = pm_mail_ring_over_ssh_with(
             &fake_ssh,
             "ubuntu-vm",
@@ -577,7 +572,6 @@ mod tests {
         assert!(!bad_name.ok);
         assert_eq!(bad_name.detail, "pm-mail failed.");
 
-        // Non-zero exit from ssh/pm-mail reports failure honestly.
         let fail_ssh = temp.path().join("fail-ssh");
         std::fs::write(&fail_ssh, "#!/bin/sh\nexit 1\n").unwrap();
         let mut fp = std::fs::metadata(&fail_ssh).unwrap().permissions();

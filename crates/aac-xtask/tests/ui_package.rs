@@ -53,7 +53,6 @@ fn fixture() -> tempfile::TempDir {
     write(&leptos, "pkg/package.json", "{}");
     write(&leptos, "pkg/.gitignore", "*");
     write(&public, "sw.js", WORKER);
-    // Only consumed by the WebAssembly worker packager. The legacy worker generates its route table instead.
     write(
         root,
         "crates/aac-sw/pkg/aac_sw.js",
@@ -223,7 +222,6 @@ fn precache_matches_the_legacy_pages_and_versioned_public_assets() {
         "a.mjs.br",
     ]
     .map(str::to_string);
-    // The six pages, sorted assets and stylesheet version were captured from the old builder.
     assert_eq!(
         ui::precache_list(&files, b"body{}"),
         [
@@ -276,8 +274,6 @@ fn whole_ui_package_matches_the_legacy_builder() {
         assert_eq!(build::sha(&variant), row["sha256"]);
     }
     let mut stable = original.clone();
-    // The generated worker policy is versioned separately from the frame. Its source and stamp
-    // are covered by the shell tests. Only compressor-independent manifest fields are compared.
     stable.as_object_mut().expect("manifest").remove("shell");
     stable
         .as_object_mut()

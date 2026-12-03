@@ -230,7 +230,6 @@ async fn usage_hub_full_contract_guards_projection_proxy_and_rotation() {
     let key1 = format!("aacu_{}", "f".repeat(43));
     let key2 = format!("aacu_{}", "b".repeat(43));
 
-    // Seed HubCache directly from the checked-in M6 dashboard golden fixture.
     let m6_dashboard: Value =
         serde_json::from_str(include_str!("../../../tests/spec/m6-dashboard.json")).unwrap();
     let cache = HubCache::default();
@@ -259,7 +258,6 @@ async fn usage_hub_full_contract_guards_projection_proxy_and_rotation() {
     )
     .await;
 
-    // 1. Off (404 usage_hub_off) until key file is configured.
     let off = srv
         .req(Method::GET, "/v0/management/auth-files")
         .header(header::AUTHORIZATION, format!("Bearer {key1}"))
@@ -269,7 +267,6 @@ async fn usage_hub_full_contract_guards_projection_proxy_and_rotation() {
     assert_eq!(off.status(), StatusCode::NOT_FOUND);
     assert_eq!(read_json(off).await["code"], "usage_hub_off");
 
-    // 2. Write key file with unsafe 0644 permissions -> 503 usage_hub_key_unreadable.
     let key_file = srv.root.join("auth/usage-hub-key.json");
     write_private(
         &key_file,
@@ -294,7 +291,6 @@ async fn usage_hub_full_contract_guards_projection_proxy_and_rotation() {
     );
     fs::set_permissions(&key_file, fs::Permissions::from_mode(0o600)).unwrap();
 
-    // 3. LAN HTTPS proxy -> 404 BEFORE anything else.
     let via_proxy = srv
         .req(Method::GET, "/v0/management/auth-files")
         .header(PEER_HEADER, proxy_ip)
@@ -306,7 +302,6 @@ async fn usage_hub_full_contract_guards_projection_proxy_and_rotation() {
         .unwrap();
     assert_eq!(via_proxy.status(), StatusCode::NOT_FOUND);
 
-    // 4. Plain LAN without trust (and loopback with foreign Host) -> 403 secure_transport_required BEFORE key check!
     for (peer, host) in [
         ("192.168.1.50", None),
         ("127.0.0.1", Some("evil.example:3000")),
@@ -326,7 +321,6 @@ async fn usage_hub_full_contract_guards_projection_proxy_and_rotation() {
         assert_eq!(read_json(r).await["code"], "secure_transport_required");
     }
 
-    // 5. Key in query string -> 400 key_in_query; missing key -> 401; wrong key -> 401.
     let in_q = srv
         .req(
             Method::GET,
@@ -355,7 +349,6 @@ async fn usage_hub_full_contract_guards_projection_proxy_and_rotation() {
     assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(read_json(wrong).await["code"], "invalid_management_key");
 
-    // 6. Valid key via Bearer AND via X-Management-Key returns Codex & Claude accounts in T3 shape.
     let auth_files_bearer = read_json(
         srv.req(Method::GET, "/v0/management/auth-files")
             .header(header::AUTHORIZATION, format!("Bearer {key1}"))
@@ -390,7 +383,6 @@ async fn usage_hub_full_contract_guards_projection_proxy_and_rotation() {
     let claude_beta = find_index("claude:beta@example.com");
     let codex_gamma = find_index("codex:gamma@example.com");
 
-    // 7. POST /v0/management/api-call serves Codex wham/usage, Claude oauth/usage, and 503 upstream for missing reading.
     let codex_call = read_json(
         srv.req(Method::POST, "/v0/management/api-call")
             .header(header::AUTHORIZATION, format!("Bearer {key1}"))
@@ -437,8 +429,6 @@ async fn usage_hub_full_contract_guards_projection_proxy_and_rotation() {
     .await;
     assert_eq!(gamma_call["status_code"], 503);
 
-    // 8. Refusals: unknown auth_index (404), provider mismatch (403), foreign proxy URL (403),
-    // reset credits (403), POST/data write (403), /reset-quota (403), other paths (404), bad JSON (400).
     for (path, body, expected_status, expected_code) in [
         (
             "/v0/management/api-call",
@@ -504,7 +494,6 @@ async fn usage_hub_full_contract_guards_projection_proxy_and_rotation() {
     assert_eq!(bad_json.status(), StatusCode::BAD_REQUEST);
     assert_eq!(read_json(bad_json).await["code"], "invalid_json");
 
-    // 9. Key rotation stops old key immediately and admits new key.
     write_private(
         &key_file,
         &json!({
@@ -533,7 +522,6 @@ async fn usage_hub_full_contract_guards_projection_proxy_and_rotation() {
         StatusCode::OK
     );
 
-    // 10. Rate limit on wrong keys: 10 bad attempts from one peer -> 11th returns 429.
     let bad_peer = "192.168.1.99";
     for _ in 0..10 {
         let r = srv
@@ -559,8 +547,6 @@ async fn usage_hub_full_contract_guards_projection_proxy_and_rotation() {
 
 #[tokio::test]
 async fn static_ui_precompressed_pwa_traversal_dot_root_and_api_compression() {
-    // Place UI fixture under a dot-prefixed ancestor directory (`.dot-install/ui`) to prove
-    // dot-segment ancestor paths serve cleanly while dot-files inside the UI root remain hidden.
     let ui_tmp = tempfile::tempdir().unwrap();
     let ui_root = ui_tmp.path().join(".dot-install/ui");
     let build_id = "0123456789ab";
@@ -632,7 +618,6 @@ async fn static_ui_precompressed_pwa_traversal_dot_root_and_api_compression() {
                     "encoding": "br"
                 },
                 {
-                    // Tampered SHA-256: must be disabled at startup and fall back to identity.
                     "path": format!("pkg/{build_id}/tampered.js"),
                     "file": format!("pkg/{build_id}/tampered.js.br"),
                     "bytes": tampered_br.len(),
@@ -659,7 +644,6 @@ async fn static_ui_precompressed_pwa_traversal_dot_root_and_api_compression() {
     )
     .await;
 
-    // 1. Shell pages serve app/index.html publicly with no-cache and security headers, even under dot-root!
     for page in [
         "/",
         "/app/home",
@@ -685,7 +669,6 @@ async fn static_ui_precompressed_pwa_traversal_dot_root_and_api_compression() {
         assert_eq!(r.bytes().await.unwrap().as_ref(), index_html);
     }
 
-    // HEAD on a page ignores query and returns empty body.
     let head_page = srv
         .req(Method::HEAD, "/app/home?ignored=1")
         .send()
@@ -694,7 +677,6 @@ async fn static_ui_precompressed_pwa_traversal_dot_root_and_api_compression() {
     assert_eq!(head_page.status(), StatusCode::OK);
     assert!(head_page.bytes().await.unwrap().is_empty());
 
-    // 2. /bridge.js served as JavaScript, never HTML; PWA manifest, sw.js, sw-runtime.js, icons & /favicon.ico public.
     let bridge = srv.req(Method::GET, "/bridge.js").send().await.unwrap();
     assert_eq!(bridge.status(), StatusCode::OK);
     assert_eq!(
@@ -779,8 +761,6 @@ async fn static_ui_precompressed_pwa_traversal_dot_root_and_api_compression() {
     );
     assert_eq!(wasm_resp.bytes().await.unwrap().as_ref(), wasm_br);
 
-    // 3. Precompressed .br / .gz negotiation (including q-values), immutable cache, ETag 304,
-    // and tampered variant fallback to identity.
     let pkg_url = format!("/pkg/{build_id}/aac_web.js");
     let br_resp = srv
         .req(Method::GET, &pkg_url)
@@ -848,7 +828,6 @@ async fn static_ui_precompressed_pwa_traversal_dot_root_and_api_compression() {
     );
     assert_eq!(tampered_resp.bytes().await.unwrap().as_ref(), tampered_js);
 
-    // 4. Denied files, direct .br/.gz, build manifest, dot-segment traversal, trailing /. -> 404.
     for denied in [
         format!("/pkg/{build_id}/aac_web.js.br"),
         format!("/pkg/{build_id}/aac_web.js.gz"),
@@ -857,7 +836,6 @@ async fn static_ui_precompressed_pwa_traversal_dot_root_and_api_compression() {
         let r = srv.req(Method::GET, &denied).send().await.unwrap();
         assert_eq!(r.status(), StatusCode::NOT_FOUND, "denied path: {denied}");
     }
-    // Send raw wire requests for encoded dot-segments and trailing /. so reqwest/url does not pre-normalize them.
     for raw_denied in [
         "/ui-build-manifest.json/.",
         "/app/%2e%2e/%2e%2e/package.json",
@@ -878,7 +856,6 @@ async fn static_ui_precompressed_pwa_traversal_dot_root_and_api_compression() {
         );
     }
 
-    // Legacy aliases redirect cleanly; unknown page redirects to /.
     let redir_settings = srv.req(Method::GET, "/settings").send().await.unwrap();
     assert_eq!(redir_settings.status(), StatusCode::MOVED_PERMANENTLY);
     assert_eq!(
@@ -894,7 +871,6 @@ async fn static_ui_precompressed_pwa_traversal_dot_root_and_api_compression() {
     assert_eq!(unknown_page.status(), StatusCode::FOUND);
     assert_eq!(unknown_page.headers().get(header::LOCATION).unwrap(), "/");
 
-    // 5. Rolling session cookie lands on pages & API, NOT on static assets; API compression & error JSON.
     let login = srv
         .req(Method::POST, "/api/auth/login")
         .json(&json!({"username": USERNAME, "password": PASSWORD}))
@@ -936,7 +912,6 @@ async fn static_ui_precompressed_pwa_traversal_dot_root_and_api_compression() {
         "static assets must not carry rolling session cookie"
     );
 
-    // Large /api JSON is gzipped when Accept-Encoding: gzip; small /api JSON stays uncompressed.
     let big_gz = srv
         .req(Method::GET, "/api/big-json")
         .header(header::COOKIE, &cookie)
@@ -963,7 +938,6 @@ async fn static_ui_precompressed_pwa_traversal_dot_root_and_api_compression() {
     assert_eq!(small_gz.status(), StatusCode::OK);
     assert!(small_gz.headers().get(header::CONTENT_ENCODING).is_none());
 
-    // Unknown /api returns JSON 404; oversized body returns JSON 413; malformed JSON returns JSON 400 (no stack trace).
     let api_404 = srv
         .req(Method::GET, "/api/definitely-not-a-route")
         .header(header::COOKIE, &cookie)
@@ -1128,9 +1102,6 @@ async fn m0_public_route_role_contract_product_surface_and_store_off() {
         .unwrap();
     let device_token = read_json(pair).await["token"].as_str().unwrap().to_owned();
 
-    // 1. Replay the checked-in M0 route inventory (`tests/spec/routes.json`):
-    //    every non-public `/api/*` route enforces 401 when signed out, and every non-tray route
-    //    enforces 403 device_scope for a paired device token.
     let routes: Vec<Value> =
         serde_json::from_str(include_str!("../../../tests/spec/routes.json")).unwrap();
     assert!(routes.len() >= 40, "routes.json must remain populated");
@@ -1187,9 +1158,6 @@ async fn m0_public_route_role_contract_product_surface_and_store_off() {
             );
         }
 
-        // The usage routes a device may read, named as `policy.rs`'s device scope names them: this
-        // test used to copy the old prefix rule, so it agreed with the policy by sharing its
-        // breadth rather than its intent.
         let is_device_allowed = (method_str == "GET"
             && (device_allowed_get.contains(&concrete.as_str())
                 || matches!(
@@ -1216,7 +1184,6 @@ async fn m0_public_route_role_contract_product_surface_and_store_off() {
         }
     }
 
-    // 2. Product surface: lightweight /api/health is public; retired routes answer 404.
     let health = client
         .get(format!("{base}/api/health"))
         .send()
@@ -1246,8 +1213,6 @@ async fn m0_public_route_role_contract_product_surface_and_store_off() {
         );
     }
 
-    // 3. Store-off invariants (`AAC_STORE=off`): store routes report explicit unavailability without
-    // creating aac.redb, admit browser & device HEAD, and /api/status stays alive.
     assert!(!ccs.join("store/aac.redb").exists());
     for path in [
         "/api/store/status",
@@ -1346,7 +1311,6 @@ async fn websocket_events_redaction_role_isolation_and_logout_close() {
         .build()
         .unwrap();
 
-    // Login secure loopback browser + plain-transport browser (foreign Host) + pair a device.
     let login_host = |host: String| {
         let client = client.clone();
         let base = base.clone();
@@ -1387,7 +1351,6 @@ async fn websocket_events_redaction_role_isolation_and_logout_close() {
         .unwrap();
     let device_token = read_json(pair).await["token"].as_str().unwrap().to_owned();
 
-    // WS admission guards: signed-out (401), device token (403), cross-site origin (403), bad path (404).
     let ws_status =
         |path: &str, host: &str, origin: &str, cookie: Option<&str>, bearer: Option<&str>| {
             let mut req = format!("{ws_base}{path}").into_client_request().unwrap();
@@ -1435,7 +1398,6 @@ async fn websocket_events_redaction_role_isolation_and_logout_close() {
         StatusCode::NOT_FOUND
     );
 
-    // Connect secure + plain browser sockets.
     let open_ws = |host: &str, cookie: &str| {
         let mut req = format!("{ws_base}/ws").into_client_request().unwrap();
         req.headers_mut()
@@ -1449,7 +1411,6 @@ async fn websocket_events_redaction_role_isolation_and_logout_close() {
     let mut secure_ws = open_ws(&addr, &secure_cookie).await;
     let mut plain_ws = open_ws(&plain_host, &plain_cookie).await;
 
-    // Feed all 6 event types over the process-private stdin pipe.
     let clock = "2026-11-19T00:00:00.000Z";
     let waiting_job = json!({
         "id": "job_0123456789abcdef",
@@ -1530,7 +1491,6 @@ async fn websocket_events_redaction_role_isolation_and_logout_close() {
         plain_got.push(serde_json::from_str::<Value>(&pt).unwrap());
     }
 
-    // Secure socket gets verification userCode & result email; plain socket gets both redacted to null!
     assert_eq!(
         secure_got[4]["job"]["verification"]["userCode"],
         "FIXTURE-CODE"
@@ -1541,7 +1501,6 @@ async fn websocket_events_redaction_role_isolation_and_logout_close() {
     assert_eq!(secure_got[6]["job"]["id"], "fixture-update");
     assert_eq!(plain_got[6]["job"]["hosts"][0]["phase"], "downloading");
 
-    // Logging out plain_cookie closes ONLY plain_ws; secure_ws stays open and receives next event.
     let logout = client
         .post(format!("{base}/api/auth/logout"))
         .header(header::HOST, &plain_host)
@@ -1595,7 +1554,6 @@ fn cli_edge_and_retired_bins_contract() {
             .unwrap_or_else(|err| panic!("failed to launch {}: {err}", exe.display()))
     };
 
-    // Core help, version, dashboard help, and config alias help exit 0 with ASCII text.
     for args in [
         &["--help"][..],
         &["--version"][..],
@@ -1613,7 +1571,6 @@ fn cli_edge_and_retired_bins_contract() {
         assert!(!stdout.trim().is_empty());
     }
 
-    // Retired commands exit non-zero with clear guidance.
     for args in [&["update"][..], &["launch", "work"][..]] {
         let out = run(bin, args);
         assert!(
@@ -1631,7 +1588,6 @@ fn cli_edge_and_retired_bins_contract() {
         );
     }
 
-    // Retired legacy compatibility bins print migration guidance and exit 1.
     for retired_name in ["ccs-droid", "ccsd", "ccs-codex", "ccsx", "ccsxp"] {
         let compat = home.join(retired_name);
         if fs::hard_link(bin, &compat).is_err() {
@@ -1651,7 +1607,6 @@ fn cli_edge_and_retired_bins_contract() {
         assert!(stderr.is_ascii());
     }
 
-    // Also prove the symlinked/non-existent --config-dir error contract exits 1 cleanly.
     let missing_dir = home.join("does-not-exist");
     let missing = run(
         bin,
@@ -1663,7 +1618,6 @@ fn cli_edge_and_retired_bins_contract() {
         "expected missing config-dir guidance"
     );
 
-    // Enforce the recorded CLI contract in tests/spec/contract/m6-edge.json verbatim (replacing m6-edge-parity.ts).
     let edge_golden: Value = serde_json::from_str(
         &fs::read_to_string(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/spec/contract/m6-edge.json"),
@@ -1709,7 +1663,6 @@ fn cli_edge_and_retired_bins_contract() {
         );
     }
 
-    // Symlink smoke (ensure symlink helper import is exercised cleanly for dot-root/file checks).
     let link = home.join("smoke-link");
     symlink(home.join("does-not-exist"), &link).unwrap();
     assert!(
@@ -1741,7 +1694,6 @@ fn cli_usage_hub_and_proxy_commands() {
             .unwrap_or_else(|err| panic!("failed to launch {}: {err}", bin.display()))
     };
 
-    // 1. usage-hub: status (off) -> generate requires --stdout -> generate --stdout -> duplicate refused -> status (on) -> rotate -> off.
     let status_off = run(&["dashboard", "usage-hub", "status"]);
     assert!(status_off.status.success());
     assert!(String::from_utf8_lossy(&status_off.stdout).contains("Usage hub: off"));
@@ -1782,7 +1734,6 @@ fn cli_usage_hub_and_proxy_commands() {
     assert!(off_again.status.success());
     assert!(String::from_utf8_lossy(&off_again.stderr).contains("already off"));
 
-    // 2. dashboard proxy: status (off) -> invalid args refused -> set valid LAN IP + origin -> status (on) + backup created -> off.
     let proxy_off = run(&["dashboard", "proxy", "status"]);
     assert!(proxy_off.status.success());
     assert!(String::from_utf8_lossy(&proxy_off.stdout).contains("LAN HTTPS proxy: off"));
@@ -1809,7 +1760,6 @@ fn cli_usage_hub_and_proxy_commands() {
     ]);
     assert_eq!(bad_http.status.code(), Some(1));
 
-    // Seed an existing config.yaml so backup behavior is exercised too.
     write_private(&ccs.join("config.yaml"), "version: 2\n");
     let proxy_set = run(&[
         "dashboard",
@@ -1832,7 +1782,6 @@ fn cli_usage_hub_and_proxy_commands() {
     assert!(on_out.contains("192.168.1.20"), "{on_out}");
     assert!(on_out.contains("https://aac.example.test"), "{on_out}");
 
-    // Backup file created with 0600 permissions.
     let backups: Vec<_> = fs::read_dir(&ccs)
         .unwrap()
         .flatten()

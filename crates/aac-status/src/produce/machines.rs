@@ -1,16 +1,7 @@
-//! G16c: the machine readings the Status feed carries (CPU, memory, the disk the home folder
-//! is on).
-//!
-//! A port of `status-collectors.ts`: the one read-only probe each remote host runs, the local
-//! reading's shape (`readLocalMachine`), the parser and the busy percent between two Linux
-//! counts. A part that failed is named and keeps the earlier reading in the service; a probe
-//! without its disk or memory is a partial reading, never a zero.
-
 use super::browsers::short_text;
 use serde::Serialize;
 use serde_json::Value as Json;
 
-/// The probe's platform.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostOs {
     Linux,
@@ -19,7 +10,6 @@ pub enum HostOs {
 }
 
 impl HostOs {
-    /// The platform word the other readers use (`linux`, `mac`, `windows`).
     #[must_use]
     pub fn word(self) -> &'static str {
         match self {
@@ -29,7 +19,6 @@ impl HostOs {
         }
     }
 
-    /// The registry's `os` word.
     #[must_use]
     pub fn of(word: &str) -> Option<Self> {
         match word {
@@ -41,7 +30,6 @@ impl HostOs {
     }
 }
 
-/// The disk the home folder is on, as one reading.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Disk {
@@ -50,45 +38,31 @@ pub struct Disk {
     pub total_bytes: f64,
 }
 
-/// One machine reading. Unknown readings are null; a failed part names itself.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Sample {
     pub cores: Option<i64>,
     pub load1: Option<f64>,
-    /// CPU busy percent; null until two readings exist on a host that reports CPU times.
     pub busy_pct: Option<i64>,
     pub mem_available_bytes: Option<f64>,
     pub mem_total_bytes: Option<f64>,
-    /// The disk the home folder is on: agent work lives there, so a split layout's system
-    /// disk says nothing about it.
     pub disk: Option<Disk>,
-    /// Why that disk could not be read this time.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disk_error: Option<String>,
-    /// Why the CPU was not read this time.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cpu_error: Option<String>,
-    /// Why memory was not reported this time.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_error: Option<String>,
-    /// `/proc/stat` totals, for the busy percent between two readings.
     pub cpu_times: Option<CpuTimes>,
-    /// Set by the service: when `busyPct` was read (null when it never was). The probe's own
-    /// parse leaves these three out (`to_collected_json` adds them, as the collector does).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cpu_read_at: Option<i64>,
-    /// Set by the service: when `disk` was read (null when it never was).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disk_read_at: Option<i64>,
-    /// Set by the service: when the memory numbers were read (null when they never were).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_read_at: Option<i64>,
 }
 
 impl Sample {
-    /// The reading as `collectMachines` puts it in `data`: the probe's members, then `busyPct`
-    /// (already a member) and the three read times, always present (null when never read).
     #[must_use]
     pub fn to_collected_json(&self) -> Json {
         let mut value = serde_json::to_value(self).unwrap_or(Json::Null);
@@ -104,7 +78,6 @@ impl Sample {
     }
 }
 
-/// `/proc/stat`'s first line totals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct CpuTimes {
     pub busy: i64,
@@ -117,14 +90,12 @@ const CPU_ERROR: &str = "The machine did not report its CPU.";
 
 const LINUX_PROBE: &str = r#"export LC_ALL=C; printf 'cores=%s\n' "$(getconf _NPROCESSORS_ONLN)"; printf 'load=%s\n' "$(cut -d' ' -f1 /proc/loadavg)"; awk '/^MemTotal:/{print "memTotalKb="$2} /^MemAvailable:/{print "memAvailKb="$2}' /proc/meminfo; head -n1 /proc/stat | sed 's/^cpu */cpu=/'; df -Pk "$HOME" | awk 'NR==2{print "diskTotalKb="$2; print "diskFreeKb="$4; print "mount="$6}'"#;
 
-/// The Mac memory half of the probe, run alone for a local reading (`readLocalMachine`).
 pub const MAC_MEMORY_PROBE: &str = r#"t=$(sysctl -n hw.memsize 2>/dev/null) || t=; case "$t" in ''|*[!0-9]*) t=;; esac; printf 'memTotalB=%s\n' "$t"; m=$(sysctl -n kern.memorystatus_level 2>/dev/null) || m=; case "$m" in ''|*[!0-9]*) m=;; *) [ "$m" -le 100 ] 2>/dev/null || m=;; esac; if [ -z "$m" ]; then p=$(memory_pressure 2>/dev/null) && m=$(printf '%s\n' "$p" | awk '{sub(/\r+$/, "")} /^System-wide memory free percentage:[[:space:]]+[0-9]+%[[:space:]]*$/ {v=$5+0; if (v<=100) {if (!have) {have=1; val=v} else if (val!=v) bad=1}} END {if (have && !bad) print val}'); fi; printf 'memAvailPct=%s\n' "$m""#;
 
 const MAC_PROBE: &str = r#"export LC_ALL=C; printf 'cores=%s\n' "$(sysctl -n hw.ncpu)"; printf 'load=%s\n' "$(sysctl -n vm.loadavg | awk '{print $2}')"; t=$(sysctl -n hw.memsize 2>/dev/null) || t=; case "$t" in ''|*[!0-9]*) t=;; esac; printf 'memTotalB=%s\n' "$t"; m=$(sysctl -n kern.memorystatus_level 2>/dev/null) || m=; case "$m" in ''|*[!0-9]*) m=;; *) [ "$m" -le 100 ] 2>/dev/null || m=;; esac; if [ -z "$m" ]; then p=$(memory_pressure 2>/dev/null) && m=$(printf '%s\n' "$p" | awk '{sub(/\r+$/, "")} /^System-wide memory free percentage:[[:space:]]+[0-9]+%[[:space:]]*$/ {v=$5+0; if (v<=100) {if (!have) {have=1; val=v} else if (val!=v) bad=1}} END {if (have && !bad) print val}'); fi; printf 'memAvailPct=%s\n' "$m"; c=$(ps -A -o %cpu=) && p=$(printf '%s\n' "$c" | awk '$1 ~ /^[0-9]+([.][0-9]+)?$/ {s+=$1; n++} END {if (n) print s}') && [ -n "$p" ] && printf 'cpuPct=%s\n' "$p"; d=/System/Volumes/Data; [ -d "$d" ] || d=/; df -Pk "$d" | awk 'NR==2{print "diskTotalKb="$2; print "diskFreeKb="$4; print "mount="$6}'"#;
 
 const WINDOWS_PROBE_SCRIPT: &str = "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; $os = Get-CimInstance Win32_OperatingSystem; $cpu = @(Get-CimInstance Win32_Processor); $drive = $env:SystemDrive; $disk = Get-CimInstance Win32_LogicalDisk -Filter (\"DeviceID='\" + $drive + \"'\"); foreach ($p in $cpu) { \"coreCount=\" + $p.NumberOfLogicalProcessors }; foreach ($p in $cpu) { \"cpuLoad=\" + $p.LoadPercentage }; \"memTotalKb=\" + $os.TotalVisibleMemorySize; \"memAvailKb=\" + $os.FreePhysicalMemory; \"diskTotalB=\" + $disk.Size; \"diskFreeB=\" + $disk.FreeSpace; \"mount=\" + $drive";
 
-/// `machineProbeCommand`: the one read-only command a host runs per reading.
 #[must_use]
 pub fn probe_command(host: HostOs) -> String {
     match host {
@@ -143,7 +114,6 @@ fn base64_utf16le(text: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
-/// `linuxCpuTimes`: the busy and total counters of `/proc/stat`'s `cpu` line.
 #[must_use]
 pub fn linux_cpu_times(line: Option<&str>) -> Option<CpuTimes> {
     let line = line?;
@@ -230,8 +200,6 @@ fn math_round_clamp(value: f64, max: f64) -> i64 {
     rounded
 }
 
-/// `parseMachineProbe`: a probe's `key=value` lines to a sample; null when the essentials
-/// are missing.
 #[must_use]
 pub fn parse_probe(host: HostOs, stdout: &str) -> Option<Sample> {
     let mut values = std::collections::HashMap::new();
@@ -322,7 +290,6 @@ pub fn parse_probe(host: HostOs, stdout: &str) -> Option<Sample> {
     })
 }
 
-/// `busyBetween`: the busy percent between two `/proc/stat` readings.
 #[must_use]
 pub fn busy_between(before: Option<CpuTimes>, after: Option<CpuTimes>) -> Option<i64> {
     let (before, after) = (before?, after?);
@@ -337,7 +304,6 @@ pub fn busy_between(before: Option<CpuTimes>, after: Option<CpuTimes>) -> Option
     Some((percent.clamp(0.0, 100.0)) as i64)
 }
 
-/// Which host a local read runs on, as `platform` reads: `linux`, `mac`, `windows`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Platform {
     Linux,
@@ -346,7 +312,6 @@ pub enum Platform {
 }
 
 impl Platform {
-    /// The platform word.
     #[must_use]
     pub fn word(self) -> &'static str {
         match self {
@@ -357,30 +322,18 @@ impl Platform {
     }
 }
 
-/// The reads `readLocalMachine` takes from the host; tests inject them.
 pub struct LocalReads<'a> {
     pub platform: Platform,
-    /// `os.cpus().length`.
     pub cpus: usize,
-    /// `os.totalmem()` / `os.freemem()` (null on the Mac: its probe answers).
     pub total_mem: Option<f64>,
     pub free_mem: Option<f64>,
-    /// `os.loadavg()[0]`; unused on Windows.
     pub load1: Option<f64>,
-    /// The file's text, or null as the read fails.
     pub read_file: &'a dyn Fn(&str) -> Option<String>,
-    /// `os.homedir()`, the folder whose filesystem the reading reports.
     pub home: &'a dyn Fn() -> Option<String>,
-    /// The `(free bytes, total bytes)` of the filesystem holding the path given, or null when
-    /// it cannot be read.
     pub statfs: &'a dyn Fn(&str) -> Option<(f64, f64)>,
-    /// The Mac memory probe's sample, when the caller ran it (its totals and the memory error).
     pub mac_memory: Option<Sample>,
 }
 
-/// `readLocalMachine`: this computer, read from the injected host facts. macOS reports
-/// available memory through the probe; Linux's busy percent comes only from `/proc/stat`
-/// counters, and without them it is a named failure.
 #[must_use]
 pub fn local_sample(reads: &LocalReads<'_>) -> Sample {
     let mac = reads.platform == Platform::Mac;
@@ -409,9 +362,6 @@ pub fn local_sample(reads: &LocalReads<'_>) -> Sample {
             cpu_error = Some("The CPU counters could not be read.".to_owned());
         }
     }
-    // The disk the home folder is on: agent work lives there, and on a split layout (the
-    // Odroid's eMMC system disk with /home on NVMe) the system disk's free space says nothing
-    // about it.
     let home = (reads.home)();
     let disk_read = home.as_deref().and_then(reads.statfs);
     let (disk, disk_error) = match (disk_read, home) {
@@ -446,7 +396,6 @@ pub fn local_sample(reads: &LocalReads<'_>) -> Sample {
     }
 }
 
-/// `/^MemAvailable:\s+(\d+)\s+kB/m` on `/proc/meminfo`, in bytes.
 #[must_use]
 pub fn mem_available_from(meminfo: &str) -> Option<f64> {
     for line in meminfo.lines() {
@@ -468,7 +417,6 @@ pub fn mem_available_from(meminfo: &str) -> Option<f64> {
     None
 }
 
-/// `/^cpu\s+(.*)$/m` on `/proc/stat`: the counters after the `cpu` label.
 fn cpu_line(stat: &str) -> Option<String> {
     for line in stat.lines() {
         let Some(rest) = line.strip_prefix("cpu") else {
@@ -646,8 +594,6 @@ mod tests {
 
     #[test]
     fn the_local_reading_is_the_disk_the_home_folder_is_on() {
-        // A split layout: the system disk says 2 bytes while the home folder's filesystem has
-        // 100. The reading must be the home folder's, and say so.
         let asked = std::cell::RefCell::new(Vec::new());
         let statfs = |path: &str| {
             asked.borrow_mut().push(path.to_owned());

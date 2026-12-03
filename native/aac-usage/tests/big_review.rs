@@ -1,7 +1,3 @@
-//! The five-model review of b09066667 (FIX-ROUND-BIG.md in the share folder
-//! 2026-11-13-analytics-discovery): one test per fixed item, each built on the reviewers'
-//! reproductions and each failing at b09066667. Synthetic fixtures only.
-
 use aac_usage::discover::Env;
 use aac_usage::protocol::{self, Request};
 use rusqlite::Connection;
@@ -19,7 +15,6 @@ fn env(home: &Path) -> Env {
     ])
 }
 
-/// A request for `kinds`, with the prints an earlier answer returned (the server sends them back).
 fn ask(kinds: &[&str], prior: Option<&Value>) -> Request {
     let mut fingerprints = Map::new();
     if let Some(prior) = prior {
@@ -39,7 +34,6 @@ fn scan(home: &Path, kinds: &[&str], prior: Option<&Value>) -> Value {
     protocol::scan(&ask(kinds, prior), home, &env(home))
 }
 
-/// Input, output, cache read, cache write and events of one kind's rows.
 fn sums(answer: &Value, kind: &str) -> [u64; 5] {
     let mut out = [0; 5];
     for row in answer["rows"].as_array().unwrap().iter().filter(|r| r["k"] == kind) {
@@ -50,7 +44,6 @@ fn sums(answer: &Value, kind: &str) -> [u64; 5] {
     out
 }
 
-/// A Codex rollout with one cumulative token count per entry of `totals` (input; output 10 each).
 fn rollout(session: &str, totals: &[u64]) -> String {
     let mut lines = vec![
         json!({"timestamp": AT, "type": "session_meta", "payload": {"id": session, "model_provider": "openai"}}),
@@ -78,14 +71,9 @@ fn write(path: &Path, body: &str) {
 
 fn zst(path: &Path, body: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    // The frame states its decoded size, as Codex's do.
     fs::write(path, zstd::bulk::compress(body.as_bytes(), 3).unwrap()).unwrap();
 }
 
-// ----- A1: Codex copies anywhere count once ------------------------------------------------------
-
-/// Wonder M1, Sol M1, Astra M1: the live log in `sessions`, its archived prefix in
-/// `archived_sessions` under the same name. True: 2 events, 300 input. b09066667: 3 and 400.
 #[test]
 fn a_codex_conversation_in_sessions_and_archived_sessions_counts_once() {
     let home = tempfile::tempdir().unwrap();
@@ -102,8 +90,6 @@ fn a_codex_conversation_in_sessions_and_archived_sessions_counts_once() {
     assert_eq!(sums(&answer, "codex"), [300, 20, 0, 0, 2]);
 }
 
-/// Fable M2 (T01c): `CODEX_HOME` holds a continued copy of a conversation whose start stays in
-/// `~/.codex`. True: 10 events. b09066667: 15.
 #[test]
 fn codex_copies_in_two_default_homes_count_once() {
     let home = tempfile::tempdir().unwrap();
@@ -124,8 +110,6 @@ fn codex_copies_in_two_default_homes_count_once() {
     assert_eq!(sums(&answer, "codex")[0], 1000);
 }
 
-/// Fable M2 (T14), Astra M1: the live log compressed (10 events), an older plain copy of its first
-/// 5 elsewhere. True: 10. b09066667: 5 (any plain copy suppressed the compressed one).
 #[test]
 fn a_longer_compressed_copy_is_read_over_a_plain_prefix() {
     let home = tempfile::tempdir().unwrap();
@@ -143,9 +127,6 @@ fn a_longer_compressed_copy_is_read_over_a_plain_prefix() {
     assert_eq!(sums(&answer, "codex")[4], 10);
 }
 
-/// Fable M1 (T09): a conversation's log moved to `archived_sessions` keeps its key, so a server
-/// that keeps the old rows while the kind is partial never adds the moved copy to them. b09066667
-/// keyed the log by its path: the moved log was new rows beside the kept ones.
 #[test]
 fn a_codex_log_moved_to_archived_sessions_keeps_its_key() {
     let home = tempfile::tempdir().unwrap();
@@ -171,11 +152,8 @@ fn a_codex_log_moved_to_archived_sessions_keeps_its_key() {
         .cloned()
         .collect();
     assert_eq!(after, keys);
-    // Unchanged: nothing re-read, nothing new to add.
     assert_eq!(sums(&second, "codex"), [0, 0, 0, 0, 0]);
 }
-
-// ----- A2: hard links and copied files count once ------------------------------------------------
 
 fn muse_session(input: u64) -> String {
     format!(
@@ -185,8 +163,6 @@ fn muse_session(input: u64) -> String {
     )
 }
 
-/// Sol M2, Astra M2, Fable M3: a live Muse session hard-linked into a retained-usage folder, and a
-/// plain copy in a backup. True: 100 input once. b09066667: 200, then 300 with the copy.
 #[cfg(unix)]
 #[test]
 fn a_muse_session_hard_linked_or_copied_counts_once() {
@@ -236,8 +212,6 @@ fn cursor_db(home: &Path, project: &str, store: &str, runs: &[(&str, &str)]) -> 
 
 const RUN: &str = r#"{"inputTokens":300,"outputTokens":50,"cacheReadTokens":0,"cacheWriteTokens":0,"totalTokens":350}"#;
 
-/// Sol M3, Astra M3, Wonder L1: a run store copied into another project counts each run once.
-/// True: 300 input, 1 event. b09066667: 600 and 2.
 #[test]
 fn a_copied_cursor_run_store_counts_each_run_once() {
     let home = tempfile::tempdir().unwrap();
@@ -247,16 +221,12 @@ fn a_copied_cursor_run_store_counts_each_run_once() {
     let answer = scan(h, &["cursor"], None);
     assert_eq!(sums(&answer, "cursor")[0], 300);
     assert_eq!(sums(&answer, "cursor")[4], 1);
-    // And still once when one store changes and the other is unchanged.
     cursor_db(h, "proj-b", "store-3", &[("run-2", RUN)]);
     let again = scan(h, &["cursor"], Some(&answer));
     assert_eq!(sums(&again, "cursor")[0], 600);
     assert_eq!(sums(&again, "cursor")[4], 2);
 }
 
-// ----- A3: file counts are true -------------------------------------------------------------------
-
-/// Argon M2: a database that cannot be opened is one file found and one failed, not two found.
 #[test]
 fn a_failed_database_is_counted_once() {
     let home = tempfile::tempdir().unwrap();
@@ -270,11 +240,9 @@ fn a_failed_database_is_counted_once() {
     let counts = &answer["discovery"]["kinds"]["cursor"]["counts"];
     assert_eq!(counts["filesFound"], 1, "{counts}");
     assert_eq!(counts["filesFailed"], 1, "{counts}");
-    // Every store failed: the kind failed, never "ok" (Argon H3).
     assert_eq!(answer["kinds"]["cursor"]["state"], "error");
 }
 
-/// Argon M2: zcode reports its own open failures.
 #[test]
 fn a_zcode_database_that_cannot_be_read_is_counted_as_failed() {
     let home = tempfile::tempdir().unwrap();
@@ -288,8 +256,6 @@ fn a_zcode_database_that_cannot_be_read_is_counted_as_failed() {
     assert_eq!(answer["discovery"]["kinds"]["zcode"]["counts"]["filesFailed"], 1);
 }
 
-// ----- B4: unreadable folders ---------------------------------------------------------------------
-
 #[cfg(unix)]
 fn deny(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
@@ -302,9 +268,6 @@ fn allow(path: &Path) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// Argon H1, Astra M4, Sol M5, Wonder M2, Fable M7: `~/.codex/sessions` at mode 000 with a log in
-/// it is a named unreadable root and a partial kind. b09066667: "not_installed", root
-/// "installed_no_logs", nothing failed.
 #[cfg(unix)]
 #[test]
 fn an_unreadable_log_folder_is_named_never_empty() {
@@ -330,7 +293,6 @@ fn an_unreadable_log_folder_is_named_never_empty() {
     );
 }
 
-/// The same for a folder inside a readable root: counted, and the kind is partial.
 #[cfg(unix)]
 #[test]
 fn an_unreadable_folder_inside_a_root_is_counted() {
@@ -346,10 +308,6 @@ fn an_unreadable_folder_inside_a_root_is_counted() {
     assert_eq!(answer["kinds"]["codex"]["unreadableFolders"], 1);
 }
 
-// ----- B5: Cursor stores --------------------------------------------------------------------------
-
-/// Astra M5, Sol M4: a run that fits neither convention is counted unreadable, and an unchanged
-/// store says so again. b09066667: the second, unchanged scan was "ok" with no note.
 #[test]
 fn an_unchanged_store_keeps_its_unreadable_runs() {
     let home = tempfile::tempdir().unwrap();
@@ -373,7 +331,6 @@ fn an_unchanged_store_keeps_its_unreadable_runs() {
     assert_eq!(second["kinds"]["cursor"]["unreadableRecords"], 1);
 }
 
-/// Sol M4: the same for Devin.
 #[test]
 fn an_unchanged_devin_database_keeps_its_unreadable_replies() {
     let home = tempfile::tempdir().unwrap();
@@ -406,7 +363,6 @@ fn an_unchanged_devin_database_keeps_its_unreadable_replies() {
     assert_eq!(second["kinds"]["devin"]["unreadableRecords"], 1);
 }
 
-/// Astra M8, Wonder L8: a run without its input counter is unreadable, never 0 input.
 #[test]
 fn a_missing_cursor_counter_is_unreadable_never_zero() {
     let home = tempfile::tempdir().unwrap();
@@ -425,8 +381,6 @@ fn a_missing_cursor_counter_is_unreadable_never_zero() {
     assert_eq!(answer["kinds"]["cursor"]["unreadableRecords"], 1);
 }
 
-/// Astra M6: a row cap that drops a run leaves the store unconfirmed and the kind partial, so the
-/// next scan reads it again. b09066667 confirmed it: the dropped run was never read.
 #[test]
 fn a_row_cap_never_confirms_a_store() {
     let home = tempfile::tempdir().unwrap();
@@ -435,7 +389,6 @@ fn a_row_cap_never_confirms_a_store() {
     let mut connection = Connection::open(&db).unwrap();
     let batch = connection.transaction().unwrap();
     for n in 0..50_001u64 {
-        // A distinct model per run: one hourly row each.
         batch
             .execute(
                 "INSERT INTO runs VALUES (?1, 'agent-1', ?2, ?3, ?4, ?4)",
@@ -455,10 +408,6 @@ fn a_row_cap_never_confirms_a_store() {
     );
 }
 
-// ----- B6: limits are always reported -------------------------------------------------------------
-
-/// Astra M7, Fable M4: 65 experiment folders of Codex logs. The search keeps 64 and says so; the
-/// kind is partial, so it is never "complete" and never taken over. b09066667: no word, not partial.
 #[test]
 fn an_experiment_search_limit_is_named_on_the_kind() {
     let home = tempfile::tempdir().unwrap();
@@ -479,15 +428,11 @@ fn an_experiment_search_limit_is_named_on_the_kind() {
     assert_eq!(sums(&answer, "codex")[0], 6400);
 }
 
-/// Fable M4 (T05d): a Muse folder with many session folders is one root and never uses up the
-/// other kinds' search. b09066667 counted each session folder against one cap for all kinds.
 #[test]
 fn many_muse_sessions_never_use_up_another_kinds_search() {
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
     for n in 0..100 {
-        // Distinct sessions hold distinct logs: byte-identical files are copies of one session
-        // and count once (RECHECK-BIG-1 M2), so each session here carries its own count.
         write(
             &h.join(format!("lab/a-run/muse/bucket-{n:03}/sess-{n:03}/session.jsonl")),
             &muse_session(n + 1),
@@ -500,7 +445,6 @@ fn many_muse_sessions_never_use_up_another_kinds_search() {
     assert!(answer["kinds"]["codex"].get("searchLimit").is_none());
 }
 
-/// Sol L3: home with more children than the signature search looks at says so.
 #[test]
 fn a_signature_search_limit_is_named() {
     let home = tempfile::tempdir().unwrap();
@@ -512,10 +456,6 @@ fn a_signature_search_limit_is_named() {
     assert_eq!(answer["kinds"]["codex"]["searchLimit"]["found"], 520);
 }
 
-// ----- C8: non-ASCII names ------------------------------------------------------------------------
-
-/// Astra M9, Sol M6, Wonder M4, Fable M6: names whose byte length puts a cut inside a character.
-/// Every one answers normally. b09066667 panicked (and aborted, in the release build).
 #[test]
 fn multibyte_names_never_cut_inside_a_character() {
     let pieces = ["é", "用户", "界", "€", "日本", "ж"];
@@ -523,7 +463,6 @@ fn multibyte_names_never_cut_inside_a_character() {
         for pad in 25..45 {
             let home = tempfile::tempdir().unwrap();
             let h = home.path();
-            // A Claude project folder of about 40 bytes, and a Codex log name with multi-byte text.
             let folder = format!("{}{}", piece.repeat(4), "a".repeat(pad));
             let claude = h.join(".claude/projects").join(&folder).join("s.jsonl");
             write(&claude, "{}\n");
@@ -537,10 +476,6 @@ fn multibyte_names_never_cut_inside_a_character() {
     }
 }
 
-// ----- C9: non-regular files ----------------------------------------------------------------------
-
-/// Sol M8: a FIFO at T3's settings file, with no writer, never holds the scan up. b09066667 blocked
-/// on it for good.
 #[cfg(unix)]
 #[test]
 fn a_fifo_settings_file_never_holds_up_the_scan() {
@@ -562,8 +497,6 @@ fn a_fifo_settings_file_never_holds_up_the_scan() {
     assert_eq!(sums(&answer, "codex")[0], 100);
 }
 
-/// The answer for a scan that did not finish names every kind pending (the server keeps what it
-/// had) and says it stalled.
 #[test]
 fn a_stalled_scan_answers_pending() {
     let answer = protocol::stalled_answer(&ask(&["codex", "cursor"], None));
@@ -572,10 +505,6 @@ fn a_stalled_scan_answers_pending() {
     assert_eq!(answer["kinds"]["cursor"]["state"], "pending");
 }
 
-// ----- C11: SQLite URIs ---------------------------------------------------------------------------
-
-/// Astra M10, Argon L2: `ZCODE_DB_PATH` with `%20` in a folder name reads that folder, never the
-/// folder `account one` beside it. b09066667 read the other database (900 input).
 #[test]
 fn a_percent_sequence_in_a_zcode_path_reads_that_path() {
     let home = tempfile::tempdir().unwrap();
@@ -607,8 +536,6 @@ fn a_percent_sequence_in_a_zcode_path_reads_that_path() {
     assert_eq!(sums(&answer, "zcode")[0], 100);
 }
 
-/// Argon H3: SQLite paths on Windows are written verbatim (no 260-character limit), and the `?`
-/// of the verbatim prefix survives the URI's encoding.
 #[test]
 fn sqlite_uris_encode_percent_and_keep_verbatim_paths() {
     use aac_usage::read::sqlite::verbatim;
@@ -622,11 +549,9 @@ fn sqlite_uris_encode_percent_and_keep_verbatim_paths() {
     );
 }
 
-/// Argon H3 on Windows itself: a Cursor store, a Devin and a zcode database past 260 characters.
 #[cfg(windows)]
 #[test]
 fn sqlite_databases_past_260_characters_are_read() {
-    // The fixture database is made at a short path, then copied (std writes long paths).
     let short = tempfile::tempdir().unwrap();
     let made = cursor_db(short.path(), "p", "s1", &[("run-1", RUN)]);
     let home = tempfile::tempdir().unwrap();
@@ -643,7 +568,6 @@ fn sqlite_databases_past_260_characters_are_read() {
     assert_eq!(sums(&answer, "cursor")[0], 300);
 }
 
-/// Argon H2: Windows names the path variable `Path`; binaries on it are found.
 #[cfg(windows)]
 #[test]
 fn a_binary_on_a_windows_path_variable_of_any_case_is_found() {
@@ -661,9 +585,6 @@ fn a_binary_on_a_windows_path_variable_of_any_case_is_found() {
     assert!(signals.iter().any(|s| s == "binary"), "{signals:?}");
 }
 
-// ----- D15: cloud-synced folders ------------------------------------------------------------------
-
-/// Argon M5, Fable L12: walks from home never enter OneDrive or personal folders.
 #[test]
 fn walks_from_home_never_enter_cloud_or_personal_folders() {
     let home = tempfile::tempdir().unwrap();

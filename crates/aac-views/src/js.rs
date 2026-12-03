@@ -26,8 +26,6 @@ pub struct Decline(pub &'static str);
 /// Result of a proven computation.
 pub type R<T> = Result<T, Decline>;
 
-// ---------------------------------------------------------------- values
-
 /// `a?.b` on a JSON value: only objects have properties here (arrays and primitives give `undefined`).
 pub fn get<'a>(v: Option<&'a Value>, key: &str) -> Option<&'a Value> {
     match v {
@@ -111,8 +109,6 @@ pub fn lookup<'m>(table: &[(&str, &'m str)], key: &str) -> R<Option<&'m str>> {
     }
     Ok(table.iter().find(|(k, _)| *k == key).map(|(_, v)| *v))
 }
-
-// ---------------------------------------------------------------- strings
 
 /// What `.` never matches.
 pub fn is_line_terminator(c: char) -> bool {
@@ -226,8 +222,6 @@ pub fn string_of(v: Option<&Value>) -> R<String> {
         Some(_) => return Err(Decline("type")),
     })
 }
-
-// ---------------------------------------------------------------- dates
 
 /// `Date.parse(text)` from the envelope: `Some(None)` is NaN (the engine supplied no finite
 /// epoch for an ISO-prefixed string, or the string is empty); any other string is one only
@@ -462,13 +456,11 @@ impl Fmt {
         match &self.facts {
             Facts::Envelope(ctx) => match (ctx.rank(a), ctx.rank(b)) {
                 (Some(ra), Some(rb)) if ra.cmp(&rb) != browser => Err(Decline("collation")),
-                // A word without a rank is a missing fact, as before.
                 _ => Ok(ctx.compare(a, b)),
             },
             Facts::Fed { ranks, missing } => match (ranks.get(a), ranks.get(b)) {
                 (Some(ra), Some(rb)) if ra.cmp(rb) != browser => Err(Decline("collation")),
                 (Some(ra), Some(rb)) => Ok(ra.cmp(rb)),
-                // The envelope's rule: a word without a rank is a missing fact.
                 _ => {
                     missing.set(true);
                     Ok(a.cmp(b))
@@ -492,8 +484,6 @@ impl Fmt {
         Zone::proven(facts.from, facts.to, &facts.offsets).ok_or(Decline("zone"))
     }
 }
-
-// ---------------------------------------------------------------- numbers
 
 /// `new Intl.NumberFormat('en-US', {maximumFractionDigits: 2}).format(x)` (`aac_num::intl::decimal2`), or a decline
 /// outside the reading domain.
@@ -617,7 +607,6 @@ mod tests {
                 assert_eq!(compact(v), Err(Decline("number")), "compact {v}");
             }
         }
-        // `String(x)` still needs its 10-significant-digit proof.
         for v in [33.333333333333336, 0.1 + 0.2, 1e15] {
             assert_eq!(
                 string_of(Some(&json!(v))),
@@ -755,7 +744,6 @@ mod tests {
 
     #[test]
     fn the_envelope_words_are_joined_in_the_proven_style() {
-        // 2026-11-14T20:05Z is Sat Nov 14, 3:05 PM in New York; 2027-01-01T04:30Z is Dec 31, 11:30 PM there.
         let f = |style| {
             Fmt::new(
                 facts(
@@ -798,7 +786,6 @@ mod tests {
         assert!(chrome.valid());
         let narrow = f(STYLES[1]);
         assert_eq!(narrow.clock(1_794_686_700_000), Ok("3:05\u{202f}PM".into()));
-        // a clock or day the envelope does not have (an ISO-only entry, or no entry) is a missing fact
         assert_eq!(chrome.clock(1), Err(Decline("fact")));
         assert!(!chrome.valid());
         assert_eq!(f(STYLES[0]).day(2), Err(Decline("fact")));
@@ -809,7 +796,7 @@ mod tests {
     /// offsets decide: a different word, or an instant outside the facts' window, declines.
     #[test]
     fn every_clock_and_day_word_is_the_one_the_page_zone_gives() {
-        let at = 1_790_867_760_000; // 2026-10-01T15:16:00Z
+        let at = 1_790_867_760_000;
         let server = || {
             facts(
                 serde_json::json!({
@@ -819,7 +806,7 @@ mod tests {
                 serde_json::json!({}),
             )
         };
-        let from = 1_784_246_400_000; // 2026-07-17
+        let from = 1_784_246_400_000;
         let node = zone(
             from,
             1_818_806_400_000,
@@ -839,10 +826,8 @@ mod tests {
             page(bun).date_time(1_790_983_200_000),
             Ok("Oct 3, 12:20 AM".into())
         );
-        // the window bounds the proof
         let short = zone(from, at - 1, &[[from, 60]]);
         assert_eq!(page(short).clock(at), Err(Decline("zone")));
-        // malformed facts prove nothing
         for (from, to, rows) in [
             (from, from, vec![[from, 0]]),
             (from, from + 1, vec![]),
@@ -871,7 +856,6 @@ mod tests {
 
     #[test]
     fn collation_comes_from_the_envelope_for_ascii_and_is_refused_otherwise() {
-        // The ranks Node's localeCompare gives (ICU root): `_` sorts before `-`, lowercase before uppercase.
         let f = Fmt::new(
             facts(
                 serde_json::json!({}),
@@ -889,7 +873,6 @@ mod tests {
         assert_eq!(f.compare("é", "e"), Err(Decline("collation")));
         let _ = f.compare("a-1", "unranked");
         assert!(!f.valid(), "a word without a rank is a missing fact");
-        // A server engine that ranks printable ASCII otherwise than the browser declines instead of drawing its order.
         let other = Fmt::new(
             facts(
                 serde_json::json!({}),

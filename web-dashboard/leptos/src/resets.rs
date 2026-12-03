@@ -1,17 +1,3 @@
-//! Resets and balances in Details: the account's rate-limit resets as one fact group (caps head, the answer as one
-//! sentence, a State / Refills / Expires table with Use reset on each row AAC can use), the confirm dialog, the result
-//! in place, and the "Reset claims" history. The server contract is docs/reset-claims.md.
-//!
-//! The owner picks the exact grant: each row is one grant, and Use reset names that grant's opaque key and nothing
-//! else. Opening the dialog calls only `prepare` (a fresh read; nothing is sent to the provider). Only "Use this
-//! reset" sends the claim, with the one-shot confirmation prepare returned, inside its 120-second life. The dialog
-//! names the account by the label prepare read fresh, never a cached card. After a claim the group reads the
-//! inventory again: what it shows comes from the server's verification read, never from what was hoped. An
-//! unconfirmed claim blocks every Use reset on the account until Check again settles it.
-//!
-//! Rows from the usage reading (no grant keys) show while the inventory loads, or when it can't be read, and can't
-//! be used. Z.ai packs from a dashboard key use the inventory. Other Z.ai accounts link to Z.ai.
-
 use crate::api::{FetchError, send};
 use crate::dash::nullable;
 use crate::ui::OverlayPortal;
@@ -23,9 +9,6 @@ use serde::{Deserialize, Serialize};
 mod reset_state;
 use reset_state::{AccountState, EARLIER_RESULTS, Evidence, NEEDS_READ, Unresolved};
 
-// ---- the wire (reset-claim-routes.ts) ----------------------------------------------------------------------------
-
-/// GET `/api/accounts/:id/reset-claims`.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Inventory {
@@ -62,7 +45,6 @@ pub struct Grant {
     pub claim_blocked_reason: Option<String>,
 }
 
-/// POST `.../prepare`.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Prepared {
@@ -73,7 +55,6 @@ pub struct Prepared {
     pub confirmation_key: String,
     pub expires_at_ms: Option<f64>,
     pub grant: Grant,
-    /// How much of each limit the grant targets is used in prepare's fresh read.
     #[serde(deserialize_with = "nullable")]
     pub usage: Vec<Refilled>,
 }
@@ -85,7 +66,6 @@ pub struct AccountLabel {
     pub label: String,
 }
 
-/// POST root and `.../check`.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ClaimResult {
@@ -96,7 +76,6 @@ pub struct ClaimResult {
     pub attempt_key: String,
     #[serde(deserialize_with = "nullable")]
     pub outcome: String,
-    /// The allowlisted cause a proven no-send named; empty when the ledger proved none.
     #[serde(deserialize_with = "nullable")]
     pub refusal_reason: String,
     #[serde(deserialize_with = "nullable")]
@@ -107,7 +86,6 @@ pub struct ClaimResult {
     pub windows: Vec<Refilled>,
     #[serde(deserialize_with = "nullable")]
     pub unobserved_windows: Vec<String>,
-    /// The target limits' usage in the read the claim was sent on (history, never current usage).
     #[serde(deserialize_with = "nullable")]
     pub sent_usage: Vec<Refilled>,
 }
@@ -120,7 +98,6 @@ pub struct Refilled {
     pub used_percent: Option<f64>,
 }
 
-/// A 409 (or 403) the route explains: an allowlisted native code, and whether the provider write was reached.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Refusal {
@@ -152,17 +129,11 @@ pub struct HistoryDetails {
     pub idempotency_hash: String,
 }
 
-/// A reset row the usage reading lists (`resetRows` from view-model.mjs): no key, so it can't be used. The wire type
-/// is `aac-api`'s, so the page parses exactly what the composer writes.
 pub use aac_api::details::ResetRow as ReadingRow;
-
-// ---- the view logic (pure: unit tested) ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Phase {
     Ready,
-    /// OpenAI is redeeming this Codex credit now: it keeps its count until the refill finishes, and it is
-    /// neither ready nor saved for later.
     Redeeming,
     NotYet,
     Used,
@@ -184,22 +155,15 @@ impl Phase {
     }
 }
 
-/// One table row: one grant (or, from the reading, one grant or card kind).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
-    /// Stable within one list: the grant key, else the reading's key.
     pub key: String,
-    /// The opaque key Use reset names; None for a row from the reading.
     pub grant_key: Option<String>,
     pub phase: Phase,
-    /// What it refills, in a few words ("Weekly limit"); for an unknown kind, the provider's own words.
     pub refills: String,
-    /// The second line under it: the full sentence, or why AAC can't use it.
     pub note: String,
     pub unknown: bool,
-    /// Uses this row still has (one grant may hold more than one).
     pub left: u64,
-    /// How many resets the row stands for (a used row counts what was used).
     pub count: u64,
     pub expires_at_ms: Option<f64>,
     pub claimable: bool,
@@ -211,7 +175,6 @@ pub struct Row {
 pub const UNKNOWN_NOTE: &str =
     "AAC doesn't know what this refills yet; it can't be used from here.";
 
-/// The few words for a known kind, as the Refills column says them.
 pub fn refill_words(kind: &str) -> Option<&'static str> {
     Some(match kind {
         "session" => "5-hour limit",
@@ -223,12 +186,9 @@ pub fn refill_words(kind: &str) -> Option<&'static str> {
     })
 }
 
-/// A Codex credit can be used at any usage; OpenAI decides what it refills.
 pub const OPENAI_CHOOSES: &str =
     "OpenAI chooses which limits refill. If nothing refills, nothing is spent.";
 
-/// What is used now on the limits a grant targets, from prepare's fresh read: "Weekly 60% used, 5-hour 2% used."
-/// Weekly comes first; a limit without a known length keeps its position name. None when nothing was read.
 pub fn used_now(usage: &[Refilled]) -> Option<String> {
     let name = |id: &str| match id {
         "seven_day" => Some((0, "Weekly")),
@@ -260,7 +220,6 @@ pub fn used_now(usage: &[Refilled]) -> Option<String> {
     (!words.is_empty()).then(|| format!("{}.", words.join(", ")))
 }
 
-/// The reset's own name, for the dialog and the history.
 pub fn kind_name(kind: &str) -> &'static str {
     match kind {
         "session" => "5-hour reset",
@@ -272,7 +231,6 @@ pub fn kind_name(kind: &str) -> &'static str {
     }
 }
 
-/// Why AAC can't use a reset that is still there, in one sentence.
 pub fn why_not(reason: &str, provider: &str) -> String {
     match reason {
         "unknown-grant-kind" => UNKNOWN_NOTE.into(),
@@ -312,7 +270,6 @@ pub fn why_not(reason: &str, provider: &str) -> String {
             "Use reset becomes available when Claude reports the usage AAC needs to verify this reset.".into()
         }
         "refill-windows-unconfirmed" => "AAC can't confirm which limit this refills right now.".into(),
-        // Resets go through the Claude Desktop profile on Windows, or its Claude Code login when Desktop is signed out.
         "signed-out" if provider == "claude" => {
             "Resets need a working Claude sign-in for this account on Windows: Claude Desktop is signed out there and no working Claude Code login for this account was found. To sign in, use Open on Windows above: it opens this account's Claude Desktop, which shows its sign-in window.".into()
         }
@@ -330,7 +287,6 @@ pub fn why_not(reason: &str, provider: &str) -> String {
 const CANT_USE_NOW: &str = "AAC can't use this reset from here right now.";
 pub const INVENTORY_UNREAD: &str = "AAC couldn't read this account's reset inventory.";
 
-/// The inventory as table rows, in the order that matters.
 pub fn rows_from_inventory(inv: &Inventory, provider: &str, now_ms: f64) -> Vec<Row> {
     let mut rows: Vec<Row> = inv
         .grants
@@ -398,7 +354,6 @@ pub fn rows_from_inventory(inv: &Inventory, provider: &str, now_ms: f64) -> Vec<
     rows
 }
 
-/// The reading's rows: never usable from here.
 fn reading_phase(r: &ReadingRow, at_ms: Option<f64>) -> Phase {
     match r.state.as_str() {
         "used" => Phase::Used,
@@ -446,8 +401,6 @@ pub fn rows_from_reading(rows: &[ReadingRow], now_ms: f64) -> Vec<Row> {
     out
 }
 
-/// Usable first, then a reset OpenAI is using right now, then not yet, unknown kinds, and used or expired rows at
-/// the bottom.
 pub fn sort_rows(rows: &mut [Row]) {
     let rank = |r: &Row| match r.phase {
         Phase::Ready if !r.unknown => 0,
@@ -471,11 +424,9 @@ pub fn sort_rows(rows: &mut [Row]) {
     });
 }
 
-/// What the counts add up to.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Counts {
     pub ready: u128,
-    /// Codex credits OpenAI is redeeming now; never part of `not_yet` or `ready`.
     pub redeeming: u128,
     pub not_yet: u128,
     pub unknown: u128,
@@ -505,7 +456,6 @@ fn plural(n: u128, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// A reset OpenAI is redeeming right now, in the owner's words: neither saved for later nor ready to use.
 fn redeeming_words(n: u128) -> String {
     if n == 1 {
         "OpenAI is using this reset now.".into()
@@ -514,7 +464,6 @@ fn redeeming_words(n: u128) -> String {
     }
 }
 
-/// The group's answer as one sentence: the bold lead, then the rest. `day` words a time as "Dec 10".
 pub fn summary(rows: &[Row], mode: &str, day: &dyn Fn(f64) -> String) -> (String, String) {
     if mode == "qwen" {
         return (
@@ -577,7 +526,6 @@ pub fn summary(rows: &[Row], mode: &str, day: &dyn Fn(f64) -> String) -> (String
     (lead, rest.join(" "))
 }
 
-/// The head's end: "2 ready, 1 used" (the ready count bold); empty without rows.
 pub fn head_end(rows: &[Row]) -> Option<(u128, String)> {
     if rows.is_empty() {
         return None;
@@ -603,7 +551,6 @@ pub fn head_end(rows: &[Row]) -> Option<(u128, String)> {
     ))
 }
 
-/// "in 29 days", "in 5 h", "in 40 min"; empty for a time that has passed.
 pub fn until_words(ms: f64) -> String {
     if !ms.is_finite() || ms <= 0.0 {
         return String::new();
@@ -620,19 +567,15 @@ pub fn until_words(ms: f64) -> String {
     }
 }
 
-/// How a result reads in place, and what it allows next.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Said {
     pub text: String,
-    /// Shown as a problem (crit) rather than plain.
     pub bad: bool,
-    /// Check again is offered (a pending claim).
     pub check: bool,
 }
 
 pub fn result_said(r: &ClaimResult, provider: &str) -> Said {
     let mut said = result_words(r, provider);
-    // Codex usage can move while the dialog is open; a sent claim says the numbers it was sent at.
     if provider == "codex"
         && matches!(
             r.outcome.as_str(),
@@ -678,7 +621,6 @@ fn result_words(r: &ClaimResult, provider: &str) -> Said {
         }
         "claimed" => plain("Reset applied and confirmed."),
         "not-applied" => plain("The reset was not applied. The same pack is still available."),
-        // A Codex claim is confirmed by the exact credit being spent, not by any limit falling.
         "claimed-unconfirmed" if r.provider_success && provider == "codex" => Said {
             text: "Reset was applied, but AAC hasn't seen the credit spent yet. Check again.".into(),
             bad: true,
@@ -696,7 +638,6 @@ fn result_words(r: &ClaimResult, provider: &str) -> Said {
             check: true,
         },
         "nothing-to-reset" => plain("Nothing to reset right now. Nothing was spent."),
-        // A proven no-send names its allowlisted cause; the generic sentence stays the fallback.
         "not-sent" if !r.refusal_reason.is_empty() => bad(&format!(
             "{} Nothing was spent.",
             why_not(&r.refusal_reason, provider)
@@ -713,7 +654,6 @@ fn result_words(r: &ClaimResult, provider: &str) -> Said {
     }
 }
 
-/// A refused prepare or claim.
 pub fn refusal_said(r: &Refusal, provider: &str) -> Said {
     let bad = |text: String| Said {
         text,
@@ -751,7 +691,6 @@ pub fn refusal_said(r: &Refusal, provider: &str) -> Said {
     }
 }
 
-/// One claim in the history: when it started, which kind, how it ended (newest first).
 #[derive(Clone, Debug, PartialEq)]
 pub struct HistoryRow {
     pub at_ms: f64,
@@ -776,7 +715,6 @@ pub fn history_word(outcome: &str) -> &'static str {
     }
 }
 
-/// Each claim attempt once, with its latest verification. Prepares that were never used are left out.
 pub fn history_rows(events: &[HistoryEvent]) -> Vec<HistoryRow> {
     let mut rows: Vec<(String, HistoryRow)> = vec![];
     for e in events {
@@ -814,8 +752,6 @@ fn history_summary(row: &HistoryRow, format_time: impl Fn(f64) -> String) -> Str
     )
 }
 
-/// The client's own deadline for a confirmation: the server's 120 s counted from when prepare was sent (the server
-/// starts later, so this is never later than its own), less the time a fresh read before the claim may take.
 pub const CONFIRM_LIFE_MS: f64 = 120_000.0;
 pub const CONFIRM_MARGIN_MS: f64 = 10_000.0;
 
@@ -825,7 +761,6 @@ pub fn confirm_deadline(
     server_now_guess_ms: f64,
 ) -> f64 {
     let local = sent_at_ms + CONFIRM_LIFE_MS - CONFIRM_MARGIN_MS;
-    // A server whose clock agrees with ours may say it ends sooner; never later.
     match server_expires_at_ms {
         Some(at) if (at - server_now_guess_ms).abs() <= CONFIRM_LIFE_MS => {
             local.min(at - CONFIRM_MARGIN_MS)
@@ -834,41 +769,26 @@ pub fn confirm_deadline(
     }
 }
 
-/// When "Open it again" may be pressed: not before the server has freed this dialog's own
-/// confirmation token. The server frees it at `expiresAtMs`; the confirm deadline ends
-/// `CONFIRM_MARGIN_MS` earlier to leave room for the claim's fresh read, so offering reopen at
-/// that deadline met a server still holding the token. Reopen waits for the later of that expiry
-/// and the confirm deadline plus the margin, and—like `confirm_deadline`—ignores a server expiry
-/// whose clock skew exceeds one confirmation life, falling back to the client-side bound.
 pub fn reopen_deadline(
     server_expires_at_ms: Option<f64>,
     confirm_deadline_ms: f64,
     server_now_guess_ms: f64,
 ) -> f64 {
     let local = confirm_deadline_ms + CONFIRM_MARGIN_MS;
-    // The same clock-skew guard as confirm_deadline: trust a server expiry only when it agrees
-    // with our clock within one confirmation life. Never offer reopen before the confirm deadline
-    // plus the margin, so a skewed or absent expiry cannot re-expose the early-click refusal.
     match server_expires_at_ms {
         Some(at) if (at - server_now_guess_ms).abs() <= CONFIRM_LIFE_MS => local.max(at),
         _ => local,
     }
 }
 
-/// "1:05" left on the confirmation.
 pub fn countdown(ms_left: f64) -> String {
     let s = (ms_left.max(0.0) / 1000.0).ceil() as i64;
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-// ---- the lock on spending while a claim is unresolved ------------------------------------------------------------
-
-/// Whether a row's Use reset can be pressed.
 pub fn use_enabled(claimable: bool, lock: &Unresolved, dialog: &Dialog) -> bool {
     claimable && !lock.blocks() && *dialog == Dialog::Closed
 }
-
-// ---- the server calls -------------------------------------------------------------------------------------------
 
 fn base(account: &str) -> String {
     format!(
@@ -896,12 +816,10 @@ struct CheckBody<'a> {
     attempt_key: &'a str,
 }
 
-/// What a call came back with.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Answer<T> {
     Ok(T),
     Refused(Refusal),
-    /// No answer (dropped connection or timeout): for a claim, it may have been sent.
     Lost,
     Failed(String),
 }
@@ -943,8 +861,6 @@ pub async fn check(account: &str, attempt_key: &str) -> Answer<ClaimResult> {
     answer(send("POST", &format!("{}/check", base(account)), Some(body)).await)
 }
 
-// ---- dates (the device's own time zone) ---------------------------------------------------------------------------
-
 fn date_with(ms: f64, time: bool) -> String {
     let date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ms));
     if date.get_time().is_nan() {
@@ -963,17 +879,13 @@ fn date_with(ms: f64, time: bool) -> String {
     date.to_locale_string("en-US", &options).into()
 }
 
-/// "Dec 10, 5:00 PM".
 pub fn when(ms: f64) -> String {
     date_with(ms, true)
 }
 
-/// "Dec 10".
 pub fn day(ms: f64) -> String {
     date_with(ms, false)
 }
-
-// ---- the state one open Details keeps ----------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Load {
@@ -1546,8 +1458,6 @@ mod inventory_read_note_tests {
         assert!(text.contains("Claude is limiting reset requests"));
         assert!(!text.contains("Mac-only"));
         assert!(!text.contains("No resets"));
-        // Resets go through the Claude Desktop profile and fall back to the account's Claude Code login on
-        // Windows, so "signed-out" means neither works and the note names both.
         let signed_out = why_not("signed-out", "claude");
         assert!(
             signed_out
@@ -1576,7 +1486,6 @@ mod inventory_read_note_tests {
     }
 }
 
-/// The dialog: asking prepare, then the confirmation (or its end), then sending.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Dialog {
     Closed,
@@ -1596,11 +1505,6 @@ pub enum Dialog {
     },
 }
 
-/// One "Open it again" click starts exactly one read (cl-token-fence L4). The click closes the
-/// expired dialog and calls `open`; a second click in the same JS task (`b.click(); b.click()`,
-/// which a person cannot make because the button is gone on the next render) would otherwise run
-/// a second `open`. While the first is `Opening` the second is ignored; no state is cleared here,
-/// so the read already in flight keeps its guard.
 pub fn reopen_expired(dialog: RwSignal<Dialog>, open: impl FnOnce()) {
     if matches!(dialog.get_untracked(), Dialog::Opening { .. }) {
         return;
@@ -1615,19 +1519,11 @@ pub struct ResetCtx {
     pub provider: RwSignal<String>,
     pub load: RwSignal<Load>,
     pub dialog: RwSignal<Dialog>,
-    /// The shown account's current text: `AccountState::current`, a pure function of its admitted snapshot, its local
-    /// action and its unanswered sends (plus a view notice).
     pub said: RwSignal<Option<Said>>,
-    /// The shown account's lock, projected from server evidence and unanswered sends.
     pub unresolved: RwSignal<Unresolved>,
     pub token_until: RwSignal<Option<f64>>,
-    /// The live Check again tickets, one per identity: `(identity, check id)`. Busy means the
-    /// shown account's own ticket is live, never another account's, and a check on one account
-    /// never drops another account's ticket.
     pub checking: RwSignal<Vec<(String, u64)>>,
-    /// The last good inventory per account, with when its read started (a reopen within a minute reuses it).
     cache: StoredValue<Vec<(String, f64, Inventory)>>,
-    /// Canonical account state survives navigation and saved-profile reassignment.
     states: StoredValue<Vec<(String, AccountState)>>,
     aliases: StoredValue<Vec<(String, String, u64)>>,
     read_epoch: StoredValue<u64>,
@@ -1667,16 +1563,9 @@ impl ResetCtx {
             .try_with_untracked(|d| *d != Dialog::Closed)
             .unwrap_or(false)
     }
-    /// Whether `open` may start a fresh inventory read. A retained confirmation
-    /// key still blocks spending (`Unresolved::blocks`); only an already-open
-    /// dialog skips the read. The fresh lock after that read is the authority.
     pub fn may_read_for_open(&self) -> bool {
         !self.dialog_open()
     }
-    /// Sign-out or frame disposal cleans up the owner and disposes these signals,
-    /// but a `spawn_local` completion outlives it. A late answer is dropped:
-    /// nothing may read or write a disposed value.
-    /// Reads `account` rather than `states` so liveness stays true while `states` is write-locked.
     fn owner_alive(&self) -> bool {
         self.account.try_with_untracked(|_| ()).is_some()
     }
@@ -1704,7 +1593,6 @@ impl ResetCtx {
             .flatten()
             .unwrap_or_else(|| account.into())
     }
-    /// Binding order is global, while attempt state stays with its immutable canonical account.
     fn bind_alias(&self, account: &str, canonical: &str, revision: u64) -> bool {
         let old = self
             .aliases
@@ -1760,7 +1648,6 @@ impl ResetCtx {
         change: impl FnOnce(&mut AccountState) -> R,
     ) -> R {
         if !self.owner_alive() {
-            // Disposed owner: skip `change` completely so nothing runs, stores or projects.
             return R::default();
         }
         let key = self.lock_key(account);
@@ -1773,7 +1660,6 @@ impl ResetCtx {
         self.project();
         out
     }
-    /// Both projections come from the same state; a callback cannot save a separate current result.
     fn project(&self) {
         let Some(account) = self.account.try_get_untracked() else {
             return;
@@ -1813,10 +1699,6 @@ impl ResetCtx {
             entries.sort_by_key(|e| e.sequence.parse::<u64>().unwrap_or(0));
         });
     }
-    /// Whether this account can show claim evidence. A claim can only be sent to Claude and Codex; the Z.ai packs
-    /// inventory carries claim evidence only when it read some. A balances-only account (Qwen's plan, Cursor credits,
-    /// an app session) has nothing to recover, so it gets no "needs a current read" sentence and no Check again that
-    /// could never clear it (AAC-FOLLOWUPS resets-Sol-7-L10).
     fn shows_claim_evidence(&self) -> bool {
         match self.provider.get().as_str() {
             "claude" | "codex" => true,
@@ -1894,7 +1776,6 @@ impl ResetCtx {
             self.load.set(Load::Ready(inv));
         }
     }
-    /// Hints invalidate cached views and confirmation permission before starting recovery.
     fn invalidate(&self) {
         self.read_epoch.update_value(|epoch| *epoch += 1);
         self.cache.set_value(vec![]);
@@ -1907,8 +1788,6 @@ impl ResetCtx {
         self.update_state(&account, |s| s.invalidate());
     }
     async fn read_current(&self, account: &str) -> bool {
-        // A hint or a later response can overtake this read. Retry reads until the
-        // current generation has proof; no claim/prepare is retried here.
         loop {
             let epoch = self.read_epoch.get_value();
             let started = js_sys::Date::now();
@@ -1978,8 +1857,6 @@ impl ResetCtx {
     fn action_not_sent(&self, identity: &str, action: u64, text: String) {
         self.update_state(identity, |s| s.action_not_sent(action, text));
     }
-    /// A claim or check answer for the canonical account it names. `send` is the claim's own action id: its receipt
-    /// records provenance even when a newer snapshot is already admitted (see `reset_state`).
     fn receive(&self, identity: &str, result: &ClaimResult, send: Option<u64>) -> bool {
         if !self.owner_alive() {
             return false;
@@ -1993,7 +1870,6 @@ impl ResetCtx {
         }
         self.update_state(identity, |s| s.receipt(result, None, send))
     }
-    /// This is the sole claim completion path, including refusals without a server attempt.
     fn claim_answer(
         &self,
         identity: &str,
@@ -2222,7 +2098,6 @@ impl ResetCtx {
         });
         self.cache
             .update_value(|c| c.retain(|(a, _, _)| *a != account));
-        // This obligation exists before transport starts, including across aliases and navigation.
         let id = self.begin_send(&identity, js_sys::Date::now());
         crate::hints::publish();
         spawn_local(async move {
@@ -2239,8 +2114,6 @@ impl ResetCtx {
             me.refresh();
         });
     }
-    /// Start a check for `identity`: store its monotonic ticket before the read spawns, replacing
-    /// only this identity's entry so another account's live ticket is left alone.
     fn begin_check(&self, identity: &str) -> u64 {
         let id = self.check_id.get_value() + 1;
         self.check_id.set_value(id);
@@ -2250,22 +2123,17 @@ impl ResetCtx {
         });
         id
     }
-    /// Retire this check's ticket on every completion path, before any navigation early-return.
-    /// Only this identity's still-current ticket goes: a stale answer must not clear a newer check,
-    /// and a disposed owner is never touched.
     fn retire_check(&self, identity: &str, id: u64) {
         let _ = self.checking.try_update(|tickets| {
             tickets.retain(|(who, n)| !(who == identity && *n == id));
         });
     }
-    /// The live ticket when it names the shown account's identity; `None` for every other account.
     pub fn check_ticket(&self) -> Option<(String, u64)> {
         let identity = self.lock_key(&self.account.get_untracked());
         self.checking
             .try_get_untracked()
             .and_then(|tickets| tickets.into_iter().find(|(who, _)| *who == identity))
     }
-    /// Reactive busy read for the button and the pending line: this account's own ticket is live.
     pub fn check_busy(&self) -> bool {
         let identity = self.lock_key(&self.account.get());
         self.checking.get().iter().any(|(who, _)| *who == identity)
@@ -2292,8 +2160,6 @@ impl ResetCtx {
                 }
                 _ => {}
             }
-            // Every completion path retires this request's own ticket, even when navigation
-            // moved the page on: the busy state belongs to the request, not the page.
             me.retire_check(&identity, id);
             if me.account.try_get_untracked().as_deref() != Some(account.as_str())
                 || me.lock_key(&account) != identity
@@ -2328,9 +2194,6 @@ pub fn claim_line(said: Option<Said>, lock: &Unresolved) -> Option<Said> {
     })
 }
 
-// ---- the views ----------------------------------------------------------------------------------------------------
-
-/// The "Resets and balances" fact group.
 #[component]
 pub fn ResetsGroup(
     rc: ResetCtx,
@@ -2394,7 +2257,6 @@ pub fn ResetsGroup(
             })
         })
     };
-    // Why there are no buttons, when the rows came from the reading.
     let why = move || {
         let mode = mode_s.get_value();
         let provider = rc.provider.get();
@@ -2441,7 +2303,6 @@ pub fn ResetsGroup(
     };
     let ready_total = Memo::new(move |_| rows.with(|(r, _)| counts(r).ready));
     let n_bal = balances.len();
-    // An account with balances but no resets of any kind (Cursor credits, say) gets a plain balances group.
     let resets = !mode.is_empty() || !no_reading_rows;
     let title = if resets {
         "Resets and balances"
@@ -2535,10 +2396,6 @@ fn ResetRow(
     }
 }
 
-/// The confirmation, over the panel: the account as prepare read it, the exact grant, what it refills, its expiry,
-/// the cost. Cancel and Escape close it; nothing is sent until Use this reset. It is a modal overlay of its own above
-/// Details: the shared overlay owner portals it, traps Tab, takes the first focus, locks the page scroll, routes
-/// Escape to the top overlay and returns focus when it closes or its page retires.
 #[component]
 pub fn ResetDialog(rc: ResetCtx) -> impl IntoView {
     let open = Memo::new(move |_| {
@@ -2607,7 +2464,6 @@ fn ResetConfirm(rc: ResetCtx) -> impl IntoView {
             "You have {}; this spends one and can't be undone.",
             plural(have, "reset", "resets")
         );
-        // A Codex credit can be used at any usage: say what is used now and that OpenAI picks what refills.
         let banked = g.kind == "banked";
         let zai = rc.provider.get() == "zai";
         let used = (banked || zai).then(|| used_now(&prepared.usage)).flatten();
@@ -2669,7 +2525,6 @@ fn ResetConfirm(rc: ResetCtx) -> impl IntoView {
     }
 }
 
-/// The "Reset claims" fact group: every claim on this account, newest first, kept forever.
 #[component]
 pub fn ResetHistory(rc: ResetCtx) -> impl IntoView {
     let all = RwSignal::new(false);
@@ -2791,7 +2646,6 @@ mod tests {
         let rows = rows_from_inventory(&i, "claude", NOW);
         let claimable: Vec<bool> = rows.iter().map(|r| r.claimable).collect();
         assert_eq!(claimable, vec![true, false, false, false]);
-        // the blocked ready grant says why, in words, not the code
         assert_eq!(rows[1].phase, Phase::Ready);
         assert!(
             rows[1]
@@ -2800,15 +2654,12 @@ mod tests {
             "{}",
             rows[1].note
         );
-        // a provider-unusable grant is "Not yet", the used one sinks to the bottom
         assert_eq!(rows[2].phase, Phase::NotYet);
         assert_eq!(rows[3].phase, Phase::Used);
         assert!(rows[3].phase.spent());
-        // a grant the server says is claimable is still refused here once it has expired
         let late = inventory(vec![grant("weekly", 1, Some(-0.5), true, None)]);
         let r = rows_from_inventory(&late, "claude", NOW);
         assert_eq!((r[0].phase, r[0].claimable), (Phase::Expired, false));
-        // and a row with no key can never be used
         let mut nokey = inventory(vec![grant("weekly", 1, Some(3.0), true, None)]);
         nokey.grants[0].grant_key.clear();
         assert!(!rows_from_inventory(&nokey, "claude", NOW)[0].claimable);
@@ -2837,7 +2688,6 @@ mod tests {
                 "AAC doesn't know what this refills yet; it can't be used from here."
             );
         }
-        // never added to a known kind's count
         let c = counts(&rows);
         assert_eq!((c.ready, c.unknown), (1, 3));
         let (lead, rest) = summary(&rows, "claim", &fake_day);
@@ -2918,7 +2768,6 @@ mod tests {
             )
         );
         assert_eq!(head_end(&two), Some((2, " ready, 1 used".into())));
-        // soonest first, used last
         assert_eq!(two[0].expires_at_ms, Some(NOW + 29.0 * DAY));
         assert!(two[2].phase.spent());
 
@@ -2980,8 +2829,6 @@ mod tests {
 
     #[test]
     fn a_redeeming_credit_has_its_own_state_and_is_never_saved_or_ready() {
-        // Only APIs that exist on the base too, so this case is red there by its words and states, not by a compile
-        // error: base says "1 ... saved, not usable yet" (or counts it ready) for a credit OpenAI is redeeming.
         let both = rows_from_inventory(
             &inventory(vec![
                 grant("banked", 1, Some(2.0), true, None),
@@ -3008,7 +2855,6 @@ mod tests {
             )
         );
         assert_eq!(head_end(&both), Some((1, " ready, 1 in progress".into())));
-        // Alone, the group answers with what OpenAI is doing, never a saved total.
         let alone = rows_from_inventory(
             &inventory(vec![grant(
                 "banked",
@@ -3025,7 +2871,6 @@ mod tests {
             ("OpenAI is using this reset now.".into(), String::new())
         );
         assert_eq!(head_end(&alone), Some((0, " ready, 1 in progress".into())));
-        // A Claude grant that is merely not usable yet keeps the generic saved wording.
         let claude = rows_from_inventory(
             &inventory(vec![grant(
                 "session",
@@ -3092,8 +2937,6 @@ mod tests {
 
     #[test]
     fn a_not_sent_receipt_names_its_proven_reason() {
-        // claude-reset rows: a not-sent receipt with an allowlisted refusalReason says the
-        // per-reason sentence instead of the generic one; without a reason it stays generic.
         let refused: ClaimResult = serde_json::from_str(
             r#"{"attemptKey":"a","outcome":"not-sent","refusalReason":"identity-unconfirmed"}"#,
         )
@@ -3122,14 +2965,12 @@ mod tests {
 
     #[test]
     fn a_codex_credit_is_usable_at_any_usage_and_never_promises_a_refill() {
-        // The server, not the page, decides claimability; a part-used Codex account's credit is a Use reset row.
         let mut g = grant("banked", 1, Some(18.0), true, None);
         g["refillsText"] = "Refills the eligible Codex usage windows.".into();
         let rows = rows_from_inventory(&inventory(vec![g]), "codex", NOW);
         assert!(rows[0].claimable);
         assert_eq!(rows[0].refills, "Codex limits OpenAI chooses");
         assert!(!rows[0].refills.contains("used up"));
-        // The dead "nothing to refill" sentence is gone; a Codex account whose limits can't be read says that.
         let none = why_not("refill-windows-unconfirmed", "codex");
         assert!(
             !none.contains("used up") && !none.contains("nothing to refill"),
@@ -3183,7 +3024,6 @@ mod tests {
             used_now(&prepared.usage).as_deref(),
             Some("Weekly 60% used, 5-hour 2% used.")
         );
-        // At 0% the line still reads plainly; positions without a known length keep their names.
         let zero = [
             Refilled {
                 id: "primary".into(),
@@ -3198,7 +3038,6 @@ mod tests {
             used_now(&zero).as_deref(),
             Some("Primary limit 0% used, secondary limit 50% used.")
         );
-        // Nothing read, an unknown id or a missing value says nothing rather than inventing a number.
         assert_eq!(used_now(&[]), None);
         assert_eq!(
             used_now(&[
@@ -3213,7 +3052,6 @@ mod tests {
             ]),
             None
         );
-        // A Codex spend AAC can't confirm yet names the credit, not the limits, and still offers Check again.
         let lagging = ClaimResult {
             outcome: "claimed-unconfirmed".into(),
             provider_success: true,
@@ -3225,7 +3063,6 @@ mod tests {
             "Reset was applied, but AAC hasn't seen the credit spent yet. Check again."
         );
         assert!(said.check && said.bad);
-        // An older server without the field still parses.
         let old: Prepared =
             serde_json::from_str(r#"{"grant":{"kind":"banked"},"usage":null}"#).unwrap();
         assert!(old.usage.is_empty());
@@ -3237,7 +3074,6 @@ mod tests {
 
     #[test]
     fn a_sent_codex_claim_says_the_usage_it_was_sent_at() {
-        // Usage moved while the dialog was open: the result names the numbers the claim was sent at.
         let sent = r#"[{"id":"five_hour","usedPercent":3},{"id":"seven_day","usedPercent":52}]"#;
         let result = |outcome: &str| -> ClaimResult {
             serde_json::from_str(&format!(
@@ -3260,7 +3096,6 @@ mod tests {
                 .ends_with("Check again. When sent: Weekly 52% used, 5-hour 3% used.")
         );
         assert!(unconfirmed.check && unconfirmed.bad);
-        // Outcomes that didn't act on usage, Claude, and results without the field keep their words.
         assert_eq!(
             result_said(&result("no-credit"), "codex").text,
             "That reset is no longer there. Nothing was spent."
@@ -3313,7 +3148,6 @@ mod tests {
     fn the_confirmation_ends_no_later_than_the_server_says() {
         let sent = NOW;
         assert_eq!(confirm_deadline(sent, None, NOW), NOW + 110_000.0);
-        // the server's own end, when its clock agrees, can only shorten it
         assert_eq!(
             confirm_deadline(sent, Some(NOW + 60_000.0), NOW),
             NOW + 50_000.0
@@ -3336,24 +3170,17 @@ mod tests {
         let expiry = NOW + 120_000.0;
         let deadline = confirm_deadline(sent, Some(expiry), NOW);
         let reopen = reopen_deadline(Some(expiry), deadline, NOW);
-        // At the client deadline the button is disabled: the server still holds the token.
         assert!(
             deadline < reopen,
             "reopen offered at {deadline}, the server frees the token at {expiry}"
         );
-        // It enables exactly at the token's expiry, never before.
         assert_eq!(reopen, expiry);
-        // No server expiry: the client's full life past the confirm deadline.
         assert_eq!(
             reopen_deadline(None, deadline, NOW),
             deadline + CONFIRM_MARGIN_MS
         );
     }
 
-    /// A balances-only account gets no claim recovery: the "needs a current account read" sentence and its Check
-    /// again belong to the providers a claim can be sent to (Claude, Codex) and to Z.ai packs that read evidence.
-    /// Qwen's plan, Cursor credits and an app session have no claim to recover, and the line they used to show could
-    /// never be cleared by the Check again beside it.
     #[test]
     fn a_balances_only_account_shows_no_claim_recovery_and_a_claim_provider_does() {
         Owner::new().with(|| {
@@ -3437,18 +3264,14 @@ mod tests {
 
     #[test]
     fn reopen_deadline_ignores_a_skewed_server_expiry() {
-        // Server clock far ahead: confirm_deadline falls back to the client life, and reopen must
-        // too, instead of staying disabled for the skewed 500 s.
         let skewed = NOW + 500_000.0;
         let deadline = confirm_deadline(NOW, Some(skewed), NOW);
         let reopen = reopen_deadline(Some(skewed), deadline, NOW);
         assert_eq!(reopen, deadline + CONFIRM_MARGIN_MS);
         assert!(reopen <= NOW + 120_000.0);
-        // A server expiry earlier than the confirm deadline must never enable reopen before it.
         let early = NOW + 50_000.0;
         let deadline2 = confirm_deadline(NOW, Some(early), NOW);
         assert!(reopen_deadline(Some(early), deadline2, NOW) >= deadline2 + CONFIRM_MARGIN_MS);
-        // Clocks agree: reopen waits for the server's own expiry.
         let expiry = NOW + 120_000.0;
         let deadline3 = confirm_deadline(NOW, Some(expiry), NOW);
         assert_eq!(reopen_deadline(Some(expiry), deadline3, NOW), expiry);

@@ -1,10 +1,3 @@
-//! AAC's own Cursor API key, a `credential` in AAC's existing key store (DESIGN 17.3;
-//! CONTRACT-registry-lifecycle 3.2, the format `account-key-store.ts` and `key_store.py` use):
-//! `<ccs>/account-usage/keys/cursor-<keyId>.json`, 0600 in a 0700 folder, holding
-//! `{version: 1, provider, keyId, secret, fingerprint, last4, createdAt}`; on Windows
-//! `cursor-<keyId>.dpapi`, CryptProtectData (CurrentUser, entropy `AAC/account-key/v1`) over the
-//! UTF-8 bytes of the same record. One Cursor key at a time. Nothing here prints the secret.
-
 use crate::util;
 use serde_json::{Value, json};
 use std::fs;
@@ -17,13 +10,10 @@ const MAX_FILE_BYTES: u64 = 4096;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum KeyError {
-    /// Not 8 to 512 printable ASCII characters without spaces.
     Invalid,
-    /// The folder or file could not be written or read safely (a link, wrong owner, loose mode).
     Unsafe,
 }
 
-/// A stored key. `secret` stays in memory; `Debug` never shows it.
 pub struct Stored {
     pub key_id: String,
     pub secret: String,
@@ -45,7 +35,6 @@ pub fn directory(ccs: &Path) -> PathBuf {
     ccs.join("account-usage").join("keys")
 }
 
-/// The store's rule for a key (`API_KEY_PATTERN`): 8 to 512 printable ASCII, no whitespace.
 pub fn valid_secret(secret: &str) -> bool {
     (8..=512).contains(&secret.len()) && secret.bytes().all(|b| (0x21..=0x7e).contains(&b))
 }
@@ -77,7 +66,6 @@ fn valid_key_id(id: &str) -> bool {
 
 const EXTENSION: &str = if cfg!(windows) { "dpapi" } else { "json" };
 
-/// The folder exists at 0700, is no link, and belongs to this user.
 fn ensure_directory(dir: &Path) -> Result<(), KeyError> {
     #[cfg(unix)]
     {
@@ -104,7 +92,6 @@ fn ensure_directory(dir: &Path) -> Result<(), KeyError> {
     Ok(())
 }
 
-/// The Cursor key files in the folder: (keyId, path, modified).
 fn key_files(dir: &Path) -> Vec<(String, PathBuf, std::time::SystemTime)> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
@@ -133,7 +120,6 @@ fn key_files(dir: &Path) -> Vec<(String, PathBuf, std::time::SystemTime)> {
     found
 }
 
-/// Store a key, replacing any earlier Cursor key. Written to a new 0600 file, synced, renamed.
 pub fn put(ccs: &Path, secret: &str) -> Result<Stored, KeyError> {
     if !valid_secret(secret) {
         return Err(KeyError::Invalid);
@@ -182,7 +168,6 @@ pub fn put(ccs: &Path, secret: &str) -> Result<Stored, KeyError> {
         let _ = fs::remove_file(&temporary);
         return Err(KeyError::Unsafe);
     }
-    // One Cursor key at a time: the earlier ones go once the new one is in place.
     for (id, path, _) in key_files(&dir) {
         if id != key_id {
             let _ = fs::remove_file(path);
@@ -191,8 +176,6 @@ pub fn put(ccs: &Path, secret: &str) -> Result<Stored, KeyError> {
     Ok(stored)
 }
 
-/// The stored key, or None when there is none. A file that is a link, too large, readable by
-/// others, or not a valid record is never used (and makes the store unsafe, not empty).
 pub fn load(ccs: &Path) -> Result<Option<Stored>, KeyError> {
     let dir = directory(ccs);
     let Ok(meta) = fs::symlink_metadata(&dir) else {
@@ -251,7 +234,6 @@ pub fn load(ccs: &Path) -> Result<Option<Stored>, KeyError> {
     }))
 }
 
-/// Remove every Cursor key; how many files went.
 pub fn delete(ccs: &Path) -> usize {
     key_files(&directory(ccs))
         .into_iter()
@@ -285,7 +267,6 @@ fn unprotect(stored: &[u8]) -> Result<Vec<u8>, KeyError> {
     dpapi(stored, false)
 }
 
-/// CryptProtectData / CryptUnprotectData, CurrentUser scope, the store's entropy, never a prompt.
 #[cfg(windows)]
 fn dpapi(input: &[u8], encrypt: bool) -> Result<Vec<u8>, KeyError> {
     use windows_sys::Win32::Foundation::LocalFree;
@@ -304,8 +285,6 @@ fn dpapi(input: &[u8], encrypt: bool) -> Result<Vec<u8>, KeyError> {
         cbData: 0,
         pbData: std::ptr::null_mut(),
     };
-    // SAFETY: every pointer refers to a live buffer of the stated length for the call's duration;
-    // the output buffer is copied, then freed with LocalFree as the API requires.
     let ok = unsafe {
         if encrypt {
             CryptProtectData(
@@ -332,7 +311,6 @@ fn dpapi(input: &[u8], encrypt: bool) -> Result<Vec<u8>, KeyError> {
     if ok == 0 || out.pbData.is_null() {
         return Err(KeyError::Unsafe);
     }
-    // SAFETY: the API returned `cbData` valid bytes at `pbData`.
     let bytes = unsafe { std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec() };
     unsafe {
         LocalFree(out.pbData as _);

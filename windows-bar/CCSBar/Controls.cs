@@ -12,7 +12,6 @@ using System.Windows.Shapes;
 
 namespace CCSBar;
 
-/// <summary>Small builders shared by the panel, Settings and the fixture renderer.</summary>
 public static class Ui
 {
     public static TextBlock Text(string text, double size, string ink = "Ink", FontWeight? weight = null, bool wrap = false, bool trim = false) => new()
@@ -47,8 +46,6 @@ public static class Ui
         catch { return null; }
     }
 
-    /// <summary>Official provider mark, bare, at one optical size; light-surface artwork in Light. Unknown providers
-    /// get a neutral globe instead of a borrowed mark. Marks are never recoloured.</summary>
     public static FrameworkElement Mark(string provider, double box)
     {
         var host = new Grid { Width = box, Height = box, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
@@ -62,8 +59,6 @@ public static class Ui
         Image Make(string file) { var image = new Image { Source = MarkImage(file), Width = size, Height = size, Stretch = Stretch.Uniform }; RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality); return image; }
         if (lightVariants.Contains(provider))
         {
-            // Bound to ThemeFlags (a weak property-changed event), not a Theme.Changed handler: rows are rebuilt on every
-            // sample, also while the panel is hidden and never loads them, and a static handler kept each old row alive.
             var light = Make(provider + "-light"); var dark = Make(provider);
             light.SetBinding(UIElement.VisibilityProperty, new System.Windows.Data.Binding(nameof(ThemeFlags.LightOnly)) { Source = ThemeFlags.Instance, Mode = System.Windows.Data.BindingMode.OneWay });
             dark.SetBinding(UIElement.VisibilityProperty, new System.Windows.Data.Binding(nameof(ThemeFlags.DarkOnly)) { Source = ThemeFlags.Instance, Mode = System.Windows.Data.BindingMode.OneWay });
@@ -107,9 +102,6 @@ public static class Ui
         return button;
     }
 
-    /// <summary>The section column grid: mark | identity | meters | action slot | tail. The first meter starts on the
-    /// same x in every section (14 px after the identity, as in the concept), the tracks stay uniform across the section. With four meters
-    /// (Antigravity) the gap before the last column widens to fit the Claude and GPT caption above it.</summary>
     public static Grid SectionGrid(int meters, double acts, double identity = 162, double mark = 22)
     {
         meters = Math.Max(1, meters);
@@ -133,16 +125,9 @@ public static class Ui
 
 public enum MeterKind { Compact, Labeled, Detail }
 
-/// <summary>What a meter shows. Value is % used; null is "unavailable", never zero. NaFallbacks are shorter forms of
-/// NaText that a narrow compact cell may use instead, longest first (a reset whose new reading is pending).</summary>
 public sealed record MeterSpec(double? Value, string Tooltip, string? Label = null, string? Reset = null, bool ResetSoon = false, string? Amount = null,
     string NaText = "Unavailable", string? Caption = null, string[]? ResetFallbacks = null, string[]? NaFallbacks = null);
 
-/// <summary>
-/// The dashboard meter scaled to the tray: tabular SemiCondensed value with "%" in the same run, reset with a clock,
-/// a 6 px track with quarter ticks, three severity gradients that cross-fade and an overage end
-/// cap in an 8 px gutter. The value and the fill animate together with an ease-out (never past the reading).
-/// </summary>
 public sealed class Meter : Grid
 {
     public static readonly DependencyProperty ShownProperty = DependencyProperty.Register(nameof(Shown), typeof(double), typeof(Meter), new PropertyMetadata(0d, (d, _) => ((Meter)d).Paint()));
@@ -158,7 +143,6 @@ public sealed class Meter : Grid
     private readonly DockPanel reset = new() { LastChildFill = true, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock resetText = Ui.Text("", 11.5, "Ink3");
     private readonly FrameworkElement clockGlyph;
-    /// <summary>The reset text on screen, and whether it is clipped (render checks).</summary>
     internal string ResetShown => resetText.Text;
     internal bool ResetClipped => resetText.IsVisible && new FormattedText(resetText.Text, System.Globalization.CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
         new Typeface(resetText.FontFamily, resetText.FontStyle, resetText.FontWeight, resetText.FontStretch), resetText.FontSize, Brushes.Black, VisualTreeHelper.GetDpi(this).PixelsPerDip).WidthIncludingTrailingWhitespace > resetText.ActualWidth + 0.5;
@@ -169,7 +153,6 @@ public sealed class Meter : Grid
     private readonly Border trackPlate = new() { CornerRadius = new CornerRadius(3) };
     private readonly Rectangle naOutline = new() { RadiusX = 3, RadiusY = 3, StrokeThickness = 1, StrokeDashArray = new DoubleCollection { 3, 2 }, Visibility = Visibility.Collapsed };
     private readonly Grid ticks = new();
-    // The fill lives on a Canvas, so its per-frame width change never re-lays out the row around it.
     private readonly Canvas fillHost = new() { ClipToBounds = false };
     private readonly Grid fill = new() { Width = 0, Height = 6 };
     private readonly Border calm = new() { CornerRadius = new CornerRadius(3) }, warn = new() { CornerRadius = new CornerRadius(3), Opacity = 0 }, crit = new() { CornerRadius = new CornerRadius(3), Opacity = 0 };
@@ -177,9 +160,7 @@ public sealed class Meter : Grid
     private string severity = "calm";
     private MeterSpec spec = new(null, "");
     private readonly Grid top;
-    /// <summary>The text in the value slot when there is no number: NaText, or the shorter form that fits.</summary>
     private string naShown = "Unavailable";
-    /// <summary>The value slot's text and whether the track is drawn as unavailable (render checks).</summary>
     internal string ValueShown => value.Text;
     internal bool DrawnUnavailable => naOutline.Visibility == Visibility.Visible && fillHost.Visibility != Visibility.Visible;
     internal bool ValueClipped => new FormattedText(value.Text, System.Globalization.CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
@@ -191,9 +172,8 @@ public sealed class Meter : Grid
     {
         Key = key; Kind = kind;
         VerticalAlignment = VerticalAlignment.Center;
-        // Details name whole pools ("Claude and GPT models · Weekly"): the title wraps instead of trimming.
         if (kind == MeterKind.Detail) { label.TextTrimming = TextTrimming.None; label.TextWrapping = TextWrapping.Wrap; }
-        Margin = new Thickness(0, 0, 8, 0); // the 8 px overage gutter: every track keeps one length
+        Margin = new Thickness(0, 0, 8, 0);
         RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -216,13 +196,11 @@ public sealed class Meter : Grid
         top = new Grid { Height = kind == MeterKind.Compact ? 17 : 16 };
         if (kind == MeterKind.Compact)
         {
-            // The value keeps its width; the reset takes what is left, right-aligned, and trims before it can touch the value.
             top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             value.FontSize = 15; value.HorizontalAlignment = HorizontalAlignment.Left;
             top.Children.Add(value);
             resetText.TextTrimming = TextTrimming.CharacterEllipsis;
-            // Explicit, so FitReset measures the face on screen even while a reused meter is between rows.
             resetText.FontFamily = Theme.Sans;
             Grid.SetColumn(reset, 1); reset.HorizontalAlignment = HorizontalAlignment.Right; reset.Margin = new Thickness(5, 0, 0, 0); top.Children.Add(reset);
             top.SizeChanged += (_, _) => { FitReset(); FitNa(); };
@@ -258,7 +236,6 @@ public sealed class Meter : Grid
         if (kind == MeterKind.Compact) { Grid.SetRow(caption, 2); Children.Add(caption); }
     }
 
-    /// <summary>Applies a reading. Animated changes ease out from what is on screen to the new value.</summary>
     public void Update(MeterSpec next, bool animate, double milliseconds = Motion.Draw)
     {
         spec = next;
@@ -306,9 +283,6 @@ public sealed class Meter : Grid
         FitReset();
     }
 
-    /// <summary>Compact meters: the reset takes the longest of its forms ("5:15 AM", "15h 40m", "15h") that fits beside
-    /// the final value, so a narrow three-meter cell shows a whole countdown instead of a clipped time. Measured once per
-    /// sample or resize, against the final value text (not the rolling one).</summary>
     private void FitReset()
     {
         if (Kind != MeterKind.Compact || string.IsNullOrEmpty(spec.Reset)) return;
@@ -320,9 +294,6 @@ public sealed class Meter : Grid
         double Width(string text, TextBlock style) => new FormattedText(text, System.Globalization.CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
             new Typeface(style.FontFamily, style.FontStyle, style.FontWeight, style.FontStretch), style.FontSize, Brushes.Black, dpi).WidthIncludingTrailingWhitespace;
         var shownValue = Target is double target ? Formatting.PercentWith(target, decimals) : spec.NaText;
-        // First beside the clock glyph and its gap, then without it: a narrow four-meter cell drops the clock before
-        // the reset could trim, and the countdown's last form is its largest unit. The value never shrinks and the
-        // tooltip keeps the full time.
         foreach (var withClock in new[] { true, false })
         {
             var available = top.ActualWidth - Width(shownValue, value) - reset.Margin.Left - (withClock ? 15 : 0);
@@ -334,13 +305,8 @@ public sealed class Meter : Grid
         }
     }
 
-    /// <summary>Compact meters with no number: the longest of NaText and its shorter forms that fits the cell, so a
-    /// pending reset reads "Reset at 5:15 AM · new reading pending" where there is room and "Reset at 5:15 AM" where
-    /// there is not. The tooltip keeps the whole sentence.</summary>
     private void FitNa()
     {
-        // The cell's width is the meter's own: a value line wider than its slot is arranged at its full width and
-        // clipped, so the top line's ActualWidth can report the text's width instead of the cell's.
         var available = ActualWidth;
         if (Kind != MeterKind.Compact || severity != "na" || spec.NaFallbacks is not { Length: > 0 } shorter || available <= 0) return;
         var dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
@@ -351,7 +317,6 @@ public sealed class Meter : Grid
         value.Text = naShown;
     }
 
-    /// <summary>Hover feedback from the row: the track brightens.</summary>
     public void SetHover(bool hover) { if (severity != "na") trackPlate.Background = Theme.Brush(hover ? "TrackHover" : "Track"); }
 
     public double TrackWidth => track.ActualWidth;
@@ -380,7 +345,6 @@ public sealed class Meter : Grid
     }
 }
 
-/// <summary>Windows 11 toggle: outlined when off, filled accent when on; the knob springs (a control, not a value).</summary>
 public sealed class ToggleSwitch : Grid
 {
     private readonly Border trackOff = new() { Width = 38, Height = 20, CornerRadius = new CornerRadius(10), BorderThickness = new Thickness(1) };
@@ -430,7 +394,6 @@ public sealed class ToggleSwitch : Grid
     }
 }
 
-/// <summary>Segmented control with a sliding thumb (a control: the thumb may spring).</summary>
 public sealed class Segmented : Border
 {
     private readonly Grid grid = new();
@@ -489,14 +452,11 @@ public sealed class Segmented : Border
         if (target is null || target.ActualWidth <= 0) return;
         var x = target.TranslatePoint(new Point(0, 0), grid).X;
         Motion.To((TranslateTransform)thumb.RenderTransform, TranslateTransform.XProperty, x, animate ? 380 : 0, Motion.Spring);
-        // The thumb's Width starts as NaN, and a DoubleAnimation without From throws on its first tick when
-        // the origin is NaN (the 2026-10-02 Settings crash): seed the origin from the target until placed.
         Motion.To(thumb, WidthProperty, target.ActualWidth, animate ? 380 : 0, Motion.Out, from: double.IsNaN(thumb.Width) ? target.ActualWidth : thumb.Width);
         thumb.Height = target.ActualHeight;
     }
 }
 
-/// <summary>A themed dropdown menu for Qwen packs in a non-activating popup.</summary>
 public static class Menus
 {
     public static Popup Create(UIElement target, FrameworkElement content, PlacementMode placement = PlacementMode.Bottom, double minWidth = 150)

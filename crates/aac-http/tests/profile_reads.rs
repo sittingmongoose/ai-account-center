@@ -45,8 +45,6 @@ impl Service {
             fs::set_permissions(p, fs::Permissions::from_mode(0o700))?;
         }
         let socket = directory.join("http.sock");
-        // The reset sweep reads `XDG_RUNTIME_DIR` (and `AAC_RUST_RUN_DIR` outranks it), so the
-        // child gets the fixture's folder, never the caller's.
         let runtime = support::runtime_dir(root.path())?;
         let mut child = Command::new(env!("CARGO_BIN_EXE_aac-http"))
             .env("XDG_RUNTIME_DIR", &runtime)
@@ -69,7 +67,6 @@ impl Service {
             root,
             socket,
         };
-        // The socket exists before chmod; wait until it answers.
         let deadline = Instant::now() + Duration::from_secs(5);
         while service
             .call("/api/health", &principal("session", "public"), None)
@@ -169,7 +166,6 @@ fn profile_reads_keep_the_ts_scopes() -> Result<()> {
         )?;
         assert_eq!(status, 503, "{path}: a query is never a proven read");
     }
-    // A paired device reaches only the two tray routes, as the TS /api guard's device scope.
     for path in SESSION_ROUTES {
         assert_eq!(
             s.call(path, &principal("device", "device"), Some("{}"))?.0,
@@ -201,7 +197,6 @@ fn the_desktop_manifest_is_read_through_the_capped_descriptor_only() -> Result<(
         r#"{"profiles":[{"id":"work","email":"w@example.com","mac":{"launcherName":"Claude Wörk","launcherPath":"/A.app","canOpen":true},"windows":{"launcherName":"W","canOpen":false,"launchUri":"ccs-claude://launch/work"}}]}"#
     );
     assert_eq!(s.listing()?, before, "a read never writes");
-    // TS follows a symlink and may accept a larger multi-byte manifest: both are TS's.
     let file = s.dir().join("claude-desktop-profiles.json");
     fs::remove_file(&file)?;
     s.write("target.json", manifest, 0o600)?;
@@ -221,7 +216,6 @@ fn the_desktop_manifest_is_read_through_the_capped_descriptor_only() -> Result<(
     fs::create_dir(&file)?;
     assert_eq!(s.admin(path, None)?.0, 503, "folder");
     fs::remove_dir(&file)?;
-    // A FIFO is opened without blocking and refused on its descriptor, never read.
     fifo(&file)?;
     let started = Instant::now();
     assert_eq!(s.admin(path, None)?.0, 503, "fifo");

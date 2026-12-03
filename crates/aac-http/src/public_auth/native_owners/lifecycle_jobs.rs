@@ -594,7 +594,6 @@ fn incoming(frame: &Value, expected: &DashboardSignInJob) -> Option<DashboardSig
     {
         return None;
     }
-    // The launch reply timestamp remains the route's authoritative start and expiry.
     job.started_at = expected.started_at.clone();
     job.expires_at = expected.expires_at.clone();
     if let Some(verification) = &mut job.verification {

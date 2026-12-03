@@ -7,7 +7,6 @@ const candidates = [
   { file: 'py', args: ['-3'] },
 ];
 
-/** A spawnSync stub answering each candidate from `answers` (default: a working Python 3). */
 function probeWith(answers = new Map()) {
   const calls = [];
   const spawnSync = (file, args) => {
@@ -18,7 +17,6 @@ function probeWith(answers = new Map()) {
   return { spawnSync, calls };
 }
 
-/** The spec gate must find a Python 3 on Windows too: python3, python, then py -3 (tool-issue 51). */
 describe('resolvePython3', () => {
   it('prefers python3 when it answers, so POSIX hosts keep their interpreter', () => {
     const probe = probeWith();
@@ -32,7 +30,6 @@ describe('resolvePython3', () => {
   it('skips the WindowsApps python3 stub that answers non-zero without a Store Python', () => {
     const probe = probeWith(
       new Map([
-        // The stub prints "Python was not found" and exits 9009.
         ['python3', { status: 9009, stderr: 'Python was not found\n' }],
       ])
     );

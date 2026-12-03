@@ -43,8 +43,6 @@ fn rows(at: i64) -> Vec<Value> {
             "resetAt": iso(week_reset)
         }));
     }
-    // A cached account row keeps its own older time; a retained window inside it an older one
-    // still (`observedAt` takes the window's own time).
     let cached = step % 50 < 10;
     let beta_sampled = if cached { at - 3 * MINUTE } else { at };
     let window_sampled = at - 7 * MINUTE;
@@ -63,7 +61,6 @@ fn rows(at: i64) -> Vec<Value> {
         "status": "ok", "source": "cli", "host": "ubuntu", "platform": "ubuntu",
         "isActive": true, "sampledAt": iso(at), "fetchedAt": iso(at), "windows": alpha_windows
     })];
-    // A gap of six hours two days back: no beta readings at all.
     if !(NOW - 2 * DAY..NOW - 2 * DAY + 6 * HOUR).contains(&at) {
         out.push(json!({
             "id": "beta", "provider": "opencode-go", "providerLabel": "OpenCode Go",
@@ -160,16 +157,13 @@ fn typed_store_history_matches_the_json_answer_over_a_week() {
             recent.add(&sample, at);
         }
         last = sample;
-        // Every 7 minutes for the week, every minute for the last hour.
         at += if at >= NOW - HOUR { MINUTE } else { 7 * MINUTE };
     }
     assert_same(&engine, last.clone(), NOW, &recent);
-    // Mid-history clocks: the thinning tiers fall on other records.
     for back in [37 * MINUTE, 5 * HOUR + 3 * MINUTE, 3 * DAY + 11 * MINUTE] {
         let now = NOW - back;
         assert_same(&engine, rows(now), now, &RecentReadings::new());
     }
-    // Without the ring: the store's history alone.
     assert_same(&engine, last, NOW, &RecentReadings::new());
 }
 
@@ -202,7 +196,6 @@ fn typed_store_history_matches_the_json_answer_on_the_sampler_vectors() {
     let providers = sampler::providers_of(&merged);
     sampler::backfill(&engine, &sources, &providers, now, 0).expect("backfill");
     sampler::record_sample(&engine, &merged, now).expect("record live");
-    // The projection names each account: the vectors' rows carry only what the store keeps.
     let named: Vec<Value> = merged
         .iter()
         .map(|account| {

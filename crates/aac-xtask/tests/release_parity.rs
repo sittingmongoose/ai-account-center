@@ -58,12 +58,10 @@ fn lineage_parser_normalizes_and_refuses() {
             json!({"commit":a,"branch":"topic/x","dirty":false,"onMain":true,"shallow":false,"lineage":[a.clone()]})
         )
     );
-    // A record whose first commit is not its HEAD proves nothing.
     assert_eq!(
         lineage::parse_build(&json!({"version":1,"commit":a,"dirty":false,"lineage":[b]})),
         None
     );
-    // A branch name that is not an identifier is dropped, not echoed.
     assert_eq!(
         lineage::parse_build(&json!({"version":1,"commit":a,"dirty":false,"onMain":true,"branch":"bad branch","lineage":[a.clone()]})).expect("parse")["branch"],
         Value::Null
@@ -109,7 +107,6 @@ fn deploy_refusal_and_override() {
             )
             .expect("fixture");
             let running = format!("{} (fix/retained)", &b[..8]);
-            // A dirty running build is refused before the package's own commits are compared.
             let problem = if dirty {
                 Some(format!(
                     "The dashboard on this computer runs {running} with uncommitted changes, which this package cannot prove it keeps."
@@ -225,11 +222,9 @@ fn personal_scanner_finds_words_and_both_address_forms() {
     let ips: BTreeSet<_> = [prefix.clone()].into_iter().collect();
     let expected = json!([
         {"line":1,"hash":sha(b"workmac2"),"kind":"word"},
-        // One hit per unique word per line; the identifier splits into work, mac and 2.
         {"line":1,"hash":sha(b"work"),"kind":"word"},
         {"line":1,"hash":sha(b"mac"),"kind":"word"},
         {"line":1,"hash":sha(b"2"),"kind":"word"},
-        // Dotted and IPv4-mapped hex forms are both read; a prefix inside another address is not.
         {"line":2,"hash":prefix,"kind":"ipv4"},
         {"line":2,"hash":prefix,"kind":"ipv4"},
         {"line":3,"hash":sha(b"192.168.10"),"kind":"ipv4"}
@@ -388,7 +383,6 @@ fn bundle_rejects_manifest_and_traversal() {
     ] {
         assert!(!bundle::safe_path(bad), "{bad:?}");
     }
-    // Round 2: a platform root never names a packaged file, on this platform or another.
     for bad in [
         "C:/x/",
         "C:x",
@@ -454,7 +448,6 @@ fn ui_fixture(dir: &Path, id: &str, shell: &str) -> Value {
     fs::create_dir_all(&pkg).expect("fixture");
     fs::write(pkg.join("aac_web.js"), "runtime").expect("fixture");
     fs::write(pkg.join("aac_web_bg.wasm"), [0, 97, 115, 109, 1, 0, 0, 0]).expect("fixture");
-    // The stamped worker first: the file table below names every packaged original's final bytes.
     let list =
         aac_xtask::ui::precache_list(&aac_xtask::ui::list_files(dir).expect("fixture"), b"body{}");
     fs::write(
@@ -628,7 +621,6 @@ fn bundle_complete_fixture_oracle() {
     assert_eq!(actual["manifest"], m);
     let baseline: Value =
         serde_json::from_str(include_str!("fixtures/bundle-size-baseline.json")).expect("fixture");
-    // Measured gzipped bytes of the whole fixture bundle from the reviewed Node oracle capture.
     assert_eq!(
         actual["totalSize"].clone(),
         baseline["rustGzipBytes"].clone(),
@@ -666,7 +658,6 @@ fn bundle_complete_fixture_oracle() {
     );
     fs::write(dir.join("app/app.css"), b"body{}").expect("fixture");
     fs::write(dir.join("sw.js"), original_sw.clone()).expect("fixture");
-    // The app entry and the stylesheet the frame links keep their own gzipped caps.
     for (file, max) in [("app/index.html", 64 * 1024), ("status-bar.css", 32 * 1024)] {
         let path = dir.join(file);
         let original = fs::read(&path).expect("fixture");
@@ -702,8 +693,6 @@ fn bundle_complete_fixture_oracle() {
     .expect("fixture");
     modes(&dir);
     assert!(bundle::verify(&dir).is_ok());
-    // One word changed inside a file under the precompression floor: no precompressed row covers
-    // it, so the file table is the only check that sees it, and it names the file.
     fs::write(dir.join("sw-runtime.js"), b"router!").expect("fixture");
     let drift = "A packaged dashboard file does not match its build manifest: sw-runtime.js.";
     assert_eq!(
@@ -875,9 +864,7 @@ fn installed_dashboard_accepts_a_complete_package_and_names_each_gap() {
         fs::write(file, "payload").expect("fixture");
     }
     fs::write(dir.join("package.json"), json!({ "bin": bin }).to_string()).expect("fixture");
-    // The retired terminal sign-in entry is no longer a required payload.
     aac_xtask::release::installed_dashboard(&dir).expect("complete package");
-    // A present but empty payload is named.
     fs::write(dir.join("dist/ui/app/index.html"), "").expect("fixture");
     assert_eq!(
         aac_xtask::release::installed_dashboard(&dir)
@@ -885,10 +872,8 @@ fn installed_dashboard_accepts_a_complete_package_and_names_each_gap() {
             .to_string(),
         "Incomplete dashboard package: dist/ui/app/index.html"
     );
-    // A missing payload fails; the error is the stat's.
     fs::remove_file(dir.join("dist/ui/app/index.html")).expect("fixture");
     assert!(aac_xtask::release::installed_dashboard(&dir).is_err());
-    // Metadata naming another path stops before any payload is read.
     fs::write(
         dir.join("package.json"),
         json!({"bin":{"ai-account-center":"dist/native/elsewhere"}}).to_string(),
@@ -981,7 +966,6 @@ fn staging_verifies_the_packaged_dashboard() {
         "a refused staging left a package behind"
     );
     fs::write(ui.join("sw-runtime.js"), b"route").expect("fixture");
-    // A file the manifest no longer names is the same hole from the other side.
     let mut missing = m.clone();
     let rows = missing["files"]
         .as_array()
@@ -999,7 +983,6 @@ fn staging_verifies_the_packaged_dashboard() {
         "The packaged dashboard manifest does not name every packaged file. (status-bar.css)"
     );
     fs::write(ui.join("ui-build-manifest.json"), m.to_string()).expect("fixture");
-    // A verified dashboard passes the new check and staging continues to the scanner it requires.
     let error = aac_xtask::release::stage(&root, &dir.join("stage"), None)
         .expect_err("this fixture has no usage-log scanner")
         .to_string();
@@ -1023,7 +1006,6 @@ fn staging_refuses_a_complete_dashboard_from_an_older_source_tree() {
     )
     .expect("fixture");
     stamped_dashboard(&root, &ui);
-    // The bundle and both stamps are current, so the first stop is the scanner this fixture lacks.
     let fresh = aac_xtask::release::stage(&root, &dir.join("stage"), None)
         .expect_err("this fixture has no usage-log scanner")
         .to_string();
@@ -1031,7 +1013,6 @@ fn staging_refuses_a_complete_dashboard_from_an_older_source_tree() {
         fresh.starts_with("Missing the usage-log scanner folder"),
         "{fresh}"
     );
-    // A shared source the stamp covers changes: the bundle stays valid, the source stamp does not.
     let shared = root.join("crates/aac-num/src/lib.rs");
     let original = fs::read(&shared).expect("fixture");
     fs::write(&shared, "// a number the pages print differently\n").expect("fixture");
@@ -1042,7 +1023,6 @@ fn staging_refuses_a_complete_dashboard_from_an_older_source_tree() {
         "Dashboard source changed after the build. Run cargo run -p aac-xtask -- build ui."
     );
     fs::write(&shared, &original).expect("fixture");
-    // A shell file changes: the source stamp still matches, the shell stamp does not.
     fs::write(
         root.join("web-dashboard/public/copied-page.mjs"),
         "export const copied = 0;\n",
@@ -1054,7 +1034,6 @@ fn staging_refuses_a_complete_dashboard_from_an_older_source_tree() {
             .to_string(),
         "Dashboard shell changed after the build. Run cargo run -p aac-xtask -- build ui."
     );
-    // A table the runtime embeds is a source input, so a table-only edit is stale too (B5).
     fs::remove_file(root.join("web-dashboard/public/copied-page.mjs")).expect("fixture");
     let table = root.join("crates/aac-views/src/pricing/data.json");
     fs::write(
@@ -1078,8 +1057,6 @@ fn the_documented_installer_stages_through_the_rust_stager() {
         "dev-install.sh must stage through the Rust stager"
     );
     assert!(!script.contains("stage-dashboard-package"));
-    // The Node stager is retired: staging belongs to the Rust stager alone, so the script that
-    // followed a link out of the checkout no longer exists at all.
     assert!(
         !root().join("scripts/stage-dashboard-package.js").exists(),
         "the retired Node stager must not come back"
@@ -1166,7 +1143,6 @@ fn source_lineage_records_commits_main_membership_and_untracked_inputs() {
     git_in(&repo, &["add", "."]);
     git_in(&repo, &["commit", "-q", "-m", "second"]);
     let second = git_in(&repo, &["rev-parse", "HEAD"]);
-    // An untracked file outside the package inputs is not an uncommitted change.
     fs::write(repo.join("notes.txt"), "scratch\n").expect("fixture");
     let mut source = lineage::read_source(&repo).expect("source");
     source.as_object_mut().expect("object").remove("builtAt");
@@ -1185,8 +1161,6 @@ fn source_lineage_records_commits_main_membership_and_untracked_inputs() {
         require_landed(&second).expect_err("landed").to_string(),
         "Wait for origin/main to contain the release before staging"
     );
-    // Merged and pushed from another clone: the stale origin/main ref is refreshed once, even
-    // when this clone's fetch mapping does not include main.
     git_in(
         &repo,
         &[
@@ -1223,9 +1197,7 @@ fn source_lineage_records_commits_main_membership_and_untracked_inputs() {
     );
     fs::write(repo.join("crates/c.rs"), "pub const C: u8 = 3;\n").expect("fixture");
     assert_eq!(lineage::read_source(&repo).expect("source")["dirty"], true);
-    // Only the top of the checkout reads as its source.
     assert_eq!(lineage::read_source(&repo.join("crates")), None);
-    // Deleting a whole tracked input directory is an uncommitted change too.
     fs::remove_file(repo.join("crates/c.rs")).expect("fixture");
     assert_eq!(lineage::read_source(&repo).expect("source")["dirty"], false);
     fs::remove_dir_all(repo.join("crates")).expect("fixture");
@@ -1274,7 +1246,6 @@ fn source_dirty_follows_only_package_inputs() {
     ]);
     let dirty = || lineage::read_source(&dir).expect("source")["dirty"].clone();
     assert_eq!(dirty(), json!(false));
-    // src/ and tsconfig.json left with the TypeScript server; they are no longer package inputs.
     fs::create_dir_all(dir.join("src")).expect("fixture");
     fs::write(dir.join("src/server.ts"), "x").expect("fixture");
     fs::write(dir.join("tsconfig.json"), "{}").expect("fixture");

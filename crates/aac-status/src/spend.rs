@@ -1,32 +1,7 @@
-//! The spend-by-stream composer: the `spendByStream` field of `GET /api/status`
-//! (CONTRACT-spend-bymodel.md section 1), every word decided here. It is a line-for-line
-//! port of the Leptos page builder's reference (`reference/spend-reference.mjs`, golden
-//! pair `spend-input.json` -> `spend-by-stream.json`); where this comment and the golden
-//! output disagree, the golden output wins.
-//!
-//! A pure function over the `SpendView` the TypeScript server already builds
-//! (`buildSpend` in src/web-server/status/status-view-quota.ts) plus `nowMs`,
-//! `utcOffsetMinutes` and `accountOrder`. Nothing is recomputed from raw reports, and an
-//! unknown stays unknown: a share that was not read is `{ share: null, "not read" }`,
-//! never a guessed figure. With no accepted quota report (`periods` empty), or when no
-//! row carries a usable percentage at all, the whole field is the contract's unavailable
-//! shape.
-//!
-//! Amendments of 2026-11-09 (fix round 1, after blind review), kept in step with the
-//! reference: a meter row whose `unit` is not `percent` is not a share (no column, no
-//! ranking); a value or column sum outside the ±2^53 safe integer range refuses the field
-//! instead of printing a saturated number; ties order by plain Unicode code points; the
-//! foot's "since" clause is gone — the period `start` quota-watch reports is its calendar
-//! start (qw_core.py `period_bounds`), not the first reading, so naming it would claim a
-//! watch that did not happen.
-
 use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
-/// JavaScript's largest safe integer (2^53): the range within which every figure this
-/// view prints is an honest whole number. Beyond it the float-to-integer casts saturate,
-/// so the input is refused instead (`range`).
 const SAFE_INTEGER: f64 = 9_007_199_254_740_992.0;
 
 fn out_of_range(_value: f64) -> Error {
@@ -36,27 +11,18 @@ fn out_of_range(_value: f64) -> Error {
     )
 }
 
-/// True when `value` cannot be printed as an honest integer: not finite, or past
-/// JavaScript's safe integer range (2^53), where a cast would saturate or round away.
 fn beyond_safe(value: f64) -> bool {
     !value.is_finite() || value.abs() > SAFE_INTEGER
 }
 
-/// The fixed sentence for every way the field can be unavailable (no report, no module,
-/// input this port refuses): the contract's unavailable shape, never a guessed figure.
 pub const UNAVAILABLE_SENTENCE: &str =
     "Spend by stream is unavailable: quota-watch has not written a report this server can read.";
-
-// ---------------------------------------------------------------------------------------------
-// Input (the SpendView the TypeScript side builds, plus the clock facts)
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpendInput {
     pub now_ms: i64,
-    /// The dashboard time zone's UTC offset in minutes at `now_ms`, for clock times.
     pub utc_offset_minutes: i64,
-    /// The SpendView's accounts by first appearance in the agent-usage snapshot.
     #[serde(default)]
     pub account_order: Vec<String>,
     pub spend: SpendIn,
@@ -65,13 +31,11 @@ pub struct SpendInput {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpendIn {
-    /// Key always present; null when no report was ever read.
     pub as_of: Option<String>,
     pub method_id: Option<String>,
     pub method: Option<String>,
     pub periods: Vec<PeriodIn>,
     pub budgets: Vec<BudgetIn>,
-    /// Only how many there are is used; the rows themselves stay the quota panel's.
     pub unattributed: Vec<Json>,
     pub machines_not_scanned: Vec<MachineIn>,
 }
@@ -80,7 +44,6 @@ pub struct SpendIn {
 #[serde(rename_all = "camelCase")]
 pub struct PeriodIn {
     pub id: String,
-    /// SpendView's own label, e.g. "Today", "This week", "Last 6 hours".
     pub label: String,
     pub start: Option<String>,
     pub coverage: Option<f64>,
@@ -100,7 +63,6 @@ pub struct RowIn {
     pub account: String,
     pub meter: String,
     pub unit: String,
-    /// Rounded by `buildSpend`; null when that account meter was not read.
     pub value: Option<f64>,
 }
 
@@ -119,9 +81,6 @@ pub struct MachineIn {
     pub runs_missed: Option<i64>,
     pub runs_in_window: Option<i64>,
 }
-
-// ---------------------------------------------------------------------------------------------
-// Output (the view the route passes through as the `spendByStream` field)
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -149,8 +108,6 @@ pub struct PeriodOut {
     pub more: Option<String>,
 }
 
-/// A run of the sentence type `/api/status` already uses. Only the fields the reference
-/// sets are ever set (`strong` for a bolded figure, `tone` for a coloured word).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Run {
     pub text: String,
@@ -185,7 +142,6 @@ pub struct ColumnOut {
     pub label: String,
     pub account_label: String,
     pub short: String,
-    /// The part before the colon; the page's chart hue only.
     pub hue: String,
 }
 
@@ -202,10 +158,8 @@ pub struct RowOut {
     pub stream: String,
     pub label: String,
     pub bucket: bool,
-    /// One per column, same order; null where the stream used nothing of that limit.
     pub cells: Vec<Option<Cell>>,
     pub credits: Vec<CreditsCell>,
-    /// Phone bars: column indexes, in order.
     pub block_order: Vec<usize>,
 }
 
@@ -222,9 +176,6 @@ pub struct CreditsCell {
     pub account_label: String,
     pub text: String,
 }
-
-// ---------------------------------------------------------------------------------------------
-// Words
 
 fn provider(account: &str) -> &str {
     account.split(':').next().unwrap_or(account)
@@ -268,13 +219,10 @@ fn is_five(meter: &str) -> bool {
     meter == "five_hour"
 }
 
-/// JavaScript's Math.round for the non-negative figures this view uses: half rounds up.
 fn js_round(value: f64) -> f64 {
     aac_num::ecma::math_round(value)
 }
 
-/// A rounded figure that must survive the cast to an integer; outside the safe integer
-/// range the text would be a fabricated number, so the input is refused.
 fn checked_round(value: f64) -> Result<i64> {
     if beyond_safe(value) {
         Err(out_of_range(value))
@@ -283,12 +231,6 @@ fn checked_round(value: f64) -> Result<i64> {
     }
 }
 
-/// JavaScript's `value.toFixed(places)`: `aac_num::ecma::to_fixed`, the integer n for which n/10^places is
-/// closest to the exact binary value, the larger n on a tie, with the decimals kept ("0.0", not "0"). The
-/// copy this replaces compared n/10^places with the value in binary64 and misread values beside a tie: 0.185
-/// to two places wrote "0.19" where every JavaScript engine writes "0.18" (L3). Negative figures moved with
-/// the ties: the old remainder printed "0.-3" and "0.0", and JavaScript prints "-0.3" and "-0.0". The domain
-/// is unchanged: a figure whose scaled units leave the safe integer range refuses the input.
 fn to_fixed(value: f64, places: u32) -> Result<String> {
     let units = value * 10f64.powi(places as i32);
     if beyond_safe(units) {
@@ -323,7 +265,6 @@ fn cell_of(share: Option<f64>, meter: &str) -> Result<Cell> {
     }
 }
 
-/// A whole number with thousands commas, as `toLocaleString('en-US')` writes it.
 fn thousands(value: i64) -> String {
     let digits = value.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
@@ -348,18 +289,10 @@ fn capitalize(text: &str) -> String {
     }
 }
 
-/// The machine labels a sentence uses, as `pinned.rs::machine_label` writes them.
 fn machine_name(machine: &str) -> String {
     crate::computers::machine_label(machine).to_string()
 }
 
-// The dashboard-zone clock: epoch math over the UTC offset the caller passed, so no
-// time-zone database is needed and the words match the TypeScript clock exactly.
-
-/// Milliseconds since the epoch from an ISO-8601 moment, reading exactly the grammar the
-/// quota validator accepts (`ISO` in schema-helpers.ts):
-/// `YYYY-MM-DDTHH:MM[:SS[.f{1,9}]](Z|±HH:MM)`. Omitted seconds count as zero; anything
-/// else is None, and then no clock time is invented (the field stays null).
 fn parse_iso(text: &str) -> Option<i64> {
     let bytes = text.as_bytes();
     let digits = |from: usize, count: usize| -> Option<i64> {
@@ -370,7 +303,6 @@ fn parse_iso(text: &str) -> Option<i64> {
             None
         }
     };
-    // "YYYY-MM-DDTHH:MMZ" is the shortest accepted form (17 bytes).
     if bytes.len() < 17 || bytes[4] != b'-' || bytes[7] != b'-' || bytes[10] != b'T' || bytes[13] != b':' {
         return None;
     }
@@ -393,7 +325,7 @@ fn parse_iso(text: &str) -> Option<i64> {
             }
             let fraction = &bytes[start..end];
             if fraction.is_empty() || bytes.get(end).is_some_and(|c| c.is_ascii_digit()) {
-                return None; // no digits at all, or past the grammar's nine
+                return None;
             }
             let scaled = format!("{:0<3}", std::str::from_utf8(fraction).ok()?);
             milli = scaled[..3].parse().unwrap_or(0);
@@ -402,8 +334,6 @@ fn parse_iso(text: &str) -> Option<i64> {
     }
     let rest = std::str::from_utf8(bytes.get(at..)?).ok()?;
     let offset_minutes = offset_of(rest)?;
-    // Days from the civil calendar (Howard Hinnant's days_from_civil), proleptic Gregorian:
-    // months count March..February so a year's leap day lands at its end.
     let (y, m) = (
         if month <= 2 { year - 1 } else { year },
         if month <= 2 { month + 9 } else { month - 3 },
@@ -417,9 +347,6 @@ fn parse_iso(text: &str) -> Option<i64> {
     Some(epoch_seconds.checked_mul(1000)? + milli)
 }
 
-/// The offset of a grammar tail: `Z`, or `±HH:MM` with two-digit hours and minutes.
-/// `Z`, or `±HH:MM` with exactly two digits on each side of the colon — the quota
-/// validator's offset, and nothing looser (`+5:000` is not that grammar).
 fn offset_of(rest: &str) -> Option<i64> {
     if rest == "Z" {
         return Some(0);
@@ -444,7 +371,6 @@ fn offset_of(rest: &str) -> Option<i64> {
     Some(sign * (digits(0)? * 60 + digits(3)?))
 }
 
-/// "1:12 PM" in the dashboard's zone, from the UTC offset the caller passed.
 fn clock_text(epoch_ms: i64, offset_minutes: i64) -> String {
     let shifted = epoch_ms + offset_minutes * 60_000;
     let minute = shifted.div_euclid(60_000) % 60;
@@ -458,11 +384,6 @@ fn clock_text(epoch_ms: i64, offset_minutes: i64) -> String {
     format!("{hour}:{minute:02} {half}")
 }
 
-// ---------------------------------------------------------------------------------------------
-// The composer
-
-/// One period's view: the table, its order and its sentences. A port of the reference's
-/// `periodView`, decision for decision.
 fn period_view(period: &PeriodIn, input: &SpendInput, spend: &SpendIn) -> Result<PeriodOut> {
     let noun = match period.id.as_str() {
         "day" => "day",
@@ -476,10 +397,6 @@ fn period_view(period: &PeriodIn, input: &SpendInput, spend: &SpendIn) -> Result
         _ => (format!("In the {lower_label}"), format!("in the {lower_label}")),
     };
 
-    // Columns: every account limit a row uses. Claude weekly, Claude 5-hour, then other
-    // providers, each by the account order the input gives (else by account id). Only a
-    // `percent` row speaks for a limit: a credits amount on another meter has no
-    // denominator here, so it is no column at all (2026-11-09 amendment, A1).
     let mut keys: Vec<RowIn> = Vec::new();
     let mut seen_keys: Vec<String> = Vec::new();
     for stream in &period.streams {
@@ -512,7 +429,7 @@ fn period_view(period: &PeriodIn, input: &SpendInput, spend: &SpendIn) -> Result
         base_order(a)
             .cmp(&base_order(b))
             .then_with(|| account_rank(&a.account).cmp(&account_rank(&b.account)))
-            .then_with(|| base_order(a).cmp(&base_order(b))) // the reference's `cmp` fallback
+            .then_with(|| base_order(a).cmp(&base_order(b)))
             .then_with(|| a.account.cmp(&b.account))
     });
     let columns: Vec<ColumnOut> = keys
@@ -549,11 +466,6 @@ fn period_view(period: &PeriodIn, input: &SpendInput, spend: &SpendIn) -> Result
     }
     let has_credits = !credits_accounts.is_empty();
 
-    // The cells of one row (one stream) or of every bucket merged: added within one column
-    // only, never across accounts or units. A cell where any part was not read keeps the
-    // parts it has and says so with a leading `>=`; all parts missing reads "not read". A
-    // row whose unit is not `percent` is no reading of this limit at all: it neither adds
-    // nor marks the cell (2026-11-09 amendment, A1).
     let build_cells = |streams: &[&StreamIn]| -> Result<Vec<Option<Cell>>> {
         columns
             .iter()
@@ -570,8 +482,6 @@ fn period_view(period: &PeriodIn, input: &SpendInput, spend: &SpendIn) -> Result
                         match row.value {
                             None => partial = true,
                             Some(value) => {
-                                // The figure as supplied, and the running sum of this column,
-                                // must both stay inside the safe integer range (2026-11-09, A4).
                                 if beyond_safe(value) {
                                     return Err(out_of_range(value));
                                 }
@@ -604,7 +514,6 @@ fn period_view(period: &PeriodIn, input: &SpendInput, spend: &SpendIn) -> Result
             })
             .collect()
     };
-    // Credits: per account, whole number with thousands comma; never added across accounts.
     let credits_of = |streams: &[&StreamIn]| -> Result<Vec<CreditsCell>> {
         let mut per: Vec<(String, f64)> = Vec::new();
         for stream in streams {
@@ -638,8 +547,6 @@ fn period_view(period: &PeriodIn, input: &SpendInput, spend: &SpendIn) -> Result
             })
             .collect()
     };
-    // The largest single share of a weekly limit; a row with no weekly cell falls back to
-    // its largest share of any cell.
     let peak = |cells: &[Option<Cell>]| -> Option<(usize, f64)> {
         let mut list: Vec<(usize, f64)> = Vec::new();
         for (i, cell) in cells.iter().enumerate() {
@@ -662,8 +569,6 @@ fn period_view(period: &PeriodIn, input: &SpendInput, spend: &SpendIn) -> Result
         list.sort_by(|a, b| b.1.total_cmp(&a.1));
         list.into_iter().next()
     };
-    // Phone bars: weekly cells by share, each followed at once by its account's 5-hour
-    // cell, then anything left.
     let block_order = |cells: &[Option<Cell>]| -> Vec<usize> {
         let mut out: Vec<usize> = Vec::new();
         let mut weekly: Vec<usize> = Vec::new();
@@ -695,7 +600,6 @@ fn period_view(period: &PeriodIn, input: &SpendInput, spend: &SpendIn) -> Result
         out
     };
 
-    // Rows: the real streams by their peak share (ties by stream id), the bucket row last.
     struct RowWork {
         stream: String,
         label: String,
@@ -711,9 +615,6 @@ fn period_view(period: &PeriodIn, input: &SpendInput, spend: &SpendIn) -> Result
         .map(|stream| -> Result<RowWork> {
             let cells = build_cells(&[stream])?;
             Ok(RowWork {
-                // A stream with no label from the reports (`label` is the id itself) has
-                // no sub-label: the page draws nothing for it (2026-11-11, D2a). A label the
-                // input carries — say the phrase for a lone thread — is kept verbatim.
                 label: if stream.label == stream.stream {
                     String::new()
                 } else {
@@ -736,8 +637,6 @@ fn period_view(period: &PeriodIn, input: &SpendInput, spend: &SpendIn) -> Result
     let buckets: Vec<&StreamIn> = period.streams.iter().filter(|s| s.bucket).collect();
     if !buckets.is_empty() {
         let cells = build_cells(&buckets)?;
-        // The bucket gets the same peak rule as any row (2026-11-11, D2c): the lead
-        // compares it with the top stream below.
         rows.push(RowWork {
             stream: "Not tied to a stream".to_string(),
             label: "sessions no stream rule claims".to_string(),
@@ -749,7 +648,6 @@ fn period_view(period: &PeriodIn, input: &SpendInput, spend: &SpendIn) -> Result
         });
     }
 
-    // The sentences. The lead answers the question; the summary is the folded phone line.
     let of_account = |col: &ColumnOut, tail: &str| format!("{} {}’s {}", prov(&col.account), col.account_label, tail);
     let mut lead: Vec<Run> = Vec::new();
     let mut summary: Vec<Run> = Vec::new();
@@ -837,8 +735,6 @@ fn period_view(period: &PeriodIn, input: &SpendInput, spend: &SpendIn) -> Result
                 lead.push(run(format!(" of {}.", tail(cb))));
             }
         }
-        // When the use tied to no stream beats the top stream, the lead says so
-        // (2026-11-11, D2c). An unknown bucket peak (or no bucket) says nothing.
         if let Some(bucket) = rows.iter().find(|row| row.bucket)
             && let Some((bi, bshare)) = bucket.peak
             && bshare > peak_share
@@ -889,9 +785,6 @@ fn period_view(period: &PeriodIn, input: &SpendInput, spend: &SpendIn) -> Result
     match period.coverage {
         None => foot.push(format!("How much of the {noun} quota-watch watched is not known.")),
         Some(coverage) if coverage < 1.0 => {
-            // No "since" clause: the period start the report carries is its calendar
-            // boundary, not the first reading, so it would name a watch that did not
-            // happen (dropped 2026-11-09, fix round 1).
             foot.push(format!(
                 "quota-watch has watched {}% of {}.",
                 checked_round(coverage * 100.0)?,
@@ -1019,12 +912,10 @@ fn period_view(period: &PeriodIn, input: &SpendInput, spend: &SpendIn) -> Result
     })
 }
 
-/// How a null count prints in the reference's sentences (JavaScript's `null`).
 fn fmt_opt(value: Option<i64>) -> String {
     value.map(|v| v.to_string()).unwrap_or_else(|| "null".to_string())
 }
 
-/// The contract's unavailable panel: no periods, no clock, the one fixed sentence.
 fn unavailable_panel() -> SpendByStream {
     SpendByStream {
         state: "unavailable",
@@ -1036,13 +927,6 @@ fn unavailable_panel() -> SpendByStream {
     }
 }
 
-/// The composed `spendByStream` field: every period's table and sentences, or the
-/// contract's unavailable shape when no accepted quota report has periods, when no row
-/// carries a percent row at all (a null percent stays "not read"; a non-percent amount
-/// does not count), or when a figure or a column sum is outside the safe integer range
-/// (2026-11-09 amendments, A1 and A4). Pure: the same input gives the
-/// same words. A range problem is the unavailable shape, matching the reference, never a
-/// saturated integer.
 pub fn compose(input: &SpendInput) -> SpendByStream {
     let usable = input.spend.periods.iter().any(|period| {
         period.streams.iter().any(|stream| {
@@ -1063,8 +947,6 @@ pub fn compose(input: &SpendInput) -> SpendByStream {
         .collect::<Result<Vec<_>>>()
     {
         Ok(periods) => periods,
-        // period_view fails only when a figure or a sum is outside the safe integer
-        // range. That input is the unavailable shape, the same answer the reference prints.
         Err(_) => return unavailable_panel(),
     };
     let default_period = if input.spend.periods.iter().any(|p| p.id == "week") {

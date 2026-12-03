@@ -1,13 +1,3 @@
-//! Compact typed prior fingerprints for incremental and settled scans (R4).
-//!
-//! Replaces `serde_json::Map<String, Value>` trees for incoming fingerprints and `settledPacked`
-//! checkpoints:
-//! - 64-hex SHA-256 digests and `device:inode` identities are stored inline without heap allocation.
-//! - Matching `appendState` (`head`/`tail` equal to the owning print) is block-compressed with
-//!   zstd into 64 KiB chunks inside `PriorKindMap`, eliminating 40k+ per-entry heap allocations.
-//! - Prints live in a chunked slab (`PriorKindMap`, 192 B/entry including key) indexed by a
-//!   4-byte-per-slot open-addressed `CompactShaIndex`, avoiding `HashMap<[u8; 32], u32>` bloat.
-
 use base64::engine::general_purpose::STANDARD_NO_PAD;
 use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, Visitor};
 use serde::ser::SerializeMap;
@@ -19,7 +9,6 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::{self, BufReader, Cursor, Read};
 
-/// Maximum uncompressed JSON payload admitted from `settledPacked`.
 pub const MAX_SETTLED_BYTES: usize = 64 * 1024 * 1024;
 const CHUNK_SHIFT: u32 = 12;
 const CHUNK_SIZE: usize = 1 << CHUNK_SHIFT;
@@ -55,8 +44,6 @@ const FLAG_KEY_OTHER: u32 = 1 << 22;
 const FLAG_FILE_DEV_RARE: u32 = 1 << 23;
 const FLAG_SETTLED_SLOT_RARE: u32 = 1 << 24;
 
-/// Compact representation of a 64-char lowercase hex SHA-256 digest (32 bytes inline, zero heap
-/// allocation), falling back to a boxed string for non-SHA-256 fixture/legacy values.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum CompactHash {
     Sha256([u8; 32]),
@@ -216,8 +203,6 @@ fn parse_canonical_file_id(text: &str) -> Option<(u64, u64)> {
     }
 }
 
-/// Compact open-addressed `[u8; 32] -> u32` index storing only 4-byte slab indices.
-/// Keys live in the slab (`PriorKindMap`), cutting index RAM by ~10x versus `HashMap<[u8; 32], u32>`.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CompactShaIndex {
     slots: Vec<u32>,
@@ -359,7 +344,6 @@ impl CompactShaIndex {
     }
 }
 
-/// Block-compressed store for `SameEnds` `appendState.parser` JSON slices (64 KiB zstd blocks).
 #[derive(Clone, Debug, Default)]
 struct AppendBlobStore {
     blocks: Vec<Box<[u8]>>,
@@ -417,7 +401,6 @@ impl AppendBlobStore {
     }
 }
 
-/// Zero-allocation lenient JSON scalar visitors matching `Value::as_*` semantics.
 struct LenientU64(Option<u64>);
 impl<'de> Deserialize<'de> for LenientU64 {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -668,7 +651,6 @@ pub struct FullAppendState {
     pub parser_raw: Box<RawValue>,
 }
 
-/// Rare or non-slab `appendState` representation stored in `PriorRare`.
 #[derive(Clone, Debug)]
 pub enum CompactAppendState {
     SameEnds(Box<RawValue>),
@@ -749,8 +731,6 @@ impl CompactAppendState {
     }
 }
 
-/// Streaming parser for `"appendState"` that avoids allocating an outer `Box<RawValue>` or
-/// `Box<FullAppendState>` in the standard `{head, tail, parser}` case.
 enum ParsedAppendState {
     Standard {
         head: CompactHash,
@@ -924,7 +904,6 @@ impl<'de> Deserialize<'de> for ParsedAppendState {
     }
 }
 
-/// Rarely populated fingerprint fields, heap-allocated only when present.
 #[derive(Clone, Debug, Default)]
 pub struct PriorRare {
     pub key_str: Option<Box<str>>,
@@ -953,7 +932,6 @@ pub struct PriorRare {
     pub unknown: Vec<(Box<str>, Box<RawValue>)>,
 }
 
-/// Compact typed prior fingerprint parsed directly from request JSON or `settledPacked` (160 B).
 #[derive(Clone, Debug)]
 pub struct PriorPrint {
     size: u64,
@@ -1285,7 +1263,6 @@ impl PriorPrint {
         self.rare.as_deref().and_then(|r| r.sqlite_min_date_ms)
     }
 
-    /// Exact typed equivalent of `collector::settled_print`.
     pub fn is_settled(&self, cutoff: i64) -> bool {
         self.has_path_key()
             && self.mtime_ms().is_some_and(|mtime| mtime < cutoff)
@@ -1703,7 +1680,6 @@ impl PriorPrint {
     }
 }
 
-/// One slab entry: inline 32-byte key digest + 160-byte `PriorPrint` = 192 bytes exact.
 #[derive(Clone, Debug)]
 struct PriorEntry {
     key_sha: [u8; 32],
@@ -1726,8 +1702,6 @@ impl PriorEntry {
     }
 }
 
-/// Chunked slab of `PriorEntry` indexed by a compact 4-byte-per-slot `CompactShaIndex`
-/// plus block-compressed `SameEnds` `appendState.parser` storage.
 #[derive(Clone, Debug, Default)]
 pub struct PriorKindMap {
     chunks: Vec<Vec<PriorEntry>>,
@@ -1929,8 +1903,6 @@ impl PriorKindMap {
     }
 }
 
-/// Deserialize a JSON value into `Option<PriorPrint>`, storing `SameEnds` `appendState.parser`
-/// bytes straight into the owning `AppendBlobStore`.
 struct OptionPriorPrintSeed<'a>(&'a mut AppendBlobStore);
 
 impl<'de> DeserializeSeed<'de> for OptionPriorPrintSeed<'_> {
@@ -2169,7 +2141,6 @@ impl<'de> DeserializeSeed<'de> for OptionPriorPrintSeed<'_> {
     }
 }
 
-/// Typed prior fingerprint state parsed directly from request JSON + `settledPacked`.
 #[derive(Clone, Debug, Default)]
 pub struct PriorState {
     pub store_incremental: bool,
@@ -2236,7 +2207,6 @@ impl PriorState {
     }
 }
 
-/// Zero-allocation streaming visitor for `_store.settledBefore`.
 struct LenientI64Map(HashMap<String, i64>);
 impl<'de> Deserialize<'de> for LenientI64Map {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -2325,7 +2295,6 @@ impl<'de> Deserialize<'de> for LenientBorrowedStr<'de> {
     }
 }
 
-/// Zero-copy streaming visitor for `_store.settledPacked` borrowing base64 strings from raw input.
 struct LenientStrMap<'de>(HashMap<String, Cow<'de, str>>);
 impl<'de> Deserialize<'de> for LenientStrMap<'de> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -2371,7 +2340,6 @@ impl<'de> Deserialize<'de> for LenientStrMap<'de> {
     }
 }
 
-/// Zero-Value streaming visitor for `_store`.
 #[derive(Default)]
 struct StoreSettings<'de> {
     cursor_incremental: bool,
@@ -2438,7 +2406,6 @@ impl<'de> Deserialize<'de> for StoreSettings<'de> {
     }
 }
 
-/// Result of deserializing `request.fingerprints` directly without building a `Value` tree.
 #[derive(Default)]
 pub struct RawFingerprints<'de> {
     pub state: PriorState,
@@ -2586,8 +2553,6 @@ impl<'de> DeserializeSeed<'de> for InsertPriorMap<'_> {
     }
 }
 
-/// Stream-decompress `base64(zstd(JSON))` directly into compact `PriorPrint` structs without
-/// buffering the decompressed JSON byte vector or building a `serde_json::Map<String, Value>`.
 pub fn unpack_settled_into(encoded: &str, target: &mut PriorKindMap) -> Option<()> {
     if encoded.is_empty() {
         return None;
@@ -2614,7 +2579,6 @@ pub fn unpack_settled_into(encoded: &str, target: &mut PriorKindMap) -> Option<(
     Some(())
 }
 
-/// Serialize a settled-confirmed fingerprint entry directly without a `serde_json::Value` tree.
 pub struct SettledConfirmed(pub u64);
 
 impl Serialize for SettledConfirmed {

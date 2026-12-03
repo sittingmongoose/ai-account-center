@@ -1,17 +1,13 @@
-/** Deterministic coverage map. Heuristic kind labels are conservative, not coverage claims. */
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 const root = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
-// The map is Git's own file list: an owned build copy or a tarball has no answer here, so name
-// the requirement instead of failing inside execFileSync with the bare "Command failed" (row T8).
 function needsCheckout(why) {
   console.error(`inventory: needs a Git checkout at ${root}: ${why}`);
   process.exit(1);
 }
-/** Whether two folders are the same one, by their real paths (a temporary folder is a symlink on macOS). */
 function sameFolder(one, other) {
   const real = (dir) => {
     try {
@@ -35,9 +31,6 @@ try {
     ['-c', `safe.directory=${root}`, 'rev-parse', '--show-toplevel'],
     { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }
   ).trim();
-  // Git answers for the whole repository it finds, not for this folder. An ignored build copy inside
-  // another checkout finds that checkout's top, whose file list holds nothing under the copy: the map
-  // would come out empty and validate. Only the top of a checkout can answer for its own files.
   if (!sameFolder(top, root)) needsCheckout(`Git's top level is ${top}`);
   tracked = execFileSync(
     'git',

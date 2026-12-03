@@ -4,8 +4,6 @@ import Vision
 import CoreImage
 import CCSBarCore
 
-/// Offline renders and interaction checks of the panel, from a sanitized fixture. Nothing here signs in,
-/// makes a request, captures the desktop or controls another app.
 @MainActor
 enum PreviewRenderer {
   struct Options {
@@ -15,13 +13,9 @@ enum PreviewRenderer {
     var wallpaper = true
     var details: String?
     var connect = false
-    /// One sign-in state, rendered alone (`--signin=wrong-password`).
     var signIn: String?
-    /// Accessibility display settings, simulated in the render only (the Mac's own settings are untouched).
     var reduceTransparency = false
     var increaseContrast = false
-    /// The account or provider id whose row renders hovered (`--hover=antigravity:example-2`), so the
-    /// highlight and the disclosure chevron show in a still render.
     var hover: String?
 
     init(_ arguments: [String]) {
@@ -45,8 +39,6 @@ enum PreviewRenderer {
     try JSONDecoder().decode(AccountDashboard.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
   }
 
-  /// A hosting view of the real panel content, laid out at its own height. `live` keeps the app's own
-  /// scroll views and motion (no static render) for the in-process hover checks.
   static func host(_ dashboard: AccountDashboard, options: Options, live: Bool = false) -> (NSHostingView<PanelRootView>, PanelState, NSWindow) {
     NSApplication.shared.setActivationPolicy(.prohibited)
     let appearance = NSAppearance(named: options.appearance == "dark" ? .darkAqua : .aqua)
@@ -54,7 +46,6 @@ enum PreviewRenderer {
     TrayFormat.referenceNow = AccountFormatting.date(dashboard.updatedAt)
     let model = AccountsViewModel(preview: dashboard)
     if options.settings, let example = URL(string: "http://192.168.1.20:3000") {
-      // Settings shows Connection as a paired tray: an example key, never a saved one.
       let check = try? JSONDecoder().decode(AuthCheck.self, from: Data("""
         {"accessMode":"login","secureTransport":false,"trustedLocalNetwork":true,"connection":{"peer":"192.168.1.23","trusted":true}}
         """.utf8))
@@ -81,11 +72,9 @@ enum PreviewRenderer {
     window.backgroundColor = .clear
     window.contentView = host
     host.frame = NSRect(x: 0, y: 0, width: options.width, height: 900)
-    // SwiftUI scroll content draws only in an ordered-in window; park it far off every screen.
     window.setFrameOrigin(NSPoint(x: -30_000, y: -30_000))
     window.orderFrontRegardless()
     settle(host)
-    // Size the window to the content's own height, as the panel does.
     let height = max(200, state.desiredHeight)
     window.setContentSize(NSSize(width: options.width, height: height))
     host.frame = NSRect(x: 0, y: 0, width: options.width, height: height)
@@ -93,7 +82,6 @@ enum PreviewRenderer {
     return (host, state, window)
   }
 
-  /// The Details popover's content for one account (or a provider's accounts), as the popover shows it.
   static func detailsHost(_ dashboard: AccountDashboard, accountID: String, options: Options) throws -> NSView {
     NSApplication.shared.setActivationPolicy(.prohibited)
     let appearance = NSAppearance(named: options.appearance == "dark" ? .darkAqua : .aqua)
@@ -121,8 +109,6 @@ enum PreviewRenderer {
     return host
   }
 
-  /// The sign-in screen alone, in one state: inside the full panel its text fields move the content into
-  /// window-server layers that an offscreen render cannot read.
   private static func signInHost(options: Options) throws -> NSView {
     guard let state = SignInState(rawValue: options.signIn ?? "first-run") else { throw BarClientError.decoding }
     let model = AccountsViewModel(previewWithoutConnection: true)
@@ -132,13 +118,11 @@ enum PreviewRenderer {
         revokedReason: state == .signedOutAll ? "revoke-all" : state == .expired ? "expired" : "dashboard", revokedBy: "owner")
       : nil
     model.signIn.lastSyncedAt = Date().addingTimeInterval(-34 * 60)
-    // State 4's example is a public name (the reserved example.net), as in the concept.
     let shown = state == .notLocal ? URL(string: "http://home.example.net:3000") : address
     model.signIn.preview(state, verified: state == .firstRun ? nil : shown, username: state == .firstRun ? "" : "owner", note: note)
     return try signInHost(model: model.signIn, appearance: options.appearance, width: options.width)
   }
 
-  /// A live sign-in model, as it is right now (the end-to-end run renders the screens it reached).
   static func signInHost(model: SignInModel, appearance: String, width: CGFloat = 760) throws -> NSView {
     NSApplication.shared.setActivationPolicy(.prohibited)
     let look = NSAppearance(named: appearance == "dark" ? .darkAqua : .aqua)
@@ -162,14 +146,12 @@ enum PreviewRenderer {
     return host
   }
 
-  /// Renders a view to a PNG over the baked glass (renders are checked, then deleted).
   static func writePNG(_ host: NSView, to output: String) throws {
     let rep = try snapshot(host)
     guard let png = rep.representation(using: .png, properties: [:]) else { throw BarClientError.decoding }
     try png.write(to: URL(fileURLWithPath: output), options: .atomic)
   }
 
-  /// The text a render shows, read back with on-device text recognition.
   static func recognizedText(_ host: NSView) throws -> [String] {
     let rep = try snapshot(host)
     guard let image = rep.cgImage else { return [] }
@@ -189,7 +171,6 @@ enum PreviewRenderer {
     }
   }
 
-  // MARK: Render
 
   static func render(input: String, output: String, options arguments: [String]) -> Never {
     do {
@@ -219,7 +200,6 @@ enum PreviewRenderer {
       image.lockFocus()
       let dark = options.appearance == "dark"
       drawBackdrop(canvasSize, dark: dark, wallpaper: options.wallpaper)
-      // The panel's glass, baked as the concept does: the wallpaper diffused under the medium tint.
       let panelRect = NSRect(x: margin, y: margin, width: size.width, height: size.height)
       let path = NSBezierPath(roundedRect: panelRect, xRadius: TrayMetrics.panelRadius, yRadius: TrayMetrics.panelRadius)
       NSGraphicsContext.saveGraphicsState()
@@ -228,7 +208,6 @@ enum PreviewRenderer {
       shadow.shadowBlurRadius = 30
       shadow.shadowOffset = NSSize(width: 0, height: -14)
       shadow.set()
-      // Reduce Transparency turns system glass opaque: the concept's solid panel (--lg-solid).
       if options.reduceTransparency {
         (dark ? NSColor(srgbRed: 0x23 / 255, green: 0x24 / 255, blue: 0x28 / 255, alpha: 1)
           : NSColor(srgbRed: 0xEC / 255, green: 0xED / 255, blue: 0xF0 / 255, alpha: 1)).setFill()
@@ -266,16 +245,12 @@ enum PreviewRenderer {
     }
   }
 
-  /// Draws the hosting view the way AppKit caches it. Scroll views are laid out flat in offline renders
-  /// (PanelScroll), because their content is composited by the window server. System glass is composited
-  /// there too, so the render shows the panel's content over a baked approximation of the glass.
   private static func snapshot(_ view: NSView) throws -> NSBitmapImageRep {
     guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { throw BarClientError.decoding }
     view.cacheDisplay(in: view.bounds, to: rep)
     return rep
   }
 
-  /// A colourful macOS-style wallpaper, diffused like regular glass would see it.
   private static func drawBackdrop(_ size: NSSize, dark: Bool, wallpaper: Bool) {
     let rect = NSRect(origin: .zero, size: size)
     (dark ? NSColor(srgbRed: 0.10, green: 0.07, blue: 0.20, alpha: 1) : NSColor(srgbRed: 0.98, green: 0.86, blue: 0.80, alpha: 1)).setFill()
@@ -297,7 +272,6 @@ enum PreviewRenderer {
     }
   }
 
-  // MARK: Interaction checks
 
   private static func collect(_ root: NSView) -> (help: [HoverHelpView], rows: [DetailsRowButton]) {
     var help: [HoverHelpView] = []
@@ -311,8 +285,6 @@ enum PreviewRenderer {
     return (help, rows)
   }
 
-  /// Every icon control has a help tag equal to its accessibility label; every account and provider row is
-  /// one full-width Details target; nested controls (Open, Finish setup, packs, footer) are never the row.
   static func checkNativeTooltips(input: String) -> Never {
     do {
       let dashboard = try loadFixture(input)
@@ -356,10 +328,6 @@ enum PreviewRenderer {
         let target = hit(point, label: view.identifier?.rawValue ?? "nested")
         return !(target is DetailsRowButton)
       }
-      // Selected-row alignment: in the Codex and Antigravity sections, the Active mark's check must sit on the
-      // action slot's leading edge and "Active" the check plus its gap after it, within 0.5 pt, at the slot's
-      // trailing-anchored position: list padding 8, platter inset 4, row trailing 6, the reserved
-      // chevron column and its column gap, then the slot.
       var alignment: [[String: Any]] = []
       var alignmentPassed = true
       for provider in ["codex", "antigravity"] {
@@ -388,10 +356,6 @@ enum PreviewRenderer {
           "iconWidths": slotWidths.map { Double($0) }, "expectedIconX": Double(expectedIconX),
           "expectedLabelX": Double(expectedLabelX), "passed": ok])
       }
-      // The disclosure chevron reserves a trailing column inside every account and provider row, so it
-      // must lie fully inside the row's own frame — the frame the hover highlight and the active
-      // platter cover. (It used to overhang the row's trailing edge by 6 pt, floating outside the
-      // highlight.)
       var chevrons: [[String: Any]] = []
       var chevronPassed = true
       func chevronInside(_ probeID: String, _ rowID: String, _ name: String) {
@@ -425,7 +389,6 @@ enum PreviewRenderer {
     } catch { fputs("Native tooltip inspection failed.\n", stderr); exit(1) }
   }
 
-  /// Opens the Qwen packs popover through the button's own action and reads its rendered text.
   static func checkNativePacks(input: String, output: String) -> Never {
     do {
       let dashboard = try loadFixture(input)
@@ -469,10 +432,6 @@ enum PreviewRenderer {
     } catch { fputs("Native pack interaction inspection failed.\n", stderr); exit(1) }
   }
 
-  /// Every rendered meter against its own track's laid-out width: a reading of X% fills exactly X% of
-  /// the track (±0.5 pt) starting at the track's edge and ticks sit at 25/50/75. No meter draws a notch
-  /// (the switch-threshold notch went with account switching, 2026-11-14), and meters with no reading
-  /// render no fill.
   static func checkMeterGeometry(input: String) -> Never {
     do {
       let dashboard = try loadFixture(input)
@@ -485,7 +444,6 @@ enum PreviewRenderer {
       let byID = Dictionary(uniqueKeysWithValues: dashboard.visibleAccounts.map { ($0.id, $0) })
       for id in AlignmentProbe.frames.keys.sorted() where id.hasPrefix("meter|") && id.hasSuffix("|track") {
         guard let track = AlignmentProbe.frames[id] else { continue }
-        // Meter keys join account and window ids with "|", as the pending-reset keys do.
         let key = String(id.dropFirst("meter|".count).dropLast("|track".count))
         let parts = key.split(separator: "|", maxSplits: 1).map(String.init)
         guard parts.count == 2, let account = byID[parts[0]] else {
@@ -495,9 +453,6 @@ enum PreviewRenderer {
         trackWidths.append(Double(track.width))
         let fill = AlignmentProbe.frames["meter|\(key)|fill"]
         guard let window = account.visibleWindows.first(where: { $0.key == parts[1] }) else {
-          // Cells with no window behind them render a dashed track with no fill, never a
-          // fake reading: the "Not reported yet" Fable cell, and a T3 Antigravity column the account
-          // does not report (the muted Weekly only / Not on plan / Not reported / Unavailable cell).
           let windowless = (parts[1] == "seven_day_fable" && account.provider == "claude")
             || (account.provider == "antigravity" && TrayColumns.isAntigravityCLI(parts[1]))
           if windowless && fill == nil { continue }
@@ -527,7 +482,6 @@ enum PreviewRenderer {
           if tickError > 0.5 { failures.append("\(key): tick \(mark) off by \(tickError) pt") }
         }
       }
-      // A fixture with no meters (amounts only) passes vacuously; the counts say what was covered.
       let passed = failures.isEmpty
       let result: [String: Any] = ["passed": passed, "meters": meters, "fills": fills,
         "ticks": ticks, "trackWidthMin": trackWidths.min() ?? 0, "trackWidthMax": trackWidths.max() ?? 0,
@@ -539,9 +493,6 @@ enum PreviewRenderer {
     } catch { fputs("Meter geometry inspection failed.\n", stderr); exit(1) }
   }
 
-  /// The menu-bar pickers round-trip through this Mac's own defaults: provider, Claude account and
-  /// value persist, clearing the Claude choice removes its key, fresh defaults keep today's behaviour
-  /// (Codex, remaining), and earlier stored values migrate to the new choices.
   static func checkMenuBarPrefs() -> Never {
     do {
       let suite = "party.sittingmongoose.aac.menubartest"
@@ -571,8 +522,6 @@ enum PreviewRenderer {
       check(defaults.string(forKey: TrayPreferences.Keys.menuBarClaudeAccount) == nil,
         "clearing the Claude account must remove its key")
       defaults.removePersistentDomain(forName: suite)
-      // cfprefsd flushes asynchronously and can materialize an empty husk seconds after exit, so
-      // settle here: keep removing the file until it stays gone past the flush window.
       let plist = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Preferences/\(suite).plist")
       let start = Date()

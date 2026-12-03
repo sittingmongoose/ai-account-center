@@ -1,7 +1,3 @@
-// The app frame with each tab, in each format and theme: <tab>-<format>-<theme>.png in `--set out=<folder>`.
-// Every tab is a whole page (the chrome unpinned so it sits once at its place, like the mockups' "Whole page" view):
-// the dashboard only feeds Home, Analytics and Accounts from its hidden iframe.
-// Synthetic data only: the Leptos design fixtures for Status and Scoreboard, and made-up accounts below.
 import { analyticsRequestContext } from '../rust-home-builder.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -11,7 +7,6 @@ import { analyticsFixture } from '../device/analytics-fixture.mjs';
 const LEPTOS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../leptos');
 const fixture = (name) => JSON.parse(fs.readFileSync(path.join(LEPTOS, 'fixtures', name), 'utf8'));
 
-/** Status and Scoreboard from the design fixtures (made-up data), as the earlier review images were drawn. */
 async function stubPages(t) {
 	const status = { ...fixture('status-design-view.json'), spendByStream: fixture('spend-by-stream.json'), generatedAt: new Date().toISOString() };
 	const now = Date.now();
@@ -66,7 +61,6 @@ export const tests = Object.fromEntries(
 					await t.app.signIn();
 					await t.app.stub('/api/accounts/dashboard', ACCOUNTS);
 					await stubPages(t);
-					// Analytics (drawn by the frame): made-up usage logs and quota history for the same accounts
 					await t.page.route((u) => new URL(u).pathname === '/api/views/analytics', async (r) => {
 						const answer = await t.app.rustAnalytics(
 							analyticsFixture({ range: new URL(r.request().url()).searchParams.get('range') || '7d', accounts: ACCOUNTS.accounts }),
@@ -80,7 +74,6 @@ export const tests = Object.fromEntries(
 						if (shown.length !== 1) return false;
 						return !!shown[0].querySelector({ status: '.q-card', accounts: '.ac-page .prov', analytics: '.ax-page .kpi', home: '.home .hsec' }[tab] || '.picks');
 					}, tab, { timeout: 60000, hard: true });
-					// the dashboard draws its readings a moment after it is signed in
 					await t.page.waitForTimeout(tab === 'analytics' ? 2500 : 400);
 					await t.page.evaluate(() => document.activeElement?.blur?.());
 					await t.page.addStyleTag({ content: UNPIN });

@@ -1,6 +1,3 @@
-//! Reset claims use a server-owned ledger path.
-//! The same request sequence on twin ledgers gives the same answers through `service_call`
-//! and the Rust dispatcher, and the service refuses a path from the wire.
 mod support;
 use aac_status::reset::*;
 use serde_json::{Value, json};
@@ -30,7 +27,6 @@ fn grant(id: &str, left: u32) -> Grant {
         words: None,
     }
 }
-/// A snapshot carrying a fresh read ticket from `db`, as the capture transaction issues one.
 fn snapshot(db: &Path, left_b: u32, used: f64) -> Value {
     let mut store = Store::open(db).unwrap();
     let ticket = store.captured_ticket(ACCOUNT).unwrap();
@@ -54,7 +50,6 @@ fn snapshot(db: &Path, left_b: u32, used: f64) -> Value {
     .unwrap()
 }
 
-/// One ledger. The internal dispatcher takes `dbPath`; the service supplies it itself.
 struct Ledger {
     _dir: tempfile::TempDir,
     db: std::path::PathBuf,
@@ -85,7 +80,6 @@ impl Ledger {
     }
 }
 
-/// Clock readings differ between the twins by the time between calls; everything else is equal.
 fn timeless(value: &mut Value) {
     match value {
         Value::Object(map) => {
@@ -124,7 +118,6 @@ fn run(ledger: &Ledger) -> Vec<std::result::Result<Value, &'static str>> {
         .to_owned();
     out.push(prepared);
     out.push(ledger.call("claimGate", 5, json!({"key": key})));
-    // A wrong token is refused with the same fixed code on both sides.
     out.push(ledger.call(
         "begin",
         6,
@@ -161,7 +154,6 @@ fn run(ledger: &Ledger) -> Vec<std::result::Result<Value, &'static str>> {
     ));
     out.push(ledger.call("pending", 12, json!({})));
     out.push(ledger.call("inventory", 13, json!({"snapshot": snapshot(&ledger.db, 0, 0.0)})));
-    // A snapshot without a read ticket never establishes inventory authority.
     let mut unticketed = snapshot(&ledger.db, 0, 0.0);
     unticketed["readTicket"] = Value::Null;
     out.push(ledger.call("inventory", 14, json!({"snapshot": unticketed})));
@@ -203,7 +195,6 @@ fn the_service_refuses_a_wire_path_unknown_ops_and_unbound_entropy() {
     }
     assert_eq!(service_call(&ledger.db, b"[]"), Err("shape"));
     assert_eq!(service_call(&ledger.db, b"not json"), Err("shape"));
-    // The native ABI rejects unknown fields; the service passes them through to that same check.
     let mut extra = ok;
     extra["unexpected"] = json!(true);
     assert_eq!(call(extra), Err("shape"));
@@ -211,8 +202,6 @@ fn the_service_refuses_a_wire_path_unknown_ops_and_unbound_entropy() {
 
 #[test]
 fn a_proven_no_send_keeps_its_allowlisted_reason_in_the_receipt() {
-    // The finish ledger carries one allowlisted refusal reason from the helper's not-sent
-    // answer through to the receipt; unknown words are omitted, never provider text.
     for (reason, expected) in [
         (Some("identity-unconfirmed"), json!("identity-unconfirmed")),
         (Some("step3-reset-renewal-due"), json!("step3-reset-renewal-due")),
@@ -265,7 +254,6 @@ fn ticketed_source_reads_take_exact_fields_and_reach_the_native_source() {
     let call = |body: Value| service_call(&ledger.db, body.to_string().as_bytes());
     let codex = json!({"op":"sourceCodexRead","routeAccount":ACCOUNT,"home":"/nonexistent/aac-fixture",
         "expectedAccount":"account-x","profile":"fixture","host":"fixture-host"});
-    // A write never goes through the service; neither do extra or missing fields.
     for edit in ["write", "dbPath", "extra"] {
         let mut body = codex.clone();
         body[edit] = json!(null);
@@ -274,7 +262,6 @@ fn ticketed_source_reads_take_exact_fields_and_reach_the_native_source() {
     let mut missing = codex.clone();
     missing.as_object_mut().unwrap().remove("host");
     assert_eq!(call(missing), Err("shape"));
-    // Same input, same outcome as the native `resetCodexSource` with this ledger's path.
     let native = |mut body: Value| {
         body.as_object_mut().unwrap().remove("op");
         body["write"] = Value::Null;

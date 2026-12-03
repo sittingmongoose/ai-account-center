@@ -68,7 +68,6 @@ fn compose_answers_with_the_updates_and_the_head() {
         serde_json::json!("Pinned threads unavailable on the Mac: it did not answer.")
     );
 
-    // Input this crate did not build is a rejected call, never a guess.
     let bad = ops::dispatch("compose", r#"{ "nowMs": "soon" }"#);
     assert_eq!(bad.unwrap_err().code, "invalid");
 }

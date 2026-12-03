@@ -1,15 +1,8 @@
-//! Update apps' result lines (`public/accounts-view.mjs` `updateResultsView`).
-//!
-//! The job's own run state, each computer's rows, the live progress line a long step shows, the cause a helper
-//! named, and the words that never guess: a row that did not finish says what it needs, not "Failed". Every elapsed
-//! read is taken at the view's one 15-second tick, so identical status polls push byte-identical JSON.
-
 use super::super::model::{UpdHost, UpdItem, Update};
 use super::{Clock, boolean, run, text};
 use crate::words;
 use serde_json::Value;
 
-/// The computers Update all runs on, in the header's order, with the glyph each row shows.
 pub const UPDATE_HOSTS: &[(&str, &str, &str)] = &[
     ("mac", "Mac", "apple"),
     ("windows", "Windows", "windows"),
@@ -20,10 +13,8 @@ pub const UPDATE_HOSTS: &[(&str, &str, &str)] = &[
     ("1070ti", "1070ti", "ubuntu"),
 ];
 
-/// The apps the helper checks on every computer.
 const UPDATE_APPS_PER_HOST: f64 = 12.0;
 
-/// The helper's app ids and the names a row shows.
 fn app_name(id: &str) -> &str {
     match id {
         "antigravity-cli" => "Antigravity CLI",
@@ -56,7 +47,6 @@ fn result_word(status: &str) -> (&'static str, &'static str) {
     }
 }
 
-/// A held Antigravity row names the build it did not install when the helper read it.
 fn version_word(word: &str) -> bool {
     let mut chars = word.chars().peekable();
     let mut digits = 0;
@@ -135,7 +125,6 @@ fn held_offer(row: &Value) -> String {
     }
 }
 
-/// One adapter part: "muse-acp 0.10.0 to 0.10.1" when it moved, "zcode-acp-server version 0.65.1" when not.
 fn part_words(part: &Value) -> String {
     let previous = text(part, "previousVersion");
     let version = text(part, "version");
@@ -167,7 +156,6 @@ fn unknown_word(row: &Value, label: &str) -> String {
     }
 }
 
-/// A row that needs the user says what to do in its own words, never "failed".
 fn action_word(row: &Value) -> &'static str {
     let message = text(row, "message");
     if message.starts_with("Quit ") {
@@ -244,10 +232,6 @@ fn seconds(ms: i64) -> String {
     }
 }
 
-/// "Cause: ... · ran cursor-agent · uses ~/x (T3 settings) · also ~/y 0.84.3 · update 0.7s · Installer output
-/// isn't saved; ..."
-///
-/// Owner decision U13: installer output and command text are never saved or shown, even from an older row.
 fn diagnostics_words(row: &Value) -> String {
     let Some(diagnostics) = row.get("diagnostics").filter(|d| d.is_object()) else {
         return String::new();
@@ -394,8 +378,6 @@ fn row_word(row: &Value, label: &str) -> (String, &'static str) {
     (word.into(), tone)
 }
 
-/// How long a computer has been on its current step ("45s", "3m 05s"); '' below the threshold or when the step's
-/// start is unknown.
 fn phase_elapsed(host: &Value, now: f64, threshold: i64, clock: &Clock) -> String {
     let Some(since) = host
         .get("phaseSince")
@@ -415,12 +397,10 @@ fn phase_elapsed(host: &Value, now: f64, threshold: i64, clock: &Clock) -> Strin
     }
 }
 
-/// `elapsedTick`: the one 15-second tick every elapsed read is taken at.
 pub fn elapsed_tick(now: f64) -> f64 {
     (now / 15_000.0).floor() * 15_000.0
 }
 
-/// Update apps' result view (`updateResultsView`).
 pub fn update_results(job: &Value, clock: &Clock) -> Update {
     let now = elapsed_tick(clock.now);
     let job = job.is_object().then_some(job);

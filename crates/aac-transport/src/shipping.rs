@@ -59,11 +59,6 @@ impl AgentArtifact {
             hash,
             expected,
         };
-        // Windows appends `.exe` to a program name that has no extension before the loader searches
-        // PATH, so a verified file with no extension launches a *different* file whenever one sits
-        // beside it: measured on Windows 11, a pinned `fixture-agent` launched the unverified
-        // `fixture-agent.exe` next to it. The catalog names the real executable, so an ambiguous
-        // spelling is refused instead.
         #[cfg(windows)]
         if artifact.path.extension().is_none() {
             return Err(Failure::new(Cause::AgentMismatch, "invalid agent manifest"));
@@ -398,7 +393,6 @@ impl AgentClient {
             .part(Arc::new(head))
             .part(args)
             .part(Arc::new(b"}\n"));
-        // The frame without its line end.
         if input.len() > frame_cap(&request.verb) {
             return Err(Failure::new(
                 Cause::OutputTooLarge,
@@ -424,7 +418,6 @@ impl AgentClient {
                 chunk = chunks.recv() => {
                     let Some(chunk) = chunk else { break; };
                     if terminal {
-                        // Only the terminal line can follow; the output check reads it.
                         continue;
                     }
                     buffer.extend(chunk);

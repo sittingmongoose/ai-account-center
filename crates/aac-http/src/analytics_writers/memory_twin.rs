@@ -48,7 +48,6 @@ static PEAK: AtomicUsize = AtomicUsize::new(0);
 #[allow(unsafe_code)]
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        // SAFETY: forwarded unchanged to the service's allocator.
         let ptr = unsafe { UNDER.alloc(layout) };
         if !ptr.is_null() {
             let now = CURRENT.fetch_add(layout.size(), Ordering::Relaxed) + layout.size();
@@ -57,12 +56,10 @@ unsafe impl GlobalAlloc for Counting {
         ptr
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        // SAFETY: the pointer came from `alloc` with this layout.
         unsafe { UNDER.dealloc(ptr, layout) };
         CURRENT.fetch_sub(layout.size(), Ordering::Relaxed);
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        // SAFETY: forwarded unchanged to the service's allocator.
         let out = unsafe { UNDER.realloc(ptr, layout, size) };
         if !out.is_null() {
             if size >= layout.size() {
@@ -409,8 +406,6 @@ fn pass(
         }
         let text = args.text;
         let bytes = meter.step("agent call: frame, envelope, answer bytes", || {
-            // call_controlled_args: the arguments are checked and written as they are held,
-            // inside a small envelope; then the agent's output.
             let inner: BTreeMap<String, &RawValue> =
                 serde_json::from_str(text.get()).expect("arguments");
             drop(inner);
@@ -422,7 +417,6 @@ fn pass(
                 .part(text.clone())
                 .part(std::sync::Arc::new(b"}\n"));
             let line = &lines[&format!("{}:{}", twin.pass.get(), batch.join(","))];
-            // The streaming buffer and the collected output hold the terminal line.
             let buffer = line.clone();
             let mut stdout = line.clone();
             drop(buffer);
@@ -485,7 +479,6 @@ fn memory_twin_busy_computer_pass() {
     aac_store::analytics_cache::put(&engine, &format!("live/scanner/{HOST}"), &checkpoint)
         .expect("seed checkpoint");
     drop(checkpoint);
-    // The answers the agent gives each request of this pass, prepared before the meter starts.
     let kinds: Vec<String> = tools().into_iter().map(|(k, ..)| k.to_owned()).collect();
     let mut lines = HashMap::new();
     {
@@ -511,7 +504,6 @@ fn memory_twin_busy_computer_pass() {
     }
     let idle = CURRENT.load(Ordering::Relaxed);
     println!("idle heap before passes: {:.1} MiB", mib(idle));
-    // The first pass migrates the document; the steady passes after it are what live repeats.
     let first = pass(&engine, &twin, &lines);
     twin.pass.set(2);
     let steady = pass(&engine, &twin, &lines);
@@ -586,8 +578,6 @@ async fn soak_call(
         .into(),
         answer.into(),
     ];
-    // call_controlled_args: the envelope around the arguments as they are held. The pass keeps
-    // its share for the fixed scanner's fallback while the agent's call runs.
     let input = aac_transport::Stdin::default()
         .part(std::sync::Arc::new(
             br#"{"protocol":1,"verb":"scan-usage","id":"twin","deadlineMs":120000,"args":"#
@@ -756,7 +746,6 @@ fn memory_twin_soak() {
             }
         }
         drop(cache);
-        // The document migrates to parts on the first save, as live's did long ago.
         let mut cache = Cache::load(&engine, host).expect("load");
         cache.save(&engine, host).expect("migrate");
     }
@@ -828,7 +817,6 @@ fn memory_twin_soak() {
     println!("{}", summary("heap", &mut heap));
     println!("{}", summary("heap during calls", &mut in_call));
     println!("{}", summary("rss", &mut rss));
-    // Drift: each five minutes' trough.
     let windows = (minutes * 60).div_ceil(300);
     let troughs: Vec<String> = (0..windows)
         .filter_map(|window| {
@@ -881,8 +869,6 @@ fn whole_pass(
         meter.step("one computer (load, apply, save, shape)", || {
             let start_state = states.len();
             if shaped {
-                // As `activity_pass` runs it (spike 8): the checkpoint one tool at a time, the
-                // answers applied in one transaction once every request is answered.
                 let mut checkpoint = Checkpoint::load(engine, host).expect("load");
                 let args = super::scan_request(&kinds, cutoff, json!({}), false, None, false);
                 let requests = checkpoint
@@ -935,8 +921,6 @@ fn whole_pass(
                 held.keep(ingestor, built);
                 return;
             }
-            // Before spike 7: the whole checkpoint held while each answer is applied, every
-            // worker result held to the pass's end.
             let mut cache = Cache::load(engine, host).expect("load");
             let args = super::scan_request(&kinds, cutoff, json!({}), false, None, false);
             let requests = scan_state::Requests::new(
@@ -1067,8 +1051,6 @@ fn whole_pass(
         ingestor.accept(remember, &refused);
         drop(typed);
     });
-    // What else the pass leaves: its source states, each computer's saved checkpoint and the
-    // Claude mirror owner maps.
     let mut evidence = serde_json::to_vec(&states).expect("states");
     drop(states);
     for (host, _) in twins {

@@ -373,7 +373,6 @@ fn resolve_other(root: &Path, id: &str) -> Option<Other> {
 fn promote(root: &Path, owners: &Owners, expected: &PendingProfile, email: &str) -> Result<(), ()> {
     use aac_files::read::{Ancestors, Mode, Owner, Read, ReadPolicy};
     let rows = registry::rows().map_err(|_| ())?;
-    // The same lock order as the TS writer: pending first, then the inventory.
     let pending = owners
         .claim(rows, "claude-pending", root, None)
         .map_err(|_| ())?;
@@ -416,7 +415,6 @@ fn promote(root: &Path, owners: &Owners, expected: &PendingProfile, email: &str)
     let mut promoted = json!({
         "id":expected.id, "email":email, "mac":entry["mac"], "windows":entry["windows"],
     });
-    // The name given at creation (or a rename while pending) stays the profile's name.
     if let Some(label) = expected
         .label
         .as_deref()

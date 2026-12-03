@@ -1,17 +1,11 @@
-//! The sign-in page's words and rules, ported from the retired `public/auth-view.mjs` and `public/transport.mjs`.
-//! Pure: no web API is reached (the clock and `Date.parse` are injected), so every test here runs on the host. The
-//! tests are those two files' own assertions, by name (their Node tests were retired with them).
-
 use serde_json::Value;
 
 pub const SESSION_KEY: &str = "aac-signed-in-at";
 pub const SEEN_KEY: &str = "aac-session-seen-at";
 pub const LIFETIME_KEY: &str = "aac-session-hours";
 pub const ANALYTICS_SAVED_KEY: &str = "aac.analytics.saved.v1";
-/// The offline card retries while it is shown (DESIGN-MOBILE.md 4.6).
 pub const OFFLINE_RETRY_SECONDS: i64 = 15;
 
-/// How this browser reaches the dashboard (transport.mjs `transportOf`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Transport {
     Https,
@@ -34,8 +28,6 @@ pub fn transport_of(protocol: &str, hostname: &str) -> Transport {
     }
 }
 
-/// The sign-in card's network note; `check` is GET /api/auth/check. The words are `config/words/transport.json`'s
-/// (`crate::transport`); which one wins is this branch.
 pub fn transport_note(transport: Transport, check: Option<&Value>) -> &'static str {
     match transport {
         Transport::Https => crate::transport::note("https"),
@@ -60,14 +52,12 @@ pub fn transport_note(transport: Transport, check: Option<&Value>) -> &'static s
     }
 }
 
-/// Password strength, a hint and never a gate (the server's rule is 8 code points to 72 bytes). lv 0..5.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Strength {
     pub lv: u8,
     pub pct: f64,
     pub word: String,
     pub hint: String,
-    /// The setup form's confirmation line: set by the caller, never by the password alone.
     pub matches: bool,
 }
 
@@ -180,7 +170,6 @@ pub fn strength(password: &str) -> Strength {
     }
 }
 
-/// First-run form check. Returns the field and message of the first problem, or None.
 pub fn validate_setup(
     username: &str,
     password: &str,
@@ -236,7 +225,6 @@ pub fn validate_setup(
     None
 }
 
-/// One header's value, by name (case-insensitive).
 pub fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
     headers
         .iter()
@@ -244,7 +232,6 @@ pub fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str
         .map(|(_, value)| value.as_str())
 }
 
-/// The limiter's window in minutes from RateLimit-Policy ("5;w=900"); 15 when it is not sent.
 pub fn limit_window_minutes(headers: &[(String, String)]) -> u32 {
     let policy = header(headers, "RateLimit-Policy").unwrap_or("");
     let seconds = find_after(policy, "w=")
@@ -263,7 +250,6 @@ fn find_after<'a>(text: &'a str, needle: &str) -> Option<&'a str> {
     text.find(needle).map(|at| &text[at + needle.len()..])
 }
 
-/// Tries left from RateLimit-Remaining, or None when the server does not say.
 pub fn tries_left(headers: &[(String, String)]) -> Option<u32> {
     let raw = header(headers, "RateLimit-Remaining")?;
     let value = raw.trim().parse::<f64>().ok()?;
@@ -285,7 +271,6 @@ pub fn tries_line(left: Option<u32>, window_minutes: u32) -> String {
     )
 }
 
-/// Seconds to wait from Retry-After (or RateLimit-Reset); None when the server does not say.
 pub fn retry_seconds(
     headers: &[(String, String)],
     now_ms: f64,
@@ -311,7 +296,6 @@ pub fn retry_seconds(
     None
 }
 
-/// The rate-limited banner: "Try again in 15 minutes", the clock time it opens, and the countdown's start.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Limited {
     pub title: String,
@@ -347,7 +331,6 @@ pub fn limited_view(seconds: Option<u32>, now_ms: f64, clock: &dyn Fn(f64) -> St
     }
 }
 
-/// When the server reports no session but this browser had one: why it ended.
 pub fn ended_reason(at: Option<f64>, hours: i64, now_ms: f64) -> Option<&'static str> {
     let at = at?;
     if hours <= 0 {
@@ -405,7 +388,6 @@ pub fn expired_banner(reason: &str, hours: i64) -> Banner {
     }
 }
 
-/// The words for a refused sign-in that is not a wrong password or a pause. A 500 never counts as a wrong password.
 pub fn login_failure(status: Option<u16>, network: bool) -> &'static str {
     match status {
         Some(500) | Some(502) | Some(503) => "Sign-in failed on the dashboard. Try again.",
@@ -435,7 +417,6 @@ pub fn offline_view(host: &str, tried_at_ms: f64, clock: &dyn Fn(f64) -> String)
     }
 }
 
-/// The first-run form's refusals in plain words: (field, message); an empty field is a banner only.
 pub fn setup_failure(
     status: Option<u16>,
     code: Option<&str>,
@@ -494,7 +475,6 @@ pub fn setup_failure(
     }
 }
 
-/// A refused sign-out in plain words (account-actions.mjs `signOutFailureText`, through its `errorText`).
 pub fn sign_out_failure(network: bool, status: Option<u16>, code: Option<&str>) -> Banner {
     if network {
         return Banner {
@@ -715,7 +695,6 @@ mod tests {
             "Signed out after 36 hours"
         );
         assert_eq!(expired_banner("ended", 24).title, "Your session ended");
-        // with the lifetime unknown, an ended session is never called expired after a made-up length
         assert_eq!(
             ended_reason(Some(now - 30.0 * 24.0 * 3_600_000.0), 0, now),
             Some("ended")
@@ -751,15 +730,12 @@ mod tests {
         );
     }
 
-    /// transport-words.test.mjs "the note follows the address, then the check, and comes from the runtime": every case
-    /// is the file's word (`config/words/transport.json`), picked by the address first and then the check.
     #[test]
     fn the_note_follows_the_address_then_the_check_and_is_the_files_word() {
         use crate::transport::{note, trusted};
         use serde_json::json;
         assert_eq!(transport_note(Transport::Https, None), note("https"));
         assert_eq!(transport_note(Transport::Loopback, None), note("loopback"));
-        // The address wins over any check: an https or loopback address never shows the network's note.
         let trusted_check = json!({"connection": {"trusted": true}, "trustedLocalNetwork": true});
         assert_eq!(
             transport_note(Transport::Https, Some(&trusted_check)),
@@ -769,7 +745,6 @@ mod tests {
             transport_note(Transport::Loopback, Some(&trusted_check)),
             note("loopback")
         );
-        // A trusted network wins over the plain-HTTP warning; an explicitly untrusted one does not.
         assert_eq!(
             transport_note(
                 Transport::Http,
@@ -789,12 +764,10 @@ mod tests {
             note("plainTrustOff")
         );
         assert_eq!(transport_note(Transport::Http, None), note("plain"));
-        // A check that says nothing about trust is the plain-HTTP case, not a guess about the network.
         assert_eq!(
             transport_note(Transport::Http, Some(&json!({}))),
             note("plain")
         );
-        // A connection that is not trusted falls through to what the network setting says.
         assert_eq!(
             transport_note(
                 Transport::Http,
@@ -804,7 +777,6 @@ mod tests {
         );
     }
 
-    /// transport-words.test.mjs "the transport itself is still the address's, not the network's".
     #[test]
     fn the_transport_is_the_addresss_not_the_networks() {
         assert_eq!(transport_of("https:", "nas1"), Transport::Https);
@@ -812,7 +784,6 @@ mod tests {
         assert_eq!(transport_of("http:", "127.0.0.1"), Transport::Loopback);
         assert_eq!(transport_of("http:", "::1"), Transport::Loopback);
         assert_eq!(transport_of("http:", "[::1]"), Transport::Loopback);
-        // Any 127.x is this computer, and the rule has always read the prefix rather than the whole address.
         assert_eq!(transport_of("http:", "127.0.0.53"), Transport::Loopback);
         assert_eq!(transport_of("http:", "192.0.2.10"), Transport::Http);
         assert_eq!(transport_of("http:", "NAS1.LAN"), Transport::Http);
@@ -887,7 +858,6 @@ mod tests {
             .1
             .contains("not on your trusted local network")
         );
-        // Without network details the refusal gives no HTTPS or tunnel advice.
         let unknown = setup_failure(
             Some(403),
             Some("secure_transport_required"),
@@ -925,29 +895,22 @@ mod tests {
         );
     }
 
-    /// auth-view.test.mjs "the sign-in screen states the remembered lifetime and words an unknown one without a
-    /// number": the wiring between the sign-in page, its machine and the dashboard controller, read from their sources
-    /// (this file is none of them, so a needle below cannot match itself).
     #[test]
     fn the_sign_in_screen_states_the_remembered_lifetime_and_words_an_unknown_one_without_a_number()
     {
         let page = include_str!("mod.rs");
         let machine = include_str!("machine.rs");
         let dashboard = include_str!("../dash/controller/accounts.rs");
-        // The frame's sign-in page (mod.rs session_line, unit-tested there) words an unknown lifetime without a number.
         assert!(
             page.contains(r#"0 => "Session length is set in the dashboard's Settings".into()"#)
         );
         assert!(page.contains("session_line(view.with(|v| v.session_hours))"));
         assert!(!page.contains(r#""7 days""#));
-        // The sign-in session starts from the remembered lifetime and learns it from setup; the dashboard controller
-        // learns it from Settings' session read, so the next sign-in page states it.
         assert!(machine.contains("(env.store.get)(words::LIFETIME_KEY)"));
         assert!(machine.contains("fn learn_session_hours"));
         assert!(
             dashboard.contains(r#"state.accounts.state.signin["session"]["sessionTimeoutHours"]"#)
         );
-        // Nothing of the sign-in is JavaScript any more: the state machine and its words live here.
         let public = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../public");
         assert!(public.is_dir(), "{public:?} is the public dir");
         for retired in ["frame-session.mjs", "auth-view.mjs", "transport.mjs"] {

@@ -181,8 +181,6 @@ impl AccountUsageCache {
         let Ok(now) = aac_core::UtcMs::now() else {
             return Err(Decline::Date);
         };
-        // The sampler's own numbering: one above the held generation, and never
-        // below the wall clock, so a concurrent pass and a Re-check cannot collide.
         let generation = held
             .id
             .parse::<u64>()
@@ -236,8 +234,6 @@ impl AccountUsageCache {
             return Ok(false);
         }
         if let Some(label) = label {
-            // A cleared name shows what the row builder falls back to: the provider's
-            // email, else the provider's own label.
             let name = label
                 .map(str::to_owned)
                 .or_else(|| {
@@ -251,7 +247,6 @@ impl AccountUsageCache {
             row["label"] = json!(name);
         }
         if let Some(email) = owner_email {
-            // The provider's own email always wins, and a clear drops the typed one.
             match email {
                 Some(email) if row["email"].as_str().is_none_or(str::is_empty) => {
                     row["ownerEmail"] = json!(email);
@@ -269,7 +264,6 @@ impl AccountUsageCache {
         let Ok(now) = aac_core::UtcMs::now() else {
             return Err(Decline::Date);
         };
-        // The sampler's own numbering, as in `replace_row`.
         let generation = held
             .id
             .parse::<u64>()
@@ -538,14 +532,12 @@ mod tests {
             (saved["label"].as_str(), saved["ownerEmail"].as_str()),
             (Some("Work"), Some("me@example.test"))
         );
-        // The patched generation is newer than the one it replaced, so a racing pass cannot revert it.
         assert!(
             cache
                 .generation(Desktop::Mac, false)
                 .and_then(|id| id.parse::<u64>().ok())
                 .is_some_and(|id| id > 10)
         );
-        // A provider that reports the email keeps it.
         assert_eq!(
             cache.rename("codex:fixture", None, Some(Some("me@example.test"))),
             Ok(true)
@@ -553,12 +545,10 @@ mod tests {
         let fixture = account(Desktop::Mac, false, "codex:fixture");
         assert_eq!(fixture["email"], "User@example.test");
         assert!(fixture.get("ownerEmail").is_none());
-        // Clearing: the typed email goes, and the name falls back to the provider's label.
         assert_eq!(cache.rename("zai:usage", Some(None), Some(None)), Ok(true));
         let cleared = account(Desktop::Mac, false, "zai:usage");
         assert!(cleared.get("ownerEmail").is_none());
         assert_eq!(cleared["label"], "Z.ai");
-        // An id no held generation lists, and a cache with no generation at all, change nothing.
         assert_eq!(
             cache.rename("codex:unknown", Some(Some("X")), None),
             Ok(false)

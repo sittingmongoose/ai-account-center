@@ -51,7 +51,6 @@ fn strings_contexts_argv_and_urls_match_the_ts_redaction() {
     }
     for pair in v["context"].as_array().unwrap() {
         let redacted = aac_log::redact_context(pair[0].as_object().unwrap());
-        // Byte equality: key order included.
         assert_eq!(
             serde_json::to_string(&redacted).unwrap(),
             serde_json::to_string(&pair[1]).unwrap()
@@ -87,10 +86,6 @@ fn whole_entries_match_the_ts_logger() {
             ..LogConfig::default()
         };
         let entry_level = level(case["level"].as_str().unwrap());
-        // The vector records whether this (level, configuredLevel) pair is written at all, so the
-        // expectation is read from it and the product's own filter is driven - not recomputed with
-        // the `as u8` rule `Level::priority` uses, which moved both sides together whenever the
-        // variant order or the threshold changed (TEST-AUDIT SMALL-5).
         let passes = case["line"].is_string();
         let dir = tempfile::tempdir().unwrap();
         fs::write(

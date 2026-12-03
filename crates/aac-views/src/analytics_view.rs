@@ -98,7 +98,6 @@ pub fn share2(value: f64) -> Option<String> {
     if value > 0.0 && value < 0.005 {
         return Some("<0.01".into());
     }
-    // the lower end is strict in the script: exactly 99.995 still rounds to "100"
     #[allow(clippy::manual_range_contains)]
     if value < 100.0 && value > 99.995 {
         return Some(">99.99".into());
@@ -110,8 +109,6 @@ pub fn share2(value: f64) -> Option<String> {
 pub fn int_text(value: f64) -> Option<String> {
     aac_num::intl::decimal0(aac_num::ecma::math_round(finite(value)?))
 }
-
-// ---------------------------------------------------------------- the clocks a reading carries
 
 /// `duration`: a span in its largest two units — "40s", "7m", "2h 5m", "1d 3h". A span under a second is one
 /// second, never zero. A non-finite span is not a span: the callers ([`rel_txt`], [`until_txt`]) guard it first.
@@ -144,14 +141,6 @@ pub fn rel_txt(at: f64, now: f64) -> String {
         format!("{} ago", duration(now - at))
     }
 }
-
-// ---------------------------------------------------------------- clock and day words in the display zone
-//
-// `analytics-usage.mjs:52-69`: every one of these is an `Intl.DateTimeFormat` in the *display* zone, so each takes
-// the zone facts the page proves (`aac_num::intl::Zone`) and the style its formatter proves (`Style`: the space
-// before AM/PM, and whether a date and a clock join with ", " or " at "). `zoneName` is deliberately absent: the
-// short name ("EDT") is a formatting fact only the engine holds — two zones with the same offsets name themselves
-// differently — so the page's own probe must carry it, and nothing here invents one.
 
 /// `hourTxt`: the hour of a reading ("4 AM", "12 AM").
 pub fn hour_txt(zone: &intl::Zone, style: intl::Style, at: i64) -> Option<String> {
@@ -383,7 +372,6 @@ mod tests {
     fn the_clock_and_day_words_are_the_scripts_own() {
         let zone = new_york();
         let style = style();
-        // 2025-11-05T10:50Z: 4:30 AM EST, a Wednesday
         let at = 1_762_335_000_000;
         assert_eq!(hour_txt(&zone, style, at).as_deref(), Some("4 AM"));
         assert_eq!(clock_txt(&zone, style, at).as_deref(), Some("4:30 AM"));
@@ -398,7 +386,6 @@ mod tests {
         );
         assert_eq!(month_txt(&zone, at).as_deref(), Some("Nov"));
         assert_eq!(year_txt(&zone, at).as_deref(), Some("2025"));
-        // 2025-11-02T03:10Z: just after the fall back, the 12 o'clock hour
         let at = 1_762_057_800_000;
         assert_eq!(hour_txt(&zone, style, at).as_deref(), Some("12 AM"));
         assert_eq!(clock_txt(&zone, style, at).as_deref(), Some("12:30 AM"));
@@ -407,7 +394,6 @@ mod tests {
             time_txt(&zone, style, at).as_deref(),
             Some("Nov 2, 12:30 AM")
         );
-        // 2025-11-01T23:40Z: 9:00 PM EDT, a Saturday
         let at = 1_762_045_200_000;
         assert_eq!(hour_txt(&zone, style, at).as_deref(), Some("9 PM"));
         assert_eq!(clock_txt(&zone, style, at).as_deref(), Some("9:00 PM"));
@@ -415,7 +401,6 @@ mod tests {
             time_txt(&zone, style, at).as_deref(),
             Some("Nov 1, 9:00 PM")
         );
-        // 2026-03-08T08:30Z and 07:30Z: the hour after the spring forward, and the 3 o'clock it skipped
         assert_eq!(
             clock_txt(&zone, style, 1_772_958_600_000).as_deref(),
             Some("4:30 AM")
@@ -428,7 +413,6 @@ mod tests {
             wmdy_txt(&zone, 1_772_955_000_000).as_deref(),
             Some("Sun, Mar 8, 2026")
         );
-        // 2026-11-02T00:00Z: 5:40 PM EST, the day the year changes under the range
         let at = 1_793_572_800_000;
         assert_eq!(clock_txt(&zone, style, at).as_deref(), Some("5:40 PM"));
         assert_eq!(wmdy_txt(&zone, at).as_deref(), Some("Sun, Nov 1, 2026"));

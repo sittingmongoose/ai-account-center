@@ -235,10 +235,6 @@ pub(super) fn ttl_argument(deadline: Instant) -> Result<String, UpdateFailure> {
     Ok(format!("{seconds}s"))
 }
 
-// ---------------------------------------------------------------------------
-// Local server discovery & readiness (Python `discover`, `wait_ready`, `t3_installed`).
-// ---------------------------------------------------------------------------
-
 /// The loopback origin a URL string names, when it has an explicit port and loopback host.
 pub(super) fn origin_of(raw: &str) -> Option<Origin> {
     let url = url::Url::parse(raw).ok()?;
@@ -665,11 +661,6 @@ pub(in crate::apps::updater) async fn wait_ready(
         .map(|_| ())
 }
 
-// ---------------------------------------------------------------------------
-// Temporary sessions, gated issuer & signal cleanup (Python `Issuer`, `auth_command`,
-// `revoke_session`, `retire_session`, `terminate`, `session_signals`, `bearer`).
-// ---------------------------------------------------------------------------
-
 /// Python `_known_sessions`: every session this process may hold, so `terminate` can revoke
 /// them. Memory only.
 static KNOWN: Mutex<Vec<Known>> = Mutex::new(Vec::new());
@@ -829,7 +820,6 @@ fn spawn_auth_command(
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;
-        // SAFETY: `setsid` is async-signal-safe and places the child in its own session/group.
         unsafe {
             command.pre_exec(|| {
                 if libc::setsid() == -1 {
@@ -895,7 +885,6 @@ pub(super) fn issuer_bootstrap(args: &[OsString]) -> i32 {
         }
         let parent: i64 = parent.to_str()?.trim().parse().ok()?;
         #[cfg(target_os = "linux")]
-        // SAFETY: prctl(PR_SET_PDEATHSIG, SIGKILL) and getppid touch no process memory.
         unsafe {
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) != 0 {
                 return Some(125);
@@ -915,7 +904,6 @@ pub(super) fn issuer_bootstrap(args: &[OsString]) -> i32 {
             use std::os::unix::io::AsRawFd as _;
             use std::os::unix::process::CommandExt as _;
             let null = std::fs::File::open("/dev/null").ok()?;
-            // SAFETY: both descriptors belong to this process.
             if unsafe { libc::dup2(null.as_raw_fd(), 0) } == -1 {
                 return Some(125);
             }
@@ -1107,7 +1095,6 @@ pub(super) fn revoke_session_blocking(
         }
         if StdInstant::now() >= deadline {
             let _ = child.kill();
-            // Never wait here: the signal handler must exit within the grace.
             return false;
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -1187,14 +1174,12 @@ where
 
 fn hard_exit(code: i32) -> ! {
     #[cfg(unix)]
-    // SAFETY: `_exit` terminates the process immediately without unwinding.
     unsafe {
         libc::_exit(code);
     }
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
-        // SAFETY: terminates this process immediately without unwinding.
         unsafe {
             TerminateProcess(GetCurrentProcess(), code as u32);
         }
@@ -1256,7 +1241,6 @@ mod unix_signals {
         let fd = WRITE_FD.load(Ordering::Relaxed);
         if fd >= 0 {
             let byte = signum as u8;
-            // SAFETY: `write` on a non-blocking pipe fd is async-signal-safe.
             let _ = unsafe { libc::write(fd, std::ptr::from_ref(&byte).cast(), 1) };
         }
     }
@@ -1264,12 +1248,10 @@ mod unix_signals {
     pub(super) fn install() {
         INSTALLED.get_or_init(|| {
             let mut fds = [-1_i32; 2];
-            // SAFETY: valid 2-int array for POSIX `pipe`.
             if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
                 return;
             }
             for fd in fds {
-                // SAFETY: valid fds returned by `pipe`.
                 unsafe {
                     let flags = libc::fcntl(fd, libc::F_GETFD);
                     if flags >= 0 {
@@ -1277,8 +1259,6 @@ mod unix_signals {
                     }
                 }
             }
-            // Non-blocking write end so the signal handler can never stall.
-            // SAFETY: valid write fd returned by `pipe`.
             unsafe {
                 let flags = libc::fcntl(fds[1], libc::F_GETFL);
                 if flags >= 0 {
@@ -1292,7 +1272,6 @@ mod unix_signals {
                 .spawn(move || {
                     let mut byte = 0_u8;
                     loop {
-                        // SAFETY: blocking 1-byte read on our own pipe read end.
                         let read =
                             unsafe { libc::read(read_fd, std::ptr::from_mut(&mut byte).cast(), 1) };
                         if read == 1 {
@@ -1310,7 +1289,6 @@ mod unix_signals {
                 SigSet::empty(),
             );
             for sig in [Signal::SIGTERM, Signal::SIGINT, Signal::SIGHUP] {
-                // SAFETY: `signal_trampoline` only calls async-signal-safe `libc::write`.
                 let _ = unsafe { sigaction(sig, &action) };
             }
         });
@@ -1337,11 +1315,8 @@ mod windows_signals {
     }
 
     pub(super) fn install() {
-        INSTALLED.get_or_init(|| {
-            // SAFETY: registers our static console control handler once.
-            unsafe {
-                SetConsoleCtrlHandler(Some(console_handler), 1);
-            }
+        INSTALLED.get_or_init(|| unsafe {
+            SetConsoleCtrlHandler(Some(console_handler), 1);
         });
     }
 }
@@ -1521,7 +1496,6 @@ impl Bearer {
                         find_issued_session_with(cli, base, &label, &run_auth).await
                     {
                         known_register(&found, cli, base);
-                        // Revoked right away; a failed revoke replaces this with `t3_session_revoke_failed`.
                         retire_session_with(cli, base, &found, &revoke, &mut sleep).await?;
                         return Err(UpdateFailure::new("t3_session_reply_lost")
                             .with_cause(cause, Some(lost)));
@@ -1593,10 +1567,6 @@ impl Drop for Bearer {
         self.revoke_best_effort(REVOKE_TIMEOUT);
     }
 }
-
-// ---------------------------------------------------------------------------
-// Bounded RFC 6455 WebSocket + Effect JSON RPC client (Python `Rpc`).
-// ---------------------------------------------------------------------------
 
 /// Underlying byte stream for [`Rpc`]: real [`TcpStream`] in production, fake in tests.
 pub(super) trait WsTransport: Send {
@@ -2016,7 +1986,6 @@ impl Rpc {
                             error.get("_tag").and_then(Value::as_str)
                                 == Some("EnvironmentAuthorizationError")
                         });
-                        // Only `_tag` and `detail`: an instance or operation name is never evidence.
                         let mut parts = Vec::with_capacity(errors.len() * 2);
                         for error in &errors {
                             for key in ["_tag", "detail"] {
@@ -2064,10 +2033,6 @@ impl Rpc {
         }));
     }
 }
-
-// ---------------------------------------------------------------------------
-// Single-session RPC client & subscriptions (Python `InstallRpc` + `bearer`).
-// ---------------------------------------------------------------------------
 
 struct SessionInner {
     endpoint: Endpoint,
@@ -2469,11 +2434,6 @@ fn std_deadline_from(deadline: Instant) -> StdInstant {
     StdInstant::now() + deadline.saturating_duration_since(Instant::now())
 }
 
-// ---------------------------------------------------------------------------
-// Desktop self-updater (Python `environment_descriptor`, `desktop_updater_offered`,
-// `desktop_self_update`).
-// ---------------------------------------------------------------------------
-
 /// Python `environment_descriptor`: one bounded read-only loopback GET to
 /// `/.well-known/t3/environment`, or `None`.
 pub(super) async fn environment_descriptor(home: &Path, timeout: Duration) -> Option<Value> {
@@ -2618,7 +2578,6 @@ where
     .await;
 
     let close_outcome = close_session().await;
-    // Mirrors Python `with bearer(...):`: a failed revoke in `finally` replaces the in-flight outcome.
     let combined: Result<(), RpcError> = match close_outcome {
         Err(revoke_error) => Err(RpcError::Failure(revoke_error)),
         Ok(()) => body,
@@ -2644,7 +2603,6 @@ where
                 && error.code == "t3_session_revoke_failed"
                 && let Some(installed) = version
             {
-                // Confirmed on the new build; the short-lived session ends at its own TTL.
                 return Ok(installed);
             }
             if handed_off && !ready && error.code == "t3_session_revoke_failed" {
@@ -2704,7 +2662,6 @@ pub(super) async fn desktop_self_update(
             let expected = expected.to_owned();
             let wait_session = Arc::clone(&wait_session);
             async move {
-                // Mirrors `finally: client.close()` before `wait_ready`.
                 if let Some(sess) = wait_session.lock().await.as_mut() {
                     sess.disconnect();
                 }

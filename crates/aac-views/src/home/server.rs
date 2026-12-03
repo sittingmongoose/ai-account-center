@@ -7,8 +7,6 @@ use crate::spread::{Admit, Refuse};
 use aac_presentation::read_context::{Context, Envelope};
 use serde::Deserialize;
 
-// ---------------------------------------------------------------- the view
-
 fn validate(data: &Value) -> R<&[Value]> {
     let Some(Value::Array(accounts)) = data.get("accounts") else {
         return Err(Decline("shape"));
@@ -71,7 +69,6 @@ fn validate_accounts(data: &Value) -> R<&[Value]> {
 }
 
 pub(super) fn computers() -> R<Vec<(String, String)>> {
-    // Parsed once: the fed path builds a view per request.
     static COMPUTERS: std::sync::OnceLock<Option<Vec<(String, String)>>> =
         std::sync::OnceLock::new();
     COMPUTERS
@@ -136,7 +133,6 @@ pub fn build(envelope: Envelope) -> R<HomeView> {
         partial_quota_numbers: false,
     };
     let built = view(&cx, &ctx, data, profiles, antigravity)?;
-    // a fact the envelope did not have was read as missing: nothing built from it can be served
     if cx.fmt.valid() {
         Ok(built)
     } else {
@@ -209,7 +205,6 @@ fn view(
     if !data.is_object() {
         return Err(Decline("shape"));
     }
-    // R1b: the shape check reads only the held dashboard: kept once per generation.
     let raw = match cx.memo.as_ref().filter(|memo| memo.is_for(data)) {
         Some(memo) => {
             memo.text(memo::Key::Valid, || validate(data).map(|_| String::new()))?;
@@ -217,8 +212,6 @@ fn view(
         }
         None => validate(data)?,
     };
-    // A Claude Open the server reports as running puts its progress on the row (claude-open.mjs `openProgress`);
-    // that line belongs to the page, so the page draws its own view then.
     for p in array(Some(profiles)) {
         let op = get(Some(p), "openOperation");
         if matches!(get(Some(p), "id"), Some(Value::String(_)))

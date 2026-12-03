@@ -314,7 +314,6 @@ pub(crate) fn balance_window(payload: &Value) -> Result<Value, WalletError> {
     let micro: i128 = raw
         .parse()
         .map_err(|_| WalletError::new("invalid_response"))?;
-    // Retain real debt (negative prepaid balance).
     let balance = (micro as f64) / 100_000_000.0;
     let expiration = ["expiresAt", "expires_at", "expiration"]
         .into_iter()

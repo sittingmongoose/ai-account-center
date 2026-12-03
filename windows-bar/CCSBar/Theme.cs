@@ -11,21 +11,14 @@ namespace CCSBar;
 
 public enum ThemeMode { Light, Dark, Auto }
 
-/// <summary>Non-secret per-user preferences. Connection credentials stay in the DPAPI store.</summary>
 public sealed class Preferences
 {
     public string Theme { get; set; } = "auto";
     public bool Hotkey { get; set; } = true;
-    /// <summary>When this tray last tried to trade a stored password for a device key (contract section 8: at most once
-    /// per launch and every 24 hours). Not a secret.</summary>
     public string? LastPairAttempt { get; set; }
 
     public static string DefaultPath => Path.Combine(SecureStore.StateDirectory, "preferences.json");
-    /// <summary>Where <see cref="Save"/> writes when no path is given: null is the tray's own file. The pairing checks give
-    /// their windows a file in their isolated folder.</summary>
     [System.Text.Json.Serialization.JsonIgnore] internal string? StorePath { get; init; }
-    /// <summary>A check's, a render's or the E2E driver's copy without a file of its own (its window does not load the
-    /// real connection): Save writes nothing, so running the checks never rewrites the real preferences.</summary>
     [System.Text.Json.Serialization.JsonIgnore] internal bool Detached { get; set; }
 
     public ThemeMode Mode => Theme switch { "light" => ThemeMode.Light, "dark" => ThemeMode.Dark, _ => ThemeMode.Auto };
@@ -56,14 +49,10 @@ public sealed class Preferences
             File.WriteAllText(temporary, JsonSerializer.Serialize(this, Formatting.Json));
             File.Move(temporary, file, true);
         }
-        catch { /* Preferences are a convenience; a failed write never blocks the tray. */ }
+        catch {  }
     }
 }
 
-/// <summary>
-/// Daylight Atlas tokens (trays/tray.css) for Light and Dark. Every brush is one shared, unfrozen instance, so a theme
-/// change animates each colour in place (300 ms cross-fade) and every element that uses it follows without a rebuild.
-/// </summary>
 public static class Theme
 {
     public static readonly Dictionary<string, (string Light, string Dark)> Tokens = new()
@@ -78,12 +67,9 @@ public static class Theme
         ["Crit"] = ("#CF4127", "#FF6D50"), ["CritA"] = ("#F3A28A", "#A1331F"), ["Over"] = ("#8C1D48", "#FF5C93"),
         ["CalmText"] = ("#15202B", "#E6ECF2"), ["WarnText"] = ("#9A6100", "#F5C35D"), ["CritText"] = ("#BC3219", "#FF8469"), ["OverText"] = ("#8C1D48", "#FF7AA6"),
         ["GoodText"] = ("#1C7D6E", "#5AD3BF"), ["TipBg"] = ("#15202B", "#E6ECF2"), ["TipFg"] = ("#F2F5F8", "#101820"),
-        // Accent mixed into the rule for buttons.
         ["AccentLine"] = ("#87A0DA", "#516995"),
         ["WarnSoft"] = ("#F7F4EC", "#242928"), ["WarnLine"] = ("#D3C4A5", "#635B40"), ["CritSoft"] = ("#F8F1F0", "#232328"), ["CritLine"] = ("#D6B8B6", "#5C4243"),
         ["Shadow"] = ("#2615202B", "#66000000"),
-        // Sign-in screen (trays/tray.css, the sign-in block): contours, elevation figures, scale bar, graticule,
-        // the focus halo (accent 24%), the ink on the calm success fill, and the hover and match mixes.
         ["SiCt"] = ("#CDD6DD", "#2B3946"), ["SiCtIdx"] = ("#B6C1CB", "#3A4958"), ["SiElev"] = ("#95A2AE", "#5B6876"),
         ["SiCtOk"] = ("#94A9D7", "#4A6085"), ["SiCtIdxOk"] = ("#6684CC", "#647FB4"),
         ["SiSbPaper"] = ("#FBFCFD", "#151E26"), ["SiSbInk"] = ("#63717F", "#8794A2"),
@@ -97,7 +83,6 @@ public static class Theme
     public static bool IsDark { get; private set; }
     public static ThemeMode Mode { get; private set; } = ThemeMode.Auto;
     public static event Action? Changed;
-    /// <summary>Handlers on Changed (the render checks assert it stays bounded across refreshes).</summary>
     internal static int SubscriberCount => Changed?.GetInvocationList().Length ?? 0;
 
     public static SolidColorBrush Brush(string key)
@@ -108,7 +93,6 @@ public static class Theme
         return brush;
     }
 
-    /// <summary>One gradient per severity (calm, warn, crit), left (soft) to right (strong), as in the concept.</summary>
     public static LinearGradientBrush Gradient(string severity)
     {
         if (gradients.TryGetValue(severity, out var brush)) return brush;
@@ -131,7 +115,6 @@ public static class Theme
         return (Color)ColorConverter.ConvertFromString(dark ? darkHex : light);
     }
 
-    /// <summary>Severity of a used percentage: calm, warn from 80, crit from 95, over past 100; null is unavailable.</summary>
     public static string Severity(double? used) => used is not double v || !double.IsFinite(v) ? "na" : v > 100 ? "over" : v >= 95 ? "crit" : v >= 80 ? "warn" : "calm";
 
     public static string SeverityText(string severity) => severity switch { "warn" => "WarnText", "crit" => "CritText", "over" => "OverText", _ => "CalmText" };
@@ -165,15 +148,11 @@ public static class Theme
         stop.BeginAnimation(GradientStop.ColorProperty, new ColorAnimation(target, Motion.Duration(300)) { EasingFunction = Motion.InOut });
     }
 
-    // Instrument Sans (static, tnum frozen into every face) and its SemiCondensed SemiBold numeral face.
     public static readonly FontFamily Sans = new(new Uri("pack://application:,,,/CCSBar;component/"), "./Resources/Fonts/#Instrument Sans");
     public static readonly FontFamily Numerals = new(new Uri("pack://application:,,,/CCSBar;component/"), "./Resources/Fonts/#Instrument Sans SemiCondensed");
-    // Martian Mono (static Regular cut at the dashboard's 87.5 width): paths, the setup code and the motif's figures.
     public static readonly FontFamily Mono = new(new Uri("pack://application:,,,/CCSBar;component/"), "./Resources/Fonts/#Martian Mono");
 }
 
-/// <summary>Theme state for bindings. WPF listens to it through a weak event manager, so short-lived elements (rows
-/// rebuilt on every sample) can follow Light and Dark without a static handler that would keep them alive.</summary>
 public sealed class ThemeFlags : System.ComponentModel.INotifyPropertyChanged
 {
     public static readonly ThemeFlags Instance = new();
@@ -183,7 +162,6 @@ public sealed class ThemeFlags : System.ComponentModel.INotifyPropertyChanged
     internal void Raise() => PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(string.Empty));
 }
 
-/// <summary>Windows light/dark settings: the app mode drives Auto, the system (taskbar) mode picks the tray icon.</summary>
 public static class SystemTheme
 {
     private const string Personalize = @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";

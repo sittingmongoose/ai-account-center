@@ -1,20 +1,3 @@
-//! The `agent-reports/status@1` document: one file per reporting thread at
-//! `writers/<writer>/status.json` on the share, holding what `thread@1` and `tasks.json`
-//! lack for a status update (its own words, percent estimate, done/left lists, blockers and
-//! its looping answer). The schema is published beside the others at
-//! `docs/agent-reports/schemas/status.json`.
-//!
-//! A document is projected field by field from an allowlist, like every other report kind:
-//! unknown fields are ignored. The share rules applied here are the per-file structural
-//! ones (size cap, NUL refused, the writer must match its folder, real calendar timestamps,
-//! `seq` a safe integer); listing first, keeping the last good copy and `seq` ordering
-//! belong to the reader that owns the scan, as with the other kinds.
-//!
-//! TypeScript checks status reports for secrets; the native module only reads reports
-//! TypeScript accepted (owner decision 2026-11-09). The reader runs `jsonFromBytes` — the
-//! one secret filter, in src/web-server/status/schema-helpers.ts — on every report before
-//! these bytes reach `parseStatus`, so this module never sees a file that filter refused.
-
 use crate::validate::{Invalid, Valid, count, fail, head, json_from_bytes, list, obj, one_of, opt_text, slug, text};
 use serde::Serialize;
 use serde_json::Value as Json;
@@ -22,7 +5,6 @@ use sha2::{Digest, Sha256};
 
 pub const STATUS_SCHEMA: &str = "agent-reports/status@1";
 
-/// The size cap for one status file, as for a card.
 pub const STATUS_SIZE_CAP: usize = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -33,16 +15,12 @@ pub struct StatusDoc {
     pub writer: String,
     pub seq: u64,
     pub written_at: String,
-    /// The T3 thread this update belongs to (matched against the pinned threads).
     pub t3_thread: String,
-    /// One or two sentences, as when the owner asks for a status update.
     pub summary: String,
-    /// The thread's own percent estimate (0-100), or null when it gives none.
     pub percent: Option<u64>,
     pub done: Vec<StatusItem>,
     pub left: Vec<StatusItem>,
     pub blockers: Vec<Blocker>,
-    /// The thread's own looping answer, or null when it gives none.
     pub looping: Option<Looping>,
 }
 
@@ -58,8 +36,6 @@ pub struct Blocker {
     #[serde(flatten)]
     pub additions: std::collections::BTreeMap<String, Json>,
     pub text: String,
-    /// Who it waits on. Documented kinds: owner, agent, review, lock, resource, quota; any
-    /// short slug is accepted and shown as written, as for `blockedOn.kind`.
     pub waiting_on: String,
 }
 
@@ -82,7 +58,6 @@ pub struct Looping {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParsedStatus {
     pub doc: StatusDoc,
-    /// SHA-256 of the file's bytes, as every other parsed report carries.
     pub sha256: String,
 }
 
@@ -146,7 +121,6 @@ fn percent(value: Option<&Json>) -> Valid<Option<u64>> {
     }
 }
 
-/// Bytes of one `status.json` -> its projected document, or the fixed refusal reason.
 pub fn parse_status_file(bytes: &[u8], writer: &str) -> Result<ParsedStatus, String> {
     let raw = json_from_bytes(bytes, STATUS_SIZE_CAP)?;
     let doc = (|| -> Valid<StatusDoc> {

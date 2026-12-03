@@ -734,7 +734,6 @@ mod tests {
             r#"{"size":1,"readFrom":4,"appendState":{"x":"y"},"z":null,"settledCheckedSlot":7}"#
         );
         assert_eq!(print(json!(5)).without("size").text(), "5");
-        // The same as editing the object map.
         let mut value = original.to_value();
         value
             .as_object_mut()

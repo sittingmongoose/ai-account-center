@@ -1,8 +1,3 @@
-//! Antigravity conversation databases (1.4 and 1.5): one SQLite per conversation; usage is protobuf
-//! in `gen_metadata.data` and `steps.metadata`, apart from the conversation text. Only model ids and
-//! names, token counts, record ids and timestamps are taken. A record counts once across databases
-//! (T3's alias merge). The Python helper's port of T3 Code's `antigravityUsageReader.ts`.
-
 use crate::collector::Collector;
 use crate::discover::{AGY_DIRS, Env};
 use crate::fsx::{self, is_link, link_inside, same_or_inside};
@@ -19,7 +14,6 @@ const AGY_MAX_DEPTH: usize = 32;
 const AGY_MAX_DB_BYTES: u64 = 1024 * 1024 * 1024;
 const AGY_SAFE_INTEGER: u64 = (1 << 53) - 1;
 const AGY_UNKNOWN: &str = "antigravity-unknown";
-/// String.prototype.trim()'s whitespace, so a name or id reads as T3 reads it.
 const AGY_TRIM: &[char] = &[
     '\t', '\n', '\u{0b}', '\u{0c}', '\r', ' ', '\u{a0}', '\u{1680}', '\u{2000}', '\u{2001}', '\u{2002}', '\u{2003}',
     '\u{2004}', '\u{2005}', '\u{2006}', '\u{2007}', '\u{2008}', '\u{2009}', '\u{200a}', '\u{2028}', '\u{2029}',
@@ -46,13 +40,9 @@ fn model_by_id(id: u64) -> Option<&'static str> {
 
 #[derive(Debug, PartialEq)]
 enum AgyError {
-    /// T3 refuses the database as a whole: it contributes nothing.
     Invalid,
-    /// A valid SQLite database without Antigravity's usage tables: skipped quietly.
     NotConversation,
-    /// A writer opened a cleanly closed database during an immutable read: read it next scan.
     Retry,
-    /// The deadline passed in the middle of one database.
     Deadline,
     Sql,
 }
@@ -66,7 +56,6 @@ impl From<rusqlite::Error> for AgyError {
 #[derive(Clone, Copy)]
 enum Field<'a> {
     Int(u64),
-    /// A varint past 2^53 - 1: T3 holds it as a bigint, which no read takes as a number.
     Big,
     Bytes(&'a [u8]),
 }
@@ -100,7 +89,6 @@ fn varint(data: &[u8], mut offset: usize) -> Result<(Field<'static>, usize), Agy
 
 type Fields<'a> = BTreeMap<u64, Vec<Field<'a>>>;
 
-/// Field number to values of one message; fixed32/64 fields are skipped, as in T3.
 fn fields(data: &[u8]) -> Result<Fields<'_>, AgyError> {
     let mut result: Fields = BTreeMap::new();
     let mut offset = 0;
@@ -198,7 +186,6 @@ fn timestamp(f: &Fields) -> Option<f64> {
     }
 }
 
-/// `[TRIM]*\([^)]*\)[TRIM]*\Z` removed once (the last parenthesized group and its spacing).
 fn strip_suffix(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut end = chars.len();
@@ -225,7 +212,6 @@ fn model_name(name: &str, model_id: u64) -> String {
     if !name.is_empty() {
         let normalized = strip_suffix(&name.to_lowercase()).replace(' ', "-");
         if let Some(rest) = normalized.strip_prefix("claude-") {
-            // ^claude-(4(?:\.[0-9]+)?)-(sonnet|opus|haiku) -> claude-\2-\1, then dots to dashes.
             let mut version_end = 0;
             if rest.starts_with('4') {
                 version_end = 1;
@@ -261,8 +247,6 @@ fn model_name(name: &str, model_id: u64) -> String {
     }
 }
 
-/// The fields of one usage record the candidates read: numbers 1-5, 9, 10 and ids 11, 12, 7, owned,
-/// so the row's blob is dropped as soon as it is parsed (R4).
 #[derive(Clone, Debug, PartialEq)]
 struct Usage {
     numbers: [u64; 7],
@@ -353,7 +337,6 @@ fn uri(path: &Path, immutable: bool) -> String {
     super::sqlite::uri(path, immutable)
 }
 
-/// Size, mtime and file identity: a writer opening a database changes one of them.
 type DbIdentity = (u64, i128, Option<(u64, u64)>);
 
 fn identity(path: &Path) -> Option<DbIdentity> {
@@ -362,18 +345,14 @@ fn identity(path: &Path) -> Option<DbIdentity> {
 }
 
 fn wal_exists(path: &Path) -> bool {
-    // An inaccessible WAL is not proof of a cleanly closed database: use the live read path.
     !matches!(fsx::metadata(Path::new(&format!("{}-wal", path_text(path)))),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound)
 }
 
-/// A WAL-mode database (header bytes 18-19 are 2) closed cleanly (no -wal): an immutable open reads
-/// the same rows and creates no -wal or -shm file.
 fn closed_wal(path: &Path) -> bool {
     if wal_exists(path) {
         return false;
     }
-    // The 20-byte header only, never the database (FIX-ROUND-BIG 10).
     let mut data = [0u8; 20];
     let Ok(mut file) = fsx::open_regular(path) else {
         return false;
@@ -395,16 +374,10 @@ struct Candidate {
     ids: (u64, u64),
 }
 
-/// Usage candidates and the (model id, name) pairs the database names.
 type DbRead = (Vec<Candidate>, Vec<(u64, String)>);
 
-/// The first failure met while parsing rows, in read order. The reads go on (every SQL error
-/// still surfaces first, and a moved database still answers Retry), as when every row was read
-/// before any was parsed.
 type Parsed = Option<AgyError>;
 
-/// One table's `(idx, blob)` rows, each parsed as SQLite steps to it and its blob dropped (R4:
-/// the reader used to hold every blob of the database before parsing the first).
 fn read_entries(
     connection: &Connection,
     sql: &str,
@@ -447,7 +420,6 @@ fn entry(idx: SqlRef<'_>, data: SqlRef<'_>, step: bool) -> Result<(f64, Meta), A
     Ok((idx, metadata(data, step)?))
 }
 
-/// T3's `readDatabase`: one short read transaction with a 100 ms busy wait; never writes.
 fn read_db(path: &Path, fallback_ms: f64, deadline: Instant) -> Result<DbRead, AgyError> {
     let closed = closed_wal(path);
     let before = if closed { identity(path) } else { None };
@@ -480,7 +452,6 @@ fn read_db(path: &Path, fallback_ms: f64, deadline: Instant) -> Result<DbRead, A
         } else {
             Vec::new()
         };
-        // The first row with a timestamp dates the conversation; a missing blob before it refuses it.
         let mut trajectory = None;
         if tables.contains("trajectory_metadata_blob") {
             let mut statement = connection.prepare("SELECT data FROM trajectory_metadata_blob")?;
@@ -608,7 +579,6 @@ fn pick_model(candidate: &Candidate, learned: &HashMap<u64, String>) -> String {
     candidate.t3_model.clone()
 }
 
-/// A network mount, a UNC path or ~/PM-Experiments: never entered.
 fn excluded(path: &Path, home: &Path) -> bool {
     let text = path_text(&abspath(path));
     if text.starts_with("\\\\") || text.starts_with("//") {
@@ -622,8 +592,6 @@ fn excluded(path: &Path, home: &Path) -> bool {
     same_or_inside(&abspath(path), &roots)
 }
 
-/// A root's real path, resolved one component at a time: each link's target is checked as written
-/// before it is followed, so a link into a network mount or ~/PM-Experiments is never touched.
 fn real_dir(path: &Path, home: &Path) -> Option<PathBuf> {
     let absolute = abspath(path);
     let mut components: Vec<String> = Vec::new();
@@ -678,10 +646,6 @@ fn real_dir(path: &Path, home: &Path) -> Option<PathBuf> {
     if excluded(&current, home) { None } else { Some(current) }
 }
 
-/// The Antigravity roots, each with its origin: `$ANTIGRAVITY_DATA_DIR` (comma-separated), else the
-/// ~/.gemini stores and ~/.config/antigravity; then every T3 Code instance's
-/// `<stateDir>/providers/antigravity/<sha256(id)>/antigravity-acp`. A root with a `conversations`
-/// folder is read there only. Each real folder once. Returns (dirs, present).
 pub fn roots(home: &Path, env: &Env, collector: &mut Collector) -> (Vec<PathBuf>, bool) {
     let mut listed: Vec<(PathBuf, &str)> = env
         .get("ANTIGRAVITY_DATA_DIR")
@@ -723,8 +687,6 @@ pub fn roots(home: &Path, env: &Env, collector: &mut Collector) -> (Vec<PathBuf>
     for (path, origin) in &listed {
         collector.note_root("antigravity", path, origin);
     }
-    // Each root is probed first (FIX-ROUND-BIG 9): one that is there but cannot be read, or does
-    // not answer, is named on its root; the rest are read as before.
     let paths: Vec<PathBuf> = listed.iter().map(|(p, _)| p.clone()).collect();
     let answered: HashSet<PathBuf> = collector.gate_dirs("antigravity", &paths).into_iter().collect();
     let mut dirs = Vec::new();
@@ -758,7 +720,6 @@ struct WalkState {
 }
 
 fn walk(collector: &mut Collector, directory: &Path, start: &Path, depth: usize, state: &mut WalkState) -> bool {
-    // Python: a folder gone since the listing is skipped; any other stat or list failure counts.
     let Some(id) = fsx::identity(directory) else {
         if !matches!(fsx::metadata(directory), Err(error) if error.kind() == std::io::ErrorKind::NotFound) {
             state.unreadable += 1;
@@ -793,7 +754,6 @@ fn walk(collector: &mut Collector, directory: &Path, start: &Path, depth: usize,
             continue;
         };
         let Some(meta) = fsx::discovery_metadata(collector, "antigravity", &real) else {
-            // A stat failure already made the kind partial; keep this walk's verdict honest too.
             if !matches!(fsx::metadata(&real), Err(error) if error.kind() == std::io::ErrorKind::NotFound) {
                 state.unreadable += 1;
             }
@@ -830,7 +790,6 @@ fn walk(collector: &mut Collector, directory: &Path, start: &Path, depth: usize,
     true
 }
 
-/// One fingerprint over every database and write-ahead log: a record counts once across databases.
 fn store_print(files: &[(PathBuf, String)]) -> util::Print {
     let mut digest_input = String::new();
     let (mut size, mut newest) = (0u64, 0i64);
@@ -867,12 +826,9 @@ struct Group {
     stamp: f64,
     quality: u8,
     tokens: [u64; 4],
-    /// The group's smallest record identity (empty when no candidate named one): the
-    /// per-message record's identity, stable across re-reads of the same databases.
     id: String,
 }
 
-/// Python's `_collect_antigravity`.
 pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static str {
     let (dirs, present) = roots(home, env, collector);
     if !present {
@@ -888,7 +844,6 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         let start = state.files.len();
         let walked = walk(collector, directory, directory, 0, &mut state);
         let found: Vec<PathBuf> = state.files[start..].iter().map(|(p, _)| p.clone()).collect();
-        // A root with a `conversations` folder is read there: count it under the root.
         let owner = if directory.file_name().is_some_and(|n| n == "conversations") {
             directory
                 .parent()
@@ -971,7 +926,6 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     for ((id, model), _) in ordered {
         learned.entry(id).or_insert(model);
     }
-    // T3's alias merge: union-find over every record id, across databases.
     let mut groups: Vec<Group> = Vec::new();
     let mut identities: HashMap<String, usize> = HashMap::new();
     fn find(groups: &mut [Group], mut index: usize) -> usize {
@@ -1057,9 +1011,6 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             }
         }
     }
-    // Steps whose records named no identity are told apart by their full tuple plus an
-    // ordinal, as zcode's events are. Messages are sent after the counting loop, in stamp
-    // order, from the resume mark.
     let mut unnamed: HashMap<String, u64> = HashMap::new();
     struct PendingMessage {
         epoch_ms: i64,
@@ -1083,9 +1034,6 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         let tokens = [uncached, output, cached, written];
         collector.add("antigravity", &storekey, &model, None, &hour, tokens, 0.0);
         let session_key = util::session_key("antigravity", Some(&group.session));
-        // A step with no timestamp and no trajectory date is stamped with the database's file
-        // time. The number is still counted, but a file time never becomes a usage date: the
-        // session row keeps it for parity and the measured freshness clock stays without it.
         if group.quality == 0 {
             collector.sadd_estimated(
                 "antigravity",
@@ -1138,9 +1086,6 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         .store_message_mark("antigravity", &storekey)
         .map(|(mark, complete)| (mark as i64, complete))
         .unwrap_or((i64::MIN, false));
-    // Completed changed-store resumes look back 30 minutes so overlapping conversations and
-    // late step updates still emit (Store key dedupe absorbs repeats). Cap-cut resumes stay
-    // exact and inclusive at the mark.
     let floor = if lookback {
         prior_mark.saturating_sub(Collector::STORE_RESUME_LOOKBACK_MS)
     } else {
@@ -1237,7 +1182,6 @@ mod tests {
         .concat()
     }
 
-    /// A small deterministic generator, so every case is the same on every run.
     struct Rng(u64);
     impl Rng {
         fn next(&mut self) -> u64 {
@@ -1258,7 +1202,7 @@ mod tests {
             if rng.below(4) != 0 {
                 let value = match rng.below(10) {
                     0 => 0,
-                    1 => (1 << 53) + 5, // past 2^53: no number
+                    1 => (1 << 53) + 5,
                     _ => rng.below(5000),
                 };
                 out.extend(int(key, value));
@@ -1266,7 +1210,7 @@ mod tests {
         }
         for key in [11u64, 12, 7] {
             match rng.below(6) {
-                0 if damaged => out.extend(blob(key, &[0xff, 0xfe])), // not UTF-8
+                0 if damaged => out.extend(blob(key, &[0xff, 0xfe])),
                 1 => out.extend(blob(key, " \u{a0}padded id\t".as_bytes())),
                 2 | 3 => out.extend(blob(key, format!("id-{}", rng.below(40)).as_bytes())),
                 _ => {}
@@ -1283,10 +1227,9 @@ mod tests {
         .concat()
     }
 
-    /// One `steps.metadata` (step) or `gen_metadata.data` blob; sometimes damaged.
     fn record(rng: &mut Rng, step: bool, damaged: bool) -> Vec<u8> {
         if damaged && rng.below(40) == 0 {
-            return vec![0x80]; // a varint cut short
+            return vec![0x80];
         }
         let mut data = Vec::new();
         if rng.below(5) != 0 {
@@ -1319,7 +1262,7 @@ mod tests {
                 data.extend(blob(9, &blob(4, &stamp(rng))));
             }
             if damaged && rng.below(30) == 0 {
-                return data; // no field 1: refused
+                return data;
             }
             blob(1, &data)
         }
@@ -1392,10 +1335,6 @@ mod tests {
         connection.execute_batch("COMMIT").unwrap();
     }
 
-    /// R4: the streaming reader answers exactly as the reader that held every blob first: the same
-    /// candidates and names in the same order, or the same refusal, over 400 generated databases
-    /// (damaged blobs, missing and non-blob rows, non-UTF-8 ids on counted and uncounted usages,
-    /// timestamps in either place, a trajectory row before or after a damaged one, no usage tables).
     #[test]
     fn the_streaming_reader_answers_as_the_reader_that_held_every_blob() {
         let dir = tempfile::tempdir().unwrap();
@@ -1424,7 +1363,6 @@ mod tests {
                 ),
             }
         }
-        // Both outcomes are exercised.
         assert!(ok > 100 && refused > 50, "ok {ok}, refused {refused}");
     }
 }

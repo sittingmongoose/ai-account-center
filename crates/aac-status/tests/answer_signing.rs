@@ -1,8 +1,3 @@
-//! The shared answer-signing case table (`tests/spec/answer-signing.json`, written by
-//! `bun tests/spec/answer-signing-vectors.mjs` from the real TypeScript signer): canonical
-//! JSON byte for byte, the same key from the same PKCS#8 PEM, the same deterministic Ed25519
-//! signatures (which proves Node-interop in both directions), and every fixed refusal word.
-
 use aac_status::answer_signing::{
     canonical_json, load_or_create_answer_key, sign_answer, sign_document, verify_signed_document,
 };
@@ -99,8 +94,6 @@ fn the_rust_signer_matches_the_typescript_signer_case_for_case() {
     }
 }
 
-/// G16 finding 1: the key file Rust writes is PKCS#8 v1 (`MC4CAQAw...`), the bytes Node
-/// writes, never ed25519-dalek's v2 (`MFECAQEw...`) that Bun's BoringSSL refuses.
 #[test]
 fn the_rust_key_file_is_pkcs8_v1_as_node_writes_it() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -116,12 +109,10 @@ fn the_rust_key_file_is_pkcs8_v1_as_node_writes_it() {
         119,
         "one 64-char base64 line, as Node exports a 48-byte DER"
     );
-    // Loading it again gives the same key (no re-creation).
     let again = load_or_create_answer_key(dir.path()).expect("key loads");
     assert_eq!(again.key_id, key.key_id);
 }
 
-/// A v2 key an earlier Rust build wrote still loads (same seed, same key id).
 #[test]
 fn a_pkcs8_v2_key_from_an_earlier_build_still_loads() {
     use ed25519_dalek::pkcs8::EncodePrivateKey;

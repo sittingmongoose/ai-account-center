@@ -1,12 +1,9 @@
-//! The composer's words, over small fixture inputs. No share, no database, no clock: every
-//! test passes `nowMs` itself.
-
 use aac_num::ecma::parse_instant;
 use aac_status::pinned::{ComposeInput, PinnedUpdate, compose};
 use serde_json::{Value, json};
 
-const NOW: i64 = 1_794_116_000_000; // 2026-11-08T05:33:20Z
-const OFFSET: i64 = -300; // the dashboard's zone, for clock times
+const NOW: i64 = 1_794_116_000_000;
+const OFFSET: i64 = -300;
 
 fn input(extra: Value) -> ComposeInput {
     let base = json!({ "nowMs": NOW, "utcOffsetMinutes": OFFSET });
@@ -25,7 +22,6 @@ fn pin(id: &str, order: Value) -> Value {
 }
 
 fn thread(fields: Value) -> Value {
-    // The composer takes the thread's fields flattened, as the TypeScript side projects them.
     let mut merged = json!({
         "writer": "vm.pm7-build", "writtenAt": "2026-11-08T05:30:00Z", "writtenAtMs": NOW - 200_000,
         "seq": 12, "state": "working", "ttlSeconds": 1800
@@ -181,7 +177,6 @@ fn the_full_update_from_a_reporting_thread() {
         update.looping.text,
         "Yes. F-07 has gone back for fixes 3 times without a passing review."
     );
-    // Left has the looping item first; done is newest landed first.
     let left: Vec<&str> = update
         .left
         .as_ref()
@@ -205,8 +200,6 @@ fn the_full_update_from_a_reporting_thread() {
 
 #[test]
 fn the_who_line_labels_the_project_and_the_model_or_says_what_it_knows() {
-    // No board and a model the catalog does not know: the project id and the raw model
-    // id show as written, never invented labels — and the bare stream letter stays out.
     let built = input(json!({
         "pins": [pin("t1", json!("a"))],
         "threads": [thread(json!({
@@ -219,7 +212,6 @@ fn the_who_line_labels_the_project_and_the_model_or_says_what_it_knows() {
         one_update(&built).who.as_deref(),
         Some("some-project · some-thread · some/unknown-1 high")
     );
-    // No name at all: the board's stream label stands in for the middle part.
     let built = input(json!({
         "pins": [pin("t1", json!("a"))],
         "threads": [thread(json!({
@@ -240,9 +232,6 @@ fn the_who_line_labels_the_project_and_the_model_or_says_what_it_knows() {
 
 #[test]
 fn a_standalone_status_refusal_attaches_to_its_pin() {
-    // F13: a pinned writer whose status.json was refused with no good copy carries the
-    // refusal on its own pin, not only at panel level. The thread report matches the
-    // pin by the normalised id (B8); the refusal matches the thread's writer.
     let built = input(json!({
         "pins": [pin("t1", json!("a"))],
         "threads": [thread(json!({ "t3Thread": "mcp:launch:t1", "doing": "Sweeping." }))],
@@ -254,13 +243,11 @@ fn a_standalone_status_refusal_attaches_to_its_pin() {
     }));
     let view = compose(&built);
     let update = &view.updates[0];
-    // The thread reports, so the pin is not "not reporting yet".
     assert_eq!(update.report_state, "fresh");
     let refusal = update.refusal.as_ref().expect("refusal on the pin");
     assert_eq!(refusal.file, "writers/vm.pm7-build/status.json");
     assert_eq!(refusal.reason, "status.json looping.state is missing or not valid");
     assert_eq!(refusal.since_ms, Some(NOW - 600_000));
-    // The panel entry stays, too.
     assert_eq!(view.status_problems.len(), 1);
     assert_eq!(view.status_problems[0].file, "writers/vm.pm7-build/status.json");
 }
@@ -304,8 +291,6 @@ fn waiting_on_you_names_the_card_and_keeps_the_reported_waits() {
 
 #[test]
 fn only_question_judgement_and_action_cards_make_a_pin_wait_on_you() {
-    // D10: an objection ("shipping tonight unless you object") and a sample card must
-    // not read as "Waiting on you"; a judgement card and a kindless card must.
     let built = input(json!({
         "pins": [pin("t1", json!("a"))],
         "threads": [thread(json!({ "t3Thread": "t1" }))],
@@ -327,7 +312,6 @@ fn only_question_judgement_and_action_cards_make_a_pin_wait_on_you() {
         blocked.text,
         "Waiting on you: Measure the tray at 125%?; Which tray icon?"
     );
-    // Objection and sample cards alone leave the pin without a wait.
     let built = input(json!({
         "pins": [pin("t1", json!("a"))],
         "threads": [thread(json!({ "t3Thread": "t1" }))],
@@ -343,8 +327,6 @@ fn only_question_judgement_and_action_cards_make_a_pin_wait_on_you() {
 
 #[test]
 fn a_blocked_state_without_a_reason_stays_blocked() {
-    // `thread@1.state = "blocked"` (or a `tasks@1` item) with no `blockedOn`: the state is
-    // known, the reason is not, and the update must say both — never "None." (Sol M1).
     let built = input(json!({
         "pins": [pin("t1", json!("a"))],
         "threads": [thread(json!({ "t3Thread": "t1", "state": "blocked" }))]
@@ -356,7 +338,6 @@ fn a_blocked_state_without_a_reason_stays_blocked() {
     );
     assert!(!update.blocked.as_ref().unwrap().waiting_on_you);
 
-    // A blocked item without a reason names the item, still never "None."
     let built = input(json!({
         "pins": [pin("t1", json!("a"))],
         "threads": [thread(json!({ "t3Thread": "t1", "project": "pm7", "stream": "f" }))],
@@ -373,8 +354,6 @@ fn a_blocked_state_without_a_reason_stays_blocked() {
     );
     assert!(!update.blocked.as_ref().unwrap().waiting_on_you);
 
-    // A blocked thread and a named blocker together: the named one reads as before, the
-    // unexplained one says so beside it.
     let built = input(json!({
         "pins": [pin("t1", json!("a"))],
         "threads": [thread(json!({
@@ -404,8 +383,6 @@ fn a_thread_with_no_report_says_so_and_stops() {
         Some("This thread doesn't report its status yet.")
     );
     assert_eq!(update.percent, None);
-    // D8: with no report there is no invented "No task list." sentence or blocker
-    // either: null, and the page says "No task lists yet".
     assert_eq!(update.percent_note, None);
     assert_eq!(update.blocked, None);
     assert_eq!(update.left, None);
@@ -440,8 +417,6 @@ fn stopped_reporting_is_named_with_its_age_and_an_unpin_hint() {
     );
     assert_eq!(update.summary.as_deref(), Some("The last summary."));
     assert_eq!(update.updated.as_ref().unwrap().text, "Updated 25 days ago");
-    // No task list is reachable without the thread's project and stream match; the estimate
-    // stands in.
     assert_eq!(update.percent.as_ref().unwrap().text, "70%");
     assert_eq!(update.percent_note.as_deref(), Some("About 70%, by its own estimate."));
 }
@@ -470,7 +445,6 @@ fn an_unreadable_report_greys_the_last_good_copy_with_a_clock_time() {
     }));
     let update = one_update(&built);
     assert_eq!(update.report_state, "unreadable");
-    // The problem began at 01:33:20Z, which the dashboard's zone (UTC-5) shows as 8:33 PM.
     assert_eq!(
         update.unreadable_note.as_deref(),
         Some("Could not be read since 8:33 PM.")
@@ -521,7 +495,6 @@ fn no_task_list_and_an_estimate_shows_the_estimate_by_its_own_words() {
     let update = one_update(&built);
     assert_eq!(update.percent.as_ref().unwrap().text, "50%");
     assert_eq!(update.percent_note.as_deref(), Some("About 50%, by its own estimate."));
-    // Without a task list, the status document's own left and done stand in.
     assert_eq!(update.left.as_ref().unwrap()[0].id, "F-07");
     assert_eq!(update.done.as_ref().unwrap()[0].id, "F-08");
     assert_eq!(update.now.as_deref(), Some("Half done."));
@@ -554,7 +527,6 @@ fn the_loop_rule_fires_at_three_failing_reviews_in_a_row_and_names_the_item() {
     ]));
     assert_eq!(one_update(&three).looping.answer, "yes");
 
-    // A passing round starts the count over, so old failures do not loop.
     let passed = board(json!([
         { "atMs": NOW - 3_600_000, "verdict": "fail" },
         { "atMs": NOW - 1_800_000, "verdict": "fail" },
@@ -566,8 +538,6 @@ fn the_loop_rule_fires_at_three_failing_reviews_in_a_row_and_names_the_item() {
 
 #[test]
 fn reviews_count_by_date_not_list_order() {
-    // F11: four fails and then a pass, written newest first: by list order the pass
-    // resets and the fails loop; by date the fails build and the pass clears it.
     let newest_first = input(json!({
         "pins": [pin("t1", json!("a"))],
         "threads": [thread(json!({ "t3Thread": "t1", "project": "pm7", "stream": "f" }))],
@@ -601,7 +571,6 @@ fn a_passing_or_unclear_verdict_never_counts_as_a_failing_round() {
             })]
         }))
     };
-    // Passing with follow-ups is a pass, however it is spelled.
     for verdict in [
         "PASS WITH FOLLOW-UPS",
         " pass with notes ",
@@ -620,9 +589,6 @@ fn a_passing_or_unclear_verdict_never_counts_as_a_failing_round() {
             "verdict {verdict} must not count as a failing round"
         );
     }
-    // A verdict that says neither (the reviewer's own words) is unclear: it never counts
-    // toward a loop, and since B3 it no longer resets the count either - free wording
-    // between two fails must not hide the loop those fails make.
     let unclear = board(json!([
         { "atMs": NOW - 3_600_000, "verdict": "fail" },
         { "atMs": NOW - 1_800_000, "verdict": "fail" },
@@ -630,7 +596,6 @@ fn a_passing_or_unclear_verdict_never_counts_as_a_failing_round() {
         { "atMs": NOW - 600_000, "verdict": "fail" }
     ]));
     assert_eq!(one_update(&unclear).looping.answer, "yes");
-    // Alone it is still never a loop: unclear rounds never count.
     let only_unclear = board(json!([
         { "atMs": NOW - 1_800_000, "verdict": "fail" },
         { "atMs": NOW - 1_200_000, "verdict": "inconclusive: rerun the probes" },
@@ -638,7 +603,6 @@ fn a_passing_or_unclear_verdict_never_counts_as_a_failing_round() {
     ]));
     assert_eq!(one_update(&only_unclear).looping.answer, "no");
 
-    // The documented failure spellings still fail, case and trim included.
     for verdict in ["FAIL", " Failed ", "BLOCK", "blocked", "CHANGES REQUESTED", "rejected"] {
         let failing = board(json!([
             { "atMs": NOW - 3_600_000, "verdict": "fail" },
@@ -655,8 +619,6 @@ fn a_passing_or_unclear_verdict_never_counts_as_a_failing_round() {
 
 #[test]
 fn reviews_outside_the_loop_window_do_not_loop_and_undated_ones_do() {
-    // The window spans four days (B3): a daily-fail loop is still a loop, and only reviews
-    // older than that stop counting.
     let outside = input(json!({
         "pins": [pin("t1", json!("a"))],
         "threads": [thread(json!({ "t3Thread": "t1", "project": "pm7", "stream": "f" }))],
@@ -671,8 +633,6 @@ fn reviews_outside_the_loop_window_do_not_loop_and_undated_ones_do() {
                 ] } ]
         })]
     }));
-    // D8: with every review outside the window the board proves nothing about looping now,
-    // so it says "Can't tell.", never an invented "No.".
     assert_eq!(one_update(&outside).looping.answer, "cantTell");
 
     let undated = input(json!({
@@ -718,7 +678,6 @@ fn the_threads_own_looping_answer_is_used_when_the_board_stays_quiet() {
     said_no.statuses[0].looping = Some(serde_json::from_value(json!({ "state": "no" })).unwrap());
     assert_eq!(one_update(&said_no).looping.text, "No.");
 
-    // No board and no answer: can't tell.
     assert_eq!(one_update(&base()).looping.text, "Can't tell.");
 }
 
@@ -751,8 +710,6 @@ fn a_machine_that_could_not_be_read_is_named_with_its_reason() {
 
 #[test]
 fn a_truncated_pin_list_shows_its_pins_and_names_the_remainder() {
-    // Past the reader's row budget the list is not blanked: the pins compose as usual and
-    // the machine note counts the ones not shown, in so many words.
     let built = input(json!({
         "pins": [pin("t1", json!("a"))],
         "machineProblems": [
@@ -906,8 +863,6 @@ fn a_task_read_problem_still_warns_when_the_estimate_disagrees() {
 
 #[test]
 fn a_thread_waiting_on_a_question_card_is_never_stale() {
-    // F4: waiting through an open question card is waiting on the owner. A waiting
-    // report three hours past its ttl must not read as stale while its card is open.
     let built = input(json!({
         "pins": [pin("t1", json!("a"))],
         "threads": [thread(json!({
@@ -924,7 +879,6 @@ fn a_thread_waiting_on_a_question_card_is_never_stale() {
     let blocked = update.blocked.as_ref().unwrap();
     assert!(blocked.waiting_on_you);
     assert_eq!(blocked.text, "Waiting on you: Which tray icon?");
-    // An objection card asks nothing of the owner: the same report is stale.
     let objected = input(json!({
         "pins": [pin("t1", json!("a"))],
         "threads": [thread(json!({
@@ -941,7 +895,6 @@ fn a_thread_waiting_on_a_question_card_is_never_stale() {
 
 #[test]
 fn a_blocked_or_waiting_state_without_a_heartbeat_is_never_stale() {
-    // N4 (composer side): the documented null-ttl rule exempts blocked/waiting states.
     let built = input(json!({
         "pins": [pin("t1", json!("a"))],
         "threads": [thread(json!({
@@ -950,7 +903,6 @@ fn a_blocked_or_waiting_state_without_a_heartbeat_is_never_stale() {
         }))]
     }));
     assert_eq!(one_update(&built).report_state, "fresh");
-    // With a ttl set, the state alone does not exempt: the same report is stale.
     let set = input(json!({
         "pins": [pin("t1", json!("a"))],
         "threads": [thread(json!({
@@ -981,7 +933,6 @@ fn a_legacy_owner_wait_without_a_card_does_not_exempt_a_lapsed_heartbeat() {
         update.blocked.as_ref().unwrap().text,
         "Blocked: Approve the redesign (waiting on owner)."
     );
-    // A heartbeat that lapsed while it waits says nothing either.
     let lapsed = input(json!({
         "pins": [pin("t1", json!("a"))],
         "threads": [thread(json!({
@@ -1000,9 +951,6 @@ fn a_legacy_owner_wait_without_a_card_does_not_exempt_a_lapsed_heartbeat() {
 
 #[test]
 fn one_wait_from_two_tasks_names_both_tasks() {
-    // RECHECK-1 L9: the same owner-wait words from two different tasks used to collapse into one
-    // line, so the page was one task short. One line, both tasks named; the structured waits stay
-    // two, so the sheet lists each task's wait.
     let built = input(json!({
         "pins": [pin("t1", json!("a"))],
         "threads": [thread(json!({
@@ -1025,7 +973,6 @@ fn one_wait_from_two_tasks_names_both_tasks() {
         update.blocked.as_ref().unwrap().text,
         "Blocked: Approve the plan (waiting on owner) (F-01, F-02)."
     );
-    // One task's words stay one plain line: the task list only appears when it disambiguates.
     let single = input(json!({
         "pins": [pin("t1", json!("a"))],
         "threads": [thread(json!({
@@ -1046,8 +993,6 @@ fn one_wait_from_two_tasks_names_both_tasks() {
 
 #[test]
 fn the_loop_rule_matches_fail_wording_by_prefix() {
-    // B3: reviewers here word a failing round "FAIL, one Medium"; the rule must read it as a
-    // fail the way it already reads "PASS WITH NOTES" as a pass.
     let day = 24 * 60 * 60 * 1000i64;
     let built = input(json!({
         "pins": [pin("t1", json!("a"))],
@@ -1084,9 +1029,6 @@ fn the_loop_rule_matches_fail_wording_by_prefix() {
     }));
     let view = compose(&built);
     let update = &view.updates[0];
-    // Before the rule read these boards, every one of S-01..S-03 said "No." (an unknown
-    // verdict reset the count; a day-old fail fell out of the window). Now the worst item
-    // of the board loops and is named; S-04's unclear verdicts never loop on their own.
     assert_eq!(update.looping.answer, "yes");
     assert!(
         update
@@ -1101,7 +1043,6 @@ fn the_loop_rule_matches_fail_wording_by_prefix() {
         update.looping.text
     );
     assert_eq!(view.counts.looping, 1);
-    // The prefix fail alone, on its own board: this fails without the prefix fix (F5).
     let prefix_only = input(json!({
         "pins": [pin("t1", json!("a"))],
         "threads": [thread(json!({ "t3Thread": "t1", "project": "pm7", "stream": "f" }))],
@@ -1118,8 +1059,6 @@ fn the_loop_rule_matches_fail_wording_by_prefix() {
     let prefix_update = one_update(&prefix_only);
     assert_eq!(prefix_update.looping.answer, "yes");
     assert_eq!(prefix_update.looping.task.as_deref(), Some("S-01"));
-    // A board whose only reviews are unclear says "Can't tell", never "No.": unknown
-    // verdicts prove nothing either way (F7).
     let unclear = input(json!({
         "pins": [pin("t1", json!("a"))],
         "threads": [thread(json!({ "t3Thread": "t1", "project": "pm7", "stream": "f" }))],
@@ -1139,8 +1078,6 @@ fn the_loop_rule_matches_fail_wording_by_prefix() {
 
 #[test]
 fn a_pinned_thread_with_only_status_json_still_gets_its_board() {
-    // B8: a board used to be found only through thread@1's project and stream, so a thread
-    // that reports only status.json never got one. The same writer's tasks.json is its board.
     let built = input(json!({
         "pins": [pin("mcp:launch:ba7eba5e", json!("a"))],
         "statuses": [json!({
@@ -1162,7 +1099,6 @@ fn a_pinned_thread_with_only_status_json_still_gets_its_board() {
     }));
     let update = one_update(&built);
     assert_eq!(update.report_state, "fresh");
-    // The board's own counts, not the status estimate and not "No task list.".
     assert_eq!(update.percent.as_ref().unwrap().text, "33%");
     assert_eq!(update.percent.as_ref().unwrap().done, Some(1));
     assert_eq!(update.percent.as_ref().unwrap().of, Some(3));
@@ -1170,11 +1106,8 @@ fn a_pinned_thread_with_only_status_json_still_gets_its_board() {
 
 #[test]
 fn the_pin_match_tolerates_the_id_forms_reports_carry() {
-    // B8: the match was an exact string compare, so a report that spelled the id the way
-    // T3's own links and run ids spell it read as "doesn't report its status yet".
     let hex = "320669b2e6cf23a317d2030821cc8a74289073eab144883a2c9b47acdade3c44";
     let plain = format!("mcp:launch:{hex}");
-    // Percent-encoded, as run ids spell it: the thread.json matches.
     let encoded = input(json!({
         "pins": [pin(&plain, json!("a"))],
         "threads": [thread(json!({
@@ -1184,7 +1117,6 @@ fn the_pin_match_tolerates_the_id_forms_reports_carry() {
     let update = one_update(&encoded);
     assert_eq!(update.report_state, "fresh");
     assert_eq!(update.now.as_deref(), Some("Encoded id."));
-    // A t3-thread:// link, as the thread panels spell it: the status document matches.
     let linked = input(json!({
         "pins": [pin(&plain, json!("a"))],
         "statuses": [json!({
@@ -1195,7 +1127,6 @@ fn the_pin_match_tolerates_the_id_forms_reports_carry() {
         })]
     }));
     assert_eq!(one_update(&linked).summary.as_deref(), Some("Linked id."));
-    // The bare tail, and case, still match; another thread's id never does.
     let bare = input(json!({
         "pins": [pin(&plain, json!("a"))],
         "threads": [thread(json!({ "t3Thread": hex.to_uppercase(), "doing": "Bare id." }))]
@@ -1215,8 +1146,6 @@ fn the_pin_match_tolerates_the_id_forms_reports_carry() {
 
 #[test]
 fn a_board_with_no_review_in_the_window_cannot_say_no_about_looping() {
-    // D8: "Looping: No." appeared whenever a task list existed, even with no review recorded
-    // anywhere. Only a review inside the window - or the thread's own answer - may say no.
     let built = input(json!({
         "pins": [pin("t1", json!("a"))],
         "threads": [thread(json!({ "t3Thread": "t1", "project": "pm7", "stream": "f" }))],
@@ -1232,7 +1161,6 @@ fn a_board_with_no_review_in_the_window_cannot_say_no_about_looping() {
     let update = one_update(&built);
     assert_eq!(update.looping.answer, "cantTell");
     assert_eq!(update.looping.text, "Can't tell.");
-    // One review inside the window, and the board may answer.
     let with_review = input(json!({
         "pins": [pin("t1", json!("a"))],
         "threads": [thread(json!({ "t3Thread": "t1", "project": "pm7", "stream": "f" }))],
@@ -1248,9 +1176,6 @@ fn a_board_with_no_review_in_the_window_cannot_say_no_about_looping() {
 
 #[test]
 fn a_thread_with_no_task_list_sends_nulls_not_invented_all_clears() {
-    // D8: with no task list the update carried "None." / "No task list." / empty lists, which
-    // the page drew as "Nothing blocked" and "0 of 0 tasks". Null now, and the page says
-    // "No task lists yet"; a real blocker still arrives with no board at all.
     let built = input(json!({
         "pins": [pin("t1", json!("a"))],
         "threads": [thread(json!({ "t3Thread": "t1", "doing": "Sweeping.", "state": "working" }))]
@@ -1261,7 +1186,6 @@ fn a_thread_with_no_task_list_sends_nulls_not_invented_all_clears() {
     assert_eq!(update.blocked, None);
     assert_eq!(update.left, None);
     assert_eq!(update.done, None);
-    // A blocker named by the thread itself still shows without any board.
     let blocked = input(json!({
         "pins": [pin("t1", json!("a"))],
         "threads": [thread(json!({
@@ -1321,17 +1245,10 @@ fn thread_only_progress_reaches_reported() {
     assert_eq!(update["reported"]["progress"], progress);
 }
 
-// ---- 2026-11-13: what the Status page lost (status-reporting FINDINGS.md) ----------------------
-// These read the serialized update, as the page does, so they also run against a composer that
-// lacks the fields (and fail there by assertion, not by a compile error).
-
 fn as_json(update: &PinnedUpdate) -> Value {
     serde_json::to_value(update).unwrap()
 }
 
-/// The shape of a real settings-managers report (2026-11-11): one owner wait written by
-/// `--waiting-on-you` to both the thread and its status, and a board whose items wait on the
-/// owner, on a machine, on a review and on an agent.
 fn settings_shaped() -> ComposeInput {
     let wait = "Open the preview and answer card SM-0 and the design questions SM-1 to SM-8";
     input(json!({
@@ -1376,7 +1293,6 @@ fn waits_on_others_are_kept_beside_an_owner_wait_and_the_owner_wait_shows_once()
     let update = one_update(&settings_shaped());
     let blocked = update.blocked.as_ref().unwrap();
     assert!(!blocked.waiting_on_you);
-    // The legacy wait the thread and its status both carry is said once, in the sentence too.
     assert_eq!(blocked.text.matches("answer card SM-0").count(), 1, "{}", blocked.text);
     assert!(blocked.text.contains("Browsers on the VM and Nas1"), "{}", blocked.text);
     let waits = as_json(&update)["waits"].clone();
@@ -1410,7 +1326,6 @@ fn waits_on_others_are_kept_beside_an_owner_wait_and_the_owner_wait_shows_once()
 fn an_old_human_update_keeps_its_own_age_beside_a_recent_heartbeat() {
     let update = one_update(&settings_shaped());
     let out = as_json(&update);
-    // The newest clock alone says 2 minutes: that is the heartbeat, not the summary.
     assert_eq!(update.updated.as_ref().unwrap().age_seconds, 120);
     assert_eq!(out["statusUpdated"]["ageSeconds"], 35 * 3600);
     assert_eq!(out["statusUpdated"]["at"], "2026-11-06T18:33:20Z");
@@ -1418,8 +1333,6 @@ fn an_old_human_update_keeps_its_own_age_beside_a_recent_heartbeat() {
     assert_eq!(out["heartbeat"]["text"], "Active 2 min ago");
 }
 
-/// Two threads under one stream: the stream lead keeps the board, the other reports the same
-/// project and stream, and the board's item has failed four reviews in a row.
 fn shared_stream() -> ComposeInput {
     let fails: Vec<Value> = (1..=4)
         .map(|n| json!({ "atMs": NOW - n * 3_600_000, "verdict": "fail" }))
@@ -1446,7 +1359,6 @@ fn shared_stream() -> ComposeInput {
 #[test]
 fn a_shared_stream_board_is_labelled_with_its_owner_and_stream() {
     let view = compose(&shared_stream());
-    // One loop on one board: counted once, however many pins report its stream (review 1, M1).
     assert_eq!(view.head, "2 pinned in T3 · 1 looping");
     assert_eq!(view.counts.looping, 1);
     let lead = as_json(&view.updates[0]);
@@ -1469,7 +1381,6 @@ fn a_shared_stream_board_is_labelled_with_its_owner_and_stream() {
 
 #[test]
 fn two_tasks_blocked_on_the_same_words_are_two_waits() {
-    // Agents copy blocker words across items: each task's wait must still show (review 1, M2).
     let words = "Browsers on the VM and Nas1 are reserved.";
     let built = input(json!({
         "pins": [pin("t1", json!("a"))],
@@ -1490,14 +1401,11 @@ fn two_tasks_blocked_on_the_same_words_are_two_waits() {
     }));
     let waits = as_json(&one_update(&built))["waits"].clone();
     let tasks: Vec<Option<&str>> = waits.as_array().unwrap().iter().map(|w| w["task"].as_str()).collect();
-    // The status's copy names no task, so it fills the first; the second task keeps its own row.
     assert_eq!(tasks, [Some("SWEEP"), Some("PRESS")]);
 }
 
 #[test]
 fn a_board_kept_by_the_same_pins_other_writer_is_its_own() {
-    // One thread reporting under its hashed writer (thread.json) and its named writer (status and
-    // board): the board is this pin's own, not a shared one (review 1, L5).
     let built = input(json!({
         "pins": [pin("t1", json!("a"))],
         "threads": [thread(json!({ "writer": "vm.t3-22f204f1", "t3Thread": "t1", "project": "puppet-master", "stream": "PERF" }))],

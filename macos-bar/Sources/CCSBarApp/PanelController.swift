@@ -3,8 +3,6 @@ import AppKit
 import Combine
 import CCSBarCore
 
-/// The borderless panel under the status item. It can become key (for Escape and the connection
-/// fields) without activating the app, like a system menu-bar panel.
 final class TrayPanel: NSPanel {
   var onCancel: () -> Void = {}
   override var canBecomeKey: Bool { true }
@@ -12,8 +10,6 @@ final class TrayPanel: NSPanel {
   override func cancelOperation(_ sender: Any?) { onCancel() }
 }
 
-/// Owns the status item and the Liquid Glass panel: one regular NSGlassEffectView (radius 20) hosting
-/// the SwiftUI content. Opens from the status item, the global shortcut, and a relaunch of the app.
 @MainActor
 final class PanelController: NSObject, NSWindowDelegate {
   let model: AccountsViewModel
@@ -41,20 +37,15 @@ final class PanelController: NSObject, NSWindowDelegate {
       DispatchQueue.main.async { self?.layoutPanel() }
     }.store(in: &cancellables)
     state.$settingsOpen.removeDuplicates().sink { [weak self] open in
-      // Focus never stays in a field that Settings now covers (or that leaves with Settings), so typing
-      // cannot land in a hidden field and Escape always reaches the panel.
       self?.panel?.makeFirstResponder(nil)
       if open { self?.panel?.makeKey() }
     }.store(in: &cancellables)
     model.objectWillChange.merge(with: prefs.objectWillChange).merge(with: model.menuBar.objectWillChange).sink { [weak self] _ in
       DispatchQueue.main.async { self?.updateStatusLength() }
     }.store(in: &cancellables)
-    // The panel starts closed: refreshes store silently and only the menu-bar label follows them.
     model.panelOpen = false
   }
 
-  /// True while the close fade runs: a reopen during the fade cancels it, and the fade's completion then
-  /// leaves the panel alone.
   private var closing = false
   private var closeGeneration = 0
 
@@ -74,10 +65,6 @@ final class PanelController: NSObject, NSWindowDelegate {
     updateStatusLength()
   }
 
-  /// The reading and help tag the status item now shows, and the button height they were laid out
-  /// for. The menu-bar state syncs on every delivery; `fittingSize` forces a synchronous SwiftUI
-  /// layout and `statusItem.length` re-lays the menu bar out, so both run only when what the
-  /// status item shows actually changes (N4).
   private var appliedStatusReading: MenuBarReading?
   private var appliedStatusToolTip: String?
   private var appliedStatusButtonHeight: CGFloat?
@@ -86,7 +73,6 @@ final class PanelController: NSObject, NSWindowDelegate {
     guard let label = statusHosting, let button = statusItem.button else { return }
     let menuBar = model.menuBar
     let reading = menuBar.reading(prefs)
-    // Signed out or not paired: the logo alone, and the help tag says so (section 9).
     let toolTip = menuBar.toolTip(prefs)
     if appliedStatusToolTip != nil, reading == appliedStatusReading, toolTip == appliedStatusToolTip,
       button.bounds.height == appliedStatusButtonHeight { return }
@@ -103,11 +89,8 @@ final class PanelController: NSObject, NSWindowDelegate {
 
   func toggle() { isOpen ? close() : open() }
 
-  // MARK: Open and close
 
   func open() {
-    // First: the panel's publishes flow again, so it renders the silently stored refreshes (the sets
-    // below already send, which is what re-renders it).
     model.panelOpen = true
     state.contentInstalled = true
     let panel = self.panel ?? makePanel()
@@ -129,7 +112,6 @@ final class PanelController: NSObject, NSWindowDelegate {
     model.hasOpenedThisSession = true
     state.openGeneration += 1
     layoutPanel()
-    // A zero-length animation replaces a close fade that may still be running.
     NSAnimationContext.runAnimationGroup { context in
       context.duration = 0
       panel.animator().alphaValue = 1
@@ -143,9 +125,7 @@ final class PanelController: NSObject, NSWindowDelegate {
 
   func close() {
     guard let panel, panel.isVisible, !closing else { return }
-    // No hover tag shows while the panel fades out or stays closed; one already up goes now.
     state.panelHover.set(true)
-    // First: later refreshes store silently again (the confirmation clears below go quietly with them).
     model.panelOpen = false
     model.lastShown = model.currentReadings
     removeDismissMonitors()
@@ -171,16 +151,12 @@ final class PanelController: NSObject, NSWindowDelegate {
     }
   }
 
-  /// A Details, packs or info popover is showing. From the nonactivating panel it never becomes the key
-  /// window, so its own Escape handling never runs; the panel closes it instead.
   var popoverShown: Bool {
     NSApplication.shared.windows.contains { window in
       window !== panel && window.isVisible && String(describing: type(of: window)).contains("Popover")
     }
   }
 
-  /// Escape closes a popover first, then stops a running address check or pair (nothing is saved, and a key the
-  /// dashboard already issued is revoked), then closes Settings, then the panel.
   func cancel() {
     if popoverShown { state.popoverDismissal += 1 }
     else if model.signIn.active && model.signIn.cancelRunning() {}
@@ -188,9 +164,6 @@ final class PanelController: NSObject, NSWindowDelegate {
     else { close() }
   }
 
-  /// Escape pressed in the panel, whatever has focus: a focused text field would otherwise swallow it
-  /// (the field editor turns Escape into completion). Popovers and menus are other windows and keep
-  /// their own Escape; text still being composed in an input method keeps it too.
   func handlePanelEscape(_ event: NSEvent) -> Bool {
     guard let panel, event.window === panel, event.keyCode == 53,
       event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.function, .numericPad, .capsLock]).isEmpty
@@ -232,7 +205,6 @@ final class PanelController: NSObject, NSWindowDelegate {
     return panel
   }
 
-  /// Width 760 (or the screen less a margin), height from the content, top edge under the menu bar.
   func layoutPanel() {
     guard let panel else { return }
     let anchor = statusAnchor()
@@ -258,20 +230,14 @@ final class PanelController: NSObject, NSWindowDelegate {
       let rect = window.convertToScreen(button.convert(button.bounds, to: nil))
       if screen.frame.intersects(rect) { return (rect, screen) }
     }
-    // Status item hidden (menu bar full or behind the notch): open at the top right of the active screen.
     let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main ?? NSScreen.screens[0]
     let visible = screen.visibleFrame
     return (NSRect(x: visible.maxX - 220, y: visible.maxY, width: 1, height: 1), screen)
   }
 
-  // MARK: Dismissal
 
   private func installDismissMonitors() {
     removeDismissMonitors()
-    // A click in another app or on the desktop closes the panel, like a menu. A press on our own
-    // status-item button is not an outside click: the menu bar lives in another process, so this
-    // monitor sees the press before the button action runs. If it closed first, the action would see
-    // a closed panel and reopen it, and the icon could open the panel but never close it.
     if let monitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown], handler: { [weak self] event in
       let location = NSEvent.mouseLocation
       let type = event.type
@@ -283,7 +249,6 @@ final class PanelController: NSObject, NSWindowDelegate {
         self.close()
       }
     }) { monitors.append(monitor) }
-    // Escape in the panel (only while it is open; the monitor is removed with it).
     if let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self] event in
       MainActor.assumeIsolated { self?.handlePanelEscape(event) == true } ? nil : event
     }) { monitors.append(monitor) }
@@ -299,8 +264,6 @@ final class PanelController: NSObject, NSWindowDelegate {
     })
   }
 
-  /// Our status-item button's frame in screen coordinates (.zero when it has no window yet,
-  /// which dismisses as before).
   private var statusButtonFrame: CGRect {
     guard let button = statusItem.button, let window = button.window else { return .zero }
     let frame = window.convertToScreen(button.convert(button.bounds, to: nil))
@@ -314,7 +277,6 @@ final class PanelController: NSObject, NSWindowDelegate {
     observers.removeAll()
   }
 
-  // MARK: Open shortcut
 
   private func updateHotKey(_ enabled: Bool) {
     if !enabled {

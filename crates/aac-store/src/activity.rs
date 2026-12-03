@@ -1,13 +1,3 @@
-//! Analytics usage history (docs/store.md section 12): the `activity` projector, its ingest
-//! decisions, day close, retention and range queries. Readers hand the store contract reports
-//! (contract.rs); the store keeps every session-hour cell, session row and scan state.
-//!
-//! Two logs, as the quota readings: raw changes (the current hour moves on every pass) go to the
-//! readings log; the final cells of a UTC day go to the ledger once the day closes (74 hours after
-//! it ends), and a later change to a closed day goes straight to the ledger. Replay is exact because
-//! a day is touched only by readings events before its close, by its close, and by ledger events
-//! after it. Session rows merge commutatively, so their order across the logs does not matter.
-
 use crate::contract::{self, HOUR_MS, Report};
 use crate::db::{self, Key};
 use crate::engine::{self, DAY_MS, Engine, LogId, Projector, ReplayReadings, begin, now_ms};
@@ -22,12 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-/// Bump when projection rules change: the activity tables are then rebuilt from the logs.
 pub const ACTIVITY_PROJECTOR_VERSION: u32 = 4;
-/// A source's hours more than this far behind its last complete read are settled: live reads
-/// no longer change them (a tool that deletes old logs can never erase history).
 pub const SETTLE_HOURS: u32 = 72;
-/// A UTC day closes this long after it ends (the settle line plus two hours).
 pub const CLOSE_AFTER_MS: u64 = 74 * HOUR_MS;
 const CELLS_PER_EVENT: usize = 2000;
 const MSGS_PER_EVENT: usize = 2000;
@@ -43,28 +29,15 @@ type Index = TableDefinition<'static, &'static [u8], ()>;
 
 pub const ACT_DICT: Bytes = TableDefinition::new("act_dict");
 pub const ACT_DICT_REV: TableDefinition<'static, &'static [u8], u32> = TableDefinition::new("act_dict_rev");
-/// `day u32 | computer u32 | tool u32` to the packed cells of that day (3.2).
 pub const ACT_HOUR: Bytes = TableDefinition::new("act_hour");
-/// `tool u32 | session key [u8; 8]` to a MessagePack `SessionRow`.
 pub const ACT_SESSION: Bytes = TableDefinition::new("act_session");
-/// `last hour u32 | tool u32 | session key [u8; 8]` to `first ms u64 | last ms u64 | signature u32`:
-/// a covering index, so counting the sessions of a range reads no session row.
 pub const ACT_SESSION_BY_LAST: Bytes = TableDefinition::new("act_session_by_last");
-/// `computer u32 | tool u32 | start hour u32` to `end hour u32` (exclusive).
 pub const ACT_COVER: Bytes = TableDefinition::new("act_cover");
-/// `computer u32 | tool u32` to a MessagePack `SourceRow`.
 pub const ACT_SOURCE: Bytes = TableDefinition::new("act_source");
-/// `day u32`: days whose cells are final in the ledger.
 pub const ACT_DAY_CLOSED: Index = TableDefinition::new("act_day_closed");
-/// `computer u32 | tool u32 | at ms u64` to a MessagePack `ReadRow`: scan-state history.
 pub const ACT_SCAN: Bytes = TableDefinition::new("act_scan");
-/// Volatile: `computer text | 0 | tool text` to a MessagePack `ReadRow`, written on every ingest
-/// without a log event (minute-precision "last read"). Not rebuilt from the logs.
 pub const ACT_LIVE: Bytes = TableDefinition::new("act_live");
-/// `computer u32 | tool u32` to a MessagePack `BackfillRow`.
 pub const ACT_BACKFILL: Bytes = TableDefinition::new("act_backfill");
-/// `day u32 | computer u32 | tool u32 | hour u8` to one hour's per-message records: format
-/// byte 1, then a zstd frame of the packed records (`encode_msgs`, DESIGN 3.3a).
 pub const ACT_MSG: Bytes = TableDefinition::new("act_msg");
 const ACT_MSG_LOCATION: TableDefinition<'static, &'static [u8], (u32, bool)> = TableDefinition::new("act_msg_location");
 const LEGACY_MSG_BY_KEY: TableDefinition<'static, &'static [u8], u32> = TableDefinition::new("act_msg_by_key");
@@ -77,11 +50,8 @@ const K_ROUTE: u8 = 3;
 const K_MODEL: u8 = 4;
 const K_ACCOUNT: u8 = 5;
 const K_EFFORT: u8 = 6;
-/// A session's tool and its distinct (route, model) pairs, as ids: `t|r:m;r:m`.
 const K_SIGNATURE: u8 = 7;
-/// A message's T3 thread id.
 const K_THREAD: u8 = 8;
-// Message labels must never allocate ids in the cell dictionaries: those ids order range rows.
 const K_MSG_ROUTE: u8 = 9;
 const K_MSG_MODEL: u8 = 10;
 const K_MSG_ACCOUNT: u8 = 11;
@@ -101,7 +71,6 @@ const KINDS: [u8; 12] = [
     K_MSG_EFFORT,
 ];
 
-/// States that mean the computer or its logs could not be read.
 const BAD_STATES: [&str; 2] = ["unreadable", "scan_failed"];
 
 pub fn create_tables(txn: &WriteTransaction) -> Result<()> {
@@ -125,8 +94,6 @@ pub fn create_tables(txn: &WriteTransaction) -> Result<()> {
     txn.open_table(ACT_MSG_REPLAY)?;
     Ok(())
 }
-
-// ----------------------------------------------------------------------------- dictionary
 
 fn intern(txn: &WriteTransaction, kind: u8, text: &str) -> Result<u32> {
     if text.len() > 512 {
@@ -153,7 +120,6 @@ fn intern_opt(txn: &WriteTransaction, kind: u8, text: Option<&str>) -> Result<u3
     }
 }
 
-/// Id to text, cached per call.
 struct Names<'t, T: ReadableTable<&'static [u8], &'static [u8]>> {
     dict: &'t T,
     cache: HashMap<(u8, u32), String>,
@@ -186,9 +152,6 @@ impl<'t, T: ReadableTable<&'static [u8], &'static [u8]>> Names<'t, T> {
     }
 }
 
-// ----------------------------------------------------------------------------- cells
-
-/// One cell of a day value. Identity: `(hour, session, route, model, effort, account)`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cell {
     pub hour: u8,
@@ -202,12 +165,10 @@ pub struct Cell {
     pub cw: u64,
     pub cr: u64,
     pub reasoning: Option<u64>,
-    /// Nano-dollars.
     pub logged: Option<u64>,
     pub cost: Option<u64>,
     pub fallback: Option<u64>,
     pub events: Option<u64>,
-    /// Quality bits (`contract::QUALITY_FLAGS`).
     pub quality: u32,
 }
 
@@ -259,10 +220,8 @@ fn read_opt(c: &mut Cursor<'_>) -> Result<Option<u64>> {
     Ok(if v == 0 { None } else { Some(v - 1) })
 }
 
-/// 2 adds each cell's quality bits after its events; 1 is read as quality 0.
 const CELLS_VERSION: u8 = 2;
 
-/// Packed day value (3.2): version, count, then each cell in identity order.
 pub fn encode_cells(cells: &[Cell]) -> Vec<u8> {
     let mut sorted: Vec<&Cell> = cells.iter().collect();
     sorted.sort_by_key(|c| c.id());
@@ -367,10 +326,6 @@ fn store_day(txn: &WriteTransaction, day: u32, c: u32, t: u32, cells: &[Cell]) -
     Ok(())
 }
 
-// ----------------------------------------------------------------------------- messages
-
-/// One stored per-message record. Identity: its `key` inside one (computer, tool, hour)
-/// block; `off` is its millisecond offset inside that hour.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MsgRec {
     pub off: u32,
@@ -386,19 +341,14 @@ pub struct MsgRec {
     pub cw: u64,
     pub cr: u64,
     pub reasoning: Option<u64>,
-    /// Nano-dollars.
     pub logged: Option<u64>,
     pub cost: Option<u64>,
     pub fallback: Option<u64>,
 }
 
 const MSGS_VERSION: u8 = 1;
-/// A decompressed hour block past this is corrupt, not a history to hold in memory.
 const MAX_MSG_BLOCK_BYTES: usize = 64 << 20;
 
-/// Packed hour block (DESIGN 3.3a): version byte, then a zstd frame (level 9) of the count
-/// and each record in (time, key) order. One block is one source's one hour: at most a few
-/// thousand records, so rewriting it whole on a change stays bounded.
 pub fn encode_msgs(msgs: &[MsgRec]) -> Result<Vec<u8>> {
     let mut sorted: Vec<&MsgRec> = msgs.iter().collect();
     sorted.sort_by_key(|m| (m.off, m.key));
@@ -504,8 +454,6 @@ fn store_msgs(txn: &WriteTransaction, day: u32, c: u32, t: u32, hour: u8, msgs: 
     Ok(())
 }
 
-// ----------------------------------------------------------------------------- event payloads
-
 fn is_zero(v: &u64) -> bool {
     *v == 0
 }
@@ -514,7 +462,6 @@ fn is_zero32(v: &u32) -> bool {
     *v == 0
 }
 
-/// A cell as it travels in the logs: text, never dictionary ids; the hour as an absolute index.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct CellEv {
     pub h: u32,
@@ -545,7 +492,6 @@ pub struct CellEv {
     pub fb: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ev: Option<u64>,
-    /// Quality bits (`contract::QUALITY_FLAGS`).
     #[serde(default, skip_serializing_if = "is_zero32")]
     pub q: u32,
 }
@@ -587,11 +533,9 @@ pub struct PartEv {
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct SessEv {
-    /// Session key, 16 hex.
     pub k: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hs: Option<String>,
-    /// The computer that observed it.
     pub c: String,
     pub f: u64,
     pub l: u64,
@@ -603,18 +547,13 @@ pub struct SessEv {
     pub cwk: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwp: Option<String>,
-    /// Quality bits of the parts (`contract::QUALITY_FLAGS`).
     #[serde(default, skip_serializing_if = "is_zero32")]
     pub q: u32,
 }
 
-/// One per-message record as it travels in the logs: text, never dictionary ids; the time as
-/// epoch milliseconds, costs as nano-dollars. The effort/account source words of the contract
-/// are not kept, as a cell's are not.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct MsgEv {
     pub at: u64,
-    /// Dedupe key, 16 hex.
     pub k: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub s: Option<String>,
@@ -645,8 +584,6 @@ pub struct MsgEv {
     pub fb: Option<u64>,
 }
 
-/// Messages of one computer and tool: `clear` names absolute hours emptied before the puts
-/// land (a re-import replacing whole hours); an ordinary ingest never clears.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 struct MsgsEv {
     c: String,
@@ -667,11 +604,8 @@ struct CellsEv {
     del: Vec<DelEv>,
     #[serde(default)]
     s: Vec<SessEv>,
-    /// Optional correction for a proven duplicate import. Older Store readers
-    /// can still replay the cell changes and read the unchanged session schema.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     session_owners: BTreeMap<String, (String, u64)>,
-    /// Exact stale session rows from a legacy cache format, for guarded replay.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     remove_sessions: Vec<SessEv>,
 }
@@ -688,20 +622,14 @@ pub struct CountsRow {
     pub failed: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub newest_ms: Option<u64>,
-    /// Records dated after the read was made, left out (`contract::FUTURE_SLACK_MS`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub future_dated: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unmeasured_files: Option<u64>,
-    /// A usage-shaped record the reader could not decode: the measured numbers stand, coverage is
-    /// unverified. Kept with the read so the page can name the evidence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unread_usage: Option<bool>,
-    /// The numbers include a date the reader estimated from a file time, never a logged event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimated_clock: Option<bool>,
-    /// Records the reader could not read in a scan that still returned readable usage. Kept
-    /// with the read so the page can name the evidence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unreadable_records: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -719,7 +647,6 @@ pub struct RootRow {
     pub counts: Option<CountsRow>,
 }
 
-/// One read's header (scan history, `act_live`, `act_source.read`).
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct ReadRow {
     pub at: u64,
@@ -741,7 +668,6 @@ pub struct ReadRow {
 }
 
 impl ReadRow {
-    /// The parts that make a scan-history row worth keeping when they change.
     fn signature(&self) -> (String, Option<String>, bool, bool, Option<u64>, bool, bool, Option<u64>) {
         (
             self.state.clone(),
@@ -769,7 +695,6 @@ struct ReadEv {
     reads: Vec<ReadEvEntry>,
 }
 
-/// One part of a closed day: cells per source, and sessions inside those entries' `s`.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 struct DayClosedEv {
     day: u32,
@@ -777,7 +702,6 @@ struct DayClosedEv {
     parts: u32,
     #[serde(default)]
     src: Vec<CellsEv>,
-    /// The day's per-message records per source, in their own parts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     msgs: Vec<MsgsEv>,
 }
@@ -805,8 +729,6 @@ struct BackfillEv {
     #[serde(flatten)]
     row: BackfillRow,
 }
-
-// ----------------------------------------------------------------------------- stored rows
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 struct PartRow {
@@ -839,7 +761,6 @@ struct SessionRow {
     cwk: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cwp: Option<String>,
-    /// Quality bits of `p`.
     #[serde(default, skip_serializing_if = "is_zero32")]
     q: u32,
 }
@@ -893,18 +814,14 @@ fn write_source(txn: &WriteTransaction, c: u32, t: u32, row: &SourceRow) -> Resu
     put_bytes(txn, ACT_SOURCE, Key::new().u32(c).u32(t).as_slice(), &db::pack(row)?)
 }
 
-/// The newest closed day: every day at or before it is final in the ledger.
 fn closed_through<T: ReadableTable<&'static [u8], ()>>(table: &T) -> Result<Option<u32>> {
     Ok(table.last()?.map(|(k, _)| db::be_u32(k.value(), 0)))
 }
-
-// ----------------------------------------------------------------------------- projector
 
 pub struct ActivityProjector;
 
 const RECOVERY_EPOCH: &str = "activity_recovery_epoch";
 
-/// Recovery receipts must be renewed after rebuilding the activity projection.
 pub fn recovery_epoch(engine: &Engine) -> Result<u64> {
     Ok(engine
         .get_meta(RECOVERY_EPOCH)?
@@ -1182,8 +1099,6 @@ fn part_row(txn: &WriteTransaction, p: &PartEv) -> Result<PartRow> {
     })
 }
 
-/// The merged row: `first` only earlier, `last` only later, parts from the row with more tokens
-/// (then more cost, then the larger encoding), attributes kept once known. Commutative.
 fn merged_session(stored: Option<&SessionRow>, incoming: &SessionRow) -> SessionRow {
     let Some(old) = stored else {
         return incoming.clone();
@@ -1191,8 +1106,6 @@ fn merged_session(stored: Option<&SessionRow>, incoming: &SessionRow) -> Session
     let mut out = old.clone();
     out.f = old.f.min(incoming.f);
     out.l = old.l.max(incoming.l);
-    // The row with more tokens (then more cost) carries the parts and the observing computer. An
-    // exact tie keeps what is stored: the same totals either way.
     let rank = |s: &SessionRow| (s.tokens(), s.cost());
     if rank(incoming) > rank(old) || old.c == 0 {
         out.p = incoming.p.clone();
@@ -1201,7 +1114,6 @@ fn merged_session(stored: Option<&SessionRow>, incoming: &SessionRow) -> Session
     }
     out.hs = old.hs.clone().max(incoming.hs.clone());
     out.tg = old.tg.clone().max(incoming.tg.clone());
-    // the smaller folder key wins, so the result does not depend on order
     if incoming.cwk.is_some() && (old.cwk.is_none() || incoming.cwk < old.cwk) {
         out.cwk = incoming.cwk.clone();
         out.cwp = incoming.cwp.clone();
@@ -1280,7 +1192,6 @@ fn project_read(txn: &WriteTransaction, entry: &ReadEvEntry) -> Result<()> {
     let r = &entry.read;
     let mut src = read_source(txn, c, t)?;
     let live = r.kind.is_none();
-    // Only live reads are the source's current state; backfill reads add history and coverage.
     let newest = live && src.read.as_ref().map(|old| r.at >= old.at).unwrap_or(true);
     if newest {
         if BAD_STATES.contains(&r.state.as_str()) {
@@ -1313,7 +1224,6 @@ fn project_read(txn: &WriteTransaction, entry: &ReadEvEntry) -> Result<()> {
     )
 }
 
-/// Adds `[from, to)` to the source's covered spans, merging touching and overlapping ones.
 fn add_cover(txn: &WriteTransaction, c: u32, t: u32, from: u32, to: u32) -> Result<()> {
     let prefix = Key::new().u32(c).u32(t);
     let lo = prefix.clone().u32(0);
@@ -1430,7 +1340,6 @@ fn project_messages(txn: &WriteTransaction, ev: &MsgsEv, source: MessageSource) 
 
 fn project_day_closed(txn: &WriteTransaction, ev: &DayClosedEv) -> Result<()> {
     if ev.part == 0 {
-        // The close is the whole truth of its day: every source's cells are replaced.
         let lo = Key::new().u32(ev.day);
         let hi = Key::new().u32(ev.day).u32(u32::MAX).u32(u32::MAX);
         let mut keys = Vec::new();
@@ -1445,8 +1354,6 @@ fn project_day_closed(txn: &WriteTransaction, ev: &DayClosedEv) -> Result<()> {
             table.remove(k.as_slice())?;
         }
         drop(table);
-        // Closing a day never deletes messages. A rollback build can close the cells without
-        // knowing that messages exist. Only explicit message events can clear an hour.
         txn.open_table(ACT_DAY_CLOSED)?
             .insert(Key::new().u32(ev.day).as_slice(), ())?;
     }
@@ -1459,8 +1366,6 @@ fn project_day_closed(txn: &WriteTransaction, ev: &DayClosedEv) -> Result<()> {
     Ok(())
 }
 
-// ----------------------------------------------------------------------------- ingest
-
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IngestResult {
@@ -1469,7 +1374,6 @@ pub struct IngestResult {
     pub put: usize,
     pub deleted: usize,
     pub sessions: usize,
-    /// Per-message records newly kept or replaced by key.
     pub messages: usize,
     pub events: usize,
     pub reads_logged: usize,
@@ -1477,7 +1381,6 @@ pub struct IngestResult {
 
 struct Prepared<'a> {
     checked: contract::Checked<'a>,
-    /// Cells by absolute hour, summed by identity.
     hours: BTreeMap<u32, Vec<CellEv>>,
     msgs: BTreeMap<u32, Vec<MsgEv>>,
     same: BTreeSet<u32>,
@@ -1497,7 +1400,6 @@ fn prepare(report: &Report, message_hours: Option<std::ops::RangeInclusive<u32>>
         .zip(checked.cell_hours.iter())
         .zip(checked.cell_quality.iter())
     {
-        // dated after the store's clock: left out (counted in `checked.future_dated`)
         let Some(hour_ms) = hour_ms else { continue };
         let tokens = cell.input_tokens + cell.output_tokens + cell.cache_creation_tokens + cell.cache_read_tokens;
         let cost = cell.cost_usd.unwrap_or(0.0) + cell.logged_cost_usd.unwrap_or(0.0);
@@ -1527,7 +1429,6 @@ fn prepare(report: &Report, message_hours: Option<std::ops::RangeInclusive<u32>>
         let slot = hours.entry(h).or_default();
         match slot.get_mut(&id) {
             Some(existing) => {
-                // A report is a multiset: duplicate identities add up.
                 let sum = |a: Option<u64>, b: Option<u64>| match (a, b) {
                     (Some(x), Some(y)) => Some(x + y),
                     _ => None,
@@ -1718,8 +1619,6 @@ fn dict_text(txn: &WriteTransaction, kind: u8, id: u32) -> Result<Option<String>
     Ok(text)
 }
 
-/// Decides one report's changes for the days `wanted` accepts (2.4.2 of the design): per
-/// computer, tool and hour, replace, raise or leave. Returns the puts, deletions and sessions.
 fn decide(
     txn: &WriteTransaction,
     p: &Prepared<'_>,
@@ -1739,8 +1638,6 @@ fn decide(
     } else {
         None
     };
-    // Every hour to decide: the report's, and with a complete live report every hour of the
-    // replace span (stored cells there that the report no longer has are removed).
     let mut days: BTreeSet<u32> = p.hours.keys().map(|h| h / 24).collect();
     if let Some((a, b)) = replace_span {
         for d in a / 24..=b / 24 {
@@ -1779,8 +1676,6 @@ fn decide(
             let current = by_hour.remove(&((h % 24) as u8)).unwrap_or_default();
             let replace = replace_span.map(|(a, b)| h >= a && h <= b).unwrap_or(false);
             if !replace {
-                // raise: the report's hour wins only with more tokens, or as many tokens tied to
-                // more sessions
                 let tokens = |cells: &[Cell]| cells.iter().map(Cell::tokens).sum::<u64>();
                 let tied = |cells: &[Cell]| cells.iter().filter(|x| x.session != NO_SESSION).count();
                 let (a, b) = (tokens(&incoming), tokens(&current));
@@ -1813,7 +1708,6 @@ fn decide(
     }
     let mut sessions = Vec::new();
     for (s, span) in r.sessions.iter().zip(p.checked.session_spans.iter()) {
-        // a session that starts after the store's clock is left out with its cells
         let Some(span) = span else { continue };
         let ev = sess_ev(s, &r.computer, *span);
         if !wanted((ev.l / DAY_MS) as u32) {
@@ -1877,10 +1771,6 @@ fn push_cells(
     Ok(events)
 }
 
-/// The report's messages the store does not already hold unchanged: a re-read of the
-/// same logs writes nothing. Messages carry no settle or raise
-/// rule (they never remove anything and never feed an hour total); one hour block at a
-/// time is compared, so a whole history is never held to decide a report.
 fn decide_messages(txn: &WriteTransaction, report: &Report, msgs: &BTreeMap<u32, Vec<MsgEv>>) -> Result<Vec<MsgEv>> {
     let c = intern(txn, K_COMPUTER, &report.computer)?;
     let t = intern(txn, K_TOOL, &report.tool)?;
@@ -1905,8 +1795,6 @@ fn push_messages(batch: &mut engine::Batch<'_>, c: &str, t: &str, puts: Vec<MsgE
     let mut events = 0;
     let mut puts = puts.into_iter().peekable();
     let mut clear = clear.into_iter().peekable();
-    // Every clear lands before any put: chunked side by side, a late clear chunk could
-    // empty an hour an earlier chunk just filled.
     while puts.peek().is_some() || clear.peek().is_some() {
         let ev = MsgsEv {
             c: c.to_string(),
@@ -1930,8 +1818,6 @@ fn push_messages(batch: &mut engine::Batch<'_>, c: &str, t: &str, puts: Vec<MsgE
     Ok(events)
 }
 
-/// Messages are ledgered from their first write. Old builds can retire the readings after
-/// closing the cells, even though their close did not record any messages.
 fn ingest_prepared_messages(engine: &Engine, prepared: &[Prepared<'_>]) -> Result<(usize, usize)> {
     if prepared.iter().all(|p| p.msgs.is_empty()) {
         return Ok((0, 0));
@@ -1948,11 +1834,6 @@ fn ingest_prepared_messages(engine: &Engine, prepared: &[Prepared<'_>]) -> Resul
     })
 }
 
-/// Publish a live scanner's pending messages only for source-hours with durable hour cells.
-/// Returns the input positions that can be erased from the outbox: published/deduplicated
-/// messages, and messages whose source-hour can never receive a live cell (behind the
-/// source's settle line, older than the 31-day live window, or absent after a complete
-/// live report covering that hour).
 pub fn ingest_scanner_messages(engine: &Engine, report: &Report) -> Result<Vec<usize>> {
     let checked = report.check()?;
     engine.commit(LogId::Ledger, |batch| {
@@ -2025,7 +1906,6 @@ fn read_row(p: &Prepared<'_>) -> ReadRow {
         let from = if p.checked.kind == "live" {
             p.checked.cover_from_ms.map(|m| (m / HOUR_MS) as u32)
         } else {
-            // a complete deep read covers from the oldest hour it found
             p.hours
                 .keys()
                 .next()
@@ -2069,8 +1949,6 @@ fn read_row(p: &Prepared<'_>) -> ReadRow {
     }
 }
 
-/// A live read that mixes unreadable records with readable usage: a state that implies the
-/// readable numbers stand, with the unreadable-record evidence beside them.
 fn mixed_live_read(entry: &ReadEvEntry) -> bool {
     entry.read.kind.is_none()
         && entry
@@ -2082,10 +1960,6 @@ fn mixed_live_read(entry: &ReadEvEntry) -> bool {
         && matches!(entry.read.state.as_str(), "partial" | "cached" | "scanning")
 }
 
-/// The Store holds at least one hourly cell for the source (verified cells retained: from an
-/// earlier read, from a settle-skipped hour, or on days the sender carried as unchanged). The
-/// stored span only widens, so a span alone proves nothing once cells were removed: walk its
-/// days until a stored day is found.
 fn retains_cells(txn: &WriteTransaction, computer: &str, tool: &str) -> Result<bool> {
     let c = intern(txn, K_COMPUTER, computer)?;
     let t = intern(txn, K_TOOL, tool)?;
@@ -2101,8 +1975,6 @@ fn retains_cells(txn: &WriteTransaction, computer: &str, tool: &str) -> Result<b
     Ok(false)
 }
 
-/// Records reports (design 4.2): cells and sessions by replace, raise or leave; read headers as
-/// scan history when they change or hourly; the live read time always.
 pub fn ingest(engine: &Engine, reports: &[Report]) -> Result<IngestResult> {
     let mut result = IngestResult::default();
     let mut prepared = Vec::new();
@@ -2118,10 +1990,6 @@ pub fn ingest(engine: &Engine, reports: &[Report]) -> Result<IngestResult> {
     if prepared.is_empty() {
         return Ok(result);
     }
-    // Readings first: every day after the newest closed one. The ledger then takes the closed
-    // days as that commit saw them; days only ever close, so each day is decided once.
-    // A report contributes when either pass changes its cells; the read-state correction below
-    // stands on this ingest decision.
     let mut touched = vec![false; prepared.len()];
     let mut closed: Option<u32> = None;
     for log in [LogId::Readings, LogId::Ledger] {
@@ -2163,13 +2031,9 @@ pub fn ingest(engine: &Engine, reports: &[Report]) -> Result<IngestResult> {
         result.sessions += sess;
         result.events += events;
     }
-    // Recovering a complete frame beyond a watermark can preserve a prefix of either
-    // log commit. Write no message frames until the cell commits on both logs have finished.
     let (messages, events) = ingest_prepared_messages(engine, &prepared)?;
     result.messages = messages;
     result.events += events;
-    // Scan history: a read is logged when its state, cause or completeness changed, when its
-    // covered span reaches a new hour, or when it has not been logged for an hour.
     let mut reads: Vec<ReadEvEntry> = prepared
         .iter()
         .map(|p| ReadEvEntry {
@@ -2178,11 +2042,6 @@ pub fn ingest(engine: &Engine, reports: &[Report]) -> Result<IngestResult> {
             read: read_row(p),
         })
         .collect();
-    // A mixed live read's state stands only if this ingest added or changed cells or the
-    // Store retains verified cells (from an earlier read, a settle-skipped hour, or days the
-    // sender carried as unchanged). With neither, the Store holds no usable usage for the
-    // source: the read failed, not a cached partial. Disclosure counts stay; the settle line
-    // stands; the scan history and the live table below keep the corrected rows.
     if reads
         .iter()
         .enumerate()
@@ -2210,10 +2069,6 @@ pub fn ingest(engine: &Engine, reports: &[Report]) -> Result<IngestResult> {
             let t = intern(batch.txn, K_TOOL, &entry.t)?;
             let src = read_source(batch.txn, c, t)?;
             let log_it = match &src.read {
-                // a backfill read is history when it covers something; an import always is, so the
-                // scan history says where imported usage came from; an incomplete backfill with
-                // unreadable-record evidence is history too (r1 Medium: the count lives beyond
-                // the live window, where the live read cannot name it)
                 _ if entry.read.kind.is_some() => {
                     entry.read.complete
                         || entry.read.kind.as_deref() == Some("import")
@@ -2246,7 +2101,6 @@ pub fn ingest(engine: &Engine, reports: &[Report]) -> Result<IngestResult> {
         Ok(n)
     })?;
     result.reads_logged = logged;
-    // The live read time: not an event, refreshed on every ingest.
     engine.with_db(|db| {
         let txn = begin(db)?;
         {
@@ -2270,8 +2124,6 @@ pub fn ingest(engine: &Engine, reports: &[Report]) -> Result<IngestResult> {
     Ok(result)
 }
 
-/// Repair only cells that still equal the original cache projection. An obsolete
-/// tool format can also retire exact session summaries from that projection.
 pub fn repair_remote_import(
     engine: &Engine,
     raw: &Report,
@@ -2282,8 +2134,6 @@ pub fn repair_remote_import(
     repair_projection(engine, raw, selected, original_sessions, obsolete_format).map(|_| ())
 }
 
-/// True once every changed Claude cell equals the retained projection. A
-/// receipt can advance after an earlier attempt already applied its changes.
 pub fn reconcile_claude_projection(
     engine: &Engine,
     raw: &Report,
@@ -2385,16 +2235,12 @@ fn repair_projection(
                     }
                 }
             }
-            // Equal Claude keys already occupy one session entry. Correct its
-            // source with the cells, preserving any later session observation.
             push_cells(batch, &raw.computer, &raw.tool, puts, dels, Vec::new(), corrections).map(|_| ())
         })?;
     }
     Ok(converged)
 }
 
-/// Look up selected sessions and their dated cell sources. The session summary keeps
-/// the highest-cost copy on a token tie, so it can lose the original computer.
 pub fn session_computers(
     engine: &Engine,
     tool: &str,
@@ -2453,7 +2299,6 @@ pub fn session_computers(
     })
 }
 
-/// Records a backfill's state for one source (ledger, kept for good).
 pub fn backfill_mark(engine: &Engine, computer: &str, tool: &str, row: BackfillRow) -> Result<()> {
     if !contract::ident_ok(computer) || !contract::ident_ok(tool) {
         fail!("invalid", "computer and tool are lower-case identifiers");
@@ -2478,11 +2323,6 @@ pub fn backfill_mark(engine: &Engine, computer: &str, tool: &str, row: BackfillR
     })
 }
 
-// ----------------------------------------------------------------------------- maintenance
-
-/// Closes every finished UTC day (74 hours after it ends) that has cells or messages: its
-/// whole truth goes to the ledger, with the sessions that last moved in it or in the empty
-/// days before it.
 pub fn close_days(engine: &Engine, now: u64) -> Result<Json> {
     let mut closed = Vec::new();
     loop {
@@ -2592,8 +2432,6 @@ pub fn close_days(engine: &Engine, now: u64) -> Result<Json> {
                     }
                 }
             }
-            // Parts: at most CELLS_PER_EVENT cells and SESSIONS_PER_EVENT sessions each; a source's
-            // cells may span parts. Sessions ride in their own per-tool groups.
             let mut parts: Vec<DayClosedEv> = Vec::new();
             let mut current = DayClosedEv {
                 day: next,
@@ -2635,7 +2473,6 @@ pub fn close_days(engine: &Engine, now: u64) -> Result<Json> {
                     current.day = next;
                 }
             }
-            // Messages ride in their own parts, at most MSGS_PER_EVENT each.
             for src in day_msgs {
                 for chunk in src.put.chunks(MSGS_PER_EVENT) {
                     current.msgs.push(MsgsEv {
@@ -2704,8 +2541,6 @@ fn session_ev_from_row(txn: &WriteTransaction, key: &[u8; 8], row: &SessionRow) 
     })
 }
 
-/// The oldest day that is not yet closed in the ledger (cells or sessions), for segment retirement:
-/// a readings segment holding events of an open day must stay.
 pub fn oldest_open_day(engine: &Engine) -> Result<Option<u32>> {
     engine.with_db(|db| {
         let read = db.begin_read()?;
@@ -2733,8 +2568,6 @@ pub fn oldest_open_day(engine: &Engine) -> Result<Option<u32>> {
     })
 }
 
-/// Opt-in retention (design 3.4): with `retention_days` set, deletes day values, sessions, cover
-/// spans and scan rows older than the cutoff. Without it nothing is deleted.
 pub fn prune(engine: &Engine, now: u64, retention_days: Option<u64>) -> Result<Json> {
     let Some(days) = retention_days else {
         return Ok(json!({ "removedRows": 0, "cutoffMs": null }));
@@ -2856,20 +2689,15 @@ pub fn prune(engine: &Engine, now: u64, retention_days: Option<u64>) -> Result<J
     Ok(json!({ "removedRows": removed, "cutoffMs": cutoff }))
 }
 
-// ----------------------------------------------------------------------------- queries
-
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct RangeQuery {
     pub from_ms: u64,
     pub to_ms: u64,
-    /// `hour` (default) or `day`.
     #[serde(default)]
     pub resolution: Option<String>,
-    /// With `day`: the buckets' starts as UTC ms, ascending; the last one ends the range.
     #[serde(default)]
     pub day_starts: Vec<u64>,
-    /// Split rows by computer.
     #[serde(default)]
     pub by_computer: bool,
     #[serde(default)]
@@ -2886,8 +2714,6 @@ fn names_list(map: &mut BTreeMap<String, usize>, list: &mut Vec<String>, text: S
     i
 }
 
-/// A bucket's sums. A cost, fallback cost or event count that any cell lacks is unknown for the
-/// bucket (null), never a partial sum; the logged cost is the sum of the cells that logged one.
 #[derive(Default, Clone)]
 struct Sum {
     i: u64,
@@ -2934,8 +2760,6 @@ fn opt_json(v: Option<u64>) -> Json {
     v.map(|x| json!(x)).unwrap_or(Json::Null)
 }
 
-/// Cells in `[from, to]` (hour starts), summed per bucket, tool, route and model (and computer
-/// when asked), with the sessions active in the range.
 pub fn range(engine: &Engine, q: &RangeQuery) -> Result<Json> {
     let day_res = q.resolution.as_deref() == Some("day");
     if q.to_ms < q.from_ms {
@@ -2953,7 +2777,6 @@ pub fn range(engine: &Engine, q: &RangeQuery) -> Result<Json> {
             (BTreeMap::new(), BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
         let (mut tools, mut routes, mut models, mut comps) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut sums: BTreeMap<(u64, u32, u32, u32, u32, u32), Sum> = BTreeMap::new();
-        // per tool and quality bits: the first and last flagged hour in the range
         let mut flagged: BTreeMap<(u32, u32), (u64, u64)> = BTreeMap::new();
         let lo = Key::new().u32((q.from_ms / DAY_MS) as u32);
         let hi = Key::new().u32((q.to_ms / DAY_MS) as u32).u32(u32::MAX).u32(u32::MAX);
@@ -3028,8 +2851,6 @@ pub fn range(engine: &Engine, q: &RangeQuery) -> Result<Json> {
                 "fromMs": first, "toMs": last + HOUR_MS,
             }));
         }
-        // Sessions active in the range, from the covering index alone: `last >= from` by the key,
-        // `first <= to` and the signature from its value. Only the newest `limit` rows are read.
         let index = read.open_table(ACT_SESSION_BY_LAST)?;
         let sessions_t = read.open_table(ACT_SESSION)?;
         let limit = q.session_sample.unwrap_or(DEFAULT_SAMPLE).min(MAX_SAMPLE);
@@ -3105,7 +2926,6 @@ pub struct SourcesQuery {
     pub to_ms: u64,
 }
 
-/// The same hour boundary the live projector uses when replacing activity.
 pub fn settled_before(engine: &Engine, computer: &str) -> Result<HashMap<String, u64>> {
     engine.with_db(|db| {
         let txn = db.begin_read()?;
@@ -3127,9 +2947,6 @@ pub fn settled_before(engine: &Engine, computer: &str) -> Result<HashMap<String,
     })
 }
 
-/// Per computer and tool: stored span, last read (live and logged), state, backfill, and covered
-/// spans; per computer: oldest and newest stored hour, last read and the gaps in the range (hours
-/// after its history starts that no complete read of any of its tools covered).
 pub fn sources(engine: &Engine, q: &SourcesQuery) -> Result<Json> {
     engine.with_db(|db| {
         let read = db.begin_read()?;
@@ -3142,8 +2959,6 @@ pub fn sources(engine: &Engine, q: &SourcesQuery) -> Result<Json> {
         let scan_t = read.open_table(ACT_SCAN)?;
         let mut out = Vec::new();
         let mut per_computer: BTreeMap<String, (Option<u32>, Option<u32>, Option<u64>, Vec<(u32, u32)>)> = BTreeMap::new();
-        // History-L3: each tool's own first hour and covered spans, so a computer with one failing
-        // tool can name it instead of the union saying only "this computer has a gap".
         let mut per_tool: BTreeMap<(String, String), (Option<u32>, Vec<(u32, u32)>)> = BTreeMap::new();
         let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
         for item in source_t.iter()? {
@@ -3187,9 +3002,6 @@ pub fn sources(engine: &Engine, q: &SourcesQuery) -> Result<Json> {
             tool.1.extend(covers.iter().copied());
             let current = live.clone().or(src.read.clone());
             let mut historical = src.backfill_read;
-            // A database built before the source projection was added still has
-            // the count in its scan ledger. Only an unfinished backfill needs
-            // this lookup, which ends as soon as its latest scan is found.
             if historical.is_none() && let Some(job) = backfill.as_ref().filter(|b| b.state != "done") {
                 let lo = Key::new().u32(c).u32(t).u64(job.started.unwrap_or(0));
                 let hi = Key::new().u32(c).u32(t).u64(if job.state == "failed" { job.at } else { u64::MAX });
@@ -3223,7 +3035,6 @@ pub fn sources(engine: &Engine, q: &SourcesQuery) -> Result<Json> {
             }
             out.push(source);
         }
-        // Sources only the live table knows (read, never stored a cell or a logged read yet).
         for item in live_t.iter()? {
             let (k, v) = item?;
             let raw = k.value();
@@ -3249,9 +3060,6 @@ pub fn sources(engine: &Engine, q: &SourcesQuery) -> Result<Json> {
             let merged = merge_spans(covers);
             let gaps = gaps_between(first, &merged, from_h, to_h);
             let start = [first, merged.first().map(|m| m.0)].into_iter().flatten().min();
-            // History-L3: the same gaps computed per tool, so the page can say which tool left
-            // them. Only tools with a gap inside the range are listed; the union above stays for
-            // older readers.
             let mut tool_gaps: Vec<(String, Vec<(u32, u32)>)> = Vec::new();
             for ((tcn, tn), (tfirst, tcovers)) in &per_tool {
                 if tcn != &cn {
@@ -3281,7 +3089,6 @@ pub fn sources(engine: &Engine, q: &SourcesQuery) -> Result<Json> {
     })
 }
 
-/// Sorted, overlapping-or-touching spans merged into one list (hour bounds, inclusive start).
 fn merge_spans(mut spans: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
     let mut merged: Vec<(u32, u32)> = Vec::new();
     for (a, b) in spans.drain(..) {
@@ -3293,9 +3100,6 @@ fn merge_spans(mut spans: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
     merged
 }
 
-/// The hours with no reading inside `from_h..to_h`, from a tool's or computer's oldest stored hour
-/// and its merged covered spans. History starts at the oldest stored hour or covered span; nothing
-/// before that is a gap.
 fn gaps_between(first: Option<u32>, merged: &[(u32, u32)], from_h: u32, to_h: u32) -> Vec<(u32, u32)> {
     let mut gaps = Vec::new();
     let Some(start) = [first, merged.first().map(|m| m.0)].into_iter().flatten().min() else {
@@ -3321,7 +3125,6 @@ fn gaps_between(first: Option<u32>, merged: &[(u32, u32)], from_h: u32, to_h: u3
     gaps
 }
 
-/// The oldest stored hour (ms), or null: bounds "All" and the picker.
 pub fn oldest(engine: &Engine) -> Result<Json> {
     engine.with_db(|db| {
         let read = db.begin_read()?;
@@ -3338,9 +3141,6 @@ pub fn oldest(engine: &Engine) -> Result<Json> {
     })
 }
 
-/// The distinct model and route names the activity dictionary holds: the superset the front
-/// door resolves its pricing facts over before the owned Analytics read (R5/A2). Names only;
-/// no cell is read.
 pub fn models(engine: &Engine) -> Result<Json> {
     engine.with_db(|db| {
         let read = db.begin_read()?;
@@ -3359,7 +3159,6 @@ pub fn models(engine: &Engine) -> Result<Json> {
     })
 }
 
-/// Row counts of the activity tables (tests and status).
 pub fn counts(engine: &Engine) -> Result<Json> {
     engine.with_db(|db| {
         let read = db.begin_read()?;
@@ -3389,7 +3188,6 @@ pub fn counts(engine: &Engine) -> Result<Json> {
     })
 }
 
-/// Every stored cell, as event text, for tests and exports.
 pub fn dump_cells(engine: &Engine) -> Result<Vec<(String, String, CellEv)>> {
     engine.with_db(|db| {
         let read = db.begin_read()?;
@@ -3434,7 +3232,6 @@ pub fn dump_cells(engine: &Engine) -> Result<Vec<(String, String, CellEv)>> {
     })
 }
 
-/// Every stored message, as event text, for tests and exports.
 pub fn dump_messages(engine: &Engine) -> Result<Vec<(String, String, MsgEv)>> {
     engine.with_db(|db| {
         let read = db.begin_read()?;
@@ -3464,7 +3261,6 @@ pub fn dump_messages(engine: &Engine) -> Result<Vec<(String, String, MsgEv)>> {
     })
 }
 
-/// One source's messages in `[fromMs, toMs]`, in time order.
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct MessagesQuery {
@@ -3478,14 +3274,10 @@ pub struct MessagesQuery {
 
 const MAX_MSG_QUERY: usize = 20_000;
 
-/// A nano-dollar cost as USD, or null when never recorded.
 fn usd_json(v: Option<u64>) -> Json {
     v.map(|n| json!(n as f64 / 1e9)).unwrap_or(Json::Null)
 }
 
-/// The kept per-message records of one source in a range, in the contract's form (the
-/// effort/account source words are not kept, as a cell's are not). Hour blocks are read
-/// one at a time until the limit, so a long history is never held whole.
 pub fn messages(engine: &Engine, q: &MessagesQuery) -> Result<Json> {
     if !contract::ident_ok(&q.computer) || !contract::ident_ok(&q.tool) {
         fail!("invalid", "computer and tool are lower-case identifiers");
@@ -3550,14 +3342,10 @@ pub fn messages(engine: &Engine, q: &MessagesQuery) -> Result<Json> {
     })
 }
 
-/// Day sorts first, so a cross-day range can contain other sources.
 fn source_matches(key: &[u8], computer: u32, tool: u32) -> bool {
     db::be_u32(key, 4) == computer && db::be_u32(key, 8) == tool
 }
 
-// ----------------------------------------------------------------------------- re-import
-
-/// One source's stored size over absolute hours `[fromH, toH]`.
 #[derive(Default, Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct HourTotals {
@@ -3566,7 +3354,6 @@ pub struct HourTotals {
     pub messages: usize,
 }
 
-/// How a re-read UTC hour's cell totals compare with what the store holds.
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum HourDiffKind {
@@ -3587,7 +3374,6 @@ impl HourDiffKind {
     }
 }
 
-/// One UTC hour whose re-read cell totals differ from the stored ones (cells are never modified).
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct HourDiff {
@@ -3599,7 +3385,6 @@ pub struct HourDiff {
     pub reread_tokens: u64,
 }
 
-/// The outcome of [`reimport_hours`] or [`preview_reimport_hours`].
 #[derive(Default, Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ReimportResult {
@@ -3608,14 +3393,12 @@ pub struct ReimportResult {
     pub messages_added: usize,
     pub messages_unchanged: usize,
     pub message_conflicts: usize,
-    /// Incoming messages skipped because their source-hour has no durable stored cells yet.
     pub messages_skipped_without_cells: usize,
     pub events: usize,
     pub hour_diffs: Vec<HourDiff>,
     pub dry_run: bool,
 }
 
-/// Put-only `activity.messages` payload emitted by additive re-import (never carries `clear`).
 #[derive(Serialize)]
 struct ReimportMsgsEv<'a> {
     c: &'a str,
@@ -3623,7 +3406,6 @@ struct ReimportMsgsEv<'a> {
     put: Vec<MsgEv>,
 }
 
-/// Stored totals of one source over `[from_h, to_h]` (zeroes for an unknown source).
 pub fn hour_totals(engine: &Engine, computer: &str, tool: &str, from_h: u32, to_h: u32) -> Result<HourTotals> {
     engine.with_db(|db| read_hour_totals(db, computer, tool, from_h..=to_h))
 }
@@ -3745,9 +3527,6 @@ fn prepare_reimport(report: &Report, from_h: u32, to_h: u32) -> Result<Prepared<
     prepare(report, Some(from_h..=to_h))
 }
 
-/// Inspect the same store snapshot for both dry run and apply: counts new messages to add
-/// (only for hours with durable stored cells), unchanged matches, same-key conflicts (stored
-/// kept), skipped messages in hours without cells, and per-hour cell total differences.
 fn reimport_preview(
     db: Option<&impl ReadableDatabase>,
     p: &Prepared<'_>,
@@ -3863,7 +3642,6 @@ fn reimport_preview(
     })
 }
 
-/// Preview an additive re-import from a read-only snapshot, including when the Store writer is open.
 pub fn preview_reimport_hours(
     dir: &std::path::Path,
     report: &Report,
@@ -4010,7 +3788,6 @@ mod tests {
         let mut sorted = msgs.clone();
         sorted.sort_by_key(|m| (m.off, m.key));
         assert_eq!(decode_msgs(&encode_msgs(&msgs).unwrap()).unwrap(), sorted);
-        // a truncated or foreign block is refused, never read as empty
         assert!(decode_msgs(&[]).is_err());
         assert!(decode_msgs(&[1, 2, 3]).is_err());
         assert!(decode_msgs(&[9, 2, 3]).is_err());
@@ -4087,7 +3864,7 @@ mod tests {
         };
         let mut v1 = encode_cells(std::slice::from_ref(&cell));
         v1[0] = 1;
-        v1.pop(); // version 1 has no quality varint
+        v1.pop();
         assert_eq!(decode_cells(&v1).unwrap(), vec![cell]);
     }
 }

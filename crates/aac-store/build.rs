@@ -1,5 +1,3 @@
-//! Stamps the build commit into the service (L1 build check). `AAC_BUILD_COMMIT` wins; otherwise
-//! `git rev-parse HEAD` of this checkout; otherwise `unknown`. Never fails the build.
 use std::process::Command;
 
 fn git(args: &[&str]) -> Option<String> {
@@ -17,7 +15,6 @@ fn commit_word(text: &str) -> bool {
 
 fn main() {
     println!("cargo:rerun-if-env-changed=AAC_BUILD_COMMIT");
-    // Rebuild when the checkout's HEAD or its branch ref moves.
     for path in [
         git(&["rev-parse", "--git-path", "HEAD"]),
         git(&["symbolic-ref", "-q", "HEAD"]).and_then(|r| git(&["rev-parse", "--git-path", &r])),

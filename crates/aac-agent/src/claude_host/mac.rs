@@ -262,7 +262,6 @@ fn copy_icon(resources: &Path, plist: &mut Vec<(String, Value)>) {
     if fs::copy(&source, &target).is_err() {
         return;
     }
-    // copy2 keeps the source's modification time.
     if let Ok(meta) = fs::metadata(&source)
         && let Ok(modified) = meta.modified()
     {
@@ -425,7 +424,6 @@ fn session(profile: &Path) -> Result<Value, Failure> {
     }
     let raw = fs::read(&config_path).map_err(|_| refused())?;
     let Ok(text) = String::from_utf8(raw) else {
-        // Python's utf-8 decode error is a ValueError subclass: signed out.
         return Ok(json!({"signedIn": false}));
     };
     let config: Value = match serde_json::from_str(&text) {
@@ -512,7 +510,6 @@ pub(crate) fn run(req: &HostRequest, home: &Path) -> Result<Value, Failure> {
         super::Op::State => {
             let profile = profile_dir(launcher_record.map(|l| l.profile_path.as_str()), &support)?;
             let needle = format!("--user-data-dir={}", profile.to_string_lossy());
-            // The fixture seam: a captured listing proves the needle rule on any platform.
             #[cfg(feature = "parity-fixtures")]
             if let Some(listing) = req.ps_output.as_deref() {
                 return Ok(json!({"running": ps_running(listing, &needle)}));
@@ -602,7 +599,6 @@ pub(crate) fn run(req: &HostRequest, home: &Path) -> Result<Value, Failure> {
             Ok(json!({"ok": true}))
         }
         super::Op::Open => {
-            // openClaudeMacLauncher's fixed command, run locally instead of over ssh.
             let record = launcher_record.ok_or_else(refused)?;
             open_mac_launcher(record.launcher_path.as_deref().ok_or_else(refused)?)
         }
@@ -689,7 +685,6 @@ mod tests {
             ("NSHighResolutionCapable".into(), json!(true)),
             ("LSUIElement".into(), json!(true)),
         ];
-        // Captured from CPython 3.13 plistlib.dump on the same dict.
         let reference = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>CFBundleDisplayName</key>\n\t<string>Claude (work2)</string>\n\t<key>CFBundleExecutable</key>\n\t<string>launch</string>\n\t<key>CFBundleIdentifier</key>\n\t<string>com.aac.claudeprofile.work2</string>\n\t<key>CFBundleName</key>\n\t<string>Claude (work2)</string>\n\t<key>CFBundlePackageType</key>\n\t<string>APPL</string>\n\t<key>CFBundleShortVersionString</key>\n\t<string>1.0</string>\n\t<key>CFBundleVersion</key>\n\t<string>1.0</string>\n\t<key>LSUIElement</key>\n\t<true/>\n\t<key>NSHighResolutionCapable</key>\n\t<true/>\n</dict>\n</plist>\n";
         assert_eq!(plist_xml(&entries), reference);
     }
@@ -708,7 +703,6 @@ mod tests {
             needle
         ));
         assert!(!ps_running("", needle));
-        // The needle mid-line with a space after it counts, as the reference's `in` does.
         assert!(ps_running(&format!("sh -c {needle} rest"), needle));
     }
 

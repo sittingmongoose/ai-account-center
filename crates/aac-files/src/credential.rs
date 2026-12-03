@@ -396,8 +396,6 @@ impl CredentialFile {
         let current_bytes = read_private(&self.root, self.store.path())?;
         let current = current_bytes.as_deref().map(Record::decode).transpose()?;
         decide(current.as_ref())?;
-        // A repeat of what is already there (same login, secret and end) changes nothing: the file,
-        // its arrival time and the previous generation all stay as they are.
         if current.as_ref().is_some_and(|c| c.same_content(record)) {
             return Ok(Written::Unchanged);
         }
@@ -614,8 +612,6 @@ fn parse_key(bytes: &[u8]) -> Result<String, Failure> {
 /// This computer's key under `root`, made (0600, under its lease) the first time it is asked.
 /// A file that is not private, or not valid, is refused, never replaced.
 pub fn computer_key(root: &Path) -> Result<String, Failure> {
-    // An existing key is read without the lease: it never changes once made, and readers must
-    // not queue behind each other. Only making it takes the lease (and reads again under it).
     let row = registry::row(COMPUTER_ROW_ID)?;
     let path = root.join(&row.path);
     if let Ok(Some(bytes)) = read_private(root, &path) {
@@ -731,7 +727,6 @@ mod tests {
         assert!(!format!("{record:?}").contains("TESTONLY"));
         let bytes = record.encode().unwrap();
         assert_eq!(Record::decode(&bytes).unwrap(), record);
-        // A fingerprint that is not the secret's is refused.
         let mut wrong = summary(TOKEN);
         wrong.fingerprint = fingerprint("other");
         assert!(Record::new(wrong, TOKEN.into()).is_err());
@@ -762,7 +757,6 @@ mod tests {
             file.replace(&first, |_| Ok(())).unwrap(),
             Written::Unchanged
         );
-        // A refusing decision changes nothing.
         let other = "sk-ant-oat01-TESTONLY-second-token-1111111111";
         let second = Record::new(summary(other), other.into()).unwrap();
         assert!(
@@ -786,7 +780,6 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o600);
-        // The listing has the one login and no secret field.
         let listed = list(&root).unwrap();
         assert_eq!(listed.len(), 1);
         let text = serde_json::to_string(listed[0].1.as_ref().unwrap()).unwrap();

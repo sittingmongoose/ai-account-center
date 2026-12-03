@@ -61,7 +61,6 @@ fn report_revisions_are_permanent_idempotent_compressed_and_replayable() {
     assert_eq!(before["revisions"][0]["ids"]["t3ThreadId"], "thread:example");
     let health = capture::health(&engine).unwrap();
     assert_eq!(health["revisions"], 3);
-    // Stored bytes need a walk: none until the engine measures them, off the read path.
     assert!(health["contentBytes"].is_null() && health["bytesMeasuredAt"].is_null());
     engine.refresh_stats().unwrap();
     let health = capture::health(&engine).unwrap();
@@ -112,8 +111,6 @@ fn normalized_large_task_boards_fit_without_losing_items() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// Both language boundaries read these same synthetic fixtures. Rejected batches must leave
-/// authoritative ledger bytes, compressed content and query history unchanged.
 #[test]
 fn report_reader_secret_parity_refuses_before_any_persistence() {
     use aac_store::report_secret;
@@ -150,7 +147,6 @@ fn report_reader_secret_parity_refuses_before_any_persistence() {
     let mut seq = 1;
     for case in cases {
         let fields = &case["doc"];
-        // One verdict and one reason for both languages: no per-language exception.
         let mut keys: Vec<&String> = case.as_object().unwrap().keys().collect();
         keys.sort();
         assert_eq!(keys, ["doc", "name", "secret"], "{}", case["name"]);
@@ -170,7 +166,6 @@ fn report_reader_secret_parity_refuses_before_any_persistence() {
             let before_health = capture::health(&engine).unwrap();
             let before_content = content();
             let before_history = history(&engine);
-            // A valid report preceding the bad report in a batch must not append either.
             assert!(capture::record(&engine, vec![report(seq + 1, "done"), candidate]).is_err());
             assert_eq!(ledger(), before_log, "{}: ledger untouched", case["name"]);
             assert_eq!(capture::health(&engine).unwrap(), before_health, "content untouched");

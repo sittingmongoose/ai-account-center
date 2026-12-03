@@ -49,8 +49,6 @@ impl Service {
             fs::set_permissions(p, fs::Permissions::from_mode(0o700))?;
         }
         let socket = directory.join("http.sock");
-        // The reset sweep reads `XDG_RUNTIME_DIR` (and `AAC_RUST_RUN_DIR` outranks it), so the
-        // child gets the fixture's folder, never the caller's.
         let runtime = support::runtime_dir(root.path())?;
         let mut command = Command::new(env!("CARGO_BIN_EXE_aac-http"));
         command
@@ -76,7 +74,6 @@ impl Service {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        // Socket metadata can exist briefly before chmod, but it cannot be accepted before chmod.
         let service = Self {
             child,
             root,
@@ -146,7 +143,6 @@ impl Service {
         } else {
             wire.extend_from_slice(b"\r\n");
         }
-        // Admission can send a refusal and close as soon as it has the headers.
         stream.write_all(&wire)?;
         let mut result = String::new();
         stream.read_to_string(&mut result)?;
@@ -255,7 +251,6 @@ fn signed_in_settings_write_accepts_headers_before_the_body() -> Result<()> {
     );
     connection.get_mut().write_all(headers.as_bytes())?;
 
-    // The interim reply proves the server handled the headers before we sent the body.
     let mut interim = String::new();
     connection.read_line(&mut interim)?;
     assert_eq!(interim, "HTTP/1.1 100 Continue\r\n");
@@ -386,9 +381,6 @@ fn settings_table_matches_proven_ts_values_or_falls_back_without_writes() -> Res
         assert!(reply.starts_with("HTTP/1.1 503"), "{reply}");
         Ok(())
     };
-    // Which rows prove a value and which prove the fallback is the fixture's own call, so a retagged
-    // row would quietly leave the check with less to prove. Six of the 65 rows are rust-owned today;
-    // the count is pinned here, not derived from the tags it is meant to guard.
     let rust = rows.iter().filter(|row| row["owner"] == "rust").count();
     assert!(
         rust >= 6,
@@ -482,7 +474,6 @@ fn read_routes_use_the_existing_writer_snapshot_without_opening_another_writer()
         snapshot
     );
     assert_eq!(fs::read(directory.join("aac.redb"))?, before);
-    // A real competing writer is still refused: the service did not replace/release the owner.
     assert!(aac_store::ops::open_engine(directory.to_str().ok_or("path")?, None, None).is_err());
     let unsupported = service.request_input(
         "/api/store/status",
@@ -528,19 +519,16 @@ fn status_file_reads_are_confined_to_the_services_own_roots() -> Result<()> {
             Some(input),
         )
     };
-    // The service's own reports root serves the file; the body's tree holds a different copy.
     let result = request("/api/status/files/test.txt", &input)?;
     assert!(result.starts_with("HTTP/1.1 200"), "{result}");
     assert_eq!(
         serde_json::from_str::<Value>(result.split("\r\n\r\n").nth(1).ok_or("body")?.trim())?,
         json!({"size":7,"bytes":"aXh0"})
     );
-    // A deliverable file only the body's root holds is never served.
     fs::create_dir_all(hostile.join("share"))?;
     fs::write(hostile.join("share/test.txt"), b"hostile")?;
     let deliverable = json!({"root":hostile,"writer":null,"path":"share/test.txt","start":1,"length":3,"head":false});
     assert!(request("/api/status/deliverable", &deliverable)?.starts_with("HTTP/1.1 503"));
-    // Malformed and escaping deliverable paths are refused before a root is chosen.
     for path in [
         "share/../private.txt",
         "share/.hidden",
@@ -551,7 +539,6 @@ fn status_file_reads_are_confined_to_the_services_own_roots() -> Result<()> {
         invalid["path"] = json!(path);
         assert!(request("/api/status/deliverable", &invalid)?.starts_with("HTTP/1.1 503"));
     }
-    // A symlink inside the served base that resolves outside it is refused.
     let outside = fixture.path().join("outside.txt");
     fs::write(&outside, b"outside")?;
     std::os::unix::fs::symlink(&outside, reports.join(&media).join("link.txt"))?;
@@ -603,7 +590,6 @@ fn home_view_is_the_js_view_or_the_shared_read_fallback() -> Result<()> {
             body.to_owned(),
         ))
     };
-    // The JS view, value for value (the front door re-serializes it, so JSON number spelling is its own).
     for name in [
         "view-model#1",
         "zone/Pacific/Chatham#1",
@@ -623,7 +609,6 @@ fn home_view_is_the_js_view_or_the_shared_read_fallback() -> Result<()> {
         assert_eq!(status, "HTTP/1.1 200 OK", "{name}");
         assert_eq!(serde_json::from_str::<Value>(&got)?, expected, "{name}");
     }
-    // Refusals and inputs the front door never sends take the read routes' one fallback.
     let (envelope, _) = home_case("view-model#1")?;
     let mut extra = envelope.clone();
     extra["data"]["more"] = json!(1);
@@ -639,7 +624,6 @@ fn home_view_is_the_js_view_or_the_shared_read_fallback() -> Result<()> {
         json!({}),
         json!({"data": envelope["data"]}),
     ];
-    // Big review (Fable M2): the server's Casablanca words are an hour off the page's zone facts.
     for name in [
         "decline/facts",
         "decline/locale",
@@ -649,7 +633,6 @@ fn home_view_is_the_js_view_or_the_shared_read_fallback() -> Result<()> {
     ] {
         refused.push(home_case(name)?.0);
     }
-    // Release 60: the tie witnesses through 1e14 and 2^47 are live readings now and serve the page's own view.
     for label in ["1e14", "2^47"] {
         for i in 0..3 {
             let (envelope, expected) = home_case(&format!("decline/number-{label}#{i}"))?;
@@ -667,8 +650,6 @@ fn home_view_is_the_js_view_or_the_shared_read_fallback() -> Result<()> {
             );
         }
     }
-    // Above the reading bound (the 2^51 tie witness and both neighbouring doubles) the front door builds the page's
-    // own view: the view never writes a count it does not prove.
     for i in 0..3 {
         refused.push(home_case(&format!("decline/number-2^51#{i}"))?.0);
     }
@@ -696,8 +677,6 @@ fn home_view_is_the_js_view_or_the_shared_read_fallback() -> Result<()> {
         .starts_with("HTTP/1.1 503"),
         "a query is not the read the front door proved"
     );
-    // Only a verified dashboard session; GET only. These answer before any body is read, so none is sent (the
-    // service may close while a body is still being written).
     for p in [
         principal("device", "device"),
         principal("hub", "hub"),
@@ -733,7 +712,6 @@ fn worker_removal_routes_answer_or_decline_honestly() -> Result<()> {
             "{path}: {reply}"
         );
     }
-    // A query outside the route's contract is the shape decline, before any owner is asked.
     for path in [
         "/api/usage/history?resolution=minute",
         "/api/usage/at?t=nope",
@@ -744,7 +722,6 @@ fn worker_removal_routes_answer_or_decline_honestly() -> Result<()> {
         assert!(reply.starts_with("HTTP/1.1 503"), "{path}: {reply}");
         assert!(reply.contains("x-aac-decline: shape"), "{path}: {reply}");
     }
-    // The write never reaches an owner that is not running.
     let reply = service.request_input(
         "/api/status/answers",
         Some(&"b".repeat(64)),
@@ -771,7 +748,6 @@ fn owned_status_answers_reads_and_writes_through_the_service() -> Result<()> {
         fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
     }
     let socket = directory.join("http.sock");
-    // The fixture's own runtime folder, not the caller's: startup's reset sweep reads it.
     let runtime = support::runtime_dir(root.path())?;
     let mut child = Command::new(env!("CARGO_BIN_EXE_aac-http"))
         .env("XDG_RUNTIME_DIR", &runtime)

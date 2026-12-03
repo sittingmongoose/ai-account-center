@@ -510,7 +510,7 @@ async fn all_app_fixtures_respect_parallel_installer_gates() {
                 continue;
             };
             if !active.insert(app) {
-                continue; // An update phase or a re-display of active progress.
+                continue;
             }
             peak = peak.max(active.len());
             match app {

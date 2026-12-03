@@ -1,16 +1,9 @@
-// The Details sheet's backdrop (AF resets-sheet-overlay, MASTER-LIST row 31): at the phone width the sheet is a
-// bottom sheet and the page shows above it, so the scrim must dim that page enough that no text reads through it.
-// The reported pose is 402x874 with the Settings card behind the sheet. Both themes are asserted; a screenshot is
-// saved for review. Synthetic accounts only, answered in the page.
 import { dashboard } from '../accounts-fixture.mjs';
 
 const EMPTY_REGISTRY = { providers: [], accounts: [], jobs: [], trash: [] };
 const POSE = { width: 402, height: 874 };
-// The scrim must be at least this opaque over the page. The light theme shipped at 36% (--sheet-scrim #15202B5C),
-// which left the Settings text faintly readable behind the sheet; 55% is the floor this check holds.
 const MIN_ALPHA = 0.55;
 
-/** The scrim's own paint and coverage, and whether the sheet leaves any of the page showing above it. */
 async function scrimFacts(t) {
 	return t.page.evaluate(() => {
 		const scrim = document.querySelector('.details-scrim');
@@ -65,7 +58,6 @@ export const tests = {
 			await openSettingsBehind(t);
 			const facts = await scrimFacts(t);
 			if (!facts) throw new Error(`${theme}: no scrim or sheet`);
-			// The pose must be able to show the page behind the sheet, or this check proves nothing.
 			await t.check(`${theme}: the sheet is a bottom sheet with page above it`, facts.sheetTop > 24, JSON.stringify(facts));
 			await t.check(`${theme}: the scrim covers the viewport`, facts.covers, JSON.stringify(facts));
 			await t.check(`${theme}: the scrim dims the page at least ${MIN_ALPHA}`, facts.alpha >= MIN_ALPHA, JSON.stringify(facts));

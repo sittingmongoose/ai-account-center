@@ -365,7 +365,6 @@ fn zero_split(d: &Split) -> bool {
 /// 9007.2 writes 9010 — three digits also round inside the integer part, which a fraction-digit count cannot say.
 fn round_sig(d: &Split, sig: usize) -> Split {
     if d.int == "0" {
-        // a fraction below one: the leading zeros are no part of the significand
         let lead = d
             .frac
             .bytes()
@@ -397,8 +396,6 @@ fn shift_right(d: &Split, places: usize) -> Split {
         frac: frac[places..].into(),
     }
 }
-
-// ---------------------------------------------------------------- clock and day words
 
 /// How a page's en-US date formatters join the pieces: the space before AM/PM (U+0020 in Chrome, Node and Safari;
 /// U+202F in older ICU) and the joiner between the date and the time (", " in Chrome and Node, " at " in iOS Safari:
@@ -544,8 +541,6 @@ impl Zone {
     }
 }
 
-// ---------------------------------------------------------------- collation
-
 /// Printable ASCII in `localeCompare` order (ICU root, en-US, Node 26): each letter's lowercase precedes its
 /// uppercase and shares its primary weight; every other character has a primary weight of its own.
 pub const ASCII_ORDER: &str = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$0123456789aAbBcCdDeEfFgGhHiIjJkKlLmMnNoOpPqQrRsStTuUvVwWxXyYzZ";
@@ -570,7 +565,6 @@ const ASCII_WEIGHTS: [Option<(u32, u32)>; 128] = {
         let c = order[at];
         if (c as usize) < 128 {
             let entry = if c.is_ascii_alphabetic() {
-                // a A b B ...: one primary per letter pair, lowercase first.
                 (
                     digits_end + (at as u32 - digits_end) / 2,
                     if c.is_ascii_uppercase() { 1 } else { 0 },
@@ -844,7 +838,6 @@ mod tests {
                 );
             }
         }
-        // Past printable ASCII the order is by code point above every ASCII primary.
         assert_eq!(collate("é", "e"), Ordering::Greater);
         assert_eq!(collate("e", "é"), Ordering::Less);
         assert_eq!(collate("模型", "model"), Ordering::Greater);
@@ -858,7 +851,6 @@ mod tests {
             ),
             Ordering::Less
         );
-        // Total: sorting is consistent (no cycle through the non-ASCII extension).
         let mut mixed = ["a", "A", "Bé", "é", "ab", "abé", "az", "Z", "模型", "a\tb"];
         mixed.sort_by(|a, b| collate(a, b));
         for pair in mixed.windows(2) {
@@ -875,8 +867,6 @@ mod tests {
         );
         let words = ny.as_ref().and_then(|z| z.words(1_794_686_700_000));
         assert_eq!(words, Some(("3:05 PM".into(), "Nov 14".into())));
-        // R1: the local date comes from the same offsets: 2026-11-14 15:05 in New York is that day there, while
-        // 2027-01-01 03:00Z is still New Year's Eve (the year from the page's offsets, not the UTC word).
         let ny = ny.expect("a proven zone");
         assert_eq!(ny.local_date(1_794_686_700_000), Some((2026, 11, 14)));
         assert_eq!(ny.local_date(1_798_772_400_000), Some((2026, 12, 31)));

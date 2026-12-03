@@ -1,12 +1,3 @@
-//! Mistral Vibe sessions (`<vibe home>/logs/session/<bucket>/<session>/`): the recovery journal's
-//! `core_input` records carry each answered call's usage beside the instant the result was fed back
-//! to the core, and the session's own `meta.json` names the model that answered it.
-//!
-//! Only `core_input` counts: the journal also writes the same numbers as an `action_result`
-//! (`payload.result.result.usage`), which carries no time, and as a `projection_delta`. The fed-back
-//! record is the one that has both, and it exists once per answered call (measured over the sessions
-//! on the VM: 3 787 fed-back results against 3 784 written results, no repeated action id).
-
 use super::{LineBox, Outcome, read_file_with};
 use crate::collector::Collector;
 use crate::discover::{self, Env};
@@ -16,11 +7,8 @@ use serde_json::Value;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-/// What a Vibe session spends: Mistral's own API. A session names its model, never a route, so the
-/// tool's provider is the route word the report groups and prices under.
 pub const PROVIDER: &str = "mistral";
 
-/// `meta.json`'s model: `config.active_model`, else `config.model_name`.
 fn model_of(meta: &Path) -> Option<String> {
     let bytes = fsx::read_regular(meta, 1 << 20)?;
     let record: Value = serde_json::from_slice(&bytes).ok()?;
@@ -30,8 +18,6 @@ fn model_of(meta: &Path) -> Option<String> {
         .find_map(|key| util::clean_model(config.get(*key)))
 }
 
-/// A journal record's time in milliseconds: `determinism.time_unix_ms`, scaled once when it is
-/// written in seconds.
 fn epoch_ms_of(value: Option<&Value>) -> Option<i64> {
     let raw = match value? {
         Value::Number(number) => number.as_f64()?,
@@ -101,8 +87,6 @@ pub fn parse_line(line: &str, collector: &mut Collector, kind: &str, filekey: &s
         return;
     };
     let v = values.map(|value| util::int_of(value.unwrap_or(0.0)));
-    // `input_tokens` counts the cached ones too (total_tokens = input + output over every record
-    // measured): net them out so a cache read is counted once, as the other readers do.
     let tokens = [v[0].saturating_sub(v[2]), v[1], v[2], v[3]];
     if tokens.iter().all(|count| *count == 0) {
         return;
@@ -147,7 +131,6 @@ pub fn parse_line(line: &str, collector: &mut Collector, kind: &str, filekey: &s
     }
 }
 
-/// A session folder's journal files, in sequence order (their names are the sequence they start at).
 fn journal_files(collector: &mut Collector, journal: &Path) -> Vec<String> {
     let names = match fsx::list_dir(journal) {
         Ok(names) => names,
@@ -160,7 +143,6 @@ fn journal_files(collector: &mut Collector, journal: &Path) -> Vec<String> {
     names.into_iter().filter(|name| name.ends_with(".jsonl")).collect()
 }
 
-/// One session's journals with the model it answered under, newest folder first.
 fn session_files(collector: &mut Collector, sessions: &[PathBuf]) -> Vec<(PathBuf, String, String)> {
     let mut files: Vec<(PathBuf, String, String)> = Vec::new();
     for session in sessions {
@@ -168,8 +150,6 @@ fn session_files(collector: &mut Collector, sessions: &[PathBuf]) -> Vec<(PathBu
             continue;
         };
         let Some(model) = model_of(&session.join("meta.json")) else {
-            // Without `meta.json` there is no model to attribute the tokens to, and a guess would
-            // invent one: the folder is left unread rather than counted under a made-up name.
             continue;
         };
         for journal in journal_files(collector, &session.join("journal")) {
@@ -179,15 +159,12 @@ fn session_files(collector: &mut Collector, sessions: &[PathBuf]) -> Vec<(PathBu
     files
 }
 
-/// Python's `_collect_vibe`: `not_installed` without Vibe's session folder, else `ok`.
 pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static str {
     let configured = discover::env_dir(env, "VIBE_HOME", home);
     let origin = if configured.is_some() { "env" } else { "default" };
     let root = configured.unwrap_or_else(|| home.join(".vibe"));
     collector.note_root("vibe", &root, origin);
     let session_root = root.join("logs").join("session");
-    // Probed before any other touch: a folder (or a link) that is there but cannot be read, or does
-    // not answer, is named on its root.
     let Some(session_root) = collector
         .reachable_dirs("vibe", std::slice::from_ref(&session_root))
         .into_iter()
@@ -195,8 +172,6 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     else {
         return "not_installed";
     };
-    // Vibe writes the `unified` bucket; any other bucket holding session folders is read too, so a
-    // new bucket name never hides usage.
     let mut sessions: Vec<PathBuf> = Vec::new();
     for bucket in fsx::child_dirs(&session_root) {
         for name in fsx::list_dir(&bucket).unwrap_or_else(|error| {

@@ -163,7 +163,6 @@ fn query(request: &Request) -> Option<(&'static str, bool)> {
                 };
                 seen_refresh = true;
             }
-            // An empty member (`?`) is what Express's query parser drops; a named one declines.
             "" | "platform" | "refresh" => return None,
             _ => return None,
         }
@@ -209,7 +208,6 @@ impl Home {
         let head = request.method() == Method::HEAD;
         let accept_gzip = crate::compress::accepts_gzip(request.headers());
         let page = header(request.headers(), CONTEXT_HEADER).map(str::to_owned);
-        // The page must have sent a context this platform can read; the view is built in it.
         if page
             .as_deref()
             .and_then(|p| crate::home_fed::context(p, query.platform).ok())
@@ -288,8 +286,6 @@ impl Home {
         let Some((platform, refresh)) = query(&request) else {
             return super::plain(400, INVALID_QUERY);
         };
-        // The page's context is passed through as the front door wrote it; the fed answer decodes
-        // and validates it, and an unreadable one leaves the answer without a view.
         let head = request.method() == Method::HEAD;
         let accept_gzip = crate::compress::accepts_gzip(request.headers());
         let no_cache = crate::compress::has_no_cache(request.headers());
@@ -340,11 +336,7 @@ impl Home {
             self.adopted_dashboard(access, platform, refresh).await?
         };
         let now = aac_core::UtcMs::now().ok()?.get() as i64;
-        // `withOfferedViews` (`views/offered-views.ts`): this server builds Home, so the dashboard
-        // names it. The TS route parses the answer, adds the field and serializes again; the same
-        // parse-and-insert keeps the per-response pass and the key order.
         let dashboard = offered_views(dashboard);
-        // The profile owner distinguishes an absent runtime from a failed inventory read.
         let root = self.root.clone();
         let antigravity =
             tokio::task::spawn_blocking(move || crate::profile_reads::antigravity_inventory(&root))
@@ -359,8 +351,6 @@ impl Home {
             opens: self.open.open_pairs(),
             antigravity,
         };
-        // The fed view is the answer, or the reason it declined. A producer decline is that reason too: the input
-        // it refused is exactly what the page would otherwise have to compose, and it never composes now.
         let reason = match self.producer.produce(&self.feeds, &inputs) {
             Err(decline) => Some(decline),
             Ok(produced) => match feed_header(platform, secure, now, &updated, &produced) {
@@ -374,8 +364,6 @@ impl Home {
                 },
             },
         };
-        // The legacy shape (no view): the rendered dashboard, the profile rows, the composed inventory, and the
-        // decline's line when this request was declined. Lazily serialized only when the fed path has no answer.
         let dashboard_bytes = aac_views::js_json::write(&inputs.dashboard);
         Some(super::json_bytes(
             200,
@@ -425,8 +413,6 @@ impl Home {
         let has_context = page.is_some();
         let page = page.map(str::to_owned);
         let details = details.map(str::to_owned);
-        // A task that ended without an answer is the service's own failure; the fed view's own reason
-        // travels with the page's answer, never as a header.
         let answer = tokio::task::spawn_blocking(move || {
             crate::home_fed::answer(&feeds, &root, &feed, page.as_deref(), details.as_deref())
         })
@@ -648,7 +634,6 @@ mod tests {
         assert_eq!(q.platform, "windows");
         assert_eq!(q.id, "codex:one");
         assert_eq!(q.at, "2026-11-30T12:00:00.000Z");
-        // The defaults: mac, and the account and the generation are both required.
         assert!(
             details_query(&request(
                 Method::GET,
@@ -656,7 +641,6 @@ mod tests {
             ))
             .is_some()
         );
-        // No platform member reads mac, as Home's query does.
         assert!(
             details_query(&request(
                 Method::GET,
@@ -735,7 +719,6 @@ mod tests {
             serde_json::from_slice::<Value>(&body).expect("JSON response"),
             json!({"schemaVersion": 1, "dashboard": {}, "profiles": [], "antigravity": null, "view": null})
         );
-        // Nothing was produced to decline: no reason key, and the bytes are the ones the route always wrote.
         assert_eq!(
             body.as_slice(),
             br#"{"schemaVersion":1,"dashboard":{},"profiles":[],"antigravity":null,"view":null}"#
@@ -764,7 +747,6 @@ mod tests {
                 "{reason:?}"
             );
         }
-        // The keys before it keep the route's order, and the page reads one answer, never a header of its own.
         let declined = legacy(b"{}", &inputs, root.path(), Some(Decline::Locale)).expect("answer");
         let text = String::from_utf8(declined).expect("UTF-8");
         assert!(

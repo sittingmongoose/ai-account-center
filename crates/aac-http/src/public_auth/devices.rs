@@ -370,7 +370,6 @@ impl Devices {
             previous,
             hash,
         };
-        // Plain provenance and the end of a rotation grace period must survive a restart.
         if changed {
             self.save(files, at)?;
         }

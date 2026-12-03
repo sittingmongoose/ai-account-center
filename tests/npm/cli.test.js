@@ -151,9 +151,6 @@ describe('AI Account Center CLI', () => {
       expect(result.status).toBe(1);
       expect(result.stdout).toBe('');
       expect(result.stderr).toContain(`${alias} is a retired upstream CCS launcher`);
-      // The notice used to point at `codex-auth activate <saved-login>`, which is itself retired
-      // and exits 1 (`fix/day-cli-help`, docs audit): it names the dashboard now, and naming the
-      // retired word again is the bug this pins.
       expect(result.stderr).toContain('ai-account-center dashboard');
       expect(result.stderr).not.toContain('codex-auth activate');
     }

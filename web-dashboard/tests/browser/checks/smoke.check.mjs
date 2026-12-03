@@ -1,9 +1,4 @@
-// Dashboard smoke on a temporary CCS_HOME: the signed-out page, then a real loopback sign-in. Every page of the app
-// frame keeps its controls inside the viewport at the widths where overflow bugs have shown up (t.audit: covered
-// controls, overflow, clipped text, console errors, failed requests). One full frame for Home; the rest are saved for
-// `browser-check diff`. (Until Leptos finish step 9 this drew the classic Slint canvas through ?e2e probes.)
 
-/** Each page's own content and the controls it must offer (by accessible name or selector). */
 const PAGES = {
 	home: { ready: '.route:not([hidden]) .page.home', controls: ['.chrome .upd-btn'] },
 	analytics: { ready: '.route:not([hidden]) .ax-page', controls: ['.chrome .upd-btn'] },
@@ -26,7 +21,6 @@ async function eachPage(t, label, { phone = false } = {}) {
 
 export const tests = {
 	async 'signed out'(t) {
-		// Configure the disposable server, then use a fresh cookie jar to test sign-in.
 		await t.app.open();
 		await t.newContext();
 		await t.app.open({ signIn: false });
@@ -36,7 +30,6 @@ export const tests = {
 	},
 
 	async desktop(t) {
-		// Another file's widths must not carry over to this one
 		await t.viewport(1920, 1080);
 		await t.app.open();
 		await t.visible('.chrome .upd-btn', 'Update apps in the header');

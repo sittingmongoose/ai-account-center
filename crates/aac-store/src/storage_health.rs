@@ -1,5 +1,3 @@
-//! Metadata-only observation of the legacy quota writer's temporary files. These are not
-//! classified as orphans: even an old file may belong to a suspended, live writer.
 use serde_json::{Value as Json, json};
 use std::fs;
 use std::path::Path;
@@ -61,8 +59,8 @@ pub fn quota_temporaries(store_dir: &Path) -> Json {
                     count += 1;
                     bytes = bytes.saturating_add(metadata.len());
                 }
-                Ok(_) => {} // Symlinks and directories do not contribute to apparent file bytes.
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {} // A writer published.
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(_) => errors += 1,
             }
         }

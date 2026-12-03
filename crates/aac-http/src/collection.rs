@@ -161,8 +161,6 @@ impl Collection {
         request: Request,
         started: Instant,
     ) -> Reply {
-        // The caller's remaining allowance is part of the key. A shorter failover
-        // inventory pass cannot take over a longer one or borrow its budget.
         let key: Key = Sha256::digest(
             serde_json::to_vec(&(
                 &request.verb,
@@ -202,8 +200,6 @@ impl Collection {
                     } else {
                         None
                     };
-                    // A lost dashboard connection does not spawn a second provider read.
-                    // The original pass still owns its slot and absolute deadline.
                     let result = match (route, wire) {
                         (Some(verb), Some(wire)) => {
                             let mut request = request;
@@ -306,7 +302,6 @@ async fn read_agent(
     cap: usize,
 ) -> Reply {
     let _permit = agents.permit().ok_or("busy")?;
-    // R5b: a local quota/sign-in agent waits for the one-at-a-time gate within its deadline.
     let _local_permit = agents
         .local_agent_permit(&computer, deadline)
         .await

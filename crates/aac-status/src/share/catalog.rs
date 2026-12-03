@@ -1,8 +1,3 @@
-//! The Scoreboard catalog (`catalog.ts`): `<reports>/v1/catalog/*.json`, owned by AAC and
-//! edited on the share as data. Each file is projected from its allowlist; a file that later
-//! fails keeps its last good copy; a catalog with no good copy shows as a Source problem and
-//! the kinds it holds stay empty. The scan is the shared `ShareFiles` rule set.
-
 use super::{
     MISSING_GRACE_MS, PERSISTENT_SHARE_ERROR, Problem, ShareFs, TransientMisses, compare, is_missing, is_transient,
     stat_key,
@@ -16,7 +11,6 @@ use std::path::PathBuf;
 pub const CATALOG_CAP_BYTES: usize = 256 * 1024;
 pub const DEFAULT_MIN_RUNS: u64 = 5;
 
-/// The catalog files, in the order the reader visits and names them.
 pub const CATALOG_FILES: [&str; 6] = [
     "models.json",
     "model-aliases.json",
@@ -28,7 +22,6 @@ pub const CATALOG_FILES: [&str; 6] = [
 
 const TASK_UNITS: [&str; 5] = ["record", "file", "item", "word", "task"];
 
-/// `^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$`
 fn id(value: Option<&Json>, field: &str) -> Valid<String> {
     let Some(Json::String(value)) = value else {
         return Err(fail(field));
@@ -44,7 +37,6 @@ fn id(value: Option<&Json>, field: &str) -> Valid<String> {
     Ok(value.clone())
 }
 
-/// `^[A-Za-z][A-Za-z0-9_]{0,63}$`
 fn metric_name(value: Option<&Json>, field: &str) -> Valid<String> {
     let Some(Json::String(value)) = value else {
         return Err(fail(field));
@@ -222,7 +214,6 @@ fn benchmarks(value: Option<&Json>) -> Valid<Vec<Json>> {
     Ok(rows)
 }
 
-/// `^-[a-z][a-z0-9-]{0,15}$`: one leading dash, then a lowercase word.
 fn suffix_ok(value: &str) -> bool {
     let Some(rest) = value.strip_prefix('-') else {
         return false;
@@ -271,7 +262,6 @@ fn model_aliases(doc: &Map<String, Json>) -> Valid<(Map<String, Json>, Vec<Strin
     Ok((aliases, deduped))
 }
 
-/// The schema and member each catalog file holds.
 fn file_schema(name: &str) -> Option<(&'static str, &'static str)> {
     match name {
         "models.json" => Some(("catalog-models@1", "models")),
@@ -284,7 +274,6 @@ fn file_schema(name: &str) -> Option<(&'static str, &'static str)> {
     }
 }
 
-/// Bytes of one catalog file -> its projected content (tagged with its kind), or a reason.
 pub fn parse_catalog_file(name: &str, bytes: &[u8]) -> Result<Json, String> {
     let raw = validate::share_json_from_bytes(bytes, CATALOG_CAP_BYTES)?;
     let project = || -> Valid<Json> {
@@ -322,13 +311,10 @@ pub fn parse_catalog_file(name: &str, bytes: &[u8]) -> Result<Json, String> {
     project().map_err(|Invalid(reason)| reason)
 }
 
-// ------------------------------------------------------------------------------------
-// The shared file set (share-files.ts), as the catalog reader uses it (no seq ordering).
-
 #[derive(Clone)]
 struct ShareEntry {
     stat_key: String,
-    good: Option<(Json, u64, String)>, // doc, firstSeenAt, sha256
+    good: Option<(Json, u64, String)>,
     problem: Option<Problem>,
     missing_since: Option<u64>,
 }
@@ -373,7 +359,6 @@ impl ShareFiles {
         }
     }
 
-    /// Stat and, when changed, read one listed file. Resolves the file's size.
     fn visit(
         &mut self,
         fs: &dyn ShareFs,
@@ -405,7 +390,6 @@ impl ShareFiles {
         }
         let key = stat_key(&stat);
         let size = stat.size;
-        // Before the unchanged check: a file over its cap is never read, on any scan.
         if size > CATALOG_CAP_BYTES as u64 {
             self.set_problem(
                 file,
@@ -455,7 +439,6 @@ impl ShareFiles {
         size
     }
 
-    /// Marks every file under a folder that could not be listed: not listed is not withdrawn.
     fn keep(&mut self, prefix: &str, seen: &mut HashSet<String>) {
         for file in self.entries.keys() {
             if file.starts_with(prefix) {
@@ -464,7 +447,6 @@ impl ShareFiles {
         }
     }
 
-    /// After a scan: forgets files absent from their listing for longer than the grace.
     fn sweep(&mut self, seen: &HashSet<String>, now: u64) {
         self.misses.keep_only(seen);
         let keys: Vec<String> = self.entries.keys().cloned().collect();
@@ -493,14 +475,9 @@ impl ShareFiles {
     }
 }
 
-// ------------------------------------------------------------------------------------
-// The catalog reader
-
 pub struct CatalogState {
     pub state: &'static str,
     pub scanned_at: Option<u64>,
-    /// When the current listing failure was first seen: kept across failed scans, cleared by a
-    /// listing that succeeds (or finds the folder missing), so a verdict's age does not restart.
     pub failed_since: Option<u64>,
     pub missing_files: Vec<String>,
     pub problems: Vec<Problem>,
@@ -533,7 +510,6 @@ impl CatalogReader {
         }
     }
 
-    /// One rescan. Never fails: a listing failure keeps what is known.
     pub fn scan(&mut self, fs: &dyn ShareFs, now: u64) {
         let dir = self.root.join("v1").join("catalog");
         let mut seen = HashSet::new();
@@ -548,8 +524,6 @@ impl CatalogReader {
                     return;
                 }
                 self.state = if is_missing(&error) { "missing" } else { "error" };
-                // A folder that cannot be listed withdraws nothing; a removed one does,
-                // after the grace. A continuing failure keeps its first observed time.
                 if self.state == "error" {
                     self.failed_since.get_or_insert(now);
                     self.files.keep("catalog/", &mut seen);
@@ -623,7 +597,6 @@ impl CatalogReader {
     }
 }
 
-/// The snapshot as the Scoreboard envelope's `catalog` member.
 pub fn state_json(state: &CatalogState) -> Json {
     let mut out = json!({
         "state": state.state,
@@ -641,7 +614,6 @@ pub fn state_json(state: &CatalogState) -> Json {
         "uses": state.uses,
         "benchmarks": state.benchmarks,
     });
-    // Only a failed listing has the fact; every other snapshot keeps the bytes it always had.
     if let Some(since) = state.failed_since {
         out["failedSince"] = json!(since);
     }

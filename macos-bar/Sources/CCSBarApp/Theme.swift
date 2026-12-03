@@ -2,43 +2,31 @@ import SwiftUI
 import AppKit
 import CCSBarCore
 
-/// Panel geometry from the approved tray concept (trays/tray.css, LIQUID-GLASS-NOTES.md D6).
 enum TrayMetrics {
   static let panelRadius: CGFloat = 20
   static let groupRadius: CGFloat = 12
   static let rowRadius: CGFloat = 8
   static let groupInset: CGFloat = 4
-  /// The strip of panel glass between two provider platters: the divider between providers.
   static let sectionGap: CGFloat = 12
-  /// Extra room above a section header, inside its platter.
   static let sectionHeaderTop: CGFloat = 6
   static let markColumn: CGFloat = 22
   static let identityColumn: CGFloat = 168
-  /// Antigravity's identity column and gap leave room for its quota captions at the 760 pt panel width.
   static let antigravityIdentityColumn: CGFloat = 158
   static let columnGap: CGFloat = 13
   static let antigravityColumnGap: CGFloat = 8
-  /// Codex and Antigravity share one fixed action slot, trailing-anchored (the Active mark or Finish setup), so
-  /// every slot ends on the same line in every section.
   static let actionSlot: CGFloat = 100
-  /// Claude's Open pair: two 28 pt buttons with an 8 pt gap, trailing-anchored like the action slot.
   static let claudeSlot: CGFloat = 64
   static let openButton: CGFloat = 28
   static let openPairGap: CGFloat = 8
-  /// The Active mark: an 18 pt check, then "Active" after a 6 pt gap.
   static let check: CGFloat = 18
   static let checkGap: CGFloat = 6
   static var activeLabelInset: CGFloat { check + checkGap }
   static let rowLeading: CGFloat = 8
   static let rowTrailing: CGFloat = 6
-  /// The disclosure chevron's reserved trailing column inside every account and provider row, so the
-  /// chevron sits inside the row's hover highlight (and the active row's platter) instead of
-  /// overhanging the row's edge, and the meters never move when it appears.
   static let chevronColumn: CGFloat = 14
   static let footerControl: CGFloat = 34
 }
 
-/// Daylight Atlas colours on Liquid Glass. The panel itself is system glass; these are content colours.
 struct TrayPalette {
   let scheme: ColorScheme
   let reduceTransparency: Bool
@@ -58,11 +46,9 @@ struct TrayPalette {
 
   var accent: Color { dark ? Self.hex(0x86ABFF) : Self.hex(0x2552CC) }
   var accentText: Color { dark ? Self.hex(0x9BBAFF) : Self.hex(0x2149B8) }
-  /// The check inside the filled check-circle: white on the light accent, near-black on the dark one.
   var accentInk: Color { dark ? Self.hex(0x0B1424) : .white }
   var goodText: Color { dark ? Self.hex(0x5AD3BF) : Self.hex(0x1C7D6E) }
 
-  // Vibrant-style label tiers (D1/D6).
   var label: Color { dark ? Color.white.opacity(0.94) : Color.black.opacity(0.86) }
   var label2: Color {
     if increasedContrast { return label }
@@ -78,19 +64,12 @@ struct TrayPalette {
     return dark ? Color.white.opacity(0.09) : Color.black.opacity(0.09)
   }
 
-  /// Section group platters: a translucent lift on the glass (.fill.quinary in spirit). Under Reduce
-  /// Transparency they turn solid and stay a lift: the concept's --lg-solid-group (white in light; in dark
-  /// a grey above the opaque panel, where controlBackgroundColor would sink below it as a well).
   var group: Color {
     if reduceTransparency { return solidGroup }
     return dark ? Color.white.opacity(0.055) : Color.white.opacity(0.34)
   }
   var solidGroup: Color { dark ? Self.hex(0x2D2E33) : Self.hex(0xFFFFFF) }
 
-  /// Provider section platters: each provider is its own block of content on the glass, so the fill is a
-  /// firmer lift than `group`, and a hairline edge marks where it ends over any wallpaper. Under Reduce
-  /// Transparency the fill is the same solid lift as `group`; Increase Contrast draws the edge at 1 pt in a
-  /// stronger tone.
   var section: Color {
     if reduceTransparency { return solidGroup }
     return dark ? Color.white.opacity(0.085) : Color.white.opacity(0.6)
@@ -103,9 +82,8 @@ struct TrayPalette {
   var rowHover: Color { dark ? Color.white.opacity(0.07) : Self.hex(0x767680, 0.11) }
   var controlInner: Color { dark ? Color.white.opacity(0.09) : Self.hex(0x767680, 0.14) }
 
-  // Meters.
   var track: Color {
-    if reduceTransparency { return dark ? Self.hex(0x45464C) : Self.hex(0xDADDE2) }  // --lg-solid-track
+    if reduceTransparency { return dark ? Self.hex(0x45464C) : Self.hex(0xDADDE2) }
     if increasedContrast { return dark ? Self.hex(0x8C8C96, 0.42) : Self.hex(0x767680, 0.32) }
     return dark ? Self.hex(0x8C8C96, 0.30) : Self.hex(0x767680, 0.20)
   }
@@ -121,7 +99,6 @@ struct TrayPalette {
   }
   var over: Color { dark ? Self.hex(0xFF5C93) : Self.hex(0x8C1D48) }
 
-  /// Only the one status number is coloured; calm values stay in the label colour.
   func valueText(_ severity: MeterSeverity) -> Color {
     switch severity {
     case .warn: return dark ? Self.hex(0xF5C35D) : Self.hex(0x9A6100)
@@ -132,14 +109,10 @@ struct TrayPalette {
     }
   }
   var critText: Color { dark ? Self.hex(0xFF8469) : Self.hex(0xBC3219) }
-  /// The error edge of a field, and its halo.
   var crit: Color { dark ? Self.hex(0xFF6D50) : Self.hex(0xCF4127) }
-  /// The calm green of a finished pairing (the primary button's done layer, the step checks).
   var calm: Color { dark ? Self.hex(0x46C7B2) : Self.hex(0x23907F) }
-  /// A field on the glass: the glass control body and its hairline edge (--lg-ctl, --lg-ctl-edge).
   var control: Color { dark ? Color.white.opacity(0.11) : Color.white.opacity(0.52) }
   var controlEdge: Color { dark ? Color.black.opacity(0.40) : Color.black.opacity(0.10) }
-  /// Reduce Transparency: a solid field (--lg-solid-ctl).
   var solidControl: Color { dark ? Self.hex(0x3A3B40) : Self.hex(0xFFFFFF) }
   var warnText: Color { dark ? Self.hex(0xF5C35D) : Self.hex(0x9A6100) }
   var warn: Color { dark ? Self.hex(0xF3B743) : Self.hex(0xC98410) }
@@ -155,12 +128,10 @@ private struct PaletteReader<Content: View>: View {
   }
 }
 
-/// Reads the palette for the current appearance and accessibility settings.
 func withPalette<Content: View>(@ViewBuilder _ content: @escaping (TrayPalette) -> Content) -> some View {
   PaletteReader(content: content)
 }
 
-/// A translucent group platter (content, not glass) at the concentric 12 pt radius.
 struct GroupPlatter: ViewModifier {
   @Environment(\.colorScheme) private var scheme
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -184,10 +155,6 @@ extension View {
   func groupPlatter(padding: CGFloat = TrayMetrics.groupInset) -> some View { modifier(GroupPlatter(padding: padding)) }
 }
 
-/// One provider's platter (its header and rows, or one other provider's row): content, not glass, at the
-/// concentric 12 pt radius. Platters are stacked `TrayMetrics.sectionGap` apart, so the panel's own glass
-/// shows between them as the divider. Rows inside keep their 4 pt inset, so the hover and Selected-row
-/// platters stay concentric and inside it.
 struct SectionPlatter: ViewModifier {
   @Environment(\.colorScheme) private var scheme
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -210,9 +177,6 @@ extension View {
 
 enum GlassShape { case capsule, circle, rounded(CGFloat) }
 
-/// Interactive glass for a control: capsule, circle or rounded rectangle, with the system hover and
-/// press response. Offline renders cannot capture system glass, so they draw the concept's glass-control
-/// tokens instead (a translucent body, a hairline edge and a specular top line).
 struct GlassControl: ViewModifier {
   var shape: GlassShape = .capsule
   var tint: Color? = nil
@@ -230,7 +194,6 @@ struct GlassControl: ViewModifier {
 
   @ViewBuilder private func apply<S: InsettableShape>(_ content: Content, _ shape: S) -> some View {
     if staticRender && reduceTransparency {
-      // What system glass shows under Reduce Transparency: a solid control (--lg-solid-ctl) with an edge.
       let dark = scheme == .dark
       content
         .background(shape.fill(tint ?? .clear))
@@ -259,7 +222,6 @@ extension View {
   func glassControl(_ shape: GlassShape, tint: Color? = nil) -> some View { modifier(GlassControl(shape: shape, tint: tint)) }
 }
 
-/// Value animation: ease-out only, so no meter, number or platter passes its reading.
 extension Animation {
   static func trayValue(duration: Double = TrayMotion.meterDuration) -> Animation {
     let c = TrayMotion.valueCurve
@@ -267,8 +229,6 @@ extension Animation {
   }
 }
 
-/// The system .glass / .glassProminent button styles. Offline renders cannot capture system glass, so
-/// there the capsule is drawn from the concept's tokens; the live panel always uses the system style.
 struct TrayGlassButton: ViewModifier {
   var prominent = false
   var tint: Color? = nil
@@ -310,7 +270,6 @@ extension View {
   }
 }
 
-/// The panel's request to close its popovers: Details and the Qwen packs.
 private struct PopoverDismissalKey: EnvironmentKey { static let defaultValue = 0 }
 extension EnvironmentValues {
   var trayPopoverDismissal: Int {
@@ -328,11 +287,9 @@ private struct DismissedByPanel: ViewModifier {
 }
 
 extension View {
-  /// Closes this view's popover when the panel asks (Escape with a popover showing).
   func dismissedByPanel(_ isPresented: Binding<Bool>) -> some View { modifier(DismissedByPanel(isPresented: isPresented)) }
 }
 
-/// Lets the preview renderer and Reduce Motion show the settled state without animation.
 private struct StaticRenderKey: EnvironmentKey { static let defaultValue = false }
 extension EnvironmentValues {
   var trayStaticRender: Bool {
@@ -341,8 +298,6 @@ extension EnvironmentValues {
   }
 }
 
-/// Offline renders only (`--hover=`): the account or provider id whose row renders hovered, so the
-/// hover highlight and the disclosure chevron are visible in a still render. Nil in the app.
 private struct PreviewHoverKey: EnvironmentKey { static let defaultValue: String? = nil }
 extension EnvironmentValues {
   var trayPreviewHover: String? {
@@ -351,8 +306,6 @@ extension EnvironmentValues {
   }
 }
 
-/// A vertical scroll view. Offline renders lay the content out flat instead: SwiftUI scroll content
-/// is drawn by the window server and does not appear in an offscreen layer render.
 struct PanelScroll<Content: View>: View {
   @Environment(\.trayStaticRender) private var staticRender
   @ViewBuilder let content: () -> Content
@@ -365,11 +318,9 @@ struct PanelScroll<Content: View>: View {
   }
 }
 
-/// Records laid-out frames during offline checks, so alignment can be measured rather than eyeballed.
 @MainActor
 enum AlignmentProbe {
   static var frames: [String: CGRect] = [:]
-  /// Offline checks of the live (scrolling, animated) panel record frames too.
   static var live = false
 }
 

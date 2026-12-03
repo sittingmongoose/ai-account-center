@@ -1,22 +1,14 @@
-// The page -> wasm seam, stubbed for Node tests: the tables the pages read live in the runtime, so a test that
-// exercises a page module installs this seam first. It serves each canonical file's own bytes, exactly as the wasm
-// exports do (`web-dashboard/leptos/src/page_tables.rs`), which is also what makes the test a check on the owner
-// rather than on a copy.
 import { readFileSync } from 'node:fs';
 
 const OWNERS = {
-  // Rust's own list (`web-dashboard/leptos/src/page_actions.rs`), read here so the stub has no copy of it either.
   pageActionsJson: 'web-dashboard/leptos/src/page_actions.rs',
-  // The "Open in Claude desktop" row's words, compiled in by `web-dashboard/leptos/src/claude_open.rs`.
   antigravityColumnsJson: 'config/tables/antigravity-columns.json',
   cursorPlansJson: 'config/tables/cursor-plans.json',
   modelRatesJson: 'crates/aac-views/src/pricing/data.json',
 };
 
-/** Install `globalThis.aacWasm` with `hostLabels` and every page table, and return it. */
 export function installWasmSeam(extra = {}) {
   const exports = {
-    // The Rust const is the list; the wasm export serialises it (`page_actions_json`).
     pageActionsJson: () =>
       JSON.stringify(
         [...read(OWNERS.pageActionsJson)
@@ -38,9 +30,6 @@ export function installWasmSeam(extra = {}) {
           .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       );
     },
-    // The frame header's line (`dash.rs` `chromeView` -> `aac-views::home::chrome_view`). Node has no wasm: this
-    // mirrors the runtime's contract for the controller tests, whose subject is what the controller does with the line
-    // (push it, say Offline). The words themselves are pinned by the Rust tests of `chrome_view`.
     chromeView: (dataJson, ctxJson, refreshing) => {
       const data = JSON.parse(dataJson || 'null');
       let ctx = {};
@@ -66,7 +55,6 @@ export function installWasmSeam(extra = {}) {
       return JSON.stringify({ statusLead: 'Updated', statusStrong: strong, statusMore: more,
         statusTip: `Last refresh ${when} · ${more} · every ${every}`, ...base });
     },
-    // `fmt::label_at` (`labelAt`): the same words `Intl` gives in the display zone, as the runtime formats them.
     labelAt: (value, prefix, zone) => {
       if (typeof value !== 'string' || !value) return '';
       const at = new Date(value);
@@ -75,9 +63,6 @@ export function installWasmSeam(extra = {}) {
       if (prefix === 'Resets') options.timeZoneName = 'short';
       return `${prefix} ${new Intl.DateTimeFormat('en-US', options).format(at)}`;
     },
-    // The context the served reads carry (`dash.rs` `homeContext`): the module the page passes is the browser's own
-    // facts, and Node has the same `Intl`, so this mirrors the runtime's contract by calling that module's functions.
-    // The subject of the controller tests is the header they send, not the words in it.
     homeContext: (json, module) => {
       if (!module || typeof module !== 'object') return '';
       let input = {};
@@ -97,7 +82,6 @@ export function installWasmSeam(extra = {}) {
   return seam;
 }
 
-/** Remove the seam again, so a test can prove a module body does not need it. */
 export function removeWasmSeam() {
   delete globalThis.aacWasm;
 }

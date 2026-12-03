@@ -125,7 +125,6 @@ impl LogConfig {
         let Ok(value) = serde_json::to_value(yaml) else {
             return config;
         };
-        // `isUnifiedConfig`: a document without a numeric `version` >= 1 is not read at all.
         if !value
             .get("version")
             .and_then(Value::as_f64)
@@ -243,7 +242,6 @@ fn now_ms() -> i64 {
 fn random_bytes<const N: usize>() -> [u8; N] {
     let mut bytes = [0u8; N];
     if getrandom::getrandom(&mut bytes).is_err() {
-        // Ids only correlate entries; a clock-derived fallback keeps logging alive.
         let seed = now_ms().to_le_bytes();
         for (i, b) in bytes.iter_mut().enumerate() {
             *b = seed[i % 8] ^ (i as u8).wrapping_mul(31);
@@ -276,7 +274,6 @@ fn iso_now() -> String {
 impl Log {
     /// The log under `<root>/logs`.
     pub fn new(root: PathBuf) -> Self {
-        // `${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 10)}`
         let tail: String = random_bytes::<8>()
             .iter()
             .map(|b| char::from(b"0123456789abcdefghijklmnopqrstuvwxyz"[usize::from(*b) % 36]))
@@ -324,7 +321,6 @@ impl Log {
         let path = self.root.join("config.yaml");
         let mtime = fs::metadata(&path).and_then(|m| m.modified()).ok();
         if state.checked_at.is_none() || mtime != state.config_mtime {
-            // The private config through the shared hardened read (L2).
             state.config = match aac_files::read::read(
                 &path,
                 &aac_files::read::ReadPolicy::capped(4 * 1024 * 1024),
@@ -543,8 +539,6 @@ impl Log {
     }
 
     fn prune_locked(&self, config: &LogConfig) {
-        // A crash mid-rotation leaves `current.jsonl` linked from the archive; finish that
-        // rotation before measuring the archive, so this inode is charged once.
         self.finish_interrupted_rotation();
         let Ok(entries) = fs::read_dir(self.archive_dir()) else {
             return;
@@ -565,10 +559,9 @@ impl Log {
                 .ok()
                 .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
                 .map_or(0.0, |d| d.as_millis() as f64);
-            if mtime < cutoff_ms {
-                let _ = fs::remove_file(&path);
-            } else if aac_files::hard_link_identity(&path).is_some_and(|key| !charged.insert(key)) {
-                // The archive already keeps and charges this inode.
+            if mtime < cutoff_ms
+                || aac_files::hard_link_identity(&path).is_some_and(|key| !charged.insert(key))
+            {
                 let _ = fs::remove_file(&path);
             } else {
                 kept.push((path, meta.len(), mtime));
@@ -606,6 +599,5 @@ fn append(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    // The shared writer lease also covers rotation and pruning.
     options.open(path)?.write_all(bytes)
 }

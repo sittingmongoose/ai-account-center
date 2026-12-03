@@ -442,9 +442,6 @@ fn production_source(text: &str) -> String {
             && let Some(len) = attribute_end(&text[i..])
         {
             if cfg_attr_is_test_only(&text[i..i + len]) {
-                // The attribute decorates one item: a `mod`/`fn`/`impl` block, or a field, a
-                // struct-literal field or a statement, which ends at `,`, `;` or the enclosing `}`.
-                // Skip only that item; the production code after it is still scanned.
                 let after_attr = &text[i + len..];
                 let item = skip_decorations(after_attr);
                 let item_offset = text.len() - item.len();
@@ -698,7 +695,6 @@ fn is_root_like_module(rel: &Path) -> bool {
     if matches!(name, "lib.rs" | "main.rs" | "mod.rs") {
         return true;
     }
-    // `src/bin/<name>.rs` binary roots resolve submodules in `src/bin/`.
     rel.parent() == Some(Path::new("bin"))
 }
 
@@ -826,7 +822,6 @@ fn extract_mod_decls(
             }
             let word = &text[start..i];
             if word == "pub" {
-                // Skip optional visibility scope `pub(...)` without clearing attributes on `mod`.
                 let next = skip_ws_comments(i);
                 if bytes.get(next) == Some(&b'(') {
                     let mut pdepth = 0usize;
@@ -940,8 +935,6 @@ fn test_only_files(sources: &BTreeMap<PathBuf, String>) -> BTreeSet<PathBuf> {
         edges.insert(rel.clone(), extract_mod_decls(rel, text, &known));
     }
 
-    // BFS from all production crate entry points (`lib.rs`, `main.rs`, `bin/*.rs`, `bin/*/main.rs`)
-    // following only non-test edges.
     let mut production_reachable = BTreeSet::new();
     let mut queue = VecDeque::new();
     for rel in &known {
@@ -968,8 +961,6 @@ fn test_only_files(sources: &BTreeMap<PathBuf, String>) -> BTreeSet<PathBuf> {
         }
     }
 
-    // Collect every file declared under a test-only `mod`, plus anything transitively declared by
-    // a test-only file. Files also reached from a production root are never exempt.
     let mut test_only = intrinsic_test;
     let mut test_queue: VecDeque<PathBuf> = test_only.iter().cloned().collect();
     for list in edges.values() {
@@ -1022,10 +1013,7 @@ fn scan_crate_sources(
 #[test]
 fn workspace_crates_hold_no_table_list_literals() {
     let words = table_words();
-    // Status has its own corpus comparisons. Provider tables are defined in aac-providers.
     const CHECKED_NOT_SCANNED: [&str; 2] = ["aac-providers", "aac-status"];
-    // Store's account provider order is checked against the registry in provider_table.rs.
-    // Admit one copy of each existing Store list until its legacy aliases can be derived.
     let mut store_lists = BTreeSet::from([
         "collect.rs: antigravity,claude,codex,qwen",
         "run_identity.rs: muse,muse,zai,zai,qwen",
@@ -1085,14 +1073,10 @@ fn the_scan_skips_test_fixtures_and_still_catches_production_literals() {
     );
     let after = format!("{fixture}const P: [&str; 3] = [\"claude\", \"codex\", \"cursor\"];\n");
     assert_eq!(list_literals(&production_source(&after), &words).len(), 1);
-    // Fixtures carry braces in strings, raw strings and chars; the skip must survive them.
     let tricky = "#[cfg(test)]\nmod tests {\n    fn f() { let s = \"}{ \\\" } {\"; let r = r#\"{ \"#; let c = '{'; }\n}\nconst P: [&str; 3] = [\"claude\", \"codex\", \"cursor\"];\n";
     assert_eq!(list_literals(&production_source(tricky), &words).len(), 1);
-    // A test-only struct field ends at its comma: the production block after it is still held
-    // to the tables (`aac-agent/src/apps/mod.rs` has such a field before `impl Host`).
     let field = "struct Host {\n    root: PathBuf,\n    #[cfg(test)]\n    system_root: Option<PathBuf>,\n}\n\nimpl Host {\n    const P: [&str; 3] = [\"claude\", \"codex\", \"cursor\"];\n}\n";
     assert_eq!(list_literals(&production_source(field), &words).len(), 1);
-    // A decorated field with an attribute of its own is still only the field.
     let annotated = "struct Host {\n    #[cfg(test)]\n    #[allow(dead_code)]\n    test_only: bool,\n}\nconst P: [&str; 3] = [\"claude\", \"codex\", \"cursor\"];\n";
     assert_eq!(
         list_literals(&production_source(annotated), &words).len(),
@@ -1109,13 +1093,11 @@ fn the_scan_skips_cfg_all_test_and_inner_cfg_test_without_exempting_production()
     let inner_cfg = "// file comment\n#![cfg(test)]\nconst P: [&str; 3] = [\"claude\", \"codex\", \"cursor\"];\n";
     assert!(list_literals(&production_source(inner_cfg), &words).is_empty());
 
-    // `cfg(not(test))` and `cfg(any(test, ...))` compile in production and stay guarded.
     let cfg_not = "#[cfg(not(test))]\nconst P: [&str; 3] = [\"claude\", \"codex\", \"cursor\"];\n";
     assert_eq!(list_literals(&production_source(cfg_not), &words).len(), 1);
     let cfg_any = "#[cfg(any(test, feature = \"extra\"))]\nconst P: [&str; 3] = [\"claude\", \"codex\", \"cursor\"];\n";
     assert_eq!(list_literals(&production_source(cfg_any), &words).len(), 1);
 
-    // A comment mentioning `#[cfg(test)]` must not eat the production code after it.
     let commented = "// note about #[cfg(test)] items\nconst P: [&str; 3] = [\"claude\", \"codex\", \"cursor\"];\n";
     assert_eq!(
         list_literals(&production_source(commented), &words).len(),

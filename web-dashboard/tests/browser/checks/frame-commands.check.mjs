@@ -1,9 +1,3 @@
-// The app frame and its dashboard controller (public/frame-dashboard.mjs, G5; before it, the dashboard in a hidden
-// iframe, fix round 1 of the frame review, 54113ba2): the frame's commands reach the controller however early they are
-// given, Sign out ends the session even while the controller is still loading, and a session the server ended brings
-// the frame's sign-in with the right reason, whichever page noticed.
-// Real test server and sign-in (the kit's temporary home); the update endpoint is answered in the page, so no app
-// update ever runs.
 
 const MENU = '.shell button[aria-label="Account"]:visible';
 const REFRESH = '.shell button[aria-label="Refresh"]:visible';
@@ -20,10 +14,8 @@ async function open(t, tab, beforeNavigate) {
 	await t.until(`${tab}: the frame is drawn, signed in`, () => !!document.querySelector('.shell') && !document.querySelector('.signin-card') && !document.querySelector('.boot-splash'), null, { timeout: 30000, hard: true });
 }
 
-/** Whether the server still knows this browser's session. */
 const serverSignedIn = (t) => t.page.evaluate(async () => (await (await fetch('/api/auth/check', { credentials: 'same-origin' })).json()).authenticated === true);
 
-/** Polls a condition read in the test (not the page) for up to `ms`. */
 async function eventually(t, read, ok, ms = 8000) {
 	let value;
 	for (let waited = 0; waited <= ms; waited += 250) {
@@ -38,7 +30,6 @@ const dashboardSignedIn = () => {
 	try { return window.aacFrameDashboard?.state?.().authenticated === true; } catch { return false; }
 };
 
-/** The server ends the session behind the frame's back (the same call Sign out makes, from the test). */
 async function endOnServer(t) {
 	const status = await t.page.evaluate(async () => (await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: '{}' })).status);
 	return t.check('the server ended the session', status === 200 && !(await serverSignedIn(t)), `logout answered ${status}`);
@@ -58,13 +49,11 @@ export const tests = {
 		let firstRead = true;
 		try {
 			await open(t, 'scoreboard', () => t.page.route(scoreboard, async (route) => {
-				// Let the first read populate the page. Hold every subsequent read until after logout.
 				if (!firstRead) await sessionEnded;
 				firstRead = false;
 				await route.continue();
 			}));
 			await t.until('the Scoreboard has read once', () => !!document.querySelector('.chrome .status-line b')?.textContent, null, { timeout: 30000, hard: true });
-			// A poll may have started this read already. In either case the real server must refuse it.
 			await t.page.click(REFRESH);
 			await endOnServer(t);
 			const refused = t.page.waitForResponse((r) => scoreboard(r.url()) && r.status() === 401, { timeout: 15000 });
@@ -83,7 +72,6 @@ export const tests = {
 	async 'frame: Sign out while the dashboard is still loading ends the session'(t) {
 		await open(t, 'status');
 		await t.page.waitForSelector('.status-grid, .q-card');
-		// Hold the first dashboard read until after sign-out.
 		let release;
 		let asked = false;
 		const gate = new Promise((resolve) => { release = resolve; });
@@ -97,7 +85,6 @@ export const tests = {
 		await t.page.route(homeRead, async (route) => {
 			asked = true;
 			await gate;
-			// A stopped controller aborts the browser's pending request.
 			await route.continue().catch(() => {});
 		});
 		await t.page.click(HOME_TAB);
@@ -127,7 +114,6 @@ export const tests = {
 			starts++;
 			await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ job: { state: 'done', results: [] } }) });
 		});
-		// The controller is not loaded yet: this click loads it and must still count.
 		await t.page.click(UPDATE);
 		await t.until('the dashboard signed in', dashboardSignedIn, null, { timeout: 60000, hard: true });
 		const first = await eventually(t, async () => starts, (n) => n >= 1, 5000);
@@ -144,10 +130,7 @@ export const tests = {
 	async 'frame: when the dashboard finds the session ended, the frame says why'(t) {
 		await open(t, 'home');
 		await t.until('the dashboard signed in', dashboardSignedIn, null, { timeout: 60000, hard: true });
-		// Its first reading is in (the header shows its time): that reading records when the session was last seen,
-		// and must not land after the time planted below.
 		await t.until('the dashboard has read once', () => !!document.querySelector('.chrome .status-line b')?.textContent, null, { timeout: 30000, hard: true });
-		// The session was last used longer ago than any session lasts; the dashboard is the page that notices.
 		await t.page.evaluate(() => localStorage.setItem('aac-session-seen-at', String(Date.now() - 400 * 24 * 3600 * 1000)));
 		await endOnServer(t);
 		await t.page.click(REFRESH);
@@ -157,8 +140,6 @@ export const tests = {
 		await t.app.provokedRequests([/\/api\/views\/home\?/], "the ended session's Home read (401)");
 	},
 
-	// Fix round 2 (recheck of 36a0b2cf): a mutation is never sent twice. With no dashboard page there is no restart to
-	// send it again; what a page may run is still the seam's allowlist (frame-seam.mjs PAGE_ACTIONS).
 	async 'frame: only page action kinds run; the header commands and sign-out never go that way'(t) {
 		await open(t, 'home');
 		await t.until('the dashboard signed in', dashboardSignedIn, null, { timeout: 60000, hard: true });
@@ -181,7 +162,6 @@ export const tests = {
 		let calls = 0;
 		let release;
 		const gate = new Promise((resolve) => { release = resolve; });
-		// The logout reaches the server (the session ends), and only its answer is held for 11 s.
 		await t.page.route((u) => new URL(u).pathname === '/api/auth/logout', async (route) => {
 			calls++;
 			const response = await route.fetch();
@@ -190,9 +170,6 @@ export const tests = {
 		});
 		await t.page.click(MENU);
 		await t.page.locator('.acct-menu .menu-item', { hasText: 'Sign out' }).click();
-		// B-7: count requests while the answer is held, across a condition (the first request), then
-		// watch a bounded window for growth. The old 11.5 s nap could miss a retry that started after
-		// it and said nothing about the requests it did not see.
 		const firstDeadline = Date.now() + 5000;
 		while (calls === 0 && Date.now() < firstDeadline) await t.page.waitForTimeout(50);
 		await t.equal('the Sign out reached the server once', calls, 1);
@@ -204,10 +181,6 @@ export const tests = {
 		await t.equal('still one logout request', calls, 1);
 		await t.check('the frame followed the server: signed out, with its sign-in', state.signedIn === false && state.form, JSON.stringify(state));
 		await t.check('and the session is ended', !(await serverSignedIn(t)));
-		// While the logout answer is held, the session is already ended on the server, so the
-		// frame's /ws connection may fail one upgrade before its check-gated retry asks
-		// /api/auth/check and stops (hints.rs). That is the page's honest attempt, not a fault:
-		// allow exactly those lines here (this call consumes them; other tests still fail on them).
 		await t.noConsoleErrors('console: only the reset socket retrying while signed out', { allow: [/WebSocket connection to 'ws:\/\/127\.0\.0\.1:\d+\/ws' failed: HTTP Authentication failed/] });
 	},
 };

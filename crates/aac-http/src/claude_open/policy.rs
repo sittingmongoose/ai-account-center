@@ -71,7 +71,6 @@ pub fn parse_policy(value: &Value) -> Option<Value> {
             return None;
         }
     }
-    // The core validates all field values; a refusal is an absent policy.
     let cloned = js::parse(js::stringify(value).as_bytes())?;
     validate_policy(&cloned).ok()?;
     Some(cloned)
@@ -130,7 +129,6 @@ pub fn load_policy(
     if !entry.is_object() || entry["email"].as_str() != Some(profile_email) {
         return None;
     }
-    // Rebind the launcher paths/hosts to the entry the authenticated Open selected.
     for (platform, expected) in [("mac", mac), ("windows", windows)] {
         let expected = expected?;
         let actual = entry.get(platform).filter(|value| value.is_object())?;

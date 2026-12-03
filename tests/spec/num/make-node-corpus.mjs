@@ -1,24 +1,8 @@
 #!/usr/bin/env node
-/**
- * L3 numeric corpus from the real JavaScript engine: writes ecma.json, intl.json, dates.json, collation.json and
- * readings.json beside this script. `crates/aac-num/tests/corpus.rs` checks every row against aac-num.
- * Deterministic (seeded); rerun after changing it, under the Node the dashboard runs (the files record
- * `process.version`):
- *
- *   node tests/spec/num/make-node-corpus.mjs
- *
- * Values: signed zero, NaN, the infinities, the extremes and the subnormals; both neighbouring doubles of powers of
- * ten, of decimal halves at every place, of powers of two and of the reviewers' witnesses; exact ties between two
- * shortest digit strings (an odd multiple of half a decimal unit that is a double); eighth steps near 2^38..2^53;
- * random bit patterns over all of binary64; random human-sized decimals.
- */
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// The corpus records the engine's answer for strings with no zone (`Date.parse("2026-01-05T00:07:00")`
-// is local), so it must not depend on where it runs. The committed files are the UTC run; pinning TZ
-// keeps a rerun on an Eastern host byte-identical to one on the UTC VM (TOOL-ISSUES num/dates drift).
 process.env.TZ = 'UTC';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -107,18 +91,14 @@ for (const x of [
   0.00001,
 ])
   around(x, 2);
-// Eighth steps near powers of two (the Sol Home matrix).
 for (let j = 38; j <= 53; j++)
   for (let k = 1; k <= 9; k++) for (const x of [2 ** j - k / 8, 2 ** j + k / 8]) around(x);
-// Exact shortest-digit ties: a double ending in a decimal 5 one place past 17 digits, with both 17-digit neighbours
-// reading back (ulp = 2^-1 .. 2^-6 near 2^44 .. 2^52).
 for (let j = 44; j <= 52; j++)
   for (let i = 0; i < 10; i++) {
     const base = 2 ** j + int(2 ** (j - 1));
     for (const frac of [0.5, 0.25, 0.75, 0.125, 0.375, 0.625, 0.875, 0.0625, 0.1875, 0.03125])
       around(base + frac, 0);
   }
-// Decimal halves at 1..17 significant digits (toFixed, toPrecision and Intl ties) and their neighbours.
 for (let i = 0; i < 700; i++) {
   const digits = 1 + int(16);
   const point = int(digits + 1);
@@ -127,7 +107,6 @@ for (let i = 0; i < 700; i++) {
   s += '5';
   around(Number(`${s.slice(0, point) || '0'}.${s.slice(point)}e${int(30) - 15}`));
 }
-// Random bit patterns over all of binary64, and human-sized decimals.
 for (let i = 0; i < 1200; i++) {
   const hi = BigInt(int(2 ** 31)) << 32n;
   const v = fromBits((hi | BigInt(int(2 ** 32))) & 0x7fffffffffffffffn);
@@ -135,7 +114,6 @@ for (let i = 0; i < 1200; i++) {
 }
 for (let i = 0; i < 1500; i++) add(Number((random() * 10 ** int(13)).toFixed(int(7))));
 for (let i = 0; i < 500; i++) add(int(1000) / 2 ** int(12));
-// Integer ratios as the views make them (percents, shares of a total).
 for (let i = 0; i < 500; i++) {
   const limit = 1 + int(5000);
   add((100 * int(limit + 1)) / limit);
@@ -150,7 +128,6 @@ const rows = values.map((x) => [
   FIXED.map((f) => x.toFixed(f)),
   PRECISION.map((p) => x.toPrecision(p)),
 ]);
-// Longer forms and the 100-digit limits on a sample.
 const wide = values
   .filter((_, i) => i % 9 === 0)
   .map((x) => [
@@ -165,7 +142,6 @@ const json = values
   .filter((_, i) => i % 11 === 0)
   .concat([NaN, Infinity, -Infinity, -0])
   .map((x) => [bitsOf(x), JSON.stringify(x)]);
-// Sums as `reduce((a, b) => a + b, 0)`.
 const sums = [];
 for (let i = 0; i < 400; i++) {
   const list = Array.from({ length: int(6) }, () =>
@@ -188,7 +164,6 @@ const write = (name, body) => {
 };
 write('ecma.json', { fixedPlaces: FIXED, precisionDigits: PRECISION, rows, wide, json, sums });
 
-// Intl.NumberFormat en-US as the page builds it (view-model.mjs).
 const nf2 = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
 const usd = new Intl.NumberFormat('en-US', {
   style: 'currency',
@@ -196,8 +171,6 @@ const usd = new Intl.NumberFormat('en-US', {
   maximumFractionDigits: 2,
 });
 const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 2 });
-// The Analytics page's own words (analytics-usage.mjs): whole tokens, one-decimal shares, whole-dollar axes and the
-// compact token counts.
 const nf0 = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
 const nf1 = new Intl.NumberFormat('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const usd0 = new Intl.NumberFormat('en-US', {
@@ -224,7 +197,6 @@ write('intl.json', {
   ]),
 });
 
-// Dates.
 const strings = [];
 const pad = (n, w) => String(n).padStart(w, '0');
 for (let i = 0; i < 1500; i++) {
@@ -280,7 +252,6 @@ for (let i = 0; i < 2000; i++) {
   const at = new Date(days * 86400000);
   civil.push([days, at.getUTCFullYear(), at.getUTCMonth() + 1, at.getUTCDate(), at.getUTCDay()]);
 }
-// Fable's fractional board times: status-view-words.ts ageSeconds on fs.Stats.mtimeMs.
 const ages = [];
 for (let i = 0; i < 1500; i++) {
   const mtime =
@@ -290,7 +261,6 @@ for (let i = 0; i < 1500; i++) {
 }
 write('dates.json', { parses, iso, civil, ages });
 
-// localeCompare on printable ASCII: the single-character order with its primary groups, then a pair corpus.
 const chars = [];
 for (let c = 0x20; c < 0x7f; c++) chars.push(String.fromCharCode(c));
 const order = [...chars].sort((a, b) => a.localeCompare(b));
@@ -315,10 +285,6 @@ write('collation.json', {
   pairs: pairs.map(([a, b]) => [a, b, Math.sign(a.localeCompare(b))]),
 });
 
-// Readings (release 60): the live quota numbers Home and Details format — token limits and usage in the trillions,
-// remaining counts in the thousands, whole percentages with float noise. `crates/aac-num/tests/corpus.rs` proves the
-// reading domain (`view::reading_admitted`: zero, or a magnitude in [1e-22, 1e15], integer or not) and every Intl word
-// on it. Its own generator state keeps the four files above byte-identical.
 let readingState = 0x5eed6001;
 const readingRandom = () => {
   readingState = (readingState + 0x6d2b79f5) >>> 0;
@@ -327,7 +293,6 @@ const readingRandom = () => {
   t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 };
-// A live reading formats when it is zero or in [1e-22, 1e15]; NaN and the infinities always write their ICU word.
 const readingAdmitted = (x) =>
   !Number.isFinite(x) || x === 0 || (Math.abs(x) >= 1e-22 && Math.abs(x) <= 1e15);
 const readings = [];
@@ -348,7 +313,6 @@ const addReading = (x) => {
 };
 const between = (lo, hi) => lo + readingRandom() * (hi - lo);
 const fraction = (lo, hi, places) => Number(between(lo, hi).toFixed(places));
-// The production evidence's classes (FIN-aac-hotfix-views.md).
 for (let i = 0; i < 400; i++) addReading(Math.round(between(1.6e12, 4.8e12)));
 for (let i = 0; i < 200; i++) addReading(fraction(1.6e12, 4.8e12, 1 + (i % 8)));
 for (let i = 0; i < 300; i++) addReading(Math.round(between(2.9e12, 4.8e12)));
@@ -363,10 +327,8 @@ for (let i = 0; i < 400; i++) {
     i % 4 === 0 ? x / 3 : i % 4 === 1 ? x / 7 : i % 4 === 2 ? x / 10 : Math.round(x * 100) / 100
   );
 }
-// Whole counts across every magnitude the domain admits.
 for (let e = 0; e < 16; e++)
   for (let i = 0; i < 10; i++) addReading(Math.round(between(1, 10) * 10 ** e));
-// Float noise the reference writes as a rounded word.
 for (const x of [
   58.333333333333336,
   100 / 3,
@@ -392,7 +354,6 @@ for (const x of [
   4623.123456789,
 ])
   addReading(x);
-// The domain's edges and the values beyond it (declined: the view keeps an honest unavailable).
 for (const x of [
   0,
   1e15,

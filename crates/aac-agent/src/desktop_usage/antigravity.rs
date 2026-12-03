@@ -159,10 +159,8 @@ fn antigravity_gemini_groups(buckets: Option<&Value>) -> Vec<GeminiGroup> {
             Some(f) => f,
             None => {
                 if obj.get("remainingAmount").is_some_and(|v| !v.is_null()) {
-                    // An amount without a fraction has no denominator; stay unknown.
                     continue;
                 }
-                // proto3 JSON omits zero-valued floats: no fraction and no amount is exhausted.
                 0.0
             }
         };

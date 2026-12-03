@@ -54,8 +54,6 @@ fn account_view(
     for key in ["id", "provider", "label", "email", "platform"] {
         view.set(key, row.get(key).cloned());
     }
-    // The email the owner typed for an account whose provider reports none (`rows::owner_email`):
-    // display only, so it never stands in for `email`, and a provider email always wins.
     if row
         .get("email")
         .and_then(Value::as_str)
@@ -121,7 +119,6 @@ fn entry_view(fact: &Object, row: &Object, providers: &[Value]) -> Admit<Spread>
     let mut source = Spread::default();
     source.set("id", entry.get("id").cloned());
     source.set("provider", provider.cloned());
-    // `entry.label ?? row.label ?? entry.provider`
     source.set(
         "label",
         present(Some(entry), "label")
@@ -136,9 +133,6 @@ fn entry_view(fact: &Object, row: &Object, providers: &[Value]) -> Admit<Spread>
             Some(email) => email.clone(),
         }),
     );
-    // The email the owner saved on the entry rides with the row (`rows::owner_email`), and the
-    // entry's own saved one stands in when the generation in hand has not been relabelled yet;
-    // `account_view` writes it only where the provider reports none.
     source.set(
         "ownerEmail",
         present(Some(row), "ownerEmail")
@@ -160,7 +154,6 @@ fn entry_view(fact: &Object, row: &Object, providers: &[Value]) -> Admit<Spread>
         credential.set("kind", Some(json!("aac-key")));
         credential.set("last4", Some(or_null("last4")));
         credential.set("fingerprint", Some(or_null("fingerprint")));
-        // `key?.storedOn ?? entry.platform`; an absent platform stays absent.
         credential.set(
             "storedOn",
             present(key, "storedOn").or(entry.get("platform")).cloned(),
@@ -214,7 +207,6 @@ fn row_view(fact: &Value, providers: &[Value]) -> Admit<Value> {
     let none = || json!([]);
     let view = match req(fact.get("kind").and_then(Value::as_str))? {
         "codex" => {
-            // The live login signs in again in place; account_active is Remove's refusal only.
             let available = boolean(fact, "available")?;
             let unavailable = equals(fact, "refusal", "unavailable");
             account_view(
@@ -259,7 +251,6 @@ fn row_view(fact: &Value, providers: &[Value]) -> Admit<Value> {
         "antigravity" => {
             let reason_blocks =
                 equals(fact, "reason", "tool_missing") || equals(fact, "reason", "not_implemented");
-            // The live login signs in again in place; account_active is Remove's refusal only.
             let signin_refusal =
                 !is_null(fact, "refusal") && !equals(fact, "refusal", "account_active");
             account_view(
@@ -277,10 +268,6 @@ fn row_view(fact: &Value, providers: &[Value]) -> Admit<Value> {
         }
         "entry" => entry_view(fact, row_object, providers)?,
         "stored-key" => {
-            // A key discovered in another app's store is still a key row: AAC may re-check it,
-            // hide that synthetic row, or adopt the key slot through Replace key. It never gets
-            // Sign in again because AAC did not create the credential. Keep `remove: true` with
-            // `removeRefusal: "signin_running"` when running, matching `entry_view`.
             let running = boolean(fact, "running")?;
             account_view(
                 row,
@@ -402,10 +389,8 @@ mod tests {
         let typed = compose(&key(Value::Null, json!("key@example.test"))).expect("compose");
         assert_eq!(typed["accounts"][0]["email"], Value::Null);
         assert_eq!(typed["accounts"][0]["ownerEmail"], "key@example.test");
-        // cleared: the row carries no display email at all
         let cleared = compose(&key(Value::Null, Value::Null)).expect("compose");
         assert!(cleared["accounts"][0].get("ownerEmail").is_none());
-        // the provider's own email wins, and the typed one is not shown beside it
         let reported = compose(&key(
             json!("provider@example.test"),
             json!("key@example.test"),
@@ -413,7 +398,6 @@ mod tests {
         .expect("compose");
         assert_eq!(reported["accounts"][0]["email"], "provider@example.test");
         assert!(reported["accounts"][0].get("ownerEmail").is_none());
-        // an entry row (a registry account) carries it from the row it was composed with
         let entry = |row_owner: Value, entry_email: Value| {
             json!({
                 "providers": [{"id": "zai", "capabilities": {"replaceKey": false}}],
@@ -432,7 +416,6 @@ mod tests {
         let view = compose(&entry(json!("me@example.test"), Value::Null)).expect("compose entry");
         assert_eq!(view["accounts"][0]["email"], Value::Null);
         assert_eq!(view["accounts"][0]["ownerEmail"], "me@example.test");
-        // an entry the generation in hand has not relabelled yet still names the saved email
         let saved = compose(&entry(Value::Null, json!("me@example.test"))).expect("compose entry");
         assert_eq!(saved["accounts"][0]["ownerEmail"], "me@example.test");
     }

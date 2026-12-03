@@ -1,17 +1,11 @@
-// A new build's service worker replaces the installed app only with a whole one (review M1, Sol): it downloads every
-// address of its precache list while installing, fails the install if any part fails, and drops the older build's
-// cache at activation only once its own copy is complete. The real sw.js and the built worker (crates/aac-sw) run
-// against fake fetch/caches (the browser kit blocks service workers); the stamp is aac-xtask's (build ui).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import { runtimeSource, workerGlobals } from './fixtures/sw-runtime.mjs';
 
-/** The frame page's own addresses, first in every precache list (aac-xtask ui.rs `precache_list`). */
 const PAGE_ADDRESSES = ['/', '/app/home', '/app/analytics', '/app/accounts', '/app/status', '/app/scoreboard'];
 
-/** sw.js stamped as `build ui` stamps it (ui.rs `stamped_sw`): each placeholder exactly once, replaced whole. */
 function stampedSwSource(source, buildId, precache) {
 	const token = '[/*__AAC_PRECACHE__*/]';
 	assert.equal(source.split('__AAC_BUILD_ID__').length, 2, 'sw.js names the build id placeholder exactly once');
@@ -57,7 +51,6 @@ class FakeCache {
 	}
 }
 
-/** Cache storage with named caches; match reads every cache, as the browser's does. */
 function fakeCaches() {
 	const named = new Map();
 	return {
@@ -88,7 +81,6 @@ function response(status, contentType, { redirected = false, body = '' } = {}) {
 	return { status, type: 'basic', redirected, headers, text: async () => body, clone() { return this; } };
 }
 
-/** What the server answers: the frame page at its addresses, each asset as itself. */
 const served = (address) =>
 	PAGE_ADDRESSES.includes(address.split('?')[0])
 		? response(200, 'text/html; charset=utf-8', { body: '<link rel="stylesheet" href="/app/app.css?v=0123456789ab"><script src="/pkg/0123456789ab/aac_web.js"></script>' })
@@ -103,7 +95,6 @@ class FakeRequest {
 	}
 }
 
-/** The packaged worker (stamped with `precache`) in a fake worker scope over `storage`. */
 function loadWorker(fetchImpl, storage, precache = PRECACHE, buildId = NEW_ID) {
 	const handlers = {};
 	const claimed = { count: 0 };
@@ -130,7 +121,6 @@ function loadWorker(fetchImpl, storage, precache = PRECACHE, buildId = NEW_ID) {
 	return { handlers, claimed, skipped };
 }
 
-/** Runs a lifecycle event the way the browser does: it settles with everything passed to waitUntil. */
 async function lifecycle(handlers, type) {
 	const waits = [];
 	handlers[type]({ waitUntil: (p) => waits.push(p) });
@@ -143,7 +133,6 @@ async function navigate(handlers, path) {
 	return event.promise;
 }
 
-/** An installed copy of the previous build: the start page and a tab, as its worker stored them. */
 async function oldCopy(storage) {
 	const old = await storage.open(OLD);
 	await old.put('/', response(200, 'text/html', { body: '<script src="/pkg/000000000001/aac_web.js"></script>' }));
@@ -154,8 +143,6 @@ async function oldCopy(storage) {
 }
 
 test('installing downloads the whole app into the new cache, each address fresh from the server', async () => {
-	// The expected list is the test's own constant: an empty page list would make the equality below
-	// `deepEqual([], [])` and the loops run zero times, so both halves are pinned here first.
 	assert.ok(PAGE_ADDRESSES.length >= 5, `${PAGE_ADDRESSES.length} page addresses`);
 	const storage = fakeCaches();
 	const asked = [];
@@ -169,7 +156,6 @@ test('installing downloads the whole app into the new cache, each address fresh 
 	for (const [address, mode] of asked) {
 		assert.equal(mode, scripts.has(address) ? 'reload' : 'no-cache', address);
 	}
-	// The worker asked for the pages themselves, not only the assets beside them.
 	for (const page of PAGE_ADDRESSES) assert.ok(asked.some(([address]) => address === page), `${page} is precached`);
 	const mine = storage.named.get(NEW);
 	for (const address of PRECACHE) assert.ok(await mine.match(address), `${address} is in the new copy`);
@@ -242,14 +228,11 @@ test('a page address answered with something other than the page fails the insta
 test('update, close the last client, then an offline launch: the new copy answers (review M1, Sol)', async () => {
 	const storage = fakeCaches();
 	await oldCopy(storage);
-	// online: the new build's worker installs (the old one still serves this launch)
 	const { handlers, claimed } = loadWorker(async (address) => served(address), storage);
 	await lifecycle(handlers, 'install');
-	// the last client closes; the next launch activates the new worker
 	await lifecycle(handlers, 'activate');
 	assert.deepEqual([...storage.named.keys()], [NEW], 'the older copy goes once the new one is whole');
 	assert.equal(claimed.count, 1);
-	// ... and that launch is offline
 	const offline = loadWorker(async () => {
 		throw new Error('offline');
 	}, storage).handlers;
@@ -265,7 +248,6 @@ test('activation keeps the older copy while its own copy is incomplete', async (
 	await oldCopy(storage);
 	const { handlers, claimed } = loadWorker(async (address) => served(address), storage);
 	await lifecycle(handlers, 'install');
-	// the browser dropped part of the new copy between install and activation
 	storage.named.get(NEW).store.delete(`${ORIGIN}/pkg/0123456789ab/aac_web_bg.wasm`);
 	await lifecycle(handlers, 'activate');
 	assert.ok(storage.named.has(OLD), 'the last usable copy stays');
@@ -277,8 +259,6 @@ test('activation keeps the older copy while its own copy is incomplete', async (
 });
 
 test('a page cached where a module belongs is dropped at activation, even while the older copy stays', async () => {
-	// leptos-recheck1-L1: a classic-choice device that cached a page at /bridge.js sticks on Loading, because importing an
-	// HTML document never resolves. One online launch drops those entries; the rest of the older copy stays usable.
 	const storage = fakeCaches();
 	const old = await oldCopy(storage);
 	await old.put('/bridge.js', response(200, 'text/html; charset=utf-8', { body: '<!doctype html>' }));
@@ -286,7 +266,6 @@ test('a page cached where a module belongs is dropped at activation, even while 
 	await old.put('/pkg/000000000001/aac_web.js', response(200, 'text/javascript'));
 	const { handlers } = loadWorker(async (address) => served(address), storage);
 	await lifecycle(handlers, 'install');
-	// the browser dropped part of the new copy, so the older one stays and is the one a launch reads
 	storage.named.get(NEW).store.delete(`${ORIGIN}/pkg/0123456789ab/aac_web_bg.wasm`);
 	await lifecycle(handlers, 'activate');
 	assert.ok(storage.named.has(OLD), 'the older copy stays while the new one is incomplete');
@@ -296,8 +275,6 @@ test('a page cached where a module belongs is dropped at activation, even while 
 });
 
 test('the module sweep reads the HTML kind in any letter case and stays inside the shell caches', async () => {
-	// Round 2: a case-sensitive `text/html` check kept a poisoned entry alive under `Text/HTML`, and the
-	// sweep opened and edited caches this worker never wrote.
 	const storage = fakeCaches();
 	const old = await oldCopy(storage);
 	await old.put('/bridge.js', response(200, 'Text/HTML; charset=utf-8', { body: '<!doctype html>' }));
@@ -306,7 +283,6 @@ test('the module sweep reads the HTML kind in any letter case and stays inside t
 	await foreign.put('/bridge.js', response(200, 'text/html', { body: '<!doctype html>' }));
 	const { handlers } = loadWorker(async (address) => served(address), storage);
 	await lifecycle(handlers, 'install');
-	// the browser dropped part of the new copy, so the older one stays and is the one a launch reads
 	storage.named.get(NEW).store.delete(`${ORIGIN}/pkg/0123456789ab/aac_web_bg.wasm`);
 	await lifecycle(handlers, 'activate');
 	assert.ok(storage.named.has(OLD), 'the older copy stays while the new one is incomplete');
@@ -341,7 +317,6 @@ test('a different build cannot overwrite a complete installed generation during 
  upgrading = true;
  for (const path of ['/', '/analytics', '/transport.mjs']) await navigate(old.handlers, path);
  assert.match(await (await navigate(old.handlers, '/')).text(), /0123456789ab/, 'the installed entry keeps serving until activation');
- // Fetch waitUntil writes would have completed by here.
  await new Promise(resolve => setTimeout(resolve, 0));
  assert.deepEqual(storage.named.get(NEW).store, before, 'the entry page, frame and mutable dependencies stay together');
  const offline = loadWorker(async () => { throw new Error('offline'); }, storage);
@@ -393,11 +368,7 @@ test('an install refuses another stylesheet fingerprint even when the wasm runti
 });
 
 
-// The frame's Reload (frame.rs hand_over, 2026-11-19): the old worker stays in charge while a page is open and answers
-// a plain reload with the old build, so the "New version" notice came back after every Reload. The page asks the
-// waiting worker to take over; nothing else may.
 
-/** Posts a message to the worker the way the browser does: it settles with everything passed to waitUntil. */
 async function message(handlers, data) {
 	const waits = [];
 	handlers.message({ data, waitUntil: (p) => waits.push(p) });
@@ -413,7 +384,6 @@ test('Reload: a waiting worker with its whole copy takes over when the page asks
 	assert.ok(storage.named.has(OLD), 'the installed copy stays while the new one waits');
 	await message(handlers, { type: 'activate-now' });
 	assert.equal(skipped.count, 1, 'the page asked: the waiting worker activates now');
-	// the browser then activates it: the old copy goes once the new one is whole, and the open pages are claimed
 	await lifecycle(handlers, 'activate');
 	assert.deepEqual([...storage.named.keys()], [NEW]);
 	assert.equal(claimed.count, 1, 'the open page gets its controllerchange and reloads onto the new build');
@@ -445,7 +415,6 @@ test('a plain fetch or reload never activates a waiting worker', async () => {
 	await oldCopy(storage);
 	const { handlers, skipped } = loadWorker(async (address) => served(address), storage);
 	await lifecycle(handlers, 'install');
-	// navigations (a reload is one), the frame's no-store build check, and cache-first runtime reads
 	for (const path of ['/', '/app/home', '/app/accounts', '/analytics']) await navigate(handlers, path);
 	for (const [path, cache] of [['/app/home', 'no-store'], ['/pkg/0123456789ab/aac_web.js', undefined], ['/transport.mjs', undefined]]) {
 		const event = { request: new FakeRequest(path, { cache }), waitUntil() {}, respondWith(p) { this.promise = p; } };
@@ -458,7 +427,6 @@ test('a plain fetch or reload never activates a waiting worker', async () => {
 });
 
 test('the worker calls skipWaiting in one place: the activate-now message', () => {
-	// The worker is Rust now (crates/aac-sw/src/worker.rs); sw.js only loads it and never calls skipWaiting itself.
 	const strip = (text) => text.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
 	const entry = strip(fs.readFileSync(new URL('sw.js', publicDir), 'utf8'));
 	assert.equal((entry.match(/skipWaiting/g) ?? []).length, 0);

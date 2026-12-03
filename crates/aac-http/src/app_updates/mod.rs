@@ -447,8 +447,6 @@ impl HostCall {
 
     fn setup_message(&self) -> Option<&'static str> {
         if self.scoped && self.refused("invalid app update request") {
-            // The deployed agent accepted admission and then rejected the scope:
-            // it predates Retry failed and needs the rebuilt agent.
             Some("agent_update_required")
         } else if self.admitted {
             None
@@ -795,8 +793,6 @@ impl AppUpdates {
         })
         .await;
         if follow_up {
-            // The saved host boundary releases the restart. The overall job
-            // stays active for cancellation and the one final ACP replacement.
             let call = self
                 .call_host(host, &id, &cancel, true, Instant::now(), None)
                 .await;
@@ -851,8 +847,6 @@ impl AppUpdates {
                 }
                 Some(Event::Progress { data, .. }) = events.recv() => {
                     if data["event"] == APP_UPDATE_ADMISSION {
-                        // Serialize granting the connected host permission with the HTTP cancel
-                        // acknowledgement. Only a granted host needs job-bound cancellation.
                         let _active = self.active.lock().await;
                         if !admitted && !cancel.is_cancelled() {
                             admitted = admission.try_send(format!("{APP_UPDATE_ADMIT}\n").into_bytes()).is_ok();
@@ -900,8 +894,6 @@ impl AppUpdates {
             }) {
                 break;
             }
-            // An admitted update may still be creating its journal. A false
-            // acknowledgement leaves the real job running.
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
         std::future::pending::<()>().await;

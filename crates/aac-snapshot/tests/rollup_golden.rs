@@ -15,7 +15,7 @@ use std::path::PathBuf;
 
 const HOUR_MS: i64 = 3_600_000;
 const DAY_MS: i64 = 86_400_000;
-const NOW: i64 = 1_792_065_600_000; // 2026-10-15T12:00:00Z, an exact hour.
+const NOW: i64 = 1_792_065_600_000;
 
 /// A committed golden, verbatim: the export must write these bytes.
 fn golden(file: &str) -> String {
@@ -207,8 +207,6 @@ fn the_streamed_rollup_export_is_byte_identical_to_the_base_file() {
     let engine = aac_store::ops::open_engine(dir.path().to_str().expect("path"), None, None)
         .expect("open store");
 
-    // Two identified accounts (one with an email, one without) plus a stored series whose
-    // identity matches no live row: its label/email/profile must be null and hidden false.
     let id_a = "a".repeat(64);
     let id_b = "b".repeat(64);
     let id_orphan = "c".repeat(64);
@@ -221,8 +219,6 @@ fn the_streamed_rollup_export_is_byte_identical_to_the_base_file() {
         ),
         row("claude:beta", "claude", None, "Beta"),
     ];
-    // Hourly points across several hours and days, with resets and rising usage so the
-    // rollups carry consumed/lastUsed/maxUsed/coveredMinutes/readings/resets.
     let points_a: Vec<(i64, f64)> = (0..60)
         .map(|i| (NOW - 50 * HOUR_MS + i * HOUR_MS, (i % 90) as f64))
         .collect();
@@ -250,14 +246,11 @@ fn the_streamed_rollup_export_is_byte_identical_to_the_base_file() {
             .find(|(res, _)| res == resolution)
             .map(|(_, body)| body.clone())
             .expect("resolution written");
-        // The committed fixture is the authority: it cannot move with the writer.
         assert_eq!(
             got,
             golden(&format!("rollup-{resolution}.json")),
             "{resolution} rollup bytes differ from the committed fixture"
         );
-        // Debugging aid: the same bytes against the independent reconstruction, which the fixture
-        // assertion above is deliberately not.
         let reference = format!(
             "{}\n",
             stringify(&reference_file(

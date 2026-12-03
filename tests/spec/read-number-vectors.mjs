@@ -1,4 +1,3 @@
-/** Exact JS numeric reference forms shared with the Rust read composer. */
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 const values = [
@@ -20,10 +19,6 @@ for (let i = 0; i < 160; i++) {
   seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
   values.push((seed / 2 ** 32) * 10 ** ((i % 35) - 22));
 }
-// Keep the original forms, then add both adjacent IEEE doubles around every
-// terminal x5 digit in each decimal magnitude and across integer-size transitions.
-// Parse exact decimal centers once in Node; computing the center with floating
-// multiplication/addition could move it one ULP and miss one requested neighbor.
 const seen = new Set(values.map(bitsOf));
 function bitsOf(value) {
   view.setFloat64(0, value);
@@ -128,7 +123,6 @@ for (const [op, expression] of Object.entries(operations)) {
         add(point);
         add(-point);
       }
-  // Signed zero, subnormals, overflow in scaled operands, and exponent endpoints.
   for (const value of [
     0,
     -0,
@@ -142,9 +136,6 @@ for (const [op, expression] of Object.entries(operations)) {
   ])
     add(value);
 }
-// Precision-specific half points: every terminal digit and leading digit at each
-// decimal magnitude, plus the carry into the next power. Add only the method's
-// own form, so this checks ten-digit halves without a redundant cross-product.
 const formatted = new Set(
   rows
     .filter((row) => row.kind !== 'math-round')

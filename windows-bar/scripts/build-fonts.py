@@ -1,5 +1,3 @@
-# Builds the static, tabular Instrument Sans faces embedded in the Windows tray (see CCSBar/Resources/Fonts/README.md).
-# Run from a folder holding InstrumentSans-VF.ttf, with fonttools and opentype-feature-freezer installed.
 import subprocess, sys
 from fontTools.ttLib import TTFont
 from fontTools.varLib import instancer
@@ -17,7 +15,6 @@ for out, family, style, wght, wdth, width_class in faces:
     f = instancer.instantiateVariableFont(vf, {'wght': wght, 'wdth': wdth}, updateFontNames=False)
     tmp = out + '.tmp.ttf'
     f.save(tmp)
-    # Freeze the tnum feature so every digit is tabular without relying on renderer feature support.
     subprocess.run([sys.prefix + '/bin/pyftfeatfreeze', '-f', 'tnum', tmp, out], check=True, capture_output=True)
     f = TTFont(out)
     name = f['name']
@@ -35,7 +32,7 @@ for out, family, style, wght, wdth, width_class in faces:
     os2 = f['OS/2']
     os2.usWeightClass = wght
     os2.usWidthClass = width_class
-    sel = os2.fsSelection & ~0b1100001  # clear italic, bold, regular
+    sel = os2.fsSelection & ~0b1100001
     if style == 'Bold': sel |= 0b100000
     elif style == 'Regular': sel |= 0b1000000
     os2.fsSelection = sel
@@ -44,7 +41,6 @@ for out, family, style, wght, wdth, width_class in faces:
         if t in f: del f[t]
     f.save(out)
     import os; os.remove(tmp)
-    # verify digits share one advance
     g = TTFont(out); cmap = g.getBestCmap(); hm = g['hmtx']
     adv = {hm[cmap[ord(c)]][0] for c in '0123456789'}
     print(out, wght, wdth, 'digit advances', adv)

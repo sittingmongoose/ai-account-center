@@ -2,9 +2,6 @@ import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-// Release 57's docker smoke test ran `scripts/stage-dashboard-package.js`, which required
-// `./build-cursor-account` - a script deleted with the Cursor reader's port - so the check threw
-// MODULE_NOT_FOUND on any host. Every relative require the build tooling makes must resolve here.
 const root = path.resolve(import.meta.dir, '../../..');
 const roots = ['scripts', 'docker', '.github'];
 const extensions = new Set(['.js', '.mjs', '.cjs', '.ts', '.mts', '.sh', '.yml', '.yaml']);
@@ -36,8 +33,6 @@ describe('build tooling requires', () => {
       const source = fs.readFileSync(path.join(root, rel), 'utf8');
       for (const match of source.matchAll(pattern)) {
         const spec = match[1] ?? match[2];
-        // A shell script's embedded `node -e` snippet runs from the repository root, so a spec
-        // counts when it resolves next to the file or from the root.
         const beside = path.resolve(root, path.dirname(rel), spec);
         if (!resolves(beside) && !resolves(path.resolve(root, spec))) {
           missing.push(`${rel} -> ${spec}`);

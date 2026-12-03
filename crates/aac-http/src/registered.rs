@@ -34,8 +34,6 @@ mod tests {
 
     #[test]
     fn the_service_rows_keep_their_caps() {
-        // The caps the TS readers apply (account-visibility.ts, dashboard-preferences.ts,
-        // claude-account-stores.ts, account-refresh-settings.ts).
         for (id, name, cap) in [
             ("account-visibility", "account-visibility.json", 32 * 1024),
             (

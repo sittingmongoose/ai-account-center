@@ -82,10 +82,8 @@ fn the_stamp_is_taken_from_the_real_packaged_shell_and_frame_page_and_is_determi
         .count()
         + staged.len();
     assert_eq!(a["files"], expected, "the shell hashes every packaged file");
-    // The release has 17 public files, four staged app files and the packaged worker runtime.
     assert!(expected >= 22, "{expected} shell files");
     assert_ne!(&a["sha256"].as_str().expect("hash")[..12], WASM_ID);
-    // The staged page starts that build's runtime and its stylesheet by content.
     let page = std::str::from_utf8(&staged["app/index.html"]).expect("page");
     assert!(page.contains(&format!("/pkg/{WASM_ID}/aac_web.js")));
     let css = page.find("/app/app.css?v=").expect("stylesheet");
@@ -142,8 +140,6 @@ fn a_wasm_only_change_keeps_pkg_content_addressed_but_still_rolls_the_worker_via
     let dir = shell_dir(&[]);
     let before = stamp(dir.path(), "aaaaaaaaaaaa", "body{}");
     let after = stamp(dir.path(), "bbbbbbbbbbbb", "body{}");
-    // The staged frame page embeds the new pkg/ path, so the shell stamp rolls; the pkg/ folder name itself stays
-    // the wasm hash, stamped elsewhere in the build.
     assert_ne!(after.0, before.0);
     let page = &app_files("bbbbbbbbbbbb", "body{}")["app/index.html"];
     assert!(String::from_utf8_lossy(page).contains("pkg/bbbbbbbbbbbb/"));
@@ -158,8 +154,6 @@ fn the_new_sw_js_differs_from_the_wasm_stamped_bytes_installed_clients_already_r
     let source = fs::read_to_string(dir.path().join("sw.js")).expect("sw.js");
     let old = ui::stamped_sw(&source, WASM_ID, None).expect("stamp");
     assert_ne!(sw, old, "old worker clients must see a different sw.js");
-    // The worker names its cache after the shell id (aac-sw `cache_name` takes 12 lowercase hex digits), so the
-    // cache rolls with it.
     assert!(
         shell_id.len() == 12
             && shell_id
@@ -167,7 +161,6 @@ fn the_new_sw_js_differs_from_the_wasm_stamped_bytes_installed_clients_already_r
                 .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)),
         "{shell_id}"
     );
-    // The worker carries exactly the shell id, no placeholder left.
     assert_eq!(sw.matches(&format!("'{shell_id}'")).count(), 1);
     assert!(!sw.contains("__AAC_BUILD_ID__"));
 }

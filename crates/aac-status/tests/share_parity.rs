@@ -1,9 +1,3 @@
-//! R4 share-reader parity: replays `tests/spec/share/cases.json` — the real TypeScript
-//! readers' answers over a scripted virtual share — against the Rust readers, byte for byte
-//! (`js_text` writes numbers and key order as JavaScript does). The corpus is a recorded
-//! fixture (`tests/spec/share/cases.json`); the status-documents expectations were filled
-//! when the TypeScript wrapper that wrote them still existed.
-
 use aac_files::read::Stat;
 use aac_status::share::catalog::{self, CatalogReader};
 use aac_status::share::quota::{self, QuotaReportReader};
@@ -82,7 +76,6 @@ struct Corpus {
     steps: Vec<Step>,
 }
 
-/// The scripted share: one image per step, listing in the corpus's own order, errors by path.
 struct MemFs {
     tree: indexmap::IndexMap<String, Node>,
     errors: Json,
@@ -173,7 +166,6 @@ impl ShareFs for MemFs {
                 let bytes = node.content.as_deref().unwrap_or_default().as_bytes();
                 Ok(bytes[..bytes.len().min(cap + 1)].to_vec())
             }
-            // The hardened open refuses a link; a FIFO or folder is not a regular file.
             "link" => Err(ReadError::Io(io::Error::other("ELOOP"))),
             _ => Err(ReadError::Io(io::Error::other("ENOTREG"))),
         }
@@ -216,8 +208,6 @@ fn the_owned_readers_match_the_typescript_readers_step_for_step() {
             tree: step.tree.iter().cloned().collect(),
             errors: step.errors.clone(),
         };
-        // The generator keeps one reader across steps, and builds a fresh one for a step
-        // that narrows the limits; the replay mirrors that exactly.
         let mut limited_reports;
         let reports_reader = if let Some(limits) = &step.limits {
             let base = Limits::default();
@@ -308,8 +298,6 @@ fn the_owned_readers_match_the_typescript_readers_step_for_step() {
     }
 }
 
-/// 2026-11-23 B: a continuing catalog listing failure keeps the time it was first observed and a
-/// successful listing clears it, so a verdict's age does not restart at each failed scan.
 #[test]
 fn a_continuing_catalog_listing_failure_keeps_its_first_time() {
     let tree = || -> indexmap::IndexMap<String, Node> {

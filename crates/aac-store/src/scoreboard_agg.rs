@@ -1,29 +1,3 @@
-//! Scoreboard aggregate tables kept up to date in the same redb write transaction that ingests
-//! a run (and its corrections, revisions, path updates, rekeying, and joined reviews), plus a
-//! verified trust checkpoint and one-time migration from existing `run_head`/`run_payload` rows.
-//!
-//! Design:
-//! - Common event (brand-new run with no `corrects`, no `void`, no `review`, no prior head at its
-//!   path, and no waiting correction/review targeting its id): O(1) append into `run_sb_bucket`
-//!   plus O(1) trust-digest update inside the same write transaction.
-//! - Rare event (any correction, void, review, revision of an existing run, second run at an
-//!   existing path, path update, catalog rekey, or refusal of a known path): marks the commit
-//!   batch dirty and performs a clean full rebuild from `run_head` + `run_payload` inside the
-//!   same write transaction before committing.
-//! - Trust checkpoint: `(sb_agg_version, sb_agg_seq, sb_agg_catalog, sb_agg_head_count,
-//!   sb_agg_head_digest)` verified on open (`finish_replay`) and before serving; any mismatch
-//!   triggers a full rebuild. Replay never incrementally updates or stamps aggregates.
-//!
-//! Tables:
-//! - `run_sb_fact`: `r u32 -> StoredRunFact` (typed per-run scoring + summary facts; ~250 B/run).
-//! - `run_sb_bucket`: `BucketKey -> BucketAgg` (per-task-type, per-model, per-source, per-benchmark
-//!   counters, exact median samples, time-ordered cost samples, flags/metrics/reviews, top-20 newest).
-//! - `run_sb_reviews_by_target`: `(target_r u32, review_r u32) -> ()` (joined reviews).
-//! - `run_sb_corrections`: `(target_r u32, corrector_r u32) -> ()` (correction targets).
-//! - `run_sb_correction_refused`: `r u32 -> String` (refused correction reasons).
-//! - `run_sb_path_runs`: `(path_hash [u8; 16], r u32) -> ()` (multi-run retained-path index).
-//! - `run_sb_by_writer_day`: `(writer_id u32, day [u8; 10], r u32) -> ()` (scoped folder-problem trace).
-
 use crate::db::{Key, be_u32, be_u64, prefix_end};
 use crate::engine::Engine;
 use crate::error::Result;
@@ -51,12 +25,9 @@ struct BatchAggState {
 }
 
 thread_local! {
-    /// Per-thread aggregate commit state active during an `Engine::commit` write transaction.
     static BATCH_STATE: RefCell<Option<BatchAggState>> = const { RefCell::new(None) };
 }
 
-/// Scoped guard tracking O(1) appends vs full-rebuild triggers across one `Engine::commit` batch.
-/// Always clears thread-local state on drop (even on error or panic).
 pub(crate) struct DirtyBatchGuard {
     active: bool,
 }
@@ -98,7 +69,6 @@ impl Drop for DirtyBatchGuard {
     }
 }
 
-/// Mark the active `Engine::commit` batch as needing a clean full aggregate rebuild from `RUN_HEAD`.
 pub(crate) fn mark_full_rebuild() {
     BATCH_STATE.with(|cell| {
         if let Some(st) = cell.borrow_mut().as_mut() {
@@ -111,7 +81,6 @@ fn batch_needs_full_rebuild() -> bool {
     BATCH_STATE.with(|cell| cell.borrow().as_ref().is_none_or(|st| st.needs_full_rebuild))
 }
 
-/// Note that `run.catalog` updated `RUN_META["catalog"]` in the current commit batch.
 pub(crate) fn on_catalog_changed() {
     BATCH_STATE.with(|cell| {
         if let Some(st) = cell.borrow_mut().as_mut() {
@@ -120,8 +89,6 @@ pub(crate) fn on_catalog_changed() {
     });
 }
 
-/// Record a refusal event: if the refused path hash matches any known effective run, schedule a
-/// clean full rebuild so path/refusal invariants stay exact.
 pub(crate) fn on_refused_recorded(txn: &WriteTransaction, path_hash: &[u8; 16]) -> Result<()> {
     if !batch_needs_full_rebuild() && has_any_path_hash_tx(txn, path_hash)? {
         mark_full_rebuild();
@@ -129,8 +96,6 @@ pub(crate) fn on_refused_recorded(txn: &WriteTransaction, path_hash: &[u8; 16]) 
     Ok(())
 }
 
-/// Finalize Scoreboard aggregates inside the same `Engine::commit` write transaction before the
-/// ledger write and transaction commit.
 pub(crate) fn finish_commit(txn: &WriteTransaction, new_runs_seq: Option<u64>) -> Result<()> {
     let state = BATCH_STATE.with(|cell| cell.borrow_mut().take()).unwrap_or_default();
     let Some(seq) = new_runs_seq else {
@@ -172,13 +137,9 @@ pub const RUN_SB_SKIPPED: Bytes = TableDefinition::new("run_sb_skipped");
 pub const RUN_SB_PATH_RUNS: Index = TableDefinition::new("run_sb_path_runs");
 pub const RUN_SB_BY_WRITER_DAY: Index = TableDefinition::new("run_sb_by_writer_day");
 
-/// Legacy v1 tables cleaned up on upgrade/rebuild (v1 stored single-run `run_sb_path_hash` with
-/// `&[u8]` values and `run_sb_bucket_members`).
 const LEGACY_RUN_SB_PATH_HASH: Bytes = TableDefinition::new("run_sb_path_hash");
 const LEGACY_RUN_SB_BUCKET_MEMBERS: Index = TableDefinition::new("run_sb_bucket_members");
 
-/// Bump when the binary format or derivation rules of `run_sb_*` change: `ensure_migrated`
-/// rebuilds the aggregate tables once from existing `run_head` + `run_payload` rows.
 pub const SB_AGG_VERSION: u32 = 4;
 const BIN_VERSION: u8 = 4;
 const META_VERSION: &str = "sb_agg_version";
@@ -187,11 +148,8 @@ const META_CATALOG: &str = "sb_agg_catalog";
 const META_HEAD_COUNT: &str = "sb_agg_head_count";
 const META_HEAD_DIGEST: &str = "sb_agg_head_digest";
 const META_EFFECTIVE_COUNT: &str = "sb_agg_effective_count";
-/// Maximum newest summaries retained per bucket (Scoreboard shows at most 20 per column,
-/// 20 globally in `recent`, and 10 globally in `unscored.examples`).
 pub const BUCKET_RECENT_CAP: usize = 20;
 
-/// Exact `Object.prototype` member names (matches `aac_status::read_context::PROTO_NAMES`).
 const PROTO_NAMES: [&str; 12] = [
     "constructor",
     "__defineGetter__",
@@ -217,7 +175,6 @@ fn proto_named(value: &Json) -> bool {
     }
 }
 
-/// ECMAScript WhiteSpace and LineTerminator (matches `aac_status::read_context::js_whitespace`).
 pub fn js_whitespace(c: char) -> bool {
     matches!(
         c,
@@ -235,7 +192,6 @@ pub fn js_whitespace(c: char) -> bool {
     )
 }
 
-/// Outcome classification matching `aac_status::read_measures::outcome`.
 pub fn outcome_code(raw: &str) -> u8 {
     let word = raw.trim_matches(js_whitespace).to_lowercase().replace('_', "-");
     if word == "done" {
@@ -264,7 +220,6 @@ pub fn outcome_code(raw: &str) -> u8 {
     }
 }
 
-/// Normalized unknown-outcome label matching `aac_status::read_scoreboard::runs_source_of`.
 pub fn normalized_unknown_outcome(raw: &str) -> String {
     raw.split(js_whitespace)
         .filter(|part| !part.is_empty())
@@ -306,11 +261,6 @@ pub fn delete_tables(txn: &WriteTransaction) -> Result<()> {
     Ok(())
 }
 
-// ---------------------------------------------------------------------------------------------
-// Verified trust checkpoint: (version, runs/ledger seq, catalog, head count, head digest)
-
-/// Deterministic 256-bit hash of one `RUN_HEAD` row's aggregate-relevant fields (every field in
-/// `runs::head_affects_agg`, excluding `revisions` which changes on losing revisions).
 fn head_entry_hash(r: u32, head: &Head) -> [u64; 4] {
     let mut h = Sha256::new();
     h.update(r.to_be_bytes());
@@ -383,8 +333,6 @@ fn compute_heads_stamp_from_table<T: ReadableTable<&'static [u8], &'static [u8]>
     Ok((count, digest))
 }
 
-/// Fast O(1) header check at the start of an `Engine::commit` batch: verifies that the stored
-/// aggregate metadata matches `SB_AGG_VERSION`, `prev_runs_seq`, and `RUN_META["catalog"]`.
 fn is_stamp_header_consistent_tx(txn: &WriteTransaction, prev_runs_seq: u64) -> Result<bool> {
     let ver = meta_get(txn, META_VERSION)?.and_then(|v| v.parse::<u32>().ok());
     if ver != Some(SB_AGG_VERSION) {
@@ -409,9 +357,6 @@ fn is_stamp_header_consistent_tx(txn: &WriteTransaction, prev_runs_seq: u64) -> 
     Ok(has_count && has_digest)
 }
 
-/// Full trust verification on open (`finish_replay`) and before serving: checks schema version,
-/// `runs/ledger` checkpoint sequence, catalog hash, `RUN_HEAD` count, and the 256-bit digest of
-/// all `RUN_HEAD` rows. Any mismatch triggers a full rebuild.
 pub(crate) fn verify_trust_stamp_rd(read: &ReadTransaction) -> Result<bool> {
     let cp_table = read.open_table(crate::db::CHECKPOINT)?;
     let cp_seq = crate::db::read_checkpoint(&cp_table, "runs/ledger")?
@@ -447,8 +392,6 @@ pub(crate) fn verify_trust_stamp_rd(read: &ReadTransaction) -> Result<bool> {
     Ok(actual_count == want_count && actual_digest == want_digest)
 }
 
-/// Effective (post-correction) run count directly from aggregate metadata when the trust stamp
-/// verifies against the live store.
 pub(crate) fn effective_run_count_in_read(read: &ReadTransaction) -> Result<Option<u64>> {
     if !verify_trust_stamp_rd(read)? {
         return Ok(None);
@@ -460,17 +403,12 @@ pub(crate) fn effective_run_count_in_read(read: &ReadTransaction) -> Result<Opti
     Ok(count)
 }
 
-// ---------------------------------------------------------------------------------------------
-// Data model
-
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BucketKey {
     pub task_type: String,
     pub source_benchmark: bool,
     pub model_id: String,
     pub harness: String,
-    /// The surface that recorded the run (`acp` is one harness id for several of them), so two surfaces stay two
-    /// buckets and two rows with their own words.
     pub provider: String,
     pub effort: String,
     pub proc_id: String,
@@ -576,7 +514,6 @@ pub struct StoredFlag {
     pub reported_by: Option<String>,
 }
 
-/// Compact typed facts for one run (one row in `run_sb_fact`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct StoredRunFact {
     pub r: u32,
@@ -597,12 +534,10 @@ pub struct StoredRunFact {
     pub task_id: String,
     pub task_type: Option<String>,
     pub task_title: String,
-    /// `[records, files, items, words, tasks]`
     pub task_size: [Option<u64>; 5],
     pub model_id: Option<String>,
     pub effort: Option<String>,
     pub harness: Option<String>,
-    /// The surface that recorded the run (`at::PROVIDER`): `acp` names several surfaces through one harness id.
     pub provider: Option<String>,
     pub process: Option<(String, Option<String>)>,
     pub outcome_raw: String,
@@ -687,8 +622,6 @@ impl StoredRunFact {
     }
 }
 
-/// Compact per-run cost sample stored inside a bucket so cost rates are summed in exact
-/// file-derived `(cursor_ms, run_id)` order regardless of arrival order, rebuilds, or bucket merges.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BucketCostSample {
     pub cursor_ms: u64,
@@ -699,8 +632,6 @@ pub struct BucketCostSample {
     pub cost: StoredCost,
 }
 
-/// Compact per-run custom catalog metric row keyed by `(cursor_ms, run_id)` so summed catalog
-/// measures (e.g. `facts-kept`) are order-independent across arrival order, merges, and rebuilds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BucketMetricRow {
     pub cursor_ms: u64,
@@ -726,7 +657,6 @@ pub struct BucketFlag {
     pub reported_by: Option<String>,
 }
 
-/// One review targeting a run in this bucket.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BucketJoinedReview {
     pub target_r: u32,
@@ -753,8 +683,6 @@ pub struct BucketJoinedReview {
     pub evidence0_path: Option<String>,
 }
 
-/// For a run inside THIS bucket that itself carries a `review` block: metadata needed to count
-/// `index.ignored` accurately under any `(source, taskType, from, to)` filter.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OwnReviewRef {
     pub self_r: u32,
@@ -777,7 +705,6 @@ pub struct SummaryReview {
     pub by: Option<String>,
 }
 
-/// Compact run summary for bounded recent windows (`column.runs`, `recent`, `unscored.examples`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct BucketRunSummary {
     pub r: u32,
@@ -805,14 +732,11 @@ pub struct BucketRunSummary {
     pub evidence: Vec<(String, String)>,
 }
 
-/// Pre-aggregated totals for one `(task_type, source, model, harness, effort, process, benchmark)`
-/// bucket, stored in `run_sb_bucket` and updated atomically at ingest time.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BucketAgg {
     pub n: u64,
     pub imported: u64,
     pub proto_count: u64,
-    /// Earliest contributing run by file-derived `(cursor_ms, run_id)` for deterministic group metadata.
     pub min_cursor: (u64, String),
     pub max_cursor: (u64, u32),
     pub outcome_done: u64,
@@ -831,9 +755,7 @@ pub struct BucketAgg {
     pub flags: Vec<BucketFlag>,
     pub joined_reviews: Vec<BucketJoinedReview>,
     pub own_review_refs: Vec<OwnReviewRef>,
-    /// Bounded top-20 newest runs in this bucket, ordered by `(ended_epoch desc, collate(id) asc)`.
     pub recent_runs: Vec<BucketRunSummary>,
-    /// Distinct `kind::WRITER` dictionary ids of runs in this bucket.
     pub writers: BTreeSet<u32>,
 }
 
@@ -842,8 +764,6 @@ pub fn newest_cmp(a_epoch: i64, a_id: &str, b_epoch: i64, b_id: &str) -> std::cm
 }
 
 impl BucketAgg {
-    /// Fold one effective run (and its effective joined reviews) into this bucket.
-    /// When folding in ascending `(cursor_ms, r)` order, float sums match `main` bit-for-bit.
     pub fn fold_run(&mut self, fact: &StoredRunFact, joined: &[BucketJoinedReview], own_ref: Option<OwnReviewRef>) {
         if self.n == 0 || (fact.cursor_ms, fact.id.as_str()) < (self.min_cursor.0, self.min_cursor.1.as_str()) {
             self.min_cursor = (fact.cursor_ms, fact.id.clone());
@@ -923,8 +843,6 @@ impl BucketAgg {
                 reported_by: flag.reported_by.clone(),
             });
         }
-        // Store per-run cost samples keyed by `(cursor_ms, run_id)` so the composer always sums
-        // cost rates in file-derived order across arrival orders, rebuilds, and bucket merges.
         if let Some(cost) = &fact.cost {
             self.cost_samples.push(BucketCostSample {
                 cursor_ms: fact.cursor_ms,
@@ -941,7 +859,6 @@ impl BucketAgg {
         if let Some(own) = own_ref {
             self.own_review_refs.push(own);
         }
-        // Keep top BUCKET_RECENT_CAP newest summaries.
         let summary = fact.to_summary();
         let pos = self
             .recent_runs
@@ -957,9 +874,6 @@ impl BucketAgg {
         }
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Compact binary serialization (exact IEEE-754 f64 bits, no JSON overhead)
 
 struct BinWriter(Vec<u8>);
 
@@ -990,7 +904,6 @@ impl BinWriter {
         self.0.extend_from_slice(s.as_bytes());
     }
     fn str_nul(&mut self, s: &str) {
-        // Bucket key parts come from validated run fields (no NUL bytes allowed by run_schema).
         self.0.extend_from_slice(s.as_bytes());
         self.0.push(0);
     }
@@ -1905,9 +1818,6 @@ impl BucketAgg {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Fact extraction from Head + raw doc bytes
-
 fn extract_fact<T: ReadableTable<&'static [u8], &'static [u8]>>(
     dict: &mut Dict<'_, T>,
     r: u32,
@@ -1923,14 +1833,12 @@ fn extract_fact<T: ReadableTable<&'static [u8], &'static [u8]>>(
     let shown = dict.field(head, at::MODEL)?.or(dict.field(head, at::MODEL_RAW)?);
     let effort = dict.field(head, at::EFFORT)?;
     let harness = dict.field(head, at::HARNESS)?;
-    // Which surface recorded the run: `acp` is one harness id that Devin, zcode, OMP and Mistral Vibe all write.
     let provider = dict.field(head, at::PROVIDER)?;
     let file = dict.field(head, at::PATH)?.unwrap_or_default();
     doc["model"]["id"] = shown.as_deref().map(Json::from).unwrap_or(Json::Null);
     doc["model"]["effort"] = effort.as_deref().map(Json::from).unwrap_or(Json::Null);
     doc["model"]["harness"] = harness.as_deref().map(Json::from).unwrap_or(Json::Null);
     doc["model"]["provider"] = Json::Null;
-    // Exact parity with `scoreboard_owned::held_docs` checking `proto_named(&state)`.
     let has_proto = PROTO_NAMES.contains(&file.as_str()) || proto_named(&doc);
     let ended_at = doc["endedAt"].as_str().unwrap_or_default().to_string();
     let ended_epoch = aac_num::ecma::parse_instant(&ended_at)
@@ -2089,7 +1997,6 @@ fn extract_fact<T: ReadableTable<&'static [u8], &'static [u8]>>(
 }
 
 fn day_key_from_file(file: &str) -> [u8; 10] {
-    // Expected layout: writers/<writer>/runs/YYYY-MM-DD/<name>.json
     let mut parts = file.split('/');
     let day = parts.nth(3).unwrap_or("");
     let mut out = [0u8; 10];
@@ -2187,8 +2094,6 @@ fn runs_at_path_hash_rd<T: ReadableTable<&'static [u8], ()>>(table: &T, path_has
     Ok(out)
 }
 
-/// Key for `RUN_SB_CORRECTIONS` and `RUN_SB_REVIEWS_BY_TARGET`: `target_id || 0x00 || source_r`.
-/// Keying by `target_id` string avoids interning unseen targets into `kind::RUN_ID` in `RUN_DICT`.
 fn target_ref_key(target_id: &str, source_r: u32) -> Vec<u8> {
     let mut out = Vec::with_capacity(target_id.len() + 5);
     out.extend_from_slice(target_id.as_bytes());
@@ -2262,12 +2167,6 @@ fn write_effective_count_tx(txn: &WriteTransaction, count: u64) -> Result<()> {
     meta_set(txn, META_EFFECTIVE_COUNT, &count.to_string())
 }
 
-/// Update `run_sb_*` tables in the SAME write transaction that recorded `run_head[r]`.
-///
-/// Common case (O(1) append): brand-new `run_id` (`!had_prior_head`), no `corrects`, no `void`,
-/// no `review`, no existing effective head at its path, and no waiting correction or review
-/// targeting `r`. Every other case marks the commit batch dirty for a clean full rebuild from
-/// `RUN_HEAD` + `RUN_PAYLOAD` inside `finish_commit` before committing.
 pub(crate) fn on_head_recorded(
     txn: &WriteTransaction,
     r: u32,
@@ -2313,7 +2212,6 @@ pub(crate) fn on_head_recorded(
         return Ok(());
     }
 
-    // Fast O(1) append for a brand-new plain run at a fresh path.
     new_fact.effective = true;
     put_fact_tx(txn, &new_fact)?;
     txn.open_table(RUN_SB_BY_WRITER_DAY)?
@@ -2344,12 +2242,6 @@ pub(crate) fn on_head_recorded(
     Ok(())
 }
 
-// ---------------------------------------------------------------------------------------------
-// Verified migration & canonical full rebuild from RUN_HEAD + RUN_PAYLOAD
-
-/// Verify the aggregate trust stamp against post-replay `RUN_HEAD` + `CHECKPOINT["runs/ledger"]`
-/// and rebuild once from scratch on any mismatch (absent, version bump, rollback/upgrade, or
-/// crash-recovery tail).
 pub(crate) fn ensure_migrated(db: &Database) -> Result<()> {
     let up_to_date = {
         let read = db.begin_read()?;
@@ -2362,8 +2254,6 @@ pub(crate) fn ensure_migrated(db: &Database) -> Result<()> {
     Ok(())
 }
 
-/// Full atomic rebuild of all `run_sb_*` tables in a standalone write transaction, stamping the
-/// verified trust checkpoint and advancing persisted `file_rev` from inside that transaction.
 pub(crate) fn rebuild_all_aggregates(db: &Database) -> Result<u64> {
     let txn = crate::engine::begin(db)?;
     let cp_seq = {
@@ -2378,12 +2268,7 @@ pub(crate) fn rebuild_all_aggregates(db: &Database) -> Result<u64> {
     Ok(next_file_rev)
 }
 
-/// Canonical full rebuild of all `run_sb_*` tables inside an existing `WriteTransaction`, streaming
-/// payload blocks with a bounded 16-block cache so RSS stays small.
 pub(crate) fn rebuild_all_aggregates_in_write(txn: &WriteTransaction, checkpoint_seq: u64) -> Result<()> {
-    // Pass 1: stream RUN_BY_TIME -> RUN_HEAD -> RUN_PAYLOAD into compact `StoredRunFact`s,
-    // recording any unprojected heads in `skipped_heads` so none are silently dropped or acked,
-    // and compute the canonical `(head_count, head_digest)` directly from `RUN_HEAD`.
     let mut facts: Vec<StoredRunFact> = Vec::new();
     let mut skipped_heads: Vec<(u32, u64, u64, String, String)> = Vec::new();
     let (head_count, head_digest) = {
@@ -2439,10 +2324,8 @@ pub(crate) fn rebuild_all_aggregates_in_write(txn: &WriteTransaction, checkpoint
         }
         compute_heads_stamp_from_table(&heads)?
     };
-    // Canonical file-derived `(cursor_ms, run_id)` order so Pass 2/3 never depend on numeric `r`.
     facts.sort_by(|a, b| a.cursor_ms.cmp(&b.cursor_ms).then_with(|| a.id.cmp(&b.id)));
 
-    // Pass 2: resolve corrections over the correction-chain closure only (if any `corrects` exist).
     let mut refused_reasons: Vec<(u32, String)> = Vec::new();
     let has_any_corrects = facts.iter().any(|f| f.corrects.is_some() || f.has_void);
     if has_any_corrects {
@@ -2524,8 +2407,6 @@ pub(crate) fn rebuild_all_aggregates_in_write(txn: &WriteTransaction, checkpoint
         }
     }
 
-    // Pass 3: index effective runs, join reviews, and fold into `BucketAgg`s in exact
-    // `RUN_BY_TIME` `(cursor_ms, r)` ascending order.
     let id_to_idx: HashMap<String, usize> = facts.iter().enumerate().map(|(i, f)| (f.id.clone(), i)).collect();
     let mut reviews_by_target_idx: HashMap<usize, Vec<usize>> = HashMap::new();
     for (i, f) in facts.iter().enumerate() {
@@ -2560,9 +2441,6 @@ pub(crate) fn rebuild_all_aggregates_in_write(txn: &WriteTransaction, checkpoint
         buckets.entry(key).or_default().fold_run(fact, &joined, own_ref);
     }
 
-    // Pass 4: replace all `run_sb_*` tables + trust stamp atomically inside `txn`.
-    // Waiting correction/review targets are keyed by `target_id` string directly so `kind::RUN_ID`
-    // in `RUN_DICT` is NEVER mutated by aggregate builds.
     delete_tables(txn)?;
     create_tables(txn)?;
     {
@@ -2617,14 +2495,10 @@ pub(crate) fn rebuild_all_aggregates_in_write(txn: &WriteTransaction, checkpoint
     Ok(())
 }
 
-// ---------------------------------------------------------------------------------------------
-// Fast read API for ScoreboardOwned (zero ResolvedHistory, zero payload reads)
-
 #[derive(Clone, Debug, Default)]
 pub struct ScoreboardFilter {
     pub from_ms: Option<u64>,
     pub to_ms: Option<u64>,
-    /// `None` = all, `Some(false)` = observed, `Some(true)` = benchmark.
     pub source_benchmark: Option<bool>,
     pub task_type: Option<String>,
 }
@@ -2650,8 +2524,6 @@ impl ScoreboardFilter {
     }
 }
 
-/// Refused file row from `run_file` plus its resolved retained path (if a retained effective run
-/// shares the path hash).
 #[derive(Clone, Debug)]
 pub struct StoreRefusedFile {
     pub path_hash: String,
@@ -2660,7 +2532,6 @@ pub struct StoreRefusedFile {
     pub at_ms: u64,
 }
 
-/// Correction refusal problem from `run_sb_correction_refused`.
 #[derive(Clone, Debug)]
 pub struct CorrectionProblem {
     pub file: String,
@@ -2668,24 +2539,15 @@ pub struct CorrectionProblem {
     pub since: u64,
 }
 
-/// Matched problem provenance computed in the same read transaction from `run_sb_path_hash` and
-/// `run_sb_by_writer_day`.
 #[derive(Clone, Debug, Default)]
 pub struct ProblemTrace {
-    /// Files among `problem_paths` that are also retained scored/joined run files (not counted as
-    /// `unscored.unreadable`).
     pub retained_run_files: HashSet<String>,
-    /// Earliest problem `since` epoch ms hitting each affected `BucketKey` (for `traced_run_problem`).
     pub bucket_earliest_since: HashMap<BucketKey, Option<i64>>,
-    /// Buckets that hit at least one problem (even when `since` could not parse).
     pub bucket_matched: HashSet<BucketKey>,
-    /// Whether any review file (in-view or joined) hit a problem, and its earliest `since`.
     pub review_source_matched: bool,
     pub review_source_earliest: Option<i64>,
 }
 
-/// Complete typed store snapshot for composing one `/api/scoreboard` view — read in one MVCC
-/// redb transaction without touching `run_payload` or `ResolvedHistory`.
 #[derive(Clone, Debug)]
 pub struct ScoreboardRead {
     pub generation: u64,
@@ -2697,14 +2559,9 @@ pub struct ScoreboardRead {
     pub correction_problems: Vec<CorrectionProblem>,
     pub buckets: Vec<(BucketKey, BucketAgg)>,
     pub problem_trace: ProblemTrace,
-    /// True when the result came directly from `run_sb_bucket` (unbounded or covering whole range).
     pub used_precomputed_buckets: bool,
 }
 
-/// Read the Scoreboard aggregates + metadata in one redb read transaction.
-/// Verifies the trust stamp before serving (rebuilding from `RUN_HEAD` on any mismatch).
-/// `extra_problems` are the pass problems (`(file, since)` pairs) so problem tracing completes in
-/// the exact same snapshot.
 pub fn read_for_scoreboard(
     engine: &Engine,
     filter: &ScoreboardFilter,
@@ -2720,8 +2577,6 @@ pub fn read_for_scoreboard(
             engine.note_runs_file_rev(rev);
             read = db.begin_read()?;
         }
-        // Read persisted `file_rev` from the SAME MVCC `ReadTransaction` as `RUN_FILE`, never from
-        // an atomic counter that a concurrent repair could advance after `begin_read()`.
         let write_seq = runs::read_file_rev_rd(&read)?;
         let identity = runs::identity_table_in_read(&read)?;
         let cp_table = read.open_table(crate::db::CHECKPOINT)?;
@@ -2742,7 +2597,6 @@ pub fn read_for_scoreboard(
         let fact_table = read.open_table(RUN_SB_FACT)?;
         let path_runs_table = read.open_table(RUN_SB_PATH_RUNS)?;
 
-        // 1. Read refused files and resolve any retained-run path via multi-run RUN_SB_PATH_RUNS.
         let mut refused = Vec::new();
         {
             let files_tbl = read.open_table(RUN_FILE)?;
@@ -2775,7 +2629,6 @@ pub fn read_for_scoreboard(
             refused.sort_by(|a, b| a.path_hash.cmp(&b.path_hash));
         }
 
-        // 2. Read persisted correction refusal + unprojected-head problems in deterministic order.
         let mut correction_problems_ordered: Vec<(u64, String, u32, CorrectionProblem)> = Vec::new();
         {
             let ref_tbl = read.open_table(RUN_SB_CORRECTION_REFUSED)?;
@@ -2820,7 +2673,6 @@ pub fn read_for_scoreboard(
         let correction_problems: Vec<CorrectionProblem> =
             correction_problems_ordered.into_iter().map(|(_, _, _, p)| p).collect();
 
-        // 3. Decide fast path (direct `run_sb_bucket`) vs date-range scan (`run_by_time` -> `run_sb_fact`).
         let by_time = read.open_table(RUN_BY_TIME)?;
         let covers_all_dates = if !filter.has_date_bounds() {
             true
@@ -2854,7 +2706,6 @@ pub fn read_for_scoreboard(
             }
             out
         } else {
-            // Bounded date-range scan over `run_by_time` -> `run_sb_fact` + `run_sb_reviews_by_target`.
             let rev_by_target = read.open_table(RUN_SB_REVIEWS_BY_TARGET)?;
             let rev_dict = read.open_table(RUN_DICT_REV)?;
             let lo = Key::new().u64(filter.from_ms.unwrap_or(0)).u32(0);
@@ -2901,7 +2752,6 @@ pub fn read_for_scoreboard(
             map.into_iter().collect()
         };
 
-        // 4. Trace any `writers/...` problems against ALL matching effective runs and joined reviews.
         let mut all_writer_problems: Vec<(String, Option<i64>)> = Vec::new();
         for rf in &refused {
             let file = safe_paths
@@ -2940,8 +2790,6 @@ pub fn read_for_scoreboard(
                 let in_view = filter.matches_fact(fact);
                 let joins_view = !in_view
                     && fact.review.as_ref().is_some_and(|rev| {
-                        // A review outside the filter joins iff `from_ms` passes and its target
-                        // is in the filter (matches `scoreboard_owned.rs:1994-2021`).
                         filter.from_ms.is_none_or(|f| fact.cursor_ms >= f)
                             && lookup_id(&rev_dict, kind::RUN_ID, &rev.effective_of)
                                 .ok()
@@ -2992,9 +2840,8 @@ pub fn read_for_scoreboard(
                         }
                     }
                 } else {
-                    // Folder prefix: writers/<writer>[/runs[/YYYY-MM-DD]]
                     let mut parts = p_file.split('/');
-                    let _ = parts.next(); // "writers"
+                    let _ = parts.next();
                     if let Some(writer) = parts.next()
                         && let Some(wid) = lookup_id(&rev_dict, kind::WRITER, writer)?
                     {
@@ -3041,13 +2888,6 @@ pub fn read_for_scoreboard(
     })
 }
 
-/// Read accepted readers-check receipts resolved by path from current `RUN_FILE` state,
-/// considering only projected (`RUN_SB_FACT`) and non-refused (`!RUN_SB_CORRECTION_REFUSED`)
-/// runs, without touching `run_payload` or building `ResolvedHistory`.
-///
-/// Explicit refusal rule: if `RUN_FILE[path_key(path)]` currently has `state == 2` (refused),
-/// or points at a correction-refused / unprojected run, NO accepted receipt is emitted for that
-/// path so `ReadersCheckWriter::record_runs` publishes the active refusal instead.
 pub fn accepted_receipts_with_rev(engine: &Engine) -> Result<(u64, u64, Vec<AcceptedReceipt>)> {
     engine.with_db(|db| {
         let mut read = db.begin_read()?;
@@ -3070,7 +2910,6 @@ pub fn accepted_receipts_with_rev(engine: &Engine) -> Result<(u64, u64, Vec<Acce
         let dict_table = read.open_table(RUN_DICT)?;
         let mut dict = Dict::new(&dict_table);
 
-        // Collect every projected, non-refused head grouped by its path.
         let mut by_path: BTreeMap<String, Vec<(u32, Head, String)>> = BTreeMap::new();
         for item in heads.iter()? {
             let (k, v) = item?;
@@ -3105,14 +2944,10 @@ pub fn accepted_receipts_with_rev(engine: &Engine) -> Result<(u64, u64, Vec<Acce
             if let Some(fv) = files_tbl.get(ph.as_slice())? {
                 let frow = runs::decode_file_row(fv.value())?;
                 if frow.state != 1 {
-                    // Explicit refusal rule: current file at this path is refused (state == 2),
-                    // so do not emit an accepted receipt that would hide the active refusal.
                     continue;
                 }
                 if frow.run != 0 {
                     let r_key = Key::new().u32(frow.run);
-                    // Only emit if the currently-accepted run at this path is projected and not
-                    // correction-refused; otherwise leave room for its refusal problem.
                     if fact_tbl.get(r_key.as_slice())?.is_none() || refused_tbl.get(r_key.as_slice())?.is_some() {
                         continue;
                     }
@@ -3135,7 +2970,6 @@ pub fn accepted_receipts_with_rev(engine: &Engine) -> Result<(u64, u64, Vec<Acce
                     });
                     continue;
                 }
-                // Legacy `touch` row with `run == 0`: match current file sha among eligible candidates.
                 let mut matched: Option<(String, Head)> = None;
                 for (r, head, id) in &candidates {
                     if head.sha == frow.sha {
@@ -3158,7 +2992,6 @@ pub fn accepted_receipts_with_rev(engine: &Engine) -> Result<(u64, u64, Vec<Acce
                 }
                 continue;
             }
-            // No `RUN_FILE` row (synthetic/legacy): pick deterministically by max `(ended_ms, id)`.
             if let Some((_, head, id)) = candidates
                 .into_iter()
                 .max_by(|a, b| a.1.ended_ms.cmp(&b.1.ended_ms).then_with(|| a.2.cmp(&b.2)))
@@ -3176,7 +3009,6 @@ pub fn accepted_receipts_with_rev(engine: &Engine) -> Result<(u64, u64, Vec<Acce
     })
 }
 
-/// Read accepted readers-check receipts resolved by path from current `RUN_FILE` state.
 pub fn accepted_receipts(engine: &Engine) -> Result<(u64, Vec<AcceptedReceipt>)> {
     let (generation, _, receipts) = accepted_receipts_with_rev(engine)?;
     Ok((generation, receipts))

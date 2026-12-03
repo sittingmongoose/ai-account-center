@@ -279,7 +279,6 @@ pub fn project(
     if reset_at <= now {
         return plain("due", 1, "Reset due; awaiting a current reading");
     }
-    // only readings taken under this same reset period say anything about this window's pace
     let same: Vec<&Sample> = history
         .iter()
         .filter(|sample| {
@@ -416,13 +415,11 @@ mod tests {
             main_window("claude", &windows).map(|w| w.key.clone()),
             Some("seven_day".into())
         );
-        // with no canonical window, the first weekly reading beats a tighter five-hour one
         let no_canonical = vec![five.clone(), week.clone()];
         assert_eq!(
             main_window("mistral", &no_canonical).map(|w| w.key.clone()),
             Some("seven_day".into())
         );
-        // antigravity: the CLI weekly only, and nothing when it is absent
         let cli = window("cli-gemini-weekly", "week", None);
         let app = window(ANTIGRAVITY_APP_WEEKLY, "week", Some(10.0));
         assert_eq!(
@@ -430,9 +427,7 @@ mod tests {
             Some("cli-gemini-weekly".into())
         );
         assert_eq!(main_window("antigravity", &[app]), None);
-        // a scoped weekly is never the row's window, even as the only one
         assert_eq!(main_window("claude", std::slice::from_ref(&scoped)), None);
-        // an amount is never a window, even as the only one
         let mut balance = window("balance", "other", Some(5.0));
         balance.kind = "balance".into();
         assert_eq!(main_window("claude", &[balance]), None);
@@ -455,7 +450,6 @@ mod tests {
             Some("seven_day".into())
         );
         assert_eq!(binding_weekly(&[blank]), None);
-        // the first of two equal readings keeps the row's own order
         let tie = window("seven_day", "week", Some(60.0));
         assert_eq!(
             binding_weekly(&[week, tie]).map(|w| w.key.clone()),
@@ -513,7 +507,6 @@ mod tests {
         assert_eq!(merged[0].t, 1_793_577_600_000);
         assert_eq!(merged[0].v, Some(10.0));
         assert_eq!(merged[0].reset, Some(1_793_836_800_000));
-        // the second series' real reading replaced the gap, and its reset came with it
         assert_eq!(merged[1].v, Some(12.0));
         assert_eq!(merged[1].reset, Some(1_793_836_800_000));
         assert_eq!(merged[2].v, Some(14.0));
@@ -534,26 +527,22 @@ mod tests {
             "No current reading"
         );
         assert_eq!(project(&w, now, &[], &zone, style).kind, "na");
-        // at the limit, with a reset the zone can word
         w.used = Some(100.0);
         w.reset_at = Some(1_793_846_400_000);
         let at_limit = project(&w, now, &[], &zone, style);
         assert_eq!(at_limit.kind, "limit");
         assert_eq!(at_limit.text, "At the limit until Nov 4, 9:40 PM");
-        // due: the reset has passed
         w.used = Some(40.0);
         w.reset_at = Some(now - 1);
         assert_eq!(
             project(&w, now, &[], &zone, style).text,
             "Reset due; awaiting a current reading"
         );
-        // no reset at all
         w.reset_at = None;
         assert_eq!(
             project(&w, now, &[], &zone, style).text,
             "No reset reported"
         );
-        // fewer than three readings of this reset period: too thin
         w.reset_at = Some(now + 48 * 3_600_000);
         let thin = vec![
             Sample {
@@ -572,7 +561,6 @@ mod tests {
             "Too little data to project"
         );
         assert_eq!(project(&w, now, &thin, &zone, style).rank, 2);
-        // flat: a pace that does not move (the window reads 60, as the oracle's case does)
         w.used = Some(60.0);
         let flat = vec![
             Sample {
@@ -594,7 +582,6 @@ mod tests {
         let flat_word = project(&w, now, &flat, &zone, style);
         assert_eq!(flat_word.kind, "flat");
         assert_eq!(flat_word.text, "About 40% left at reset");
-        // running out: 2%/h with 60 used leaves 20 h to full and 48 h to the reset
         w.used = Some(60.0);
         let rising = vec![
             Sample {
@@ -617,7 +604,6 @@ mod tests {
         assert_eq!(runout.kind, "runout");
         assert_eq!(runout.text, "Runs out about 1d 4h before reset");
         assert_eq!(runout.before, Some(28 * 3_600_000));
-        // fine: 1.5%/h with 20 used leaves 8% at the 48 h reset
         w.used = Some(20.0);
         let slow = vec![
             Sample {

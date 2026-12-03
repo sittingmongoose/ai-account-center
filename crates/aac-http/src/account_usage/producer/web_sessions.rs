@@ -388,8 +388,6 @@ async fn read_wallet(
         tracing::warn!(account, reason);
         None
     };
-    // A failed read of a pasted session: the last balance, cached, else an
-    // unavailable line inside the card (never a guessed number).
     let failed = |reason: &str| -> Option<Value> {
         cached
             .last_good
@@ -837,7 +835,6 @@ mod tests {
         assert_eq!(ok["windows"][0]["usedPercent"], 42.0);
         assert_eq!(ok["source"], "Pasted Qwen console session");
 
-        // 429 -> cached with previous real windows retained
         mode.store(1, Ordering::SeqCst);
         let limited = collect_qwen(dir.path(), &state, &source, t0 + 10_000, true)
             .await
@@ -845,7 +842,6 @@ mod tests {
         assert_eq!(limited["status"], "cached");
         assert_eq!(limited["windows"][0]["usedPercent"], 42.0);
 
-        // 401 -> honest needs_sign_in WITH cached windows & sampledAt retained
         mode.store(2, Ordering::SeqCst);
         let expired = collect_qwen(dir.path(), &state, &source, t0 + 200_000, true)
             .await
@@ -890,7 +886,6 @@ mod tests {
             discovered_key: None,
         };
 
-        // 0: $12.50. 1: $3.25. 2: $0. 3: another workspace. 4: session expired.
         let mode = Arc::new(AtomicUsize::new(0));
         let mode_clone = mode.clone();
         let (endpoint, server) = spawn_fixture(move |url, _| {
@@ -925,7 +920,6 @@ mod tests {
         state.set_endpoint(Some(endpoint));
         let t0 = 1_795_608_000_000_i64;
 
-        // No session for this account: no line, no invented zero.
         assert!(
             collect_wallet_window(
                 dir.path(),
@@ -947,7 +941,6 @@ mod tests {
         assert_eq!(window["remaining"], 12.5);
         assert_eq!(window["unit"], "USD");
 
-        // A second account's own session reads its own balance, independently.
         let account_b = save_session(
             dir.path(),
             "auth=fixture-auth-b",
@@ -959,8 +952,6 @@ mod tests {
             .unwrap();
         assert_eq!(window_b["remaining"], 3.25);
 
-        // A read zero is a real reading, but the owner's S1 answer hides an empty wallet's line
-        // (row 94): the session capability stays so the page can still remove it.
         mode.store(2, Ordering::SeqCst);
         let zero =
             collect_wallet_window(dir.path(), &state, &source_a(&account_a), t0 + 30_000, true)
@@ -975,21 +966,17 @@ mod tests {
             "an empty wallet draws no line"
         );
         assert_eq!(zero_row["capabilities"]["openCodeWalletSession"], true);
-        // A wallet with credit draws exactly one line.
         let mut paid_row = json!({"windows":[],"capabilities":{}});
         attach_wallet(&mut paid_row, Some(Some(window.clone())));
         assert_eq!(paid_row["windows"].as_array().unwrap().len(), 1);
         assert_eq!(paid_row["windows"][0]["remaining"], 12.5);
 
-        // A session whose workspace the console no longer returns is not matched
-        // to the account, even with a cached balance: no line, no guess.
         mode.store(3, Ordering::SeqCst);
         assert!(
             collect_wallet_window(dir.path(), &state, &source_a(&account_a), t0 + 60_000, true)
                 .await
                 .is_none()
         );
-        // W2: but the row still says a session is stored, so it can be removed.
         let wallet =
             collect_wallet(dir.path(), &state, &source_a(&account_a), t0 + 60_000, true).await;
         assert_eq!(wallet, Some(None));
@@ -997,7 +984,6 @@ mod tests {
         attach_wallet(&mut row, wallet);
         assert_eq!(row["capabilities"]["openCodeWalletSession"], true);
         assert_eq!(row["windows"], json!([]));
-        // No stored session: the row is left exactly as it was.
         let none = collect_wallet(
             dir.path(),
             &state,
@@ -1014,7 +1000,6 @@ mod tests {
             json!({"windows":[],"capabilities":{"codexProfile":null}})
         );
 
-        // Expired session with a cached balance: the stale window, honestly marked.
         mode.store(0, Ordering::SeqCst);
         let fresh = collect_wallet_window(
             dir.path(),
@@ -1075,7 +1060,6 @@ mod tests {
             discovered_key: None,
         };
 
-        // 0: upstream 500. 1: session expired. 2: rate limited. 3: other workspace.
         let mode = Arc::new(AtomicUsize::new(0));
         let mode_clone = mode.clone();
         let (endpoint, server) =
@@ -1111,7 +1095,6 @@ mod tests {
                 crate::account_usage::contract::analytics_window(&window).is_some(),
                 "{label}: the window passes the reading contract"
             );
-            // The row shows the stored session but no balance line.
             let mut row = json!({"windows":[],"capabilities":{}});
             attach_wallet(&mut row, Some(Some(window.clone())));
             assert_eq!(
@@ -1192,14 +1175,12 @@ mod tests {
         assert_eq!(ok["windows"][0]["usedPercent"], 25.0);
         assert_eq!(hits.load(Ordering::SeqCst), 3);
 
-        // Within 300s budget (non-forced): zero network calls
         let budgeted = collect_muse(dir.path(), None, &state, &source, t0 + 120_000, false)
             .await
             .unwrap();
         assert_eq!(budgeted["status"], "ok");
         assert_eq!(hits.load(Ordering::SeqCst), 3);
 
-        // Forced expiry: honest needs_sign_in retaining cached windows
         mode.store(1, Ordering::SeqCst);
         let expired = collect_muse(dir.path(), None, &state, &source, t0 + 130_000, true)
             .await
@@ -1222,8 +1203,6 @@ mod tests {
         assert_eq!(qwen["status"], "needs_sign_in");
         assert_eq!(qwen["windows"], json!([]));
 
-        // Without a pasted console session, an OpenCode Go account carries no
-        // wallet line at all (and never a standalone row).
         assert!(
             collect_wallet_window(dir.path(), &state, &dummy_source("opencode-go"), now, false)
                 .await

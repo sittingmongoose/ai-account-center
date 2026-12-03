@@ -1,13 +1,3 @@
-//! G14: the Analytics writer's observation port — dashboard rows and stored JSON observations
-//! become the store's `usage.sampled` payload, exactly as `src/store/usage-observations.ts` and
-//! the `account-analytics-history.ts` whitelist build them. The store decides which readings
-//! are new; this module only shapes and whitelists. Raw helper bodies never enter the store.
-//!
-//! Domain: the ISO time forms every engine reads alike (`aac-num`'s proved grammar); dashboard
-//! rows always carry `toISOString` spellings. Account identities reuse `aac_core::AccountKey`
-//! (ASCII addresses, as the owned Analytics read admits). Anything outside the proved domain
-//! is dropped here, never guessed — the TS sampler's own answer for such a row is the fallback
-//! the cut keeps until the row's owner moves.
 use crate::usage::{AccountObs, Sampled, WindowObs};
 use aac_core::{AccountKey, ProviderId};
 use regex::Regex;
@@ -20,7 +10,6 @@ const MAX_WINDOWS: usize = 256;
 const VALID_STATUSES: [&str; 5] = ["ok", "cached", "unavailable", "error", "needs_sign_in"];
 const KINDS: [&str; 4] = ["rate_limit", "balance", "spend", "extra_usage"];
 static CREDENTIAL_SHAPE: LazyLock<Regex> = LazyLock::new(|| {
-    // JS `\s` is exactly this class; the workspace regex carries no unicode-perl classes.
     Regex::new(r"(?i)(?:bearer[\t\n\x{000b}\x{000c}\r \x{00a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}\x{feff}]|dca:|sk[-_]|eyJ[A-Za-z0-9_-]{8}|https?://|[{}]|access_token|refresh_token|client_secret)")
         .expect("static credential regex")
 });
@@ -59,8 +48,6 @@ fn has_control(text: &str) -> bool {
     text.chars().any(|c| c <= '\u{1f}' || c == '\u{7f}')
 }
 
-/// `displayText`: bounded plain text, no control characters, nothing credential-shaped; the
-/// trimmed text, or null. JS `trim` also strips the BOM.
 pub fn display_text(value: &Value, maximum: usize) -> Option<String> {
     let text = value.as_str()?;
     if utf16_len(text) > maximum || has_control(text) || CREDENTIAL_SHAPE.is_match(text) {
@@ -74,7 +61,6 @@ pub fn display_text(value: &Value, maximum: usize) -> Option<String> {
     }
 }
 
-/// `safePoolId`.
 fn safe_pool_id(value: &Value) -> Option<&str> {
     let text = value.as_str()?;
     if POOL_ID_SHAPE.is_match(text) && display_text(value, 128).is_some() {
@@ -84,7 +70,6 @@ fn safe_pool_id(value: &Value) -> Option<&str> {
     }
 }
 
-/// `text(value, max)`: a nonempty bounded string without control characters (UTF-16 length).
 fn text(value: Option<&Value>, max: usize) -> Option<String> {
     let text = value?.as_str()?;
     if text.is_empty() || utf16_len(text) > max || has_control(text) {
@@ -93,8 +78,6 @@ fn text(value: Option<&Value>, max: usize) -> Option<String> {
     Some(text.to_owned())
 }
 
-/// `analyticsTimestamp`: an ISO-shaped string the proved grammar reads, normalized to the
-/// `toISOString` spelling. Local-time and other engine-dependent forms are outside the domain.
 pub fn analytics_timestamp(value: &Value) -> Option<String> {
     let text = value.as_str()?;
     if !TIMESTAMP_SHAPE.is_match(text) {
@@ -108,7 +91,6 @@ fn ms(value: Option<&str>) -> Option<i64> {
     value.and_then(aac_num::ecma::parse_instant)
 }
 
-/// `numeric`: a finite number; a negative percentage is not a measurement.
 fn numeric(value: Option<&Value>, percent: bool) -> Option<f64> {
     let number = value?.as_f64()?;
     if !number.is_finite() || (percent && number < 0.0) {
@@ -121,8 +103,6 @@ fn opt_number(value: Option<f64>) -> Value {
     value.map(|n| serde_json::json!(n)).unwrap_or(Value::Null)
 }
 
-/// `analyticsWindow`: the JSON history's whitelist. The returned object keeps the TS field
-/// order; conditional members appear only when the source proves them.
 pub fn analytics_window(value: &Value) -> Option<Map<String, Value>> {
     let window = object(value)?;
     let key = text(window.get("key"), 64)?;
@@ -224,7 +204,6 @@ pub fn analytics_window(value: &Value) -> Option<Map<String, Value>> {
     Some(out)
 }
 
-/// `analyticsWindowIdentity`: `[key, kind ?? null, unit]` plus a truthy pool id, JSON-spelled.
 pub fn window_identity(window: &Map<String, Value>) -> String {
     let mut parts = vec![
         window.get("key").cloned().unwrap_or(Value::Null),
@@ -239,7 +218,6 @@ pub fn window_identity(window: &Map<String, Value>) -> String {
     Value::Array(parts).to_string()
 }
 
-/// `accountAnalyticsIdentity` through the shared key derivation.
 pub fn account_identity(account: &Map<String, Value>) -> Option<String> {
     let provider = ProviderId::new(account.get("provider")?.as_str()?).ok()?;
     let id = account.get("id")?.as_str()?;
@@ -253,7 +231,6 @@ pub fn account_identity(account: &Map<String, Value>) -> Option<String> {
         .map(|key| key.as_str().to_owned())
 }
 
-/// The computer table's OS, as `helperPlatform` maps it (linux hosts answer as ubuntu).
 fn host_platform(host: &str) -> Option<&'static str> {
     let os = COMPUTERS.get(host)?.get("os")?.as_str()?;
     Some(match os {
@@ -264,7 +241,6 @@ fn host_platform(host: &str) -> Option<&'static str> {
     })
 }
 
-/// `sourcePlatform`: the live reading's host wins over the launch selector.
 pub fn source_platform(account: &Map<String, Value>) -> String {
     if let Some(host) = account.get("host").and_then(Value::as_str)
         && let Some(platform) = host_platform(host)
@@ -285,14 +261,11 @@ pub fn source_platform(account: &Map<String, Value>) -> String {
         .to_owned()
 }
 
-/// The first `max` UTF-16 units, as JS slice counts them; a lone surrogate becomes U+FFFD
-/// (the store's text checks refuse such a string anyway).
 fn js_slice(text: &str, max: usize) -> String {
     let units: Vec<u16> = text.encode_utf16().take(max).collect();
     String::from_utf16_lossy(&units)
 }
 
-/// The store shape of one whitelisted window (shared by the live and backfill paths).
 fn stored_window(safe: &Map<String, Value>) -> Option<WindowObs> {
     let cached_sampled_at_ms = if safe.get("status").and_then(Value::as_str) == Some("cached") {
         ms(safe.get("sampledAt").and_then(Value::as_str))
@@ -326,7 +299,6 @@ fn stored_window(safe: &Map<String, Value>) -> Option<WindowObs> {
     })
 }
 
-/// `storeWindow`: one whitelisted window in the store's shape.
 pub fn store_window(value: &Value) -> Option<WindowObs> {
     if value["status"] == "unavailable" {
         return None;
@@ -334,12 +306,8 @@ pub fn store_window(value: &Value) -> Option<WindowObs> {
     stored_window(&analytics_window(value)?)
 }
 
-/// `storeObservationFromAccount`: the live sample of one dashboard row. A failed row records
-/// its status with no windows at the sampling time; a retained (cached) window keeps its own
-/// measured time and only inside the retention; no time in the future.
 pub fn observation_from_account(account: &Value, now: i64, retention_ms: i64) -> Option<Sampled> {
     let row = object(account)?;
-    // Infinity retention (the live sampler) saturates to the earliest time, keeping every reading.
     let cutoff = now.saturating_sub(retention_ms);
     let status = row.get("status")?.as_str()?;
     let healthy = status == "ok" || status == "cached";
@@ -391,7 +359,6 @@ pub fn observation_from_account(account: &Value, now: i64, retention_ms: i64) ->
     })
 }
 
-/// One decoded JSON-history observation (the whitelist already applied to its windows).
 pub struct DecodedObservation {
     pub identity: String,
     pub account_id: String,
@@ -404,7 +371,6 @@ pub struct DecodedObservation {
     pub windows: Vec<Map<String, Value>>,
 }
 
-/// `decodeAccountAnalyticsObservation`: one stored observation, validated field by field.
 pub fn decode_observation(value: &Value) -> Option<DecodedObservation> {
     let record = object(value)?;
     let sampled_at = analytics_timestamp(record.get("sampledAt").unwrap_or(&Value::Null))?;
@@ -448,7 +414,6 @@ pub fn decode_observation(value: &Value) -> Option<DecodedObservation> {
     })
 }
 
-/// `storeObservationFromRecord`: one backfill observation of the JSON history.
 pub fn observation_from_record(record: &DecodedObservation, provider: &str, import_ref: &str) -> Option<Sampled> {
     let sampled = ms(Some(&record.sampled_at))?;
     let observed = ms(Some(&record.observed_at))?;
@@ -471,8 +436,6 @@ pub fn observation_from_record(record: &DecodedObservation, provider: &str, impo
     })
 }
 
-/// `recordsFromText`: a history object, an array, or JSON lines; `parsed` says whether any
-/// shape read at all.
 pub fn records_from_text(text: &str) -> (Vec<Value>, bool) {
     let trimmed = text.trim();
     if trimmed.is_empty() {
@@ -508,8 +471,6 @@ pub fn records_from_text(text: &str) -> (Vec<Value>, bool) {
     (records, any)
 }
 
-/// `providerFor`: the live dashboard's provider for the identity, else the account id's prefix
-/// when the dashboard table names it, else unknown.
 pub fn provider_for(record: &DecodedObservation, known: &HashMap<String, String>) -> String {
     if let Some(live) = known.get(&record.identity) {
         return live.clone();

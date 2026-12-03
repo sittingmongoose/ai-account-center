@@ -15,8 +15,6 @@ using System.Windows.Threading;
 
 namespace CCSBar;
 
-/// <summary>The fifteen states of the trays concept's sign-in screen (TSIGN-C, revision for local HTTP), numbered 1 to
-/// 11 by the brief.</summary>
 public enum SignInState
 {
     FirstRun, Password, SetupCode, Pairing, NotLocal, PairingOff, WrongPassword, RateLimited, Unreachable, WrongAddress,
@@ -25,35 +23,19 @@ public enum SignInState
 
 public enum SignInFlow { Pair, Setup, Secure }
 
-/// <summary>Everything a state's words depend on (the concept's S.si record). Addresses are origins as typed by the
-/// user or saved by the tray; nothing here is a secret.</summary>
 public sealed class SignInModel
 {
     public SignInState State { get; set; } = SignInState.FirstRun;
-    /// <summary>Re-pair or Change from Settings on a paired tray: the current device key keeps working until Pair is
-    /// pressed, and Cancel before then changes nothing.</summary>
     public bool Repair { get; set; }
-    /// <summary>Pair from Settings on a version 1 tray (a saved password, no key): the saved password keeps working
-    /// until pairing finishes, and Cancel changes nothing.</summary>
     public bool Upgrade { get; set; }
-    /// <summary>A working connection is waiting behind the screen (Re-pair or Upgrade), so Cancel can return to it.</summary>
     public bool HasCurrent => Repair || Upgrade;
-    /// <summary>Sign in with the password the old way and keep it with DPAPI (version 1): a dashboard without pairing,
-    /// or the password option while pairing is turned off.</summary>
     public bool Legacy { get; set; }
     public bool SetupCodeRequired { get; set; } = true;
-    /// <summary>Pairing is turned off and this tray holds no device key: the password sign-in is offered instead.</summary>
     public bool PasswordFallback { get; set; }
-    /// <summary>A Re-pair's pair request got no answer and the current key did not answer either, so the dashboard may
-    /// have replaced it.</summary>
     public bool KeyUncertain { get; set; }
-    /// <summary>The dashboard address that answered as a dashboard.</summary>
     public string Verified { get; set; } = "";
-    /// <summary>The address just refused: not local, unreachable or not a dashboard.</summary>
     public string Tried { get; set; } = "";
-    /// <summary>The local address this tray last used (state 4's "Use this"), when it has one.</summary>
     public string? LocalAddress { get; set; }
-    /// <summary>This computer as the dashboard saw it, when the dashboard refused it (state 4, the dashboard's view).</summary>
     public string? Peer { get; set; }
     public int TriesLeft { get; set; } = 5;
     public DateTimeOffset LimitUntil { get; set; }
@@ -61,34 +43,20 @@ public sealed class SignInModel
     public SignInFlow Flow { get; set; } = SignInFlow.Pair;
     public int Step { get; set; }
     public DateTimeOffset? DisconnectedAt { get; set; }
-    /// <summary>Disconnect: whether the dashboard confirmed the revoke. False means the key was forgotten here but the
-    /// dashboard could not be told, so it may still list this computer.</summary>
     public bool DisconnectTold { get; set; } = true;
     public DateTimeOffset? SignedOutAt { get; set; }
     public string? RevokedBy { get; set; }
-    /// <summary>When usage last updated, for the signed-out note.</summary>
     public DateTimeOffset? LastSample { get; set; }
-    /// <summary>Unreachable: no answer within the time limit (true) or refused outright (false).</summary>
     public bool TimedOut { get; set; } = true;
     public string Username { get; set; } = "";
     public string DeviceName { get; set; } = Environment.MachineName;
-    /// <summary>A message under the fields that is not the state's own (a refusal with no screen of its own).</summary>
     public (string Bold, string? Sub, bool Info)? Note { get; set; }
-    /// <summary>The field to mark as wrong for <see cref="Note"/>.</summary>
     public string? NoteField { get; set; }
 }
 
-/// <summary>
-/// The Windows tray's sign-in screen, built as the trays concept draws it at the panel's real size: a 372 px Atlas paper
-/// card on the left over a graticule, the atlas motif behind it on the right, and every state of the brief. One skeleton
-/// serves every state, as the dashboard keeps one form: a state change swaps text, opens and closes regions (animated
-/// height and fade) and moves the primary between its three layers, so nothing re-mounts and an error never moves
-/// anything below it. The flows (what each button does) live in MainWindow.SignIn.cs.
-/// </summary>
 public sealed class SignInView : Grid
 {
     public event Action? Submitted, AltClicked, ChangeClicked, UseLocalClicked, UsePasswordClicked, CountdownFinished;
-    /// <summary>After every state change (the E2E driver records the sequence and renders each state).</summary>
     public event Action<SignInState>? StateApplied;
     public SignInModel Model { get; } = new();
 
@@ -134,7 +102,6 @@ public sealed class SignInView : Grid
         Background = Theme.Brush("Panel");
         ClipToBounds = true;
         Uid = "signin";
-        // The Atlas graticule: 24 px minor and 96 px major lines, tiled from the screen's top left.
         Children.Add(new Rectangle { Fill = Graticule(), IsHitTestVisible = false });
         motif = new AtlasMotif { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
         var motifHost = new Grid { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Width = 420, Height = 470, IsHitTestVisible = false };
@@ -143,7 +110,6 @@ public sealed class SignInView : Grid
         Children.Add(motifHost);
 
         var stack = new StackPanel();
-        // Head: the title (23 px, the SemiCondensed face) and the lede.
         title = new TextBlock { FontFamily = Theme.Numerals, FontSize = 23, FontWeight = FontWeights.SemiBold, Foreground = Theme.Brush("Ink"), TextWrapping = TextWrapping.Wrap, LineHeight = 26.5, LineStackingStrategy = LineStackingStrategy.BlockLineHeight, Uid = "si-title" };
         lede = new ContentControl { Margin = new Thickness(0, 6, 0, 0), Focusable = false, Uid = "si-lede" };
         var headStack = new StackPanel { Margin = new Thickness(0, 0, 0, 16) };
@@ -154,7 +120,6 @@ public sealed class SignInView : Grid
         bannerWrap = new Border { Child = bannerRegion };
         stack.Children.Add(bannerWrap);
 
-        // The form: fields and regions inside the shake, the message slot, the buttons.
         var formStack = new StackPanel();
         var shake = new StackPanel { RenderTransform = shakeShift };
         Addr = new SiField("addr", "Dashboard address", placeholderText: "http://");
@@ -167,7 +132,6 @@ public sealed class SignInView : Grid
         Pass = new SiField("pass", "Password", password: true);
         var creds = new StackPanel(); creds.Children.Add(User); creds.Children.Add(Pass);
         credsRegion = new Collapsible(creds, ContentWidth);
-        // Setup: the strength meter under the password, then confirm and the one-time code.
         var setup = new StackPanel();
         strengthTrack = new Grid { Height = 5, ClipToBounds = true };
         strengthTrack.Children.Add(new Border { Background = Theme.Brush("Track"), CornerRadius = new CornerRadius(3) });
@@ -241,7 +205,6 @@ public sealed class SignInView : Grid
         Panel.SetZIndex(card, 2);
         Children.Add(card);
 
-        // Typing in a field marked wrong clears it and the message; the setup fields repaint the strength meter.
         foreach (var field in Fields())
         {
             var f = field;
@@ -261,7 +224,6 @@ public sealed class SignInView : Grid
 
     private IEnumerable<SiField> Fields() => new[] { Addr, User, Pass, Confirm, Code };
 
-    // ------------------------------------------------------------------ small builders
 
     private static DrawingBrush Graticule()
     {
@@ -272,7 +234,6 @@ public sealed class SignInView : Grid
             (k == 0 ? major : minor).Children.Add(new LineGeometry(new Point(at, 0), new Point(at, 96)));
             (k == 0 ? major : minor).Children.Add(new LineGeometry(new Point(0, at), new Point(96, at)));
         }
-        // The concept draws the minor pattern under the major one, so the major lines also carry a minor line.
         minor.Children.Add(new LineGeometry(new Point(0.5, 0), new Point(0.5, 96)));
         minor.Children.Add(new LineGeometry(new Point(0, 0.5), new Point(96, 0.5)));
         var drawing = new DrawingGroup();
@@ -309,7 +270,6 @@ public sealed class SignInView : Grid
         return local.Date == DateTime.Now.Date ? "today at " + clock : "on " + local.ToString("MMM d", CultureInfo.CurrentCulture) + " at " + clock;
     }
 
-    /// <summary>The verified dashboard on one line with Change at its end (the concept's atLine).</summary>
     private FrameworkElement AtLine(bool sub = false)
     {
         var line = new DockPanel { LastChildFill = true, Margin = new Thickness(0, sub ? 8 : 0, 0, 0) };
@@ -332,7 +292,6 @@ public sealed class SignInView : Grid
         return text;
     }
 
-    // ------------------------------------------------------------------ the states
 
     private sealed record BannerSpec(string Icon, string Tone, string Title, Func<IEnumerable<Inline>> Body, bool Countdown = false);
     private sealed record StepSpec(string Title, Func<IEnumerable<Inline>> Sub);
@@ -379,8 +338,6 @@ public sealed class SignInView : Grid
         };
     }
 
-    /// <summary>Re-pair: the current key works until Pair is pressed (the dashboard replaces it as soon as it answers).
-    /// Upgrade: the saved password works until pairing finishes. Neither shows for the password sign-in.</summary>
     private BannerSpec? RepairBanner()
     {
         if (Model.Legacy) return null;
@@ -472,7 +429,6 @@ public sealed class SignInView : Grid
             case SignInState.Unreachable:
                 sp.Title = "Can't reach that address";
                 sp.Lede = () => Lede(Bold(HostOf(Model.Tried)), new Run(" didn't answer."));
-                // "Unchanged" only while that is known: a pair request that got no answer may have replaced the key.
                 sp.Banner = Model.KeyUncertain
                     ? new BannerSpec("shield", "warn", "The current key may have been replaced", () => new Inline[] { new Run("The dashboard stopped answering after the pair request was sent. Retry to pair again. If the key was replaced, this tray signs out at its next refresh.") })
                     : Model.HasCurrent && Model.LocalAddress is { Length: > 0 } current
@@ -523,9 +479,7 @@ public sealed class SignInView : Grid
 
     private static string Minutes(TimeSpan span) => span.TotalMinutes >= 1.5 ? $"{Math.Round(span.TotalMinutes)} minutes" : "a minute";
 
-    // ------------------------------------------------------------------ applying a state
 
-    /// <summary>The title and the primary's label for the current state (checks and E2E read these).</summary>
     internal string TitleText => title.Text;
     internal string PrimaryLabel => primary.Label;
     internal string PrimaryMode => primary.Mode;
@@ -544,8 +498,6 @@ public sealed class SignInView : Grid
     internal Border Card => card;
     internal int StepsDone => stepRows.Count(row => row.Done);
     internal bool AltVisible => alt.Visibility == Visibility.Visible;
-    /// <summary>From the moment a pair request is sent until its key is saved or refused, Cancel rests: the dashboard
-    /// may already have replaced the current key, so nothing may walk away from its answer.</summary>
     internal bool AltHeld { get => !alt.IsEnabled; set => alt.IsEnabled = !value; }
 
     private static string TextOf(DependencyObject? element)
@@ -561,8 +513,6 @@ public sealed class SignInView : Grid
         return text.ToString().Trim();
     }
 
-    /// <summary>Shows a state. Instant for a mount; otherwise text cross-fades, regions animate, the button moves
-    /// between its layers and, for a repeated refusal or a wrong password, the fields shake.</summary>
     public void Apply(SignInState state, bool instant = false)
     {
         var repeat = state == Model.State && !instant;
@@ -604,7 +554,6 @@ public sealed class SignInView : Grid
         StateApplied?.Invoke(state);
     }
 
-    /// <summary>Busy without a state change: the button shows its progress layer, the fields rest and the bar sweeps.</summary>
     public void SetBusy(bool busy)
     {
         primary.SetMode(busy ? "busy" : "normal", false);
@@ -612,7 +561,6 @@ public sealed class SignInView : Grid
         motif.SetBusy(busy);
     }
 
-    /// <summary>A local refusal (an empty or malformed field): the field turns red, the message says why, it shakes.</summary>
     public void Fail(string field, string text)
     {
         foreach (var each in Fields()) each.Bad = each.Key == field;
@@ -712,7 +660,6 @@ public sealed class SignInView : Grid
 
     internal string CountdownText => countNumber?.Text ?? "";
 
-    /// <summary>One option row of the concept's .si-opt: icon, a bold head with a line under it, and an action.</summary>
     private static FrameworkElement Option(string icon, string head, IEnumerable<Inline> body, Button? action, bool first)
     {
         var grid = new Grid { Margin = new Thickness(0, first ? 0 : 9, 0, 9) };
@@ -731,8 +678,6 @@ public sealed class SignInView : Grid
         return grid;
     }
 
-    /// <summary>Pairing turned off, on a tray without a device key: the password sign-in it always had, verified before
-    /// it is saved, so a changed dashboard password can still be entered while pairing waits for the owner.</summary>
     private FrameworkElement PasswordOption()
     {
         var stack = new StackPanel { Margin = new Thickness(0, 14, 0, 0), Uid = "si-password-option" };
@@ -761,7 +706,6 @@ public sealed class SignInView : Grid
         return stack;
     }
 
-    // ---------------- steps: pending ring, then the progress ring, then a check that scales in
 
     private sealed class StepRow
     {
@@ -809,7 +753,6 @@ public sealed class SignInView : Grid
 
     private void BuildSteps(StepSpec[] steps)
     {
-        // The words under each step name the dashboard, the user and this PC, so they are part of the key.
         var key = string.Join("|", steps.Select(step => step.Title)) + "|" + Model.Verified + "|" + Model.Username + "|" + Model.DeviceName;
         if (key == stepsKey) return;
         stepsKey = key;
@@ -825,7 +768,6 @@ public sealed class SignInView : Grid
         for (int i = 0; i < stepRows.Count; i++) stepRows[i].Paint(i < step, busy && i == step);
     }
 
-    // ---------------- message slot (its height is kept, so nothing below moves)
 
     private void ShowMessage(MsgSpec? spec, bool instant)
     {
@@ -863,7 +805,6 @@ public sealed class SignInView : Grid
 
     internal void HideMessage() { if (msgShown is not null) ShowMessage(null, false); }
 
-    /// <summary>Caps Lock while typing a password: a calm note in the message slot (never over an error).</summary>
     private void PaintCaps()
     {
         var focused = Pass.Input.IsKeyboardFocusWithin || Confirm.Input.IsKeyboardFocusWithin;
@@ -872,7 +813,6 @@ public sealed class SignInView : Grid
         else if (!on && capsShown) { capsShown = false; ShowMessage(null, false); }
     }
 
-    // ---------------- password strength (setup): one meter, severity colours, eases to its width
 
     internal static (int Level, double Share, string Word, string Hint) Strength(string password)
     {
@@ -908,9 +848,7 @@ public sealed class SignInView : Grid
         }
     }
 
-    // ---------------- motion: shake, entrance, hand-off
 
-    /// <summary>The error shake: a decaying 7 px oscillation, x = 7 (1 - p)^2 sin(8 pi p), over 440 ms.</summary>
     public void Shake()
     {
         if (!Motion.Enabled) return;
@@ -925,8 +863,6 @@ public sealed class SignInView : Grid
 
     internal double ShakeOffset => shakeShift.X;
 
-    /// <summary>The dashboard's entrance: the card's parts rise in with a stagger, then the contours grow from the
-    /// summit and the scale bar fills.</summary>
     public void PlayEntrance(bool animate)
     {
         Opacity = 1; cardShift.Y = 0; cardScale.ScaleX = cardScale.ScaleY = 1; motif.ResetLeave();
@@ -942,7 +878,6 @@ public sealed class SignInView : Grid
         motif.Enter(animate);
     }
 
-    /// <summary>The hand-off: the screen fades and lifts away in 340 ms (the panel header never moves).</summary>
     public void Leave(Action done)
     {
         motif.Leave();

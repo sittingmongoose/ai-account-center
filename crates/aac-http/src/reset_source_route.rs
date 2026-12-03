@@ -31,7 +31,6 @@ type Res<T> = Result<T, &'static str>;
 fn read_file(path: &Path, cap: u64) -> Result<Option<Vec<u8>>, ()> {
     use aac_files::read::{Read, ReadPolicy, read};
     let mut outcome = Read::Unproved;
-    // A file replaced between its check and its open is read again (as the auth reader does).
     for _ in 0..3 {
         outcome = read(path, &ReadPolicy::capped(cap));
         if !matches!(outcome, Read::Unproved) {
@@ -108,8 +107,6 @@ impl SourceContext {
         self
     }
 }
-
-// ---- resolution ------------------------------------------------------------------------------
 
 /// Which Claude credential host platform a target routes to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -231,8 +228,6 @@ fn codex_profile_detailed(
     let pins = match aac_files::login_rollback::read_switch(ccs) {
         Ok(Some(switch)) => switch.codex,
         Ok(None) => None,
-        // Absent `logins-step3.json` returns `Ok(None)`; a damaged or non-private switch file is
-        // never switch-off and fails locally before SSH or Codex start.
         Err(_) => return Err(ResolveError::Step3PreSend(unavailable)),
     };
     let lookup_err = |code: &'static str| {
@@ -421,7 +416,6 @@ fn jwt_payload(token: &str) -> Option<Value> {
     if parts.len() != 3 || !parts.iter().all(|p| segment(p)) {
         return None;
     }
-    // Node's Buffer decoder accepts non-canonical trailing bits; so does this one.
     let engine = base64::engine::GeneralPurpose::new(
         &base64::alphabet::URL_SAFE,
         base64::engine::GeneralPurposeConfig::new()
@@ -475,7 +469,6 @@ struct ClaudeHostTarget {
 fn claude_targets(ccs: &Path, account: &str) -> Res<Vec<ClaudeHostTarget>> {
     let invalid = "inventory-invalid";
     let unavailable = "credential-host-unavailable";
-    // Over 4 MiB is over the TS limit of 1 Mi UTF-16 units whatever the characters are.
     let text = match read_file(&ccs.join("claude-desktop-profiles.json"), 4 * 1024 * 1024) {
         Ok(Some(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
         Ok(None) => return Err(unavailable),
@@ -750,8 +743,6 @@ pub(crate) fn local_computer(hostname: &str) -> String {
     }
 }
 
-// ---- SSH policy (shared synchronous probe via aac_status::ssh_policy) --------------------------
-
 fn log_ssh_downgrade(ctx: &SourceContext, option: &str) {
     let word = option.split('=').next();
     let message = "ssh capability unsupported; compatibility downgrade";
@@ -917,7 +908,6 @@ fn connection_options(ctx: &SourceContext, alias: &str) -> Res<Vec<String>> {
         .and_then(|d| d.get("transport"))
         .filter(|t| truthy(t));
     let settings = config.as_ref().and_then(|c| c.get("agentTransportSsh"));
-    // `explicit?.key || env || config.identityFile`: the first truthy one.
     let identity = [
         explicit.and_then(|t| t.get("key")).cloned(),
         ctx.identity_file.clone().map(Value::String),
@@ -926,7 +916,6 @@ fn connection_options(ctx: &SourceContext, alias: &str) -> Res<Vec<String>> {
     .into_iter()
     .flatten()
     .find(truthy);
-    // `env ?? config.knownHostsFile ?? join(home, '.ssh/known_hosts')`: the first non-nullish one.
     let pin = match (
         &ctx.known_hosts_file,
         settings.and_then(|s| s.get("knownHostsFile")),
@@ -1201,8 +1190,6 @@ fn claude_command(
     })
 }
 
-// ---- operations ------------------------------------------------------------------------------
-
 /// `sourceRead` and `sourceSend` on the claims file at `db`.
 #[cfg(any(unix, test))]
 pub(crate) fn call(ctx: &SourceContext, db: &Path, body: &[u8]) -> Res<Value> {
@@ -1473,8 +1460,6 @@ fn send_codex_remote(
             reason: Some("identity-changed"),
         });
     }
-    // H2: the reserved attempt row and its immutable grant list are mandatory BEFORE spawning SSH
-    // so the remote agent can verify `sourceBinding` before touching temp files or launching Codex.
     let (Some(attempt), Some(expected_binding)) = (
         write
             .get("attemptKey")
@@ -1511,7 +1496,6 @@ fn send_codex_remote(
         }
         Err(_) => return Ok(SendOutcome::PreConsumeNotSent { reason: None }),
     };
-    // Everything up to building the SSH command proves nothing was transmitted.
     let Ok(agent) = linux_agent(ctx) else {
         return Ok(SendOutcome::PreConsumeNotSent { reason: None });
     };
@@ -1534,7 +1518,6 @@ fn send_codex_remote(
         Duration::from_secs(22),
     ) {
         Ok(reply) => reply,
-        // Remote shell hash check exited 87 with empty stdout before `exec "$f" --codex-reset`.
         Err("agent-hash-refused") => {
             return Ok(SendOutcome::PreConsumeNotSent { reason: None });
         }
@@ -1663,13 +1646,9 @@ fn read_codex_target(
     };
     let snapshot = match snapshot_result {
         Ok(snapshot) => snapshot,
-        // Step 3 uses a freshly verified, refreshless access-token snapshot: a 401/unauthorized
-        // rejection means T3 needs to renew this login (AAC never rotates it).
         Err("signed-out") if pinned_email.is_some() => return Err(STEP3_RENEWAL_DUE),
         Err(err) => return Err(err),
     };
-    // Step 3: the login must also answer as the pinned email (another member of the same
-    // workspace shares its account id). The send is bound to this read's exact sanitized bytes.
     if let Some(pinned) = pinned_email
         && !snapshot["accountLabel"]
             .as_str()
@@ -1734,8 +1713,6 @@ fn send_codex_target(
                     reason: Some("identity-changed"),
                 });
             };
-            // H2: require the reserved attempt row and verify this immutable credential's
-            // binding against the approved attempt BEFORE creating any temp home or launching Codex.
             let (Some(attempt), Some(expected_binding)) = (
                 write
                     .get("attemptKey")
@@ -1794,8 +1771,6 @@ fn send_codex_target(
                 }
                 Ok(SendOutcome::Dispatched(value))
             }
-            // Any failure strictly before `account/rateLimitResetCredit/consume` proves nothing
-            // was sent and clears the hold.
             Err(aac_status::reset_source::CodexSendError {
                 phase: aac_status::reset_source::CodexSendPhase::BeforeConsume,
                 code,
@@ -1809,7 +1784,6 @@ fn send_codex_target(
                     _ => None,
                 },
             }),
-            // Once consume may have gone out, every failure remains ambiguous.
             Err(aac_status::reset_source::CodexSendError {
                 phase: aac_status::reset_source::CodexSendPhase::ConsumeDispatched,
                 code,
@@ -1849,8 +1823,6 @@ pub(crate) fn read(ctx: &SourceContext, db: &Path, account: &str) -> Res<Value> 
         let mut last_err: Option<&'static str> = None;
         let mut captured: Option<aac_status::reset_claude_source::CapturedIdentity> = None;
         for host in &targets {
-            // The configured role, not the position after filtering, decides whether this host
-            // must match the identity already captured or bound on the route.
             let fallback = host.fallback;
             match read_claude_target(ctx, db, account, &host.target, fallback, captured.as_ref()) {
                 Ok(snapshot) => return Ok(snapshot),
@@ -1888,7 +1860,6 @@ pub(crate) fn send_claim(ctx: &SourceContext, db: &Path, write: &Value) -> Res<S
         return Ok(SendOutcome::Dispatched(zai::send(ctx, db, account, write)));
     }
     if account.starts_with("claude:") {
-        // Everything before the host command is dispatched proves nothing was sent.
         let prepared = (|| -> Res<(Target, ClaudeAgent)> {
             let target = resolve_claude_for_write(&ctx.ccs, account, write)?;
             let Target::Claude { platform, .. } = &target else {
@@ -1907,7 +1878,6 @@ pub(crate) fn send_claim(ctx: &SourceContext, db: &Path, write: &Value) -> Res<S
             return Ok(SendOutcome::PreConsumeNotSent { reason: None });
         };
         let input = claude_input(&target, Some(write));
-        // Dispatched from here: a failure may follow a spend, so it is an error (ambiguous).
         let command = claude_command(ctx, *platform, ssh_host.as_deref(), &agent, input.clone())
             .map_err(|_| "host-unconfirmed")?;
         return aac_status::reset_claude_source::run(&command, input, CLAIM_TIMEOUT)
@@ -1916,8 +1886,6 @@ pub(crate) fn send_claim(ctx: &SourceContext, db: &Path, write: &Value) -> Res<S
     }
     let target = match resolve_detailed(ctx, account) {
         Ok(target) => target,
-        // Any local step-3 source lookup failure happens before SSH or Codex start, so it proves
-        // nothing was sent and settles `not-sent` (clearing the pending hold).
         Err(ResolveError::Step3PreSend(code)) => {
             return Ok(SendOutcome::PreConsumeNotSent {
                 reason: match code {
@@ -1947,15 +1915,9 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
 
-    // The off-host spelling this pins is a POSIX absolute path, which the Windows route policy
-    // refuses on purpose (it requires a drive-letter path); the quoted-scalar and comment
-    // decoding itself is covered on every platform by
-    // aac_status::computers::quoted_ssh_paths_read_the_way_the_yaml_loader_reads_them.
     #[cfg(unix)]
     #[test]
     fn quoted_global_ssh_paths_with_comments_build_the_ssh_options() {
-        // Astra review finding 2: the supported `config.yaml` spelling quotes both paths and
-        // comments one. The option builder must receive the plain path, not quotes or a `#`.
         let root = tempfile::tempdir().unwrap();
         std::fs::write(
             root.path().join("config.yaml"),
@@ -2037,7 +1999,6 @@ mod tests {
         assert_eq!(local_computer("ubuntuserver"), "ubuntu");
         assert_eq!(local_computer("ubuntu-agent-nas1"), "nas1");
         assert_eq!(local_computer("somebox"), "ubuntu");
-        // A Windows name on a Linux host is not that computer.
         assert_eq!(local_computer("AlexisGamingPC"), "ubuntu");
     }
 
@@ -2103,8 +2064,6 @@ mod tests {
     }
     #[test]
     fn already_running_capture_never_falls_back_to_another_host() {
-        // The per-account capture lease is per account, not per host: while one capture
-        // runs, the read must say so honestly instead of trying the next host.
         assert!(!claude_read_fallback_allowed("already-running"));
     }
 
@@ -2314,7 +2273,6 @@ elif action == 'claim':
         let ctx = test_context(root.path(), &bin);
         let db = root.path().join("claims.sqlite");
 
-        // 1. Windows unreachable -> read falls back to Mac cleanly.
         let snap = read(&ctx, &db, "claude:dual").expect("read must fall back to mac");
         assert_eq!(snap["identity"]["host"], "mac:fixture-mac");
         let calls: Vec<Value> = std::fs::read_to_string(&log_file)
@@ -2338,7 +2296,6 @@ elif action == 'claim':
         assert_eq!(calls[2]["alias"], "fixture-mac");
         assert_eq!(calls[2]["action"], "read");
 
-        // 2. Windows rate-limited -> must NOT silently fall back to Mac.
         std::fs::write(&win_mode, "rate-limited").unwrap();
         std::fs::remove_file(&log_file).unwrap();
         assert_eq!(read(&ctx, &db, "claude:dual").err(), Some("rate-limited"));
@@ -2349,7 +2306,6 @@ elif action == 'claim':
             .collect();
         assert!(rl_calls.iter().all(|c| c["alias"] == "fixture-win"));
 
-        // 3. send() with identity.host == "mac:fixture-mac" routes ONLY to fixture-mac.
         std::fs::remove_file(&log_file).unwrap();
         let write_mac = json!({
             "routeAccount": "claude:dual",
@@ -2377,7 +2333,6 @@ elif action == 'claim':
         assert_eq!(send_calls[0]["alias"], "fixture-mac");
         assert_eq!(send_calls[0]["action"], "claim");
 
-        // 4. send() pinned to a missing host refuses as not-sent without spawning ssh.
         std::fs::remove_file(&log_file).unwrap();
         let mut wrong_host = write_mac.clone();
         wrong_host["identity"]["host"] = json!("mac:other-mac");
@@ -2648,9 +2603,6 @@ if action == 'read':
         const ORG_W: &str = "33333333-3333-3333-3333-333333333333";
         const ORG_M: &str = "44444444-4444-4444-4444-444444444444";
 
-        // 1. Within-read fallback after Windows captured W (SSH drop, signed-out, or missing
-        // Code login on pinned read). A Mac on another account or organization refuses the
-        // binding, but the Windows login-required reason survives that refusal.
         for (win_mode, mac_acct, mac_org, expected) in [
             ("read-down", ACCT_A, ORG_M, "stale-inventory"),
             ("read-signed-out", ACCT_A, ORG_M, "signed-out"),
@@ -2702,7 +2654,6 @@ if action == 'read':
             );
         }
 
-        // 2. Prior-read binding on Windows followed by genuine Windows loss on capture, with Mac on another org.
         let fixture = DualClaudeFixture::new(json!({
             "win": {
                 "mode": "ok",
@@ -3364,7 +3315,6 @@ if action == 'read':
         let ctx = fixture.ctx();
         let target = resolve(&ctx, "codex:work").unwrap();
 
-        // T3 signs in as Account B between lookup and launch!
         let swapped_bytes = codex_auth(OTHER.0, OTHER.1, (now + DAY_MS) / 1000, Some(&stamp(now)));
         std::fs::write(t3.join("auth.json"), &swapped_bytes).unwrap();
 
@@ -3426,8 +3376,6 @@ for line in sys.stdin:
         std::fs::set_permissions(&fake_codex, std::fs::Permissions::from_mode(0o700)).unwrap();
 
         let db = fixture.root.path().join("claims.sqlite");
-        // 1. Running the already-resolved target uses the immutable sanitized snapshot of A,
-        // never launching Codex on B or T3's live home.
         let snapshot =
             read_codex_target(&ctx, &db, "codex:work", &target, Some(&fake_codex)).unwrap();
         assert_eq!(snapshot["identity"]["account"], WORK.0);
@@ -3456,7 +3404,6 @@ for line in sys.stdin:
             "T3 auth.json must remain untouched"
         );
 
-        // 2. A fresh lookup after T3 switched to B refuses BEFORE launching Codex.
         assert_eq!(
             resolve(&ctx, "codex:work").err(),
             Some("step3-reset-unavailable")
@@ -3470,8 +3417,6 @@ for line in sys.stdin:
             "refused lookup must never launch Codex"
         );
 
-        // 3. Approved begin on A (token gen 1), then T3 rotates A to gen 2 before send:
-        // pre-launch binding check refuses with identity-changed BEFORE launching Codex!
         let mut store = aac_status::reset::Store::open(&db).unwrap();
         let snap_struct: aac_status::reset::Snapshot = serde_json::from_value(snapshot).unwrap();
         let ledger_now = now_ms();
@@ -3511,7 +3456,6 @@ for line in sys.stdin:
             "routeAccount": "codex:work",
         });
 
-        // T3 rotates Account A's access token (different exp -> different sanitized bytes).
         fixture.t3_login("work", WORK, now + 2 * DAY_MS, Some(now));
         let rotated_target = resolve(&ctx, "codex:work").unwrap();
         let before_launches = std::fs::read_to_string(&launched_log)
@@ -3558,7 +3502,6 @@ for line in sys.stdin:
         std::fs::set_permissions(&xdg, std::fs::Permissions::from_mode(0o700)).unwrap();
         std::fs::set_permissions(&loose_xdg, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        // 1. Owner-private XDG_RUNTIME_DIR is preferred; temp home lives under its root-tagged dir.
         let home_in_xdg = SanitizedCodexHome::create(&ccs, Some(&xdg), b"{}").unwrap();
         let xdg_parent = home_in_xdg.path().parent().unwrap().to_path_buf();
         assert!(xdg_parent.starts_with(&xdg));
@@ -3570,13 +3513,11 @@ for line in sys.stdin:
                 & 0o777,
             0o700
         );
-        // Simulate SIGKILL of a dead worker by leaking the TempDir and giving it a dead PID name.
         let kept_xdg = home_in_xdg.into_kept_path();
         assert!(kept_xdg.join("auth.json").exists());
         let leaked_xdg_orphan = xdg_parent.join("aac-codex-reset-99999999-xdg");
         std::fs::rename(&kept_xdg, &leaked_xdg_orphan).unwrap();
 
-        // 2. Loose-mode XDG_RUNTIME_DIR (e.g. 0755) is refused and falls back to <ccs>/run/reset-codex.
         let home_in_fallback = SanitizedCodexHome::create(&ccs, Some(&loose_xdg), b"{}").unwrap();
         let fallback_parent = ccs.join("run/reset-codex");
         assert_eq!(
@@ -3588,7 +3529,6 @@ for line in sys.stdin:
         let leaked_fallback_orphan = fallback_parent.join("aac-codex-reset-99999999-fb");
         std::fs::rename(&kept_fallback, &leaked_fallback_orphan).unwrap();
 
-        // Plant unrelated non-prefix dirs and symlink decoys in both parents.
         let outside = root.path().join("outside-sentinel");
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(outside.join("keep.txt"), b"safe").unwrap();
@@ -3599,7 +3539,6 @@ for line in sys.stdin:
         let symlink_decoy = xdg_parent.join("aac-codex-reset-symlink");
         std::os::unix::fs::symlink(&outside, &symlink_decoy).unwrap();
 
-        // Startup reclamation removes both leaked AAC-owned orphans and touches nothing else.
         reclaim_orphaned_codex_homes(&ccs, Some(&xdg));
         assert!(!leaked_xdg_orphan.exists());
         assert!(!leaked_fallback_orphan.exists());
@@ -3608,7 +3547,6 @@ for line in sys.stdin:
         assert!(outside.join("keep.txt").exists());
         assert!(std::fs::symlink_metadata(&symlink_decoy).is_ok());
 
-        // Loose-mode parent is never entered during reclamation.
         let loose_parent = loose_xdg.join(format!(
             "aac-reset-codex-{}",
             aac_agent::codex_reset::root_tag(&ccs)
@@ -3636,7 +3574,7 @@ for line in sys.stdin:
         let off_switch_on = Step3::new(Some(vec![("work", WORK)]));
         let mut ctx = off_switch_on.ctx();
         ctx.dashboard_computer = None;
-        ctx.user_home = None; // container has no local T3 homes
+        ctx.user_home = None;
         match resolve(&ctx, "codex:work").unwrap() {
             Target::Codex {
                 source: CodexSource::Step3Remote { route, pin },
@@ -3650,7 +3588,6 @@ for line in sys.stdin:
             }
             _ => panic!("expected Step3Remote when off-host with switch on"),
         }
-        // Unpinned profile refuses honestly before any SSH.
         let unpinned = Step3::new(Some(vec![("other", WORK)]));
         let mut ctx_unpinned = unpinned.ctx();
         ctx_unpinned.dashboard_computer = None;
@@ -3659,7 +3596,6 @@ for line in sys.stdin:
             Some("step3-reset-unavailable")
         );
 
-        // Switch OFF even when off-host: stays local SavedHome (byte-identical).
         let off_switch_off = Step3::new(None);
         let mut ctx_off = off_switch_off.ctx();
         ctx_off.dashboard_computer = None;
@@ -3686,7 +3622,6 @@ for line in sys.stdin:
     fn step3_send_requires_reserved_attempt_and_grants_before_ssh_or_codex() {
         use std::os::unix::fs::PermissionsExt;
 
-        // 1. Off-host: missing attemptKey or missing/replaced ledger DB must refuse without SSH.
         let dir = tempfile::tempdir().unwrap();
         let pkg = dir.path().join("pkg");
         let bin = dir.path().join("bin");
@@ -3761,7 +3696,6 @@ print('{{"result": {{"outcome": "reset"}}}}')
             known_hosts_file: None,
         };
 
-        // Case (a): missing attemptKey in write.
         let empty_db = ccs.join("replaced-empty.sqlite");
         let _ = aac_status::reset::Store::open(&empty_db).unwrap();
         let write_no_attempt = json!({
@@ -3790,7 +3724,6 @@ print('{{"result": {{"outcome": "reset"}}}}')
             "H2: missing attemptKey must never spawn SSH (got {res_a:?})"
         );
 
-        // Case (b): ledger replaced between reservation and dispatch (attempt row absent).
         let write_replaced_ledger = json!({
             "method": "account/rateLimitResetCredit/consume",
             "body": {"creditId": "c1", "idempotencyKey": "4".repeat(64)},
@@ -3818,7 +3751,6 @@ print('{{"result": {{"outcome": "reset"}}}}')
             "H2: missing reserved attempt row must never spawn SSH (got {res_b:?})"
         );
 
-        // 2. On-host: replaced ledger DB with missing attempt row must refuse BEFORE launching Codex.
         let fixture = Step3::new(Some(vec![("work", WORK)]));
         let now = now_ms();
         fixture.t3_login("work", WORK, now + DAY_MS, Some(now));
@@ -3903,7 +3835,6 @@ print('{{"result": {{"outcome": "reset"}}}}')
             _ => panic!("expected Step3Remote"),
         }
 
-        // Removing the SSH route in private computers.json must refuse off-host.
         std::fs::write(
             fixture.ccs().join("computers.json"),
             json!({"ubuntu": {"label": "Ubuntu", "os": "linux", "sshAlias": null}}).to_string(),
@@ -3930,7 +3861,6 @@ print('{{"result": {{"outcome": "reset"}}}}')
         for d in [&ccs, &run, &parent] {
             std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
-        // Live SSH reset home owned by a live PID (this process).
         let live_home = parent.join(format!("aac-codex-reset-{}-live", std::process::id()));
         let dead_home = parent.join("aac-codex-reset-99999999-dead");
         for d in [&live_home, &dead_home] {
@@ -4057,7 +3987,6 @@ print('{{"result": {{"outcome": "reset"}}}}')
             );
         }
 
-        // Plain matching case (`ubuntu-vm` == `ubuntu-vm`) resolves cleanly.
         let ok_fixture = Step3::new(Some(vec![("work", WORK)]));
         std::fs::create_dir_all(ok_fixture.ccs().join("claude-renew")).unwrap();
         std::fs::write(
@@ -4205,13 +4134,11 @@ print('{{"result": {{"outcome": "reset"}}}}')
                     local_computer(&ctx.hostname)
                 };
 
-                // `read()` and `resolve()` preserve their exact error codes.
                 assert_eq!(
                     read(&ctx, &db, "codex:work").as_ref().err(),
                     Some(&expected_read_err),
                     "{mode_label}/{label}: read() must keep its error code"
                 );
-                // `send_claim()` must settle `PreConsumeNotSent`, never `Err` (ambiguous).
                 assert_eq!(
                     send_claim(&ctx, &db, &write_for(&host)),
                     Ok(SendOutcome::PreConsumeNotSent { reason: None }),
@@ -4224,7 +4151,6 @@ print('{{"result": {{"outcome": "reset"}}}}')
             }
         }
 
-        // Switch OFF (no logins-step3.json): preserve legacy Err outcomes unchanged.
         for (label, expected_err, mutate) in [
             (
                 "switch-off-damaged-registry",
@@ -4271,7 +4197,6 @@ print('{{"result": {{"outcome": "reset"}}}}')
             );
         }
 
-        // Switch file with only Claude renewal host (`codex: None`): Codex is still switch-off.
         {
             let fixture = Step3::new(None);
             let sw = fixture.ccs().join("logins-step3.json");

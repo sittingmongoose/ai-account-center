@@ -5,17 +5,9 @@ public struct AccountDashboard: Decodable, Sendable {
   public let updatedAt: String
   public let accounts: [DashboardAccount]
   public let settings: AccountRefreshSettings?
-  /// Providers hidden on the dashboard ("Show on dashboard" off). The trays only report them: the dashboard and
-  /// the trays have independent switches (owner decision, 2026-10-02), so this list hides nothing here.
   public let hiddenProviders: Set<String>
-  /// Providers hidden in the trays ("Show in tray" off): `providers[].trayVisible == false`, or a provider in
-  /// `settings.trayHiddenProviders`. A missing field means visible.
   public let trayHiddenProviders: Set<String>
-  /// The dashboard's own provider order and labels, when it sends them (`providers[]`).
   public let providers: [DashboardProvider]
-  /// The panel's provider sections, built once at decode. Grouping, sorting and the ISO-8601 parsing
-  /// behind `sampleDate` used to rerun on every access, which made this the tray's largest per-tick
-  /// CPU cost while the panel was closed (N4).
   public let providerGroups: [ProviderGroup]
 
   private enum CodingKeys: String, CodingKey {
@@ -30,26 +22,19 @@ public struct AccountDashboard: Decodable, Sendable {
     settings = try container.decodeIfPresent(AccountRefreshSettings.self, forKey: .settings)
     let topLevel = (try? container.decodeIfPresent([String].self, forKey: .hiddenProviders)) ?? nil
     hiddenProviders = Set((topLevel ?? []) + (settings?.hiddenProviders ?? []))
-    // One malformed provider entry never fails the dashboard: the list is read entry by entry.
     let rawProviders = (try? container.decodeIfPresent([FailableProvider].self, forKey: .providers)) ?? nil
     providers = (rawProviders ?? []).compactMap(\.value)
     trayHiddenProviders = Set(providers.filter { $0.trayVisible == false }.map(\.id) + (settings?.trayHiddenProviders ?? []))
-    // The same filter as `visibleAccounts`, on local copies: reading the stored properties inside a
-    // closure would capture `self` before every stored property is initialized.
     let allAccounts = accounts
     let hidden = trayHiddenProviders
     let shown = allAccounts.filter { !hidden.contains($0.provider) && $0.trayHidden != true }
     providerGroups = ProviderGroupBuilder.build(shown: shown)
   }
 
-  /// Accounts the trays show: every account whose provider is shown in the tray (`providers[].trayVisible`) and
-  /// that is not hidden in the trays itself (`accounts[].trayHidden`). The dashboard's own switches
-  /// (`providers[].visible`, `accounts[].hidden`) are never read: the two sets are independent (owner decision, 2026-10-02).
   public var visibleAccounts: [DashboardAccount] {
     accounts.filter { !trayHiddenProviders.contains($0.provider) && $0.trayHidden != true }
   }
 
-  /// Accounts hidden in the trays (`accounts[].trayHidden`), one by one or with their provider.
   public var trayHiddenAccounts: [DashboardAccount] { accounts.filter { $0.trayHidden == true } }
 }
 
@@ -77,14 +62,11 @@ public struct AccountRefreshSettings: Decodable, Sendable {
   }
 }
 
-/// One entry of the dashboard's `providers[]` (CLIENT API SHEET 4.4), only what the trays read.
 public struct DashboardProvider: Decodable, Sendable, Equatable {
   public let id: String
   public let label: String?
   public let order: Int?
-  /// Shown on the dashboard. The trays do not follow it.
   public let visible: Bool?
-  /// Shown in the trays; missing means shown.
   public let trayVisible: Bool?
 }
 
@@ -93,18 +75,10 @@ private struct FailableProvider: Decodable {
   init(from decoder: Decoder) throws { value = try? DashboardProvider(from: decoder) }
 }
 
-/// The dashboard's normalized Antigravity plan facts (ANTIGRAVITY-SPEC 2026-10-07, backend contract 2).
-/// Absent when the plan is unknown; every field inside is optional and read loosely, so older dashboards
-/// and cached samples decode unchanged and a malformed entry never fails the account.
 public struct AntigravityPlan: Decodable, Sendable, Equatable {
-  /// The plan class string, exactly as reported ("free", "pro", "ultra-5x", "workspace", ...). Unknown
-  /// values pass through unread rather than failing: the display rules below key off the known ones only.
   public let planClass: String?
-  /// "weekly | five-hour-weekly | pooled-7d | metered | none".
   public let quotaPolicy: String?
-  /// One plain sentence for details and tooltips.
   public let summary: String?
-  /// Short model names at the sample time.
   public let models: [String]
   public let thirdPartyModels: Bool?
   public let creditsOverage: Bool?
@@ -123,11 +97,8 @@ public struct AntigravityPlan: Decodable, Sendable, Equatable {
     creditsOverage = (try? container.decodeIfPresent(Bool.self, forKey: .creditsOverage)) ?? nil
   }
 
-  /// The family-sharing note's classes: the paid Pro and Ultra plans (ANTIGRAVITY-SPEC display rules).
   public var sharesFamilyPool: Bool { ["pro", "ultra", "ultra-5x", "ultra-20x"].contains(planClass ?? "") }
-  /// Free and AI Plus: a weekly quota with no 5-hour refresh.
   public var weeklyOnly: Bool { quotaPolicy == "weekly" }
-  /// Workspace and the no-entitlement enterprise classes: no bundled Antigravity quota.
   public var noQuota: Bool { quotaPolicy == "none" }
 }
 
@@ -138,9 +109,6 @@ public struct DashboardAccount: Decodable, Identifiable, Sendable {
   public let label: String
   public let email: String?
   public let plan: String?
-  /// Claude only: the entitlement class the Fable column gates on ("max"/"pro");
-  /// a renamed display name may not carry the word. Absent on other providers
-  /// and older dashboards.
   public let planClass: String?
   public let platform: String
   public let host: String?
@@ -153,14 +121,8 @@ public struct DashboardAccount: Decodable, Identifiable, Sendable {
   public let isActive: Bool
   public let windows: [AccountQuotaWindow]
   public let capabilities: AccountCapabilities
-  /// Hidden in the trays (`accounts[].trayHidden`: "Show in tray" off for this account or its provider). The
-  /// dashboard's `accounts[].hidden` is not decoded at all: it never changes what a tray shows. Missing means shown.
   public let trayHidden: Bool?
-  /// Claude only (`accounts[].signInNeeded`): the computers where this profile is not signed in, so the tray can say
-  /// so before Open. Read loosely: anything but strings is skipped, and a malformed value never fails the dashboard.
   public let signInNeeded: LenientStringList?
-  /// Antigravity only (`accounts[].antigravityPlan`): the normalized plan facts. Absent means unknown; a
-  /// malformed object reads as absent rather than failing the account.
   public let antigravityPlan: AntigravityPlan?
 
   private enum CodingKeys: String, CodingKey {
@@ -169,8 +131,6 @@ public struct DashboardAccount: Decodable, Identifiable, Sendable {
     case planClass
   }
 
-  // A hand-written init (the struct was synthesized before `antigravityPlan`) so the new object can be
-  // read with try?: a malformed plan must not fail the account, the way a malformed policy is ignored.
   public init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     id = try container.decode(String.self, forKey: .id)
@@ -196,25 +156,19 @@ public struct DashboardAccount: Decodable, Identifiable, Sendable {
   }
 
   public var identity: String { email ?? label }
-  /// The row's heading: the account's own name (its Label), or its email when the label is blank. The email keeps its
-  /// own place on the row's second line, so the name a person gave an account leads and its address follows.
   public var heading: String { label.isEmpty ? identity : label }
-  /// The email the row's second line names, when the account has one the heading does not already show.
   public var emailLine: String? {
     guard let email, !email.isEmpty, email != heading else { return nil }
     return email
   }
-  /// The computers that need a sign-in before Open, in Mac, Windows order, limited to where this profile opens.
   public var signInNeededPlatforms: [String] {
     guard provider == "claude", let listed = signInNeeded?.values else { return [] }
     return ["mac", "windows"].filter { listed.contains($0) && capabilities.claudePlatforms.contains($0) }
   }
-  /// "Sign-in needed on Windows" (or Mac, or Mac and Windows); nil when no computer needs one.
   public var signInNeededText: String? {
     let names = signInNeededPlatforms.map { $0 == "mac" ? "Mac" : "Windows" }
     return names.isEmpty ? nil : "Sign-in needed on " + names.joined(separator: " and ")
   }
-  /// The Open tip for one computer: plain, or what Open will show when that computer's profile is not signed in.
   public func claudeOpenHelp(_ platform: String) -> String {
     let name = platform == "mac" ? "Mac" : "Windows"
     return signInNeededPlatforms.contains(platform)
@@ -226,8 +180,6 @@ public struct DashboardAccount: Decodable, Identifiable, Sendable {
   }
 }
 
-/// A JSON array read loosely: string items are kept, any other item is skipped, and a value that is not an array
-/// reads as empty instead of failing the whole dashboard.
 public struct LenientStringList: Decodable, Sendable {
   public let values: [String]
 
@@ -271,13 +223,8 @@ public struct AccountQuotaWindow: Decodable, Identifiable, Sendable {
   public let status: String?
   public let cached: Bool?
   public let sampledAt: String?
-  /// Antigravity quota pool this window belongs to, exactly as the adapter reported it.
   public let poolId: String?
-  /// F6 from the dashboard: present (always true) when `resetAt` has passed and the reading was sampled before it.
   public let resetPassed: Bool?
-  /// Reset-grant refill targets (limit types `clears`): `five_hour`, `seven_day`, `seven_day_overage_included`,
-  /// `seven_day_opus`/`seven_day_sonnet`/etc. Ignored on non-grant windows; absent decodes as nil and a malformed
-  /// value is skipped rather than failing the dashboard.
   public let clears: [String]?
   public var id: String { key }
 
@@ -306,12 +253,10 @@ public struct AccountQuotaWindow: Decodable, Identifiable, Sendable {
     sampledAt = try container.decodeIfPresent(String.self, forKey: .sampledAt)
     poolId = try container.decodeIfPresent(String.self, forKey: .poolId)
     resetPassed = try container.decodeIfPresent(Bool.self, forKey: .resetPassed)
-    // Lenient: string items are kept, any other item is skipped, and a value that is not an array reads as nil.
     clears = (try? container.decodeIfPresent(LenientStringList.self, forKey: .clears))?.values
   }
 
   public var clampedUsedPercent: Double? {
-    // Preserve real over-budget usage for text; only bar geometry is capped.
     guard let value = usedPercent, value.isFinite, value >= 0 else { return nil }
     return value
   }
@@ -322,9 +267,6 @@ public struct AccountQuotaWindow: Decodable, Identifiable, Sendable {
 }
 
 public enum AccountFormatting {
-  // Formatter construction loads ICU data and dominated the refresh-tick cost (N4): every parse
-  // built one or two ISO8601DateFormatters, and these run per account and per window. Configured
-  // Foundation formatters are safe to share across threads on macOS 10.9 and later.
   private static let isoFractional: ISO8601DateFormatter = {
     let formatter = ISO8601DateFormatter()
     formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -344,7 +286,6 @@ public enum AccountFormatting {
   private static let resetWeekdayFormatter = formatter("EEE h:mm a")
   private static let expirationFormatter = formatter("MMM d, yyyy h:mm a")
 
-  /// A date as the connection file and the status file store it.
   public static func iso8601(_ date: Date) -> String { isoPlain.string(from: date) }
 
   public static func cachedSample(status: String?, sampledAt: String?) -> String? {

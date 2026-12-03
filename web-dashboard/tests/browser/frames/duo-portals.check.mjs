@@ -1,4 +1,3 @@
-// Body overlays follow the owning route and current Duo geometry. Synthetic fixtures only.
 import { readFileSync } from 'node:fs';
 import { fixture, open as pin, openFixtureDetails } from './duo-poll.check.mjs';
 
@@ -8,8 +7,6 @@ const frames = (t) =>
   t.page.evaluate(
     () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
   );
-/** Analytics reads its own data (analytics/feed.rs): its read is held open here and the fixture view handed to the
- * page as its controller would (an `aac-analytics` event), so the shots stay the same fixture. */
 async function analytics(t, width = 669, height = 951, safe = '82,0,34,0', home = false) {
   await t.newContext({
     viewport: { width, height },
@@ -19,7 +16,6 @@ async function analytics(t, width = 669, height = 951, safe = '82,0,34,0', home 
     serviceWorkers: 'block',
   });
   await t.page.route((u) => u.pathname === '/api/views/analytics', () => {});
-  // its side reads (the fixture server has no account routes): synthetic answers, so nothing 404s
   const side = {
     '/api/accounts/dashboard': { schemaVersion: 1, updatedAt: new Date().toISOString(), accounts: [], settings: {} },
     '/api/accounts/preferences': { timeZone: 'UTC' },
@@ -45,7 +41,6 @@ async function pose(t, width, height, padding) {
   await t.page.setViewportSize({ width, height });
   await frames(t);
 }
-// Finite running animations (the popup's 260 ms pop-in) end before a box is measured (duo-Astra-6-L2).
 const settled = (t) =>
   t.page.evaluate(async () => {
     await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
@@ -201,7 +196,6 @@ export const tests = {
     await analytics(t, 1440, 1000, '0,0,0,0');
     await t.page.locator('.prov-btn').click();
     await t.page.waitForSelector('.pop');
-    // Wide popovers allow ordinary page focus; keyboard activation uses the actual navigation link.
     await t.page.getByRole('link', { name: 'Home', exact: true }).filter({ visible: true }).focus();
     await t.page.keyboard.press('Enter');
     await t.page.waitForFunction(() => location.pathname === '/app/home');
@@ -281,7 +275,6 @@ for (const kind of ['pin', 'viewer', 'details']) {
     await t.page.waitForSelector(selector);
     await pose(t, 669, 951, '82px 0px 34px 0px');
     await t.page.waitForFunction(() => document.documentElement.dataset.chrome === 'band');
-    // The Details panel slides in (dt-up, then dt-in at this width): measure it settled, like Provider (L2).
     await settled(t);
     await t.check(
       `${kind}: responsive surface stays inside the viewport`,
@@ -327,7 +320,6 @@ tests['duo portals: Scoreboard model sheet reflows and retires on Back'] = async
   await retired(t, 'Scoreboard');
 };
 
-// Embedded documents have no FrameCtx; they share the same logical owner retirement rule.
 tests['duo portals: embedded shell hides retire pin and global viewer owners'] = async (t) => {
   const view = fixture(true);
   await t.newContext({
@@ -377,13 +369,11 @@ tests['duo portals: embedded shell hides retire pin and global viewer owners'] =
   );
 };
 
-// Use the dashboard controller's own end-of-session note to exercise actual signed-in-owner teardown.
 tests['duo portals: expired-session owner unmount retires the viewer and clears its selection'] =
   async (t) => {
     await pin(t, fixture(true), true, true);
     await t.page.locator('.c2-sheet-host [data-focus-role="media-enlarge"]').first().click();
     await t.page.waitForSelector('.viewer');
-    // the controller found the session revoked (its `signed-out` note): the frame's sign-in takes over
     await t.page.evaluate(() =>
       window.dispatchEvent(
         new CustomEvent('aac-dash', {
@@ -403,7 +393,6 @@ tests['duo portals: expired-session owner unmount retires the viewer and clears 
         () => !document.querySelector('.overlay-root') && document.body.style.position !== 'fixed'
       )
     );
-    // The fixture auth endpoint remains synthetic authenticated=true: a normal controller recheck starts a fresh owner.
     await t.page.evaluate(() => window.aacFrameSession.recheck());
     await t.page.waitForSelector('.shell');
     await frames(t);
@@ -413,7 +402,6 @@ tests['duo portals: expired-session owner unmount retires the viewer and clears 
     );
   };
 
-// ---- Max round 6 follow-ups (Astra M1 / Sol M2, Sol M1, Sol L1). Synthetic controller responses and views only.
 const overlayState = (t) =>
   t.page.evaluate(() => ({
     route: location.pathname,
@@ -434,7 +422,6 @@ for (const route of ['Tab', 'focus'])
       await t.page.locator('.prov-btn').click();
       await t.page.waitForSelector('.pop .pick-row');
       if (route === 'Tab') {
-        // Sol's trace: ordinary forward Tab from the last option, out of the open nonmodal picker, to Date.
         await t.page.locator('.pop .pick-row').last().focus();
         for (let i = 0; i < 45; i++) {
           await t.page.keyboard.press('Tab');
@@ -460,7 +447,6 @@ for (const route of ['Tab', 'focus'])
         JSON.stringify(folded)
       );
       if (route === 'Tab') {
-        // Unfolding makes it nonmodal again: focus stays on a visible control, then the fold takes it back in.
         await pose(t, 669, 951, '82px 0px 34px 0px');
         await t.page.waitForFunction(() => document.documentElement.dataset.chrome === 'band');
         await frames(t);
@@ -516,8 +502,6 @@ tests['duo portals: an open exact-token explanation follows a live model update'
   model.types[0].tip = '32,022,028 tokens';
   model.tipIn = model.tipIn.replaceAll('32,022,027', '32,022,028');
   model.tokTip = model.tokTip.replaceAll('333,816,956', '333,816,957');
-  // One more input token: every formatted total, cost and share stays the same; only the exact count changes. The
-  // view arrives as the Analytics controller sends it (an `aac-analytics` event), as in analytics() above.
   await t.page.evaluate(
     (json) => dispatchEvent(new CustomEvent('aac-analytics', { detail: { key: 'analytics', json } })),
     JSON.stringify(view)

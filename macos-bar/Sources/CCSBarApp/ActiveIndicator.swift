@@ -1,7 +1,6 @@
 import SwiftUI
 import CCSBarCore
 
-/// The filled check-circle whose check can draw in.
 struct CheckCircle: View {
   var draw = false
   var size: CGFloat = TrayMetrics.check
@@ -11,8 +10,6 @@ struct CheckCircle: View {
 
   var body: some View {
     withPalette { palette in
-      // The disc fills its frame, so its visible left edge is the frame's: it lands exactly on the slot's leading
-      // edge (an inset disc sat 0.7 pt to the right).
       ZStack {
         Circle().fill(palette.accent)
         CheckShape().trim(from: 0, to: progress)
@@ -39,8 +36,6 @@ private struct CheckShape: Shape {
   }
 }
 
-/// The live login's action slot, as the dashboard marks it: the check, "Active" and "on Ubuntu", with no button
-/// chrome, at the slot's leading edge; "Active" sits the check plus its 6 pt gap from that edge.
 struct ActiveLabel: View {
   let platform: String
   var draw = false
@@ -64,7 +59,6 @@ struct ActiveLabel: View {
   }
 }
 
-/// A text-only glass capsule in the 100 pt action slot ("Finish setup"), with 12 pt label insets.
 struct SlotButton: View {
   let title: String
   let help: String

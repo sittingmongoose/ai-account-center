@@ -152,7 +152,6 @@ pub fn trend_geometry(input: &TrendInput) -> TrendPlot {
             }
         }
     };
-    // the levels a cache-read-off chart does not draw
     let levels: Vec<usize> = (0..4).filter(|j| *j != 3 || input.cache).collect();
     let max_tok = buckets
         .iter()
@@ -166,8 +165,6 @@ pub fn trend_geometry(input: &TrendInput) -> TrendPlot {
     } else {
         0.0
     };
-    // the division count whose two axes waste the least headroom, so their gridlines line up
-    // a short plot gets two coarser divisions; a tall one may use six
     let k_values: &[f64] = if h < 300.0 {
         &[3.0, 4.0]
     } else {
@@ -193,8 +190,6 @@ pub fn trend_geometry(input: &TrendInput) -> TrendPlot {
     let y = |value: f64| ph - value / token_scale.top * ph;
     let yc = |value: f64| ph - value / cost_scale_used.top * ph;
     let coord = |value: f64| aac_num::ecma::math_round(value * 10.0) / 10.0;
-    // a bucket no computer was read for is a gap: the curve breaks at it and a band marks it, never a zero.
-    // Bands coalesce only across unread buckets that meet in time: a band never swallows a readable bucket
     let mut gap_times: Vec<(i64, i64)> = Vec::new();
     for bucket in buckets.iter().filter(|bucket| bucket.gap) {
         match gap_times.last_mut() {
@@ -234,8 +229,6 @@ pub fn trend_geometry(input: &TrendInput) -> TrendPlot {
     let sxs: Vec<f64> = (0..SAMPLES)
         .map(|i| x0 + (x1 - x0) * i as f64 / (SAMPLES - 1) as f64)
         .collect();
-    // a sample over a band is null in every series, the way unknown cost is, so the line and the band stop
-    // at its edges and never cross it
     let mut gap_hit = [false; SAMPLES];
     let mut band_hit = vec![false; gaps.len()];
     for (j, &(gx0, gx1)) in gaps.iter().enumerate() {
@@ -246,9 +239,6 @@ pub fn trend_geometry(input: &TrendInput) -> TrendPlot {
             }
         }
     }
-    // readable runs: maximal spans of consecutive read buckets. A run narrower than the sample spacing keeps
-    // one sample or none; it draws flat across its own bucket (the single-bucket convention) so a gap never
-    // erases it — a lone sample is invisible under the butt-cap token line, a flat segment shows on both
     struct Run<'a> {
         start: i64,
         end: i64,
@@ -285,7 +275,6 @@ pub fn trend_geometry(input: &TrendInput) -> TrendPlot {
         }
     }
     let mut flat: Vec<FlatRun> = Vec::new();
-    // one bucket's flat segment, built from its own knot: its five levels and its cost
     let flat_run = |bucket: &Bucket| -> FlatRun {
         let mut acc = 0.0;
         let mut ys = [y(0.0); 5];
@@ -324,10 +313,6 @@ pub fn trend_geometry(input: &TrendInput) -> TrendPlot {
             flat.push(flat_run(bucket));
         }
     }
-    // a band can swallow the only sample that sees a run's edge bucket: the first bucket after a band and
-    // the last one before it then hold no sample at all, and the curve's own samples miss their knots. Each
-    // such bucket draws flat across itself, built from its observed knots, so masking a gap never erases a
-    // readable run's measured value (REVIEW-r15a B2). A bucket that keeps a sample is left to the curve
     let sampled = |bucket: &Bucket| -> bool {
         let lo = x_of(bucket.lo);
         let hi = x_of(bucket.hi);
@@ -359,9 +344,6 @@ pub fn trend_geometry(input: &TrendInput) -> TrendPlot {
             flat.push(segment);
         }
     }
-    // a band that holds no sample opens the curve between the two samples that straddle it. Nulling either
-    // would erase a measured knot (the only sample near a narrow band can be a spike), so the break keeps
-    // every sample: a real subpath on each side, nothing drawn across the band
     let mut brk = [false; SAMPLES];
     for (j, &(_, gx1)) in gaps.iter().enumerate() {
         if band_hit[j] {
@@ -374,7 +356,6 @@ pub fn trend_geometry(input: &TrendInput) -> TrendPlot {
             brk[i] = true;
         }
     }
-    // nothing drawable (an all-gap range): every sample is null, so no zero line is drawn into an unread tail
     let no_curve = drawn.is_empty();
     let mut levels_out: Vec<[Option<f64>; SAMPLES]> = vec![[None; SAMPLES]; 5];
     let mut cost: [Option<f64>; SAMPLES] = [None; SAMPLES];
@@ -391,7 +372,6 @@ pub fn trend_geometry(input: &TrendInput) -> TrendPlot {
             }
             levels_out[j + 1][i] = Some(y(acc));
         }
-        // a column whose nearest bucket has an unlogged cost draws no cost point at all
         let unknown = nodes.iter().enumerate().any(|(j, bucket)| {
             let lower = if j > 0 { (xs[j - 1] + xs[j]) / 2.0 } else { x0 };
             let upper = if j + 1 < xs.len() {
@@ -478,8 +458,6 @@ pub fn trend_paths(geo: &Geo) -> TrendPaths {
         out.bands[j] = band_d(geo.x0, geo.x1, level(j + 1), level(j), &geo.brk);
         out.lines[j] = line_d(geo.x0, geo.x1, level(j + 1), &geo.brk);
     }
-    // a readable run too narrow for two samples draws flat across its bucket: a real segment on every line
-    // and a closed band, never a lone point (the butt-cap token line would not render one)
     for f in &geo.flat {
         out.total.push_str(&format!(
             "M{} {}L{} {}L{} {}L{} {}Z",
@@ -651,7 +629,6 @@ mod tests {
         assert_eq!((plot.pw, plot.ph), (568.0, 236.0));
         assert_eq!((plot.geo.x0, plot.geo.x1), (71.0, 497.0));
         assert!(!plot.empty);
-        // node's own samples: the first whole-stack level, the last, and the cost series' ends
         assert!((plot.geo.lv[4][0].unwrap_or(0.0) - 31.466_666_666_666_67).abs() < 1e-9);
         assert!((plot.geo.lv[4][359].unwrap_or(0.0) - 193.52).abs() < 1e-9);
         assert!((plot.geo.cost[0].unwrap_or(0.0) - 39.333_333_333_333_34).abs() < 1e-9);
@@ -706,7 +683,6 @@ mod tests {
         assert!(plot.empty);
         assert_eq!(plot.geo.x0, 0.0);
         assert_eq!(plot.geo.x1, plot.pw);
-        // with nothing logged there is no curve at all: never a flat line at zero that reads as usage
         assert!(plot.geo.cost.iter().all(Option::is_none));
         let paths = trend_paths(&plot.geo);
         assert!(paths.cost.is_empty());
@@ -778,7 +754,6 @@ mod tests {
                     cost: 0.125,
                     unk: true,
                 },
-                // the 63:00 hour has no row at all and is inside the history's gap: a gap bucket
                 HourRow {
                     t: 1_762_066_800_000,
                     p: "muse".into(),
@@ -891,7 +866,6 @@ mod tests {
             size: Some((1320.0, 380.0)),
         });
         assert_eq!(plot.pw, 1188.0);
-        // no sample sits over the 1.5 px band, so the break carries the whole split
         assert_eq!(
             plot.geo.brk.iter().filter(|b| **b).count(),
             1,
@@ -899,7 +873,6 @@ mod tests {
         );
         let i = plot.geo.brk.iter().position(|b| *b).expect("a break");
         assert!(i > 0 && plot.geo.lv[4][i - 1].is_some() && plot.geo.lv[4][i].is_some());
-        // no measured sample was nulled: the spike in the last week survives
         assert!(plot.geo.lv[4].iter().all(Option::is_some));
         assert!(
             plot.geo.lv[4][359].unwrap_or(0.0) < plot.ph / 2.0,
@@ -980,8 +953,6 @@ mod tests {
         let cut: Vec<Bucket> = (0..800)
             .map(|i| {
                 let lo = i as i64 * W;
-                // the band is 1.5 px wide and the 360 samples sit 3.3 px apart: this week's band holds
-                // exactly one sample, so the next week keeps none of its own
                 let mut b = bucket(lo, lo + W, i == 401);
                 if i == 402 {
                     b.input = 5000.0;
@@ -998,7 +969,6 @@ mod tests {
             size: Some((1320.0, 380.0)),
         });
         assert_eq!(plot.pw, 1188.0);
-        // the band holds the only sample near the spike: every surviving sample is the zero baseline
         assert_eq!(plot.geo.lv[4].iter().filter(|v| v.is_none()).count(), 1);
         let highest = plot.geo.lv[4]
             .iter()

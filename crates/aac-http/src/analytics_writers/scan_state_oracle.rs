@@ -64,8 +64,6 @@ pub(super) fn requests(
                     };
                     one["fingerprints"]["_store"]["settledPacked"][kind] = json!(packed);
                 }
-                // Carry unfinished cursors first. Other files can be re-read to recover any
-                // fingerprint omitted to fit the existing scanner frame.
                 files.sort_by_key(|(_, print)| {
                     (
                         print["readThrough"].is_null(),
@@ -158,9 +156,6 @@ impl Oracle {
             }
             prints.insert(key.clone(), saved);
         }
-        // Cursor deduplicates run IDs across every database it reads. With a full
-        // inventory, only confirmed paths may contribute, even if some records in
-        // those databases were unreadable. A limited inventory keeps missing paths.
         let enumerated = complete
             || kind == "cursor"
                 && answer["truncated"] == false
@@ -446,7 +441,6 @@ mod parity {
                 );
                 assert_eq!(oracle.states, typed.states, "states, {at}");
             }
-            // The requests carry the same prints, settled ones packed alike.
             let settled: HashMap<String, u64> = kinds
                 .iter()
                 .map(|kind| (kind.clone(), rng.pick(&[0, 3])))

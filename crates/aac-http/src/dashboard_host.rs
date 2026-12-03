@@ -47,7 +47,6 @@ fn rows() -> impl Iterator<Item = (&'static str, &'static Value)> {
 /// The rule above, with its inputs given.
 pub(crate) fn resolve(explicit: Option<&str>, os: &str) -> Option<&'static str> {
     if let Some(value) = explicit.map(str::trim).filter(|value| !value.is_empty()) {
-        // A computer of another OS cannot be the one this build runs on.
         return rows()
             .find(|(id, row)| {
                 row["os"] == os

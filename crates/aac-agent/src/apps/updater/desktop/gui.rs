@@ -149,7 +149,6 @@ pub(crate) async fn mac_gui_command(
 ) -> Result<(), UpdateFailure> {
     let deadline = tokio::time::Instant::now() + timeout;
     let argv = action.argv(&cx.host.home);
-    // launchctl calls are plumbing: the row records the app's own command instead.
     let run = async |args: &[&str],
                      maximum: u64,
                      capture: bool,
@@ -202,8 +201,6 @@ pub(crate) async fn mac_gui_command(
                     if error.code == "timeout" {
                         return Err(error);
                     }
-                    // A vanished service alone is not evidence of logout: probe the
-                    // GUI domain to tell session loss apart.
                     if let Err(domain_error) = run(&["print", &domain], 5, false, true).await {
                         if domain_error.code == "timeout" {
                             return Err(domain_error);
@@ -228,8 +225,6 @@ pub(crate) async fn mac_gui_command(
                     cx.record(|record| record.ran(&shown, Some(action.shown()), Some(0), None));
                     return Ok(());
                 }
-                // The app's own words and exit code, so a refusal (Cursor's 401, a
-                // locked Keychain) is classified as on the other computers.
                 let text = [
                     tail(&folder.join("stdout"), 65_536),
                     tail(&folder.join("stderr"), 65_536),
@@ -259,14 +254,10 @@ pub(crate) async fn mac_gui_command(
         }
     }
     .await;
-    // launchd owns the process group: bootout stops it and its children (a timed-out
-    // Muse warm too) before the private folder goes. Also after an ambiguous bootstrap.
     let bootout = CommandSpec::new(launchctl(&["bootout", &service]))
         .timeout(Duration::from_secs(10))
         .quiet();
     if cx.run(&bootout).await.is_err() {
-        // An exited or removed service has nothing left to stop. One still registered
-        // means cleanup failed, and the row must say so.
         let print = CommandSpec::new(launchctl(&["print", &service]))
             .timeout(Duration::from_secs(5))
             .quiet();

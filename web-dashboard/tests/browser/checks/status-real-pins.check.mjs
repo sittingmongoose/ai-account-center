@@ -1,10 +1,3 @@
-// Opt-in: every real pinned thread as the Status page draws it, row and sheet, written to the run folder as
-// real-pins-<format>.json so two builds can be compared line by line (2026-11-13 status regression).
-//   browser-check run web-dashboard/tests/browser/checks --grep 'status real pins' \
-//     --set realPins=1 --set reports=<copy of the reports share> [--set registry=<copy>] [--set repo=<other tree>] [--set shoot=<title>]
-// The server reads a copy of the reports (never the share) and this machine's T3 pins read-only; the doorbell is off
-// and nothing is answered. Real-pins captures contain private thread/sheet text and must stay outside any Git checkout,
-// repository artifacts, and CI uploads; output paths inside a Git checkout are refused. Without realPins the test is a no-op.
 import fs from 'node:fs';
 import path from 'node:path';
 import { assertSafeRealPinsOutputDir } from '../real-pins-guard.mjs';
@@ -14,7 +7,6 @@ const FORMATS = [
   { name: 'phone', w: 402, h: 812, mobile: true },
 ];
 
-/** One roster row, field by field, in the page's own classes (the same in every build since the C v2 roster). */
 function readRows(t) {
   return t.page.$$eval('.c2-row', (rows) =>
     rows.map((row) => {
@@ -34,7 +26,6 @@ function readRows(t) {
   );
 }
 
-/** The open sheet: its heading, problems, every fact with its right column, each section's head and lines. */
 function readSheet(t, sheet) {
   return t.page.$eval(sheet, (root) => {
     const clean = (s) => (s ?? '').replace(/\s+/g, ' ').trim();
@@ -64,8 +55,6 @@ function readSheet(t, sheet) {
 export const tests = {
   async 'status real pins: every row and sheet'(t) {
     if (!t.args.realPins) {
-      // Opt-in: no flag, no check. This used to record a passing "skipped" row, which read as a
-      // green check for the real pins (TEST-AUDIT B-1).
       return;
     }
     assertSafeRealPinsOutputDir(t.run.dir);
@@ -75,11 +64,9 @@ export const tests = {
       else await t.viewport(format.w, format.h);
       await t.app.signIn();
       await t.goto('/app/status', { settleMs: 300 });
-      // The pins arrive with the first collect, after the reports scan: wait for the roster, not a fixed time.
       await t.until('the pinned roster is drawn', () => document.querySelectorAll('.c2-row').length > 0, undefined, { timeout: 120000, hard: true });
       const sheet = format.mobile ? '.c2-sheet-host .c2-sheet' : '.c2-pane .c2-sheet';
       const rows = await readRows(t);
-      // The whole page's words too (headline, strip, sections), for a diff beyond the pinned plate.
       const page = await t.page.evaluate(() => document.body.innerText.split('\n').map((l) => l.trim()).filter(Boolean));
       const out = { format: format.name, at: new Date().toISOString(), page, rows: [] };
       for (let i = 0; i < rows.length; i++) {
@@ -96,7 +83,6 @@ export const tests = {
         if (t.args.shoot && rows[i].title.includes(String(t.args.shoot))) {
           if (format.mobile) await t.shot(`real-pin-${format.name}`, `${format.name}: ${rows[i].title}, its sheet`);
           else {
-            // The whole plate in one image: every roster corner and the open sheet from its top, in a tall window.
             await t.viewport(format.w, 2400);
             await t.crop(`real-pin-${format.name}`, '.plate.sec-pinned .c2-body', `${format.name}: the roster's corners and ${rows[i].title}'s sheet`);
             await t.viewport(format.w, format.h);

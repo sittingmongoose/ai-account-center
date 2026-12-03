@@ -63,17 +63,13 @@ const DIR_ACCESS: u32 = FILE_LIST_DIRECTORY
 
 fn with_user_sid<T>(use_sid: impl FnOnce(PSID) -> T) -> io::Result<T> {
     let mut token = null_mut();
-    // SAFETY: the process pseudo-handle is valid and token is a writable handle slot.
     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: OpenProcessToken gave us ownership of the handle.
     let token = unsafe { OwnedHandle::from_raw_handle(token) };
     const SIZE: usize = size_of::<TOKEN_USER>() + SECURITY_MAX_SID_SIZE as usize;
     let mut buffer = [0usize; SIZE.div_ceil(size_of::<usize>())];
     let mut written = 0;
-    // SAFETY: the aligned buffer can hold TOKEN_USER and the maximum SID, and stays live
-    // through use_sid because TOKEN_USER points into this buffer.
     unsafe {
         if GetTokenInformation(
             token.as_raw_handle(),
@@ -94,7 +90,6 @@ pub(crate) fn admit_owner_only(file: &File) -> Result<(), Read> {
     struct Descriptor(windows_sys::Win32::Foundation::HLOCAL);
     impl Drop for Descriptor {
         fn drop(&mut self) {
-            // SAFETY: GetSecurityInfo allocates the descriptor with LocalAlloc.
             unsafe { LocalFree(self.0) };
         }
     }
@@ -102,8 +97,6 @@ pub(crate) fn admit_owner_only(file: &File) -> Result<(), Read> {
     let mut owner = null_mut();
     let mut acl = null_mut();
     let mut descriptor = null_mut();
-    // SAFETY: the handle is borrowed, all requested outputs are writable, and the returned
-    // owner and ACL point into the descriptor we keep alive until inspection is complete.
     unsafe {
         let status = GetSecurityInfo(
             file.as_raw_handle(),
@@ -142,7 +135,6 @@ pub(crate) fn admit_owner_only(file: &File) -> Result<(), Read> {
                         return Err(Read::BadMode);
                     }
                 }
-                // A conditional or object-specific grant needs a separate access analysis.
                 _ => return Err(Read::BadMode),
             }
         }

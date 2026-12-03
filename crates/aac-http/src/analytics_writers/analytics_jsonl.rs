@@ -242,7 +242,6 @@ fn candidate_files(
                 fault.get_or_insert("unreadable_folder");
                 continue;
             };
-            // Symlinks are never followed: a saved root cannot be escaped through one.
             if kind.is_symlink() {
                 continue;
             }
@@ -256,7 +255,6 @@ fn candidate_files(
                 files.push(path);
             }
         }
-        // A pass out of bytes or rows stops finding more work, honestly.
         if budget.bytes == 0 || budget.rows == 0 {
             fault.get_or_insert("source_limit");
             break;
@@ -301,10 +299,8 @@ fn file_rows(
             continue;
         }
         let Some(row) = mapped_row(line, mapping, &name, cutoff) else {
-            // Anything else on the line (including malformed JSON) is skipped, never an error.
             continue;
         };
-        // The collector's `addEntry`: one row per hour and model per file, events counted.
         let key = format!(
             "{}\u{0}{}",
             row["h"].as_str().unwrap_or(""),
@@ -405,7 +401,6 @@ pub(crate) fn read(
     now: i64,
     pricing: &dyn Pricing,
 ) -> Read {
-    // Generic JSONL is a local Ubuntu setting (`isUsageLogSource(..., false)`).
     if host != "ubuntu" {
         return Read::default();
     }
@@ -462,8 +457,6 @@ pub(crate) fn read(
                 continue;
             }
         };
-        // Another saved source already reads this root with the same mapping, or reads it as its
-        // own tool's logs: this source adds nothing, and no state is published for it.
         if claimed
             .iter()
             .any(|(taken, prior)| *prior == mapping && *taken == root)
@@ -477,7 +470,6 @@ pub(crate) fn read(
             continue;
         }
         claimed.push((root.clone(), mapping.clone()));
-        // A saved root inside this one belongs to its own tool: skip it in this walk.
         let exclude: Vec<PathBuf> = saved
             .iter()
             .map(|(_, other)| other.clone())
@@ -580,12 +572,10 @@ mod tests {
         assert_eq!(budget.bytes, 0);
     }
 
-    // Generic JSONL is a local Ubuntu setting and `safe_root` requires a POSIX root spelling; a
-    // Windows host is never the Ubuntu reader these sources name.
     #[cfg(unix)]
     #[test]
     fn a_saved_mapped_source_reads_its_rows_into_the_range() {
-        let now = 1_795_176_000_000i64; // 2026-11-20T12:00:00Z
+        let now = 1_795_176_000_000i64;
         let cutoff = now - 31 * 86_400_000;
         let home = tempfile::tempdir().expect("fixture home");
         let logs = home.path().join("logs");
@@ -630,7 +620,7 @@ mod tests {
         use aac_store::{activity, ops};
         use std::collections::{HashMap, HashSet};
 
-        let now = 1_795_176_000_000i64; // 2026-11-20T12:00:00Z
+        let now = 1_795_176_000_000i64;
         let cutoff = now - 31 * 86_400_000;
         let ccs = tempfile::tempdir().expect("fixture CCS_HOME");
         let logs = ccs.path().join("logs");
@@ -741,7 +731,6 @@ mod tests {
             .find(|source| source["tool"] == "jsonl")
             .expect("the jsonl source");
         assert_eq!(jsonl["state"], "ok");
-        // The dashboard's own read (the function /api/accounts/analytics calls) counts them.
         let answer = crate::analytics_route::compose(
             std::sync::Arc::clone(&engine),
             ccs.path(),

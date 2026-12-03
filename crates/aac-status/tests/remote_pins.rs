@@ -1,13 +1,7 @@
-//! Fixture JSON only: every test builds its own `sqlite3 -json` text. No machine is
-//! contacted and no real T3 database is read.
-
 use aac_status::pins::{MachinePins, PinnedThread, merge_pins, parse_remote_pins};
 use serde_json::{Value, json};
 
 fn row(id: &str, title: &str, pinned: Value, pinned_type: &str, order: Value, order_type: &str) -> Value {
-    // A top-level row: no lineage at all, so both lineage columns print null. `createdAt`
-    // sits a week before the usual `pinnedAt` fixtures, so a child built from this row
-    // with a real pin time is an explicit pin.
     json!({
         "thread_id": id,
         "title": title,
@@ -76,10 +70,8 @@ fn one_machines_rows_parse_with_the_same_fields_as_the_local_read() {
 
 #[test]
 fn sqlite_wraps_long_output_across_lines_and_empty_output_means_no_pins() {
-    // sqlite3 -json prints one row object per line inside the array; both parse the same.
     let wrapped = "[{\"thread_id\":\"a\",\"title\":\"A\",\"pinnedAt\":\"x\",\"pinnedType\":\"text\",\"pinOrderKey\":\"k\",\"orderType\":\"text\",\"rootType\":\"object\",\"lineageType\":null,\"parentType\":null,\"createdAt\":null,\"createdType\":null},\n{\"thread_id\":\"b\",\"title\":\"B\",\"pinnedAt\":\"x\",\"pinnedType\":\"text\",\"pinOrderKey\":\"k\",\"orderType\":\"text\",\"rootType\":\"object\",\"lineageType\":null,\"parentType\":null,\"createdAt\":null,\"createdType\":null}]";
     assert_eq!(parse_remote_pins("nas1", wrapped).unwrap().pinned.len(), 2);
-    // Zero rows print nothing at all; a blank answer is an empty list, not a failure.
     assert!(parse_remote_pins("nas1", "").unwrap().pinned.is_empty());
     assert!(parse_remote_pins("windows", "  \n").unwrap().pinned.is_empty());
     assert!(parse_remote_pins("mac", "[]").unwrap().pinned.is_empty());
@@ -87,28 +79,23 @@ fn sqlite_wraps_long_output_across_lines_and_empty_output_means_no_pins() {
 
 #[test]
 fn a_changed_shape_is_refused_never_guessed() {
-    // Not JSON at all (an error sqlite printed, a changed CLI).
     assert_eq!(
         parse_remote_pins("mac", "Runtime error: database is locked")
             .unwrap_err()
             .code,
         "shape"
     );
-    // A row with a column renamed or missing.
     let renamed = json!([{ "thread_id": "t", "title": "T", "pinnedAt": "x", "pinnedType": "text",
         "pinOrderKey": "k", "orderType": "text", "payloadRoot": "object" }])
     .to_string();
     assert_eq!(parse_remote_pins("mac", &renamed).unwrap_err().code, "shape");
-    // An extra column the query does not select.
     let extra = json!([{ "thread_id": "t", "title": "T", "pinnedAt": "x", "pinnedType": "text",
         "pinOrderKey": "k", "orderType": "text", "rootType": "object", "surprise": 1 }])
     .to_string();
     assert_eq!(parse_remote_pins("mac", &extra).unwrap_err().code, "shape");
-    // A payload whose root is not an object.
     let mut bad = row("t", "T", json!("x"), "text", json!("k"), "text");
     bad["rootType"] = json!("array");
     assert_eq!(parse_remote_pins("mac", &format!("[{bad}]")).unwrap_err().code, "shape");
-    // A value whose declared type does not match it.
     let mut lied = row("t", "T", json!("x"), "integer", json!("k"), "text");
     lied["pinnedType"] = json!("integer");
     assert_eq!(
@@ -123,7 +110,6 @@ fn a_changed_shape_is_refused_never_guessed() {
             .code,
         "shape"
     );
-    // A null pin value or order key cannot happen under the query's WHERE; if it does, shape.
     let mut nulls = row("t", "T", json!("x"), "text", json!("k"), "text");
     nulls["pinOrderKey"] = Value::Null;
     assert_eq!(
@@ -134,11 +120,6 @@ fn a_changed_shape_is_refused_never_guessed() {
 
 #[test]
 fn valid_lineages_include_children_and_wrong_shapes_are_refused() {
-    // The query carries the lineage's own json_type facts; the parser applies the same rule
-    // as the local read: absent, null, or an object whose parent is absent or null is
-    // valid, as is an object with a text parent (a child, counted when its pin is explicit:
-    // this one's pin time is a week past the row's `createdAt`). Every other shape is a
-    // changed shape for that machine (Astra M1), never a silently included or excluded row.
     let mut child = row(
         "child",
         "Child",
@@ -166,7 +147,6 @@ fn valid_lineages_include_children_and_wrong_shapes_are_refused() {
     let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
     assert_eq!(ids, ["child", "object-null", "bare"]);
 
-    // A `lineage` that is JSON null prints "null" in its type column: top-level too.
     let mut null_lineage = row("null-lineage", "Null lineage", json!("x"), "text", json!("k"), "text");
     null_lineage["lineageType"] = json!("null");
     assert_eq!(
@@ -177,8 +157,6 @@ fn valid_lineages_include_children_and_wrong_shapes_are_refused() {
         1
     );
 
-    // Any other lineage container, or an object whose parent is not absent/null/text, is a
-    // shape refusal.
     for (lineage, parent) in [
         (json!("array"), json!(null)),
         (json!("text"), json!(null)),
@@ -202,7 +180,6 @@ fn valid_lineages_include_children_and_wrong_shapes_are_refused() {
 
 #[test]
 fn only_the_remote_machines_are_accepted() {
-    // The VM has an ssh route (`ubuntu-vm`) for a dashboard that runs elsewhere.
     assert!(parse_remote_pins("vm", "[]").unwrap().pinned.is_empty());
     assert_eq!(parse_remote_pins("laptop", "[]").unwrap_err().code, "invalid");
 }
@@ -243,8 +220,6 @@ fn numbers_sort_before_text_as_sqlite_orders_them() {
 
 #[test]
 fn equal_keys_break_the_tie_by_pinned_at_as_the_sql_reads_do() {
-    // The SQL reads order equal keys by pinnedAt; the merge must not let machine order
-    // decide instead, or a later pin could jump ahead of an earlier one.
     let merged = merge_pins(&[
         machine(
             "mac",
@@ -310,7 +285,6 @@ fn a_thread_pinned_on_two_machines_appears_once_from_the_first_machine() {
     ]);
     let ids: Vec<&str> = merged.iter().map(|pin| pin.id.as_str()).collect();
     assert_eq!(ids, ["shared", "own"]);
-    // The Mac's key sorts first, so the Mac's copy is the one kept.
     assert_eq!(merged[0].machine, "mac");
     assert_eq!(merged[0].title, "Mac copy");
 }
@@ -323,10 +297,6 @@ fn empty_machines_merge_to_an_empty_list() {
 
 #[test]
 fn a_null_order_key_is_accepted_on_a_remote_machine() {
-    // The same rule as the local read: a pin with pinnedAt but pinOrderKey JSON null is
-    // still a pin, carried as JSON null. Both spellings of "no key" — orderType "null"
-    // (explicit JSON null) and orderType JSON null (path absent) — are accepted. On
-    // origin/main this is a shape refusal.
     let mut explicit = row(
         "no-key",
         "No key",
@@ -373,13 +343,11 @@ fn a_null_order_key_is_accepted_on_a_remote_machine() {
 
 #[test]
 fn a_remote_null_order_key_row_is_parsed_not_refused() {
-    // The sqlite3 -json spelling itself: pinOrderKey null with orderType "null".
     let text = "[{\"thread_id\":\"t\",\"title\":\"T\",\"pinnedAt\":\"2026-11-08T10:00:00Z\",\"pinnedType\":\"text\",\"pinOrderKey\":null,\"orderType\":\"null\",\"rootType\":\"object\",\"lineageType\":null,\"parentType\":null,\"createdAt\":null,\"createdType\":null}]";
     let rows = parse_remote_pins("mac", text).unwrap().pinned;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].pin_order_key, Value::Null);
 
-    // Explicitly pinned child rows with a null key are included, as with the local read.
     let mut child = row(
         "child",
         "Child",
@@ -427,9 +395,6 @@ fn null_keys_sort_after_keyed_pins_by_pinned_at_in_the_merge() {
         machine("mac", vec![]),
     ]);
     let ids: Vec<&str> = merged.iter().map(|pin| pin.id.as_str()).collect();
-    // Keyed first, then nulls by pinnedAt: z-null-early (early) before a-null-late (late),
-    // the reverse of their id order. On origin/main nulls rank with strings, so the
-    // merged order is by id and this assertion fails.
     assert_eq!(ids, ["m-keyed", "z-null-early", "a-null-late"]);
 }
 
@@ -451,10 +416,6 @@ fn a_remote_object_order_key_is_still_a_shape_refusal() {
 
 #[test]
 fn auto_pinned_children_are_not_counted_by_the_remote_parser_either() {
-    // The query already drops auto-pinned children, but the parser applies the same rule
-    // itself: fed the unfiltered bulk (1,200 children pinned a second after creation),
-    // only the explicit pins survive — 3 children pinned days later, 9 top-level rows —
-    // and nothing counts toward the row budget on the way.
     let mut rows = Vec::new();
     for index in 0..1200_u32 {
         let mut auto = row(

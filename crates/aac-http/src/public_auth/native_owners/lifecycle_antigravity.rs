@@ -333,8 +333,6 @@ fn exists(path: &Path) -> Result<bool, RemoveError> {
     read::entry_exists(path).map_err(|_| RemoveError::Failed)
 }
 
-// Tests pin the home `guard` checks on their own thread, so a real Antigravity sign-in on the
-// computer running them can never change the outcome (or be read at all).
 #[cfg(test)]
 thread_local! {
     static TEST_HOME: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
@@ -417,7 +415,6 @@ pub(super) fn remove(native: &NativeOwners, name: &str, reviewed: &str) -> Resul
 pub(super) fn rename(root: &Path, name: &str, label: Option<String>) -> Result<Value, RemoveError> {
     let holder = lifecycle_maintenance::holder_record().ok_or(RemoveError::Failed)?;
     AntigravityMaintenanceLease::initialize(root).map_err(|_| RemoveError::Failed)?;
-    // The claim is the activation's own transaction lock: one already held answers Busy.
     let lease = AntigravityMaintenanceLease::claim(root, holder.as_bytes())
         .map_err(|_| RemoveError::Busy)?;
     let (mut document, state, _) = document(root, name)?;
@@ -494,7 +491,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(dir.path()).unwrap();
         set_mode(&root, 0o700);
-        // A private, signed-out home: the host user's real sign-in must not decide the guard.
         let home = root.join("home");
         fs::create_dir(&home).unwrap();
         TEST_HOME.with(|pinned| *pinned.borrow_mut() = Some(home.clone()));
@@ -586,21 +582,17 @@ mod tests {
         )
         .unwrap();
 
-        // Real .transaction-lock still refuses review as Busy.
         let lock = root.join("antigravity-profiles/.transaction-lock");
         fs::create_dir(&lock).unwrap();
         set_mode(&lock, 0o700);
         assert!(matches!(review(&native, "beta"), Err(RemoveError::Busy)));
         fs::remove_dir(&lock).unwrap();
 
-        // The guard reads the pinned home: a native sign-in there that no usage host can
-        // compare refuses, and removing it lets the review through again.
         let native_token = home.join(CREDENTIAL);
         write_private(&native_token, b"{}");
         assert!(matches!(review(&native, "beta"), Err(RemoveError::Failed)));
         fs::remove_file(&native_token).unwrap();
 
-        // Legacy stuck transaction does not block review/remove and is cleared to null on publish.
         let reviewed =
             review(&native, "beta").expect("stuck legacy transaction must not block review");
         remove(&native, "beta", &reviewed).expect("stuck legacy transaction must not block remove");
@@ -661,7 +653,6 @@ mod tests {
         assert_eq!(record.credential.fingerprint, fingerprint);
         assert_eq!(fs::read(&saved).unwrap(), credential);
 
-        // Clearing the name shows the email again; an unknown profile is missing.
         let account = rename(&root, "alpha", None).unwrap();
         assert_eq!(account["label"], "alpha@example.com");
         let (next, parsed, _) = runtime::read_document(&root).unwrap();
@@ -671,7 +662,6 @@ mod tests {
             rename(&root, "ghost", Some("Nope".into())),
             Err(RemoveError::Missing)
         ));
-        // A running activation refuses the rename.
         let lock = root.join("antigravity-profiles/.transaction-lock");
         fs::create_dir(&lock).unwrap();
         set_mode(&lock, 0o700);
@@ -710,7 +700,6 @@ mod tests {
                 .unwrap()
                 .ends_with(".gemini/antigravity-cli/antigravity-oauth-token")
         );
-        // Prevent Drop from trying to clean nonexistent directories (it ignores errors cleanly).
         std::mem::forget(stage);
     }
 }

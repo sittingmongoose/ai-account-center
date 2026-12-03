@@ -1,5 +1,4 @@
 #!/bin/sh
-# Shared-folder launcher for the installed native offline reader.
 if [ -n "${AAC_USAGE_DIR:-}" ]; then
   exec ai-account-center usage "$@"
 fi

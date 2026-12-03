@@ -137,7 +137,6 @@ pub fn staged_app_files(crate_dir: &Path, id: &str) -> Result<BTreeMap<String, V
     Ok(map)
 }
 fn public_shell_files(public: &Path) -> Result<Vec<String>> {
-    // Older builds left a generated copy beside the tracked public assets.
     list_files_except(public, Some(SW_RUNTIME))
 }
 
@@ -482,7 +481,6 @@ pub fn with_build_lock<T>(
     run: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
     use fs2::FileExt;
-    // Older checkouts use flock on Linux when it is available. Share their lock.
     let use_flock = cfg!(target_os = "linux")
         && Command::new("flock")
             .arg("--version")
@@ -579,8 +577,6 @@ fn tool(name: &str) -> Command {
 pub fn precompress_ui(dir: &Path) -> Result<Vec<Value>> {
     let mut entries = Vec::new();
     for p in list_files(dir)? {
-        // The manifest is written last and describes these variants, so compressing it would leave
-        // a copy that no longer matches the bytes it was taken from.
         if p == "ui-build-manifest.json" {
             continue;
         }
@@ -675,7 +671,6 @@ pub fn package_ui(root: &Path) -> Result<Value> {
     let wasm_hash = sha(&wasm);
     let id = &wasm_hash[..12];
     let mut staged = staged_app_files(&crate_dir, id)?;
-    // A worker change rolls the cache id even when the page's WASM is unchanged.
     staged.insert(SW_RUNTIME.into(), read_sw_runtime(root)?);
     let shell = shell_fingerprint(&public, &staged)?;
     let shell_hash = shell["sha256"].as_str().ok_or("Missing shell hash")?;
@@ -836,10 +831,6 @@ pub fn build_ui(root: &Path) -> Result<Value> {
                 .current_dir(root)
                 .env("CARGO_TARGET_DIR", &target),
         )?;
-        // The service worker, beside the page: a classic worker script loads it (importScripts), hence
-        // `no-modules`; package_ui inlines its module into sw-runtime.js. Sized like the page (opt-level z);
-        // the module keeps its custom sections for wasm-bindgen (package_ui strips only the name section).
-        // Set here rather than in the workspace profile, which the agent's source hash reads.
         execute(
             tool("wasm-pack")
                 .arg("build")
@@ -996,7 +987,6 @@ mod tests {
             inlined_module(&runtime),
             strip_names(&NAMED_WASM).expect("strip")
         );
-        // The runtime is part of the shell, never of the offline copy (the browser stores worker scripts itself).
         let list = precache_list(&["sw.js".into(), SW_RUNTIME.into(), "a.mjs".into()], b"");
         assert_eq!(list.last().map(String::as_str), Some("/a.mjs"));
         assert!(!list.iter().any(|a| a.contains("sw")));
@@ -1145,7 +1135,6 @@ mod tests {
             .tempdir()
             .expect("fixture")
             .keep();
-        // The crate the stamp is anchored on has to be a real folder; its own inputs are absent.
         fs::create_dir_all(root.join("web-dashboard/leptos")).expect("fixture");
         for table in EMBEDDED_TABLES {
             let path = root.join(table);

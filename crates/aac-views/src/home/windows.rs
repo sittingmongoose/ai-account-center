@@ -127,7 +127,6 @@ fn subscription(w: &Win) -> bool {
         if boundary_before(i) {
             return true;
         }
-        // "plan" followed by any separators, ending right before "subscription"
         let mut k = i;
         while k > 0 && sep(d[k - 1]) {
             k -= 1;
@@ -209,7 +208,6 @@ pub fn visible<'a>(provider: Option<&str>, account: Acc<'a>) -> R<Vec<Win<'a>>> 
     }
     let mut out = Vec::new();
     for w in rows {
-        // Made only where a provider's rule below reads it (R1: Home is built per request).
         let desc = || description(&w);
         let keep =
             if (provider == Some("codex") && chat_pass(&desc())) || (qwen && subscription(&w)) {
@@ -233,7 +231,6 @@ pub fn visible<'a>(provider: Option<&str>, account: Acc<'a>) -> R<Vec<Win<'a>>> 
         if !keep {
             continue;
         }
-        // `expiration &&`: the found value is a valid (so non-empty) date string
         if qwen
             && expiration.is_some()
             && ci_contains(&desc(), "month")
@@ -309,7 +306,6 @@ fn weekly_usage_group(label: &str) -> Option<String> {
         return None;
     }
     if lead == mid.len() {
-        // all whitespace: one character at the latest position that leaves whitespace on both sides
         return (1..=mid.len() - 2)
             .rev()
             .find(|&p| !is_line_terminator(mid[p]))
@@ -463,12 +459,6 @@ pub fn period(w: &Win) -> &'static str {
     }
     "other"
 }
-
-// Google keeps separate Antigravity limits for the CLI that T3 runs (keys "cli-...") and for
-// the Antigravity app. Never added together. Home shows only T3's (what T3 spends); the app's
-// appear only in the account's Details (the owner, 2026-11-19). The labels are generated from
-// `config/tables/antigravity-columns.json` (aac-providers); the page and the bars carry the
-// same words, pinned by tests/spec/tables.test.ts.
 
 /// antigravity-data.mjs `antigravityService`: which Google quota service a window's key names.
 pub fn antigravity_service(key: Option<&str>) -> &'static str {
@@ -792,8 +782,6 @@ pub fn meter_view(cx: &Ctx, account: Acc, w: Option<&Win>, opts: MeterOpts) -> R
         None => "Usage".into(),
     };
     let v = value.unwrap_or(0.0);
-    // A rejected reading, or a window whose own read failed, carries no value at all: never the 0 an empty slot keeps
-    // (phone UI fix round 2, review Low 4).
     let rejected = !pending && value.is_none() && (reported.is_some() || failed);
     let pending_clock = match (pending, reset_ms) {
         (true, Some(t)) => Some(reset_clock(cx, t)?),
@@ -876,8 +864,6 @@ pub fn meter_view(cx: &Ctx, account: Acc, w: Option<&Win>, opts: MeterOpts) -> R
                     "Cached window"
                 } else {
                     match status_word(account)? {
-                        // A pending-reset meter on a healthy account is between readings,
-                        // not unavailable (R23 Opus L2); a real no-value meter stays so (M2).
                         "Live" if !has_value && !pending => "Unavailable",
                         status => status,
                     }
@@ -889,10 +875,6 @@ pub fn meter_view(cx: &Ctx, account: Acc, w: Option<&Win>, opts: MeterOpts) -> R
                 ]
                 .join(" · "))
             };
-            // Whether the meter is pending reads `now`, which the memo must never serve
-            // across (R25 L1): a pending meter's source is computed, never kept. A source
-            // kept while not pending is never read back once pending, and pending never
-            // un-flips for a held window, so the kept word stays honest.
             if pending {
                 compute()?
             } else {
@@ -1081,9 +1063,6 @@ pub fn amount_view(cx: &Ctx, account: Acc, w: &Win, no_expiry: bool) -> R<Amount
                 _ => String::new(),
             };
         } else {
-            // A percentage-only reading (utilization, no credits or requests figure) keeps the percentage it
-            // reported and its own expiration: an amount row that printed "Unavailable" hid a reading the provider
-            // sent, and the expiration is not a reset - nothing resets this row.
             let percent = if w.num("used").is_none() && !is_true(w.get("unlimited")) {
                 display_percent(cx, w)
             } else {
@@ -1248,9 +1227,6 @@ mod tests {
 
     #[test]
     fn a_pending_reset_meter_keeps_the_accounts_status_word() {
-        // R23 Opus L2: the reset has passed and the last sample predates it, so the meter is
-        // pending a new reading. The account is healthy (Live); the meter's source must say
-        // so, not Unavailable. A meter with no window at all keeps M2's honest Unavailable.
         let (cx, account) = meter_ctx();
         let w = win_map(serde_json::json!({
             "key": "five_hour",
@@ -1281,8 +1257,6 @@ mod tests {
 
     #[test]
     fn a_failed_meter_shows_no_amount_or_left() {
-        // R23 Neon L5: stale used/limit/remaining sent beside a failed status must never be
-        // formatted as the meter's amount or left. The same window healthy still shows both.
         let (cx, account) = meter_ctx();
         let numbers = |status: &str| {
             win_map(serde_json::json!({
@@ -1325,11 +1299,6 @@ mod tests {
 
     #[test]
     fn a_meter_that_becomes_pending_within_one_generation_reads_live() {
-        // R25 L1: the no-value source line is memoized for the held generation, but whether
-        // the meter is pending depends on now. This window's reported percent is outside the
-        // served reading domain, so it has no value before its reset (Unavailable, memoized);
-        // once the reset passes inside the same generation it is pending and must read Live,
-        // not the memo's earlier word.
         let dashboard = serde_json::json!({
             "accounts": [{
                 "id": "claude:pending",
@@ -1364,7 +1333,7 @@ mod tests {
         let window = account["windows"][0].as_object().expect("window object");
 
         let before = meter_view(
-            &at(1_790_865_600_000), // 2026-10-01T14:40:00Z, the reset still ahead
+            &at(1_790_865_600_000),
             account,
             Some(&meter_win(window)),
             MeterOpts::default(),
@@ -1379,7 +1348,7 @@ mod tests {
         );
 
         let after = meter_view(
-            &at(1_790_867_760_000), // 2026-10-01T15:16:00Z, the reset passed, same generation
+            &at(1_790_867_760_000),
             account,
             Some(&meter_win(window)),
             MeterOpts::default(),

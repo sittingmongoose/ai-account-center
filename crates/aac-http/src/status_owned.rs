@@ -508,7 +508,7 @@ impl StatusOwned {
                 Ok(_) => acknowledge(&self.accepted, batch_keys, batch_shas),
                 Err(error) => {
                     if error_code(&error) != "invalid" {
-                        break; // A storage outage is different from a per-document refusal.
+                        break;
                     }
                     if batch.len() == 1 {
                         continue;
@@ -598,8 +598,6 @@ pub(crate) async fn jobs(
                     .await;
             }
             if registry_due && let Some(produce) = &produce {
-                // A signed answer can arrive without a report revision. The answer owner
-                // checks it independently and republishes only if the feed actually changes.
                 produce.poll_answers();
             }
         }
@@ -793,7 +791,6 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
         );
 
-        // 1. Initial scan before `owned-pins` exists: check file must omit `pin`.
         let first = owner
             .scan_blocking(1_795_831_688_000, true)
             .expect("first scan");
@@ -810,7 +807,6 @@ mod tests {
             "before pins are collected, `pin` must be omitted rather than null: {row}"
         );
 
-        // 2. `owned-pins` arrives on Feeds while no report files change on disk.
         let body = r#"{"generation":"1795831690000000","data":[{"id":"8a4a1848-6fd0-46c4-b738-1179bd002b58","title":"AAC Status Lead"}],"facts":null}"#;
         feeds
             .put("owned-pins", body.as_bytes())
@@ -833,10 +829,8 @@ mod tests {
                 "title": "AAC Status Lead"
             })
         );
-        // Unchanged pins generation on the next quiet tick is a no-op.
         assert!(!owner.flush_if_pins_changed(1_795_831_708_000));
 
-        // 3. Thread unpinned (`owned-pins` becomes empty `[]`): now `"pin": null` is honest.
         let empty = r#"{"generation":"1795831710000000","data":[],"facts":null}"#;
         feeds
             .put("owned-pins", empty.as_bytes())

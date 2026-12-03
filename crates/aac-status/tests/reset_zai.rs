@@ -144,9 +144,7 @@ fn fixture_attempt(store: &mut aac_status::reset::Store) -> (Snapshot, String, S
     let inv = store.inventory(ROUTE, &before, NOW, &"a".repeat(64)).unwrap();
     assert_eq!(inv["grants"][0]["claimable"], true);
     assert!(inv["grants"][0]["claimBlockedReason"].is_null());
-    // 5-hour packs remain read-only ("unknown" kind) even after CLAIM_PROVEN is enabled.
     assert_eq!(inv["grants"][1]["claimable"], false);
-    // Remote Z.ai accounts and zero-usage snapshots stay blocked by their guards.
     let mut remote = capture(store, NOW, snapshot(&list(), 97.));
     remote.executor_ready = false;
     let remote_inv = store.inventory(ROUTE, &remote, NOW, &"e".repeat(64)).unwrap();
@@ -209,7 +207,6 @@ fn applying_a_lost_answer_unlock_requires_a_current_same_key_read_started_two_mi
     );
 
     let early = capture(&mut store, SENT + 119_999, before.clone());
-    // Completion after 2 min does not turn a read that started too early into proof.
     pending(store.check(ROUTE, &attempt, &early, SENT + 120_050).unwrap());
     let mut different_pack = before.clone();
     different_pack.grants[0].id = Some("55".into());

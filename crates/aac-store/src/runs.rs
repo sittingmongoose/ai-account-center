@@ -1,30 +1,3 @@
-//! Agent-report runs, kept forever (Scoreboard v2, share `2026-11-13-scoreboard-v2/DESIGN.md`).
-//!
-//! The share's run files are the ingest source; the ledger log is the record (`run.*` events,
-//! never pruned) and the `run_*` tables are this projector's projections of it:
-//!
-//! | Table | Key | Value |
-//! |---|---|---|
-//! | `run_dict`, `run_dict_rev` | kind u8, id u32 / kind u8, text | this projector's own strings |
-//! | `run_meta` | text | current catalog hash, dictionary counters |
-//! | `run_head` | r u32 | the winning revision's row (`Head`, binary v2, with the revision count) |
-//! | `run_rev` | r u32, rev u16 | every revision's row (`Head`, binary v2): dedupe by run id + content hash; its path is the greatest path that content was seen at |
-//! | `run_payload` | day u32, block u32 | the original documents, up to 32 per block (raw while open, zstd once full) |
-//! | `run_by_time` | endedAt ms u64, r u32 | current revisions by end time (the page's date range) |
-//! | `run_file` | sha256(path)[0..16] | the file's last stat and content hash (the scan's skip); for a refused file only its reason and time, never its path, name or writer |
-//! | `run_catalog` | sha256 catalog[0..16] | each catalog version used (zstd) |
-//!
-//! The current revision is the one TypeScript's runs reader would pick: the highest `seq` (the
-//! full accepted range), then the later `writtenAt`, then the greatest path (`run.path` records a
-//! greater path for content already on record).
-//!
-//! Every key is fixed-width big-endian; values carry a leading version byte. Scanning, the
-//! run@1 projection and normalization are here in Rust. Every text passes the shared secret
-//! policy (config/secret-policy.json) twice: TypeScript's `jsonFromBytes` and `findSecret`
-//! before `record`, then `record` itself over run documents, file paths and writer folders,
-//! thread keys, documents and the values taken from them, catalog texts, refusal reasons and
-//! the ids and identity of each run. It is the one detector; this module has no thresholds.
-
 use crate::db::{Key, be_u32, be_u64};
 use crate::engine::{DAY_MS, Engine, LogId, PROJECTOR_BATCH, Projector};
 use crate::error::Result;
@@ -56,21 +29,16 @@ pub const RUN_BY_TIME: TableDefinition<'static, &'static [u8], ()> = TableDefini
 pub const RUN_FILE: Bytes = TableDefinition::new("run_file");
 pub const RUN_CATALOG: Bytes = TableDefinition::new("run_catalog");
 
-/// Bump when projection rules change: the run tables are then rebuilt from the ledger.
 pub const RUNS_PROJECTOR_VERSION: u32 = 3;
-/// Original documents per payload block.
 pub const BLOCK_DOCS: u16 = 32;
 const ZSTD_LEVEL: i32 = 9;
 const DICT_TEXT_MAX: usize = 2048;
-/// Events per commit (well under the projector batch and the 1 MiB group).
 const EVENTS_PER_COMMIT: usize = 256;
-/// Files read per scan pass by default; the next pass continues.
 pub const SCAN_BUDGET: usize = 4000;
 const THREAD_CAP_BYTES: u64 = 16 * 1024;
 const CATALOG_CAP_BYTES: u64 = 256 * 1024;
 const UNKNOWN: u64 = u64::MAX;
 
-/// Kinds of this projector's own dictionary.
 pub(crate) mod kind {
     pub const RUN_ID: u8 = 1;
     pub const WRITER: u8 = 2;
@@ -111,9 +79,6 @@ pub fn create_tables(txn: &WriteTransaction) -> Result<()> {
     Ok(())
 }
 
-// ---------------------------------------------------------------------------------------------
-// Small helpers
-
 pub fn sha256(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
@@ -144,8 +109,6 @@ pub(crate) fn unhex16(text: &str) -> Option<[u8; 16]> {
     Some(out)
 }
 
-/// A path's key in `run_file` and its hash in refusals: the first 16 bytes of
-/// `sha256("aac-run-path-v1:" + path)` (`pathHash` in `src/web-server/scoreboard/runs-store.ts`).
 pub(crate) fn path_key(path: &str) -> [u8; 16] {
     let digest = sha256(format!("aac-run-path-v1:{path}").as_bytes());
     digest[..16].try_into().unwrap()
@@ -199,7 +162,6 @@ pub(crate) fn bump_file_rev_tx(txn: &WriteTransaction) -> Result<u64> {
     Ok(next)
 }
 
-/// This projector's id for `text` under `kind` (0 means none). Ids start at 1 per kind.
 fn intern(txn: &WriteTransaction, kind: u8, text: Option<&str>) -> Result<u32> {
     let Some(text) = text else { return Ok(0) };
     if text.len() > DICT_TEXT_MAX {
@@ -227,7 +189,6 @@ pub(crate) fn lookup_id<T: ReadableTable<&'static [u8], u32>>(rev: &T, kind: u8,
         .map(|v| v.value()))
 }
 
-/// Reads dictionary text through a cache (queries read the same few strings many times).
 pub(crate) struct Dict<'a, T: ReadableTable<&'static [u8], &'static [u8]>> {
     table: &'a T,
     cache: HashMap<(u8, u32), Option<String>>,
@@ -254,16 +215,11 @@ impl<'a, T: ReadableTable<&'static [u8], &'static [u8]>> Dict<'a, T> {
         self.cache.insert((kind, id), text.clone());
         Ok(text)
     }
-    /// A head row's string field, by its index in `HEAD_IDS`.
     pub(crate) fn field(&mut self, head: &Head, at: usize) -> Result<Option<String>> {
         self.text(HEAD_IDS[at], head.ids[at])
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Binary values (v1)
-
-/// The fields of a head row stored as dictionary ids, in their stored order.
 const HEAD_IDS: [u8; 26] = [
     kind::WRITER,
     kind::MACHINE,
@@ -287,10 +243,10 @@ const HEAD_IDS: [u8; 26] = [
     kind::HARNESS,
     kind::PATH,
     kind::CATALOG,
-    kind::WORD, // model source
-    kind::WORD, // effort source
-    kind::WORD, // harness source
-    kind::WORD, // t3 thread source
+    kind::WORD,
+    kind::WORD,
+    kind::WORD,
+    kind::WORD,
 ];
 
 const F_BENCHMARK: u8 = 1;
@@ -308,15 +264,10 @@ pub struct Loc {
     pub slot: u16,
 }
 
-/// One revision's row (binary v2): every revision in `run_rev`, and the winner's copy in
-/// `run_head` with the revision count. `seq` keeps the full accepted range (to 2^53 - 1), and the
-/// path is the greatest path this content was seen at (the winner's tie-break, as TypeScript's).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Head {
     pub flags: u8,
-    /// 0 none, 1 pass, 2 fail, 3 cannot-verify.
     pub verdict: u8,
-    /// Revisions of the run (in `run_head`; 0 in `run_rev`).
     pub revisions: u16,
     pub seq: u64,
     pub written_ms: u64,
@@ -324,11 +275,9 @@ pub struct Head {
     pub started_ms: u64,
     pub ended_ms: u64,
     pub wall_ms: u64,
-    /// The ledger sequence of the event that recorded this revision.
     pub event_seq: u64,
     pub sha: [u8; 32],
     pub loc: Loc,
-    /// Dictionary ids in `HEAD_IDS` order.
     pub ids: [u32; 26],
 }
 
@@ -397,7 +346,6 @@ impl Head {
     }
 }
 
-/// Index of a field in `HEAD_IDS`.
 pub(crate) mod at {
     pub const WRITER: usize = 0;
     pub const MACHINE: usize = 1;
@@ -427,12 +375,8 @@ pub(crate) mod at {
     pub const T3_THREAD_SOURCE: usize = 25;
 }
 
-/// A file's last stat: the scan skips it while size and mtime stay the same. A refused file's
-/// row holds no path, file name or writer (it is keyed by the path's hash): only the reason and
-/// when it was refused.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct FileRow {
-    /// 1 stored, 2 refused.
     pub(crate) state: u8,
     pub(crate) size: u64,
     pub(crate) mtime_ms: u64,
@@ -482,8 +426,6 @@ impl FileRow {
 const CODEC_RAW: u8 = 0;
 const CODEC_ZSTD: u8 = 1;
 
-/// A payload block: `u8 version, u8 codec, u16 count`, then the documents (each `u32 length`
-/// and its bytes), zstd-compressed once the block is full or a later day starts.
 fn block_encode(docs: &[Vec<u8>], compress: bool) -> Result<Vec<u8>> {
     let mut body = Vec::new();
     for doc in docs {
@@ -494,7 +436,6 @@ fn block_encode(docs: &[Vec<u8>], compress: bool) -> Result<Vec<u8>> {
     out.extend_from_slice(&(docs.len() as u16).to_be_bytes());
     if compress {
         let packed = zstd::bulk::compress(&body, ZSTD_LEVEL)?;
-        // Compression that grows a value is skipped (DATA-ARCHITECTURE section 6).
         if packed.len() < body.len() {
             out.extend_from_slice(&packed);
             return Ok(out);
@@ -533,7 +474,6 @@ pub(crate) fn block_decode(b: &[u8]) -> Result<(bool, Vec<Vec<u8>>)> {
     Ok((compressed, docs))
 }
 
-/// Appends one original document to the open block of `day` and returns where it is.
 fn append_doc(txn: &WriteTransaction, day: u32, doc: &[u8]) -> Result<Loc> {
     let lo = Key::new().u32(day).u32(0);
     let hi = Key::new().u32(day.saturating_add(1)).u32(0);
@@ -569,7 +509,6 @@ fn append_doc(txn: &WriteTransaction, day: u32, doc: &[u8]) -> Result<Loc> {
     }
     let block = last.as_ref().map(|(b, _)| b + 1).unwrap_or(0);
     if block == 0 {
-        // A new day: the previous day's open block will not grow again, so it is compressed.
         let earlier: Option<(Vec<u8>, Vec<u8>)> = {
             let table = txn.open_table(RUN_PAYLOAD)?;
             let mut range = table.range(..lo.as_slice())?;
@@ -597,10 +536,6 @@ fn append_doc(txn: &WriteTransaction, day: u32, doc: &[u8]) -> Result<Loc> {
     Ok(Loc { day, block, slot: 0 })
 }
 
-// ---------------------------------------------------------------------------------------------
-// Events
-
-/// The ids of DATA-ARCHITECTURE section 2 that a run carries, as strings.
 #[derive(Clone, Debug, Default, Deserialize, serde::Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct RunIds {
@@ -690,17 +625,13 @@ struct IdentityEventPayload {
     identity: IdentityPayload,
 }
 
-/// A refused file. No path, file name or writer is kept (any of them may be the very secret it
-/// was refused for): only the path's hash, the reason and the time.
 #[derive(Clone, Debug, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RefusedPayload {
     #[serde(default)]
     path_hash: Option<String>,
-    /// Written by builds up to 6baa2f370 only: read to find its hash, never stored again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     path: Option<String>,
-    /// Written by 7a32d39d0 only: read for compatibility, never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     writer: Option<String>,
     size: u64,
@@ -710,8 +641,6 @@ struct RefusedPayload {
     ingested_at_ms: u64,
 }
 
-/// Content already recorded, seen at a greater path: the revision keeps that path as its
-/// tie-break, without a second copy of the document.
 #[derive(Clone, Debug, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PathPayload {
@@ -737,9 +666,6 @@ fn event(kind: &str, at_ms: u64, key: String, payload: &impl serde::Serialize) -
     Ok(e)
 }
 
-// ---------------------------------------------------------------------------------------------
-// Projector
-
 pub struct RunsProjector;
 
 impl Projector for RunsProjector {
@@ -763,8 +689,6 @@ impl Projector for RunsProjector {
         event: &Event,
         _readings: crate::engine::ReplayReadings,
     ) -> Result<Vec<Finding>> {
-        // Never update or stamp Scoreboard aggregates during replay: `finish_replay` verifies
-        // the full trust stamp against post-replay heads and rebuilds once on any mismatch.
         project_event(txn, event, false)?;
         Ok(Vec::new())
     }
@@ -842,8 +766,6 @@ fn identity_ids(txn: &WriteTransaction, ids: &mut [u32; 26], i: &IdentityPayload
     Ok(())
 }
 
-/// Which copy of a run wins, as TypeScript's runs reader decides (`newer` in runs-reader.ts): the
-/// highest seq, then the later writtenAt, then the later path.
 fn newer(a: (u64, u64, &str), b: (u64, u64, &str)) -> bool {
     a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(b.2)) == std::cmp::Ordering::Greater
 }
@@ -852,7 +774,6 @@ fn rev_key(r: u32, index: u16) -> Vec<u8> {
     Key::new().u32(r).bytes(&index.to_be_bytes()).0
 }
 
-/// Every revision of a run with its index, oldest first.
 fn revisions(txn: &WriteTransaction, r: u32) -> Result<Vec<(u16, Head)>> {
     let table = txn.open_table(RUN_REV)?;
     let lo = Key::new().u32(r).bytes(&[0, 0]);
@@ -884,9 +805,6 @@ fn head_affects_agg(old: &Head, new: &Head) -> bool {
         || old.loc != new.loc
 }
 
-/// Makes the head the winning revision (by `newer`) and keeps the time index on it.
-/// Returns `Some((head, had_prior_head))` when the winning revision changed in a way that affects
-/// Scoreboard aggregates (or was newly inserted).
 fn refresh_head(txn: &WriteTransaction, r: u32) -> Result<Option<(Head, bool)>> {
     let revs = revisions(txn, r)?;
     if revs.is_empty() {
@@ -949,7 +867,6 @@ fn stored_file(
     )
 }
 
-/// The same content at another path: a greater path becomes the revision's tie-break.
 fn raise_path(txn: &WriteTransaction, r: u32, index: u16, mut row: Head, path: &str, update_agg: bool) -> Result<()> {
     let current = text_of(txn, kind::PATH, row.id(at::PATH))?.unwrap_or_default();
     if path > current.as_str() {
@@ -975,7 +892,6 @@ fn project_recorded(txn: &WriteTransaction, p: &RecordedPayload, event_seq: u64,
     let r = intern(txn, kind::RUN_ID, Some(&p.ids.run_id))?;
     let revs = revisions(txn, r)?;
     stored_file(txn, &p.path, p.size, p.mtime_ms, sha, r, p.ingested_at_ms)?;
-    // Idempotent: a content already recorded under this run id is not a new revision.
     if let Some((index, row)) = revs.iter().find(|(_, row)| row.sha == sha) {
         return raise_path(txn, r, *index, row.clone(), &p.path, update_agg);
     }
@@ -1063,7 +979,6 @@ fn project_identity(txn: &WriteTransaction, p: &IdentityEventPayload, update_agg
         lookup_id(&rev, kind::RUN_ID, &p.run_id)?
     };
     let Some(r) = r else { return Ok(()) };
-    // A re-keying names the revision it was computed for; the head follows the winner.
     for (index, mut row) in revisions(txn, r)? {
         if row.sha != sha {
             continue;
@@ -1082,16 +997,12 @@ fn project_identity(txn: &WriteTransaction, p: &IdentityEventPayload, update_agg
     Ok(())
 }
 
-/// The reason words kept when a reason itself looks like a credential (it may quote a folder).
 const WITHHELD_REASON: &str = "refused (the reason named what looks like a credential)";
 
-/// Whether the shared secret policy refuses a plain text: a path, a folder, a reason, a value.
 fn secret_text(text: &str) -> bool {
     find_secret(text).is_some()
 }
 
-/// Whether the shared secret policy refuses a JSON text: its source and every decoded key and
-/// string, as TypeScript's `jsonFromBytes`. Text that does not parse is checked as plain text.
 fn secret_json(text: &str) -> bool {
     match serde_json::from_str::<Json>(text) {
         Ok(value) => find_secret_in(text, &value).is_some(),
@@ -1129,15 +1040,11 @@ fn project_refused(txn: &WriteTransaction, p: &RefusedPayload, update_agg: bool)
     Ok(())
 }
 
-// ---------------------------------------------------------------------------------------------
-// Computers (the package's registry; never a caller's alias)
-
 static COMPUTERS: LazyLock<Json> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../../web-dashboard/public/computers.json"))
         .expect("packaged computer registry")
 });
 
-/// Machine ids a writer name may start with.
 pub fn machine_ids() -> Vec<String> {
     COMPUTERS
         .as_object()
@@ -1149,7 +1056,6 @@ pub fn machine_ids() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The `DashboardHost` key of a Status machine id (`vm` is `ubuntu`).
 pub fn computer_of(machine: &str) -> Option<String> {
     COMPUTERS
         .as_object()?
@@ -1157,9 +1063,6 @@ pub fn computer_of(machine: &str) -> Option<String> {
         .find(|(_, row)| row["machineId"].as_str() == Some(machine))
         .map(|(key, _)| key.clone())
 }
-
-// ---------------------------------------------------------------------------------------------
-// Scan (read-only: lists the share and reads new or changed files)
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1210,8 +1113,6 @@ fn read_capped(path: &Path, cap: u64) -> std::result::Result<String, &'static st
     String::from_utf8(bytes).map_err(|_| "not UTF-8 text")
 }
 
-/// Lists `<root>/v1/writers/*/runs/<day>/*.json` and reads every new or changed file, within the
-/// budget (newest days first; the next pass continues). Writes nothing.
 pub fn scan(engine: &Engine, args: &ScanArgs) -> Result<Json> {
     let root = PathBuf::from(&args.root).join("v1");
     let writers_dir = root.join("writers");
@@ -1240,20 +1141,11 @@ pub fn scan(engine: &Engine, args: &ScanArgs) -> Result<Json> {
         .filter(|n| !n.starts_with('.') && run_schema::is_writer_name(n, &machines))
         .collect();
     writers.sort();
-    // (day, rel path, absolute path, size, mtime, readable_hint)
     let mut candidates: Vec<(String, String, PathBuf, u64, u64, bool)> = Vec::new();
     let mut refused = Vec::new();
     let mut listed_folders = 0usize;
-    // Always list date folders and stat their files: in-place file overwrites and chmod changes
-    // leave the parent directory's mtime unchanged on POSIX, so mtime-based folder skipping
-    // hides damaged or unreadable run files until a full pass. Unchanged files still skip reads
-    // via `RUN_FILE` below.
     for writer in &writers {
         let runs_dir = writers_dir.join(writer).join("runs");
-        // A writer that never wrote a run has no `runs` folder: that is ordinary absence. Any
-        // other failure hides every date folder under it, so name the folder this pass; the owner
-        // keeps the first time it saw it and the composer marks the verdicts that used a retained
-        // review from it (SB3, 2026-11-23 A).
         let days = match fs::read_dir(&runs_dir) {
             Ok(days) => days,
             Err(error) => {
@@ -1332,7 +1224,6 @@ pub fn scan(engine: &Engine, args: &ScanArgs) -> Result<Json> {
         }
     }
     let listed = candidates.len();
-    // Unchanged files (same size, mtime, and readability as stored) are not read again.
     engine.with_db(|db| {
         let read = db.begin_read()?;
         let table = read.open_table(RUN_FILE)?;
@@ -1410,9 +1301,6 @@ fn catalog_texts(root: &Path) -> Json {
     json!({ "models": read("models.json"), "aliases": read("model-aliases.json") })
 }
 
-// ---------------------------------------------------------------------------------------------
-// Record
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileIn {
@@ -1446,7 +1334,6 @@ pub struct RecordArgs {
     pub files: Vec<FileIn>,
     #[serde(default)]
     pub refused: Vec<RefusedIn>,
-    /// Writer name to the text of its `thread.json` (through the secret filter; checked again).
     #[serde(default)]
     pub threads: BTreeMap<String, String>,
     #[serde(default)]
@@ -1454,7 +1341,6 @@ pub struct RecordArgs {
     pub now_ms: u64,
 }
 
-/// The catalog stored as current in an existing read transaction, if any.
 fn current_catalog_in_read(read: &redb::ReadTransaction) -> Result<Option<Catalog>> {
     let meta = read.open_table(RUN_META)?;
     let Some(hash) = meta
@@ -1476,7 +1362,6 @@ fn current_catalog_in_read(read: &redb::ReadTransaction) -> Result<Option<Catalo
     Ok(Catalog::from_texts(texts["models"].as_str(), texts["aliases"].as_str()))
 }
 
-/// The catalog stored as current, if any.
 fn current_catalog(engine: &Engine) -> Result<Option<Catalog>> {
     engine.with_db(|db| {
         let read = db.begin_read()?;
@@ -1484,11 +1369,8 @@ fn current_catalog(engine: &Engine) -> Result<Option<Catalog>> {
     })
 }
 
-/// The catalog to normalize with: each file as given when it parses, else its last stored
-/// version, so a damaged write never re-keys history.
 fn choose_catalog(engine: &Engine, given: &CatalogIn) -> Result<Catalog> {
     let stored = current_catalog(engine)?;
-    // A catalog text is stored with its version, so the secret policy covers it too.
     let models_ok = given
         .models
         .as_deref()
@@ -1510,15 +1392,12 @@ fn choose_catalog(engine: &Engine, given: &CatalogIn) -> Result<Catalog> {
     Ok(Catalog::from_texts(models.as_deref(), aliases.as_deref()).unwrap_or_default())
 }
 
-/// What a writer's `thread.json` says about where it runs.
 #[derive(Default, Clone)]
 struct ThreadFacts {
     t3_thread: Option<String>,
     machine: Option<String>,
 }
 
-/// The facts of one writer's `thread.json`, under the same secret policy as a run document: a
-/// writer folder, document or value the policy refuses gives no facts at all.
 fn thread_facts(text: &str, writer: &str) -> ThreadFacts {
     if secret_text(writer) {
         return ThreadFacts::default();
@@ -1552,11 +1431,9 @@ fn ms(v: &Json) -> Option<u64> {
     v.as_str().and_then(run_schema::iso_ms).map(|m| m.max(0) as u64)
 }
 
-/// The ids of one projected run.
 fn run_ids(run: &Json, thread: &ThreadFacts) -> RunIds {
     let writer = run["writer"].as_str().unwrap_or("").to_string();
     let prefix = writer.split('.').next().unwrap_or("").to_string();
-    // The writer's own machine wins; thread.json may name it too (when it names a known one).
     let machine = thread
         .machine
         .clone()
@@ -1609,9 +1486,6 @@ fn writer_of_path(path: &str) -> Option<&str> {
     (parts.next() == Some("writers")).then(|| parts.next()).flatten()
 }
 
-/// Records what a scan read (after the TypeScript secret filter, and through the same shared
-/// policy again here): validates, normalizes and appends `run.*` events; a file already recorded
-/// with the same content adds nothing.
 pub fn record(engine: &Engine, args: RecordArgs) -> Result<Json> {
     let catalog = choose_catalog(engine, &args.catalog)?;
     let current = engine.with_db(|db| {
@@ -1636,7 +1510,6 @@ pub fn record(engine: &Engine, args: RecordArgs) -> Result<Json> {
             },
         )?);
     }
-    // The greatest path each (run id, sha) is known at: on record, or seen earlier in this call.
     let mut known_paths: HashMap<(String, [u8; 32]), String> = HashMap::new();
     let stored_path = |run_id: &str, sha: &[u8; 32]| -> Result<Option<String>> {
         engine.with_db(|db| {
@@ -1673,11 +1546,7 @@ pub fn record(engine: &Engine, args: RecordArgs) -> Result<Json> {
         .map(|(w, text)| (w.clone(), thread_facts(text, w)))
         .collect();
     let (mut recorded, mut known, mut refused) = (0usize, 0usize, 0usize);
-    // (path, size, mtime, sha, state, run_id): a stat/file-state refresh of content already on record.
     let mut touch: Vec<(String, u64, u64, [u8; 32], u8, Option<String>)> = Vec::new();
-    // A refused file is recorded by its path's hash: its path, name and writer are never kept,
-    // nor put in the event's idempotency key, and a reason that quotes the writer folder (the id
-    // rule does) says "<writer>" instead.
     let refuse =
         |events: &mut Vec<Event>, path: &str, size: u64, mtime: u64, sha: Option<String>, reason: &str| -> Result<()> {
             let path_hash = hex(&path_key(path));
@@ -1709,7 +1578,6 @@ pub fn record(engine: &Engine, args: RecordArgs) -> Result<Json> {
             Ok(())
         };
     for r in &args.refused {
-        // A refusal already on record for this exact content is not recorded again.
         let same = file_state(&r.path)?
             .is_some_and(|row| row.state == 2 && r.sha256.as_deref().and_then(unhex32).is_none_or(|s| s == row.sha));
         if same {
@@ -1724,8 +1592,6 @@ pub fn record(engine: &Engine, args: RecordArgs) -> Result<Json> {
     for f in &args.files {
         let sha = sha256(f.text.as_bytes());
         let sha_hex = hex(&sha);
-        // A file's name or its writer folder can hold a credential too: such a file is refused
-        // and its name never kept.
         if secret_text(&f.path) {
             if !file_state(&f.path)?.is_some_and(|row| row.state == 2 && row.sha == sha) {
                 refuse(
@@ -1769,8 +1635,6 @@ pub fn record(engine: &Engine, args: RecordArgs) -> Result<Json> {
                 continue;
             }
         };
-        // The shared policy again over the document as stored (docs/store.md 2.2): its source and
-        // every decoded key and string, as the TypeScript filter checked it.
         if secret_json(&f.text) {
             refuse(
                 &mut events,
@@ -1790,8 +1654,6 @@ pub fn record(engine: &Engine, args: RecordArgs) -> Result<Json> {
             None => stored_path(&run_id, &sha)?,
         };
         if let Some(greatest) = held {
-            // The same content again. A greater path is the winner's tie-break (as TypeScript's
-            // reader), so it is recorded; any other path only refreshes the scan's skip row.
             if f.path > greatest {
                 events.push(event(
                     "run.path",
@@ -1815,8 +1677,6 @@ pub fn record(engine: &Engine, args: RecordArgs) -> Result<Json> {
         }
         let ids = run_ids(&projected, threads.get(writer).unwrap_or(&ThreadFacts::default()));
         let identity: IdentityPayload = (&run_identity::identify(&catalog, &written_of(&projected))).into();
-        // A last guard on what the run is indexed by: its ids and identity come from the document,
-        // the thread facts and the catalog, each checked above; nothing reaches an index unchecked.
         if find_secret_in("", &serde_json::to_value(&ids)?).is_some()
             || find_secret_in("", &serde_json::to_value(&identity)?).is_some()
         {
@@ -1858,7 +1718,6 @@ pub fn record(engine: &Engine, args: RecordArgs) -> Result<Json> {
             Ok(())
         })?;
     }
-    // Same content seen under a new stat: the skip row follows the file (a cache, not history).
     if !touch.is_empty() {
         engine.with_db(|db| {
             let txn = crate::engine::begin(db)?;
@@ -1887,9 +1746,6 @@ pub fn record(engine: &Engine, args: RecordArgs) -> Result<Json> {
                             mtime_ms: *mtime,
                             ..FileRow::decode(&bytes)?
                         };
-                        // Valid bytes read again (an exact-byte repair or reverting a path back to
-                        // already-recorded bytes of an earlier run): refresh state, sha, and run
-                        // pointer and clear any active refusal. A refused stat refresh keeps its refusal.
                         if *state == 1 {
                             let changed = row.state != 1
                                 || row.sha != *sha
@@ -1908,8 +1764,6 @@ pub fn record(engine: &Engine, args: RecordArgs) -> Result<Json> {
                         }
                         row
                     }
-                    // The same content under another path: remember the path's stat so it is not
-                    // read on every pass (keyed by its hash; no path text).
                     None => {
                         any_state_changed = true;
                         FileRow {
@@ -1937,7 +1791,6 @@ pub fn record(engine: &Engine, args: RecordArgs) -> Result<Json> {
             Ok(())
         })?;
     }
-    // Re-keying finishes once per catalog version, also after a crash part way through it.
     let rekeyed_for = engine.with_db(|db| {
         let read = db.begin_read()?;
         let meta = read.open_table(RUN_META)?;
@@ -1968,14 +1821,10 @@ pub fn record(engine: &Engine, args: RecordArgs) -> Result<Json> {
     }))
 }
 
-/// Re-normalizes every revision under a new catalog and records a `run.identity` for each whose
-/// identity changed; earlier identities stay in the ledger.
 fn rekey(engine: &Engine, catalog: &Catalog, now: u64) -> Result<usize> {
     let mut changed: Vec<(String, [u8; 32], Identity)> = Vec::new();
     engine.with_db(|db| {
         let read = db.begin_read()?;
-        // Every revision, not only the current ones: a later winner change must not bring back
-        // an identity from an older catalog.
         let rows = read.open_table(RUN_REV)?;
         let dict_table = read.open_table(RUN_DICT)?;
         let mut dict = Dict::new(&dict_table);
@@ -2038,7 +1887,6 @@ fn rekey(engine: &Engine, catalog: &Catalog, now: u64) -> Result<usize> {
     Ok(count)
 }
 
-/// The runs projector's last ledger sequence: changes whenever a run is recorded or re-keyed.
 pub fn generation(engine: &Engine) -> Result<u64> {
     engine.with_db(|db| {
         let read = db.begin_read()?;
@@ -2049,26 +1897,17 @@ pub fn generation(engine: &Engine) -> Result<u64> {
     })
 }
 
-// ---------------------------------------------------------------------------------------------
-// Queries
-
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct QueryArgs {
     pub from_ms: Option<u64>,
     pub to_ms: Option<u64>,
-    /// observed or benchmark; absent means both.
     pub source: Option<String>,
     pub task_type: Option<String>,
-    /// Only runs with a review block: the reviews a filtered view still joins to its runs.
     pub reviews_only: Option<bool>,
-    /// Include valid suppressed files for reader receipts on the first page.
     pub include_receipts: Option<bool>,
-    /// Resume after this `[endedMs, r]` cursor.
     pub after: Option<(u64, u32)>,
     pub limit: Option<usize>,
-    /// R4: keep each row's `_cursor` (`[endedMs, r]`), so a reader holding the unfiltered rows
-    /// can apply the time bounds exactly as this query does.
     pub include_cursors: Option<bool>,
 }
 
@@ -2076,7 +1915,6 @@ fn opt_json<T: Into<Json>>(v: Option<T>) -> Json {
     v.map(Into::into).unwrap_or(Json::Null)
 }
 
-/// The identity object of a head row.
 fn identity_json<T: ReadableTable<&'static [u8], &'static [u8]>>(dict: &mut Dict<'_, T>, head: &Head) -> Result<Json> {
     Ok(json!({
         "modelRaw": dict.field(head, at::MODEL_RAW)?,
@@ -2094,7 +1932,6 @@ fn identity_json<T: ReadableTable<&'static [u8], &'static [u8]>>(dict: &mut Dict
     }))
 }
 
-/// The correlation ids of a head row (DATA-ARCHITECTURE section 2 names).
 fn ids_json<T: ReadableTable<&'static [u8], &'static [u8]>>(
     dict: &mut Dict<'_, T>,
     r: u32,
@@ -2128,9 +1965,6 @@ fn ids_json<T: ReadableTable<&'static [u8], &'static [u8]>>(
     }))
 }
 
-/// Current revisions in a time range, as the run@1 projection the view builder reads (model,
-/// effort and harness canonical, provider dropped as the TypeScript view does) with each run's
-/// identity and ids. Paged by `(endedMs, r)`.
 fn has_corrections(engine: &Engine) -> Result<bool> {
     engine.with_db(|db| {
         let read = db.begin_read()?;
@@ -2146,22 +1980,15 @@ fn hide_cursors(page: &mut Json) {
         }
     }
 }
-/// One accepted revision's readers-check receipt fields (5 tiny fields instead of a full Json doc).
 #[derive(Clone, Debug)]
 pub struct AcceptedReceipt {
-    /// Relative path of the run file under the reports share.
     pub file: Box<str>,
-    /// Run identifier recorded in the run doc (`doc.id`).
     pub id: Box<str>,
-    /// Revision sequence number recorded in the run doc.
     pub seq: u64,
-    /// Hex SHA-256 of the run file bytes.
     pub sha256: Box<str>,
-    /// Epoch milliseconds when the revision was first ingested.
     pub first_seen_at: u64,
 }
 
-/// Run source on a typed `RunFact` (1 byte instead of a heap string).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RunSource {
     Observed,
@@ -2181,25 +2008,19 @@ impl RunSource {
     }
 }
 
-/// Compact review link carried on a typed `RunFact` (allocated only for review runs).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunReviewLink {
-    /// Original `review.of` written in the run document.
     pub orig_of: Box<str>,
-    /// Effective `review.of` after correction-chain resolution.
     pub of: Box<str>,
-    /// Interned review verdict (`pass`, `fail`, `cannot-verify`).
     pub verdict: Arc<str>,
     pub overturned: bool,
     pub disputed: bool,
 }
 
-/// Optional rarely-present fields packed behind one boxed allocation (8 bytes inline when absent).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunFactExtra {
     pub benchmark: Option<Arc<str>>,
     pub process: Option<(Arc<str>, Option<Arc<str>>)>,
-    /// `[records, files, items, words, tasks]` using `u64::MAX` as sentinel for `None`.
     pub task_size: Option<[u64; 5]>,
     pub corrects: Option<Box<str>>,
     pub review: Option<Box<RunReviewLink>>,
@@ -2211,65 +2032,34 @@ const FACT_FLAG_UNKNOWN_MODEL: u8 = 4;
 const FACT_FLAG_EFFORT_CONFLICT: u8 = 8;
 const NO_WALL_BITS: u64 = u64::MAX;
 
-/// One resolved run held in memory as a small typed fact (~0.5 KB total, zero document text).
-/// The full `run@1` document stays in redb `RUN_PAYLOAD` at `loc` and is loaded on demand via
-/// [`load_run_doc`] / [`load_run_docs`] only when a view or query needs it.
-/// Generations share unchanged facts by `Arc<RunFact>`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunFact {
-    /// `[endedMs, r]` cursor ordering this row in resolved history.
     pub cursor: (u64, u32),
-    /// Exact payload location `(day, block, slot)` in `RUN_PAYLOAD` for on-demand doc reads.
     pub loc: Loc,
-    /// Raw 32-byte SHA-256 of the winning revision's file bytes.
     pub sha: [u8; 32],
-    /// Epoch milliseconds when the revision was first ingested (`firstSeenAt`).
     pub first_seen_at: u64,
-    /// Revision sequence number (`doc.seq`).
     pub seq: u64,
-    /// Started timestamp in epoch ms (`UNKNOWN` when absent).
     started_at_ms_raw: u64,
-    /// Ended timestamp in epoch ms (`head.ended_ms`).
     pub ended_at_ms: u64,
-    /// Written timestamp in epoch ms (`head.written_ms`).
     pub written_at_ms: u64,
-    /// Exact IEEE-754 bits of `doc.wallSeconds` (`NO_WALL_BITS` when absent).
     wall_seconds_bits: u64,
-    /// Relative path of the run file under the reports share.
     pub file: Box<str>,
-    /// Run identifier (`doc.id`).
     pub id: Box<str>,
-    /// Task identifier (`doc.task.id`).
     pub task_id: Box<str>,
-    /// Exact ISO `doc.endedAt` string.
     pub ended_at: Box<str>,
-    /// Exact ISO `doc.writtenAt` string when it differs from `ended_at` (`None` => equals `ended_at`).
     written_at_diff: Option<Box<str>>,
-    /// Writer identifier (`doc.writer`, interned).
     pub writer: Arc<str>,
-    /// Canonical shown model id (`head.MODEL` or fallback `head.MODEL_RAW`, interned).
     pub model_id: Option<Arc<str>>,
-    /// Raw written model id (`head.MODEL_RAW`, interned).
     pub model_raw: Option<Arc<str>>,
-    /// Canonical model family (`head.FAMILY`, interned).
     pub model_family: Option<Arc<str>>,
-    /// Canonical effort (`head.EFFORT`, interned).
     pub effort: Option<Arc<str>>,
-    /// Canonical harness (`head.HARNESS`, interned).
     pub harness: Option<Arc<str>>,
-    /// Optional project id (`doc.project`, interned).
     pub project: Option<Arc<str>>,
-    /// Optional stream id (`doc.stream`, interned).
     pub stream: Option<Arc<str>>,
-    /// Optional task type (`doc.task.type`, interned).
     pub task_type: Option<Arc<str>>,
-    /// Outcome string (`doc.outcome`, interned).
     pub outcome: Arc<str>,
-    /// Rarely-present fields (`benchmark`, `process`, `task_size`, `corrects`, `review`).
     pub extra: Option<Box<RunFactExtra>>,
-    /// Run source (`observed` / `benchmark`).
     pub source: RunSource,
-    /// Compact boolean flags (`FACT_FLAG_*`).
     pub flags: u8,
 }
 
@@ -2340,8 +2130,6 @@ impl RunFact {
         self.flags & FACT_FLAG_EFFORT_CONFLICT != 0
     }
 
-    /// Approximate per-run resident bytes (inline struct + unique per-run heap allocations,
-    /// excluding interned `Arc<str>` strings shared across runs).
     pub fn estimated_bytes(&self) -> usize {
         let mut total = std::mem::size_of::<Self>()
             + self.file.len()
@@ -2372,9 +2160,6 @@ impl RunFact {
     }
 }
 
-/// One immutable resolved history, keyed by the same database snapshot's run generation and
-/// catalog. Holds only typed `Arc<RunFact>` rows (~0.5 KB each, shared across generations and
-/// between `rows` and `accepted`); full run documents stay in redb `RUN_PAYLOAD` and load on demand.
 pub struct ResolvedHistory {
     key: (u64, Option<Vec<u8>>),
     rows: Vec<Arc<RunFact>>,
@@ -2384,12 +2169,10 @@ pub struct ResolvedHistory {
 }
 
 impl ResolvedHistory {
-    /// The runs ledger generation this snapshot was resolved at.
     pub fn generation(&self) -> u64 {
         self.key.0
     }
 
-    /// The catalog hash this snapshot was resolved under, as `runsQuery` pages name it.
     pub fn catalog_hash(&self) -> Option<String> {
         self.key
             .1
@@ -2397,42 +2180,31 @@ impl ResolvedHistory {
             .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
     }
 
-    /// The effective rows (corrections resolved), as shared typed `RunFact`s.
     pub fn facts(&self) -> &[Arc<RunFact>] {
         &self.rows
     }
 
-    /// All non-refused revisions, sharing the same `Arc<RunFact>` instances as `facts()` for
-    /// effective runs (zero duplicate receipt string allocations).
     pub fn accepted_facts(&self) -> &[Arc<RunFact>] {
         &self.accepted
     }
 
-    /// The correction refusals, as the first `runsQuery` page carries them.
     pub fn problems(&self) -> &[Json] {
         &self.problems
     }
 
-    /// Count of stored runs whose payload failed projection when building this snapshot.
     pub fn skipped(&self) -> usize {
         self.skipped
     }
 }
 
-/// The engine's resident resolved-history snapshot: built once per generation, sharing unchanged
-/// `Arc<RunFact>` rows across generations without copying the table or keeping doc text in RAM.
 pub fn resolved_history_snapshot(engine: &Engine) -> Result<Arc<ResolvedHistory>> {
     resolved_history(engine)
 }
 
-/// On-demand projection for the Scoreboard's compatibility input endpoint.
-/// The typed rows live only as long as the returned snapshot.
 pub fn scoreboard_history_snapshot(engine: &Engine) -> Result<Arc<ResolvedHistory>> {
     resolved_history_with(engine, &Mutex::new(HistoryCache::default()))
 }
 
-/// Load and project one run's full `run@1` JSON document from redb `RUN_PAYLOAD` inside an
-/// existing read transaction, reusing a bounded 16-block decompression cache.
 pub(crate) fn load_run_doc_in_read<T: ReadableTable<&'static [u8], &'static [u8]>>(
     payloads: &T,
     blocks: &mut HashMap<(u32, u32), Vec<Vec<u8>>>,
@@ -2468,7 +2240,6 @@ pub(crate) fn load_run_doc_in_read<T: ReadableTable<&'static [u8], &'static [u8]
     Ok(Some(run))
 }
 
-/// Load one run's projected `run@1` JSON document on demand from redb `RUN_PAYLOAD`.
 pub fn load_run_doc(engine: &Engine, fact: &RunFact) -> Result<Option<Json>> {
     engine.with_db(|db| {
         let read = db.begin_read()?;
@@ -2478,8 +2249,6 @@ pub fn load_run_doc(engine: &Engine, fact: &RunFact) -> Result<Option<Json>> {
     })
 }
 
-/// Batch-load projected `run@1` JSON documents on demand from redb `RUN_PAYLOAD` in one MVCC
-/// read transaction with a bounded 16-block decompression cache.
 pub fn load_run_docs(engine: &Engine, facts: &[&RunFact]) -> Result<Vec<Option<Json>>> {
     if facts.is_empty() {
         return Ok(Vec::new());
@@ -2496,9 +2265,6 @@ pub fn load_run_docs(engine: &Engine, facts: &[&RunFact]) -> Result<Vec<Option<J
     })
 }
 
-/// Stream projected `run@1` JSON documents one at a time in one MVCC read transaction with a
-/// bounded 16-block decompression cache. Fails immediately with `missing_doc` if any requested
-/// document cannot be loaded or projected; each `Json` drops before the next is parsed.
 pub fn for_each_run_doc<F>(engine: &Engine, facts: &[&RunFact], mut f: F) -> Result<()>
 where
     F: FnMut(usize, Json) -> Result<()>,
@@ -2524,7 +2290,6 @@ where
     })
 }
 
-/// Test helper: clear all `RUN_PAYLOAD` blocks on an open engine without closing it.
 #[doc(hidden)]
 pub fn wipe_payload_blocks_for_test(engine: &Engine) -> Result<()> {
     engine.with_db(|db| {
@@ -2546,8 +2311,6 @@ pub fn wipe_payload_blocks_for_test(engine: &Engine) -> Result<()> {
     })
 }
 
-/// All `Head` fields that determine a run's typed `RunFact` (excluding `revisions` and
-/// `event_seq`, so losing revisions do not invalidate cached `Arc<RunFact>` rows).
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct HeadFactSig {
     flags: u8,
@@ -2580,8 +2343,6 @@ impl HeadFactSig {
         }
     }
 
-    /// True when the underlying payload document and writer did not change (only catalog identity
-    /// or path metadata moved), so `RunFact` can refresh from `Head` + `Dict` with zero payload reads.
     fn same_doc_content(&self, other: &Self) -> bool {
         self.sha == other.sha
             && self.loc == other.loc
@@ -2596,11 +2357,9 @@ impl HeadFactSig {
 
 struct CachedBaseFact {
     sig: HeadFactSig,
-    /// `None` when this revision's payload failed `parse_run_text` (counted in `skipped`).
     fact: Option<Arc<RunFact>>,
 }
 
-/// Low-cardinality string pool shared across all runs and generations in one engine.
 #[derive(Default)]
 struct StringInterner {
     pool: HashSet<Arc<str>>,
@@ -2632,8 +2391,6 @@ impl StringInterner {
     }
 }
 
-/// Per-engine cache: no cross-store sharing, at most one active generation pointer, and
-/// cross-generation `Arc<RunFact>` reuse keyed by `r` + `HeadFactSig`.
 #[derive(Default)]
 pub(crate) struct HistoryCache {
     snapshot: Option<Arc<ResolvedHistory>>,
@@ -2653,7 +2410,6 @@ impl HistoryCache {
     }
 }
 
-/// Number of full correction resolutions built by this engine (not query pages).
 #[doc(hidden)]
 pub fn correction_resolution_count(engine: &Engine) -> u64 {
     engine
@@ -2663,7 +2419,6 @@ pub fn correction_resolution_count(engine: &Engine) -> u64 {
         .resolutions
 }
 
-/// Number of payload documents decoded from `RUN_PAYLOAD` while building `ResolvedHistory` snapshots.
 #[doc(hidden)]
 pub fn history_payload_read_count(engine: &Engine) -> u64 {
     engine
@@ -2673,7 +2428,6 @@ pub fn history_payload_read_count(engine: &Engine) -> u64 {
         .payload_reads
 }
 
-/// Number of live strings currently retained in this engine's `HistoryCache` string interner.
 #[doc(hidden)]
 pub fn history_intern_pool_len(engine: &Engine) -> usize {
     engine
@@ -2905,8 +2659,6 @@ fn resolved_history(engine: &Engine) -> Result<Arc<ResolvedHistory>> {
 }
 
 fn resolved_history_with(engine: &Engine, cache: &Mutex<HistoryCache>) -> Result<Arc<ResolvedHistory>> {
-    // Lock order is database then cache, also used by close. All reads share one MVCC
-    // transaction so concurrent ingestion cannot mix generations in the snapshot.
     engine.with_db(|db| {
         let mut cache_guard = cache.lock().unwrap_or_else(|p| p.into_inner());
         let cache = &mut *cache_guard;
@@ -2926,9 +2678,6 @@ fn resolved_history_with(engine: &Engine, cache: &Mutex<HistoryCache>) -> Result
         let dict_table = read.open_table(RUN_DICT)?;
         let mut dict = Dict::new(&dict_table);
 
-        // Cold build fast path: when the cache is empty and `RUN_SB_FACT` passes full trust
-        // verification, build typed `RunFact` rows directly from `RUN_SB_FACT` + `RUN_HEAD`
-        // without decompressing `RUN_PAYLOAD` or parsing full JSON documents.
         let use_sb_facts = cache.by_r.is_empty() && crate::scoreboard_agg::verify_trust_stamp_rd(&read)?;
         let sb_fact_table = if use_sb_facts {
             Some(read.open_table(crate::scoreboard_agg::RUN_SB_FACT)?)
@@ -2963,8 +2712,6 @@ fn resolved_history_with(engine: &Engine, cache: &Mutex<HistoryCache>) -> Result
                 continue;
             }
 
-            // Metadata-only update (catalog rekey or path raise): refresh from Head + Dict with
-            // zero RUN_PAYLOAD reads.
             if let Some(cached) = cache.by_r.get(&r)
                 && cached.sig.same_doc_content(&sig)
                 && let Some(prev_fact) = cached.fact.as_ref()
@@ -3004,7 +2751,6 @@ fn resolved_history_with(engine: &Engine, cache: &Mutex<HistoryCache>) -> Result
                 continue;
             }
 
-            // Read ONLY this changed/new run's payload block from redb.
             if payloads_table.is_none() {
                 payloads_table = Some(read.open_table(RUN_PAYLOAD)?);
             }
@@ -3037,8 +2783,6 @@ fn resolved_history_with(engine: &Engine, cache: &Mutex<HistoryCache>) -> Result
             cache.by_r.retain(|r, _| seen_rs.contains(r));
         }
 
-        // Resolve correction chains ONLY over the correction-chain closure; every unaffected run
-        // keeps its exact `Arc<RunFact>` pointer with zero JSON construction or cloning.
         let has_any_corrects = ordered.iter().any(|(_, _, f)| f.corrects().is_some() || f.has_void());
 
         let (rows, problems, accepted) = if !has_any_corrects {
@@ -3153,7 +2897,6 @@ fn resolved_history_with(engine: &Engine, cache: &Mutex<HistoryCache>) -> Result
                         rows.push(effective_fact);
                     }
                     None => {
-                        // Non-refused but superseded or voided: kept in `accepted` receipts only.
                         accepted.push(base_fact);
                     }
                 }
@@ -3176,10 +2919,6 @@ fn resolved_history_with(engine: &Engine, cache: &Mutex<HistoryCache>) -> Result
     })
 }
 
-/// Effective leaves resolved before range/task filters. Pages share a resolved generation;
-/// seeking after the cursor avoids rescanning the prefix. History/original APIs keep raw records.
-/// Every page names its snapshot (generation + catalog hash), so a paged reader can restart
-/// when a commit lands between pages instead of mixing two snapshots (recheck L1).
 pub fn query(engine: &Engine, args: &QueryArgs) -> Result<Json> {
     if let Some(mut page) = query_uncorrected(engine, args)? {
         if args.include_cursors != Some(true) {
@@ -3286,8 +3025,6 @@ pub fn query(engine: &Engine, args: &QueryArgs) -> Result<Json> {
     fail!("stale", "run history changed while reading page")
 }
 
-/// The snapshot a page belongs to: the runs ledger generation and the catalog hash, read in
-/// the page's own transaction. The corrected path takes them from its resolved snapshot key.
 fn snapshot_key(read: &redb::ReadTransaction) -> Result<(u64, Option<String>)> {
     let checkpoint = read.open_table(crate::db::CHECKPOINT)?;
     let generation = crate::db::read_checkpoint(&checkpoint, "runs/ledger")?
@@ -3303,7 +3040,6 @@ fn snapshot_key(read: &redb::ReadTransaction) -> Result<(u64, Option<String>)> {
 fn query_uncorrected(engine: &Engine, args: &QueryArgs) -> Result<Option<Json>> {
     engine.with_db(|db| {
         let read = db.begin_read()?;
-        // Admission and decoding share one transaction, even if the first correction is ingested now.
         if read.open_table(RUN_META)?.get("corrections")?.is_some() {
             return Ok(None);
         }
@@ -3346,7 +3082,6 @@ fn query_snapshot_inner(read: &redb::ReadTransaction, args: &QueryArgs, include_
     let mut out = Vec::new();
     let mut skipped = 0usize;
     let mut next = Json::Null;
-    // The cursor is the last run returned, so the next page starts just after it.
     let mut last: Option<(u64, u32)> = None;
     for item in by_time.range(lo.as_slice()..=hi.as_slice())? {
         let (k, _) = item?;
@@ -3388,7 +3123,6 @@ fn query_snapshot_inner(read: &redb::ReadTransaction, args: &QueryArgs, include_
         };
         let writer = dict.field(&head, at::WRITER)?.unwrap_or_default();
         let text = String::from_utf8_lossy(doc);
-        // Stored text was accepted at ingest; a projection that now fails is counted, not shown.
         let Ok(mut run) = run_schema::parse_stored_run_text(&text, &writer) else {
             skipped += 1;
             continue;
@@ -3431,7 +3165,6 @@ fn query_snapshot_inner(read: &redb::ReadTransaction, args: &QueryArgs, include_
     Ok(json!({ "runs": out, "next": next, "skipped": skipped }))
 }
 
-/// The original text of a run's current revision (or of the revision with `sha256`).
 pub fn original(engine: &Engine, run_id: &str, sha: Option<&str>) -> Result<Json> {
     engine.with_db(|db| {
         let read = db.begin_read()?;
@@ -3472,7 +3205,6 @@ pub fn original(engine: &Engine, run_id: &str, sha: Option<&str>) -> Result<Json
     })
 }
 
-/// Every revision of one run, oldest first.
 pub fn history(engine: &Engine, run_id: &str) -> Result<Json> {
     engine.with_db(|db| {
         let read = db.begin_read()?;
@@ -3498,8 +3230,6 @@ pub fn history(engine: &Engine, run_id: &str) -> Result<Json> {
     })
 }
 
-/// Refused files on record: the path's hash, the reason and when it was refused. No path, file
-/// name or writer is kept for a refused file.
 pub fn refused(engine: &Engine) -> Result<Json> {
     engine.with_db(|db| {
         let read = db.begin_read()?;
@@ -3526,7 +3256,6 @@ pub fn refused(engine: &Engine) -> Result<Json> {
     })
 }
 
-/// The page's identity facts under the current catalog, read from an existing transaction.
 pub(crate) fn identity_table_in_read(read: &redb::ReadTransaction) -> Result<Json> {
     let catalog = current_catalog_in_read(read)?.unwrap_or_default();
     let mut families: BTreeMap<String, run_identity::Family> = BTreeMap::new();
@@ -3554,8 +3283,6 @@ pub(crate) fn identity_table_in_read(read: &redb::ReadTransaction) -> Result<Jso
     }))
 }
 
-/// The page's identity facts under the current catalog: families in order, each catalog
-/// model's family and order, and the effort order.
 pub fn identity_table(engine: &Engine) -> Result<Json> {
     engine.with_db(|db| {
         let read = db.begin_read()?;
@@ -3563,8 +3290,6 @@ pub fn identity_table(engine: &Engine) -> Result<Json> {
     })
 }
 
-/// Every distinct written model, effort and harness with counts and what each maps to, the
-/// unmapped strings and the data-quality counts (DESIGN.md 1.1 to 1.5).
 pub fn audit(engine: &Engine) -> Result<Json> {
     for _attempt in 0..8 {
         let correction_history = has_corrections(engine)?;
@@ -3681,7 +3406,6 @@ pub fn audit(engine: &Engine) -> Result<Json> {
     fail!("stale", "run history changed while auditing")
 }
 
-/// Counts and sizes of the run tables, the current catalog and the generation.
 pub fn status(engine: &Engine) -> Result<Json> {
     let effective_count = if has_corrections(engine)? {
         let from_agg = engine.with_db(|db| {
@@ -3729,5 +3453,4 @@ pub fn status(engine: &Engine) -> Result<Json> {
     })
 }
 
-/// Projector batches stay under the engine's cap.
 const _: () = assert!(EVENTS_PER_COMMIT < PROJECTOR_BATCH);

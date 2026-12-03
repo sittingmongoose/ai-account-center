@@ -30,7 +30,6 @@ fn pending(rc: ResetCtx, key: &str) {
     assert!(!said.text.starts_with("Reset applied:"));
 }
 
-// SOL-MAX-2 M3: both transport orders, including a positively named newer attempt from an earlier-started GET.
 #[test]
 fn older_started_read_must_not_hide_a_different_pending_attempt() {
     for old_first in [true, false] {
@@ -57,7 +56,6 @@ fn late_old_check_must_not_settle_the_new_attempt_lock() {
     assert_eq!(state.lock().key, inventory("inventory2").pending_attempt);
 }
 
-// RECHECK-2 R1: a stale intermediate identity and its legitimate settlement cannot replace claim 3.
 #[test]
 fn stale_intermediate_pending_must_not_allow_settlement_to_clear_third_attempt() {
     Owner::new().with(|| {
@@ -69,7 +67,6 @@ fn stale_intermediate_pending_must_not_allow_settlement_to_clear_third_attempt()
         rc.take("route-a", inventory("inventory2"), 50.);
         rc.receive(&canonical(), &result("settled2"), None);
         pending(rc, &result("unconfirmed3").attempt_key);
-        // A fresh replay of claim 2 also carries the complete current server snapshot for claim 3.
         assert!(rc.receive(&canonical(), &result("replay2"), None));
         pending(rc, &result("unconfirmed3").attempt_key);
     });
@@ -82,7 +79,6 @@ fn stale_named_pending_and_its_check_must_not_shorten_unknown_send_proof_interva
     state.observe(&evidence("inventory2"), Some(50.));
     state.receipt(&result("settled2"), None, None);
     assert!(state.lock().blocks());
-    // Neither a stale nor a current empty proof before the send deadline suffices.
     assert!(!state.observe(&evidence("empty"), Some(121.)));
     assert!(!state.observe(&evidence("empty"), Some(120101.)));
     assert!(state.lock().blocks());
@@ -181,13 +177,11 @@ fn claim_receipt_only_settles_its_own_attempt_across_aliases() {
                 .text
                 .contains("no confirmed answer")
         );
-        // Only the originating request's accepted receipt can acknowledge its own send.
         assert!(rc.receive(&canonical(), &result("settled3"), Some(id)));
         assert!(enabled(rc));
     });
 }
 
-// M2 and U1: local sends exist before the response and survive alias discovery, navigation and old empty reads.
 #[test]
 fn an_ambiguous_claim_answer_blocks_every_use_reset_until_it_is_settled() {
     Owner::new().with(|| {
@@ -206,7 +200,6 @@ fn an_ambiguous_claim_answer_blocks_every_use_reset_until_it_is_settled() {
         assert!(!enabled(rc));
         rc.take("a", inventory("finalInventory"), 120100.);
         assert!(enabled(rc));
-        // A different, still unanswered send is not retired by another send's acknowledgement.
         let second = rc.begin_send(&canonical(), 120101.);
         rc.receive(&canonical(), &result("settled3"), Some(id));
         assert!(!enabled(rc));
@@ -249,7 +242,6 @@ fn a_late_alias_read_preserves_a_newer_unknown_send_latch() {
 fn repoint() -> Vec<Inventory> {
     serde_json::from_str(include_str!("../tests/fixtures/reset-ordered-repoint.json")).unwrap()
 }
-// ASTRA-MAX-2 M4 and RECHECK-2 control: both directions, unchanged siblings, delayed receipt, X -> Y -> X.
 #[test]
 fn reassignment_in_both_directions_keeps_results_and_locks_with_canonical_accounts() {
     for reverse in [false, true] {
@@ -300,7 +292,6 @@ fn reassignment_in_both_directions_keeps_results_and_locks_with_canonical_accoun
             assert_eq!(rc.said.get_untracked(), shown);
             assert!(!rc.lock_of("old-sibling").blocks());
             assert!(rc.said_of("old-sibling").is_none());
-            // Delayed original binding cannot redirect the current view back to X.
             rc.take("reused", x.clone(), 5.);
             assert_eq!(rc.lock_key("reused"), replacement);
             x.binding_revision = Some("1000".into());
@@ -381,7 +372,6 @@ fn missing_or_incoherent_metadata_cannot_enable_use_reset() {
     assert!(state.lock().blocks());
 }
 
-// Every delivery order of eight real Store responses; the oracle follows server revisions, never request time.
 #[test]
 fn every_permutation_of_recorded_responses_keeps_lock_result_and_unknown_send_consistent() {
     let names = [
@@ -650,7 +640,6 @@ fn fresh_client_must_wait() {
     });
 }
 
-// RECHECK-3 M1: real Store inventory, before the original delayed begin, in a new context.
 #[test]
 fn review_reload_or_second_tab_must_preserve_unanswered_send_interval() {
     Owner::new().with(|| {
@@ -723,7 +712,6 @@ fn expiry_requires_ordered_server_proof_and_cannot_shorten_the_local_send_interv
     state.observe(&token_evidence("withSecond"), Some(100.));
     state.begin_send(1, 120100.);
     assert!(state.lock().blocks());
-    // Merely advancing the client read timestamp does not expire a server token.
     state.observe(&token_evidence("withSecond"), Some(120099.));
     assert!(state.token_deadline().is_some());
     state.observe(&token_evidence("expired"), Some(120099.));
@@ -759,7 +747,6 @@ fn token_metadata_missing_or_ambiguous_cannot_allow_a_new_claim() {
     );
 }
 
-// Exhaustive lifecycle deliveries, including a fresh client at every prefix and local send deadlines.
 #[test]
 fn every_token_lifecycle_permutation_preserves_global_and_local_obligations() {
     let recorded: Vec<_> = [
@@ -812,7 +799,6 @@ fn every_token_lifecycle_permutation_preserves_global_and_local_obligations() {
                     local_open || global_block,
                     "{order:?} prefix {step}"
                 );
-                // Reload/tab/device has no shared signals or unanswered map. Its server read still blocks.
                 let mut fresh = AccountState::default();
                 assert!(fresh.observe(latest, Some(read_started)));
                 assert_eq!(fresh.lock().blocks(), global_block);
@@ -838,14 +824,13 @@ fn live_inventory(name: &str) -> Inventory {
         serde_json::from_str(include_str!("../tests/fixtures/reset-live-fence.json")).unwrap();
     serde_json::from_value(fixture[name].clone()).unwrap()
 }
-// RECHECK-4 M1: old inventory can arrive after prepare. A hint fences its read generation.
 #[test]
 fn pre_prepare_inventory_delivered_after_prepare_cannot_clear_invalidation() {
     Owner::new().with(|| {
         let rc = ResetCtx::new();
         rc.show("route", "codex", false);
         let old_epoch = rc.read_epoch.get_value();
-        rc.invalidate(); // WS/BroadcastChannel/storage callback, before the old response.
+        rc.invalidate();
         rc.take_at("route", live_inventory("old"), 1., old_epoch);
         assert!(!enabled(rc));
         let epoch = rc.read_epoch.get_value();
@@ -877,7 +862,6 @@ fn already_open_second_client_is_blocked_until_a_post_hint_read() {
         assert!(!enabled(rc));
         rc.take("route", live_inventory("final"), 23.);
         assert!(enabled(rc));
-        // A late stale callback must neither unlock nor re-block a completed recovery.
         rc.take_at("route", live_inventory("old"), 1., 0);
         assert!(enabled(rc));
     });
@@ -975,7 +959,6 @@ fn every_old_read_hint_and_recovery_delivery_order_keeps_the_fence_and_server_st
                     }
                     _ => unreachable!(),
                 }
-                // Once any post-prepare server evidence is known, every ordering remains blocked.
                 let observed = rc.token_until.get_untracked().is_some()
                     || rc.unresolved.get_untracked().key.is_some();
                 if fenced || observed {
@@ -989,7 +972,6 @@ fn every_old_read_hint_and_recovery_delivery_order_keeps_the_fence_and_server_st
     assert_eq!(count, 120);
 }
 
-// Max-3 M1: actual source/Store trace; the changed-login response is unavailable and retains Y's pending claim.
 #[test]
 fn delayed_old_login_read_cannot_hide_the_current_accounts_pending_claim() {
     let trace: serde_json::Value =
@@ -1027,7 +1009,6 @@ fn delayed_old_login_read_cannot_hide_the_current_accounts_pending_claim() {
     }
 }
 
-// Max-4 M1: production HTTP/native traces with admission and actual capture in opposite orders.
 #[test]
 fn actual_native_capture_order_keeps_the_current_pending_account_in_both_delivery_orders() {
     for (newer_first, source) in [
@@ -1067,7 +1048,6 @@ fn actual_native_capture_order_keeps_the_current_pending_account_in_both_deliver
     }
 }
 
-// Max-5 M1: real native/router outage traces, both an invalidated view and a fresh page.
 #[test]
 fn failed_quota_reads_do_not_project_a_prior_accounts_confirmation_and_recovery_is_explicit() {
     for (changed, source) in [

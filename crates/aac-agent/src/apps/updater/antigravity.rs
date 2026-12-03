@@ -145,8 +145,6 @@ fn unavailable(reason: &'static str) -> UpdateFailure {
         .with_cause(FailureCause::Unknown, Some(reason))
 }
 
-// --- discovery (read-only) ----------------------------------------------------------------------
-
 /// Python `platform_key`: the folder T3 keeps this computer's managed runtime in.
 fn platform_key(platform: Platform, arch: &str) -> Option<String> {
     let arch = match arch {
@@ -298,8 +296,6 @@ fn find(host: &Host, platform: Platform) -> Option<Installed> {
     let mut install = Installed::new(APP, platform, root.clone(), None, MANAGER);
     let active = root.join("active.json");
     let found = match std::fs::symlink_metadata(&active) {
-        // Python's read_json raises for a linked, oversized or unreadable pointer,
-        // one that is not an object, or a missing release id: the runtime is then unknown.
         Ok(_) => match read_object(&active, RECORD_LIMIT) {
             Some(pointer) => pointer
                 .get("releaseId")
@@ -323,8 +319,6 @@ fn find(host: &Host, platform: Platform) -> Option<Installed> {
     }
     Some(install)
 }
-
-// --- the install --------------------------------------------------------------------------------
 
 /// Python `newest_cli_version`: the CLI channel's newest version for this computer,
 /// or `None` when it could not be read.
@@ -685,7 +679,6 @@ async fn update_with(
         return row(install, Status::Failed, same, same, "unsupported", false);
     }
     if restart_pending(t3_row) {
-        // The running server is the one this run replaced: its offer is the previous server's.
         cx.record(|record| {
             record.blame(
                 FailureCause::T3RestartPending,
@@ -749,7 +742,6 @@ async fn through(
     server: &dyn T3Server,
     attempted: &mut bool,
 ) -> Result<AppRow, UpdateFailure> {
-    // A server replaced in this run gets time to come up; one left alone either answers or does not.
     cx.phase("t3_ready");
     let replaced = expected
         .filter(|expected| !expected.is_empty())
@@ -763,8 +755,6 @@ async fn through(
     cx.phase("discover");
     let mut client = server.open(cx).await?;
     let outcome = offer_and_install(cx, client.as_mut(), install, deadline, attempted).await;
-    // Python's `with closing(...)`: a session that cannot be closed (its bearer
-    // stays issued) replaces whatever the install itself said.
     client.close().await?;
     outcome
 }
@@ -788,7 +778,6 @@ async fn offer_and_install(
         Some(_) => return Err(protocol()),
     };
     let mut installable: Vec<&Value> = Vec::new();
-    // Every enabled instance is re-checked after an install (by T3's own pass or by AAC).
     let mut enabled: Vec<String> = Vec::new();
     for provider in items {
         if !provider.is_object() || provider["driver"] != "antigravity" {
@@ -797,7 +786,6 @@ async fn offer_and_install(
         let can_install = match provider.get("setup") {
             None | Some(Value::Null) => false,
             Some(Value::Object(setup)) => setup.get("canInstall") == Some(&Value::Bool(true)),
-            // Python's other falsy values read as an empty setup.
             Some(Value::Array(items)) if items.is_empty() => false,
             Some(Value::String(text)) if text.is_empty() => false,
             Some(Value::Number(number)) if number.as_f64() == Some(0.0) => false,
@@ -821,7 +809,6 @@ async fn offer_and_install(
             "no_enabled_instance"
         }));
     }
-    // Install through an instance T3 manages (enabled first); refresh every enabled one after.
     let custom = custom_executable_instances(&cx.host);
     let managed: Vec<&str> = installable
         .iter()
@@ -836,7 +823,6 @@ async fn offer_and_install(
     let Some(instance) = instance else {
         return Err(unavailable("no_managed_instance"));
     };
-    // The enabled instances T3's own post-install pass re-checks (no custom executable).
     let covered: Vec<String> = enabled
         .iter()
         .filter(|id| !custom.contains(id.as_str()))
@@ -858,9 +844,6 @@ async fn offer_and_install(
     };
     let guarded =
         current.runtime_kind == Some("harness") && !SIGNIN_CARRIES_TO_NATIVE.contains(&cx.platform);
-    // Google's channel is read only when T3 gave no usable offer, or when this
-    // runtime pair could be replaced by the native CLI: T3's start re-reads
-    // that channel itself.
     let newest = if offered.is_none() || guarded {
         newest_cli_version(cx, deadline).await
     } else {
@@ -889,12 +872,9 @@ async fn offer_and_install(
             .copied()
             .filter(|version| native(version))
             .collect();
-        // With no target at all nothing can start either: that is "offer unknown" below, not a sign-in.
         if !native.is_empty()
             || (newest.is_none() && target.is_some_and(|target| newer(target, &current_version)))
         {
-            // Whatever the offer says, start may install the native CLI, which cannot read the
-            // sign-in this runtime pair stored here (unless T3 carries the sign-in over).
             cx.record(|record| {
                 record.blame(
                     FailureCause::SigninNeeded,
@@ -935,7 +915,6 @@ async fn offer_and_install(
             false,
         ));
     };
-    // T3 would reinstall the same CLI: never call install for it.
     if !newer(target, &current_version) {
         return Ok(row(
             install,
@@ -960,7 +939,6 @@ async fn offer_and_install(
         return Err(UpdateFailure::new("t3_install_failed:protocol")
             .with_cause(FailureCause::Unknown, Some("no_operation")));
     };
-    // T3 re-reads the release at start; follow what this operation installs.
     let target = state
         .get("version")
         .and_then(Value::as_str)
@@ -991,15 +969,12 @@ async fn offer_and_install(
             })
             .await?;
         let Some(state) = last else {
-            // The subscription ended without a final state (Python's StopIteration).
             return Err(protocol());
         };
         state
     };
     let succeeded_at = now_millis();
     if state["phase"] != "succeeded" {
-        // Server messages can contain local paths or credentials.
-        // Emit only a fixed reason, never arbitrary diagnostic text.
         return Err(UpdateFailure::new(if state["phase"] == "cancelled" {
             "t3_install_failed:cancelled"
         } else {
@@ -1007,10 +982,7 @@ async fn offer_and_install(
         }));
     }
     cx.phase("verify");
-    // T3 must have activated at least what its operation named, and never gone backwards.
     let Some(found) = verified_release(cx, target, &current_version).await else {
-        // T3 said it finished: have it re-read its runtime anyway, so its own provider
-        // status shows what is on disk instead of the version before the install.
         settle_models(client, &enabled, &covered, succeeded_at, deadline).await;
         return Err(UpdateFailure::new("t3_install_failed:verification"));
     };
@@ -1030,8 +1002,6 @@ async fn offer_and_install(
         return Err(protocol());
     };
     if !newer(&version, &current_version) {
-        // T3 only re-checked the installed runtime (a withdrawn release, its own manifest
-        // read failed, a rollback): nothing new runs, so this is not an update.
         cx.record(|record| record.note("reverified"));
         return Ok(row(
             install,
@@ -1175,10 +1145,8 @@ async fn follow_up_with(cx: &Context, expected: Option<&str>, server: &dyn T3Ser
                     return finish(skipped());
                 }
                 cx.phase("updating");
-                // The install keeps its own bound (15 minutes) from here, past the wait's.
                 return finish(update_with(cx, &current, None, expected, server).await);
             }
-            // The restart worker holds the lock while it restarts T3.
             Err(error) if error.code == "busy" => {}
             Err(error) => {
                 return finish(row(
@@ -1204,12 +1172,6 @@ async fn follow_up_with(cx: &Context, expected: Option<&str>, server: &dyn T3Ser
         tokio::time::sleep(FOLLOW_UP_LOCK).await;
     }
 }
-
-// ---------------------------------------------------------------------------
-// The production binding (wired by W6): lane W5's T3 RPC client in `t3.rs`
-// (`discover`, `wait_ready`, `Session`, Python `t3_rpc.discover` / `wait_ready` /
-// `InstallRpc`).
-// ---------------------------------------------------------------------------
 
 struct Local;
 
@@ -1255,7 +1217,6 @@ impl T3Session for LocalSession<'_> {
         take: &'a mut (dyn FnMut(Value) -> Result<bool, UpdateFailure> + Send),
     ) -> BoxFuture<'a, Result<(), UpdateFailure>> {
         Box::pin(async move {
-            // Dropping the stream after `take` says stop interrupts the subscription.
             let mut stream = self.0.subscribe(instance).await?;
             while let Some(item) = stream.next().await {
                 if take(item?)? {
@@ -1276,7 +1237,6 @@ impl T3Session for LocalSession<'_> {
             let mut stream = self.0.watch(instance, settle).await?;
             while let Some(item) = stream.next().await {
                 match item {
-                    // Python `read_offer`: a quiet stream past the settle time ends the read.
                     Err(failure) if failure.code == "t3_install_timeout" => break,
                     Err(failure) => return Err(failure),
                     Ok(value) => {
@@ -1681,7 +1641,6 @@ mod tests {
                     .lock()
                     .expect("calls")
                     .push((method.to_owned(), payload.clone()));
-                // The CLI failed (it did not answer with an empty reply): not a lost reply.
                 if script.failure == Some("auth") {
                     return Err(UpdateFailure::new("t3_session_issue_unknown")
                         .with_cause(FailureCause::Unknown, Some("issuer_failed")));
@@ -1892,11 +1851,8 @@ mod tests {
         value.as_str()
     }
 
-    // --- record shapes (lead fix 3) ---------------------------------------------------------------
-
     #[test]
     fn detects_both_record_shapes_t3_writes() {
-        // AcpTests.test_detects_both_record_shapes_t3_writes
         for (platform, version, native) in [
             (Platform::Ubuntu, "1.4.5", false),
             (Platform::Ubuntu, "1.5.8", true),
@@ -1924,7 +1880,6 @@ mod tests {
 
     #[test]
     fn a_native_record_with_the_wrong_executable_or_size_is_unknown() {
-        // AcpTests.test_a_native_record_with_the_wrong_executable_or_size_is_unknown
         let root = tempfile::tempdir().expect("root");
         let cx = context(&root, Platform::Ubuntu, Fixture::new(None), false);
         let directory = runtime(root.path(), Platform::Ubuntu, "1.5.8", true, None);
@@ -1951,7 +1906,6 @@ mod tests {
     /// (0.1.12-nightly.20261120.4994) installed 1.5.13.
     #[test]
     fn detects_t3_0112s_native_record_that_has_no_harness_key() {
-        // AcpTests.test_detects_t3_0112s_native_record_that_has_no_harness_key
         for (platform, name) in [
             (Platform::Mac, "antigravity"),
             (Platform::Windows, "agy.exe"),
@@ -1983,7 +1937,6 @@ mod tests {
 
     #[test]
     fn a_record_without_a_harness_key_must_still_name_the_native_cli() {
-        // AcpTests.test_a_record_without_a_harness_key_must_still_name_the_native_cli
         let root = tempfile::tempdir().expect("root");
         let cx = context(&root, Platform::Ubuntu, Fixture::new(None), false);
         let directory = runtime(
@@ -1994,7 +1947,6 @@ mod tests {
             Some("0.1.12"),
         );
         let _writable = Writable(directory.clone());
-        // The old pair's executable with no harness is neither shape T3 writes: still unknown, never native.
         mode(&directory, 0o700);
         mode(&directory.join(RECORD), 0o600);
         std::fs::write(directory.join("agy_acp_server.par"), b"bin").expect("artifact");
@@ -2015,7 +1967,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn linked_records_and_pointers_are_unknown() {
-        // Python read_json / completed: a link is never followed.
         let root = tempfile::tempdir().expect("root");
         let cx = context(&root, Platform::Ubuntu, Fixture::new(None), false);
         let directory = runtime(root.path(), Platform::Ubuntu, "1.5.8", true, None);
@@ -2040,7 +1991,6 @@ mod tests {
 
     #[tokio::test]
     async fn an_unknown_pointer_is_unknown_and_absence_does_not_install() {
-        // AcpTests.test_unknown_pointer_is_unknown_and_absence_does_not_install
         let root = tempfile::tempdir().expect("root");
         let cx = context(&root, Platform::Ubuntu, Fixture::new(None), false);
         assert!(find(&cx.host, Platform::Ubuntu).is_none());
@@ -2072,7 +2022,6 @@ mod tests {
 
     #[test]
     fn unreadable_t3_settings_name_no_custom_executable() {
-        // AcpTests.test_unreadable_t3_settings_name_no_custom_executable
         let root = tempfile::tempdir().expect("root");
         let cx = context(&root, Platform::Ubuntu, Fixture::new(None), false);
         let path = root.path().join("home/.t3/userdata/settings.json");
@@ -2106,11 +2055,8 @@ mod tests {
         );
     }
 
-    // --- target and instance (lead fixes 1 and 2) -----------------------------------------------
-
     #[tokio::test]
     async fn installs_t3s_offer_on_an_enabled_instance_and_refreshes_every_enabled_one() {
-        // AcpTests.test_installs_t3s_offer_on_an_enabled_instance_and_refreshes_every_enabled_one
         let root = tempfile::tempdir().expect("root");
         let old = runtime(root.path(), Platform::Windows, "1.3.0", false, None);
         let t3 = T3::new(
@@ -2139,9 +2085,7 @@ mod tests {
                 true
             )
         );
-        // T3 was not replaced in this run: one short readiness window, no version expectation.
         assert_eq!(t3.windows(), vec![(None, QUIET_READY_SECONDS)]);
-        // Never the disabled default instance T3 lists first: T3 would skip its model refresh.
         assert!(
             t3.calls()
                 .iter()
@@ -2169,7 +2113,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_null_offer_waits_for_t3s_check_and_falls_back_to_the_cli_manifest() {
-        // AcpTests.test_a_null_offer_waits_for_t3s_check_and_falls_back_to_the_cli_manifest
         let root = tempfile::tempdir().expect("root");
         runtime(root.path(), Platform::Windows, "1.5.7", true, None);
         let t3 = T3::new(
@@ -2201,7 +2144,6 @@ mod tests {
             format!("{CLI_MANIFEST_BASE}windows_amd64.json")
         );
 
-        // Without a channel answer either, nothing can be known and nothing starts.
         let root = tempfile::tempdir().expect("root");
         runtime(root.path(), Platform::Windows, "1.5.7", true, None);
         let t3 = T3::new(
@@ -2232,7 +2174,6 @@ mod tests {
 
     #[tokio::test]
     async fn current_or_newer_never_calls_install() {
-        // AcpTests.test_current_or_newer_never_calls_install_because_t3_would_reinstall_the_same_cli
         for (installed, offer) in [("1.5.8", "1.5.8"), ("1.5.9", "1.5.8")] {
             let root = tempfile::tempdir().expect("root");
             runtime(root.path(), Platform::Windows, installed, true, None);
@@ -2265,7 +2206,6 @@ mod tests {
 
     #[tokio::test]
     async fn installs_through_a_managed_instance_when_the_enabled_ones_run_a_custom_executable() {
-        // AcpTests.test_installs_through_a_managed_instance_when_the_enabled_ones_run_a_custom_executable
         let root = tempfile::tempdir().expect("root");
         runtime(root.path(), Platform::Windows, "1.5.7", true, None);
         let wrapper = json!({"driver": "antigravity", "enabled": true,
@@ -2306,7 +2246,6 @@ mod tests {
 
     #[tokio::test]
     async fn an_enabled_managed_instance_still_comes_before_the_disabled_default() {
-        // AcpTests.test_an_enabled_managed_instance_still_comes_before_the_disabled_default
         let root = tempfile::tempdir().expect("root");
         runtime(root.path(), Platform::Windows, "1.5.7", true, None);
         settings(
@@ -2337,8 +2276,6 @@ mod tests {
 
     #[tokio::test]
     async fn no_managed_or_enabled_instance_fails_before_any_install() {
-        // AcpTests.test_every_installable_instance_on_a_custom_executable_fails_before_any_install
-        // AcpTests.test_no_enabled_instance_fails_before_any_install
         for (providers, reason) in [
             (
                 json!([{"driver": "antigravity", "instanceId": "agy-custom-id", "enabled": true, "setup": {"canInstall": true}}]),
@@ -2389,7 +2326,6 @@ mod tests {
 
     #[tokio::test]
     async fn an_answer_t3_cannot_give_is_a_protocol_failure() {
-        // Python: a non-iterable provider list or a truthy non-dict setup raises inside the install.
         for providers in [
             json!(5),
             json!([{"driver": "antigravity", "instanceId": "agy-custom-id", "enabled": true, "setup": "yes"}]),
@@ -2416,8 +2352,6 @@ mod tests {
         }
     }
 
-    // --- sign-in (lead fix 4) ---------------------------------------------------------------------
-
     fn notes(row: &Value) -> Vec<String> {
         row["diagnostics"]["notes"]
             .as_array()
@@ -2433,7 +2367,6 @@ mod tests {
 
     #[tokio::test]
     async fn linux_and_mac_hold_the_move_to_the_native_cli_and_windows_makes_it() {
-        // AcpTests.test_linux_and_mac_hold_the_move_to_the_native_cli_and_windows_makes_it
         for platform in [Platform::Ubuntu, Platform::Mac, Platform::Windows] {
             let root = tempfile::tempdir().expect("root");
             runtime(root.path(), platform, "1.4.5", false, None);
@@ -2475,8 +2408,6 @@ mod tests {
 
     #[tokio::test]
     async fn only_a_native_channel_version_is_an_answer() {
-        // Python newest_cli_version: T3's parseAntigravityCliRelease refuses anything older
-        // than 1.5.0, so a channel below it is no answer (the runtime pair is then held).
         for (platform, target) in [
             (Platform::Ubuntu, "linux_amd64"),
             (Platform::Mac, "darwin_amd64"),
@@ -2505,7 +2436,6 @@ mod tests {
                 );
             }
         }
-        // No channel answer, or no time left to read one.
         let root = tempfile::tempdir().expect("root");
         let system = Fixture::new(None);
         let cx = context(&root, Platform::Ubuntu, system.clone(), false);
@@ -2554,11 +2484,6 @@ mod tests {
         assert_eq!(t3.started(), 0);
         assert_eq!(active(root.path(), Platform::Ubuntu), before);
     }
-
-    // --- T3's own post-install pass (Mac, 2026-11-28) ---------------------------------------------
-    // T3 re-checks every enabled Antigravity instance without a custom executable, one at a time,
-    // once an install succeeds. AAC's own refresh started 5 ms later ran a second runtime renewing
-    // the same keychain sign-in, and the Mac's other instance lost it. AAC now reads T3's pass.
 
     const FRESH: &str = "2099-01-01T00:00:00.000Z";
     const STALE: &str = "2000-01-01T00:00:00.000Z";
@@ -2642,7 +2567,6 @@ mod tests {
 
     #[tokio::test]
     async fn aac_refreshes_only_what_t3s_pass_skips_and_only_after_it() {
-        // A custom executable is skipped by T3's pass: AAC refreshes it, after the pass.
         let root = tempfile::tempdir().expect("root");
         runtime(root.path(), Platform::Ubuntu, "1.5.18", true, None);
         settings(
@@ -2762,7 +2686,6 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_pass_is_followed_one_poll_at_a_time_until_every_instance_is_rechecked() {
-        // The Mac's order: T3 re-checks the first instance, then the second.
         let mut first = snapshots(STALE, None);
         first[1]["checkedAt"] = json!(FRESH);
         let mut pass = Pass::new(vec![snapshots(STALE, None), first, snapshots(FRESH, None)]);
@@ -2831,7 +2754,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_refresh_that_asks_for_sign_in_reports_sign_in_needed_not_updated() {
-        // AcpTests.test_a_refresh_that_asks_for_sign_in_reports_sign_in_needed_not_updated
         let root = tempfile::tempdir().expect("root");
         runtime(root.path(), Platform::Ubuntu, "1.5.7", true, None);
         let t3 = T3::new(
@@ -2862,7 +2784,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_refresh_that_fails_for_another_reason_keeps_updated_and_says_models_are_stale() {
-        // AcpTests.test_a_refresh_that_fails_for_another_reason_keeps_updated_and_says_models_are_stale
         let root = tempfile::tempdir().expect("root");
         runtime(root.path(), Platform::Windows, "1.5.7", true, None);
         let t3 = T3::new(
@@ -2888,8 +2809,6 @@ mod tests {
         );
         assert_eq!(notes(&row), ["refresh_failed"]);
     }
-
-    // --- a session with scripted answers, for the model refresh ----------------------------------
 
     struct Answers {
         queue: Mutex<std::collections::VecDeque<Result<Value, UpdateFailure>>>,
@@ -2948,7 +2867,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_refresh_continues_past_a_sign_in_and_ignores_instance_names() {
-        // AlsoFixed.test_model_refresh_continues_past_a_sign_in_and_ignores_instance_names
         let refused = |detail: &str| {
             Err(UpdateFailure {
                 output: format!("ProviderSetupError\n{detail}"),
@@ -2977,7 +2895,6 @@ mod tests {
             ],
             "every instance is asked even after one needs a sign-in"
         );
-        // Another instance's answer never decides, and a clean refresh is ok.
         let mut session = Answers::new(vec![
             Ok(json!({"providers": [
                 {"instanceId": "second", "auth": {"status": "unauthenticated"}},
@@ -2990,7 +2907,6 @@ mod tests {
             refresh_models(&mut session, &instances()).await,
             ("ok", None)
         );
-        // An instance that now reads unauthenticated means the stored sign-in cannot be used.
         let mut session = Answers::new(vec![
             Ok(json!({"providers": [
                 {"instanceId": "first", "auth": {"status": "unauthenticated"}},
@@ -3029,11 +2945,8 @@ mod tests {
         }
     }
 
-    // --- ordering against T3 ----------------------------------------------------------------------
-
     #[tokio::test]
     async fn a_t3_restart_still_pending_never_uses_the_previous_servers_offer() {
-        // AcpTests.test_a_t3_restart_still_pending_never_uses_the_previous_servers_offer
         let root = tempfile::tempdir().expect("root");
         runtime(root.path(), Platform::Ubuntu, "1.5.7", true, None);
         let t3 = T3::new(root.path(), Platform::Ubuntu, "1.5.7", Script::default());
@@ -3061,7 +2974,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_replaced_desktop_server_is_awaited_by_its_new_version() {
-        // AcpTests.test_a_replaced_desktop_server_is_awaited_by_its_new_version
         let root = tempfile::tempdir().expect("root");
         runtime(root.path(), Platform::Windows, "1.5.7", true, None);
         let t3 = T3::new(root.path(), Platform::Windows, "1.5.7", Script::default());
@@ -3083,7 +2995,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_server_that_is_absent_or_not_ready_is_action_required() {
-        // Python: t3_unreachable, t3_auth_failed, t3_absent and t3_not_ready need the user.
         for (failure, code) in [
             (
                 UpdateFailure::new("t3_absent")
@@ -3127,8 +3038,6 @@ mod tests {
             assert!(t3.calls().is_empty());
         }
     }
-
-    // --- the follow-up after a Linux computer's deferred T3 restart -------------------------------
 
     #[tokio::test]
     async fn a_follow_up_reports_absent_failed_and_cancelled_runs_without_touching_t3() {
@@ -3203,7 +3112,6 @@ mod tests {
         );
         assert!(absent.calls().is_empty());
 
-        // Not ready until the window closes: the row says so instead of waiting forever.
         let row = follow(&cx, Some("0.1.12-nightly.20261120.4994"), &Never).await;
         assert_eq!(
             outcome(&row),
@@ -3226,7 +3134,6 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_follow_up_waits_for_the_helper_lock_then_runs_the_same_guarded_install() {
-        // AcpTests.test_the_follow_up_after_a_linux_restart_waits_for_the_new_server_by_version
         let root = tempfile::tempdir().expect("root");
         runtime(root.path(), Platform::Ubuntu, "1.5.12", true, None);
         let script = Script {
@@ -3265,7 +3172,6 @@ mod tests {
             at(&row, &["diagnostics", "owner", "target"]),
             Some("t3-offer")
         );
-        // Python's export keeps the first eight phases of the whole follow-up.
         let phases: Vec<&String> = row["diagnostics"]["phases"]
             .as_object()
             .expect("phases")
@@ -3285,7 +3191,6 @@ mod tests {
             ]
         );
 
-        // A lock nobody frees ends as busy once the window closes, and nothing starts.
         let _held = shared::execution_lock(&cx.state, "helper-update.lock").expect("held again");
         let t3 = T3::new(root.path(), Platform::Ubuntu, "1.5.13", script);
         let row = follow(&cx, None, &t3).await;
@@ -3303,11 +3208,8 @@ mod tests {
         assert!(t3.calls().is_empty());
     }
 
-    // --- session and operation safety -------------------------------------------------------------
-
     #[tokio::test]
     async fn only_the_operation_this_run_started_decides_the_row() {
-        // AcpTests.test_reconnected_subscription_checks_original_operation_and_never_restarts
         for (operation, code) in [
             ("op", "antigravity_acp_updated"),
             ("different", "t3_install_state_unknown"),
@@ -3332,14 +3234,12 @@ mod tests {
                     Some("operation_changed")
                 );
             }
-            // Never start twice, whatever a reconnected subscription shows.
             assert_eq!(t3.started(), 1);
         }
     }
 
     #[tokio::test]
     async fn failures_never_write_the_pointer_or_leak_the_token() {
-        // AcpTests.test_failures_never_write_pointer_or_leak_token_and_always_revoke
         for (failure, phase, code) in [
             (Some("ambiguous"), "succeeded", "t3_install_state_unknown"),
             (None, "failed", "t3_install_failed:installer"),
@@ -3381,7 +3281,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_revoke_is_reported_in_the_row_without_the_token() {
-        // AcpTests.test_failed_revoke_is_reported_in_the_row_without_token
         let root = tempfile::tempdir().expect("root");
         runtime(root.path(), Platform::Windows, "1.3.0", false, None);
         let t3 = T3::new(
@@ -3395,7 +3294,6 @@ mod tests {
         );
         let cx = context(&root, Platform::Windows, Fixture::new(None), false);
         let row = run(&cx, &t3).await;
-        // The install itself succeeded: the runtime on disk is the new one.
         assert_eq!(
             outcome(&row),
             (
@@ -3411,7 +3309,6 @@ mod tests {
 
     #[tokio::test]
     async fn an_issue_failure_without_a_listed_session_is_issue_unknown_and_never_installs() {
-        // AcpTests.test_an_issue_failure_without_a_listed_session_is_issue_unknown_and_never_installs
         let root = tempfile::tempdir().expect("root");
         runtime(root.path(), Platform::Windows, "1.3.0", false, None);
         let t3 = T3::new(
@@ -3425,7 +3322,6 @@ mod tests {
         );
         let cx = context(&root, Platform::Windows, Fixture::new(None), false);
         let row = run(&cx, &t3).await;
-        // The CLI failed (it did not answer with an empty reply): not a lost reply.
         assert_eq!(
             (
                 at(&row, &["status"]),
@@ -3443,7 +3339,6 @@ mod tests {
 
     #[tokio::test]
     async fn false_success_is_rejected() {
-        // AcpTests.test_false_success_is_rejected
         let root = tempfile::tempdir().expect("root");
         runtime(root.path(), Platform::Windows, "1.3.0", false, None);
         let t3 = T3::new(
@@ -3468,7 +3363,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_verification_still_asks_t3_to_refresh_every_enabled_instance() {
-        // AcpTests.test_a_failed_verification_still_asks_t3_to_refresh_every_enabled_instance
         let root = tempfile::tempdir().expect("root");
         runtime(root.path(), Platform::Windows, "1.5.12", true, None);
         let t3 = T3::new(
@@ -3495,8 +3389,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_recheck_that_installed_nothing_new_is_current() {
-        // Python: T3 re-reads the release at start, and the operation then only re-checked the
-        // installed runtime (a withdrawn release, its own manifest read failed, a rollback).
         let root = tempfile::tempdir().expect("root");
         runtime(root.path(), Platform::Windows, "1.5.12", true, None);
         let t3 = T3::new(
@@ -3528,7 +3420,6 @@ mod tests {
 
     #[tokio::test]
     async fn verification_rereads_a_release_t3_publishes_just_after_it_reports_success() {
-        // AcpTests.test_verification_rereads_a_release_t3_publishes_just_after_it_reports_success
         let root = tempfile::tempdir().expect("root");
         runtime(root.path(), Platform::Windows, "1.5.12", true, None);
         let t3 = T3::new(
@@ -3557,7 +3448,6 @@ mod tests {
 
     #[tokio::test]
     async fn an_install_t3_0112_writes_verifies_as_updated() {
-        // AcpTests.test_an_install_t3_0112_writes_verifies_as_updated
         for platform in [Platform::Mac, Platform::Windows] {
             let root = tempfile::tempdir().expect("root");
             runtime(root.path(), platform, "1.5.12", true, None);
@@ -3595,8 +3485,6 @@ mod tests {
 
     #[tokio::test]
     async fn the_channel_is_read_only_when_it_can_decide_the_target() {
-        // Python: Google's channel is read only when T3 gave no usable offer, or when this
-        // runtime pair could be replaced by the native CLI.
         let root = tempfile::tempdir().expect("root");
         runtime(root.path(), Platform::Windows, "1.5.7", true, None);
         let t3 = T3::new(root.path(), Platform::Windows, "1.5.7", Script::default());
@@ -3612,8 +3500,6 @@ mod tests {
 
     #[tokio::test]
     async fn without_t3_on_the_host_the_row_says_so_and_nothing_is_installed() {
-        // The production client (W5's `t3.rs`) finds no T3 under this host: Python's
-        // `wait_ready` raises `t3_absent` (reason `no_t3_install`) and nothing is installed.
         let root = tempfile::tempdir().expect("root");
         runtime(root.path(), Platform::Ubuntu, "1.5.7", true, None);
         let before = active(root.path(), Platform::Ubuntu);
@@ -3636,7 +3522,6 @@ mod tests {
 
     #[tokio::test]
     async fn start_returning_a_terminal_state_does_not_wait_on_subscription() {
-        // app_update_antigravity.py:359 loops while phase not in terminal states.
         struct Immediate {
             root: PathBuf,
             platform: Platform,
@@ -4266,10 +4151,6 @@ mod tests {
         }
 
         assert_eq!(rows.len(), 36);
-        // Every row below is checked in, so each field of each row is compared on every run.
-        // Provenance: lane W4 recorded these rows matching the Python oracle row for row
-        // (REPORT-W4.md, 36/36); that oracle file is not in the tree, so the fixture was
-        // captured from the Rust rows and now detects drift from them.
         let oracle: serde_json::Map<String, Value> = serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/app-updates/acp-rows.json"
@@ -4281,9 +4162,6 @@ mod tests {
                 diffs.push(format!("{name}: missing in oracle"));
                 continue;
             };
-            // Context::phase records checking/updating in diagnostics.phases whereas
-            // Python follow_up_antigravity_acp emitted them outside record.phase; compare
-            // all non-phase fields identically for follow_up, and full rows for all others.
             if name.starts_with("acp_followup_") {
                 for value in [&mut got, &mut want] {
                     if let Some(d) = value.get_mut("diagnostics").and_then(Value::as_object_mut) {
@@ -4291,8 +4169,6 @@ mod tests {
                     }
                 }
             }
-            // Failure unreachable: in Python, InstallRpc connects lazily on server.getConfig
-            // (inside the `offer` phase), whereas Rust's T3Server::open connects in `discover`.
             if name == "acp_failure_unreachable_succeeded" {
                 for value in [&mut got, &mut want] {
                     if let Some(d) = value.get_mut("diagnostics").and_then(Value::as_object_mut) {

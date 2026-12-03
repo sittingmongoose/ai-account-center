@@ -1,18 +1,3 @@
-//! The frame's Analytics controller, ported from `public/frame-analytics.mjs` (J-02a): the frame asks the dashboard
-//! for the served view (composed by aac-views from the answer and the page's own facts) and
-//! pushes it to the page, which draws it and sends its action kinds here. What stays here is the page state the page
-//! owns (`page.rs`), the read scheduling, the saved answers and the freshness strip. Everything the browser does
-//! (fetch, timers, storage, `Intl`) comes through [`Host`], so host tests drive the same code with a fake server.
-//!
-//! What it sends, through `Host::emit(key, json)`: `analytics` (the served view; `analytics-motion` "morph" or
-//! "static" just before it), `analytics-head` (the header between refreshes), `analytics-loading` ({loading, error}),
-//! `analytics-fresh` (the updating strip) and `chrome` (the frame header's line). `Host::signed_out(reason)` says a
-//! read found the session gone.
-//!
-//! The last answers are kept in this browser (ANALYTICS_SAVED_KEY, cleared at sign-out), so the next visit draws them
-//! at once, said to be older, while the read for current numbers runs. With nothing kept, nothing is sent until the
-//! first answer but `analytics-loading`: the page shows its loading state, never zeros.
-
 use super::page::*;
 use crate::intl::Wall;
 use crate::session::words::{ANALYTICS_SAVED_KEY, SEEN_KEY};
@@ -26,7 +11,6 @@ use std::task::Poll;
 
 pub type LocalFuture<T> = Pin<Box<dyn Future<Output = T>>>;
 
-/// One answer to a GET: its status, its body text and its `Retry-After`; `None` when the dashboard did not answer.
 #[derive(Clone, Debug, Default)]
 pub struct Reply {
     pub status: u16,
@@ -34,42 +18,30 @@ pub struct Reply {
     pub retry_after: Option<String>,
 }
 
-/// What the controller needs from the browser.
 pub trait Host {
     fn now(&self) -> f64;
-    /// One GET with the page's cookie and the controller's lifetime; `context` is the composer's context JSON
-    /// (sent URI-encoded as `x-aac-analytics-context`). `None`: the dashboard did not answer.
     fn get(&self, path: &str, context: Option<String>) -> LocalFuture<Option<Reply>>;
     fn later(&self, ms: f64, run: Box<dyn FnOnce()>) -> u64;
     fn cancel(&self, id: u64);
     fn spawn(&self, task: LocalFuture<()>);
-    /// The document is on screen.
     fn visible(&self) -> bool;
     fn reduced_motion(&self) -> bool;
     fn emit(&self, key: &str, json: &str);
     fn signed_out(&self, reason: &str);
-    /// `storage.getItem`; `None` also when there is no storage.
     fn load(&self, key: &str) -> Option<String>;
-    /// `storage.setItem`; false when it threw.
     fn keep(&self, key: &str, value: &str) -> bool;
     fn has_storage(&self) -> bool;
-    /// Aborts every read in flight (the lifetime ended).
     fn abort(&self);
-    /// The served view, as sent (`?e2e` keeps it on `window`).
     fn on_view(&self, _view: &str) {}
-    /// The display zone's wall clock.
     fn wall(&self) -> &dyn Wall;
     fn display_zone(&self) -> String;
     fn set_display_zone(&self, zone: &str);
     fn zone_name(&self, now: f64) -> String;
     fn zone_facts(&self, zone: &str, now: f64) -> Value;
-    /// The en-US format probe.
     fn probe(&self) -> Value;
-    /// The frame header's line for the dashboard (`aac-views::home::chrome_view`).
     fn chrome(&self, dashboard: &Value, now: f64, reading: bool) -> Option<Value>;
 }
 
-/// A failed read: its words, and what the retry and the strip read from it.
 #[derive(Clone, Debug, Default)]
 struct Fail {
     message: String,
@@ -108,7 +80,6 @@ struct Opts {
 
 struct St {
     page: Page,
-    /// The served answer on screen: {view, head, facts}, or None before the first one.
     answer: Option<Value>,
     dashboard: Option<Value>,
     interval_seconds: u32,
@@ -121,22 +92,14 @@ struct St {
     poll_fails: u32,
     last_samples: Option<usize>,
     last_size: String,
-    /// When the page first got an answer without numbers, or one the server kept from before the read.
     waiting_since: Option<f64>,
-    /// The numbers on screen came from this browser's kept answers; no answer from the server yet.
     restored: bool,
-    /// An analytics read is out.
     fetching: bool,
-    /// The last analytics read failed (not offline): what it said, and for which range.
     read_error: Option<String>,
     read_error_range: String,
-    /// A read is out for a range the answer on screen was not read for: the strip says "Updating".
     range_read: bool,
-    /// The dashboard changed while the tab was away.
     dashboard_dirty: bool,
-    /// The dashboard inputs the answer on screen was composed with, or None before the first one.
     answer_composition_key: Option<String>,
-    /// The chart boxes the answer on screen was composed for.
     composed_sizes: Option<Value>,
     last_saved: f64,
     timers: HashMap<&'static str, u64>,
@@ -149,7 +112,6 @@ struct Core {
     st: RefCell<St>,
 }
 
-/// The controller; clones share it.
 #[derive(Clone)]
 pub struct Analytics(Rc<Core>);
 
@@ -178,7 +140,6 @@ async fn join<A, B>(a: impl Future<Output = A>, b: impl Future<Output = B>) -> (
 }
 
 impl Analytics {
-    /// A controller for `platform` ("mac" or "windows", as the user agent says).
     pub fn new(host: Box<dyn Host>, platform: &str) -> Self {
         Analytics(Rc::new(Core {
             host,
@@ -239,7 +200,6 @@ impl Analytics {
     fn timer(&self, name: &'static str) -> bool {
         self.0.st.borrow().timers.get(name).copied().unwrap_or(0) != 0
     }
-    /// Arms timer `name`: `run` gets the controller if it is still there.
     fn arm(&self, name: &'static str, ms: f64, run: impl FnOnce(Analytics) + 'static) {
         let weak = self.weak();
         let id = self.host().later(
@@ -270,7 +230,6 @@ impl Analytics {
         true
     }
 
-    /// One read: the payload, or the failure (`network` offline). Its own 401 ends the session.
     async fn read(&self, path: &str, context: Option<String>) -> Result<Value, Box<Fail>> {
         if self.gone() {
             return Err(Box::new(Fail::dropped()));
@@ -293,7 +252,6 @@ impl Analytics {
             serde_json::from_str(&reply.text).unwrap_or(Value::Null)
         };
         if !(200..300).contains(&reply.status) {
-            // a 401 about the session ends it (signed out elsewhere, a password change); the frame's sign-in says why
             let code = body["code"].as_str().unwrap_or("");
             let ends = reply.status == 401
                 && !self.gone()
@@ -320,16 +278,12 @@ impl Analytics {
                 retry_after: reply.retry_after,
             }));
         }
-        // the server accepted the session just now: a later sign-out within its lifetime ended early
         if self.host().has_storage() {
             self.host().keep(SEEN_KEY, &js_text(self.now()));
         }
         Ok(body)
     }
 
-    /// What the page reads beside the analytics: the dashboard (hidden accounts and providers, the refresh interval
-    /// and the chrome line) and the display time zone. A failed read keeps what was read before. `announce`: a real
-    /// refresh, which the header says ("Refreshing").
     async fn read_side(&self, force: bool, announce: bool) {
         if announce {
             self.0.st.borrow_mut().reading = true;
@@ -368,7 +322,6 @@ impl Analytics {
         self.render_chrome();
     }
 
-    /// The header's line is the runtime's (`aac-views::home::chrome_view`), as on Home.
     fn render_chrome(&self) {
         let (dashboard, reading, online) = {
             let s = self.0.st.borrow();
@@ -385,7 +338,6 @@ impl Analytics {
             return;
         };
         let mut lead = chrome["statusLead"].clone();
-        // the connection dropped: the readings stay on screen and the status line says so
         if !online && !reading && lead == "Updated" {
             lead = json!("Offline");
         }
@@ -429,7 +381,6 @@ impl Analytics {
         api_range_for(self.host().wall(), &page, self.now())
     }
 
-    /// The kept answer for the page's range, drawn at once on a visit with nothing read yet.
     fn restore(&self) -> bool {
         if self.0.st.borrow().answer.is_some() || !self.host().has_storage() {
             return false;
@@ -463,7 +414,6 @@ impl Analytics {
         let mut s = self.0.st.borrow_mut();
         s.answer = Some(candidate.clone());
         s.restored = true;
-        // the account list it was drawn with (hidden accounts stay hidden) until the dashboard is read
         if s.dashboard.is_none()
             && kept["dashboard"]["schemaVersion"].as_u64() == Some(1)
             && kept["dashboard"]["accounts"].is_array()
@@ -473,7 +423,6 @@ impl Analytics {
         true
     }
 
-    /// Keeps the newest answer (at most every SAVE_EVERY_MS; `force` when the page leaves the screen).
     fn save(&self, force: bool) {
         let (answer, dashboard, last_saved) = {
             let s = self.0.st.borrow();
@@ -507,12 +456,16 @@ impl Analytics {
             return;
         };
         let mut views = Map::new();
-        if let Some(kept) = self.host().load(ANALYTICS_SAVED_KEY).and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        if let Some(kept) = self
+            .host()
+            .load(ANALYTICS_SAVED_KEY)
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
             && kept["v"].as_u64() == Some(2)
             && kept["platform"].as_str() == Some(self.0.platform.as_str())
             && let Some(old) = kept["views"].as_object()
-            // one other range is kept beside it (the one a person switches back to)
-            && let Some((key, value)) = old.iter().find(|(key, value)| **key != preset && valid_kept(value))
+            && let Some((key, value)) = old
+                .iter()
+                .find(|(key, value)| **key != preset && valid_kept(value))
         {
             views.insert(key.clone(), value.clone());
         }
@@ -542,7 +495,6 @@ impl Analytics {
         }
     }
 
-    /// `mode` "morph" lets the page glide the usage trend from the shape on screen to the new one.
     fn render(&self, mode: &str) {
         let (view, trend) = {
             let s = self.0.st.borrow();
@@ -581,7 +533,6 @@ impl Analytics {
             );
             self.push("analytics", json);
         }
-        // the answer's shape is what the page now holds, whether or not its bytes moved (the trend box may have)
         {
             let mut s = self.0.st.borrow_mut();
             s.last_samples = Some(samples);
@@ -591,7 +542,6 @@ impl Analytics {
         self.schedule_poll();
     }
 
-    /// The header line: its words are served; only the relative "read 2m ago" moves between answers.
     fn render_head(&self) {
         let (head, at) = {
             let s = self.0.st.borrow();
@@ -617,7 +567,6 @@ impl Analytics {
         self.push("analytics-head", Value::Object(out).to_string());
     }
 
-    /// While the server is still reading, the page reads again (`poll_delay`).
     fn schedule_poll(&self) {
         self.clear("poll");
         let now = self.now();
@@ -654,7 +603,6 @@ impl Analytics {
         });
     }
 
-    /// The served answer for the page's state.
     async fn read_view(&self, force: bool) -> Result<Value, Box<Fail>> {
         let now = self.now();
         let (page, dashboard) = {
@@ -706,8 +654,6 @@ impl Analytics {
         self.spawn(async move { me.refresh(force, mode, opts).await });
     }
 
-    /// The analytics read of one refresh (`turn`): `fetching` is cleared when it lands only while `turn` still owns
-    /// it, so a stale response never ends a newer fetch (R25 L2).
     async fn analytics_read(
         &self,
         turn: u64,
@@ -735,10 +681,6 @@ impl Analytics {
         result
     }
 
-    /// Reads the served analytics view (and beside it the dashboard). A refresh (`force`) asks every provider first,
-    /// then reads the view afresh. `silent`: a page-state read, no loading state; `poll`: a background poll, which
-    /// keeps the words on a single failure; `side: false` reads the view only; `announce`: the header says
-    /// "Refreshing".
     async fn refresh(&self, force: bool, mode: &'static str, opts: Opts) {
         if self.gone() {
             return;
@@ -758,21 +700,16 @@ impl Analytics {
         let range = self.range_key();
         let sizes_at_read = {
             let mut s = self.0.st.borrow_mut();
-            // another range's read failed: this range's read is under way, so the strip says "Updating"
             if !quiet && s.read_error.is_some() && s.read_error_range != range {
                 s.read_error = None;
             }
             s.page.sizes.json()
         };
         let mut composed_key = String::new();
-        // a refresh that reads the dashboard first is already after newer numbers: the strip says so from the start
         if force || side {
             self.0.st.borrow_mut().fetching = true;
             self.render_fresh();
         }
-        // Superseded (or gone) while the dashboard read was in flight: this refresh's view request would only be
-        // discarded by the generation check below, so it is never sent (Neon L2). `fetching` is cleared only when
-        // this generation still owns it (gone, not superseded): the newer refresh set it for its own read (R25 L2).
         let stale = |me: &Analytics| me.generation() != turn || me.gone();
         let drop_stale = |me: &Analytics| {
             let mut s = me.0.st.borrow_mut();
@@ -781,8 +718,6 @@ impl Analytics {
             }
         };
         let result = if force || side {
-            // The view is composed with the dashboard (its hidden accounts and providers), so its read lands first:
-            // composing beside it would send the previous dashboard and draw its rows (M4).
             self.read_side(force, if force { true } else { announce })
                 .await;
             if stale(self) {
@@ -806,7 +741,6 @@ impl Analytics {
                     let mut s = self.0.st.borrow_mut();
                     s.answer = Some(r);
                     s.restored = false;
-                    // a dashboard read that landed while this view composed leaves the new answer already behind it
                     s.dashboard_dirty =
                         composition_key(s.dashboard.as_ref(), &zone) != composed_key;
                     s.answer_composition_key = Some(composed_key);
@@ -827,7 +761,6 @@ impl Analytics {
             Ok(_) => Box::new(Fail::other("Unsupported analytics response.")),
         };
         {
-            // the held answer stays, now behind a dashboard read beside the failed composition
             let mut s = self.0.st.borrow_mut();
             if s.answer.is_some()
                 && Some(composition_key(s.dashboard.as_ref(), &zone)) != s.answer_composition_key
@@ -890,7 +823,6 @@ impl Analytics {
             s.answer.is_some()
         };
         self.render_fresh();
-        // numbers on screen: the strip says it could not update; with nothing on screen, the banner does
         let message = if error.message.is_empty() {
             "Unable to load account analytics."
         } else {
@@ -899,8 +831,6 @@ impl Analytics {
         self.loading(false, if has_answer { "" } else { message });
     }
 
-    /// The page comes on screen. A response that still covers the range and is younger than the refresh interval is
-    /// drawn as it is; otherwise it is read now. Either way the dashboard beside it is read again first.
     fn enter(&self) {
         let (has, restored, dirty) = {
             let s = self.0.st.borrow();
@@ -910,7 +840,6 @@ impl Analytics {
             self.spawn_refresh(false, "static", Opts::default());
             return;
         }
-        // a first visit with answers kept in this browser draws them at once, said to be older, while it reads
         if !has && self.restore() {
             self.render_head();
             self.render("static");
@@ -946,8 +875,6 @@ impl Analytics {
                 if !current || !shown || stopped {
                     return;
                 }
-                // the dashboard just read hides or shows accounts the held answer was not composed with: compose
-                // again instead of redrawing its rows (M4), with the dashboard just read beside it (Neon L2)
                 let recompose = {
                     let s = me.0.st.borrow();
                     s.dashboard_dirty
@@ -976,8 +903,6 @@ impl Analytics {
         self.spawn_refresh(false, "static", Opts::default());
     }
 
-    /// The dashboard changed elsewhere in the frame (an account hidden, shown or removed). While this tab is away, the
-    /// dashboard is read again (once for a burst) so the page is current before it comes back on screen.
     pub fn dashboard_changed(&self) {
         {
             let s = self.0.st.borrow();
@@ -1003,7 +928,6 @@ impl Analytics {
         let retrying = self.timer("retry");
         self.clear("retry");
         let key = self.range_key();
-        // The served view holds one range: a different one is read, never re-drawn from the answer on screen.
         let held = self
             .0
             .st
@@ -1037,7 +961,6 @@ impl Analytics {
         });
     }
 
-    /// The dashboard's refresh interval: while the page is shown and the window is on screen, read again.
     fn arm_interval(&self) {
         self.clear("interval");
         let (shown, seconds) = {
@@ -1063,7 +986,6 @@ impl Analytics {
         });
     }
 
-    /// The Analytics tab is on screen.
     pub fn show(&self) {
         {
             let mut s = self.0.st.borrow_mut();
@@ -1078,7 +1000,6 @@ impl Analytics {
         self.arm_interval();
     }
 
-    /// Another tab is on screen: no reads or timers until it comes back (the newest answer is kept first).
     pub fn hide(&self) {
         self.0.st.borrow_mut().shown = false;
         if self.timer("save") {
@@ -1089,7 +1010,6 @@ impl Analytics {
         }
     }
 
-    /// The window came back on screen (an app resumed): read now if what is shown is old.
     pub fn resumed(&self) {
         let go = {
             let s = self.0.st.borrow();
@@ -1104,8 +1024,6 @@ impl Analytics {
         self.clear("retry");
     }
 
-    /// One of the page's action kinds; false for one that isn't the page's. `done`, for a refresh, is called once its
-    /// reads have answered or failed (the header's Refresh stops spinning then).
     pub fn act(&self, kind: &str, value: &str, done: Option<Box<dyn FnOnce()>>) -> bool {
         if self.0.st.borrow().stopped {
             return false;
@@ -1115,8 +1033,6 @@ impl Analytics {
             if changed {
                 self.clear("layout");
                 self.arm("layout", LAYOUT_SETTLE_MS, |me| {
-                    // the charts are laid out in these pixels: the view's paths, focus charts and labels are composed
-                    // for them
                     let go = {
                         let s = me.0.st.borrow();
                         s.shown && !s.stopped
@@ -1177,7 +1093,6 @@ impl Analytics {
                 let me = self.clone();
                 self.spawn(async move { me.change_range().await });
             }
-            // Every page-state change moves the composed view (blocks, words, paths): the server composes it again.
             Some(Step::Render(mode)) => self.spawn_refresh(
                 false,
                 mode,
@@ -1192,7 +1107,6 @@ impl Analytics {
         true
     }
 
-    /// Signed out (the page is gone): nothing more is read or sent.
     pub fn stop(&self) {
         {
             let mut s = self.0.st.borrow_mut();
@@ -1206,21 +1120,17 @@ impl Analytics {
         }
     }
 
-    /// For tests and the kit: the page state and what is held.
     pub fn state(&self) -> Value {
         let s = self.0.st.borrow();
         json!({
             "range": s.page.range, "prov": s.page.prov, "shown": s.shown, "stopped": s.stopped,
             "hasPayload": s.answer.is_some(), "intervalSeconds": s.interval_seconds,
-            // the chart boxes the page reported, and the ones the answer on screen was composed for (the kit waits
-            // for the two to agree before it measures a chart)
             "sizes": s.page.sizes.json(),
             "composedSizes": s.composed_sizes.clone().unwrap_or(Value::Null),
         })
     }
 }
 
-/// `URLSearchParams`' value encoding for the few words a query here carries.
 fn form_encode(value: &str) -> String {
     let mut out = String::new();
     for b in value.bytes() {

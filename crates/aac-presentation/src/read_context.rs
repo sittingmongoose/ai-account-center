@@ -1,5 +1,3 @@
-//! Presentation facts supplied by the existing TS locale boundary. Missing facts refuse the
-//! candidate; they never create a default timestamp, collation order or reading.
 use serde::Deserialize;
 use serde_json::{Value as V, json};
 use std::{cell::Cell, cmp::Ordering, collections::HashMap, sync::Arc};
@@ -18,9 +16,6 @@ pub struct Presentation {
     order: HashMap<String, usize>,
 }
 impl Presentation {
-    /// Facts assembled by a producer (the status generation): each instant with its words, the
-    /// string-to-epoch table and the collation ranks. The producer lives in `aac-status`; this
-    /// crate owns the shape so the page can parse the same envelope.
     pub fn from_parts(
         dates: impl IntoIterator<Item = (i64, Date)>,
         epochs: impl IntoIterator<Item = (String, i64)>,
@@ -36,7 +31,6 @@ impl Presentation {
         }
     }
 
-    /// No facts. A caller whose timestamps are already canonical ISO words needs none.
     pub fn empty() -> Self {
         Self {
             dates: HashMap::new(),
@@ -49,21 +43,16 @@ impl Presentation {
 #[serde(deny_unknown_fields)]
 pub struct Date {
     iso: String,
-    /// Absent when the caller asked for ISO facts only; reading it then refuses the candidate.
     #[serde(default)]
     clock: Option<String>,
     #[serde(default)]
     day: Option<String>,
 }
 impl Date {
-    /// One instant's facts from a producer: its ISO text and, when the producer read them, the
-    /// display zone's clock and day words.
     pub fn with_words(iso: String, clock: Option<String>, day: Option<String>) -> Self {
         Self { iso, clock, day }
     }
 
-    /// R2: the request's own clock, whose words the front door formats per request (its ISO text is
-    /// `Date#toISOString`, which aac-num writes exactly).
     pub fn of_now(ms: i64, clock: String, day: String) -> Option<Self> {
         Some(Self {
             iso: aac_num::ecma::to_iso_string(ms)?,
@@ -71,31 +60,23 @@ impl Date {
             day: Some(day),
         })
     }
-    /// `Date#toISOString` of this instant. In the admitted domain it is 24 bytes.
     pub fn iso_text(&self) -> &str {
         &self.iso
     }
 }
-/// The two instants a fed request holds the words of (its own clock), tried before the facts.
 pub type ScanDates = [Option<(i64, Date)>; 2];
 
 pub struct Context {
     facts: Arc<Presentation>,
-    /// R2: the request's `now`, which a fed generation's facts cannot hold.
     now: Option<(i64, Date)>,
     missing: Cell<bool>,
     scan_dates: Option<Box<ScanDates>>,
-    /// R4 owned Scoreboard: an instant with no date fact still has its ISO text, which
-    /// `Date#toISOString` writes and aac-num writes exactly; its clock and day words still need
-    /// a fact (a read of them refuses the candidate).
     iso_any: bool,
 }
 impl Context {
     pub fn new(facts: Presentation) -> Self {
         Self::shared(Arc::new(facts), None)
     }
-    /// R2: facts held once per fed generation, shared by every request that names it, plus the
-    /// request's own `now` (its date facts), which is looked up before the generation's.
     pub fn shared(facts: Arc<Presentation>, now: Option<(i64, Date)>) -> Self {
         Self {
             facts,
@@ -105,13 +86,10 @@ impl Context {
             iso_any: false,
         }
     }
-    /// See `iso_any`.
     pub fn with_iso_any(mut self) -> Self {
         self.iso_any = true;
         self
     }
-    /// R2: two instants the caller already holds the words of, tried before the generation's
-    /// facts (a fed request's own clock). [`Self::shared`]'s callers in `aac-status` use it.
     pub fn with_scan_dates(mut self, dates: ScanDates) -> Self {
         if dates.iter().any(Option::is_some) {
             self.scan_dates = Some(Box::new(dates));
@@ -122,10 +100,6 @@ impl Context {
     pub fn valid(&self) -> bool {
         !self.missing.get()
     }
-    /// A time in three states: absent (`null`, or a `YYYY-MM-DDT` string the envelope gave no
-    /// finite parse: NaN in TS), a time (a safe integer, or a string with an epoch fact), or
-    /// unreadable. Unreadable (a fractional or unsafe number, another string or type) marks the
-    /// context invalid, so the view declines instead of reading the value as "no time".
     pub fn epoch(&self, value: &V) -> Option<i64> {
         if value.is_null() {
             return None;
@@ -169,7 +143,6 @@ impl Context {
         }
         self.date(m).map(|d| json!(d.iso)).unwrap_or(V::Null)
     }
-    /// A date fact (the request's `now` first) without marking a miss.
     fn lookup(&self, ms: i64) -> Option<&Date> {
         if let Some((at, date)) = &self.now
             && *at == ms
@@ -198,7 +171,6 @@ impl Context {
             None => String::new(),
         }
     }
-    /// The envelope's `localeCompare` rank of a word, without marking it missing when absent.
     pub fn rank(&self, word: &str) -> Option<usize> {
         self.facts.order.get(word).copied()
     }
@@ -215,8 +187,6 @@ impl Context {
         }
     }
 }
-/// `Object.prototype` member names. TS reads `{...}[name]` on a plain object as the inherited member (a function,
-/// or `Object.prototype` itself), which no JSON lookup reproduces.
 pub const PROTO_NAMES: [&str; 12] = [
     "constructor",
     "__defineGetter__",
@@ -232,14 +202,6 @@ pub const PROTO_NAMES: [&str; 12] = [
     "toLocaleString",
 ];
 
-/// True when a key or string anywhere in `value` is exactly an `Object.prototype` member
-/// name. A Status or Scoreboard input with one declines: TS may look such a name up in a
-/// plain object (a quota meter label, a catalog metric) and answer with the inherited
-/// member (big review, Fable L1). A plain object lookup `{...}[name]` reads an inherited
-/// member only for the exact name, so prose that merely holds such a name as a word
-/// ("constructor refusals" in a card, "constructor.fixture" as an id) answers: the fed
-/// Status gate already narrowed to exact names in aac-http (hotfix ee3efb720), and the
-/// envelope and Scoreboard paths now keep the same rule here.
 pub fn proto_named(value: &V) -> bool {
     let named = |text: &str| PROTO_NAMES.contains(&text);
     match value {
@@ -250,15 +212,11 @@ pub fn proto_named(value: &V) -> bool {
     }
 }
 
-/// `/^\d{4}-\d{2}-\d{2}T/` (one rule, in aac-num): the strings the presentation envelope gives a `Date.parse`
-/// epoch whenever one is finite (`rust-read-input.ts`), so a missing fact for one of them is NaN, not unknown.
 pub use aac_num::ecma::iso_prefixed;
 
 pub fn age(now: i64, at: Option<i64>) -> V {
     at.map(|t| age_of((now - t) as f64)).unwrap_or(V::Null)
 }
-/// status-view-words.ts `ageSeconds` on a binary64 difference: `Math.max(0, Math.round(d / 1000))`,
-/// whose `Math.max` answers +0 for a negative or -0 rounding (`f64::max` may keep -0).
 pub fn age_of(difference_ms: f64) -> V {
     let seconds = aac_num::ecma::math_round(difference_ms / 1000.0);
     json!(if seconds > 0.0 { seconds } else { 0.0 })
@@ -272,8 +230,6 @@ pub fn s(v: &V) -> &str {
 pub fn array(v: &V) -> Vec<V> {
     v.as_array().cloned().unwrap_or_default()
 }
-/// [`array`] without the copy: the rows of an array, or none. For rows that are only read (R2: a per-row copy of
-/// every card or thread made the large share's view take 170 ms).
 pub fn rows(v: &V) -> &[V] {
     v.as_array().map(Vec::as_slice).unwrap_or(&[])
 }
@@ -301,7 +257,6 @@ pub fn median(values: &[f64]) -> Option<f64> {
         Some((v[n / 2 - 1] + v[n / 2]) / 2.0)
     }
 }
-/// ECMAScript WhiteSpace and LineTerminator, including BOM and excluding NEL.
 pub fn js_whitespace(c: char) -> bool {
     matches!(c, '\u{0009}'..='\u{000d}' | '\u{0020}' | '\u{00a0}' | '\u{1680}' |
         '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' |
@@ -312,9 +267,6 @@ pub fn js_whitespace(c: char) -> bool {
 mod lows_tests {
     use serde_json::json;
 
-    /// Big review (Fable L1): an exact prototype member name anywhere in a Status or
-    /// Scoreboard input declines it; prose holding one as a word does not (the aac-http
-    /// fed gate's rule since hotfix ee3efb720, now the one rule).
     #[test]
     fn prototype_member_names_are_found_only_when_exact() {
         for value in [
@@ -337,7 +289,6 @@ mod lows_tests {
         }
     }
 
-    /// Big review (Fable M1): a time the context cannot read declines the view; it is never "no time".
     #[test]
     fn epoch_is_absent_a_time_or_unreadable() {
         let fresh = || {
@@ -371,7 +322,6 @@ mod lows_tests {
             assert_eq!(ctx.epoch(&value), None, "{value}");
             assert!(!ctx.valid(), "{value} must decline the view");
         }
-        // Math.max(0, Math.round(d / 1000)): never -0, whole seconds, ties toward +infinity.
         assert_eq!(super::age_of(-300.0), json!(0.0));
         assert!(
             super::age_of(-300.0)

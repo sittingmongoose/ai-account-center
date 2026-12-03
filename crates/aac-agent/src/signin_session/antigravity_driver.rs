@@ -5,7 +5,6 @@
 //! forwards submitted codes with `\n` -> `\r`, polls the masked OAuth token file every
 //! 250ms until two consecutive `Complete | Unsafe` observations, and stops the child
 //! process group cleanly.
-// The PTY driver runs only where the sign-in relay exists (Unix); Windows compiles it unused.
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
 use crate::signin_session::process::{Command, Handle, Killer, ProcessEvent, SpawnFailure};
@@ -119,7 +118,7 @@ pub fn extract_url(buf: &[u8], origin: &[u8]) -> Option<Vec<u8>> {
     if all_lines.len() <= 1 {
         return None;
     }
-    all_lines.pop(); // drop trailing unterminated line: split(b"\n")[:-1]
+    all_lines.pop();
     for (index, line) in all_lines.iter().enumerate() {
         let Some(at) = line.windows(origin.len()).position(|w| w == origin) else {
             continue;
@@ -265,9 +264,6 @@ pub fn spawn(command: &Command, driver: &DriverSpec) -> Handle {
         .stderr(Stdio::from(slave_err));
 
     #[allow(unsafe_code)]
-    // SAFETY: pre_exec invokes only async-signal-safe POSIX syscalls (setsid, ioctl TIOCSCTTY,
-    // close) to detach into a new session with the PTY slave as controlling terminal and prevent
-    // the child from inheriting the PTY master descriptor.
     unsafe {
         build.pre_exec(move || {
             if libc::setsid() == -1 {
@@ -291,7 +287,6 @@ pub fn spawn(command: &Command, driver: &DriverSpec) -> Handle {
             return crate::signin_session::process::unspawned_handle(events, input_tx);
         }
     };
-    // Drop command so any remaining slave handles are closed in the parent.
     drop(build);
 
     let pid = child.id();
@@ -303,7 +298,6 @@ pub fn spawn(command: &Command, driver: &DriverSpec) -> Handle {
         stop_requested: stop_requested.clone(),
     });
 
-    // Forward async Handle::write inputs to the driver loop's control socket with \n -> \r.
     tokio::spawn(async move {
         while let Some(text) = input_rx.recv().await {
             let mapped = text.replace('\n', "\r");

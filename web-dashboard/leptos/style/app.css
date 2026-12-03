@@ -1,7 +1,3 @@
-/* AI Account Center pages (Leptos): the design system of the 2026-11-08 redesign (DESIGN-SYSTEM.md, mockups/aac.css).
-   Plates, caps column heads, hairline rows, the selected-row highlight, meters, segmented controls, 8 px buttons.
-   State is words and weight, never pills, dots, side bars or tinted boxes. web-dashboard/tests/leptos-style.test.mjs
-   fails on those coming back. Plain CSS: a layout change here needs no WebAssembly rebuild. */
 
 @font-face { font-family: 'Instrument Sans'; src: url('/assets/InstrumentSans.ttf') format('truetype'); font-weight: 400 700; font-display: swap; }
 @font-face { font-family: 'Martian Mono'; src: url('/app/MartianMono.ttf') format('truetype'); font-weight: 100 800; font-stretch: 75% 112.5%; font-display: swap; }
@@ -54,7 +50,6 @@
   --warn-text: #9A6100;
   --crit-text: #BC3219;
   --good-text: #1C7D6E;
-  /* 72%, not 36%: at 36% the page's own text stayed readable through the Details sheet's backdrop (row 31). */
   --sheet-scrim: #15202BB8;
   --grabber: #15202B2E;
   --h-claude: #C25E3B;
@@ -240,7 +235,6 @@
 }
 /* END THEME TOKENS */
 
-/* ---------- base ---------- */
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; }
 body { background: var(--bg-band); color: var(--ink); font-family: var(--font); font-size: 13.5px; line-height: 1.45;
@@ -250,7 +244,6 @@ button { cursor: pointer; }
 svg { display: block; flex: none; }
 h1, h2, h3, h4, p, ul, ol, dl, dd { margin: 0; padding: 0; }
 ul, ol { list-style: none; }
-/* iOS WebKit draws these variable fonts at 400 unless the wght axis is set (web-dashboard/leptos/NOTES.md). */
 b, strong { font-weight: 640; font-variation-settings: 'wght' 640; }
 .tnum { font-variant-numeric: tabular-nums; }
 .cap { font-family: var(--mono); font-size: 11px; font-weight: 400; font-variation-settings: 'wght' 400; letter-spacing: .06em;
@@ -259,7 +252,6 @@ b, strong { font-weight: 640; font-variation-settings: 'wght' 640; }
 .q3 { color: var(--ink-3); }
 .q2 { color: var(--ink-2); }
 .q4 { color: var(--ink-4); }
-/* State words: the only way state is shown. Weight plus one of four text colours. */
 .w-warn { color: var(--warn-text); font-weight: 600; font-variation-settings: 'wght' 600; }
 .w-crit { color: var(--crit-text); font-weight: 600; font-variation-settings: 'wght' 600; }
 .w-good { color: var(--good-text); font-weight: 600; font-variation-settings: 'wght' 600; }
@@ -269,14 +261,12 @@ b, strong { font-weight: 640; font-variation-settings: 'wght' 640; }
 .ic { width: 16px; height: 16px; }
 a, .link { color: var(--accent-text); text-decoration: none; font-weight: 560; font-variation-settings: 'wght' 560; background: none; border: 0; padding: 0; }
 
-/* ---------- page grid paper (24 px minor, 96 px major, like the Slint shell) ---------- */
 .paper-grid { background-color: var(--bg);
   background-image:
     linear-gradient(to right, var(--pg-major) 1px, transparent 1px), linear-gradient(to bottom, var(--pg-major) 1px, transparent 1px),
     linear-gradient(to right, var(--pg-minor) 1px, transparent 1px), linear-gradient(to bottom, var(--pg-minor) 1px, transparent 1px);
   background-size: 96px 96px, 96px 96px, 24px 24px, 24px 24px; }
 
-/* ---------- controls (from the Slint component library) ---------- */
 .btn { height: 32px; padding: 0 13px; border-radius: var(--r-ctl); border: 1px solid var(--rule); background: var(--paper); color: var(--ink);
   font-weight: 560; font-variation-settings: 'wght' 560; font-size: 13px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; white-space: nowrap; }
 .btn .ic { width: 16px; height: 16px; }
@@ -289,9 +279,6 @@ a, .link { color: var(--accent-text); text-decoration: none; font-weight: 560; f
 .icon-btn { width: 34px; height: 34px; border-radius: 9px; border: 1px solid var(--rule); background: var(--paper); display: inline-grid; place-items: center; color: var(--ink-2); padding: 0; flex: none; }
 .icon-btn .ic { width: 18px; height: 18px; }
 .icon-btn.bare { border-color: transparent; background: transparent; }
-/* The header's Refresh (chrome.rs RefreshButton). A press shows at once on touch and mouse alike: `.pressed` is set
-   from the pointer's down to its up (no :active, which iOS skips, and no hover, which a phone keeps), then eases back.
-   While its refresh runs the icon turns (a transform only), and with reduced motion it pulses gently instead. */
 .refresh-btn { cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
   -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
   transition: transform .18s ease-out, background-color .18s ease-out, border-color .18s ease-out, color .18s ease-out; }
@@ -302,7 +289,6 @@ a, .link { color: var(--accent-text); text-decoration: none; font-weight: 560; f
 @keyframes ac-refresh-turn { to { transform: rotate(360deg); } }
 @keyframes ac-refresh-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .4; } }
 @media (prefers-reduced-motion: reduce) {
-  /* beats the page-wide `* { animation: none !important }` below by its weight */
   .refresh-btn.refreshing .ic { animation: ac-refresh-pulse 1.6s ease-in-out infinite !important; will-change: opacity; }
 }
 .select-btn { height: 34px; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px 0 9px; border: 1px solid var(--rule); background: var(--paper); border-radius: 9px; color: var(--ink-2); }
@@ -321,7 +307,6 @@ textarea.note::placeholder { color: var(--ink-4); }
 .disclosure .ic { width: 14px; height: 14px; color: var(--ink-3); }
 .disclosure.open .ic { transform: rotate(90deg); }
 
-/* ---------- desktop chrome (identical to the Slint Header) ---------- */
 .chrome { position: sticky; top: 0; z-index: 5; padding-top: var(--safe-top); background: var(--paper); border-bottom: 1px solid var(--rule); }
 .chrome-in { height: 62px; display: flex; align-items: center; gap: 24px; padding: 0 32px; }
 .brand { display: flex; align-items: center; gap: 10px; color: var(--ink); }
@@ -334,18 +319,14 @@ textarea.note::placeholder { color: var(--ink-4); }
 .chrome-right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
 .status-line { color: var(--ink-3); font-size: 12.5px; white-space: nowrap; margin-right: 6px; }
 .status-line b { color: var(--ink-2); font-weight: 580; font-variation-settings: 'wght' 580; }
-/* a long status line gives way (ellipsis) before anything else in the header: at 1280 px "Updated 12d 23h ago · live"
-   pushed Account 19 px past the edge */
 .chrome .brand, .chrome .nav, .chrome-right > :not(.status-line) { flex: none; }
 .chrome-right { min-width: 0; }
 .chrome .status-line { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .chrome-sep { width: 1px; height: 22px; background: var(--rule); margin: 0 4px; }
 .upd-btn { height: 34px; padding: 0 13px 0 10px; border-radius: 9px; border: 1px solid var(--rule); background: var(--paper); display: inline-flex; align-items: center; gap: 8px; color: var(--ink); font-weight: 580; font-variation-settings: 'wght' 580; font-size: 13px; white-space: nowrap; }
 .upd-btn .ic { width: 18px; height: 18px; color: var(--ink-2); }
-/* a running update: the spinner takes the arrow's place */
 .upd-btn .spin, .icon-btn.upd-run .spin { width: 18px; height: 18px; color: var(--accent); }
 
-/* ---------- phone top bar and bottom tab bar (DESIGN-MOBILE.md 3.1) ---------- */
 .topbar { background: var(--paper); border-bottom: 1px solid var(--rule); padding: var(--safe-top) calc(12px + var(--safe-right)) 0 calc(12px + var(--safe-left)); }
 .topbar-in { height: 46px; display: flex; align-items: center; gap: 10px; }
 .topbar .logo { width: 24px; height: 24px; color: var(--ink); }
@@ -360,7 +341,6 @@ textarea.note::placeholder { color: var(--ink-4); }
 .tabbar a.on { color: var(--ink); }
 .tabbar a.on::before { content: ''; position: absolute; top: -1px; left: 30%; right: 30%; height: 3px; border-radius: 0 0 3px 3px; background: var(--accent); }
 
-/* ---------- side rail: the app's nav moved into the iOS status strip (Duo folded, Duo unfolded landscape) ---------- */
 .rail { background: var(--system-rail-bg, #131B23); border-left: 1px solid var(--system-rail-rule, #24313D); display: flex; flex-direction: column; align-items: center;
   padding: max(var(--rail-reserve), var(--safe-top)) 0 max(var(--safe-bottom), 10px); gap: 4px; }
 .rail a { width: 60px; min-height: 46px; border-radius: 12px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
@@ -369,11 +349,6 @@ textarea.note::placeholder { color: var(--ink-4); }
 .rail a.on { background: var(--nav-active); color: var(--nav-active-fg); }
 .rail .rail-tools { margin-top: var(--rail-tools-top, auto); display: flex; flex-direction: column; gap: 8px; align-items: center; }
 .rail .icon-btn { width: 44px; height: 44px; border-radius: 12px; }
-/* The rail's freshness, the header line's words for layouts without a header: one line just above Refresh (clear of
-   the clock cluster at the rail's top and of the screen's corners), in the slack the rail already had above its tools
-   (18 pt folded upright), so no rail scrolls. A live reading shows its dot and time ("1m ago"); any other state its
-   dot and word ("old reading", "Offline", "Unavailable"). Always one line: the longest word, "Unavailable", is 51 px
-   in the rail's font, so with its 5 px dot it fits the 60 px slot. The whole sentence is its name. */
 .rail-fresh { width: 60px; display: flex; align-items: center; justify-content: center; gap: 2px; text-align: center;
   font-size: 9.5px; line-height: 1; white-space: nowrap; color: var(--ink-2); font-weight: 560; font-variation-settings: 'wght' 560; }
 .rail-fresh .rf-w { display: inline-flex; align-items: center; justify-content: center; gap: 2px; }
@@ -383,10 +358,6 @@ textarea.note::placeholder { color: var(--ink-4); }
 .rail-fresh[data-state='off'] .rf-w { color: var(--crit-text); }
 .rail-fresh[data-state='live'] .rf-w { font-size: 0; gap: 0; }
 .rail-fresh:not([data-state='live']) .rf-t { display: none; }
-/* Folded upright the Duo's rail is the only one that is taller than wide, and its tabs start 252 pt down, below the
-   status area with a Live Activity in it (device.rs rail_reserve). Its eight controls keep their 44 pt but close up
-   (2 pt between tabs, 6 between tools), so all of them fit above the home indicator, the tools about 20 pt below the
-   tabs, with no scrolling. */
 @media (orientation: portrait) {
   :root[data-chrome='rail'] .rail { gap: 2px; }
   :root[data-chrome='rail'] .rail a { min-height: 44px; }
@@ -400,11 +371,7 @@ textarea.note::placeholder { color: var(--ink-4); }
   :root[data-chrome='rail'] .rail .icon-btn { width: 38px; height: 38px; }
 }
 
-/* ---------- Duo unfolded portrait: the band shows the page line and a summary (it takes no taps); the tabs sit under it ---------- */
 .band-head { background: var(--paper); border-bottom: 1px solid var(--rule); }
-/* The band starts at the screen's rounded top corners (about 55 pt). Its text starts 20 pt in and at least 30 pt down,
-   the least that keeps a line 12 pt clear of the corner (DEVICE-CHECKLIST.md). A short summary sits at the band's foot
-   as before; a long one grows the band down instead of pushing the page line up past the corner and the top edge. */
 .band-info { min-height: var(--safe-top); box-sizing: border-box; padding: 30px calc(var(--band-reserve) + 8px) 10px 20px; display: flex; flex-direction: column; justify-content: flex-end; gap: 2px; min-width: 0; }
 .band-info .bi1 { font-size: 12.5px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .band-info .bi1 b { color: var(--ink); font-size: 15px; font-weight: 640; font-variation-settings: 'wght' 640; margin-right: 2px; }
@@ -418,9 +385,6 @@ textarea.note::placeholder { color: var(--ink-4); }
 .band-tools { display: flex; gap: 4px; padding-left: 6px; border-left: 1px solid var(--rule-2); }
 .band-tools .icon-btn { width: 34px; height: 34px; border-radius: 9px; }
 
-/* The standalone status bar uses white symbols in either theme. Keep the display-only band, the phone top bar and
-   the Duo's rail (its clock and signal ring sit on the rail's top) dark, including their labels, state words, tabs
-   and toolbar buttons when the page itself is light. */
 .topbar, .band-info { background: var(--system-status-bg); }
 .topbar, .band-info, .rail {
   color-scheme: dark;
@@ -434,13 +398,7 @@ textarea.note::placeholder { color: var(--ink-4); }
   color: var(--ink);
 }
 
-/* ---------- content area, tiers by the content width (container queries) ---------- */
 .content { container-type: inline-size; container-name: content; }
-/* Spacing tokens for the parts inside a card (Accounts cards, their rows and settings items, the paired tray apps):
-   --sp-x a card's side padding, --sp-y a row's top and bottom, --sp-gap the gap between a row's label, facts and
-   controls. Compact on phones (the owner's dense-mobile rule); from 1280 px they match the plates on Home, Status and the
-   Scoreboard (20 px sides, 12-14 px rows), so a desktop page breathes alike on every tab (owner report 2026-11-29: "the whole
-   page's text seems cramped and not spaced well"). --fs-name and --fs-meta size an account's name and its fact lines. */
 .page { --gut: 8px; --fs-body: 12.5px; --fs-small: 11.5px; --fs-title: 14.5px; --fs-page: 19px; --fs-tiny: 11px;
   --sp-x: 12px; --sp-y: 8px; --sp-gap: 10px; --fs-name: 13px; --fs-meta: 11.5px;
   padding: 10px var(--gut) 20px; font-size: var(--fs-body); line-height: 1.4; }
@@ -457,7 +415,6 @@ textarea.note::placeholder { color: var(--ink-4); }
 .headline b { color: var(--ink); }
 .page-tools { margin-left: auto; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 
-/* ---------- plates (sections) ---------- */
 .plate { background: var(--paper); border: 1px solid var(--rule); border-radius: var(--r-plate); box-shadow: var(--shadow-1); min-width: 0; }
 .plate-head { display: flex; align-items: center; gap: 8px 14px; padding: 14px 16px 12px; flex-wrap: wrap; }
 @container content (min-width: 1280px) { .plate-head { padding: 14px var(--sp-x, 20px) 13px; min-height: 62px; } }
@@ -472,7 +429,6 @@ textarea.note::placeholder { color: var(--ink-4); }
 .row { display: grid; align-items: center; gap: 0 16px; padding: 12px 16px; border-bottom: 1px solid var(--rule-2); position: relative; }
 @container content (min-width: 1280px) { .row { padding: 13px var(--sp-x, 20px); gap: 0 20px; } }
 .row:last-child { border-bottom: 0; }
-/* The selected-row highlight from Home and Accounts: 7% accent fill, 1 px accent outline, inset 8 px, radius 10. */
 .row.sel { background: var(--sel-fill); box-shadow: inset 0 0 0 1px var(--sel-line); border-radius: 10px; margin: 4px 8px; border-bottom-color: transparent; padding-left: 8px; padding-right: 8px; }
 .plate-foot { display: flex; align-items: center; gap: 9px; padding: 11px 16px; border-top: 1px solid var(--rule-2); font-size: var(--fs-small); color: var(--ink-2); flex-wrap: wrap; }
 @container content (min-width: 1280px) { .plate-foot { padding: var(--sp-y, 12px) var(--sp-x, 20px); } }
@@ -487,7 +443,6 @@ textarea.note::placeholder { color: var(--ink-4); }
 .facts dt { color: var(--ink-3); }
 .facts dd { color: var(--ink); min-width: 0; }
 
-/* ---------- meters (the Home meter, smaller) ---------- */
 .meter { min-width: 0; }
 .meter-top { display: flex; align-items: baseline; gap: 6px; margin-bottom: 6px; white-space: nowrap; }
 .meter-val { font-size: 17px; font-weight: 620; font-variation-settings: 'wght' 620; letter-spacing: -.01em; font-variant-numeric: tabular-nums; line-height: 1; }
@@ -502,15 +457,11 @@ textarea.note::placeholder { color: var(--ink-4); }
 .fill.codex { background-color: var(--h-codex); background-image: none; }
 .track.na { background: transparent; border: 1px dashed var(--rule-strong); }
 .meter-foot { margin-top: 5px; font-size: 12px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* A rate with its likely range: the band is the 90% interval, the notch is the value (the Home notch). */
 .rangebar { position: relative; height: 6px; border-radius: 3px; background: var(--track); margin: 6px 0 2px; }
 .rangebar .rb-band { position: absolute; top: 0; bottom: 0; border-radius: 3px; background: var(--band); }
 .rangebar .rb-notch { position: absolute; top: -4px; bottom: -4px; width: 2px; margin-left: -1px; background: var(--ink); border-radius: 1px; }
 .rb-scale { display: flex; justify-content: space-between; font-family: var(--mono); font-size: 10px; color: var(--ink-4); font-stretch: 87.5%; }
 
-/* ==========================================================================
-   Status page
-   ========================================================================== */
 .status-grid { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); align-items: start; }
 @container content (min-width: 760px) {
   .status-grid { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
@@ -528,15 +479,12 @@ textarea.note::placeholder { color: var(--ink-4); }
 }
 
 @container content (max-width: 1279.98px) { .sec-questions { order: 1; } .sec-pinned { order: 2; } .sec-machines { order: 4; } .sec-phones { order: 5; } .sec-spend { order: 6; } }
-/* Collapsible section header on P and F: the summary sentence is always visible. */
 .sec-sum { font-size: var(--fs-small); color: var(--ink-2); width: 100%; }
 .sec-sum b { color: var(--ink); }
-/* Visibility by tier. Hide only; never re-show with initial or revert (they drop grid and flex). */
 @container content (max-width: 1279.98px) { .only-d { display: none !important; } }
 @container content (min-width: 1280px) { .not-d { display: none !important; } }
 @container content (max-width: 759.98px) { .only-wide { display: none !important; } }
 @container content (min-width: 760px) { .not-wide { display: none !important; } }
-/* Below 760 the lower sections start folded: the heading and its one-line summary stay. */
 @container content (max-width: 759.98px) {
   .collapsed .plate-body, .collapsed .colhead, .collapsed .rows, .collapsed .plate-foot { display: none !important; }
   .collapsed .plate-head { padding-bottom: 14px; }
@@ -545,7 +493,6 @@ textarea.note::placeholder { color: var(--ink-4); }
 .chev-toggle .ic { width: 18px; height: 18px; }
 @container content (min-width: 760px) { .chev-toggle { display: none; } }
 
-/* ---------- Questions: the list of questions and the open card ---------- */
 .q-wrap { display: grid; grid-template-columns: minmax(0, 1fr); }
 @container content (min-width: 1280px) { .q-wrap { grid-template-columns: 290px minmax(0, 1fr); border-top: 1px solid var(--rule-2); } }
 .q-list { display: none; }
@@ -595,7 +542,6 @@ textarea.note::placeholder { color: var(--ink-4); }
 
 
 
-/* ---------- Pinned threads ---------- */
 .pin-list { border-top: 1px solid var(--rule-2); }
 .pin-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; padding: 12px 16px; border-bottom: 1px solid var(--rule-2); align-items: center; }
 .pin-row:last-child { border-bottom: 0; }
@@ -627,12 +573,10 @@ textarea.note::placeholder { color: var(--ink-4); }
 .pin-foot { margin-top: auto; font-size: 12px; color: var(--ink-3); display: flex; gap: 10px; }
 .pin-foot a { margin-left: auto; }
 .pin.quiet .pin-name { color: var(--ink-2); }
-/* A report that can't be read: its last good copy, at the dimmed strength of any old reading, under a plain sentence. */
 .pin-dim { opacity: .45; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .pin-cached { font-size: 13px; line-height: 1.5; color: var(--ink-2); }
 .pin-row.cached .pr-pct, .pin-row.cached .track { opacity: .45; }
 
-/* The pinned-thread sheet on phones (the bottom sheet of DESIGN-MOBILE.md). */
 .sheet-scrim { position: absolute; inset: 0; background: var(--sheet-scrim); }
 .sheet { position: absolute; left: 0; right: 0; bottom: 0; background: var(--paper); border-radius: var(--r-sheet) var(--r-sheet) 0 0; box-shadow: var(--shadow-pop);
   padding: 8px 16px calc(var(--safe-bottom) + 16px); max-height: calc(100% - var(--safe-top) - 12px); overflow: auto; }
@@ -641,7 +585,6 @@ textarea.note::placeholder { color: var(--ink-4); }
 .sheet .tasks { grid-template-columns: 1fr; gap: 12px; }
 .sheet .tasks li, .sheet .facts { font-size: 14px; }
 
-/* ---------- Progress ---------- */
 .proj { padding: 4px 16px 12px; }
 @container content (min-width: 1280px) { .proj { padding: 4px 20px 14px; } }
 .proj + .proj { border-top: 1px solid var(--rule-2); padding-top: 12px; }
@@ -656,7 +599,6 @@ textarea.note::placeholder { color: var(--ink-4); }
 .stream .track { grid-column: 2 / 4; }
 .stream .why { grid-column: 2 / 4; color: var(--ink-3); font-size: 12px; }
 
-/* ---------- Machines ---------- */
 .mach-table .colhead, .mach-table .row { grid-template-columns: minmax(130px, 1.1fr) repeat(3, minmax(0, 1fr)) minmax(110px, .9fr); }
 .mach-id { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .mach-id .glyph { width: 18px; height: 18px; color: var(--ink-2); flex: none; display: block; }
@@ -667,7 +609,6 @@ textarea.note::placeholder { color: var(--ink-4); }
 .row.dim .meter, .row.dim .mach-slots { opacity: .45; }
 .row-note { grid-column: 1 / -1; font-size: 12.5px; margin-top: 8px; }
 .sec-machines { container: mach / inline-size; }
-/* Two machines a row only when the Machines plate itself has room: in the two-column Status grid it is half the page. */
 .mach-cards { display: grid; grid-template-columns: minmax(0, 1fr); border-top: 1px solid var(--rule-2); }
 @container mach (min-width: 560px) { .mach-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .mcard { padding: 12px 16px; border-bottom: 1px solid var(--rule-2); display: grid; gap: 8px; min-width: 0; }
@@ -679,7 +620,6 @@ textarea.note::placeholder { color: var(--ink-4); }
 .mach-table { display: none; }
 @container content (min-width: 1280px) { .mach-table { display: block; } .mach-cards { display: none; } }
 
-/* ---------- Phones ---------- */
 .ph-cap { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1px solid var(--rule-2); }
 .ph-cap > div { padding: 12px 16px; }
 .ph-cap > div + div { border-left: 1px solid var(--rule-2); }
@@ -688,7 +628,6 @@ textarea.note::placeholder { color: var(--ink-4); }
 .lease { padding: 12px 16px; border-top: 1px solid var(--rule-2); font-size: var(--fs-small); color: var(--ink-2); line-height: 1.5; }
 .lease b { color: var(--ink); }
 
-/* ---------- Spend by stream ---------- */
 .spend-lead { padding: 0 16px 14px; font-size: calc(var(--fs-body) + 1px); line-height: 1.45; max-width: 980px; }
 @container content (min-width: 1280px) { .spend-lead { padding: 0 20px 14px; font-size: 16px; } }
 .spend-lead b { font-weight: 640; font-variation-settings: 'wght' 640; }
@@ -727,15 +666,11 @@ textarea.note::placeholder { color: var(--ink-4); }
 .sblock-head .nm { font-weight: 620; font-variation-settings: 'wght' 620; }
 .sblock-head .big { margin-left: auto; font-size: 12.5px; color: var(--ink-3); }
 .sbar { display: grid; grid-template-columns: 112px 1fr 40px; gap: 10px; align-items: center; font-size: 13px; }
-/* a limit's name wraps between whole words rather than losing its window to an ellipsis */
 .sbar .k { color: var(--ink-2); min-width: 0; line-height: 1.25; }
 .sbar .v { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; font-variation-settings: 'wght' 600; }
 .spend-key { display: flex; flex-wrap: wrap; gap: 6px 18px; padding: 10px 16px 0; font-size: 12px; color: var(--ink-3); }
 @container content (min-width: 1280px) { .spend-key { padding: 10px 20px 0; } }
 
-/* ==========================================================================
-   Model Scoreboard
-   ========================================================================== */
 .sb-stack { display: grid; gap: 16px; }
 @container content (min-width: 1280px) { .sb-stack { gap: 20px; } }
 .picks { display: grid; grid-template-columns: minmax(0, 1fr); border-top: 1px solid var(--rule-2); }
@@ -791,17 +726,10 @@ textarea.note::placeholder { color: var(--ink-4); }
   .sb-matrix .mname .r.twin { display: block; }
 }
 .runs-col { text-align: right; font-variant-numeric: tabular-nums; color: var(--ink-2); white-space: nowrap; }
-/* Below desktop (the Duo open on its side, a small laptop window) the table fits its card: fixed columns, the Model
-   and effort column 168 px, Pass 60 px and the jobs sharing the rest, words wrapping inside their cells (DEVICE-PROD
-   M4). Only when each job would get less than 108 px does the table grow past the card; it then scrolls sideways with
-   the Model and effort column held at the left, so a row never loses its name. 108 px is the longest verdict,
-   "Recommended" (95 px at 13 px, weight 640), plus the cell's 12 px of padding, so a verdict word never splits. */
 @container content (min-width: 760px) and (max-width: 1279.98px) {
   .sb-matrix table { table-layout: fixed; min-width: calc(168px + 60px + var(--sb-jobs, 5) * 108px); }
   .sb-matrix th:first-child { width: 168px; }
   .sb-matrix th.num-col { width: 60px; }
-  /* The Last run and Runs columns stay in the table at no width (hidden with display: none, the family lines' colspan
-     still made their columns, which took a share of the card in a fixed layout); the jobs take every pixel left. */
   .sb-matrix table th:last-child, .sb-matrix table .runs-col, .sb-matrix table .last-col { display: table-cell; width: 0; padding: 0;
     font-size: 0; color: transparent; overflow: hidden; white-space: nowrap; }
   .sb-matrix table th:last-child > *, .sb-matrix table .runs-col > *, .sb-matrix table .last-col > * { display: none; }
@@ -811,7 +739,6 @@ textarea.note::placeholder { color: var(--ink-4); }
   .sb-matrix th .cap { font-size: 10px; letter-spacing: .03em; }
   .sb-matrix .mname { gap: 6px; }
   .sb-matrix .mname .t { white-space: normal; }
-  /* A note's part stays on one line while it fits its column; only a part wider than the column wraps inside it. */
   .sb-matrix .vsub .nw { display: inline-block; max-width: 100%; white-space: normal; vertical-align: top; }
   .sb-matrix tr.sub td:first-child { padding-left: 32px; }
   .sb-matrix tr.sb-fam td, .sb-matrix tr.sb-mod td { padding-left: 12px; }
@@ -819,12 +746,10 @@ textarea.note::placeholder { color: var(--ink-4); }
   .sb-matrix tr[data-row] td:first-child { background: var(--paper); }
   .sb-matrix tr[data-row]:hover td:first-child { background: var(--row-hover); }
   .sb-matrix tr.sel td:first-child, .sb-matrix tr.sel:hover td:first-child { background: var(--sel-fill); }
-  /* The family and model lines span the row; their words stay at the left while the jobs scroll. */
   .sb-matrix .sb-fam-in, .sb-matrix tr.sb-mod .mname { position: sticky; left: 12px; display: inline-flex; align-items: baseline; width: max-content; }
   .sb-matrix tr.sb-mod .mname { display: flex; align-items: center; }
 }
 
-/* Scoreboard v2: sort, dates, filters and grouping; Family > Model > Effort lines. */
 .sb-tools, .sb-filters, .sb-range { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
 .sbt { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .sb-sel { height: 30px; max-width: 100%; border: 1px solid var(--rule); border-radius: var(--r-ctl); background: var(--paper); color: var(--ink); padding: 0 6px; font: inherit; font-size: 13px; }
@@ -855,7 +780,6 @@ textarea.note::placeholder { color: var(--ink-4); }
 .sbm-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
 .sbm .sbm-head .mname { margin-bottom: 0; flex: 1 1 auto; min-width: 0; }
 .sbm-head .chev { flex: none; width: 16px; height: 16px; color: var(--ink-3); }
-/* sb2-R1-L1: a Cost sort names each row's value, unit and job; no other sort draws this line. */
 .cost-basis { display: block; margin: 2px 0 0; font-size: 12px; line-height: 1.35; color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .sbm .cost-basis { margin-bottom: 6px; }
 .sbm-n { flex: none; font-size: 11.5px; color: var(--ink-3); white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -901,13 +825,7 @@ textarea.note::placeholder { color: var(--ink-4); }
 .cmp { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--rule-2); font-size: 12.5px; color: var(--ink-2); line-height: 1.5; }
 .cmp b { color: var(--ink); }
 
-/* ==========================================================================
-   Accounts & Settings and Details (PLAN step 6; leptos/src/accounts, details.rs). Cards fill the columns the width
-   allows (accounts/layout.rs); a row lays out by its card's own width (container "card"): a table row from 720 px,
-   two lines from 440 px, three below. State is words and weight; controls are 8 px outlines.
-   ========================================================================== */
 .ac-page { display: grid; gap: 10px; }
-/* beside the Duo rail the page starts at the screen's rounded top-left corner: keep its first words 12 pt off it */
 :root[data-chrome='rail'] .ac-page { padding-top: 14px; }
 .ac-note { color: var(--ink-2); font-size: var(--fs-small); }
 .ac-note.crit { color: var(--crit-text); font-weight: 600; font-variation-settings: 'wght' 600; }
@@ -915,8 +833,6 @@ textarea.note::placeholder { color: var(--ink-4); }
 .ac-cols { display: grid; grid-template-columns: repeat(var(--ac-cols, 1), minmax(0, 1fr)); gap: 10px; align-items: start; }
 .ac-col { display: grid; gap: 10px; min-width: 0; align-content: start; }
 @container content (min-width: 1200px) { .ac-cols { gap: 20px; } .ac-col { gap: 16px; } }
-/* Logins (Central Logins step 1): a read-only list, full width. Wide: one aligned line per login. Narrow (a phone):
-   three short lines per login in three columns, no header, small text; long names end with an ellipsis. */
 .lg-plate { container: logins / inline-size; min-width: 0; }
 .lg-plate .plate-body { display: grid; gap: 6px; }
 .lg-lead, .lg-note { line-height: 1.4; text-wrap: pretty; }
@@ -946,8 +862,6 @@ textarea.note::placeholder { color: var(--ink-4); }
   .lg-renew { grid-area: renew; text-align: right; color: var(--ink-3); }
   .lg-row > :is(.lg-comp, .lg-tool, .lg-ends, .lg-kind, .lg-where, .lg-renew) { white-space: normal; text-overflow: clip; text-wrap: balance; }
 }
-/* Static logins (Central Logins step 2): write-only delivery under the Logins list. Rows: account, kind, fingerprint,
-   end, where, actions; narrow: three short lines. The form and its confirmation are plain fields, no tinted boxes. */
 .ld { display: grid; gap: 6px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--rule); }
 .ld-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .ld-title { font-size: var(--fs-small); font-weight: 650; font-variation-settings: 'wght' 650; margin: 0; flex: 1 1 auto; }
@@ -969,7 +883,6 @@ textarea.note::placeholder { color: var(--ink-4); }
 .ld-acct { font-weight: 600; font-variation-settings: 'wght' 600; }
 .ld-kind, .ld-where { color: var(--ink-2); }
 .ld-fp { font-family: var(--mono); font-size: var(--fs-tiny); color: var(--ink-3); }
-/* The where line is never cut: it wraps (no hidden text). */
 .ld-row > .ld-where { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
 .ld-row > .ld-row-acts { display: flex; gap: 4px; justify-content: flex-end; overflow: visible; }
 .ld-uses { padding: 0 0 6px 12px; border-bottom: 1px solid var(--rule-2); font-size: var(--fs-tiny); color: var(--ink-2); }
@@ -995,7 +908,6 @@ textarea.note::placeholder { color: var(--ink-4); }
 .coming { font-family: var(--mono); font-size: 11px; letter-spacing: .03em; font-stretch: 87.5%; color: var(--ink-3); white-space: nowrap; }
 .quiet { font-size: var(--fs-small); color: var(--ink-3); white-space: nowrap; }
 
-/* Controls: the toggle, buttons that stay clickable while off (their reason shows on a tap), the spinner. */
 .tg { display: inline-flex; align-items: center; gap: 7px; background: none; border: 0; padding: 0; min-height: 22px; color: var(--ink); font-size: var(--fs-small); white-space: nowrap; }
 .tg-track { position: relative; width: 34px; height: 20px; border-radius: 10px; background: var(--track); border: 1px solid var(--rule); flex: none; transition: background-color var(--t-fast) ease; }
 .tg-thumb { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--paper); box-shadow: var(--shadow-1); transition: transform var(--t-med) var(--ease-out); }
@@ -1030,7 +942,6 @@ textarea.note::placeholder { color: var(--ink-4); }
 .check-sub { color: var(--ink-3); font-size: 11.5px; }
 .vh { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 
-/* The lines under a row: plain text on paper-2, never a tinted box. */
 .row-line { display: flex; align-items: flex-start; gap: 8px 10px; flex-wrap: wrap; margin: 0 var(--sp-x, 12px) var(--sp-y, 8px); padding: 8px 10px; border: 1px solid var(--rule); border-radius: 10px; background: var(--paper-2); font-size: var(--fs-small); color: var(--ink-2); }
 .row-line > .ic, .row-line > .spin { width: 16px; height: 16px; flex: none; margin-top: 1px; color: var(--warn-text); }
 .row-line.refuse > .ic, .row-line.busy > .spin { color: var(--ink-3); }
@@ -1038,13 +949,10 @@ textarea.note::placeholder { color: var(--ink-4); }
 .rl-text b { color: var(--ink); font-weight: 640; font-variation-settings: 'wght' 640; }
 .rl-acts { display: flex; gap: 6px; margin-left: auto; flex-wrap: wrap; }
 
-/* ---------- a provider ---------- */
 .prov-head { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 12px; align-items: start; padding: calc(var(--sp-y) + 2px) var(--sp-x) var(--sp-y); }
 .prov-head .pmark { margin-top: 1px; }
 .pmark { display: inline-grid; place-items: center; flex: none; }
 .pmark .mk { display: block; }
-/* A mark's other-theme layer stays hidden in a box too: `.pmark .mk` is as specific as `.mk.dk` and later, so it showed the
-   dark drawing as a faded copy under light-theme marks (2026-11-28). The dark-theme rules above still win (more specific). */
 .pmark .mk.dk { display: none; }
 .ph-text { min-width: 0; }
 .ph-text h2 { font-size: var(--fs-title); font-weight: 630; font-variation-settings: 'wght' 630; letter-spacing: -.012em; line-height: 1.25; }
@@ -1062,14 +970,11 @@ textarea.note::placeholder { color: var(--ink-4); }
 .acc-item { border-bottom: 1px solid var(--rule-2); transition: opacity var(--t-med) ease; }
 .acc-item:last-child { border-bottom: 0; }
 .acc-item.gone { opacity: .35; }
-/* Narrow cards: the name with the remove control, the facts, then the switches and the actions (they wrap whole). */
 .acc-row { display: flex; flex-wrap: wrap; gap: 4px var(--sp-gap); align-items: center; padding: var(--sp-y) var(--sp-x); cursor: pointer; min-width: 0; }
 .acc-row > .acc-id { flex: 1 1 0; order: 0; }
 .acc-row > .acc-trash { order: 1; }
 .acc-row > .acc-info { flex: 1 1 100%; order: 2; }
 .acc-row > .acc-sw { order: 3; }
-/* The actions join the switches' line one by one and wrap one by one, right-aligned, so a row with three buttons
-   (OpenCode Go: Replace key, Reconnect wallet, Remove wallet) takes two short lines, not three. */
 .acc-row { justify-content: flex-end; }
 .acc-row > .acc-acts { display: contents; }
 .acc-row > .acc-acts > * { order: 4; }
@@ -1079,16 +984,10 @@ textarea.note::placeholder { color: var(--ink-4); }
 .acc-item.sel .acc-row { background: var(--row-sel); }
 .acc-id { grid-area: id; min-width: 0; }
 .acc-email { display: block; font-size: var(--fs-name); font-weight: 600; font-variation-settings: 'wght' 600; color: var(--ink); overflow-wrap: break-word; line-height: 1.3; }
-/* The inline rename: the pencil beside the name and the input that replaces it. */
-/* One line: the name ends in an ellipsis when it must, and the pencil sits right after it (device pass r45). */
 .acc-name-line { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .acc-name-line .acc-email { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .acc-rename-btn { width: 26px; height: 26px; flex: none; }
 .acc-rename-btn .ic { width: 13px; height: 13px; }
-/* While renaming, the Name and Email fields get the row's whole first line at the page's body size (owner report 2026-11-29:
-   at about 450 px the fields shrank to "Account 1" and "Em" with Cancel wrapping under Save). Name and Email share a
-   line when they fit (Name 160 px and up, Email 220 px and up: a desktop card), each on its own line when not (a phone); Save and Cancel stay
-   together at the right. */
 .acc-rename { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 .acc-rename-input { flex: 1 1 160px; min-width: 0; height: 32px; border: 1px solid var(--rule); border-radius: var(--r-ctl); background: var(--paper);
   padding: 0 10px; font: inherit; font-size: var(--fs-body); color: var(--ink); }
@@ -1099,15 +998,11 @@ textarea.note::placeholder { color: var(--ink-4); }
 .acc-rename-acts .btn { height: 32px; }
 .acc-rename-err { display: block; font-size: var(--fs-small); color: var(--crit-text); margin-top: 4px; }
 .acc-row.editing > .acc-id { flex: 1 1 100%; margin-bottom: 6px; }
-/* a narrow row's remove control would sit alone under the fields: it goes after the actions while the fields are open */
 .acc-row.editing > .acc-trash { order: 6; }
-/* The email under a named account: one line, an ellipsis when it must (the full text is the title). */
 .acc-sub-email { display: block; min-width: 0; font-size: var(--fs-meta); color: var(--ink-3); line-height: 1.4; margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .acc-id.dim, .acc-id.dim + .acc-info { opacity: .55; }
-/* The facts wrap between facts where they can and never leave one word alone on a line (text-wrap: pretty). */
 .acc-info { grid-area: info; min-width: 0; font-size: var(--fs-meta); color: var(--ink-3); line-height: 1.45; text-wrap: pretty; }
 .acc-info > span, .acc-state > span, .acc-src > span { display: inline; }
-/* the dot stays at the end of a line, never starts one ("Cursor desktop app ·" then "Ubuntu") */
 .acc-info > span + span::before, .acc-state > span + span::before, .acc-src > span + span::before { content: '\a0· '; color: var(--ink-4); }
 .acc-sampled { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .acc-status { white-space: nowrap; }
@@ -1115,17 +1010,9 @@ textarea.note::placeholder { color: var(--ink-4); }
 .acc-acts { grid-area: acts; display: flex; gap: 8px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
 .acc-trash { grid-area: trash; display: flex; justify-content: flex-end; }
 .acc-trash:empty { display: none; }
-/* Cards under 380 px (the Duo folded beside its rail, small phones): a row's buttons keep their words and drop their
-   icons, so the switches and a pair like Mac and Windows share one line instead of leaving Windows alone on the next
-   (device pass 2026-11-29: 348 px wanted, 324 px there; 310 px without the icons). */
 @container card (max-width: 379.98px) { .acc-acts .btn > :is(.ic, .glyph) { display: none; } }
-/* Two lines (cards from 440 px): the name with its actions, then the facts with the switches. Each is a flex line of
-   its own, so wide actions (OpenCode Go: Replace key and Paste wallet session) no longer squeeze the facts into a
-   column under the name (owner report 2026-11-29: "Go · sampled 1m ago · API key ending 4WSF · stored on Ubuntu" in five
-   lines). When the name would get less than about 150 px, the actions drop to their own line at the right. */
 @container card (min-width: 440px) {
   .acc-row { gap: 2px var(--sp-gap); }
-  /* the line break between the two lines: an empty full-width item (rows have no element there) */
   .acc-row::after { content: ''; order: 3; flex: 0 0 100%; }
   .acc-row > .acc-id { flex: 1 1 150px; }
   .acc-row > .acc-acts { order: 1; display: flex; flex-wrap: nowrap; }
@@ -1134,7 +1021,6 @@ textarea.note::placeholder { color: var(--ink-4); }
   .acc-row > .acc-info { order: 4; flex: 1 1 180px; }
   .acc-row > .acc-sw { order: 5; margin-right: 0; flex-wrap: nowrap; }
 }
-/* A table row: name and plan, status and sample, source, the two switches, the actions. */
 @container card (min-width: 720px) {
   .acc-row { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, .8fr) minmax(0, 1fr) auto auto auto; grid-template-areas: "id state src sw acts trash" "meta state src sw acts trash"; gap: 2px var(--sp-gap); }
   .acc-row::after { content: none; }
@@ -1169,7 +1055,6 @@ textarea.note::placeholder { color: var(--ink-4); }
 .ac-seg { flex-wrap: wrap; max-width: 100%; }
 .ac-seg button { display: inline-flex; align-items: center; gap: 6px; }
 .ac-seg button .ic { width: 14px; height: 14px; }
-/* In Settings the choices share the card's width (Slint's StretchSegmented), so five fit a phone without wrapping. */
 .set-item .ac-seg { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); width: 100%; }
 .set-item .ac-seg button { justify-content: center; padding: 0 4px; min-width: 0; }
 .ac-seg.off { opacity: .5; }
@@ -1180,7 +1065,6 @@ textarea.note::placeholder { color: var(--ink-4); }
 .st-btn:disabled { opacity: .35; cursor: default; }
 .st-val { min-width: 42px; text-align: center; font-weight: 600; font-variation-settings: 'wght' 600; font-size: 13px; }
 
-/* The flow panel under a provider. */
 .flow { margin: 4px var(--sp-x) 10px; padding: 12px; border: 1px solid var(--rule); border-radius: var(--r-card); background: var(--paper-2); display: grid; gap: 10px; animation: ac-in var(--t-med) var(--ease-out); }
 @keyframes ac-in { from { opacity: 0; transform: translateX(10px); } }
 @media (prefers-reduced-motion: reduce) { .flow { animation: none; } }
@@ -1224,7 +1108,6 @@ textarea.note::placeholder { color: var(--ink-4); }
 .flow-note .ic { width: 15px; height: 15px; flex: none; margin-top: 1px; }
 @container card (max-width: 439.98px) { .flow-acts.two .btn { flex: 1 1 0; } }
 
-/* ---------- Update apps: one row per app, a column per computer ---------- */
 .upd-head { width: 100%; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 2px 12px; align-items: center; padding: 10px 12px; background: none; border: 0; text-align: left; font: inherit; color: inherit; }
 .uh-title { display: inline-flex; align-items: center; gap: 8px; }
 .uh-title .ic { width: 18px; height: 18px; color: var(--ink-2); }
@@ -1264,18 +1147,9 @@ button.ut-row:disabled { cursor: default; opacity: 1; }
 .upd-note span { display: none; }
 :root[data-chrome='desk'] .upd-note .by-header, :root[data-chrome='none'] .upd-note .by-header, :root[data-chrome='band'] .upd-note .by-header { display: inline; }
 :root[data-chrome='phone'] .upd-note .by-topbar, :root[data-chrome='rail'] .upd-note .by-rail { display: inline; }
-/* A wide table (Update apps across the page from two columns up): every row on one line. */
-/* It is wide only while every computer column holds its full words (update.rs `compact_table` measures the card), and
-   then a state never ends in an ellipsis: a rare longer one wraps between words, never inside one. */
 .upd-table:not(.compact) .ut-row { grid-template-columns: minmax(130px, 1.3fr) repeat(var(--hosts), minmax(0, 1fr)); gap: 0 12px; padding: 4px 16px; font-size: 12px; }
 .upd-table:not(.compact) :is(.ut-cell, .ut-app, .ut-hstate) { overflow-wrap: normal; word-break: normal; }
 .upd-table:not(.compact) .ut-details { padding-left: 34px; }
-/* The compact table (phones, the Duo, a narrow window; device pass 2026-11-25: seven computers ran their heads
-   together and broke "current" mid-word): each app's name on its own line over a line of short computer columns. Heads
-   and cells show their short forms, a word or two that wrap only between words, never inside one and never with an
-   ellipsis (a failure or a step for the user is a colored chip; deep review 2026-11-26: "timeout" and versions were cut
-   at 375 px). An update names its version only when it fits (update.rs `cell_words`, which mirrors this padding, gap
-   and size). The full result stays in the cell's label and tip and the row's details. */
 .ut-hs, .ut-hst, .ut-t, .ut-l { display: none; }
 .upd-table.compact .ut-row { grid-template-columns: repeat(var(--hosts), minmax(0, 1fr)); gap: 1px 3px; padding: 4px 8px; font-size: 10.5px; }
 .upd-table.compact .ut-row > .ut-app { grid-column: 1 / -1; font-size: 11px; }
@@ -1292,9 +1166,7 @@ button.ut-row:disabled { cursor: default; opacity: 1; }
 .upd-table.compact :is(.ut-cell.w-crit, .ut-cell.w-warn) .ut-t { display: inline-block; max-width: 100%; vertical-align: top; padding: 0 2px;
   border-radius: 4px; background: color-mix(in oklab, currentColor 15%, transparent); }
 
-/* ---------- the settings cards ---------- */
 .set-body, .set-item { padding: var(--sp-y) var(--sp-x) calc(var(--sp-y) + 2px); display: grid; gap: 8px; min-width: 0; }
-/* a settings card's title lines up with its items */
 .ac-card > .ac-head { padding-left: var(--sp-x); padding-right: var(--sp-x); }
 .set-item { border-top: 1px solid var(--rule-2); }
 .set-item.first, .ac-head + .set-body { border-top: 0; padding-top: 0; }
@@ -1323,9 +1195,6 @@ button.ut-row:disabled { cursor: default; opacity: 1; }
 .device { border-top: 1px solid var(--rule-2); padding: 8px 0; }
 .device:first-child { border-top: 0; }
 .device .row-line { margin: 6px 0 0; }
-/* A paired tray app: its system's mark, a clear gap, the name over its facts, Revoke. The mark's drawing is sized to
-   its box (it had no size of its own and spilled 6-8 px into the name; owner report 2026-11-29: "the symbols are close to the
-   words") and sits level with the name line. */
 .dv-row { display: flex; gap: var(--sp-gap); align-items: flex-start; }
 .dv-row .glyph { display: block; flex: none; width: 18px; height: 18px; margin-top: 1px; color: var(--ink); }
 .dv-row .glyph svg { display: block; width: 100%; height: 100%; }
@@ -1361,19 +1230,16 @@ button.ut-row:disabled { cursor: default; opacity: 1; }
 .touch-only { display: none; }
 @media (pointer: coarse) { .touch-only { display: block; } }
 
-/* Touch: controls a finger can hit, inputs that iOS never zooms. */
 @media (pointer: coarse) {
   .acc-acts .btn.sm, .pf-acts .btn.sm, .rl-acts .btn.sm, .set-item .btn.sm, .set-body .btn.sm, .tr-acts .btn.sm, .dt-acts .btn.sm, .flow-acts .btn { height: 36px; }
   .ac-icon { width: 36px; height: 36px; }
   .tg { min-height: 32px; }
   .field-input, .ac-select { height: 40px; font-size: 16px; }
-  /* iOS zooms the page on any text field under 16px and keeps the zoom after it closes (device pass r45). */
   .acc-rename-input { font-size: 16px; height: 36px; }
   .acc-rename-acts .btn { height: 36px; }
   .stepper { height: 36px; } .st-btn { width: 34px; height: 34px; }
 }
 
-/* ---------- Details: a side panel from 760 px, a bottom sheet below ---------- */
 .details-scrim { position: fixed; inset: 0; z-index: 34; background: var(--sheet-scrim); border: 0; padding: 0; margin: 0; border-radius: 0; cursor: default; }
 .details { position: fixed; z-index: 35; background: var(--paper); box-shadow: var(--shadow-pop); display: flex; flex-direction: column; overflow: hidden;
   left: var(--safe-left, 0px); right: var(--rail-w, 0px); bottom: 0; max-height: calc(100dvh - var(--safe-top) - 24px); border-radius: var(--r-sheet) var(--r-sheet) 0 0; animation: dt-up var(--t-med) var(--ease-out); }
@@ -1404,9 +1270,6 @@ button.ut-row:disabled { cursor: default; opacity: 1; }
 .da-label { font-size: 11.5px; }
 .da-value { font-size: 14px; font-weight: 600; font-variation-settings: 'wght' 600; }
 .da-sub { font-size: 11.5px; }
-/* Details fact groups (the facts pattern): a caps head with its count at the end, the answer as one sentence, then
-   an aligned table (.ft) or label/value pairs (.fp). Used or spent rows turn grey and sink to the bottom; a problem
-   marks its own row in words. */
 .fg { display: grid; align-content: start; min-width: 0; }
 .fg-cap { display: flex; align-items: baseline; gap: 8px; padding-bottom: 5px; min-width: 0; }
 .fg-cap .end { margin-left: auto; font-size: var(--fs-small, 12px); color: var(--ink-3); text-align: right; }
@@ -1455,13 +1318,8 @@ button.ut-row:disabled { cursor: default; opacity: 1; }
   .dt-body { padding: 14px 20px calc(var(--safe-bottom) + 20px); gap: 16px; }
 }
 :root[data-chrome='desk'] .details { top: calc(var(--safe-top) + 63px); padding-top: 0; }
-/* With the strip on the left the rail is on the left: the Details sheet and panel reach the right edge (review L1). */
 :root[data-chrome='rail'][data-rail-side='left'] .details { right: var(--safe-right, 0px); }
 
-/* ==========================================================================
-   Below desktop: compact sizes and the mobile layout. Last, so they win over the section defaults.
-   ========================================================================== */
-/* Compact density below desktop: tighter sections, rows and bars (the Compact text size, the default on phones). */
 @container content (max-width: 1279.98px) {
   .status-grid, .sb-grid { gap: 12px; }
   .plate-head { padding: 10px 12px 8px; gap: 6px 12px; }
@@ -1482,7 +1340,6 @@ button.ut-row:disabled { cursor: default; opacity: 1; }
   .meter-val { font-size: 15px; }
 }
 
-/* Smaller fixed sizes below desktop (the Compact text size). */
 @container content (max-width: 1279.98px) {
   .pick { padding: 10px 12px 11px; }
   .pick .cap { margin-bottom: 4px; }
@@ -1512,30 +1369,24 @@ button.ut-row:disabled { cursor: default; opacity: 1; }
 }
 
 
-/* ---------- Mobile layout pass (below desktop) ---------- */
-/* The phone's top bar already names the page. */
 :root[data-chrome='phone'] .page-title, :root[data-chrome='band'] .page-title { display: none; }
 :root[data-chrome='phone'] .page-head .headline { margin-top: 0; }
 @container content (max-width: 1279.98px) {
-  /* Choices: the labels run into their text, so the text keeps the full width. */
   .opt-gc { display: block; line-height: 1.4; }
   .opt-gc dt { display: inline; margin-right: 5px; }
   .opt-gc dd { display: inline; }
   .opt-gc dd::after { content: ''; display: block; height: 3px; }
   .rb-scale { display: none; }
-  /* A folded section's note wraps in place beside the arrow; it is never cut off. */
   .collapsed .plate-meta { flex: 1 1 0; min-width: 0; }
   .collapsed .chev-toggle { flex: none; }
   .rangebar { margin: 5px 0 3px; }
   .pin-row .track { margin: 1px 0; }
-  /* Scoreboard: best picks two to a row, each model's app on its name line. */
   .picks { grid-template-columns: 1fr 1fr; }
   .pick:nth-child(odd) { border-right: 1px solid var(--rule-2); }
   .sbm .mname > div { display: flex; align-items: baseline; gap: 4px 8px; flex-wrap: wrap; min-width: 0; }
   .sbm .mname .r { font-size: var(--fs-tiny); }
 }
 @container content (min-width: 600px) and (max-width: 1279.98px) {
-  /* A pinned thread on one line: name, bar, percent; its state under it. */
   .plate .pin-row { grid-template-columns: minmax(0, 1fr) minmax(120px, 30%) minmax(46px, auto); grid-template-areas: "name bar pct" "line line line"; row-gap: 3px; }
   .plate .pin-row .pr-name { grid-area: name; }
   .plate .pin-row .track { grid-area: bar; margin: 0; }
@@ -1543,11 +1394,8 @@ button.ut-row:disabled { cursor: default; opacity: 1; }
   .plate .pin-row .pr-line { grid-area: line; }
 }
 @container content (min-width: 600px) and (max-width: 759.98px) {
-  /* Duo unfolded portrait: the folded sections two to a row under the questions and pins. */
   .status-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-auto-flow: row dense; }
   .sec-questions, .sec-pinned { grid-column: 1 / -1; }
-  /* An expanded section takes the whole row, so a tall one never leaves an empty column beside it; the folded ones
-     pack two to a row around it. */
   .status-grid > .collapsed-open { grid-column: 1 / -1; }
 }
 @container content (min-width: 600px) and (max-width: 1279.98px) {
@@ -1557,10 +1405,7 @@ button.ut-row:disabled { cursor: default; opacity: 1; }
   .pick:nth-child(3n) { border-right: 0; }
 }
 @container content (min-width: 600px) and (max-width: 759.98px) {
-  /* Duo portrait: the model list two cards across. */
   .sb-models { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-  /* Family and model lines span the row; each card takes the column scoreboard.rs list_columns gave it, so a model's
-     heading sits above its own efforts in reading order (DEVICE-PROD M3). */
   .sb-models > .sbm-fam, .sb-models > .sbm-mod { grid-column: 1 / -1; }
   .sbm[data-col='1'] { grid-column: 1; border-right: 1px solid var(--rule-2); }
   .sbm[data-col='2'] { grid-column: 2; }
@@ -1573,7 +1418,6 @@ button.ut-row:disabled { cursor: default; opacity: 1; }
   .job:last-child { border-right: 0; }
 }
 
-/* ---------- Unfolded landscape (the Duo on its side, or any short, wide content): the open question lies across the screen ---------- */
 .only-land { display: none !important; }
 @media (max-height: 759.98px) {
   @container content (min-width: 760px) and (max-width: 1279.98px) {
@@ -1616,15 +1460,9 @@ button.ut-row:disabled { cursor: default; opacity: 1; }
     .status-grid .sec-spend { grid-area: spend; }
   }
 }
-/* Scoreboard: the pipeline switch on the title line, every screen. */
 .page-head.sb-head { display: block; }
 .sb-title { display: flex; align-items: center; justify-content: space-between; gap: 6px 16px; flex-wrap: wrap; }
 .sb-head .page-sub { margin-top: 6px; }
-/* Runs read but not scored: one quiet line under the head (a meta line: ink-3, bold counts, no colour), a native
-   disclosure (scoreboard.rs). Each count and its words are joined by no-break spaces, so a narrow line breaks only after
-   a comma or the colon. Open (a tap, a click, the keyboard), the reasons and the unknown ids sit under the line; with a
-   mouse, a hover shows them floating until the pointer leaves. The list follows the disclosure rather than sitting in
-   it: a closed disclosure's content is never painted. */
 .sb-unscored { position: relative; width: fit-content; max-width: 100%; margin-top: 2px; font-size: var(--fs-small); color: var(--ink-3);
   line-height: 1.4; }
 .sb-unscored summary { display: inline; padding: 6px 0; list-style: none; cursor: pointer; }
@@ -1662,21 +1500,11 @@ button.ut-row:disabled { cursor: default; opacity: 1; }
   .sb-title .lbl-short { display: inline; }
   .sb-title { gap: 6px 10px; }
 }
-/* Duo portrait: the band already names the page and sums it up (Status keeps its worst-thread line, below). The
-   Analytics head holds the page's controls (range, dates, provider): it stays. */
 :root[data-chrome='band'] .page-head:not(.sb-head):not(.st-head):not(.ax-top) { display: none; }
-/* Beside the rail, which shows the page, the page's name goes, as on the phone: the summary starts at the top. */
 :root[data-chrome='rail'] .page-title { display: none; }
-/* Beside the rail the page's name and its one-line summary share a line, as wider screens do: no line for a word. */
 :root[data-chrome='rail'] .page-head > div:not(.sb-unscored) { display: flex; align-items: baseline; gap: 4px 12px; flex-wrap: wrap; }
 :root[data-chrome='rail'] .page-head .headline { margin-top: 0; }
 
-/* ==========================================================================
-   Status summary strip (owner, 2026-11-12: the headline sentence "just looks like an out of place paragraph").
-   Counts, each a number in its tone over a short label, then one line naming the worst pinned thread: two rows at
-   most on every screen (one on a desktop, where that line sits beside the counts). Nothing wraps inside a count; a
-   long title is cut to its line and shown whole on a tap. Only the numbers carry a colour. summary.rs.
-   ========================================================================== */
 .page-head.st-head { display: block; }
 .st-head .page-title { margin-bottom: 12px; }
 .sum { display: block; min-width: 0; }
@@ -1693,7 +1521,6 @@ button.ut-row:disabled { cursor: default; opacity: 1; }
 @media (hover: hover) { .sum-i:hover .sum-l, .sum-worst:hover .sw-title { color: var(--accent-text); } }
 .sum-i[aria-expanded='true'] .sum-l { color: var(--ink); }
 .sum-i:focus-visible, .sum-worst:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-/* The worst pinned thread: its own line under the counts, the state word first, the title cut, the task's id last. */
 .sum-worst { flex: 1 1 100%; min-width: 0; display: flex; align-items: baseline; gap: 7px; line-height: 1.35; }
 .sw-word { flex: none; white-space: nowrap; }
 .sw-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink);
@@ -1701,30 +1528,24 @@ button.ut-row:disabled { cursor: default; opacity: 1; }
 .sw-task { flex: none; font-family: var(--mono); font-stretch: 87.5%; font-size: 11px; letter-spacing: .02em; color: var(--ink-3); white-space: nowrap; }
 .sum-worst.open .sw-title { white-space: normal; overflow: visible; }
 .sum-more { margin-top: 6px; font-size: var(--fs-small); line-height: 1.4; color: var(--ink-2); max-width: 760px; }
-/* Phones and the folded Duo: the short labels, the counts spread over the whole width. */
 @container content (max-width: 599.98px) {
   .sum-row { justify-content: space-between; gap: 7px 8px; }
   .sum-n { font-size: 16px; }
   .sum-l { font-size: var(--fs-tiny); }
   .sum .lbl-long { display: none; }
   .sum .lbl-short { display: inline; }
-  /* Seven counts or more: four columns, so the second row holds three or four, never one. */
   .sum-row.many { display: grid; grid-template-columns: repeat(4, auto); justify-content: space-between; align-items: end; }
   .sum-row.many .sum-worst { grid-column: 1 / -1; }
 }
-/* Narrower than any installed pose (a Safari tab beside its own toolbar on the folded Duo, about 290 px): five or six
-   counts go in three columns, two rows of two or three, never one count alone. Up to four fit on one row. */
 @container content (max-width: 349.98px) {
   .sum-row:not(.many):has(> .sum-i:nth-child(5 of .sum-i)) { display: grid; grid-template-columns: repeat(3, auto);
     justify-content: space-between; align-items: end; }
   .sum-row:not(.many) .sum-worst { grid-column: 1 / -1; }
 }
-/* Seven counts or more between phone and tablet: the short labels keep them on one row. */
 @container content (min-width: 600px) and (max-width: 799.98px) {
   .sum-row.many .lbl-long { display: none; }
   .sum-row.many .lbl-short { display: inline; }
 }
-/* From 800 px the worst thread's line sits beside the counts, as a cell of its own: the title over its state and task. */
 @container content (min-width: 800px) {
   .sum-row.has-worst .sum-worst { flex: 1 1 300px; display: grid; grid-template-columns: auto minmax(0, 1fr);
     grid-template-areas: "title title" "word task"; gap: 2px 8px; align-content: end; padding-left: 22px; border-left: 1px solid var(--rule); }
@@ -1732,11 +1553,9 @@ button.ut-row:disabled { cursor: default; opacity: 1; }
   .sum-worst .sw-word { grid-area: word; font-size: var(--fs-small); line-height: 1.25; }
   .sum-worst .sw-task { grid-area: task; line-height: 1.25; }
 }
-/* The Duo open on its side and tablets: the short labels, so the counts leave the worst thread room beside them. */
 @container content (min-width: 800px) and (max-width: 1279.98px) {
   .sum .lbl-long { display: none; }
   .sum .lbl-short { display: inline; }
-  /* With seven counts or more the row is full: the worst thread takes its own line, as on a phone. */
   .sum-row.has-worst.many .sum-worst { flex-basis: 100%; display: flex; padding-left: 0; border-left: 0; }
   .sum-row.many .sum-worst .sw-title { font-size: inherit; font-weight: 560; font-variation-settings: 'wght' 560; }
   .sum-row.many .sum-worst .sw-word { font-size: inherit; line-height: inherit; }
@@ -1747,7 +1566,6 @@ button.ut-row:disabled { cursor: default; opacity: 1; }
   .sum-row.has-worst .sum-worst { padding-left: 28px; }
   .sum-worst .sw-title { font-size: 15px; }
 }
-/* Duo upright: the counts are in the status band, which takes no taps; the page keeps the worst thread's line. */
 :root[data-chrome='band'] .st-head .sum-i, :root[data-chrome='band'] .st-head .headline { display: none; }
 :root[data-chrome='band'] .st-head:not(:has(.sum-worst)) { display: none; }
 .band-info .bi2.bs { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink-3); }
@@ -1755,23 +1573,17 @@ button.ut-row:disabled { cursor: default; opacity: 1; }
 .bs-i b { color: var(--ink); font-weight: 640; font-variation-settings: 'wght' 640; font-variant-numeric: tabular-nums; }
 .bs-i b[data-tone] { font-weight: 640; font-variation-settings: 'wght' 640; }
 .bs-i b[data-tone='quiet'] { color: var(--ink-4); }
-/* A count's tap scrolls its section to the top, clear of a sticky header, top bar or band. */
 .status-grid > * { scroll-margin-top: 10px; }
 :root[data-chrome='desk'] .status-grid > * { scroll-margin-top: calc(var(--safe-top) + 75px); }
 :root[data-chrome='phone'] .status-grid > *, :root[data-chrome='band'] .status-grid > * { scroll-margin-top: calc(var(--safe-top) + 57px); }
 
 
-/* ==========================================================================
-   Shell: the page's own chrome is drawn only when it is opened standalone (html[data-chrome]); embedded (?embed=1
-   or in an iframe) data-chrome is "none" and the content takes the embedder's whole box.
-   ========================================================================== */
 html { background: var(--bg-band); -webkit-text-size-adjust: 100%; text-size-adjust: 100%; overscroll-behavior-y: none; }
 body { min-height: 100dvh; }
 .shell { min-height: 100dvh; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); background: var(--bg-band); }
 .content { overflow-x: hidden; min-width: 0; }
 .chrome, .topbar, .tabbar, .rail, .band-head { display: none; }
 :root[data-chrome='desk'] .chrome { display: block; }
-/* The desktop header keeps to the window: words go before anything is cut. */
 .chrome-in { min-width: 0; }
 @media (max-width: 1239.98px) { .chrome-in { gap: 14px; padding: 0 16px; } .chrome .brand-name, .chrome .status-line { display: none; } }
 @media (max-width: 1039.98px) { .chrome .nav a { padding: 0 10px; font-size: 12.5px; } .chrome .nav a .ic, .chrome .chrome-sep { display: none; } }
@@ -1780,24 +1592,13 @@ body { min-height: 100dvh; }
 :root[data-chrome='phone'] .topbar { display: block; position: sticky; top: 0; z-index: 5; }
 :root[data-chrome='phone'] .tabbar { display: grid; position: sticky; bottom: 0; z-index: 5; }
 :root[data-chrome='rail'] .shell { grid-template-rows: minmax(0, 1fr); grid-template-columns: minmax(0, 1fr) var(--rail-w, var(--safe-right)); }
-/* Open on its side the panel's rounded corner sits at the top left: the page keeps clear of it. */
-/* The rail's page keeps clear of the left and top insets (an iPhone on its side, the Duo with its strip on the left). */
 :root[data-chrome='rail'] .content { padding-left: var(--safe-left); padding-top: var(--safe-top); }
 @media (min-width: 760px) { :root[data-chrome='rail'] .content { padding-left: max(16px, var(--safe-left)); padding-top: max(10px, var(--safe-top)); } }
-/* The rail is fixed at the screen's edge, over its own (empty) grid column. A sheet's scroll lock pins the page (body
-   position: fixed, top: -scroll) and carried a sticky rail up with it, leaving the strip's lower part bare. */
 :root[data-chrome='rail'] .rail { display: flex; position: fixed; top: 0; bottom: 0; right: 0; width: var(--rail-w, var(--safe-right)); overflow-y: auto; padding-right: var(--rail-pad, 0px); }
-/* On a phone on its side the rail pads by the safe inset on the edge, so no button sits in the island's band (--rail-pad). */
-/* The strip on the left (the folded Duo turned the other way): the rail sits in it, the page to its right with no left
-   gutter (the rail covers the strip), and the screen's right edge gets the side padding instead. */
 :root[data-chrome='rail'][data-rail-side='left'] .shell { grid-template-columns: var(--rail-w, var(--safe-left)) minmax(0, 1fr); }
 :root[data-chrome='rail'][data-rail-side='left'] .rail { right: auto; left: 0; width: var(--rail-w, var(--safe-left)); grid-column: 1; grid-row: 1; border-left: 0; border-right: 1px solid var(--system-rail-rule, #24313D); padding-right: 0; padding-left: var(--rail-pad, 0px); }
 :root[data-chrome='rail'][data-rail-side='left'] .content { grid-column: 2; grid-row: 1; padding-left: 0; padding-right: var(--safe-right); }
 @media (min-width: 760px) { :root[data-chrome='rail'][data-rail-side='left'] .content { padding-right: max(16px, var(--safe-right)); } }
-/* The folded Duo's screen corners are round (about 55 pt). Beside the rail the page's first line starts 16 pt from the
-   screen's edge and 38 pt down (8 + 28 here, plus the page's own 8 and 10), the least that keeps a line of text 12 pt
-   clear of the corner (folded upright the corner is top left; with the strip on the left, top right). Wider screens
-   already keep 16 at the side. */
 @media (max-width: 759.98px) {
   :root[data-chrome='rail'] .content { padding-top: max(28px, var(--safe-top)); padding-left: max(8px, var(--safe-left)); }
   :root[data-chrome='rail'][data-rail-side='left'] .content { padding-left: 0; padding-right: max(8px, var(--safe-right)); }
@@ -1807,22 +1608,16 @@ body { min-height: 100dvh; }
 :root[data-chrome='none'] .shell { grid-template-rows: minmax(0, 1fr); background: transparent; }
 :root[data-chrome='none'] .content { background: none; }
 :root[data-chrome='none'] html, :root[data-chrome='none'] body { background: transparent; }
-/* Embedded, the embedder names the page below desktop. */
 @container content (max-width: 1279.98px) { :root[data-chrome='none'] .page-title { display: none; } }
 .brand, .topbar .logo { color: var(--ink); }
 .logo { width: 24px; height: 24px; }
 .status-line { font-variant-numeric: tabular-nums; }
 .headline b[data-tone] { font-weight: 640; font-variation-settings: 'wght' 640; }
 
-/* ==========================================================================
-   Analytics (PLAN step 7): the page drawn natively in the frame from the dashboard's view (analytics/*.rs).
-   Tiers by the content width; cards two-up and three-up wherever they fit, nothing cut that wrapping would keep.
-   ========================================================================== */
 .ax-page { --ax-gap: 18px; }
 .ax-page .r { text-align: right; justify-self: end; }
 .ax-page .na { color: var(--ink-3) !important; font-weight: 500 !important; font-variation-settings: 'wght' 500 !important; }
 
-/* chart pieces (ui/charts.rs): swatches, legend entries, the small switch */
 .sw { display: inline-block; flex: none; width: 10px; height: 10px; border-radius: 3px; }
 .sw-line { width: 14px; height: 3px; border-radius: 2px; }
 .sw-half { position: relative; width: 10px; background: none !important; }
@@ -1840,7 +1635,6 @@ body { min-height: 100dvh; }
 .sw-knob { position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 6px; background: var(--paper); box-shadow: var(--shadow-1); transition: transform 140ms cubic-bezier(.2, .8, .2, 1); }
 .sw-track.on .sw-knob { transform: translateX(12px); }
 
-/* the hover tip and popovers */
 .tip-scope { display: block; min-width: 0; }
 .tip-card { position: fixed; z-index: 70; transform: translate(-50%, -100%); width: max-content; max-width: min(340px, calc(100vw - 24px)); padding: 6px 9px; border-radius: 8px;
   background: var(--tip-bg); color: var(--tip-fg); font-size: 12px; line-height: 1.4; pointer-events: none; box-shadow: var(--shadow-2); text-wrap: pretty; }
@@ -1865,7 +1659,6 @@ body { min-height: 100dvh; }
 @keyframes pop-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 .pop h3 { font-size: 14px; font-weight: 640; font-variation-settings: 'wght' 640; margin-bottom: 4px; }
 
-/* header */
 .ax-top { align-items: flex-end; margin-bottom: 14px; }
 .ax-lead { min-width: 0; flex: 1 1 420px; }
 .ax-scope { color: var(--ink-3); font-size: var(--fs-small); margin-top: 6px; }
@@ -1929,7 +1722,6 @@ body { min-height: 100dvh; }
 .pick-check .ic { width: 14px; height: 14px; color: var(--accent-text); }
 .prov-btn .pmark { margin-left: -2px; }
 
-/* updating strip: while newer numbers are on their way, or the ones shown predate this visit's newest answer */
 .ax-fresh { position: relative; display: flex; align-items: center; gap: 8px; min-height: 32px; margin: -4px 0 12px; padding: 6px 12px 7px;
   border-radius: 10px; overflow: hidden; font-size: 13px; line-height: 1.35; font-weight: 560; font-variation-settings: 'wght' 560;
   background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent); color: var(--accent-text);
@@ -1946,7 +1738,6 @@ body { min-height: 100dvh; }
 .ax-fresh-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 2px;
   background: linear-gradient(90deg, transparent 0 30%, var(--accent) 30% 70%, transparent 70%); background-size: 200% 100%; animation: ac-run 1.4s linear infinite; }
 .ax-fresh-bar[hidden] { display: none; }
-/* stale numbers: dimmed and swept by a soft shimmer until current ones land, so they never read as current */
 .ax-stale .kpi-val, .ax-stale .prov-item b { color: var(--ink-3); background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--paper) 70%, transparent) 50%, transparent 100%) no-repeat;
   background-size: 50% 100%; animation: ax-shimmer 1.8s ease-in-out infinite; }
 .ax-stale .ax-card, .ax-stale .kpi .kpi-sub { opacity: .78; transition: opacity 200ms; }
@@ -1954,14 +1745,12 @@ body { min-height: 100dvh; }
 @media (prefers-reduced-motion: reduce) { .ax-fresh-spin, .ax-fresh-bar, .ax-stale .kpi-val, .ax-stale .prov-item b { animation: none; } }
 @media (max-width: 599.98px) { .ax-fresh { min-height: 28px; margin: -6px 0 10px; padding: 4px 10px 5px; font-size: 12px; gap: 6px; } }
 
-/* KPIs and tokens by provider */
 .kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 16px; margin-bottom: 10px; }
 .kpi { padding: 15px 18px 16px; min-width: 0; }
 .kpi-label { display: flex; align-items: center; gap: 8px; min-height: 19px; color: var(--ink-2); font-size: 13px; font-weight: 560; font-variation-settings: 'wght' 560; }
 .kpi-val { margin-top: 8px; font-size: 26px; line-height: 33px; font-weight: 620; font-variation-settings: 'wght' 620; letter-spacing: -.01em; color: var(--ink); white-space: nowrap; }
 .kpi-val.na { font-size: 20px; }
 .kpi-sub { margin-top: 6px; color: var(--ink-3); font-size: 12.5px; line-height: 1.4; }
-/* Keep a caption part together when it fits; a narrow card lets it wrap within its own width. */
 .kpi-sub .nw { display: inline-block; max-width: 100%; white-space: normal; text-wrap: pretty; vertical-align: top; }
 .kpi-sub b { color: var(--ink-2); }
 .info-dot { display: inline-grid; place-items: center; width: 18px; height: 18px; color: var(--ink-3); cursor: help; }
@@ -1973,7 +1762,6 @@ body { min-height: 100dvh; }
 .prov-item b.quiet { color: var(--ink-3); font-weight: 500; font-variation-settings: 'wght' 500; }
 .prov-note { margin-left: 11px; }
 
-/* cards */
 .ax-card { container: card / inline-size; display: flex; flex-direction: column; min-width: 0; margin-bottom: var(--ax-gap);
   animation: ax-rise 520ms cubic-bezier(.2, .8, .2, 1) both; animation-delay: calc(var(--i, 0) * 32ms); }
 .ax-grid .ax-card { margin-bottom: 0; }
@@ -1986,7 +1774,6 @@ body { min-height: 100dvh; }
 .ax-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 10px; margin-left: auto; }
 .ax-tools .seg button { height: 24px; padding: 0 9px; font-size: 12px; }
 .ax-tools .sort { display: inline-flex; align-items: center; gap: 8px; }
-/* a narrow card's tools sit under its title, from the left like the title */
 @container card (max-width: 479.98px) { .ax-tools { margin-left: 0; justify-content: flex-start; } }
 .ax-body { padding: 2px 20px 16px; }
 .ax-foot { padding: 0 20px 14px; font-size: 12px; color: var(--ink-3); }
@@ -2000,7 +1787,6 @@ body { min-height: 100dvh; }
 .cbm-card { grid-area: cbm; } .donut-card { grid-area: donut; } .sess-card { grid-area: sess; } .recent-card { grid-area: recent; }
 .tokcache-card { grid-area: tok; } .heat-card { grid-area: heat; } .daily-card { grid-area: daily; }
 
-/* readouts: a floating card under a fine pointer, the readout row for touch */
 .ro-card { position: absolute; z-index: 3; min-width: 200px; max-width: 280px; padding: 10px 12px; background: var(--paper); border: 1px solid var(--rule);
   border-radius: 10px; box-shadow: var(--shadow-2); pointer-events: none; font-size: 12.5px; }
 .ro-time { font-family: var(--mono); font-stretch: 87.5%; font-size: 11px; letter-spacing: .04em; color: var(--ink-3); min-height: 17px; }
@@ -2018,7 +1804,6 @@ body { min-height: 100dvh; }
 .ro-close { position: absolute; right: 2px; top: 50%; transform: translateY(-50%); width: 36px; height: 36px; }
 @media (pointer: coarse) { .ro-bar { display: flex; } .ro-card { display: none; } }
 
-/* usage trends */
 .trend-box { position: relative; height: clamp(290px, 36vh, 460px); margin: 4px 8px 10px; }
 @media (max-height: 760px) { .trend-box { height: 280px; } }
 @media (min-width: 2200px) { .trend-box { height: clamp(320px, 34vh, 500px); } }
@@ -2035,7 +1820,6 @@ body { min-height: 100dvh; }
 .ax-base { stroke: var(--rule-strong); stroke-width: 1px; }
 .ax-hatch { stroke: var(--grid-strong); stroke-width: 1.2px; fill: none; }
 .ax-tail { stroke: var(--ink-3); stroke-width: 1px; stroke-dasharray: 3 3; }
-/* a span no computer was read for: a gap, never a zero */
 .ax-gap { fill: var(--paper-3); opacity: .7; stroke: var(--grid-strong); stroke-width: 1px; stroke-dasharray: 3 3; }
 .ax-layer { animation: ax-fade 380ms cubic-bezier(.65, 0, .35, 1); }
 @keyframes ax-fade { from { opacity: 0; } to { opacity: 1; } }
@@ -2045,7 +1829,6 @@ body { min-height: 100dvh; }
 .xdot { position: absolute; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 50%; background: var(--paper); border: 2px solid; pointer-events: none;
   transition: left 140ms cubic-bezier(.2, .8, .2, 1), top 140ms cubic-bezier(.2, .8, .2, 1); }
 
-/* cost by model */
 .cbm-cols, .cbm-row { display: grid; grid-template-columns: minmax(150px, 220px) minmax(100px, 1fr) 64px 92px 56px; gap: 14px; align-items: center; }
 .cbm-cols { padding: 7px 20px; }
 .cbm-cols > :first-child { grid-column: span 2; }
@@ -2068,7 +1851,6 @@ body { min-height: 100dvh; }
   .cbm-cost { grid-area: cost; display: flex; gap: 6px; align-items: baseline; } .cbm-share { grid-area: share; min-width: 44px; }
 }
 
-/* model detail */
 .mdetail { display: grid; font-size: 12.5px; }
 .md-top { display: flex; gap: 10px; align-items: flex-start; }
 .md-name { flex: 1; min-width: 0; display: grid; }
@@ -2089,7 +1871,6 @@ body { min-height: 100dvh; }
 .md-rate { margin-top: 10px; font-size: 11.5px; }
 @media (max-width: 599.98px) {
   .md-type { grid-template-columns: 10px 84px minmax(24px, 1fr) 48px 72px; gap: 8px; }
-  /* a sheet's rows are thumb-sized */
   .pick-row { height: 44px; font-size: 15px; }
   .cal-day { height: 44px; }
   .cal-quick .btn { height: 36px; }
@@ -2097,7 +1878,6 @@ body { min-height: 100dvh; }
   .cal-acts { flex: 1 1 100%; }
 }
 
-/* model usage (the donut) */
 .donut-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 0 20px 16px; flex: 1; align-content: start; }
 .donut-box { position: relative; display: grid; justify-items: center; min-height: 180px; }
 .donut-svg { display: block; overflow: visible; }
@@ -2120,7 +1900,6 @@ body { min-height: 100dvh; }
 .dl-row b { text-align: right; font-weight: 600; font-variation-settings: 'wght' 600; }
 .dl-share { text-align: right; }
 
-/* sessions */
 .stats3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
 .stat { display: grid; gap: 3px; min-width: 0; }
 .stat b { font-size: 22px; line-height: 26px; font-weight: 640; font-variation-settings: 'wght' 640; }
@@ -2134,13 +1913,11 @@ body { min-height: 100dvh; }
 .sl-row { display: grid; grid-template-columns: minmax(0, 1fr) 60px 70px 96px; gap: 10px; align-items: center; min-height: 30px; border-top: 1px solid var(--rule-2); font-size: 12.5px; }
 .sl-head { border-top: 0; min-height: 24px; align-items: end; padding-bottom: 3px; }
 .sl-models { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--ink-2); }
-/* a model id wraps at its hyphens rather than being cut */
 .sl-models > span:last-child { min-width: 0; overflow-wrap: break-word; }
 .sl-other { font-size: 12px; }
 .sl-row b { font-weight: 600; font-variation-settings: 'wght' 600; }
 .sl-empty { padding: 10px 0; font-size: 12.5px; }
 .recent-card .ax-body { flex: 1; }
-/* narrow cards keep the tables, with tighter columns */
 @container card (max-width: 419.98px) {
   .sp-row { grid-template-columns: minmax(0, 1fr) 58px 66px 88px; gap: 8px; }
   .sl-row { grid-template-columns: minmax(0, 1fr) 48px 60px 92px; gap: 8px; }
@@ -2152,7 +1929,6 @@ body { min-height: 100dvh; }
   .sl-row > :nth-child(3) { grid-area: cost; } .sl-row > :nth-child(4) { grid-area: when; }
 }
 
-/* tokens and cache */
 .tc-body { display: grid; gap: 4px; }
 .tk-row { display: grid; grid-template-columns: 104px minmax(60px, 1fr) 150px; gap: 12px; align-items: center; padding: 6px 0; border-top: 1px solid var(--rule-2); }
 .tk-row:first-child { border-top: 0; }
@@ -2187,7 +1963,6 @@ body { min-height: 100dvh; }
 }
 @container card (max-width: 299.98px) { .ce-grid { grid-template-columns: minmax(0, 1fr); justify-items: center; } }
 
-/* when you use the CLIs */
 .heat-grid { display: grid; grid-template-columns: 38px repeat(24, minmax(4px, 1fr)); gap: 3px; touch-action: pan-y; }
 .hh { font-size: 10.5px; white-space: nowrap; overflow: visible; letter-spacing: .02em; }
 .hd { font-size: 12px; font-weight: 540; font-variation-settings: 'wght' 540; color: var(--ink-2); display: flex; align-items: center; }
@@ -2206,7 +1981,6 @@ body { min-height: 100dvh; }
 .heat-card .ax-body { flex: 1; display: grid; align-content: center; }
 @container card (max-width: 559.98px) { .hh:not(.six) { visibility: hidden; } .hc { height: 18px; } .heat-grid { gap: 2px; grid-template-columns: 32px repeat(24, minmax(3px, 1fr)); } }
 
-/* daily cost */
 .daily-box { position: relative; height: 240px; margin: 0 20px 14px; }
 .daily-plot { position: absolute; left: 58px; right: 14px; top: 18px; bottom: 30px; }
 .dy { position: absolute; left: 0; right: 0; height: 0; border-top: 1px solid var(--grid); }
@@ -2218,7 +1992,6 @@ body { min-height: 100dvh; }
   animation: bar-up 700ms cubic-bezier(.2, .8, .2, 1) 200ms both; transition: height 520ms cubic-bezier(.2, .8, .2, 1); }
 .db-stack i { min-height: 0; }
 .db.dim .db-stack { opacity: .55; }
-/* a bar no computer was read for: an outlined placeholder, never a $0 bar */
 .db.gap::before { content: ''; position: absolute; left: 50%; bottom: 18px; width: min(100%, 34px); height: 30%; transform: translateX(-50%);
   border: 1px dashed var(--grid-strong); border-bottom: 0; border-radius: 2px 2px 0 0; }
 .db.hot .db-stack { filter: brightness(1.05); }
@@ -2227,7 +2000,6 @@ body { min-height: 100dvh; }
 .daily-tip { top: 8px; }
 .e2e-trace { margin: 0 20px 4px; font-size: 12px; color: var(--ink-3); min-height: 17px; }
 
-/* quota history */
 .qh-row { display: grid; grid-template-columns: minmax(220px, 34%) minmax(120px, 1fr) 76px 110px 26px; gap: 16px; align-items: center; }
 .qh-colhead { padding: 7px 20px 7px 48px; }
 .qh-ticks { position: relative; height: 15px; }
@@ -2237,7 +2009,6 @@ body { min-height: 100dvh; }
 .qh-ghead { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 40px; padding: 6px 20px; border: 0; background: none; text-align: left; color: var(--ink); font-size: 13.5px; white-space: nowrap; overflow: hidden; }
 .qh-ghead .chev { width: 14px; height: 14px; color: var(--ink-3); transition: transform 260ms; }
 .qh-group.collapsed .qh-ghead .chev { transform: rotate(-90deg); }
-/* One line (r50 device recheck): "Google Antigravity CLI" wrapped to three lines at 402 px; the name truncates instead. */
 .qh-ghead b { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 640; font-variation-settings: 'wght' 640; }
 .qh-meta { font-size: 12.5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 button.qh-row { width: 100%; padding: 7px 20px 7px 48px; min-height: 40px; border: 0; background: none; text-align: left; color: var(--ink); font-size: 13px; border-top: 1px solid var(--rule-2); }
@@ -2245,7 +2016,6 @@ button.qh-row:hover, button.qh-row.open { background: var(--row-hover); }
 .qh-acct { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .qh-label { min-width: 40px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 560; font-variation-settings: 'wght' 560; }
 .qh-plan { font-size: 12px; white-space: nowrap; }
-/* The plan and window chips never break inside ("5-/hour"): the address shortens with an ellipsis instead. */
 .qh-acct > .q3 { flex: none; white-space: nowrap; }
 .qh-spark { display: block; min-height: 24px; min-width: 0; }
 .qh-spark svg { width: 100%; height: 24px; display: block; overflow: visible; }
@@ -2267,7 +2037,6 @@ button.qh-row:hover .qh-line { stroke-width: 2.2px; }
 .fl-plate { fill: color-mix(in srgb, var(--paper) 92%, transparent); }
 .focus-foot { font-size: 12px; min-height: 34px; display: flex; align-items: center; }
 
-/* upcoming resets and expiries */
 .agenda { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 40px; }
 .ag-day { display: flex; align-items: baseline; gap: 10px; min-height: 34px; padding-top: 10px; border-bottom: 1px solid var(--rule-2); font-size: 13.5px; }
 .ag-day b { font-weight: 660; font-variation-settings: 'wght' 660; }
@@ -2281,7 +2050,6 @@ button.qh-row:hover .qh-line { stroke-width: 2.2px; }
 .ag-what { display: flex; flex-wrap: wrap; gap: 0 8px; align-items: baseline; min-width: 0; }
 .ag-now { color: var(--ink-2); }
 
-/* tiers: the grid of charts, the KPI row and the rows that stack */
 @container content (max-width: 1179.98px) {
   .ax-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-areas: "cbm cbm" "donut sess" "recent tok" "heat heat" "daily daily"; }
 }
@@ -2293,8 +2061,6 @@ button.qh-row:hover .qh-line { stroke-width: 2.2px; }
   .agenda { grid-template-columns: minmax(0, 1fr); }
 }
 @container content (max-width: 759.98px) {
-  /* the account's whole name on its own line; its sparkline, use and next reset under it */
-  /* the use column grows to its words ("Unavailable"), so a long no-history note wraps beside it, never under it */
   .qh-row { grid-template-columns: minmax(0, 1fr) minmax(52px, auto) 96px 22px; grid-template-areas: "acct acct acct chev" "spark used next next"; gap: 4px 10px; }
   .qh-colhead { display: none; }
   .qh-acct { grid-area: acct; } .qh-spark { grid-area: spark; } .qh-used { grid-area: used; } .qh-next { grid-area: next; } .qh-row > .chev { grid-area: chev; }
@@ -2316,7 +2082,6 @@ button.qh-row:hover .qh-line { stroke-width: 2.2px; }
   .ax-tools-row .pop-btn { flex: 1 1 auto; justify-content: space-between; min-width: 0; }
   .ax-tools-row .pop-btn > span { overflow: hidden; text-overflow: ellipsis; }
 }
-/* compact sizes below desktop */
 @container content (max-width: 1279.98px) {
   .ax-page { --ax-gap: 12px; }
   .ax-head { padding: 10px 12px 8px; gap: 6px 10px; }
@@ -2345,7 +2110,6 @@ button.qh-row:hover .qh-line { stroke-width: 2.2px; }
   .kpi-val { font-size: 19px; line-height: 25px; }
   .daily-box { height: 200px; }
   button.qh-row, .focus { padding-left: 12px; padding-right: 12px; }
-  /* A phone gives the whole head line to the group name; the counts are in its rows anyway. */
   .qh-ghead .qh-meta { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -2353,7 +2117,6 @@ button.qh-row:hover .qh-line { stroke-width: 2.2px; }
   .xh, .xdot, .tr-total, .tr-split, .db-stack, .cbm-fill { transition: none !important; }
 }
 
-/* ---------- Source problems, loading and other plain lines ---------- */
 .plate-note { padding: 0 16px 10px; font-size: var(--fs-small); color: var(--ink-2); }
 .plate-note.problem { color: var(--warn-text); }
 .plate-note.crit { color: var(--crit-text); font-weight: 600; font-variation-settings: 'wght' 600; }
@@ -2372,7 +2135,6 @@ button.qh-row:hover .qh-line { stroke-width: 2.2px; }
 .collapsed-open .chev-toggle .ic { transform: rotate(180deg); }
 button:focus-visible, a:focus-visible, textarea:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
-/* ---------- Questions: states beyond the open card ---------- */
 .q-item { cursor: pointer; background: none; border: 0; font: inherit; color: inherit; text-align: left; width: calc(100% - 16px); }
 .q-item:hover { background: var(--row-hover); }
 .q-list-phone { border-bottom: 1px solid var(--rule-2); padding: 2px 0; }
@@ -2403,40 +2165,30 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, summary:focus-vis
 .q-foot-actions { padding: 8px 16px 12px; display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
 .q-toggle { margin-top: 10px; }
 
-/* ---------- Pinned, progress and machines: states beyond the design's rows ---------- */
 .pin-row { cursor: pointer; background: none; border-left: 0; border-right: 0; border-top: 0; font: inherit; color: inherit; text-align: left; width: 100%; }
 .pin-row:hover { background: var(--row-hover); }
 .pin-more { padding: 10px 20px; border-top: 1px solid var(--rule-2); }
-/* Pins that don't report: one closing line with their names (and, when none reports, how a thread starts). */
 .pin-silent { padding: 11px 16px 12px; border-top: 1px solid var(--rule-2); font-size: var(--fs-small); color: var(--ink); line-height: 1.45; }
 .pin-silent b { font-weight: 600; font-variation-settings: 'wght' 600; }
 .pin-list .pin-silent:first-child, .pin-rest.first .pin-silent:first-child { border-top: 0; }
 @container content (min-width: 1280px) { .pin-silent { padding: 12px 20px 14px; } }
 .pin-rest .pin-more + .pin-silent { border-top: 1px solid var(--rule-2); }
 .pin-row .pr-pct:empty { min-width: 0; }
-/* The sheet's grabber takes a downward drag (the sheet follows it and closes past 80 px). */
-/* The grabber and the close button share one opaque strip that sticks to the sheet's top while the sheet scrolls,
-   so the close button can never scroll out of reach (pkg P recheck N2). */
 .sheet-top { position: sticky; top: -12px; z-index: 2; margin: -12px -16px 4px; background: var(--paper); }
 .grabber-zone { touch-action: none; cursor: grab; padding: 12px 0 8px; }
 .grabber-zone .grabber { margin: 0 auto; }
-/* Controls the head hides below a width sit in the body there. */
 .spend-period { padding: 0 16px 10px; }
 .q-userec { padding: 0 16px 10px; }
 .sb-how-toggle { padding: 0 16px 8px; }
 .sb-sheet-runs { margin-top: 14px; }
 .sheet .sb-how { padding-left: 18px; }
 @container content (max-width: 1279.98px) { .spend-period, .q-userec, .sb-how-toggle { padding-left: 12px; padding-right: 12px; } }
-/* The table's limits only the untied row used, folded into that row. */
 .spend-table tr.fold td { padding-top: 0; font-size: var(--fs-small); color: var(--ink-2); border-top: 0; }
 .spend-table .fold-note { position: sticky; left: 20px; width: max-content; max-width: calc(100cqi - 48px); }
 @container content (max-width: 1279.98px) { .spend-table .fold-note { left: 16px; } }
-/* Opened on a phone, the head's summary would repeat the lead right under it. */
 .sec-spend.collapsed-open .sec-sum { display: none; }
-/* a link's words stay together ("What was read") */
 .sb-read .link { white-space: nowrap; }
 @container content (max-width: 1279.98px) { .pin-silent { padding: 9px 12px 10px; } }
-/* Line breaks (the owner's rule): titles balance their lines, body text never leaves a word alone. */
 :is(.status-grid, .sb-stack, .sheet-host, .page-head:not(.ax-top)) :is(h2, h3, .pin-name, .pr-name, .pick-model, .sheet-title .t) { text-wrap: balance; }
 :is(.status-grid, .sb-stack, .sheet-host, .page-head:not(.ax-top)) :is(p, li, dd, .pr-line, .sec-sum, .plate-meta, .headline) { text-wrap: pretty; }
 .stream { width: 100%; background: none; border-left: 0; border-right: 0; border-bottom: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; }
@@ -2448,45 +2200,34 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, summary:focus-vis
 .stream-items .note { grid-column: 2 / -1; color: var(--ink-3); }
 .stream-items .note:is(b, strong, span, p, em, div, dd, td, li)[data-tone='warn'] { color: var(--warn-text); }
 .row-note.q3 { color: var(--ink-3); }
-/* Each opening is one stacking context, ordered by its portal token. Its fixed children still use the viewport. */
 .overlay-root { position: relative; }
 .overlay-focus-guard { position: fixed; top: 0; left: 0; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .sheet-host { position: fixed; inset: 0; z-index: 40; }
 .sheet-host .sheet-scrim { position: absolute; inset: 0; background: var(--sheet-scrim); border: 0; padding: 0; width: 100%; }
 .sheet-host .sheet { position: absolute; left: 0; right: 0; bottom: 0; background: var(--paper); border-radius: var(--r-sheet) var(--r-sheet) 0 0; box-shadow: var(--shadow-pop);
   padding: 8px 16px calc(var(--safe-bottom) + 16px); max-height: calc(100dvh - var(--safe-top) - 12px); overflow: auto; overscroll-behavior: contain; }
-.sheet-close { position: absolute; right: 8px; top: 8px; z-index: 3; } /* above the sticky drag zone */
+.sheet-close { position: absolute; right: 8px; top: 8px; z-index: 3; }
 .sheet-top .sheet-close { top: 12px; }
 .side-host { position: fixed; inset: 0; z-index: 40; }
 .side-host .sheet-scrim { position: absolute; inset: 0; background: var(--sheet-scrim); border: 0; padding: 0; width: 100%; }
 .side-panel { position: absolute; right: 0; top: var(--safe-top); bottom: 0; width: min(560px, 100%); background: var(--paper); box-shadow: var(--shadow-pop); padding: 20px; overflow: auto; }
-/* Beside the rail a sheet or side panel ends at the rail, never under the status strip, its clock or the camera island,
-   and a tall sheet starts low enough to clear the screen's top corner. */
 :root[data-chrome='rail'] .sheet-host .sheet { right: var(--rail-w); left: var(--safe-left, 0px); max-height: calc(100dvh - max(var(--safe-top), 28px) - 12px); }
 :root[data-chrome='rail'][data-rail-side='left'] .sheet-host .sheet { right: var(--safe-right, 0px); left: var(--rail-w); }
 :root[data-chrome='rail'] .side-host .side-panel { right: var(--rail-w); width: min(560px, calc(100% - var(--rail-w) - var(--safe-left, 0px))); }
 :root[data-chrome='rail'][data-rail-side='left'] .side-host .side-panel { right: var(--safe-right, 0px); }
-/* The popover sheet (charts.rs Popover on phones) ends at the rail like the other sheets. Anchored popovers are
-   clamped by the script to the content bounds (content_bounds). */
 :root[data-chrome='rail'] .pop:not([style*='left']) { right: var(--rail-w); left: var(--safe-left, 0px); }
 :root[data-chrome='rail'][data-rail-side='left'] .pop:not([style*='left']) { left: var(--rail-w); right: var(--safe-right, 0px); }
-/* The viewer keeps clear of the rail even when iOS reports no strip inset. */
 :root[data-chrome='rail'] .viewer { padding-right: max(var(--safe-right), var(--rail-w)); }
 :root[data-chrome='rail'][data-rail-side='left'] .viewer { padding-left: max(var(--safe-left), var(--rail-w)); padding-right: var(--safe-right); }
-/* The help popover and the tip stay inside the content beside the rail. */
 :root[data-chrome='rail'] .hpop { right: 0; }
 :root[data-chrome='rail'] .tip-card { max-width: min(340px, calc(100vw - var(--rail-w) - 24px)); }
-/* A wide window gives a long tip more width, so a one- or two-line explanation is not wrapped to three or four (Duo
-   open, desktop); phones keep the 340 px reading width (owner, 2026-11-29: dense, no orphaned words). */
 @media (min-width: 600px) {
   .tip-card { max-width: min(560px, calc(100vw - 32px)); }
   :root[data-chrome='rail'] .tip-card { max-width: min(560px, calc(100vw - var(--rail-w) - 32px)); }
 }
 
-/* ---------- Spend and Scoreboard interactivity ---------- */
 .seg-row { display: flex; }
 .spend-mobile-seg { padding: 0 16px 10px; }
-/* Below desktop the Runs column is hidden, so the selected row closes on the last visible cell. */
 @container content (max-width: 1279.98px) {
   .sb-matrix tr.sel td:nth-last-child(2) { border-right: 1px solid var(--sel-line); border-radius: 0 10px 10px 0; }
 }
@@ -2512,9 +2253,6 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, summary:focus-vis
 .sheet .job:last-child { border-bottom: 0; }
 .sheet .rb-scale { display: none; }
 
-/* ==========================================================================
-   Card sections and media (blocks.rs, media.rs)
-   ========================================================================== */
 .block { margin: 10px 0 0; font-size: var(--fs-small); line-height: 1.45; color: var(--ink-2); }
 .block h4 { margin: 0 0 4px; font-family: var(--mono); font-size: 11px; font-weight: 400; font-variation-settings: 'wght' 400; letter-spacing: .06em; text-transform: uppercase; font-stretch: 87.5%; color: var(--ink-3); }
 details.block > summary { cursor: pointer; font-weight: 560; font-variation-settings: 'wght' 560; color: var(--ink-2); padding: 4px 0; }
@@ -2545,7 +2283,6 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
 .media video { display: block; width: 100%; max-height: 360px; border-radius: var(--r-ctl); background: #000; }
 .media figcaption { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 11px; color: var(--ink-3); }
 .media figcaption .link { min-height: 32px; padding: 0; }
-/* The full-screen viewer: buttons on top, the picture as large as the screen allows. Sideways mode turns the frame a quarter turn. */
 .viewer { position: fixed; inset: 0; z-index: 50; background: #000; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left); }
 .viewer-bar { display: flex; gap: 8px; justify-content: flex-end; padding: 8px; }
 .viewer-btn { min-height: 40px; padding: 0 14px; border-radius: var(--r-ctl); border: 0; background: rgba(255, 255, 255, .16); color: #fff; font-weight: 600; font-variation-settings: 'wght' 600; }
@@ -2577,9 +2314,6 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
 .pc-label { display: block; font-family: var(--mono); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--ink-3); }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 
-/* ==========================================================================
-   The app frame (PLAN step 4): tabs, the dashboard's content host, toasts, the account menu, sign-in
-   ========================================================================== */
 [hidden] { display: none !important; }
 .upd-btn { cursor: pointer; }
 .brand { text-decoration: none; }
@@ -2597,7 +2331,6 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
 .acct-menu { position: fixed; z-index: 41; top: calc(var(--safe-top) + 66px); right: 32px; width: min(300px, calc(100vw - 24px)); background: var(--paper); border: 1px solid var(--rule); border-radius: var(--r-card); box-shadow: var(--shadow-pop); padding: 6px; display: grid; gap: 2px; }
 :root[data-chrome='phone'] .acct-menu { top: calc(var(--safe-top) + 52px); right: calc(12px + var(--safe-right)); }
 :root[data-chrome='band'] .acct-menu { top: calc(var(--safe-top) + 50px); right: 10px; }
-/* A long summary grows the band (.band-info): the menu and the toasts follow the band's foot, not the 82 pt strip. */
 :root[data-chrome='band'] .band-head { anchor-name: --band-head; }
 @supports (anchor-name: --a) {
   :root[data-chrome='band'] .acct-menu { position-anchor: --band-head; top: calc(anchor(bottom) + 3px); }
@@ -2612,9 +2345,6 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
 .menu-item { text-align: left; background: none; border: 0; padding: 10px; min-height: 40px; border-radius: 8px; font: inherit; font-size: 13.5px; color: var(--ink); cursor: pointer; }
 .menu-item:hover { background: var(--row-hover); }
 
-/* The loading splash (ui/splash.rs, owner report 2026-11-20): index.html's #aac-boot over the whole page until the
-   frame knows whether this browser is signed in and the first tab has its data, and the same mark, name and quiet bar
-   in a page's content area until that page's first data. In the current theme; it never takes a click once leaving. */
 .boot-splash { position: fixed; inset: 0; z-index: 2147483000; display: grid; place-items: center; background: var(--bg-band); color: var(--ink);
   padding: calc(var(--safe-top) + 24px) calc(var(--safe-right) + 16px) calc(var(--safe-bottom) + 24px) calc(var(--safe-left) + 16px);
   transition: opacity 200ms var(--ease-out); }
@@ -2633,7 +2363,6 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
 .page-splash .splash-brand .brand-name { font-size: 17px; }
 .signin-page { min-height: 100dvh; display: grid; place-items: center; padding: calc(var(--safe-top) + 24px) calc(var(--safe-right) + 16px) calc(var(--safe-bottom) + 24px) calc(var(--safe-left) + 16px); }
 .signin-card { width: min(400px, 100%); padding: 24px; display: grid; gap: 14px; }
-/* In the rail's chrome the strip holds the clock and the signal ring (the folded Duo), so the card keeps clear of it. */
 :root[data-chrome='rail'] .signin-page { padding-right: calc(var(--rail-w, 0px) + 16px); }
 :root[data-chrome='rail'][data-rail-side='left'] .signin-page { padding-left: calc(var(--rail-w, 0px) + 16px); padding-right: calc(var(--safe-right) + 16px); }
 .signin-brand { display: flex; align-items: center; gap: 10px; color: var(--ink); }
@@ -2648,7 +2377,6 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
 .field input:disabled { opacity: .55; }
 .check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink-2); }
 .check input { width: 18px; height: 18px; accent-color: var(--accent); margin: 0; }
-/* Remember me: its meaning on its own line under it, so a narrow card (the folded Duo) never splits the two into columns */
 .signin-card .check .check-text { display: grid; gap: 1px; }
 .signin-card .check .check-sub { font-size: 11.5px; color: var(--ink-3); }
 .signin-message { font-size: 13px; line-height: 1.45; }
@@ -2656,24 +2384,15 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
 .signin-card .btn.lg { width: 100%; }
 .strength { display: grid; gap: 4px; font-size: 12px; }
 
-/* The classic app's way into the frame (on its Status tab). */
-/* The band's tab row is 46 px tall: each tab and tool takes the row's whole height to tap, around its 36 px pill. */
 .band-tabs a, .band-tabs .icon-btn { position: relative; }
 .band-tabs a::after { content: ''; position: absolute; inset: -5px 0; }
 .band-tabs .icon-btn::after { content: ''; position: absolute; inset: -6px -2px; }
 
-/* ==========================================================================
-   Home (PLAN step 5): the Claude, Codex and Antigravity sections and the other providers' cards, from the dashboard's
-   view model v2 (src/home.rs). A section is a table once it is wide enough for its columns, and stacked rows (the
-   account line, then its meters side by side) below that; the selected row's highlight glides on a switch.
-   ========================================================================== */
 .home { display: grid; gap: 16px; align-content: start; }
 .hstate { color: var(--ink-3); padding: 18px 4px; font-size: var(--fs-body); }
 .hstate b { color: var(--ink); }
 .pmark { display: inline-grid; place-items: center; flex: none; }
 
-/* Sections: stacked; two to a row from 760 px below desktop and from 1600 px on desktop (Claude 7 : Codex 5, 4 : 3
-   from 2200); a third section, or a lone one, takes the whole row. */
 .hsecs { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); align-items: stretch; }
 @container content (min-width: 760px) and (max-width: 1279.98px) { .hsecs { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @container content (min-width: 1600px) { .hsecs { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); } }
@@ -2689,7 +2408,6 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
 .hhist { gap: 6px; }
 @container hsec (max-width: 419.98px) { .hhist-label { display: none; } .hhist { padding: 0 8px; } }
 
-/* The legend behind "?" */
 .hlegend { position: relative; }
 .hlegend .icon-btn.on { background: var(--paper-3); }
 .hpop { position: absolute; right: -6px; top: calc(100% + 8px); z-index: 30; width: min(320px, calc(100vw - 48px)); background: var(--paper);
@@ -2707,7 +2425,6 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
 .hsw.fill[data-sw='notch'] { width: 2px; height: 14px; margin: 0 8px; background: var(--ink); border-radius: 1px; }
 .hpop-foot { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--rule-2); font-size: var(--fs-small); color: var(--ink-3); }
 
-/* The table: column heads and rows */
 .htable { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); border-top: 1px solid var(--rule-2); }
 .hhead { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 2px 12px; align-items: end; padding: 8px var(--hpad);
   background: var(--paper-2); border-bottom: 1px solid var(--rule-2); }
@@ -2727,16 +2444,13 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
 .hdom { white-space: nowrap; }
 .hemail { font-size: var(--fs-body); font-weight: 600; font-variation-settings: 'wght' 600; color: var(--ink); overflow-wrap: break-word; line-height: 1.35; }
 .hmeta, .hamts { font-size: var(--fs-small); color: var(--ink-3); line-height: 1.4; }
-/* A named account's email under its name: one line, an ellipsis when it must. */
 .hsub { display: block; min-width: 0; font-size: var(--fs-small); color: var(--ink-3); line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hamts b { color: var(--ink-2); font-weight: 560; font-variation-settings: 'wght' 560; }
 .hrow.setup .pmark { opacity: .45; }
 .hcells { grid-area: cells; display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 12px; min-width: 0; }
 .hcell { min-width: 0; }
 .hcell-cap { display: none; margin-bottom: 3px; overflow-wrap: break-word; }
-/* No window of this kind on this account: small muted words and no track, so it never looks like zero. */
 .hcell-nr { display: block; font-size: var(--fs-tiny, 11px); line-height: 1.3; color: var(--ink-3); }
-/* A stacked section with four or more windows names each cell instead of a head band that would wrap. */
 @container hsec (max-width: 799.98px) {
   .htable.cols-4 > .hhead { display: none; }
   .htable.cols-4 .hcell-cap { display: block; }
@@ -2745,7 +2459,6 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
   .htable.cols-5 > .hhead, .htable.cols-6 > .hhead { display: none; }
   .htable.cols-5 .hcell-cap, .htable.cols-6 .hcell-cap { display: block; }
 }
-/* More than six windows (Antigravity's two quota services, home.rs): always stacked, each cell named. */
 .htable.cols-many > .hhead { display: none; }
 .htable.cols-many .hcell-cap { display: block; }
 .hslot { grid-area: slot; display: flex; align-items: center; cursor: default; }
@@ -2759,7 +2472,6 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
 .hreason { grid-column: 1 / -1; display: flex; align-items: flex-start; gap: 7px; font-size: var(--fs-small); color: var(--ink-2); cursor: default; }
 .hreason .ic { width: 15px; height: 15px; color: var(--ink-3); flex: none; margin-top: 1px; }
 
-/* The usage meter (src/ui/meter.rs) */
 .um { position: relative; min-width: 0; outline: none; }
 .um-top { display: flex; align-items: baseline; gap: 5px; white-space: nowrap; min-height: 20px; }
 .um-num { font-size: 19px; line-height: 1; letter-spacing: -.01em; color: var(--calm-text); font-weight: 620; font-variation-settings: 'wght' 620; }
@@ -2792,7 +2504,6 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
 .um.inline .um-track { border-radius: 4px; }
 .um.inline .um-tick { top: 1px; bottom: 1px; }
 .um.inline .um-sub { margin-top: 5px; }
-/* The hover card: what a meter can't say in its cell (the exact reset, when it was sampled, where it came from). */
 .um:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 3px; }
 .um-card { position: fixed; inset: auto; margin: 0; box-sizing: border-box; padding: 11px 14px 12px; background: var(--paper);
   border: 1px solid var(--rule); border-radius: var(--r-card); box-shadow: var(--shadow-pop); font-size: var(--fs-small); color: var(--ink-2);
@@ -2804,8 +2515,6 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
 .um-card dd { color: var(--ink); }
 .um-card dd small { display: block; color: var(--ink-3); font-size: inherit; }
 
-/* Other providers: equal-width rows, the longer rows first, no gap at a row's end (src/home.rs card_rows). Each card
-   carries its span for every column count (--s1 .. --s7) and the grid its column count (--L1 .. --L7). */
 .hcards-wrap { display: grid; gap: 10px; }
 .hcards-head { display: flex; align-items: baseline; gap: 10px; padding: 6px 2px 0; }
 .hcards-head h2 { font-size: var(--fs-title); font-weight: 630; font-variation-settings: 'wght' 630; letter-spacing: -.012em; }
@@ -2827,7 +2536,6 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
 .hcard-name b { font-size: 15px; font-weight: 630; font-variation-settings: 'wght' 630; letter-spacing: -.005em; color: var(--ink); }
 .hcard-name span { margin-left: 6px; font-size: 12.5px; color: var(--ink-3); }
 .hcard-id { font-size: var(--fs-small); color: var(--ink-3); overflow-wrap: break-word; line-height: 1.35; }
-/* A named account: the name over its email, each one line. */
 .hcard-id.named { color: var(--ink-2); font-weight: 560; font-variation-settings: 'wght' 560; }
 .hcard-id.named, .hcard-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
 .hcard-sub { font-size: var(--fs-small); color: var(--ink-3); line-height: 1.35; }
@@ -2840,7 +2548,6 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
 @container hcard (min-width: 620px) { .hamounts { grid-template-columns: 1fr 1fr; column-gap: 26px; } }
 .hamount { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 1px 10px; padding: 7px 0; border-bottom: 1px dashed var(--rule-2); }
 .hamount:last-child { border-bottom: 0; }
-/* The label's text, not its icon, gives the line its baseline, so the value sits level with the label (r45). */
 .hamount dt { display: flex; align-items: baseline; gap: 7px; min-width: 0; color: var(--ink-2); font-size: var(--fs-small); }
 .hamount dt .ic { width: 15px; height: 15px; color: var(--ink-3); flex: none; align-self: center; }
 .hamount dd { margin-left: auto; text-align: right; font-size: 12.5px; }
@@ -2848,19 +2555,15 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
 .hamount dd b.spent { color: var(--crit-text); }
 .hunit { margin-left: 3px; color: var(--ink-3); font-size: 88%; }
 .hamount dd small { display: block; color: var(--ink-3); font-size: var(--fs-tiny); }
-/* A narrow card keeps the label and value on one line when they fit ("Wallet $18.25") and wraps the value under its
-   label only when they do not, so neither is squeezed into a column of single words. */
 .hcard-foot { margin-top: auto; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; padding-top: 9px; border-top: 1px solid var(--rule-2);
   font-size: var(--fs-small); color: var(--ink-3); }
 .hcard-foot .sep { padding: 0; }
 .hplat { margin-left: auto; }
 
-/* Load-in: the sections rise one stagger apart and the meters sweep (meter.rs); nothing moves while idle. */
 .home.motion .hsec, .home.motion .hcards-wrap { animation: hrise 520ms var(--ease-out) both; animation-delay: calc(var(--i, 0) * 32ms); }
 .home.motion .hcards-wrap { --i: 3; }
 @keyframes hrise { from { opacity: 0; transform: translateY(12px); } }
 
-/* Below desktop: the compact sizes, and controls big enough to tap. */
 @container content (max-width: 1279.98px) {
   .home, .hsecs { gap: 12px; }
   .hsec { --hpad: 12px; --hgap: 14px; --hrow-h: 0px; }
@@ -2885,7 +2588,6 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
   .hcard-name span { font-size: var(--fs-small); }
   .hcards-head { padding-top: 2px; }
 }
-/* A narrow section words its columns short. */
 @container hsec (max-width: 419.98px) {
   .hcol .full { display: none; }
   .hcol .short { display: inline; }
@@ -2898,8 +2600,6 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
   .htable.cols-3 .um-compact { display: inline; white-space: nowrap; }
   .htable.cols-3 .um-na { font-size: var(--fs-small); }
 }
-/* Table rows, once the section is wide enough for its columns: one column per window, the account and the slot sized
-   to their content, the heads and rows on the same tracks (subgrid). */
 @container hsec (min-width: 600px) {
   .htable.cols-1 { grid-template-columns: fit-content(340px) repeat(var(--cols), minmax(96px, 1fr)) auto; column-gap: var(--hgap); }
   .htable.cols-1 > .hhead { grid-column: 1 / -1; grid-template-columns: subgrid; column-gap: var(--hgap); }
@@ -2957,8 +2657,6 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
   .htable.cols-6 > .hrow > .hreason { grid-column: 1 / -1; margin-top: 10px; }
 }
 
-/* ---------- Confirmation dialogs (reset claims, src/resets.rs), over any tab ---------- */
-/* the shared confirmation dialog centres in the area beside the Duo rail, not the full viewport (drop-switching review L1) */
 :root[data-chrome='rail'] .ascrim { padding-right: calc(16px + max(var(--safe-right), var(--rail-w))); }
 :root[data-chrome='rail'][data-rail-side='left'] .ascrim { padding-left: calc(16px + max(var(--safe-left), var(--rail-w))); padding-right: calc(16px + var(--safe-right)); }
 .ascrim { position: fixed; inset: 0; z-index: 70; display: grid; place-items: center; background: var(--scrim);
@@ -2967,7 +2665,6 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
   border: 1px solid var(--rule); border-radius: var(--r-sheet); box-shadow: var(--shadow-pop); }
 .adialog h2 { font-size: 20px; line-height: 1.25; font-weight: 640; font-variation-settings: 'wght' 640; letter-spacing: -.01em; }
 .a-target { color: var(--accent-text); font-size: 13px; font-weight: 560; font-variation-settings: 'wght' 560; }
-/* pretty: a dialog's warning never strands its last word on a line of its own (folded Duo, review L3) */
 .a-warn { color: var(--ink-2); font-size: 12.5px; line-height: 1.5; text-wrap: pretty; }
 .a-procs { max-height: 220px; overflow: auto; display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--rule); border-radius: 10px; background: var(--paper-2); }
 .a-procs li { display: grid; font-size: 12.5px; }
@@ -2982,7 +2679,6 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
   .a-btns .btn { width: 100%; height: 48px; }
 }
 
-/* ---------- A newer build on the server (frame.rs watch_build): "New version · Reload", clear of the bars and the rail ---------- */
 .new-build { position: fixed; z-index: 61; left: 50%; transform: translateX(-50%); bottom: calc(var(--safe-bottom) + 16px); display: flex; align-items: center; gap: 10px;
   padding: 6px 6px 6px 14px; background: var(--paper); border: 1px solid var(--rule); border-radius: var(--r-card); box-shadow: var(--shadow-pop); font-size: 13px;
   white-space: nowrap; font-weight: 560; font-variation-settings: 'wght' 560; }
@@ -2991,7 +2687,6 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
 :root[data-chrome='rail'] .new-build { left: calc(50% - var(--rail-w) / 2); }
 :root[data-chrome='rail'][data-rail-side='left'] .new-build { left: calc(50% + var(--rail-w) / 2); }
 
-/* Keep large question decks bounded on desktop, phones and short foldable screens. */
 .q-index-tools { display: grid; gap: 8px; padding: 10px; }
 .q-index-tools input, .q-index-tools select { width: 100%; min-width: 0; padding: 8px; border: 1px solid var(--rule-2); border-radius: 8px; background: var(--paper); color: var(--ink); font: inherit; }
 .q-index-pages { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 4px 10px 10px; font-size: var(--fs-small); }
@@ -3004,13 +2699,6 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
   }
 }
 
-/* ==========================================================================
-   Status, concept A with Coming up (SR2 = C, chosen 2026-11-18, built 2026-11-24). The pinned threads as a roster by
-   state, and one opened thread: Needs you, Now and Next, Finished today, then its open work as one table grouped by
-   state. Coming up, above the roster, lists every thread's next step that has a time. Wide (900 px of content and
-   up) the opened thread sits beside the roster; narrow, each pinned thread is its own plate and the thread rises as
-   a sheet. The opened thread lays itself out by its own width (container "pin"), so the pane and the sheet agree.
-   ========================================================================== */
 .sec-pinned.c2 .c2-body { border-top: 1px solid var(--rule-2); }
 .c2-report-problems { padding: 0 16px 6px; font-size: var(--fs-small); }
 .c2-report-problems summary { width: fit-content; padding: 5px 0; cursor: pointer; }
@@ -3025,8 +2713,6 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
 .c2-row:hover { background: var(--row-hover); }
 .c2-l1 { display: flex; gap: 10px; align-items: baseline; min-width: 0; }
 .c2-title { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 14.5px; font-weight: 650; font-variation-settings: 'wght' 650; line-height: 1.3; }
-/* When the words last changed ("said 1:18 PM"), and under it how long ago the thread was last active when a heartbeat
-   is newer (2026-11-13). */
 .c2-age { color: var(--ink-3); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .c2-ages { display: flex; flex-direction: column; align-items: flex-end; flex: none; }
 .c2-active { color: var(--ink-3); font-size: 11.5px; line-height: 1.3; white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -3035,7 +2721,6 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
 .c2-l2 b[data-tone='warn'], .c2-state b[data-tone='warn'] { color: var(--warn-text); }
 .c2-l2 b[data-tone='mute'], .c2-state b[data-tone='mute'] { color: var(--ink-3); }
 .c2-l2 b[data-tone='good'], .c2-state b[data-tone='good'] { color: var(--good-text); }
-/* Next and its time: the time in bold at the right; words instead of a time go under the line. */
 .c2-next, .c2-ask { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; align-items: baseline; font-size: 12.5px; line-height: 1.38; min-width: 0; }
 .c2-next { margin-top: 1px; }
 .c2-next .k, .c2-ask .k { color: var(--ink-3); }
@@ -3052,7 +2737,6 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
 .c2-fin-n, .c2-thin-n { margin-left: auto; white-space: nowrap; font-weight: 600; font-variation-settings: 'wght' 600; }
 .c2-fin-n { color: var(--good-text); }
 .c2-fin-n + .c2-thin-n { margin-left: 0; }
-/* The open work by state: one segment per state, as wide as its count. Segments are fills, not meters. */
 .c2-strip { display: flex; gap: 2px; width: 76px; height: 6px; flex: none; }
 .c2-strip i.fill { display: block; height: 100%; min-width: 3px; border-radius: 2px; background: var(--track); }
 .c2-strip i.fill[data-st='blocked'] { background: var(--crit); }
@@ -3061,12 +2745,10 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
 .c2-strip i.fill[data-st='waiting'] { background: var(--ink-4); }
 .c2-strip i.fill[data-st='todo'] { background: var(--track); box-shadow: inset 0 0 0 1px var(--rule-strong); }
 .c2-strip i.fill[data-st='unknown'] { background: var(--track); background-image: repeating-linear-gradient(135deg, var(--ink-4) 0 2px, transparent 2px 4px); }
-/* The quiet row also matches the global .quiet utility (nowrap): its title and line wrap beside the time, never under it. */
 .c2-row.quiet { white-space: normal; }
 .c2-row.quiet .c2-title { color: var(--ink-2); }
 .c2-prob { display: block; font-size: 12.5px; line-height: 1.4; }
 .c2-mini { display: inline-flex; gap: 3px; flex: none; }
-/* Stage segments carry .fill (the style rules allow state colours only on fills); they are not meter fills. */
 .c2-mini i.fill, .c2-track i.fill, .c2-stages .seg.fill, .c2-strip i.fill { position: static; background-image: none; }
 .c2-mini i { display: block; width: 14px; height: 4px; border-radius: 2px; background: var(--track); }
 .c2-mini i.fill[data-st='done'], .c2-stages .seg.fill[data-st='done'] { background: var(--ink-3); }
@@ -3082,7 +2764,6 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
 .c2-silent li .q3 { white-space: nowrap; font-size: 12px; }
 .c2-note { padding: 10px 16px 12px; font-size: 12.5px; color: var(--ink-3); border-top: 1px solid var(--rule-2); }
 
-/* Coming up: each thread's next step with a time, by day, soonest first. Flat rows, never chips. */
 .c2-coming { margin: 0 16px 14px; padding: 10px 14px 10px; border: 1px solid var(--rule); border-radius: var(--r-card); min-width: 0; }
 .c2-cu-h { margin: 0 0 4px; }
 .c2-cu-days { display: flex; flex-wrap: wrap; gap: 6px 30px; align-items: flex-start; min-width: 0; }
@@ -3094,12 +2775,10 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
 .c2-cu b[data-tone='warn'] { color: var(--warn-text); }
 .c2-cu-next { font-size: 13px; line-height: 1.3; color: var(--ink); }
 .c2-cu small { font-size: 11.5px; line-height: 1.3; color: var(--ink-3); overflow-wrap: anywhere; }
-/* A late step: the mark, then the server's time; its whole words are on hover. */
 .c2-cu-late { font-size: 11px; font-weight: 600; font-variation-settings: 'wght' 600; letter-spacing: 0; }
 .c2-cu:hover .c2-cu-next { text-decoration: underline; text-underline-offset: 2px; }
 .c2-cu-rest { font-size: 12.5px; align-self: center; margin: 0; }
 
-/* The opened thread: the wide pane and the phone's bottom sheet draw the same contents. */
 .c2-sheet { container: pin / inline-size; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .c2-state { display: flex; flex-wrap: wrap; gap: 0 8px; align-items: baseline; font-size: 13px; color: var(--ink-3); }
 .c2-state b { font-size: 14px; }
@@ -3128,7 +2807,6 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
 .fx dd.t .c2-when[data-soft] { display: block; max-width: 210px; text-align: right; }
 .fx dd p + p { margin-top: 6px; }
 .fx small { display: block; color: var(--ink-3); font-size: 12px; margin-top: 2px; }
-/* A wait's own time under its words when several waits are listed; amber once it is past due. */
 .fx small[data-tone='warn'] { color: var(--warn-text); }
 .fx dd b { font-weight: 640; font-variation-settings: 'wght' 640; }
 .c2-thin { padding-top: 0; }
@@ -3138,7 +2816,6 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
 .c2-sec-end + .c2-sec-end { margin-left: 10px; }
 .c2-sec-end b { color: var(--ink); font-weight: 640; font-variation-settings: 'wght' 640; }
 .c2-none, .c2-sub { font-size: 12.5px; padding-top: 8px; }
-/* Finished today: the time in green, then what changed. */
 .c2-fin-rows { list-style: none; margin: 0; padding: 0; }
 .c2-fin-rows li { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 10px; padding: 7px 0; border-top: 1px solid var(--rule-2); font-size: 13.5px; line-height: 1.4; }
 .c2-fin-rows li:first-child { border-top: 0; }
@@ -3146,7 +2823,6 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
 .c2-fin-t { color: var(--good-text); font-weight: 640; font-variation-settings: 'wght' 640; font-size: 12.5px; font-variant-numeric: tabular-nums; padding-top: 1px; }
 .c2-fin-earlier .c2-fin-t { color: var(--ink-3); }
 .c2-fin-more { padding-top: 7px; font-size: 12.5px; }
-/* Open work: one table grouped by state. Narrow, each row is its title and due time, then its line and its wait. */
 .c2-wt-h { display: none; }
 .c2-wg-h { display: flex; gap: 8px; align-items: baseline; margin: 12px 0 3px; font-size: 13.5px; font-weight: 640; font-variation-settings: 'wght' 640; }
 .c2-wg-h[data-tone='warn'] { color: var(--warn-text); }
@@ -3178,8 +2854,6 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
   .c2-col-side { order: 2; }
   .c2-col-work { order: 3; grid-column: 1 / -1; }
 }
-/* A narrow thread (the phone sheet, the folded Duo): its times go under their fact instead of squeezing the fact to a
-   word a line. */
 @container pin (max-width: 559.98px) {
   .fx { grid-template-columns: 84px minmax(0, 1fr); }
   .fx dd.t { grid-column: 2; text-align: left; padding: 0 0 9px; border-top: 0; margin-top: -5px; white-space: normal; }
@@ -3187,7 +2861,6 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
   .fx dd.t .c2-answer { margin-left: 8px; }
   .fx dd.t .c2-when[data-soft] { text-align: left; max-width: none; }
   .c2-name { font-size: 19px; }
-  /* Dense on a phone (owner, 2026-11-24): smaller type, and a section head never splits its words. */
   .fx { font-size: 13px; }
   .fx dt { font-size: 10px; }
   .c2-wr, .c2-fin-rows li { font-size: 13px; }
@@ -3241,8 +2914,6 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
   .c2-sheet-host { display: none; }
 }
 @container content (max-width: 899.98px) {
-  /* Each pinned thread its own plate, with a gap; the group heads sit on the page. Dense: small type, no orphaned
-     words (owner, 2026-11-24). */
   .sec-pinned.c2 { background: transparent; border: 0; box-shadow: none; }
   .sec-pinned.c2 > .plate-head { padding: 4px 2px 6px; }
   .sec-pinned.c2 .c2-body, .sec-pinned.c2 .c2-silent { border-top: 0; }
@@ -3261,7 +2932,6 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
   .c2-when { font-size: 12.5px; }
   .c2-l3 { font-size: 11px; gap: 7px; }
   .c2-strip { width: 60px; height: 5px; }
-  /* Keep the background row height while its modal is open, so locking/unlocking at the page bottom cannot clamp the saved scroll. */
   .c2-row.open .c2-prob { visibility: hidden; }
   .c2-silent ul { display: block; background: var(--paper); border: 1px solid var(--rule); border-radius: var(--r-card); box-shadow: var(--shadow-1); }
   .c2-silent li:first-child { border-top: 0; }
@@ -3269,13 +2939,10 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
   .c2-silent li .q3 { white-space: normal; text-align: right; }
   .c2-note { border-top: 0; padding: 10px 2px 2px; }
   .sec-pinned.c2 > .plate-note { border-radius: var(--r-card); }
-  /* Coming up as rows: the time, then the step and its thread. */
   .c2-coming { margin: 0 0 8px; padding: 8px 12px 6px; background: var(--paper); box-shadow: var(--shadow-1); }
   .c2-cu-days { display: grid; gap: 4px; }
-  /* One time column per day, as wide as its widest time (subgrid), so a time never breaks inside its words. */
   .c2-cu-list { display: grid; grid-template-columns: minmax(58px, max-content) minmax(0, 1fr); column-gap: 10px; }
   .c2-cu-list > li { display: contents; }
-  /* A subgrid keeps its own gap, so the 10 px between time and step is set here too (review M2). */
   .c2-cu { width: auto; grid-column: 1 / -1; grid-template-columns: subgrid; gap: 0 10px; border-top: 1px solid var(--rule-2); padding: 6px 0; }
   .c2-cu b { grid-row: span 2; font-size: 13px; line-height: 1.3; }
   .c2-cu b .nw { white-space: nowrap; }
@@ -3294,14 +2961,9 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
   .c2-stages .st { display: block; font-size: 12px; color: var(--ink-3); text-align: right; }
   .c2-stages li[data-st='you'] .st { color: var(--warn-text); }
 }
-/* Unsent words of a closed question (review R1): kept until the owner copies or discards them. */
 .q-unsent { padding: 0 16px 8px; }
 .q-unsent .answered { margin-top: 6px; }
 .q-unsent-actions { display: flex; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
-/* Card labels (the short names agents and chats quote, "R8", "PM7-Q1") lead every card title: the open deck, the
-   index, review and answered history. Set in the id type (DESIGN-SYSTEM.md section 4) with a hairline outline so the
-   label reads apart from the title; outlined in rule ink, never filled or tinted, square-cornered, never a pill. The
-   label and the title's first word share one unbreakable run (.q-lead), so a phone never leaves the label alone. */
 .q-lead { white-space: nowrap; }
 .q-label { display: inline-block; margin-right: .45em; padding: 0 .4em; border: 1px solid var(--rule-strong); border-radius: 3px;
   font-family: var(--mono); font-stretch: 87.5%; font-size: .8em; line-height: 1.45; letter-spacing: .02em; vertical-align: .08em;

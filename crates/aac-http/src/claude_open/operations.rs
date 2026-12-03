@@ -154,9 +154,6 @@ fn key(scope: &str, profile_id: &str, platform: &str) -> String {
 fn operation_id() -> String {
     let mut bytes = [0u8; 12];
     if getrandom::fill(&mut bytes).is_err() {
-        // A failed entropy source would give every operation the same id, so refuse (no id)
-        // rather than invent one. `getrandom` is the OS source on every host; the old
-        // `/dev/urandom` read returned empty ids on Windows, where every Open then collided.
         return String::new();
     }
     format!(
@@ -193,7 +190,6 @@ impl Operations {
                 .finished_at
                 .is_none_or(|at| now.saturating_sub(at) < retain_ms)
         });
-        // Bounded even if many profiles finish at once: drop the oldest finished first.
         while inner.entries.len() > MAX_OPERATIONS {
             let oldest = inner
                 .entries
@@ -244,7 +240,6 @@ impl Operations {
             finished_at: None,
             settled,
         };
-        // Map.set keeps an existing key's position; a new key goes last.
         match inner.entries.iter_mut().find(|(k, _)| *k == entry_key) {
             Some(slot) => slot.1 = entry,
             None => inner.entries.push((entry_key.clone(), entry)),
@@ -255,8 +250,6 @@ impl Operations {
         };
         let inner = Arc::clone(&self.inner);
         let now = Arc::clone(&self.options.now);
-        // The TS store calls run(observer) synchronously; only its outcome waits in the
-        // background, so the caller's observer handles exist when start returns.
         let running = run(observer);
         tokio::spawn(async move {
             let outcome = running.await;
@@ -282,7 +275,6 @@ impl Operations {
             entry.operation.message = message;
             entry.finished_at = Some(now());
             let _ = entry.settled.send(Some(outcome));
-            // State and error class only: no message, stack, ids or paths.
             let kind_word = match outcome {
                 Ok(()) => "none",
                 Err(kind) => kind.word(),

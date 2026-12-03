@@ -51,8 +51,6 @@ pub(crate) async fn jobs(ccs_dir: PathBuf, stop: Arc<AtomicBool>, agents: Arc<Ag
         }
         let deadline = tokio::time::Instant::now() + GATE_WAIT;
         let Ok(_local_work) = agents.local_work_acquire(deadline).await else {
-            // A local helper held the slot past the gate wait (or the service is
-            // stopping): skip this tick; the schedule retries in ten minutes.
             if !pause(EVERY, &stop).await {
                 return;
             }
@@ -72,7 +70,6 @@ pub(crate) async fn jobs(ccs_dir: PathBuf, stop: Arc<AtomicBool>, agents: Arc<Ag
             )
         })
         .await;
-        // `_local_work` is held across the whole run and released here, before the pause.
         drop(_local_work);
         if !pause(EVERY, &stop).await {
             return;

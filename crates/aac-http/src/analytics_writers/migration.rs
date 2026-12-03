@@ -213,8 +213,6 @@ impl Migration<'_> {
                 legacy::import_codex_v1_bytes(self.store, bytes, computer)?;
                 return legacy::codex_v1_verified(self.store, digest);
             }
-            // The sampler uses the Accounts provider map and publishes its receipt. A malformed
-            // temporary file has no complete quota observation, so its verified archive suffices.
             Projection::Quota => {
                 return Ok(key.ends_with(".tmp")
                     && !std::str::from_utf8(bytes)
@@ -328,7 +326,6 @@ impl Migration<'_> {
                 return Err(Error::new("io", "Analytics migration verification failed"));
             }
             if key.starts_with(remote::PREFIX) {
-                // Claude ownership requires all of the raw computer caches.
                 continue;
             }
             if !self.ready(
@@ -414,7 +411,6 @@ impl Migration<'_> {
         if !batch.is_empty() {
             complete &= self.flush(&pending, &batch, &epoch, &mut before_remove, &mut failures)?;
         }
-        // Recover copies staged by the earlier migration, and replay after a projection rebuild.
         for prefix in [
             "legacy/cache/codex-native-usage-v1.json",
             QUOTA,
@@ -785,7 +781,6 @@ mod tests {
                 .expect("create fixture directory");
             fs::write(path, bytes).expect("write legacy fixture");
         }
-        // The quota sampler already confirmed this source, so migration can retire it.
         sampler::backfill(
             &engine,
             &[sampler::BackfillSource {

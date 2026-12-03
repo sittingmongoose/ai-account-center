@@ -209,7 +209,6 @@ fn decode_record(value: &Value) -> Admit<Record> {
     })
 }
 
-// Consuming entry point for the native store; the compatibility decoder stays available.
 pub(crate) fn native_records(value: Value) -> Admit<Vec<Record>> {
     let Value::Array(rows) = value else {
         return Err(Refuse);
@@ -339,7 +338,6 @@ impl Registry {
             let sort = req(order.as_f64())?;
             merged.push((id, label, order, sort));
         }
-        // `a.order - b.order || a.id.localeCompare(b.id)`, with the TS collation ranks.
         merged.sort_by(|a, b| match a.3.partial_cmp(&b.3) {
             Some(Ordering::Equal) | None => ctx.compare(&a.0, &b.0),
             Some(order) => order,
@@ -504,7 +502,6 @@ fn account_series(
         if sampled >= range.from && sampled <= range.to {
             let mut win_ids = HashMap::with_capacity(record.windows.len());
             for window in &record.windows {
-                // Matching uses the first duplicate, while window metadata below uses the last.
                 win_ids.entry(window_identity(window)?).or_insert(window);
             }
             selected.push((record, win_ids));
@@ -611,7 +608,6 @@ pub fn compose(envelope: Envelope) -> Admit<Value> {
     let ctx = Context::new(envelope.presentation);
     let input = req(envelope.data.as_object())?;
     let answer = compose_data(&ctx, input)?;
-    // Every Date.parse/toISOString/localeCompare answer came from a supplied fact.
     if ctx.valid() { Ok(answer) } else { Err(Refuse) }
 }
 
@@ -619,8 +615,6 @@ pub(crate) fn compose_data(ctx: &Context, input: &Object) -> Admit<Value> {
     compose_with_records(ctx, input, None)
 }
 
-// Native observations have already been consumed and decoded once. Compatibility envelopes
-// still use the original decoder, including its refusal behavior and entry-list semantics.
 pub(crate) fn compose_with_records(
     ctx: &Context,
     input: &Object,
@@ -640,7 +634,6 @@ pub(crate) fn compose_with_records(
     let provisional = Range::decode(input.get("provisional"))?;
     let expected = req(input.get("expected").and_then(Value::as_object))?;
 
-    // analyticsAvailableRange
     let oldest = js_min(oldest_quota, coverage);
     let available_from = if oldest.is_finite() {
         js_min(now, js_max(retained_from, oldest))
@@ -673,7 +666,6 @@ pub(crate) fn compose_with_records(
     } else {
         provisional
     };
-    // The TS computation read the quota history for its own range; any disagreement refuses.
     if num(expected, "availableFrom")? != available_from
         || Range::decode(expected.get("range"))? != range
     {
@@ -699,8 +691,6 @@ pub(crate) fn compose_with_records(
     };
     let inventory = req(dashboard.get("accounts"))?;
     let inventory_available = !inventory.is_null();
-    // Without the live inventory, the stored source platform can select desktop Claude history.
-    // Omit the other desktop's samples even when both desktops wrote the same identity.
     if !inventory_available && let Some((_, list)) = records.as_mut() {
         let platform = text(query, "platform")?;
         list.retain(|record| {
@@ -762,10 +752,8 @@ pub(crate) fn compose_with_records(
         stamps.extend(one.last);
         series.push(one.value);
     }
-    // Default sort: UTF-16 order, which is byte order for the ASCII ISO stamps admitted here.
     stamps.sort();
 
-    // analyticsProviderRows
     let mut latest: HashMap<String, (String, f64)> = HashMap::new();
     for record in record_list {
         let Some(sampled) = parse_time(ctx, Some(&json!(record.sampled_at)))? else {
@@ -926,9 +914,6 @@ mod typed_tests {
     #[test]
     fn native_decoder_preserves_compatibility_admission_and_values() {
         let base = json!({"source":"fixture", "identity":"fixture", "sampledAt":"2026-11-19T00:00:00Z", "windows":[]});
-        // The answer the JS front door gives for each `windows` shape, pinned per case: two decoders
-        // that agree on refusing a legal row (or on admitting a broken one) fail here, where
-        // comparing only `is_ok` between them stayed green.
         for (windows, admitted) in [
             (json!([]), true),
             (json!([{}]), true),
@@ -987,13 +972,6 @@ mod typed_tests {
         );
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// The typed quota pipeline: the store hands each retained record over as fields, not as a JSON
-// tree, and this composer builds a chart point only for the record that wins its bucket. The
-// bytes are the JSON composer's (`compose_with_records`), which stays the envelope path's and
-// the parity reference.
-// ---------------------------------------------------------------------------------------------
 
 /// One stored quota window, in `windowJson`'s fields. Times that the answer prints are the
 /// store's own ISO words, so no host formatter can disagree with them.
@@ -1257,7 +1235,6 @@ fn typed_account_series(
         if sampled >= range.from && sampled <= range.to {
             let mut win_ids = HashMap::with_capacity(record.windows.len());
             for window in &record.windows {
-                // Matching uses the first duplicate, while window metadata below uses the last.
                 win_ids.entry(window.identity()).or_insert(window);
             }
             selected.push((record, win_ids));
@@ -1286,8 +1263,6 @@ fn typed_account_series(
             WindowRef::Live(window),
         );
     }
-    // `preferred` is the current windows in their order, then the stored identities the current
-    // set does not name, newest first (`windows.entries()` reversed).
     let mut entries: Vec<(WindowKey<'_>, WindowRef<'_>)> = Vec::new();
     let mut seen: std::collections::HashSet<WindowKey<'_>> = std::collections::HashSet::new();
     for key in &current_order {
@@ -1315,8 +1290,6 @@ fn typed_account_series(
                 Some(window) if window.cached() => match window.cached_sampled_at_ms {
                     #[allow(clippy::cast_precision_loss)]
                     Some(ms) => ms as f64,
-                    // `windowJson` writes the status and the word together; a status without one
-                    // would hand `Date.parse` a null, which it refuses.
                     None => return Err(Refuse),
                 },
                 _ => {
@@ -1438,7 +1411,6 @@ pub(crate) fn compose_with_history(
     let provisional = Range::decode(input.get("provisional"))?;
     let expected = req(input.get("expected").and_then(Value::as_object))?;
 
-    // analyticsAvailableRange
     let oldest = js_min(oldest_quota, coverage);
     let available_from = if oldest.is_finite() {
         js_min(now, js_max(retained_from, oldest))
@@ -1471,7 +1443,6 @@ pub(crate) fn compose_with_history(
     } else {
         provisional
     };
-    // The TS computation read the quota history for its own range; any disagreement refuses.
     if num(expected, "availableFrom")? != available_from
         || Range::decode(expected.get("range"))? != range
     {
@@ -1482,8 +1453,6 @@ pub(crate) fn compose_with_history(
     let dashboard = req(input.get("dashboard").and_then(Value::as_object))?;
     let inventory = req(dashboard.get("accounts"))?;
     let inventory_available = !inventory.is_null();
-    // Without the live inventory, the stored source platform can select desktop Claude history.
-    // Omit the other desktop's samples even when both desktops wrote the same identity.
     if !inventory_available {
         let platform = text(query, "platform")?;
         records.retain(|record| record.provider != "claude" || record.platform == platform);
@@ -1540,10 +1509,8 @@ pub(crate) fn compose_with_history(
         stamps.extend(one.last);
         series.push(one.value);
     }
-    // Default sort: UTF-16 order, which is byte order for the ASCII ISO stamps admitted here.
     stamps.sort();
 
-    // analyticsProviderRows
     let mut latest: HashMap<String, (String, f64)> = HashMap::new();
     for record in &records {
         #[allow(clippy::cast_precision_loss)]

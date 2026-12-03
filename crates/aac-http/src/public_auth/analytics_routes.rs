@@ -124,8 +124,6 @@ fn read_capture(root: &Path) -> Value {
     json!({ "cwd": crate::analytics_route::capture_cwd(root) })
 }
 
-// The socket test subscribes only to its own fixture root. Signal after the real lease
-// refuses a claim so the test can release it without guessing when the handler got there.
 #[cfg(test)]
 pub(super) static CAPTURE_LEASE_BLOCKED: std::sync::Mutex<
     Option<(PathBuf, tokio::sync::oneshot::Sender<()>)>,
@@ -326,7 +324,6 @@ fn admitted_analytics(raw: Option<&str>, providers: &[&str]) -> Result<Option<St
     if provider != "all" && provider != "other" && !providers.contains(&provider) {
         return Err(refused(400, "invalid_provider", INVALID_PROVIDER));
     }
-    // validateAccountAnalyticsRangeShape: the clock-free parts of the range.
     if let Some(tz) = get(&pairs, "tz")
         && crate::analytics_route::approved_time_zone(tz).is_none()
     {
@@ -772,7 +769,6 @@ pub(super) async fn analytics_view(request: Request, hop: Option<Hop>) -> Reply 
         if context.len() > MAX_VIEW_CONTEXT_BYTES {
             return context_too_large();
         }
-        // An open dashboard from before the upgrade may still send plain ASCII JSON.
         let decoded;
         let context = if context.trim_start().starts_with('{') {
             context
@@ -803,7 +799,6 @@ pub(super) async fn analytics_view(request: Request, hop: Option<Hop>) -> Reply 
         Err(_) => return unavailable(),
     };
     let server_now = aac_core::UtcMs::now().ok().map(|t| t.get() as i64);
-    // The page's own clock titles its own words, exactly as its composer did; without one the server's clock.
     let Some(now) = context.now.or(server_now) else {
         return super::service_error();
     };
@@ -1560,7 +1555,6 @@ mod tests {
             serde_json::from_slice(&std::fs::read(caches.join("mac.json")).expect("read"))
                 .expect("json");
         assert_eq!(saved["sessions"]["s1"]["cwd"], Value::Null);
-        // A cache the loader would discard is removed, never left holding folders.
         std::fs::write(caches.join("windows.json"), b"not json").expect("cache");
         assert_eq!(clear_remote_cwds(root), Ok((0, 1)));
         assert!(!caches.join("windows.json").exists());

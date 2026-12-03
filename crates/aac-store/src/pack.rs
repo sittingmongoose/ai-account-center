@@ -1,13 +1,9 @@
-//! Packed day values (docs/store.md 3.1): one redb value per series and UTC day holds that day's
-//! closed reading spans, or its hourly rollups. Every field round-trips bit for bit.
-
 use crate::engine::DAY_MS;
 use crate::error::Result;
 use crate::fail;
 use crate::usage::{Rollup, Row, Vals};
 
 const VERSION: u8 = 1;
-/// Whole and hundredth numbers below this are stored as integers.
 const SMALL_LIMIT: i64 = 1 << 40;
 
 pub fn put_varint(out: &mut Vec<u8>, mut v: u64) {
@@ -30,7 +26,6 @@ pub fn put_svarint(out: &mut Vec<u8>, v: i64) {
     put_varint(out, zigzag(v));
 }
 
-/// A strict reader: running off the end is corruption, never a short answer.
 pub struct Cursor<'a> {
     bytes: &'a [u8],
     at: usize,
@@ -95,7 +90,6 @@ const F_RAW: u64 = 1;
 const F_COMPLEMENT: u64 = 2;
 const F_FIRST_NUMBER: u64 = 3;
 
-/// An optional f64: absent, raw, `100 - used`, or a whole or hundredth number in one varint.
 fn put_float(out: &mut Vec<u8>, value: Option<f64>, complement_of: Option<f64>) {
     let Some(v) = value else {
         put_varint(out, F_NONE);
@@ -138,7 +132,6 @@ fn read_float(c: &mut Cursor<'_>, complement_of: Option<f64>) -> Result<Option<f
     })
 }
 
-/// An optional time: a presence byte, then its distance from `base`.
 fn put_time(out: &mut Vec<u8>, value: Option<i64>, base: i64) {
     match value {
         None => out.push(0),
@@ -186,7 +179,6 @@ const C_EXPIRES: u64 = 1 << 7;
 const C_WINDOW_MINUTES: u64 = 1 << 8;
 const C_CACHED_AT: u64 = 1 << 9;
 
-/// Which fields differ from the span before.
 fn changes(prev: &Vals, v: &Vals) -> u64 {
     let mut c = 0;
     let mut on = |bit: u64, differs: bool| {
@@ -207,8 +199,6 @@ fn changes(prev: &Vals, v: &Vals) -> u64 {
     c
 }
 
-/// The closed reading spans of one series and day, oldest first. Each span stores its distance
-/// from the one before, its length, and only the fields that changed.
 pub fn encode_spans(day: u32, spans: &[(u64, Row)]) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(16 + spans.len() * 16);
     out.push(VERSION);
@@ -267,7 +257,6 @@ pub fn decode_spans(day: u32, bytes: &[u8]) -> Result<Vec<(u64, Row)>> {
         fail!("corrupt", "reading day version");
     }
     let count = c.varint()?;
-    // Every span takes at least three bytes, so a damaged count cannot reserve much.
     let mut spans = Vec::with_capacity((count as usize).min(bytes.len() / 3));
     let mut t = day as u64 * DAY_MS;
     let mut v = Vals::default();
@@ -326,7 +315,6 @@ pub fn decode_spans(day: u32, bytes: &[u8]) -> Result<Vec<(u64, Row)>> {
     Ok(spans)
 }
 
-/// How many spans a day value holds, without decoding them.
 pub fn span_count(bytes: &[u8]) -> Result<u64> {
     let mut c = Cursor::new(bytes);
     if c.u8()? != VERSION {
@@ -335,8 +323,6 @@ pub fn span_count(bytes: &[u8]) -> Result<u64> {
     c.varint()
 }
 
-/// One series' hourly rollups of a day: a 24-bit mask of the hours present, then their rollups.
-/// `hours` holds (hour of the day, rollup), in order.
 pub fn encode_hours(hours: &[(u8, Rollup)]) -> Vec<u8> {
     let mut mask = 0u32;
     for (hour, _) in hours {
@@ -371,7 +357,6 @@ pub fn decode_hours(bytes: &[u8]) -> Result<Vec<(u8, Rollup)>> {
     Ok(hours)
 }
 
-/// How many hours a rollup day value holds.
 pub fn hour_count(bytes: &[u8]) -> Result<u32> {
     let mut c = Cursor::new(bytes);
     if c.u8()? != VERSION {
@@ -381,7 +366,6 @@ pub fn hour_count(bytes: &[u8]) -> Result<u32> {
     Ok(u32::from_be_bytes([0, m[0], m[1], m[2]]).count_ones())
 }
 
-/// An f32 percentage: a whole number in one varint, or a marker and its four bytes.
 pub fn put_small_f32(out: &mut Vec<u8>, value: f64) {
     let v = value as f32;
     if (0.0..16_777_216.0).contains(&v) {
@@ -419,7 +403,6 @@ pub fn read_plain_float(c: &mut Cursor<'_>) -> Result<f64> {
 mod tests {
     use super::*;
 
-    /// A small deterministic generator; the crate takes no random-number dependency.
     struct Xorshift(u64);
 
     impl Xorshift {
@@ -480,7 +463,6 @@ mod tests {
         }
     }
 
-    /// `Row` equality that treats NaN bits as equal, as `Vals::same` does.
     fn bits(row: &Row) -> Vec<Option<u64>> {
         let v = &row.vals;
         [

@@ -128,11 +128,9 @@ impl Decimal {
         let cut = (unit - self.exp) as usize;
         let len = self.digits.len();
         if cut > len {
-            // The first digit below the unit is a zero: less than half.
             return (Vec::new(), Some(Ordering::Less));
         }
         let (kept, dropped) = self.digits.split_at(len - cut);
-        // `dropped` ends in a nonzero digit (no trailing zeros), so after a leading 5 any digit means more than half.
         let half = match dropped[0].cmp(&b'5') {
             Ordering::Equal if dropped.len() > 1 => Ordering::Greater,
             other => other,
@@ -212,7 +210,6 @@ pub fn shortest(x: f64) -> Decimal {
     };
     let (floor, half) = exact.split(unit);
     let Some(half) = half else {
-        // |x| itself has no digit below the unit.
         return Decimal::new(floor, unit);
     };
     let odd = floor.last().is_some_and(|d| (d - b'0') % 2 == 1);
@@ -228,7 +225,6 @@ pub fn shortest(x: f64) -> Decimal {
         },
         (true, false) => lo,
         (false, true) => hi,
-        // Unreachable: Rust's string lies at or beyond lo or hi, and every string between it and x reads back.
         (false, false) => rust,
     }
 }
@@ -244,7 +240,6 @@ pub fn exact_text(x: f64) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    // Exact binary ties and neighbours are written out in full on purpose.
     #![allow(clippy::excessive_precision)]
     use super::*;
 
@@ -257,7 +252,6 @@ mod tests {
         );
         assert_eq!(d.exp, -55);
         assert_eq!(d.lead(), -1);
-        // 2.675 is below the tie; 0.125 is one.
         let two = Decimal::exact(2.675).unwrap_or_else(Decimal::zero);
         assert_eq!(two.round_at(-2, Tie::Away).to_f64(), 2.67);
         let eighth = Decimal::exact(0.125).unwrap_or_else(Decimal::zero);

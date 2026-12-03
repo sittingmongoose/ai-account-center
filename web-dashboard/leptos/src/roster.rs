@@ -1,19 +1,6 @@
-//! Status concept C v2 (owner-approved, S1): pinned threads as a roster and a sheet.
-//!
-//! The roster lists every reporting pin under its state word; the sheet shows one thread with the same five facts in
-//! the same places (For you, Waiting on, Now, Next, Updated), the thread's own stages, the things to open with their
-//! versions, its tasks grouped by state, and its problem line. Wide, the sheet sits beside the roster; narrow, each
-//! pin is its own plate and the sheet rises from the bottom.
-//!
-//! Everything here is read from what the reports said (`reported`, validated by the server in report-v2.ts) and the
-//! composer's fields. A report written
-//! before these fields existed is drawn with the composer's fields alone.
-
 use crate::api::*;
 use serde::Deserialize;
 use serde_json::Value;
-
-// ---- What a report said (optional, additive) ----------------------------------------------------------------------
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -88,8 +75,6 @@ impl Deliverable {
     }
 }
 
-/// A blocker as a report gives it: thread@1 `blockedOn` (`kind`, `what`) or status@1 `blockers` (`waitingOn`,
-/// `text`), with v2's optional `short`, `since` and `until`.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Blocker {
@@ -137,9 +122,7 @@ pub struct Reported {
     pub deliverables: Vec<Deliverable>,
     pub readme_questions: bool,
     pub progress: Option<Progress>,
-    /// thread@1 `state`, when the server passes it on.
     pub state: Option<String>,
-    /// The matched report folder, when the server passes it on.
     pub writer: Option<String>,
     pub blockers: Vec<Blocker>,
     pub blocked_on: Option<Blocker>,
@@ -151,7 +134,6 @@ fn field<T: for<'de> Deserialize<'de>>(v: &Value, key: &str) -> Option<T> {
         .and_then(|x| serde_json::from_value(x.clone()).ok())
 }
 
-/// One list, read row by row: a row this page can't read is left out, never the whole list.
 fn rows<T: for<'de> Deserialize<'de>>(v: &Value, key: &str) -> Vec<T> {
     v.get(key)
         .and_then(Value::as_array)
@@ -188,8 +170,6 @@ pub fn reported(u: &PinnedUpdate) -> Reported {
     }
 }
 
-// ---- The state word -----------------------------------------------------------------------------------------------
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Word {
     WaitingOnYou,
@@ -221,7 +201,6 @@ impl Word {
             _ => None,
         }
     }
-    /// The roster group the word sits under.
     pub fn group(self) -> &'static str {
         match self {
             Word::WaitingOnYou => "Needs you",
@@ -235,8 +214,6 @@ impl Word {
     }
 }
 
-/// The open cards that belong to a thread: those its deliverables name, and, when the server says which report
-/// folder the pin is, every open card that folder asked.
 pub fn open_cards_for<'a>(r: &Reported, open: &'a [Card]) -> Vec<&'a Card> {
     open.iter()
         .filter(|c| {
@@ -258,7 +235,6 @@ pub fn state_word(u: &PinnedUpdate, r: &Reported, cards: usize) -> Word {
         Some("notReporting") => return Word::NotReporting,
         _ => {}
     }
-    // Older packaged views carry report state but have no composed presentation state.
     if cards > 0 {
         return Word::WaitingOnYou;
     }
@@ -272,9 +248,6 @@ pub fn state_word(u: &PinnedUpdate, r: &Reported, cards: usize) -> Word {
     }
 }
 
-// ---- Words ---------------------------------------------------------------------------------------------------------
-
-/// At most `max` characters, cut at a whole word with an ellipsis.
 pub fn cut(text: &str, max: usize) -> String {
     let text = text.trim();
     if text.chars().count() <= max {
@@ -288,7 +261,6 @@ pub fn cut(text: &str, max: usize) -> String {
     format!("{}…", head[..at].trim_end_matches([',', ';', ':', ' ']))
 }
 
-/// The first sentence of a text, cut at `max`.
 pub fn first_sentence(text: &str, max: usize) -> String {
     let t = text.trim();
     let end = t.find(". ").map(|i| i + 1).unwrap_or(t.len());
@@ -299,7 +271,6 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// "Reviews, round 2" and "3 of 6": the first stage that is not done, counted without skipped ones.
 pub fn stage_line(stages: &[Stage]) -> Option<(String, usize, usize)> {
     let shown: Vec<&Stage> = stages.iter().filter(|s| s.state != "skipped").collect();
     if shown.len() < 2 {
@@ -320,7 +291,6 @@ pub fn stage_line(stages: &[Stage]) -> Option<(String, usize, usize)> {
     Some((text, at + 1, shown.len()))
 }
 
-/// The tone a stage segment is drawn in: grey done, blue now, amber the owner's step that waits, empty to come.
 pub fn stage_tone(s: &Stage) -> &'static str {
     match (s.state.as_str(), s.by.as_deref()) {
         ("done", _) => "done",
@@ -366,10 +336,6 @@ pub fn kind_words(kind: &str) -> &'static str {
     }
 }
 
-// ---- Things to open ------------------------------------------------------------------------------------------------
-
-/// The share-relative path the read-only deliverable route serves, when `path` is under a recognised share root and
-/// in a folder the route allows. Paths with dot or empty segments are never sent (the route would refuse them).
 pub fn share_relative(path: &str, allow_media: bool) -> Option<String> {
     let p = path.replace('\\', "/");
     let rest = ["/mnt/Cursor/", "/Volumes/Cursor/", "//TRUENAS/Cursor/"]
@@ -398,7 +364,6 @@ pub fn route_href(relative: &str) -> String {
     format!("/api/status/deliverable?path={}", js_encode(relative))
 }
 
-/// encodeURIComponent, without needing a browser (native tests).
 fn js_encode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
@@ -421,7 +386,6 @@ fn js_encode(s: &str) -> String {
     out
 }
 
-/// How a deliverable opens: through the route, a link, or not here (Copy path).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Opener {
     Route(String),
@@ -443,7 +407,6 @@ pub fn opener(path: Option<&str>, url: Option<&str>) -> Opener {
     }
 }
 
-/// The order things to open are listed in: `main` first, then those for the owner, then the newest.
 pub fn ordered(list: &[Deliverable]) -> Vec<Deliverable> {
     let mut out = list.to_vec();
     out.sort_by(|a, b| {
@@ -457,7 +420,6 @@ pub fn ordered(list: &[Deliverable]) -> Vec<Deliverable> {
             .cmp(&key(b))
             .then_with(|| b.updated_at.cmp(&a.updated_at))
     });
-    // At most one is the main one: the first that says so.
     let mut seen = false;
     for d in &mut out {
         if d.main == Some(true) {
@@ -470,7 +432,6 @@ pub fn ordered(list: &[Deliverable]) -> Vec<Deliverable> {
     out
 }
 
-/// What this browser remembers opening: `(version, when in ms)` per thread and deliverable.
 pub type Opened = Vec<(String, f64)>;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -493,10 +454,6 @@ pub fn mark(version: &str, opened: &Opened) -> Mark {
     }
 }
 
-// ---- Tasks ---------------------------------------------------------------------------------------------------------
-
-/// The open-work groups in the order the sheet lists them (concept A, 2026-11-18): what is stuck first, then what
-/// moves, then what waits and what has not started.
 pub const GROUPS: [&str; 7] = [
     "Blocked",
     "Working",
@@ -514,11 +471,8 @@ pub struct TaskRow {
     pub note: Option<String>,
     pub time: Option<PinnedTime>,
     pub needs_you: Option<String>,
-    /// The raw state of an item whose state is not one of the nine.
     pub odd_state: Option<String>,
-    /// When a closed row finished (ISO), as the server passed it on.
     pub done_at: Option<String>,
-    /// What an open row waits on, by name (`row_wait`).
     pub wait: Option<String>,
 }
 
@@ -530,7 +484,6 @@ pub struct TaskGroup {
 }
 
 impl TaskGroup {
-    /// More than 6 rows fold, and a Done group of more than 3.
     pub fn folds(&self) -> bool {
         self.rows.len() > 6 || (self.label == "Done" && self.rows.len() > 3)
     }
@@ -551,7 +504,6 @@ fn canonical_state(state: &str) -> &str {
     }
 }
 
-/// "Title (state not recognised: shelved)", the composer's words for an unknown state, split back into title and state.
 pub fn split_odd(title: &str) -> (String, Option<String>) {
     if let Some(open) = title.rfind(" (state not recognised: ")
         && title.ends_with(')')
@@ -574,8 +526,6 @@ fn group_of(state: &str) -> &'static str {
     }
 }
 
-/// The board behind a pin, found among the task lists the view carries: the one stream whose items (dropped ones left
-/// out) are exactly the pin's left and done items, by id and title. Two streams that match, or none, give no board.
 pub fn board_for<'a>(u: &PinnedUpdate, projects: &'a [Project]) -> Option<&'a Stream> {
     let pin: Vec<(&str, String)> = u
         .left
@@ -612,9 +562,6 @@ fn task_note(item: &PinnedItem, closed: bool) -> Option<String> {
         .cloned()
 }
 
-/// The task groups, in the fixed order, without empty groups. With the board's item states each item goes to its
-/// state's group; without them only what the pin itself says is used: Left (blocked ones first) and Done, with an
-/// unknown state still in its own group.
 pub fn task_groups(u: &PinnedUpdate, board: Option<&Stream>) -> Vec<TaskGroup> {
     let mut groups: Vec<TaskGroup> = Vec::new();
     let mut push =
@@ -633,7 +580,6 @@ pub fn task_groups(u: &PinnedUpdate, board: Option<&Stream>) -> Vec<TaskGroup> {
             .chain(u.done.iter())
             .all(|i| i.state.is_some())
     {
-        // The server passed each item's own state: no board needed.
         for item in u.left.iter().chain(u.done.iter()) {
             let state = canonical_state(item.state.as_deref().unwrap_or_default());
             if state == "dropped" {
@@ -726,9 +672,6 @@ pub fn task_groups(u: &PinnedUpdate, board: Option<&Stream>) -> Vec<TaskGroup> {
     groups
 }
 
-// ---- Waits, ages and boards (2026-11-13) ----------------------------------------------------------------------------
-
-/// A wait in its report's own words: the short form when it gave one.
 pub fn wait_words(w: &PinnedWait) -> String {
     w.short
         .clone()
@@ -736,7 +679,6 @@ pub fn wait_words(w: &PinnedWait) -> String {
         .unwrap_or_else(|| w.text.clone())
 }
 
-/// A wait's head word for the Waiting-on list: who it waits on, with the board item when it is a task's.
 pub fn other_wait_head(w: &PinnedWait) -> String {
     let who = w.who.as_deref().unwrap_or_else(|| match w.on.as_str() {
         "unknown" => "Blocked",
@@ -749,7 +691,6 @@ pub fn other_wait_head(w: &PinnedWait) -> String {
     }
 }
 
-/// "just now", "4 min", "1 h 3 min", "2 d".
 pub fn short_age(seconds: i64) -> String {
     let s = seconds.max(0);
     if s < 45 {
@@ -768,7 +709,6 @@ pub fn short_age(seconds: i64) -> String {
     }
 }
 
-/// "4 min ago", or "just now".
 pub fn ago(seconds: i64) -> String {
     match short_age(seconds) {
         n if n == "just now" => n,
@@ -776,12 +716,8 @@ pub fn ago(seconds: i64) -> String {
     }
 }
 
-/// How much older the human update may be than the heartbeat before the page says both: two writes of one
-/// `agent-report update` land seconds apart.
 pub const TWO_AGES_AFTER_SECONDS: i64 = 600;
 
-/// The human update's age and the heartbeat's, when they differ enough to say both: a hook keeps rewriting
-/// thread.json (and its carried doing line) while the summary, done and left lists stay as old as status.json.
 pub fn two_ages(u: &PinnedUpdate) -> Option<(i64, i64)> {
     let human = u.status_updated.as_ref()?.age_seconds?;
     let beat = u.heartbeat.as_ref()?.age_seconds?;
@@ -789,8 +725,6 @@ pub fn two_ages(u: &PinnedUpdate) -> Option<(i64, i64)> {
     (said || human - beat > TWO_AGES_AFTER_SECONDS).then_some((human, beat))
 }
 
-/// A human update's age: hours up to two days ("35 h" says more than "1 d" about a summary that old), else as
-/// `short_age`.
 pub fn update_age(seconds: i64) -> String {
     if (3_600..172_800).contains(&seconds) {
         format!("{} h", seconds / 3_600)
@@ -799,7 +733,6 @@ pub fn update_age(seconds: i64) -> String {
     }
 }
 
-/// "35 h ago", or "just now".
 pub fn update_ago(seconds: i64) -> String {
     match update_age(seconds) {
         n if n == "just now" => n,
@@ -807,7 +740,6 @@ pub fn update_ago(seconds: i64) -> String {
     }
 }
 
-/// "updated 35 h ago · active 2 min ago": the human update first, so a fresh heartbeat never reads as fresh words.
 pub fn two_ages_words(human: i64, beat: i64) -> String {
     format!(
         "updated {} · active {}",
@@ -816,8 +748,6 @@ pub fn two_ages_words(human: i64, beat: i64) -> String {
     )
 }
 
-/// The roster row's age: the human update's when a heartbeat is newer (so the row never reads fresher than its
-/// words), else the newest report's. The flag says the words are older than six hours behind a live heartbeat.
 pub fn roster_age(u: &PinnedUpdate) -> Option<(String, bool)> {
     match two_ages(u) {
         Some((human, _)) => Some((update_age(human), human > 6 * 3_600)),
@@ -829,27 +759,16 @@ pub fn roster_age(u: &PinnedUpdate) -> Option<(String, bool)> {
     }
 }
 
-/// "active 24 min", "active 45 h", "active just now": how long ago the thread last reported anything, the heartbeat
-/// included. In the words' own units (`update_age`), so "46 h" never sits over "active 1 d" or "1 h" over
-/// "active 1 h 4 min" and reads as the older of the two.
 pub fn active_words(seconds: i64) -> String {
     format!("active {}", update_age(seconds))
 }
 
-/// The roster row's activity age, shown under the words' age when a heartbeat is newer than the words. Before wave 8
-/// the corner gave the newest report's age ("24 min"), so a working thread read as alive; wave 8 put the summary's
-/// age there ("2 h") and dropped that. Both show now, each named, so neither stands for the other (2026-11-13
-/// regression).
 pub fn roster_active(u: &PinnedUpdate) -> Option<String> {
-    // Only when it reads differently: "46 h" over "active 46 h" would add a line and say nothing.
     two_ages(u)
         .filter(|(human, beat)| update_age(*human) != update_age(*beat))
         .map(|(_, beat)| active_words(beat))
 }
 
-/// A loop's lines, short (roster) and full (sheet). On another writer's board the short line names the board as
-/// shared and still carries the task and its rounds: the board's owner and stream are in the full line, and a 72-
-/// character cut of "On the shared P board kept by vm.x, ..." used to stop before the task (2026-11-13 regression).
 pub fn loop_lines(u: &PinnedUpdate) -> Option<(String, String)> {
     if u.looping.answer != "yes" {
         return None;
@@ -879,7 +798,6 @@ pub fn loop_lines(u: &PinnedUpdate) -> Option<(String, String)> {
     Some((cut(&short, 72), full))
 }
 
-/// The quiet sheet's last words: the summary when there is one, else the last doing line with its age.
 pub fn quiet_last(u: &PinnedUpdate, elapsed: i64) -> Option<String> {
     if let Some(s) = u.summary.as_ref().filter(|s| !s.trim().is_empty()) {
         return Some(format!("The last one said: {}", s.trim()));
@@ -896,7 +814,6 @@ pub fn quiet_last(u: &PinnedUpdate, elapsed: i64) -> Option<String> {
     })
 }
 
-/// "Shared Projects board, kept by vm.projects-lead": said where a pin's tasks and loop are another writer's.
 pub fn shared_board_words(u: &PinnedUpdate) -> Option<String> {
     let b = u.board.as_ref().filter(|b| b.shared)?;
     let stream = b
@@ -907,14 +824,10 @@ pub fn shared_board_words(u: &PinnedUpdate) -> Option<String> {
     Some(format!("Shared {stream} board, kept by {}", b.writer))
 }
 
-/// "1 thing to open", "4 things to open".
 pub fn things(n: usize) -> String {
     plural(n, "thing to open", "things to open")
 }
 
-// ---- Concept A with Coming up (SR2 = C, 2026-11-18): counts by state, a row's wait, finished today, Coming up ------
-
-/// The roster strip's key and words for an open-work group: one segment and one count per state.
 pub fn group_key(label: &str) -> Option<(&'static str, &'static str)> {
     Some(match label {
         "Blocked" => ("blocked", "blocked"),
@@ -928,7 +841,6 @@ pub fn group_key(label: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
-/// A thread's open rows counted by state, in the sheet's group order: `(key, count, words)`. Done rows are not open.
 pub fn work_counts(groups: &[TaskGroup]) -> Vec<(&'static str, usize, &'static str)> {
     groups
         .iter()
@@ -937,7 +849,6 @@ pub fn work_counts(groups: &[TaskGroup]) -> Vec<(&'static str, usize, &'static s
         .collect()
 }
 
-/// "5 working · 2 waiting · 1 not started".
 pub fn counts_words(counts: &[(&'static str, usize, &'static str)]) -> String {
     counts
         .iter()
@@ -946,7 +857,6 @@ pub fn counts_words(counts: &[(&'static str, usize, &'static str)]) -> String {
         .join(" · ")
 }
 
-/// What one open row waits on, from the waits the server matched to that task: "Event Authority: its harness steps".
 pub fn row_wait(u: &PinnedUpdate, id: &str) -> Option<String> {
     let w = u.waits.iter().find(|w| w.task.as_deref() == Some(id))?;
     let words = wait_words(w);
@@ -966,12 +876,10 @@ pub fn row_wait(u: &PinnedUpdate, id: &str) -> Option<String> {
     .filter(|text| !text.trim().is_empty())
 }
 
-/// The calendar day in EST (UTC-05:00, as every pinned time on this page), counted from 1970-01-01.
 pub fn est_day(ms: f64) -> i64 {
     ((ms - 18_000_000.0) / 86_400_000.0).floor() as i64
 }
 
-/// "7 PM", "9:30 AM": the EST clock of an instant, in the server's own way of writing a time.
 pub fn est_hm(ms: f64) -> String {
     let minutes = ((ms - 18_000_000.0) / 60_000.0).floor() as i64;
     let of_day = minutes.rem_euclid(1_440);
@@ -985,7 +893,6 @@ pub fn est_hm(ms: f64) -> String {
     }
 }
 
-/// Days since 1970-01-01 of a civil date (Howard Hinnant's algorithm).
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
@@ -1008,7 +915,6 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
     (yoe + era * 400 + i64::from(m <= 2), m, d)
 }
 
-/// A "2026-11-19" day, as the day number `est_day` counts.
 pub fn day_number(day: &str) -> Option<i64> {
     let mut parts = day.trim().splitn(3, '-');
     let y = parts.next()?.parse().ok()?;
@@ -1017,7 +923,6 @@ pub fn day_number(day: &str) -> Option<i64> {
     ((1..=12).contains(&m) && (1..=31).contains(&d)).then(|| days_from_civil(y, m, d))
 }
 
-/// "Today", "Tomorrow", else "Thu Nov 19".
 pub fn day_label(day: i64, today: i64) -> String {
     match day - today {
         0 => "Today".into(),
@@ -1037,8 +942,6 @@ pub fn day_label(day: i64, today: i64) -> String {
     }
 }
 
-/// The closed rows that finished today (EST), newest first, and the rest in their own order. A row without a finish
-/// time is never called today's.
 pub fn finished_today(
     rows: &[TaskRow],
     now_ms: f64,
@@ -1057,8 +960,6 @@ pub fn finished_today(
     (todays.into_iter().map(|(_, row)| row).collect(), earlier)
 }
 
-/// One thread's next step, as Coming up reads it: the server's time words and, when the report gave one, the instant
-/// (`nextBy`) and the calendar day (`nextByDay`, or `legacy_day` for a report written before that field).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NextStep {
     pub id: String,
@@ -1066,7 +967,6 @@ pub struct NextStep {
     pub next: Option<String>,
     pub time: Option<PinnedTime>,
     pub at_ms: Option<f64>,
-    /// Set when the report names a day with no time ("by Thu"): then `at_ms` is only the day's last moment.
     pub day: Option<i64>,
 }
 
@@ -1075,10 +975,8 @@ pub struct ComingItem {
     pub id: String,
     pub title: String,
     pub next: String,
-    /// The server's words for the time ("7 PM", "Thu 9:30 AM", "by Thu"); for a late step without its "late, was due".
     pub when: String,
     pub late: bool,
-    /// The server's whole words, said on hover ("late, was due 3:57 AM").
     pub words: String,
 }
 
@@ -1091,21 +989,15 @@ pub struct ComingDay {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Coming {
     pub days: Vec<ComingDay>,
-    /// Threads that report but give no time for a next step (none said, `after:` or `unknown:`).
     pub untimed: usize,
 }
 
-/// The day an older report meant by an end-of-day instant: agent-report 1.9 wrote "by Thu" as 23:59:59 New York, which
-/// is 22:59:59 EST in summer, before `nextByDay` existed. The server reads it the same way (pinned.rs `next_due_day`).
 pub fn legacy_day(at_ms: f64) -> Option<i64> {
     let ms = at_ms as i64;
     let hour = (ms - 18_000_000).div_euclid(3_600_000).rem_euclid(24);
     (ms.rem_euclid(3_600_000) == 3_599_000 && matches!(hour, 22 | 23)).then(|| est_day(at_ms))
 }
 
-/// Coming up: every thread's next step that has a time, grouped by day, late ones first under today, then the steps
-/// with a time of day in time order, then the steps that name only a day, at the day's end. Each says the server's
-/// own words for its time; nothing is invented: a step without an instant or a day is counted, never placed.
 pub fn coming_up(steps: &[NextStep], now_ms: f64) -> Coming {
     let today = est_day(now_ms);
     let mut placed: Vec<(i64, u8, f64, ComingItem)> = Vec::new();
@@ -1171,7 +1063,6 @@ pub fn coming_up(steps: &[NextStep], now_ms: f64) -> Coming {
     }
 }
 
-/// "1 thread gives no time", "3 threads give no time".
 pub fn untimed_words(n: usize) -> String {
     if n == 1 {
         "1 thread gives no time".into()
@@ -1341,7 +1232,6 @@ mod tests {
             vec![("Left", 1), ("State not recognised", 1), ("Done", 1)]
         );
         assert_eq!(plain[1].rows[0].odd_state.as_deref(), Some("shelved"));
-        // with the board's states each item goes to its own group
         let stream = Stream {
             items: vec![
                 Item {
@@ -1380,10 +1270,8 @@ mod tests {
         let grouped = task_groups(&u, board);
         assert_eq!(
             grouped.iter().map(|g| g.label).collect::<Vec<_>>(),
-            // "shelved" is not a known state or alias, so it keeps its own group.
             vec!["Working", "State not recognised", "Done"]
         );
-        // two boards that both match say nothing about states
         let twice = vec![projects[0].clone(), projects[0].clone()];
         assert!(board_for(&u, &twice).is_none());
     }
@@ -1412,7 +1300,6 @@ mod tests {
             vec!["Working", "In review", "Not started", "Done"]
         );
         assert!(groups[2].rows.iter().all(|row| row.odd_state.is_none()));
-        // the writer the server matched finds that thread's open cards
         let r = Reported {
             writer: Some("vm.a".into()),
             ..Default::default()
@@ -1479,10 +1366,6 @@ mod tests {
         assert_eq!(o.iter().filter(|d| d.main == Some(true)).count(), 1);
     }
 
-    // ---- 2026-11-13: waits beside an owner wait, two ages, the quiet doing line, shared boards ----
-
-    /// The settings-managers shape, as the composer now sends it: one owner wait (from the thread and its status,
-    /// already once), a second owner wait on a task, and waits on a machine, a review and an agent.
     fn mixed_waits() -> PinnedUpdate {
         serde_json::from_value(json!({
             "id": "t1", "title": "Settings managers", "machine": "vm", "reportState": "fresh",
@@ -1508,7 +1391,6 @@ mod tests {
     #[test]
     fn waits_on_others_show_beside_an_owner_wait() {
         let u = mixed_waits();
-        // the unreadable row is left out, the rest kept
         assert_eq!(u.waits.len(), 6);
         let others: Vec<(String, String)> = u
             .waits
@@ -1555,16 +1437,13 @@ mod tests {
             two_ages_words(35 * 3600, 30),
             "updated 35 h ago · active just now"
         );
-        // Both in hours under two days, so an old heartbeat never reads as "1 d" beside "36 h".
         assert_eq!(
             two_ages_words(36 * 3600, 35 * 3600),
             "updated 36 h ago · active 35 h ago"
         );
-        // one update writes both files: no second age
         let mut same = u.clone();
         same.heartbeat.as_mut().unwrap().age_seconds = Some(126_000 - 30);
         assert_eq!(two_ages(&same), None);
-        // The roster corner says the summary's age, not the heartbeat's, and the Now line says it the same way.
         assert_eq!(roster_age(&u), Some(("35 h".to_string(), true)));
         assert_eq!(format!("as of {}", update_ago(126_000)), "as of 35 h ago");
         assert_eq!(update_age(3 * 86_400), "3 d");
@@ -1613,9 +1492,6 @@ mod tests {
         assert_eq!(shared_board_words(&u), None);
     }
 
-    // ---- 2026-11-13 regression: what wave 8 stopped showing on the owner's real pins ----
-
-    /// pm7-build's real shape: the hook rewrote thread.json 20 min ago, the status (and its words) is 2 h old.
     #[test]
     fn the_roster_corner_keeps_the_active_age_beside_an_older_summary() {
         let u: PinnedUpdate = serde_json::from_value(json!({
@@ -1625,28 +1501,23 @@ mod tests {
             "heartbeat": { "text": "Active 20 min ago", "at": "2026-11-13T13:32:25Z", "ageSeconds": 1200 }
         }))
         .unwrap();
-        // The words' age stays (a summary never reads as current), and the activity the old corner gave is back.
         assert_eq!(roster_age(&u), Some(("2 h".to_string(), false)));
         assert_eq!(roster_active(&u).as_deref(), Some("active 20 min"));
         assert_eq!(active_words(30), "active just now");
-        // The same units as the words' age: never "46 h" over "active 1 d", or "1 h" over "active 1 h 4 min".
         assert_eq!(active_words(45 * 3600 + 120), "active 45 h");
         assert_eq!(active_words(3840), "active 1 h");
         assert_eq!(update_age(83 * 60), "1 h");
-        // Both ages in the same hour (onboarding's real 45.8 h and 45.1 h): no second line that repeats the first.
         let mut close = u.clone();
         close.status_updated.as_mut().unwrap().age_seconds = Some(165_000);
         close.heartbeat.as_mut().unwrap().age_seconds = Some(162_400);
         assert_eq!(roster_age(&close), Some(("45 h".to_string(), true)));
         assert_eq!(roster_active(&close), None);
-        // One update writes both files: one age, as before wave 8, and no second line.
         let mut same = u.clone();
         same.status_updated.as_mut().unwrap().age_seconds = Some(1260);
         assert_eq!(roster_active(&same), None);
         assert_eq!(roster_age(&same), Some(("20 min".to_string(), false)));
     }
 
-    /// claude-split-v3's real shape: a worker on claude-projects-refresh's shared P board, task P-BATCH2 four rounds.
     #[test]
     fn a_shared_board_loop_keeps_its_task_and_rounds_in_the_roster_line() {
         let mut u: PinnedUpdate = serde_json::from_value(json!({
@@ -1666,7 +1537,6 @@ mod tests {
             full,
             "Looping: On the shared P board kept by vm.claude-projects-refresh, P-BATCH2 has gone back for fixes 4 times without a passing review."
         );
-        // The thread's own board: the line is cut from the composer's words, as before.
         u.board.as_mut().unwrap().shared = false;
         u.looping.text =
             "Yes. P-BATCH2 has gone back for fixes 4 times without a passing review.".into();
@@ -1674,15 +1544,12 @@ mod tests {
             loop_lines(&u).unwrap().0,
             "Looping: P-BATCH2 has gone back for fixes 4 times without a passing…"
         );
-        // An older server sends no task: the full words, cut.
         u.board.as_mut().unwrap().shared = true;
         u.looping.task = None;
         assert!(loop_lines(&u).unwrap().0.starts_with("Looping: P-BATCH2"));
         u.looping.answer = "no".into();
         assert_eq!(loop_lines(&u), None);
     }
-
-    // ---- Concept A with Coming up (SR2 = C) ----
 
     fn row(id: &str, done_at: Option<&str>) -> TaskRow {
         TaskRow {
@@ -1752,13 +1619,11 @@ mod tests {
             row_wait(&u, "LAND").as_deref(),
             Some("Blocked; the report does not say on what.")
         );
-        // a thread-level wait belongs to no row
         assert_eq!(row_wait(&u, "OTHER"), None);
     }
 
     #[test]
     fn times_and_days_read_in_est() {
-        // 2026-11-18 19:00 EST is 2026-11-19 00:00 UTC.
         let seven_pm = 1_795_046_400_000.0;
         assert_eq!(est_hm(seven_pm), "7 PM");
         assert_eq!(
@@ -1777,7 +1642,7 @@ mod tests {
 
     #[test]
     fn only_rows_finished_today_are_todays_newest_first() {
-        let now = 1_795_046_400_000.0; // 7 PM EST Wed Nov 18
+        let now = 1_795_046_400_000.0;
         let parse = |iso: &str| match iso {
             "noon" => Some(now - 7.0 * 3_600_000.0),
             "ten" => Some(now - 9.0 * 3_600_000.0),
@@ -1803,7 +1668,7 @@ mod tests {
 
     #[test]
     fn coming_up_orders_next_steps_by_time_and_counts_the_untimed() {
-        let now = 1_795_046_400_000.0 - 5.0 * 3_600_000.0; // 2 PM EST Wed Nov 18
+        let now = 1_795_046_400_000.0 - 5.0 * 3_600_000.0;
         let hour = 3_600_000.0;
         let step = |id: &str, at: Option<f64>, day: Option<i64>, text: &str, late: bool| NextStep {
             id: id.into(),
@@ -1871,9 +1736,6 @@ mod tests {
         assert_eq!(coming_up(&[], now), Coming::default());
     }
 
-    /// A day-only next step as agent-report 1.9 writes it, the field set of a real writer's status.json (values made
-    /// up): `--by Thu` gives `nextBy` = 23:59:59 New York that day AND `nextByDay` = the date, and the server words it
-    /// "by Thu". Coming up must say the server's words, never the end-of-day clock time.
     #[test]
     fn a_day_only_next_step_says_its_day_never_an_end_of_day_clock() {
         let report: Value = json!({
@@ -1883,7 +1745,6 @@ mod tests {
             "next": "Settings managers land on main", "nextBy": "2026-11-27T04:59:59Z", "nextByDay": "2026-11-26",
             "blockers": [], "looping": null
         });
-        // 2026-11-24 9 AM EST, a Tuesday; the step is due by Thu Nov 26.
         let now = 1_795_046_400_000.0 + 5.0 * 86_400_000.0 + 14.0 * 3_600_000.0;
         let next_by = 1_795_046_400_000.0 + 8.0 * 86_400_000.0 + 4.0 * 3_600_000.0 + 3_599_000.0;
         assert_eq!(report["nextBy"], "2026-11-27T04:59:59Z");
@@ -1899,7 +1760,6 @@ mod tests {
             at_ms: at,
             day,
         };
-        // A precise time on the same day: timed items come before day-only ones.
         let thu_ten = next_by - 14.0 * 3_600_000.0 + 1_000.0;
         let c = coming_up(
             &[
@@ -1918,8 +1778,6 @@ mod tests {
         assert_eq!(items, [("thu-ten", "Thu 10 AM"), ("by-thu", "by Thu")]);
     }
 
-    /// A report from before `nextByDay`: the end-of-day instant alone still reads as that day (23:59:59 EST, or
-    /// 22:59:59 EST for a summer New York day), and any other instant stays a time of day.
     #[test]
     fn an_older_end_of_day_instant_reads_as_its_day() {
         let thu_end = 1_795_046_400_000.0 + 8.0 * 86_400_000.0 + 4.0 * 3_600_000.0 + 3_599_000.0;

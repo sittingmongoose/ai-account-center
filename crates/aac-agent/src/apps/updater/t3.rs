@@ -12,7 +12,6 @@ mod rpc;
 #[cfg(test)]
 mod tests;
 
-// Frozen cross-lane exports consumed by W4 (`antigravity.rs`) and W6 (`runner.rs`/`update.rs`).
 pub(super) use rpc::{ISSUER_FLAG, Session, discover, session_signals, wait_ready};
 
 use super::{
@@ -132,7 +131,6 @@ impl From<UpdateFailure> for Fault {
 
 impl From<std::io::Error> for Fault {
     fn from(_: std::io::Error) -> Self {
-        // Error text may name private paths: like Python, nothing of it is kept.
         Self::generic()
     }
 }
@@ -180,7 +178,6 @@ fn is_cross_device(error: &std::io::Error) -> bool {
     }
     #[cfg(windows)]
     {
-        // ERROR_NOT_SAME_DEVICE
         error.raw_os_error() == Some(17)
     }
     #[cfg(not(any(unix, windows)))]
@@ -195,7 +192,6 @@ fn pid_alive(pid: u32) -> Option<bool> {
     #[cfg(unix)]
     {
         let pid = i32::try_from(pid).ok()?;
-        // SAFETY: signal 0 only probes process existence; no signal is delivered.
         if unsafe { libc::kill(pid, 0) } == 0 {
             return Some(true);
         }
@@ -216,11 +212,6 @@ fn pid_alive(pid: u32) -> Option<bool> {
 fn pid_exists(pid: u32) -> bool {
     pid_alive(pid).unwrap_or(false)
 }
-
-// ---------------------------------------------------------------------------
-// Detection (Python `detect_t3`, `runtime_install`, `windows_bundle_version`,
-// `mac_bundle_version`).
-// ---------------------------------------------------------------------------
 
 /// Python `runtime_install`: the standalone runtime binary an update would act on.
 fn runtime_install(home: &Path) -> Option<PathBuf> {
@@ -521,10 +512,6 @@ async fn detect_t3(cx: &Context) -> Option<Installed> {
     Some(install)
 }
 
-// ---------------------------------------------------------------------------
-// Release lookup and verified package download.
-// ---------------------------------------------------------------------------
-
 /// Python `latest_release`: the newest full nightly of the first release page that has one.
 async fn latest_release(cx: &Context) -> Result<String, UpdateFailure> {
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -635,10 +622,6 @@ async fn verified_download(
     cx.phase("updating");
     Ok(package)
 }
-
-// ---------------------------------------------------------------------------
-// Runtime update and Mac/Windows desktop swaps.
-// ---------------------------------------------------------------------------
 
 /// Python `update_runtime`: install beside the running version without `--yes` so the
 /// server hosting these agents is never restarted synchronously.
@@ -986,7 +969,6 @@ where
     let rollback: Result<(), Fault> = async {
         if moved {
             close_desktops(cx, install, &processes::main_contexts(cx, install).await?).await?;
-            // Ignore errors if `adjacent -> install.path` failed before creating `install.path`.
             remove_tree(&install.path).await;
             std::fs::rename(backup, &install.path)?;
         }
@@ -1096,10 +1078,6 @@ async fn windows_rollback(
     let _ = processes::restart_desktops(cx, install, contexts).await;
     Err(fault)
 }
-
-// ---------------------------------------------------------------------------
-// One T3 row (Python `update_t3`) and `AppUpdater` implementation.
-// ---------------------------------------------------------------------------
 
 /// The lane's updater. W1's registry names it `t3::T3`.
 pub(super) static T3: T3Updater = T3Updater;
@@ -1230,7 +1208,6 @@ where
         return Err(UpdateFailure::new("version_unknown").into());
     };
     let (runtime, runtime_version) = if !desktop {
-        // Standalone runtime install: `install.path` and `install.version` already carry it.
         (Some(install.path.clone()), Some(before.clone()))
     } else if install.platform == Platform::Mac {
         let rt = runtime_install(&cx.host.home);
@@ -1400,8 +1377,6 @@ async fn update_running_desktop(
 
 async fn schedule_restart(cx: &Context, version: &str) -> Result<Value, Fault> {
     common::write_private_json(&cx.state.join(PENDING_MARKER), &json!({"version": version}))?;
-    // The agent's coordinator names its job in the run's shared state; the env var is
-    // the Python worker's spelling of the same thing.
     let agent_job = cx
         .shared
         .agent_job
@@ -1576,10 +1551,6 @@ fn marker_version(marker: &Path) -> Option<String> {
     version_of(value.get("version")?).map(str::to_owned)
 }
 
-// ---------------------------------------------------------------------------
-// Running runtime inspection & pruning (Python `running_runtime_version`, `prune_runtimes`).
-// ---------------------------------------------------------------------------
-
 fn runtime_under(path: &Path, versions: &Path) -> Option<String> {
     let parts: Vec<_> = path.strip_prefix(versions).ok()?.components().collect();
     (parts.len() > 1).then(|| parts[0].as_os_str().to_string_lossy().into_owned())
@@ -1751,10 +1722,6 @@ fn prune_runtimes(home: &Path, proc: &Path) -> Vec<String> {
     }
     deleted
 }
-
-// ---------------------------------------------------------------------------
-// Detached T3 restart worker (Python `deferred_restart`, `app_update_t3.main`).
-// ---------------------------------------------------------------------------
 
 fn job_finished(root: &Path, dashboard: bool) -> bool {
     let raw = match std::fs::read(root.join("dashboard-job.json")) {

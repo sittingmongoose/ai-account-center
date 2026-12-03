@@ -18,46 +18,25 @@ const FAST_FILE_BUDGET_MS: f64 = 1500.0;
 const WINDOWS_COMMAND_LINE_CAP: usize = 7500;
 const NODE_CLEANUP_TEST: &str = "tests/unit/shared/test-environment-cleanup.test.ts";
 
-// Add a `.ts` test to `slowTests` when ANY of these apply:
-//   1. It spawns a child process (CLI, bun test, node, gh, etc.).
-//   2. It binds a port, starts a server, or talks to localhost.
-//   3. It reads a real file from `dist/` or the repo root at runtime.
-//   4. It waits on a timer > 500ms or a filesystem watcher.
-//   5. A single run consistently takes > 1500ms on reference hardware.
-// Tests that literally reference `dist/` in source are auto-forced slow by
-// `reads_built_dist`. This list is the manual catch-all for `.ts` tests that
-// meet the criteria above without the literal `dist/` string.
 const SLOW_TESTS: &[&str] = &[
+    "tests/integration/web-server/m0-spec.test.ts",
     "tests/unit/docker/dockerfile-lifecycle-scripts.test.ts",
     "tests/unit/docker/docker-hygiene.test.ts",
-    // Reads package.json at the repo root.
     "tests/unit/foundation/npm-rust-files.test.ts",
     "tests/unit/scripts/pre-commit.test.ts",
-    // Spawns a node copy of tests/spec/inventory.mjs outside a checkout.
     "tests/unit/spec/inventory-needs-git.test.ts",
-    // Spawns a bun child to prove the fixture home reaches it.
     "tests/unit/spec/m6-rust-fixture-home.test.ts",
-    // Starts the device fixture proxy and a stub dashboard on loopback (TOOL-ISSUES row 38).
     "tests/unit/web-dashboard/device-fixture-proxy.test.ts",
     "tests/unit/web-server/spec-run-captured.test.ts",
-    // Starts the native store server on loopback and reads the built store module (criteria 2-3):
-    // in the mixed fast bucket it measured 1516ms against the 1500ms budget at release 59's gate.
     "tests/unit/web-server/status/status-store-off.test.ts",
-    // Starts the native history store listener on loopback (criterion 2): in the mixed fast
-    // bucket it measured 1505ms against the 1500ms budget at release 60's assembly checks.
     "tests/unit/store/store-native-routes.test.ts",
 ];
 
-// CommonJS-heavy JS suites stay slow by default because many of them mutate
-// module cache or process state. Opt them into `test:fast` only after they are
-// proven stable in the mixed fast bucket.
 const FAST_JS_TESTS: &[&str] = &[];
 
-// Suites with sticky global mocks or strict wall-clock fixtures run alone; none remain today.
 const ISOLATED_TESTS: &[&str] = &[];
 
 fn is_test_file(name: &str) -> bool {
-    // JS: /(\.test\.(c|m)?[jt]s|\.spec\.(c|m)?[jt]s|-test\.(c|m)?[jt]s)$/
     for marker in [".test.", ".spec.", "-test."] {
         if let Some(ext) = name.rsplit(marker).next()
             && name.contains(marker)
@@ -122,8 +101,6 @@ fn uses_bun_test_runner(root: &Path, relative: &str) -> Result<bool> {
     if source.contains("bun:test") {
         return Ok(true);
     }
-    // JS: /(^|[^\w.])(?:describe|it)\s*\(/m
-    // The workspace regex has no unicode-perl, so classes are spelled out.
     let re = regex::Regex::new(r"(?m)(^|[^A-Za-z0-9_.])(describe|it)[ \t\r\n]*[(]")?;
     Ok(re.is_match(&source))
 }
@@ -171,11 +148,6 @@ fn to_bun_test_path(relative: &str) -> String {
     }
 }
 
-// On Windows `bun` is spawned through cmd.exe, which caps a command line at
-// 8191 characters; a large shared group overflows that cap and cmd refuses to
-// run any of it (tool-issue 56). Split the test paths into chunks whose quoted
-// command line stays well under the cap. Other platforms never spawn through
-// a shell, so the group never splits there and keeps its single-run output.
 fn command_line_limit_chars() -> f64 {
     if cfg!(windows) {
         WINDOWS_COMMAND_LINE_CAP as f64
@@ -189,7 +161,6 @@ fn chunk_by_command_line_length(paths: &[String], max_chars: f64) -> Vec<Vec<Str
     let mut current: Vec<String> = Vec::new();
     let mut length = 0usize;
     for test_path in paths {
-        // './' prefix (to_bun_test_path), one separator space and two quotes.
         let cost = test_path.len() + 5;
         if !current.is_empty() && (length + cost) as f64 > max_chars {
             chunks.push(std::mem::take(&mut current));
@@ -207,9 +178,6 @@ fn chunk_by_command_line_length(paths: &[String], max_chars: f64) -> Vec<Vec<Str
 /// Bun argv for `selected` in bucket `name`.
 pub fn bun_args(name: &str, selected: &[String]) -> Vec<String> {
     let test_paths: Vec<String> = selected.iter().map(|p| to_bun_test_path(p)).collect();
-    // Slow bucket forces sequential execution because it spawns subprocesses,
-    // binds ports, and touches shared state - parallelism causes flakes.
-    // Fast bucket keeps bun's default parallelism for speed.
     if name == "slow" {
         let mut args = vec!["test".to_owned(), "--max-concurrency=1".to_owned()];
         args.extend(test_paths);
@@ -232,7 +200,6 @@ fn bun_runs(root: &Path, name: &str, selected: &[String]) -> Result<Vec<BunRun>>
     let mut shared = Vec::new();
     let mut isolated = Vec::new();
     for file in selected {
-        // JS: shouldRunIsolated = isolatedTests.has(file) || !usesBunTestRunner(file)
         if ISOLATED_TESTS.contains(&file.as_str()) || !uses_bun_test_runner(root, file)? {
             isolated.push(file.clone());
         } else {
@@ -240,8 +207,6 @@ fn bun_runs(root: &Path, name: &str, selected: &[String]) -> Result<Vec<BunRun>>
         }
     }
     let mut runs = Vec::new();
-    // Chunked labels (`shared 2/7`) only appear where a shell command-line cap forced a
-    // split; an unsplit group keeps the plain `shared` run and its exact previous output.
     let chunks = chunk_by_command_line_length(&shared, command_line_limit_chars());
     for (index, chunk) in chunks.iter().enumerate() {
         runs.push(BunRun {
@@ -307,16 +272,11 @@ fn should_verify_run_file_count(root: &Path, run: &BunRun) -> Result<bool> {
     Ok(true)
 }
 
-// dist/build-info.json is the last step of every build (deploy-lineage record-build, the
-// tail of build:server) and ships in the CI dist artifact, so its presence means dist/
-// is built. (dist/ccs.js was the pre-TS1 marker; the src-free build never produces it,
-// and checking for it made every CI test job rebuild - and fail on the absent wasm-pack.)
 fn needs_slow_bucket_build(dist_dir: &Path) -> bool {
     !dist_dir.join("build-info.json").exists()
 }
 
 fn bun_command() -> Command {
-    // Windows resolves the `bun.cmd` shim only through cmd.exe.
     #[cfg(windows)]
     {
         let mut cmd = Command::new("cmd");
@@ -351,7 +311,6 @@ fn ensure_build_for_slow_bucket(root: &Path) -> Result<i32> {
     Ok(status.code().unwrap_or(1))
 }
 
-// Bun prints each failed test twice (where it ran and in its closing recap); list it once.
 fn list_failed_tests(output: &str) -> Vec<String> {
     let mut seen = Vec::new();
     for line in strip_ansi(output).lines() {
@@ -362,8 +321,6 @@ fn list_failed_tests(output: &str) -> Vec<String> {
     seen
 }
 
-// Describe why a Bun run failed, in one line. A run that a signal stopped has
-// no exit code; say so instead of reporting a bare exit code 1.
 fn describe_run_failure(
     run: &BunRun,
     error: Option<&str>,
@@ -385,8 +342,6 @@ fn describe_run_failure(
 }
 
 fn fast_file_budget_failure(selected: &[String], junit: &str) -> Option<String> {
-    // Bun's outer testsuite records the time for the whole source file. Nested
-    // suites and test cases cover only part of that time.
     let suite_re = regex::Regex::new(r#"(?m)^ {2}<testsuite( [^>]+)>"#).ok()?;
     let file_re = regex::Regex::new(r#"(?:^|[ \t])file="([^"]+)""#).ok()?;
     let time_re =
@@ -458,8 +413,6 @@ fn run_bun_test(
     let mut command = bun_command();
     command.current_dir(root);
     if run.selected.iter().any(|file| file == NODE_CLEANUP_TEST) {
-        // A PATH shim can bootstrap Node each time it starts. Resolve the real
-        // executable before Bun times the cleanup suite's exit and signal tests.
         let node = Command::new("node")
             .args(["-p", "process.execPath"])
             .current_dir(root)
@@ -508,7 +461,6 @@ fn run_bun_test(
             let xml = fs::read_to_string(file).unwrap_or_default();
             timing_failure = fast_file_budget_failure(&run.selected, &xml);
         } else {
-            // A standalone validation file already has its own Bun process.
             let ms = started.elapsed().as_secs_f64() * 1000.0;
             if ms > FAST_FILE_BUDGET_MS {
                 timing_failure = Some(format!(
@@ -556,7 +508,6 @@ fn run_bun_test(
         let signal: Option<String> = None;
         let exit_code = out.status.code().unwrap_or(1);
         let message = describe_run_failure(run, None, signal.as_deref(), exit_code);
-        // fail() recomputes the code; keep signal exits at 1 like the JS runner.
         let code = fail(message, failures);
         return Ok(if out.status.code().is_some() { code } else { 1 });
     }
@@ -610,7 +561,6 @@ fn run_bucket(root: &Path, name: &str) -> Result<i32> {
             selected.len()
         );
     } else {
-        // Repeat every failure at the very end, so it is the last thing in a long CI log.
         let mut lines = vec![format!("[X] Bucket '{name}' failed:")];
         for failure in &failures {
             lines.push(format!("    {}", failure.summary));
@@ -709,7 +659,6 @@ mod tests {
         let found = discovered_tests(&root).expect("discover");
         assert!(found.contains(&"tests/unit/a.test.ts".to_owned()));
         assert!(found.contains(&"tests/integration/deep/c.test.ts".to_owned()));
-        // standalone.js is not a *.test.* file, so it is never discovered.
         assert!(!found.contains(&"tests/unit/standalone.js".to_owned()));
         assert!(found.iter().all(|f| f.starts_with("tests/")));
     }
@@ -862,8 +811,6 @@ mod tests {
 
     #[test]
     fn selection_never_names_a_missing_file() {
-        // On any tree (including one where a sibling change deleted a declared
-        // slow suite), every selected path must exist on disk.
         let root = crate::find_repo_root().expect("repo root");
         for bucket in ["fast", "slow"] {
             for rel in select_bucket(&root, bucket).expect("selection") {
@@ -873,7 +820,6 @@ mod tests {
                 );
             }
         }
-        // Manual entries that do exist stay slow if declared.
         let slow = slow_set(&root).expect("slow set");
         for rel in SLOW_TESTS.iter().chain(ISOLATED_TESTS) {
             if root.join(rel).is_file() {

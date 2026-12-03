@@ -1,12 +1,3 @@
-//! The usage record contract, `aac.usage-report.v1` (docs/store.md section 12): what a reader of one
-//! tool's logs on one computer hands the store. Shared by the store and the log readers, so the
-//! types are plain serde structs with camelCase names on the wire.
-//!
-//! A report is sent for every read, also a failed one: a failed read is a state and no cells, never
-//! zero rows. A cell is the absolute totals of one UTC hour for one session, route, model, effort and
-//! account, as the reader counts them now; the store replaces cells, it never adds a report to what
-//! it holds, so reading the same logs again never double counts.
-
 use crate::error::Result;
 use crate::fail;
 use serde::{Deserialize, Serialize};
@@ -24,13 +15,8 @@ pub const STATES: [&str; 10] = [
     "no_reader",
     "scan_failed",
 ];
-/// States a report may carry cells with.
 pub const STATES_WITH_CELLS: [&str; 2] = ["ok", "partial"];
-/// States a complete report may have.
 pub const STATES_COMPLETE: [&str; 2] = ["ok", "no_usage"];
-/// Where a root was found: a tool's default folder, an environment variable, the tool's own config,
-/// a T3 or CCS instance home, an extra root the user named, a folder found by its files' shape
-/// (`signature`), or an experiment folder (`experiment`, the background walk's PM-Experiments roots).
 pub const ORIGINS: [&str; 8] = [
     "default",
     "env",
@@ -41,13 +27,8 @@ pub const ORIGINS: [&str; 8] = [
     "signature",
     "experiment",
 ];
-/// A root's own state may also say that it is a link the reader could not follow: its target is
-/// there but cannot be read (`link_unreadable`), or is gone (`link_unreachable`). Root entries only;
-/// a report's state stays one of `STATES`.
 pub const ROOT_LINK_STATES: [&str; 2] = ["link_unreadable", "link_unreachable"];
-/// The longest working folder a session may name (home as `~`), as the scanner bounds it.
 pub const MAX_CWD_PATH: usize = 1024;
-/// 3000-01-01T00:00:00Z: a newest-file time past it is not a time.
 const MAX_MTIME_MS: u64 = 32_503_680_000_000;
 pub const KINDS: [&str; 3] = ["live", "backfill", "import"];
 pub const MAX_CELLS: usize = 200_000;
@@ -56,15 +37,9 @@ pub const MAX_SESSIONS: usize = 20_000;
 pub const MAX_ROOTS: usize = 64;
 pub const MAX_PARTS: usize = 32;
 pub const HOUR_MS: u64 = 3_600_000;
-/// 2000-01-01T00:00:00Z: nothing older is a usage log of these tools.
 pub const EARLIEST_MS: u64 = 946_684_800_000;
-/// A record dated more than this after the store's clock is not written: a clock running ahead or a
-/// bad log line would otherwise move the 72-hour settle line past now and freeze every live write.
 pub const FUTURE_SLACK_MS: u64 = 5 * 60_000;
-/// Cell quality flags (`quality` on the wire), kept with the cell for good.
 pub const QUALITY_FLAGS: [&str; 1] = ["outputIncludesReasoningTwice"];
-/// Bit of `QUALITY_FLAGS[0]`: the output count holds the reasoning tokens twice (the retired Codex
-/// cache, docs/store.md 12.8). An upper bound, never split; input and cached input are exact.
 pub const Q_OUTPUT_INCLUDES_REASONING_TWICE: u32 = 1;
 pub const MAX_FILE_COUNT: u64 = 100_000_000;
 pub const MAX_TOKENS: u64 = 1_000_000_000_000_000;
@@ -81,25 +56,16 @@ pub struct Counts {
     pub files_read: Option<u64>,
     #[serde(default)]
     pub files_failed: Option<u64>,
-    /// The newest log file's modification time: an ISO UTC time or epoch milliseconds.
     #[serde(default)]
     pub newest_mtime: Option<Mtime>,
-    /// Records the reader left out because they were dated more than `FUTURE_SLACK_MS` after the
-    /// time it read them. The store adds the cells it leaves out for the same reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub future_dated: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unmeasured_files: Option<u64>,
-    /// A usage-shaped record the reader could not decode: the measured numbers stand, coverage is
-    /// unverified (wave 82's `unreadUsage`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unread_usage: Option<bool>,
-    /// The numbers include a date the reader estimated from a file time, never a logged event
-    /// (wave 82's `estimatedClock`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimated_clock: Option<bool>,
-    /// Records the reader could not read in a scan that still returned readable usage: the
-    /// readable numbers stand, the source is partial, and the page names the count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unreadable_records: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -132,7 +98,6 @@ impl Freshness {
     }
 }
 
-/// A file time as readers send it: an ISO UTC string (`2026-11-13T14:00:00Z`) or epoch milliseconds.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(untagged)]
 pub enum Mtime {
@@ -141,7 +106,6 @@ pub enum Mtime {
 }
 
 impl Mtime {
-    /// Epoch milliseconds, or None for a string that is not an ISO UTC time or a time past 3000.
     pub fn ms(&self) -> Option<u64> {
         match self {
             Mtime::Ms(ms) => Some(*ms),
@@ -154,7 +118,6 @@ impl Mtime {
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Root {
-    /// First 16 hex of sha256("aac-root-v1:" + tool + ":" + origin + ":" + path with home as ~).
     pub root: String,
     pub origin: String,
     pub state: String,
@@ -167,59 +130,41 @@ pub struct Root {
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Cell {
-    /// UTC hour start, `2026-11-13T14:00:00Z`.
     pub hour: String,
-    /// `sha256("aac-session-v1:" + tool + ":" + raw session id)`, first 16 hex; null when the reader
-    /// cannot tie the row to a session.
     #[serde(default)]
     pub session_key: Option<String>,
-    /// The full 64-hex hash of the same string, when the reader still had the raw id.
     #[serde(default)]
     pub session_hash: Option<String>,
-    /// The logged route, lower case; empty when the log names none.
     #[serde(default)]
     pub route: String,
-    /// The model as logged. Canonical id, family and catalog hash are resolved at query time.
     pub model_raw: String,
-    /// Reserved: reasoning effort and how it is known (DATA-ARCHITECTURE identitySource words).
     #[serde(default)]
     pub effort: Option<String>,
     #[serde(default)]
     pub effort_source: Option<String>,
-    /// The dashboard account identity (`accountAnalyticsIdentity`); never guessed.
     #[serde(default)]
     pub account_key: Option<String>,
     #[serde(default)]
     pub account_source: Option<String>,
     pub input_tokens: u64,
-    /// Includes reasoning output.
     pub output_tokens: u64,
     pub cache_creation_tokens: u64,
     pub cache_read_tokens: u64,
-    /// Reserved: the reasoning part of `output_tokens` when the log reports it.
     #[serde(default)]
     pub reasoning_output_tokens: Option<u64>,
-    /// The cost the tool itself logged for these events (OMP `usage.cost.total`); null when the log
-    /// records none. Reported, never estimated.
     #[serde(default)]
     pub logged_cost_usd: Option<f64>,
-    /// Computed by the server, not the reader: the API-equivalent estimate (the logged cost where
-    /// there is one, the rest at list price) and its part priced at the unknown-model fallback
-    /// rate. Null when not computed; the store prices such cells when it answers.
     #[serde(default)]
     pub cost_usd: Option<f64>,
     #[serde(default)]
     pub fallback_cost_usd: Option<f64>,
-    /// Usage events in the cell; null when the reader cannot split its count.
     #[serde(default)]
     pub events: Option<u64>,
-    /// Known flaws of the counts, from `QUALITY_FLAGS`; kept with the cell for good.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub quality: Vec<String>,
 }
 
 impl Cell {
-    /// The cell's quality flags as bits; None when one is unknown.
     pub fn quality_bits(&self) -> Option<u32> {
         let mut bits = 0;
         for flag in &self.quality {
@@ -230,7 +175,6 @@ impl Cell {
     }
 }
 
-/// Quality bits back to their flag words.
 pub fn quality_words(bits: u32) -> Vec<String> {
     QUALITY_FLAGS
         .iter()
@@ -244,7 +188,6 @@ pub fn quality_words(bits: u32) -> Vec<String> {
 #[serde(rename_all = "camelCase")]
 pub struct Cwd {
     pub key: String,
-    /// Home written as `~` or `~/...`; a path in any other form is refused.
     pub path: String,
 }
 
@@ -274,16 +217,12 @@ pub struct Session {
     pub session_hash: Option<String>,
     pub first: String,
     pub last: String,
-    /// The session's totals per route and model (at most 32).
     #[serde(default)]
     pub parts: Vec<SessionPart>,
     #[serde(default)]
     pub target: Option<String>,
-    /// Reserved evidence: the working folder (an inferred join only). Threads, tasks, runs,
-    /// projects and streams arrive as `aac.session-binding.v1` records, never on a session row.
     #[serde(default)]
     pub cwd: Option<Cwd>,
-    /// Known flaws of the parts' counts, from `QUALITY_FLAGS`; kept with the session for good.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub quality: Vec<String>,
 }
@@ -298,20 +237,13 @@ impl Session {
     }
 }
 
-/// One usage event (section 1.4a of the design): the per-message record behind a cell. The
-/// report's computer and tool plus `key` are its identity: `key` is the first 16 hex of
-/// `sha256("aac-msg-v1:" + tool + ":" + message id)`, or of the source unit and byte offset
-/// when the log has no message id, so the same event re-read is the same record and never
-/// counts twice. A field the log does not carry is null, never invented.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
-    /// When the event happened, ISO UTC with milliseconds.
     pub at: String,
     pub key: String,
     #[serde(default)]
     pub session_key: Option<String>,
-    /// The T3 thread the event belongs to, when the reader knows it.
     #[serde(default)]
     pub thread: Option<String>,
     #[serde(default)]
@@ -331,10 +263,8 @@ pub struct Message {
     pub cache_read_tokens: u64,
     #[serde(default)]
     pub reasoning_output_tokens: Option<u64>,
-    /// The cost the tool itself logged for this event; null when the log records none.
     #[serde(default)]
     pub logged_cost_usd: Option<f64>,
-    /// The API-equivalent estimate, computed by the collector; null when not computed.
     #[serde(default)]
     pub cost_usd: Option<f64>,
     #[serde(default)]
@@ -365,17 +295,12 @@ pub struct Report {
     pub sessions: Vec<Session>,
     #[serde(default)]
     pub messages: Vec<Message>,
-    /// How the store treats it: `live` (default), `backfill` (a deep read: insert and raise only)
-    /// or `import` (an old cache file: insert and raise only).
     #[serde(default)]
     pub kind: Option<String>,
-    /// Sender's optimisation: UTC day numbers whose cells it left out because they did not change
-    /// since its last accepted report. The store leaves those days alone.
     #[serde(default)]
     pub same_days: Vec<u32>,
 }
 
-/// `YYYY-MM-DDTHH:MM:SS[.fff]Z` to epoch milliseconds; anything else is None.
 pub fn parse_iso(text: &str) -> Option<u64> {
     let b = text.as_bytes();
     if b.len() < 20 || *b.last()? != b'Z' {
@@ -428,7 +353,6 @@ fn days_in_month(y: u64, m: u64) -> u64 {
     }
 }
 
-/// Days since 1970-01-01 of a civil date (Howard Hinnant's algorithm).
 pub fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = if y >= 0 { y } else { y - 399 } / 400;
@@ -439,7 +363,6 @@ pub fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-/// Lower-case identifier: `[a-z0-9][a-z0-9_-]{0,31}`.
 pub fn ident_ok(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 32
@@ -447,7 +370,6 @@ pub fn ident_ok(s: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-' || c == b'_')
 }
 
-/// A fixed cause word: `[a-z0-9_:.-]{1,64}`.
 pub fn cause_ok(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
@@ -463,9 +385,7 @@ pub fn hex64_ok(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
-/// A persisted label: bounded, no control characters, nothing shaped like a credential.
 pub fn label_ok(s: &str, max: usize) -> bool {
-    // the shared AAC secret policy (docs/secret-policy.md): no credential and no email address
     !s.is_empty()
         && s.len() <= max
         && !s.chars().any(|c| c.is_control())
@@ -476,11 +396,6 @@ fn route_ok(s: &str) -> bool {
     s.is_empty() || (s.len() <= 64 && label_ok(s, 64) && s == s.to_lowercase())
 }
 
-/// A cwd path names the reader's home: `~`, `~/...` (POSIX) or `~\...` (the Windows reader's own
-/// tilde, as `discover::tilde` writes it). The contract carries no home pattern, so a bare
-/// absolute path cannot be attributed to the reader's home; it is refused, never rewritten into a
-/// different one. A `..` segment is refused for the same reason: a folder written under the home
-/// cannot climb back out of it.
 fn cwd_path_ok(s: &str) -> bool {
     (s == "~" || s.starts_with("~/") || s.starts_with("~\\")) && !s.split(['/', '\\']).any(|segment| segment == "..")
 }
@@ -493,7 +408,6 @@ fn opt_usd_ok(v: Option<f64>) -> bool {
     v.map(usd_ok).unwrap_or(true)
 }
 
-/// USD to whole nano-dollars (exact comparisons, no float noise in the store).
 pub fn nano(usd: f64) -> u64 {
     (usd * 1e9).round().max(0.0) as u64
 }
@@ -515,36 +429,23 @@ fn counts_ok(c: &Counts) -> bool {
         && c.freshness.as_ref().is_none_or(Freshness::valid_clocks)
 }
 
-/// A report checked whole, with its times as milliseconds.
 pub struct Checked<'a> {
     pub report: &'a Report,
-    /// The read time, never later than the store's clock.
     pub read_at_ms: u64,
     pub cover_from_ms: Option<u64>,
     pub kind: &'static str,
-    /// Each cell's hour start in ms, in the order of `report.cells`; None for a cell dated more
-    /// than `FUTURE_SLACK_MS` after the store's clock, which is not written.
     pub cell_hours: Vec<Option<u64>>,
-    /// Each cell's quality bits, in the same order.
     pub cell_quality: Vec<u32>,
-    /// Each session's first and last ms, the last no later than the clock plus the slack; None
-    /// for a session that starts after that.
     pub session_spans: Vec<Option<(u64, u64)>>,
-    /// Each message's time in ms, in the order of `report.messages`; None for a message dated
-    /// more than `FUTURE_SLACK_MS` after the store's clock, which is not written.
     pub message_ats: Vec<Option<u64>>,
-    /// The reader's future-dated count plus the records of the cells left out here.
     pub future_dated: u64,
 }
 
 impl Report {
-    /// Checks the whole report against the store's clock; any failure refuses all of it.
     pub fn check(&self) -> Result<Checked<'_>> {
         self.check_at(crate::engine::now_ms())
     }
 
-    /// Checks the whole report against `now_ms`: the read time is clamped to it, and cells and
-    /// sessions dated more than `FUTURE_SLACK_MS` after it are left out and counted.
     pub fn check_at(&self, now_ms: u64) -> Result<Checked<'_>> {
         let limit = now_ms.saturating_add(FUTURE_SLACK_MS);
         if self.schema != REPORT_SCHEMA {
@@ -605,7 +506,6 @@ impl Report {
         }
         let cover_from_ms = match &self.cover_from {
             Some(t) => match parse_iso(t) {
-                // a read time clamped to now pulls a later coverFrom back to its hour
                 Some(ms) if ms % HOUR_MS == 0 && ms <= sent_at_ms => Some(ms.min(read_at_ms - read_at_ms % HOUR_MS)),
                 _ => fail!("invalid", "coverFrom is not an hour start at or before readAt"),
             },
@@ -621,7 +521,6 @@ impl Report {
             let Some(h) = parse_iso(&c.hour).filter(|h| h % HOUR_MS == 0) else {
                 fail!("invalid", "a cell hour is not a UTC hour start");
             };
-            // a cell after the store's clock is left out below; one after its own read is refused
             if h < EARLIEST_MS || (h <= limit && h > sent_at_ms + HOUR_MS) {
                 fail!("invalid", "a cell hour is outside the read");
             }
@@ -666,7 +565,6 @@ impl Report {
             }
             cell_quality.push(quality);
             if h > limit {
-                // every record of the cell is dated after the slack: left out, and counted
                 future_dated = future_dated.saturating_add(c.events.unwrap_or(1).max(1));
                 cell_hours.push(None);
             } else {
@@ -728,8 +626,6 @@ impl Report {
             let Some(at) = parse_iso(&m.at) else {
                 fail!("invalid", "a message time is not an ISO UTC time");
             };
-            // a message after the store's clock is left out below; one after its own read
-            // (past the hour its read started in) is refused, as a cell's hour is
             if at < EARLIEST_MS || (at <= limit && at > sent_at_ms + HOUR_MS) {
                 fail!("invalid", "a message time is outside the read");
             }
@@ -792,7 +688,6 @@ impl Report {
 mod tests {
     use super::*;
 
-    /// A scanner's report (aac-usage-scan): roots by origin, link states, numeric file times, deep folders.
     fn scanner_report(edit: impl FnOnce(&mut serde_json::Value)) -> Result<()> {
         let mut v = serde_json::json!({
             "schema": REPORT_SCHEMA, "computer": "ubuntu", "tool": "codex", "readAt": "2026-11-13T14:00:00Z",
@@ -817,8 +712,6 @@ mod tests {
     #[test]
     fn a_scanner_report_is_accepted_with_its_origins_link_states_file_times_and_deep_folders() {
         scanner_report(|_| ()).unwrap();
-        // what stays refused: an unknown origin, a link state for a whole report, a folder past the
-        // bound, a file time that is not a time
         assert!(scanner_report(|v| v["roots"][0]["origin"] = "guess".into()).is_err());
         assert!(scanner_report(|v| v["state"] = "link_unreadable".into()).is_err());
         assert!(
@@ -833,8 +726,6 @@ mod tests {
 
     #[test]
     fn a_cwd_path_must_write_the_home_as_tilde() {
-        // The contract carries no home pattern, so a bare absolute path cannot be attributed to
-        // the reader's home; it is refused, never rewritten.
         assert!(scanner_report(|v| v["sessions"][0]["cwd"]["path"] = "/home/alice/projects/x".into()).is_err());
         assert!(scanner_report(|v| v["sessions"][0]["cwd"]["path"] = "C:\\Users\\alice\\projects\\x".into()).is_err());
         assert!(scanner_report(|v| v["sessions"][0]["cwd"]["path"] = "~".into()).is_ok());
@@ -842,10 +733,6 @@ mod tests {
         assert!(scanner_report(|v| v["sessions"][0]["cwd"] = serde_json::Value::Null).is_ok());
     }
 
-    /// The Windows reader writes its own home as `~\...` (`discover::tilde` keeps the platform
-    /// separator), so that form names the home too; and no folder climbs back out of the home with
-    /// a `..` segment. Both halves were wrong: every Windows session's folder refused the whole
-    /// report, while `~/../etc` was accepted and read as if it were inside the home.
     #[test]
     fn a_cwd_path_may_use_the_windows_tilde_and_never_climbs_out_of_the_home() {
         for ok in ["~", "~\\", "~\\AppData\\Local\\Temp\\x", "~/projects/aac", "~/a.b/c..d"] {
@@ -901,7 +788,6 @@ mod tests {
             })
         };
         with(&|_| ()).unwrap();
-        // a field the log does not carry stays out entirely (null), never invented
         with(&|v| {
             v["messages"][0].as_object_mut().unwrap().remove("thread");
             v["messages"][0].as_object_mut().unwrap().remove("costUsd");

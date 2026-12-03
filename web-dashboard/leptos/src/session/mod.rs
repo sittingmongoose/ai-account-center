@@ -1,9 +1,3 @@
-//! The frame's sign-in: a real HTML form, so password managers fill and save it. Every state and word is decided in
-//! Rust (`machine.rs`, `words.rs`, ported from public/frame-session.mjs and auth-view.mjs); this file makes the server
-//! calls, draws the view and hands back what was typed. `window.aacFrameSession` is installed here, from Rust, with the
-//! calls the dashboard controller and the browser kit make (`authCheck`, `view`, `recheck`, `signOut`, `ended`,
-//! `signedOutElsewhere`, `limitOver`); nothing of the sign-in is JavaScript any more.
-
 mod machine;
 pub(crate) mod words;
 
@@ -30,7 +24,6 @@ pub struct Strength {
 #[serde(rename_all = "camelCase", default)]
 pub struct SessionView {
     pub signed_in: bool,
-    /// loading, default, connecting, wrong, limited, setup, expired, offline or success.
     pub state: String,
     pub host: String,
     pub username: String,
@@ -52,13 +45,10 @@ pub struct SessionView {
     pub offline_body: Option<String>,
     pub offline_meta: Option<String>,
     pub strength: Option<Strength>,
-    /// Signed in through the form just now, not a session the browser already had.
     pub fresh: bool,
-    /// How long a remembered sign-in lasts, in hours (0 or none: not known here).
     pub session_hours: Option<f64>,
 }
 
-/// The frame's sign-in session: the view on screen and the machine behind it.
 #[derive(Clone)]
 pub struct Session {
     pub view: RwSignal<SessionView>,
@@ -66,8 +56,6 @@ pub struct Session {
 }
 
 thread_local! {
-    /// The session this page started (one frame per window). The dashboard's sign-out and the pages that find the
-    /// session gone speak to it.
     static CURRENT: RefCell<Option<Session>> = const { RefCell::new(None) };
 }
 
@@ -75,7 +63,6 @@ fn current() -> Option<Session> {
     CURRENT.with(|c| c.borrow().clone())
 }
 
-/// The dashboard starts with the check and username already read by sign-in.
 pub(crate) fn dashboard_session() -> (Value, String) {
     with_session((Value::Null, String::new()), |session| {
         let core = session.core.borrow();
@@ -92,8 +79,6 @@ pub(crate) fn learn_dashboard_lifetime(hours: i64) {
     });
 }
 
-/// Runs `f` with this window's session, or answers `none`. View closures call this instead of capturing `Session`:
-/// Leptos' view handlers must be `Send + Sync`, and the machine's storage and sinks are the browser's own (`Rc`).
 fn with_session<R>(none: R, f: impl FnOnce(&Session) -> R) -> R {
     match current() {
         Some(session) => f(&session),
@@ -101,7 +86,6 @@ fn with_session<R>(none: R, f: impl FnOnce(&Session) -> R) -> R {
     }
 }
 
-/// The browser's own storage, or none where it refuses one (a private window).
 fn local_store() -> machine::Store {
     let storage = window().local_storage().ok().flatten();
     let Some(storage) = storage else {
@@ -119,7 +103,6 @@ fn local_store() -> machine::Store {
     )
 }
 
-/// "3:05 PM" for a moment, as the limited and offline cards say it (Intl's en-US, hour and minute).
 fn clock_words(at_ms: f64) -> String {
     let date = js_sys::Date::new(&JsValue::from_f64(at_ms));
     let options = js_sys::Object::new();
@@ -136,7 +119,6 @@ fn json_value(value: &Value) -> JsValue {
     js_sys::JSON::parse(&value.to_string()).unwrap_or(JsValue::NULL)
 }
 
-/// A request's answer as the machine reads it: the payload, or the refusal with its status and limiter headers.
 fn answer(
     reply: Result<crate::api::RawReply, crate::api::FetchError>,
 ) -> Result<Value, machine::Refused> {
@@ -162,15 +144,12 @@ fn answer(
     }
 }
 
-/// Starts the session: one launch check, and the calls the page and the controller make.
 pub fn start() -> Session {
     let view = RwSignal::new(SessionView {
         state: "loading".into(),
         ..Default::default()
     });
     let publish: Rc<dyn Fn(&SessionView)> = Rc::new(move |next: &SessionView| {
-        // Published from the machine's own transitions, never while an effect is running: no effect calls back
-        // into the machine synchronously (the countdown and the offline retry are timers).
         view.set(next.clone());
     });
     let location = window().location();
@@ -193,8 +172,6 @@ pub fn start() -> Session {
     session
 }
 
-/// The check the launch and Check again make: the setup read (its lifetime and whether the form exists), then
-/// GET /api/auth/check. `done` runs once the answer is in (the kit's `recheck()` resolves only then).
 fn spawn_check(session: &Session, done: Option<Rc<dyn Fn()>>) {
     if !session.core.borrow_mut().begin_check() {
         if let Some(done) = done {
@@ -217,7 +194,6 @@ fn spawn_check(session: &Session, done: Option<Rc<dyn Fn()>>) {
     });
 }
 
-/// GET /api/auth/check again, keeping the copy in hand when it cannot be read.
 async fn refresh_check(session: &Session) {
     let Ok(reply) = crate::api::send_raw("GET", "/api/auth/check", None).await else {
         return;
@@ -231,7 +207,6 @@ async fn refresh_check(session: &Session) {
     }
 }
 
-/// A signed-out page, drawn at once and again if the transport note changed with the check that follows it.
 fn show_signed_out(session: &Session, state: &'static str, extras: machine::Extras) {
     let shown = session.core.borrow().transport_note();
     session
@@ -251,7 +226,6 @@ fn show_signed_out(session: &Session, state: &'static str, extras: machine::Extr
     });
 }
 
-/// The dashboard controller (or a page's read) found the session gone: "expired" says why; "default" is its Sign out.
 pub fn dashboard_signed_out(state: &str, reason: Option<&str>) {
     let Some(session) = current() else {
         return;
@@ -269,7 +243,6 @@ pub fn dashboard_signed_out(state: &str, reason: Option<&str>) {
     }
 }
 
-/// Sign out from the frame (no dashboard controller started): a failure is a toast, and this browser stays signed in.
 pub fn sign_out(ctx: FrameCtx) {
     let Some(session) = current() else {
         return;
@@ -327,7 +300,6 @@ impl Session {
                 .core
                 .borrow_mut()
                 .answer_create_sign_in(&user, result);
-            // the sign-in already exists: ask again, as the JS module did
             if configured {
                 spawn_check(&session, None);
             }
@@ -342,7 +314,6 @@ impl Session {
         self.core.borrow_mut().limit_over();
     }
 
-    /// Check again, without the launch: only a signed-out, idle page asks. `done` runs once the answer is in.
     fn recheck(&self, done: Option<Rc<dyn Fn()>>) {
         if self.core.borrow().recheck_needed() {
             spawn_check(self, done);
@@ -372,7 +343,6 @@ impl Session {
         }
     }
 
-    /// Sign out, as a promise the kit and the dashboard await: `{ ok, failure? }`.
     fn sign_out_promise(&self) -> js_sys::Promise {
         let session = self.clone();
         let resolve_with = move |outcome: machine::SignOut| {
@@ -407,7 +377,6 @@ impl Session {
         })
     }
 
-    /// The object `index.html` used to install from public/frame-session.mjs, now made here.
     fn install(self) {
         let api = js_sys::Object::new();
         let set = |name: &str, value: JsValue| {
@@ -482,8 +451,6 @@ impl Session {
     }
 }
 
-/// The limited state's countdown: seconds left from the view's `retrySeconds`, counted down here and handed back
-/// when it runs out (the session then reopens sign-in).
 fn countdown(view: RwSignal<SessionView>) -> RwSignal<i64> {
     let left = RwSignal::new(0i64);
     Effect::new(move |_| {
@@ -494,7 +461,6 @@ fn countdown(view: RwSignal<SessionView>) -> RwSignal<i64> {
         }
     });
     let tick = Closure::<dyn Fn()>::new(move || {
-        // the form may be gone (signed in): its signals are then disposed, and the timer stops below
         let Some(now) = left.try_get_untracked() else {
             return;
         };
@@ -521,7 +487,6 @@ fn countdown(view: RwSignal<SessionView>) -> RwSignal<i64> {
     left
 }
 
-/// The offline card retries while it is shown and the page is visible (DESIGN-MOBILE.md 4.6).
 fn offline_retry() {
     let retry = Closure::<dyn Fn()>::new(move || {
         let ask = with_session(false, |session| {
@@ -548,7 +513,6 @@ fn clock(seconds: i64) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
-/// The title over the form (the classic sign-in's words): an ended session asks to sign in again.
 pub(crate) fn title(state: &str, setting_up: bool) -> &'static str {
     if setting_up {
         "Set up sign-in"
@@ -559,8 +523,6 @@ pub(crate) fn title(state: &str, setting_up: bool) -> &'static str {
     }
 }
 
-/// The line under the title: what the page is doing while it connects or opens, what setting up means, and otherwise
-/// which dashboard this is.
 pub(crate) fn subtitle(state: &str, setup_form: bool, host: &str) -> String {
     match state {
         "loading" => "Connecting to AI Account Center...".into(),
@@ -575,7 +537,6 @@ pub(crate) fn subtitle(state: &str, setup_form: bool, host: &str) -> String {
     }
 }
 
-/// How long a remembered sign-in lasts, from the server's lifetime in hours; unknown here (0 or none) points at Settings.
 pub(crate) fn session_line(hours: Option<f64>) -> String {
     let hours = hours
         .filter(|h| h.is_finite() && *h >= 1.0)
@@ -591,7 +552,6 @@ pub(crate) fn session_line(hours: Option<f64>) -> String {
     }
 }
 
-/// What the form is doing while it waits on the server, said where its message goes.
 pub(crate) fn checking_line(setting_up: bool) -> &'static str {
     if setting_up {
         "Creating the sign-in on the server."
@@ -607,8 +567,6 @@ fn form_value(form: &web_sys::HtmlFormElement, name: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The frame's sign-in page. The session is this window's own (`start()`), found through `CURRENT`: the component
-/// holds no non-`Copy` prop, so the frame can draw it from any closure.
 #[component]
 pub fn SignIn() -> impl IntoView {
     let Some(session) = current() else {
@@ -617,14 +575,12 @@ pub fn SignIn() -> impl IntoView {
     let view = session.view;
     let left = countdown(view);
     offline_retry();
-    // "Remember me": the hint beside it says what the choice means
     let remember = RwSignal::new(true);
     let setup = Memo::new(move |_| view.with(|v| v.state == "setup" && v.setup_form));
     let setup_command = Memo::new(move |_| view.with(|v| v.state == "setup" && !v.setup_form));
     let limited = Memo::new(move |_| view.with(|v| v.state == "limited") && left.get() > 0);
     let offline = Memo::new(move |_| view.with(|v| v.state == "offline"));
     let busy = Memo::new(move |_| view.with(|v| v.busy || v.state == "connecting"));
-    // The name the server last gave: a Memo, so the field is filled again only when it changes, never while typing.
     let known_user = Memo::new(move |_| view.with(|v| v.username.clone()));
     let on_submit = move |event: web_sys::SubmitEvent| {
         event.prevent_default();
@@ -666,8 +622,6 @@ pub fn SignIn() -> impl IntoView {
         let confirm = form_value(&form, "password-confirm");
         with_session((), |session| session.typing(&password, &confirm));
     };
-    // The keyboard's Next key: iOS submits a form on return whatever the key says, so Next moves to the next field
-    // to fill, and only the last one (Go) signs in.
     let on_key = move |event: web_sys::KeyboardEvent| {
         if event.key() != "Enter" || event.is_composing() {
             return;
@@ -826,7 +780,6 @@ mod tests {
         );
         assert!(subtitle("setup", true, "aac.lan").starts_with("No sign-in is set up yet."));
         assert!(subtitle("setup", true, "aac.lan").ends_with("each tray asks for them once."));
-        // the setup command (no form) and every other state name the dashboard
         assert_eq!(
             subtitle("setup", false, "aac.lan:3000"),
             "Dashboard on aac.lan:3000"

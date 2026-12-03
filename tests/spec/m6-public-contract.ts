@@ -1,15 +1,3 @@
-/**
- * Replay the M0 request/role inventory against a Rust TCP front door.
- * --cut exercises the shipped default. --cut-rust-only requires all selected native replies.
- * Unix cut modes require a parity-fixtures binary for the original synthetic app jobs.
- * --require-complete fails for any changed answer or explicit unmounted route.
- * A replay difference must be listed in m6-known-differences.json, and a listed row must still differ.
- * --route-group=<name> selects one worker-removal lane and implies --require-complete.
- * --composed-golden applies the platform's existing recorder overrides.
- * --record-windows-registry=<path> writes the two native Windows registry replies after parity checks.
- * --check-recording=<path> records the same rows without writing, then prints their hash and the committed
- *   file's hash and fails on any drifting row, so a recording cannot silently differ from what was reviewed.
- */
 import assert from 'node:assert/strict';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash, createHmac } from 'node:crypto';
@@ -59,7 +47,6 @@ const registryOutput = process.argv
   .find((argument) => argument.startsWith('--record-windows-registry='))
   ?.slice('--record-windows-registry='.length);
 const registryRecords: Record<string, Contract> = {};
-/** The empty config.yaml the retired TypeScript loader wrote (createEmptyUnifiedConfig, schema 14). */
 const EMPTY_CONFIG = {
   version: 14,
   accounts: {},
@@ -141,8 +128,6 @@ const overrides: Record<string, Contract> =
         )
       )
     : {};
-// The native owner rows share the platform contract with the earlier composition rows.
-// Cut boots always use those owners, including when the private worker starts.
 const nativeStoreHomeRow = (method: string, route: string) =>
   method === 'GET' && groups['store-usage-home'].test(method + ' ' + route);
 const nativeGroupRow = (method: string, route: string) =>
@@ -182,15 +167,10 @@ const nonce = 'f'.repeat(32);
 const hub = 'aacu_' + 'f'.repeat(43);
 const environment = fixtureEnvironment(root);
 if (mode !== 'fixture') {
-  // The recorded registry fixture has no Codex CLI. Mask command discovery as well as homes.
   environment.CCS_CODEX_PATH = path.join(root, 'fixture-missing-codex');
 }
 if (mode !== 'fixture') {
-  // Capture recorded the profile reads with these homes, and the strict Rust-only front door
-  // reads the same Codex and Claude locations.
   Object.assign(environment, {
-    // The capture mocked os.homedir() to the same fixture. The native process reads the
-    // account home directly, so point it there rather than at the developer's own logins.
     HOME: root,
     USERPROFILE: root,
     APPDATA: path.join(root, 'AppData', 'Roaming'),
@@ -223,7 +203,6 @@ function normalize(value: unknown, key = '', nativeRoute?: string): unknown {
   if (value === undefined) return value;
   if (key === 'etag') return '<etag>';
   if (key === 'x-ccs-bar-token') return '<bar-proof>';
-  // Apply live-field normalization only when the native Status fixture is selected.
   if (nativeRoute) {
     if (
       nativeRoute === '/api/views/home' &&
@@ -345,7 +324,6 @@ const owns = (route: string) =>
   ['/{*splat}', '/api/bar/auth', '/api/health', '/ws'].includes(route);
 const declined = new Set<string>();
 const different: string[] = [];
-/** One row per differing reply, keyed the way `m6-known-differences.json` names it. */
 const differing = new Map<string, string[]>();
 const expectedHeaders = [
   'content-type',
@@ -414,29 +392,22 @@ try {
       AAC_T3_STATE_DB: path.join(root, 'fixture-pins.sqlite'),
       AAC_AGENT_VERBS: 'off',
       AAC_AGENT_TRANSPORT: 'off',
-      // Status and Home share the full replay's first-sample fixture. Home still
-      // uses its own collection generation.
       ...(group === 'status-home' ? { AAC_RUST_CUT_FIXTURE_NO_STATUS_USAGE: '1' } : {}),
       ...(group === 'status'
         ? { AAC_RUST_GROUP_COLLECTION: 'off', AAC_STATUS_DOORBELL: 'off' }
         : {}),
     });
-    // This corpus represents an unmounted reports share. A mounted, empty share gets
-    // initialized by the Status owner and has different (available) sources.
     if (group === 'store-usage-home')
       await fs.mkdir(path.join(root, 'reports'), { recursive: true });
     await fs.mkdir(path.join(root, 'registry'), { recursive: true });
   }
   if (group === 'store-usage-home') {
-    // Use the same local collection generation in the recording and replay.
     Object.assign(environment, {
       AAC_RUST_GROUP_HOME: 'on',
     });
   }
   if (group === undefined && mode !== 'fixture') {
     environment.AAC_RUST_GROUP_HOME = 'on';
-    // Use the same unmounted Status reports fixture as the scoped replay. The
-    // collection rows exercise their own samples elsewhere in this full run.
     environment.AAC_RUST_CUT_FIXTURE_NO_STATUS_USAGE = '1';
     await fs.mkdir(path.join(root, 'registry'), { recursive: true });
   }
@@ -454,8 +425,6 @@ try {
     await fs.mkdir(path.join(root, 'reports'), { recursive: true });
     await fs.mkdir(path.join(root, 'registry'), { recursive: true });
   }
-  // M7: an empty private root with neither share override must still open its store. Records
-  // with the overrides above, replays without them, and compares the two store statuses.
   if (process.env.AAC_M6_NO_SHARE_OVERRIDES === '1') {
     delete environment.AAC_AGENT_REPORTS_DIR;
     delete environment.AAC_PM_MAIL_REGISTRY_DIR;
@@ -525,8 +494,6 @@ try {
       console.log('Native Analytics composed reads with the owner-host switch off: 4/4.');
     }
     let windowsPreflightReason: string | undefined;
-    // Recording runs on native Windows only, where the retired TypeScript sign-in preflight
-    // answered preflight_failed (Antigravity sign-in runs on Ubuntu).
     if (registryOutput !== undefined) windowsPreflightReason = 'preflight_failed';
     for (const [index, route] of selectedRoutes) {
       const name = route.method + ' ' + route.path;
@@ -579,7 +546,6 @@ try {
             .replace(/:[A-Za-z]+/g, 'fixture-missing');
           if (endpoint.includes('/@regex')) endpoint = '/api/status/files/fixture/missing.txt';
           served = endpoint;
-          // The route inventory stores the pattern; capture supplies this query explicitly.
           if (/accounts\/(dashboard|analytics)$/.test(endpoint)) endpoint += '?fixture=invalid';
           const requestOptions = {
             method: request.method === 'ALL' ? 'POST' : request.method,
@@ -587,8 +553,6 @@ try {
             body: request.body === undefined ? undefined : JSON.stringify(request.body),
           };
           let response = await send(rust.url, endpoint, requestOptions);
-          // The recorded Nas1 bar row contains the first completed machine and pin sample.
-          // Wait for that generation and then compare the entire response as usual.
           const pinned = (expectedBody as { pinned?: { machineProblems?: unknown[] } } | null)
             ?.pinned;
           if (nativeRoute === '/api/status' && pinned?.machineProblems && response.status === 200) {
@@ -690,8 +654,6 @@ try {
           if (ownsReset) resets.failed++;
         }
       }
-      // Capture clears the in-memory limiter before each case. Its malformed login cases
-      // spend the 5-attempt budget, so restart here with the same persisted fixture state.
       if (name === 'POST /api/auth/login') {
         await rust.stop();
         rust = await boot();
@@ -728,9 +690,6 @@ if (recording) {
     );
   }
   if (checkRecording !== undefined) {
-    // A recording run used to report success for whatever it recorded: the file it wrote was compared with
-    // nothing. --check-recording records the same rows without writing and holds them against the file the
-    // reviewer is asked to trust, printing both hashes and every drifting row.
     const checked = path.resolve(spec, checkRecording);
     const committed = JSON.parse(await fs.readFile(checked, 'utf8')) as Record<string, Contract>;
     const digest = (rows: Record<string, Contract>) =>
@@ -767,12 +726,6 @@ console.log('M0 declines: ' + [...declined].join(', '));
 if (different.length) console.log('M0 differences:\n' + different.join('\n'));
 assert.equal(owned.failed, 0, 'M6-owned M0 contract');
 assert.equal(resets.failed, 0, 'Rust reset M0 contract');
-// A replayed answer that differs from its recorded contract is drift, and the console line above only
-// names it: the full replay could report differences and still pass. The difference set is compared
-// with `m6-known-differences.json` in both directions — a new difference fails, and a repaired one
-// fails until its row is deleted — so the list of stale fixtures can only shrink. Rows outside the
-// selected route set do not count as repaired: a route-group replay never sees them. A recording run
-// reports what it captured instead, and a refused route still waits for --require-complete below.
 if (mode !== 'fixture' && !recording) {
   const register = JSON.parse(
     await fs.readFile(path.join(spec, 'm6-known-differences.json'), 'utf8')

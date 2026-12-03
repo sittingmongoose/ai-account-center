@@ -1,10 +1,3 @@
-//! The readers check file (`readers-check.ts`, `agent-reports/reader@1`): what AAC did with
-//! each writer's reports, written after every scan to `<reports>/v1/readers/aac/<writer>.json`
-//! so `agent-report check` can tell a writer "accepted, seq 12" or "refused: <the fixed
-//! reason>". The Status scan's rows and the Scoreboard's runs rows merge into one file per
-//! writer. The write goes through the registry's leased writer (L2): the row moves to the
-//! service with the R4 groups, and TS's writer refuses it once it has.
-
 use super::{Problem, compare};
 use crate::validate::is_writer_name;
 use aac_files::registry::{self, Owners, Role};
@@ -15,7 +8,6 @@ use std::path::PathBuf;
 
 pub const READERS_CHECK_SCHEMA: &str = "agent-reports/reader@1";
 
-/// The check file's row for one file: every field `agent-report check` prints.
 #[derive(Clone, Debug)]
 pub struct CheckRow {
     pub file: String,
@@ -24,7 +16,6 @@ pub struct CheckRow {
     pub read_at: String,
     pub result: &'static str,
     pub reason: Option<String>,
-    /// Only on thread.json and status.json rows: the pinned thread, or null.
     pub pin: Option<Json>,
 }
 
@@ -44,7 +35,6 @@ impl CheckRow {
     }
 }
 
-/// One accepted run row, as the Scoreboard's runs scan hands it over.
 pub struct RunRow {
     pub file: String,
     pub seq: u64,
@@ -56,7 +46,6 @@ fn iso(at: u64) -> String {
     aac_num::ecma::to_iso_string(at as i64).unwrap_or_default()
 }
 
-/// `writers/<writer>/<rest>` -> its two halves; anything else has no row here.
 fn writer_and_file(rel: &str) -> Option<(String, String)> {
     let parts: Vec<&str> = rel.split('/').collect();
     if parts.len() < 3 || parts[0] != "writers" {
@@ -80,7 +69,6 @@ fn decode_percent(text: &str) -> String {
             out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
             at += 3;
         } else {
-            // Copy one whole UTF-8 character.
             let ch_len = utf8_len(bytes[at]);
             let end = (at + ch_len).min(bytes.len());
             out.push_str(&String::from_utf8_lossy(&bytes[at..end]));
@@ -104,8 +92,6 @@ fn utf8_len(byte: u8) -> usize {
     }
 }
 
-/// The composer's id normalisation (crates/aac-status/src/pinned.rs): the plain id,
-/// percent-encoded, a `t3-thread://` link ending in it, or the bare tail — all compare equal.
 pub fn normalise_thread_id(id: &str) -> String {
     let mut text = decode_percent(id.trim()).to_lowercase();
     if let Some(at) = text.rfind('/') {
@@ -117,7 +103,6 @@ pub fn normalise_thread_id(id: &str) -> String {
     text
 }
 
-/// The pinned thread a report's t3Thread is shown under, or null when no pin has that id.
 pub fn match_pin(id: Option<&str>, pins: &[(String, String)]) -> Json {
     let Some(id) = id.filter(|id| !id.is_empty()) else {
         return Json::Null;
@@ -134,14 +119,9 @@ pub fn match_pin(id: Option<&str>, pins: &[(String, String)]) -> Json {
     Json::Null
 }
 
-/// The rows of one reports root: writer -> file -> row (the newest row per file wins).
 pub struct ReadersCheckWriter {
     root: PathBuf,
     rows: IndexMap<String, IndexMap<String, CheckRow>>,
-    /// Each writer's `files` as last written (a digest of its rows' JSON), so a flush
-    /// rewrites only the writers whose rows changed. A check file's `writtenAt` therefore
-    /// stands still while its rows do; `agent-report check` matches rows by file and seq
-    /// and never reads that time.
     written: std::collections::HashMap<String, [u8; 32]>,
 }
 
@@ -155,7 +135,6 @@ impl ReadersCheckWriter {
     }
 
     fn put(&mut self, writer: &str, row: CheckRow, current: &mut std::collections::HashSet<String>) {
-        // A folder that is not a writer id never gets a check file (F9).
         if !is_writer_name(writer) {
             return;
         }
@@ -166,7 +145,6 @@ impl ReadersCheckWriter {
             .insert(row.file.clone(), row);
     }
 
-    /// Replaces the status-side rows (thread.json, tasks.json, status.json, cards).
     pub fn record_status_scan(
         &mut self,
         reports: &super::reports::AgentReportsState,
@@ -242,8 +220,6 @@ impl ReadersCheckWriter {
                 &mut current,
             );
         }
-        // Files refused with no good copy to keep: the row is the refusal itself. A row put
-        // this call keeps its seq, sha and pin; an earlier scan's row never hides this one.
         let problems = reports.problems.iter().chain(statuses.problems.iter());
         for problem in problems {
             let Some((writer, rest)) = writer_and_file(&problem.file) else {
@@ -273,7 +249,6 @@ impl ReadersCheckWriter {
         }
     }
 
-    /// Replaces the runs rows from one Scoreboard runs scan.
     pub fn record_runs(&mut self, runs: &[RunRow], problems: &[Problem]) {
         let mut current = std::collections::HashSet::new();
         for run in runs {
@@ -317,7 +292,6 @@ impl ReadersCheckWriter {
         }
     }
 
-    /// The rows this writer's check file holds right now (tests and the flush below).
     pub fn rows_for(&self, writer: &str) -> Vec<CheckRow> {
         let mut rows: Vec<CheckRow> = self
             .rows
@@ -328,18 +302,10 @@ impl ReadersCheckWriter {
         rows
     }
 
-    /// Writes each changed writer's check file atomically, through the registry's leased
-    /// writer; a writer whose rows are as last written keeps its file (and its
-    /// `writtenAt`) untouched, so an idle share takes no synced writes per pass.
-    /// Never creates the reports root (an unmounted share must not grow a local folder);
-    /// a write that fails is logged once per flush, never thrown, and is retried next
-    /// flush (its rows still count as unwritten).
     pub fn flush(&mut self, owners: &Owners, now: u64) {
         if owners.owner("readers-check") != Some(Role::RustService) {
             return;
         }
-        // The reports root is never created (F3): under an existing root, only AAC's own
-        // folders below it are made, by the leased writer's rule.
         if !aac_files::read::stat(&self.root).is_ok_and(|stat| stat.dir) {
             return;
         }
@@ -387,7 +353,6 @@ impl ReadersCheckWriter {
     }
 }
 
-/// One log line per failed flush run (the check is a courtesy, never load-bearing).
 fn tracing_check_failure() {
     static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {

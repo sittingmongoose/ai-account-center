@@ -1,5 +1,3 @@
-//! The Antigravity database reader as it was before R4 (every row's blob read before any was
-//! parsed), kept verbatim as the oracle the streaming reader must match row for row.
 #![allow(clippy::type_complexity)]
 use super::*;
 use rusqlite::types::Value as Sql;
@@ -60,7 +58,6 @@ fn metadata_oracle(blob: &[u8], step: bool) -> Result<MetaOracle<'_>, AgyError> 
 type Rows = Vec<(Sql, Option<Vec<u8>>)>;
 use super::DbRead;
 
-/// T3's `readDatabase`: one short read transaction with a 100 ms busy wait; never writes.
 pub(super) fn read_db(path: &Path, fallback_ms: f64, deadline: Instant) -> Result<DbRead, AgyError> {
     let closed = closed_wal(path);
     let before = if closed { identity(path) } else { None };

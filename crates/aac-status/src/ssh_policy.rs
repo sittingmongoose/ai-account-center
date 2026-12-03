@@ -1,12 +1,3 @@
-//! Shared synchronous SSH capability probe and minimal child environment policy.
-//!
-//! Matches `aac-transport`'s SSH boundary:
-//! - Only connection/authentication environment variables reach `ssh`.
-//! - Capability probing runs `ssh -G -F none -o <opt> -- localhost` (never reading user SSH config
-//!   or executing `Match exec` hooks during the probe), bounded to 2 seconds per option (or any
-//!   tighter caller deadline).
-//! - Results are cached per canonical executable identity (device, inode, size, mtime, ctime on
-//!   Unix) with a 30-second failure TTL, and verified again immediately before spawning.
 use std::{
     collections::HashMap,
     ffi::OsStr,
@@ -17,7 +8,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Mandatory OpenSSH isolation options enforced on every SSH invocation.
 pub const SSH_ISOLATION: [&str; 13] = [
     "BatchMode=yes",
     "ConnectTimeout=5",
@@ -34,13 +24,10 @@ pub const SSH_ISOLATION: [&str; 13] = [
     "ControlPath=none",
 ];
 
-/// OpenSSH capability options probed with `-G -F none` before use.
 pub const CAPABILITY_OPTIONS: [&str; 2] = ["KnownHostsCommand=none", "SetEnv=AAC_SSH_POLICY=1"];
 
-/// Time bound per `-G -F none` capability probe.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Cache lifetime for a failed capability probe so a recovered client is retried.
 pub const PROBE_FAILURE_TTL: Duration = Duration::from_secs(30);
 
 struct Probe {
@@ -51,7 +38,6 @@ struct Probe {
 
 static PROBES: Mutex<Option<HashMap<PathBuf, Probe>>> = Mutex::new(None);
 
-/// Restrict an `ssh` subprocess to the transport's minimal connection/auth environment.
 pub fn ssh_environment(command: &mut Command, path: Option<&OsStr>) {
     command.env_clear();
     let mut names = vec!["HOME", "USER", "LOGNAME", "LANG", "SSH_AUTH_SOCK"];
@@ -75,7 +61,6 @@ fn ssh_executable(candidate: &Path) -> bool {
     {
         use std::{ffi::CString, os::unix::ffi::OsStrExt};
         CString::new(candidate.as_os_str().as_bytes()).is_ok_and(|path| {
-            // SAFETY: `path` is NUL-terminated and remains alive for the `access` call.
             #[allow(unsafe_code)]
             let ok = unsafe { libc::access(path.as_ptr(), libc::X_OK) } == 0;
             ok
@@ -120,7 +105,6 @@ const STDERR_CAP: usize = 128 * 1024;
 
 #[cfg(unix)]
 fn set_nonblocking(fd: std::os::fd::RawFd) -> bool {
-    // SAFETY: `fd` is an open pipe file descriptor owned by this process.
     #[allow(unsafe_code)]
     unsafe {
         let flags = libc::fcntl(fd, libc::F_GETFL);
@@ -136,7 +120,6 @@ fn poll_readable(fd: std::os::fd::RawFd, wait: Duration) {
         events: libc::POLLIN,
         revents: 0,
     };
-    // SAFETY: `pfd` points to one valid `pollfd` struct for an open pipe fd.
     #[allow(unsafe_code)]
     unsafe {
         let _ = libc::poll(&mut pfd, 1, ms);
@@ -219,8 +202,6 @@ fn run_probe_option(
         drop(stderr_pipe);
         return Ok((status, String::new()));
     }
-    // Child is reaped. Drain remaining stderr ONLY until EOF, known downgrade text, or the
-    // same `opt_deadline`, so a descendant inheriting stderr can never outlive the probe bound.
     loop {
         drain_nonblocking(&mut stderr_pipe, &mut stderr_bytes);
         let Some(ref pipe) = stderr_pipe else {
@@ -359,8 +340,6 @@ fn probe(
     Ok(args)
 }
 
-/// Resolve the `ssh` binary on `path_env`, run/lookup its bounded capability probe, and verify its
-/// file identity did not change during the probe.
 pub fn capabilities(
     path_env: &OsStr,
     deadline: Option<Instant>,
@@ -403,7 +382,6 @@ pub fn capabilities(
     Err("ssh-unavailable")
 }
 
-/// Re-verify that the current `ssh` executable on `path_env` matches the capability options in `args`.
 pub fn verify_launch(
     path_env: &OsStr,
     args: &[String],
@@ -459,7 +437,6 @@ mod tests {
             assert_eq!(&argv[0..3], &["-G", "-F", "none"]);
         }
 
-        // Hanging ssh binary is killed at the tighter caller deadline instead of blocking.
         let hang_dir = tempfile::tempdir().unwrap();
         let hang_ssh = hang_dir.path().join("ssh");
         std::fs::write(&hang_ssh, "#!/usr/bin/python3\nimport time\ntime.sleep(30)\n").unwrap();
@@ -486,7 +463,6 @@ mod tests {
                 && let Ok(pid) = text.trim().parse::<i32>()
                 && pid > 0
             {
-                // SAFETY: sending SIGKILL to the test's own spawned `sleep` descendant.
                 #[allow(unsafe_code)]
                 unsafe {
                     libc::kill(pid, libc::SIGKILL);
@@ -494,8 +470,6 @@ mod tests {
             }
         };
 
-        // Case (a): wrapper hangs until killed at deadline while its background descendant holds
-        // the inherited stderr pipe open for 8 seconds.
         let d1 = tempfile::tempdir().unwrap();
         let pid1 = d1.path().join("child.pid");
         let ssh1 = d1.path().join("ssh");
@@ -524,8 +498,6 @@ mod tests {
             "Finding 4: timeout probe must stop reading stderr at deadline (took {elapsed1:?})"
         );
 
-        // Case (b): wrapper exits non-zero immediately while its background descendant keeps the
-        // inherited stderr pipe open for 8 seconds.
         let d2 = tempfile::tempdir().unwrap();
         let pid2 = d2.path().join("child.pid");
         let ssh2 = d2.path().join("ssh");

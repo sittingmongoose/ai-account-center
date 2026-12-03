@@ -17,8 +17,6 @@ async fn signin_with_userdata_mode(mode: u32) -> Value {
     )
     .expect("fixture settings");
     fs::set_permissions(&userdata, fs::Permissions::from_mode(mode)).expect("fixture mode");
-    // Confirm the ordinary named read still works for search-only directories. Restore before
-    // asserting, including an agent error, so the private fixture can always be removed.
     let reference_can_read = fs::read(&settings).is_ok();
     let payload = json!({"protocol":1,"verb":"signin-expiry","id":"review","deadlineMs":5000,
         "args":{"home":home.path(),"nowMs":1800000000123_i64}})
@@ -31,8 +29,6 @@ async fn signin_with_userdata_mode(mode: u32) -> Value {
     let code = code.expect("NDJSON dispatch");
     let event: Value = serde_json::from_slice(&output).expect("one terminal NDJSON event");
     assert_eq!(event["id"], "review");
-    // A proven read answers as a result; a declined verb answers as a refused failure
-    // (G-02: never a Python fallback). Callers say which one this mode must be.
     if event["type"] == "failure" {
         assert_eq!(code, 1);
         assert_eq!(event["failure"]["cause"], "refused", "{event}");
@@ -51,12 +47,10 @@ fn signin_value(event: &Value) -> Value {
 #[tokio::test]
 async fn search_only_ancestors_keep_the_configured_signin_profile() {
     if aac_files::path::uid() == 0 {
-        return; // Root bypasses the fixture's directory permission control.
+        return;
     }
     for mode in [0o300, 0o100] {
         let event = signin_with_userdata_mode(mode).await;
-        // Platforms without a search-capable descriptor refuse the whole verb.
-        // Linux and the supported O_SEARCH platforms must actually read the fixture.
         if !cfg!(any(
             target_os = "linux",
             target_os = "android",

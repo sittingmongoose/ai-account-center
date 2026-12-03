@@ -1,23 +1,6 @@
 #!/usr/bin/env node
 'use strict';
 
-/**
- * Fails when a known personal detail (an owner's account name, computer name,
- * email local part or home-network prefix) appears in a tracked text file.
- *
- * The blocked values are never written here in plain text: the guard keeps the
- * SHA-256 of each lowercased word and of each blocked IPv4 /24 prefix
- * ("a.b.c"), and hashes every candidate it reads. Words are split on anything
- * that is not a letter or digit, on lower-to-upper case changes and on
- * letter/digit changes, so "workMac2" yields "workmac2", "work", "mac" and "2".
- *
- * To block another value, add sha256(lowercased value) to BLOCKED_WORDS or
- * BLOCKED_IPV4_PREFIXES. Product code that must keep a value (its behaviour
- * depends on it) is listed in ALLOWED with the exact number of occurrences, so
- * any new occurrence still fails.
- *
- * Usage: node scripts/personal-detail-guard.js [--root <dir>]
- */
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -36,14 +19,10 @@ const BLOCKED_IPV4_PREFIXES = new Set([
   '4946358a3a79887b1390685855327cd17e56a9eab6979d852830aa1b678e8439',
 ]);
 
-/** path -> { hash -> exact allowed occurrences } (product code, kept on purpose). */
 const ALLOWED = {
-  // The Claude history agent verb keeps the helper's stable profile id (product code).
   'crates/aac-agent/src/history.rs': {
     '0fbcceaae1977bab1d7be30549247fecd78a75b3574d015eb097bcce71fd9f08': 3,
   },
-  // The native history verb (P3) keeps the same stable profile id; its tests and fixture
-  // generator name it, and the Windows process-table fixture carries it per Claude row.
   'crates/aac-agent/src/history/native.rs': {
     '0fbcceaae1977bab1d7be30549247fecd78a75b3574d015eb097bcce71fd9f08': 1,
   },
@@ -56,7 +35,6 @@ const ALLOWED = {
   'crates/aac-agent/tests/generate-history-fixtures.py': {
     '0fbcceaae1977bab1d7be30549247fecd78a75b3574d015eb097bcce71fd9f08': 1,
   },
-  // The Rust Claude Open port admits the same pinned profile as the agent and helper.
   'crates/aac-http/src/claude_open/sync.rs': {
     '0fbcceaae1977bab1d7be30549247fecd78a75b3574d015eb097bcce71fd9f08': 2,
   },
@@ -94,7 +72,6 @@ function ipv4Prefixes(line) {
   for (const match of line.matchAll(/(?<![0-9.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.\d{1,3}/g)) {
     prefixes.push(`${Number(match[1])}.${Number(match[2])}.${Number(match[3])}`);
   }
-  // IPv4-mapped IPv6 in hex form (::ffff:c0a8:0a14 is 192.168.10.20).
   for (const match of line.matchAll(/::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})\b/gi)) {
     const high = parseInt(match[1], 16);
     const low = parseInt(match[2], 16);
@@ -103,15 +80,10 @@ function ipv4Prefixes(line) {
   return prefixes;
 }
 
-/** The shipped list's sizes: the values are hashes, so a test can only refuse an emptied list by size. */
 function blockedSizes() {
   return { words: BLOCKED_WORDS.size, ipv4: BLOCKED_IPV4_PREFIXES.size };
 }
 
-/**
- * Returns [{ line, hash, kind }] for every blocked value in `text`.
- * `blocked` lets tests pass their own hash sets.
- */
 function scanText(
   text,
   blocked = { words: BLOCKED_WORDS, ipv4: BLOCKED_IPV4_PREFIXES },
@@ -165,7 +137,7 @@ function scanRepository(root) {
       if (!stat.isFile() || stat.size > MAX_FILE_BYTES) continue;
       buffer = fs.readFileSync(path.join(root, file));
     } catch {
-      continue; // deleted in the working tree
+      continue;
     }
     if (isBinary(buffer)) continue;
     const hits = scanText(buffer.toString('utf8'), undefined, cache);
@@ -210,8 +182,6 @@ module.exports = {
   scanRepository,
   sha256,
   blockedSizes,
-  // The shipped sets and the allowlist, so a test can prove the list is not empty and that
-  // every allowed hash is really blocked (an allowlist entry for an unblocked hash is dead).
   blockedWords: BLOCKED_WORDS,
   blockedIpv4Prefixes: BLOCKED_IPV4_PREFIXES,
   allowed: ALLOWED,

@@ -824,8 +824,6 @@ pub fn validate_threshold_config(
         }
     }
 
-    // Per-stage ceilings: the top-level `limits` are the baseline's; `stages.realistic` holds
-    // the live-like stage's own, validated with the same rules.
     if require_schema_version && let Some(stages) = obj.get("stages") {
         let Some(stages) = stages.as_object() else {
             return Err(format!("Invalid {source}: \"stages\" must be an object.").into());
@@ -1428,7 +1426,6 @@ fn serve_upstream(
     } else {
         let mut guard = seen.lock().unwrap_or_else(|p| p.into_inner());
         if guard.1.len() < UPSTREAM_REFUSED_CAP {
-            // Only the destination is kept: never a header, a body or a query string.
             let destination = target.split('?').next().unwrap_or("");
             guard.1.insert(format!("{method} {destination}"));
         }
@@ -1877,7 +1874,6 @@ pub fn run_memory_budget_with_abort(
         keep: opts.keep,
     };
 
-    // 1. Prepare fixture
     let fixture_start = Instant::now();
     struct LoadedFixture {
         seed: u64,
@@ -2043,7 +2039,6 @@ pub fn run_memory_budget_with_abort(
     let unexpected_exit: Arc<Mutex<Option<ChildExitInfo>>> = Arc::new(Mutex::new(None));
     let abort = Arc::new(AtomicBool::new(false));
 
-    // Watcher thread: detects unexpected exit or external abort immediately.
     let watcher_child = Arc::clone(&child_arc);
     let watcher_exit = Arc::clone(&unexpected_exit);
     let watcher_abort = Arc::clone(&abort);
@@ -2148,7 +2143,6 @@ pub fn run_memory_budget_with_abort(
         };
         assert_child_running("during loopback sign-in")?;
 
-        // Optional test hook: kill child after `kill_after_ms`
         let killer_handle = opts.kill_after_ms.map(|delay_ms| {
             let kill_abort = Arc::clone(&abort);
             thread::spawn(move || {
@@ -2204,7 +2198,6 @@ pub fn run_memory_budget_with_abort(
         take_sample(&samples, &poll_start_slot, &unexpected_exit);
         sampler_stop.store(true, Ordering::Release);
 
-        // Check liveness if watcher hasn't caught an exit yet.
         let has_exit = unexpected_exit.lock().ok().is_some_and(|s| s.is_some());
         if !has_exit && !is_pid_alive(child_pid) {
             let wait_deadline = Instant::now() + Duration::from_millis(500);
@@ -2253,8 +2246,6 @@ pub fn run_memory_budget_with_abort(
             None => None,
         };
         let upstream_summary = upstream.as_ref().map(Upstream::summary);
-        // The realistic stage only counts if its live-like work really ran: at least one
-        // models.dev refresh must have been served from the stand-in.
         let mut sample_failures = sample_failures;
         if opts.check
             && upstream_summary

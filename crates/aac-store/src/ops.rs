@@ -1,6 +1,3 @@
-//! JSON method dispatch shared by the Node binding and the tests: one method name and a JSON
-//! argument in, one JSON answer out. No method takes or returns a secret.
-
 use crate::activity;
 use crate::contract::Report;
 use crate::engine::{self, Config, Engine};
@@ -12,9 +9,7 @@ use serde_json::{Value as Json, json};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-/// The longest meta value TypeScript may store (its markers and reports are small JSON).
 const META_VALUE_MAX: usize = 16 * 1024;
-/// The longest meta key: fixed words or SHA-256-derived (`ts:backfill:<64 hex>` is 76).
 const META_KEY_MAX: usize = 128;
 
 pub type Slot = Mutex<Option<Arc<Engine>>>;
@@ -69,7 +64,6 @@ pub fn open_engine(dir: &str, cache_bytes: Option<usize>, retention_days: Option
     open_engine_with(dir, cache_bytes, retention_days, None)
 }
 
-/// As `open_engine`, with an explicit (opt-in) retention for Analytics usage history.
 pub fn open_engine_with(
     dir: &str,
     cache_bytes: Option<usize>,
@@ -84,7 +78,6 @@ pub fn open_engine_with(
         config.retention_days = if days == 0 { 0 } else { days.clamp(7, 3650) };
     }
     config.activity_retention_days = activity_retention_days.map(|d| d.clamp(90, 36_500));
-    // Each projector owns its tables: quota readings, report captures, Analytics usage history.
     Engine::open(
         &PathBuf::from(dir),
         config,
@@ -98,11 +91,6 @@ pub fn open_engine_with(
     )
 }
 
-/// Dispatch's `open` without its status answer: a boot open that only needs the engine.
-///
-/// The slot is not held while the engine opens (a replay or rebuild can take a long time):
-/// every reader that asks the slot for its engine gets "not open yet" at once instead of
-/// waiting behind the open. The store's own lock still refuses a second concurrent open.
 pub fn open_slot(slot: &Slot, args: &str) -> Result<()> {
     let a: OpenArgs = parse(args)?;
     if slot.lock().unwrap_or_else(|p| p.into_inner()).is_some() {
@@ -225,7 +213,6 @@ pub fn call(engine: &Engine, method: &str, args: &str) -> Result<Json> {
                 reports: Vec<Json>,
             }
             let a: IngestArgs = parse(args)?;
-            // A report that does not even parse is refused alone, like one that fails its checks.
             let mut reports = Vec::with_capacity(a.reports.len());
             let mut unparsed = Vec::new();
             for (index, value) in a.reports.into_iter().enumerate() {
@@ -236,7 +223,6 @@ pub fn call(engine: &Engine, method: &str, args: &str) -> Result<Json> {
             }
             let list: Vec<Report> = reports.iter().map(|(_, r)| r.clone()).collect();
             let mut result = serde_json::to_value(activity::ingest(engine, &list)?)?;
-            // Indexes in refusals name the caller's list.
             if let Some(refused) = result["refused"].as_array_mut() {
                 for r in refused.iter_mut() {
                     if let Some(i) = r["index"].as_u64() {
@@ -336,13 +322,9 @@ pub fn call(engine: &Engine, method: &str, args: &str) -> Result<Json> {
             if !a.key.starts_with("ts:") {
                 fail!("invalid", "TypeScript meta keys start with ts:");
             }
-            // A meta key is a persisted string like any other: bounded, no control characters,
-            // nothing shaped like a credential (current keys are fixed words or hashes).
             if !usage::text_ok(&a.key, META_KEY_MAX) {
                 fail!("invalid", "the meta key is empty, too long or not plain text");
             }
-            // A meta value is a persisted string like any other: bounded, no control
-            // characters, nothing shaped like a credential.
             if !usage::text_ok(&a.value, META_VALUE_MAX) {
                 fail!("invalid", "the meta value is empty, too long or not plain text");
             }
@@ -356,7 +338,6 @@ pub fn call(engine: &Engine, method: &str, args: &str) -> Result<Json> {
             }
             json!(engine.get_meta(&parse::<MetaKey>(args)?.key)?)
         }
-        // Agent-report runs (Scoreboard v2): scan, record, queries.
         "runsScan" => runs::scan(engine, &parse(args)?)?,
         "runsRecord" => runs::record(engine, parse(args)?)?,
         "runsQuery" => runs::query(engine, &parse(args)?)?,

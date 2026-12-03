@@ -1,13 +1,9 @@
-//! The frame (docs/store.md 2.3): Puppet Master's SeglogFrameV2 prefix with AAC's magic.
-//! All prefix integers are little-endian and read field by field, never by casting a struct.
-
 pub const MAGIC: [u8; 8] = *b"AACSEG2\0";
 pub const PREFIX_LEN: usize = 48;
 pub const FRAME_VERSION: u8 = 2;
 pub const MAX_HEADER: usize = 4096;
 pub const MAX_PAYLOAD: usize = 1 << 20;
 
-/// CRC-32/ISO-HDLC, the checksum of PM's frame (reflected 0x04c11db7, init and xorout all ones).
 pub fn crc32(bytes: &[u8]) -> u32 {
     crc32fast::hash(bytes)
 }
@@ -19,13 +15,13 @@ pub fn encode(generation: u64, sequence: u64, header: &[u8], payload: &[u8]) -> 
     out.push(FRAME_VERSION);
     out.extend_from_slice(&(header.len() as u16).to_le_bytes());
     out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-    out.push(0); // flags
+    out.push(0);
     out.extend_from_slice(&generation.to_le_bytes());
     out.extend_from_slice(&sequence.to_le_bytes());
     out.extend_from_slice(&crc32(header).to_le_bytes());
     out.extend_from_slice(&crc32(payload).to_le_bytes());
-    out.extend_from_slice(&[0, 0, 0, 0]); // prefix CRC, filled below
-    out.extend_from_slice(&[0, 0, 0, 0]); // reserved
+    out.extend_from_slice(&[0, 0, 0, 0]);
+    out.extend_from_slice(&[0, 0, 0, 0]);
     let prefix_crc = crc32(&out[..PREFIX_LEN]);
     out[40..44].copy_from_slice(&prefix_crc.to_le_bytes());
     out.extend_from_slice(header);
@@ -40,17 +36,13 @@ pub struct FrameRef<'a> {
     pub header: &'a [u8],
     pub payload: &'a [u8],
     pub payload_crc: u32,
-    /// Total bytes: prefix, header and payload.
     pub len: usize,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Problem {
-    /// Fewer bytes remain than the frame needs: a torn tail when at end of file.
     Incomplete,
-    /// The bytes are not a valid frame.
     Corrupt(&'static str),
-    /// A valid prefix of a frame version or flags this reader does not know.
     Unsupported(&'static str),
 }
 
@@ -64,9 +56,6 @@ fn u64_at(b: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
 }
 
-/// Validates the frame starting at `buf[0]` in PM's order: magic, prefix CRC before trusting
-/// lengths, version/flags/reserved, caps and file bounds, generation and sequence, header CRC,
-/// payload CRC. Decoding the header and payload (steps 8 to 10) is the event layer's job.
 pub fn decode(buf: &[u8], generation: u64, previous: Option<u64>) -> Result<FrameRef<'_>, Problem> {
     if buf.len() < MAGIC.len() {
         return if MAGIC.starts_with(buf) {
@@ -174,7 +163,7 @@ mod tests {
         bad[0] = b'X';
         assert_eq!(decode(&bad, 1, None).unwrap_err(), Problem::Corrupt("magic"));
         let mut bad = frame.clone();
-        bad[11] = 0xff; // length change breaks the prefix CRC before it is trusted
+        bad[11] = 0xff;
         assert_eq!(decode(&bad, 1, None).unwrap_err(), Problem::Corrupt("prefix_crc"));
         let mut bad = frame.clone();
         *bad.last_mut().unwrap() ^= 1;
@@ -182,7 +171,6 @@ mod tests {
         let mut bad = frame.clone();
         bad[48] ^= 1;
         assert_eq!(decode(&bad, 1, None).unwrap_err(), Problem::Corrupt("header_crc"));
-        // Nonzero flags with a valid prefix CRC are unsupported, never guessed.
         let mut flagged = frame.clone();
         flagged[15] = 1;
         flagged[40..44].copy_from_slice(&[0, 0, 0, 0]);

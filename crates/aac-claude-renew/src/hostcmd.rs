@@ -123,7 +123,6 @@ pub fn login(host: &Host, claude: &str, dir: &str, default: bool) -> Option<Scri
     }
     match host.os {
         Os::Windows => {
-            // No space before &&: cmd keeps it in the value and Claude saves to a look-alike folder.
             let env = if default {
                 "set CLAUDE_CONFIG_DIR=".to_owned()
             } else {
@@ -268,7 +267,6 @@ pub fn parse_iso_ms(text: &str) -> Option<i64> {
     {
         return None;
     }
-    // Days from civil (Howard Hinnant).
     let y2 = if mo <= 2 { y - 1 } else { y };
     let era = y2.div_euclid(400);
     let yoe = y2 - era * 400;
@@ -320,7 +318,6 @@ pub fn status_reading(json: &str) -> (SignIn, Option<String>, Option<i64>) {
     let state = match (logged_in, claude_ai, ends) {
         (true, true, Some(_)) => SignIn::Ok,
         (true, _, _) => SignIn::NoEndDate,
-        // Signed out but the account is still recorded: an ended or cleared sign-in.
         (false, _, _) if email.is_some() => SignIn::LoggedOut,
         (false, _, _) => SignIn::NotSignedIn,
     };

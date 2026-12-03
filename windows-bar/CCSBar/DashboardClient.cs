@@ -11,12 +11,6 @@ namespace CCSBar;
 
 internal enum DashboardRequestKind { General, Usage, ClaudeOpen }
 
-/// <summary>
-/// The dashboard's tray routes. A paired tray (connection version 2) sends its device key as
-/// <c>Authorization: Bearer</c> on every request and never uses the cookie sign-in: a 401 with a device code
-/// (device_revoked, device_expired, invalid_token) is a sign-out (<see cref="DeviceSignedOutException"/>), never retried
-/// and never answered with the password. A version 1 tray keeps today's cookie sign-in with its saved password.
-/// </summary>
 public sealed class DashboardClient : IDisposable
 {
     private readonly ConnectionSettings settings;
@@ -26,7 +20,6 @@ public sealed class DashboardClient : IDisposable
     private readonly Uri origin;
     private volatile string? deviceToken;
     public Uri BaseURL => origin;
-    /// <summary>Signs in with a device key rather than a password.</summary>
     public bool Paired => deviceToken is not null;
 
     public DashboardClient(ConnectionSettings settings)
@@ -53,9 +46,6 @@ public sealed class DashboardClient : IDisposable
     internal static bool SupportedDashboard(AccountDashboard dashboard) =>
         dashboard.SchemaVersion == 1 && dashboard.Accounts is not null;
 
-    /// <summary>Claude "Open on Mac" and "Open on Windows". `Prefer: respond-async` opts into the 202 progress answer;
-    /// without it the server waits and answers 200. One Open is one POST: the only re-send is the session handshake
-    /// after a 401, which the launcher never saw.</summary>
     public async Task<ClaudeOpenStart> OpenClaude(string profile, string platform)
     {
         if (!Formatting.IsSafeClaudeProfile(profile) || platform is not ("mac" or "windows"))
@@ -65,8 +55,6 @@ public sealed class DashboardClient : IDisposable
         var response = await Send(HttpMethod.Post, path, body, prefer: RespondAsync);
         if (response.StatusCode == HttpStatusCode.Unauthorized)
         {
-            // A paired tray's 401 is a sign-out: the Open is never sent again. A version 1 tray renews its cookie once;
-            // the refused POST was answered by the sign-in check before the Open route ran, so this is not a replay.
             if (Paired) { using (response) throw await DeviceSignedOutException.From(response); }
             response.Dispose();
             await Login();
@@ -79,23 +67,18 @@ public sealed class DashboardClient : IDisposable
         }
     }
 
-    /// <summary>The Claude desktop profile list, read while an Open runs for its openOperation progress. It is on the
-    /// tray's device-token allowlist and carries no UUIDs, titles, transcript text, ssh details or paths.</summary>
     public async Task<IReadOnlyList<ClaudeDesktopProfile>> ClaudeDesktopProfiles()
     {
         var list = await Request<ClaudeDesktopProfileList>(HttpMethod.Get, "api/claude/desktop-profiles");
         return list.Profiles;
     }
 
-    /// <summary>GET /api/auth/devices/me: the key works, and when it should next be rotated.</summary>
     public async Task<DeviceRecord> DeviceMe()
     {
         if (!Paired) throw new InvalidOperationException("This tray is not paired.");
         return await Request<DeviceRecord>(HttpMethod.Get, "api/auth/devices/me");
     }
 
-    /// <summary>POST /api/auth/devices/me/rotate (section 7). Null when the dashboard defers it (403
-    /// secure_transport_required: this connection is not trusted right now); the current key keeps working.</summary>
     public async Task<RotatedKey?> Rotate()
     {
         if (!Paired) throw new InvalidOperationException("This tray is not paired.");
@@ -109,8 +92,6 @@ public sealed class DashboardClient : IDisposable
         return new RotatedKey(token!, answer.Text("rotateAfter"));
     }
 
-    /// <summary>DELETE /api/auth/devices/me: Disconnect. True when the dashboard revoked the key, or it was already
-    /// signed out (a 401 device code).</summary>
     public async Task<bool> Disconnect()
     {
         if (!Paired) return true;
@@ -123,7 +104,6 @@ public sealed class DashboardClient : IDisposable
         return false;
     }
 
-    /// <summary>After a rotation is saved: the next request uses the new key (written to disk before its first use).</summary>
     public void UseToken(string token)
     {
         if (!DeviceTokenFormat.IsToken(token)) throw new ArgumentException("The device key is not valid.");
@@ -140,13 +120,6 @@ public sealed class DashboardClient : IDisposable
         return await Decode<T>(second, requestKind);
     }
 
-    /// <summary>
-    /// Sign-in and Change: proves the entered address and login before anything is saved. One login (no retry and
-    /// no failure backoff), then GET /api/accounts/settings, a small read that always needs the session and answers
-    /// with the dashboard's refresh settings. A rejected login, an address that does not answer as the dashboard, or
-    /// the time limit throws <see cref="ConnectionCheckException"/> with fixed client text; Cancel throws
-    /// <see cref="OperationCanceledException"/>. Server strings never reach the screen.
-    /// </summary>
     public async Task Verify(TimeSpan timeout, CancellationToken cancel)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancel);
@@ -188,7 +161,6 @@ public sealed class DashboardClient : IDisposable
         catch (JsonException) { return false; }
     }
 
-    /// <summary>The RFC 7240 preference that asks the Open route for its 202 progress answer.</summary>
     private const string RespondAsync = "respond-async";
 
     private Task<HttpResponseMessage> Send(HttpMethod method, string path, object? body, CancellationToken cancel = default, string? prefer = null)
@@ -202,7 +174,6 @@ public sealed class DashboardClient : IDisposable
 
     private async Task<HttpResponseMessage> SendAndDispose(HttpRequestMessage request, CancellationToken cancel)
     {
-        // These small JSON responses are buffered so HttpClient's timeout covers the body.
         using (request)
         {
             await LocalNetwork.RequireLocalHTTP(origin);
@@ -216,7 +187,6 @@ public sealed class DashboardClient : IDisposable
         await loginGate.WaitAsync();
         try
         {
-            // Avoid exhausting the server's login limit when a password changes.
             if (DateTimeOffset.UtcNow - lastLoginAttempt < TimeSpan.FromMinutes(5))
                 throw new InvalidOperationException("Dashboard sign-in needs attention. Check Connection, then try again.");
             lastLoginAttempt = DateTimeOffset.UtcNow;
@@ -225,7 +195,6 @@ public sealed class DashboardClient : IDisposable
                 throw new InvalidOperationException(response.StatusCode == HttpStatusCode.TooManyRequests
                     ? "Dashboard sign-in is temporarily rate limited. Try again later."
                     : "Dashboard sign-in failed. Check Connection.");
-            // A successful cookie login can be renewed later without a failure backoff.
             lastLoginAttempt = DateTimeOffset.MinValue;
         }
         finally { loginGate.Release(); }
@@ -248,8 +217,6 @@ public sealed class DashboardClient : IDisposable
                 }
                 catch (JsonException) { }
             }
-            // Public status/code mappings are owned by the client. Arbitrary server
-            // error/message strings may contain private paths or authentication data.
             throw new InvalidOperationException(PublicError(response.StatusCode, requestKind, publicCode));
         }
         try
@@ -265,7 +232,6 @@ public sealed class DashboardClient : IDisposable
     {
         if (kind == DashboardRequestKind.ClaudeOpen)
         {
-            // The guarded history copy could not be confirmed, so Claude was not opened (CONTRACT-serving-misc 4.4).
             if (status == HttpStatusCode.Conflict && code == "history_unconfirmed") return ClaudeOpenFlow.HistoryUnconfirmed;
             if (status is HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable) return "Claude could not be opened on the selected computer. Check its profile setup and connection.";
             if (status == HttpStatusCode.NotFound) return "The selected Claude profile is not available on that computer.";
@@ -287,7 +253,6 @@ public sealed class DashboardClient : IDisposable
     public void Dispose() { http.Dispose(); loginGate.Dispose(); }
 }
 
-/// <summary>GET /api/auth/devices/me.</summary>
 public sealed class DeviceRecord
 {
     public string Id { get; set; } = "";
@@ -300,15 +265,9 @@ public sealed class DeviceRecord
 
 public sealed record RotatedKey(string Token, string? RotateAfter);
 
-/// <summary>
-/// A 401 on a device key (contract section 9): device_revoked, device_expired or invalid_token. The tray deletes the
-/// key, stops polling and shows its signed-out screen; it never retries on its own. A 401 without a device code (an
-/// older server's auth_required) is not one of these: <see cref="IsDeviceCode"/> is false and nothing is deleted.
-/// </summary>
 public sealed class DeviceSignedOutException : Exception
 {
     public string Code { get; }
-    /// <summary>Who and when, if a later dashboard says so in the 401 body (revokedReason, revokedAt, revokedBy).</summary>
     public string? RevokedReason { get; }
     public string? RevokedAt { get; }
     public string? RevokedBy { get; }
@@ -330,7 +289,6 @@ public sealed class DeviceSignedOutException : Exception
     }
 }
 
-/// <summary>A connection check that failed before anything was saved; the message is fixed client text.</summary>
 public sealed class ConnectionCheckException : Exception
 {
     public ConnectionCheckException(string message) : base(message) { }

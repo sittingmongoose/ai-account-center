@@ -110,7 +110,6 @@ fn ranks(words: &[String]) -> Result<Map<String, Value>, Decline> {
     let mut seen = HashSet::new();
     let mut unique: Vec<&String> = words.iter().filter(|w| seen.insert(w.as_str())).collect();
     for word in &unique {
-        // A word compares with itself exactly when every byte is in the proved domain.
         if ascii_compare(word, word).is_none() {
             return Err(Decline::Collation);
         }
@@ -142,7 +141,6 @@ fn reset_epochs(dashboard: &Value) -> Result<Map<String, Value>, Decline> {
             return Ok(());
         }
         let ms = if text.is_empty() {
-            // `Date.parse('')` is NaN, proven.
             None
         } else if iso_prefixed(text) {
             Some(parse_instant(text).ok_or(Decline::Date)?)
@@ -153,7 +151,6 @@ fn reset_epochs(dashboard: &Value) -> Result<Map<String, Value>, Decline> {
         Ok(())
     };
     for account in accounts {
-        // A non-object account contributes nothing (its `sampledAt`/`windows` read as absent).
         let Some(row) = account.as_object() else {
             continue;
         };
@@ -369,8 +366,6 @@ fn ensure_source(
     {
         match (&held.generation, held.refused) {
             (Some(generation), _) => {
-                // The service must still hold it: a raced push or a new boot invalidates it (the TS front
-                // door's `stale` -> clear -> re-push); re-produce below when it does not.
                 if feeds.current(source, generation).is_ok() {
                     return Ok(generation.clone());
                 }
@@ -406,7 +401,6 @@ fn ensure_source(
         .and_then(Value::as_str)
         .ok_or(Decline::Internal)?;
     if held != generation {
-        // Another push holds a newer generation: this request declines; the next one produces past it.
         seen(&mut state.last, held);
         return Err(Decline::Stale);
     }
@@ -435,7 +429,6 @@ mod tests {
             dashboard_text(&dashboard).unwrap(),
             br#"{"schemaVersion":1,"updatedAt":"","accounts":[]}"#
         );
-        // Absent updatedAt appends, as the spread does.
         let dashboard = json!({"accounts": []});
         assert_eq!(
             dashboard_text(&dashboard).unwrap(),
@@ -445,7 +438,6 @@ mod tests {
 
     #[test]
     fn ranks_and_epochs_are_the_ts_facts() {
-        // Node: localeRanks(['b','A','a','B']) and resetEpochs of the dashboard below.
         let dashboard = json!({
             "accounts": [
                 {"id": "b", "sampledAt": "2026-11-14T10:00:00.000Z",
@@ -456,8 +448,6 @@ mod tests {
             "claudeSignIns": {"signIns": [{"profile": "z"}, {"profile": null}, {}]}
         });
         let facts: Value = serde_json::from_slice(&dashboard_facts(&dashboard).unwrap()).unwrap();
-        // localeCompare order: A B a b z (primary letter order, lowercase first per ICU root: a A b B ...
-        // actually the proved ASCII order ranks 'A' before 'a'? ascii_compare: lowercase precedes uppercase).
         let order = facts["order"].as_object().unwrap();
         let words: Vec<&str> = order.keys().map(String::as_str).collect();
         assert_eq!(words, vec!["a", "A", "b", "B", "null", "undefined", "z"]);
@@ -490,7 +480,6 @@ mod tests {
 
     #[test]
     fn the_envelope_is_the_iso_only_presentation() {
-        // Node: rustAntigravityInventoryInput({schemaVersion:1,hostId:'ubuntu',profiles:[{at:'2026-11-14T10:00:00.000Z',ms:1794650400000}]})
         let inventory = json!({
             "schemaVersion": 1,
             "hostId": "ubuntu",
@@ -513,7 +502,6 @@ mod tests {
             json!(1_794_650_400_000i64)
         );
         assert_eq!(presentation["order"], json!({}));
-        // The text is the very JSON.stringify output (key order included).
         assert_eq!(
             text,
             br#"{"data":{"schemaVersion":1,"hostId":"ubuntu","profiles":[{"at":"2026-11-14T10:00:00.000Z","ms":1794650400000}]},"presentation":{"dates":{"1794650400000":{"iso":"2026-11-14T10:00:00.000Z"}},"epochs":{"2026-11-14T10:00:00.000Z":1794650400000},"order":{}}}"#
@@ -550,7 +538,6 @@ mod tests {
         );
         let mut changed = inputs.dashboard.clone();
         changed["updatedAt"] = json!("y");
-        // updatedAt is blanked in the change key: the same key, the same generations.
         let mut same_key = inputs.clone();
         same_key.dashboard = changed;
         assert_eq!(producer.produce(&feeds, &same_key).unwrap(), first);
@@ -559,7 +546,6 @@ mod tests {
         let third = producer.produce(&feeds, &new_content).unwrap();
         assert_ne!(third["dashboard"], first["dashboard"]);
         assert_eq!(third["opens"], first["opens"]);
-        // The held dashboard generation parses and round-trips (the fed path's own gate).
         let held = feeds
             .current("home-dashboard-mac-0", third["dashboard"].as_str().unwrap())
             .unwrap();
@@ -567,7 +553,6 @@ mod tests {
             held.prepared,
             crate::feed::Prepared::Dashboard(None)
         ));
-        // D8 option A: the prepared dashboard is rebuilt from the held (compressed) payload.
         feeds
             .dashboard("home-dashboard-mac-0", &held.id)
             .expect("the held dashboard prepares");

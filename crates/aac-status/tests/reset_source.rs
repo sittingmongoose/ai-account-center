@@ -1,4 +1,3 @@
-//! No real credentials, network, refresh or installed provider is used here.
 #[cfg(unix)]
 #[test]
 fn codex_appserver_fixture_binds_profile_account_and_exact_credit() {
@@ -12,7 +11,6 @@ fn codex_appserver_fixture_binds_profile_account_and_exact_credit() {
         json!({"email":"synthetic-principal","https://api.openai.com/auth":{"chatgpt_account_id":"synthetic-account"}})
             .to_string(),
     );
-    // Generated protocol material only: not a stored credential fixture.
     std::fs::write(
         home.join("auth.json"),
         json!({"tokens":{"account_id":"synthetic-account","id_token":format!("e30.{claims}.fixture")}}).to_string(),
@@ -76,8 +74,6 @@ for line in sys.stdin:
     assert_eq!(sent["creditId"], "individual_b");
     assert_eq!(sent["idempotencyKey"], "a".repeat(64));
 
-    // The usage read must name the saved account. A different or missing accountId refuses the read and the claim
-    // before any consume request, even though the saved login and account/read still agree.
     std::fs::remove_file(home.join("sent.json")).unwrap();
     for usage_account in [
         json!({"accountId":"other-account"}),
@@ -105,16 +101,12 @@ for line in sys.stdin:
     }
 }
 
-/// The saved login read (L2 one file policy) keeps its old answers: missing or corrupt is signed
-/// out, a link, FIFO, folder or oversized file is an unsafe profile, and a FIFO never blocks.
 #[cfg(unix)]
 #[test]
 fn codex_saved_login_read_keeps_absence_and_corruption_answers() {
     use base64::Engine;
     use serde_json::json;
     let dir = tempfile::tempdir().unwrap();
-    // No app server is ever started: every case below is answered by the saved-login read, and a
-    // good login reaches the (missing) binary.
     let binary = dir.path().join("no-such-app-server");
     let read = |home: &std::path::Path| {
         aac_status::reset_source::codex_with_binary(
@@ -135,7 +127,6 @@ fn codex_saved_login_read_keeps_absence_and_corruption_answers() {
         json!({"email":"synthetic-principal","https://api.openai.com/auth":{"chatgpt_account_id":"synthetic-account"}})
             .to_string(),
     );
-    // Generated protocol material only: not a stored credential fixture.
     let login =
         json!({"tokens":{"account_id":"synthetic-account","id_token":format!("e30.{claims}.fixture")}}).to_string();
 
@@ -192,8 +183,6 @@ fn codex_saved_login_read_keeps_absence_and_corruption_answers() {
     assert_eq!(answer, "unsafe-profile");
 }
 
-/// M1: when the login file belongs to account B while an approved write names account A,
-/// the transport must refuse BEFORE launching Codex on account B.
 #[cfg(unix)]
 #[test]
 fn codex_never_starts_on_account_b_when_write_names_account_a() {
@@ -275,7 +264,6 @@ for line in sys.stdin:
         "Codex must never start on account B when write targets account A"
     );
 
-    // Ticketed read pinned to acct-a also refuses BEFORE launching Codex or binding acct-b.
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let db = dir.path().join("claims.sqlite");
     let read_err = aac_status::reset_source::codex_read_for_account_with_binary(

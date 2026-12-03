@@ -77,7 +77,6 @@ pub fn math_round(x: f64) -> f64 {
         return -0.0;
     }
     let lower = crate::floor(x);
-    // Exact: Sterbenz outside (-0.5, 0), or a zero floor.
     if x - lower < 0.5 { lower } else { lower + 1.0 }
 }
 
@@ -89,7 +88,6 @@ pub fn sum(values: impl IntoIterator<Item = f64>) -> f64 {
 
 /// The integer `n` of `value` written with `places` fraction digits, as ASCII (at least `places + 1` digits).
 fn with_point(n: &Decimal, places: u32) -> String {
-    // n is an integer times 10^n.exp with n.exp >= -places.
     let mut digits: Vec<u8> = n.text().bytes().collect();
     if !n.is_zero() {
         digits.extend(core::iter::repeat_n(b'0', (n.exp + places as i32) as usize));
@@ -265,7 +263,6 @@ pub fn parse_instant(text: &str) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
-    // Exact binary ties and neighbours are written out in full on purpose.
     #![allow(clippy::excessive_precision)]
     use super::*;
 

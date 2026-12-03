@@ -35,7 +35,6 @@ pub(crate) fn executable_path_for_assets() -> io::Result<PathBuf> {
 }
 
 pub(crate) fn resolve_asset_path(path: PathBuf) -> PathBuf {
-    // A running executable can lose its directory entry during an upgrade.
     #[cfg(unix)]
     let path = path.canonicalize().unwrap_or(path);
     path

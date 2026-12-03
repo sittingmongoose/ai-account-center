@@ -10,7 +10,6 @@ pub(super) fn procargs(pid: u32) -> (Vec<String>, Vec<(String, String)>) {
     };
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
     let mut size: libc::size_t = 0;
-    // SAFETY: a size query with a null buffer; mib is a valid 3-element array.
     let sized = unsafe {
         libc::sysctl(
             mib.as_mut_ptr(),
@@ -25,7 +24,6 @@ pub(super) fn procargs(pid: u32) -> (Vec<String>, Vec<(String, String)>) {
         return (Vec::new(), Vec::new());
     }
     let mut buffer = vec![0_u8; size];
-    // SAFETY: buffer has `size` writable bytes and sysctl writes at most `size`.
     let read = unsafe {
         libc::sysctl(
             mib.as_mut_ptr(),
@@ -89,7 +87,6 @@ pub(super) fn procargs(pid: u32) -> (Vec<String>, Vec<(String, String)>) {
 
 fn pidpath(pid: libc::c_int) -> Option<String> {
     let mut path = vec![0_u8; 4096];
-    // SAFETY: path has 4096 writable bytes, the length passed.
     let written = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), 4096) };
     let written = usize::try_from(written).ok().filter(|count| *count > 0)?;
     path.truncate(written);
@@ -98,7 +95,6 @@ fn pidpath(pid: libc::c_int) -> Option<String> {
 
 /// Python `mac_processes`.
 pub(super) async fn processes() -> Result<ProcessTable, UpdateFailure> {
-    // SAFETY: getuid has no arguments and cannot fail.
     let uid = unsafe { libc::getuid() };
     let output = tokio::time::timeout(
         std::time::Duration::from_secs(10),
@@ -181,9 +177,6 @@ pub(super) fn terminate_application(pid: u32) -> bool {
         libc::c_int,
     ) -> *mut libc::c_void;
     type Terminate = unsafe extern "C" fn(*mut libc::c_void, *mut libc::c_void) -> i8;
-    // SAFETY: objc_msgSend is called through the exact signature of each selector
-    // (a class method taking a pid_t, and an instance method returning BOOL);
-    // names are NUL-terminated literals and every returned object is checked.
     unsafe {
         let send = objc_msgSend as *const ();
         let lookup: Lookup = std::mem::transmute(send);

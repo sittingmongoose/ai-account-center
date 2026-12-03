@@ -1,4 +1,3 @@
-//! Synthetic homes only. Activity is an independent signal, never an invented usage event.
 use aac_usage::{discover::Env, protocol};
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -52,7 +51,6 @@ fn installed_desktop_clients_are_reported_as_unmeasured_instead_of_omitted() {
         "XDG_CONFIG_HOME".into(),
         home.path().join("config").to_string_lossy().into_owned(),
     )]);
-    // app_dir follows the native OS conventions. No fixture touches the actual user's home.
     let base = if cfg!(windows) {
         home.path().join("AppData/Roaming")
     } else if cfg!(target_os = "macos") {
@@ -236,7 +234,6 @@ fn chat_store_depth_cap_is_unverified_and_a_listed_store_is_counted() {
         scan(h, None)["discovery"]["kinds"]["cursor"]["freshness"]["state"],
         "current"
     );
-    // A store deeper than the bounded listing can reach leaves current coverage unverified.
     let root = h.join("config/cursor/chats");
     let deep = root.join("0/1/2/3/4/5/6/7/8/store.db");
     fs::create_dir_all(deep.parent().unwrap()).unwrap();
@@ -248,7 +245,6 @@ fn chat_store_depth_cap_is_unverified_and_a_listed_store_is_counted() {
         answer["discovery"]["kinds"]["cursor"]["freshness"]["activityComplete"],
         false
     );
-    // A second store the cap cannot reach either keeps the same verdict, never a stale claim.
     let visible = root.join("visible/store.db");
     fs::create_dir_all(visible.parent().unwrap()).unwrap();
     fs::copy(&deep, &visible).unwrap();
@@ -260,7 +256,6 @@ fn chat_store_depth_cap_is_unverified_and_a_listed_store_is_counted() {
         false
     );
     fs::remove_file(&visible).unwrap();
-    // Within the bound the same token-less store is counted, and the source stays current.
     let shallow = deep.parent().unwrap().parent().unwrap().join("store.db");
     fs::rename(&deep, &shallow).unwrap();
     fs::remove_dir(deep.parent().unwrap()).unwrap();
@@ -415,7 +410,6 @@ fn native_default_cli_root_is_unmeasured_and_discovered_without_xdg_overrides() 
     let answer = protocol::scan(&request, home.path(), &Env::from([("PATH".into(), String::new())]));
     assert_eq!(answer["discovery"]["kinds"]["cursor"]["unmeasuredFiles"], 1);
     assert!(answer["rows"].as_array().unwrap().is_empty());
-    // A chat store holds no numeric usage: no data and no activity date, never a stale claim.
     assert_eq!(
         answer["discovery"]["kinds"]["cursor"]["freshness"],
         json!({"state":"unknown","newestDataMs":null,"newestActivityMs":null,"activityComplete":true})

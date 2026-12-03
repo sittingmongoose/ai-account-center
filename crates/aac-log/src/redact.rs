@@ -9,7 +9,6 @@ use std::sync::LazyLock;
 const WS: &str = r"\t\n\x0B\x0C\r \u{A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}";
 
 fn regex(pattern: &str) -> Regex {
-    // The patterns are fixed source text checked by the unit tests; an invalid one is a bug.
     #[allow(clippy::unwrap_used)]
     Regex::new(pattern).unwrap()
 }
@@ -140,7 +139,6 @@ pub fn redact_argv(argv: &[String]) -> Vec<String> {
     while index < argv.len() {
         let arg = &argv[index];
         if ARGV_ASSIGNMENT.is_match(arg) {
-            // The pattern ends in `=`, so there is one; it is ASCII, so the slice is a boundary.
             let separator = arg.find('=').unwrap_or(0);
             out.push(format!("{}[redacted]", &arg[..=separator]));
             index += 1;

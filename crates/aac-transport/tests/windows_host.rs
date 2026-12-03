@@ -93,8 +93,6 @@ async fn windows_option_paths_are_forward_slashes_the_openssh_client_parses() {
         known_hosts.trim_matches('"').ends_with("/known hosts"),
         "pin spelling lost: {known_hosts}"
     );
-    // The parser must read back exactly the path the policy chose: a backslash that survived, or a
-    // quote that paired wrongly, changes the value OpenSSH would open.
     assert_eq!(
         parsed(&argv, "userknownhostsfile"),
         pin.to_string_lossy().replace('\\', "/"),
@@ -111,8 +109,6 @@ async fn windows_option_paths_are_forward_slashes_the_openssh_client_parses() {
         )),
         "control path is not under the Windows temp directory: {control}"
     );
-    // `<cm>-<16 hex policy hash>-<40 hex %C>`: OpenSSH expands %C while parsing, so the master name
-    // it would create is readable here without opening a connection.
     let (_, master) = control
         .split_once("/cm-")
         .expect("control path has no master name");
@@ -165,7 +161,6 @@ async fn windows_unsupported_option_paths_are_refused_before_any_launch() {
             );
         }
     }
-    // A control character is refused before the option spelling is ever considered.
     let control = root.path().join("bad\nname");
     let policy = SshPolicy::new(control, run);
     assert!(

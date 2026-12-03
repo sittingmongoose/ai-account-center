@@ -1,6 +1,3 @@
-//! Boot and Store status costs (docs/store.md 2.6, 4.3): a clean close lets the next open trust
-//! the logs it recorded instead of re-reading every sealed segment, and a status read never opens
-//! a write transaction or walks the file.
 mod common;
 use aac_store::engine::{Engine, LogId, VERIFIED_GENERATION_META};
 use aac_store::event::Event;
@@ -40,14 +37,12 @@ fn kinds(engine: &Engine) -> Vec<String> {
         .collect()
 }
 
-/// The ledger's sealed segment files, oldest first.
 fn sealed(dir: &Path) -> Vec<std::path::PathBuf> {
     let mut files = find(&dir.join("log").join("ledger"), ".seglog");
     files.sort();
     files
 }
 
-/// Flips one payload byte of the newest sealed ledger segment, keeping its length.
 fn damage_same_size(dir: &Path) {
     let path = sealed(dir).pop().expect("a sealed ledger segment");
     let mut bytes = fs::read(&path).unwrap();
@@ -69,7 +64,6 @@ fn a_clean_close_lets_the_next_open_trust_the_recorded_logs() {
     let dir = temp_dir("boot-clean-fast");
     let engine = open(&dir);
     write_events(&engine, 200);
-    // The first open of a store has nothing recorded: everything is read.
     assert_eq!(open_check(&engine), json!({ "readings": "full", "ledger": "full" }));
     engine.close().unwrap();
     drop(engine);
@@ -83,11 +77,9 @@ fn a_clean_close_lets_the_next_open_trust_the_recorded_logs() {
         "{:#?}",
         findings(&engine)
     );
-    // Used once: the record is gone as soon as this run starts.
     assert_eq!(meta(&engine, VERIFIED_GENERATION_META), None);
     engine.close().unwrap();
     drop(engine);
-    // A segment rewritten while the store was closed is read again and its damage found.
     damage_same_size(&dir);
     let engine = open(&dir);
     assert_eq!(open_check(&engine)["ledger"], "full");
@@ -137,7 +129,6 @@ fn an_unclean_stop_is_checked_in_full_even_after_an_earlier_clean_close() {
     write_events(&engine, 200);
     engine.close().unwrap();
     drop(engine);
-    // This run consumes the clean close's record and then stops without closing.
     let engine = open(&dir);
     write_events(&engine, 10);
     drop(engine);
@@ -163,8 +154,6 @@ fn a_segment_file_changed_in_size_after_a_clean_close_is_checked_in_full() {
     bytes.extend_from_slice(b"tail");
     fs::write(&path, &bytes).unwrap();
     let engine = open(&dir);
-    // The name claims the size change forces a full re-read: pin the ledger before the finding, as the
-    // same-size sibling above already does.
     assert_eq!(open_check(&engine)["ledger"], "full");
     assert!(
         kinds(&engine).iter().any(|k| k == "segment_degraded"),
@@ -176,7 +165,6 @@ fn a_segment_file_changed_in_size_after_a_clean_close_is_checked_in_full() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// The clean close's record, read from the closed redb file without opening the store.
 fn recorded(dir: &Path) -> Option<Value> {
     use redb::ReadableDatabase;
     let db = redb::Database::open(dir.join("aac.redb")).unwrap();
@@ -244,14 +232,10 @@ fn a_status_read_never_waits_for_a_writer() {
     let started = Instant::now();
     let status = ops::call(&engine, "status", "{}").unwrap();
     let took = started.elapsed();
-    // The writer has not aborted its transaction yet, so this answer was read while the writer still held
-    // the write lock — that ordering is the assertion, not the elapsed time: a loaded or instrumented
-    // runner makes the read slower without making it wait.
     assert!(done_rx.try_recv().is_err(), "status waited for the writer to finish");
     let _ = release_tx.send(());
     holder.join().unwrap();
     assert!(done_rx.try_recv().is_ok(), "the writer aborted its transaction");
-    // A hang guard only, well above the read's cost.
     assert!(took < Duration::from_secs(10), "status waited {took:?} for the writer");
     assert!(status["redbStats"].is_object());
     assert!(status["capture"].is_object());
@@ -276,7 +260,6 @@ fn measured_stats_are_kept_across_a_restart_and_named_by_their_time() {
     assert!(after["redbStats"]["pageSize"].as_u64().unwrap() > 0);
     assert_eq!(after["capture"]["bytesMeasuredAt"], measured_at);
     assert!(after["capture"]["contentBytes"].as_u64().is_some());
-    // Writes after the measurement keep it, with its time, until the next refresh is due.
     write_events(&engine, 50);
     assert_eq!(
         ops::call(&engine, "status", "{}").unwrap()["redbStats"],
@@ -356,7 +339,6 @@ fn a_prefixed_rewrite_changes_only_the_values_it_returns_and_commits_once() {
         Some(&b"outside"[..])
     );
     assert_eq!(cache::get(&engine, "other/key").unwrap().as_deref(), Some(&b"one"[..]));
-    // A failing change commits nothing.
     let failed = cache::rewrite_prefixed(&engine, &["history/"], |_, _| {
         Err(aac_store::error::Error::new("io", "fixture failure"))
     });

@@ -311,7 +311,6 @@ mod tests {
         let Data::Whole(ref mut data) = i.data else {
             unreachable!()
         };
-        // Either a re-ask or different bytes at the same seq remain open.
         data["reports"]["cards"][0] = json!({"doc": doc, "sha256": "fixture-hash"});
         assert_eq!(compose(&i).unwrap()["open"][0]["seq"], 2309);
         let Data::Whole(ref mut data) = i.data else {

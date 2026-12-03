@@ -376,7 +376,6 @@ const THREAD_STANDARD_KEYS: [&str; 25] = [
     "doing",
     "blockedOn",
     "links",
-    // progress counted above; 24 distinct keys, duplicate harmless
     "writer",
 ];
 
@@ -388,8 +387,6 @@ impl CompactThreadDoc {
         let mut has_v2_progress = false;
         let mut extra_raw = Map::new();
         if let Some(map) = obj {
-            // Preserve exact insertion order of v2/v3 keys and check if `progress` appeared
-            // before `ttlSeconds` (meaning v2 placed it there).
             let mut seen_ttl = false;
             for (k, v) in map {
                 let ks = k.as_str();
@@ -1230,7 +1227,6 @@ impl CompactAgentReportsState {
         if self.problems.iter().any(CompactProblem::proto_unsafe) {
             return false;
         }
-        // Check board keys against wire_order and proto_named.
         let mut last_idx: Option<u32> = None;
         let mut saw_name = false;
         for (key, _) in &self.boards {

@@ -112,7 +112,6 @@ pub fn decode_id_token(id_token: &str) -> Display {
     };
     let auth = payload.get(OPENAI_AUTH_CLAIM);
     let profile = payload.get(OPENAI_PROFILE_CLAIM);
-    // `payload.email ?? profileClaim?.email`: null or absent falls back to the profile claim.
     let email = match payload.get("email") {
         Some(value) if !value.is_null() => Some(value),
         _ => profile.and_then(|claim| claim.get("email")),
@@ -178,7 +177,6 @@ pub fn decode_activation_identity(id_token: &str, stored_account_id: &Value) -> 
         return None;
     }
     let email = decode_id_token(id_token).email?;
-    // `claims.chatgpt_user_id ?? claims.user_id`, then truthy fields only.
     let user_id = if !chatgpt_user.is_null() {
         chatgpt_user
     } else {
@@ -413,7 +411,6 @@ mod tests {
         assert!(!has_structurally_valid_id_token("abc"));
         assert!(!has_structurally_valid_id_token("a.b"));
         assert!(!has_structurally_valid_id_token("a.b.c.d"));
-        // A length-1 mod 4 segment is not base64url.
         assert!(!has_structurally_valid_id_token("aaaaa.bbbb.sig"));
         assert_eq!(decode_id_token("not-a-token"), Display::default());
     }
@@ -431,9 +428,7 @@ mod tests {
         let binding = decode_activation_identity(&id, &json!("acct-1")).unwrap();
         assert_eq!(binding.account_id, "acct-1");
         assert_eq!(binding.user_id.as_deref(), Some("user-1"));
-        // A disagreeing stored account id refuses the binding.
         assert!(decode_activation_identity(&id, &json!("other")).is_none());
-        // No workspace claim: no binding.
         let no_account = token("a@b.c", None, "pro", &json!({}));
         assert!(decode_activation_identity(&no_account, &Value::Null).is_none());
     }

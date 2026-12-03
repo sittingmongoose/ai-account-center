@@ -1,5 +1,3 @@
-//! Owns the signed-in dashboard's requests, actions and timers for one frame.
-
 mod accounts;
 mod opens;
 
@@ -89,7 +87,6 @@ struct State {
 
 type DisplayMode = (web_sys::MediaQueryList, Closure<dyn FnMut(web_sys::Event)>);
 
-/// Session-rotating writes wait for existing calls, and hold new calls until the cookie has changed.
 #[derive(Default)]
 struct Requests {
     running: usize,
@@ -773,7 +770,6 @@ impl Dashboard {
                 self.accounts("loadRegistry", Value::Null);
             }
             self.render_chrome(false);
-            // The first legacy read discovers the offer. Ask once at once, without waiting for the periodic read.
             if seen || served || !offered_now {
                 return;
             }
@@ -1309,7 +1305,6 @@ impl Dashboard {
         }
     }
 
-    /// A kit hook for lifecycle and action assertions, only installed on an e2e address.
     pub(super) fn install_test_hook(&self, id: u64) {
         let api = js_sys::Object::new();
         let weak = Rc::downgrade(&self.0);
@@ -1364,7 +1359,6 @@ fn install_row(standalone: bool, deferred: bool, agent: &str, points: i32) -> &'
 
 type DashboardAnswer = (Value, Option<Vec<Value>>, Value, Option<Value>);
 
-/// Poll independent reads together without imposing a dependency between their answers.
 async fn join<A, B>(left: impl Future<Output = A>, right: impl Future<Output = B>) -> (A, B) {
     let (mut left, mut right) = (std::pin::pin!(left), std::pin::pin!(right));
     let (mut a, mut b) = (None, None);

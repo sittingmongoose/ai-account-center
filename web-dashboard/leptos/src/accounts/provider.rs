@@ -1,10 +1,3 @@
-//! One provider card (Slint `ProviderSection`): the head with its mark, kind line, count and the provider's Show on
-//! dashboard / Show in tray switches; one row per account; the Claude trash; the flow panel; and the footer with how the provider signs in and its add or check actions.
-//!
-//! A row lays out by the card's own width (container queries in app.css): a table row with every column on wide
-//! cards, two lines on medium ones, and three on narrow ones (the remove control lifted beside the name). The action
-//! slots sit right-aligned, so a longer status never moves them.
-
 use super::Page;
 use super::actions::{ActionControl, ReasonLine, RowLine, icon_name};
 use super::flow::FlowPanel;
@@ -24,7 +17,6 @@ fn find(page: Page, id: &str) -> Option<Provider> {
     })
 }
 
-/// The head's fields only, so a row's change doesn't redraw it.
 #[derive(Clone, Debug, PartialEq, Default)]
 struct Head {
     label: String,
@@ -179,8 +171,6 @@ pub fn ProviderCard(page: Page, id: String) -> impl IntoView {
     }
 }
 
-/// A row's actions as the server view's Central Logins state draws them. With step 3 on, AAC's own Codex
-/// device-code sign-in is not offered: the account signs in through T3 on this computer, and Remove stays where it was.
 fn shown_actions(row: &Row, logins_step3: bool) -> Vec<Action> {
     let actions = row.actions.clone();
     if !logins_step3 || row.provider != "codex" {
@@ -204,8 +194,6 @@ fn shown_actions(row: &Row, logins_step3: bool) -> Vec<Action> {
         .collect()
 }
 
-/// One account row with its lines: the remove / restore / refusal line, and the reason a tap on an off control
-/// opened.
 #[component]
 fn RowItem(page: Page, row: Memo<Option<Row>>) -> impl IntoView {
     let reason = RwSignal::new(String::new());
@@ -229,10 +217,8 @@ fn RowItem(page: Page, row: Memo<Option<Row>>) -> impl IntoView {
         !id.is_empty() && page.selected.get() == id
     });
     let set_reason = Callback::new(move |r: String| reason.set(r));
-    // The inline rename: the pencil beside the name opens an input in the same place; Enter saves, Esc cancels.
     let editing = RwSignal::new(false);
     let draft = RwSignal::new(String::new());
-    // The Email field, only for a registry account whose provider reports no email (an OpenCode Go key, Z.ai...).
     let draft_email = RwSignal::new(String::new());
     let rename_error = RwSignal::new(String::new());
     let can_rename = Memo::new(move |_| row.with(|r| r.as_ref().is_some_and(|r| r.can_rename)));
@@ -311,7 +297,6 @@ fn RowItem(page: Page, row: Memo<Option<Row>>) -> impl IntoView {
                                     on:input=move |e| { draft_email.set(event_target_value(&e)); rename_error.set(String::new()); }
                                     on:keydown=move |e: web_sys::KeyboardEvent| field_keys(e, save_rename, rename_error, editing, page.busy)/>
                             })}
-                            // Save and Cancel stay together at the line's right end, whichever line they land on.
                             <span class="acc-rename-acts">
                                 <button type="button" class="btn sm" data-probe=move || format!("rename-save:{}", id.get())
                                     disabled=move || page.busy.get()
@@ -324,8 +309,6 @@ fn RowItem(page: Page, row: Memo<Option<Row>>) -> impl IntoView {
                     </Show>
                     <Show when=move || !editing.get()>
                         <span class="acc-name-line">
-                            // Plain text: the line is one line with an ellipsis, and Chrome breaks at a <wbr> even
-                            // inside white-space: nowrap (it split "name@" from "domain" at 450 px, 2026-11-29).
                             <span class="acc-email" title=move || get().email>{move || get().email}</span>
                             {move || (can_rename.get() && !gone.get()).then(|| view! {
                                 <button type="button" class="icon-btn bare acc-rename-btn"
@@ -373,7 +356,6 @@ fn RowItem(page: Page, row: Memo<Option<Row>>) -> impl IntoView {
                     {move || {
                         let acts = actions.get();
                         let n = acts.len();
-                        // the remove control has its own cell (beside the name on narrow cards)
                         acts.iter().cloned().enumerate().filter(|(i, a)| !(i + 1 == n && a.icon == "trash"))
                             .map(|(_, a)| view! { <ActionControl a=a page=page reason=set_reason/> })
                             .collect_view()
@@ -391,8 +373,6 @@ fn RowItem(page: Page, row: Memo<Option<Row>>) -> impl IntoView {
     }
 }
 
-/// Keys typed in the Name or Email field belong to it (Enter on the row would open Details): Enter saves, Escape
-/// cancels.
 fn field_keys(
     e: web_sys::KeyboardEvent,
     save: Callback<()>,
@@ -481,7 +461,6 @@ mod tests {
     }
 }
 
-/// A segmented choice that marks the picked item at once and follows the saved value again when it changes.
 #[component]
 pub(crate) fn Choices(
     items: Vec<super::model::Choice>,

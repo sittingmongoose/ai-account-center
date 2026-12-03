@@ -52,8 +52,6 @@ pub enum PrincipalRole {
     Service,
 }
 
-// Unit enums otherwise also accept serde's externally tagged object representation.
-// The principal wire contract from TS uses string words only.
 fn enum_word<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,

@@ -534,8 +534,6 @@ fn shape_claude(
                 choice.keeps_mirror(&owners, part.host, name)
             })?;
             claude_contributions::remember(engine, &part, "live", frame.now, pricing)?;
-            // Every Claude source of a computer reads its part (computers are distinct, so
-            // each has one part).
             let group = shaped.claude_sources(states, part.host);
             let remote = vec![worker_entry(
                 "claude",
@@ -762,16 +760,10 @@ fn scanned_kind_with(
     let compatible = !packed || answer.read(kind)["settledPacked"] == true;
     let incomplete = answer_incomplete(answer, kind);
     let applied = apply(cache, answer, complete && compatible && !incomplete)?;
-    // Whether readable usage survives is decided from the cache as the apply left it: a
-    // changed file whose cached rows were replaced by none leaves nothing readable, so the
-    // scan is a read failure, never "Scanning" with zero published cells (r1 High).
     let (mut state, mut cause) = settle(answer, has_readable_records(answer, cache, kind));
     if !applied && complete {
         (state, cause) = ("scanning", None);
     }
-    // A complete read that holds no usage is no_usage, as Wave 84 reported it (FINAL-ASTRA H2):
-    // with no usage there is no data clock to verify. Failed reads, incomplete discovery and
-    // unread usage never reach `ok` here, and newer activity still reads as stale in the report.
     let holds = |rows: &[aac_store::scan_row::ScanRow]| rows.iter().any(|r| &*r.kind == kind);
     if state == "ok" && !holds(&cache.rows) && !holds(&cache.srows) {
         state = "no_usage";
@@ -869,9 +861,6 @@ fn scan_request(
         "deadlineMs": SCANNER_BUDGET_MS,
         "presence": true,
     });
-    // Per-message records ride the live pass (the store keeps them; the scanner sends each
-    // file's only past its sent cursor). The historical backfill does not ask: its cache
-    // holds rows, not messages, and old hours get their messages from a re-import.
     if messages {
         request["messages"] = json!(true);
     }
@@ -1248,7 +1237,6 @@ fn apply_calls<'h>(
                             }
                             states.push(source);
                             change.put(kind, cache)?;
-                            // Set aside, compressed, as soon as it is written back.
                             if let (Some(state_index), Some(kept)) =
                                 (claude_state, change.take_kept())
                             {
@@ -1266,11 +1254,9 @@ fn apply_calls<'h>(
         })
         .map(|changed| {
             let ((mut applied, claude_state), kept) = (changed.out, changed.kept);
-            // The save windowed the Claude rows again: their part as the save left them.
             if let (Some(state_index), Some(kept)) = (claude_state, kept) {
                 applied.claude = Some(claude_part(host, state_index, kept));
             }
-            // Saved: read back from the store at the Claude end, nothing held meanwhile.
             if let (Some(state_index), Some(parts)) = (claude_state, changed.kept_parts) {
                 applied.claude = Some(ClaudePart::Saved {
                     host,
@@ -1313,8 +1299,6 @@ async fn activity_pass(
     live: &Arc<crate::analytics_live::Live>,
     now: i64,
 ) {
-    // Claim a generation under the lock, then release it for the scans: a std mutex guard must
-    // not cross an await (the job's future stays Send). A newer pass supersedes this one.
     let (generation, experiments) = {
         let mut guard = state.lock().unwrap_or_else(|p| p.into_inner());
         if !activity_due(&guard, now, quota_interval_ms(refresh_seconds(ccs_dir))) {
@@ -1332,10 +1316,7 @@ async fn activity_pass(
         return;
     }
     let cutoff = now - 31 * DAY;
-    // The read reports `refreshing` while this pass runs (the TS activity service's pending pass).
     let _pass = live.pass();
-    // Refresh the models.dev registry where the TS collection calls startModelsDevRegistryRefresh:
-    // coalesced, fresh-cache short-circuit, stale fallback. The blocking fetch runs off-thread.
     if computers
         .iter()
         .any(|host| host.agent_available || fixed_scanner::eligible(host))
@@ -1354,8 +1335,6 @@ async fn activity_pass(
         .map(str::to_owned)
         .collect::<Vec<_>>();
     let scanner_owned: HashSet<String> = kinds.iter().cloned().collect();
-    // Only the jsonl read finishes locally; it is known once the computers are read, so the
-    // frame of the reports built before then never names it (they never read `local`).
     let no_local: HashSet<String> = HashSet::new();
     let frame = ReportFrame {
         window_from_ms: cutoff,
@@ -1364,7 +1343,6 @@ async fn activity_pass(
         scanner_owned: &scanner_owned,
     };
     let mut shaped = Shaped::default();
-    // Saved Generic JSONL sources have no scanner kind: this writer reads them itself.
     let mut mapped: Vec<Value> = Vec::new();
     let mut mapped_state = false;
     let mut mapped_complete = false;
@@ -1388,8 +1366,6 @@ async fn activity_pass(
             experiments.add_zcode_paths(&mut extra_roots, &mut overflow);
         }
         if generic {
-            // Generic JSONL folders are read in place: from a dashboard elsewhere, the VM's are
-            // unreadable, never empty.
             let read = if local {
                 analytics_jsonl::read(preferences.as_ref(), host, cutoff, now, &pricing)
             } else {
@@ -1414,8 +1390,6 @@ async fn activity_pass(
         );
         let settled_before = activity::settled_before(engine, host).unwrap_or_default();
         let start_state = states.len();
-        // A store failure once the checkpoint is open: nothing of this computer's pass is kept
-        // or saved.
         let unavailable = |states: &mut Vec<Value>, kinds: &[String]| {
             states.truncate(start_state);
             states.extend(kinds.iter().map(|kind| {
@@ -1437,8 +1411,6 @@ async fn activity_pass(
             }
         };
         let batch_kinds: Vec<String> = requests.batches.iter().flatten().cloned().collect();
-        // The answers are applied once every call is back: no tool's state is held while a
-        // call waits, only the answers so far (compressed).
         let mut calls: Vec<(Vec<String>, Call)> = Vec::new();
         for batch in &requests.batches {
             let args = match checkpoint.args(engine, host, &requests, batch) {
@@ -1474,8 +1446,6 @@ async fn activity_pass(
                 },
             ));
         }
-        // A superseded pass leaves the store to the newer one, and its results are dropped at
-        // its end: it stops here.
         let guard = state.lock().unwrap_or_else(|p| p.into_inner());
         if guard.generation != generation {
             return;
@@ -1541,13 +1511,10 @@ async fn activity_pass(
         } = applied;
         claude.extend(part);
         drop(checkpoint);
-        // This computer's reports of the scanner's tools other than Claude, built now and held
-        // trimmed and typed: its worker trees are gone before the next computer is read.
         let early = Shaped::computer_sources(&states, start_state, &scanner_owned);
         let built = Shaped::build(&frame, &states, early, HashMap::new(), remote);
         shaped.keep(&guard.ingestor, built);
     }
-    // Shape and ingest under the lock; a superseding generation drops this pass's writes.
     let mut guard = state.lock().unwrap_or_else(|p| p.into_inner());
     if generation != guard.generation {
         return;
@@ -1735,13 +1702,10 @@ pub(crate) async fn analytics_jobs(
         while !activity_stop.load(Ordering::Acquire) {
             if let Some(engine) = activity_store.analytics_engine() {
                 let now = aac_store::engine::now_ms();
-                // Migration and the historical writer share the Claude owner map.
                 if !migrated && now >= migration_retry {
                     migrated = migrate_files(engine.clone(), &agents, &activity_root).await;
                     migration_retry = now + 120_000;
                 }
-                // R67 deep review (usage privacy): release 67 Codex checkpoints held raw log
-                // bytes; clear the stored copies once per process, before this pass reads them.
                 if !tails_cleared {
                     tails_cleared = match scan_state::clear_codex_tail_bytes(&engine) {
                         Ok(keys) => {
@@ -1851,7 +1815,6 @@ async fn run_writer(name: &'static str, writer: impl Future<Output = ()> + Send 
 fn report_writer_failure(name: &'static str, error: &tokio::task::JoinError) {
     use std::io::Write as _;
 
-    // The packaged dashboard can launch without a tracing subscriber.
     let cause = if error.is_panic() {
         "panicked"
     } else {
@@ -1917,7 +1880,6 @@ mod tests {
             started,
         }
         .finish(&mut state);
-        // The 65 s pass ended 5 s after the 60 s interval would have run from its start.
         assert!(!super::activity_due(&state, start + 60_000, 60_000));
         assert!(!super::activity_due(&state, start + 120_000, 60_000));
         assert!(super::activity_due(&state, start + 126_000, 60_000));
@@ -1925,8 +1887,6 @@ mod tests {
 
     #[test]
     fn the_scanner_budget_leaves_room_inside_the_scan_call() {
-        // The agent stops a scan call at SCAN_DEADLINE_MS; the scanner must return its partial
-        // rows before that, so a long first scan resumes instead of failing the whole computer.
         let request = scan_request(
             &["codex".to_owned()],
             0,
@@ -2111,8 +2071,6 @@ mod tests {
             current["sources"][0]["lastScanAt"]
         );
 
-        // A usage-shaped record the reader could not decode and a file-time estimate: the measured
-        // totals and dates stand, and the view names both pieces of evidence.
         let discovery = &mut answer["discovery"]["kinds"]["cursor"];
         discovery["unreadUsage"] = json!(true);
         discovery["estimatedClock"] = json!(true);
@@ -2143,7 +2101,6 @@ mod tests {
             json!(true)
         );
 
-        // An estimated date alone is disclosed and keeps a current clock: numbers are counted.
         let discovery = &mut answer["discovery"]["kinds"]["cursor"];
         discovery["unreadUsage"] = Value::Null;
         discovery["freshness"]["state"] = json!("current");
@@ -2561,13 +2518,10 @@ mod tests {
     fn activity_converge_shortens_the_interval() {
         let mut state = WriterState::default();
         let now = 1_000_000_000;
-        // Never fetched: due.
         assert!(activity_due(&state, now, 300_000));
-        // Just fetched: not due until the refresh interval passes.
         state.fetched_at = now;
         assert!(!activity_due(&state, now + 1000, 300_000));
         assert!(activity_due(&state, now + 300_000, 300_000));
-        // Converging: the shorter interval applies.
         state.scanning_since = Some(now);
         assert!(activity_due(&state, now + CONVERGE_INTERVAL_MS, 300_000));
         assert!(!activity_due(&state, now + 1000, 300_000));
@@ -2639,7 +2593,6 @@ mod tests {
                 .expect("dump messages")
                 .is_empty()
         );
-        // Stop after the checkpoint commits, without letting the writer deliver its messages.
         engine.close().expect("close engine");
         drop(engine);
 
@@ -2664,7 +2617,6 @@ mod tests {
             "state": "partial",
         }))
         .expect("partial report");
-        // A restart and a report for this source alone are insufficient to publish messages.
         assert!(
             ingest_live_reports(&engine, std::slice::from_ref(&report))
                 .expect("ingest partial")
@@ -2684,7 +2636,6 @@ mod tests {
             "costUsd": 0.0
         }]))
         .expect("report cells");
-        // Stop again after the hour ingest, before it has passed its outbox to the ledger.
         assert_eq!(
             activity::ingest(&engine, std::slice::from_ref(&report))
                 .expect("ingest cells")
@@ -2882,8 +2833,6 @@ mod tests {
             )
             .expect("open activity store"),
         );
-        // The recheck's clock: 12:40 unreadable, 12:50 writer, 13:00 valid (past the 5-minute
-        // future slack, so the worker drops it after the cache kept it).
         let now = chrono::DateTime::parse_from_rfc3339("2026-11-25T12:50:00Z")
             .expect("clock")
             .timestamp_millis();
@@ -3032,11 +2981,9 @@ mod tests {
             )
             .expect("open activity store"),
         );
-        // The follow-up's clock: 2026-11-25 12:50 UTC.
         let now = chrono::DateTime::parse_from_rfc3339("2026-11-25T12:50:00Z")
             .expect("clock")
             .timestamp_millis();
-        // Four days back: older than the 72-hour settle line a complete read sets.
         let old = now - 4 * DAY - 600_000;
         let db = dir.path().join(".local/share/devin/cli/sessions.db");
         std::fs::create_dir_all(db.parent().expect("fixture parent")).expect("fixture folder");
@@ -3074,7 +3021,6 @@ mod tests {
             )
         };
         let mut cache = scan_state::Cache::default();
-        // Pass 1: the empty database is a complete no_usage read; it advances the settle line.
         let (source1, _, _) = scanned_kind(
             &scan(&cache),
             "devin",
@@ -3104,7 +3050,6 @@ mod tests {
         assert_eq!(reports1[0]["complete"], json!(true));
         let receipt1 = ingest_reports(&engine, &reports1).expect("ingest empty read");
         assert_eq!(receipt1["refused"], json!([]));
-        // Pass 2: one readable reply four days old, one unreadable reply now.
         let conn = rusqlite::Connection::open(&db).expect("open fixture db");
         for (id, at, metrics) in [
             (
@@ -3706,7 +3651,6 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
 
         let mut states = Vec::new();
         let mut claude_parts = Vec::new();
-        // Deliberately apply mac and windows BEFORE ubuntu to prove cold-pass ordering works too.
         for (host, ans) in [
             ("mac", mac_answer),
             ("windows", win_answer),
@@ -3809,7 +3753,6 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
         let pricing = ResolverPricing::new(dir.path());
         let kinds = vec!["codex".to_owned()];
 
-        // Establish a durable cell at `settled_with_cell` and advance `settle_h` to `now - 72h`.
         let settle_report: aac_store::contract::Report = serde_json::from_value(json!({
             "schema": aac_store::contract::REPORT_SCHEMA,
             "computer": "ubuntu", "tool": "codex",
@@ -3866,11 +3809,6 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
         .expect("apply_calls");
         saved.expect("saved").expect("saved ok");
 
-        // Partial report at `now`:
-        // - `aaaaaaaaaaaaaaaa` (settled, HAS cell) must be published and acked.
-        // - `bbbbbbbbbbbbbbbb` (settled, NO cell) must retire without storing.
-        // - `cccccccccccccccc` (behind settle? Wait: near_window_edge is 30d old so it is ALSO behind settle_h!).
-        // Test aged-out separately on a second tool ("omp") with no settle_h!
         let partial_now: aac_store::contract::Report = serde_json::from_value(json!({
             "schema": aac_store::contract::REPORT_SCHEMA,
             "computer": "ubuntu", "tool": "codex",
@@ -3900,8 +3838,6 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
             "settled missing-cell messages must retire from outbox"
         );
 
-        // Now test a message staged near the 31-day boundary on a tool with NO settle line yet:
-        // stays pending at `now`, then retires once it ages past the 31-day live window at `now + 2d`.
         let omp_answer = json!({
             "version": 2, "reader": {"name": "aac-usage-scan"},
             "kinds": {"omp": {"state": "ok", "fingerprints": {
@@ -3965,7 +3901,6 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
             "message aged out of the 31-day live window must retire from outbox"
         );
 
-        // Complete no_usage report covering an in-window missing-cell hour retires its pending message.
         let muse_answer = json!({
             "version": 2, "reader": {"name": "aac-usage-scan"},
             "kinds": {"muse": {"state": "ok", "fingerprints": {
@@ -4196,8 +4131,6 @@ mod shaped_tests {
         let entry = |tool: &str, host: &str, files| json!({"tool": tool, "host": host, "data": worker(tool, host, files, bump, dir)});
         let mut states = Vec::new();
         let mut computers = Vec::new();
-        // ubuntu: Claude with a part, codex read twice (an earlier source copies, the last takes),
-        // omp read, a failed muse batch, and the Generic JSONL read in place.
         states.extend([
             source("claude", "ubuntu", "ok"),
             source("codex", "ubuntu", "ok"),
@@ -4211,7 +4144,6 @@ mod shaped_tests {
             0,
             vec![entry("codex", "ubuntu", 12), entry("omp", "ubuntu", 5)],
         ));
-        // nas1: Claude failed (no part), codex read.
         let start = states.len();
         states.extend([
             json!({"tool": "claude", "host": "nas1", "state": "unreadable",
@@ -4219,7 +4151,6 @@ mod shaped_tests {
             source("codex", "nas1", "ok"),
         ]);
         computers.push((start, vec![entry("codex", "nas1", 7)]));
-        // mac: Claude with a part, a scanner-only tool read, and a store that failed back.
         let start = states.len();
         states.extend([
             source("claude", "mac", "ok"),
@@ -4306,8 +4237,6 @@ mod shaped_tests {
     fn reports_shaped_per_computer_match_one_call_over_the_pass() {
         let dir = tempfile::tempdir().expect("dir");
         let (mut before, mut after) = (Ingestor::new(), Ingestor::new());
-        // A first pass (nothing remembered), the same pass again (every day trimmed), and a
-        // pass that changed one file's day.
         for bump in [0, 0, 7] {
             let (old, old_remember) = all_at_once(pass(bump, dir.path()), &before);
             let (new, new_remember) = shaped(pass(bump, dir.path()), &after);
@@ -4394,7 +4323,6 @@ mod shaped_tests {
         let (old_store, new_store) = (open("old"), open("new"));
         let (old_ingestor, new_ingestor) = (Ingestor::new(), Ingestor::new());
         for round in 0..2 {
-            // Before: owners over the parts, every worker held, one report call.
             let mut states = claude_states();
             let mut parts = claude_parts();
             claude_contributions::prepare_live(&old_store, &mut parts, &mut states, NOW, &pricing)
@@ -4419,7 +4347,6 @@ mod shaped_tests {
             let old = serde_json::to_vec(&report::contract_reports(&trimmed).expect("typed"))
                 .expect("bytes");
             let old_states = states;
-            // After: the parts set aside, read back, shaped one computer at a time.
             let mut states = claude_states();
             let parked: Vec<_> = claude_parts()
                 .into_iter()
@@ -4481,7 +4408,6 @@ mod shaped_tests {
         let states = vec![source("codex", "ubuntu", "ok")];
         let built = Shaped::build(&frame, &states, vec![0], HashMap::new(), Vec::new());
         shaped.keep(&ingestor, built);
-        // A report the typed contract cannot read (its schema field is not text).
         shaped.keep(&ingestor, vec![(1, json!({"schema": 1}))]);
         assert!(shaped.is_built(1));
         assert!(shaped.finish().is_none());
@@ -4619,8 +4545,6 @@ mod shaped_tests {
             );
         };
 
-        // Passes 1..=10: 20,000 Codex messages each with readFailures=1 keeping cells pending.
-        // Outbox fills cleanly to MAX_MESSAGES (200,000).
         for pass_idx in 1..=10usize {
             apply_one(pass_idx, Some(1));
         }
@@ -4628,7 +4552,6 @@ mod shaped_tests {
             scan_state::pending_messages(&engine, "ubuntu", "codex").expect("pending 10");
         assert_eq!(pending_after_10.len(), aac_store::contract::MAX_MESSAGES);
 
-        // At cap (200,000), request building must omit "messages" for codex while keeping it for claude.
         {
             let mut cp = scan_state::Checkpoint::load(&engine, "ubuntu").expect("load cp for reqs");
             let both = vec!["codex".to_owned(), "claude".to_owned()];
@@ -4663,9 +4586,6 @@ mod shaped_tests {
             assert!(saw_codex && saw_claude);
         }
 
-        // Pass 11: 20,000 more Codex messages arrive while outbox is full at 200,000.
-        // Must NOT drop pass 1's unacked messages, must NOT exceed cap, must NOT advance file-11's
-        // message cursor, and MUST keep file-11's hour rows working.
         apply_one(11, Some(1));
         let pending_after_11 =
             scan_state::pending_messages(&engine, "ubuntu", "codex").expect("pending 11");
@@ -4695,7 +4615,6 @@ mod shaped_tests {
             cache_11.rows.iter().any(|r| &*r.file == "file-11"),
             "hours for file-11 must still be saved while messages are back-pressured"
         );
-        // Pass 1..10 sealed cursors remain intact.
         for pass_idx in 1..=10usize {
             let file = format!("file-{pass_idx:02}");
             let p = cache_11.fingerprints["codex"][file.as_str()].to_value();
@@ -4707,8 +4626,6 @@ mod shaped_tests {
             );
         }
 
-        // Publish hour 11 (hours keep working!) and hour 1 (drains 20,000 -> outbox = 180,000,
-        // still above the low-water mark of 100,000).
         ingest_hours(&[1, 11], false);
         assert_eq!(
             activity::dump_cells(&engine).expect("cells").len(),
@@ -4719,7 +4636,6 @@ mod shaped_tests {
             scan_state::pending_messages(&engine, "ubuntu", "codex").expect("pending 180k");
         assert_eq!(pending_180k.len(), 180_000);
 
-        // Above low-water mark (180,000 >= 100,000): still back-pressured, does not stage pass 11.
         apply_one(11, Some(1));
         assert_eq!(
             scan_state::pending_messages(&engine, "ubuntu", "codex")
@@ -4735,7 +4651,6 @@ mod shaped_tests {
             "file-11 cursor must stay headless at 0 while above low-water: {f11b_print}"
         );
 
-        // Drain hours 2..=6 (100,000 more messages -> outbox drops to 80,000 < low-water 100,000).
         ingest_hours(&[2, 3, 4, 5, 6], false);
         assert_eq!(
             scan_state::pending_messages(&engine, "ubuntu", "codex")
@@ -4744,7 +4659,6 @@ mod shaped_tests {
             80_000
         );
 
-        // Below low-water mark: request resumes "messages": true, pass 11 stages and seals!
         {
             let mut cp = scan_state::Checkpoint::load(&engine, "ubuntu").expect("load cp resumed");
             let req_args = scan_request(&kinds, cutoff, json!({}), false, None, true);
@@ -4776,7 +4690,6 @@ mod shaped_tests {
         assert_eq!(f11_sealed["msgThrough"], json!(1_000_000));
         assert_eq!(f11_sealed["msgHead"], json!("head-11"));
 
-        // Publish a complete report covering all 11 hours and drain the outbox completely.
         ingest_hours(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], true);
         assert!(
             scan_state::pending_messages(&engine, "ubuntu", "codex")

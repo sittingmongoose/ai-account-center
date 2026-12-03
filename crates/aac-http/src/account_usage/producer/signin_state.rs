@@ -234,7 +234,6 @@ mod tests {
         template["signInNeeded"] = json!(["windows"]);
         let row = with_mac_sign_in(template, true, false);
         assert_eq!(row["signInNeeded"], json!(["mac", "windows"]));
-        // A live row keeps its own message; the sentence belongs to a row that is not live.
         assert_eq!(row["message"], Value::Null);
         let mut template = claude_row();
         template["signInNeeded"] = json!(["windows"]);

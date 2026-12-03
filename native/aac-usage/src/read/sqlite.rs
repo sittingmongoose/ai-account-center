@@ -1,9 +1,3 @@
-//! Read-only SQLite for the Cursor and Devin readers (DESIGN 16.2, 16.3). A database is opened
-//! `mode=ro`, which reads its write-ahead log and never writes the database or the log; when that
-//! open fails (no shared-memory index can be opened, say), `immutable=1`, which reads only the
-//! checkpointed pages, and the kind says its newest rows may wait in the log. The change print is
-//! zcode's: size and mtime of the file and of its `-wal`.
-
 use crate::collector::Collector;
 use crate::prior::PriorPrint;
 use crate::util::{self, Print};
@@ -35,10 +29,6 @@ pub fn same(prior: Option<&PriorPrint>, current: &Print) -> bool {
         && prior.wal_mtime_ms().unwrap_or(0) == current.wal_mtime_ms.unwrap_or(0)
 }
 
-/// The one SQLite URI every reader opens (FIX-ROUND-BIG 11 and 13): `%`, `?` and `#` in the path are
-/// percent-encoded (so `%20` in a folder name never selects another file), and on Windows the path
-/// is written verbatim (`\\?\C:\...`, `\\?\UNC\...`), which SQLite passes to the system unchanged:
-/// past 260 characters too. The verbatim `?` is encoded like any other and decoded by SQLite.
 pub fn uri(db: &Path, immutable: bool) -> String {
     let text = util::path_text(&util::abspath(db));
     #[cfg(windows)]
@@ -52,7 +42,6 @@ pub fn uri(db: &Path, immutable: bool) -> String {
             other => encoded.push(other),
         }
     }
-    // A path that starts with `//` would read as an authority after `file:`.
     let prefix = if encoded.starts_with("//") { "file://" } else { "file:" };
     format!(
         "{prefix}{encoded}?mode=ro{}",
@@ -60,7 +49,6 @@ pub fn uri(db: &Path, immutable: bool) -> String {
     )
 }
 
-/// A Windows path in its verbatim form: no length limit, no `/` or `.` rewriting.
 pub fn verbatim(text: &str) -> String {
     if text.starts_with(r"\\?\") {
         return text.to_string();
@@ -75,11 +63,7 @@ pub fn verbatim(text: &str) -> String {
     text
 }
 
-/// An open read-only connection, and whether it is immutable (so blind to the write-ahead log).
 pub fn open(db: &Path, deadline: Instant) -> Option<(Connection, bool)> {
-    // A database with no write-ahead log beside it needs no shared-memory index, so it is opened
-    // immutable first: a read never creates a `-wal`/`-shm` next to the user's file (Fable L1).
-    // With a log, read-only is tried first because it can see the log's rows.
     let text = util::path_text(db);
     let log_beside = PathBuf::from(format!("{text}-wal")).exists() || PathBuf::from(format!("{text}-journal")).exists();
     let order = if log_beside { [false, true] } else { [true, false] };
@@ -99,7 +83,6 @@ pub fn open_mode(db: &Path, deadline: Instant, immutable: bool) -> Option<Connec
     .ok()?;
     connection.busy_timeout(Duration::from_millis(500)).ok()?;
     connection.progress_handler(20_000, Some(move || Instant::now() >= deadline));
-    // A schema read proves the open works (a locked or damaged file fails here, not later).
     connection
         .query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get::<_, i64>(0))
         .ok()?;
@@ -114,9 +97,6 @@ pub fn tables(connection: &Connection) -> rusqlite::Result<Vec<String>> {
     Ok(names)
 }
 
-/// Note a database's print as read this scan; true when unchanged since the prior one. A database
-/// whose last read could not see its write-ahead log is read again even when its bytes match: the
-/// log may be visible now, and its rows must be counted.
 pub fn note_db(collector: &mut Collector, kind: &str, filekey: &str, mut current: Print) -> bool {
     let prior = collector.prior_print(kind, filekey);
     let waited = prior.is_some_and(PriorPrint::wal_unread);
@@ -139,8 +119,6 @@ pub fn note_db(collector: &mut Collector, kind: &str, filekey: &str, mut current
     unchanged
 }
 
-/// A non-negative whole number from a JSON-extracted SQLite value (integers, or reals that are).
-/// A missing counter (NULL) is not a number: the record is unreadable, never 0 (FIX-ROUND-BIG 5).
 pub fn count(value: &rusqlite::types::Value) -> Option<u64> {
     match value {
         rusqlite::types::Value::Integer(v) if *v >= 0 => Some(*v as u64),
@@ -156,7 +134,6 @@ pub fn text(value: &rusqlite::types::Value) -> Option<String> {
     }
 }
 
-/// The count and earliest expiry of unreadable records in a SQLite scan.
 #[derive(Default)]
 pub struct Unreadable {
     count: u64,
@@ -164,7 +141,6 @@ pub struct Unreadable {
 }
 
 impl Unreadable {
-    /// Count a record, including one with no usable date.
     pub fn record(&mut self, at: Option<i64>) {
         self.count += 1;
         if let Some(at) = at {
@@ -172,7 +148,6 @@ impl Unreadable {
         }
     }
 
-    /// Publish the evidence with the source and its fingerprint.
     pub fn publish(&self, collector: &mut Collector, kind: &str, key: &str) {
         if self.count > 0 {
             *collector.unreadable_records.entry(kind.to_owned()).or_default() += self.count as usize;
@@ -184,7 +159,6 @@ impl Unreadable {
     }
 }
 
-/// Carry the evidence of an unchanged scan whose count still applies to the requested window.
 pub fn replay(collector: &mut Collector, kind: &str, key: &str) {
     unreadable_before(collector, kind, key).publish(collector, kind, key);
 }
@@ -215,8 +189,6 @@ mod tests {
         found
     }
 
-    /// Fable L1: a database with no log beside it is read immutable, so a scan creates no `-wal`
-    /// or `-shm` next to the user's file.
     #[test]
     fn a_read_creates_no_sidecar_beside_a_database_without_a_log() {
         let dir = tempfile::tempdir().unwrap();
@@ -241,8 +213,6 @@ mod tests {
         assert_eq!(sidecars(&db), before);
     }
 
-    /// The other half of the rule: a database with a log beside it is read read-only, and sees the
-    /// log's committed rows.
     #[test]
     fn a_database_with_a_log_is_read_with_it() {
         let dir = tempfile::tempdir().unwrap();

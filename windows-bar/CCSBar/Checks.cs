@@ -17,7 +17,6 @@ public sealed class CheckReport
     public bool Passed { get; set; }
     public Dictionary<string, bool> Checks { get; set; } = new();
     public Dictionary<string, double> Measurements { get; set; } = new();
-    /// <summary>Exception types from offline checks only (fixtures, never connection data).</summary>
     public Dictionary<string, string> Notes { get; set; } = new();
     public int? Accounts { get; set; }
     public Dictionary<string, int>? Providers { get; set; }
@@ -44,7 +43,6 @@ public static partial class Checks
         report.Checks["cached_numeric_usage_is_usable"] = new DashboardAccount { Status = "cached", Windows = new List<QuotaWindow> { new() { UsedPercent = 120 } } }.HasUsableUsage;
         report.Checks["empty_or_invalid_windows_are_not_usable"] = !new DashboardAccount { Status = "cached", Windows = new List<QuotaWindow> { new(), new() { UsedPercent = double.NaN, Remaining = double.PositiveInfinity } } }.HasUsableUsage;
         report.Checks["remaining_quota_converted_to_used"] = new QuotaWindow { RemainingPercent = 20 }.DisplayPercent == 80;
-        // Bars name each account by its Label, then its email (AAC-FOLLOWUPS bars-name-heading).
         var namedAccount = new DashboardAccount { Id = "codex:named", Provider = "codex", Label = "Work account", Email = "named@example.invalid" };
         var namelessAccount = new DashboardAccount { Id = "codex:nameless", Provider = "codex", Label = "", Email = "only@example.invalid" };
         var addressLabel = new DashboardAccount { Id = "codex:same", Provider = "codex", Label = "same@example.invalid", Email = "same@example.invalid" };
@@ -91,9 +89,6 @@ public static partial class Checks
         var claude = new DashboardAccount { Provider = "claude", Plan = "max", Windows = new List<QuotaWindow> { new() { Key = "seven_day_fable", Label = "Weekly Fable usage", Kind = "rate_limit", WindowMinutes = 10080, UsedPercent = 0, ResetAt = "2026-10-08T12:00:00Z" }, new() { Key = "seven_day_opus", Label = "Weekly Opus usage", UsedPercent = 32 } } };
         report.Checks["max_fable_retains_actual_zero_percentage_and_reset"] = Formatting.VisibleWindows(claude).Any(window => window.Key == "seven_day_fable" && window.DisplayPercent == 0 && window.ResetAt == "2026-10-08T12:00:00Z");
         claude.Plan = "pro";
-        // Scoped details now shorten like the dashboard ("Weekly Opus usage" reads "Opus"); the full label
-        // this asserted before is the label-substring era. The intent is unchanged: the opus window is
-        // visible on Pro and is never the Fable meter, which stays hidden there.
         report.Checks["fable_does_not_invent_pro_placeholder_or_opus_alias"] = Formatting.VisibleWindows(claude).Select(window => window.Key).SequenceEqual(new[] { "seven_day_opus" })
             && !Formatting.IsFable(claude.Windows[1]) && Formatting.IsWeeklyScoped(claude.Windows[1])
             && Formatting.WindowLabel(claude, claude.Windows[1]) == "Opus";
@@ -114,14 +109,11 @@ public static partial class Checks
                 && Formatting.WindowLabel(account, surface) == "Fable (Code)" && Formatting.WindowLabel(account, globalFable) == "Fable"
                 && MainWindow.ClaudeWindow(account, "seven_day")?.DisplayPercent == 18 && MainWindow.ClaudeWindow(account, "five_hour")?.DisplayPercent == 5;
         }
-        // The surface-scoped Fable (90%) never replaces the global Fable (10%) nor the aggregate weekly (18%),
-        // in either report order; the compact cells read the exact keys only.
         report.Checks["scoped_fable_surface_and_global_stay_separate_in_either_order"] =
             SurfaceAndGlobalSeparated(new DashboardAccount { Provider = "claude", Plan = "max", Windows = new List<QuotaWindow> { fiveHour, weekly, surfaceWindow, globalFable } })
             && SurfaceAndGlobalSeparated(new DashboardAccount { Provider = "claude", Plan = "max", Windows = new List<QuotaWindow> { fiveHour, weekly, globalFable, surfaceWindow } });
         var proSurfaceOnly = new DashboardAccount { Provider = "claude", Plan = "pro", Windows = new List<QuotaWindow> { weekly, new() { Key = "seven_day_fable_code", Label = "Weekly Fable (Code) usage", Kind = "rate_limit", WindowMinutes = 10080, UsedPercent = 90 } } };
         var proSurface = proSurfaceOnly.Windows[1];
-        // Surface-only on Pro stays a visible scoped meter; no global Fable meter is invented.
         report.Checks["scoped_fable_surface_only_on_pro_stays_visible_no_fable_invented"] =
             Formatting.VisibleWindows(proSurfaceOnly).Select(window => window.Key).SequenceEqual(new[] { "seven_day", "seven_day_fable_code" })
             && Formatting.VisibleWindows(proSurfaceOnly).FirstOrDefault(Formatting.IsFable) is null
@@ -136,8 +128,6 @@ public static partial class Checks
         var unknownGrant = JsonSerializer.Deserialize<QuotaWindow>("{\"key\":\"reset_credit_session_grant_1\",\"kind\":\"balance\",\"unit\":\"resets\",\"clears\":[\"future_reset\"]}", Formatting.Json)!;
         var fableGrant = JsonSerializer.Deserialize<QuotaWindow>("{\"key\":\"reset_credit_session_grant_1\",\"kind\":\"balance\",\"unit\":\"resets\",\"clears\":[\"seven_day_fable\"]}", Formatting.Json)!;
         var noClears = JsonSerializer.Deserialize<QuotaWindow>("{\"key\":\"reset_credit_session_grant_1\",\"kind\":\"balance\",\"unit\":\"resets\",\"remaining\":1}", Formatting.Json)!;
-        // The grants append the dashboard's refill words: session and weekly, Fable included usage for the
-        // overage bucket, "<Slug> weekly" for a scoped slug, humanised for an unknown key; no Fable refill.
         report.Checks["reset_grant_clears_decode_and_refill_text"] = grant.Clears is not null && grant.Clears.Count == 2 && grant.Clears[0] == "five_hour" && grant.Clears[1] == "seven_day"
             && Formatting.ClearsText(grant) == "refills session + weekly"
             && Formatting.ClearsText(overageGrant) == "refills Fable included usage"
@@ -148,7 +138,6 @@ public static partial class Checks
         var allowance = JsonSerializer.Deserialize<QuotaWindow>("{\"key\":\"session_reset_allowance\",\"label\":\"Weekly session reset\",\"kind\":\"balance\",\"unit\":\"resets\",\"remaining\":1,\"limit\":2,\"used\":1,\"resetAt\":\"2026-10-04T15:15:00Z\"}", Formatting.Json)!;
         var allowanceAccount = new DashboardAccount { Provider = "claude", Plan = "max", SampledAt = "2026-10-01T00:00:00Z", Windows = new List<QuotaWindow> { allowance } };
         var allowanceNoKind = new QuotaWindow { Key = "session_reset_allowance", Label = "Weekly session reset", ResetAt = "2026-10-04T15:15:00Z", Remaining = 1, Unit = "resets" };
-        // The allowance is an amount with next-available text from its ResetAt, never a stale meter reading.
         report.Checks["session_reset_allowance_is_an_amount_with_next_available"] = allowance.Kind == "balance" && allowance.Unit == "resets"
             && Formatting.VisibleWindows(allowanceAccount).Any(window => window.Key == "session_reset_allowance")
             && !Formatting.IsFable(allowance) && !Formatting.IsWeeklyScoped(allowance) && Formatting.ClearsText(allowance) == ""
@@ -175,7 +164,6 @@ public static partial class Checks
         report.Checks["retained_window_cache_decodes_original_sample_timestamp"] = cachedWindow.Status == "cached" && cachedWindow.SampledAt == "2026-09-28T13:00:00Z" && cachedWindow.Remaining == 42.75;
         report.Checks["cached_window_missing_sample_time_stays_unknown"] = Formatting.WindowSample(new QuotaWindow { Status = "cached" }.SampledAt) == "Sample time unavailable" && Formatting.WindowSample("invalid") == "Sample time unavailable";
         report.Checks["profile_path_and_uri_injection_rejected"] = !Formatting.IsSafeProfile("../gmail") && !Formatting.IsSafeProfile("gmail?x=1") && !Formatting.IsSafeClaudeProfile("gmail/../../") && !Formatting.IsSafeClaudeProfile("me?x=1") && !Formatting.IsSafeClaudeProfile("") && !Formatting.IsSafeClaudeProfile(null) && !Formatting.IsSafeClaudeProfile("-leading") && !Formatting.IsSafeClaudeProfile(new string('a', 65));
-        // No allowlist: any id the dashboard reports is launched when it is URI and path safe.
         report.Checks["claude_launch_ids_follow_the_data"] = new[] { "fixture-a", "fixture-b", "me", "claude-example-1", "work_2" }.All(Formatting.IsSafeClaudeProfile);
         NewBehaviourChecks(report);
         report.Checks["connection_with_path_rejected"] = RejectConnection("http://127.0.0.1:3000/account");
@@ -330,8 +318,6 @@ public static partial class Checks
 
     private static async Task<bool> MockServer()
     {
-        // A local transport fixture verifies login, HttpOnly session cookies, JSON bodies,
-        // exact Origin and paths. It cannot change a real Codex or Claude account.
         var socket = new TcpListener(IPAddress.Loopback, 0); socket.Start();
         var port = ((IPEndPoint)socket.LocalEndpoint).Port; socket.Stop();
         var origin = $"http://127.0.0.1:{port}";
@@ -388,8 +374,6 @@ public static partial class Checks
     private static void NewBehaviourChecks(CheckReport report)
     {
         report.Checks["max_plan_detection_for_fable"] = new[] { "max", "Max", "max_5x", "Max 20x", "claude_max" }.All(Formatting.IsMaxPlan) && !new[] { "pro", "maximum", "", null }.Any(Formatting.IsMaxPlan);
-        // The entitlement class is decisive when present; the display name only gates without one,
-        // and the C# gate must agree with the TypeScript, Swift and Python gates.
         var classUltra = new DashboardAccount { Provider = "claude", Plan = "Ultra", PlanClass = "max" };
         var classProNamedMax = new DashboardAccount { Provider = "claude", Plan = "Max 20x", PlanClass = "pro" };
         var namedMaxNoClass = new DashboardAccount { Provider = "claude", Plan = "claude-max-20x" };
@@ -403,7 +387,6 @@ public static partial class Checks
             classProNamedMax.IsProPlanAccount && namedProNoClass.IsProPlanAccount && !classUltra.IsProPlanAccount
             && !unknownClaudePlan.IsProPlanAccount && !classOnlyOnClaude.IsProPlanAccount;
         var mixed = new[] { "zai", "newcode", "codex", "claude", "antigravity", "zai" }.Select(provider => new DashboardAccount { Provider = provider }).ToArray();
-        // Owner, 2026-11-21: OpenCode Go accounts are each their own tray row; other providers keep one row.
         var goAccounts = new[]
         {
             new DashboardAccount { Id = "opencode-go:acct:a", Provider = "opencode-go", Label = "Account 2", Status = "ok", SampledAt = Formatting.Now().AddMinutes(-1).ToString("O") },
@@ -419,19 +402,15 @@ public static partial class Checks
         report.Checks["opencode_go_row_names_its_account_and_status"] = Formatting.AccountRowMeta(goAccounts[0]) == ("Account 2", "Live 1m ago")
             && Formatting.AccountRowMeta(goAccounts[1]) == ("go-b", "Cached 3m ago")
             && Formatting.AccountRowMeta(goAccounts[2]) == ("Account 4", "Unavailable");
-        // Card OCG1: a stored key's row is named by its digest; a name that repeats the title keeps the digest.
         report.Checks["opencode_go_key_row_never_repeats_the_title"] =
             Formatting.AccountRowMeta(new DashboardAccount { Provider = "opencode-go", Label = "OpenCode Go beadcafe", Status = "unavailable" }).Who == "beadcafe"
             && Formatting.AccountRowMeta(new DashboardAccount { Provider = "opencode-go", Label = "Key beadcafe", Status = "unavailable" }).Who == "beadcafe"
             && Formatting.AccountRowMeta(new DashboardAccount { Provider = "opencode-go", Label = "Key ring", Status = "unavailable" }).Who == "Key ring";
-        // A long name is cut in the middle so the end that tells two accounts apart stays; a short one stays whole.
         var fitted = Formatting.FitMiddle("opencode-go-account-number-1", Formatting.TextWidth("opencode-go-1", 11.5));
         report.Checks["opencode_go_row_name_is_cut_in_the_middle"] = fitted.Contains('…') && fitted.EndsWith("1", StringComparison.Ordinal)
             && fitted.StartsWith("op", StringComparison.Ordinal) && Formatting.TextWidth(fitted, 11.5) <= Formatting.TextWidth("opencode-go-1", 11.5)
             && Formatting.FitMiddle("Account 2", 170) == "Account 2";
         report.Checks["provider_order_keeps_any_provider"] = Formatting.ProviderOrder(mixed).SequenceEqual(new[] { "claude", "codex", "antigravity", "zai", "newcode" });
-        // The trays honour only "Show in tray" (providers[].trayVisible, settings.trayHiddenProviders); "Show on
-        // dashboard" (providers[].visible, settings.hiddenProviders) never hides anything here.
         var trayHidden = JsonSerializer.Deserialize<AccountDashboard>("{\"schemaVersion\":1,\"accounts\":[],\"providers\":[{\"id\":\"kimi-code\",\"visible\":true,\"trayVisible\":false},{\"id\":\"qwen\",\"visible\":false,\"trayVisible\":true},{\"id\":\"zai\",\"visible\":false},{\"id\":\"../x\",\"trayVisible\":false}]}", Formatting.Json)!;
         var trayHiddenNested = JsonSerializer.Deserialize<AccountDashboard>("{\"schemaVersion\":1,\"accounts\":[],\"settings\":{\"refreshIntervalSeconds\":60,\"hiddenProviders\":[\"muse\"],\"trayHiddenProviders\":[\"qwen\"]}}", Formatting.Json)!;
         var dashboardOnly = JsonSerializer.Deserialize<AccountDashboard>("{\"schemaVersion\":1,\"accounts\":[],\"settings\":{\"refreshIntervalSeconds\":60,\"hiddenProviders\":[\"muse\"]},\"providers\":[{\"id\":\"muse\",\"visible\":false}]}", Formatting.Json)!;
@@ -439,21 +418,16 @@ public static partial class Checks
         report.Checks["tray_visibility_follows_show_in_tray_only"] = trayHidden.Hidden.SetEquals(new[] { "kimi-code" }) && trayHiddenNested.Hidden.SetEquals(new[] { "qwen" })
             && dashboardOnly.Hidden.Count == 0 && dashboardOnly.HiddenOnDashboard.SetEquals(new[] { "muse" }) && !dashboardOnly.ReportsTrayVisibility
             && hiddenNone.Hidden.Count == 0 && !hiddenNone.ReportsTrayVisibility && trayHidden.ReportsTrayVisibility && trayHiddenNested.ReportsTrayVisibility;
-        // One account's own switches in all four combinations: the tray follows only accounts[].trayHidden.
         var accountsHidden = JsonSerializer.Deserialize<AccountDashboard>("{\"schemaVersion\":1,\"accounts\":[{\"id\":\"codex:both\",\"provider\":\"codex\",\"hidden\":false,\"trayHidden\":false},{\"id\":\"codex:dash\",\"provider\":\"codex\",\"hidden\":true,\"trayHidden\":false},{\"id\":\"codex:tray\",\"provider\":\"codex\",\"hidden\":false,\"trayHidden\":true},{\"id\":\"codex:none\",\"provider\":\"codex\",\"hidden\":true,\"trayHidden\":true},{\"id\":\"codex:old\",\"provider\":\"codex\",\"hidden\":true}]}", Formatting.Json)!;
         report.Checks["hidden_accounts_from_the_server_are_left_out"] = accountsHidden.ShownAccounts.Select(account => account.Id).SequenceEqual(new[] { "codex:both", "codex:dash", "codex:old" });
         report.Checks["account_tray_switch_four_combinations_independent_of_the_dashboard"] = accountsHidden.ShownAccounts.Select(account => account.Id).SequenceEqual(new[] { "codex:both", "codex:dash", "codex:old" })
             && accountsHidden.TrayHiddenAccountCount == 2 && accountsHidden.ReportsTrayVisibility;
-        // A provider hidden in the tray drops all its accounts whatever their own switch; providers[].visible never does.
         var providerTray = JsonSerializer.Deserialize<AccountDashboard>("{\"schemaVersion\":1,\"providers\":[{\"id\":\"codex\",\"visible\":true,\"trayVisible\":false},{\"id\":\"zai\",\"visible\":false,\"trayVisible\":true}],\"accounts\":[{\"id\":\"codex:a\",\"provider\":\"codex\",\"trayHidden\":false},{\"id\":\"zai:usage\",\"provider\":\"zai\",\"hidden\":true,\"trayHidden\":false}]}", Formatting.Json)!;
         var shownProviders = providerTray.ShownAccounts.GroupBy(account => account.Provider).Where(group => !providerTray.Hidden.Contains(group.Key)).Select(group => group.Key).ToArray();
         report.Checks["provider_tray_switch_wins_and_dashboard_switch_is_ignored"] = shownProviders.SequenceEqual(new[] { "zai" });
-        // One of two Kimi accounts hidden in the tray: its details list only the other.
         var oneOfTwo = JsonSerializer.Deserialize<AccountDashboard>("{\"schemaVersion\":1,\"accounts\":[{\"id\":\"kimi-code:a\",\"provider\":\"kimi-code\"},{\"id\":\"kimi-code:b\",\"provider\":\"kimi-code\",\"trayHidden\":true},{\"id\":\"antigravity:a\",\"provider\":\"antigravity\",\"status\":\"ok\"},{\"id\":\"antigravity:b\",\"provider\":\"antigravity\",\"status\":\"ok\",\"trayHidden\":true}]}", Formatting.Json)!;
         report.Checks["provider_details_list_only_tray_shown_accounts"] = MainWindow.DetailAccounts(oneOfTwo, "kimi-code").Select(account => account.Id).SequenceEqual(new[] { "kimi-code:a" });
         report.Checks["antigravity_tray_hidden_account_is_not_listed"] = oneOfTwo.ShownAccounts.Where(account => account.Provider == "antigravity").Select(account => account.Id).SequenceEqual(new[] { "antigravity:a" });
-        // Claude "Sign-in needed" before Open (accounts[].signInNeeded), fake profiles only. Loose: junk is ignored and
-        // never fails the dashboard; a computer the profile cannot open on is not named.
         var signIn = JsonSerializer.Deserialize<AccountDashboard>("{\"schemaVersion\":1,\"accounts\":[{\"id\":\"claude:fake-a\",\"provider\":\"claude\",\"email\":\"fake-a@example.com\",\"signInNeeded\":[\"windows\"],\"capabilities\":{\"claudeProfileId\":\"fake-a\",\"claudePlatforms\":[\"mac\",\"windows\"]}},{\"id\":\"claude:fake-b\",\"provider\":\"claude\",\"signInNeeded\":[\"windows\",\"mac\",7,\"ubuntu\"],\"capabilities\":{\"claudeProfileId\":\"fake-b\",\"claudePlatforms\":[\"mac\",\"windows\"]}},{\"id\":\"claude:fake-c\",\"provider\":\"claude\",\"signInNeeded\":\"windows\",\"capabilities\":{\"claudeProfileId\":\"fake-c\",\"claudePlatforms\":[\"mac\",\"windows\"]}},{\"id\":\"claude:fake-d\",\"provider\":\"claude\",\"signInNeeded\":[\"windows\"],\"capabilities\":{\"claudeProfileId\":\"fake-d\",\"claudePlatforms\":[\"mac\"]}},{\"id\":\"claude:fake-e\",\"provider\":\"claude\",\"capabilities\":{\"claudeProfileId\":\"fake-e\",\"claudePlatforms\":[\"mac\",\"windows\"]}}]}", Formatting.Json)!;
         report.Checks["claude_sign_in_needed_is_named_per_computer_before_open"] = signIn.Accounts[0].SignInNeededText == "Sign-in needed on Windows"
             && signIn.Accounts[1].SignInNeededText == "Sign-in needed on Mac and Windows"
@@ -501,7 +475,6 @@ public static partial class Checks
         {
             using var light = TrayIcon.LoadIcon(true, 16); using var dark = TrayIcon.LoadIcon(false, 32);
             report.Checks["apex_tray_icons_load_light_and_dark"] = light.Width == 16 && dark.Width == 32;
-            // Light-taskbar art is dark ink and dark-taskbar art is light ink (mean luminance of the opaque pixels).
             static double Ink(bool lightTaskbar)
             {
                 using var icon = TrayIcon.LoadIcon(lightTaskbar, 16); using var bitmap = icon.ToBitmap();
@@ -520,7 +493,6 @@ public static partial class Checks
         catch (Exception error) { report.Checks["apex_tray_icons_load_light_and_dark"] = false; report.Notes["apex_tray_icons"] = error.GetType().Name + ": " + error.Message; }
         try
         {
-            // The plated app icon (exe, window, shortcuts): every Windows shell size, PNG frames.
             using var stream = TrayIcon.AppIconStream();
             using var reader = new BinaryReader(stream);
             reader.ReadUInt16(); var type = reader.ReadUInt16(); var count = reader.ReadUInt16();
@@ -534,7 +506,6 @@ public static partial class Checks
         report.Checks["fixture_is_sanitized"] = fixture.Accounts.Count > 0 && fixture.Accounts.All(account => account.Email is null || account.Email.EndsWith("@example.com", StringComparison.Ordinal));
     }
 
-    /// <summary>F6: after a window's reset, a reading sampled before it is not shown (no number, no fill, never 0%).</summary>
     private static void ResetPendingChecks(CheckReport report)
     {
         var saved = Formatting.Now;
@@ -555,7 +526,6 @@ public static partial class Checks
             report.Checks["reset_pending_reads_window_sample_before_account_sample"] = Formatting.PendingReset(older, Window(past, "2026-10-02T11:45:00Z")) is null && Formatting.PendingReset(newer, Window(past, "2026-10-02T10:30:00Z")) == resetAt;
             report.Checks["reset_pending_leaves_amounts_unlimited_and_disabled"] = Formatting.PendingReset(older, new QuotaWindow { Key = "credits", Kind = "balance", Remaining = 4, ResetAt = past }) is null
                 && Formatting.PendingReset(older, new QuotaWindow { Key = "x", Unlimited = true, ResetAt = past }) is null && Formatting.PendingReset(older, new QuotaWindow { Key = "y", Enabled = false, ResetAt = past }) is null;
-            // The server's own mark (MISC's resetPassed) is honoured even when this computer's clock is behind the reset.
             var serverMarked = Window(future); serverMarked.ResetPassed = true;
             report.Checks["reset_pending_honours_the_servers_reset_passed"] = Formatting.PendingReset(newer, serverMarked) == DateTimeOffset.Parse(future, System.Globalization.CultureInfo.InvariantCulture)
                 && JsonSerializer.Deserialize<QuotaWindow>("{\"key\":\"five_hour\",\"usedPercent\":12,\"resetAt\":\"2026-10-02T11:00:00Z\",\"resetPassed\":true}", Formatting.Json)!.ResetPassed == true
@@ -601,12 +571,6 @@ public static partial class Checks
         finally { window.AllowClose = true; window.Close(); }
     }
 
-    /// <summary>
-    /// Sign-in and Change verify before they save. Every case runs the tray's own Change path
-    /// (<see cref="MainWindow.SubmitConnection"/>) against loopback fixture servers, with the connection stored in an
-    /// isolated temporary folder, never the tray's real store. Each failure must leave the stored file's bytes and
-    /// the running client exactly as they were; success must replace both, through the same DPAPI writer.
-    /// </summary>
     private static async Task SignInChangeChecks(CheckReport report)
     {
         var folder = Path.Combine(Path.GetTempPath(), "aac-signin-check-" + Guid.NewGuid().ToString("N"));
@@ -616,7 +580,7 @@ public static partial class Checks
         var isolated = !Path.GetFullPath(store).StartsWith(real, StringComparison.OrdinalIgnoreCase) && !Path.GetFullPath(firstRunStore).StartsWith(real, StringComparison.OrdinalIgnoreCase)
             && !string.Equals(Path.GetFullPath(store), Path.GetFullPath(SecureStore.SettingsPath), StringComparison.OrdinalIgnoreCase);
         report.Checks["sign_in_checks_use_an_isolated_store"] = isolated;
-        if (!isolated) return; // never risk the tray's real connection
+        if (!isolated) return;
         using var fixture = new SignInFixture();
         using var elsewhere = new NotDashboardFixture();
         MainWindow? window = null, first = null, third = null;
@@ -641,7 +605,6 @@ public static partial class Checks
             report.Notes["sign_in_wrong_login_message"] = rejected ?? "";
             report.Checks["sign_in_wrong_login_keeps_saved_connection_and_client"] = rejected == "The dashboard did not accept that username and password. The saved connection was not changed." && Unchanged() && fixture.SettingsReads == 0;
 
-            // Cancel while the server is still answering the login: the same call the Cancel button and Escape make.
             fixture.ArmSlowLogin();
             var slow = panel.SubmitConnection(fixture.Origin, "fixture-slow", "fixture-new");
             var arrived = await Task.WhenAny(fixture.SlowLoginArrived, Task.Delay(10000)) == fixture.SlowLoginArrived;
@@ -675,7 +638,6 @@ public static partial class Checks
             var blank = await panel.SubmitConnection(fixture.Origin, "fixture", "");
             report.Checks["sign_in_blank_password_rechecks_the_saved_password"] = blank is null && SecureStore.Load(store)?.Password == "fixture-new" && !ReferenceEquals(panel.ClientForCheck, verifiedClient);
 
-            // First run: nothing stored yet. A failure saves nothing and leaves no client; success saves and connects.
             var fresh = first = new MainWindow(new Preferences { Theme = "light", Hotkey = false }, loadConnection: false);
             fresh.UseConnectionStoreForCheck(firstRunStore);
             var firstRejected = await fresh.SubmitConnection(fixture.Origin, "fixture", "wrong-password");
@@ -685,7 +647,6 @@ public static partial class Checks
                 && !File.Exists(firstRunStore) && fresh.ClientForCheck is null && fresh.ConnectionForCheck is null;
             var firstOk = await fresh.SubmitConnection(fixture.Origin, "fixture", "fixture-new");
             report.Checks["first_run_success_saves_the_verified_connection"] = firstOk is null && SecureStore.Load(firstRunStore) is { Password: "fixture-new" } && fresh.ClientForCheck is not null;
-            // Other stored members (fields a later version may add) survive a verified Change exactly.
             var withToken = Path.Combine(folder, "with-token", "connection.dpapi");
             using (var token = JsonDocument.Parse("{\"futureSetting\":\"kept\",\"futureCount\":1}"))
                 SecureStore.Save(new ConnectionSettings { BaseURL = fixture.Origin, Username = "fixture", Password = "fixture-old", Extra = token.RootElement.EnumerateObject().ToDictionary(item => item.Name, item => item.Value.Clone()) }, withToken);
@@ -711,12 +672,6 @@ public static partial class Checks
         }
     }
 
-    /// <summary>
-    /// Claude Open progress (CONTRACT-serving-misc 4.4). Every case runs the tray's own Open flow against a loopback
-    /// fixture dashboard, with any connection stored in an isolated temporary folder, never the tray's real store.
-    /// Windows opens go through the backend POST, so the last cases prove no shell URI is started when the dashboard
-    /// cannot be reached.
-    /// </summary>
     private static async Task ClaudeOpenChecks(CheckReport report)
     {
         const string accepted = "{\"id\":\"gmail\",\"platform\":\"mac\",\"state\":\"checking\",\"operationId\":\"op_fixture_0001\"}";
@@ -732,7 +687,6 @@ public static partial class Checks
 
         using var fixture = new ClaudeOpenFixture();
         using var client = new DashboardClient(new ConnectionSettings { BaseURL = fixture.Origin, Username = "fixture", Password = "fixture-only" });
-        // Sign the fixture session in first, so every Open below is measured as the one POST it is.
         await client.Verify(TimeSpan.FromSeconds(10), CancellationToken.None);
         var texts = new List<string>();
         Func<ClaudeOpenProgress, Task> record = progress => { lock (texts) texts.Add(progress.Text); return Task.CompletedTask; };
@@ -746,7 +700,6 @@ public static partial class Checks
         }
         string[] Said() { lock (texts) return texts.ToArray(); }
 
-        // 1. Today's 200: one POST, no profile-list read, and the row ends on "Opened".
         var posts = fixture.Opens;
         Arm(openedReply, 200, null);
         var plain = await ClaudeOpenFlow.Run(client, "gmail", "mac", new ClaudeOpenCoordinator(), record, new ClaudeOpenPolling());
@@ -758,7 +711,6 @@ public static partial class Checks
             && fixture.PreferHeaders[0] == "respond-async" && fixture.OpenBodies.Count == 1
             && fixture.OpenBodies[0] == "{\"platform\":\"mac\"}";
 
-        // 2. 202, polled to opened: the counts the server reports are the counts the row shows.
         posts = fixture.Opens;
         var reads = fixture.ProfileReads;
         Arm(accepted, 202, null,
@@ -776,7 +728,6 @@ public static partial class Checks
             && fixture.Opens - posts == 1 && fixture.ProfileReads - reads == 5
             && clock.Slept.SequenceEqual(Enumerable.Repeat(TimeSpan.FromSeconds(1), 5));
 
-        // 3. 202 to failed: the server's own fixed sentence reaches the row, and the Open did not open Claude.
         posts = fixture.Opens;
         Arm(accepted, 202, null,
             ProfileList(Operation("copying", 2, 9)),
@@ -786,7 +737,6 @@ public static partial class Checks
         report.Checks["claude_open_202_failed_shows_the_server_message"] = failed is { Opened: false, Finished: true, Text: "Claude desktop request timed out." }
             && fixture.Opens - posts == 1;
 
-        // 4. 202 to blocked_uncertain with no usable message: the fixed client sentence, never a server string.
         Arm(accepted, 202, null, ProfileList(Operation("blocked_uncertain")));
         var blocked = await ClaudeOpenFlow.Run(client, "gmail", "mac", new ClaudeOpenCoordinator(), record, new ClaudeOpenPolling());
         report.Checks["claude_open_202_blocked_uncertain_uses_the_fixed_sentence"] = blocked is { Opened: false, Finished: true }
@@ -798,7 +748,6 @@ public static partial class Checks
             && ClaudeOpenFlow.PublicMessage(null) == ClaudeOpenFlow.HistoryUnconfirmed
             && ClaudeOpenFlow.PublicMessage("Claude history copy is unconfirmed.") == "Claude history copy is unconfirmed.";
 
-        // 5. 409 history_unconfirmed: the fixed sentence, one POST, no poll, and no server string.
         posts = fixture.Opens;
         reads = fixture.ProfileReads;
         Arm("{\"error\":\"FIXTURE_ONLY_PRIVATE canary\",\"code\":\"history_unconfirmed\"}", 409, null);
@@ -811,7 +760,6 @@ public static partial class Checks
             && !refused.Contains("FIXTURE_ONLY", StringComparison.Ordinal)
             && fixture.Opens - posts == 1 && fixture.ProfileReads == reads;
 
-        // 6. No terminal state: the poll gives up after three minutes, on the production cadence, without a second POST.
         posts = fixture.Opens;
         reads = fixture.ProfileReads;
         Arm(accepted, 202, profileFallback: ProfileList(Operation("checking")));
@@ -828,7 +776,6 @@ public static partial class Checks
             && slept.Aggregate(TimeSpan.Zero, (total, step) => total + step) == TimeSpan.FromMinutes(3)
             && fixture.ProfileReads - reads == 132 && fixture.Opens - posts == 1;
 
-        // 7. A second Open for the same account while one runs sends nothing at all, on either platform button.
         posts = fixture.Opens;
         Arm(accepted, 202, null, ProfileList(Operation("copying", 1, 4)), ProfileList(Operation("opened")));
         var coordinator = new ClaudeOpenCoordinator();
@@ -844,8 +791,6 @@ public static partial class Checks
             && second is null && outcome is { Opened: true } && !coordinator.IsRunning("gmail")
             && fixture.Opens - posts == 1;
 
-        // 8. The poll reads only this Open: another profile's operation, another platform's, another operation id, a
-        //    failed read, an unreadable body, an unknown state and a missing operation all leave it running.
         reads = fixture.ProfileReads;
         Arm(accepted, 202, null,
             ProfileList(Operation("opened"), id: "party"),
@@ -860,7 +805,6 @@ public static partial class Checks
         report.Checks["claude_open_reads_only_its_own_operation"] = matched is { Opened: true }
             && Said().SequenceEqual(new[] { "Opening", "Opened" }) && fixture.ProfileReads - reads == 8;
 
-        // 9. The row's text comes only from the reported state and counts.
         report.Checks["claude_open_row_text_comes_only_from_the_state"] =
             ClaudeOpenFlow.TextFor(Decode(Operation("checking"))) == "Copying history"
             && ClaudeOpenFlow.TextFor(Decode(Operation("copying"))) == "Copying history"
@@ -879,7 +823,6 @@ public static partial class Checks
             && Decode(Operation("opened")).IsOpened && !Decode(Operation("failed")).IsOpened;
         report.Checks["claude_open_requests_reach_only_the_loopback_fixture"] = fixture.Opens > 0 && fixture.Unexpected == 0;
 
-        // 10. Windows: an unreachable dashboard. The Open says so and never starts a shell URI.
         var folder = Path.Combine(Path.GetTempPath(), "aac-open-check-" + Guid.NewGuid().ToString("N"));
         var store = Path.Combine(folder, "connection.dpapi");
         var real = Path.GetFullPath(SecureStore.StateDirectory).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
@@ -892,7 +835,6 @@ public static partial class Checks
         {
             Directory.CreateDirectory(folder);
             SecureStore.Save(new ConnectionSettings { BaseURL = ClosedLoopbackOrigin(), Username = "fixture", Password = "fixture-only" }, store);
-            // One seam for every shell launch this panel makes, so a zero below is a real zero and not a dead hook.
             MainWindow.Launch = info => { lock (launched) launched.Add(info.FileName); return null; };
             panel = new MainWindow(new Preferences { Theme = "light", Hotkey = false }, loadConnection: false);
             panel.UseConnectionStoreForCheck(store);
@@ -908,7 +850,6 @@ public static partial class Checks
             panel.OpenDashboard();
             report.Checks["windows_launch_seam_is_the_only_shell_launch_path"] = launched.Count == 1
                 && launched[0].StartsWith("http", StringComparison.Ordinal);
-            // No connection at all: the same sentence, and still nothing launched.
             disconnected = new MainWindow(new Preferences { Theme = "light", Hotkey = false }, loadConnection: false);
             await disconnected.OpenClaudeForCheck(account, "windows");
             report.Checks["windows_open_without_a_connection_says_the_dashboard_is_unreachable"] =
@@ -927,7 +868,6 @@ public static partial class Checks
         }
     }
 
-    /// <summary>A check's clock: the poll's sleep advances it, so a three-minute deadline costs no real time.</summary>
     private sealed class OpenClock
     {
         private readonly object gate = new();
@@ -938,8 +878,6 @@ public static partial class Checks
         public Task Advance(TimeSpan delay) { lock (gate) { current += delay; steps.Add(delay); } return Task.CompletedTask; }
     }
 
-    /// <summary>Holds one Open inside its poll until the check releases it, so a second Open can be attempted while it
-    /// runs.</summary>
     private sealed class OpenGate
     {
         private readonly object gate = new();
@@ -959,10 +897,6 @@ public static partial class Checks
         }
     }
 
-    /// <summary>A loopback stand-in for the dashboard's Claude Open routes. POST /api/auth/login accepts only
-    /// fixture/fixture-only and sets an HttpOnly cookie; the Open and profile routes need it, so the tray's own session
-    /// handshake is exercised. The Open route answers a scripted status and body and records the Prefer header and the
-    /// request body; the profile list answers a scripted queue, then <see cref="ProfileFallback"/>.</summary>
     private sealed class ClaudeOpenFixture : IDisposable
     {
         private readonly HttpListener listener = new();
@@ -978,14 +912,12 @@ public static partial class Checks
         public (int Status, string Body) ProfileFallback { get; set; } = (500, "{}");
         public List<(int Status, string Body)> OpenReplies => openReplies;
         public List<(int Status, string Body)> ProfileReplies => profileReplies;
-        /// <summary>Open POSTs the route actually answered, so a 401 handshake is never counted as a second Open.</summary>
         public int Opens { get { lock (gate) return opens; } }
         public int ProfileReads { get { lock (gate) return reads; } }
         public int Unexpected { get { lock (gate) return unexpected; } }
         public List<string> Requests { get { lock (gate) return requests.ToList(); } }
         public List<string> PreferHeaders { get { lock (gate) return preferHeaders.ToList(); } }
         public List<string> OpenBodies { get { lock (gate) return openBodies.ToList(); } }
-        /// <summary>Back to the front of the scripted profile queue, without losing the cumulative read count.</summary>
         public void ResetProfileQueue() { lock (gate) index = 0; }
 
         public ClaudeOpenFixture()
@@ -1077,7 +1009,6 @@ public static partial class Checks
         return $"http://127.0.0.1:{port}";
     }
 
-    // This group can also run in a console harness without constructing a WPF window.
     internal static void AntigravityHomeParityChecks(CheckReport report)
     {
         var account = new DashboardAccount { Provider = "antigravity", Status = "ok" };
@@ -1214,13 +1145,6 @@ public static partial class Checks
         },
     };
 
-    /// <summary>
-    /// The visible refresh's rest (the reported gray Open icons): the N6 single pass renders while still busy, so the tree
-    /// was born disabled, and the closing walk must wake it without a second rebuild — while a failed refresh keeps
-    /// everything resting until a fresh read. Then the action slot rule: a press on the slot (a resting icon, or the
-    /// gaps around it) never expands the row, and an enabled icon's click reaches the Open flow (one POST against a
-    /// loopback fixture, the connection in an isolated store; no real account is touched).
-    /// </summary>
     private static async Task RefreshMutationChecks(CheckReport report)
     {
         var folder = Path.Combine(Path.GetTempPath(), "aac-mutation-check-" + Guid.NewGuid().ToString("N"));
@@ -1254,7 +1178,6 @@ public static partial class Checks
             await window.Refresh(true);
             report.Checks["fresh_read_wakes_the_controls_again"] = !window.IsStale && Buttons("mutation").All(button => button.IsEnabled);
 
-            // The action slot, on its own window against the Open fixture.
             using var openFixture = new ClaudeOpenFixture();
             openFixture.OpenReplies.Add((200, "{\"opened\":true,\"id\":\"mutation-check\",\"platform\":\"mac\"}"));
             var openStore = Path.Combine(folder, "open", "connection.dpapi");
@@ -1272,7 +1195,7 @@ public static partial class Checks
             report.Checks["slot_holds_the_two_open_icons"] = row is not null && slot is not null && icons.Length == 2 && icons[0].IsEnabled && icons[1].IsEnabled;
             slot!.RaiseEvent(Press()); slot.RaiseEvent(Release());
             report.Checks["slot_press_never_expands_the_row"] = !DetailsOpen();
-            icons[0].IsEnabled = false; // an Open in progress rests the pair
+            icons[0].IsEnabled = false;
             slot.RaiseEvent(Press()); slot.RaiseEvent(Release());
             report.Checks["resting_icon_press_never_expands_the_row"] = !DetailsOpen() && !icons[0].IsEnabled;
             icons[0].IsEnabled = true;
@@ -1298,9 +1221,6 @@ public static partial class Checks
     }
 
 
-    /// <summary>A loopback stand-in for the dashboard's sign-in: POST /api/auth/login accepts only fixture/fixture-new
-    /// and sets an HttpOnly session cookie; GET /api/accounts/settings needs that cookie. "fixture-slow" logins are
-    /// held open until the check cancels or times out.</summary>
     private sealed class SignInFixture : IDisposable
     {
         private readonly HttpListener listener = new();
@@ -1370,7 +1290,6 @@ public static partial class Checks
         public void Dispose() { stop.Cancel(); try { listener.Stop(); listener.Close(); } catch { } }
     }
 
-    /// <summary>A loopback server that is not the dashboard: every path is a 404 web page.</summary>
     private sealed class NotDashboardFixture : IDisposable
     {
         private readonly HttpListener listener = new();
@@ -1403,7 +1322,6 @@ public static partial class Checks
     private static async Task PublicErrorChecks(CheckReport report)
     {
         const string canary = "FIXTURE_ONLY_PRIVATE_ERROR_CANARY token=fixture-token path=/fixture/private/profile";
-        // The switching rows (auto-switch settings and Codex activation) left with account switching on 2026-11-14.
         var cases = new (int Status, DashboardRequestKind Kind, string? Code, string? Reason, string BodyKind, string Expected)[]
         {
             (400, DashboardRequestKind.Usage, "unknown-fixture-code", "FIXTURE_ONLY_PRIVATE_ERROR_CANARY token=fixture-token path=/fixture/private/profile", "json", "The dashboard rejected this request. Refresh and try again."),
@@ -1477,25 +1395,18 @@ public static partial class Checks
             SecureStore.Save(new ConnectionSettings { BaseURL = fixture.Origin, Username = "fixture", Password = "fixture-new" }, store);
             window = new MainWindow(new Preferences { Theme = "light", Hotkey = false }, loadConnection: false);
             window.UseConnectionStoreForCheck(store);
-            // Engage the deferred-render path headless (the check window has no live connection, so it would
-            // otherwise always paint): SimulateHideForCheck makes DeferRender true while hidden, exactly as the
-            // real background tray. N6.
             window.SimulateHideForCheck();
-            // The 60 s timer tick's shape while the panel is closed: the sample lands, no visual pass runs.
             window.ResetRenderPassesForCheck();
             await window.Refresh(false);
             var sampled = window.Dashboard;
             report.Checks["hidden_poll_samples_without_a_visual_pass"] =
                 sampled is not null && window.RenderPassesForCheck == 0 && window.ContentPanel.Children.Count == 0 && !window.IsStale;
-            // Opening runs the deferred pass exactly once, and the list appears.
             window.ShowPanel();
             await Task.Delay(250);
             report.Checks["open_renders_the_deferred_sample_once"] = window.RenderPassesForCheck == 1 && window.ContentPanel.Children.Count > 0;
-            // A visible refresh is one visual pass, not two.
             window.ResetRenderPassesForCheck();
             await window.Refresh(true);
             report.Checks["visible_refresh_is_one_visual_pass"] = window.RenderPassesForCheck == 1;
-            // 24 open/close cycles, each with a hidden poll between (the real usage pattern): resources bounded.
             void Collect() { GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect(); }
             window.HidePopup();
             await Task.Delay(600);
@@ -1506,12 +1417,12 @@ public static partial class Checks
             var handlesBefore = process.HandleCount; var memoryBefore = GC.GetTotalMemory(false);
             for (var cycle = 0; cycle < 24; cycle++)
             {
-                window.ApplyDashboardSample(sampled!);   // the hidden poll between opens (deferred)
-                window.ShowPanel();                      // the open: one deferred visual pass
+                window.ApplyDashboardSample(sampled!);
+                window.ShowPanel();
                 await Task.Delay(30);
-                window.HidePopup();                      // the close
+                window.HidePopup();
             }
-            await Task.Delay(800); // the last open/close motions finish before the final collect
+            await Task.Delay(800);
             Collect();
             process.Refresh();
             var gdiAfter = GuiObjects(process.Handle, 0); var userAfter = GuiObjects(process.Handle, 1);
@@ -1537,17 +1448,11 @@ public static partial class Checks
         }
     }
 
-    /// <summary>
-    /// FW4 tray flicker: a hidden layered window keeps the last frame it showed, and Windows draws that frame again
-    /// the moment the window maps, until WPF hands over a new one. So a reopen must have its frame ready before the
-    /// window maps: the deferred rebuild (N6) done, the new tree laid out, the kept frame made transparent, and the
-    /// window mapped exactly once (no hide and re-show). Observed at WM_SHOWWINDOW, the moment the window maps.
-    /// </summary>
     private static async Task OpenFrameChecks(CheckReport report)
     {
         var fixture = FixtureRender.LoadFixture(out _);
         var window = new MainWindow(new Preferences { Theme = "light", Hotkey = false }, loadConnection: false);
-        var motion = Motion.Enabled; Motion.Enabled = true; // the entrance runs as on a desktop with animations on
+        var motion = Motion.Enabled; Motion.Enabled = true;
         try
         {
             window.UseFixtureConnection();
@@ -1561,7 +1466,7 @@ public static partial class Checks
             var source = System.Windows.Interop.HwndSource.FromHwnd(new System.Windows.Interop.WindowInteropHelper(window).Handle)!;
             System.Windows.Interop.HwndSourceHook hook = (IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled) =>
             {
-                if (message == 0x0018) // WM_SHOWWINDOW
+                if (message == 0x0018)
                 {
                     if (wParam == IntPtr.Zero) hides++;
                     else maps.Add((window.RenderDirtyForCheck, window.ContentPanel.IsMeasureValid && window.ContentPanel.IsArrangeValid,
@@ -1570,7 +1475,6 @@ public static partial class Checks
                 return IntPtr.Zero;
             };
             source.AddHook(hook);
-            // A hidden poll while closed: the rebuild is deferred to the open (N6).
             var changed = JsonSerializer.Deserialize<AccountDashboard>(JsonSerializer.Serialize(fixture, Formatting.Json), Formatting.Json)!;
             changed.Accounts.RemoveAll(account => account.Provider == "codex");
             window.ApplyDashboardSample(changed);
@@ -1583,9 +1487,6 @@ public static partial class Checks
             report.Checks["reopen_paints_the_deferred_sample_before_the_window_maps"] = deferred && maps.Count == 1 && !maps[0].Dirty && maps[0].Fresh;
             report.Checks["reopen_lays_out_before_the_window_maps"] = maps.Count == 1 && maps[0].Fresh && maps[0].LaidOut;
             report.Checks["reopen_clears_the_kept_frame_before_the_window_maps"] = maps.Count == 1 && maps[0].Clears == clears + 1;
-            // A reopen with nothing rebuilt (the list and the footer still hold the last open's arrival): on the first
-            // frame every block waits transparent for its stagger instead of standing at full. Then the open's own
-            // refresh lands while the entrance plays: the rebuilt blocks carry on from where the old ones were.
             {
                 window.HidePopup();
                 await Task.Delay(400);
@@ -1619,7 +1520,6 @@ public static partial class Checks
     [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
     private static extern uint GetGuiResources(IntPtr process, uint flags);
 
-    /// <summary>The process's GDI (flags 0) or USER (flags 1) object count; -1 when this session cannot read it.</summary>
     private static long GuiObjects(IntPtr process, uint flags)
     {
         var count = GetGuiResources(process, flags);

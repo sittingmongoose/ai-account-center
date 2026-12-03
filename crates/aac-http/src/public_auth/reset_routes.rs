@@ -22,12 +22,9 @@ use tokio::{
     time::{Instant, timeout_at},
 };
 
-// The browser waits 120 seconds for a claim. Keep a margin for the response.
 const TRANSACTION_BUDGET: Duration = Duration::from_secs(115);
 const SOURCE_QUEUE_BUDGET: Duration = Duration::from_secs(5);
-// Includes queue admission, the ticketed capture and the bounded provider read.
 const SOURCE_READ_BUDGET: Duration = Duration::from_secs(36);
-// The send uses the existing provider timeout (20s Codex, 12s Claude) plus source resolution.
 const SOURCE_SEND_BUDGET: Duration = Duration::from_secs(24);
 const LEDGER_RESERVE: Duration = Duration::from_secs(10);
 
@@ -204,13 +201,9 @@ async fn admitted(
         }) {
             return code(415, "json-required");
         }
-        // A grant or a claim spends a real provider reset and cannot be taken back; the origin
-        // header only defends a browser, so the hop itself must be secure — and not a plain hop a
-        // trusted network made look secure (AUTH-AUDIT F2, AU-1).
         if matches!(route, Route::Prepare | Route::Claim) && !destructive {
             return code(403, "secure_transport_required");
         }
-        // The front door already applied the shared Express JSON limit before authentication.
         match super::parse_body(body, false).await {
             Ok((value, bytes)) if !bytes.is_empty() && valid_keys(&value, fields) => value,
             Ok(_) => return code(400, "invalid-body"),
@@ -232,7 +225,6 @@ async fn admitted(
         sent: AtomicBool::new(false),
     });
     let work = execution.clone();
-    // A disconnected browser drops this JoinHandle, while an admitted claim runs to settlement.
     let operation = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         owner.execute(&work)
@@ -370,7 +362,6 @@ impl ResetRoutes {
                 match self.read(&db, &source, account, work.deadline - LEDGER_RESERVE) {
                     Ok(snapshot) => ledger(&db, "inventory", account, json!({"snapshot":snapshot})),
                     Err(error) if account.starts_with("zai:") && error != "zai-quota-unavailable" => {
-                        // Without a proven current identity, do not recover the previous key's evidence.
                         Ok(json!({"status":"unavailable","reason":safe_reason(error).unwrap_or("reset-inventory-unavailable"),"grants":[]}))
                     }
                     Err(error) => {
@@ -448,7 +439,6 @@ impl ResetRoutes {
                 json!({"key":body["attemptKey"],"snapshot":snapshot}),
             ),
             Route::Claim => {
-                // Queue for a send before authorising it, leaving time for the durable begin.
                 let reserve_until = latest_send - LEDGER_RESERVE;
                 let send_slot = self.source_slot(reserve_until)?;
                 if Instant::now() >= reserve_until {
@@ -463,8 +453,6 @@ impl ResetRoutes {
                     }),
                 )?;
                 self.events.reset_claims_changed();
-                // Begin consumed the confirmation and committed the pending attempt. If disk
-                // contention consumed the reserved time, the server can prove it sent nothing.
                 let mut result = if Instant::now() >= latest_send {
                     json!({"outcome":"not-sent"})
                 } else {
@@ -499,8 +487,6 @@ impl ResetRoutes {
                     json!({
                         "key":write["attemptKey"],"outcome":result["outcome"],
                         "retryAfterMs":result["retryAfterMs"],
-                        // The proven no-send names one allowlisted cause; the ledger drops
-                        // anything else, so provider text never reaches the receipt.
                         "reason":result["reason"].as_str().and_then(safe_reason),
                         "snapshot":after
                     }),
@@ -601,8 +587,6 @@ mod tests {
             let Some((route, account)) = route(&Method::POST, path) else {
                 panic!("the public route serves {path}")
             };
-            // The owner's hop passes the gate: the empty body is what refuses it next, which
-            // pins that the hop was not the refusal.
             let reply = admitted(
                 Arc::clone(&owner),
                 route,
@@ -616,8 +600,6 @@ mod tests {
                 String::from_utf8_lossy(&bytes).contains("invalid-body"),
                 "{path}: {bytes:?}"
             );
-            // AU-1: the same plain hop from a peer outside `trusted_networks` is refused before
-            // any ledger or provider work, with the destructive routes' code.
             let reply = admitted(
                 Arc::clone(&owner),
                 route,
@@ -631,7 +613,6 @@ mod tests {
                 String::from_utf8_lossy(&bytes).contains("secure_transport_required"),
                 "{path}: {bytes:?}"
             );
-            // An encrypted hop passes the same gate.
             let reply = admitted(
                 Arc::clone(&owner),
                 route,
@@ -645,8 +626,6 @@ mod tests {
                 String::from_utf8_lossy(&bytes).contains("invalid-body"),
                 "{path}: {bytes:?}"
             );
-            // The origin gate still answers a plain request first: a plain hop with a foreign
-            // origin is refused for its origin, not for its transport.
             let reply = admitted(
                 Arc::clone(&owner),
                 route,
@@ -666,7 +645,6 @@ mod tests {
                 String::from_utf8_lossy(&bytes).contains("origin-required"),
                 "{path}: {bytes:?}"
             );
-            // ...as does the session gate, before both.
             let reply = admitted(
                 Arc::clone(&owner),
                 route,
@@ -727,7 +705,6 @@ mod tests {
 
     #[test]
     fn not_sent_refusals_keep_their_public_reasons() {
-        // The reasons a proven no-send can carry into the finish ledger and receipt.
         for reason in [
             "identity-unconfirmed",
             "signed-out",

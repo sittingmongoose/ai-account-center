@@ -1,5 +1,3 @@
-//! A read transaction over one Cursor store and the restricted usage projection it exposes.
-
 use super::{hash_column, sqlite};
 use crate::prior::CompactHash;
 use crate::util::Print;
@@ -10,9 +8,6 @@ use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
-// Old rows are verified against the same restricted projection that supplies new rows.
-// Include all rowids, even unfinished runs with NULL usage: filling one in later edits the
-// prefix and must invalidate it. Never project usage_json itself.
 const RUNS: &str = "r.run_id, r.agent_id, r.model, r.started_at, r.finished_at, \
     CASE WHEN json_valid(r.usage_json) THEN json_extract(r.usage_json, '$.inputTokens') END, \
     CASE WHEN json_valid(r.usage_json) THEN json_extract(r.usage_json, '$.outputTokens') END, \
@@ -21,8 +16,6 @@ const RUNS: &str = "r.run_id, r.agent_id, r.model, r.started_at, r.finished_at, 
     CASE WHEN json_valid(r.usage_json) THEN json_extract(r.usage_json, '$.totalTokens') END, \
     CASE WHEN r.usage_json IS NULL THEN 0 WHEN json_valid(r.usage_json) THEN 1 ELSE 2 END, ";
 
-/// The identity and revision of a file beside the SQLite connection. Immutable reads need the
-/// revision to stay fixed throughout, since SQLite does not take read locks in that mode.
 #[derive(PartialEq)]
 struct FileStamp {
     identity: Option<(u64, u64)>,
@@ -60,7 +53,6 @@ fn sidecar(db: &Path, suffix: &str) -> PathBuf {
 #[cfg(unix)]
 fn still_opened(connection: &Connection) -> bool {
     let mut moved: std::ffi::c_int = 1;
-    // SAFETY: the main database of a live connection is open, and HAS_MOVED writes one int.
     let result = unsafe {
         rusqlite::ffi::sqlite3_file_control(
             connection.handle(),
@@ -74,7 +66,6 @@ fn still_opened(connection: &Connection) -> bool {
 
 #[cfg(not(unix))]
 fn still_opened(_connection: &Connection) -> bool {
-    // Windows holds a handle which shares writes but prevents replacing the database path.
     true
 }
 
@@ -117,8 +108,6 @@ impl Store {
         let read_locked = (read_wal || read_journal)
             .then(|| sqlite::open_mode(db, deadline, false))
             .flatten();
-        // A hot or inaccessible rollback journal can mean the main database is mid-transaction.
-        // Checkpoint-only reads are useful for SQLite WAL, but unsafe for a rollback journal.
         let (connection, immutable) = match read_locked {
             Some(connection) => (connection, false),
             None if !journal_waiting => (sqlite::open_mode(db, deadline, true)?, true),
@@ -198,7 +187,6 @@ impl Store {
             "NULL FROM runs r"
         };
         if self.connection.prepare("SELECT _rowid_ FROM runs LIMIT 0").is_err() {
-            // Older or imported stores can use WITHOUT ROWID. They can still be read whole.
             return Ok(Some((join, None)));
         }
         let first: Option<Sql> = self

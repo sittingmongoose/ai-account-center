@@ -1,6 +1,3 @@
-//! Regressions from the first code review of the store: projections over a log that lost
-//! acknowledged frames, restore paths outside the store, and credentials in persisted strings.
-
 mod common;
 
 use aac_store::engine::{Engine, now_ms};
@@ -69,7 +66,6 @@ fn kinds(engine: &Engine) -> Vec<String> {
         .collect()
 }
 
-/// The ledger's `store.integrity_detected` events as (log, kind) pairs.
 fn integrity_events(dir: &Path) -> Vec<(String, String)> {
     let (log, _) = aac_store::log::Log::open(&dir.join("log/ledger"), "ledger", "l").unwrap();
     let mut out = Vec::new();
@@ -87,7 +83,6 @@ fn integrity_events(dir: &Path) -> Vec<(String, String)> {
     out
 }
 
-/// A sealed segment loses its last (acknowledged) frame: the projection must not keep it.
 #[test]
 fn projections_follow_the_log_when_acknowledged_frames_are_lost() {
     let dir = temp_dir("review-loss");
@@ -128,8 +123,6 @@ fn projections_follow_the_log_when_acknowledged_frames_are_lost() {
     assert!(found.iter().any(|k| k == "segment_degraded"), "{found:?}");
     assert!(found.iter().any(|k| k == "projection_missing_events"), "{found:?}");
     assert_eq!(engine.status().unwrap()["state"], "degraded");
-    // The loss is recorded in the ledger: a plain reopen still discloses it, without rebuilding
-    // again, and so does a rebuild.
     engine.close().unwrap();
     drop(engine);
     let engine = open(&dir);
@@ -149,7 +142,6 @@ fn projections_follow_the_log_when_acknowledged_frames_are_lost() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Retired segments are a legal gap: reopening after retirement keeps the projection.
 #[test]
 fn retirement_is_not_mistaken_for_loss() {
     let dir = temp_dir("review-retire");
@@ -228,7 +220,6 @@ fn walk(dir: &Path) -> Vec<(String, Vec<u8>)> {
     out
 }
 
-/// A backup manifest names nothing outside the store and its backup root.
 #[test]
 fn restore_refuses_manifests_that_reach_outside() {
     let base = temp_dir("review-restore");
@@ -252,8 +243,6 @@ fn restore_refuses_manifests_that_reach_outside() {
         json!({ "schema": "aac-store-backup@1", "id": id, "storeSchemaVersion": 1, "storeRelease": 1, "withRedb": false,
                 "instanceId": "0".repeat(32), "logs": logs, "files": files })
     };
-    // (what, the backup's folder, the guard's words, manifest): each folder matches its id unless
-    // the id itself is the case, so every case reaches the guard it names.
     let cases = [
         (
             "the reported id",
@@ -331,7 +320,6 @@ fn restore_refuses_manifests_that_reach_outside() {
     fs::remove_dir_all(&base).unwrap();
 }
 
-/// A restored file must be a regular file inside the backup root, not a link out of it.
 #[test]
 fn restore_refuses_a_linked_file() {
     let base = temp_dir("review-link");
@@ -382,12 +370,10 @@ fn restore_refuses_a_linked_file() {
     fs::remove_dir_all(&base).unwrap();
 }
 
-/// No credential reaches the log, whichever persisted string carries it.
 #[test]
 fn credentials_are_refused_before_the_log() {
     let dir = temp_dir("review-secret");
     let engine = open(&dir);
-    // Synthetic values only: shaped like credentials, valid for nothing.
     let secrets = [
         "Bearer sk-ant-api03-SYNTHETIC_SECRET_1234567890",
         "sk-ant-SYNTHETIC_SECRET_abcdefgh",
@@ -423,7 +409,6 @@ fn credentials_are_refused_before_the_log() {
             assert_eq!(answer["rejected"], 1, "{name} with {secret}: {answer}");
         }
     }
-    // Ordinary text that merely mentions tokens, or holds a prefix inside a word, is stored.
     for (i, label) in [
         "Tokens per day",
         "Token requests",
@@ -453,7 +438,6 @@ fn credentials_are_refused_before_the_log() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A lost frame at the start of a segment is reported with ordered bounds that hold it.
 #[test]
 fn loss_bounds_are_ordered_and_hold_the_lost_event() {
     let dir = temp_dir("review-bounds");
@@ -488,7 +472,6 @@ fn loss_bounds_are_ordered_and_hold_the_lost_event() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Burn over lost history is unknown, not zero; a healthy flat span says watched, no change (D3 = C).
 #[test]
 fn burn_over_lost_history_is_null_and_a_flat_span_says_watched() {
     let dir = temp_dir("review-burn");
@@ -502,7 +485,6 @@ fn burn_over_lost_history_is_null_and_a_flat_span_says_watched() {
     };
     {
         let engine = open(&dir);
-        // Flat at 30% inside one hour: watched, no change (never a zero, never unknown).
         record(
             &engine,
             vec![obs(T0, 30.0), obs(T0 + 5 * MIN, 30.0), obs(T0 + 10 * MIN, 30.0)],
@@ -511,7 +493,6 @@ fn burn_over_lost_history_is_null_and_a_flat_span_says_watched() {
         let hour = &measured[0]["spans"][0];
         assert_eq!(hour["state"], "watched", "{measured}");
         assert!(hour["consumed"].is_null(), "never a zero: {measured}");
-        // Known, but no reading in the span: ten days on, the last hour and day are unknown.
         let later = call(
             &engine,
             "burnLong",
@@ -532,7 +513,6 @@ fn burn_over_lost_history_is_null_and_a_flat_span_says_watched() {
         assert_eq!(measured[1]["spans"][0]["state"], "unknown", "{measured}");
         engine.close().unwrap();
     }
-    // Lose the only readings segment.
     for segment in find(&dir.join("log").join("readings"), ".seglog") {
         fs::remove_file(segment).unwrap();
     }
@@ -548,8 +528,6 @@ fn burn_over_lost_history_is_null_and_a_flat_span_says_watched() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Filtered queries read only the selected series' rows: with unrelated metadata, open spans and
-/// old account states made unreadable, they still answer.
 #[test]
 fn filtered_queries_read_only_the_selected_rows() {
     let dir = temp_dir("review-index");
@@ -561,7 +539,6 @@ fn filtered_queries_read_only_the_selected_rows() {
         })
     };
     let engine = open(&dir);
-    // Account 1 has an old error state, then readings; account 2 is another provider.
     let failing = obs_with(T0 - 2 * DAY, 10.0, |o| {
         o["account"]["status"] = json!("error");
         o["windows"] = json!([]);
@@ -600,16 +577,12 @@ fn filtered_queries_read_only_the_selected_rows() {
         ),
     ];
     let live: Vec<Json> = queries.iter().map(|(m, a)| call(&engine, m, a.clone())).collect();
-    // The answers are frozen in `fixtures/`: the corruption below must not move them, and a filter that
-    // stopped applying would come back with another account's series instead of these.
     let expected: Vec<Json> = serde_json::from_str(include_str!("fixtures/store-review-filtered.json"))
         .expect("the frozen filtered answers parse");
     assert_eq!(live, expected, "the filtered answers are the recorded ones");
     assert!(expected[0]["series"].as_array().unwrap().len() == 1);
     engine.close().unwrap();
     drop(engine);
-    // Unrelated rows a filtered query has no reason to read: account 2's series, open span and
-    // account; account 1's state from three days before the range.
     {
         let database = redb::Database::create(dir.join("aac.redb")).unwrap();
         let txn = database.begin_write().unwrap();
@@ -626,7 +599,6 @@ fn filtered_queries_read_only_the_selected_rows() {
                 .unwrap()
                 .unwrap()
         };
-        // A `latest` value long enough to be decoded as a span, with a bad row version.
         let mut bad_latest = vec![0u8; 16];
         bad_latest.extend_from_slice(&[105u8; 16]);
         for def in [aac_store::db::SERIES, aac_store::db::LATEST] {
@@ -682,8 +654,6 @@ fn filtered_queries_read_only_the_selected_rows() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A window filter reads only that window's series: another window's metadata and open spans
-/// are unreadable here.
 #[test]
 fn a_window_filter_reads_only_that_windows_series() {
     let dir = temp_dir("review-window");
@@ -717,8 +687,6 @@ fn a_window_filter_reads_only_that_windows_series() {
         ),
     ];
     let live: Vec<Json> = queries.iter().map(|(m, a)| call(&engine, m, a.clone())).collect();
-    // The answers are frozen in `fixtures/`: the corruption below must not move them, and a window filter
-    // that stopped applying would come back with the other window's rows instead of these.
     let expected: Vec<Json> = serde_json::from_str(include_str!("fixtures/store-review-window.json"))
         .expect("the frozen window answers parse");
     assert_eq!(live, expected, "the window-filtered answers are the recorded ones");
@@ -762,8 +730,6 @@ fn a_window_filter_reads_only_that_windows_series() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Opens the store named by `AAC_CHILD_DIR` and closes it: run in a child process that the kill
-/// test stops part way.
 #[test]
 #[ignore]
 fn child_opens_the_store() {
@@ -775,8 +741,6 @@ fn child_opens_the_store() {
 
 const MANY: usize = 20_000;
 
-/// A version-1 store whose redb keeps `MANY` loss findings not yet in the ledger: what a kill
-/// after the projection committed them, and before the open ledgered them, leaves behind.
 fn many_unledgered(dir: &Path) {
     {
         let engine = open(dir);
@@ -803,7 +767,6 @@ fn many_unledgered(dir: &Path) {
     txn.commit().unwrap();
 }
 
-/// The ledger's `store.integrity_detected` events for those findings, by sequence.
 fn ledgered_findings(dir: &Path) -> Vec<u64> {
     let (log, _) = aac_store::log::Log::open(&dir.join("log").join("ledger"), "ledger", "l").unwrap();
     let mut out = Vec::new();
@@ -824,8 +787,6 @@ fn missing(engine: &Engine) -> usize {
     kinds(engine).iter().filter(|k| *k == "segment_missing").count()
 }
 
-/// More findings than one batch holds: the store opens, ledgers each once, and a reopen adds
-/// nothing to the ledger.
 #[test]
 fn a_store_with_twenty_thousand_unledgered_findings_opens() {
     let dir = temp_dir("review-many");
@@ -841,7 +802,6 @@ fn a_store_with_twenty_thousand_unledgered_findings_opens() {
     engine.close().unwrap();
     drop(engine);
     assert_eq!(ledgered_findings(&dir).len(), MANY, "a reopen ledgers nothing again");
-    // A rebuild from the logs restores them all from the ledger.
     fs::remove_file(dir.join("aac.redb")).unwrap();
     let engine = open(&dir);
     assert_eq!(missing(&engine), MANY);
@@ -850,10 +810,6 @@ fn a_store_with_twenty_thousand_unledgered_findings_opens() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A kill while the open ledgers its findings leaves nothing half written: the next open
-/// discloses every finding, each ledgered exactly once. The kill points are the ledger's own
-/// growth (SP-8): each round waits until the active segment is one projector group larger than it
-/// was, instead of five wall-clock naps whose hit-or-miss depends on the machine.
 #[test]
 fn a_kill_while_ledgering_many_findings_recovers() {
     let dir = temp_dir("review-many-kill");
@@ -863,8 +819,6 @@ fn a_kill_while_ledgering_many_findings_recovers() {
     let mut stopped = 0;
     for round in 0..5 {
         let start = ledger_segment_bytes(&ledger);
-        // One group is PROJECTOR_BATCH - 1 findings, about 108 KiB of ledger events; 50 KiB is
-        // crossed by the group's commit, so the kill lands after that commit and before the next.
         let target = start + 50_000;
         let mut child = std::process::Command::new(&exe)
             .args([
@@ -919,9 +873,6 @@ fn a_kill_while_ledgering_many_findings_recovers() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// The active ledger segment's size: the largest file under the ledger's folder. The manifest and
-/// lock files grow by a byte or two per open and would otherwise trip a byte mark before any
-/// finding is ledgered (the 64 KiB measurement in the row hit +2 bytes, not a group).
 fn ledger_segment_bytes(path: &Path) -> u64 {
     fn largest(path: &Path) -> u64 {
         let Ok(entries) = std::fs::read_dir(path) else {
@@ -943,13 +894,9 @@ fn ledger_segment_bytes(path: &Path) -> u64 {
     largest(path)
 }
 
-/// A store written by one of the branch's unreleased test builds (logs or a redb file, but no
-/// release marker), or one marked with another release, is refused with the owner's message and
-/// left exactly as it was; nothing is deleted. A new folder starts a version-1 store.
 #[test]
 fn a_store_from_an_unreleased_test_build_is_refused_untouched() {
     let base = temp_dir("review-unreleased");
-    // A version-1 store, then the same files as a test build left them: no marker.
     let dev = base.join("dev");
     {
         let engine = open(&dev);
@@ -974,13 +921,11 @@ fn a_store_from_an_unreleased_test_build_is_refused_untouched() {
         );
         assert_eq!(walk(store), before, "{}: left untouched", store.display());
     }
-    // A newer release is reported as newer, not unreleased.
     let newer = base.join("newer");
     common::copy_dir(&dev, &newer);
     fs::write(newer.join("release"), "2").unwrap();
     let error = ops::open_engine(newer.to_str().unwrap(), None, None).err().unwrap();
     assert_eq!(error.code, "newer_store");
-    // Moved aside, a new store starts in its place.
     let fresh = base.join("fresh");
     let engine = open(&fresh);
     assert_eq!(fs::read_to_string(fresh.join("release")).unwrap(), "1");
@@ -989,9 +934,6 @@ fn a_store_from_an_unreleased_test_build_is_refused_untouched() {
     fs::remove_dir_all(&base).unwrap();
 }
 
-/// A pending restore intent never acts on a store the build refuses: admission runs before the
-/// restore, so a dev-build store (data files, a restore intent, no release marker) is refused
-/// with every byte left as it was.
 #[test]
 fn a_pending_restore_never_touches_a_refused_store() {
     let base = temp_dir("review-refused-restore");
@@ -1022,10 +964,6 @@ fn a_pending_restore_never_touches_a_refused_store() {
     fs::remove_dir_all(&base).unwrap();
 }
 
-/// A markerless interrupted restore into an empty destination (restore intent + staged reading
-/// under `tmp/restore-*`, no top-level `log/` or `aac.redb`, no `release` marker) is refused
-/// before any promotion or release-marker write and keeps all staged data. The same crash layout
-/// with `release = "1"` still finishes recovery, and a truly empty folder is still admitted as new.
 #[test]
 fn a_markerless_interrupted_restore_into_empty_dir_is_refused_untouched() {
     let base = temp_dir("review-markerless-restore-empty");
@@ -1046,8 +984,6 @@ fn a_markerless_interrupted_restore_into_empty_dir_is_refused_untouched() {
     };
     let backup_set = backups.join("sets").join(&backup_id);
 
-    // Fresh-destination pre-release crash layout: intent + staged reading, no top-level data,
-    // no release marker.
     let crash = base.join("crash");
     let staging = crash.join("tmp/restore-0123456789abcdef");
     let quarantine = crash.join("quarantine/20261122T000000Z-pre-restore-01");
@@ -1093,8 +1029,6 @@ fn a_markerless_interrupted_restore_into_empty_dir_is_refused_untouched() {
     );
     assert_eq!(walk(&crash), before, "restore refusal leaves staged data untouched");
 
-    // Control 1: the exact same fresh-destination crash layout WITH `release = "1"` still finishes
-    // recovery and exposes the staged reading.
     let marked = base.join("marked");
     let marked_staging = marked.join("tmp/restore-0123456789abcdef");
     let marked_quarantine = marked.join("quarantine/20261122T000000Z-pre-restore-01");
@@ -1119,7 +1053,6 @@ fn a_markerless_interrupted_restore_into_empty_dir_is_refused_untouched() {
     engine.close().unwrap();
     drop(engine);
 
-    // Control 2: a truly empty folder is still admitted as new (both open and restore).
     let empty_open = base.join("empty-open");
     fs::create_dir_all(&empty_open).unwrap();
     let engine =
@@ -1141,8 +1074,6 @@ fn a_markerless_interrupted_restore_into_empty_dir_is_refused_untouched() {
     fs::remove_dir_all(&base).unwrap();
 }
 
-/// Staged `tmp/restore-*` data without a release marker (for example a pre-release restore killed
-/// before writing `restore.intent.json`) is also refused untouched and never deleted.
 #[test]
 fn a_markerless_staged_restore_without_intent_is_refused_untouched() {
     let base = temp_dir("review-markerless-staged-only");
@@ -1184,16 +1115,12 @@ fn a_markerless_staged_restore_without_intent_is_refused_untouched() {
     fs::remove_dir_all(&base).unwrap();
 }
 
-/// A release marker above `u32::MAX` is a newer store, not an unreleased one: the marker is
-/// read as a number first, so any numeric value above this build's release is `newer_store`.
 #[test]
 fn a_release_marker_above_u32_is_newer_not_unreleased() {
     let base = temp_dir("review-release-marker");
     for (i, (text, code)) in [
         ("4294967297", "newer_store"),
         ("18446744073709551615", "newer_store"),
-        // Digits too long for u64 are still a number, and a number above this build's release is
-        // a newer store, not an unreleased one.
         ("18446744073709551616", "newer_store"),
         ("99999999999999999999999", "newer_store"),
         ("2", "newer_store"),
@@ -1216,9 +1143,6 @@ fn a_release_marker_above_u32_is_newer_not_unreleased() {
     fs::remove_dir_all(&base).unwrap();
 }
 
-/// A staging folder the build cannot list refuses admission, names the folder, and leaves the store untouched:
-/// a pre-created `tmp` without read permission made the first admission fail closed with a bare I/O error that
-/// named neither the store nor the folder (AAC-FOLLOWUPS cl-store-guards-L5).
 #[cfg(unix)]
 #[test]
 fn an_unreadable_staging_folder_is_named_and_refused_untouched() {
@@ -1242,7 +1166,6 @@ fn an_unreadable_staging_folder_is_named_and_refused_untouched() {
     fs::remove_dir_all(&base).unwrap();
 }
 
-/// A backup that does not say it holds a version-1 store is refused before anything changes.
 #[test]
 fn a_backup_from_an_unreleased_test_build_is_refused() {
     let base = temp_dir("review-unreleased-backup");
@@ -1277,9 +1200,6 @@ fn a_backup_from_an_unreleased_test_build_is_refused() {
     fs::remove_dir_all(&base).unwrap();
 }
 
-/// The non-zero bytes of the file a SIGKILL left while redb was creating `aac.redb` (recheck of
-/// 1225bf52, `evidence/killed-create-aac.redb`; the rebuild kill left the same file). It is
-/// 1,056,768 bytes long and zero everywhere else: redb writes its magic number last.
 const KILLED_CREATE: &[(usize, u8)] = &[
     (9, 0x04),
     (13, 0x10),
@@ -1330,9 +1250,6 @@ fn killed_create_redb() -> Vec<u8> {
     bytes
 }
 
-/// A redb file that was never finished (a kill mid-creation, or an empty file) is a derived
-/// file: it is moved to `quarantine/`, a new one is made, and both logs are replayed, for a new
-/// store and for a rebuild alike. It must never leave the store refusing to open.
 #[test]
 fn an_unfinished_redb_is_quarantined_and_rebuilt() {
     let base = temp_dir("review-killed-create");
@@ -1350,7 +1267,6 @@ fn an_unfinished_redb_is_quarantined_and_rebuilt() {
         (starts, before)
     };
     assert_eq!(starts.len(), 5);
-    // A new store: the release marker is written before redb, so only the marker and the file.
     let fresh = base.join("fresh");
     fs::create_dir_all(&fresh).unwrap();
     fs::write(fresh.join("release"), "1").unwrap();
@@ -1384,7 +1300,6 @@ fn an_unfinished_redb_is_quarantined_and_rebuilt() {
                 quarantined + 1,
                 "{name}: the unfinished file is kept in quarantine, not deleted"
             );
-            // And it stays open: the next open is clean.
             let engine = open(store);
             assert!(
                 !kinds(&engine).iter().any(|k| k == "redb_quarantined"),
@@ -1398,8 +1313,6 @@ fn an_unfinished_redb_is_quarantined_and_rebuilt() {
     fs::remove_dir_all(&base).unwrap();
 }
 
-/// A new redb is made under `tmp/` and renamed into place after its first commit, so a kill
-/// mid-creation leaves only a temporary file; the next open removes it.
 #[test]
 fn a_new_redb_is_made_aside_and_leftovers_are_removed() {
     let dir = temp_dir("review-redb-aside");
@@ -1421,8 +1334,6 @@ fn a_new_redb_is_made_aside_and_leftovers_are_removed() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Meta values from TypeScript are persisted strings too: a credential is refused, ordinary
-/// values (such as the backfill markers) are stored.
 #[test]
 fn set_meta_refuses_credentials() {
     let dir = temp_dir("review-meta-secret");
@@ -1441,8 +1352,6 @@ fn set_meta_refuses_credentials() {
         );
         assert_eq!(refused.err().map(|e| e.code), Some("invalid"), "{value:?}");
     }
-    // A key is a persisted string too: credential-shaped or oversized keys are refused and
-    // nothing is written.
     for key in [
         "ts:sk-ant-api03-SYNTHETIC_SECRET_1234567890",
         &format!("ts:{}", "k".repeat(200)),
@@ -1483,8 +1392,6 @@ fn set_meta_refuses_credentials() {
 
 #[test]
 fn final_review_burn_stays_unknown_after_retention_prunes_the_baseline() {
-    // Astra max 28e75e2d R1: maintenance pruned the reading before the span's start while the
-    // hourly rollup kept the delta that crossed it, turning an unknown burn into a measured one.
     let dir = temp_dir("final-burn-retention");
     let engine = ops::open_engine(dir.to_str().unwrap(), None, Some(7)).unwrap();
     let base = {
@@ -1493,7 +1400,6 @@ fn final_review_burn_stays_unknown_after_retention_prunes_the_baseline() {
     };
     let end = base + 7 * DAY + 55 * MIN;
     let now = base + 7 * DAY + 59 * MIN;
-    // One reset time for every reading, after the last one, so no reading looks like a reset.
     let at = |n: u32, t: i64, used: f64| {
         obs_with(t, used, |o| {
             o["account"]["identity"] = json!(format!("{:064x}", n));
@@ -1501,21 +1407,18 @@ fn final_review_burn_stays_unknown_after_retention_prunes_the_baseline() {
             o["windows"][0]["reset_at_ms"] = json!(end + 4 * HOUR);
         })
     };
-    // 1: the witness. 10% just before the start, 55% after a gap, then unchanged.
     let mut readings = vec![at(1, base + 55 * MIN, 10.0)];
     let mut t = base + 100 * MIN;
     while t <= end {
         readings.push(at(1, t, 55.0));
         t += 5 * MIN;
     }
-    // 2: a series that began inside the span: measured, nothing earlier to lose.
     readings.push(at(2, base + 2 * HOUR, 10.0));
     let mut t = base + 2 * HOUR + 5 * MIN;
     while t <= end {
         readings.push(at(2, t, 20.0));
         t += 5 * MIN;
     }
-    // 3: an old series, unchanged across the start: watched, no change, survives pruning (never unknown).
     let mut t = base + 30 * MIN;
     while t <= end {
         readings.push(at(3, t, 55.0));
@@ -1709,8 +1612,6 @@ fn final_review_corrupt_backup(compressed: bool) {
 
 #[test]
 fn final_review_damage_before_seal_is_disclosed_after_restore() {
-    // Sol max 28e75e2d M1: a byte flipped in the active log before the daily seal was hashed into
-    // the seal, so the backup verified it and a log-only restore lost a reading while ready.
     let base = temp_dir("final-seal-damaged");
     let dir = base.join("store");
     let primary = base.join("primary");
@@ -1743,8 +1644,6 @@ fn final_review_damage_before_seal_is_disclosed_after_restore() {
 }
 
 fn final_review_truncated_before_seal(keep_frames: usize) {
-    // Astra max 7609cd4d R2: the active log shortened at a frame boundary before its seal walks
-    // cleanly, so a log-only restore lost the tail while ready.
     let base = temp_dir("final-seal-truncated");
     let dir = base.join("store");
     let primary = base.join("primary");
@@ -1793,8 +1692,6 @@ fn final_review_truncated_to_nothing_before_seal_is_disclosed() {
 
 #[test]
 fn final_review_interior_frame_removed_before_seal_is_disclosed() {
-    // Sol max 8069c9fb M3: one whole interior frame removed from the live log before the daily
-    // seal keeps both endpoints. A sequence gap with the acknowledged length stays valid.
     let base = temp_dir("final-seal-interior");
     let dir = base.join("store");
     let primary = base.join("primary");
@@ -1885,8 +1782,6 @@ fn final_review_unreadable_rebuild_and_repeated_check_disclose_loss() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// Row 35: a read-path loss already in findings must not be re-logged by its first verification.
-/// The loss stays disclosed, once in the live status and once in the ledger.
 #[test]
 fn verify_after_a_read_path_loss_does_not_double_log() {
     let dir = temp_dir("review-verify-once");
@@ -1898,7 +1793,6 @@ fn verify_after_a_read_path_loss_does_not_double_log() {
         );
         engine.close().unwrap();
     }
-    // Corrupt the sealed copy: the next open discloses the loss on the read path.
     let sealed = find(&dir.join("log/readings"), ".seglog").pop().unwrap();
     let mut bytes = fs::read(&sealed).unwrap();
     let last = bytes.len() - 1;
@@ -1917,7 +1811,6 @@ fn verify_after_a_read_path_loss_does_not_double_log() {
             .any(|(log, kind)| log == "readings" && kind == "segment_degraded"),
         "the readings loss is ledgered at open: {before:?}"
     );
-    // The first and later checks report the loss but do not ledger it again.
     for _ in 0..2 {
         let check = engine.verify().unwrap();
         assert!(
@@ -1949,9 +1842,6 @@ fn verify_after_a_read_path_loss_does_not_double_log() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// Row 35, reviewer's two-log case: readings and ledger number their sequences independently,
-/// so a ledger corruption with the same bounds as a known readings loss is a distinct detection
-/// and must get its own integrity event (2 -> 3 events, not 2 -> 2 or 2 -> 4).
 #[test]
 fn distinct_log_corruptions_at_the_same_bounds_log_separately() {
     let dir = temp_dir("review-distinct-logs");
@@ -1960,7 +1850,6 @@ fn distinct_log_corruptions_at_the_same_bounds_log_separately() {
         record(&engine, vec![obs(T0, 10.0)]);
         engine.close().unwrap();
     }
-    // One recorded observation seals a 1..1 segment in each log.
     let reading = find(&dir.join("log/readings"), ".seglog").pop().unwrap();
     let ledger = find(&dir.join("log/ledger"), ".seglog").pop().unwrap();
     let corrupt = |p: &Path| {
@@ -2007,11 +1896,6 @@ fn distinct_log_corruptions_at_the_same_bounds_log_separately() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// store-reopen-flake-T1: a child that another test thread forks holds a copy of every open
-/// descriptor until it execs (`a_kill_while_ledgering_many_findings_recovers` spawns them). The
-/// engine's drop must still release the store lock at once, so a reopen right after the drop is
-/// never refused as `lock_held`. The child here waits in its pre-exec hook while the store is
-/// dropped and reopened, which holds that window open on purpose.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_reopen_right_after_drop_succeeds_while_a_forked_child_holds_descriptor_copies() {
@@ -2024,8 +1908,6 @@ fn a_reopen_right_after_drop_succeeds_while_a_forked_child_holds_descriptor_copi
     let (mut forked, tell) = std::io::pipe().unwrap();
     let spawner = std::thread::spawn(move || {
         let mut command = std::process::Command::new("true");
-        // SAFETY: the hook runs in the forked child before exec and only writes one byte to a
-        // pipe and sleeps (write and nanosleep are async-signal-safe); it allocates nothing.
         unsafe {
             command.pre_exec(move || {
                 let _ = (&tell).write(b"f");
@@ -2036,7 +1918,6 @@ fn a_reopen_right_after_drop_succeeds_while_a_forked_child_holds_descriptor_copi
         command.status().unwrap()
     });
     let mut byte = [0u8; 1];
-    // The child exists now and holds copies of this process's descriptors, store.lock among them.
     forked.read_exact(&mut byte).unwrap();
     drop(engine);
     let reopened = ops::open_engine(dir.to_str().unwrap(), None, Some(90));
@@ -2050,8 +1931,6 @@ fn a_reopen_right_after_drop_succeeds_while_a_forked_child_holds_descriptor_copi
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// D3 = C: a healthy flat (unchanged) span is *watched, no change*, never a zero and never unknown; a span with
-/// no reading stays unknown, and a span with movement keeps its number. The hourly points carry the same word.
 #[test]
 fn a_flat_watched_span_says_watched_and_never_invents_a_zero() {
     let dir = temp_dir("watched-no-change");
@@ -2060,7 +1939,6 @@ fn a_flat_watched_span_says_watched_and_never_invents_a_zero() {
         obs_with(t, used, |o| {
             o["account"]["identity"] = json!(format!("{:064x}", n));
             o["account"]["account_id"] = json!(format!("claude:a{n}"));
-            // A reset after the span, so the 40 -> 55 move is consumption, not a reset.
             o["windows"][0]["reset_at_ms"] = json!(T0 + 12 * HOUR);
         })
     };
@@ -2106,10 +1984,6 @@ fn a_flat_watched_span_says_watched_and_never_invents_a_zero() {
     }
 }
 
-/// REVIEW-r15b M4: the measured/watched decision is the exact delta, never its two-decimal
-/// display (a measured 0.003pp is a move, not "watched, no change"), and a balance-only credit
-/// movement measures credits while percentage consumption stays unknown rather than a measured
-/// zero.
 #[test]
 fn an_exact_sub_display_move_is_measured_and_credits_alone_never_measure_zero_percent() {
     let dir = temp_dir("exact-delta-and-credits");
@@ -2203,8 +2077,6 @@ fn an_exact_sub_display_move_is_measured_and_credits_alone_never_measure_zero_pe
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// A reading can move without adding consumption. Exercise complete and partial buckets,
-/// including a correction too small for the persisted f32 percentage extrema to distinguish.
 #[test]
 fn zero_consumption_can_come_from_changed_readings() {
     let dir = temp_dir("zero-consumption-movement");

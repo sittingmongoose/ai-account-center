@@ -238,8 +238,6 @@ impl ConfigLock {
     pub fn take(parent: &Path) -> Result<Self, Failure> {
         ensure_directory(parent)?;
         let file = parent.join("config.yaml.lock");
-        // The TypeScript config writer checks the PID and owner token in this exact format.
-        // Publish complete contents atomically, so it never mistakes a new claim for a stale one.
         let mut pending = tempfile::Builder::new()
             .prefix(".config-claim-")
             .tempfile_in(parent)?;
@@ -860,7 +858,6 @@ impl OwnedStore {
         if !file.metadata().is_ok_and(|meta| meta.is_file()) {
             return Err(AnswerAppendError::Refused);
         }
-        // Each record starts with a newline, so a torn earlier write cannot swallow it.
         match file.write(bytes) {
             Ok(len) if len == bytes.len() && file.sync_all().is_ok() => Ok(()),
             Ok(0) | Err(_) => Err(AnswerAppendError::Refused),
@@ -1324,7 +1321,7 @@ fn single_link(path: &Path) -> bool {
 
 /// `GetFileInformationByHandle`'s `nNumberOfLinks` for one regular file.
 #[cfg(windows)]
-#[allow(unsafe_code)] // The Win32 call fills a zeroed struct from a handle this function owns.
+#[allow(unsafe_code)]
 fn windows_links(path: &Path) -> Option<u32> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
@@ -1332,13 +1329,8 @@ fn windows_links(path: &Path) -> Option<u32> {
     };
     let file = fs::File::open(path).ok()?;
     let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
-    // SAFETY: `file` owns a valid handle for the call, and `info` is writable storage of the
-    // exact struct the API fills.
     let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, info.as_mut_ptr()) };
-    (ok != 0).then(|| {
-        // SAFETY: the API returned success, so it initialised the whole struct.
-        unsafe { info.assume_init() }.nNumberOfLinks
-    })
+    (ok != 0).then(|| unsafe { info.assume_init() }.nNumberOfLinks)
 }
 
 /// The folder the writer leased: its own handle on Unix, its recorded identity on Windows.
@@ -1474,8 +1466,6 @@ fn open_folder(path: &Path) -> Result<File, Failure> {
     }
     #[cfg(not(unix))]
     {
-        // Windows has no lockable folder handle: the lease is one lock file inside the folder,
-        // so every Rust writer of that folder still meets the same exclusion.
         let meta = fs::symlink_metadata(path)?;
         if !meta.is_dir() || meta.file_type().is_symlink() {
             return Err(Failure::new(Cause::Refused, "not a folder"));
@@ -1520,7 +1510,6 @@ fn folders(parent: &Path, parents: Parents) -> Result<(), Failure> {
 }
 
 fn ensure_directory(path: &Path) -> Result<(), Failure> {
-    // Inspect every existing ancestor before creating anything beneath it.
     let mut ancestors: Vec<_> = path
         .ancestors()
         .filter(|p| !p.as_os_str().is_empty())
@@ -1610,8 +1599,6 @@ fn windows_reparse_point(meta: &fs::Metadata) -> bool {
 fn sync_directory(path: &Path) -> Result<(), Failure> {
     #[cfg(unix)]
     open_folder(path)?.sync_all()?;
-    // Windows has no portable directory fsync through std. File data is synced before
-    // tempfile's atomic replacement; native ACL inheritance stays the administrator's policy.
     #[cfg(not(unix))]
     let _ = path;
     Ok(())
@@ -1634,7 +1621,6 @@ mod tests {
         let path = dir.path().join("capture.lock");
         let held = try_lock_file(&path).unwrap();
         assert_eq!(try_lock_file(&path).unwrap_err().cause, Cause::Busy);
-        // A different lock file is unaffected, and the held file stays empty and private.
         let _other = try_lock_file(&dir.path().join("other.lock")).unwrap();
         assert_eq!(fs::metadata(&path).unwrap().len(), 0);
         #[cfg(unix)]
@@ -1686,16 +1672,12 @@ mod tests {
                 if lock {
                     expected.push("state.json.lock".to_owned());
                 } else {
-                    // Windows has no lockable folder handle: a folder lease is one `.writer.lock`
-                    // file inside the folder (`open_folder`), so the folder always holds it.
                     #[cfg(windows)]
                     expected.push(".writer.lock".to_owned());
                 }
-                // `names` sorts; the same folder must hold exactly these entries on every platform.
                 expected.sort();
                 assert_eq!(names(&root.join("d")), expected, "{at:?}");
             }
-            // After the rename the new file is whole, and the error says the sync did not run.
             let result = store.write_staged(
                 |out| out.write_all(b"renamed"),
                 &mut |now| {
@@ -1727,17 +1709,14 @@ mod tests {
             fs::metadata(keys.join("zai-12345678.json")).unwrap().mode() & 0o777,
             0o600
         );
-        // The parents keep the umask default, as `mkdir(parents=True)` makes them.
         let parent = fs::metadata(root.join("account-usage")).unwrap().mode() & 0o777;
         let probe = dir.path().join("probe");
         fs::create_dir(&probe).unwrap();
         assert_eq!(parent, fs::metadata(&probe).unwrap().mode() & 0o777);
-        // No lock file joins the listing; the folder lease refuses a second writer.
         assert_eq!(names(&keys), vec!["zai-12345678.json".to_owned()]);
         let busy = OwnedStore::open(&root, file, 4096, Parents::Reference, Lease::Folder);
         assert_eq!(busy.unwrap_err().cause, Cause::Busy);
         drop(store);
-        // A loose folder is tightened; a linked one is refused.
         fs::set_permissions(&keys, fs::Permissions::from_mode(0o755)).unwrap();
         drop(OwnedStore::open(&root, file, 4096, Parents::Reference, Lease::Folder).unwrap());
         assert_eq!(fs::metadata(&keys).unwrap().mode() & 0o777, 0o700);
@@ -1749,7 +1728,6 @@ mod tests {
         std::os::unix::fs::symlink(&elsewhere, &keys).unwrap();
         assert!(reference_folder(&keys).is_err());
         assert!(OwnedStore::open(&root, file, 4096, Parents::Reference, Lease::Folder).is_err());
-        // Refused before anything touches the link's target: no file, no mode change.
         assert!(names(&elsewhere).is_empty());
         assert_eq!(fs::metadata(&elsewhere).unwrap().mode() & 0o777, 0o755);
     }

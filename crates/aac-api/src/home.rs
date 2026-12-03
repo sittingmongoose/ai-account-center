@@ -427,7 +427,6 @@ pub struct HomeZone {
 
 #[cfg(test)]
 mod tests {
-    // Exact binary ties and neighbours are written out in full on purpose.
     #![allow(clippy::excessive_precision)]
     use super::*;
 

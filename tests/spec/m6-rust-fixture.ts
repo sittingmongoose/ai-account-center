@@ -1,4 +1,3 @@
-/** Starts only the explicitly selected Rust public fixture on a random loopback port. */
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
@@ -98,11 +97,7 @@ export async function startRustFixture(
   }
 }
 
-/** A fixture supplies its own CCS overrides, its own home and its own runtime folder. */
 export function fixtureEnvironment(home: string): NodeJS.ProcessEnv {
-  // The runtime folder is used only when it exists and is the owner's private one, so the fixture
-  // makes its own instead of inheriting the developer's. `AAC_RUST_RUN_DIR` outranks
-  // `XDG_RUNTIME_DIR` when the socket path is long, so both point at it.
   const runtime = path.join(home, 'run');
   fs.mkdirSync(runtime, { recursive: true, mode: 0o700 });
   return {

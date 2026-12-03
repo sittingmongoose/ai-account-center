@@ -40,7 +40,6 @@ fn old_empty(metadata: &Metadata) -> bool {
     metadata.is_file()
         && metadata.len() == 0
         && metadata.modified().is_ok_and(|modified| {
-            // Match the grace period of the pre-cut TS config lock.
             modified
                 .elapsed()
                 .is_ok_and(|age| age > Duration::from_secs(5))
@@ -60,15 +59,12 @@ fn exclude_writers(path: &Path) -> Result<File, Failure> {
         return Err(busy());
     }
     let fd = file.as_raw_fd();
-    // Linux fcntl.h. SIGURG is ignored by default, unlike the lease's usual SIGIO.
     const F_SETSIG: libc::c_int = 10;
     if unsafe { libc::fcntl(fd, F_SETSIG, libc::SIGURG) } == -1
         || unsafe { libc::fcntl(fd, libc::F_SETLEASE, libc::F_RDLCK) } == -1
     {
         return Err(busy());
     }
-    // A read lease refuses any already-open writer, including the legacy TS
-    // process stopped immediately after exclusive open. Closing releases it.
     Ok(file)
 }
 

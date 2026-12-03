@@ -1,21 +1,8 @@
-// The app frame (PLAN step 4, web-dashboard/leptos/src/frame.rs): one chrome around all five tabs at /app/<page>.
-// The frame draws all five tabs itself and never loads the Slint dashboard: its dashboard controller
-// (public/frame-dashboard.mjs) feeds Home and Accounts their views (home-page.check.mjs, accounts-frame.check.mjs).
-// Analytics reads its own data (analytics-page.check.mjs, page-load.check.mjs). These check the navigation, the chrome in each format (the Duo's strip and
-// band rules, with `?safe=t,r,b,l` giving the measured insets), the setting and the way back, and the offline copy.
-// Sign-in has its own folder (../frame-signin): its limiter step closes this server's sign-in for 15 minutes.
-// Status and Scoreboard read the kit's fixture home (scripts/status-fixture.mjs, scoreboard-fixture.mjs).
 
-/** Tabs drawn here from the dashboard controller's views (dash.rs, public/frame-dashboard.mjs). */
 const BRIDGED = new Set(['home', 'accounts']);
-/** What each native tab shows once it has its data. */
 const NATIVE = { status: '.status-grid, .q-card', home: '.home .hsec', scoreboard: '.page-title', accounts: '.ac-page .prov', analytics: '.ax-page' };
-/** The dashboard's own header and tab bar probes: none may report inside the frame. */
 const HEADER_PROBES = /^(nav|tab)-|^update-apps$|^status-(line|block)$/;
 const NAV = { desk: '.chrome .nav a', phone: '.tabbar a', rail: '.rail > a', band: '.band-nav a' };
-// The poses an installed app really gets (REAL-DEVICE-INFO.md; review U7): no top inset on the iPhone or the open Duo,
-// the folded Duo turned with its strip on the right (the strip on the left has its own test below). The band layout
-// (82 pt top inset) is kept as one pose: the frame still supports it if iOS ever puts the page under the band.
 const FORMATS = [
 	{ name: 'desktop', width: 1440, height: 900, safe: '0,0,0,0', mobile: false, chrome: 'desk' },
 	{ name: 'iphone', width: 402, height: 812, safe: '0,0,34,0', mobile: true, chrome: 'phone' },
@@ -26,7 +13,6 @@ const FORMATS = [
 	{ name: 'band (not reached on iOS today)', width: 669, height: 951, safe: '82,0,34,0', mobile: true, chrome: 'band' },
 ];
 
-/** The tab is on screen: one route shown with its data, and for the dashboard's tabs the controller started. */
 async function routeShown(t, page) {
 	await t.until(`${page} shown`, ({ bridged, native }) => {
 		const shown = [...document.querySelectorAll('.route')].filter((r) => !r.hidden);
@@ -48,11 +34,8 @@ async function openFrame(t, page, safe = '') {
 
 const where = (t) => t.page.evaluate(() => ({ path: location.pathname, current: [...document.querySelectorAll('a[aria-current="page"]')].map((a) => a.getAttribute('href')) }));
 
-/** Whether a point (dx, dy from a screen corner) clears that rounded corner (radius r, about 55 pt on the Duo) by `margin`. */
 const cornerClear = (dx, dy, r = 55, margin = 12) => dx >= r || dy >= r || Math.hypot(r - dx, r - dy) <= r - margin;
 
-/** The rail pose's geometry: the rail and its controls, the content, the first plate, toasts, and where the page's
- * first lines of text start. */
 const railPose = () => {
 	const box = (el) => { const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height, r: r.right, b: r.bottom }; };
 	const rail = document.querySelector('.rail');
@@ -65,9 +48,6 @@ const railPose = () => {
 		if (!n.textContent.trim() || !n.parentElement?.checkVisibility?.()) continue;
 		const range = document.createRange();
 		range.selectNodeContents(n);
-		// A Range rect is the font's box (20 px tall for a 16 px line), which reaches above both the CSS line box
-		// and the painted glyphs. Trim only that half-leading from the top, from the computed line height; never
-		// clip to the parent's box, so text that spills sideways out of its element into a corner still counts.
 		const lh = parseFloat(getComputedStyle(n.parentElement).lineHeight);
 		for (const r of range.getClientRects()) if (r.width > 0 && r.height > 0) {
 			const trim = lh > 0 && r.height > lh ? (r.height - lh) / 2 : 0;
@@ -130,7 +110,6 @@ export const tests = {
 		await t.step('toasts come from the dashboard controller', async () => {
 			await t.page.click(`${NAV.desk}[href="/app/scoreboard"]`);
 			await routeShown(t, 'scoreboard');
-			// the old seam's message is not listened to any more; the controller's note is
 			await t.page.evaluate(() => window.postMessage({ type: 'aac-content', kind: 'toast', toastKind: 'ok', title: 'Kit toast from a message', body: '', ms: 5000 }, location.origin));
 			await t.page.evaluate(() => window.dispatchEvent(new CustomEvent('aac-dash', { detail: { key: 'toast', json: JSON.stringify({ kind: 'ok', title: 'Kit toast from the dashboard', body: '', ms: 5000 }) } })));
 			await t.until('the dashboard toast shows over the Scoreboard', () => /Kit toast from the dashboard/.test(document.querySelector('.toasts')?.textContent || ''), null, { timeout: 5000 });
@@ -145,8 +124,6 @@ export const tests = {
 	},
 
 	async 'frame: the rail follows the strip to either side, and the page clears the rounded corners'(t) {
-		// The real Duo (REAL-DEVICE-INFO.md): its screen reports 466x678 in every pose, so it is known as the Duo; folded and
-		// turned one way iOS puts the strip on the right, turned the other way on the LEFT (safe 0/0/34/84).
 		const poses = [
 			{ name: 'folded on its side, strip on the left', width: 678, height: 466, safe: '0,0,34,84', side: 'left', reserve: 12 },
 			{ name: 'folded on its side, strip on the right', width: 678, height: 466, safe: '0,84,34,0', side: 'right', reserve: 12 },
@@ -175,17 +152,12 @@ export const tests = {
 				} else {
 					await t.check(`${label}: the page stops at the rail`, s.content.r <= s.rail.x + 0.5, `content ends ${Math.round(s.content.r)}, rail starts ${Math.round(s.rail.x)}`);
 				}
-				// The screen corner beside the page: top left with the strip on the right, top right with it on the left.
 				const near = p.side === 'left'
 					? s.texts.filter((r) => r.r > s.w - 60 && r.y < 60).map((r) => ({ ...r, dx: s.w - r.r, dy: r.y }))
 					: s.texts.filter((r) => r.x < 60 && r.y < 60).map((r) => ({ ...r, dx: r.x, dy: r.y }));
 				await t.check(`${label}: the page's first lines clear the 55 pt rounded corner by 12 pt`, near.every((r) => cornerClear(r.dx, r.dy)),
 					near.map((r) => `"${r.text}" at ${Math.round(r.dx)},${Math.round(r.dy)}`).join('; ') || 'no text near the corner');
 				await t.check(`${label}: no sideways scroll`, s.scrollW <= s.w + 1, `${s.scrollW} > ${s.w}`);
-				// A pinned thread's sheet ends at the rail: never under the strip, its clock or the camera (review U1).
-				// The pin is required: without it the check fails, it does not pass silently (review L4). The first
-				// pose's page can draw before the server's first pin collect and the next status poll (10 s), so wait
-				// for the row rather than race that first paint (the kit seeds the pin: kit-pins.mjs).
 				const pin = await t.page.waitForSelector('.c2-row', { timeout: 20000 }).catch(() => null);
 				await t.check(`${label}: a pinned thread to open`, !!pin);
 				if (pin) {
@@ -209,7 +181,6 @@ export const tests = {
 		await t.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
 		await t.app.signIn();
 		await openFrame(t, 'status');
-		// The server now serves another build of the page (review U2): its runtime address names another id.
 		const html = await t.page.evaluate(async () => (await fetch('/app/status', { cache: 'no-store' })).text());
 		await t.page.route((u) => new URL(u).pathname === '/app/status', (r) => r.fulfill({ status: 200, contentType: 'text/html', body: html.replace(/\/pkg\/[A-Za-z0-9_-]+\//g, '/pkg/kitnewbuild01/') }));
 		const note = await t.page.$('textarea.note');
@@ -238,13 +209,11 @@ export const tests = {
 						const visible = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden'; };
 						const tabs = [...document.querySelectorAll(nav)].filter(visible).map(box);
 						const main = document.querySelector('main.content');
-						// The content area ends above the home indicator in the rail and band (its bottom padding).
 						const cs = getComputedStyle(main);
 						const content = { ...box(main), pad: parseFloat(cs.paddingBottom) || 0, padL: parseFloat(cs.paddingLeft) || 0, padT: parseFloat(cs.paddingTop) || 0 };
 						const iframe = document.querySelector('.route:not([hidden]) iframe.slint-frame');
 						const railTools = [...document.querySelectorAll('.rail a, .rail button')].filter(visible).map(box);
 						const reserve = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--rail-reserve')) || 0;
-						// Every point of the top band: what a tap there would land on.
 						const tappable = 'a, button, input, select, textarea, label, summary, iframe, [role="button"], [tabindex]';
 						const inBand = [];
 						if (st >= 60) for (let y = 1; y < st; y += 6) for (let x = 2; x < innerWidth; x += 12) {
@@ -252,13 +221,11 @@ export const tests = {
 							const hit = el && el.closest(tappable);
 							if (hit) inBand.push(`${hit.tagName.toLowerCase()}.${hit.className} at ${x},${y}`);
 						}
-						// The visible tabs are on top where they are drawn (nothing, the iframe included, lies over them).
 						const covered = [...document.querySelectorAll(nav)].filter(visible).filter((a) => {
 							const r = a.getBoundingClientRect();
 							const el = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
 							return !el || !a.contains(el);
 						}).map((a) => a.getAttribute('href'));
-						// How tall each tab is to a tap: the rows above and below its drawn pill that still land on it.
 						const reach = [...document.querySelectorAll(nav)].filter(visible).map((a) => {
 							const r = a.getBoundingClientRect();
 							const on = (y) => { const el = document.elementFromPoint(r.x + r.width / 2, y); return !!el && a.contains(el); };
@@ -276,7 +243,6 @@ export const tests = {
 					await t.check(`${label}: no tab is covered`, s.covered.length === 0, s.covered.join(', '));
 					await t.check(`${label}: no sideways scroll`, s.scrollW <= s.w + 1, `${s.scrollW} > ${s.w}`);
 					if (page === 'analytics') {
-						// every tab is drawn here, and Analytics reads its own data: no dashboard is on screen
 						await t.check(`${label}: Analytics is drawn here, the dashboard stays hidden`, !s.iframe, s.iframe ? 'the dashboard iframe is on screen' : '');
 					}
 					if (f.chrome === 'rail') {
@@ -337,14 +303,11 @@ export const tests = {
 		});
 		await t.step('every classic address opens its tab at its /app address', async () => {
 			for (const [from, page] of [['/', 'home'], ['/login', 'home'], ['/analytics', 'analytics'], ['/accounts', 'accounts'], ['/accounts/claude', 'accounts'], ['/status', 'status'], ['/scoreboard', 'scoreboard'], ['/?view=scoreboard', 'scoreboard'], ['/?view=accounts&e2e', 'accounts'], ['/?classic=1', 'home'], ['/?content=1', 'home'], ['/home', 'home'], ['/settings', 'accounts']]) {
-				// Let the page this address leaves finish starting (its own reads and modules): the browser cancels whatever
-				// is still in flight when the next document commits, and this test is about the redirect, not that race.
 				await t.page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
 				await redirect(from, page, 200);
 				await t.until(`${from} opens /app/${page}`, (p) => location.pathname === `/app/${p}` && !/[?&](view|classic|content)=/.test(location.search), page, { timeout: 15000 });
 				await routeShown(t, page);
 			}
-			// recheck L2: the #fragment survives the move to /app/<tab>; a tab change then starts without one
 			for (const [from, page, search, hash] of [['/status?e2e#kept-frag', 'status', '?e2e', '#kept-frag'], ['/?view=analytics#a%20b', 'analytics', '', '#a%20b']]) {
 				await redirect(from, page, 200);
 				await t.until(`${from} keeps its fragment at /app/${page}`, ([p, q, h]) => location.pathname === `/app/${p}` && location.search === q && location.hash === h, [page, search, hash], { timeout: 15000 });
@@ -371,8 +334,6 @@ export const tests = {
 		await t.app.signIn();
 		await openFrame(t, 'status');
 		await t.until('the service worker controls the frame', () => !!navigator.serviceWorker?.controller, null, { timeout: 20000 });
-		// Under the worker, as the installed app uses it: the frame stores each tab's page and the start page (/, the
-		// frame page too) 4 s after it starts.
 		await t.goto('/', { settleMs: 2500 });
 		await openFrame(t, 'status');
 		await t.page.waitForTimeout(6000);
@@ -385,7 +346,6 @@ export const tests = {
 		} finally {
 			await t.context.setOffline(false);
 		}
-		// Offline, the sign-in check's two calls fail: that is the offline page's cue, so only those are allowed.
 		await t.noConsoleErrors('offline: no console errors but the two offline calls', { allow: [/ERR_INTERNET_DISCONNECTED/] });
 		await t.app.provokedRequests([/\/api\/auth\/(setup|check)$/], 'the sign-in reads made while offline');
 	},

@@ -1,10 +1,3 @@
-// Service-worker build upgrade against the native Rust dashboard server (aac-http / ai-account-center):
-// an older built Leptos app is installed with its service worker registered and controlling the signed-in page,
-// then the native server switches to serving the newer built Leptos app (dist/ui). Verifies:
-//   1. "New version · Reload" hands over to the waiting worker once, runs the newer build with no stale shell
-//      (including offline) and no reload loop, and preserves the signed-in session.
-//   2. Resuming with nothing typed hands over automatically once with no reload loop.
-//   3. A newer build whose worker cannot install (missing/503 wasm) is never offered and leaves the older build running.
 import { checkRenderedHome, offlineSignIn } from './home-checks.mjs';
 
 const runningBuild = (page) =>
@@ -26,7 +19,6 @@ const workerState = (page) =>
     };
   });
 
-/** A field with focus: the frame offers the notice instead of handing over automatically over unsaved typing. */
 const typeInto = (page) =>
   page.evaluate(() => {
     let box = document.getElementById('kit-reload-note');
@@ -41,10 +33,6 @@ const typeInto = (page) =>
 
 const resume = (page) => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
 
-/**
- * Installs and opens the older built Leptos app signed in (real loopback test login on temporary CCS_HOME), letting
- * the app itself register /sw.js and take control of the page.
- */
 async function startOnOlderBuild(t) {
   await t.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: 'allow' });
   await t.goto('/__upgrade/ready');
@@ -52,7 +40,6 @@ async function startOnOlderBuild(t) {
   const { builds } = await t.app.control({ uiVersion: 'older', oldWorker: false, delayClassicMs: 0, failPath: null });
   await t.goto('/app/home');
   await checkRenderedHome(t, 'the older build renders Home', { timeout: 30000, hard: true });
-  // The app registers /sw.js itself (frame.rs warm_offline_copies); wait until that worker installs, activates and claims.
   await t.until(
     'older build service worker is registered and controlling the page',
     async () => {
@@ -63,7 +50,6 @@ async function startOnOlderBuild(t) {
     null,
     { timeout: 30000, hard: true }
   );
-  // Let the 4 s start-up build check and offline warm-up settle before switching the server to the newer build.
   await t.page.waitForTimeout(5500);
   await t.equal('the older build is running', await runningBuild(t.page), builds.older.buildId);
   const state = await workerState(t.page);
@@ -82,7 +68,6 @@ export const tests = {
     const offered = await workerState(t.page);
     await t.equal('a complete newer worker waits behind the notice', offered.waiting, 'installed', JSON.stringify(offered));
 
-    // A plain reload stays on the installed older worker (never mixes old shell with new runtime).
     await t.page.reload();
     await checkRenderedHome(t, 'a plain reload renders Home from the older build', { timeout: 20000 });
     await t.equal('a plain reload keeps the installed older build until hand-over', await runningBuild(t.page), builds.older.buildId);
@@ -115,7 +100,6 @@ export const tests = {
       );
       await t.equal('Reload triggered exactly one navigation', loads, 1);
 
-      // Past the 4 s startup build check and another resume: no reload loop and the notice stays gone.
       await t.page.waitForTimeout(5500);
       await typeInto(t.page);
       await resume(t.page);
@@ -128,7 +112,6 @@ export const tests = {
       t.page.off('load', onLoad);
     }
 
-    // Offline launch must serve the newer shell from cache, never a stale older shell.
     await t.app.offline(async () => {
       for (const address of ['/', '/app/home']) {
         await t.page.goto(new URL(address, origin).href, { waitUntil: 'commit', timeout: 20000 });
@@ -158,7 +141,6 @@ export const tests = {
       );
       await t.equal('automatic hand-over reloaded once', loads, 1);
 
-      // Past the 4 s startup check and another resume with nothing typed: must not reload again.
       await t.page.waitForTimeout(5500);
       await resume(t.page);
       await t.page.waitForTimeout(5000);
@@ -180,9 +162,6 @@ export const tests = {
     try {
       await typeInto(t.page);
       await resume(t.page);
-      // B-6: watch the whole window (frame.rs INSTALL_WAIT_MS is 30 s) instead of sleeping 36 s and
-      // looking once. A notice that appears at any point fails, and the worker is never allowed to
-      // stay in `waiting`; the final verdict is read from state, not from a single delayed sample.
       const deadline = Date.now() + 36000;
       const seen = { notice: false, waiting: false };
       while (Date.now() < deadline) {

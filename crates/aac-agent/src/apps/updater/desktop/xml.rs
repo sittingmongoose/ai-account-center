@@ -72,7 +72,6 @@ fn tokens(text: &str) -> Option<Vec<Token<'_>>> {
             out.push(Token::Text(body[..end].to_owned()));
             rest = &body[end + 3..];
         } else if let Some(body) = rest.strip_prefix("<!") {
-            // A DOCTYPE without an internal subset (a property list's).
             let end = body.find('>')?;
             if body[..end].contains('[') {
                 return None;

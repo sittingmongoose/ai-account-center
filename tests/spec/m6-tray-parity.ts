@@ -1,4 +1,3 @@
-/** Two fake native trays exercise pairing, reconnect and per-device revoke on real Rust. */
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import fs from 'node:fs/promises';

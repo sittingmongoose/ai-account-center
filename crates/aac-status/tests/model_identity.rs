@@ -1,7 +1,3 @@
-//! The shared normalizeModel case table (`tests/spec/model-identity.json`, written by
-//! `tests/spec/model-identity-vectors.mjs` from the real TypeScript lookup over the
-//! packaged catalog): the Rust port must resolve every case the same way.
-
 use aac_status::model_identity::{AliasTable, Model, normalize_model};
 use serde::Deserialize;
 use serde_json::{Map, Value as Json};
@@ -56,8 +52,6 @@ fn every_case_resolves_as_the_typescript_lookup_does() {
         aliases: &corpus.aliases,
         effort_suffixes: &corpus.effort_suffixes,
     };
-    // Floors from the committed table: an emptied or shrunken corpus would leave the loop below
-    // iterating over nothing and pass.
     assert!(
         corpus.cases.len() >= 2_618,
         "the case table shrank to {} cases",

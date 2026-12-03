@@ -156,8 +156,6 @@ fn decode_base64(v: Option<&Value>) -> Result<Vec<u8>, Unavailable> {
         .map_err(|_| Unavailable::new("unavailable"))
 }
 
-// ---- profile paths ---------------------------------------------------------------------------
-
 fn norm_case(p: &Path) -> String {
     p.to_string_lossy().replace('/', "\\").to_lowercase()
 }
@@ -301,8 +299,6 @@ fn windows_absolute(p: &str) -> bool {
         || (cfg!(not(windows)) && p.starts_with('/'))
 }
 
-// ---- crypto ----------------------------------------------------------------------------------
-
 /// AES-256-GCM (`AESGCM(key).decrypt(nonce, ciphertext+tag, None)`).
 pub(crate) fn aes_gcm_open(key: &[u8], nonce: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
     use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
@@ -342,7 +338,6 @@ pub(crate) fn unprotect(blob: &[u8], expected: Option<usize>) -> Option<Vec<u8>>
         cbData: 0,
         pbData: std::ptr::null_mut(),
     };
-    // SAFETY: input points at `blob` for the call; output is allocated by the API and freed below.
     let ok = unsafe {
         CryptUnprotectData(
             &input,
@@ -358,9 +353,7 @@ pub(crate) fn unprotect(blob: &[u8], expected: Option<usize>) -> Option<Vec<u8>>
         return None;
     }
     let len = output.cbData as usize;
-    // SAFETY: the API returned `len` readable bytes at pbData.
     let bytes = unsafe { std::slice::from_raw_parts(output.pbData, len) }.to_vec();
-    // SAFETY: pbData was allocated by CryptUnprotectData with LocalAlloc.
     unsafe { LocalFree(output.pbData as _) };
     (expected.is_none_or(|n| n == len) && (1..=MAX_CAPSULE_BYTES).contains(&len)).then_some(bytes)
 }
@@ -498,8 +491,6 @@ pub(crate) fn live_login_entries(
     }
     Err(Unavailable::new("needs_sign_in"))
 }
-
-// ---- Claude Code logins ---------------------------------------------------------------------
 
 const MAX_CODE_LOGIN_ROOTS: usize = 32;
 pub(crate) fn regular_file(path: &Path) -> bool {
@@ -648,8 +639,6 @@ fn code_reset_logins_with(
         if super::normalize::py_strip(&address).to_lowercase() != want {
             continue;
         }
-        // Only the requested account's credential state decides from here: an access
-        // failure is preserved, never discarded as an empty login.
         let Some(oauth) = code_login_oauth_with(&root, home, read, keychain_only)? else {
             continue;
         };
@@ -733,14 +722,11 @@ mod tests {
     fn mac_reset_logins_come_from_the_keychain_only() {
         let expected = json!("fixture@example.test");
         let home = mac_reset_home("fixture@example.test");
-        // Missing item: the matching credentials file yields no login, so no claim
-        // POST can ever carry its token.
         assert!(
             code_reset_logins_with(&expected, home.path(), 0.0, keychain_missing, true)
                 .unwrap()
                 .is_empty()
         );
-        // Locked or denied: unavailable for the requested account, never signed out.
         for read in [
             keychain_locked as KeychainRead,
             keychain_denied as KeychainRead,
@@ -750,12 +736,10 @@ mod tests {
             };
             assert_eq!(err.status, "unavailable");
         }
-        // Found: only the Keychain token surfaces.
         let found =
             code_reset_logins_with(&expected, home.path(), 0.0, keychain_found, true).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].token, "keychain-token");
-        // Another account's locked item does not decide this lookup.
         let other = mac_reset_home("other@example.test");
         assert!(
             code_reset_logins_with(&expected, other.path(), 0.0, keychain_locked, true)
@@ -782,7 +766,6 @@ mod tests {
         let found = code_reset_logins_with(&expected, dir.path(), 0.0, keychain_missing, false)
             .expect("a corrupt saved file must not make the host unavailable");
         assert!(found.is_empty());
-        // A readable file with the same identity still yields its login.
         std::fs::write(
             &credentials,
             json!({"claudeAiOauth":{"accessToken":"file-token","expiresAt":9_000_000_000_000_i64,"scopes":["user:profile"]}})
@@ -957,7 +940,6 @@ mod tests {
         assert_eq!(aes_gcm_open(&key, &nonce, &data).unwrap(), b"{\"a\":1}");
         data[0] ^= 1;
         assert!(aes_gcm_open(&key, &nonce, &data).is_none());
-        // hashlib.pbkdf2_hmac("sha1", b"secret", b"saltysalt", 1003, dklen=16).hex()
         let hex: String = safe_storage_key(b"secret")
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -988,7 +970,6 @@ mod tests {
             cbData: 0,
             pbData: std::ptr::null_mut(),
         };
-        // SAFETY: test-only DPAPI call with valid blobs; output freed below.
         let ok = unsafe {
             CryptProtectData(
                 &input,
@@ -1001,10 +982,8 @@ mod tests {
             )
         };
         assert_ne!(ok, 0);
-        // SAFETY: the API returned cbData bytes at pbData.
         let wrapped =
             unsafe { std::slice::from_raw_parts(out.pbData, out.cbData as usize) }.to_vec();
-        // SAFETY: allocated by CryptProtectData.
         unsafe { LocalFree(out.pbData as _) };
         let b64 = base64::engine::general_purpose::STANDARD;
         let account = "11111111-1111-1111-1111-111111111111";

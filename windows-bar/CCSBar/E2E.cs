@@ -10,14 +10,6 @@ using System.Windows;
 
 namespace CCSBar;
 
-/// <summary>
-/// Live end-to-end steps against a sandbox dashboard (--e2e STEP DIR), driven through the tray's own sign-in screen:
-/// the same fields, the same primary button and the same flows a click runs. It refuses to run unless
-/// AAC_TRAY_STATE_DIR names an isolated folder (never the tray's real CCS Bar folder), so the connection it pairs,
-/// signs out and migrates is a throwaway one. Credentials arrive on stdin and are never written to a report; reports
-/// carry states, titles, store key names, status codes and counts only. Each state the screen shows is rendered to
-/// DIR\shots for review (deleted afterwards).
-/// </summary>
 public static class E2E
 {
     private sealed class Input { public string BaseURL { get; set; } = ""; public string Username { get; set; } = ""; public string Password { get; set; } = ""; }
@@ -53,7 +45,6 @@ public static class E2E
             {
                 states.Add(applied.ToString());
                 var name = Path.Combine(shots, $"{step}-{++shot:00}-{applied}.png".ToLowerInvariant());
-                // After the layer, the header and the footer have settled for this state.
                 window.Dispatcher.BeginInvoke(new Action(() => { try { window.UpdateLayout(); FixtureRender.SavePng(window, name); } catch { } }), System.Windows.Threading.DispatcherPriority.Loaded);
             };
             switch (step)
@@ -127,8 +118,6 @@ public static class E2E
                 }
                 case "repair-held":
                 {
-                    // Re-pair, then Cancel and Escape while the pair request is out (review B5N finding 1): the answer is
-                    // finished, the new key saved and used, and the old key is dead at the dashboard.
                     await window.Refresh(true);
                     var old = SecureStore.Load(store)!.DeviceToken!;
                     window.ShowSignIn(SignInState.Password, repair: true);
@@ -155,8 +144,6 @@ public static class E2E
                 }
                 case "password-off":
                 {
-                    // Pairing turned off on the dashboard, on a tray without a key: the password option signs in (verified
-                    // before it is saved) and stores version 1 (review B5N finding 3).
                     await StartAndAsk(window, input!.BaseURL, report);
                     var view = window.SignIn;
                     report.Checks["password_off_offers_the_password"] = view.Model.State == SignInState.PairingOff && view.Model.PasswordFallback && FixtureRender.FindUid(view, "si-use-password") is not null;
@@ -171,7 +158,6 @@ public static class E2E
                 }
                 case "configure-twice":
                 {
-                    // --configure-stdin run twice (a reinstall): one device record, the first key replaced (finding 8).
                     var settings = new ConnectionSettings { BaseURL = input!.BaseURL, Username = input.Username, Password = input.Password };
                     var once = await Pairing.ConfigureAsync(settings, store);
                     var first = SecureStore.Load(store)!;
@@ -189,15 +175,12 @@ public static class E2E
                 case "migrate":
                 case "migrate-aged":
                 {
-                    // A fake version 1 file: the old shape, the same DPAPI scope and entropy, written by the tray's own writer.
-                    // migrate-aged dates it 40 days back, as a real version 1 file is (review B5N finding 2).
                     SecureStore.Save(new ConnectionSettings { BaseURL = input!.BaseURL, Username = input.Username, Password = input.Password }, store);
                     if (step == "migrate-aged") File.SetLastWriteTimeUtc(store, DateTime.UtcNow.AddDays(-40));
                     report.Checks["fake_version_1_written"] = Keys(store).SequenceEqual(new[] { "baseURL", "password", "username" });
                     window.UseConnectionStoreForCheck(store);
                     await window.Refresh(true);
                     var legacyReads = window.Dashboard is not null && window.ClientForCheck is { Paired: false };
-                    // The rollback copy is watched while the migration runs: its 24 hours must count from now.
                     TimeSpan? rollbackAge = null;
                     var migrating = window.MigrateIfDue(force: true);
                     while (!migrating.IsCompleted)

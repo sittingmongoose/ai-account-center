@@ -1,7 +1,3 @@
-//! Pieces the chart pages share (Analytics first): swatches and legend entries, the small switch, a box that reports
-//! its size, the shape morph, the hover tip and the anchored popover. Drawing only: every value and label comes from
-//! the page's view.
-
 use super::OverlayPortal;
 use super::icons::Icon;
 use leptos::prelude::*;
@@ -10,9 +6,6 @@ use std::rc::Rc;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::Closure;
 
-// ---------------------------------------------------------------- colours
-
-/// The CSS colour of a chart key: token types, cost and the provider hues (`--h-*`), never on marks.
 pub fn key_color(key: &str) -> String {
     match key {
         "in" => "var(--chart-input)".into(),
@@ -25,7 +18,6 @@ pub fn key_color(key: &str) -> String {
     }
 }
 
-/// A provider's chart hue, or the quiet ink for one without a hue (Slint `Theme.provider-hue`).
 pub fn provider_hue(provider: &str) -> String {
     match provider {
         "claude" | "codex" | "antigravity" | "cursor" | "muse" | "kimi-code" | "qwen" | "zai"
@@ -34,7 +26,6 @@ pub fn provider_hue(provider: &str) -> String {
     }
 }
 
-/// A focus-chart series: the provider hue, then lighter steps; Codex has its own second and third tones.
 pub fn series_color(provider: &str, shade: i32) -> String {
     if shade <= 0 {
         return provider_hue(provider);
@@ -53,7 +44,6 @@ pub fn series_color(provider: &str, shade: i32) -> String {
     )
 }
 
-/// A model's colour in its provider's family (the donut): `mix` of the hue into paper; "other" models are quiet.
 pub fn model_color(provider: &str, mix: f64, other: bool) -> String {
     if other {
         return "var(--ink-4)".into();
@@ -71,7 +61,6 @@ pub fn model_color(provider: &str, mix: f64, other: bool) -> String {
     }
 }
 
-/// The theme colour a focus-chart key names (`AxColor.key`).
 pub fn theme_key(key: &str, provider: &str, shade: i32) -> String {
     match key {
         "grid" => "var(--grid)".into(),
@@ -96,7 +85,6 @@ pub fn theme_key(key: &str, provider: &str, shade: i32) -> String {
     }
 }
 
-/// The severity line colour of a sparkline run (0 calm, 1 warn, 2 crit, 3 over).
 pub fn sev_color(sev: i32) -> &'static str {
     match sev {
         3 => "var(--over)",
@@ -106,9 +94,6 @@ pub fn sev_color(sev: i32) -> &'static str {
     }
 }
 
-// ---------------------------------------------------------------- swatches and legends
-
-/// A legend swatch: a box, a short line (cost), or two halves (cache write and read).
 #[component]
 pub fn Swatch(
     #[prop(into)] color: String,
@@ -129,7 +114,6 @@ pub fn Swatch(
     }
 }
 
-/// A legend entry: swatch, label and an optional quiet note ("left axis").
 #[component]
 pub fn LegendEntry(
     #[prop(into)] color: String,
@@ -146,7 +130,6 @@ pub fn LegendEntry(
     }
 }
 
-/// A small labelled switch (Slint `AxSwitch`): it shows the saved value and asks for the other one.
 #[component]
 pub fn Switch(
     #[prop(into)] on: Signal<bool>,
@@ -163,10 +146,6 @@ pub fn Switch(
     }
 }
 
-// ---------------------------------------------------------------- sizes
-
-/// Calls `report(width, height)` with the element's content-box size now and whenever it changes. The observer goes
-/// with the current owner.
 pub fn observe_size(el: &web_sys::Element, report: impl Fn(f64, f64) + 'static) {
     let callback = Closure::<dyn Fn(js_sys::Array)>::new(move |entries: js_sys::Array| {
         if let Some(entry) = entries
@@ -182,7 +161,6 @@ pub fn observe_size(el: &web_sys::Element, report: impl Fn(f64, f64) + 'static) 
         return;
     };
     observer.observe(el);
-    // The observer and its callback live until the owner is cleaned up.
     let kept = StoredValue::new_local(Some((observer, callback)));
     on_cleanup(move || {
         if let Some(Some((observer, _callback))) = kept.try_update_value(|v| v.take()) {
@@ -191,10 +169,6 @@ pub fn observe_size(el: &web_sys::Element, report: impl Fn(f64, f64) + 'static) 
     });
 }
 
-// ---------------------------------------------------------------- the shape morph
-
-/// Splits a path into its numbers and the text between them. Two paths morph only when the text between numbers
-/// is the same (the same commands in the same order).
 fn tokens(path: &str) -> (Vec<&str>, Vec<f64>) {
     let mut glue = Vec::new();
     let mut nums = Vec::new();
@@ -226,7 +200,6 @@ fn tokens(path: &str) -> (Vec<&str>, Vec<f64>) {
     (glue, nums)
 }
 
-/// A morph between two paths of the same structure, or None (draw the new one at once).
 pub struct PathMorph {
     glue: Vec<String>,
     from: Vec<f64>,
@@ -247,7 +220,6 @@ impl PathMorph {
         })
     }
 
-    /// The path at `k` (0 = from, 1 = to), one decimal like bridge.js writes them.
     pub fn at(&self, k: f64) -> String {
         let mut out = String::with_capacity(
             self.glue.iter().map(|g| g.len()).sum::<usize>() + self.to.len() * 6,
@@ -268,7 +240,6 @@ impl PathMorph {
     }
 }
 
-/// bridge.js's easeInOut (cubic), so the glide matches the Slint page's.
 pub fn ease_in_out(t: f64) -> f64 {
     if t < 0.5 {
         4.0 * t * t * t
@@ -277,7 +248,6 @@ pub fn ease_in_out(t: f64) -> f64 {
     }
 }
 
-/// Whether the person asked for less motion (or the page is under test without motion).
 pub fn motion_reduced() -> bool {
     window()
         .match_media("(prefers-reduced-motion: reduce)")
@@ -286,8 +256,6 @@ pub fn motion_reduced() -> bool {
         .is_some_and(|m| m.matches())
 }
 
-/// Runs `frame(k)` on animation frames for `ms`, with k eased 0..1, until done or `alive()` turns false. Uses the
-/// window's own frames (not an owner's), so a redraw of the surrounding view never cancels it half way.
 pub fn animate(ms: f64, alive: impl Fn() -> bool + 'static, frame: impl Fn(f64) + 'static) {
     let start = Rc::new(RefCell::new(None::<f64>));
     type FrameStep = Rc<RefCell<Option<Closure<dyn FnMut(f64)>>>>;
@@ -314,10 +282,6 @@ pub fn animate(ms: f64, alive: impl Fn() -> bool + 'static, frame: impl Fn(f64) 
     }
 }
 
-// ---------------------------------------------------------------- touch on charts
-
-/// A touch on a chart: a tap pins a reading, a sideways drag scrubs across it, and a vertical drag stays the page's
-/// scroll (the chart sets `touch-action: pan-y`, so the browser cancels the touch once it scrolls).
 #[derive(Clone, Copy)]
 pub struct TouchScrub {
     start: StoredValue<Option<(f64, f64)>>,
@@ -333,7 +297,6 @@ impl Default for TouchScrub {
     }
 }
 
-/// What a touch that ended did.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TouchEnd {
     Tap,
@@ -349,7 +312,6 @@ impl TouchScrub {
         }
     }
 
-    /// True while a touch drags sideways (each move then reads the chart under it).
     pub fn moved(&self, e: &web_sys::PointerEvent) -> bool {
         if e.pointer_type() == "mouse" {
             return false;
@@ -367,7 +329,6 @@ impl TouchScrub {
         sideways
     }
 
-    /// A touch ended: a tap, the end of a scrub, or None (a mouse, or a touch the page took to scroll).
     pub fn up(&self, e: &web_sys::PointerEvent) -> Option<TouchEnd> {
         if e.pointer_type() == "mouse" {
             return None;
@@ -389,16 +350,11 @@ impl TouchScrub {
     }
 }
 
-/// A drag that moved more than 8 px and more sideways than up or down.
 fn sideways(from: (f64, f64), to: (f64, f64)) -> bool {
     let (dx, dy) = ((to.0 - from.0).abs(), (to.1 - from.1).abs());
     dx > 8.0 && dx > dy * 1.2
 }
 
-// ---------------------------------------------------------------- tips
-
-/// The horizontal content bounds for an anchored panel: the window minus the rail (review J1).
-/// `rail_w` is the strip width on the rail's side; off the rail the window bounds hold.
 pub(crate) fn content_bounds(vw: f64, chrome: &str, side: &str, rail_w: f64) -> (f64, f64) {
     let (mut lo, mut hi) = (8.0, vw - 8.0);
     if chrome == "rail" {
@@ -408,14 +364,12 @@ pub(crate) fn content_bounds(vw: f64, chrome: &str, side: &str, rail_w: f64) -> 
             hi = vw - rail_w;
         }
     }
-    // A window narrower than the rail still yields a span inside the window.
     if hi <= lo {
         return (8.0, (vw - 8.0).max(8.0));
     }
     (lo, hi)
 }
 
-/// The left edge for an anchored panel of width `w`, kept between the content bounds.
 pub(crate) fn pop_left(anchor_left: f64, anchor_right: f64, w: f64, lo: f64, hi: f64) -> f64 {
     (anchor_right - w)
         .max(lo)
@@ -423,9 +377,6 @@ pub(crate) fn pop_left(anchor_left: f64, anchor_right: f64, w: f64, lo: f64, hi:
         .min(hi - w)
 }
 
-/// The hover tip's centre x with its whole card (width `w`) between the content bounds: clamping the centre alone
-/// would let half a wide tip draw under the rail at the content edge (review N5). A card wider than the content
-/// centres itself in the content.
 pub(crate) fn tip_centre(centre: f64, w: f64, lo: f64, hi: f64) -> f64 {
     const PAD: f64 = 4.0;
     if hi - lo <= w + 2.0 * PAD {
@@ -434,14 +385,11 @@ pub(crate) fn tip_centre(centre: f64, w: f64, lo: f64, hi: f64) -> f64 {
     centre.clamp(lo + PAD + w / 2.0, hi - PAD - w / 2.0)
 }
 
-/// The tip card's left and right edges after clamping. CSS centres the card on `left` with `translateX(-50%)`.
 pub(crate) fn tip_rendered_box(centre: f64, w: f64, lo: f64, hi: f64) -> (f64, f64) {
     let x = tip_centre(centre, w, lo, hi);
     (x - w / 2.0, x + w / 2.0)
 }
 
-/// What TipLayer measures once the card shows its words: the card's rendered width and height, the content's
-/// horizontal bounds and the vertical band a tip may use (below the sticky header, above the tab bar or bottom inset).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct TipMeasure {
     pub w: f64,
@@ -450,10 +398,6 @@ pub(crate) struct TipMeasure {
     pub band: (f64, f64),
 }
 
-/// The tip's vertical place from its element's top and bottom edges, the card's height `h` and the band
-/// (`top`, `bottom`) it may use. Above the element when the whole card fits there, else below when it fits there;
-/// a card that fits on neither side keeps its top edge inside the band (never under the header or status bar).
-/// Returns (y, below): with `below` false, `y` is the card's bottom edge; with `below` true, its top edge.
 pub(crate) fn tip_vertical(
     anchor_top: f64,
     anchor_bottom: f64,
@@ -462,7 +406,6 @@ pub(crate) fn tip_vertical(
 ) -> (f64, bool) {
     const GAP: f64 = 8.0;
     let (top, bottom) = band;
-    // An element partly under the header or the tab bar still gets its card inside the band.
     let above_edge = (anchor_top - GAP).min(bottom);
     let below_edge = (anchor_bottom + GAP).max(top);
     let room_above = above_edge - top;
@@ -481,8 +424,6 @@ pub(crate) fn tip_vertical(
     (wanted.min(bottom - h).max(top), true)
 }
 
-/// TipLayer's clamped place once the card's size, the content bounds and the vertical band are known.
-/// `at` is the tipped element's (centre x, top, bottom).
 fn tip_layer_clamped_pos(at: (f64, f64, f64), m: TipMeasure) -> (f64, f64, bool) {
     let (centre_x, anchor_top, anchor_bottom) = at;
     let (lo, hi) = m.bounds;
@@ -491,9 +432,6 @@ fn tip_layer_clamped_pos(at: (f64, f64, f64), m: TipMeasure) -> (f64, f64, bool)
     ((left + right) / 2.0, y, below)
 }
 
-/// TipLayer's Effect body: an empty card reads nothing from the page (no layout or style read) and places
-/// nothing; with words in it, it measures once (the card's rendered size, the content bounds and the vertical band)
-/// and places the clamped card. `at` is tracked first, as before, so a moved tip re-runs it.
 pub(crate) fn place_tip_if_worded(
     at: RwSignal<(f64, f64, f64)>,
     text: RwSignal<String>,
@@ -508,8 +446,6 @@ pub(crate) fn place_tip_if_worded(
     place_tip_after_layout(at, text, m, pos);
 }
 
-/// TipLayer's Effect body: with the card's words in it and its measure known, place the clamped card.
-/// The test drives the same body through `at`, `text` and `pos`.
 pub(crate) fn place_tip_after_layout(
     at: RwSignal<(f64, f64, f64)>,
     text: RwSignal<String>,
@@ -523,7 +459,6 @@ pub(crate) fn place_tip_after_layout(
     pos.set(tip_layer_clamped_pos(anchor, m));
 }
 
-/// The anchored panel's max heights (below, above), each cleared of the bottom inset (review N3).
 pub(crate) fn pop_max_heights(vh: f64, top: f64, anchor_top: f64, safe_bottom: f64) -> (f64, f64) {
     (
         (vh - top - 8.0 - safe_bottom).max(160.0),
@@ -531,7 +466,6 @@ pub(crate) fn pop_max_heights(vh: f64, top: f64, anchor_top: f64, safe_bottom: f
     )
 }
 
-/// Reads the bottom safe inset from the page (`--safe-bottom`).
 pub(super) fn page_safe(name: &str) -> f64 {
     document()
         .document_element()
@@ -545,8 +479,6 @@ fn page_safe_bottom() -> f64 {
     page_safe("--safe-bottom")
 }
 
-/// The vertical band a floating tip may use: below whichever sticky header is drawn at the top (the phone's top bar,
-/// the Duo band head, the desk chrome) or the top inset, and above the phone's tab bar or the bottom inset.
 pub(super) fn page_band(vh: f64) -> (f64, f64) {
     const PAD: f64 = 4.0;
     let doc = document();
@@ -572,7 +504,6 @@ pub(super) fn page_band(vh: f64) -> (f64, f64) {
     (top + PAD, bottom - PAD)
 }
 
-/// Reads the content bounds from the page's chrome (`data-chrome`, `data-rail-side`, `--rail-w`).
 pub(super) fn page_bounds(vw: f64) -> (f64, f64) {
     let root = document().document_element();
     let chrome = root
@@ -599,7 +530,6 @@ pub(super) fn page_bounds(vw: f64) -> (f64, f64) {
     )
 }
 
-/// Content bounds kept out of the left and right safe insets (a phone on its side has its notch there).
 pub(crate) fn within_safe(
     lo: f64,
     hi: f64,
@@ -611,17 +541,13 @@ pub(crate) fn within_safe(
     if h <= l { (lo, hi) } else { (l, h) }
 }
 
-/// The hover tip: one floating card for every element with `data-tip` inside `children`. A mouse shows it on hover;
-/// a touch shows it on a tap that does nothing else (a plain value), until the next tap.
 #[component]
 pub fn TipLayer(children: Children) -> impl IntoView {
     let text = RwSignal::new(String::new());
     let pos = RwSignal::new((0.0f64, 0.0f64, false));
-    // The tipped element's centre x, top and bottom, before the card's own size is applied.
     let at = RwSignal::new((0.0f64, 0.0f64, 0.0f64));
     let card = NodeRef::<leptos::html::Div>::new();
     let scope = NodeRef::<leptos::html::Div>::new();
-    // The element whose explanation is open: a live update to it refreshes or dismisses the card (Sol max 6 L1).
     let source = StoredValue::new_local(None::<web_sys::Element>);
     let find = |target: Option<web_sys::EventTarget>| -> Option<(String, web_sys::Element, bool)> {
         let el = target?.dyn_into::<web_sys::Element>().ok()?;
@@ -645,11 +571,6 @@ pub fn TipLayer(children: Children) -> impl IntoView {
             let _ = window().cancel_animation_frame(id);
         }
     };
-    // The card is placed once it has rendered its words: its measured width keeps the whole box between the content
-    // bounds, so a wide tip at the content edge never draws under the rail, and its measured height picks above or
-    // below inside the band between the header and the tab bar, so a tall tip never runs under the status bar. Measure on the animation frame after the
-    // view's RenderEffects clear `hidden` and write the new words (before paint), so `offset_width()` never reads 0
-    // or a previous tip's width.
     Effect::new(move |_| {
         at.track();
         cancel_frame();
@@ -705,14 +626,11 @@ pub fn TipLayer(children: Children) -> impl IntoView {
             _ => text.set(String::new()),
         }
     };
-    // A touch pointer leaves as the finger lifts; its just-opened explanation must stay until the next tap.
     let leave = move |e: web_sys::PointerEvent| {
         if e.pointer_type() == "mouse" {
             text.set(String::new());
         }
     };
-    // A live update rewrites the open explanation's element (its exact count) or replaces it: show the current words,
-    // or close the card when its element is gone, instead of the count read when it was tapped.
     let refresh = Closure::<dyn Fn(js_sys::Array, web_sys::MutationObserver)>::new(move |_, _| {
         if text.with_untracked(|t| t.is_empty()) {
             return;
@@ -783,9 +701,6 @@ pub fn TipLayer(children: Children) -> impl IntoView {
     }
 }
 
-// ---------------------------------------------------------------- popovers
-
-/// What a popover hangs from: its own button, or the element last tapped (a chart row, a donut arc).
 #[derive(Clone, Copy)]
 pub enum Anchor {
     Button(NodeRef<leptos::html::Button>),
@@ -793,12 +708,10 @@ pub enum Anchor {
 }
 
 impl Anchor {
-    /// An anchor set by the tap that opens the popover.
     pub fn tapped() -> Anchor {
         Anchor::Element(StoredValue::new_local(None))
     }
 
-    /// Hangs the popover from `el` (for `Anchor::tapped`).
     pub fn set(&self, el: web_sys::Element) {
         if let Anchor::Element(slot) = self {
             slot.set_value(Some(el));
@@ -813,8 +726,6 @@ impl Anchor {
     }
 }
 
-/// A panel opened from a button or a tapped element: under it on wider screens (kept inside the window), a sheet
-/// from the bottom on phones. Closes on Escape, a tap outside, or (anchored) a scroll of the page.
 #[component]
 pub fn Popover(
     open: RwSignal<bool>,
@@ -836,8 +747,6 @@ pub fn Popover(
             .and_then(|v| v.as_f64())
             .unwrap_or(1024.0)
     };
-    // Under the anchor when it fits, else above it, never past the window; a sheet (no style) on phones. False once
-    // the anchor has left the window.
     let place = move || {
         let vw = viewport();
         phone.set(vw < 600.0);
@@ -893,14 +802,11 @@ pub fn Popover(
             open.set(false);
         }
     });
-    // An anchored panel follows its anchor while the page scrolls (a click that first scrolled its row into view
-    // lands its scroll event after the panel opened), and closes once the anchor has left the window.
     let scrolled = window_event_listener(leptos::ev::scroll, move |_| {
         if open.get_untracked() && !place() {
             open.set(false);
         }
     });
-    // Device geometry is published after its guarded inset/chrome update, including late edge-only changes.
     let layout = Closure::<dyn Fn()>::new(move || {
         if open.get_untracked() && !place() {
             open.set(false);
@@ -942,7 +848,6 @@ impl From<NodeRef<leptos::html::Button>> for Anchor {
     }
 }
 
-/// The quiet button that opens a popover: label, chevron turning with it.
 #[component]
 pub fn PopButton(
     open: RwSignal<bool>,
@@ -971,10 +876,8 @@ mod tests {
         assert_eq!(m.at(0.0), "M0 10L5 20L10 0");
         assert_eq!(m.at(1.0), "M0 20L5 0L10 10");
         assert_eq!(m.at(0.5), "M0 15L5 10L10 5");
-        // negative and fractional numbers keep their place
         let m = PathMorph::new("M-1.5 2V3", "M1.5 4V5").unwrap();
         assert_eq!(m.at(0.5), "M0 3V4");
-        // another shape (more points, other commands) does not morph
         assert!(PathMorph::new("M0 0L1 1", "M0 0L1 1L2 2").is_none());
         assert!(PathMorph::new("M0 0L1 1", "M0 0H1").is_none());
         assert!(PathMorph::new("", "").is_none());
@@ -1002,50 +905,35 @@ mod tests {
 
     #[test]
     fn a_phone_on_its_side_keeps_panels_out_of_the_notch() {
-        // iPhone landscape: 812 wide, 62 px safe on each side; a panel never starts under the notch
         assert_eq!(within_safe(8.0, 804.0, 812.0, 62.0, 62.0), (62.0, 750.0));
         assert_eq!(within_safe(84.0, 943.0, 951.0, 0.0, 0.0), (84.0, 943.0));
-        // insets that leave nothing keep the plain bounds
         assert_eq!(within_safe(8.0, 92.0, 100.0, 60.0, 60.0), (8.0, 92.0));
     }
 
     #[test]
     fn the_popover_stays_beside_the_rail() {
-        // strip on the right (951x669): the popover ends at the rail (867), never 943
         let (lo, hi) = content_bounds(951.0, "rail", "right", 84.0);
         assert_eq!(pop_left(800.0, 867.0, 340.0, lo, hi), 527.0);
-        // strip on the left (678x466): the popover starts at the rail (84), never 8
         let (lo, hi) = content_bounds(678.0, "rail", "left", 84.0);
         assert_eq!(pop_left(100.0, 150.0, 340.0, lo, hi), 84.0);
-        // no rail (phone 402): the window bounds, as before
         let (lo, hi) = content_bounds(402.0, "phone", "", 0.0);
         assert_eq!((lo, hi), (8.0, 394.0));
     }
 
     #[test]
     fn a_wide_tip_at_the_content_edge_keeps_its_whole_box_inside() {
-        // strip on the right (951x669): the content ends at the rail (867)
         let (lo, hi) = content_bounds(951.0, "rail", "right", 84.0);
-        // a narrow tip at the far edge: its centre clamps as before
         assert_eq!(tip_centre(900.0, 120.0, lo, hi), 803.0);
-        // a wide tip (300) whose centre fits the centre-only clamp (up to 863) would run its box past 867 and under
-        // the rail: the whole box is clamped, ending at 863
         assert_eq!(tip_centre(717.0, 300.0, lo, hi), 713.0);
         assert_eq!(tip_centre(900.0, 300.0, lo, hi), 713.0);
-        // at the left edge the box starts at 12, not at -33
         assert_eq!(tip_centre(20.0, 300.0, lo, hi), 162.0);
-        // a tip in the middle of the content does not move
         assert_eq!(tip_centre(437.0, 300.0, lo, hi), 437.0);
-        // a card wider than the content centres itself in the content
         assert_eq!(tip_centre(200.0, 900.0, lo, hi), 437.5);
-        // a not-yet-measured card (w 0) keeps the old centre clamp
         assert_eq!(tip_centre(900.0, 0.0, lo, hi), 863.0);
-        // no rail (phone 402): the same box clamp holds at the window edge
         let (lo, hi) = content_bounds(402.0, "phone", "", 0.0);
         assert_eq!(tip_centre(100.0, 340.0, lo, hi), 182.0);
     }
 
-    /// A measure with the whole window as the vertical band (no header), so only the horizontal clamp shows.
     fn wide_band(w: f64, bounds: (f64, f64)) -> TipMeasure {
         TipMeasure {
             w,
@@ -1064,17 +952,14 @@ mod tests {
         let at = RwSignal::new((0.0f64, 0.0f64, 0.0f64));
         let text = RwSignal::new(String::new());
         let pos = RwSignal::new((0.0f64, 0.0f64, false));
-        // no words yet: the card stays unplaced
         at.set((900.0, 10.0, 30.0));
         place_tip_after_layout(at, text, wide_band(340.0, (lo, hi)), pos);
         assert_eq!(pos.get(), (0.0, 0.0, false));
         let inside = |centre: f64, w: f64, words: &str| {
-            // the tip's position and text change, then the same Effect body places the card
             text.set(words.to_string());
             at.set((centre, 10.0, 30.0));
             place_tip_after_layout(at, text, wide_band(w, (lo, hi)), pos);
             let (x, y, below) = pos.get();
-            // no room above an element at y 10: the card opens below it
             assert_eq!((y, below), (38.0, true));
             let (left, right) = (x - w / 2.0, x + w / 2.0);
             assert!(
@@ -1083,15 +968,11 @@ mod tests {
             );
             (left, right)
         };
-        // short text, mid-card
         assert_eq!(inside(437.0, 120.0, "mid"), (377.0, 497.0));
-        // longer text, moved to the left edge: the whole box clears 8
         let (left, _) = inside(20.0, 340.0, "a much longer tip after the text change");
         assert_eq!(left, 12.0);
-        // same long text, moved to the right rail: the whole box clears the rail (867)
         let (_, right) = inside(900.0, 340.0, "a much longer tip after the text change");
         assert_eq!(right, 863.0);
-        // a phone (no rail, 402 wide): the same whole-box clamp at the window edge
         let (lo, hi) = content_bounds(402.0, "phone", "", 0.0);
         text.set("a long tip on a phone".to_string());
         at.set((100.0, 10.0, 30.0));
@@ -1103,25 +984,16 @@ mod tests {
 
     #[test]
     fn a_tall_tip_under_the_header_opens_below_and_never_under_the_clock() {
-        // iPhone 17 Pro portrait (402x874): the top bar ends at 110, the tab bar starts at 792 (band 114..788).
         let band = (114.0, 788.0);
-        // shot 36: the Input cost (i) dot at y 128..142; a 5-line card (95 px) cannot fit above it, so it opens below
         assert_eq!(tip_vertical(128.0, 142.0, 95.0, band), (150.0, true));
-        // the same card lower on the page (Output cost) still opens above, as before
         assert_eq!(tip_vertical(400.0, 414.0, 95.0, band), (392.0, false));
-        // a short card just under the header fits above it only when its whole height clears the band's top
         assert_eq!(tip_vertical(150.0, 164.0, 20.0, band), (142.0, false));
         assert_eq!(tip_vertical(140.0, 154.0, 20.0, band), (162.0, true));
-        // near the tab bar with no room below: above
         assert_eq!(tip_vertical(760.0, 774.0, 95.0, band), (752.0, false));
-        // a card taller than either side: its top edge is clamped inside the band, never above 114
         let (y, below) = tip_vertical(300.0, 314.0, 600.0, band);
         assert!(below && y >= 114.0 && y + 600.0 <= 788.0, "{y}");
-        // a card taller than the band starts at the band's top
         assert_eq!(tip_vertical(300.0, 314.0, 900.0, band), (114.0, true));
-        // an element scrolled under the header: the card still starts below the header
         assert_eq!(tip_vertical(60.0, 74.0, 95.0, band), (114.0, true));
-        // an element partly under the tab bar: the card's bottom edge stays above the tab bar
         assert_eq!(tip_vertical(800.0, 814.0, 95.0, band), (788.0, false));
     }
 
@@ -1135,14 +1007,12 @@ mod tests {
         let text = RwSignal::new(String::new());
         let pos = RwSignal::new((0.0f64, 0.0f64, false));
         let measures = Cell::new(0u32);
-        // no words: no layout or computed-style read, and nothing placed
         place_tip_if_worded(at, text, pos, || {
             measures.set(measures.get() + 1);
             wide_band(340.0, (lo, hi))
         });
         assert_eq!(measures.get(), 0, "an empty tip must not measure the page");
         assert_eq!(pos.get(), (0.0, 0.0, false));
-        // words in the card: measured once, then placed clamped
         at.set((437.0, 300.0, 320.0));
         text.set("mid".to_string());
         place_tip_if_worded(at, text, pos, || {
@@ -1151,7 +1021,6 @@ mod tests {
         });
         assert_eq!(measures.get(), 1);
         assert_eq!(pos.get(), (437.0, 292.0, false));
-        // words removed again: back to no measuring
         text.set(String::new());
         place_tip_if_worded(at, text, pos, || {
             measures.set(measures.get() + 1);
@@ -1163,7 +1032,6 @@ mod tests {
 
     #[test]
     fn the_popover_height_clears_the_bottom_inset() {
-        // vh 669, top 200, anchor top 500, safe-bottom 34: below max-height is 669-200-8-34
         let (below, above) = pop_max_heights(669.0, 200.0, 500.0, 34.0);
         assert_eq!(below, 427.0);
         assert_eq!(above, 450.0);

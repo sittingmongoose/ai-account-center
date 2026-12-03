@@ -1,5 +1,3 @@
-// Home in the app frame, whole page, in each format and theme (`home-<format>-<theme>.png`), for review. (Until the
-// classic Slint app was retired, its Home was shot beside it on the same data.) Made-up data only (home-fixture.mjs).
 import fs from 'node:fs';
 import path from 'node:path';
 import { homeAccounts, homeProfiles } from '../home-fixture.mjs';

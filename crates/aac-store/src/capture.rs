@@ -1,5 +1,3 @@
-//! Permanent revisions of accepted report documents. The ledger is authoritative; compressed
-//! content is deduplicated, while distinct source revisions and their correlation keys survive.
 use crate::db::{self, Bytes, Index, Key};
 use crate::engine::{Engine, LogId, Projector, now_ms};
 use crate::error::Result;
@@ -15,7 +13,6 @@ pub const HEAD: Bytes = redb::TableDefinition::new("capture_head");
 pub const REVISION: Bytes = redb::TableDefinition::new("capture_revision");
 pub const CONTENT: Bytes = redb::TableDefinition::new("capture_content");
 pub const BY_TIME: Index = redb::TableDefinition::new("capture_by_time");
-// A source tasks file is capped at 512 KiB; normalization adds nullable fields to 2,000 items.
 const MAX_DOC: usize = 1024 * 1024;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -141,8 +138,6 @@ pub fn record(engine: &Engine, reports: Vec<Report>) -> Result<Json> {
     }
     for report in &reports {
         report.validate()?;
-        // Leave room for the event envelope, assigned event id and sequence. Reject before
-        // any append rather than relying on the frame encoder's internal length assertion.
         if msgpack::encode(&msgpack::from_json(&serde_json::to_value(report)?)?)?.len()
             > crate::frame::MAX_PAYLOAD - 4096
         {
@@ -242,8 +237,6 @@ pub fn history(engine: &Engine, query: Query) -> Result<Json> {
 }
 
 pub fn health(engine: &Engine) -> Result<Json> {
-    // Counts are O(1) per table; stored bytes need a tree walk, so they come from the engine's
-    // last measurement (`Engine::refresh_stats`) with its time, or null before the first one.
     let measured = engine.measured_stats();
     let measured_bytes = |key: &str| measured.as_ref().map_or(Json::Null, |m| m["capture"][key].clone());
     engine.with_db(|database| {

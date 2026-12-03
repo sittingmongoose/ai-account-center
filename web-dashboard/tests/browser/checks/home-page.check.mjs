@@ -1,8 +1,3 @@
-// Home drawn natively in the app frame (PLAN step 5, G5): the frame's dashboard controller (public/frame-dashboard.mjs)
-// reads the dashboard and Home draws the served view (GET /api/views/home, frame-7); the page sends the dashboard's own
-// action kinds back (dash.rs). No Slint dashboard is loaded. Real test server and sign-in (the kit's temporary home); the
-// dashboard's readings and every Open request are answered in the page (made-up data, home-fixture.mjs), so nothing
-// real is opened. Account switching was removed (2026-11-14) and the live-login mark was removed (2026-11-25).
 import { homeAccounts, homeProfiles } from '../home-fixture.mjs';
 
 const ROW = (id) => `.hrow[data-row="${id}"]`;
@@ -17,7 +12,6 @@ async function openHome(t, { width = 1440, height = 900, mobile = false, safe = 
 		null, { timeout: 60000, hard: true });
 }
 
-/** Records the requests a route gets, answering each with `answer(body, count)` ({ status, json }). */
 async function answer(t, path, answerWith) {
 	const calls = [];
 	await t.page.route((u) => new URL(u).pathname === path, async (route) => {
@@ -61,7 +55,6 @@ const layout = () => {
 	const grid = document.querySelector('.hcards').getBoundingClientRect();
 	const rows = new Map();
 	for (const c of cards) rows.set(c.top, [...(rows.get(c.top) || []), c]);
-	// every row of cards spans the grid's whole width (no hole at a row's end)
 	const holes = [...rows.values()].filter((row) => Math.abs(Math.max(...row.map((c) => c.right)) - grid.right) > 2 || Math.abs(Math.min(...row.map((c) => c.left)) - grid.left) > 2).length;
 	const overflow = [...document.querySelectorAll('.home *')].filter((el) => {
 		const r = el.getBoundingClientRect();
@@ -79,7 +72,6 @@ async function tapOutsideMeter(t) {
 	const outside = await t.page.evaluate(() => {
 		const title = document.querySelector('.topbar .t-title').getBoundingClientRect();
 		if (title.width) return [title.left + title.width / 2, title.top + title.height / 2];
-		// The folded rail has open space above its links. Stay clear of touch target adjustment.
 		const rail = document.querySelector('.rail');
 		const bounds = rail.getBoundingClientRect();
 		const first = rail.querySelector('a').getBoundingClientRect();
@@ -113,7 +105,6 @@ export const tests = {
 					before.focused && Math.abs(before.top - before.viewport - 20) <= 2, JSON.stringify(before));
 				await t.page.keyboard.press('Tab');
 				const after = await meter.evaluate(async (el) => {
-					// Read the painted state after the browser dispatches its queued scroll events.
 					await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 					const anchor = el.getBoundingClientRect();
 					const tip = el.querySelector('.um-card');
@@ -160,7 +151,6 @@ export const tests = {
 					!await card.isVisible() && await meter.isVisible());
 			}
 		} finally {
-			// reduced motion is this test's alone: later checks (refresh-button's spin) see the default
 			await t.emulate({ reducedMotion: 'no-preference' });
 		}
 	},
@@ -185,7 +175,6 @@ export const tests = {
 					await meter.tap();
 				} else {
 					await meter.hover();
-					// The baseline's CSS hover transition delays visibility.
 					await card.waitFor({ state: 'visible', timeout: 1500 }).catch(() => {});
 				}
 				const probe = await card.evaluate((el) => {
@@ -210,7 +199,6 @@ export const tests = {
 					await t.shot('home-weekly-tip', 'Claude weekly usage card above the following rows');
 				}
 				if (layout.mobile) {
-					// A tap that opens Details instead leaves the fixture in a different screen.
 					const details = t.page.locator('[data-probe="details"]');
 					if (await details.isVisible()) {
 						await t.check(`${layout.name}: tap on meter ${i + 1} opens the tooltip without Details`, false);
@@ -244,7 +232,6 @@ export const tests = {
 	async 'home: draws the dashboard view natively, with no Slint on screen'(t) {
 		await openHome(t);
 		await t.count('.hsec', 3);
-		// D2's failed-reading row (`max-e`) is the fifth: release 58 added it to home-fixture.mjs.
 		await t.text('.hsec[data-sec="claude"] .plate-meta', /5\s*accounts/);
 		await t.text('.hsec[data-sec="codex"] .plate-meta', /3\s*accounts/);
 		await t.check('Home loads no Slint dashboard: no iframe, no bridge.js, no dashboard wasm', async () => t.page.evaluate(() => !document.querySelector('iframe.slint-frame') && !performance.getEntriesByType('resource').some((e) => /\/bridge\.js|ccs_account_dashboard/.test(e.name))));
@@ -273,8 +260,6 @@ export const tests = {
 		await t.text('.hcard', /\$12\.40/);
 		await t.audit('home 1440');
 
-		// A refresh with a new reading moves the meter but rebuilds nothing else: the row is the same element (no
-		// replayed draw-on).
 		await t.page.evaluate(() => {
 			document.querySelector('.hrow[data-row="codex:primary"]').__kit = 1;
 		});
@@ -294,9 +279,7 @@ export const tests = {
 		await t.page.click(`${ROW('claude:pro-a')} .hopen[aria-label="Open on Mac"]`);
 		await eventually(t, async () => opens.length, (n) => n >= 1);
 		await t.check('one Open request for that profile on the Mac', opens.length === 1 && opens[0].body?.platform === 'mac', JSON.stringify(opens));
-		// Open is asynchronous and temporarily disables every Open control.
 		await t.page.locator(`${ROW('claude:pro-a')} .hopen[aria-label="Open on Mac"][aria-disabled="false"]`).waitFor({ state: 'visible' });
-		// A refused control stays tappable (aria-disabled, not disabled), so it can say why.
 		await t.page.click(`${ROW('claude:max-b')} .hopen[aria-label^="Open on Windows"]`, { force: true });
 		await t.text(`${ROW('claude:max-b')} .hreason`, /Open on Windows is unavailable for this profile/);
 		await t.check('and sends nothing', opens.length === 1);
@@ -326,13 +309,10 @@ export const tests = {
 		}
 	},
 
-	// home-stale-after-account-add: a key saved in another browser reaches the server, which broadcasts
-	// accounts-changed on /ws; Home must redraw on the hint alone, with no reload and no wait for the interval read.
 	async 'home: a named account is headed by its name over its email, on rows and cards, at 402 px'(t) {
 		await t.newContext({ viewport: { width: 402, height: 874 }, isMobile: true, hasTouch: true, deviceScaleFactor: 1, serviceWorkers: 'block' });
 		await t.app.signIn();
 		const data = homeAccounts();
-		// a renamed Claude profile, and an OpenCode Go key whose provider reports no email but the owner typed one
 		data.accounts.find((a) => a.id === 'claude:max-b').label = 'Work Claude';
 		const key = data.accounts.find((a) => a.provider === 'opencode-go');
 		Object.assign(key, { id: 'opencode-go:acct:0123abcd', label: 'Account 2', email: null, ownerEmail: 'go.key@example.invalid', providerLabel: 'OpenCode Go' });
@@ -484,7 +464,6 @@ export const tests = {
 				await t.until('Home drawn from the dashboard\'s view', () => document.querySelectorAll('.home .hrow').length >= 8 && document.querySelectorAll('.hcard').length >= 6, null, { timeout: 60000, hard: true });
 				await t.page.evaluate(() => { window.__aacNoReload = 1; });
 				const cardsBefore = await t.page.evaluate(() => document.querySelectorAll('.hcard').length);
-				// the added OpenCode Go key: the next dashboard answer carries it, and the server sends the hint
 				const next = homeAccounts();
 				next.accounts.push({
 					id: 'opencode-go:two', provider: 'opencode-go', providerLabel: 'opencode-go', label: 'second.opencode.go@example.invalid',
@@ -497,9 +476,7 @@ export const tests = {
 				await t.page.waitForTimeout(300);
 				await t.check('the hint socket is connected', sockets.length >= 1, `${sockets.length} sockets`);
 				for (const ws of sockets) ws.send(JSON.stringify({ type: 'accounts-changed' }));
-				// the coalesced re-read lands well inside this wait; the interval read (60 s) cannot have run
 				await t.page.waitForTimeout(1500);
-				// show the Other providers cards, where the added OpenCode Go key lands
 				await t.page.evaluate(() => { const cards = document.querySelectorAll('.hcard'); cards[cards.length - 1]?.scrollIntoView({ block: 'center' }); });
 				await t.page.waitForTimeout(200);
 				if (t.args.shots) await t.shot(`home-hint-${f.name}`, `${f.name}: Home after the accounts-changed hint`);
@@ -515,8 +492,6 @@ export const tests = {
 		}
 	},
 
-	// D2: a row whose reading is not live keeps its age in the meta line, and the extra words stay inside the
-	// row on a 402 px phone as well as on desktop.
 	async 'D2: a failed row says why and how old its reading is at 402 and desktop'(t) {
 		for (const f of [
 			{ name: 'iPhone 17 Pro', width: 402, height: 874, mobile: true, safe: '0,0,34,0' },

@@ -1,8 +1,3 @@
-//! The one secret filter is Rust (`secret_policy` + `typed_secrets`): its verdicts are byte-equal
-//! to the last TypeScript implementation's on every case of `tests/spec/secret-filter.json`
-//! (recorded by `tests/spec/secret-filter-vectors.ts` before the move): the shared refusal
-//! fixture in both source forms, and every typed-secret text the Status review suite pins.
-
 use aac_status::secret_policy::{find_secret, find_secret_in};
 use aac_status::typed_secrets::find_typed_secret;
 use serde::Deserialize;
@@ -85,7 +80,6 @@ fn document_verdicts_equal_the_typescript_filter() {
     let corpus = corpus();
     let mut wrong = Vec::new();
     for case in &corpus.documents {
-        // JSON.stringify of the parsed fixture: serde writes the same text for these documents.
         let source = serde_json::to_string(&case.doc).expect("stringify");
         let got = (
             find_secret_in("", &case.doc),

@@ -1,4 +1,3 @@
-// Real ten-second polls reorder the keyed rows, without a resize or product-signal mutation.
 import { fixture, open, update } from './duo-poll.check.mjs';
 
 function report() {

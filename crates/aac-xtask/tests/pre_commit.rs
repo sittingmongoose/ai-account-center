@@ -135,8 +135,6 @@ fn pre_commit_accepts_successful_source_and_ui_checks() {
     assert_eq!(result.phases, PHASES);
 }
 
-// A commit on a machine that must not build Rust never starts `cargo run` (TOOL-ISSUES
-// husky-hook-vm: three lanes had a plain git commit start a cargo build on the VM).
 #[test]
 fn pre_commit_never_builds_on_a_machine_that_opts_out_of_local_rust() {
     let result = run_hook(

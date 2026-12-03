@@ -37,7 +37,6 @@ pub fn trunc(x: f64) -> f64 {
         return f64::from_bits(bits & (1 << 63));
     }
     if exponent >= 52 {
-        // Already integral, or NaN/infinite.
         return x;
     }
     f64::from_bits(bits & !((1u64 << (52 - exponent)) - 1))
@@ -46,7 +45,6 @@ pub fn trunc(x: f64) -> f64 {
 /// `f64::floor` without `std` (`Math.floor`): exact, `-0` stays `-0`.
 pub fn floor(x: f64) -> f64 {
     let t = trunc(x);
-    // |t| < 2^52 whenever t != x, so t - 1 is exact.
     if t > x { t - 1.0 } else { t }
 }
 
@@ -62,7 +60,6 @@ pub fn is_integral(x: f64) -> bool {
 
 #[cfg(test)]
 mod tests {
-    // Exact binary ties and neighbours are written out in full on purpose.
     #![allow(clippy::excessive_precision)]
     use super::*;
 

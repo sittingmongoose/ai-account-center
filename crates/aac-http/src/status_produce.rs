@@ -473,9 +473,6 @@ impl Produce {
             #[cfg(test)]
             skip_background_pins: AtomicBool::new(false),
         });
-        // Publish the honest empty/starting state now, without touching the answers store. A
-        // producer is readable from construction; startup cannot lose this invariant by
-        // forgetting a separate warm-up call before the first poll.
         produce.state().answers_dirty = false;
         produce.publish(None, true);
         produce
@@ -586,10 +583,6 @@ impl Produce {
                 let override_now = self.jobs_now_override.load(Ordering::SeqCst);
                 if override_now > 0 { override_now } else { now }
             };
-            // The preferences read + 520-day zone walk is synchronous file I/O and ~2,080
-            // chrono-tz offset evaluations, but `server_zone_facts` only rolls once per UTC
-            // day. Re-walk only when the day advances, on the blocking pool, never on a Tokio
-            // worker every 5 s tick (review L2).
             let day = now.div_euclid(86_400_000);
             if day != self.zone_checked_day.load(Ordering::Acquire) {
                 self.zone_checked_day.store(day, Ordering::Release);
@@ -768,7 +761,6 @@ impl Produce {
         let rows = computers_rows();
         let local = local_machine();
         let now = now_ms();
-        // Read every machine at once; each failure is that machine's, never the pass's.
         let mut reads = Vec::new();
         for (machine, os, alias) in &rows {
             reads.push((
@@ -778,7 +770,6 @@ impl Produce {
                 *machine == local,
             ));
         }
-        // Every machine at once, as the collector's `Promise.all` did.
         let mut pending = Vec::with_capacity(reads.len());
         for (machine, host, alias, is_local) in reads {
             pending.push(async move {
@@ -796,7 +787,6 @@ impl Produce {
             });
         }
         let cached_workers = self.state().simlock_workers.clone();
-        // Machines, simlock+browsers, and pins are independent I/O groups; run them together.
         let machines_fut = futures_util::future::join_all(pending);
         let browser_local = local.clone();
         let simlock_and_browsers_fut = async move {
@@ -1126,8 +1116,6 @@ impl Produce {
         let facts_data = aac_status::produce::sources::facts_data(&zone.name);
         let facts_data_text = js_text(&facts_data);
 
-        // The collected members as named values, shared with the typed view below:
-        // `registry` stays in its compact typed snapshot (never serialized to multi-MB JSON).
         let machines = machines_json(&snap.machines);
         let browsers = json!(snap.browsers);
         let simlock = json!(snap.simlock);
@@ -1216,7 +1204,6 @@ impl Produce {
             ),
         ];
 
-        // Prepare every changed source completely outside `Feeds::held`, then commit atomically.
         let mut existing: [Option<Arc<Generation>>; 6] = [None, None, None, None, None, None];
         let mut changed_meta: Vec<ChangedSource> = Vec::new();
         for (index, (source, spec)) in specs.into_iter().enumerate() {
@@ -1319,15 +1306,10 @@ impl Produce {
             for ((index, source, text_hash, facts_hash, prepared), held_gen) in
                 changed_meta.into_iter().zip(committed)
             {
-                // Keep the digests paired atomically with the committed generation: if an external
-                // PUT outran this commit (a newer generation kept), hash `held_gen`'s own data and
-                // facts instead of recording Produce's digests (review L4).
                 let (committed_text_hash, committed_facts_hash) =
                     if Arc::ptr_eq(&held_gen, &prepared) {
                         (text_hash, facts_hash)
                     } else {
-                        // The committed generation may have dropped its raw text
-                        // (prepared Status); its stored hashes are the same digests.
                         (held_gen.data_hash, held_gen.facts_hash)
                     };
                 cache.held.insert(
@@ -1399,7 +1381,6 @@ impl Produce {
         time_zone: &str,
         zone: &Zone,
     ) -> Result<Arc<Published>, Decline> {
-        // Fast path: 10 ns lock, never waits on a producer pass.
         if let Some(current) = self.current_published()
             && current.matches_zone(time_zone, zone)
         {
@@ -1408,7 +1389,6 @@ impl Produce {
                 PublishedState::Declined { reason, .. } => Err(reason),
             };
         }
-        // Cold start or zone change: share one background publish without holding any pool permit.
         let mut rx = self.published_rx.clone();
         loop {
             let _ = rx.borrow_and_update();
@@ -1558,9 +1538,6 @@ impl Produce {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Readings
-
 /// The registry's computers in shipped order: `(machineId, os, sshAlias)`.
 fn computers_rows() -> Vec<(String, String, Option<String>)> {
     aac_status::computers::machine_rows()
@@ -1686,7 +1663,6 @@ fn windows_sample() -> Sample {
         dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
         ..Default::default()
     };
-    // SAFETY: the writable structure has the size required by GlobalMemoryStatusEx.
     let has_memory = unsafe { GlobalMemoryStatusEx(&mut memory) } != 0;
     machines_produce::local_sample(&machines_produce::LocalReads {
         platform: Platform::Windows,
@@ -1703,7 +1679,6 @@ fn windows_sample() -> Sample {
                 .chain(std::iter::once(0))
                 .collect();
             let (mut free, mut total) = (0u64, 0u64);
-            // SAFETY: wide is NUL-terminated and the two requested outputs are live u64s.
             let ok = unsafe {
                 GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, &mut total, std::ptr::null_mut())
             };
@@ -2117,9 +2092,6 @@ mod simlock_tests {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Pinned threads
-
 /// The machines in panel order, with the local database read here and the others over ssh.
 async fn read_pins(
     rows: &[(String, String, Option<String>)],
@@ -2223,7 +2195,6 @@ where
         }
     }
     pins.merged = aac_status::pins::merge_pins(&lists);
-    // The panel names its machines in the registry's order (`PINS_MACHINES`), not this map's.
     pins.problems = rows
         .iter()
         .filter_map(|(machine, _, _)| {
@@ -2350,9 +2321,6 @@ fn remote_pins_command(host: HostOs) -> String {
     )
 }
 
-// ---------------------------------------------------------------------------------------------
-// Feed values
-
 /// The `machines` member: one collected wrapper per registered machine, in registry order.
 fn machines_json(machines: &BTreeMap<String, Collected<Sample>>) -> Json {
     let mut out = Map::new();
@@ -2400,8 +2368,6 @@ fn pinned_panel(
     answers: &AnswersFeed,
     now: i64,
 ) -> Option<Json> {
-    // Before the first collect there are no pins to compose over; the panel says it has not
-    // been read yet, as the collector's view did.
     if !pins.collected {
         return None;
     }
@@ -2526,7 +2492,6 @@ mod flicker_tests {
         let now = 1_795_000_000_000_u64;
         let zone = utc_zone(now);
 
-        // Establish a last good generation.
         let initial = {
             let produce = Arc::clone(&produce);
             let zone = zone.clone();
@@ -2536,9 +2501,6 @@ mod flicker_tests {
         };
         assert!(initial.is_ok(), "initial read failed: {initial:?}");
 
-        // Hold the answers engine lock until the test releases it, so the background producer
-        // pass is slow for exactly as long as the reads below need (matching
-        // `answers_owned::jobs` / slow share I/O during `publish`). No wall-clock assumption.
         let (hold_ready_tx, hold_ready_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let hold_answers = Arc::clone(&answers);
@@ -2549,7 +2511,6 @@ mod flicker_tests {
         });
         hold_ready_rx.recv().unwrap();
 
-        // Trigger a background producer pass that must refresh answers and republish.
         let entered = Arc::clone(&produce.publish_entered);
         let before = entered.load(Ordering::SeqCst);
         produce.mark_answers();
@@ -2557,12 +2518,8 @@ mod flicker_tests {
             let produce = Arc::clone(&produce);
             tokio::task::spawn_blocking(move || produce.publish(None, true))
         };
-        // Barrier: the pass has entered and must block on the held engine lock before it can
-        // commit, so every read below runs during a genuinely slow pass.
         wait_until(|| entered.load(Ordering::SeqCst) > before).await;
 
-        // While the slow producer pass is running, Status reads must answer within the
-        // 400 ms route budget from the last good generation (never `deadline` or `busy`).
         for attempt in 0..5 {
             let produce = Arc::clone(&produce);
             let zone = zone.clone();
@@ -2615,7 +2572,6 @@ mod flicker_tests {
             "{first_text}"
         );
 
-        // Make the next source build take 600 ms (longer than the 400 ms route budget).
         produce.publish_delay_ms.store(600, Ordering::SeqCst);
         let entered = Arc::clone(&produce.publish_entered);
         let before = entered.load(Ordering::SeqCst);
@@ -2627,11 +2583,8 @@ mod flicker_tests {
                     .await;
             })
         };
-        // Barrier: the pass has entered; its injected 600 ms delay (longer than the 400 ms
-        // route budget) keeps it from committing while the reads below run.
         wait_until(|| entered.load(Ordering::SeqCst) > before).await;
 
-        // Concurrent reads during the slow producer pass answer from `vm.first` within 400 ms.
         for i in 0..6 {
             let read = tokio::time::timeout(
                 Duration::from_millis(400),
@@ -2650,7 +2603,6 @@ mod flicker_tests {
         scan_task.await.unwrap();
         produce.publish_delay_ms.store(0, Ordering::SeqCst);
 
-        // Once swapped, reads immediately reflect `vm.second`.
         let (swapped_bytes, _) = produce
             .view_async(Some(&limits), now + 2000, "UTC", &zone)
             .await
@@ -2679,7 +2631,6 @@ mod flicker_tests {
         let now = 1_795_000_000_000_u64;
         let zone = utc_zone(now);
 
-        // Warm the generation first so all 12 concurrent reads hit compose together.
         produce.after_scan(scan_with_thread("vm.sf", now)).await;
         produce
             .view_async(Some(&limits), now, "UTC", &zone)
@@ -2687,11 +2638,6 @@ mod flicker_tests {
             .expect("prime zone");
         let before = produce.compose.compose_count();
 
-        // One leader enters the flight first; the barrier proves it is in flight before the
-        // other 11 readers start, so all 12 share one compose regardless of machine load.
-        // The 1 s injected delay keeps the flight open; the reads carry a hang guard, not a
-        // wall-clock budget (the 400 ms route budget during a slow pass is the barrier
-        // tests' assertion above).
         produce.compose.set_compose_delay_ms(1000);
         let base_now = now + 5_000;
         let mut tasks = Vec::new();
@@ -2797,9 +2743,6 @@ mod flicker_tests {
                 .contains("\"writer\":\"vm.good\"")
         );
 
-        // The next pass cannot prove its inputs (a report scan the scan times disagree with, a
-        // commit that lost the race): it declines for its own zone, and the reader keeps the
-        // last good answer rather than a schema-less 503.
         let request_zone = RequestZone {
             name: "UTC".to_owned(),
             zone: zone.zone().expect("the proven zone"),
@@ -2834,9 +2777,6 @@ mod flicker_tests {
         let now = 1_795_000_000_000_u64;
         let zone = utc_zone(now);
 
-        // The first pass cannot prove its inputs: an exact `Object.prototype` member name in the
-        // report. It must be reported by name, and no answer may be invented for the zone - the
-        // test used to plant the decline itself and assert the getter echoed it (TEST-AUDIT HD-2).
         let unprovable = scan_with_thread_doc(
             "vm.bad",
             now,
@@ -2863,8 +2803,6 @@ mod flicker_tests {
             Decline::Shape,
             "an unprovable first pass is reported by name"
         );
-        // A provable pass for the same zone answers: the `shape` decline was the scan's, never an
-        // invented empty answer kept in its place.
         produce
             .after_scan(scan_with_thread("vm.good", now + 1000))
             .await;
@@ -2901,9 +2839,6 @@ mod flicker_tests {
             })
             .expect("the /api/status row")
             .budget_ms;
-        // Bounded both ways: the row's own budget is 8000 ms today and the service link cuts at 10 s,
-        // so widening it is the knob that would hide a slow compose. The delay below is half of it,
-        // which is what makes the wait prove the budget rather than a fixed 600 ms.
         assert!(
             (401..=9_000).contains(&budget),
             "/api/status must budget 401..=9000 ms for its in-flight compose, not {budget}"
@@ -2913,8 +2848,6 @@ mod flicker_tests {
         let limits = Limits::new();
         let now = 1_795_000_000_000_u64;
         let zone = utc_zone(now);
-        // The boot zone's starting view is published at construction; this request names another
-        // zone, so it must wait for that zone's own first pass.
         produce.publish_delay_ms.store(budget / 2, Ordering::SeqCst);
 
         let read = tokio::time::timeout(
@@ -2942,7 +2875,6 @@ mod flicker_tests {
         let now = 1_795_000_000_000_u64;
         let zone = utc_zone(now);
 
-        // Invalid zone declines `locale`.
         let bad_zone = ZoneFacts {
             from: 100,
             to: 50,
@@ -2956,7 +2888,6 @@ mod flicker_tests {
             Decline::Locale
         );
 
-        // Start from a valid generation.
         produce.after_scan(scan_with_thread("vm.good", now)).await;
         assert!(
             produce
@@ -2965,8 +2896,6 @@ mod flicker_tests {
                 .is_ok()
         );
 
-        // An unprovable report containing an exact `Object.prototype` member name declines `shape`
-        // once published (never silently masked by the earlier good generation).
         let bad_scan = scan_with_thread_doc(
             "vm.bad",
             now + 1000,
@@ -2993,7 +2922,6 @@ mod flicker_tests {
             Decline::Shape
         );
 
-        // Recovering with valid inputs clears the decline.
         produce
             .after_scan(scan_with_thread("vm.recovered", now + 2000))
             .await;
@@ -3111,17 +3039,13 @@ mod low_tests {
         produce.after_scan(scan_with_thread("vm.l1", now)).await;
         assert!(produce.current_published().is_some(), "seed generation");
 
-        // Arm a panic inside the next coalesced publish pass.
         produce.publish_panic_once.store(true, Ordering::SeqCst);
         let entered = Arc::clone(&produce.publish_entered);
         let before = entered.load(Ordering::SeqCst);
         produce.mark_answers();
         wait_for(|| entered.load(Ordering::SeqCst) > before).await;
-        // Wait for the panicking pass to unwind (the RAII guard clears publish_running)
-        // before the next trigger; a stuck flag would time out here, not pass silently.
         wait_for(|| !produce.publish_running.load(Ordering::SeqCst)).await;
 
-        // The next coalesced publish must still run, not be a no-op behind a stuck flag.
         let before_next = entered.load(Ordering::SeqCst);
         produce.mark_answers();
         let ran = tokio::time::timeout(Duration::from_secs(3), async {
@@ -3143,10 +3067,6 @@ mod low_tests {
         let (_scratch, ccs, reports) = scratch();
         let produce = Produce::new(Feeds::new(), AnswersOwned::new(ccs.clone(), reports), ccs);
         let checks = Arc::clone(&produce.zone_checks);
-        // Capture this runtime's worker thread ids. Each probe records its worker's id, then
-        // blocks that worker on a std barrier; with both workers blocked at once, the two ids
-        // are necessarily distinct. (The blocking pool shares the worker thread *name*, so only
-        // the id tells a blocking-pool thread apart from a Tokio worker.)
         let worker_ids = Arc::new(Mutex::new(std::collections::HashSet::new()));
         let barrier = Arc::new(std::sync::Barrier::new(2));
         let mut probes = Vec::new();
@@ -3163,15 +3083,10 @@ mod low_tests {
         }
         let worker_ids = worker_ids.lock().unwrap().clone();
         assert_eq!(worker_ids.len(), 2, "expected both runtime workers");
-        // A fixed clock inside one UTC day: three ticks, no day change, so one walk.
         produce.skip_background_pins.store(true, Ordering::Release);
         produce
             .jobs_now_override
             .store(1_795_000_000_000, Ordering::SeqCst);
-        // A 50 ms tick and a counted wait: three ticks cost ~150 ms and are observed, where the old
-        // version slept 11.5 s of real time and a single tick satisfied `checks == 1` just as well
-        // (TEST-AUDIT HD-7). The base walks the zone on a Tokio worker every tick (>= 2); the fix
-        // walks once (the UTC day does not advance) and off the workers.
         produce.jobs_tick_ms.store(50, Ordering::SeqCst);
         let stop = Arc::new(AtomicBool::new(false));
         let jobs = tokio::spawn(Produce::jobs(Arc::clone(&produce), Arc::clone(&stop)));
@@ -3192,7 +3107,6 @@ mod low_tests {
             1,
             "the zone walk must run once per UTC day, not on every 5 s Tokio-worker tick"
         );
-        // The one walk must have run on the blocking pool, never on a Tokio worker.
         let threads = produce.zone_walk_threads.lock().unwrap().clone();
         assert_eq!(threads.len(), 1, "exactly one zone walk: {threads:?}");
         assert!(
@@ -3210,12 +3124,8 @@ mod low_tests {
         let produce = Produce::new(feeds.clone(), AnswersOwned::new(ccs.clone(), reports), ccs);
         let now = 1_795_000_000_000_u64;
         produce.after_scan(scan_with_thread("vm.l4", now)).await;
-        // The owned reports generation retains no raw text (MEM5 Lane C): the
-        // external generation uses the minimal proved wire shape instead.
         let seed_data = r#"{"reports":{"threads":[],"tasks":[],"cards":[],"problems":[]}}"#;
 
-        // Pause the next publish just before it commits so an external PUT lands a higher
-        // generation first (the PUT outruns Produce's commit).
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let (resume_tx, resume_rx) = std::sync::mpsc::channel();
         *produce.before_commit.lock().unwrap() = Some((ready_tx, resume_rx));
@@ -3266,13 +3176,10 @@ mod low_tests {
             Some(PublishedState::Ready(published)) => published.generations.clone(),
             _ => panic!("expected a published generation"),
         };
-        // A wide UTC window proves the words of both instants (the same minute, one flight).
         let now_i64 = clamp_i64(now);
         let span = 30 * 86_400_000;
         let zone =
             Zone::proven(now_i64 - span, now_i64 + span, &[[now_i64 - span, 0]]).expect("utc zone");
-        // The leader composes at the staleness edge's far side; the follower asks 600 ms in the
-        // leader's past (still inside the old two-sided 1 s window).
         let leader_now = clamp_i64(now + 60_500);
         let follower_now = clamp_i64(now + 59_900);
         let words = |ms: i64| zone.words(ms).expect("zone words");
@@ -3283,7 +3190,6 @@ mod low_tests {
             (follower_clock.clone(), follower_day.clone()),
             "both instants must share one (clock, day) so they share a flight"
         );
-        // Make the leader's compose slow enough for the follower to join its flight.
         produce.compose.set_compose_delay_ms(150);
         let compose = produce.compose.clone();
         let compose_before = compose.compose_count();
@@ -3300,8 +3206,6 @@ mod low_tests {
                 )
                 .await
         });
-        // Barrier: the leader's compose has started (inside its 150 ms injected delay), so
-        // the follower joins the same flight (same six ids, same clock/day) instead of racing it.
         wait_for(|| produce.compose.compose_count() > compose_before).await;
         let follower = produce
             .compose
@@ -3414,8 +3318,6 @@ mod low_tests {
             Zone::proven(now_i64 - span, now_i64 + span, &[[now_i64 - span, 0]]).expect("utc zone");
         let (clock, day) = zone.words(now_i64).expect("zone words");
 
-        // A facts generation whose presentation proves nothing: it prepares and passes
-        // validate_prepared, but the compose cannot build the view from it.
         let bad_facts = feeds
             .prepare_generation(
                 FACTS,
@@ -3425,7 +3327,6 @@ mod low_tests {
         let mut bad = gens.clone();
         bad[5] = bad_facts;
 
-        // Slow the compose so followers join the leader's flight instead of racing it.
         produce.compose.set_compose_delay_ms(300);
         let compose_before = produce.compose.compose_count();
         let compose = produce.compose.clone();
@@ -3463,8 +3364,6 @@ mod low_tests {
             );
         }
 
-        // The failed flight is gone: the same bad set composes again (and declines again),
-        // never joining a dead flight, and a healthy set recovers.
         produce.compose.set_compose_delay_ms(0);
         let again = produce
             .compose
@@ -3549,7 +3448,6 @@ mod pins_tests {
             Some("2026-11-28T02:00:00.000Z"),
             json!({"pinnedAt": "2026-11-28T01:00:00.000Z", "pinOrderKey": "a1"}),
         );
-        // Auto-pinned delegated child (< 60s after creation) must be skipped.
         insert(
             "auto-child-1",
             "Delegated worker",
@@ -3570,7 +3468,6 @@ mod pins_tests {
         let agent_rows = aac_status::pins::read_remote_rows(&db).unwrap();
         assert_eq!(agent_rows.len(), 1);
 
-        // 1. Pinned agent (`t3-pins`) succeeds: raw ssh sqlite3 is never invoked.
         let agent_seen = Arc::new(Mutex::new(Vec::<(&'static str, String)>::new()));
         let ssh_called = Arc::new(AtomicBool::new(false));
         let agent_seen_c = Arc::clone(&agent_seen);
@@ -3603,7 +3500,6 @@ mod pins_tests {
         assert_eq!(read.pinned[0].id, "8a4a1848-6fd0-46c4-b738-1179bd002b58");
         assert_eq!(read.pinned[0].title, "AAC Status Lead");
 
-        // 2. Agent delegates / unavailable (e.g. non-ASCII title fallback): falls back to ssh sqlite3.
         let unicode_row = json!([{
             "thread_id": "8a4a1848-6fd0-46c4-b738-1179bd002b58",
             "title": "AAC — Status Lead",
@@ -3634,7 +3530,6 @@ mod pins_tests {
         .expect("ssh sqlite3 fallback parses Unicode title");
         assert_eq!(ssh_fallback.pinned[0].title, "AAC — Status Lead");
 
-        // 3. Bad-shape array from the agent refuses cleanly as "shape" without masking.
         let bad = remote_pins_with(
             "vm",
             HostOs::Linux,
@@ -3646,7 +3541,6 @@ mod pins_tests {
         .unwrap_err();
         assert_eq!(bad, "shape");
 
-        // 4. Linux SSH fallback stays read-only and checks the Android SDK sqlite3 path too.
         let cmd = remote_pins_command(HostOs::Linux);
         assert!(cmd.contains("-readonly"), "{cmd}");
         assert!(cmd.contains("?mode=ro"), "{cmd}");
@@ -3665,8 +3559,6 @@ mod pins_tests {
         let vm_json = serde_json::to_string(&vm_rows).unwrap();
         let rows = computers_rows();
 
-        // Unraid container (`AAC_DASHBOARD_COMPUTER=none`): local_machine is empty,
-        // so the VM is queried remotely via `ubuntu-vm` like the other six hosts.
         let none_local = local_machine_at(crate::dashboard_host::resolve(Some("none"), "linux"));
         assert_eq!(none_local, "");
         let local_calls = Arc::new(AtomicU64::new(0));
@@ -3708,7 +3600,6 @@ mod pins_tests {
         assert_eq!(pins.merged[0].machine, "vm");
         assert_eq!(pins.merged[0].id, "8a4a1848-6fd0-46c4-b738-1179bd002b58");
 
-        // On the VM (unset `AAC_DASHBOARD_COMPUTER`): today's behaviour, VM read locally.
         let vm_local = local_machine_at(crate::dashboard_host::resolve(None, "linux"));
         assert_eq!(vm_local, "vm");
         let local_calls2 = Arc::new(AtomicU64::new(0));
@@ -3755,7 +3646,6 @@ mod pins_tests {
 
         let feeds = Feeds::new();
         let produce = Produce::new(feeds.clone(), AnswersOwned::new(ccs.clone(), reports), ccs);
-        // No Status page read has occurred (`last_demand == 0`).
         assert_eq!(produce.last_demand.load(Ordering::Relaxed), 0);
         *produce.pins_reader_override.lock().unwrap() = Some(Arc::new(|| Pins {
             machines: BTreeMap::new(),
@@ -3788,8 +3678,6 @@ mod pins_tests {
             json!([{"id": "8a4a1848-6fd0-46c4-b738-1179bd002b58", "title": "AAC Status Lead"}])
         );
 
-        // Wait for the boot collect pass to drop its guard, then re-run and prove identical
-        // pins do not advance the owned-pins generation.
         while produce.collecting_pins.load(Ordering::Acquire)
             && tokio::time::Instant::now() < deadline
         {
@@ -3836,7 +3724,6 @@ mod pins_tests {
             "leases": []
         });
 
-        // Container (`AAC_DASHBOARD_COMPUTER=none`): local_machine is empty -> read over SSH from ubuntu-vm.
         let none_local = local_machine_at(crate::dashboard_host::resolve(Some("none"), "linux"));
         assert_eq!(none_local, "");
         let local_calls = Arc::new(AtomicU64::new(0));
@@ -3867,7 +3754,6 @@ mod pins_tests {
         assert_eq!(reading.workers, Some(vec!["vm", "1070ti"]));
         assert!(reading.status.problems.is_empty());
 
-        // On Ubuntu VM (unset `AAC_DASHBOARD_COMPUTER`): keep local Simlock read.
         let vm_local = local_machine_at(crate::dashboard_host::resolve(None, "linux"));
         assert_eq!(vm_local, "vm");
         let local_calls2 = Arc::new(AtomicU64::new(0));

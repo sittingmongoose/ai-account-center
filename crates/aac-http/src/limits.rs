@@ -163,8 +163,6 @@ mod tests {
                 "the rest decline at once"
             );
         }
-        // Expire each request after its blocking work has started. The work still holds its
-        // permit until the worker exits, even though the request future has been dropped.
         for call in calls {
             assert!(
                 tokio::time::timeout(Duration::ZERO, call).await.is_err(),
@@ -191,7 +189,6 @@ mod tests {
 
     #[test]
     fn a_request_dropped_before_its_task_starts_cancels_the_work() -> std::io::Result<()> {
-        // One blocking thread, held busy, so the request's task waits in the queue.
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .max_blocking_threads(1)
@@ -209,7 +206,6 @@ mod tests {
                 counter.fetch_add(1, Ordering::SeqCst);
                 Ok(())
             });
-            // The deadline drops the request while its task is still queued.
             assert!(
                 tokio::time::timeout(Duration::from_millis(50), request)
                     .await
@@ -217,7 +213,6 @@ mod tests {
             );
             let _ = holder.await;
             tokio::time::sleep(Duration::from_millis(50)).await;
-            // Its permit came back once the queued task saw the cancel and ended.
             for _ in 0..STORE_PERMITS {
                 assert!(limits.blocking(Pool::Store, || Ok(())).await.is_ok());
             }
@@ -276,7 +271,6 @@ mod tests {
             elapsed < Duration::from_millis(150),
             "the wait is a few ms, not the hold: {elapsed:?}"
         );
-        // A slot that frees inside the wait is taken: saturation does not have to fall back.
         assert_eq!(
             limits
                 .blocking_for(Pool::Status, Duration::from_millis(500), || Ok(7))

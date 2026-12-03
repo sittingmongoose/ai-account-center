@@ -271,8 +271,6 @@ pub(super) fn claude(
     if id.is_some() && profile["windows"].is_object() {
         launchers.push("windows");
     }
-    // The account id stays the profile id (or the email of a profile without one), so a
-    // rename never moves its visibility, history or export keys; the label is display only.
     let fallback = id.unwrap_or(&email);
     let label = profile["label"]
         .as_str()
@@ -414,8 +412,6 @@ pub(super) fn codex(
     if status == "cached" {
         row["cacheReason"] = json!("read_failed");
     }
-    // The TS overlay: a renewal note replaces the message, and only OpenAI's
-    // rejection replaces the status. cacheReason keeps the measured status.
     row["message"] = match note {
         Some(note) => json!(note.message),
         None => match status {
@@ -474,7 +470,6 @@ mod tests {
         let row = claude(&no_id, Desktop::Mac, None, None).unwrap();
         assert_eq!(row["id"], "claude:w@example.com");
         assert_eq!(row["label"], "Home");
-        // A stored label the rename route would refuse is not shown.
         let blank = json!({"id":"work","email":"w@example.com","label":"   ","mac":launcher});
         assert_eq!(
             claude(&blank, Desktop::Mac, None, None).unwrap()["label"],

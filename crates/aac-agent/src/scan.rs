@@ -30,7 +30,6 @@ pub(crate) async fn run_frame(
                 .map_err(|_| Failure::new(Cause::Refused, "invalid scan request"))?
         }
     };
-    // Release the raw stdin frame immediately before running the scan.
     drop(frame_bytes);
     #[cfg(feature = "parity-fixtures")]
     let (request, fixture) = parsed;
@@ -61,8 +60,6 @@ pub(crate) async fn run_frame(
     } else {
         (home, env)
     };
-    // Do filesystem work off the async executor, including a home on a hung mount. Main exits
-    // the process after the terminal event, so blocked scanner threads cannot delay cancellation.
     let wait =
         std::time::Duration::from_secs_f64(request.budget + (request.budget * 0.2).clamp(1.0, 4.0));
     let stalled = protocol::stalled_answer(&request);
@@ -78,8 +75,6 @@ pub(crate) async fn run_frame(
                 "scan hours exceed event cap",
             ));
         }
-        // `RawValue::from_string` copies a text whose capacity exceeds its length; shrinking
-        // first keeps the answer in one buffer (R4).
         bytes.shrink_to_fit();
         let text = String::from_utf8(bytes)
             .map_err(|_| Failure::new(Cause::Bug, "scan encoding failed"))?;

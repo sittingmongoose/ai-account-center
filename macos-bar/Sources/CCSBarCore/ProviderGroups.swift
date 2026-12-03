@@ -1,7 +1,6 @@
 import Foundation
 
 public struct ProviderGroup: Identifiable, Sendable {
-  /// The provider for a provider group; `provider|accountID` for one account's own tray row.
   public let id: String
   public let label: String
   public let accounts: [DashboardAccount]
@@ -9,28 +8,15 @@ public struct ProviderGroup: Identifiable, Sendable {
   public let primaryWindows: [AccountQuotaWindow]
   public let supplementaryWindows: [AccountQuotaWindow]
   public let statusLabel: String
-  /// The provider these accounts belong to (`id` names the row, which may be one account's).
   public var provider: String = ""
-  /// True for one account's own row: its meters and secondary line are that account's.
   public var isAccountRow = false
-  /// The tray's rows for this provider: one per account for providers listed account by account
-  /// (OpenCode Go, like Codex and Claude), otherwise this one representative row.
   public var trayRows: [ProviderGroup] = []
 
-  /// The row's secondary line. One account's row names it, its plan, status and reading time; a
-  /// provider row with several accounts names the shown one ("1 of N", the others in Details).
-  /// One account's row line in two parts: who (the name before an address's "@", cut in the middle
-  /// when long so its distinguishing end stays) and its state (status and reading time, always whole).
-  /// The plan is in the row's tooltip and Details: the 158 pt line cannot also hold it. Nil for a
-  /// provider row.
   public func accountMeta(now: Date = TrayFormat.now) -> (who: String, state: String)? {
     guard isAccountRow else { return nil }
     let rep = representative
     var short = rep.identity.split(separator: "@").first.map(String.init) ?? rep.identity
-    // The title already names the provider: a name that repeats it ("OpenCode Go 3d794f2c") keeps only the part
-    // that tells the rows apart, so the line never spends its width on the title again.
     if short.count > label.count + 1, short.hasPrefix(label + " ") { short = String(short.dropFirst(label.count + 1)) }
-    // A stored key's row ("Key 3d794f2c", card OCG1) shows its digest alone: "Key" would cut it on the 158 pt line.
     if short.count == 12, short.hasPrefix("Key "), short.dropFirst(4).allSatisfy({ $0.isHexDigit && !$0.isUppercase }) {
       short = String(short.dropFirst(4))
     }
@@ -40,7 +26,6 @@ public struct ProviderGroup: Identifiable, Sendable {
     return (short, state)
   }
 
-  /// One account's row tooltip: the provider, the full identity and the plan.
   public var accountHelp: String {
     let rep = representative
     let plan = TrayFormat.planLabel(rep.plan, provider: provider)
@@ -50,7 +35,6 @@ public struct ProviderGroup: Identifiable, Sendable {
   public func meta(now: Date = TrayFormat.now) -> String {
     let rep = representative
     let read = TrayFormat.relative(AccountFormatting.date(rep.sampledAt ?? rep.fetchedAt), now: now)
-    // The name before an address's "@", so the status and reading time still fit the line.
     let short = rep.identity.split(separator: "@").first.map(String.init) ?? rep.identity
     if let parts = accountMeta(now: now) {
       return [parts.who, parts.state].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -62,13 +46,9 @@ public struct ProviderGroup: Identifiable, Sendable {
   }
 }
 
-/// Builds `AccountDashboard.providerGroups` once at decode time (N4): as a computed property it reran
-/// the grouping, the representative sort and its per-account ISO-8601 parses on every access,
-/// including every refresh tick and every panel body evaluation.
 enum ProviderGroupBuilder {
   static func build(shown: [DashboardAccount]) -> [ProviderGroup] {
     let grouped = Dictionary(grouping: shown, by: \.provider)
-    // Today's tray order: the three account sections, then the other providers.
     let preferredOrder = [
       "claude", "codex", "antigravity", "cursor", "muse", "kimi-code", "qwen", "zai", "opencode-go", "mistral",
     ]
@@ -109,8 +89,6 @@ enum ProviderGroupBuilder {
     }
   }
 
-  /// Providers whose accounts are each their own tray row, listed the way Codex and Claude accounts
-  /// are (owner, 2026-11-21): every OpenCode Go account has its own meters, reset times and status.
   static let perAccountProviders: Set<String> = ["opencode-go"]
 
   private static func group(

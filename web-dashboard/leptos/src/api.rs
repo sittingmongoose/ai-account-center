@@ -1,8 +1,3 @@
-//! The Status view (docs/status-tab.md, view v1) and the calls that read and answer it.
-//!
-//! The server decides every number, word and state. These types only carry them to the page; a missing value stays
-//! `None` and is drawn as missing, never as zero.
-
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
@@ -10,8 +5,6 @@ use web_sys::{Request, RequestCredentials, RequestInit, Response};
 
 pub const STATUS_VIEW_VERSION: u32 = 1;
 
-/// Text and lists the server sends as `null` when unknown read as empty, which the page draws as missing. Numbers are
-/// left strict: a null count must not turn into a zero.
 pub(crate) fn nullable<'de, D, T>(d: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -39,16 +32,11 @@ pub struct StatusView {
     pub machines: Rows<Machine>,
     pub simlock: Simlock,
     pub usage: Usage,
-    /// Estimated spend per work stream from quota-watch; absent from servers that don't read it yet.
     pub spend: Option<Spend>,
-    /// The pinned threads' updates (composed in native/aac-status), or why there are none.
     pub pinned: Option<PinnedPanel>,
-    /// Spend by stream, worded for the page (CONTRACT-spend-bymodel.md). Absent until the server sends it: the page
-    /// says so and shows nothing guessed.
     pub spend_by_stream: Option<SpendByStream>,
 }
 
-/// The pinned threads (PINNED-THREADS.md), every word decided by the server. `unavailable` says why there are none.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PinnedPanel {
@@ -58,14 +46,12 @@ pub struct PinnedPanel {
     pub counts: PinnedCounts,
     #[serde(deserialize_with = "nullable")]
     pub machine_problems: Vec<PinnedMachineProblem>,
-    /// The status@1 files the server refused and holds no good copy of: the writer file and the fixed reason.
     #[serde(deserialize_with = "nullable")]
     pub status_problems: Vec<StatusProblem>,
     #[serde(deserialize_with = "nullable")]
     pub updates: Vec<PinnedUpdate>,
 }
 
-/// A file or folder the report readers could not read, with the reader's reason.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct StatusProblem {
@@ -104,16 +90,13 @@ pub struct PinnedUpdate {
     #[serde(deserialize_with = "nullable")]
     pub machine: String,
     pub who: Option<String>,
-    /// fresh, stale, unreadable or none.
     #[serde(deserialize_with = "nullable")]
     pub report_state: String,
     pub percent: Option<PinnedPercent>,
     pub percent_note: Option<String>,
     pub now: Option<String>,
-    /// Null (no report to say it) reads as empty: the page then says it can't tell, never "None".
     #[serde(deserialize_with = "nullable")]
     pub blocked: PinnedBlocked,
-    /// Never null from the composer; nullable so the page still parses if a server ever sends it.
     #[serde(deserialize_with = "nullable")]
     pub looping: PinnedLooping,
     #[serde(deserialize_with = "nullable")]
@@ -125,20 +108,12 @@ pub struct PinnedUpdate {
     pub stale_note: Option<String>,
     pub unreadable_note: Option<String>,
     pub summary: Option<String>,
-    /// The refused status@1 file behind this pin, when its writer's last file was refused.
     pub refusal: Option<StatusProblem>,
-    /// What the reports said in the optional v2 fields (stages, deliverables, now, next...), as the server validated
-    /// them. Read field by field in roster.rs, so one field this page can't read never fails the view.
     pub reported: Option<serde_json::Value>,
-    /// Every wait the reports name, once each, the owner's and everyone else's (absent from older servers). Read row by
-    /// row: a row this page can't read is left out.
     #[serde(deserialize_with = "nullable_rows")]
     pub waits: Vec<PinnedWait>,
-    /// When the thread last wrote its status (the human update); a heartbeat never moves it.
     pub status_updated: Option<PinnedUpdated>,
-    /// When the thread last wrote thread.json: a hook's heartbeat, which carries the last words without renewing them.
     pub heartbeat: Option<PinnedUpdated>,
-    /// The task board behind the tasks, percent and loop, and whether it is another writer's (a shared stream board).
     pub board: Option<PinnedBoard>,
     pub display_state: Option<String>,
     pub card_title: Option<String>,
@@ -150,19 +125,16 @@ pub struct PinnedUpdate {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PinnedWait {
-    /// owner, agent, review, lock, resource, quota, or unknown (blocked, the report does not say on what).
     #[serde(deserialize_with = "nullable")]
     pub on: String,
     #[serde(deserialize_with = "nullable")]
     pub text: String,
     pub short: Option<String>,
     pub who: Option<String>,
-    /// The board item that waits.
     pub task: Option<String>,
     pub since: Option<String>,
     pub until: Option<String>,
     pub until_time: Option<PinnedTime>,
-    /// thread, tasks or status.
     #[serde(deserialize_with = "nullable")]
     pub from: String,
 }
@@ -181,7 +153,6 @@ pub struct PinnedBoard {
     pub shared: bool,
 }
 
-/// A list read row by row: null or a non-list reads as empty, and a row this page can't read is left out.
 fn nullable_rows<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -218,14 +189,11 @@ pub struct PinnedBlocked {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PinnedLooping {
-    /// yes, no or cantTell.
     #[serde(deserialize_with = "nullable")]
     pub answer: String,
     #[serde(deserialize_with = "nullable")]
     pub text: String,
-    /// The board item that loops, when the board rule found it.
     pub task: Option<String>,
-    /// How many times it went back for fixes without a passing review.
     pub rounds: Option<u32>,
 }
 
@@ -236,14 +204,11 @@ pub struct PinnedItem {
     pub id: String,
     #[serde(deserialize_with = "nullable")]
     pub title: String,
-    /// The report's one short fact for this task ("running since 9:19 AM"), when it gave one.
     pub note: Option<String>,
     pub time: Option<PinnedTime>,
     pub outcome: Option<String>,
     pub needs_you: Option<String>,
-    /// The item's own state, when the server passes it on.
     pub state: Option<String>,
-    /// When a closed row finished (ISO), so the sheet can say what finished today.
     pub done_at: Option<String>,
 }
 
@@ -258,7 +223,6 @@ pub struct PinnedUpdated {
     pub clock: Option<String>,
 }
 
-/// The server's time words for a pinned report.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct PinnedTime {
@@ -266,7 +230,6 @@ pub struct PinnedTime {
     pub late: bool,
 }
 
-/// Spend by stream: one sentence, a table of shares per account limit, and the footnote (CONTRACT-spend-bymodel.md).
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SpendByStream {
@@ -345,7 +308,6 @@ pub struct SpendRowView {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SpendCell {
-    /// A share of one account's limit; missing is "not read", never 0.
     pub share: Option<f64>,
     #[serde(deserialize_with = "nullable")]
     pub text: String,
@@ -380,12 +342,9 @@ pub struct Headline {
     #[serde(deserialize_with = "nullable")]
     pub runs: Vec<Run>,
     pub counts: HeadlineCounts,
-    /// The same facts as counts (summary.rs). Absent from servers older than 2026-11-12, which the page draws as
-    /// the sentence in `runs`.
     pub strip: Option<Strip>,
 }
 
-/// The summary strip: the headline as counts and one line naming the worst pinned thread.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Strip {
@@ -394,8 +353,6 @@ pub struct Strip {
     pub worst: Option<StripWorst>,
 }
 
-/// One count: the number as the server wrote it ("2", "51/83", "–" when unknown), its words long and short, its
-/// tone, the section that explains it and the whole fact as a sentence.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct StripItem {
@@ -413,8 +370,6 @@ pub struct StripItem {
     pub detail: String,
 }
 
-/// The worst pinned thread (PINNED-THREADS.md section 2): its state word, title, looping task and the composer's
-/// sentence for it.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct StripWorst {
@@ -441,7 +396,6 @@ pub struct HeadlineCounts {
     pub stale_sources: u32,
 }
 
-/// A piece of a line with its own weight and tone ("**3 questions** for you"): aac-api's, which Home's server view writes.
 pub use aac_api::home::Run;
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -465,8 +419,6 @@ impl Source {
         self.state == "ok"
     }
 
-    /// How a reading this source supplied to another source's panel is labelled while this source is not `ok`:
-    /// "stale, read 6m ago" or "cached, read 1m ago" (the last good reading), never nothing. None while `ok`.
     pub fn reading_words(&self, elapsed_seconds: i64) -> Option<String> {
         if self.is_ok() {
             return None;
@@ -486,7 +438,6 @@ impl Source {
         )
     }
 
-    /// This source's problem, named, for a panel it is not the main source of. None while `ok`.
     pub fn problem(&self) -> Option<String> {
         if self.is_ok() {
             return None;
@@ -504,7 +455,6 @@ impl Source {
     }
 }
 
-/// quota-watch's estimates, as the server words them. Every value here is an estimate except rows marked otherwise.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Spend {
@@ -542,7 +492,6 @@ pub struct SpendStream {
     pub stream: String,
     #[serde(deserialize_with = "nullable")]
     pub label: String,
-    /// A bucket such as "(no stream)" rather than a real stream.
     pub bucket: bool,
     #[serde(deserialize_with = "nullable")]
     pub rows: Vec<SpendRow>,
@@ -607,13 +556,10 @@ pub struct Cards {
     pub answer_history_problem: Option<String>,
     #[serde(deserialize_with = "nullable")]
     pub batches: Vec<Batch>,
-    /// True only when the server's latest scan read every writer folder: then a card missing from `open` has closed.
-    /// Anything else (no field, a share error, a capped scan, the first scan after a restart) proves nothing.
     pub complete: Option<bool>,
 }
 
 impl Cards {
-    /// Whether drafts of cards missing from this list may be dropped.
     pub fn proves_closed(&self) -> bool {
         self.complete == Some(true)
     }
@@ -624,10 +570,8 @@ impl Cards {
 pub struct Card {
     #[serde(deserialize_with = "nullable")]
     pub id: String,
-    /// "question" (default), "objection" (a call already made; the owner may object) or "action" (owner-only task).
     #[serde(deserialize_with = "nullable")]
     pub kind: String,
-    /// The short id the owner can quote anywhere ("F-Q3").
     #[serde(deserialize_with = "nullable")]
     pub label: String,
     pub seq: u64,
@@ -657,25 +601,18 @@ pub struct Card {
     pub batch: Option<String>,
     #[serde(deserialize_with = "nullable")]
     pub evidence: Vec<Link>,
-    /// Optional sections, only what this question needs (comparisons, tables, media...).
     #[serde(deserialize_with = "nullable")]
     pub sections: Vec<Block>,
     pub needed_by: Option<NeededBy>,
     pub exception: Option<Exception>,
     pub reversible: Option<Reversible>,
-    /// A badge such as Scout's adopt / adapt / keep ours / reject; the deck can filter on it.
     pub verdict: Option<String>,
-    /// A group within the batch, with its own "use the recommendations for this group".
     pub group: Option<String>,
-    /// Whether the judges agreed; split cards are where the owner's time goes.
     pub agreement: Option<Agreement>,
-    /// What the asker is unsure of.
     pub doubt: Option<String>,
-    /// A rule card that settles a whole class of cases.
     pub applies_to: Option<AppliesTo>,
     #[serde(deserialize_with = "nullable")]
     pub changes_canon: Vec<CanonChange>,
-    /// Other card ids this one depends on or affects.
     #[serde(deserialize_with = "nullable")]
     pub related: Vec<String>,
     #[serde(deserialize_with = "nullable")]
@@ -685,17 +622,13 @@ pub struct Card {
     #[serde(deserialize_with = "nullable")]
     pub asked_at: String,
     pub age_seconds: Option<i64>,
-    /// The report folder that asked (`<machine>.<name>`).
     #[serde(deserialize_with = "nullable")]
     pub writer: String,
-    /// Why the card can't be trusted right now (for example its file was damaged after it was read).
     pub problem: Option<String>,
-    /// False while there is a problem: the server would refuse an answer, so the page offers none. Absent means true.
     pub answerable: Option<bool>,
 }
 
 impl Card {
-    /// A card's identity for drafts and keyed lists: a new version of the question is a new card.
     pub fn version_key(&self) -> String {
         format!("{}#{}#{}", self.id, self.seq, self.card_sha256)
     }
@@ -708,7 +641,6 @@ impl Card {
         self.answerable.unwrap_or(true) && self.kind != "sample"
     }
 
-    /// A measurement card: the owner's own judgement, never anchored by a recommendation.
     pub fn is_judgement(&self) -> bool {
         self.kind == "judgement"
     }
@@ -745,7 +677,6 @@ pub struct CardOption {
     pub media: Vec<Media>,
     #[serde(deserialize_with = "nullable")]
     pub sections: Vec<Block>,
-    /// "keep" (ours), "borrow" (from others) or "own" (new), when the asker says.
     pub stance: Option<String>,
 }
 
@@ -774,7 +705,6 @@ pub struct CanonChange {
     pub what: String,
 }
 
-/// A screenshot or a video; `url`/`posterUrl` are served by AAC from the asking writer's own folder.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Media {
@@ -784,12 +714,9 @@ pub struct Media {
     pub url: String,
     pub poster_url: Option<String>,
     pub caption: Option<String>,
-    /// "built" or "mockup".
     pub label: Option<String>,
 }
 
-/// An optional section of a card. Fields beyond `type`, `title` and `fold` depend on the type; the page reads the
-/// ones its type uses and shows an unknown type as such, never silently drops it.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Block {
@@ -808,10 +735,8 @@ pub struct Block {
     pub items: Vec<serde_json::Value>,
     #[serde(deserialize_with = "nullable")]
     pub rows: Vec<serde_json::Value>,
-    /// A quote block's deciding quote ids, when the asker names them.
     #[serde(deserialize_with = "nullable")]
     pub key: Vec<String>,
-    /// planChange: the document, the unit in it, its words now and the proposed words.
     pub doc: Option<String>,
     pub unit: Option<String>,
     pub now: Option<String>,
@@ -848,9 +773,7 @@ pub struct Recommendation {
     pub key: String,
     #[serde(deserialize_with = "nullable")]
     pub why: String,
-    /// "low", "medium" or "high".
     pub confidence: Option<String>,
-    /// What would change the recommendation.
     pub flip: Option<String>,
 }
 
@@ -874,8 +797,6 @@ pub struct Reply {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SentNote {
-    /// "note" (the owner's written response, sent without a choice: it closes the card), or "object" (an objection,
-    /// in the owner's words; the card stays open).
     #[serde(deserialize_with = "nullable")]
     pub kind: String,
     #[serde(deserialize_with = "nullable")]
@@ -902,15 +823,12 @@ pub struct Answer {
     pub via: String,
     #[serde(deserialize_with = "nullable")]
     pub answered_at: String,
-    /// The kind of device the answer came from ("iPhone", "Mac"...).
     #[serde(deserialize_with = "nullable")]
     pub device: String,
     pub delivery: Delivery,
 }
 
 impl Answer {
-    /// The answered row's first line: a completed action says Done; an answer names its choices (`labels`); words
-    /// sent without a choice are a written response (never shown as an option).
     pub fn label(&self, labels: &str) -> String {
         if self.kind == "done" {
             "Done".to_string()
@@ -930,12 +848,10 @@ pub struct Delivery {
     pub at: Option<String>,
     #[serde(deserialize_with = "nullable")]
     pub detail: String,
-    /// The send summary not on the share yet (pending, retrying or given up, with its attempts).
     pub summary_warning: Option<String>,
 }
 
 impl Delivery {
-    /// Whether the asking agent has been told, for the line under a record.
     pub fn told(&self) -> &'static str {
         match self.state.as_str() {
             "rang" => "the agent was told",
@@ -945,14 +861,10 @@ impl Delivery {
         }
     }
 
-    /// The same words, only while the agent has not been told: a delivered note or objection says nothing extra.
     pub fn not_told(&self) -> Option<&'static str> {
         (self.state != "rang").then(|| self.told())
     }
 
-    /// What a record's row warns about its delivery, in order: its own failed share write or ring (the server's
-    /// words, with the attempt), then its send summary not on the share. Answered rows and the notes and
-    /// objections on an open card both show this, so a failure is never hidden behind a written summary.
     pub fn warnings(&self) -> Vec<String> {
         let mut out = Vec::new();
         if self.state == "failed" {
@@ -1031,7 +943,6 @@ pub struct Stream {
     pub completion: Option<Completion>,
     #[serde(deserialize_with = "nullable")]
     pub items: Vec<Item>,
-    /// Why this stream's task report could not be read (the last good reading is shown).
     pub problem: Option<String>,
 }
 
@@ -1046,7 +957,6 @@ pub struct Board {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Completion {
-    /// Missing stays unknown (never read as 0).
     pub done: Option<u32>,
     pub of: Option<u32>,
 }
@@ -1067,7 +977,6 @@ pub struct Item {
     pub blocked_on: Option<BlockedOn>,
     pub age_seconds: Option<i64>,
     pub branch: Option<String>,
-    /// Why an item was dropped or changed.
     pub why: Option<String>,
 }
 
@@ -1102,7 +1011,6 @@ pub struct BlockedOn {
 #[serde(rename_all = "camelCase", default)]
 pub struct Rows<T> {
     pub source: String,
-    /// The panel's secondary sources (pm-mail in Threads, browsers in Machines).
     #[serde(deserialize_with = "nullable")]
     pub also: Vec<String>,
     pub rows: Vec<T>,
@@ -1139,17 +1047,14 @@ pub struct Thread {
     pub last_seen: Option<String>,
     pub age_seconds: Option<i64>,
     pub stale: bool,
-    /// Seconds this thread's clock runs ahead of AAC's, when it is enough to matter.
     pub clock_ahead_seconds: Option<i64>,
     pub problem: Option<String>,
-    /// A pm-mail row's registry state: while it fails, the row is the last good scan. None on report rows.
     pub registry_source: Option<Source>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Progress {
-    /// Missing stays unknown (never read as 0).
     pub done: Option<u32>,
     pub total: Option<u32>,
     #[serde(deserialize_with = "nullable")]
@@ -1176,12 +1081,9 @@ pub struct Machine {
     #[serde(deserialize_with = "nullable")]
     pub warnings: Vec<String>,
     pub age_seconds: Option<i64>,
-    /// Why a machine is stale or unreachable, and which reading is shown instead.
     pub detail: Option<String>,
-    /// Browsers running there now.
     #[serde(deserialize_with = "nullable")]
     pub sessions: Vec<Session>,
-    /// browser-check's state for browsers, recordings, GPU and sessions, apart from the machine's own `state`.
     pub slots_source: Option<Source>,
 }
 
@@ -1241,10 +1143,8 @@ pub struct Simlock {
 pub struct Capacity {
     #[serde(deserialize_with = "nullable")]
     pub platform: String,
-    /// The server's words for the row ("iPhone", "Android", "All phones at once", "Other").
     #[serde(deserialize_with = "nullable")]
     pub label: String,
-    /// The overall cap across platforms (`global`), never one of the platform rows.
     pub overall: bool,
     pub running: Option<u32>,
     pub max: Option<u32>,
@@ -1263,7 +1163,6 @@ pub struct Lease {
     pub holder: String,
     pub since: Option<String>,
     pub expires_at: Option<String>,
-    /// On a Simlock worker the gateway cannot reach: its last known lease, not a current one.
     pub last_known: bool,
 }
 
@@ -1296,30 +1195,23 @@ pub struct UsageAccount {
     pub label: String,
     #[serde(deserialize_with = "nullable")]
     pub window: String,
-    /// `rate_limit` (a used percent) or `balance` (an amount left, such as Codex credits).
     #[serde(deserialize_with = "nullable")]
     pub kind: String,
     pub used_pct: Option<f64>,
-    /// A balance's amount left and, when the provider gives one, its total; unknown stays None.
     pub remaining: Option<f64>,
     pub limit: Option<f64>,
     pub unit: Option<String>,
     pub resets_at: Option<String>,
-    /// The reading's own time and age (the window's sample, else the account's). Unknown stays None: the row then
-    /// says nothing about its age rather than guessing one.
     pub as_of: Option<String>,
     pub age_seconds: Option<i64>,
     pub projected_full_at: Option<String>,
     pub runs_out_before_reset: Option<bool>,
     pub at_limit: bool,
     pub stale: bool,
-    /// The reset passed after this reading: the number is history.
     pub reset_passed: bool,
 }
 
 impl UsageAccount {
-    /// The row's number: a balance is its amount left with the server's unit ("12 credits left"); a rate limit is
-    /// its used percent. Unknown is "-": no percent is derived from a balance and no total is assumed.
     pub fn amount(&self) -> String {
         if self.kind == "balance" {
             let Some(left) = self.remaining else {
@@ -1341,8 +1233,6 @@ impl UsageAccount {
             .unwrap_or_else(|| "-".into())
     }
 
-    /// The row's state words: a stale reading says so and, when its age is known, how old it is
-    /// ("stale reading · 3h old"); one from before a passed reset says it is history. An unknown age stays blank.
     pub fn note(&self, state: String) -> String {
         let stale = if self.reset_passed {
             "reading from before its reset"
@@ -1367,7 +1257,6 @@ impl UsageAccount {
     }
 }
 
-/// A whole amount as is, a fraction to two places (the server's own `amount` rule).
 fn number(value: f64) -> String {
     if value.fract() == 0.0 && value.abs() < 1e15 {
         format!("{value:.0}")
@@ -1376,14 +1265,11 @@ fn number(value: f64) -> String {
     }
 }
 
-/// Why a read failed, in words the page can show.
 #[derive(Clone, Debug, PartialEq)]
 pub enum FetchError {
     SignedOut,
     Offline,
     Server(u16),
-    /// A refusal the server explains in its own words (403 `signin_required`: "These tabs need dashboard sign-in
-    /// turned on."). Reading again changes nothing until the setting does, so the readers stop polling on it.
     Refused(String),
     Version(u32),
     Malformed,
@@ -1406,13 +1292,9 @@ impl FetchError {
     }
 }
 
-/// Reads give up after 15 s. A send may take the server longer (it reads each card fresh and writes to the share) and
-/// carries its id, so it gets 120 s, and a retry after that is still recorded once.
 const READ_DEADLINE_MS: i32 = 15_000;
 const SEND_DEADLINE_MS: i32 = 120_000;
 
-/// Aborts a request when its time is up. Dropping it clears the timer and frees the callback, so a request that
-/// answered in time leaves nothing behind.
 struct Deadline {
     window: web_sys::Window,
     timer: Option<i32>,
@@ -1450,16 +1332,13 @@ impl Drop for Deadline {
     }
 }
 
-/// One request's answer, with the headers the sign-in reads (its limiter and its pauses).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RawReply {
     pub status: u16,
     pub text: String,
-    /// The headers the sign-in pages read, when the answer carries them (names lowercased).
     pub headers: Vec<(String, String)>,
 }
 
-/// The answer headers the sign-in reads: the login limiter and its pause.
 const SIGN_IN_HEADERS: [&str; 4] = [
     "retry-after",
     "ratelimit-reset",
@@ -1476,7 +1355,6 @@ pub(crate) async fn send(
     Ok((reply.status, reply.text))
 }
 
-/// `send`, keeping the headers the sign-in reads.
 pub(crate) async fn send_raw(
     method: &str,
     url: &str,
@@ -1485,7 +1363,6 @@ pub(crate) async fn send_raw(
     send_inner(method, url, body, true, &[], None).await
 }
 
-/// A dashboard request: its view context or asynchronous Open preference, and the signed-in page's lifetime.
 pub(crate) async fn send_dashboard(
     method: &str,
     url: &str,
@@ -1513,8 +1390,6 @@ async fn send_inner(
         init.set_body(&JsValue::from_str(&body));
     }
     let deadline = if let Some(lifetime) = lifetime {
-        // Dashboard reads may wait for collection and account writes for sign-in flows. The signed-in
-        // controller owns the lifetime of these requests, including aborting them when sign-out ends it.
         init.set_signal(Some(lifetime));
         None
     } else {
@@ -1569,7 +1444,6 @@ async fn send_inner(
     result
 }
 
-/// A non-200 answer: the server's own sentence for a refusal it explains (403 `signin_required`), else its code.
 pub fn answer_error(status: u16, text: &str) -> FetchError {
     #[derive(Deserialize)]
     struct Refusal {
@@ -1607,17 +1481,13 @@ pub async fn fetch_status() -> Result<StatusView, FetchError> {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AnswerEntry {
-    /// This entry's dedupe key: the draft's nonce with the entry's content. A retry of the same draft carries it again
-    /// and the server records it once, even when the rest of the send has changed.
     pub entry_id: String,
-    /// "answer", "note", "object" or "done".
     pub kind: String,
     pub card_id: String,
     pub card_seq: u64,
     pub card_sha256: String,
     pub choice: Vec<String>,
     pub note: String,
-    /// "deck", or "recommended" when "Use the recommendations" filled it and the owner left it.
     pub via: String,
 }
 
@@ -1628,18 +1498,11 @@ struct SubmitRequest<'a> {
     answers: &'a [AnswerEntry],
 }
 
-/// A send's identity, taken from what is sent (each entry's id included): a retry of the same drafts carries the same
-/// id. Entries are deduped on their own `entryId` too, which also covers a retry whose set of entries has changed.
 pub fn send_id(answers: &[AnswerEntry]) -> String {
     hex_id(&serde_json::to_string(answers).unwrap_or_default())
 }
 
-/// An entry's id: its draft's random nonce plus what it says (its own id field left out). A retry of the same draft
-/// is the same entry; a new draft with the same words is a new one.
 pub fn entry_id(nonce: &str, entry: &AnswerEntry) -> String {
-    // Words stand whatever version of the card they were written on (a note, an objection, which doesn't close the
-    // card): an agent's reply between a lost response and the retry must not make them new. A closing choice (answer,
-    // done) is bound to the version it was made on, so an unchanged tap on a re-asked question is a new answer.
     let note = entry.kind == "note" || entry.kind == "object";
     let content = AnswerEntry {
         entry_id: String::new(),
@@ -1657,7 +1520,6 @@ pub fn entry_id(nonce: &str, entry: &AnswerEntry) -> String {
     ))
 }
 
-/// Two 64-bit FNV-1a hashes with different starting points: 32 hex characters.
 fn hex_id(text: &str) -> String {
     let fnv = |basis: u64| {
         text.bytes().fold(basis, |h, b| {
@@ -1671,13 +1533,11 @@ fn hex_id(text: &str) -> String {
     )
 }
 
-/// One entry's result as the server reports it.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct EntryOutcome {
     #[serde(deserialize_with = "nullable")]
     pub card_id: String,
-    /// "recorded", "card_changed" or "refused".
     #[serde(deserialize_with = "nullable")]
     pub outcome: String,
     #[serde(deserialize_with = "nullable")]
@@ -1692,12 +1552,9 @@ struct SubmitResponse {
     results: Vec<EntryOutcome>,
 }
 
-/// How a send went, in the page's words.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SendOutcome {
-    /// Each entry's own result (some may be refused while others are recorded).
     Results(Vec<EntryOutcome>),
-    /// The whole request failed: refused (nothing recorded) or unknown (the words say which).
     Failed(String),
 }
 
@@ -1721,7 +1578,6 @@ fn send_outcome(status: u16, text: &str) -> SendOutcome {
             "Signed out. Sign in again; your choices are kept on this device.".into(),
         );
     }
-    // A server error (or a proxy's 502/504) can come after some answers were recorded: never say nothing was.
     if status >= 500 {
         return SendOutcome::Failed(format!("The server answered {status}. {MAYBE_RECORDED}"));
     }
@@ -1738,7 +1594,6 @@ fn send_outcome(status: u16, text: &str) -> SendOutcome {
     }
 }
 
-/// When a send may have landed. A retry of the same answers carries the same send id, so it is recorded once.
 const MAYBE_RECORDED: &str = "Your answers may have been recorded. Sending the same answers again won't record them \
                               twice; reload to see what was recorded. Your choices are kept.";
 
@@ -1750,7 +1605,6 @@ pub async fn post_answers(answers: &[AnswerEntry]) -> SendOutcome {
     .unwrap_or_default();
     match send("POST", "/api/status/answers", Some(body)).await {
         Ok((status, text)) => send_outcome(status, &text),
-        // The answers may have reached the server before the connection dropped: say so, never "nothing was sent".
         Err(FetchError::Offline) => SendOutcome::Failed(format!(
             "The connection dropped or timed out while sending. {MAYBE_RECORDED}"
         )),
@@ -1923,7 +1777,6 @@ mod tests {
         assert_eq!(view.version, STATUS_VIEW_VERSION);
         assert_eq!(view.cards.open.len(), 6);
         assert_eq!(view.cards.batches[0].card_ids.len(), 3);
-        // Each card kind and the optional parts are read, not dropped.
         let kinds: Vec<&str> = view.cards.open.iter().map(|c| c.kind.as_str()).collect();
         assert!(kinds.contains(&"objection") && kinds.contains(&"action"));
         let scout = view.cards.open.iter().find(|c| c.label == "S-Q1").unwrap();
@@ -1932,7 +1785,6 @@ mod tests {
         let chart = &view.cards.open[0];
         assert_eq!(chart.options[1].media[0].kind, "video");
         assert!(chart.options[1].media[0].poster_url.is_some());
-        // A missing reading stays missing.
         let windows = view
             .machines
             .rows
@@ -1972,13 +1824,11 @@ mod tests {
         .unwrap();
         assert!(body.starts_with(&format!(r#"{{"sendId":"{first}","answers":["#)));
         assert!(body.contains(r#""entryId":"#), "{body}");
-        // an entry's id: the same draft and words keep it, another draft (nonce) or other words change it
         let id = entry_id("n1", &entry("go"));
         assert_eq!(id.len(), 32);
         assert_eq!(id, entry_id("n1", &entry("go")));
         assert_ne!(id, entry_id("n2", &entry("go")));
         assert_ne!(id, entry_id("n1", &entry("go now")));
-        // a note keeps its id across card versions; an answer doesn't
         let mut later = entry("go");
         later.card_seq = 4;
         later.card_sha256 = "cd".repeat(32);
@@ -2039,8 +1889,6 @@ mod tests {
         assert_eq!((p.done, p.total), (None, None));
     }
 
-    /// A view the server branch built from scripts/status-fixture.mjs (--with-kinds --with-problems): the page must read
-    /// what the server actually sends, nulls included.
     #[test]
     fn the_server_view_reads() {
         let text = include_str!("../fixtures/server-view.json");
@@ -2056,11 +1904,9 @@ mod tests {
             assert!(kinds.contains(&kind), "{kind}");
         }
         assert!(view.cards.open.iter().all(|c| !c.writer.is_empty()));
-        // A sample card is shown but never answered; every other card in this view can be.
         for c in &view.cards.open {
             assert_eq!(c.can_answer(), c.kind != "sample", "{}", c.label);
         }
-        // The threads' additions are read, not dropped.
         let card = |label: &str| view.cards.open.iter().find(|c| c.label == label).unwrap();
         let split = card("F-Q4");
         assert_eq!(split.verdict.as_deref(), Some("adapt"));
@@ -2076,7 +1922,6 @@ mod tests {
         assert_eq!(types, ["quote", "planChange"]);
         assert!(words.sections[1].proposed.is_some());
         assert_eq!(words.notes[0].kind, "note");
-        // An option the agent left without gets/costs reads as empty, not as a failed page.
         assert!(
             view.cards
                 .open
@@ -2084,7 +1929,6 @@ mod tests {
                 .flat_map(|c| &c.options)
                 .any(|o| o.gets.is_empty())
         );
-        // Image and video links are the server's file URLs.
         let media: Vec<&Media> = view
             .cards
             .open
@@ -2100,7 +1944,6 @@ mod tests {
         );
         let answered = &view.cards.answered[0].answer;
         assert!(!answered.device.is_empty() && !answered.delivery.state.is_empty());
-        // An unreachable machine says why, and a machine with no reading stays missing.
         let nas1 = view.machines.rows.iter().find(|m| m.id == "nas1").unwrap();
         assert!(
             nas1.detail
@@ -2110,21 +1953,18 @@ mod tests {
         assert!(nas1.memory.is_none() && nas1.disk.is_empty());
         let vm = view.machines.rows.iter().find(|m| m.id == "vm").unwrap();
         assert_eq!(vm.sessions.len(), 1);
-        // A usage window with no projection is unknown, not "won't run out".
         assert!(
             view.usage
                 .accounts
                 .iter()
                 .any(|a| a.runs_out_before_reset.is_none())
         );
-        // Damaged report files are reported by the source, not dropped silently.
         let reports = view
             .sources
             .iter()
             .find(|s| s.id == "agent-reports")
             .unwrap();
         assert_eq!(reports.state, "unreadable");
-        // quota-watch's estimates: three periods, budgets and unattributed rows, every value worded by the server.
         let spend = view.spend.as_ref().expect("spend section");
         assert_eq!(spend.source, "quota-watch");
         let ids: Vec<&str> = spend.periods.iter().map(|p| p.id.as_str()).collect();
@@ -2140,9 +1980,6 @@ mod tests {
         );
     }
 
-    /// The composer's pinned updates now carry nulls (D8): a pin with nothing blocked reads
-    /// "blocked": null and a report-less thread reads left/done as null. The page must parse
-    /// them, with the nulls read as unknown (empty), never as a failed view.
     #[test]
     fn the_pinned_updates_read_with_nulls() {
         let panel: PinnedPanel = serde_json::from_str(
@@ -2217,7 +2054,6 @@ mod tests {
                 "Too many answers. Nothing was recorded; your choices are kept.".into()
             )
         );
-        // a 5xx may follow recorded answers: never "nothing was recorded"
         for status in [500, 502, 504] {
             match send_outcome(status, r#"{"error":"Boom."}"#) {
                 SendOutcome::Failed(words) => {
@@ -2229,8 +2065,6 @@ mod tests {
         }
     }
 
-    /// The server's Machines and Threads rows after browser-check and the pm-mail registry failed at 10:01 while the
-    /// machine reads and agent reports stayed healthy (the Sol max reproduction on 2e7fa26d).
     fn failed(id: &str, label: &str, detail: &str) -> serde_json::Value {
         serde_json::json!({
             "id": id, "label": label, "state": "error", "asOf": "2026-11-07T15:00:00.000Z",
@@ -2259,7 +2093,6 @@ mod tests {
             slots.reading_words(0).as_deref(),
             Some("cached, read 1m ago")
         );
-        // The age keeps running between refreshes.
         assert_eq!(
             slots.reading_words(300).as_deref(),
             Some("cached, read 6m ago")
@@ -2268,7 +2101,6 @@ mod tests {
             slots.problem().as_deref(),
             Some(format!("Browsers and recordings: {detail}").as_str())
         );
-        // A healthy browser-check adds nothing; a stale one says stale.
         let ok: Source = serde_json::from_value(
             serde_json::json!({"id": "browsers", "state": "ok", "ageSeconds": 5, "asOf": "x"}),
         )
@@ -2282,7 +2114,6 @@ mod tests {
         let never: Source = serde_json::from_value(serde_json::json!({"id": "browsers", "state": "missing", "asOf": null, "ageSeconds": null, "detail": ""})).unwrap();
         assert_eq!(never.reading_words(0).as_deref(), Some("not read yet"));
         assert_eq!(never.problem().as_deref(), Some("browsers: missing"));
-        // A view from before this field reads as unknown, not as healthy-looking data.
         let old: Machine = serde_json::from_value(serde_json::json!({"id": "vm"})).unwrap();
         assert!(old.slots_source.is_none());
     }
@@ -2354,7 +2185,6 @@ mod tests {
     #[test]
     fn a_known_balance_shows_its_amount_and_unit_and_an_unknown_one_stays_unknown() {
         let row = |v: serde_json::Value| -> UsageAccount { serde_json::from_value(v).unwrap() };
-        // The server's row for a Codex credit balance (the Sol max reproduction on 409b8163).
         let twelve = row(serde_json::json!({
             "provider": "codex", "label": "Review fixture", "window": "Credits", "kind": "balance",
             "usedPct": null, "remaining": 12, "limit": null, "unit": "credits", "resetsAt": null,
@@ -2379,17 +2209,14 @@ mod tests {
         assert_eq!(fraction.amount(), "4.50 of 50 USD left");
         let bare = row(serde_json::json!({"kind": "balance", "remaining": 7, "unit": null}));
         assert_eq!(bare.amount(), "7 left");
-        // A balance never turns into a percent, even with a used percent beside it.
         let odd = row(serde_json::json!({"kind": "balance", "usedPct": 40, "remaining": null}));
         assert_eq!(odd.amount(), "-");
-        // Rate limits keep their percent; a missing one stays unknown.
         let rate = row(
             serde_json::json!({"kind": "rate_limit", "usedPct": 3, "remaining": 97, "unit": "%"}),
         );
         assert_eq!(rate.amount(), "3%");
         let rate_unknown = row(serde_json::json!({"kind": "rate_limit", "usedPct": null}));
         assert_eq!(rate_unknown.amount(), "-");
-        // A view from before `kind` was read draws as before.
         let old = row(serde_json::json!({"usedPct": 12}));
         assert_eq!(old.amount(), "12%");
     }
@@ -2418,7 +2245,6 @@ mod tests {
         assert_eq!(noted.label(""), "Done");
         let chosen = answer(serde_json::json!({"kind": "answer", "choice": ["b"], "note": ""}));
         assert_eq!(chosen.label("b · Keep it"), "b · Keep it");
-        // A legacy record with no kind and no choice was a note.
         let legacy = answer(serde_json::json!({"choice": null, "note": "Just a thought."}));
         assert_eq!(legacy.label(""), "Written response");
     }

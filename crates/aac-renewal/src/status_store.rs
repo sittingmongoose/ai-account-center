@@ -115,12 +115,6 @@ pub fn codex_auth_file_version(file: &Path) -> Option<String> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        // Node's bigint dev/ino on Windows use the 128-bit file id, which std
-        // does not expose stably. Size + last-write time (100 ns FILETIME)
-        // gives the same binding semantics within this runtime: every writer
-        // replaces the file by rename of a freshly written temp, so the
-        // identity changes with the content. Cross-runtime records read as
-        // stale on Windows (the safe direction); Linux matches Node exactly.
         Some(format!(
             "win:{}:{}",
             stat.file_size(),
@@ -357,7 +351,6 @@ mod tests {
 
     #[test]
     fn backoff_doubles_and_jitters_like_the_ts_store() {
-        // random 0.5 -> factor 1.0 exactly.
         assert_eq!(codex_renewal_backoff_ms(1.0, 0.5), 15 * 60_000);
         assert_eq!(codex_renewal_backoff_ms(2.0, 0.5), 30 * 60_000);
         assert_eq!(codex_renewal_backoff_ms(3.0, 0.5), 60 * 60_000);
@@ -428,7 +421,6 @@ mod tests {
             "{\"version\":1,\"profiles\":{\"a\":{\"authVersion\":\"v\",\"outcome\":\"dead\",\"lastAttemptAt\":\"2026-10-08T12:00:00.000Z\",\"consecutiveFailures\":1,\"nextAttemptAt\":null}}}",
         )
         .expect("write");
-        // A present-but-null optional field invalidates the whole record.
         assert!(read_codex_renewal_records(&file).is_empty());
     }
 

@@ -227,7 +227,6 @@ pub fn type_costs(activity: &Activity, rows: &[HourRow]) -> TypeCosts {
         out.cache_write += weights[2] * k;
         out.cache_read += weights[3] * k;
     }
-    // exact only when every model of these providers splits at its rates and every cost is logged
     let inexact_model = activity.models.iter().any(|model| {
         present.contains(&model.provider.as_str())
             && (model.mode != "rates" || model.unk)
@@ -431,7 +430,6 @@ pub fn buckets(
             &row.p,
             row.input + row.output + row.cache_write + row.cache_read,
         );
-        // unk: some cost in the bucket is not logged (punk: per provider); others: a provider other than the two
         if row.unk {
             bucket.unk = true;
             if !bucket.punk.contains(&row.p) {
@@ -442,7 +440,6 @@ pub fn buckets(
             bucket.others = true;
         }
     }
-    // usage in a bucket is proof some computer was read for it: only an empty bucket can be a gap
     for bucket in &mut list {
         if bucket.gap
             && (bucket.input + bucket.output + bucket.cache_write + bucket.cache_read > 0.0
@@ -637,12 +634,10 @@ mod tests {
             ]
         );
         assert!(totals.partial);
-        // one provider alone: the same rules, no partial
         let codex = sum_rows(&activity.hours[2..3]);
         assert_eq!(codex.tok, 10.0);
         assert_eq!(codex.cost, 0.25);
         assert!(!codex.partial);
-        // the type split, exactly node's four numbers for these rows
         let split = type_costs(&activity, &activity.hours);
         assert_eq!(split.input, 0.321_473_300_286_333_03);
         assert_eq!(split.output, 0.437_434_571_241_461_46);
@@ -686,10 +681,8 @@ mod tests {
         assert_eq!(hourly[0].input, 100.0);
         assert_eq!(hourly[0].pc, vec![("claude".to_owned(), 0.5)]);
         assert_eq!(hourly[0].ptok, vec![("claude".to_owned(), 160.0)]);
-        // the unlogged cost: the bucket says so, per provider
         assert!(hourly[1].unk);
         assert_eq!(hourly[1].punk, vec!["claude".to_owned()]);
-        // the provider filter: one provider's hour, the rest empty
         let codex = buckets(&zone, &activity, range, Provider::One("codex"))
             .expect("the zone covers the range");
         assert_eq!(
@@ -809,7 +802,6 @@ mod tests {
     fn usage_clears_a_gap_the_history_reports() {
         let zone = new_york();
         let mut activity = activity();
-        // the Mac's first reading is after the repeated hour, so only Nas1 is known to have started by then
         activity.history = Some(History {
             computers: vec![
                 Computer {
@@ -832,15 +824,11 @@ mod tests {
         };
         let hourly =
             buckets(&zone, &activity, range, Provider::All).expect("the zone covers the range");
-        // the repeated hour is wholly inside Nas1's gap, and the Codex row proves it was read anyway
         assert_eq!(hourly[2].missing, vec!["Nas1".to_owned()]);
         assert!(!hourly[2].gap);
-        // the same hour with the filter picking a provider that logged nothing there: still no gap, because the
-        // gap is the history's fact and the row is the proof
         let empty = buckets(&zone, &activity, range, Provider::One("mistral"))
             .expect("the zone covers the range");
         assert!(empty.iter().all(|b| b.cost == 0.0));
-        // a bucket nobody read for and nothing landed in says it is a gap
         let mut silent = activity.clone();
         silent.hours.clear();
         let gaps =

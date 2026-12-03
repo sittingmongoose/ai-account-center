@@ -275,7 +275,6 @@ fn identical_shell_inputs_produce_identical_worker_bytes() {
     let shell = shell_fixture();
     let first = shell_stamp(shell.path(), WASM_ID, "body{}");
     assert_eq!(first, shell_stamp(shell.path(), WASM_ID, "body{}"));
-    // Recorded with the legacy build-ui shellFingerprint and stampedSwSource at 05f967a77.
     assert_eq!(
         first.0,
         json!({
@@ -301,7 +300,6 @@ fn hashes_the_real_packaged_shell_and_staged_frame() {
         ui::shell_fingerprint(&public, &staged).expect("repeat")
     );
     let hashed = first["files"].as_u64().expect("count");
-    // The floor covers 17 public assets, four staged app files and the packaged worker.
     assert!(
         hashed >= 22,
         "expected the whole shell, hashed {hashed} files"

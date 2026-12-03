@@ -18,27 +18,21 @@ describe('pr ci workflow', () => {
 
     expect(workflow).toContain('name: CI');
     expect(workflow).toContain('pull_request:');
-    // Unrestricted target branches keep validation available when the product
-    // default branch changes, including the current feat/activate-in-place.
     expect(workflow).not.toMatch(/^\s+branches:/m);
-    // Every source-executing job is gated: validate (matrix), build, test and rust-tests.
     expect(workflow.split(trustedAuthorGate).length - 1).toBe(5);
     expect(workflow).toContain('needs: [validate, build, test, rust-tests, windows-tests]');
     expect(workflow).toContain('for result in "$VALIDATE" "$BUILD" "$TEST" "$RUST_TESTS" "$WINDOWS_TESTS"; do');
-    // The whole Rust workspace is tested, from the lockfile.
     expect(workflow).toContain('run: cargo test --workspace --locked');
     expect(workflow).toContain('group: ci-${{ github.ref }}');
     expect(workflow).toContain('cancel-in-progress: true');
     expect(workflow).toContain('fail-fast: false');
     expect(workflow).toContain('runs-on: ubuntu-latest');
     expect(workflow).not.toContain('self-hosted');
-    // No TypeScript production source remains, so no typecheck, lint or format step.
     expect(workflow).not.toContain('bun run typecheck');
     expect(workflow).not.toContain('bun run lint');
     expect(workflow).not.toContain('bun run format:check');
     expect(workflow).toContain("cmd: 'cargo run --locked -p aac-xtask -- check personal'");
     expect(workflow).toContain("cmd: 'cargo run --locked -p aac-xtask -- check inventory'");
-    // Every job installs straight from the lockfile: there is no dependency wrapper script.
     expect(workflow).not.toContain('scripts/ensure-deps.sh');
     expect(workflow.split('run: bun install --frozen-lockfile').length - 1).toBe(4);
     expect(workflow).toContain(
@@ -50,7 +44,6 @@ describe('pr ci workflow', () => {
     expect(workflow).toContain('path: dist/');
     expect(workflow).toContain('needs: [build]');
     expect(workflow).toContain('run: bun run test:all');
-    // The retained Qwen bridge collector and its fixture are deleted, so no job runs Python.
     expect(workflow).not.toContain('name: Test offline Qwen plan collector');
     expect(workflow).not.toContain('plan_usage_test.py');
     expect(workflow).not.toContain('CCS_E2E_SKIP_BUILD');
@@ -63,7 +56,6 @@ describe('pr ci workflow', () => {
     const upload = workflow.indexOf('name: Upload dist artifact');
     expect(build).toBeGreaterThan(-1);
     expect(upload).toBeGreaterThan(build);
-    // The NAPI bindings are gone; only the crate's own checks remain, and nothing copies a .node.
     expect(workflow).toContain('run: bun run store:check');
     expect(workflow).not.toContain('bun run store:build');
     expect(workflow).not.toContain('bun run status:build');

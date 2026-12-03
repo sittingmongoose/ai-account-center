@@ -335,7 +335,6 @@ pub fn append(
         }
         let folder = profile.join(format!(".history-index-snapshot-{}", unique()?));
         state.before("createSnapshot", &folder)?;
-        // Only Unix narrows the mode; elsewhere the builder needs no `mut` (clippy -D warnings).
         #[cfg(unix)]
         let builder = {
             use std::os::unix::fs::DirBuilderExt;

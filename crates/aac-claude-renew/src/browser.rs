@@ -84,10 +84,6 @@ fn flow_page(url: &str) -> Option<Page> {
     Some(match path.split(['?', '#']).next()? {
         "oauth/authorize" | "cai/oauth/authorize" => Page::Authorize,
         "magic-link" | "magic-link/" => Page::MagicLink,
-        // The signed-out authorize redirect may put the login page under another
-        // claude.ai/claude.com path (for example under /cai/): a login segment is the login
-        // page. The address is still only typed into the one email-labelled field, and
-        // every press re-reads the page kind first.
         p if p.split('/').any(|seg| seg == "login") => Page::Login,
         _ => Page::Other,
     })
@@ -600,8 +596,6 @@ sqlite3 "file:$D/Default/Cookies?immutable=1" "select max(expires_utc) from cook
     /// taken as "signed out" on its own: only a sign-in that went through and still left the
     /// login page on screen is.
     pub fn authorize(&self, email: &str, url: &str, now_ms: impl Fn() -> i64) -> Authorize {
-        // R20-4: the mail search's cut-off is epoch SECONDS (Mail.app); this path's clock is the
-        // dashboard's milliseconds. The unit is converted once, here, at the mail boundary.
         let mail_secs = || now_ms() / 1000;
         let mut window = match self.open_flow(email, url) {
             Ok(window) => window,
@@ -664,7 +658,6 @@ sqlite3 "file:$D/Default/Cookies?immutable=1" "select max(expires_utc) from cook
                 Authorize::Failed("no_authorize_button")
             };
         };
-        // The account line renders a moment after the button.
         let mut who = signed_in_as(&self.texts(&window.id));
         let start = Instant::now();
         while who.is_none() && start.elapsed() < self.waits.page.min(Duration::from_secs(15)) {
@@ -791,7 +784,6 @@ sqlite3 "file:$D/Default/Cookies?immutable=1" "select max(expires_utc) from cook
                     }
                 }
                 (None, Some(choice)) if !pressed => {
-                    // A choice can reveal the box. Make that choice once in this window.
                     pressed = self.press(Page::Login, &choice);
                 }
                 _ => {}
@@ -849,7 +841,6 @@ sqlite3 "file:$D/Default/Cookies?immutable=1" "select max(expires_utc) from cook
             if matches!(page, Page::Authorize | Page::Other)
                 && start.elapsed() > self.waits.poll * 4
             {
-                // Signed in: quit so the session cookie is written to disk.
                 self.quit(email);
                 return SignInByMail::SignedIn;
             }
@@ -949,7 +940,6 @@ mod tests {
             flow_page("https://console.anthropic.com/oauth/code/callback?code=x&state=s"),
             Some(Page::Code)
         );
-        // Look-alikes never count, and classifying the callback never makes it openable.
         assert_eq!(
             flow_page("https://platform.claude.com.evil.example/oauth/code/callback"),
             None
@@ -1030,8 +1020,6 @@ mod tests {
                 return ok(if *stage == 2 {
                     PLACEHOLDER
                 } else if *stage == 1 {
-                    // Pressing Authorize sends the window to Claude Code's manual redirect
-                    // page, which is the page that shows the code.
                     CALLBACK
                 } else if self.signed_out {
                     "https://claude.ai/login?reauth=1"
@@ -1340,8 +1328,6 @@ mod tests {
                 );
             }
             if s.contains("AAC_MAIL_EOF") {
-                // Mail.app reads the cut-off as epoch SECONDS: a cut-off beyond the present
-                // (a millisecond clock passed through) matches no mail at all.
                 let since: i64 = s
                     .split("exec osascript - ")
                     .nth(1)
@@ -1398,7 +1384,6 @@ mod tests {
                     *self.fields.lock().expect("lock") = fields.clone();
                 }
                 if pressed == "Authorize" {
-                    // The press sends the window to the manual redirect page.
                     *self.page.lock().expect("lock") = CALLBACK.into();
                 }
                 return ok(r#"{"ok":true}"#);
@@ -1441,8 +1426,6 @@ mod tests {
 
     #[test]
     fn sign_in_by_mail_fills_a_field_whose_name_is_not_exactly_email() {
-        // The retired helper found the box by `input[type=email]`; accessibility has no type, and
-        // the label may read "Email address". The flow must still find the one box it can fill.
         let fake = Login::new(
             vec!["Email address"],
             vec!["Continue with Google", "Continue with email"],
@@ -1461,8 +1444,6 @@ mod tests {
 
     #[test]
     fn sign_in_by_mail_asks_the_page_to_show_the_email_field() {
-        // A page that offers the email sign-in as a choice shows no field until the choice is
-        // pressed. Pressing it is the only way to the box.
         let fake = Login::new(
             vec![],
             vec!["Continue with Google", "Continue with email"],
@@ -1484,8 +1465,6 @@ mod tests {
 
     #[test]
     fn sign_in_by_mail_says_which_step_was_missing() {
-        // The field but no button to ask for the mail: the retired helper's own word, and not
-        // "no_email_box", which would be a lie about what the page showed.
         let fake = Login::new(vec!["Email"], vec![], None);
         let b = login_browser(&fake);
         assert_eq!(
@@ -1493,7 +1472,6 @@ mod tests {
             SignInByMail::Failed("no_continue_button")
         );
 
-        // Neither the field nor an email choice: the page has no email sign-in at all.
         let fake = Login::new(vec![], vec!["Continue with Google"], None);
         let b = login_browser(&fake);
         assert_eq!(
@@ -1501,7 +1479,6 @@ mod tests {
             SignInByMail::Failed("no_email_box")
         );
 
-        // The field and the button, but the page refused the value every time.
         let mut fake = Login::new(vec!["Email"], vec!["Continue with email"], None);
         fake.refuse_set = true;
         let b = login_browser(&fake);
@@ -1513,11 +1490,6 @@ mod tests {
 
     #[test]
     fn authorize_signs_the_flow_page_in_by_mail_then_presses_authorize() {
-        // The live shape: the CLI's authorize link lands on claude.ai's own login page
-        // (`?reauth=1&from=logout&returnTo=…`), not on the Authorize page, and a bare
-        // claude.ai/login in the same profile redirects to the app, which has no box at all.
-        // The window that has the login page is the one to sign in on; the flow link is then
-        // opened again so the authorize step can finish.
         let fake = Login::new(
             vec![],
             vec!["Continue with Google", "Continue with email"],
@@ -1591,14 +1563,11 @@ mod tests {
         let actions = fake.logged();
         assert!(actions.iter().any(|action| action == "set-value"));
         assert!(!actions.iter().any(|action| action.starts_with("press ")));
-        // A failed sign-in leaves no Chrome running (Neon L3).
         assert_eq!(actions.last(), Some(&"quit".to_owned()), "{actions:?}");
     }
 
     #[test]
     fn mail_sign_in_quits_chrome_when_the_mailed_link_cannot_be_shown() {
-        // Neon L3: the other failed exit in sign_in_by_mail_here, where the mailed link's
-        // window cannot be proved, also used to leave Chrome open.
         let mut fake = Login::new(vec!["Email"], vec!["Continue with email"], None);
         fake.fail_link_open = true;
         let browser = login_browser(&fake);
@@ -1617,8 +1586,6 @@ mod tests {
 
     #[test]
     fn authorize_searches_the_mail_with_a_seconds_clock() {
-        // R20-4: `deps.now` is epoch MILLISECONDS; Mail.app's search cut-off is epoch SECONDS.
-        // A millisecond value passed through matches no mail, so the flow reports a missing link.
         let fake = Login::new(
             vec![],
             vec!["Continue with email"],
@@ -1633,9 +1600,6 @@ mod tests {
 
     #[test]
     fn authorize_reports_signed_out_when_the_sign_in_leaves_the_login_page() {
-        // Signed out means the profile stayed on the login page after the mail sign-in went
-        // through, not that a login button was on screen: an already signed-in profile is sent
-        // through that page too.
         let mut fake = Login::new(
             vec![],
             vec!["Continue with email"],

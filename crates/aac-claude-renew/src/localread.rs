@@ -242,14 +242,12 @@ impl LocalRead {
         }
         let user = settings(&dir.join("settings.json"), true);
         let remote = settings(&dir.join("remote-settings.json"), false);
-        // Only the profile's own settings may hold a token (`settings(_, false)` blocks one).
         for s in [&user, &remote] {
             if let Settings::Blocked(why) = s {
                 return Profile::Cli(why);
             }
         }
         if user == Settings::TokenOnly {
-            // The settings' token comes first: `oauth_token`, no end and no email.
             return Profile::Read(SignIn::NoEndDate, None, None);
         }
         let creds_path = dir.join(".credentials.json");
@@ -350,14 +348,12 @@ fn login_end(oauth: &Oauth, now: i64) -> Option<i64> {
     {
         return None;
     }
-    // `new Date(t)` drops the fraction toward zero.
     Some(end.trunc() as i64)
 }
 
 /// A server environment name that changes how the CLI signs in.
 fn server_env_blocks(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
-    // The CLI scan sets or clears these three itself.
     if matches!(
         upper.as_str(),
         "CLAUDE_CONFIG_DIR" | "CLAUDE_CODE_OAUTH_TOKEN" | "ANTHROPIC_API_KEY"

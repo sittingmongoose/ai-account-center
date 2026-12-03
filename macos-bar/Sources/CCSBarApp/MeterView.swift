@@ -1,16 +1,12 @@
 import SwiftUI
 import CCSBarCore
 
-/// How a meter enters when the panel opens: from zero on the session's first open, from the value
-/// last shown on later opens (so only changed readings move), or settled for previews.
 struct MeterMotion {
   var from: Double? = nil
   var delay: Double = 0
   var animate = true
 }
 
-/// A number that counts to its value one frame at a time. Its animatable value follows the meter's
-/// ease-out curve, so it never passes the reading.
 struct CountingPercent: View, Animatable {
   var value: Double
   let decimals: Int
@@ -21,7 +17,6 @@ struct CountingPercent: View, Animatable {
     set { value = newValue }
   }
   var body: some View {
-    // The percent sign is part of the same run: same font, size and weight, on the same baseline.
     Text("\(TrayFormat.number(value, decimals: decimals))%")
       .font(.system(size: size, weight: weight))
       .monospacedDigit()
@@ -30,9 +25,6 @@ struct CountingPercent: View, Animatable {
   }
 }
 
-/// The 6 pt track with quarter ticks, the severity fill and an
-/// overage end cap that grows into the meter's reserved gutter. Every horizontal measure derives from
-/// the track's actual laid-out width, so the meter stays accurate at any column width.
 struct MeterTrack: View {
   let key: String
   let shown: Double?
@@ -52,8 +44,6 @@ struct MeterTrack: View {
           Capsule().strokeBorder(palette.label4, style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
         } else {
           Capsule().fill(hovered ? palette.trackHover : palette.track)
-          // Ticks sit on leading padding, not offset: offset is invisible to the
-          // alignment probes, while the pixels are identical either way.
           ForEach([0.25, 0.5, 0.75], id: \.self) { mark in
             Rectangle().fill(palette.tick).frame(width: 1, height: 4)
               .alignmentProbe("meter|\(key)|tick\(Int(mark * 100))")
@@ -78,27 +68,18 @@ struct MeterTrack: View {
   }
 }
 
-/// One usage meter. `labelText` gives the labelled form used by provider rows; without it the value
-/// and reset share the top line, as in the Claude, Codex and Antigravity columns.
 struct MeterView: View {
   let key: String
   let window: AccountQuotaWindow?
-  /// The account's sample time, for the tooltip when the window has none of its own.
   var sampledAt: String? = nil
-  /// F6: the reset time when this window's reading was taken before its reset (or at an unknown time), from
-  /// `DashboardAccount.pendingReset`. The parent works it out, so a timer tick that flips it redraws this meter. The
-  /// meter then shows no number and no fill, never 0%: "Reset at 10:15 AM · new reading pending".
   var pendingReset: Date? = nil
   var labelText: String? = nil
-  /// A second line under `labelText` (Details splits a pool label into pool name and period), so a
-  /// long pool name never truncates.
   var labelSubtitle: String? = nil
   var showAmount = false
   var unavailableText = "Unavailable"
   var unavailableHelp = "Unavailable: no reading was reported, which is not the same as zero."
   var hovered = false
   var motion = MeterMotion()
-  /// Details form: the foot carries the full reset date, time and countdown.
   var detail = false
   @State private var shown: Double?
   @Environment(\.trayStaticRender) private var staticRender
@@ -129,7 +110,6 @@ struct MeterView: View {
 
   @ViewBuilder private func title(_ palette: TrayPalette) -> some View {
     if let labelSubtitle {
-      // Details: the pool name as the title, the period under it, so the name is never truncated.
       VStack(alignment: .leading, spacing: 1) {
         Text(labelText ?? "").font(.system(size: 11.5, weight: .medium)).foregroundStyle(palette.label2).lineLimit(1)
         Text(labelSubtitle).font(.system(size: 11)).foregroundStyle(palette.label2).lineLimit(1)
@@ -162,7 +142,6 @@ struct MeterView: View {
       CountingPercent(value: shown ?? target, decimals: TrayFormat.decimals(target), size: size)
         .foregroundStyle(palette.valueText(severity))
     } else {
-      // A muted cell in a fifth Antigravity column is narrow: the word shrinks a little rather than truncate.
       Text(pendingReset == nil ? unavailableText : "Pending").font(.system(size: 12, weight: .medium)).foregroundStyle(palette.label3).lineLimit(1)
         .minimumScaleFactor(0.8)
     }
@@ -172,7 +151,6 @@ struct MeterView: View {
     HStack(alignment: .firstTextBaseline, spacing: 8) {
       if let reset = pendingReset {
         if detail {
-          // Details keep the whole sentence, on a second line when the column is narrow.
           Text(TrayReset.long(reset)).font(.system(size: 11.5)).foregroundStyle(palette.label2).lineLimit(2)
             .fixedSize(horizontal: false, vertical: true)
         } else {
@@ -230,8 +208,6 @@ struct MeterView: View {
   }
 }
 
-/// A compact cell whose reading was taken before its reset (F6): the longest of "Reset at 10:15 AM · new reading
-/// pending" and its shorter forms that fits, in the unavailable style. The meter's tooltip keeps the whole sentence.
 struct PendingResetText: View {
   let reset: Date
   var body: some View {
@@ -249,9 +225,6 @@ struct PendingResetText: View {
   }
 }
 
-/// "6d 20h" or "8:15 PM" with a clock glyph; quiet text, emphasised when under two hours. A reset
-/// label never truncates: when value and reset share a tight cell the glyph gives way first, then the
-/// countdown's largest unit stands alone ("6d", "5h", "47m"). The tooltip keeps the full reset.
 struct ResetLabel: View {
   let iso: String?
   var body: some View {
@@ -262,8 +235,6 @@ struct ResetLabel: View {
         let short = Text(TrayFormat.shortestReset(iso) ?? text)
           .font(.system(size: 11.5, weight: soon ? .medium : .regular)).monospacedDigit().lineLimit(1)
         let clock = Image(systemName: "clock").font(.system(size: 10.5, weight: .medium))
-        // Longest first. When even the largest unit cannot fit beside the reading (a two-decimal reading in a fifth
-        // Antigravity column), the reset leaves the cell rather than widen the panel; its tooltip and the meter's keep it.
         ViewThatFits(in: .horizontal) {
           HStack(spacing: 4) { clock; label }.fixedSize()
           label.fixedSize()

@@ -1,35 +1,20 @@
-//! Analytics' page state and its pure rules, ported from `public/frame-analytics.mjs` (J-02a): the range and the
-//! answer key it needs, the page's own actions and chart boxes, the poll cadence, the context the composer reads,
-//! and the words of the freshness strip. No view is built here: the page's words, blocks and paths are the server's.
-
 use crate::intl::{Wall, zoned_add_days, zoned_day_start, zoned_month_start};
 use serde_json::{Map, Value, json};
 
-/// The header and the chrome line are worded again this often while the page is shown.
 pub const HEAD_EVERY_MS: f64 = 15_000.0;
-/// The dashboard's refresh interval until its settings say otherwise.
 pub const DEFAULT_INTERVAL_SECONDS: u32 = 60;
-/// A burst of dashboard changes elsewhere in the frame is read once, this long after the last.
 pub const SIDE_SETTLE_MS: f64 = 250.0;
-/// A chart box the page reported is composed once, this long after the last box of a resize.
 pub const LAYOUT_SETTLE_MS: f64 = 150.0;
-/// The kept answers are written at most this often (and when the page leaves the screen).
 pub const SAVE_EVERY_MS: f64 = 30_000.0;
-/// Kept answers older than this are not drawn.
 pub const SAVED_MAX_AGE_MS: f64 = 7.0 * 24.0 * 3_600_000.0;
-/// What this browser keeps at most, in characters (localStorage holds about 5 million per site).
 pub const SAVED_MAX_CHARS: usize = 2_500_000;
-/// The served view's version this frame draws (ANALYTICS_VIEW_VERSION).
 pub const ANALYTICS_VIEW_VERSION: u64 = 7;
-/// A kept or served answer timed more than this ahead of this clock is from an earlier read (clocks can differ).
 pub const FUTURE_SLACK_MS: f64 = 120_000.0;
-/// A page holding an answer the server could not update reads again this soon.
 pub const FAILED_RETRY_MS: f64 = 15_000.0;
 
 const H: f64 = 3_600_000.0;
 const D: f64 = 24.0 * H;
 
-/// The page's range presets, in the header's order.
 pub const RANGES: [(&str, &str); 6] = [
     ("24h", "24H"),
     ("7d", "7D"),
@@ -38,7 +23,6 @@ pub const RANGES: [(&str, &str); 6] = [
     ("month", "Month"),
     ("all", "All"),
 ];
-/// The quota providers a group may be collapsed for (the table's order).
 pub const QUOTA_PROVIDERS: [&str; 10] = [
     "claude",
     "codex",
@@ -52,7 +36,6 @@ pub const QUOTA_PROVIDERS: [&str; 10] = [
     "mistral",
 ];
 
-/// A JavaScript number as `JSON.stringify` writes it: whole numbers without a fraction, NaN and infinities as null.
 pub fn num(value: f64) -> Value {
     if !value.is_finite() {
         Value::Null
@@ -63,7 +46,6 @@ pub fn num(value: f64) -> Value {
     }
 }
 
-/// A JavaScript number as `String(n)` writes it, for the few words built here.
 pub fn js_text(value: f64) -> String {
     if value.is_nan() {
         "NaN".into()
@@ -80,7 +62,6 @@ pub fn js_text(value: f64) -> String {
     }
 }
 
-/// JavaScript truthiness of a JSON value.
 pub fn truthy(value: Option<&Value>) -> bool {
     match value {
         None | Some(Value::Null) => false,
@@ -91,12 +72,10 @@ pub fn truthy(value: Option<&Value>) -> bool {
     }
 }
 
-/// A finite number, as `typeof v === 'number' && Number.isFinite(v)` reads it.
 pub fn finite(value: Option<&Value>) -> Option<f64> {
     value.and_then(Value::as_f64).filter(|v| v.is_finite())
 }
 
-/// One chart box the page reported (`analytics-layout`). `None` fields are the ones never reported.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Size {
     pub w: Option<f64>,
@@ -120,7 +99,6 @@ impl Size {
     }
 }
 
-/// The chart boxes reported by the page's layout: the charts are laid out in these pixels.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sizes {
     pub trend: Option<Size>,
@@ -130,7 +108,6 @@ pub struct Sizes {
 }
 
 impl Sizes {
-    /// `JSON.stringify(page.sizes)`'s content (the kit compares the reported boxes with the composed ones).
     pub fn json(&self) -> Value {
         let one = |s: &Option<Size>| s.as_ref().map(Size::json).unwrap_or(Value::Null);
         json!({ "trend": one(&self.trend), "daily": one(&self.daily), "heat": one(&self.heat), "focus": one(&self.focus) })
@@ -147,8 +124,6 @@ impl Sizes {
     }
 }
 
-/// The page state (version 3): every number and label is computed by the server from the answer with it. The sets
-/// keep insertion order, as JavaScript's `Set` does.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Page {
     pub range: String,
@@ -163,7 +138,6 @@ pub struct Page {
     pub open: Vec<String>,
     pub compare: Vec<String>,
     pub collapsed: Vec<String>,
-    /// The donut legend groups that are open (`_other`: the models under 1%; `_undrawn`: by cost, no arc).
     pub donut_open: Vec<String>,
     pub sizes: Sizes,
 }
@@ -206,13 +180,11 @@ fn pad2(v: f64) -> String {
     }
 }
 
-/// `YYYY-MM-DD` of the display-zone day holding `t`.
 pub fn iso_day(wall: &dyn Wall, t: f64) -> String {
     let d = wall.parts(t);
     format!("{}-{}-{}", js_text(d.year), pad2(d.month), pad2(d.day))
 }
 
-/// `YYYY-MM-DD` of a local day back to the local instant that starts it (the custom-range action carries days).
 pub fn parse_iso_day(wall: &dyn Wall, value: &str) -> f64 {
     let b = value.as_bytes();
     let digits = |r: std::ops::Range<usize>| b[r].iter().all(u8::is_ascii_digit);
@@ -246,7 +218,6 @@ pub fn parse_iso_day(wall: &dyn Wall, value: &str) -> f64 {
     zoned_add_days(wall, start, -(back as i64))
 }
 
-/// The answer key the page's state needs: an owner preset covering the range, or the custom days.
 pub fn api_range_for(wall: &dyn Wall, page: &Page, now: f64) -> String {
     let range = page.range.as_str();
     if matches!(range, "24h" | "7d" | "30d" | "90d" | "all") {
@@ -288,7 +259,6 @@ pub fn api_range_for(wall: &dyn Wall, page: &Page, now: f64) -> String {
     "30d".into()
 }
 
-/// The query parameters for an answer key (`api_range_for`), in the order the URL carries them.
 pub fn api_query_for(key: &str) -> Vec<(&'static str, String)> {
     let parts: Vec<&str> = key.split(':').collect();
     let day = |s: &str| {
@@ -307,7 +277,6 @@ pub fn api_query_for(key: &str) -> Vec<(&'static str, String)> {
     vec![("range", key.into())]
 }
 
-/// True when the answer in hand already holds the hours of the page range (no read is needed to draw it).
 pub fn analytics_covers(wall: &dyn Wall, answer: &Value, page: &Page, now: f64) -> bool {
     let facts = &answer["facts"];
     let Some(from) = finite(facts.get("rangeFrom")) else {
@@ -318,12 +287,10 @@ pub fn analytics_covers(wall: &dyn Wall, answer: &Value, page: &Page, now: f64) 
     if range == "all" {
         return key == Some("all");
     }
-    // a custom range longer than the last 30 days is drawn from its own answer
     let want = api_range_for(wall, page, now);
     if want.starts_with("custom:") {
         return key == Some(want.as_str());
     }
-    // day rows (an answer over 92 days) cannot draw a range that needs hours
     if facts.get("resolution").and_then(Value::as_str) == Some("day") {
         return false;
     }
@@ -341,11 +308,6 @@ pub fn analytics_covers(wall: &dyn Wall, answer: &Value, page: &Page, now: f64) 
     from <= if range == "month" { start } else { start + H }
 }
 
-/// How long until the page reads again while the server is still reading (0: it is settled). Once totals exist,
-/// every minute; while cells only wait for the next scheduled scan, every 15 s. While a read runs with no totals yet
-/// every 10 s, except at the start: `waited_ms` reads again after 2 s for the first 10 s and 5 s until 30 s. An answer
-/// the server kept from before the read (`stale`) is read again on the same steps; one it could not update
-/// (`refreshError`) after FAILED_RETRY_MS.
 pub fn poll_delay(answer: &Value, waited_ms: f64) -> f64 {
     let facts = &answer["facts"];
     let early = || {
@@ -380,14 +342,10 @@ pub fn poll_delay(answer: &Value, waited_ms: f64) -> f64 {
     early()
 }
 
-/// What one of the page's own actions did.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Step {
-    /// Refused or changing nothing.
     Nothing,
-    /// The range changed: the served view no longer holds it, so read.
     Range,
-    /// The answer on screen still holds every block it changes: compose again, gliding ("morph") or not.
     Render(&'static str),
 }
 
@@ -400,7 +358,6 @@ fn provider_id(value: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
 }
 
-/// One of the page's own actions applied to `page`; `None` for a kind that isn't one of them.
 pub fn apply_action(
     wall: &dyn Wall,
     page: &mut Page,
@@ -425,7 +382,6 @@ pub fn apply_action(
             let days: Vec<f64> = value.split(',').map(|d| parse_iso_day(wall, d)).collect();
             let first = days.first().copied().unwrap_or(f64::NAN);
             let last = days.get(1).copied().unwrap_or(f64::NAN);
-            // the picker reaches back to the oldest stored day (the last 31 days without the history store)
             let floor = zoned_day_start(
                 wall,
                 if oldest.is_finite() {
@@ -447,7 +403,6 @@ pub fn apply_action(
             page.to = Some(zoned_add_days(wall, last, 1));
             Step::Range
         }
-        // the picker offers All and the providers that served usage (dashboard ids, or "other")
         "analytics-provider" => {
             if !(value == "all" || provider_id(value)) || page.prov == value {
                 return Some(Step::Nothing);
@@ -516,7 +471,6 @@ pub fn apply_action(
     })
 }
 
-/// `Number(text)` for a layout report's numbers.
 fn layout_number(text: Option<&str>) -> f64 {
     match text {
         None => f64::NAN,
@@ -524,7 +478,6 @@ fn layout_number(text: Option<&str>) -> f64 {
     }
 }
 
-/// A chart box's size ("kind,w,h" or "heat-cell,w"): true when it changed (the view must be composed again).
 pub fn apply_layout(page: &mut Page, value: &str) -> bool {
     let mut parts = value.split(',');
     let kind = parts.next().unwrap_or("");
@@ -565,7 +518,6 @@ pub fn apply_layout(page: &mut Page, value: &str) -> bool {
     true
 }
 
-/// The page half of the composer's context: the page state and its chart boxes.
 pub fn page_context(page: &Page) -> (Value, Value) {
     let opt = |v: Option<f64>| v.map(num).unwrap_or(Value::Null);
     let state = json!({
@@ -604,7 +556,6 @@ pub fn page_context(page: &Page) -> (Value, Value) {
     (state, sizes)
 }
 
-/// A served answer is the version-7 model with the facts the strip reads.
 pub fn valid_answer(r: &Value) -> bool {
     r["view"].is_object()
         && r["view"]["version"].as_u64() == Some(ANALYTICS_VIEW_VERSION)
@@ -613,13 +564,10 @@ pub fn valid_answer(r: &Value) -> bool {
         && r["facts"]["updatedAt"].is_string()
 }
 
-/// A kept answer: its facts and its view.
 pub fn valid_kept(entry: &Value) -> bool {
     valid_answer(entry)
 }
 
-/// The dashboard inputs the composed view's rows stand on: which accounts it carries (id and provider, in its order),
-/// each one's hidden flag, and the hidden providers and account ids. Readings are left out.
 pub fn dashboard_view_key(d: Option<&Value>) -> String {
     let Some(d) = d else {
         return String::new();
@@ -679,7 +627,6 @@ pub fn composition_key(d: Option<&Value>, zone: &str) -> String {
     json!([dashboard_view_key(d), states, zone]).to_string()
 }
 
-/// Relative words for the strip (the page's own words are served).
 pub fn duration(ms: f64) -> String {
     let ms = ms.max(0.0);
     let m = (ms / 60_000.0).floor();
@@ -706,13 +653,10 @@ pub fn rel_txt(t: f64, now: f64) -> String {
     }
 }
 
-/// The trend path's sample count: two answers glide (morph) only when their paths drew the same number of points.
 pub fn samples_of(line: &Value) -> usize {
     line.as_str().map(|l| l.split('L').count()).unwrap_or(0)
 }
 
-/// The remote computers a scan is still waiting on, by name, in page order (the registry's own order, `ubuntu` left
-/// out: it is this computer).
 pub fn remote_names(list: &Value) -> Vec<String> {
     let Some(list) = list.as_array() else {
         return Vec::new();
@@ -724,7 +668,6 @@ pub fn remote_names(list: &Value) -> Vec<String> {
         .collect()
 }
 
-/// The facts the freshness strip reads, beside the answer's own.
 pub struct FreshInputs<'a> {
     pub answer: &'a Value,
     pub now: f64,
@@ -735,10 +678,6 @@ pub struct FreshInputs<'a> {
     pub read_error: Option<&'a str>,
 }
 
-/// Whether the numbers on screen are current, for the page's updating strip: `note` is one short line ("Updating ·
-/// 3 of 11 tools · data from 2m ago"), `tip` the whole sentence. `stale`: the numbers predate this visit's newest
-/// answer; `updating`: newer ones are on their way; `failed`: the last read, or the server's last computation,
-/// failed, so the strip says so instead of "Updating" (one message, never both).
 pub fn fresh(input: &FreshInputs<'_>) -> Value {
     let empty = Value::Object(Map::new());
     let facts = input
@@ -748,7 +687,6 @@ pub fn fresh(input: &FreshInputs<'_>) -> Value {
         .unwrap_or(&empty);
     let t = input.now;
     let as_of = finite(facts.get("asOf"));
-    // a time ahead of this clock (a clock stepped back on either side): from an earlier read, never "a moment ago"
     let ahead = as_of.is_some_and(|a| a - t > FUTURE_SLACK_MS);
     let ago = match as_of {
         None => "an earlier read".to_string(),
@@ -767,7 +705,6 @@ pub fn fresh(input: &FreshInputs<'_>) -> Value {
         || ahead
         || failure.is_some()
         || !input.online;
-    // a kept answer's own scan flags say nothing about now; only the read under way does
     let act = if input.restored {
         &empty
     } else {
@@ -888,7 +825,7 @@ mod tests {
     use crate::intl::date_utc;
     use crate::intl::tests::NewYork;
 
-    const NOW: f64 = 1_780_000_000_000.0; // 2026-05-28T20:26:40Z
+    const NOW: f64 = 1_780_000_000_000.0;
 
     #[test]
     fn range_keys_follow_the_page() {
@@ -896,7 +833,6 @@ mod tests {
         let mut page = Page::default();
         assert_eq!(api_range_for(&w, &page, NOW), "7d");
         page.range = "month".into();
-        // May 28: the month started 27 days ago
         assert_eq!(api_range_for(&w, &page, NOW), "30d");
         page.range = "custom".into();
         page.from = Some(NOW - 3.0 * D);
@@ -992,7 +928,6 @@ mod tests {
         );
         assert!(page.split);
         assert_eq!(act(&mut page, "analytics-other", "x"), None);
-        // a custom range inside the last 31 days, as local days
         assert_eq!(
             act(&mut page, "analytics-custom", "2026-05-20,2026-05-22"),
             Some(Step::Range)

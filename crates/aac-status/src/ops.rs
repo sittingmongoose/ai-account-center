@@ -1,34 +1,3 @@
-//! JSON method dispatch shared by the Node binding and the tests: one method name and a JSON
-//! argument in, one JSON answer out. The readers are stateless, so there is no open/close and
-//! no handle state (unlike aac-store's engine slot).
-//!
-//! Methods:
-//! - `pins` `{ dbPath?: string | null }` -> `{ pinned: [...], notShown: number }` (the
-//!   first pins in pin order plus how many counted pins past the row budget were not
-//!   shown), or `{ unavailable: "missing" | "shape" | "io" | "limit" }` when T3's state
-//!   file cannot be read as expected (or its shown pins pass the byte budget).
-//!   Unavailability is an answer, not a rejected call.
-//! - `parseRemotePins` `{ machine, json }` -> `{ ok: true, pinned: [...], notShown: number }`, or
-//!   `{ ok: false, reason: "shape" }` when a machine's `sqlite3 -json` answer is not the
-//!   shape T3's state file has. The ssh run itself is the caller's; a machine that did not
-//!   answer never reaches this method.
-//! - `mergePins` `{ lists: [{ machine, pinned: [...] }] }` -> `{ pinned: [...] }`: every
-//!   machine's good pins merged, de-duplicated by thread id and ordered by pinOrderKey then
-//!   pinnedAt, then machine, each row tagged with its machine.
-//! - `compose` `{ nowMs, utcOffsetMinutes, pins, machineProblems, threads, tasks, openCards,
-//!   statuses }` -> the composed `pinned` view (pinned.rs), every word decided here.
-//! - `composeSpend` `{ nowMs, utcOffsetMinutes, accountOrder, spend }` -> the composed
-//!   `spendByStream` view (spend.rs), a pure function over the SpendView the TypeScript
-//!   side builds. An input that does not read as expected rejects the call; the route then
-//!   answers the contract's unavailable shape.
-//! - `composeByModel` `{ ...scoreboard view v1 }` -> the composed `byModel` view
-//!   (scoreboard.rs), a pure function over the Scoreboard view the TypeScript side builds.
-//!   An input that does not read as expected rejects the call; the route then serves no
-//!   `byModel` field.
-//! - `parseStatus` `{ writer, contentBase64 }` -> `{ ok: true, doc, sha256 }`, or
-//!   `{ ok: false, reason }` with the reader's fixed refusal reason. Bytes travel as base64
-//!   so a NUL byte or invalid UTF-8 reaches the validator intact.
-
 use crate::error::Result;
 use crate::fail;
 use crate::pinned;
@@ -145,8 +114,6 @@ fn parse_status(args: &str) -> Result<Json> {
     }
 }
 
-/// The answer keys this process loaded, by directory (the key file's writer lock is held by
-/// the caller; the cache only avoids re-reading the PEM on every signature).
 static ANSWER_KEYS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<String, crate::answer_signing::AnswerKey>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
@@ -229,7 +196,6 @@ pub fn dispatch(method: &str, args: &str) -> Result<String> {
         method,
         "resetClaims" | "resetCodexSource" | "resetClaudeSource" | "resetNormalizeClaude"
     ) {
-        // Keep the pre-share-reader ABI on the confirmation and ledger routes.
         answer.sort_all_objects();
     }
     Ok(answer.to_string())

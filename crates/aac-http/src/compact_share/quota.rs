@@ -283,7 +283,6 @@ impl CompactQuotaReader {
                 if error.kind() == std::io::ErrorKind::NotFound {
                     self.absent(now);
                 } else if is_transient(&error) {
-                    // Stale handle: keep everything and retry next scan.
                 } else {
                     self.state = "error";
                 }

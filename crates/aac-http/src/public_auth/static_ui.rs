@@ -165,7 +165,6 @@ impl StaticUi {
     fn variant(&self, variant: &Variant) -> Option<Asset> {
         let asset = self.read(&variant.file, variant.bytes as u64).ok()?;
         if self.root.is_none() {
-            // Static `EMBEDDED_UI` slices were verified against manifest SHA-256 at startup.
             return (asset.bytes.len() == variant.bytes).then_some(asset);
         }
         (asset.bytes.len() == variant.bytes && hex(&Sha256::digest(&asset.bytes)) == variant.sha256)
@@ -180,8 +179,6 @@ impl StaticUi {
         if !matches!(parts.method, Method::GET | Method::HEAD) {
             return unknown_method(&parts.method, parts.uri.path());
         }
-        // A cold page and its worker can request many assets together. Keep the
-        // blocking read budget while allowing a bounded number to wait briefly.
         let Ok(admitted) = self.admission.clone().try_acquire_owned() else {
             return plain(503, "The dashboard is busy. Try again later.");
         };
@@ -222,7 +219,6 @@ impl StaticUi {
                 return headless(plain(404, "Not found."), head);
             }
             if path.ends_with('/') && !relative.is_empty() || hidden(&relative) {
-                // Page dispatch still sees the request's original address spelling.
             } else if let Ok(mut reply) = self.file(&relative, headers, head) {
                 reply.extensions_mut().insert(AssetResponse);
                 return reply;
@@ -372,7 +368,6 @@ fn api_fallback(path: &str, partial: bool) -> Option<Reply> {
     if !super::api_path(&lower) {
         return None;
     }
-    // These router trees are still being composed. Keep L's explicit decline for them.
     if partial
         && matches!(
             lower.split('/').nth(2),

@@ -1,7 +1,3 @@
-// The Model Scoreboard page (Leptos, /app/scoreboard): verdicts by model and effort. The real server reads the kit's
-// fixture runs and catalog (scripts/scoreboard-fixture.mjs) in its temporary home; most layout checks render the golden
-// fixture view, and the source-health checks damage a run file in the server's fixture and render the live server's
-// own `/api/scoreboard` answer. Synthetic data only.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,13 +6,11 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const LEPTOS = path.resolve(HERE, '../../../leptos');
 const fixture = (name) => JSON.parse(fs.readFileSync(path.join(LEPTOS, 'fixtures', name), 'utf8'));
 
-/** The live server's Scoreboard view, read fresh from this page (signed in). */
 const serverView = (t) => t.page.evaluate(async () => {
 	const response = await fetch('/api/scoreboard', { credentials: 'same-origin', cache: 'reload' });
 	return response.ok ? response.json() : null;
 });
 
-/** The newest copy (highest seq) of run `id` in the kit server's reports folder (scripts/scoreboard-fixture.mjs). */
 function newestRunFile(reports, id) {
 	const writers = path.join(reports, 'v1', 'writers');
 	const copies = [];
@@ -32,15 +26,8 @@ function newestRunFile(reports, id) {
 	return copies.sort((a, b) => b.seq - a.seq)[0].file;
 }
 
-/**
- * Against the built server (no page stubs): once the server has read the fixture runs, run `corruptId`'s file is
- * damaged in place (NUL bytes, as a Mac SMB append leaves it), while `vm.scoreboard-lead--damaged.json` was never
- * readable. Once the live `/api/scoreboard` shows the failure on the Opus 5.5 xhigh row, `use(view, failedAt)` runs
- * the page checks against the same live server. The file is restored afterwards, so later checks see the fixture.
- */
 async function withUnreadableRun(t, corruptId, use) {
 	await t.app.signIn();
-	// t.until runs its predicate in the page, so it reads the server itself.
 	await t.until('the server has read the fixture runs', async () => {
 		const response = await fetch('/api/scoreboard', { credentials: 'same-origin', cache: 'reload' });
 		if (!response.ok) return false;
@@ -54,9 +41,6 @@ async function withUnreadableRun(t, corruptId, use) {
 	const failedAt = Date.now();
 	fs.writeFileSync(file, Buffer.from('{"schema":\0\0\0'));
 	try {
-		// Read the live server until a settled answer (not a refreshing older view) carries the failure; the page then
-		// renders exactly that answer. The owned run ingest rescans the share every 2 minutes (PASS_MS in
-		// crates/aac-http/src/scoreboard_owned.rs), so allow more than two passes.
 		let view = null;
 		const seen = [];
 		const deadline = Date.now() + 300_000;
@@ -78,12 +62,10 @@ async function withUnreadableRun(t, corruptId, use) {
 }
 const OPUS_XHIGH = 'anthropic/claude-opus-5-5|claude-code|xhigh';
 const opusXhigh = (view) => view?.byModel?.views?.[0]?.models?.find((m) => m.key === OPUS_XHIGH);
-/** The live chip text: the failure is seconds old, so "just now" or a few minutes. */
 const CACHED_CHIP = /^Cached · (just now|\d+m ago)$/;
 const PHONE = { viewport: { width: 402, height: 874 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 };
 const FORMATS = [
 	{ name: 'desktop', w: 1440, h: 900, safe: '0,0,0,0', mobile: false },
-	// The installed app's real poses (review U7): no top inset on the iPhone or the open Duo, the folded Duo turned.
 	{ name: 'iphone', w: 402, h: 812, safe: '0,0,34,0', mobile: true },
 	{ name: 'duo-folded', w: 466, h: 678, safe: '0,84,34,0', mobile: true },
 	{ name: 'duo-folded-turned', w: 678, h: 466, safe: '0,84,34,0', mobile: true },
@@ -104,11 +86,8 @@ async function openBoard(t, query = '', change) {
 	await t.page.waitForSelector('.picks');
 }
 
-// The fixture's runs not scored (leptos/fixtures/scoreboard-view.json `unscored`): 4 + 12 + 3 + 23 + 6. The 4 unreadable
-// are run files, so the head says "runs and run files" (scoreboard.rs `unscored_unit`).
 const UNSCORED_LINE = '48 runs and run files not scored: 4 unreadable, 12 unknown model, 3 unknown task type, 23 no task type, 6 no model';
 const lineText = (t) => t.page.evaluate(() => document.querySelector('.sb-unscored summary')?.textContent.replace(/\s+/g, ' ').trim() ?? null);
-/** The list under the line: whether it shows, floats (a hover) or sits in the flow (open), and its box. */
 const listState = (t) => t.page.evaluate(() => {
 	const list = document.querySelector('.sb-unscored .sbu-list');
 	const cs = getComputedStyle(list);
@@ -117,8 +96,6 @@ const listState = (t) => t.page.evaluate(() => {
 });
 const stackTop = (t) => t.page.evaluate(() => document.querySelector('.sb-stack').getBoundingClientRect().top);
 
-// Scoreboard v2 (owner 2026-11-13): the by-model rows grouped Family > Model > Effort, sorted and filtered. Synthetic
-// keys for the golden fixture's seven rows, shaped like native/aac-status `group_keys`.
 const KEYS = (family, modelOrder, effortOrder, verdicts, runs, extra = {}) => ({
 	family, modelOrder, effortOrder, verdicts, rank: null, runs, passed: null, decided: null, cost: null, costUnit: null, costJob: null, lastRunAt: null, ...extra,
 });
@@ -146,14 +123,12 @@ const withGroups = (view) => ({
 	filters: { available: true, from: null, to: null, source: 'all', taskType: null, taskTypes: [{ id: 'build', label: 'Build' }, { id: 'review', label: 'Review' }] },
 	history: { store: 'on', runs: 3236, importing: false },
 });
-/** The matrix's body rows as short words: "# family", "= model", or the first cell's text. */
 const matrixLines = (t) => t.page.evaluate(() => [...document.querySelectorAll('.sb-matrix tbody tr')].map((tr) => {
 	if (tr.classList.contains('sb-fam')) return `# ${tr.querySelector('.lbl-long').textContent.trim()}`;
 	if (tr.classList.contains('sb-mod')) return `= ${tr.textContent.trim()}`;
 	return `${tr.classList.contains('sub') ? '  ' : ''}${tr.querySelector('td .t').textContent.replace(/\s+/g, ' ').trim()}`;
 }));
 
-/** Locates a desktop matrix row by model name and optional effort, whether grouped (.sb-mod + .sub) or flat. */
 async function findMatrixRow(t, model, effort = null) {
 	const index = await t.page.evaluate(({ model, effort }) => {
 		let currentModel = '';
@@ -178,7 +153,6 @@ async function findMatrixRow(t, model, effort = null) {
 	return t.page.locator('.sb-matrix tbody tr[data-row]').nth(index);
 }
 
-/** Locates a phone model card by model name and optional effort, whether grouped (.sbm-mod + .sub) or flat. */
 async function findModelCard(t, model, effort = null) {
 	const index = await t.page.evaluate(({ model, effort }) => {
 		let currentModel = '';
@@ -226,11 +200,9 @@ export const tests = {
 		await t.check('the latest-run list stays open', await t.page.locator('.sb-stack .plate.only-wide .sb-how').count() > 0);
 	},
 
-	// Against the real server's view, which has no byModel yet: an honest line, nothing guessed.
 	async 'scoreboard without the by-model view'(t) {
 		await t.viewport(1440, 900);
 		await t.app.signIn();
-		// Remove the projection in the fixture to exercise the page's unavailable state.
 		await t.page.route((u) => new URL(u).pathname === '/api/scoreboard', async (r) => {
 			const response = await r.fetch();
 			const json = await response.json();
@@ -244,11 +216,9 @@ export const tests = {
 		await t.audit('scoreboard unavailable');
 	},
 
-	// No stubs: the Rust service ingests the kit's fixture runs and catalog and serves the page.
 	async 'scoreboard end to end on the server'(t) {
 		await t.viewport(1440, 900);
 		await t.app.signIn();
-		// The owned ingest is a background pass: the page's first read may come before it lands, so wait for the data.
 		await t.until('the server answers with the fixture runs', async () => {
 			const r = await fetch('/api/scoreboard', { credentials: 'same-origin' });
 			if (!r.ok) return false;
@@ -276,12 +246,8 @@ export const tests = {
 	async 'scoreboard desktop'(t) {
 		await t.viewport(1440, 900);
 		await openBoard(t);
-		// Select explicitly: the page remembers the last view across visits.
 		await t.page.click('.seg button >> text=Our pipeline');
 		await t.page.waitForSelector('.seg button[aria-selected="true"]:has-text("Our pipeline")');
-		// f071ed486 regenerated the golden from the builder (no Review job); a8fa9814e
-		// excludes rows below the review bar. 822a060e9 updated the Rust fixture test;
-		// this browser expectation must follow the same three jobs and seven models.
 		await t.count('.pick', 3);
 		await t.count('.sb-matrix tbody tr', 7);
 		await t.text('.page-title', 'Model Scoreboard');
@@ -340,7 +306,6 @@ export const tests = {
 		await t.page.waitForSelector('.sb-matrix tr.sb-fam');
 		await t.page.click('.seg button >> text=Our pipeline');
 		await t.equal('families in order, each model once, its efforts together in order', await matrixLines(t), [
-			// Sonnet and Haiku tie on verdicts; the one with more runs (Haiku, 5) comes first.
 			'# Anthropic · Claude', '= Opus 5.5', '  high', '  xhigh', 'Haiku 5.5 · effort unknown', 'Sonnet 5.5 · effort unknown',
 			'# OpenAI · GPT, Codex', '= Sol 6.1', '  medium', '  high',
 			'# Z.ai · GLM', 'GLM 5.3 · max',
@@ -349,7 +314,6 @@ export const tests = {
 		await t.text('.sb-matrix tbody', /90%/);
 		await t.audit('scoreboard v2 grouped 1440');
 		await t.shot('scoreboard-v2-grouped', 'Scoreboard v2 at 1440 px: families, models and their efforts');
-		// Ungrouped, by runs: every row, most runs first.
 		await t.page.uncheck('.sbt-check input');
 		await t.count('.sb-matrix tbody tr.sb-fam', 0);
 		await t.count('.sb-matrix tbody tr[data-row]', 7);
@@ -359,7 +323,6 @@ export const tests = {
 		await t.equal('cost: the only known one first', (await matrixLines(t))[0], 'GLM 5.3 · max');
 		await t.page.selectOption('.sbt select[aria-label="Sort models by"]', 'recent');
 		await t.equal('recent: newest run first', (await matrixLines(t))[0], 'Sol 6.1 · high');
-		// Filters on the page: family, then effort.
 		await t.page.check('.sbt-check input');
 		await t.page.click('.sbt-more');
 		await t.page.selectOption('.sb-filters .sbt:has-text("Family") select', 'openai');
@@ -367,7 +330,6 @@ export const tests = {
 		await t.text('.sbt-more .sbt-n', '1');
 		await t.page.selectOption('.sb-filters .sbt:has-text("Effort") select', 'high');
 		await t.equal('family and effort', await matrixLines(t), ['# OpenAI · GPT, Codex', 'Sol 6.1 · high']);
-		// Filters on the server: each change reads again with its query string.
 		await t.page.selectOption('.sbt select[aria-label="Runs ended"]', '7');
 		await t.page.selectOption('.sb-filters .sbt:has-text("Task") select', 'build');
 		await t.page.selectOption('.sb-filters .sbt:has-text("Runs") select', 'real');
@@ -392,7 +354,6 @@ export const tests = {
 			const list = await t.page.evaluate(() => getComputedStyle(document.querySelector('.sb-models')).display !== 'none');
 			if (list) {
 				await t.check(`${f.name}: a family line is one line`, await t.page.evaluate(() =>
-					// The visible label (long or short) holds one line of 12.5 px text.
 					[...document.querySelectorAll('.sbm-fam')].every((n) => {
 						const label = [...n.querySelectorAll('span')].find((s) => getComputedStyle(s).display !== 'none');
 						return label && label.getBoundingClientRect().height < 24;
@@ -406,7 +367,6 @@ export const tests = {
 		}
 	},
 
-	// Owner 2026-11-13: runs the server read but could not score are named under the head, never hidden.
 	async 'scoreboard runs not scored'(t) {
 		await t.viewport(1440, 900);
 		await openBoard(t);
@@ -432,9 +392,6 @@ export const tests = {
 		await t.equal('the list is closed at first', (await listState(t)).shown, false);
 		await t.audit('scoreboard runs not scored');
 		const before = await stackTop(t);
-		// The hover preview is for devices that hover (a phone's tap would leave a sticky :hover behind). Headless
-		// Chrome answers (hover: none), so the check takes the shipped rule out of its media block, as it is, to
-		// exercise it; it first asserts the rule is there and gated.
 		const gate = await t.page.evaluate(() => {
 			for (const sheet of document.styleSheets) {
 				let rules;
@@ -452,7 +409,6 @@ export const tests = {
 			return null;
 		});
 		await t.check('the hover preview is gated to devices that hover', gate !== null);
-		// A mouse hover shows the list floating under the line, over the page; it goes when the pointer leaves.
 		const box = await t.page.locator('.sb-unscored summary').boundingBox();
 		await t.page.mouse.move(box.x + 20, box.y + box.height / 2);
 		await t.until('a hover shows the list', () => document.querySelector('.sbu-list').innerText.includes('48 runs and run files not scored'), null, { timeout: 3000 });
@@ -468,14 +424,12 @@ export const tests = {
 			'builtin:example-coding-plan\\Example-4.23 runs',
 		]);
 		await t.text('.sbu-list .sbu-more', '2 more runs under other ids.');
-		// The pointer may move onto the list without it going.
 		const hovered = await t.page.locator('.sbu-list').boundingBox();
 		await t.page.mouse.move(hovered.x + 10, hovered.y + hovered.height - 10, { steps: 4 });
 		await t.equal('the list stays under the pointer', (await listState(t)).shown, true);
 		await t.shot('scoreboard-unscored-desktop', 'runs not scored at 1440 px: the line under the head and its list on a hover');
 		await t.page.mouse.move(box.x + box.width / 2, 880);
 		await t.until('the list goes when the pointer leaves', () => getComputedStyle(document.querySelector('.sbu-list')).display === 'none', null, { timeout: 3000 });
-		// A click keeps it open, in the flow under the line, after the pointer leaves; another click closes it.
 		await t.page.click('.sb-unscored summary');
 		await t.page.mouse.move(box.x + box.width / 2, 880);
 		list = await listState(t);
@@ -484,13 +438,11 @@ export const tests = {
 		await t.equal('another click closes it', (await listState(t)).open, false);
 		await t.page.mouse.move(box.x + box.width / 2, 880);
 		await t.until('closed, it goes when the pointer leaves', () => getComputedStyle(document.querySelector('.sbu-list')).display === 'none', null, { timeout: 3000 });
-		// The keyboard opens it too.
 		await t.page.focus('.sb-unscored summary');
 		await t.page.keyboard.press('Enter');
 		await t.equal('Enter opens it', (await listState(t)).open, true);
 		await t.page.keyboard.press('Enter');
 
-		// None not scored, or an older server without the field: no line at all.
 		for (const [name, change] of [
 			['none not scored', (v) => ({ ...v, unscored: { total: 0, noModel: 0, noTaskType: 0, unknownModel: 0, unknownModels: [], examples: [] } })],
 			['no unscored field', (v) => { const { unscored, ...rest } = v; return rest; }],
@@ -502,8 +454,6 @@ export const tests = {
 		}
 	},
 
-	// Review 1, M3: the chevron never stands alone on a line. The reviewer's sweep: the note's box from 120 to 520 px,
-	// at the page's own size and at 13 px, with the fixture's words and with the live share's words of that day.
 	async 'scoreboard runs not scored: the chevron never stands alone'(t) {
 		const texts = [
 			['fixture', (v) => v],
@@ -547,7 +497,6 @@ export const tests = {
 				const summary = document.querySelector('.sb-unscored summary');
 				const note = document.querySelector('.sb-unscored');
 				const lh = parseFloat(getComputedStyle(note).lineHeight);
-				// Each count (b) and its words (the span after it) sit on one line: one box each, at one height.
 				const whole = [...summary.querySelectorAll('b')].every((b) => {
 					const words = b.nextElementSibling.getClientRects();
 					return b.getClientRects().length === 1 && words.length === 1 && Math.abs(words[0].top - b.getClientRects()[0].top) < 2;
@@ -560,7 +509,6 @@ export const tests = {
 			await t.check(`${f.name}: two lines at most`, shape.lines <= 2, `${shape.lines} lines (${shape.h} px)`);
 			await t.check(`${f.name}: inside the head`, shape.inside);
 			await t.audit(`${f.name} runs not scored`);
-			// A tap opens the list in the flow under the line, inside the content; another tap closes it.
 			await t.page.click('.sb-unscored summary');
 			const list = await listState(t);
 			const content = await t.page.evaluate(() => {
@@ -592,8 +540,6 @@ export const tests = {
 		await t.count('.sheet', 0);
 	},
 
-	// Review c4b4bc96 L1/L3/L5: the open sheet follows a refresh without being redrawn from scratch, its close button
-	// sits above the drag zone, and a drag of the grabber closes it (a short one springs back).
 	async 'scoreboard phone sheet follows a refresh and closes on a drag'(t) {
 		await t.newContext(PHONE);
 		await t.app.signIn();
@@ -636,7 +582,6 @@ export const tests = {
 	},
 
 	async 'scoreboard row source-health chip traces only the failing run file using server output'(t) {
-		// The WorkNode build run's own file fails on the live server: the model heading and that job carry it.
 		await withUnreadableRun(t, 'vm.scoreboard-lead--WN-1', async (view, failedAt) => {
 			await t.equal('runs source is unreadable', view.sources[0].state, 'unreadable');
 			const pipelineModels = view.byModel.views[0].models;
@@ -652,7 +597,6 @@ export const tests = {
 						localStorage.removeItem('aac.scoreboard.group.v1');
 					} catch {}
 				});
-				// The page renders the live server's own answer captured above (it carries the failure).
 				await t.page.route((u) => new URL(u).pathname === '/api/scoreboard', (r) => r.fulfill({ json: view }));
 			};
 
@@ -730,12 +674,7 @@ export const tests = {
 		});
 	},
 
-	// Review M4's aggregate-only case (2026-11-23): the kept Scout 1.0 benchmark file failed, so the
-	// model is unhealthy while every displayed job's own evidence is healthy. Only the model heading
-	// may carry the chip; the old first-cell fallback put it beside a healthy WorkNode build.
 	async 'scoreboard aggregate health stays in the model heading above healthy jobs'(t) {
-		// The kept Scout 1.0 benchmark file (an older process version of the same Opus 5.5 xhigh row) fails on the
-		// live server: the model-wide health is unreadable while every displayed job's own evidence is healthy.
 		await withUnreadableRun(t, 'windows.scoreboard-bench--bench-opus-v1-1', async (view, failedAt) => {
 			const opus = opusXhigh(view);
 			await t.equal('the aggregate failure is on the model row', opus.sourceState, 'unreadable');
@@ -752,7 +691,6 @@ export const tests = {
 						localStorage.removeItem('aac.scoreboard.group.v1');
 					} catch {}
 				});
-				// The page renders the live server's own answer captured above (it carries the failure).
 				await t.page.route((u) => new URL(u).pathname === '/api/scoreboard', (r) => r.fulfill({ json: view }));
 			};
 			await t.viewport(1440, 900);
@@ -788,9 +726,6 @@ export const tests = {
 		});
 	},
 
-	// The owner's label rule (card TL-AR196-BOTHNAMES): a run whose provider names its surface reads
-	// "<Provider>, <Model>, <effort>" on one line, provider first. The server orders those words; the page draws the one
-	// string and never appends a second effort or repeats the surface line below it.
 	async 'a Vibe and a Devin row read provider, then model, then effort'(t) {
 		await t.viewport(1440, 900);
 		await openBoard(t, '', (view) => {

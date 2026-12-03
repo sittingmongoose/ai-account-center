@@ -1,5 +1,3 @@
-# Offline checks for the installer scripts: they parse, and the task guard accepts only the two approved logon
-# task actions (no arguments, or exactly --background). Metadata fixtures only; no task is queried or changed.
 $ErrorActionPreference = 'Stop'
 $results = [ordered]@{}
 foreach ($script in @('Install.ps1', 'Install-TaskGuard.ps1', 'Build.ps1', 'Check.ps1')) {

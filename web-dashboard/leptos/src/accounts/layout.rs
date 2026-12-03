@@ -1,9 +1,3 @@
-//! Where each card goes: as many columns as the width allows, the cards in reading order (Update apps, the providers,
-//! the settings), cut into columns so the tallest column is as short as it can be. Heights are each card's measured
-//! lasting height (without a flow, a line or a form that opens while you use it; accounts/mod.rs), or an estimate
-//! before the first measure, so the columns hold still while you work. A new cut is taken only when it is clearly
-//! better than the one on screen.
-
 use super::model::AccountsView;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -18,7 +12,6 @@ pub enum CardKey {
 }
 
 impl CardKey {
-    /// The card's name on its slot (`data-card`), for measuring.
     pub fn name(&self) -> String {
         match self {
             CardKey::Update => "update".into(),
@@ -32,7 +25,6 @@ impl CardKey {
     }
 }
 
-/// The cards with their measured heights where known, else the estimates.
 pub fn with_measured(
     mut cards: Vec<(CardKey, f64)>,
     measured: &std::collections::HashMap<String, f64>,
@@ -45,7 +37,6 @@ pub fn with_measured(
     cards
 }
 
-/// The tallest column of a cut, by these heights; None when the cut doesn't hold exactly these cards in order.
 pub fn tallest(cols: &[Vec<CardKey>], cards: &[(CardKey, f64)]) -> Option<f64> {
     let flat: Vec<&CardKey> = cols.iter().flatten().collect();
     if flat.len() != cards.len() || flat.iter().zip(cards).any(|(a, (b, _))| *a != b) {
@@ -61,7 +52,6 @@ pub fn tallest(cols: &[Vec<CardKey>], cards: &[(CardKey, f64)]) -> Option<f64> {
     Some(most)
 }
 
-/// The cut to show: the best one, unless the one on screen has as many columns and is within `slack` px of it.
 pub fn choose(
     prev: Option<&Vec<Vec<CardKey>>>,
     cards: &[(CardKey, f64)],
@@ -78,9 +68,6 @@ pub fn choose(
     best
 }
 
-/// How many columns fit: 480 px each on desktop widths, 310 px below (two on the Duo open, one on phones), at most 5.
-/// A desktop card is at least 480 px wide, so its rows keep the name, the facts and the actions on readable lines
-/// (owner report 2026-11-29, at 90% zoom on a 1760 px window: four 450 px columns were cramped; now three).
 pub fn column_count(width: f64) -> usize {
     if width <= 0.0 {
         return 1;
@@ -93,17 +80,14 @@ pub fn column_count(width: f64) -> usize {
     (((width + gap) / (min + gap)).floor() as usize).clamp(1, 5)
 }
 
-/// The width one column gets.
 pub fn column_width(width: f64) -> f64 {
     let n = column_count(width) as f64;
     let gap = if width >= 1200.0 { 20.0 } else { 10.0 };
     ((width - gap * (n - 1.0)) / n).max(0.0)
 }
 
-/// Every card in reading order with its expected height in px at the column width it will get.
 pub fn cards(view: &AccountsView, width: f64) -> Vec<(CardKey, f64)> {
     let col = column_width(width);
-    // A row is one line pair in a wide card, two in a medium one, three or four in a narrow one.
     let row_h = if col >= 720.0 {
         58.0
     } else if col >= 440.0 {
@@ -112,7 +96,6 @@ pub fn cards(view: &AccountsView, width: f64) -> Vec<(CardKey, f64)> {
         86.0
     };
     let mut out = Vec::new();
-    // Update apps: the summary, and one line per app while its table is open (open by default on wide pages).
     let apps = update_apps(view);
     let update_open = width >= 900.0;
     let update_h = if !view.update.shown {
@@ -122,7 +105,6 @@ pub fn cards(view: &AccountsView, width: f64) -> Vec<(CardKey, f64)> {
     } else {
         86.0
     };
-    // From two columns up Update apps spans the page above them (accounts/mod.rs), so its table rows stay one line.
     if column_count(width) < 2 {
         out.push((CardKey::Update, update_h));
     }
@@ -150,7 +132,6 @@ pub fn cards(view: &AccountsView, width: f64) -> Vec<(CardKey, f64)> {
     out
 }
 
-/// The apps the Update apps table lists (one line each).
 pub fn update_apps(view: &AccountsView) -> usize {
     let mut apps: Vec<&str> = Vec::new();
     for host in &view.update.hosts {
@@ -163,7 +144,6 @@ pub fn update_apps(view: &AccountsView) -> usize {
     apps.len()
 }
 
-/// The cards cut into columns in reading order, so the tallest column is as short as it can be (a linear partition).
 pub fn columns(cards: &[(CardKey, f64)], width: f64) -> Vec<Vec<CardKey>> {
     let n = column_count(width).min(cards.len().max(1));
     if n <= 1 {
@@ -176,7 +156,6 @@ pub fn columns(cards: &[(CardKey, f64)], width: f64) -> Vec<Vec<CardKey>> {
         prefix[i + 1] = prefix[i] + h + gap;
     }
     let span = |a: usize, b: usize| prefix[b] - prefix[a];
-    // best[k][i]: the smallest tallest column for the first i cards in k columns; cut[k][i]: where the last one starts.
     let mut best = vec![vec![f64::INFINITY; m + 1]; n + 1];
     let mut cut = vec![vec![0usize; m + 1]; n + 1];
     best[0][0] = 0.0;
@@ -218,9 +197,6 @@ mod tests {
 
     #[test]
     fn every_pose_gets_its_column_count() {
-        // iPhone 17 Pro, Duo folded beside the rail, Duo folded on its side, Duo open upright and on its side,
-        // a 1024 tablet, and desktops at 1280, 1440, 1760, the owner's 1760 window at 90% zoom (1955 CSS px), 1920 and
-        // 2560 (the page's inner widths).
         let cases = [
             (386.0, 1),
             (366.0, 1),
@@ -271,10 +247,8 @@ mod tests {
     fn a_cut_on_screen_stays_unless_a_new_one_is_clearly_better() {
         let mut cards = keys(6);
         let first = columns(&cards, 1856.0);
-        // a card grows a little: the cut on screen stays
         cards[0].1 = 140.0;
         assert_eq!(choose(Some(&first), &cards, 1856.0), first);
-        // a card grows a lot: the columns are cut again
         cards[0].1 = 600.0;
         assert_ne!(choose(Some(&first), &cards, 1856.0), first);
     }

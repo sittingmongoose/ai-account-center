@@ -336,10 +336,6 @@ fn undo_moves_with_probe(
 ) -> bool {
     let mut still = Vec::new();
     for (m, from) in done.iter().rev() {
-        // A sign-in written between the quarantine and this undo stays where it is, and the
-        // quarantine record keeps naming the file it did not put back. The check and the move are
-        // one atomic no-replace publication, so a file that arrives after the check is never
-        // replaced either (REVIEW-r15b M6).
         let back = std::fs::symlink_metadata(from).is_err() && {
             if let Some(probe) = probe {
                 probe(from);
@@ -394,7 +390,6 @@ fn quarantine_with_probe(
     {
         return Err(Refused::AlreadyInPlace);
     }
-    // Preflight: each file is absent, or a single-link regular file of this user.
     let mut out = Quarantined::default();
     let mut moves: Vec<(Moved, PathBuf)> = Vec::new();
     for item in planned {
@@ -451,7 +446,6 @@ fn quarantine_with_probe(
         if let Some(probe) = probe {
             probe(&from);
         }
-        // Never over an existing file: a leftover from an earlier run stays and this run stops.
         if std::fs::symlink_metadata(&target).is_ok() || std::fs::rename(&from, &target).is_err() {
             undo(&moves[..index], &manifest);
             return Err(Refused::MoveFailed(kind, profile));
@@ -604,7 +598,6 @@ fn move_back_below(
         .union(OFlags::DIRECTORY)
         .union(OFlags::NOFOLLOW)
         .union(OFlags::CLOEXEC);
-    // The trusted root itself is caller-admitted; every component below it is pinned no-follow.
     let mut dir = fs::open(
         root,
         OFlags::RDONLY
@@ -625,7 +618,6 @@ fn move_back_below(
             }
             Err(error) => return Err(error.into()),
         };
-        // A race that made the newly opened entry a link or non-folder is caught by fstat.
         let stat = fs::fstat(&dir)?;
         if rustix::fs::FileType::from_raw_mode(stat.st_mode) != rustix::fs::FileType::Directory {
             return Err(std::io::Error::new(
@@ -657,9 +649,6 @@ fn move_back_below(
         std::fs::create_dir_all(parent)?;
         owner_only_folder(parent)?;
     }
-    // Std offers no no-replace rename here, so publish by hard link: the link fails when the
-    // destination exists, so a file that appeared after the caller's check is never replaced.
-    // The quarantine copy is unlinked only after the link exists.
     std::fs::hard_link(source, dest)?;
     let _ = std::fs::remove_file(source);
     Ok(())
@@ -690,7 +679,6 @@ pub fn restore(places: &Places) -> Result<Restored, Failure> {
             }
         };
         let Some(bytes) = held else {
-            // Already back from an interrupted restore, or lost.
             if there {
                 out.back.push(m.clone());
             } else {
@@ -724,7 +712,6 @@ pub fn restore(places: &Places) -> Result<Restored, Failure> {
         out.back.push(m.clone());
     }
     sync_folder(&places.folder());
-    // The switch goes off whatever it holds (even damaged): restore means "as before step 3".
     if std::fs::symlink_metadata(places.ccs.join(&registry::row(SWITCH_ROW)?.path)).is_ok() {
         registry::claim_as_agent(SWITCH_ROW, &places.ccs, None)?.remove()?;
         out.switch_removed = true;
@@ -906,7 +893,6 @@ mod tests {
         assert!(!record.contains("TESTONLY"), "no secret in the record");
         assert_eq!(read_switch(&p.ccs).unwrap(), Some(switch()));
         assert_eq!(read_manifest(&p.ccs).unwrap().unwrap().moved.len(), 3);
-        // A second quarantine refuses while this one is in place.
         assert_eq!(
             quarantine(&p, &plan(), None, AT, "x"),
             Err(Refused::AlreadyInPlace)
@@ -931,7 +917,6 @@ mod tests {
         assert_eq!(read_switch(&p.ccs).unwrap(), None);
         assert_eq!(read_manifest(&p.ccs).unwrap(), None);
         assert!(!folder.exists(), "the empty quarantine folder is gone");
-        // Restoring again is a no-op.
         assert_eq!(restore(&p).unwrap(), Restored::default());
     }
 
@@ -951,8 +936,6 @@ mod tests {
         let done = quarantine_with_probe(&p, &plan, None, AT, "restore", Some(&probe)).unwrap();
         assert_eq!(done.moved.len(), 1);
         assert_eq!(done.moved[0].size, replacement.len() as u64);
-        // The literal is the first 16 hex of sha256("replacement-before-rename"), so this also pins
-        // `digest` itself: `digest(replacement)` would move with the function under test.
         assert_eq!(done.moved[0].digest, "3b941277fc8a46c1");
         let recorded = read_manifest(&p.ccs).unwrap().unwrap();
         assert_eq!(recorded.moved[0].size, replacement.len() as u64);
@@ -976,7 +959,6 @@ mod tests {
         }];
         let done = quarantine(&p, &one, Some(&switch()), AT, "restore").unwrap();
         assert_eq!(done.moved.len(), 1);
-        // Same length, other bytes: the digest half of the restore check is what must refuse this.
         private_file(&moved_path(&p, &done.moved[0].id), b"tampered!!!");
         let back = restore(&p).unwrap();
         assert_eq!(back.back.len(), 0);
@@ -1050,7 +1032,6 @@ mod tests {
         quarantine(&p, &plan()[..1], None, AT, "restore").unwrap();
         let record = p.folder().join("manifest.json");
         let elsewhere = dir.path().join("elsewhere");
-        // The record holds paths as JSON strings (a Windows path's backslashes are escaped).
         let json_text = |path: &Path| {
             let quoted = serde_json::to_string(&path.to_string_lossy()).unwrap();
             quoted.trim_matches('"').to_owned()
@@ -1199,7 +1180,6 @@ mod tests {
         std::fs::write(moved_path(&places, &moved.id), b"data").unwrap();
         let store = crate::registry::claim_as_agent(MANIFEST_ROW, &places.ccs, None).unwrap();
         store.write(&encode(&manifest).unwrap()).unwrap();
-        // A sign-in is written at the place the undo would put the quarantined file back to.
         let back = places.ccs.join("codex-instances/alpha/auth.json");
         std::fs::create_dir_all(back.parent().unwrap()).unwrap();
         std::fs::write(&back, b"fresh-login").unwrap();
@@ -1256,8 +1236,6 @@ mod tests {
         store.write(&encode(&manifest).unwrap()).unwrap();
         let back = places.ccs.join("codex-instances/alpha/auth.json");
         std::fs::create_dir_all(back.parent().unwrap()).unwrap();
-        // The preflight sees the place empty; the sign-in lands before the move. The undo must
-        // refuse to replace it, put nothing back, and keep the recovery record.
         let arriving = |at: &Path| {
             assert_eq!(at, back.as_path());
             std::fs::write(at, b"renewed-login").unwrap();

@@ -92,7 +92,6 @@ pub(super) fn remember(
     let previous = history.len();
     let mut snapshots = BTreeMap::<u64, Hour>::new();
     for (name, (rows, sessions)) in split(part, true) {
-        // Only the cells are kept (the worker's sessions are not built).
         let cells = collect::cells_of_rows(&rows, &sessions, now, pricing);
         for cell in &cells {
             let Some(hour) = cell_hour(cell) else {
@@ -100,7 +99,6 @@ pub(super) fn remember(
             };
             let snapshot = snapshots.entry(hour).or_default();
             if let Some(name) = name {
-                // Copy a shared map only to add a name it lacks.
                 if !owners.contains_key(name) {
                     Arc::make_mut(&mut owners).insert(name, part.host);
                 }

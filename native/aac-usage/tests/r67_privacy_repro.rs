@@ -1,12 +1,3 @@
-//! R67 deep review (usage privacy, High): a cut compressed Codex read's checkpoint carried up to
-//! 31 raw decoded bytes (the prefix hasher's unprocessed tail) in `readState.prefixState`. Since
-//! `readThrough` is a line boundary, those bytes were the end of the last complete line: message
-//! text or tool output. The server stored them and sent them back as prior fingerprints.
-//!
-//! The log's third line is a user message ending in a marker, padded so the decoded bytes through
-//! it end 31 bytes past a 32-byte stripe; the read is cut after that line. Neither the marker nor
-//! any other decoded byte may appear in the checkpoint, and the read still finishes with every turn
-//! counted once.
 use aac_usage::discover::Env;
 use aac_usage::protocol::{self, Request};
 use base64::Engine as _;
@@ -41,7 +32,6 @@ fn ask(prints: &Map<String, Value>, line_budget: Option<u64>) -> Request {
     request
 }
 
-/// ISO 8601 UTC with milliseconds, without a date crate.
 fn stamp(epoch_ms: i64) -> String {
     let secs = epoch_ms.div_euclid(1000);
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
@@ -70,7 +60,6 @@ fn user_message(pad: usize) -> String {
     .to_string()
 }
 
-/// The decoded log and the offset after its third line (the user message ending in the marker).
 fn decoded_log() -> (Vec<u8>, u64) {
     let mut lines = vec![
         json!({"timestamp": stamp(BASE_MS), "type": "session_meta",
@@ -103,8 +92,6 @@ fn decoded_log() -> (Vec<u8>, u64) {
     (decoded, through)
 }
 
-/// Every cut print: no marker in its text, and a `prefixState` (when present) that decodes to the
-/// 72-byte midstate, free of every 16-byte window of the decoded log.
 fn assert_no_log_bytes(prints: &Map<String, Value>, decoded: &[u8], when: &str) {
     for print in prints.values() {
         let text = print.to_string();

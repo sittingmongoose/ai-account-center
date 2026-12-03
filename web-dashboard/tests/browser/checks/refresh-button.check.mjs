@@ -1,18 +1,3 @@
-// The header's Refresh (owner report 2026-11-20: "The refresh button needs to have visual feedback when you click it,
-// especially in the pwa. It should also animate while it's refreshing."). chrome.rs RefreshButton, refreshing.rs.
-// - A press shows at once: `.pressed` (scaled, tinted) from the pointer's down, with a mouse on the desktop header and a
-//   real touch on the phone's top bar, and it lets go on the pointer's up.
-// - While the refresh it started runs, the icon turns (a CSS animation on the icon), the button is aria-busy and says
-//   "Refreshing", and it stops when that refresh's reads answer: Status' own read, or the dashboard controller's on Home.
-//   A fast refresh still shows for about 600 ms. A second press while it runs sends nothing more.
-// - With reduced motion the icon pulses instead of turning.
-// - The phone top bar and the Duo rail stay dark in the light theme: the press tint is their dark one (review M1).
-// - A drag off the button or a cancelled touch takes the press back and starts nothing; a refresh that fails (HTTP 500)
-//   stops turning too and the page says it failed (review L4).
-// Every test opens its own context with reduced motion off (`no-preference`), and the one that turns it on restores it,
-// so no other check inherits it (review M2: browser-check keeps the last emulated media for later pages).
-// Real test server and sign-in (the kit's temporary home). Status and Home are answered in the page with made-up data
-// (leptos/fixtures, home-fixture.mjs), so no provider is asked for anything.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,14 +7,9 @@ const LEPTOS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..
 const STATUS_VIEW = JSON.parse(fs.readFileSync(path.join(LEPTOS, 'fixtures', 'status-design-view.json'), 'utf8'));
 
 const DESKTOP = { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 };
-// iPhone 17 Pro's CSS viewport, touch.
 const PHONE = { viewport: { width: 402, height: 874 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 };
 const BUTTON = { desktop: '.chrome .refresh-btn', phone: '.topbar .refresh-btn' };
 
-/**
- * Answers `pathname` with `json`, counting the requests whose query matches `counted`; `hold()` keeps the next ones
- * waiting until `release()`.
- */
 async function answered(t, pathname, json, counted = () => true) {
 	const s = { count: 0, held: [], holding: false, failing: false };
 	await t.page.route((u) => new URL(u).pathname === pathname, async (route) => {
@@ -42,24 +22,16 @@ async function answered(t, pathname, json, counted = () => true) {
 	return {
 		get count() { return s.count; },
 		get waiting() { return s.held.length; },
-		/** The refresh reads (the view's, and the fallback dashboard's) answer HTTP 500 from now on. */
 		fail(on = true) { s.failing = on; },
 		hold() { s.holding = true; },
 		release() { s.holding = false; for (const go of s.held.splice(0)) go(); },
 	};
 }
 
-/**
- * Home's refresh reads the served view (`GET /api/views/home`, `/api/views/home?refresh=true` for a press), which the
- * kit's Rust service builds from the same made-up answer; the dashboard answer only carries the offer and the settings.
- * Counts the refresh reads only (the first boot's read is not a press).
- */
 async function servedHome(t) {
 	const s = { count: 0, held: [], holding: false, failing: false };
 	const answer = () => ({ ...homeAccounts(), server: { version: '', commit: null, views: ['home'] } });
-	// The dashboard answer first: the profiles stub installs the kit's own views route, and the newest match answers.
 	await t.page.route((u) => new URL(u).pathname === '/api/accounts/dashboard', (route) => {
-		// A failed view read falls back to this read; failing both is what makes the refresh fail (and says so).
 		const counted = new URL(route.request().url()).searchParams.get('refresh') === 'true';
 		if (s.failing && counted) return route.fulfill({ status: 500, json: { error: 'Synthetic failure for the kit.' } }).catch(() => {});
 		return route.fulfill({ json: answer() }).catch(() => {});
@@ -73,7 +45,6 @@ async function servedHome(t) {
 		const json = await t.app.homeView({
 			dashboard: answer(),
 			profiles: homeProfiles().profiles,
-			// The composer proves the inventory envelope it is handed: the front door's empty Ubuntu one.
 			antigravity: { schemaVersion: 1, hostId: 'ubuntu', profiles: [] },
 			contextHeader: request.headers()['x-aac-home-context'],
 			platform: new URL(request.url()).searchParams.get('platform') ?? 'mac',
@@ -84,7 +55,6 @@ async function servedHome(t) {
 	return {
 		get count() { return s.count; },
 		get waiting() { return s.held.length; },
-		/** The counted requests answer HTTP 500 from now on. */
 		fail(on = true) { s.failing = on; },
 		hold() { s.holding = true; },
 		release() { s.holding = false; for (const go of s.held.splice(0)) go(); },
@@ -108,7 +78,6 @@ async function openPage(t, page, profile, { reducedMotion = 'no-preference', the
 	return source;
 }
 
-/** The button and its icon as the page has them now. */
 const look = (t, selector) => t.page.evaluate((sel) => {
 	const b = document.querySelector(sel);
 	if (!b) return null;
@@ -132,7 +101,6 @@ const center = async (t, selector) => {
 	return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
 };
 
-/** Polls `read` in the test until `ok`, for up to `ms`; returns the last value and how long it took. */
 async function eventually(t, read, ok, ms = 8000) {
 	const start = Date.now();
 	let value;
@@ -147,7 +115,6 @@ const idle = (s) => s && !s.refreshing && s.busy === null && s.label === 'Refres
 const spinning = (s) => s && s.refreshing && s.busy === 'true' && s.label === 'Refreshing' && s.title === 'Refreshing'
 	&& s.iconAnimation === 'ac-refresh-turn' && s.running.includes('ac-refresh-turn');
 
-/** Press and hold with the mouse: `.pressed` at once; let go: released, and the click starts the refresh. */
 async function pressWithMouse(t, selector) {
 	const { x, y } = await center(t, selector);
 	const rest = await look(t, selector);
@@ -161,7 +128,6 @@ async function pressWithMouse(t, selector) {
 	return up;
 }
 
-/** The same with a real touch (Chrome's touch input, so pointer and click events come as a finger's). */
 async function pressWithFinger(t, selector) {
 	const { x, y } = await center(t, selector);
 	const cdp = await t.page.context().newCDPSession(t.page);
@@ -178,7 +144,6 @@ async function pressWithFinger(t, selector) {
 	return up.value;
 }
 
-/** Press, see it spin until the held read is let go, then stop. A second press while it runs sends nothing more. */
 async function spinsUntilAnswered(t, profile, page, source, press) {
 	const selector = BUTTON[profile];
 	await t.check(`${profile} ${page}: idle before a press`, idle(await look(t, selector)), JSON.stringify(await look(t, selector)));
@@ -189,7 +154,6 @@ async function spinsUntilAnswered(t, profile, page, source, press) {
 	await t.check(`${profile} ${page}: the icon turns, aria-busy, "Refreshing"`, spinning(started.value), JSON.stringify(started.value));
 	await eventually(t, async () => source.waiting, (n) => n >= 1, 8000);
 	await t.check(`${profile} ${page}: its read is out (held here)`, source.waiting >= 1, `waiting ${source.waiting}`);
-	// a second press while it runs starts nothing
 	await t.page.click(selector);
 	await t.page.waitForTimeout(1200);
 	const held = await look(t, selector);
@@ -198,14 +162,12 @@ async function spinsUntilAnswered(t, profile, page, source, press) {
 	source.release();
 	const stopped = await eventually(t, () => look(t, selector), idle, 5000);
 	await t.check(`${profile} ${page}: it stops once the read has answered`, idle(stopped.value) && stopped.ms < 3000, `${stopped.ms} ms: ${JSON.stringify(stopped.value)}`);
-	// a fast refresh still shows: the read answers at once, the icon turns for about 600 ms
 	await t.page.click(selector);
 	const at = Date.now();
 	const quick = await eventually(t, () => look(t, selector), idle, 5000);
 	await t.check(`${profile} ${page}: a fast refresh shows for the minimum, then stops`, idle(quick.value) && Date.now() - at >= 500 && quick.ms < 3000, `${Date.now() - at} ms`);
 }
 
-/** Reduced motion, desktop and phone: the icon pulses its opacity and never turns, and stops when the read answers. */
 async function reducedMotionPulses(t) {
 	for (const [profile, setup] of [['desktop', DESKTOP], ['phone', PHONE]]) {
 		const source = await openPage(t, 'status', setup, { reducedMotion: 'reduce' });
@@ -221,7 +183,6 @@ async function reducedMotionPulses(t) {
 	}
 }
 
-/** The computed colour of `var(name)` where `selector` is (the bars override the page's tokens). */
 const tokenColour = (t, selector, name) => t.page.evaluate(([sel, token]) => {
 	const probe = document.createElement('span');
 	probe.style.color = `var(${token})`;
@@ -231,10 +192,6 @@ const tokenColour = (t, selector, name) => t.page.evaluate(([sel, token]) => {
 	return colour;
 }, [selector, name]);
 
-/**
- * Watches `selector` for `.refreshing` from now on (a request count can't say it: Status also reads on its own, from
- * its socket and poll). `seen()` says whether it ever turned.
- */
 async function watchRefreshing(t, selector) {
 	await t.page.evaluate((sel) => {
 		const b = document.querySelector(sel);
@@ -246,7 +203,6 @@ async function watchRefreshing(t, selector) {
 	return { seen: () => t.page.evaluate(() => window.__kitRefreshSeen === true) };
 }
 
-/** Touch down on `selector` (CDP touch input); returns a session to end or cancel the touch with. */
 async function touchDown(t, selector) {
 	const { x, y } = await center(t, selector);
 	const cdp = await t.page.context().newCDPSession(t.page);
@@ -284,7 +240,6 @@ export const tests = {
 		try {
 			await reducedMotionPulses(t);
 		} finally {
-			// reduced motion is this test's alone (review M2)
 			await t.emulate({ reducedMotion: 'no-preference' });
 		}
 	},
@@ -315,7 +270,6 @@ export const tests = {
 			}, selector);
 			await t.equal(`${theme}: while refreshing the icon is in the theme's accent colour`, colours.icon, colours.accent);
 			await t.page.waitForTimeout(250);
-			// the shot is a frame of the turn: the icon is rotated, not at rest
 			const angle = await t.page.evaluate((sel) => {
 				const m = getComputedStyle(document.querySelector(sel).querySelector('svg')).transform;
 				const v = /matrix\(([^)]+)\)/.exec(m)?.[1].split(',').map(Number);
@@ -348,7 +302,6 @@ export const tests = {
 			} finally {
 				await cdp.detach().catch(() => {});
 			}
-			// review L4: a cancelled touch takes the press back and starts nothing
 			const after = await eventually(t, () => look(t, selector), (s) => !s.pressed, 2000);
 			await t.page.waitForTimeout(700);
 			await t.check(`${name}: a cancelled touch lets go and starts no refresh`, !after.value.pressed && idle(await look(t, selector)) && !(await watch.seen()), JSON.stringify(after.value));

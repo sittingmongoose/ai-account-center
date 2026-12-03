@@ -1,11 +1,3 @@
-//! The inline flows, the line under a row and the trash (`public/accounts-view.mjs` `flowView`, `lineView`,
-//! `trashRows`).
-//!
-//! A flow is the panel under a provider's card: the step bar, its title and body, the one field the step asks for,
-//! the verification code, the waiting line, the failure and its own buttons. A line is what a Remove, a refusal or a
-//! request in flight says under one row. The trash lists the Claude profiles that can be restored or deleted for
-//! good.
-
 use super::super::gates;
 use super::super::model::{Action, Flow, Line, TrashRow};
 use super::{Clock, Ctx, article, boolean, clock_word, day_word, relative, text};
@@ -35,7 +27,6 @@ fn provider_label(provider: &str) -> String {
     super::provider_label(provider)
 }
 
-/// A finished or failed sign-in job in plain words (`account-actions.mjs` `jobErrorText`).
 pub fn job_error_text(job: &Value) -> String {
     let code = job
         .get("error")
@@ -95,7 +86,6 @@ fn job_state(job: Option<&Value>) -> &str {
     job.map(|job| text(job, "state")).unwrap_or_default()
 }
 
-/// The flow panel under a provider section (`f` is the controller's flow state).
 pub fn flow_view(
     provider: &str,
     f: Option<&Value>,
@@ -1007,7 +997,6 @@ const REFUSAL_LINE: &[(&str, &str)] = &[
     ),
 ];
 
-/// The line under a row (`lineView`): a remove or restore confirmation, a refusal, or a request in flight.
 pub fn line_view(row_id: &str, label: &str, l: Option<&Value>, restore: bool) -> Line {
     let Some(l) = l.filter(|l| l.is_object()) else {
         return Line::default();
@@ -1108,7 +1097,6 @@ pub fn line_view(row_id: &str, label: &str, l: Option<&Value>, restore: bool) ->
     }
 }
 
-/// The Claude trash's rows (`trashRows`): Restore and Delete now, each with its own line.
 pub fn trash_rows(entries: &[Value], ctx: &Ctx, clock: &Clock) -> Vec<TrashRow> {
     entries
         .iter()

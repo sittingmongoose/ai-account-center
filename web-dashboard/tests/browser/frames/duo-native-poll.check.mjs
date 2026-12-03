@@ -1,4 +1,3 @@
-// Browser-owned controls must survive a normal poll without a move of their focused subtree.
 import { fixture, open, update } from './duo-poll.check.mjs';
 
 function report() {

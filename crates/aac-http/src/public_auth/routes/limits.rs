@@ -141,10 +141,6 @@ impl AuthRuntime {
         if client.blocked() {
             return Err(limited(&client, &client, MESSAGE));
         }
-        // Auth audit F3: the server-wide window covers every caller, not only proxied ones. A direct
-        // IPv6 peer got 5 tries per /56 and no global cap, so one machine could walk its whole /56 —
-        // and several machines could walk theirs — without meeting the 30-an-hour ceiling that
-        // proxied callers do. `via_proxy` now only chooses the client key (`Connection::client_key`).
         let server = self
             .login_server
             .check("server".into(), req.at, 30, 3_600_000);

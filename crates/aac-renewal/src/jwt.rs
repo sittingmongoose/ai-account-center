@@ -33,8 +33,6 @@ fn decode_json_segment(part: &str) -> Option<Value> {
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(part)
         .ok()?;
-    // Node's Buffer.toString('utf8') replaces invalid sequences; JSON.parse then
-    // reads the replacement text. Match that leniency.
     let text = String::from_utf8_lossy(&bytes);
     serde_json::from_str(&text).ok()
 }
@@ -77,7 +75,6 @@ pub fn decode_id_token(id_token: &str) -> CodexAccountIdentity {
     };
     let auth = payload.get(OPENAI_AUTH_CLAIM).and_then(Value::as_object);
     let profile = payload.get(OPENAI_PROFILE_CLAIM).and_then(Value::as_object);
-    // `payload.email ?? profileClaim?.email`: only null/undefined fall through.
     let email_value = match payload.get("email") {
         Some(Value::Null) | None => profile.and_then(|p| p.get("email")),
         other => other,
@@ -227,7 +224,6 @@ mod tests {
     fn structural_checks_match_the_ts_decoder() {
         assert!(decode_jwt_payload("abc").is_none());
         assert!(decode_jwt_payload("a.b").is_none());
-        // A payload that is not an object fails.
         let array_payload = format!(
             "{}.{}.{}",
             URL_SAFE_NO_PAD.encode("{\"alg\":\"RS256\"}"),

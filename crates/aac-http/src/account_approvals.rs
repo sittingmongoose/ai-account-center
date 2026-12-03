@@ -127,10 +127,6 @@ impl Approvals {
                     pending.remove(index);
                 }
                 if pending.len() >= MAX_PENDING {
-                    // F11: refuse rather than evict. The expiry sweep above has left only live
-                    // entries, and the oldest of them may be the dialog a person is looking at right
-                    // now — dropping it would let another session's eight cheap requests spend a
-                    // confirmation it never asked for. A refusal costs that caller one retry.
                     return None;
                 }
                 pending.push_back(Pending {
@@ -143,7 +139,6 @@ impl Approvals {
                 let index = pending
                     .iter()
                     .position(|entry| entry.input.token_digest == input.token_digest);
-                // Remove a token before checking the binding. A stale or wrong attempt spends it.
                 let consumed = index
                     .and_then(|index| pending.remove(index))
                     .is_some_and(|entry| {

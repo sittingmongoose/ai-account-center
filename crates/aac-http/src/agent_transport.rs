@@ -255,7 +255,6 @@ pub(crate) fn package_root_for(exe: &Path) -> Option<PathBuf> {
 
 impl Registry {
     fn load(root: &Path, enabled_by_default: bool) -> Result<Self, Failure> {
-        // Fixed commands and agent calls share the same admitted computer and SSH pool.
         let package = package_root().ok_or_else(refused)?;
         let mut options = LoadOptions::new(
             root.into(),
@@ -358,9 +357,6 @@ impl Registry {
             "windows" => OperatingSystem::Windows,
             _ => return None,
         };
-        // An alias or stable id names its computer however it is reached on-host (`here` is local).
-        // Off-host (`here != entry.id`), selecting a named computer requires an SSH route, never a
-        // silent local fallback. No alias is the dashboard's own computer.
         let mut matches = self.entries.iter().enumerate().filter(|(_, entry)| {
             entry.config.os == os
                 && match &selector.ssh_host {
@@ -621,8 +617,6 @@ impl Agents {
                         .await
                         .unwrap_or_else(|_| Err(refused()));
                 let registry = Arc::new(registry);
-                // Publish fixed command access before any artifact checks. Both phases settle
-                // once per boot even if the first request expires.
                 ready.send_replace(Some(registry.clone()));
                 let clients = tokio::task::spawn_blocking(move || match registry.as_ref() {
                     Ok(registry) => registry.load_clients(),
@@ -729,9 +723,6 @@ impl Agents {
             .clone()
             .try_acquire_owned()
             .map_err(|_| Failure::new(Cause::Busy, "agent transport saturated"))?;
-        // A local app-update agent waits for the local-agent gate. A cancel is the
-        // control call for the update that holds the gate: gating it would leave a local
-        // Update all uncancellable until it finished on its own.
         let _local_permit = if args["action"] == "cancel" {
             None
         } else {
@@ -806,14 +797,9 @@ impl Agents {
         } else {
             verb
         };
-        // Only the in-process host orchestration may use the mutation verbs directly: the private
-        // front door never reaches a login verb (one of them answers with a secret).
         if !(call.valid(verb) || internal_host && internal_only(verb) && call.bounded(verb)) {
             return unavailable(&call.call_id, "shape");
         }
-        // End before the front door's own `timeoutMs` timer, leaving time to reap the owned child
-        // and deliver an ordinary fallback frame. A slow agent must not look like an unresponsive
-        // service to L1's health supervisor (L5 review L2).
         let Some(budget) = call
             .timeout_ms
             .checked_sub(FRONT_DOOR_MARGIN_MS)
@@ -825,7 +811,6 @@ impl Agents {
             return unavailable(&call.call_id, "busy");
         };
         let deadline = started + Duration::from_millis(budget);
-        // A local agent waits for the local-agent gate within its deadline.
         let local_permit = match self.local_agent_permit(&call.computer, deadline).await {
             Ok(permit) => permit,
             Err(_) => return unavailable(&call.call_id, "busy"),
@@ -895,8 +880,6 @@ impl Agents {
                     }
                 }
             };
-            // Completion can win select while earlier validated progress is still queued.
-            // Drain that queue before the terminal frame, under the same backpressure budget.
             while let Ok(event) = events.try_recv() {
                 let bytes = line(&serde_json::to_value(event).unwrap_or(Value::Null));
                 if !matches!(
@@ -940,7 +923,6 @@ impl Agents {
                 },
                 Err(_) => fallback(&request.id, "transport"),
             };
-            // call_controlled has waited for the far agent's terminal frame AND SSH child exit.
             let _ = done.send(Some(cancelled));
             if let Ok(mut active) = agents.active.lock() {
                 active.remove(&request.id);
@@ -998,7 +980,6 @@ impl Agents {
             .filter(|ms| *ms > 0)?;
         let permit = self.slots.clone().try_acquire_owned().ok()?;
         let deadline = tokio::time::Instant::now() + Duration::from_millis(budget);
-        // A local in-process verb call waits for the local-agent gate.
         let _local_permit = self.local_agent_permit(&computer, deadline).await.ok()?;
         let client = self.client(&computer, deadline).await?;
         let call_id = random_call_id()?;
@@ -1103,8 +1084,6 @@ impl Agents {
             .try_acquire_owned()
             .map_err(|_| Cause::Busy)?;
         let deadline = started + Duration::from_millis(budget);
-        // The activity scheduler's local scan waits for the local-agent gate, then for the
-        // single local-work slot it shares with the collection helper (MEM5 helpers (d)).
         let _local_permit = self.local_agent_permit(&selector, deadline).await?;
         let _local_work = self.local_work_permit(&selector, deadline).await?;
         let client = self
@@ -1117,7 +1096,6 @@ impl Agents {
         let (_input, controls) = mpsc::channel(8);
         let (progress, _events) = mpsc::channel(4);
         let _permit = permit;
-        // The transport writes the envelope around the arguments' text.
         let terminal = client
             .call_controlled_args(
                 "scan-usage",
@@ -1337,17 +1315,14 @@ mod tests {
         .unwrap();
         let canonical = package.canonicalize().unwrap();
         assert_eq!(super::package_root_for(&link), Some(canonical));
-        // The direct path still wins: no resolution where the binary already sits in place.
         assert_eq!(
             super::package_root_for(&native.join("ai-account-center")),
             Some(package.clone())
         );
-        // A binary that is not in a package is still no package.
         assert_eq!(
             super::package_root_for(&prefix.path().join("bin/other")),
             None
         );
-        // An installed package found through the link turns the Cursor billing switch on.
         std::fs::write(
             package.join("dist/build-info.json"),
             br#"{"version":1,"commit":"0123456789abcdef0123456789abcdef01234567","dirty":false}"#,
@@ -1453,7 +1428,6 @@ mod tests {
         let local = Selector::usage("ubuntu", None);
         let vm = Selector::usage("ubuntu", Some("ubuntu-vm"));
 
-        // On the VM: today's behaviour, the VM read in place.
         let on_vm = registry_at(Some("ubuntu"));
         assert!(matches!(
             on_vm.entries[0].config.transport,
@@ -1467,7 +1441,6 @@ mod tests {
         assert_eq!(hosts[0].alias, None);
         assert!(hosts[1..].iter().all(|host| host.alias.is_some()));
 
-        // On a dashboard that runs on no registered computer (the Unraid container).
         let elsewhere = registry_at(None);
         let ubuntu = elsewhere
             .entries
@@ -1483,7 +1456,6 @@ mod tests {
             picked(&elsewhere, &Selector::usage("ubuntu", Some("ubuntu"))).as_deref(),
             Some("ubuntu")
         );
-        // Its own `~/.ccs` (saved keys) is still read in place, by an entry no reader lists.
         assert_eq!(picked(&elsewhere, &local).as_deref(), Some("dashboard"));
         let hosts = elsewhere.usage_hosts(None);
         assert_eq!(
@@ -1542,7 +1514,6 @@ mod tests {
         let (platform, alias) = crate::dashboard_host::codex_t3_target(None, "linux");
         let selector = Selector::usage(platform, alias);
 
-        // 1. Private computers.json replaces ubuntu's sshAlias with `replacement-vm`.
         let ccs_priv = dir.path().join("ccs-priv");
         std::fs::create_dir_all(&ccs_priv).expect("create ccs_priv");
         std::fs::write(
@@ -1569,7 +1540,6 @@ mod tests {
             TransportConfig::Ssh { host, .. } if host == "replacement-vm"
         ));
 
-        // 2. Partial config.yaml computers override is no longer merged by aac-config (fail closed).
         let ccs_yaml = dir.path().join("ccs-yaml");
         std::fs::create_dir_all(&ccs_yaml).expect("create ccs_yaml");
         std::fs::write(
@@ -1584,7 +1554,6 @@ mod tests {
             "partial computers override in config.yaml must fail closed"
         );
 
-        // 3. Private computers.json without an SSH route for ubuntu off-host must NOT select Local.
         let ccs_no_ssh = dir.path().join("ccs-no-ssh");
         std::fs::create_dir_all(&ccs_no_ssh).expect("create ccs_no_ssh");
         std::fs::write(
@@ -1631,14 +1600,12 @@ mod tests {
             held.push(permit);
         }
 
-        // A remote child is not gated, even while every local permit is held.
         let remote_permit = agents
             .local_agent_permit(&remote, deadline)
             .await
             .expect("remote permit");
         assert!(remote_permit.is_none(), "a remote child is not gated");
 
-        // One local child past the width waits only until its own deadline.
         let short = tokio::time::Instant::now() + std::time::Duration::from_millis(20);
         let blocked = tokio::spawn({
             let agents = std::sync::Arc::clone(&agents);
@@ -1648,7 +1615,6 @@ mod tests {
         tokio::time::advance(std::time::Duration::from_millis(30)).await;
         assert!(matches!(blocked.await.expect("join"), Err(Cause::Timeout)));
 
-        // Releasing one admits the next local child.
         held.pop();
         let next = agents
             .local_agent_permit(&local, deadline)
@@ -1677,7 +1643,6 @@ mod tests {
             .await
             .expect("first local permit")
             .expect("a local child holds the slot");
-        // A remote child is not gated, even while the slot is held.
         assert!(
             agents
                 .local_work_permit(&remote, deadline)
@@ -1686,7 +1651,6 @@ mod tests {
                 .is_none(),
             "a remote child is not gated"
         );
-        // A second local child times out rather than overlapping.
         let short = tokio::time::Instant::now() + std::time::Duration::from_millis(20);
         let blocked = tokio::spawn({
             let agents = std::sync::Arc::clone(&agents);
@@ -1695,7 +1659,6 @@ mod tests {
         });
         tokio::time::advance(std::time::Duration::from_millis(30)).await;
         assert!(matches!(blocked.await.expect("join"), Err(Cause::Timeout)));
-        // Releasing the slot admits the next local child.
         drop(held);
         assert!(
             agents
@@ -1724,13 +1687,11 @@ mod tests {
         let local = Selector::usage("ubuntu", None);
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
 
-        // Helper side holds the slot.
         let helper_held = helper_site
             .local_work_permit(&local, deadline)
             .await
             .expect("helper permit")
             .expect("a local helper holds the slot");
-        // Scan side (renewal `claude auth status`) times out rather than overlapping.
         let short = tokio::time::Instant::now() + std::time::Duration::from_millis(20);
         let blocked = tokio::spawn({
             let scan_site = std::sync::Arc::clone(&scan_site);
@@ -1738,7 +1699,6 @@ mod tests {
         });
         tokio::time::advance(std::time::Duration::from_millis(30)).await;
         assert!(matches!(blocked.await.expect("join"), Err(Cause::Timeout)));
-        // Releasing admits the renewal scan.
         drop(helper_held);
         assert!(
             scan_site.local_work_acquire(deadline).await.is_ok(),

@@ -25,10 +25,6 @@ const DAY_MS: f64 = 86_400_000.0;
 /// Ranges up to this long are answered hourly; longer ones in local days (`HOURLY_RANGE_MS`).
 pub(crate) const HOURLY_RANGE_MS: f64 = 92.0 * DAY_MS;
 
-// The tools `rangeToSources` publishes (`activitySources`, seven; the projection's grid has
-// nine), every tool the activity collector reads (`activityTools`, published as `tools` on
-// provider and model rows) and the session targets it accepts (`cliTargets`) come from the
-// tool table, in its order, so the port cannot drift from the scanner's kinds.
 const MAX_SESSION_SAMPLE: usize = 50;
 const MAX_NAMED_DAY_MODELS: usize = 12;
 const MAX_PUBLISHED_MODELS: usize = 500;
@@ -61,8 +57,6 @@ const RATE_KEYS: [&str; 5] = [
 fn provider_label(provider: &str) -> String {
     crate::analytics_usage::provider_label(provider).to_owned()
 }
-
-// ---------------------------------------------------------------- helpers
 
 fn obj(value: &Value) -> R<&Object> {
     value.as_object().ok_or(Decline::Shape)
@@ -198,8 +192,6 @@ impl<T> OrderedMap<T> {
     }
 }
 
-// ---------------------------------------------------------------- attribution
-
 /// `routeProvider`: the dashboard provider a route names, after trim/lowercase and `builtin:`.
 fn route_provider(route: Option<&str>) -> Option<&'static str> {
     let mut key = route?.trim().to_lowercase();
@@ -281,8 +273,6 @@ fn split_row(row: &Object, tool: &str) -> R<Vec<(&'static str, Object)>> {
     }
     if entries.len() == 1 {
         let (provider, _) = entries.into_iter().next().ok_or(Decline::Shape)?;
-        // The single provider is a static table word; a non-table provider cannot appear here
-        // because usage_provider_for only returns table words.
         let provider = leak_provider(provider);
         return Ok(vec![(provider, row.clone())]);
     }
@@ -371,8 +361,6 @@ fn split_row(row: &Object, tool: &str) -> R<Vec<(&'static str, Object)>> {
 
 /// The providers `usage_provider_for` returns are static table words; keep them `'static`.
 fn leak_provider(provider: String) -> &'static str {
-    // Every word a route, a tool or a model can name is a dashboard provider or an analytics
-    // tool (or "other"); match it back to the table's static id.
     aac_providers::dashboard_providers()
         .map(|row| row.id.as_str())
         .chain(aac_providers::ANALYTICS_TOOLS.iter().map(|tool| tool.id))
@@ -398,7 +386,6 @@ fn attribute_activity_sources(sources: &[SourceData]) -> R<Vec<AttributedSource>
     let mut by_provider: OrderedMap<AttributedSource> = OrderedMap::new();
     for source in sources {
         for data in &source.data {
-            // One result per provider per data item, in first-appearance order.
             let mut seen: OrderedMap<usize> = OrderedMap::new();
             let mut results: Vec<AttributedResult> = Vec::new();
             let mut result_for = |provider: &str,
@@ -468,7 +455,6 @@ fn attribute_activity_sources(sources: &[SourceData]) -> R<Vec<AttributedSource>
                         .push((part, session.clone(), index == best));
                 }
             }
-            // Append this data item's results to their providers, in first-appearance order (move, no clone).
             for (provider, index) in seen.entries() {
                 let result = results.get_mut(*index).ok_or(Decline::Shape)?;
                 let source_entry = by_provider.get_mut(provider).ok_or(Decline::Shape)?;
@@ -527,8 +513,6 @@ fn clone_source(source: &AttributedSource) -> AttributedSource {
             .collect(),
     }
 }
-
-// ---------------------------------------------------------------- pricing facts
 
 /// One resolved rate set the front door's lookup answered (`AccountAnalyticsModelRates`).
 #[derive(Clone, Debug)]
@@ -589,8 +573,6 @@ impl Pricing {
         })
     }
 }
-
-// ---------------------------------------------------------------- rangeToSources
 
 /// One tool's merged rows (`SourceData`): hourly and session objects in the worker shape.
 struct SourceData {
@@ -677,7 +659,6 @@ fn range_to_sources(
             }
             Some(cost) => (cost / 1e9, fallback_nano.unwrap_or(0.0) / 1e9),
         };
-        // A day bucket is labelled by the first whole hour of its local day.
         let at = if daily {
             (bucket / HOUR_MS).ceil() * HOUR_MS
         } else {
@@ -807,7 +788,6 @@ fn range_to_sources(
             }
         }
     }
-    // Sessions: one row per sampled session, its parts priced at ingest already.
     let sessions = obj(range.get("sessions").ok_or(Decline::Shape)?)?;
     let sample = arr(Some(sessions.get("sample").ok_or(Decline::Shape)?))?;
     let mut sessions_by_tool: OrderedMap<Vec<Object>> = OrderedMap::new();
@@ -987,8 +967,6 @@ fn session_counts(range: &Value) -> R<HashMap<String, f64>> {
     Ok(counts)
 }
 
-// ---------------------------------------------------------------- coverage
-
 /// `scanFailureText`: the fixed sentences the grid shows for a read's cause.
 fn scan_failure_text(cause: &str) -> &'static str {
     match cause {
@@ -1082,7 +1060,6 @@ pub(crate) fn grid_from_store(history: &Value) -> R<Value> {
             .get("unmeasuredFiles")
             .and_then(Value::as_u64)
             .filter(|n| *n > 0);
-        // The scanner's own disclosures (wave 82): measured numbers, unverified coverage.
         let disclosed = |key: &str, needle: &str, note: &str| -> Option<String> {
             if source.get(key).and_then(Value::as_bool) != Some(true) {
                 return None;
@@ -1121,15 +1098,10 @@ pub(crate) fn grid_from_store(history: &Value) -> R<Value> {
                 None => note,
             });
         }
-        // Records the reader could not read beside readable ones: the readable numbers stand
-        // and the page names the count (the Devin case). Whole-source failures carry their own
-        // failure text already, so they keep it alone.
         let unreadable_records = source
             .get("unreadableRecords")
             .and_then(Value::as_u64)
             .filter(|n| *n > 0);
-        // A read failure keeps its failure text alone (r1 Medium): the mixed-record note never
-        // appears on a cause of `read_failed`, even when verified cells already existed.
         if let Some(count) = unreadable_records
             && !matches!(state, "unreadable" | "scan_failed" | "unavailable")
             && cause.and_then(Value::as_str) != Some("read_failed")
@@ -1220,8 +1192,6 @@ fn coverage_of(sources_state: &Value) -> R<Value> {
             let gap = arr(Some(gap))?;
             gap_rows.push(json!([iso(num(gap.first())?)?, iso(num(gap.get(1))?)?]));
         }
-        // History-L3: the same gaps per tool, so a reader can name the tool that left a hole.
-        // Absent from an older store's answer, which keeps the union only.
         let mut tool_gap_rows: Vec<Value> = Vec::new();
         if let Some(tool_gaps) = computer.get("toolGaps").filter(|v| !v.is_null()) {
             for entry in arr(Some(tool_gaps))? {
@@ -1271,8 +1241,6 @@ fn coverage_of(sources_state: &Value) -> R<Value> {
             if let Some(count) = counts.get("unreadable_records") {
                 row["unreadableRecords"] = count.clone();
             }
-            // Wave 82's coverage disclosures: a usage-shaped record the reader could not decode,
-            // and a date it estimated from a file time. Only true is evidence.
             for (from, to) in [
                 ("unread_usage", "unreadUsage"),
                 ("estimated_clock", "estimatedClock"),
@@ -1291,8 +1259,6 @@ fn coverage_of(sources_state: &Value) -> R<Value> {
         "quality": [],
     }))
 }
-
-// ---------------------------------------------------------------- projection
 
 /// `totals`: the six published amounts of a row, each clamped finite and non-negative.
 fn totals(row: &Object) -> [f64; 6] {
@@ -1482,7 +1448,6 @@ fn price_breakdowns(row: &Object, pricing: &Pricing) -> R<PricedBreakdowns> {
 
 /// `sessionSpan`: compacted rows keep each hour's last event, so first activity counts from its UTC hour.
 fn session_span(session: &Object) -> R<(f64, f64)> {
-    // Date.parse of the ISO strings the store wrote; a missing or unreadable time is NaN in TS.
     let parse = |value: Option<&Value>| -> f64 {
         value
             .and_then(Value::as_str)
@@ -1627,9 +1592,6 @@ fn has_partial_hour_offset(tz: &str, from: f64, to: f64, zone: Option<&intl::Zon
     if tz == "UTC" {
         return Ok(false);
     }
-    // JavaScript's Date and `zoneOffsetMs` truncate fractional milliseconds. The midpoint
-    // of an odd-millisecond range can be fractional; truncate it to the same instant instead
-    // of refusing the whole Analytics answer as an invalid date.
     let middle = (from + (to - from) / 2.0).floor();
     for epoch in [from, to, middle] {
         if offset_minutes(epoch, tz, zone)?.rem_euclid(60) != 0 {
@@ -1785,7 +1747,6 @@ fn detect_anomalies(days: &[(String, f64)], models: &[DayModelRow]) -> R<Value> 
             }
         }
     }
-    // Descending date; JS sort is stable, and so is sort_by.
     let mut sorted = items;
     let mut fallible: R<()> = Ok(());
     sorted.sort_by(|a, b| {
@@ -2136,7 +2097,6 @@ fn project(
             "tools": aac_providers::activity_tools().filter(|tool| tools.iter().any(|t| t.as_str() == *tool)).collect::<Vec<_>>(),
         }));
     }
-    // byDay / byHour, in their sort orders.
     let mut by_day: Vec<(String, String, Bucket)> = day_buckets
         .into_entries()
         .into_iter()
@@ -2198,7 +2158,6 @@ fn project(
             row
         })
         .collect();
-    // Per-day model rows: the twelve costliest named models keep their name.
     let mut model_cost: HashMap<String, f64> = HashMap::new();
     for (_, row) in day_models.entries() {
         if let Some(model) = &row.model
@@ -2326,7 +2285,6 @@ fn project(
         let session = &candidate.session;
         let session_id = text(session.get("sessionId"))?;
         let tool = aac_core::ToolId::new(candidate.tool.clone()).map_err(|_| Decline::Shape)?;
-        // An empty raw id publishes no key; skip the sample row as the TS projection does.
         let Some(key) = aac_core::SessionKey::published(&tool, session_id) else {
             continue;
         };
@@ -2406,7 +2364,6 @@ fn project(
             "{message} Session rows show each session's whole retained totals, which can include activity outside this range."
         );
     }
-    // The day-level cost spike leaves out days holding flawed counts.
     let flawed_days: HashSet<String> = day_models
         .entries()
         .into_iter()
@@ -2464,7 +2421,6 @@ fn project(
     } else {
         Value::Null
     };
-    // The model rows, ranked by cost then tokens.
     let mut model_rows: Vec<ModelBucket> = model_buckets
         .into_entries()
         .into_iter()
@@ -2602,8 +2558,6 @@ fn quality_words(bits: f64) -> Vec<&'static str> {
     out
 }
 
-// ---------------------------------------------------------------- storeActivityAnswer
-
 /// The live collector state the front door supplies (`storeActivityAnswer`'s `live`).
 pub(crate) struct LiveState {
     pub(crate) tz: String,
@@ -2657,9 +2611,6 @@ pub(crate) fn store_activity_answer(
             oldest = Some(oldest.map_or(ms, |min: f64| min.min(ms)));
         }
     }
-    // The store's last read stamps the answer; without one TS read its own clock. The native
-    // read passes the request clock (it is the only reader); the envelope path passes none,
-    // because it cannot prove its clock equal to the TS computation's.
     let last_read = if last_read == 0.0 {
         clock.ok_or(Decline::Stale)?
     } else {
@@ -2721,7 +2672,6 @@ pub(crate) fn store_activity_answer(
         &message,
         &options,
     )?;
-    // Session counts cover every session in the range, not only the sample the projection saw.
     let counts = session_counts(range)?;
     if let Some(providers) = projected.get_mut("providers").and_then(Value::as_array_mut) {
         for provider in providers {
@@ -2757,7 +2707,6 @@ pub(crate) fn store_activity_answer(
             );
         }
     }
-    // The quality notes of the range, and the store coverage as the block's history.
     let quality = arr(Some(obj(range)?.get("quality").ok_or(Decline::Shape)?))?;
     let mut quality_rows: Vec<Value> = Vec::new();
     for row in quality {
@@ -2878,8 +2827,6 @@ mod tests {
         assert_eq!(route_provider(Some("opencode-zen")), Some("opencode-go"));
         assert_eq!(route_provider(None), None);
         assert_eq!(usage_provider_for("muse", None, None), "muse");
-        // A Vibe session's logs are Mistral's own usage: the tool names the provider, so a row
-        // without a route still counts under Mistral Vibe rather than under Other.
         assert_eq!(usage_provider_for("vibe", None, None), "mistral");
         assert_eq!(
             usage_provider_for("vibe", None, Some("mistral-large-4-0")),
@@ -2893,7 +2840,6 @@ mod tests {
 
     #[test]
     fn collate_is_total_and_keeps_the_ascii_order() {
-        // Printable ASCII pairs keep exactly the ascii_compare (ICU root) order.
         for (a, b) in [
             ("a_1", "a-1"),
             ("a-b", "ab"),
@@ -2913,15 +2859,12 @@ mod tests {
                 "{a:?} vs {b:?}"
             );
         }
-        // Non-ASCII and control characters no longer decline; the order is deterministic.
         assert_eq!(intl::collate("é", "e"), Ordering::Greater);
         assert_eq!(intl::collate("e", "é"), Ordering::Less);
         assert_eq!(intl::collate("模型", "model"), Ordering::Greater);
         assert_eq!(intl::collate("café", "cafe"), Ordering::Greater);
         assert_eq!(intl::collate("a\tb", "ab"), Ordering::Greater);
         assert_eq!(intl::collate("x", "x"), Ordering::Equal);
-        // A byte-order fallback for the declined pairs would cycle here: the ICU ranks put "a" < "A",
-        // while bytes put "A" < "Bé" < "a". collate must stay a total order, so sorting is consistent.
         let mut words = ["a", "A", "Bé", "é", "ab", "abé", "az", "Z", "模型", "a\tb"];
         words.sort_by(|a, b| intl::collate(a, b));
         for pair in words.windows(2) {

@@ -1,14 +1,6 @@
-//! G16c: the answer history the feed carries.
-//!
-//! A port of `mergeSharedAnswers` (`answers.ts`): the journal's entries, plus a verified share
-//! copy for a card version the journal has not closed, in `answeredAt` order. The journal's own
-//! order is oldest first; a stable sort by `Date.parse(answeredAt)` matches the reference (a
-//! NaN epoch sorts as 0, as the comparator does).
-
 use crate::answers_engine::{HistoryEntry, SendRecord, closing_card_versions};
 use aac_num::ecma;
 
-/// `mergeSharedAnswers(local, shared)`.
 #[must_use]
 pub fn merge_shared(local: &[HistoryEntry], shared: &[HistoryEntry]) -> Vec<HistoryEntry> {
     if shared.is_empty() {
@@ -45,7 +37,6 @@ fn answered_at(entry: &HistoryEntry) -> i64 {
         .unwrap_or(0)
 }
 
-/// The feed's three answer members.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AnswersFeed {
     pub answers: Vec<HistoryEntry>,
@@ -54,7 +45,6 @@ pub struct AnswersFeed {
 }
 
 impl AnswersFeed {
-    /// The `status-answers` data object (`{answers, sends, answerHistoryProblem}`).
     #[must_use]
     pub fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
@@ -64,7 +54,6 @@ impl AnswersFeed {
         })
     }
 
-    /// The history could not be read: the shared copies stand, no sends, the fixed sentence.
     #[must_use]
     pub fn unavailable(shared: Vec<HistoryEntry>) -> Self {
         Self {
@@ -112,7 +101,6 @@ mod tests {
         ];
         let merged = merge_shared(&local, &shared);
         assert_eq!(merged.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["c", "a"]);
-        // Equal epochs keep the journal entry first (stable).
         let equal = merge_shared(&local, &shared[..1]);
         assert_eq!(equal.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["a"]);
     }

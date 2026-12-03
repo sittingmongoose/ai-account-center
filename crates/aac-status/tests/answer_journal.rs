@@ -1,7 +1,3 @@
-//! G16b gate: the Rust answer store (`answers_engine`) replays every script in
-//! `tests/spec/answer-journal-vectors.json`, which the real TS `StatusAnswers` produced, and must
-//! leave the same journal bytes, the same share files, the same rings, the same folded history
-//! and the same delivery views at every check, and give the same per-entry results to every send.
 use aac_status::answer_delivery::RingResult;
 use aac_status::answers_engine::{AnswerHost, AnswersEngine, CardRead, Fault, Timing, delivery_view, js_stringify};
 use aac_status::share::{
@@ -165,7 +161,6 @@ fn replay(scenario: &Json) -> usize {
         now: 1_793_982_600_000.0,
         ..State::default()
     }));
-    // NOW = 2026-11-06T16:30:00.000Z
     assert_eq!(
         aac_num::ecma::to_iso_string(1_793_982_600_000).as_deref(),
         Some("2026-11-06T16:30:00.000Z")

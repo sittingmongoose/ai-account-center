@@ -1,9 +1,3 @@
-//! The Model Scoreboard (docs/scoreboard.md, view v1): which models to use for which work.
-//!
-//! The server computes every value, interval, rank and verdict from the agent reports and the catalog; this page only
-//! lays them out. Observed work and planned benchmarks stay in separate columns, every value shows how many runs are
-//! behind it, and a row without enough runs is shown apart, unranked.
-
 use crate::api::{FetchError, Link, Refresh, Run, nullable, send};
 use crate::fmt;
 use crate::scoreboard_arrange::{self as arr, Line, RowFilter, RowKeys, RowRef, SortKey};
@@ -24,9 +18,6 @@ pub struct ScoreboardView {
     pub version: u32,
     #[serde(deserialize_with = "nullable")]
     pub generated_at: String,
-    /// A server cache hit's age at the read: every age in the view counts from the compose that
-    /// produced it, so the page's own clock starts this far in (L1). Absent from an older
-    /// server (0).
     pub cache_age_seconds: f64,
     pub refresh: Option<Refresh>,
     #[serde(deserialize_with = "nullable")]
@@ -36,15 +27,9 @@ pub struct ScoreboardView {
     pub uses: Vec<Use>,
     #[serde(deserialize_with = "nullable")]
     pub recent: Vec<RunSummary>,
-    /// Models by effort with verdicts per job (CONTRACT-spend-bymodel.md). Absent until the server sends it: the page
-    /// says so and invents nothing.
     pub by_model: Option<ByModel>,
-    /// Runs read but never scored, by reason (`Unscored::read`). Absent from an older server: the page shows no note.
-    /// Kept as JSON and read by hand: a derived reader is more WebAssembly than the page's size limit leaves.
     pub unscored: Option<serde_json::Value>,
-    /// Scoreboard v2: grouping and sort keys per by-model row (absent from an older server: no grouping).
     pub groups: Option<arr::Groups>,
-    /// The server filters applied, and whether the server can filter at all.
     pub filters: Option<FiltersView>,
     pub history: Option<History>,
 }
@@ -78,20 +63,15 @@ pub struct History {
     pub importing: bool,
 }
 
-/// Runs the server read but could not score (`unscored` in the view), so none is hidden without a word.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Unscored {
     pub total: u32,
-    /// Run files past the reader scan limit (the newest days are kept, named in the Sources list).
     pub scan_limit: u32,
-    /// Run files the reader refused (named in the Sources list).
     pub unreadable: u32,
     pub no_model: u32,
     pub no_task_type: u32,
     pub unknown_model: u32,
     pub unknown_task_type: u32,
-    /// The written ids of the unknown models, most runs first (the top 20). The view's `examples` are not read: the
-    /// note names reasons and ids, and the bundle has no room to spare.
     pub unknown_models: Vec<UnknownModel>,
 }
 
@@ -102,8 +82,6 @@ pub struct UnknownModel {
 }
 
 impl Unscored {
-    /// From the view's `unscored` JSON. A count that is missing or not a whole number reads as 0 (a total of 0 shows
-    /// no note); an unknown model without a text id is left out.
     pub fn read(v: &serde_json::Value) -> Unscored {
         let count = |v: &serde_json::Value, key: &str| {
             v.get(key)
@@ -134,7 +112,6 @@ impl Unscored {
     }
 }
 
-/// The by-model view: one row per model at one effort. Every word and number is decided on the server.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ByModel {
@@ -216,8 +193,6 @@ pub struct ModelRow {
     pub label: String,
     #[serde(deserialize_with = "nullable")]
     pub effort_text: String,
-    /// The row's words when its provider names the surface ("Mistral Vibe, DeepSeek V4.1 Flash, high"); the server
-    /// orders them, and absent means this row composes its own name as before.
     pub surface_label: Option<String>,
     #[serde(deserialize_with = "nullable")]
     pub runtime: String,
@@ -241,7 +216,6 @@ pub struct ModelRow {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ModelCell {
-    /// recommended, fine, avoid or not-enough-data.
     #[serde(deserialize_with = "nullable")]
     pub verdict: String,
     #[serde(deserialize_with = "nullable")]
@@ -325,7 +299,6 @@ pub struct CatalogMeasure {
     pub id: String,
     #[serde(deserialize_with = "nullable")]
     pub label: String,
-    /// "lower" or "higher".
     #[serde(deserialize_with = "nullable")]
     pub better: String,
     #[serde(deserialize_with = "nullable")]
@@ -376,7 +349,6 @@ pub struct Row {
     pub n: Counts,
     pub ranked: bool,
     pub rank: Option<u32>,
-    /// "recommended", "fine", "avoid" or "not-enough-data".
     #[serde(deserialize_with = "nullable")]
     pub verdict: String,
     #[serde(deserialize_with = "nullable")]
@@ -403,15 +375,12 @@ pub struct Counts {
     pub benchmark: u32,
 }
 
-/// One kind of evidence for a row: observed work, or one planned benchmark.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Column {
-    /// "observed" or "benchmark".
     #[serde(deserialize_with = "nullable")]
     pub source: String,
     pub benchmark_label: Option<String>,
-    /// Counts the server didn't send stay unknown, never 0.
     pub n: Option<u32>,
     pub imported: Option<u32>,
     pub reviews: Option<u32>,
@@ -434,7 +403,6 @@ pub struct MeasureValue {
     pub n: Option<u32>,
     pub low: Option<f64>,
     pub high: Option<f64>,
-    /// "wilson90" (a share's 90% interval) or "range" (a median's low and high).
     pub interval: Option<String>,
     pub preliminary: bool,
     pub disputed: Option<u32>,
@@ -480,7 +448,6 @@ pub struct RunSummary {
     pub task: RunTask,
     pub label: Option<String>,
     pub model: Option<String>,
-    /// The harness the run used (claude-code, codex ...): the middle part of a row's key.
     pub runtime: Option<String>,
     pub effort: Option<String>,
     #[serde(deserialize_with = "nullable")]
@@ -535,8 +502,6 @@ pub async fn fetch_scoreboard(query: String) -> Result<ScoreboardView, FetchErro
     Ok(view)
 }
 
-// ---- Page --------------------------------------------------------------------------------------------------------
-
 fn stored_view() -> Option<String> {
     window()
         .local_storage()
@@ -566,7 +531,6 @@ fn store_item(key: &str, value: &str) {
     }
 }
 
-/// The browser's local date `days` before today, `YYYY-MM-DD`.
 fn local_day(days_ago: i64) -> String {
     let at = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(
         js_sys::Date::now() - days_ago as f64 * 86_400_000.0,
@@ -588,8 +552,6 @@ fn verdict_class(verdict: &str) -> &'static str {
     }
 }
 
-/// Per-row source health label shown beside a verdict when a row's backing source failed or went
-/// stale, keyed off the row's own `sourceState`/`ageSeconds` rather than `board.error`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RowSourceChip {
     pub state: String,
@@ -680,20 +642,14 @@ struct Board {
     error: RwSignal<Option<FetchError>>,
     fetched_at_ms: RwSignal<f64>,
     now_ms: RwSignal<f64>,
-    /// The server cache age of the view in hand (seconds): the view was composed that long
-    /// before the read arrived, so its ages already count that much (L1).
     cache_age_seconds: RwSignal<i64>,
     loading: RwSignal<bool>,
-    /// The server filters as a query string (Scoreboard v2); empty reads every run.
     query: RwSignal<String>,
-    /// The header's Refresh presses waiting for the read under way (refreshing.rs).
     refreshed: RwSignal<Vec<crate::refreshing::Done>>,
 }
 
 impl Board {
-    /// The header's Refresh: reads again (or joins the read under way) and tells `done` once it has answered.
     fn reload_then(self, done: crate::refreshing::Done) {
-        // a page already gone reads nothing: nothing to wait for
         if self.refreshed.try_update(|all| all.push(done)).is_none() {
             done.finished();
             return;
@@ -702,7 +658,6 @@ impl Board {
     }
 
     fn reload(self) {
-        // A page the frame has unmounted (at sign-out) reads nothing: its signals are gone.
         if self.loading.try_get_untracked().unwrap_or(true) {
             return;
         }
@@ -735,7 +690,6 @@ impl Board {
             {
                 done.finished();
             }
-            // The filters changed while this read ran: read again for the new ones.
             if self.query.try_get_untracked().is_some_and(|q| q != asked) {
                 self.reload();
             }
@@ -746,15 +700,11 @@ impl Board {
         ((self.now_ms.get() - self.fetched_at_ms.get()) / 1000.0).floor() as i64
     }
 
-    /// The page's clock for every age the view itself carries: the response's own age plus the
-    /// time since it arrived, so a cache hit starts where its compose started (L1).
     fn view_age_seconds(self) -> i64 {
         view_age(self.elapsed_seconds(), self.cache_age_seconds.get())
     }
 }
 
-/// The age to add to an age the view was composed with: the browser's time since the read plus
-/// the server's cache age at that read. Never negative (a clock that moved backwards adds zero).
 fn view_age(elapsed_seconds: i64, cache_age_seconds: i64) -> i64 {
     elapsed_seconds
         .max(0)
@@ -774,8 +724,6 @@ pub fn ScoreboardPage(embedded: bool) -> impl IntoView {
         refreshed: RwSignal::new(Vec::new()),
     };
     board.reload();
-    // In the app frame a read the server refused (the session ended) brings the frame's sign-in, as Status does.
-    // Inside the classic shell (`embedded`) the shell's own sign-in follows the session, as before.
     if !embedded {
         Effect::new(move |_| {
             if board
@@ -786,7 +734,6 @@ pub fn ScoreboardPage(embedded: bool) -> impl IntoView {
             }
         });
     }
-    // The scoreboard moves slowly: re-read on its own poll while the page is visible, and keep ages running.
     let ticks = RwSignal::new(0u32);
     let reread = crate::live::on_status_event(
         || crate::page_on_screen(crate::Page::Scoreboard),
@@ -815,8 +762,6 @@ pub fn ScoreboardPage(embedded: bool) -> impl IntoView {
         },
         Duration::from_secs(15),
     );
-    // Shown again by the shell, or back online: read at once (a refusal the server explains still doesn't), until
-    // the page is unmounted (owned.rs).
     for event in [crate::SHOWN_EVENT, "online"] {
         crate::owned::listen(
             &window(),
@@ -891,7 +836,6 @@ pub fn ScoreboardPage(embedded: bool) -> impl IntoView {
     let sources_open = RwSignal::new(false);
     let how_open = RwSignal::new(false);
     let runs_open = RwSignal::new(false);
-    // The sheet holds the model's key; what it shows comes from the current view, so it follows a refresh.
     let sheet = RwSignal::new(None::<String>);
     let open_sheet = Callback::new(move |m: ModelRow| sheet.set(Some(m.key)));
     let close_sheet = Callback::new(move |_: ()| sheet.set(None));
@@ -910,7 +854,6 @@ pub fn ScoreboardPage(embedded: bool) -> impl IntoView {
                 .and_then(|v| v.models.iter().find(|m| m.key == key).cloned())
         })
     });
-    // the model left the view: the sheet closes (outside any render)
     Effect::new(move |_| {
         if sheet_key.with(|k| k.is_some()) && sheet_model.with(|m| m.is_none()) {
             sheet.set(None);
@@ -918,13 +861,11 @@ pub fn ScoreboardPage(embedded: bool) -> impl IntoView {
     });
     let selected = RwSignal::new(None::<String>);
     let on_row = Callback::new(move |key: String| selected.set(Some(key)));
-    // Scoreboard v2: sort, grouping and filters. Sort and grouping are remembered on this device.
     let sort = RwSignal::new(SortKey::from_id(&stored_item(SORT_KEY).unwrap_or_default()));
     let grouped = RwSignal::new(stored_item(GROUP_KEY).as_deref() != Some("off"));
     let pick = RwSignal::new(RowFilter::default());
     let server = RwSignal::new(arr::ServerFilter::default());
     let filters_open = RwSignal::new(false);
-    // A change of the server's filters reads the view again with them.
     Effect::new(move |before: Option<String>| {
         let query = server.with(|f| f.query(local_day));
         if before.as_ref().is_some_and(|b| *b != query) {
@@ -1010,14 +951,12 @@ pub fn ScoreboardPage(embedded: bool) -> impl IntoView {
                         <SourcesList board=board open=sources_open/>
                     </div>
                 </Show>
-                // mounted once per key: a refresh redraws its contents, not the sheet (drag and disclosure stay)
                 {move || sheet_key.get().map(|_| view! { <ModelSheet model=sheet_model on_close=close_sheet board=board/> })}
             </div>
         </PageShell>
     }
 }
 
-/// The title-line switch. Its buttons carry a long and a short label; the page shows the one that fits.
 #[component]
 fn SwitchSeg(
     options: Vec<(String, AnyView)>,
@@ -1048,8 +987,6 @@ fn pick_card(pick: Pick) -> impl IntoView {
                 Some(m) => view! {
                     <div class="pick-model">
                         <Mark name=m.mark.clone() size=18/>
-                        // One text: the effort is bound to the name's last word, so a narrow card never leaves
-                        // "· max" alone on a line.
                         <span class="pm-name">{m.label.clone()}{m.effort.clone().map(|e| view! { <span class="eff">{format!("\u{a0}·\u{a0}{e}")}</span> })}</span>
                     </div>
                 }.into_any(),
@@ -1060,7 +997,6 @@ fn pick_card(pick: Pick) -> impl IntoView {
     }
 }
 
-/// A verdict cell's note: each piece stays whole, breaks fall only between them.
 fn sub_chunks(sub: &[String]) -> impl IntoView + use<> {
     let parts = sub_parts(sub);
     let last = parts.len().saturating_sub(1);
@@ -1075,9 +1011,6 @@ fn sub_chunks(sub: &[String]) -> impl IntoView + use<> {
         .collect_view()
 }
 
-/// A verdict note's unbreakable parts: each server part, split after its commas ("passed review 6 of 6," and "5 on
-/// the first try"), so a narrow table column breaks a long part between its clauses, never inside "6 of 6"
-/// (DEVICE-PROD M4). `true` marks the last clause of a part that another part follows (it takes the " ·").
 pub(crate) fn sub_parts(sub: &[String]) -> Vec<(String, bool)> {
     let last = sub.len().saturating_sub(1);
     let mut out = Vec::new();
@@ -1092,9 +1025,6 @@ pub(crate) fn sub_parts(sub: &[String]) -> Vec<(String, bool)> {
     out
 }
 
-/// The column each list card takes when the list lies two across: "1" or "2", restarting under every family and
-/// model line, and again where a model's efforts end and a single-row model begins, so cards of one model pair only
-/// with each other. Heading lines take no column (they span the row).
 pub(crate) fn list_columns(lines: &[Line]) -> Vec<Option<&'static str>> {
     let mut next = 0usize;
     let mut last_sub = false;
@@ -1132,9 +1062,6 @@ pub(crate) fn effort_twins(rows: &[ModelRow]) -> std::collections::HashSet<Strin
         .collect()
 }
 
-/// A row's name: "Opus 5.5 · xhigh", or only the effort under its model's own line, with the
-/// row's single source-health tag below the runtime line: desktop renders it once per row, the
-/// phone list in the model row's heading (M4).
 fn row_name_with_tag(
     m: &ModelRow,
     sub: bool,
@@ -1145,9 +1072,6 @@ fn row_name_with_tag(
     let eff = m.effort_text.clone();
     let runtime = m.runtime.clone();
     let runtime_class = if twin { "r twin" } else { "r" };
-    // The owner's label rule (card TL-AR196-BOTHNAMES): a run whose provider names its surface reads
-    // "<Provider>, <Model>, <effort>" on one line, provider first; the effort is already in those words, so no
-    // second effort line and no repeated surface line. A sub row keeps only what its model's heading above lacks.
     if let Some(surface) = m
         .surface_label
         .clone()
@@ -1205,15 +1129,9 @@ fn row_name_with_tag(
     .into_any()
 }
 
-/// Where a model row's health chips go, from the view alone: the row's heading carries the
-/// model-wide health, and a job's verdict carries a chip only when that job's own evidence has
-/// one. Model-wide health is never moved onto a healthy job (M4); the renderer still adds each
-/// chip's live age.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ChipPlaces {
-    /// The model's own aggregate source health, shown once in its heading.
     pub heading: bool,
-    /// One per job in the row's cells: shown only from that cell's own evidence.
     pub jobs: Vec<bool>,
 }
 
@@ -1237,8 +1155,6 @@ pub(crate) fn chip_places(model: &ModelRow, jobs: &[Job]) -> ChipPlaces {
     }
 }
 
-/// The detail grid's jobs: each carries its own report's chip, and nothing the model's aggregate
-/// health alone would place on it (M4).
 pub(crate) fn report_chip_places(report: &[JobReport]) -> Vec<bool> {
     report
         .iter()
@@ -1246,7 +1162,6 @@ pub(crate) fn report_chip_places(report: &[JobReport]) -> Vec<bool> {
         .collect()
 }
 
-/// "4h ago" from an ISO time, or "–".
 fn ago(iso: Option<&str>) -> String {
     let Some(iso) = iso else { return "–".into() };
     let at = js_sys::Date::new(&wasm_bindgen::JsValue::from_str(iso)).get_time();
@@ -1256,12 +1171,10 @@ fn ago(iso: Option<&str>) -> String {
     fmt::age(((js_sys::Date::now() - at) / 1000.0).floor() as i64)
 }
 
-/// "1 run", "1,838 runs".
 fn runs_count(n: i64) -> String {
     format!("{} {}", count(n), if n == 1 { "run" } else { "runs" })
 }
 
-/// A whole number with thousands separators ("1,838").
 fn count(n: i64) -> String {
     let digits = n.unsigned_abs().to_string();
     let mut out = String::new();
@@ -1277,10 +1190,8 @@ fn count(n: i64) -> String {
 #[component]
 fn ModelsSections(
     view: ModelsView,
-    /// The rows filtered, grouped and sorted (scoreboard_arrange).
     lines: Vec<Line>,
     keys: BTreeMap<String, RowKeys>,
-    /// The active sort; a Cost sort labels each row with the cost and its basis.
     sort: RwSignal<SortKey>,
     selected: RwSignal<Option<String>>,
     how_open: RwSignal<bool>,
@@ -1373,8 +1284,6 @@ fn ModelsSections(
                         None => view! { <td><span class="verdict v-none">"–"</span></td> }.into_any(),
                     })
                     .collect_view();
-                // sb2-R1-L1: a Cost sort groups rows by cost basis, so the row names the value,
-                // its unit and its job; any other sort draws nothing extra.
                 let cost_base = matches!(sort.get(), SortKey::Cost)
                     .then(|| arr::cost_text(k.as_ref()))
                     .flatten();
@@ -1393,8 +1302,6 @@ fn ModelsSections(
             }
         })
         .collect_view();
-    // Two cards across (the Duo open upright, an iPhone on its side): the family and model lines span the row and
-    // each card names the column it takes, so a model's heading always sits above its own efforts (DEVICE-PROD M3).
     let list_cols = list_columns(&lines);
     let list_rows = lines
         .iter()
@@ -1413,8 +1320,6 @@ fn ModelsSections(
                 let open = m.clone();
                 let k = keys.get(&m.key).cloned();
                 let row_state = m.source_state.clone();
-                // Model-wide health stays on the heading; a job's chip comes only from its own
-                // evidence, never moved onto the first healthy job (M4).
                 let places = chip_places(&m, &jobs);
                 let heading_tag = places
                     .heading
@@ -1525,8 +1430,6 @@ fn ModelsSections(
     }
 }
 
-/// The sort, the date range, the filters and grouping (Scoreboard v2). Family, model, effort and
-/// sort act on the loaded view; dates, real or benchmark and task type read it again.
 #[component]
 fn SbTools(
     board: Board,
@@ -1636,8 +1539,6 @@ fn SbTools(
 
 #[component]
 fn DetailGrid(report: Vec<JobReport>, board: Board) -> impl IntoView {
-    // Each job's chip is its own evidence; the model's aggregate health stays in the heading
-    // (M4).
     let places = report_chip_places(&report);
     view! {
         <div class="detail-grid">
@@ -1669,9 +1570,6 @@ fn DetailGrid(report: Vec<JobReport>, board: Board) -> impl IntoView {
     }
 }
 
-/// The newest runs of one model and effort (the row's key is "model|runtime|effort"), with their evidence.
-/// The runs of one row: the row's key is the server's `model|runtime|effort`, a missing part read as "" (as the
-/// server builds it), so a row with no effort never lists another effort's runs.
 fn runs_of(recent: &[RunSummary], key: &str) -> Vec<RunSummary> {
     let mut parts = key.splitn(3, '|');
     let (model, runtime, effort) = (
@@ -1694,7 +1592,6 @@ fn runs_of(recent: &[RunSummary], key: &str) -> Vec<RunSummary> {
 fn runs_list(recent: &[RunSummary], key: &str) -> AnyView {
     let runs = runs_of(recent, key);
     if runs.is_empty() {
-        // recent is the newest runs of every model, not this row's history
         return view! { <p class="sb-how q3">{format!("None of the {} newest runs is this model and effort.", recent.len())}</p> }
             .into_any();
     }
@@ -1727,7 +1624,6 @@ fn ModelSheet(
         <div class="sheet-host" role="dialog" aria-modal="true">
             <button class="sheet-scrim" aria-label="Close" on:click=move |_| on_close.run(())></button>
             <div class="sheet" style=move || sheet_drag_style(offset.get())>
-                // The grabber and the close button stay at the top while the sheet scrolls (pkg P recheck N2).
                 <div class="sheet-top">
                     <SheetGrab offset=offset on_close=on_close/>
                     <button class="icon-btn bare sheet-close" aria-label="Close" on:click=move |_| on_close.run(())><Icon name="close"/></button>
@@ -1740,7 +1636,6 @@ fn ModelSheet(
                     </div>
                     <DetailGrid report=m.report board=board/>
                 })}
-                // the desktop detail's runs, here too: the phone shows no detail plate
                 <div class="sb-sheet-runs"><Disclosure open=runs_open label="Latest runs of this model and effort".to_string()/></div>
                 <Show when=move || runs_open.get()>
                     {move || model.with(|m| m.as_ref().map(|m| m.key.clone())).map(|key| runs_list(&recent(), &key))}
@@ -1751,20 +1646,14 @@ fn ModelSheet(
     }
 }
 
-// ---- Runs not scored ----------------------------------------------------------------------------------------------
-
-/// One reason a run was read but not scored: its runs, the note's words and the popover's.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UnscoredReason {
     pub runs: u32,
-    /// The note's words after the count ("unknown model").
     pub short: &'static str,
-    /// The popover's term and its meaning.
     pub label: &'static str,
     pub why: &'static str,
 }
 
-/// The summary worth a note: none when the server sent none or nothing went unscored.
 pub fn shown_unscored(view: &ScoreboardView) -> Option<Unscored> {
     view.unscored
         .as_ref()
@@ -1772,8 +1661,6 @@ pub fn shown_unscored(view: &ScoreboardView) -> Option<Unscored> {
         .filter(|u| u.total > 0)
 }
 
-/// The reasons that have runs, in one fixed order (unreadable, not read (scan limit), unknown model, unknown task
-/// type, no task type, no model), so the note keeps its shape from one refresh to the next.
 pub fn unscored_reasons(u: &Unscored) -> Vec<UnscoredReason> {
     [
         UnscoredReason {
@@ -1822,9 +1709,6 @@ fn runs_word(n: u32) -> &'static str {
     if n == 1 { "run" } else { "runs" }
 }
 
-/// The unit the unscored total counts: run files when every reason is a file (the scan limit or
-/// unreadable), runs when none is, and both when the count mixes them — the total counts runs and
-/// run files (docs/scoreboard.md), so the head never calls a file a run.
 fn unscored_unit(u: &Unscored) -> &'static str {
     let files = u.scan_limit + u.unreadable;
     if files == 0 {
@@ -1840,7 +1724,6 @@ fn unscored_unit(u: &Unscored) -> &'static str {
     }
 }
 
-/// "41 runs not scored", "2 run files not scored", or "5 runs and run files not scored".
 pub fn unscored_head(u: &Unscored) -> String {
     format!("{} {} not scored", u.total, unscored_unit(u))
 }
@@ -1860,9 +1743,6 @@ fn bold(text: String) -> Run {
     }
 }
 
-/// The note as runs for `runs_view`: each count in bold, then its words, joined by no-break spaces so a count and its
-/// words stay on one line; a narrow screen breaks only after a comma or the colon, never leaving a word alone.
-/// "41 runs not scored: 12 unknown model, 29 no task type".
 pub fn unscored_note(u: &Unscored) -> Vec<Run> {
     let reasons = unscored_reasons(u);
     let last = reasons.len();
@@ -1886,8 +1766,6 @@ pub fn unscored_note(u: &Unscored) -> Vec<Run> {
     runs
 }
 
-/// The open list, line by line (a class and its runs): the total, what the reasons mean with their runs, and the
-/// unknown model ids with theirs, then the runs under ids past the listed ones.
 pub fn unscored_lines(u: &Unscored) -> Vec<(&'static str, Vec<Run>)> {
     let mut lines = vec![
         ("sbu-head", vec![bold(unscored_head(u))]),
@@ -1932,17 +1810,11 @@ pub fn unscored_lines(u: &Unscored) -> Vec<(&'static str, Vec<Run>)> {
     lines
 }
 
-/// Runs with an unknown model whose ids are past the listed top ones.
 pub fn unlisted_unknown_runs(u: &Unscored) -> u32 {
     let listed: u32 = u.unknown_models.iter().map(|m| m.runs).sum();
     u.unknown_model.saturating_sub(listed)
 }
 
-/// The quiet line under the head that names the runs left out of every verdict, hidden at none. The line is a native
-/// disclosure: a tap, a click or the keyboard opens the reasons and the unknown model ids with their runs under it, and
-/// with a mouse a hover shows them floating until the pointer leaves (CSS). The list is the disclosure's next sibling,
-/// so the hover rule can show it while the native disclosure is closed. Keep the chosen state if a refresh briefly
-/// removes all unscored runs.
 #[component]
 fn UnscoredNote(board: Board) -> impl IntoView {
     let unscored = Memo::new(move |_| board.view.with(|v| v.as_ref().and_then(shown_unscored)));
@@ -1954,7 +1826,6 @@ fn UnscoredNote(board: Board) -> impl IntoView {
                 open.set(event_target::<web_sys::HtmlElement>(&event).has_attribute("open"));
             }>
                 <summary>{move || unscored.with(|u| u.as_ref().map(|u| {
-                    // Keep the last count with its chevron when the line wraps.
                     let mut note = unscored_note(u);
                     let last = note.split_off(note.len().saturating_sub(2));
                     view! { {runs_view(note)}<span class="nw">{runs_view(last)}<Icon name="chev-down" class="chev"/></span> }
@@ -2045,7 +1916,6 @@ mod tests {
             first: 0,
         };
         let row = |sub| Line::Row { index: 0, sub };
-        // Family, a model with three efforts, then two single-row models: the single rows start a fresh pair.
         let lines = [
             fam(),
             model(),
@@ -2069,7 +1939,6 @@ mod tests {
                 Some("1")
             ]
         );
-        // A second model line restarts the pair even after an odd count.
         let lines = [model(), row(true), model(), row(true), row(true)];
         assert_eq!(
             list_columns(&lines),
@@ -2120,9 +1989,7 @@ mod tests {
             ids("anthropic/claude-opus-5-5|claude-code|xhigh"),
             vec!["a"]
         );
-        // another runtime is another row
         assert_eq!(ids("anthropic/claude-opus-5-5|codex|xhigh"), vec!["b"]);
-        // a row with no effort lists only the runs with none, never every effort
         assert_eq!(ids("anthropic/claude-opus-5-5|claude-code|"), vec!["d"]);
         assert!(ids("zai/glm-5.3|zcode|max").is_empty());
     }
@@ -2142,8 +2009,6 @@ mod tests {
         let by: ByModel = serde_json::from_str(text).expect("by-model parses");
         assert_eq!(by.default_view.as_deref(), Some("pipeline"));
         let pipeline = &by.views[0];
-        // Package M's regenerated example: rows below the review bar are never ranked, so the
-        // pipeline keeps three jobs, and a pass rate names its first-try count (B6).
         assert_eq!(pipeline.picks.len(), 3);
         let opus = &pipeline.models[0];
         assert_eq!(opus.label, "Opus 5.5");
@@ -2187,13 +2052,11 @@ mod tests {
             sentence(&unscored(0, 29, 12)),
             "41 runs not scored: 12 unknown model, 29 no task type"
         );
-        // the order is fixed and a reason without runs is left out
         assert_eq!(
             sentence(&unscored(6, 23, 12)),
             "41 runs not scored: 12 unknown model, 23 no task type, 6 no model"
         );
         assert_eq!(sentence(&unscored(1, 0, 0)), "1 run not scored: 1 no model");
-        // unreadable files and unknown task types are reasons of their own, first and third
         let all = Unscored {
             total: 10,
             unreadable: 4,
@@ -2212,8 +2075,6 @@ mod tests {
             }),
             "4 run files not scored: 4 unreadable"
         );
-        // each piece stays whole: a bold count, then its words joined by no-break spaces; the only break
-        // opportunity is the plain space after a comma or the colon
         let runs = unscored_note(&unscored(6, 23, 12));
         assert_eq!(runs.len(), 8);
         for (i, r) in runs.iter().enumerate() {
@@ -2242,12 +2103,10 @@ mod tests {
             unreadable: 1,
             ..unscored(0, 0, 2)
         };
-        // order: unreadable first, scan limit second, then the model and task type reasons
         assert_eq!(
             sentence(&with_limit),
             "5 runs and run files not scored: 1 unreadable, 2 not read (scan limit), 2 unknown model"
         );
-        // each count and its words stay on one line (no-break spaces): no plain space inside a piece
         let runs = unscored_note(&with_limit);
         for (i, r) in runs.iter().enumerate() {
             assert_eq!(r.strong, i % 2 == 0);
@@ -2280,7 +2139,6 @@ mod tests {
             flat.iter()
                 .any(|t| t.starts_with("Not read (scan limit)|: 2 runs"))
         );
-        // missing field reads as 0; stated 0 shows no reason
         let missing = Unscored::read(&serde_json::json!({ "total": 1, "noModel": 1 }));
         assert_eq!(missing.scan_limit, 0);
         assert_eq!(sentence(&missing), "1 run not scored: 1 no model");
@@ -2295,7 +2153,6 @@ mod tests {
 
     #[test]
     fn the_unscored_head_distinguishes_run_files_from_runs() {
-        // Two skipped files and no other reason: the count is files, not runs (RECHECK-lane-c Low 3).
         let files = Unscored {
             total: 2,
             scan_limit: 2,
@@ -2312,7 +2169,6 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(unscored_head(&one), "1 run file not scored");
-        // A mixed total names both units; a pure-run total keeps "runs".
         let mixed = Unscored {
             total: 3,
             scan_limit: 2,
@@ -2321,7 +2177,6 @@ mod tests {
         };
         assert_eq!(unscored_head(&mixed), "3 runs and run files not scored");
         assert_eq!(unscored_head(&unscored(1, 0, 0)), "1 run not scored");
-        // The mixed words stay one no-break piece, like every other count's words.
         let note = unscored_note(&mixed);
         assert_eq!(
             note[1].text,
@@ -2339,7 +2194,6 @@ mod tests {
         assert_eq!(shown_unscored(&view), None);
         view.unscored = Some(serde_json::json!({ "total": 1, "noTaskType": 1 }));
         assert_eq!(shown_unscored(&view), Some(unscored(0, 1, 0)));
-        // a count that is not a whole number reads as 0; an unknown model without a text id is left out
         let odd = Unscored::read(&serde_json::json!({
             "total": 3, "noModel": -1, "unknownModel": 3,
             "unknownModels": [{ "id": 7, "runs": 1 }, { "id": "a/b", "runs": "2" }, { "id": "c/d", "runs": 2 }]
@@ -2358,7 +2212,6 @@ mod tests {
                 }
             ]
         );
-        // an older server's view without the field, or with null, reads and shows nothing
         let old: ScoreboardView = serde_json::from_str(r#"{"version":1,"unscored":null}"#).unwrap();
         assert_eq!(shown_unscored(&old), None);
     }
@@ -2410,14 +2263,12 @@ mod tests {
             Some("2 more runs under other ids.")
         );
         assert_eq!(lines.len(), 11);
-        // no unknown ids: no heading for them and nothing over
         let bare = unscored(0, 4, 0);
         assert!(
             unscored_lines(&bare)
                 .iter()
                 .all(|l| !l.0.contains("sbu-cap") && !l.0.contains("sbu-more"))
         );
-        // a list that already covers every run leaves nothing over (and never underflows)
         let mut all = u.clone();
         all.unknown_models[0].runs = 40;
         assert_eq!(unlisted_unknown_runs(&all), 0);
@@ -2488,8 +2339,6 @@ mod tests {
 mod m4_l1_tests {
     use super::*;
 
-    /// The fixture's case: the kept Scout 1.0 benchmark file failed, so the model's aggregate
-    /// health is unreadable while both of its jobs' own evidence is healthy.
     fn model() -> ModelRow {
         serde_json::from_str(
             r#"{
@@ -2506,7 +2355,6 @@ mod m4_l1_tests {
         .unwrap()
     }
 
-    /// A row whose Scout job has its own failed file.
     fn own_failure() -> ModelRow {
         serde_json::from_str(
             r#"{
@@ -2536,9 +2384,6 @@ mod m4_l1_tests {
         ]
     }
 
-    /// M4: the model's aggregate health sits in its heading; a job's verdict shows a chip only
-    /// from that job's own evidence (the first-cell fallback must not put Cached on a healthy
-    /// WorkNode build because a Scout benchmark file failed).
     #[test]
     fn model_health_stays_on_the_heading_and_never_moves_to_a_healthy_job() {
         let places = chip_places(&model(), &jobs());
@@ -2559,7 +2404,6 @@ mod m4_l1_tests {
         );
     }
 
-    /// The detail grid, same rule: each job's report supplies its chip, never the model's.
     #[test]
     fn detail_jobs_carry_only_their_own_report_chip() {
         let report: Vec<JobReport> = serde_json::from_str(
@@ -2573,9 +2417,6 @@ mod m4_l1_tests {
         assert_eq!(report_chip_places(&report), vec![false, true]);
     }
 
-    /// L1: a cache hit's view was composed before it was read, so every age it carries starts
-    /// that much older. A second visitor 50 s after a failure reads a 5-minute-old failure, not
-    /// "just now".
     #[test]
     fn a_cache_hit_starts_the_view_clock_at_its_server_age() {
         assert_eq!(view_age(0, 50), 50);

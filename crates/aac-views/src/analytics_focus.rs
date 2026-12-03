@@ -694,7 +694,6 @@ pub fn focus_chart(
         false,
         0,
     );
-    // x axis: hour ticks in the observed half, day ticks in the forecast
     let span = t1 - t0;
     let step_h: i64 = if span > 5 * D {
         24
@@ -1032,7 +1031,6 @@ pub fn focus_chart(
     shapes.extend(lines);
     shapes.extend(foreground);
 
-    // ---- labels, in priority order ----
     let now_label = format!(
         "NOW {}",
         analytics_view::clock_txt(zone, style, now)
@@ -1062,8 +1060,6 @@ pub fn focus_chart(
             end: false,
         }],
         "ink-3",
-        // `{...TOP, x0: fStart}` is a new object, and the script's plate rule compares identity: the spread region
-        // is plated even though its shape is TOP's.
         &Box2 { x0: f_start, ..top },
         0,
         0.0,
@@ -1192,7 +1188,6 @@ pub fn focus_chart(
         json!({ "name": "Projection", "kind": "proj", "shade": 0, "dash": 0, "width": 1.75 }),
     );
 
-    // ---- hover stops ----
     let mut times: Vec<i64> = series
         .iter()
         .enumerate()
@@ -1212,7 +1207,6 @@ pub fn focus_chart(
                 );
             }
             let h = &histories[si];
-            // the last sample at or before `t`
             let mut lo = 0usize;
             let mut hi = h.len();
             while lo < hi {
@@ -1263,8 +1257,6 @@ pub fn focus_chart(
                 Value::String(word) if word == "nodata" => "too little data".to_owned(),
                 Value::Number(_) => {
                     let n = v.as_f64().expect("a number");
-                    // A forecast value is this composer's own arithmetic (a pace projected to the reset), not a
-                    // reading the layer must prove first; an observed one still goes through the proven domain.
                     let text = if forecast {
                         js::nf2_any(n)?
                     } else {
@@ -1480,7 +1472,6 @@ fn end_labels(
     if greedy.len() >= ends.len() && ordered {
         return Ok(());
     }
-    // Replan the column top-to-bottom: exact spacing is hard, a data line costs as much as a 10 px move.
     let greedy_placed = canvas.placed[before_placed..].to_vec();
     canvas.labels.truncate(before_labels);
     canvas.placed.truncate(before_placed);

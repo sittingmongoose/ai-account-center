@@ -173,8 +173,6 @@ pub fn is_usage_log_tool(id: &str) -> bool {
     USAGE_LOG_TOOLS.iter().any(|t| t.id == id)
 }
 
-// ------------------------------------------------------- consumer views
-
 /// The providers whose accounts are standalone usage sources (`additionalProviders`), in their
 /// declared order: the dashboard providers whose usage is not read from a tool's logs.
 pub fn additional_providers() -> impl Iterator<Item = &'static Provider> {

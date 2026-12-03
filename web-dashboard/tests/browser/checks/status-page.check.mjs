@@ -1,8 +1,3 @@
-// The Status page (Leptos, /app/status) served by this checkout's dist/ui: panels, the question deck, the media viewer
-// and the review-and-send flow, on desktop and on a phone-sized touch screen.
-// Synthetic data only: GET /api/status answers with web-dashboard/leptos/fixtures/*.json (made-up threads), card files
-// come from fixtures/media, and POST /api/status/answers is stubbed in the page, so a test tap never reaches an answer
-// store, real or temporary. The stub keeps what the page sent so the check can assert on it.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,7 +10,6 @@ const TYPES = {
   '.mp4': 'video/mp4',
   '.webp': 'image/webp',
 };
-// iPhone 17 Pro's CSS viewport. Touch and DPR 2; WebKit itself is only tested on the simulator.
 const PHONE = {
   viewport: { width: 402, height: 874 },
   isMobile: true,
@@ -24,18 +18,15 @@ const PHONE = {
 };
 const FORMATS = [
   { name: 'desktop', w: 1440, h: 900, safe: '0,0,0,0', mobile: false, chrome: 'desk' },
-  // The installed app's real poses (review U7): no top inset on the iPhone or the open Duo, the folded Duo turned.
   { name: 'iphone', w: 402, h: 812, safe: '0,0,34,0', mobile: true, chrome: 'phone' },
   { name: 'duo-folded', w: 466, h: 678, safe: '0,84,34,0', mobile: true, chrome: 'rail' },
   { name: 'duo-folded-turned', w: 678, h: 466, safe: '0,84,34,0', mobile: true, chrome: 'rail' },
   { name: 'duo-open-upright', w: 669, h: 869, safe: '0,0,34,0', mobile: true, chrome: 'phone' },
   { name: 'duo-portrait', w: 669, h: 951, safe: '82,0,34,0', mobile: true, chrome: 'band' },
   { name: 'duo-landscape', w: 951, h: 669, safe: '0,84,34,0', mobile: true, chrome: 'rail' },
-  // The Duo open on its side while iOS reports no strip (a rotated open app): still the rail (owner, 2026-11-10).
   { name: 'open-window', w: 951, h: 669, safe: '0,0,0,0', mobile: true, chrome: 'rail' },
 ];
 
-// Every status call the page makes, answered here. Returns the answer sets the page sent.
 async function stubStatus(t, view) {
   const sent = [];
   await t.page.route(
@@ -52,8 +43,6 @@ async function stubStatus(t, view) {
     }
   );
   await stubMedia(t);
-  // Things to open: the read-only deliverable route, stubbed (a fixture image for pictures, a page otherwise).
-  // On the context, so the tab an Open button opens is served too.
   await t.page.context().route(
     (u) => new URL(u).pathname === '/api/status/deliverable',
     (r) => {
@@ -66,18 +55,12 @@ async function stubStatus(t, view) {
   return sent;
 }
 
-// Card files from the fixture's media folder (with byte ranges for video).
 async function stubMedia(t) {
-  // Card files: the fixture's media by file name (option-a.jpg, option-b.mp4, ...), with byte ranges for video. A
-  // file the fixture folder doesn't have (the server view's writer images) gets a stand-in of the same kind.
   await t.page.route(
     (u) => new URL(u).pathname.startsWith('/api/status/files/'),
     async (r) => {
       let name = path.basename(new URL(r.request().url()).pathname);
       if (!fs.existsSync(path.join(LEPTOS, 'fixtures', 'media', name))) {
-        // B-11: the deck's own media must exist. Only the server view's writer images (which the
-        // fixture folder does not hold) may take a stand-in; a missing option-a/b file is a broken
-        // media folder, and a stand-in would hide it.
         if (/^option-[ab](-poster)?\.(jpe?g|png|webp|mp4|webm)$/i.test(name))
           throw new Error(`the deck's media ${name} is missing from web-dashboard/leptos/fixtures/media`);
         name = /\.(mp4|webm)$/i.test(name) ? 'option-b.mp4' : 'option-a.jpg';
@@ -122,19 +105,15 @@ const SECTIONS = [
   '.sec-phones',
   '.sec-spend',
 ];
-// The deck's "Next" (the last card's reads Review).
 const NEXT = '.q-send > button:nth-of-type(2)';
 const CARD = 'article.q-card';
 
-// Signed answers the server wrote to the kit's temporary reports folder (never the share).
 function signedAnswers(t) {
   const dir = path.join(t.state.reports, 'v1', 'answers');
   return fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.json')) : [];
 }
 
 
-// The summary strip's widths (owner, 2026-11-12): iPhone, Duo folded, Duo open upright (top bar, then the status band),
-// Duo open on its side, desktop.
 const STRIP_FORMATS = [
   { name: 'phone-390', w: 390, h: 844, safe: '0,0,34,0', mobile: true, chrome: 'phone' },
   { name: 'duo-folded-466', w: 466, h: 678, safe: '0,84,34,0', mobile: true, chrome: 'rail' },
@@ -142,12 +121,9 @@ const STRIP_FORMATS = [
   { name: 'duo-band-669', w: 669, h: 951, safe: '82,0,34,0', mobile: true, chrome: 'band' },
   { name: 'duo-landscape-951', w: 951, h: 669, safe: '0,84,34,0', mobile: true, chrome: 'rail' },
   { name: 'desktop-1440', w: 1440, h: 900, safe: '0,0,0,0', mobile: false, chrome: 'desk' },
-  // Narrower than any installed pose: the folded Duo's Safari tab (382 wide with the rail), counts in two rows of three.
   { name: 'duo-safari-382', w: 382, h: 580, safe: '0,84,34,0', mobile: true, chrome: 'rail', maxRows: 3, screen: { width: 466, height: 678 } },
 ];
 
-// The owner's case of 2026-11-12 (2 questions, 2 looping, 3 waiting on you, 3 blocked, 51 of 83, 1 source not
-// current) with a long synthetic title, shaped as status-view-strip.ts writes it.
 function stripView() {
   const view = { ...fixture('status-design-view.json'), spendByStream: fixture('spend-by-stream.json') };
   const long = 'Make every Project Management panel readable at a glance on phones and the Duo';
@@ -176,8 +152,6 @@ function stripView() {
   return view;
 }
 
-// What the strip draws: each visible count with its number, its shown label and their boxes, the worst thread's line,
-// and how many rows they take.
 async function stripLayout(t) {
   return t.page.evaluate(() => {
     const shown = (el) => !!el && el.getClientRects().length > 0;
@@ -217,7 +191,6 @@ async function stripLayout(t) {
           titleLineH: lineH(w.querySelector('.sw-title')),
         }
       : null;
-    // Rows, by the cells' bottom edges (the row aligns them at the bottom).
     const cells = [...items.map((i) => i.box), ...(worst ? [worst.box] : [])];
     const rows = [];
     for (const c of cells) {
@@ -255,12 +228,10 @@ export const tests = {
     view.refresh.pollSeconds = 10;
     view.pinned.updates = [pin];
     view.pinned.counts.pinned = 1;
-    // Leave the safety timer as the only source of reads during the check.
     await t.page.routeWebSocket('**/ws', () => {});
     await openStatus(t, view);
     const pane = t.page.locator('.c2-pane');
     const left = pane.locator('.c2-tg').filter({ hasText: 'Not done' });
-    // Concept A: closed rows are under Finished; these four give no finish time, so they fold as finished earlier.
     const done = pane.locator('.c2-fin');
     await left.getByRole('button', { name: 'Show all 8' }).click();
     await t.text('.c2-pane .c2-fin-more', /4 more finished earlier/);
@@ -332,8 +303,6 @@ export const tests = {
     fs.mkdirSync(path.join(folder, 'cards'), { recursive: true });
     fs.writeFileSync(path.join(folder, 'thread.json'), '{oops');
     await t.app.signIn();
-    // Keep the pin source fixed at the reviewer's five failures, and send the real report
-    // reader's result through. Wait for its next scan if the server started before the write.
     await t.page.route((u) => new URL(u).pathname === '/api/status', async (route) => {
       let view;
       for (let attempt = 0; attempt < 30; attempt += 1) {
@@ -507,11 +476,7 @@ export const tests = {
       await t.text(`${CARD} .q-title`, /Inbox question 72/);
     }
   },
-  // The owner, 2026-11-11: "The cards arent labeled so idk which are the ones you are referring to." Every open card
-  // shows its label where he looks and the index groups by batch. A card that stored no label shows the id after
-  // `--`, which is what chats quote (2026-11-13; the server already fills it so).
   async 'status every open card shows its label'(t) {
-    // Videos left out: on the Mac's Chrome a card video's request is not caught by the page route (TOOL-ISSUES 39).
     const noVideo = (x) => (Array.isArray(x) ? x.filter((v) => v?.kind !== 'video').map(noVideo) : x && typeof x === 'object' ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, noVideo(v)])) : x);
     const view = noVideo(fixture('server-view.json'));
     view.cards.open = view.cards.open.map((c, i) => (i === 1 ? { ...c, label: '' } : c));
@@ -536,7 +501,6 @@ export const tests = {
       await t.check(`${w}: every open card shows its label in its head`, labelled.every((l) => seen.includes(l)), seen.join(', '));
       await t.equal(`${w}: a card that stored no label shows its id suffix`, unlabelled, 0);
       if (w === 1760) {
-        // Fresh, on the first card: the index's first page holds the F batch.
         await openStatus(t, view);
         await t.page.waitForSelector(CARD);
         await t.text('.q-list .q-index-items', /F questions · Nov 5 · from /);
@@ -548,14 +512,11 @@ export const tests = {
     }
   },
 
-  // No stubs: the real server reads the kit's fixture reports folder, serves card media with byte ranges, records the
-  // answer in the temporary home's store, signs it into the temporary reports folder, and rings nobody (doorbell off).
   async 'status end to end on the server'(t) {
     await t.viewport(1440, 900);
     await t.app.signIn();
     await t.goto('/app/status', { settleMs: 300 });
     await t.page.waitForSelector(CARD);
-    // The fixture's note-only answer is a written response: it closed its card (owner, 2026-11-11), so 8 stay open.
     await t.text('.sec-questions .plate-meta', /\b8 open/);
     await t.check('card video plays from the server (byte ranges)', async () =>
       t.page.evaluate(async () => {
@@ -571,7 +532,6 @@ export const tests = {
         }
       })
     );
-    // Answer the first question card in the deck, then send from the review.
     let found = false;
     for (let i = 0; i < 8 && !found; i++) {
       found = await t.page.evaluate(() => {
@@ -598,9 +558,6 @@ export const tests = {
       signedAnswers(t).length,
       before + 1
     );
-    // The condition is the real event (the server recomposed and the page polled); the cap is
-    // only a hang guard. Under five parallel browsers the send-to-recompose path can take
-    // longer than 15 s (the 2026-11-24 sweep's load flake), so use the kit's 60 s guard.
     await t.until(
       'the answered card leaves the deck',
       () => /\b7 open/.test(document.querySelector('.sec-questions .plate-meta')?.textContent || ''),
@@ -635,13 +592,10 @@ export const tests = {
     }
   },
 
-  // The view the server branch builds from scripts/status-fixture.mjs (--with-kinds --with-problems): nulls, damaged
-  // report files and unreachable machines must read plainly, not break the page.
   async 'status from a server view'(t) {
     await t.viewport(1440, 900);
     await openStatus(t, fixture('server-view.json'));
     await t.page.waitForSelector(CARD);
-    // The fixture's note-only answer is a written response: it closed its card (owner, 2026-11-11), so 8 stay open.
     await t.text('.sec-questions .plate-meta', /\b9 open/);
     await t.text('.sec-machines', /ssh refused/);
     await t.text('.sec-machines', /under the 50 GB floor/);
@@ -655,13 +609,11 @@ export const tests = {
         return !!nas && !/\b0(\.0)? ?GB free/.test(nas.textContent);
       })
     );
-    // The threads' card additions: a verdict filter, a judges' split, a sample that sends nothing, verbatim quotes.
-    await t.count('.q-seg .seg button', 2); // All and Adapt, the fixture's one verdict
+    await t.count('.q-seg .seg button', 2);
     await t.page.click('.q-seg .seg button >> text=Adapt');
     await t.count('.q-list .q-item.sel[data-label="F-Q4"]', 1);
     await t.visible('text=The judges split', 'split judges are flagged');
     await t.page.click('.q-seg .seg button >> text=All');
-    // C-S1 is last in the grouped deck (its thread's only card), on the index's second page: reach it by its label.
     await t.page.fill('.q-list input[type="search"]', 'C-S1');
     await t.text(`${CARD} .q-title .q-label`, 'C-S1');
     await t.visible('.sample-banner', 'a sample card says no answer is wanted');
@@ -670,7 +622,6 @@ export const tests = {
         [...document.querySelectorAll('article.q-card .opt-pick')].every((b) => b.disabled)
       )
     );
-    // Typing a card's label goes straight to it (ST-Q2 sits with ST-D1, its thread's other card).
     await t.page.fill('.q-list input[type="search"]', 'st-q2');
     await t.text(`${CARD} .q-title .q-label`, 'ST-Q2');
     await t.page.click('.q-list .q-item[data-label="ST-Q2"]');
@@ -684,9 +635,6 @@ export const tests = {
     );
   },
 
-  // Decision-card option quotes: the deciding quote stays on the card, the rest fold behind a real button
-  // naming their count and products. On a 402x874 phone the line wraps without sideways scroll, and the expanded
-  // quotes keep card order and their page links.
   async 'status decision option quotes fold on a phone'(t) {
     await t.newContext({ viewport: { width: 402, height: 874 }, isMobile: true, hasTouch: true, deviceScaleFactor: 1 });
     await openStatus(t, fixture('server-view.json'), '?safe=0,0,34,0');
@@ -737,8 +685,6 @@ export const tests = {
     await t.count(`${CARD} .quote-fold-list`, 0);
   },
 
-  // The design's formats, standalone (the page's own chrome), with the insets measured on the simulators
-  // (DUO-MEASURED.md) given through ?safe=. WebKit itself is checked on the simulators.
   async 'status layout in each format'(t) {
     const view = {
       ...fixture('status-design-view.json'),
@@ -770,7 +716,6 @@ export const tests = {
         )
       );
       await t.count('#usage, #threads', 0);
-      // Line breaks: "Recommended" stays with its label, and each row's percent with its name.
       await t.check(
         `${f.name}: "Recommended" is never alone on a line`,
         await t.page.evaluate(() => {
@@ -810,7 +755,7 @@ export const tests = {
         );
       }
       if (f.name === 'duo-landscape') {
-        await t.page.click('.plate-tools.only-land .btn >> nth=1'); // the second question has choices
+        await t.page.click('.plate-tools.only-land .btn >> nth=1');
         await t.page.waitForSelector('.opts .opt');
         await t.check(
           'landscape: the question card lies across the screen',
@@ -830,10 +775,6 @@ export const tests = {
     }
   },
 
-  // The summary strip (owner, 2026-11-12: the headline sentence "just looks like an out of place paragraph"). At each
-  // width the counts and the worst pinned thread take at most two rows, no count or word sits alone, nothing is cut
-  // but the long title (whole on hover and on a tap), every number and word drawn is the view's, and a tap jumps to
-  // the count's section or opens its sentence.
   async 'status summary strip at each width'(t) {
     const view = stripView();
     const want = view.headline.strip;
@@ -844,12 +785,10 @@ export const tests = {
       await t.equal(`${f.name}: chrome`, await t.page.evaluate(() => document.documentElement.dataset.chrome), f.chrome);
       const m = await stripLayout(t);
       const name = f.name;
-      // The sentence is gone; the strip is there.
       await t.count('.st-head .headline', 0);
       await t.check(`${name}: at most ${f.maxRows ?? 2} rows (${m.rows.map((r) => r.n).join(' + ')})`, m.rows.length <= (f.maxRows ?? 2));
       await t.check(`${name}: no sideways scroll, the strip inside the screen`, !m.sideways && m.right <= m.width - m.safeRight + 1);
       if (f.chrome === 'band') {
-        // The band takes no taps: the counts are drawn there on one line, the page keeps the worst thread's line.
         await t.equal(`${name}: no counts on the page under the band`, m.items.length, 0);
         await t.check(`${name}: the band's counts on one line, none cut off`, !!m.band && m.band.h <= 22 && !m.band.cut);
         await t.equal(`${name}: the band's numbers are the view's`, m.band?.values, want.items.map((i) => i.value));
@@ -866,7 +805,6 @@ export const tests = {
         const itemRows = m.rows.filter((r) => r.items > 0);
         await t.check(`${name}: the counts are one row, or no row holds one count alone`, itemRows.length === 1 || itemRows.every((r) => r.items >= 2));
       }
-      // The worst pinned thread: one line, its state word and task kept with the title, the title cut and whole on hover.
       const w = m.worst;
       await t.check(`${name}: the worst thread's line is drawn`, !!w);
       await t.equal(`${name}: its title and task are the view's`, [w.title, w.task], [want.worst.title, want.worst.task]);
@@ -880,7 +818,6 @@ export const tests = {
       if (f.chrome === 'desk' || f.name === 'duo-landscape-951')
         await t.check(`${name}: the worst thread sits beside the counts (one row)`, m.rows.length === 1);
       if (m.strip) await t.crop(`strip-${name}`, { x: 0, y: Math.max(0, m.strip.y - 8), width: f.w, height: m.strip.h + 16 }, `summary strip at ${f.w}x${f.h} (${f.chrome})`);
-      // A tap on the worst thread opens its whole title and the composer's sentence; a second tap closes them.
       await t.page.click('.st-head .sum-worst');
       await t.page.waitForSelector('.sum-more[data-for="worst"]');
       await t.equal(`${name}: the tap opens the thread's sentence`, await t.page.textContent('.sum-more'), want.worst.detail);
@@ -891,7 +828,6 @@ export const tests = {
       await t.page.click('.st-head .sum-worst');
       await t.count('.sum-more', 0);
       if (f.chrome === 'band') continue;
-      // A count no one section explains opens its sentence; one that has a section jumps to it, clear of the header.
       await t.page.click('.sum-i[data-key="sources"]');
       await t.equal(`${name}: "not current" names the sources`, await t.page.textContent('.sum-more'), want.items.find((i) => i.key === 'sources').detail);
       await t.equal(`${name}: and says it is open`, await t.page.getAttribute('.sum-i[data-key="sources"]', 'aria-expanded'), 'true');
@@ -911,7 +847,6 @@ export const tests = {
         })
       );
     }
-    // Eight counts (a decision and a budget on top): still no count alone on a row, nothing cut, nothing sideways.
     const eight = stripView();
     eight.headline.strip.items.splice(1, 0, { key: 'decisions', value: '1', label: 'decision to look at', short: 'decision', tone: 'warn', section: 'questions', detail: '1 decision to look at.' });
     eight.headline.strip.items.splice(6, 0, { key: 'budgets', value: '1', label: 'over budget (estimate)', short: 'over budget', tone: 'bad', section: 'spend', detail: '1 budget is at or over its limit (estimate).' });
@@ -928,7 +863,6 @@ export const tests = {
       await t.check(`${name}: no sideways scroll`, !m.sideways && m.right <= m.width - m.safeRight + 1);
       if (m.strip) await t.crop(`strip-eight-${f.name}`, { x: 0, y: Math.max(0, m.strip.y - 8), width: f.w, height: m.strip.h + 16 }, `eight counts at ${f.w}x${f.h}`);
     }
-    // A server older than the strip keeps its sentence.
     const old = fixture('status-design-view.json');
     delete old.headline.strip;
     await t.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
@@ -937,7 +871,6 @@ export const tests = {
     await t.count('.st-head .headline', 1);
   },
 
-  // The design fixture's own strip: the view's numbers, and a quiet unknown drawn as "–", never 0.
   async 'status summary strip draws the view, unknowns included'(t) {
     const view = { ...fixture('status-view.json') };
     await t.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 1 });
@@ -954,10 +887,6 @@ export const tests = {
     await t.count('.st-head .sum-worst', 0);
   },
 
-  // The chrome follows the window, not the screen. The kit leaves the screen at the window size, so every plain
-  // 951x669 context reads as the Duo once the page tells the device from its screen: a small desktop window on a
-  // 1440x900 screen keeps the desktop header (review 9702412d F4), and an iPhone on its side draws the rail and
-  // pads its page by the 62 px left inset (review 9702412d F1).
   async 'status chrome follows the window, not the screen'(t) {
     const view = {
       ...fixture('status-design-view.json'),
@@ -983,8 +912,6 @@ export const tests = {
           getComputedStyle(document.querySelector('header.chrome')).display !== 'none'
       )
     );
-    // The app frame always renders all four nav bars and hides the unused ones with display:none,
-    // so the assertion is that they are hidden, not that they are absent (review 622ba7d0 F1).
     await t.check(
       'no other chrome is drawn',
       await t.page.evaluate(() =>
@@ -994,7 +921,6 @@ export const tests = {
       )
     );
 
-    // iPhone 17 Pro on its side: the notch insets land left and right, the rail takes the right strip.
     await t.newContext({
       viewport: { width: 874, height: 402 },
       screen: { width: 874, height: 402 },
@@ -1009,8 +935,6 @@ export const tests = {
       await t.page.evaluate(() => document.documentElement.dataset.chrome),
       'rail'
     );
-    // The inset is padding on main.content itself, so its own edge sits at 0; the shown tab's route is what moves (the
-    // frame keeps every tab's route, the hidden ones first when Home is native).
     await t.check(
       'the page pads by the 62 px left inset',
       await t.page.evaluate(
@@ -1022,7 +946,6 @@ export const tests = {
     );
   },
 
-  // In the shell's iframe the page draws no chrome and keeps no room for one.
   async 'status inside the iframe keeps no chrome'(t) {
     await t.newContext({
       viewport: { width: 466, height: 678 },
@@ -1045,8 +968,6 @@ export const tests = {
     );
   },
 
-  // Fix round 1, R1: at the Duo's landscape size the deck's own Back, Next and Review row is replaced by the plate head,
-  // but the review screen's Send is the only way to send, so it has to stay.
   async 'status review can be sent at the Duo landscape size'(t) {
     for (const [name, query] of [
       ['with the rail', '?safe=0,84,34,0'],
@@ -1083,7 +1004,7 @@ export const tests = {
         `${name}: the head has no Next or Review during the review`,
         !(await t.page.locator('.plate-tools.only-land .primary').isVisible())
       );
-      if (!shown) continue; // a click on a hidden button would only time out
+      if (!shown) continue;
       await t.text('.review .q-send .primary', /Send 1 answer/);
       await send.click();
       await t.page.waitForSelector('.sent');
@@ -1092,7 +1013,6 @@ export const tests = {
     }
   },
 
-  // Fix round 1, R2: fixtures/pinned-composer-cases.json is the real output of native/aac-status's composer.
   async 'status says when a pinned report cannot be read'(t) {
     const cases = fixture('pinned-composer-cases.json');
     const withPins = (pinned) => ({ ...fixture('status-design-view.json'), pinned });
@@ -1127,7 +1047,6 @@ export const tests = {
     await t.text('.c2-sheet-host .c2-sheet', /cached/i);
     await t.check('sheet: the cached copy is dimmed', (await opacity('.c2-sheet-host .c2-cols')) < 0.6);
 
-    // The composer's own test case, which has no task list behind it.
     await t.newContext(PHONE);
     await openStatus(t, withPins(cases.unreadable));
     await t.page.waitForSelector('.c2-row');
@@ -1138,7 +1057,6 @@ export const tests = {
     await t.text('.c2-sheet-host .c2-sheet', /cached/i);
   },
 
-  // Fix round 1, R3: the server doesn't say which task is looping, and a blocked task can sit ahead of it.
   async 'status pinned row names no task the server did not'(t) {
     const cases = fixture('pinned-composer-cases.json');
     await t.newContext(PHONE);
@@ -1155,8 +1073,6 @@ export const tests = {
     await t.text('.c2-sheet-host .c2-sheet', /F-07 has gone back for fixes 3 times/);
   },
 
-  // Concept C v2 (owner S1), laid out as concept A (SR2 = C): the roster, Needs you, Now and Next, stages, things to
-  // open, open work grouped by state, one problem line.
   async 'status concept C v2 pinned threads'(t) {
     const c2 = fixture('status-c2-pins.json');
     const view = { ...fixture('status-design-view.json'), pinned: c2.pinned, projects: c2.projects };
@@ -1185,7 +1101,6 @@ export const tests = {
     await t.text('.c2-pane', /Reviews, round 2, 3 of 6/);
     await t.count('.c2-pane .c2-stages li', 6);
     await t.check('the owner step waits in amber', await t.page.$$eval('.c2-pane .c2-stages li[data-st="you"]', (l) => l.length === 1));
-    // Things to open: main first with the blue Open through the route; a file outside the share offers Copy path.
     const open = t.page.locator('.c2-pane .to-row.main a.btn.primary');
     await t.check('main opens through the deliverable route', /^\/api\/status\/deliverable\?path=share%2F/.test(await open.getAttribute('href')));
     await t.text('.c2-pane .to-list', /Kept outside the share, so it cannot be opened here/);
@@ -1197,7 +1112,6 @@ export const tests = {
     await t.text('.c2-pane .to-row.main .to-mark', /^Opened /);
     await t.page.click('.c2-pane .to-row.main .to-sub button.link');
     await t.text('.c2-pane .to-older', /Superseded by v2/);
-    // Legacy queued rows go under Not started.
     await t.text('.c2-pane', /Not started/);
     await t.text('.c2-pane .fx', /Thu 9:30 AM/);
     const timedTask = '.c2-pane .c2-tg-rows li:has-text("The last browser check is running")';
@@ -1205,16 +1119,13 @@ export const tests = {
     await t.text(`${timedTask} [data-tone="warn"]`, /late, was due 6:30 PM/);
     await t.text('.c2-pane', /Show all 8/);
     await t.text('.c2-pane .c2-work', /Working/);
-    // The README flag shows on its closed row only.
     await t.text('.c2-roster', /Questions in a README, not filed as cards\./);
     await t.check('the Progress section is gone', (await t.page.locator('text=Progress').count()) === 0);
-    // A report written before the new fields: nothing invented.
     await t.page.locator('.c2-row', { hasText: 'Build PMConcept7' }).click();
     await t.text('.c2-pane .c2-state', /^Working/);
     await t.text('.c2-pane .c2-sub', /Thin report: no next step, no times\./);
     await t.check('no fill-in facts for the thin report', !(await t.page.locator('.c2-pane .fx').textContent()).includes('Not reported'));
     await t.check('no Idle roster group', !(await t.page.locator('.c2-group').allTextContents()).some((text) => /^Idle\b/.test(text.trim())));
-    // No percent (contract v3): an own estimate alone is not shown, in the row or the thread.
     await t.check('no own-estimate percent in the pane', !(await t.page.locator('.c2-pane').textContent()).includes('Own estimate'));
     await t.check('no own-estimate percent in the roster', !(await t.page.locator('.c2-roster').textContent()).includes('Own estimate'));
     await t.text('.c2-silent', /Exact Agent Tooling Assessment/);
@@ -1249,7 +1160,6 @@ export const tests = {
     }
   },
 
-  // Data the server doesn't send yet is said so, never guessed.
   async 'status says what it cannot show'(t) {
     await t.viewport(1440, 900);
     await openStatus(t, fixture('status-view.json'));
@@ -1290,7 +1200,6 @@ export const tests = {
       'first card on a 402 px phone: card fills the width, option media, readable spacing'
     );
 
-    // A wide screenshot opens full screen turned sideways on an upright phone; Rotate, full size and Close work.
     await t.page.click('.media-open >> nth=0');
     await t.page.waitForSelector('.viewer img');
     await t.until(
@@ -1314,7 +1223,6 @@ export const tests = {
     await t.page.click('.viewer-btn.close');
     await t.count('.viewer', 0);
 
-    // The video plays inline (byte ranges served) and opens in the viewer muted, with the system player one tap away.
     await t.check('inline video ready', async () =>
       t.page.evaluate(() => {
         const v = document.querySelector('.media video');
@@ -1332,23 +1240,22 @@ export const tests = {
     await t.visible('.viewer-btn >> text=System player', 'system player button');
     await t.page.click('.viewer-btn.close');
 
-    // Walk the deck: answer, object with words, mark an action done; then review and send once.
     await t.page.click('.opt-pick >> nth=0');
-    await t.page.click(NEXT); // S-Q1 (Scout comparison)
+    await t.page.click(NEXT);
     await t.page.waitForSelector('.block[data-type="compare"]');
-    await t.page.click(NEXT); // C-Q5a (exception), first of its batch
+    await t.page.click(NEXT);
     await t.visible('.q-rule', 'an exception to a standing rule shows first');
-    await t.page.click(NEXT); // C-Q5c, the rest of the batch stays together
+    await t.page.click(NEXT);
     await t.text(`${CARD} .q-title .q-label`, 'C-Q5c');
-    await t.page.click(NEXT); // C-Q5b (objection), outside the batch
+    await t.page.click(NEXT);
     await t.page.click('.q-actions .btn');
     await t.visible('text=An objection needs a reason', 'an objection asks for words');
     await t.page.fill('textarea.note', 'Keep whole-file hashes for the audit folder only.');
-    await t.page.click(NEXT); // T-A1 (action)
+    await t.page.click(NEXT);
     await t.page.click('.q-actions .btn');
     await t.text('.q-actions .btn', /Marked done/);
     await t.equal('nothing sent before the review', sent.length, 0);
-    await t.page.click(NEXT); // Review
+    await t.page.click(NEXT);
     await t.page.waitForSelector('.review');
     await t.text('.review .q-send .primary', /Send 3 answers/);
     await t.shot('phone-review', 'review screen: each card says what will be sent');
@@ -1379,8 +1286,6 @@ export const tests = {
     );
   },
 
-  // The note box follows the draft without moving the cursor on a re-read, and a send's result outlives a read that
-  // empties the cards while it is on its way (the review stays; "No questions waiting" waits for the result).
   async 'status typing and a send that outlives the cards'(t) {
     await t.viewport(1440, 900);
     await t.app.signIn();
@@ -1432,7 +1337,6 @@ export const tests = {
     await t.check('the next keystroke lands at the cursor', async () =>
       t.page.evaluate(() => document.querySelector('textarea.note').value === 'abcXY def')
     );
-    // Send that note; while the POST is held, a read finds no cards.
     await t.page.click('.q-send .primary');
     await t.page.waitForSelector('.review .q-send .primary');
     await t.page.click('.review .q-send .primary');
@@ -1452,8 +1356,6 @@ export const tests = {
     await t.text('.sec-questions .q-empty', /No questions waiting/);
   },
 
-  // A send that fails after a read emptied the cards keeps its review and says nothing is left to send; an idle
-  // review whose cards closed gives way, and a question that arrives later opens on the deck.
   async 'status a failed send and an idle review when the cards empty'(t) {
     await t.viewport(1440, 900);
     await t.app.signIn();
@@ -1487,7 +1389,6 @@ export const tests = {
       await t.page.waitForTimeout(300);
       return gets > before;
     };
-    // an idle review: the cards close under it, then a new question arrives
     await t.page.click('.q-send .primary');
     await t.page.waitForSelector('.review');
     current = empty;
@@ -1500,7 +1401,6 @@ export const tests = {
         () => !!document.querySelector('article.q-card') && !document.querySelector('.review')
       )
     );
-    // a send that fails after the cards emptied
     await t.page.fill('textarea.note', 'one note');
     await t.page.click('.q-send .primary');
     await t.page.click('.review .q-send .primary');
@@ -1519,15 +1419,12 @@ export const tests = {
     );
     await t.page.click('.review .q-send button >> text=Back');
     await t.text('.sec-questions .q-empty', /No questions waiting/);
-    // the 500 this test answered on purpose is the only console error allowed
     await t.noConsoleErrors('console (only the stubbed 500 on /api/status/answers)', {
       allow: [/status of 500 .*\/api\/status\/answers/],
     });
     await t.app.provokedRequests([/\/api\/status\/answers$/], 'the stubbed failed send (500)');
   },
 
-  // With dashboard sign-in off the server refuses both tabs in its own words (403 signin_required): the page says that
-  // sentence, not "The server answered 403.", and stops asking until the setting changes.
   async 'status and scoreboard say why the server refuses them'(t) {
     await t.viewport(1440, 900);
     await t.app.signIn();
@@ -1576,8 +1473,6 @@ export const tests = {
     await t.app.provokedRequests([/\/api\/(status|scoreboard)$/], 'the stubbed refusals (403)');
   },
 
-  // Delivery warnings on both surfaces that render DeliveryWarnings (open card notes and answered rows): failed
-  // delivery without detail falls back to "Could not tell the agent.", followed by summaryWarning when set.
   async 'status delivery warnings show failed delivery and summary warning'(t) {
     await t.viewport(1440, 900);
     const view = fixture('status-view.json');
@@ -1623,9 +1518,6 @@ export const tests = {
     );
   },
 
-  // cl-test-coverage-L2 / wave4-Astra-L4: exercise the live event-listener wiring on Status and
-  // Scoreboard after a 403 refusal (`visibilitychange`, `online`, `aac-shown`), plus the healthy
-  // control after manual refresh.
   async 'status and scoreboard refused event listeners stay quiet'(t) {
     await t.viewport(1440, 900);
     await t.app.signIn();
@@ -1700,7 +1592,6 @@ export const tests = {
       0
     );
 
-    // Control: once the refusal clears via manual Refresh, `online` resumes reading.
     refused = false;
     await t.page.click('.chrome .refresh-btn');
     await t.until(
@@ -1720,8 +1611,6 @@ export const tests = {
     await t.app.provokedRequests([/\/api\/(status|scoreboard)$/], 'the stubbed refusals (403)');
   },
 
-  // cl-test-coverage-L2 / wave4-Astra-L4: UnsentClosed's real Copy words click must hand the exact
-  // untrimmed stored note to `navigator.clipboard.writeText`.
   async 'status unsent closed card Copy words sends exact stored note to clipboard'(t) {
     await t.viewport(1440, 900);
     await t.app.signIn();
@@ -1752,7 +1641,6 @@ export const tests = {
       });
     });
 
-    // Close all open cards with `complete: true` so UnsentClosed proves the draft's card closed.
     current = {
       ...full,
       cards: {
@@ -1780,8 +1668,6 @@ export const tests = {
       [exactNote]
     );
   },
-  // r50 device pass, shot 44: a quiet thread's long title ("Continue Flash Research Workflow (Phase 15)") ran into its
-  // "updated ..." time on the same line. The title wraps beside the time and never runs under it.
   async 'status pinned titles never run into their time'(t) {
     const view = { ...fixture('status-design-view.json'), spendByStream: fixture('spend-by-stream.json') };
     for (const f of FORMATS.filter((f) => ['iphone', 'duo-folded', 'duo-landscape', 'desktop'].includes(f.name))) {

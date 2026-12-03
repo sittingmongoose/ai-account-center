@@ -170,7 +170,6 @@ mod tests {
         let b = json!({"b":1,"generatedAt":"y","rows":[{"ageSeconds":9,"v":"é"}]});
         assert_eq!(etag(&a), etag(&b));
         assert_ne!(etag(&a), etag(&json!({"rows":[{"v":"é"}],"b":1})));
-        // Node: createHash('sha256').update(JSON.stringify({b:1,rows:[{v:'é'}]})).digest('hex')
         assert_eq!(
             etag(&a),
             "W/\"29e5acf9fc8e2d7335f721cb272c1dd7b2b750a44e189a682d940167075d2180\""

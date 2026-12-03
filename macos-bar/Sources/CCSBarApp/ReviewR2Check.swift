@@ -2,7 +2,6 @@ import AppKit
 import SwiftUI
 import CCSBarCore
 
-/// Offline checks of the actual row layout, tooltip views and sign-out hand-off.
 @MainActor
 enum ReviewR2Check {
   static func run() -> Never {
@@ -28,11 +27,9 @@ enum ReviewR2Check {
       let text = try PreviewRenderer.recognizedText(host).joined(separator: " ")
       check(AlignmentProbe.frames["antigravity-auto|header"] == nil && AlignmentProbe.frames["meter|shown|cli-gemini-5h|notch"] == nil
         && !text.contains("Activate") && !text.contains("Auto-switch"), "no switch control, notch or Activate renders")
-      // A row with an address spends its second line on the address; a row without one keeps the computer, plan and time.
       check(!text.contains("hidden@example.com") && text.lowercased().contains("nas1") && text.contains("shown@example.com"),
         "only shown rows render: the address on one row's second line and the computer on the row without one: \(text)")
 
-      // The heading rule (AAC-FOLLOWUPS bars-name-heading): the Label leads the row and the email follows it, drawn.
       var named = account("named")
       named["label"] = "Work account"
       var same = account("same")
@@ -108,9 +105,6 @@ enum ReviewR2Check {
     exit(failures.isEmpty ? 0 : 1)
   }
 
-  /// Card OCG1, the owner's shape (`Tests/Fixtures/opencode-three-keys.json`): Account 2, Account 3 and one stored key's
-  /// row, each its own row. Rendered offscreen and read back: every row's distinguishing name shows in full, also when
-  /// an older dashboard names the key row "OpenCode Go <digest>", and nothing folds them into "1 of N".
   static func openCodeKeyRows(_ check: (Bool, String) -> Void) throws {
     let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
       .deletingLastPathComponent().appendingPathComponent("Tests/Fixtures/opencode-three-keys.json")

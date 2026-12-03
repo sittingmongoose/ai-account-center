@@ -1,26 +1,15 @@
-//! A row's status, actions and footer (`public/accounts-view.mjs` `rowStatus`, `rowActions`, `footActions`).
-//!
-//! The rows are the trunk of step 8: each account's status words, its fixed action slots (Open, Sign in again,
-//! Replace key, Re-check, the wallet's paste/remove, Remove) and the card's own Add and Sign-in controls. The gates,
-//! the provider table, the refusal words and the route table are already Rust; this file composes them in the page's
-//! own order and with its own tips.
-
 use super::super::gates::{self, Gate, GateKind};
 use super::super::model::Action;
 use super::{Clock, Ctx, article, boolean, text};
 use crate::words;
 use serde_json::Value;
 
-/// The page's `LIVE`: every route the round-2 base binds. The page keeps it for the docs and tests; a control still
-/// reads it (Open and Re-check), so it is here rather than dropped.
 const LIVE: bool = true;
 
-/// `sourceLines`, as the vector the page builds.
 pub fn source_lines(provider: &str, account: &Value, registry: Option<&Value>) -> Vec<String> {
     crate::accounts::rows::source_lines(provider, account, registry)
 }
 
-/// The computer an account's readings come from, by its own label.
 pub fn host_label(account: &Value) -> String {
     let id = match account.get("host").and_then(Value::as_str) {
         Some(host) => host,
@@ -29,7 +18,6 @@ pub fn host_label(account: &Value) -> String {
     words::platform_label(id)
 }
 
-/// The status exception word, the `sampled …` line and its tip (`rowStatus`).
 pub fn row_status(
     _provider: &str,
     account: &Value,
@@ -121,7 +109,6 @@ pub fn row_status(
     (word, sampled, tip)
 }
 
-/// A Claude profile that is a computer's default desktop profile (`claudeDefaultProfile`).
 pub fn claude_default_profile(profile: Option<&Value>) -> bool {
     let Some(profile) = profile else {
         return false;
@@ -173,7 +160,6 @@ fn refusal_tip(code: &str) -> &'static str {
     }
 }
 
-/// Where one account's row sits in the dashboard answer's Claude profile inventory (`ctx.profiles`).
 fn launcher<'a>(ctx: &'a Ctx, profile: &str) -> Option<&'a Value> {
     ctx.profiles_row(profile)
 }
@@ -197,7 +183,6 @@ fn can_open(ctx: &Ctx, profile: &str, target: &str) -> bool {
     }
 }
 
-/// Whether an Antigravity account is the live login the inventory marks selected (`antigravityView`).
 pub fn antigravity_selected(account: &Value, ctx: &Ctx) -> bool {
     let id = text(account, "id");
     let last = id.rsplit(':').next().unwrap_or_default();
@@ -218,7 +203,6 @@ pub fn antigravity_selected(account: &Value, ctx: &Ctx) -> bool {
         .unwrap_or(false)
 }
 
-/// The remove control for a row: live, refused (the reason opens under the row on click), or coming.
 fn remove_control(
     provider: &str,
     account: &Value,
@@ -236,7 +220,6 @@ fn remove_control(
         probe: format!("remove:{}", text(account, "id")),
         ..gates::action()
     };
-    // A refused control stays clickable: the click opens the reason under the row (`refuse`, "<row id>\n<code>").
     let refuse = |code: &str| Action {
         act: "refuse".into(),
         value: format!("{}\n{code}", text(account, "id")),
@@ -301,7 +284,6 @@ fn remove_control(
     let credential = reg
         .get("credential")
         .map(|credential| text(credential, "kind"));
-    // Removing the OpenCode Go discover entry deletes no key: it stops reading every stored key no account names (N2).
     if provider == "opencode-go" && credential == Some("discover") {
         return Action {
             enabled: true,
@@ -352,7 +334,6 @@ fn has_wallet_session(account: &Value) -> bool {
             == Some(true)
 }
 
-/// One OpenCode Go account's wallet: paste or delete its console session from its own row.
 fn open_code_wallet_actions(provider: &str, account: &Value, entry: Option<&Value>) -> Vec<Action> {
     if provider != "opencode-go" {
         return Vec::new();
@@ -396,7 +377,6 @@ fn open_code_wallet_actions(provider: &str, account: &Value, entry: Option<&Valu
     list
 }
 
-/// The row actions of one account, in the page's own order.
 pub fn row_actions(
     provider: &str,
     account: &Value,
@@ -429,8 +409,6 @@ pub fn row_actions(
                 .unwrap_or_default();
             let open = |target: &str, label: &str, platform: &str| {
                 let can = can_open(ctx, profile_id, target);
-                // Claude Desktop needs a sign-in on this computer: Open stays allowed (it shows its own sign-in
-                // window) and says so first.
                 let sign_in = can && needs.contains(&target);
                 let who = {
                     let email = text(account, "email");
@@ -481,7 +459,6 @@ pub fn row_actions(
                 probe: format!("signin-again:{id}"),
                 ..gates::action()
             };
-            // The live login signs in again like any other: the server renews ~/.codex in place.
             let again = if !gate.live {
                 gates::gated(fields, &gate, "")
             } else if registry
@@ -521,8 +498,6 @@ pub fn row_actions(
                 probe: format!("signin-again:{id}"),
                 ..gates::action()
             };
-            // The live login renews in place; the registry's refusal names it, and so does the inventory's selected
-            // profile bound to this row, which arrives before the registry catches up.
             let is_live = remove_refusal == "account_active" || antigravity_selected(account, ctx);
             let signin = match registry {
                 None => Action {
@@ -560,8 +535,6 @@ pub fn row_actions(
         }
         "apikey" => {
             let wallet = open_code_wallet_actions(provider, account, entry);
-            // A key stored on the reading computer outside the dashboard (card OCG1): Re-check reads that one key;
-            // it has no key of the dashboard's to replace.
             let key_entry = if registry.is_none() {
                 super::stored_key_entry(account, ctx)
             } else {
@@ -675,7 +648,6 @@ pub fn row_actions(
                 list.push(remove_control(provider, account, registry, entry, false));
                 return list;
             }
-            // A key the provider's own app or config holds (never AAC-stored): no key action at all, only Re-check.
             if credential_kind.is_some_and(|kind| kind != "aac-key") {
                 let check = Action {
                     act: "recheck".into(),
@@ -856,7 +828,6 @@ pub fn row_actions(
     }
 }
 
-/// The card's footer actions: Add or the session's Sign in and Re-check (`footActions`).
 pub fn foot_actions(
     provider: &str,
     accounts: &[Value],
@@ -1089,7 +1060,6 @@ mod tests {
         assert_eq!(word, "");
         assert_eq!(sampled, "sampled 1m ago");
         assert!(tip.starts_with("Last reading 1763121540000"));
-        // Stale after thirty minutes.
         let (word, _, _) = row_status(
             "codex",
             &json!({
@@ -1127,7 +1097,6 @@ mod tests {
         let (word, _, tip) = row_status("qwen", &pasted, None, &clock(1_763_121_600_000.0));
         assert_eq!(word, "Needs sign-in \u{b7} cached");
         assert!(tip.ends_with(", from the cache"));
-        // A Claude row names the computers that need a sign-in before Open.
         let claude = json!({ "status": "ok", "provider": "claude", "signInNeeded": ["windows"] });
         let (word, _, _) = row_status("claude", &claude, None, &clock(1_763_121_600_000.0));
         assert_eq!(word, "Sign-in needed on Windows");
@@ -1158,7 +1127,6 @@ mod tests {
         assert!(actions[0].tip.contains("history stays"));
         assert_eq!(actions[1].act, "remove");
         assert!(actions[1].enabled);
-        // The live login signs in again like any other, and its Remove is refused inline.
         let live = json!({ "id": "codex:live", "provider": "codex", "isActive": true });
         let mut context = ctx();
         context.registry = json!({ "accounts": [

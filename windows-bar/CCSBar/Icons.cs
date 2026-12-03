@@ -9,10 +9,6 @@ using System.Windows.Shapes;
 
 namespace CCSBar;
 
-/// <summary>
-/// One UI icon family: Lucide geometry on a 24 grid, stroke 1.75, round caps and joins, drawn as vector paths.
-/// Filled platform glyphs (Apple, Windows) and the Apex Soft logo are vector paths too. No glyph-font icons.
-/// </summary>
 public static class Icons
 {
     private static string Circle(double cx, double cy, double r) => string.Create(CultureInfo.InvariantCulture,
@@ -49,14 +45,12 @@ public static class Icons
         ["eye"] = "M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0 " + Circle(12, 12, 3),
     };
 
-    /// <summary>Filled platform glyphs (Simple Icons, CC0) from marks-v2, with their optical boxes.</summary>
     public static readonly Dictionary<string, (string Path, Rect Box)> Platform = new()
     {
         ["mac"] = ("M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701", new Rect(2.04, -0.18, 19.92, 24.36)),
         ["windows"] = ("M0,0H11.377V11.372H0ZM12.623,0H24V11.372H12.623ZM0,12.623H11.377V24H0Zm12.623,0H24V24H12.623", new Rect(-0.18, -0.18, 24.36, 24.36)),
     };
 
-    // Apex Soft (logos/svg/apex-soft-color-24.svg): ink body plus the blue meter end.
     public const string ApexInk = "M2.617 22A1.008 1.008 0 0 1 1.713 20.548L10.474 2.701A1.7 1.7 0 0 1 13.526 2.701L22.287 20.548A1.008 1.008 0 0 1 21.383 22L20.074 22A0.6 0.6 0 0 1 19.535 21.664L12 6.314L4.465 21.664A0.6 0.6 0 0 1 3.926 22Z";
     public const string ApexMeter = "M6.577 14L11.5 14A1.5 1.5 0 0 1 11.5 17L5.104 17Z";
 
@@ -71,7 +65,6 @@ public static class Icons
         return geometry;
     }
 
-    /// <summary>A Lucide icon at the given size, stroked with the given brush.</summary>
     public static FrameworkElement Icon(string name, double size, Brush stroke, double strokeWidth = 1.75)
     {
         var path = new Path
@@ -92,7 +85,6 @@ public static class Icons
         return new Viewbox { Width = size * scale * Math.Min(1, box.Width / box.Height), Height = size * scale, Child = canvas, Stretch = Stretch.Uniform };
     }
 
-    /// <summary>The Apex Soft colour mark; the body takes the ink brush, the meter end keeps its blue gradient.</summary>
     public static FrameworkElement Logo(double size, Brush ink)
     {
         var gradient = new LinearGradientBrush { MappingMode = BrushMappingMode.Absolute, StartPoint = new Point(5.104, 15.5), EndPoint = new Point(13, 15.5) };
@@ -106,7 +98,6 @@ public static class Icons
         return new Viewbox { Width = size, Height = size, Child = canvas };
     }
 
-    /// <summary>Renders an icon into a System.Drawing bitmap for the WinForms tray menu.</summary>
     public static System.Drawing.Bitmap MenuBitmap(string name, int pixels, Color stroke)
     {
         var brush = new SolidColorBrush(stroke); brush.Freeze();

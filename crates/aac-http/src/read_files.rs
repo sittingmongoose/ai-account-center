@@ -103,8 +103,6 @@ fn confined(root: &Path, base: &str, relative: &str) -> Option<(File, u64)> {
         return None;
     }
     let (file, size) = open_resolved(&target)?;
-    // Like the share route, require the opened descriptor's exact path. Unsupported hosts
-    // delegate to TS rather than substituting a path-only race check.
     if opened_path(&file)? != target {
         return None;
     }
@@ -320,7 +318,6 @@ pub fn answer(route: &str, roots: &FileRoots, bytes: &[u8]) -> Option<Value> {
     let Some((file, length)) = body else {
         return Some(reply);
     };
-    // The compatibility JSON transport is bounded. The public route streams the same handle.
     if length > 1024 * 1024 {
         return None;
     }
@@ -544,7 +541,6 @@ mod tests {
     fn roots_at(dir: &Path) -> FileRoots {
         FileRoots {
             reports: dir.join("reports"),
-            // The mounted share's root, where `share/` is a child (machine_share_root()).
             share: dir.to_path_buf(),
         }
     }
@@ -742,7 +738,6 @@ mod tests {
         }
         assert!(!writer_ok("lab.lead"));
         assert!(!writer_ok("vm"));
-        // A computer added to the table is a writer machine without editing this module.
         let mut table: Value =
             serde_json::from_str(crate::account_reads::COMPUTERS).expect("computers.json");
         table["lab"] = json!({"machineId": "lab"});

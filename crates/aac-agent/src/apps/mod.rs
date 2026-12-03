@@ -55,7 +55,6 @@ pub(crate) struct Host {
     powershell: Option<PathBuf>,
     npm_prefix: Option<PathBuf>,
     arch: &'static str,
-    // Tests present the three platforms' paths under one temporary directory.
     #[cfg(test)]
     system_root: Option<PathBuf>,
 }
@@ -202,10 +201,6 @@ static VERSION: LazyLock<regex::Regex> = LazyLock::new(|| {
 
 fn version(text: Option<&str>) -> Option<String> {
     let text = text.filter(|text| text.len() <= 65_536)?;
-    // A greedy match already consumes the trailing ASCII digits. It starts at the
-    // beginning of the leftmost run that can satisfy the Python version expression.
-    // The regex crate has no look-around, so Python's `(?<!\d)` / `(?![0-9])`
-    // guards are applied on the match bounds.
     let value = VERSION.find(text)?;
     let bytes = text.as_bytes();
     if value.start() > 0 && bytes[value.start() - 1].is_ascii_digit() {
@@ -302,7 +297,7 @@ impl Probe for NativeProbe {
             .env("CODEX_NON_INTERACTIVE", "1");
         strip_dashboard_secrets(&mut command);
         #[cfg(windows)]
-        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        command.creation_flags(0x08000000);
         if !program.is_absolute() {
             return Failed(String::new());
         }
@@ -359,7 +354,6 @@ fn ps_quote(path: &Path) -> String {
 }
 
 fn ps_command(script: String) -> Vec<OsString> {
-    // Windows PowerShell 5.1 otherwise writes to a pipe using the OEM code page.
     let script =
         format!("[Console]::OutputEncoding=(New-Object System.Text.UTF8Encoding $false); {script}");
     let utf16: Vec<_> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
@@ -396,9 +390,6 @@ async fn inventory(host: &Host, probe: &impl Probe) -> Value {
         cli::cursor(host, probe),
         async { packages::antigravity_acp(host) },
     );
-    // The probe futures below are positional: the Python parity fixture
-    // (`tests/spec/agent/app-inventory.py`) pins the inventory's ids and order, so a reordered
-    // `appInventory` fails a test rather than mislabelling an app.
     let apps: Vec<_> = aac_providers::app_inventory()
         .zip([
             agy,
@@ -431,7 +422,6 @@ pub(crate) async fn run_inventory(value: &Value) -> Result<Value, Failure> {
     }
     match input.get("action").and_then(Value::as_str) {
         Some("inventory") if input.len() == 2 => {
-            // No helper fallback (G-02), as the update path's missing-home refusal.
             let Some(host) = Platform::native().and_then(Host::native) else {
                 return Err(Failure::new(
                     Cause::Damaged,

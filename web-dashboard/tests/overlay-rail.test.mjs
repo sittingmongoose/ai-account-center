@@ -1,6 +1,3 @@
-// Overlay geometry without a browser (review J1): sheets and the account menu already end at
-// the rail (U1); the popover, viewer and switch approval must clear the rail in every pose.
-// Guards the CSS and the popover/tip placement in charts.rs statically (the kit needs browsers).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -10,7 +7,6 @@ import { fileURLToPath } from 'node:url';
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const css = fs.readFileSync(path.join(dir, '../leptos/style/app.css'), 'utf8');
 const chartsSrc = fs.readFileSync(path.join(dir, '../leptos/src/ui/charts.rs'), 'utf8');
-// Only the implementation, not the test itself, proves the wiring.
 const chartsImpl = chartsSrc.split('#[cfg(test)]')[0];
 
 test('the popover sheet ends at the rail', () => {
@@ -82,7 +78,6 @@ test("on a short screen the rail's tabs and buttons fit without scrolling: an iP
 	const tab = px(/:root\[data-chrome='rail'\] \.rail a \{[^}]*min-height: (\d+)px/);
 	const toolGap = px(/:root\[data-chrome='rail'\] \.rail \.rail-tools \{[^}]*gap: (\d+)px/);
 	const tool = px(/:root\[data-chrome='rail'\] \.rail \.icon-btn \{[^}]*height: (\d+)px/);
-	// reserve 12, five tabs, the gap before the tools, three tools, the 21 pt home-indicator inset
 	const total = 12 + 5 * tab + 4 * gap + gap + 3 * tool + 2 * toolGap + 21;
 	assert.ok(total <= 402, `the compact rail is ${total} px tall`);
 	assert.ok(tab >= 36 && tool >= 36, 'targets stay at least 36 px');

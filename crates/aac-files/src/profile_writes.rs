@@ -330,7 +330,6 @@ pub(crate) fn file_key(file: &File) -> io::Result<(u64, u64, u64)> {
             BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
         };
         let mut info: BY_HANDLE_FILE_INFORMATION = Default::default();
-        // The open File keeps the handle valid for the full metadata call.
         if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -721,8 +720,6 @@ impl Drop for ClaimDropGuard {
             }
             #[cfg(windows)]
             {
-                // Windows: release both handles before removing the folder, or the takeover
-                // marker outlives its holder and stays to be judged by the next recovery.
                 drop(self.holder.take());
                 drop(self.dir.take());
                 let _ = fs::remove_file(&file);
@@ -1072,8 +1069,6 @@ impl Drop for AntigravityMaintenanceLease {
         }
         #[cfg(unix)]
         {
-            // Unlink through the verified directory descriptor: the marker this lease holds is
-            // unlinked by identity, never by a name another process could have replaced.
             let _ = rustix::fs::unlinkat(&lease.0, "holder.json", rustix::fs::AtFlags::empty());
             if lease.check(&self.marker).is_ok() {
                 let _ = fs::remove_dir(&self.marker);
@@ -1081,9 +1076,6 @@ impl Drop for AntigravityMaintenanceLease {
         }
         #[cfg(windows)]
         {
-            // Windows refuses to delete a folder while a handle to it, or a delete-pending child
-            // it holds, is open; either would leave `.transaction-lock` behind and every later
-            // `claim` would answer Busy. Release both handles first.
             drop(self.holder.take());
             drop(self.lease.take());
             let _ = fs::remove_file(&file);
@@ -1709,7 +1701,6 @@ fn install_login(
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         _ => return Err(LoginInstallError::Refused),
     };
-    // Prepare every write, including rollback, before publishing the saved login.
     let saved = stage(auth_folder, bytes)?;
     let actual = stage(live_folder, bytes)?;
     let restore = previous

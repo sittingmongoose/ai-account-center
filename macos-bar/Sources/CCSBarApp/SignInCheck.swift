@@ -2,9 +2,6 @@ import SwiftUI
 import AppKit
 import CCSBarCore
 
-/// `--check-signin`: every sign-in state rendered offscreen and read back with on-device text recognition, then every
-/// flow driven through the real `SignInModel`, `AccountsViewModel` and `ConnectionSession` against an in-process fake
-/// dashboard. No network, no real connection file (a temporary folder), no screenshot written.
 @MainActor
 enum SignInCheck {
   private static var steps: [[String: Any]] = []
@@ -25,7 +22,6 @@ enum SignInCheck {
     return condition()
   }
 
-  /// The text one rendered state shows.
   private static func read(_ model: SignInModel, appearance: String = "light") -> (text: String, size: CGSize) {
     guard let host = try? PreviewRenderer.signInHost(model: model, appearance: appearance) else { return ("", .zero) }
     let lines = (try? PreviewRenderer.recognizedText(host)) ?? []
@@ -52,7 +48,6 @@ enum SignInCheck {
     exit(passed ? 0 : 1)
   }
 
-  // MARK: Every state, light and dark
 
   private static func renders() {
     let address = URL(string: "http://192.168.10.10:3000")!
@@ -91,7 +86,6 @@ enum SignInCheck {
     }
   }
 
-  // MARK: Flows
 
   private static func flows(_ directory: URL) {
     let fake = CheckDashboard()
@@ -109,7 +103,6 @@ enum SignInCheck {
     record("first run opens the sign-in screen with an empty address", signIn.active && signIn.state == .firstRun
       && signIn.address.isEmpty && model.menuBarReading(TrayPreferences(defaults: UserDefaults(suiteName: "aac.signin.check") ?? .standard, persist: false)) == nil)
 
-    // The refresh timer never resets what the person is typing, and never polls behind the screen.
     signIn.address = "192.168.10.10:30"
     let ticked = Holder(false)
     Task { @MainActor in await model.tick(); ticked.value = true }
@@ -117,7 +110,6 @@ enum SignInCheck {
     record("a refresh tick leaves the sign-in screen and its fields alone", signIn.active && signIn.state == .firstRun
       && signIn.address == "192.168.10.10:30" && fake.count == 0)
 
-    // 4: a public address is refused by the tray itself; nothing is sent.
     let sent = fake.count
     signIn.address = "203.0.113.5:3000"
     signIn.submit()
@@ -128,7 +120,6 @@ enum SignInCheck {
     wait { !signIn.busy }
     record("4 the same refusal again shakes", signIn.state == .notLocal && signIn.shake >= 1)
 
-    // 8: unreachable and wrong address.
     signIn.address = "refused.local:3000"
     signIn.submit()
     wait { !signIn.busy && signIn.state != .notLocal }
@@ -139,7 +130,6 @@ enum SignInCheck {
     wait { !signIn.busy && signIn.state != .unreachable }
     record("8 an address that is not the dashboard is a wrong address", signIn.state == .wrongAddress)
 
-    // A dotted name the Mac will not reach over plain HTTP: its own message on the address field, nothing sent.
     let sentBeforeName = fake.count
     signIn.address = "box.home.arpa:3000"
     signIn.submit()
@@ -149,7 +139,6 @@ enum SignInCheck {
       signIn.state == .firstRun && signIn.badField == .addr && signIn.message?.text == SignInCopy.useNumericAddress
       && fake.count == sentBeforeName && shows(named.text, ["numeric address"]), ["read": named.text])
 
-    // 5: pairing turned off.
     fake.set { $0.trust = false }
     signIn.address = "192.168.10.10:3000"
     signIn.submit()
@@ -163,7 +152,6 @@ enum SignInCheck {
     record("5 Try again after the owner turns it on goes to the password step", signIn.state == .password
       && signIn.verified?.absoluteString == "http://192.168.10.10:3000")
 
-    // 6: wrong password with tries left.
     signIn.username = "owner"
     signIn.password = "not-it"
     signIn.submit()
@@ -172,7 +160,6 @@ enum SignInCheck {
     record("6 a wrong password says the tries left, on screen", signIn.state == .wrongPassword && signIn.badField == .pass
       && shows(wrong.text, ["Username or password isn't right", "4 tries left"]) && signIn.shake >= 2)
 
-    // 3, 11: pairing, the steps, success and the hand-off.
     signIn.password = "check-pass-1"
     signIn.submit()
     let paired = wait(5) { !signIn.active }
@@ -183,7 +170,6 @@ enum SignInCheck {
     record("bearer reads fill the list after the hand-off", model.dashboard != nil && fake.lastAuthorization.hasPrefix("Bearer aacd_")
       && !fake.paths.contains("/api/auth/login"))
 
-    // Re-pair and Cancel.
     model.beginRepair()
     record("Settings Re-pair opens the password step with Cancel", signIn.active && signIn.repair && signIn.state == .password
       && signIn.statusText == "Re-pairing · the current key still works")
@@ -191,8 +177,6 @@ enum SignInCheck {
     record("Cancel keeps the current key and returns to the list", !signIn.active
       && (try? BarConnection.load(from: file))?.deviceToken == saved?.deviceToken)
 
-    // Settings › Change address: the address step with the saved address filled in, the working key kept, and a re-pair
-    // at the new address that leaves this tray's own settings alone.
     let prefs = TrayPreferences(defaults: UserDefaults(suiteName: "aac.signin.check") ?? .standard, persist: false)
     prefs.menuBarProvider = "antigravity"
     prefs.menuBarMode = .used
@@ -228,11 +212,8 @@ enum SignInCheck {
         && prefs.menuBarProvider == "antigravity" && prefs.menuBarMode == .used
         && model.connection?.isPaired == true, ["read": signIn.state.rawValue])
     wait(3) { !model.isRefreshing }
-    // The re-pair above replaced the key: the checks that follow compare against the working key from here.
     saved = try? BarConnection.load(from: file)
 
-    // Cancel while the Re-pair call runs: the dashboard has already issued a key; it is revoked, nothing is saved and
-    // the working key stays valid (the new key would have had its own install id).
     fake.set { $0.pairDelay = 0.3 }
     model.beginRepair()
     signIn.password = "check-pass-1"
@@ -246,7 +227,6 @@ enum SignInCheck {
       && !signIn.active && (try? BarConnection.load(from: file))?.deviceToken == saved?.deviceToken
       && model.session.connection?.deviceToken == saved?.deviceToken && fake.state(of: fake.lastIssued) == "self"
       && fake.isActive(saved?.deviceToken))
-    // Escape does the same while the call runs, and leaves the password step showing.
     model.beginRepair()
     signIn.password = "check-pass-1"
     issued = fake.issuedCount
@@ -261,7 +241,6 @@ enum SignInCheck {
     signIn.cancel()
     fake.set { $0.pairDelay = 0 }
 
-    // 10: signed out remotely, with who and when.
     fake.set { $0.revoke(reason: "dashboard"); $0.revokedFields = ["revokedBy": "owner", "revokedReason": "dashboard"] }
     Task { await model.refresh() }
     wait { signIn.active }
@@ -296,7 +275,6 @@ enum SignInCheck {
     wait(5) { !signIn.active }
     wait(3) { !model.isRefreshing }
 
-    // Disconnect.
     model.disconnect()
     wait { signIn.active }
     let gone = try? BarConnection.load(from: file)
@@ -304,7 +282,6 @@ enum SignInCheck {
       && signIn.disconnectedAt != nil && signIn.address == "http://192.168.10.10:3000" && gone?.isSignedOut == true
       && fake.paths.last == "/api/auth/devices/me" && shows(read(signIn).text, ["Disconnected at"]))
 
-    // 7: the fifth failure pauses pairing; the countdown returns to the password step.
     signIn.submit()
     wait { !signIn.busy && signIn.state != .firstRun }
     fake.set { $0.failures = 4 }
@@ -319,7 +296,6 @@ enum SignInCheck {
     record("7 the countdown ends on the password step", signIn.state == .password)
     fake.set { $0.failures = 0 }
 
-    // 2: a fresh dashboard asks for the setup code, then pairs.
     fake.set { $0.mode = "setup" }
     signIn.changeAddress()
     signIn.address = "192.168.10.10:3000"
@@ -338,7 +314,6 @@ enum SignInCheck {
     record("2 setup then pairing hands off", setUp && (try? BarConnection.load(from: file))?.isPaired == true && fake.mode == "login")
     wait(3) { !model.isRefreshing }
 
-    // A connection deployed privately while the screen waits is picked up by the next tick.
     let deployedFile = directory.appendingPathComponent("deployed/accounts-connection.json")
     let waiting = AccountsViewModel(preview: nil, session: makeSession(deployedFile))
     let firstShown = waiting.signIn.active && waiting.signIn.state == .firstRun
@@ -357,7 +332,6 @@ enum SignInCheck {
     record("a connection deployed while the screen waits is picked up by the next tick", firstShown && deployed.value
       && !waiting.signIn.active && waiting.connection?.isPaired == true)
 
-    // 9: a stored version 1 password is traded for a key by itself.
     let migrated = directory.appendingPathComponent("v1/accounts-connection.json")
     try? ConnectionStore.save(BarConnection(baseURL: URL(string: "http://192.168.10.10:3000")!, username: "owner",
       password: "summit-ledger-42"), to: migrated)
@@ -371,8 +345,6 @@ enum SignInCheck {
       && (try? BarConnection.load(from: migrated))?.isPaired == true && migratedFile?.contains("summit-ledger-42") == false
       && !FileManager.default.fileExists(atPath: BarConnection.rollbackURL(for: migrated).path))
 
-    // 9 later: "Trust this local network" was off at launch, so the password login stayed. Once it is on, the refresh
-    // path trades the password for a key within the hour, with no restart and no sign-in screen.
     let late = directory.appendingPathComponent("v1-late/accounts-connection.json")
     try? ConnectionStore.save(BarConnection(baseURL: URL(string: "http://192.168.10.10:3000")!, username: "owner",
       password: "summit-ledger-42"), to: late)
@@ -398,14 +370,12 @@ enum SignInCheck {
   }
 }
 
-/// The fake dashboard for `--check-signin` (the same contract as CCSBarCheck's, smaller).
 final class CheckDashboard: @unchecked Sendable {
   private let lock = NSLock()
   var trust = true
   var mode = "login"
   var failures = 0
   var revokedFields: [String: String] = [:]
-  /// The pair answer waits this long after the key was issued (Cancel while the answer is on its way).
   var pairDelay: Double = 0
   private(set) var tokens: [String: String?] = [:]
   private var installs: [String: String] = [:]
@@ -422,7 +392,6 @@ final class CheckDashboard: @unchecked Sendable {
   var pairDelayNow: Double { lock.lock(); defer { lock.unlock() }; return pairDelay }
   var issuedCount: Int { lock.lock(); defer { lock.unlock() }; return issued.count }
   var lastIssued: String? { lock.lock(); defer { lock.unlock() }; return issued.last }
-  /// nil while the key works; otherwise why it stopped ("self", "replaced", ...).
   func state(of token: String?) -> String? {
     lock.lock(); defer { lock.unlock() }
     guard let token, let state = tokens[token] else { return "unknown" }
@@ -453,7 +422,6 @@ final class CheckDashboard: @unchecked Sendable {
         failures += 1
         return failures >= 5 ? (429, ["code": "rate_limited", "retryAfterSeconds": 900]) : (401, ["code": "invalid_credentials", "triesLeft": 5 - failures])
       }
-      // Like the dashboard: a new pairing replaces only the active key of the same install id.
       let install = (body["installId"] as? String)?.lowercased()
       for key in tokens.keys where tokens[key] == .some(nil) && install != nil && installs[key] == install {
         tokens[key] = .some("replaced")

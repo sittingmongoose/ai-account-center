@@ -1,6 +1,3 @@
-//! Store-level suites: usage decisions and projections, replay determinism, day closing and
-//! segment retirement, backup and restore, and redb corruption (docs/store.md 9.3, 10).
-
 mod common;
 
 use aac_store::db;
@@ -55,7 +52,6 @@ fn record(engine: &Engine, observations: Vec<Json>) -> Json {
     call(engine, "record", json!({ "observations": observations }))
 }
 
-/// Every row of the usage tables, for equality checks.
 fn dump(engine: &Engine, tables: &[&str]) -> Vec<(String, Vec<u8>, Vec<u8>)> {
     engine
         .with_db(|database| {
@@ -113,7 +109,6 @@ const ALL: &[&str] = &[
     "day_closed",
 ];
 
-/// A morning of use on two accounts, with one reset.
 fn morning(start: i64) -> Vec<Json> {
     let reset1 = start + 2 * HOUR;
     let reset2 = start + 7 * HOUR;
@@ -163,8 +158,6 @@ fn a_second_writer_is_refused() {
 
 const CLOSED_DAY_START: i64 = 1_793_000_000_000;
 
-/// Created by the version-one Store at 0aa3cd431. A segment seal separates the first two
-/// observations from the last two, so the same fixture can retire only the initial readings.
 fn version_one_closed_day() -> std::path::PathBuf {
     version_one_fixture("closed-day-v1", include_bytes!("fixtures/closed-day-v1.json.zst"))
 }
@@ -178,7 +171,6 @@ fn version_one_fixture(name: &str, fixture: &[u8]) -> std::path::PathBuf {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, bytes).unwrap();
     }
-    // Check that this opens through the upgrade path on both logs.
     let database = redb::Database::open(dir.join("aac.redb")).unwrap();
     let txn = database.begin_read().unwrap();
     let checkpoints = txn.open_table(db::CHECKPOINT).unwrap();
@@ -388,8 +380,6 @@ fn a_shift_from_an_expired_reset_starts_a_new_period() {
         ],
     );
     let periods = dump(&engine, &["period"]);
-    // The name is about where the second period starts and what it carries, not only how many rows there
-    // are: read them the way a caller does, at minute offsets from `t`, and pin both.
     let series = aac_store::usage::SeriesRef {
         identity: identity(1),
         window: "[\"five_hour\",\"rate_limit\",null]".into(),
@@ -414,7 +404,6 @@ fn a_shift_from_an_expired_reset_starts_a_new_period() {
     drop(engine);
     fs::remove_dir_all(&dir).unwrap();
     assert_eq!(periods.len(), 2);
-    // start, end, resetAt (minutes from t), startUsed, consumed, final.
     assert_eq!(
         rows,
         vec![(0, 1, Some(-2), 0.0, 5.0, true), (2, 2, Some(300), 39.0, 39.0, false),],
@@ -426,9 +415,8 @@ fn a_shift_from_an_expired_reset_starts_a_new_period() {
 fn decisions_follow_the_json_history_rules() {
     let dir = temp_dir("decide");
     let engine = open(&dir);
-    let t = 1_793_000_000_000 - 1_793_000_000_000 % (5 * MIN); // a five-minute boundary
+    let t = 1_793_000_000_000 - 1_793_000_000_000 % (5 * MIN);
     let w = |u: f64| vec![window("five_hour", Some(u), Some(t + 4 * HOUR))];
-    // An initial unavailable row is not a measured zero.
     assert_eq!(
         record(&engine, vec![obs_status(1, t, "unavailable", vec![])])["skipped"],
         1
@@ -517,7 +505,6 @@ fn consumption_periods_and_coverage() {
     assert_eq!(list.len(), 2, "{periods:#}");
     assert_eq!(list[0]["final"], true);
     assert_eq!(list[0]["startUsed"], 11.0);
-    // 10% to 28% before the reset (18 one-point steps in 120 minutes), 4% after it, then steps.
     let before = list[0]["endUsed"].as_f64().unwrap();
     assert_eq!(list[0]["consumed"].as_f64().unwrap(), before - 11.0);
     let after = list[1]["endUsed"].as_f64().unwrap();
@@ -564,14 +551,12 @@ fn replay_rebuilds_identical_tables_from_the_logs() {
         engine.close().unwrap();
         d
     };
-    // From nothing.
     fs::remove_file(dir.join("aac.redb")).unwrap();
     {
         let engine = open(&dir);
         assert_eq!(dump(&engine, ALL), full);
         engine.close().unwrap();
     }
-    // From a mid-way checkpoint.
     fs::copy(snapshot.join("aac.redb"), dir.join("aac.redb")).unwrap();
     {
         let engine = open(&dir);
@@ -629,7 +614,6 @@ fn closed_days_keep_rollups_after_their_readings_retire() {
     observations.extend(morning(start + DAY));
     record(&engine, observations);
     let later = now + 100 * DAY;
-    // Before a backup holds the segments, nothing retires.
     let first = call(&engine, "maintain", json!({ "nowMs": later }));
     assert!(first["closed"]["closed"].as_array().unwrap().len() >= 2, "{first:#}");
     assert_eq!(first["retired"]["retired"], 0);
@@ -642,12 +626,10 @@ fn closed_days_keep_rollups_after_their_readings_retire() {
     );
     let second = call(&engine, "maintain", json!({ "nowMs": later }));
     assert!(second["retired"]["retired"].as_u64().unwrap() >= 1, "{second:#}");
-    // Readings past retention are gone except each series' latest.
     let counts = call(&engine, "counts", json!({}));
     assert_eq!(counts["reading"], counts["series"], "{counts}");
     engine.close().unwrap();
     drop(engine);
-    // A rebuild from the logs alone restores every closed day's rollups and final periods.
     fs::remove_file(dir.join("aac.redb")).unwrap();
     let engine = open(&dir);
     assert_eq!(dump(&engine, &["rollup_hours", "rollup_day", "day_closed"]), rollups);
@@ -690,7 +672,6 @@ fn a_backup_restores_the_same_tables() {
     assert_ne!(dump(&engine, ALL), at_backup);
     engine.close().unwrap();
     drop(engine);
-    // Restore from the share copy, as after a lost disk.
     let id = backup["id"].as_str().unwrap();
     let restored = ops::dispatch(
         &ops::Slot::new(None),
@@ -704,7 +685,6 @@ fn a_backup_restores_the_same_tables() {
     assert_eq!(dump(&engine, ALL), at_backup);
     engine.close().unwrap();
     drop(engine);
-    // A tampered backup is refused before anything changes.
     let backup_dir = roots[0].join("sets").join(id);
     let manifest = backup_dir.join("readings.manifest.v1.msgpack");
     let mut bytes = fs::read(&manifest).unwrap();
@@ -774,7 +754,6 @@ fn a_gap_in_sampling_starts_a_new_span_and_stays_visible() {
     let t = 1_793_000_000_000 - 1_793_000_000_000 % (5 * MIN);
     let w = || vec![window("five_hour", Some(30.0), Some(t + 4 * HOUR))];
     record(&engine, vec![obs(1, t, w()), obs(1, t + 5 * MIN, w())]);
-    // The dashboard was off for 55 minutes; the reading is unchanged when it comes back.
     assert_eq!(record(&engine, vec![obs(1, t + HOUR, w())])["seen"], 1);
     let records = call(
         &engine,
@@ -825,7 +804,6 @@ fn history_thinning_fills_observed_spans_on_the_json_grid() {
         .iter()
         .map(|r| chrono_ms(r["sampledAt"].as_str().unwrap()))
         .collect();
-    // One reading per five minutes from the span's start to its last sighting.
     let expected: Vec<i64> = (0..=24).map(|k| t + k * 5 * MIN).collect();
     assert_eq!(times, expected);
     engine.close().unwrap();
@@ -833,7 +811,6 @@ fn history_thinning_fills_observed_spans_on_the_json_grid() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Parses the store's own ISO output (`YYYY-MM-DDTHH:MM:SS.mmmZ`) back to milliseconds.
 fn chrono_ms(iso: &str) -> i64 {
     let n = |a: usize, b: usize| iso[a..b].parse::<i64>().unwrap();
     let (y, m, d) = (n(0, 4), n(5, 7), n(8, 10));
@@ -886,7 +863,7 @@ fn account_state_v2_migrates_and_rolls_back_without_changing_queries() {
     }
     engine.close().unwrap();
     drop(engine);
-    let engine = open(&dir); // opens a genuine schema 1 file and retains every v1 value
+    let engine = open(&dir);
     assert_eq!(dump(&engine, &["account_state"]), legacy);
     let legacy_pages = call(&engine, "counts", json!({}))["tableBytes"]["account_state"][3]
         .as_u64()
@@ -906,7 +883,6 @@ fn account_state_v2_migrates_and_rolls_back_without_changing_queries() {
     for (query, answer) in queries.iter().zip(&expected) {
         assert_eq!(call(&engine, "historyRecords", query.clone()), *answer);
     }
-    // A second rollback restores byte-for-byte legacy values (not just equivalent JSON).
     aac_store::usage::migrate_account_states(&engine, true).unwrap();
     assert_eq!(dump(&engine, &["account_state"]), legacy);
     engine.close().unwrap();
@@ -1024,7 +1000,6 @@ fn default_retention_keeps_raw_readings_and_logs_forever() {
     assert!(!expected.as_array().unwrap().is_empty());
     engine.close().unwrap();
     drop(engine);
-    // Raw history remains replayable after losing the derived DB, not just in an in-memory cache.
     fs::remove_file(dir.join("aac.redb")).unwrap();
     let engine = ops::open_engine(dir.to_str().unwrap(), None, Some(0)).unwrap();
     assert_eq!(call(&engine, "historyRecords", query), expected);
@@ -1032,7 +1007,6 @@ fn default_retention_keeps_raw_readings_and_logs_forever() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// Files under `dir` holding `needle`, compressed segments decoded.
 fn holding(dir: &Path, needle: &[u8]) -> Vec<String> {
     walk(dir)
         .into_iter()
@@ -1045,10 +1019,6 @@ fn holding(dir: &Path, needle: &[u8]) -> Vec<String> {
         .collect()
 }
 
-/// Scoreboard v2 recheck 2, H1: a usage account id may be exactly `<provider>:<email address>`
-/// and nothing near it. The shared table (also run by TypeScript through the module) through the
-/// real `record`, with every file's bytes checked after sealing, reopening and a rebuild from the
-/// logs. Synthetic values only; every refused id holds `synthetic-pass`, no accepted one does.
 #[test]
 fn usage_account_ids_are_exactly_a_provider_and_an_address_or_refused() {
     let cases: Vec<Json> =
@@ -1080,7 +1050,6 @@ fn usage_account_ids_are_exactly_a_provider_and_an_address_or_refused() {
         engine.close().unwrap();
     }
     assert_eq!(holding(&dir, b"synthetic-pass"), Vec::<String>::new(), "after sealing");
-    // Not vacuous: the accepted addresses are kept.
     assert!(!holding(&dir, b"person.name+tag@mail.example.co.uk").is_empty());
     let kept = {
         let engine = open(&dir);
@@ -1337,7 +1306,6 @@ fn an_open_period_rebuilt_after_its_first_readings_retired_discloses_period_rows
     let t = i64::from(day) * DAY;
     {
         let engine = open_retained(&dir);
-        // A weekly period opens at t; its first readings seal into their own segment.
         record(
             &engine,
             vec![obs(1, t, vec![window("seven_day", Some(10.0), Some(t + 5 * DAY))])],
@@ -1352,8 +1320,6 @@ fn an_open_period_rebuilt_after_its_first_readings_retired_discloses_period_rows
         );
         engine.lock_logs().readings.seal().unwrap();
         let seg0_end_seq = engine.lock_logs().readings.manifest().segments[0].end_seq;
-        // The period stays open across the day boundary: no reset, so the close archives
-        // the day rollup but not the period.
         record(
             &engine,
             vec![obs(
@@ -1373,7 +1339,6 @@ fn an_open_period_rebuilt_after_its_first_readings_retired_discloses_period_rows
         engine.lock_logs().readings.seal().unwrap();
         let closed = aac_store::usage::close_days(&engine, (t + DAY + 3 * HOUR) as u64).unwrap();
         assert_eq!(closed["closed"], json!([day]));
-        // Retention retires the first readings once their day is closed and a backup holds them.
         let pruned = aac_store::usage::prune(&engine, (t + 100 * DAY) as u64).unwrap();
         assert!(pruned["removedRows"].as_u64().unwrap() >= 2, "{pruned:#}");
         let retired = aac_store::usage::retire_segments(&engine, (t + 100 * DAY) as u64, Some(seg0_end_seq)).unwrap();
@@ -1383,8 +1348,6 @@ fn an_open_period_rebuilt_after_its_first_readings_retired_discloses_period_rows
     fs::remove_file(dir.join("aac.redb")).unwrap();
     let rebuilt_periods = {
         let rebuilt = open_retained(&dir);
-        // The rebuilt period starts at the first surviving reading. Its early delta stays
-        // unavailable: no invented total, no zero, no scaled estimate.
         let series = aac_store::usage::SeriesRef {
             identity: identity(1),
             window: "[\"seven_day\",\"rate_limit\",null]".into(),
@@ -1403,8 +1366,6 @@ fn an_open_period_rebuilt_after_its_first_readings_retired_discloses_period_rows
             })
             .collect();
         assert_eq!(summary, vec![(1440, 1441, 5.0)]);
-        // One readings finding discloses the lost head with the period's bounds, mirroring
-        // late_rows_unavailable (which stays as it is).
         let findings = rebuilt.status().unwrap()["findings"].as_array().unwrap().clone();
         let heads: Vec<_> = findings
             .iter()
@@ -1428,9 +1389,6 @@ fn an_open_period_rebuilt_after_its_first_readings_retired_discloses_period_rows
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Astra M5 (2026-11-23 C): two accounts' open periods start at different times. One diagnostic
-/// must name both periods with their bounds — right after the replay, and after reopening the
-/// store (the finding key is log, kind and range, so it must not carry only one account's words).
 #[test]
 fn two_accounts_open_period_heads_share_one_disclosure_naming_both_periods() {
     let dir = temp_dir("open-period-two-accounts");
@@ -1441,7 +1399,6 @@ fn two_accounts_open_period_heads_share_one_disclosure_naming_both_periods() {
     let second = t + 2 * HOUR;
     {
         let engine = open_retained(&dir);
-        // Each account opens its weekly period at its own time; the first readings retire.
         for (account, start) in [(1u32, t), (2u32, second)] {
             record(
                 &engine,
@@ -1462,8 +1419,6 @@ fn two_accounts_open_period_heads_share_one_disclosure_naming_both_periods() {
         }
         engine.lock_logs().readings.seal().unwrap();
         let seg0_end_seq = engine.lock_logs().readings.manifest().segments[0].end_seq;
-        // Both periods stay open across the day boundary: no reset, so the close archives the
-        // day rollup and the period header but not a final total.
         for account in [1u32, 2] {
             record(
                 &engine,
@@ -1572,8 +1527,6 @@ fn a_period_whose_readings_survive_retention_gets_no_period_rows_finding() {
         assert_eq!(closed["closed"], json!([day]));
         engine.close().unwrap();
     }
-    // Nothing retired: the rebuild sees every reading, the period keeps its true start and
-    // full consumed total, and no head disclosure is due.
     fs::remove_file(dir.join("aac.redb")).unwrap();
     {
         let rebuilt = open_retained(&dir);
@@ -1631,8 +1584,6 @@ fn build_v1_cross_day_split_store(
             ),
         ],
     );
-    // Simulate v1 (allow_expired_shift = false) before closing day D so the open period
-    // [t+2m..t+3m] stays unsplit and day D archives consumed = 30.0, resets = 1.
     engine
         .with_db(|database| {
             let txn = aac_store::engine::begin(database)?;
@@ -1697,8 +1648,6 @@ fn build_v1_cross_day_split_store(
     let closed1 = aac_store::usage::close_days(&engine, (t + DAY + 3 * HOUR) as u64).unwrap();
     assert_eq!(closed1["closed"], json!([day]));
     if add_late_reading_on_day_d {
-        // Record a late reading in a later hour of day D so day D cannot take the
-        // same_rollup_input fast path and instead reconciles hour 0 via retained_hour_correction.
         record(
             &engine,
             vec![obs(
@@ -1919,11 +1868,9 @@ fn a_rebuild_discards_provisional_rollups_for_an_empty_closed_day() {
                 vec![window("five_hour", Some(10.0), Some(t + 5 * HOUR))],
             )],
         );
-        // Close both `day` (with five_hour) and `day + 1` (empty archive: series = []).
         let closed = aac_store::usage::close_days(&engine, (t + 2 * DAY + 3 * HOUR) as u64).unwrap();
         assert_eq!(closed["closed"], json!([day, day + 1]));
 
-        // Late readings arrive for both the existing window and a brand-new window on the empty closed day.
         record(
             &engine,
             vec![
@@ -2009,7 +1956,6 @@ fn a_rebuild_reconciles_multipart_closed_day_and_resumes_across_checkpoints() {
     let t = i64::from(day) * DAY;
     let expected_rollups = {
         let engine = open(&dir);
-        // 130 series > DAY_CLOSED_SERIES_PER_EVENT (128), producing 2 day_closed parts.
         let mut initial = Vec::with_capacity(260);
         for account in 1..=130u32 {
             initial.push(obs(
@@ -2027,7 +1973,6 @@ fn a_rebuild_reconciles_multipart_closed_day_and_resumes_across_checkpoints() {
         let closed = aac_store::usage::close_days(&engine, (t + DAY + 3 * HOUR) as u64).unwrap();
         assert_eq!(closed["closed"], json!([day]));
 
-        // Late observations on the closed day for a brand-new window and a brand-new account.
         record(
             &engine,
             vec![
@@ -2054,7 +1999,6 @@ fn a_rebuild_reconciles_multipart_closed_day_and_resumes_across_checkpoints() {
         rollups
     };
 
-    // Confirm the ledger actually wrote a 2-part day_closed for `day`.
     let mut day_closed_events = Vec::new();
     {
         let (ledger, _) = aac_store::log::Log::open(&dir.join("log/ledger"), "ledger", "l").unwrap();
@@ -2073,7 +2017,6 @@ fn a_rebuild_reconciles_multipart_closed_day_and_resumes_across_checkpoints() {
         json!(2)
     );
 
-    // 1. Full rebuild keeps all 130 archived series (both parts) and removes late unarchived rollups.
     fs::remove_file(dir.join("aac.redb")).unwrap();
     {
         let rebuilt = open(&dir);
@@ -2093,8 +2036,6 @@ fn a_rebuild_reconciles_multipart_closed_day_and_resumes_across_checkpoints() {
         rebuilt.close().unwrap();
     }
 
-    // 2. Resumable checkpoint replay: open with only part 0 in ledger (advancing checkpoint past
-    //    part 0 without losing part 1's series), then append part 1 and reopen to finish cleanup.
     let resume_dir = temp_dir("multipart-resume");
     {
         let e = open(&resume_dir);
@@ -2113,8 +2054,6 @@ fn a_rebuild_reconciles_multipart_closed_day_and_resumes_across_checkpoints() {
         ledger.write(&[part0]).unwrap();
     }
     {
-        // Only part 0 seen so far: checkpoint advances past part 0; incomplete close must not drop
-        // part 1's provisional rollups yet.
         let partial = open(&resume_dir);
         let partial_rows = dump(&partial, &["rollup_day"]);
         assert!(
@@ -2125,7 +2064,6 @@ fn a_rebuild_reconciles_multipart_closed_day_and_resumes_across_checkpoints() {
         partial.close().unwrap();
     }
     {
-        // Now part 1 arrives in the ledger; reopening resumes from the checkpoint and completes cleanup.
         let (mut ledger, _) = aac_store::log::Log::open(&resume_dir.join("log/ledger"), "ledger", "l").unwrap();
         let mut part1 =
             aac_store::event::Event::new("usage.day_closed", now_ms(), day_closed_events[1].payload.clone());
@@ -2171,13 +2109,11 @@ fn an_upgrade_preserves_30_day_burn_series_after_all_readings_retire() {
     let backups = temp_dir("retired-burn-backups");
     let open_retained = |p: &Path| ops::open_engine(p.to_str().unwrap(), None, Some(7)).unwrap();
 
-    // Anchor query_now 15 days past wall-clock today so the 7-day retention cutoff exceeds
-    // the sealed readings segment's observed_ms and normal maintain/backup/maintain retires it.
     let today = (now_ms() as i64 / DAY) * DAY;
     let query_now = today + 15 * DAY + 12 * HOUR;
-    let t_old = query_now - 60 * DAY + 2 * HOUR; // 60 days before query (outside 30-day window)
-    let t_mid = query_now - 20 * DAY + 2 * HOUR; // 20 days before query (inside 30-day window)
-    let t_recent = query_now - 12 * DAY + 2 * HOUR; // 12 days before query (inside 30-day window)
+    let t_old = query_now - 60 * DAY + 2 * HOUR;
+    let t_mid = query_now - 20 * DAY + 2 * HOUR;
+    let t_recent = query_now - 12 * DAY + 2 * HOUR;
 
     let make_obs = |t: i64, plan: &str, label: &str, pool_label: &str, used: f64| {
         let mut o = obs(
@@ -2270,7 +2206,6 @@ fn an_upgrade_preserves_30_day_burn_series_after_all_readings_retire() {
         (sl, burn, points, periods)
     };
 
-    // Simulate a version-1 store upgrade by setting projector_schema_version = 1 on both usage checkpoints.
     {
         let database = redb::Database::open(dir.join("aac.redb")).unwrap();
         let txn = aac_store::engine::begin(&database).unwrap();
@@ -2308,8 +2243,6 @@ fn an_upgrade_preserves_30_day_burn_series_after_all_readings_retire() {
             "{mode}: 30-day final periods must match pre-upgrade"
         );
 
-        // Boundary check: a 30-day range whose start lands inside the later closed day (past midnight,
-        // before the archived hour) must still include the retired series.
         let boundary = call(
             &engine,
             "seriesList",
@@ -2319,8 +2252,6 @@ fn an_upgrade_preserves_30_day_burn_series_after_all_readings_retire() {
         engine.close().unwrap();
     }
 
-    // Adding a newer retained reading after retired closes must keep the newer display metadata
-    // while still extending first_ms back across the retired archive on rebuild.
     let t_live = query_now - 2 * DAY + 2 * HOUR;
     {
         let engine = open_retained(&dir);

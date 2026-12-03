@@ -154,8 +154,6 @@ pub fn profile_name_error(name: &str) -> Result<(), ProfileError> {
     Ok(())
 }
 
-// ── js-yaml scalar quoting (dumper.js, single-line, lineWidth -1, single quotes) ──────────────
-
 fn is_printable(c: char) -> bool {
     let c = c as u32;
     (0x20..=0x7e).contains(&c)
@@ -333,7 +331,6 @@ fn resolve_float(s: &str) -> bool {
         }
         i > start && i == b.len()
     };
-    // Branch 1: [-+]?[0-9][0-9_]*(\.[0-9_]*)?([eE][-+]?[0-9]+)?
     if body.chars().next().is_some_and(|c| c.is_ascii_digit()) {
         let (mantissa, exponent) = split_exp(body);
         if let Some((int_part, frac)) = mantissa.split_once('.') {
@@ -348,7 +345,6 @@ fn resolve_float(s: &str) -> bool {
         }
         return exp_ok(exponent);
     }
-    // Branch 2: \.[0-9_]+([eE][-+]?[0-9]+)? (no sign)
     if !sign && let Some(frac) = body.strip_prefix('.') {
         let (mantissa, exponent) = split_exp(frac);
         if !mantissa.is_empty() && mantissa.chars().all(digit_underscore) {
@@ -358,7 +354,6 @@ fn resolve_float(s: &str) -> bool {
     false
 }
 fn resolve_timestamp(s: &str) -> bool {
-    // ^[0-9]{4}-[0-9]{2}-[0-9]{2}$
     let date = |s: &str| -> bool {
         let b: Vec<char> = s.chars().collect();
         b.len() == 10
@@ -371,7 +366,6 @@ fn resolve_timestamp(s: &str) -> bool {
     if date(s) {
         return true;
     }
-    // The full timestamp form: date, [Tt] or spaces, h:m:s, optional fraction and zone.
     let b: Vec<char> = s.chars().collect();
     let n = b.len();
     let digits = |from: usize, count: usize| -> bool {
@@ -380,7 +374,6 @@ fn resolve_timestamp(s: &str) -> bool {
     if !digits(0, 4) || b.get(4) != Some(&'-') {
         return false;
     }
-    // month 1-2 digits, day 1-2 digits
     let mut i = 5;
     let mut month = 0;
     while i < n && month < 2 && b[i].is_ascii_digit() {
@@ -399,7 +392,6 @@ fn resolve_timestamp(s: &str) -> bool {
     if day == 0 {
         return false;
     }
-    // separator [Tt] or [ \t]+
     if i < n && (b[i] == 'T' || b[i] == 't') {
         i += 1;
     } else {
@@ -411,7 +403,6 @@ fn resolve_timestamp(s: &str) -> bool {
             return false;
         }
     }
-    // hour 1-2, ':' minute 2, ':' second 2
     let mut hour = 0;
     while i < n && hour < 2 && b[i].is_ascii_digit() {
         i += 1;
@@ -425,14 +416,12 @@ fn resolve_timestamp(s: &str) -> bool {
         return false;
     }
     i += 3;
-    // optional fraction
     if b.get(i) == Some(&'.') {
         i += 1;
         while i < n && b[i].is_ascii_digit() {
             i += 1;
         }
     }
-    // optional zone
     if i < n {
         while i < n && (b[i] == ' ' || b[i] == '\t') {
             i += 1;
@@ -480,7 +469,6 @@ const DEPRECATED_BOOLEANS: [&str; 16] = [
 ];
 
 fn deprecated_base60(s: &str) -> bool {
-    // ^[-+]?[0-9_]+(?::[0-9_]+)+(?:\.[0-9_]*)?$
     let body = s.strip_prefix(['-', '+']).unwrap_or(s);
     let digit_underscore = |c: char| c.is_ascii_digit() || c == '_';
     let (int_part, frac) = match body.rsplit_once('.') {
@@ -570,8 +558,6 @@ pub fn emit(registry: &Registry) -> Option<String> {
     Some(out)
 }
 
-// ── parsing the canonical block-mapping form ─────────────────────────────────────────────────
-
 #[derive(Clone, Debug)]
 enum Style {
     Plain,
@@ -630,7 +616,6 @@ impl<'a> Parser<'a> {
             let (key, rest) = split_key(content)?;
             self.pos += 1;
             let value = if rest.is_empty() {
-                // Nested mapping at indent + 2, or an empty mapping written inline elsewhere.
                 match self.peek() {
                     Some(next) if Self::indent(next) > indent => self.map(indent + 2)?,
                     _ => Node::EmptyMap,
@@ -666,7 +651,6 @@ impl<'a> Parser<'a> {
 }
 
 fn unescape_double(s: &str) -> Option<String> {
-    // The registry never needs escapes beyond \\ and \"; decline anything else.
     let mut out = String::new();
     let mut chars = s.chars();
     while let Some(c) = chars.next() {
@@ -720,13 +704,10 @@ fn validate_meta(node: &Node) -> Option<Meta> {
         return None;
     };
     let get = |key: &str| entries.iter().find(|(k, _)| k == key).map(|(_, v)| v);
-    // type must be the string "codex".
     if scalar_is_string(get("type")?)?.as_str() != "codex" {
         return None;
     }
-    // created must be a string.
     scalar_is_string(get("created")?)?;
-    // last_used string or null.
     let last = get("last_used")?;
     if !scalar_is_null(last) && scalar_is_string(last).is_none() {
         return None;
@@ -797,7 +778,6 @@ pub fn parse(bytes: &[u8]) -> Option<Registry> {
         default,
         profiles,
     };
-    // Only accept a registry whose canonical re-emission is the exact input bytes.
     if emit(&registry)?.as_bytes() != bytes {
         return None;
     }
@@ -882,9 +862,7 @@ mod tests {
 
     #[test]
     fn declines_non_canonical_input() {
-        // A quoted plain-safe scalar would re-emit unquoted: declined.
         assert!(parse(b"version: '1.0'\ndefault: null\nprofiles:\n  p:\n    type: 'codex'\n    created: '2026-11-19T00:00:00.000Z'\n    last_used: null\n").is_none());
-        // An unquoted timestamp resolves to a date, not a string: declined.
         assert!(parse(b"version: '1.0'\ndefault: null\nprofiles:\n  p:\n    type: codex\n    created: 2026-11-19T00:00:00.000Z\n    last_used: null\n").is_none());
     }
 

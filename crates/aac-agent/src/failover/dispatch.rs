@@ -817,7 +817,6 @@ mod tests {
     }
 }
 
-// Native Codex inventory is qualified on Linux only; elsewhere the request delegates.
 #[cfg(all(test, target_os = "linux"))]
 mod race_tests {
     use super::*;
@@ -937,7 +936,6 @@ mod race_tests {
     }
 }
 
-// Native Codex inventory is qualified on Linux only; elsewhere the request delegates.
 #[cfg(all(test, target_os = "linux"))]
 mod diagnostics_tests {
     use super::*;

@@ -312,8 +312,6 @@ fn an_old_agent_that_admits_then_refuses_the_scope_needs_an_update() {
         id: id.to_owned(),
         failure: aac_core::Failure::new(aac_core::Cause::Refused, "invalid app update request"),
     };
-    // The real 54f17f2f4 agent admits prepare-update first, then refuses the
-    // fourth key, so admitted is true by the time the failure arrives.
     let call = HostCall {
         admitted: true,
         scoped: true,
@@ -326,7 +324,6 @@ fn an_old_agent_that_admits_then_refuses_the_scope_needs_an_update() {
         job.results[0],
         rows::blank(host, "zcode", "failed", "agent_update_required")
     );
-    // A post-admission follow-up refusal is not evidence of an old update agent.
     let follow_up = HostCall {
         admitted: true,
         scoped: false,
@@ -442,7 +439,6 @@ async fn retry_refuses_while_a_job_runs() {
 async fn retry_refuses_when_the_last_job_has_nothing_to_retry() {
     let dir = tempfile::tempdir().expect("fixture root");
     let root = dir.path().join("work");
-    // AppUpdates owns `<root>/app-updates`; the direct writer must use that folder.
     let writer = storage::Writer::claim(&root.join("app-updates")).expect("job lease");
     let mut job = Job::new("01234567-0123-4123-8123-0123456789ab".into(), clock());
     for host in hosts() {

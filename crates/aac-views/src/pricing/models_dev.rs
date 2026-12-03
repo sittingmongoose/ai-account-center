@@ -358,8 +358,6 @@ fn inode(metadata: &fs::Metadata) -> u64 {
 
 #[cfg(windows)]
 fn inode(_metadata: &fs::Metadata) -> u64 {
-    // The Windows file index is still unstable (`windows_by_handle`); the identity token only has
-    // to change when the file does, and size + times already do.
     0
 }
 
@@ -482,8 +480,6 @@ impl RegistryRefresh {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if *pending {
-            // Counted here, under the pending lock and before the park: this is the point past which the caller
-            // can no longer miss the batch (the leader clears `pending` only after its fetch returns).
             #[cfg(test)]
             self.admitted
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -671,8 +667,6 @@ mod stream {
         out
     }
 
-    // ------------------------------------------------------------------- the cache read
-
     /// `normalizeCachePayload` of the cache text, indexed as [`CachedRegistry::new`] indexes it,
     /// keeping per model only its id and rates.
     pub(super) fn read_cache(text: &str) -> Option<CachedRegistry> {
@@ -799,8 +793,6 @@ mod stream {
         }
     }
 
-    // ------------------------------------------------------------------ the fetch write
-
     /// The cache text [`super::RegistryCache::write`] would write for
     /// `normalizeRegistryPayload` of a fetched `body`, built one provider at a time: each
     /// provider is parsed, normalized and written to its own bytes before the next is read.
@@ -817,7 +809,6 @@ mod stream {
             return None;
         }
         let mut members = by_id.entries;
-        // `JSON.stringify` writes array-index keys first (see `js_json::ordered`).
         if members
             .iter()
             .any(|(id, _)| crate::js_json::array_index(id).is_some())
@@ -862,15 +853,12 @@ mod stream {
     }
 }
 
-// ------------------------------------------------------------- pricing-resolver.ts
-
 /// `normalizeModelsDevProviderId`: the alias-mapped, trimmed and lowercased provider id.
 pub fn normalize_models_dev_provider_id(provider: &str) -> Option<String> {
     if provider.is_empty() {
         return None;
     }
     let normalized = normalize_id(provider);
-    // `PROVIDER_ALIASES`: an alias the provider table lists maps to its models.dev provider.
     Some(aac_providers::pricing_alias(&normalized).map_or(normalized, str::to_owned))
 }
 
@@ -1054,7 +1042,6 @@ mod tests {
         assert_ne!(written, "none");
         assert_eq!(written.split(':').count(), 4, "size:mtime:ctime:ino");
         assert_eq!(cache.identity(), written, "stable while the file stands");
-        // A differently-sized cache (the same-mtime rewrite the token cannot see) changes it.
         let mut larger = providers();
         larger.insert(
             "anthropic".into(),
@@ -1090,14 +1077,6 @@ mod tests {
 
     #[test]
     fn the_coalesced_starter_runs_one_fetch_for_concurrent_callers() {
-        // Ordered by admission to the pending batch, not by a signal from the follower's thread: the leader holds
-        // the batch open and its own fetch closure spawns the followers, and `start` counts a caller once it is
-        // inside the coalescing branch and about to park. Waiting on anything the follower does before it calls
-        // `start` is the race this test guards: a descheduled follower can be counted, miss the batch while it
-        // still has not asked to join, and then run its own fetch - the `unreachable!` below.
-        //
-        // A follower is admitted with no fresh cache to read (the leader has not written one yet) and a `now` past
-        // the TTL, so a caller that misses the batch can only fetch; one fetch is the whole assertion.
         let root = tempfile::tempdir().expect("tempdir");
         let refresh = std::sync::Arc::new(RegistryRefresh::over(root.path().join(CACHE_FILE_NAME)));
         let body = json!({
@@ -1124,8 +1103,6 @@ mod tests {
             while refresh.admitted.load(std::sync::atomic::Ordering::SeqCst) < 3 {
                 std::thread::yield_now();
             }
-            // All three are past the admission point and none can finish while this batch stays open: a finished
-            // one would have had to fetch.
             assert!(
                 handles.iter().all(|handle| !handle.is_finished()),
                 "a follower returned while the leader's batch was open"
@@ -1148,7 +1125,6 @@ mod tests {
             );
         }
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-        // A later non-forced caller is served by the fresh cache without any fetch.
         assert!(
             refresh_models_dev_registry(refresh.cache(), false, 8.0, || unreachable!("no fetch"))
                 .is_some()
@@ -1188,7 +1164,6 @@ mod tests {
         cache.write(&full, 1.0);
         let cached = cache.read(true, 0.0).expect("read");
         assert_eq!(get_known_models_dev_models(cached), ["openai/gpt-5.5"]);
-        // Resolution answers from the compact index alone.
         let (_, _, rates) = resolve_provider_model(cached, "openai", "gpt-5.5").expect("rates");
         assert_eq!(rates.input_per_million, 5.0);
         assert_eq!(rates.output_per_million, 30.0);

@@ -137,7 +137,6 @@ pub(crate) fn save(engine: &Engine, state: &Value) -> Result<()> {
     let mut document = load(engine)?;
     accounts(&mut document).insert(account.to_owned(), checkpoint.clone());
     put(engine, document, account)?;
-    // Verify the write before the reader's answer is served as saved.
     match load(engine)?["accounts"].get(account) {
         Some(saved) if saved == checkpoint => Ok(()),
         _ => Err(Error::new("io", "Cursor billing state verification failed")),
@@ -247,8 +246,6 @@ pub(crate) fn retire_legacy(engine: &Engine, root: &Path) -> Result<Legacy> {
     };
     archive(engine, LEGACY_KEY, &bytes)?;
 
-    // A nonempty rollback journal means the database pages may contain an interrupted commit.
-    // Keep both originals for recovery and let the reader refill rather than import those pages.
     let rollback_pending = journal_bytes
         .as_ref()
         .is_some_and(|bytes| !bytes.is_empty());
@@ -291,8 +288,6 @@ pub(crate) fn retire_legacy(engine: &Engine, root: &Path) -> Result<Legacy> {
             }
             Legacy::Imported(added.len())
         }
-        // Unreadable checkpoints: the verified archive keeps the bytes, and the file goes once
-        // the store has refilled from Cursor.
         None if !load(engine)?["accounts"]
             .as_object()
             .is_none_or(Map::is_empty) =>
@@ -426,7 +421,6 @@ mod tests {
         engine.close().unwrap();
         drop(engine);
 
-        // The restarted service hands the reader the same checkpoint, and no side file exists.
         let engine = open_store(home.path());
         let store = open_with(&engine, home.path());
         assert_eq!(
@@ -458,7 +452,6 @@ mod tests {
             closed,
             json!({"state": "unavailable", "cause": "read_in_progress"})
         );
-        // Without a store the state is dropped and the answer stands.
         let mut plain = json!({"state": "read",
             "billingState": {"account": ACCOUNT, "checkpoint": checkpoint(1)}});
         settle(&BillingStore::None, &mut plain);
@@ -470,7 +463,6 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let root = home.path();
         let engine = open_store(root);
-        // The store's own, newer checkpoint wins over the file's copy of the same account.
         save(
             &engine,
             &json!({"account": ACCOUNT, "checkpoint": checkpoint(1_794_067_200_000)}),
@@ -508,7 +500,6 @@ mod tests {
         std::fs::write(&file, b"not a database").unwrap();
         assert_eq!(retire_legacy(&engine, root).unwrap(), Legacy::Kept);
         assert!(file.is_file());
-        // The pass still reads: the store opens empty and the reader refills from Cursor.
         let store = open_with(&engine, root);
         assert_eq!(store.document(), Some(&empty()));
         assert!(file.is_file());
@@ -600,12 +591,10 @@ mod tests {
         engine.close().unwrap();
         drop(engine);
 
-        // A second store open finds the same bytes already remembered and keeps them quietly.
         let engine = open_store(root);
         open_with(&engine, root);
         assert_eq!(retire_legacy(&engine, root).unwrap(), Legacy::AlreadyKept);
         assert!(file.exists());
-        // A changed source must be considered again.
         let other = tempfile::tempdir().unwrap();
         let good = legacy_file(other.path(), &[]);
         std::fs::write(&file, good).unwrap();

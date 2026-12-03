@@ -1,17 +1,11 @@
-//! The report reader's refusal policy at the native persistence boundary. Pattern definitions,
-//! credential spellings and work budgets are shared with schema-helpers.ts; usage text uses it
-//! too, without the email scan (aac-store `secret.rs`). Nothing here returns matched credential text.
 use regex::{Regex, RegexBuilder};
 use serde::Deserialize;
 use serde_json::Value as Json;
 use std::borrow::Cow;
 use std::sync::OnceLock;
 
-/// Stable packaged resource, shared by every TS and Rust consumer.
 pub const SECRET_POLICY_PATH: &str = "config/secret-policy.json";
 
-/// Immutable process-wide policy data. This module can be included by any native crate
-/// through `#[path = "../../shared/secret_policy.rs"]`; it has no store/Status dependencies.
 pub fn load_secret_policy() -> &'static Json {
     static POLICY: OnceLock<Json> = OnceLock::new();
     POLICY.get_or_init(|| {
@@ -82,7 +76,6 @@ struct Rules {
 }
 
 fn regex(source: &str, insensitive: bool, whitespace: &str) -> Regex {
-    // JS word boundaries are ASCII. Its whitespace class includes these Unicode spaces.
     let source = source.replace(r"\b", r"(?-u:\b)").replace(r"\s", whitespace);
     RegexBuilder::new(&source)
         .case_insensitive(insensitive)
@@ -134,9 +127,6 @@ fn rules() -> &'static Rules {
     })
 }
 
-/// The shared patterns have ASCII literals/classes, JS whitespace and negated classes.
-/// JS regexes without `u` count UTF-16 units and never fold non-ASCII letters into ASCII.
-/// Preserve whitespace and represent other non-ASCII units by a non-folding placeholder.
 pub fn regex_text(text: &str) -> Cow<'_, str> {
     if text.is_ascii() {
         return Cow::Borrowed(text);
@@ -172,7 +162,6 @@ pub fn find_secret(text: &str) -> Option<&'static str> {
                     return false;
                 }
                 let domain = &text[at + 1..];
-                // Byte offsets already count scalar values when the text is ASCII.
                 let end = if ascii {
                     domain.len().min(window)
                 } else {
@@ -195,7 +184,6 @@ pub fn find_secret(text: &str) -> Option<&'static str> {
     None
 }
 
-/// Test canonical Base64 without retaining or logging decoded credential material.
 fn basic_has_colon(value: &str) -> bool {
     let value = value.trim_end_matches('=');
     if value.len() % 4 == 1 {
@@ -239,8 +227,6 @@ fn has_authorization(text: &str, rules: &Rules) -> bool {
     })
 }
 
-/// Same three-pass unescape of text as the reader, including repeated backslashes and Unicode
-/// escapes that produce another escape. Work is linear in the bounded input size.
 fn unescape_text(text: &str) -> String {
     let mut out = text.to_owned();
     for _ in 0..3 {
@@ -292,8 +278,6 @@ fn unescape_text(text: &str) -> String {
 
 fn numeric_credential(number: &serde_json::Number, min: usize) -> bool {
     let value = number.as_f64().unwrap_or(0.0).abs().trunc();
-    // JSON.stringify's number representation is scientific at 1e21. Match the reader's
-    // String(Math.abs(Math.trunc(node))) length rather than the original numeric spelling.
     let text = if value >= 1e21 {
         serde_json::to_string(&value).unwrap_or_default().replace(".0e", "e")
     } else {
@@ -302,8 +286,6 @@ fn numeric_credential(number: &serde_json::Number, min: usize) -> bool {
     text.len() >= min
 }
 
-/// Check decoded keys and strings as well as raw source, then any embedded JSON strings. The
-/// iterative walk also propagates credential-key refusal through objects and arrays.
 pub fn find_secret_in(source: &str, value: &Json) -> Option<&'static str> {
     if let Some(found) = find_secret(source) {
         return Some(found);

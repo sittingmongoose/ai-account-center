@@ -1,11 +1,3 @@
-//! Cursor SDK run stores (DESIGN 16.2; CURSOR.md section 4): `<home>/.cursor/projects/*/
-//! sdk-agent-store/*/index.db`, written by T3 Code's Cursor threads through Cursor's SDK. One query
-//! over `runs` joined to `agents` selects only the run and agent ids, status, model, times, the six
-//! `usage_json` numbers (through `json_extract`) and the agent's working folder.
-//! `agents.metadata_json` (it holds a `blobEncryptionKey`), `agents.name` and every `run_events`
-//! column are never selected, so they never reach this process. Raw ids stay here: sessions and
-//! messages travel as hashes.
-
 use super::sqlite;
 use crate::collector::Collector;
 use crate::prior::CompactHash;
@@ -25,9 +17,6 @@ pub const MAX_PROJECTS: usize = 4096;
 pub const MAX_STORES_PER_PROJECT: usize = 256;
 pub const MAX_STORES: usize = 2048;
 
-/// Sub-folders of `base` by name, at most `limit`; links count only when they stay inside `base`.
-/// The third value names failed listings or metadata filters (NotFound is simply absent):
-/// an enumeration error is named, never an empty success (RECHECK-BIG-1 M3).
 fn folders(base: &Path, limit: usize) -> (Vec<PathBuf>, bool, Vec<PathBuf>) {
     let entries = match std::fs::read_dir(base) {
         Ok(entries) => entries,
@@ -66,8 +55,6 @@ fn folders(base: &Path, limit: usize) -> (Vec<PathBuf>, bool, Vec<PathBuf>) {
     (found, cut, failures)
 }
 
-/// Every run store under a home's `.cursor/projects`, bounded: the stores, whether a bound cut
-/// the list, and the folders that could not be listed (RECHECK-BIG-1 M3).
 pub fn stores(home: &Path) -> (Vec<PathBuf>, bool, Vec<PathBuf>) {
     let projects_dir = home.join(".cursor").join("projects");
     let (projects, mut cut, mut failures) = folders(&projects_dir, MAX_PROJECTS);
@@ -95,17 +82,12 @@ pub fn stores(home: &Path) -> (Vec<PathBuf>, bool, Vec<PathBuf>) {
     (found, cut, failures)
 }
 
-/// The run's four disjoint token kinds (input, output, cache read, cache write) by the run's own
-/// convention (CURSOR.md 2.3): `total = input + output` means cache reads and writes are inside
-/// `input`; `total = input + output + cacheRead + cacheWrite` means they are outside. Neither: None
-/// (the run is counted as unreadable). Never decided by date or SDK version.
 pub fn tokens(input: u64, output: u64, read: u64, write: u64, total: Option<u64>) -> Option<[u64; 4]> {
     let inside = input.checked_add(output)?;
     let outside = inside.checked_add(read)?.checked_add(write)?;
     match total {
         Some(total) if total == inside => Some([input.checked_sub(read)?.checked_sub(write)?, output, read, write]),
         Some(total) if total == outside => Some([input, output, read, write]),
-        // Without a total the two conventions agree only when there is no cache traffic.
         None if read == 0 && write == 0 => Some([input, output, 0, 0]),
         _ => None,
     }
@@ -268,7 +250,6 @@ fn emit_run(
     let (Sql::Text(run_id), Sql::Text(agent_id)) = (&run[0], &run[1]) else {
         return;
     };
-    // Every counter must be there: a missing one is "not logged", never 0 (FIX-ROUND-BIG 5).
     let numbers: Vec<Option<u64>> = run[5..9].iter().map(sqlite::count).collect();
     let total = match &run[9] {
         Sql::Null => None,
@@ -399,7 +380,6 @@ fn read_delta(
                     (previous_cutoff <= at && at < cutoff) || at > collector.now_ms.saturating_add(3_600_000)
                 })
             {
-                // A duplicate with a newer date could otherwise change owners when this row ages out.
                 return Err(rusqlite::Error::InvalidQuery);
             }
             if usage == 1
@@ -646,10 +626,6 @@ fn discard_set(collector: &mut Collector) {
     collector.verified_clocks.retain(|(kind, _), _| kind != "cursor");
 }
 
-/// T3 Code's own record of which of its threads drove each Cursor agent (CURSOR.md 3): one
-/// read-only query of the provider-thread projection, `driver = 'cursor'`, selecting only the thread
-/// id, the provider instance id and `payload_json.nativeThreadRef.nativeId`. No other column or
-/// table is read.
 pub fn t3_threads(home: &Path, collector: &mut Collector) -> HashMap<String, (String, String)> {
     let db = home.join(".t3").join("userdata").join("statev2.sqlite");
     let mut found = HashMap::new();
@@ -683,15 +659,7 @@ pub fn t3_threads(home: &Path, collector: &mut Collector) -> HashMap<String, (St
     found
 }
 
-/// "not_installed" without a run store (presence then says whether Cursor is there at all, with
-/// "No local usage records"); "error" when every store failed; else "ok". A run store without a
-/// `runs` table yet counts as found, with no logs.
-///
-/// All stores share one run-ID set. A continuation is sent only when every prior prefix
-/// still contributes the same rows under the current window and store ordering.
 pub fn collect(collector: &mut Collector, home: &Path, extra: &[PathBuf]) -> &'static str {
-    // Every configured Cursor home is read like the default one (Astra L2): a Settings extra root
-    // is a tool home, so its `.cursor/projects` stores are the same layout.
     let mut homes = vec![(home.to_path_buf(), "default")];
     homes.extend(extra.iter().map(|base| (base.clone(), "extra")));
     let mut dbs: Vec<PathBuf> = Vec::new();
@@ -700,7 +668,6 @@ pub fn collect(collector: &mut Collector, home: &Path, extra: &[PathBuf]) -> &'s
     let mut any_root = false;
     for (base, origin) in &homes {
         let projects = base.join(".cursor").join("projects");
-        // Noted before its probe, like every other root, so a probe failure is reported on it.
         collector.note_root("cursor", &projects, origin);
         if collector
             .gate_dirs("cursor", std::slice::from_ref(&projects))
@@ -793,8 +760,6 @@ pub fn collect(collector: &mut Collector, home: &Path, extra: &[PathBuf]) -> &'s
             publish_print(collector, &delta.key, delta.print, &unreadable);
         }
     } else {
-        // On any proof failure, rebuild the deduplicated set together, including remaining copies
-        // whose runs used to be attributed to a removed or rewritten store.
         drop(owners);
         budget = new_budget();
         let same_store_set = inventory_complete

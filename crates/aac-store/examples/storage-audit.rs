@@ -1,4 +1,3 @@
-//! Offline sizing probe. Pass a COPY of aac.redb, never the dashboard's live database.
 use aac_store::db;
 use redb::{ReadableDatabase, ReadableTable};
 use serde_json::json;
@@ -29,7 +28,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut eligible = 0;
             for row in &rows {
                 let packed = zstd::bulk::compress(row, level)?;
-                // Only use envelopes when they save at least 32 bytes, including a 9-byte header.
                 if row.len() >= 256 && packed.len() + 9 + 32 < row.len() {
                     bytes += packed.len() + 9;
                     eligible += 1;

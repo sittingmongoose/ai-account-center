@@ -305,7 +305,6 @@ pub fn pending_marker_state(
 /// The core's catch rule: an absent marker folder is the one non-holding error.
 fn classify(error: io::Error, root: &Path) -> MarkerRefused {
     if error.kind() == io::ErrorKind::NotFound && !root.exists() {
-        // The caller turns this into the absent-folder answer.
         return MarkerRefused::AbsentFolder;
     }
     MarkerRefused::AppendPending
@@ -452,8 +451,6 @@ impl PendingMarker {
             finished_bytes: None,
             released: false,
         };
-        // The core writes, fsyncs the file and the folder, then proves the binding; a failure
-        // closes the descriptor (Drop) and leaves any created file to hold Open.
         let result = (|| -> Checked<()> {
             let mut file = marker.file()?;
             file.write_all(&bytes)
@@ -611,7 +608,6 @@ mod tests {
 
     #[test]
     fn a_nonce_comes_from_the_os_on_every_host() {
-        // Windows has no /dev/urandom; the old read refused there, so a real Open could not arm.
         let first = nonce().expect("the OS entropy source answers");
         let second = nonce().expect("the OS entropy source answers");
         assert_eq!(first.len(), 32);

@@ -55,7 +55,6 @@ mod tests {
         assert_eq!(ctx.compare("5 hours \u{b7} Tokens", hourly), Ordering::Less);
         assert!(ctx.rank("Say \u{201c}computer\u{201d}").is_some());
         assert!(ctx.valid(), "no completing pass is needed any more");
-        // Printable ASCII keeps exactly the proved (ascii_compare) order.
         let ascii = ["codex", "Claude", "a-b", "ab", "aB", "Ab", "a_1", "a-1"];
         for a in ascii {
             for b in ascii {
@@ -67,7 +66,6 @@ mod tests {
             }
         }
         assert!(ctx.valid());
-        // rank_words over the same words gives the producer's ranks.
         let ranked = rank_words(facts.order.keys());
         for (word, rank) in &facts.order {
             assert_eq!(ranked.get(word), Some(&Value::from(*rank)), "{word}");

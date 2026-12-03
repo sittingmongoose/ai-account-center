@@ -1,9 +1,6 @@
-//! Lucide line icons, the app logo and the provider and platform marks.
-
 use leptos::prelude::*;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-/// The Lucide path data of each icon the pages use.
 fn path(name: &str) -> &'static str {
     match name {
         "home" => {
@@ -120,7 +117,6 @@ fn path(name: &str) -> &'static str {
         "timer" => r#"<path d="M10 2h4"/><path d="m12 14 3-3"/><circle cx="12" cy="14" r="8"/>"#,
         "filter" => r#"<path d="M22 3H2l8 9.46V19l4 2v-8.54Z"/>"#,
         "search" => r#"<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>"#,
-        // Home: the meter legend, the amounts' icons and the cards' date notes
         "help" => {
             r#"<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>"#
         }
@@ -133,7 +129,6 @@ fn path(name: &str) -> &'static str {
         "zap" => {
             r#"<path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/>"#
         }
-        // Analytics: the scope lines and the custom range button (wallet is above)
         "layers" => {
             r#"<path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>"#
         }
@@ -152,7 +147,6 @@ pub fn Icon(name: &'static str, #[prop(optional)] class: Option<&'static str>) -
     }
 }
 
-/// An icon the view names (an amount's `icon`); an unknown name draws nothing.
 #[component]
 pub fn IconOf(name: String) -> impl IntoView {
     view! {
@@ -161,8 +155,6 @@ pub fn IconOf(name: String) -> impl IntoView {
     }
 }
 
-/// The app logo, as in the Slint header. Each copy names its own gradient: the chrome draws several copies and hides
-/// all but one, and a reference to a gradient inside a hidden copy paints nothing.
 #[component]
 pub fn Logo() -> impl IntoView {
     static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -193,10 +185,8 @@ fn mark_svg(name: &str) -> &'static str {
     }
 }
 
-/// A mark as an image, so a mark with gradients still draws when another copy of it is hidden.
 fn mark_src(name: &str) -> String {
     if name == "kimi-code" {
-        // Kimi Code's official app icon (a PNG with its own plate).
         return format!(
             "data:image/png;base64,{}",
             include_str!("marks/kimi-code.png.b64").trim()
@@ -208,13 +198,10 @@ fn mark_src(name: &str) -> String {
     )
 }
 
-/// Marks with their own artwork for light surfaces (ui/marks/sources.json).
 fn has_light_art(name: &str) -> bool {
     matches!(name, "codex" | "cursor" | "qwen" | "zai" | "opencode-go")
 }
 
-/// The optical scale of each mark (sources.json; the plated Kimi icon a further 14% smaller), as Slint's
-/// `ProviderMark` draws it.
 pub fn mark_scale(name: &str) -> f64 {
     match name {
         "claude" => 0.93,
@@ -231,8 +218,6 @@ pub fn mark_scale(name: &str) -> f64 {
     }
 }
 
-/// A provider's mark in a square box at its optical size, as on Home and Accounts (Slint `ProviderMark`). Never
-/// recoloured; light and dark artwork follow the theme.
 #[component]
 pub fn ProviderMark(provider: String, #[prop(default = 22)] size: u32) -> impl IntoView {
     let inner = (size as f64 * mark_scale(&provider)).round() as u32;
@@ -257,7 +242,6 @@ pub fn ProviderMark(provider: String, #[prop(default = 22)] size: u32) -> impl I
     }
 }
 
-/// A provider's mark. Codex and Z.ai have a light and a dark drawing; a model with no mark draws nothing.
 #[component]
 pub fn Mark(name: Option<String>, #[prop(default = 20)] size: u32) -> impl IntoView {
     let style = format!("width:{size}px;height:{size}px");
@@ -275,11 +259,9 @@ pub fn Mark(name: Option<String>, #[prop(default = 20)] size: u32) -> impl IntoV
     })
 }
 
-/// The platform glyph of a machine row.
 #[component]
 pub fn PlatformGlyph(id: String) -> impl IntoView {
     let svg = platform_svg(&id, crate::status::computer(&id));
-    // The drawing's own <title> would show as a tooltip; the row already names the machine.
     let plain = match (svg.find("<title>"), svg.find("</title>")) {
         (Some(a), Some(b)) => format!("{}{}", &svg[..a], &svg[b + 8..]),
         _ => svg.to_string(),
@@ -292,7 +274,6 @@ pub fn PlatformGlyph(id: String) -> impl IntoView {
     view! { <span class="glyph" inner_html=svg></span> }
 }
 
-// Accept either a registry machine id or the OS supplied by other icon callers.
 fn platform_svg(id: &str, computer: Option<&serde_json::Value>) -> &'static str {
     match computer.and_then(|row| row["os"].as_str()).unwrap_or(id) {
         "mac" => include_str!("marks/platform-apple.svg"),

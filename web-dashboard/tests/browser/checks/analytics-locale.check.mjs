@@ -1,8 +1,3 @@
-// A browser whose locale is not en-US still gets the served Analytics view (REVIEW-r15b M7). The cutover sends a
-// format probe to /api/views/analytics, and aac-num admits only the en-US words the view writes; a de-DE
-// browser's own formatters write "-1.234,57" and every request was a retryable 503 once the JS composer was gone.
-// The frame now proves the en-US words and the en-US zone name whatever the page's locale is, so the page draws and
-// its view is the en-US one, byte for byte (bar the header's relative read word, which follows the clock).
 import { analyticsFixture } from '../device/analytics-fixture.mjs';
 import { analyticsRequestContext } from '../rust-home-builder.mjs';
 import { ACCOUNTS as ANALYTICS_ACCOUNTS, DASHBOARD as ANALYTICS_DASHBOARD } from './analytics-page.check.mjs';
@@ -21,15 +16,8 @@ const LORD_HOWE_2026 = [
 	[Date.parse('2026-04-04T15:00:00Z'), 630],
 	[Date.parse('2026-10-03T15:30:00Z'), 660],
 ];
-/** The words aac-num's en-US probe requires (crates/aac-num/src/intl.rs `probe`). */
 const EN_US_PROBE = ['-1,234.57', '1.23M', '-$1,234.50', 'Jan 5, 12:07 AM', '1:07 PM', 'Mon, Jan 5, 1:07 PM', 'Jan 5', '_abB'];
 
-/**
- * The clock and the chart boxes every locale is compared on. The composer's window, its hour buckets and the trend's
- * path coordinates all follow the page's clock and its measured layout, so two contexts opened seconds apart differ
- * by a fraction (`$100.70` vs `$100.71`, `115.6` vs `115.7`) for reasons that have nothing to do with the locale. Both
- * are pinned here: a byte difference between locales is then the locale's own.
- */
 const FIXED_NOW = Date.parse('2026-11-30T12:00:00.000Z');
 const PINNED_SIZES = {
 	trend: { w: 1200, h: 260 },
@@ -38,13 +26,11 @@ const PINNED_SIZES = {
 	focus: { w: 1200, h: 220 },
 };
 
-/** The context with the page's clock and measured boxes replaced by `FIXED_NOW`/`PINNED_SIZES`. */
 function pinned(context) {
 	if (!context || typeof context !== 'object') return null;
 	return JSON.stringify({ ...context, now: FIXED_NOW, sizes: structuredClone(PINNED_SIZES) });
 }
 
-/** The composer's answers this context received, with the page context the frame sent. */
 async function serveRecording(t, seen) {
 	await t.page.route((u) => new URL(u).pathname === '/api/views/analytics', async (r) => {
 		const request = r.request();
@@ -63,7 +49,6 @@ async function serveRecording(t, seen) {
 	});
 }
 
-/** The view's bytes without the header's relative read word, the only word that follows the clock ("read 2m ago"). */
 function viewBytes(answer) {
 	const view = structuredClone(answer.view);
 	if (view?.usage?.head) view.usage.head.read = '';
@@ -76,8 +61,6 @@ export const tests = {
 		for (const viewport of [{ width: 402, height: 874 }, { width: 1920, height: 1080 }]) {
 			await t.newContext({ viewport, serviceWorkers: 'block' });
 			await t.app.signIn();
-			// Supply only dashboard labels. The view request goes to the fixture dashboard's actual
-			// public server and through its private Analytics read.
 			await t.app.stub('/api/accounts/dashboard', {
 				...ANALYTICS_DASHBOARD,
 				accounts: [{ ...ANALYTICS_DASHBOARD.accounts[0], label }],
@@ -106,8 +89,6 @@ export const tests = {
 		}));
 		await t.app.stub('/api/accounts/dashboard', { ...ANALYTICS_DASHBOARD, accounts });
 		const isView = (url) => new URL(url).pathname === '/api/views/analytics';
-		// The public edge rejects a 16 KiB context header before auth. Reproduce a transport-level rejection,
-		// and let the surviving request go through the real public route and its private Analytics owner.
 		let rejectedBytes = 0;
 		await t.page.route(isView, async (route) => {
 			const header = route.request().headers()['x-aac-analytics-context'] ?? '';
@@ -157,7 +138,6 @@ export const tests = {
 				});
 				await t.equal(`${locale}: the Wasm default-locale date and clock`, clock, DEFAULT_CLOCKS[locale]);
 			}
-			// the last accepted answer is the one composed for the boxes the page reported
 			const accepted = seen.filter((s) => s.answer).at(-1) ?? null;
 			await t.check(`${locale}: the composer served the view`, !!accepted, seen.length
 				? `every read was refused; the frame sent ${JSON.stringify(seen.at(-1)?.context?.probe ?? null)}`
@@ -191,7 +171,6 @@ export const tests = {
 		for (const { zone, date = '2026-06-01T12:00:00Z', name, minutes, transitions } of cases) {
 			const now = Date.parse(date);
 			await t.step(`${zone} at ${date}`, async () => {
-				// An invalid saved zone must leave the app's New York default in place, even on a browser in Honolulu.
 				await t.newContext({
 					locale: 'de-DE', timezoneId: 'Pacific/Honolulu', viewport: { width: 1440, height: 900 },
 					serviceWorkers: 'block',

@@ -1,9 +1,3 @@
-//! Screenshots and videos on cards. Tapping a screenshot, or Full screen on a video, opens the page's own full-screen
-//! viewer: wide media on an upright phone opens turned sideways so it fills the screen (Rotate switches), a tap on a
-//! screenshot shows it at full size to pan around, and a video plays there with the system player one tap away.
-//! The viewer works the same inside the T3 app, the installed AAC app and a browser, whatever the host's own
-//! rotation lock.
-
 use crate::api::Media;
 use crate::ui::{OverlayPortal, hold_order};
 use leptos::prelude::*;
@@ -46,7 +40,6 @@ pub fn MediaList(items: Vec<Media>) -> impl IntoView {
     })
 }
 
-/// Live reports keep media elements and native playback while captions or sibling data change.
 #[component]
 pub fn LiveMediaList(
     items: Memo<Vec<Media>>,
@@ -82,7 +75,6 @@ pub fn LiveMediaList(
 #[component]
 fn LiveMediaItem(media: Memo<Media>, identity: String) -> impl IntoView {
     let viewer = expect_context::<Viewer>();
-    // Kind and URL are the list key; assigning src once prevents a metadata poll from reloading the player.
     let initial = media.get_untracked();
     let caption = Memo::new(move |_| media.with(caption_line));
     if initial.kind == "video" {
@@ -116,7 +108,6 @@ fn LiveMediaItem(media: Memo<Media>, identity: String) -> impl IntoView {
     }
 }
 
-/// The iPhone only offers its own player for a video (`webkitEnterFullscreen`); elsewhere the standard API.
 fn system_full_screen(video: &web_sys::HtmlVideoElement) {
     let target: &wasm_bindgen::JsValue = video.as_ref();
     if let Ok(f) = js_sys::Reflect::get(target, &"webkitEnterFullscreen".into())
@@ -179,17 +170,12 @@ fn upright_screen() -> bool {
     h > w
 }
 
-/// The full-screen viewer, once per page. Its video is muted through the property as well as the attribute: the
-/// attribute only mutes an element that is created with it, and the page sets attributes after creating the element,
-/// so without the property the video starts with sound and phones refuse to autoplay it.
 #[component]
 pub fn ViewerOverlay() -> impl IntoView {
     let viewer = expect_context::<Viewer>();
-    // The viewer goes with the signed-in page tree. Its shared selection must not survive that owner's unmount.
     on_cleanup(move || {
         viewer.open.try_set(None);
     });
-    // Turned sideways (fills an upright screen with wide media); showing a screenshot at full size.
     let rotated = RwSignal::new(false);
     let actual = RwSignal::new(false);
     let decided = RwSignal::new(false);
@@ -199,7 +185,6 @@ pub fn ViewerOverlay() -> impl IntoView {
         actual.set(false);
         decided.set(false);
     };
-    // Wide media opens sideways on an upright screen, once its size is known.
     let fit_to_screen = move |w: f64, h: f64| {
         if !decided.get_untracked() && w > 0.0 && h > 0.0 {
             decided.set(true);

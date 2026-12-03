@@ -104,10 +104,6 @@ fn parse(args: &[OsString]) -> Result<Request, String> {
     Ok(request)
 }
 
-// ---------------------------------------------------------------------------------------------
-// The Claude checks run before anything moves (dry run included). They read the renewal
-// settings and state, the static logins and their registry; they write nothing.
-
 /// A small JSON file this command only reads: `Ok(None)` when it is not there, `Err` when it is
 /// not a plain file of at most `cap` bytes holding JSON.
 fn small_json(path: &Path, cap: u64) -> Result<Option<Value>, ()> {
@@ -1028,9 +1024,6 @@ fn valid_hex64(value: &str) -> bool {
 }
 
 fn package_root_for_agent_exe(exe: &Path) -> Option<PathBuf> {
-    // Packaged layouts:
-    //   <package>/dist/agent/<target>/aac-agent
-    //   <package>/dist/native/aac-agent
     fn direct(exe: &Path) -> Option<PathBuf> {
         let p1 = exe.parent()?;
         let p2 = p1.parent()?;
@@ -1175,8 +1168,6 @@ fn remote_agent_call(
         .filter(|s| !s.is_empty())
         .or_else(|| route.identity_file.clone());
 
-    // M4: reuse the transport's bounded `-G -F none` capability probe and minimal SSH environment
-    // inside the shared operation deadline.
     let (_, capability_args) =
         aac_status::ssh_policy::capabilities(&path_env, Some(deadline), |_| {}).map_err(|_| {
             format!("ssh capability probe failed before checking {label} on {host_id} ({target})")
@@ -1292,8 +1283,6 @@ fn remote_agent_call(
             "timed out checking {label} on {host_id} ({target}) over ssh"
         ));
     };
-    // Drain any buffered stdout only up to the same deadline so a descendant holding stdout open
-    // cannot hang after the SSH process is reaped.
     loop {
         let now = std::time::Instant::now();
         if now >= deadline {
@@ -1448,8 +1437,6 @@ fn verify_codex_t3_logins(
         .map(Vec::as_slice)
         .unwrap_or(&[]);
     for (name, pin) in pins {
-        // M1: select the exact lowest-locator tool-owned login the reset host selects
-        // (`failover::codex_tool_login`) and verify BOTH pin fields (identity key and email).
         let selected = candidates
             .iter()
             .filter(|row| {
@@ -1603,9 +1590,6 @@ fn quarantine(args: &[OsString], out: &mut impl std::io::Write) -> i32 {
         }
     };
     if request.codex {
-        // Lead decision (M3): keep this Codex T3-login gate on-host (`Placement::Local`) as well as
-        // off-host (`Placement::OffHost`). The old on-host `EXIT=0` with no matching tool-owned
-        // login was the same false positive that caused profiles to go unavailable after switching.
         let empty = BTreeMap::new();
         let pins = prepared
             .switch
@@ -1952,7 +1936,6 @@ mod tests {
 
     #[test]
     fn the_restore_command_carries_the_selected_root() {
-        // POSIX sh: single quotes, an embedded quote closed, escaped and reopened.
         assert_eq!(
             restore_command_for(
                 "/opt/aac/aac-agent",
@@ -1961,7 +1944,6 @@ mod tests {
             ),
             "'/opt/aac/aac-agent' --logins-restore --data-root '/data/aac root/it'\\''s'"
         );
-        // cmd.exe: each argument in double quotes, so spaces and & ^ ( ) stay literal.
         assert_eq!(
             restore_command_for(
                 r"C:\Program Files\AAC\aac-agent.exe",
@@ -1987,7 +1969,6 @@ mod tests {
 
     #[test]
     fn the_agent_commands_select_the_dashboard_root() {
-        // An absolute fixture root on this OS (`/fixture` is not absolute on Windows).
         let root = if cfg!(windows) {
             "C:/fixture"
         } else {
@@ -2005,17 +1986,14 @@ mod tests {
             places_from(home.clone(), e, root).unwrap().ccs
         };
         assert_eq!(ccs(&env(&[]), None), home.join(".ccs"));
-        // CCS_DIR is the AAC folder itself.
         assert_eq!(
             ccs(&env(&[("CCS_DIR", &at("aac-data"))]), None),
             PathBuf::from(at("aac-data"))
         );
-        // Legacy CCS_HOME is a home: the AAC folder is its .ccs.
         assert_eq!(
             ccs(&env(&[("CCS_HOME", &at("alternate-home"))]), None),
             PathBuf::from(at("alternate-home")).join(".ccs")
         );
-        // CCS_DIR wins over CCS_HOME; empty values are skipped.
         assert_eq!(
             ccs(
                 &env(&[("CCS_DIR", &at("aac-data")), ("CCS_HOME", &at("x"))]),
@@ -2027,7 +2005,6 @@ mod tests {
             ccs(&env(&[("CCS_DIR", ""), ("CCS_HOME", "")]), None),
             home.join(".ccs")
         );
-        // --data-root (printed in the restore command) wins over both.
         assert_eq!(
             ccs(&env(&[("CCS_DIR", &at("aac-data"))]), Some(&at("printed"))),
             PathBuf::from(at("printed"))
@@ -2037,8 +2014,6 @@ mod tests {
     #[test]
     fn the_dashboard_computer_is_local_even_with_an_ssh_alias() {
         assert_eq!(this_computer(None, "linux").as_deref(), Some("ubuntu"));
-        // `AAC_DASHBOARD_COMPUTER` names the computer id or its machine id; the registry's ssh
-        // route is neither, and remote-ness never comes from a renewal host's ssh alias.
         let machine = aac_status::computers::registry()["ubuntu"]["machineId"]
             .as_str()
             .expect("the registry row names its machine")
@@ -2058,8 +2033,6 @@ mod tests {
             "the legacy Linux computer is this one when the switch is unset"
         );
     }
-
-    // ---- The three review lows: fixtures for the renewal settings, state and static logins.
 
     const TOKEN: &str = "sk-ant-oat01-TESTONLY-rollback-token-000000000000";
 
@@ -2236,7 +2209,6 @@ mod tests {
         assert!(why.contains("or list tokentest with --claude"), "{why}");
         assert!(!why.contains("@"), "no email in the output: {why}");
 
-        // A renewed profile is never quarantined on the renewal computer.
         let (_, verdict) = check_claude(&places, &request(&["gmail"], Some("ubuntu")));
         assert!(
             verdict
@@ -2244,14 +2216,12 @@ mod tests {
                 .contains("gmail is renewed on the renewal computer")
         );
 
-        // Listed for quarantine: still needs its static token (low 3).
         let (lines, verdict) = check_claude(&places, &request(&["tokentest"], Some("ubuntu")));
         assert!(lines.join("\n").contains(
             "tokentest (same account as ubuntu/default, not renewed): listed for quarantine"
         ));
         assert!(verdict.is_err());
 
-        // On a static token of its account (found through the Claude profiles list): switch-on.
         deliver(&places, "0a1b2c3d", "claude:jmtashjian");
         let (lines, verdict) = check_claude(&places, &request(&[], Some("ubuntu")));
         assert_eq!(verdict, Ok(()));
@@ -2261,7 +2231,6 @@ mod tests {
         let (_, verdict) = check_claude(&places, &request(&["tokentest"], Some("ubuntu")));
         assert_eq!(verdict, Ok(()));
 
-        // The renewal computer is another computer with a second profile: refused, named.
         let (lines, verdict) = check_claude(&places, &request(&[], Some("nas1")));
         assert!(
             lines
@@ -2273,7 +2242,6 @@ mod tests {
                 .unwrap_err()
                 .contains("can be checked only on nas1, which is not this computer")
         );
-        // ... and --claude goes with the renewal host only on that computer.
         let (_, verdict) = check_claude(&places, &request(&["party"], Some("mac")));
         let why = verdict.unwrap_err();
         assert!(
@@ -2309,7 +2277,6 @@ mod tests {
                 .contains("token      party: on static token 2a1b2c3d")
         );
 
-        // `default` is not an account name: matched through its email, or named explicitly.
         let why = check_claude(&places, &request(&["default"], None))
             .1
             .unwrap_err();
@@ -2318,7 +2285,6 @@ mod tests {
             check_claude(&places, &request(&["default=gmail"], None)).1,
             Ok(())
         );
-        // A name whose listed email is another account's is never taken on its name alone.
         std::fs::write(
             claude_folder(&places, "party").join(".claude.json"),
             r#"{"oauthAccount":{"emailAddress":"gmail@example.test"}}"#,
@@ -2334,7 +2300,6 @@ mod tests {
         )
         .unwrap();
 
-        // The dashboard computer: the registry must show it delivered here with a clean read.
         let key = aac_files::credential::computer_key(&places.ccs).unwrap();
         let fp = aac_files::credential::fingerprint(TOKEN);
         let registry = |pin: &str, seen: &str| {
@@ -2588,8 +2553,6 @@ mod tests {
     #[test]
     fn offhost_renewal_host_checks_registry_and_requires_ssh() {
         let (_dir, places) = fixture();
-        // Without a seen token in logins-registry.json, cut profile ubuntu/tokentest refuses
-        // cleanly without the false "which is not this computer" message and without printing '@'.
         let (lines, verdict) = check_claude_at_with(
             &places,
             &request(&[], Some("ubuntu")),
@@ -2612,7 +2575,6 @@ mod tests {
         assert!(!why.contains('@'), "no email in output: {why}");
         assert!(why.contains("static logins registry is absent"), "{why}");
 
-        // Write registry entry marking ubuntu/jmtashjian seen.
         let fp = aac_files::credential::fingerprint(TOKEN);
         let vm_key = "a".repeat(32);
         std::fs::write(
@@ -2637,7 +2599,6 @@ mod tests {
         )
         .unwrap();
 
-        // H3: stale delivery (absent on the pinned renewal host despite registry `seen`) MUST refuse.
         let (_, stale_verdict) = check_claude_at_with(
             &places,
             &request(&[], Some("ubuntu")),
@@ -2656,7 +2617,6 @@ mod tests {
             "H3: absent file on renewal host must refuse despite stale registry"
         );
 
-        // H3: wrong computer key answering MUST refuse.
         let (_, wrong_key) = check_claude_at_with(
             &places,
             &request(&[], Some("ubuntu")),
@@ -2680,7 +2640,6 @@ mod tests {
         );
         assert!(wrong_key.unwrap_err().contains("another computer answered"));
 
-        // H3: live matching summary on the pinned renewal host passes!
         let (lines, verdict) = check_claude_at_with(
             &places,
             &request(&[], Some("ubuntu")),
@@ -2709,7 +2668,6 @@ mod tests {
             lines.join("\n").contains("ubuntu/tokentest (same account as ubuntu/default, not renewed): on static token 0a1b2c3d")
         );
 
-        // Off-host requires an ssh route on the chosen renewal host.
         std::fs::write(
             places.ccs.join("claude-renew/config.json"),
             r#"{"hosts":[{"name":"ubuntu","os":"linux"}]}"#,
@@ -2735,7 +2693,6 @@ mod tests {
         };
         let pins = BTreeMap::from([("work".to_owned(), pin('a'))]);
 
-        // Saved copy only (even tagged with t3 alongside codex-profile:work) is NEVER tool-owned.
         let saved_only = json!({
             "version": 1,
             "action": "inventory",
@@ -2753,7 +2710,6 @@ mod tests {
         );
         assert!(!why.contains('@'), "no email in refusal: {why}");
 
-        // Incomplete t3 selector refuses.
         let incomplete = json!({
             "version": 1,
             "action": "inventory",
@@ -2768,7 +2724,6 @@ mod tests {
                 .contains("could not be listed completely")
         );
 
-        // Tool-owned t3 match passes, unless another profile is unpinned.
         let good = json!({
             "version": 1,
             "action": "inventory",
@@ -2838,7 +2793,6 @@ agentTransportSsh:
             Some("/a/known_hosts")
         );
 
-        // Any computers override in config.yaml (YAML or JSON) refuses cleanly.
         std::fs::write(
             ccs.join("config.yaml"),
             "computers:\n- id: ubuntu\n  label: Replacement VM\n  os: linux\n  transport:\n    kind: ssh\n    host: replacement-vm\n    key: /b/key\n",
@@ -2858,8 +2812,6 @@ agentTransportSsh:
         };
         let pins = BTreeMap::from([("work".to_owned(), pin)]);
 
-        // Same workspace + explicit user ID -> identical principal digest, but newer email on VM:
-        // the reset host rejects this with identity-changed, so the dry run MUST refuse too.
         let mismatched_email = json!({
             "version": 1,
             "action": "inventory",
@@ -2873,8 +2825,6 @@ agentTransportSsh:
             "M1: refusal must not print email: {why}"
         );
 
-        // Multiple tool-owned logins share the principal digest: reset host picks lowest locator.
-        // If lowest locator mismatches email while a higher locator matches, dry run MUST refuse.
         let mut low = row(&["t3"], 'a', "vm-new@example.test");
         low["locator"] = json!("1".repeat(64));
         let mut high = row(&["t3"], 'a', "saved-old@example.test");
@@ -2891,7 +2841,6 @@ agentTransportSsh:
             "M1: dry run must check the same lowest-locator login the reset host selects"
         );
 
-        // Case-insensitive match on lowest locator succeeds.
         let mut low_ok = row(&["t3"], 'a', "SAVED-OLD@example.test");
         low_ok["locator"] = json!("1".repeat(64));
         let mut high_other = row(&["t3"], 'a', "other@example.test");

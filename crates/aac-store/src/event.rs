@@ -1,6 +1,3 @@
-//! The event envelope (docs/store.md 2.3): an eight-element header tuple and a canonical
-//! MessagePack payload map whose identity fields must equal the header's.
-
 use crate::error::Result;
 use crate::fail;
 use crate::frame::FrameRef;
@@ -23,7 +20,6 @@ pub struct Event {
 }
 
 impl Event {
-    /// A new event; the log assigns `sequence_id` and `event_id` when it appends it.
     pub fn new(event_type: &str, observed_at_ms: u64, payload: Value) -> Event {
         let major = 1;
         Event {
@@ -73,7 +69,6 @@ impl Event {
         ])?)
     }
 
-    /// Steps 8 to 10 of the frame validation: decode both parts and cross-check them.
     pub fn decode(frame: &FrameRef<'_>) -> Result<Event> {
         let header = msgpack::decode(frame.header)?;
         let items = match header {

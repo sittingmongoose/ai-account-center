@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# quickstart-parity.sh
-# Assert that README.md and docker/README.md both contain the canonical quickstart
-# snippet verbatim (anchored by marker comments).
-# Usage: bash tests/docs/quickstart-parity.sh  (from repo root)
 set -euo pipefail
 
 SNIPPET=$(awk '/<!-- quickstart-snippet-start -->/,/<!-- quickstart-snippet-end -->/' docs/quickstart-snippet.md)

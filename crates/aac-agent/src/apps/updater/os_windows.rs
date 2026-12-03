@@ -37,7 +37,6 @@ struct Handle(HANDLE);
 
 impl Handle {
     fn open(access: u32, pid: u32) -> Option<Self> {
-        // SAFETY: OpenProcess has no pointer arguments; a null result is checked.
         let handle = unsafe { OpenProcess(access, 0, pid) };
         (!handle.is_null()).then_some(Self(handle))
     }
@@ -45,14 +44,12 @@ impl Handle {
 
 impl Drop for Handle {
     fn drop(&mut self) {
-        // SAFETY: the handle came from OpenProcess/OpenProcessToken and is closed once.
         unsafe { CloseHandle(self.0) };
     }
 }
 
 fn token_user(process: HANDLE) -> Option<Vec<u8>> {
     let mut token: HANDLE = std::ptr::null_mut();
-    // SAFETY: token is a valid out pointer.
     if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
         return None;
     }
@@ -60,7 +57,6 @@ fn token_user(process: HANDLE) -> Option<Vec<u8>> {
     let mut needed: u32 = 256;
     for _ in 0..2 {
         let mut buffer = vec![0_u8; needed as usize];
-        // SAFETY: buffer has `len` writable bytes; needed is a valid out pointer.
         let ok = unsafe {
             GetTokenInformation(
                 token.0,
@@ -81,8 +77,6 @@ fn token_user(process: HANDLE) -> Option<Vec<u8>> {
 }
 
 fn same_user(mine: &[u8], theirs: &[u8]) -> bool {
-    // SAFETY: both buffers hold a TOKEN_USER written by GetTokenInformation; its SID
-    // pointer points inside the same buffer, which outlives this call.
     unsafe {
         let mine = &*mine.as_ptr().cast::<TOKEN_USER>();
         let theirs = &*theirs.as_ptr().cast::<TOKEN_USER>();
@@ -92,7 +86,6 @@ fn same_user(mine: &[u8], theirs: &[u8]) -> bool {
 
 /// Python `windows_owned_pids`: the pids among these that run under this user's SID.
 fn owned_pids(pids: &[u32]) -> Result<HashSet<u32>, UpdateFailure> {
-    // SAFETY: GetCurrentProcess returns a pseudo handle that needs no closing.
     let mine = token_user(unsafe { GetCurrentProcess() })
         .ok_or_else(|| UpdateFailure::new("restart_context"))?;
     Ok(pids
@@ -118,7 +111,6 @@ fn creation(process: &Handle) -> Option<String> {
         dwHighDateTime: 0,
     }; 4];
     let [created, exited, kernel, user] = &mut times;
-    // SAFETY: four valid FILETIME out pointers.
     if unsafe { GetProcessTimes(process.0, created, exited, kernel, user) } == 0 {
         return None;
     }
@@ -136,7 +128,6 @@ pub(super) fn arguments(value: &str) -> Vec<String> {
     let chars: Vec<char> = value.chars().collect();
     let mut args = Vec::new();
     let mut index = 0;
-    // argv[0]: quotes toggle, no escapes.
     let mut first = String::new();
     let mut quoted = false;
     while index < chars.len() {
@@ -299,7 +290,6 @@ pub(super) fn live(items: &[Process]) -> Vec<Process> {
                 return false;
             };
             let mut status = 0_u32;
-            // SAFETY: status is a valid out pointer.
             let running = unsafe { GetExitCodeProcess(process.0, &mut status) } != 0
                 && status == STILL_ACTIVE;
             running && creation(&process).as_deref() == Some(item.identity.as_str())
@@ -319,7 +309,6 @@ pub(super) fn terminate(item: &Process) -> Result<(), UpdateFailure> {
     if creation(&process).as_deref() != Some(item.identity.as_str()) {
         return Err(failed());
     }
-    // SAFETY: a valid process handle opened with PROCESS_TERMINATE.
     if unsafe { TerminateProcess(process.0, 0) } == 0 {
         return Err(failed());
     }
@@ -329,7 +318,6 @@ pub(super) fn terminate(item: &Process) -> Result<(), UpdateFailure> {
 /// This process's desktop session id.
 pub(super) fn own_session() -> Option<u32> {
     let mut session = 0_u32;
-    // SAFETY: session is a valid out pointer.
     (unsafe { ProcessIdToSessionId(std::process::id(), &mut session) } != 0).then_some(session)
 }
 
@@ -340,13 +328,11 @@ pub(super) fn context(pid: u32) -> Result<(String, Vec<(String, String)>), Updat
     let process =
         Handle::open(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, pid).ok_or_else(failed)?;
     let mut wow64 = 0;
-    // SAFETY: wow64 is a valid out pointer. The supported CLIs are native x64; never guess a WOW64 PEB.
     if unsafe { IsWow64Process(process.0, &mut wow64) } == 0 || wow64 != 0 {
         return Err(failed());
     }
     let mut info = [0_usize; 6];
     let mut returned = 0_u32;
-    // SAFETY: info is a PROCESS_BASIC_INFORMATION-sized buffer (six pointer-width fields).
     let status = unsafe {
         NtQueryInformationProcess(
             process.0,
@@ -362,7 +348,6 @@ pub(super) fn context(pid: u32) -> Result<(String, Vec<(String, String)>), Updat
     let read = |address: usize, size: usize| -> Result<Vec<u8>, UpdateFailure> {
         let mut buffer = vec![0_u8; size];
         let mut count = 0_usize;
-        // SAFETY: buffer has `size` writable bytes; the address is the other process's.
         let ok = unsafe {
             ReadProcessMemory(
                 process.0,
@@ -429,18 +414,14 @@ pub(super) fn close_windows(pids: &HashSet<u32>) {
         UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, PostMessageW, WM_CLOSE},
     };
     unsafe extern "system" fn visit(window: HWND, data: LPARAM) -> i32 {
-        // SAFETY: data is the &HashSet passed to EnumWindows below, alive for the whole call.
         let pids = unsafe { &*(data as *const HashSet<u32>) };
         let mut pid = 0_u32;
-        // SAFETY: window comes from EnumWindows; pid is a valid out pointer.
         unsafe { GetWindowThreadProcessId(window, &mut pid) };
         if pids.contains(&pid) {
-            // SAFETY: posting a message has no memory effects here.
             unsafe { PostMessageW(window, WM_CLOSE, 0, 0) };
         }
         1
     }
-    // SAFETY: the callback only reads the set through the pointer during this call.
     unsafe { EnumWindows(Some(visit), std::ptr::from_ref(pids) as LPARAM) };
 }
 
@@ -456,7 +437,6 @@ pub(super) fn ctrl_break(pids: &[u32]) {
     let _guard = CONSOLE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    // SAFETY: console attach/detach calls with plain integer arguments.
     unsafe {
         FreeConsole();
         for pid in pids {
@@ -472,7 +452,6 @@ pub(super) fn ctrl_break(pids: &[u32]) {
 /// Python `PrivatePipe`: a one-shot local named pipe only this user's SID may open.
 pub(super) struct PrivatePipe(HANDLE);
 
-// SAFETY: the pipe handle is used by one thread at a time (moved into the sender).
 unsafe impl Send for PrivatePipe {}
 
 impl PrivatePipe {
@@ -487,10 +466,8 @@ impl PrivatePipe {
             },
             System::Pipes::{CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS},
         };
-        // SAFETY: GetCurrentProcess returns a pseudo handle that needs no closing.
         let mine = token_user(unsafe { GetCurrentProcess() })?;
         let mut text: windows_sys::core::PWSTR = std::ptr::null_mut();
-        // SAFETY: the buffer holds TOKEN_USER; text receives a LocalAlloc'd string freed below.
         let converted = unsafe {
             let user = &*mine.as_ptr().cast::<TOKEN_USER>();
             ConvertSidToStringSidW(user.User.Sid, &mut text)
@@ -498,7 +475,6 @@ impl PrivatePipe {
         if converted == 0 || text.is_null() {
             return None;
         }
-        // SAFETY: text is a NUL-terminated wide string from ConvertSidToStringSidW.
         let sid = unsafe {
             let mut length = 0;
             while *text.add(length) != 0 {
@@ -513,7 +489,6 @@ impl PrivatePipe {
             .chain([0])
             .collect();
         let mut security: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-        // SAFETY: descriptor is NUL-terminated; security receives a LocalAlloc'd descriptor.
         if unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 descriptor.as_ptr(),
@@ -531,8 +506,6 @@ impl PrivatePipe {
             bInheritHandle: 0,
         };
         let name: Vec<u16> = endpoint.encode_utf16().chain([0]).collect();
-        // One writer, byte mode, first instance only (FILE_FLAG_FIRST_PIPE_INSTANCE), no remote clients.
-        // SAFETY: name is NUL-terminated and attributes outlive the call; security is freed after.
         let handle = unsafe {
             let handle = CreateNamedPipeW(
                 name.as_ptr(),
@@ -557,7 +530,6 @@ impl PrivatePipe {
             System::Pipes::{ConnectNamedPipe, DisconnectNamedPipe},
         };
         const ERROR_PIPE_CONNECTED: i32 = 535;
-        // SAFETY: a valid pipe handle; data and sent outlive the calls.
         unsafe {
             if ConnectNamedPipe(self.0, std::ptr::null_mut()) == 0
                 && std::io::Error::last_os_error().raw_os_error() != Some(ERROR_PIPE_CONNECTED)
@@ -588,7 +560,6 @@ impl PrivatePipe {
 
 impl Drop for PrivatePipe {
     fn drop(&mut self) {
-        // SAFETY: the handle came from CreateNamedPipeW and is closed once.
         unsafe { CloseHandle(self.0) };
     }
 }
@@ -670,7 +641,6 @@ pub(super) fn console_probe(pairs: &[String]) -> Vec<u32> {
         UI::WindowsAndMessaging::{GW_OWNER, GetWindow, IsWindowVisible},
     };
     let mut seen = Vec::new();
-    // SAFETY: console and window queries with plain arguments; handles are only compared.
     unsafe {
         SetConsoleCtrlHandler(None, 1);
         for pair in pairs {

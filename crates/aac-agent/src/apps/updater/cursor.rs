@@ -353,8 +353,6 @@ async fn shadow_of(cx: &Context, path: &Path, copies: &[PathBuf]) -> Option<Valu
     if same_copy(cx, first, path) {
         return None;
     }
-    // Reading another installer's version runs it; only POSIX binaries are
-    // probed, never a Windows script.
     let version = if cx.platform == Platform::Windows {
         None
     } else {
@@ -392,8 +390,6 @@ pub(super) async fn detect(cx: &Context) -> Option<Installed> {
     let path = launcher(cx);
     let copies = path_copies(cx);
     if !path.is_file() {
-        // Another installer's copy (Homebrew, a manual copy): it runs, but has
-        // no supported updater here.
         let first = copies.first()?;
         let mut install = Installed::new(APP, platform, first.clone(), None, "unsupported");
         install.probe_reason = Some("unmanaged_location");
@@ -427,8 +423,6 @@ pub(super) async fn detect(cx: &Context) -> Option<Installed> {
             install.shadow = None;
             return Some(install);
         }
-        // Older Mac launchers consult Keychain even for --version. The managed
-        // target's release directory is the installer's version, without auth.
         let release = target
             .parent()
             .and_then(|parent| parent.file_name())
@@ -457,8 +451,6 @@ pub(super) async fn detect(cx: &Context) -> Option<Installed> {
         install.probe_reason = reason;
         return Some(install);
     }
-    // Windows: the folder the launcher would run is the version, read without
-    // PowerShell (its staged promotion and execution policy stay out of a check).
     let parent = path.parent().unwrap_or(Path::new("")).to_path_buf();
     if let Some(folder) = windows_version_dir(&parent, false) {
         install.version = folder
@@ -499,9 +491,6 @@ fn classify(cx: &Context, error: &UpdateFailure) -> UpdateFailure {
         return error.clone();
     }
     let text = error.output.as_str();
-    // The updater's own "Update failed:" line decides first: a TLS warning
-    // elsewhere in the output must not hide the refusal it names, and a
-    // refusal there must not hide a named errno either.
     let failed = text
         .split('\n')
         .filter(|line| line.to_lowercase().contains("update failed"))
@@ -568,8 +557,6 @@ async fn run_update(
                     if failure.code != "policy_blocked" {
                         return Err(failure);
                     }
-                    // Group Policy overrides the process-scoped Bypass: run the
-                    // launcher's last step directly.
                     cx.record(|record| record.note("policy_fallback_direct"));
                     if staged(&install.path) {
                         return Err(UpdateFailure::new("cursor_update_staged"));
@@ -595,7 +582,6 @@ async fn run_update(
                 .map_err(|error| classify(cx, &error))
         }
         Platform::Ubuntu => {
-            // stdout too: Cursor may print its refusal there.
             let mut argv = vec![install.path.as_os_str().to_owned()];
             argv.push("update".into());
             let spec = CommandSpec::new(argv)
@@ -687,7 +673,6 @@ async fn run(
     let same =
         before.is_some_and(|before| common::version_tuple(after) == common::version_tuple(before));
     if before.is_none() || (Some(after) != before && same) {
-        // Commit hashes from the same date are not an ordering: fail honestly.
         return Err(UpdateFailure::new("version_unknown"));
     }
     if install.platform == Platform::Windows && staged(&install.path) {
@@ -705,8 +690,6 @@ async fn run(
         .and_then(|found| found.shadow.clone())
         .or_else(|| install.shadow.clone());
     if let Some(shadow) = shadow {
-        // The managed copy is updated, but a bare cursor-agent runs another
-        // copy: never "updated".
         cx.record(|record| record.blame(FailureCause::Shadowed, Some("other_copy_first")));
         if let Some(version) = shadow["version"].as_str().filter(|v| !v.is_empty()) {
             let word = match version.cmp(after) {
@@ -748,8 +731,6 @@ async fn failed(
     attempted: bool,
     error: UpdateFailure,
 ) -> AppRow {
-    // A native Windows updater may safely stage its files while handles are
-    // open and exit nonzero. Never stop those agents or delete their trees.
     let refreshed = detect(cx).await;
     let before = before.as_deref();
     let after = refreshed
@@ -975,7 +956,6 @@ At line:1 char:28
     #[cfg(unix)]
     #[tokio::test]
     async fn detects_mac_from_official_release_link_without_accessing_keychain() {
-        // CursorTests.test_detects_mac_from_official_release_link_without_accessing_keychain
         let root = tempfile::tempdir().expect("root");
         let path = link(&binary(root.path(), OLD), root.path());
         let system = FakeSystem::answering(|_| panic!("no launcher may run"));
@@ -990,7 +970,6 @@ At line:1 char:28
 
     #[test]
     fn windows_prefers_ps1_and_accepts_the_older_cmd_only_layout() {
-        // CursorTests.test_windows_prefers_ps1_and_accepts_the_older_cmd_only_layout
         let root = tempfile::tempdir().expect("root");
         let cx = context(
             root.path(),
@@ -1007,7 +986,6 @@ At line:1 char:28
     #[cfg(unix)]
     #[tokio::test]
     async fn absent_unmanaged_and_failed_probes_do_not_claim_installed() {
-        // CursorTests.test_absent_unmanaged_and_failed_probes_do_not_claim_installed
         let root = tempfile::tempdir().expect("root");
         let cx = context(
             root.path(),
@@ -1021,7 +999,6 @@ At line:1 char:28
             "not_installed"
         );
 
-        // A launcher outside the managed versions folder has no supported updater here.
         let outside = cx.host.home.join(".local/bin/cursor-agent");
         executable(&outside, "outside");
         let found = detect(&cx).await.expect("found");
@@ -1035,7 +1012,6 @@ At line:1 char:28
             ("failed".into(), "unsupported".into())
         );
 
-        // A managed install whose probe times out, or whose output has no version.
         std::fs::remove_file(&outside).expect("remove the outside launcher");
         link(&binary(root.path(), OLD), root.path());
         let timed_out = context(
@@ -1079,9 +1055,6 @@ At line:1 char:28
     #[cfg(unix)]
     #[tokio::test]
     async fn ownership_names_the_managed_copy_and_any_copy_first_on_path() {
-        // CursorOwnershipTests.test_no_path_entry_still_finds_the_managed_install_and_says_so
-        // CursorOwnershipTests.test_a_second_copy_first_on_path_is_named
-        // CursorOwnershipTests.test_a_copy_from_another_installer_is_unsupported_not_absent
         let root = tempfile::tempdir().expect("root");
         let version = "2026.11.11-b912975";
         let path = link(&binary(root.path(), version), root.path());
@@ -1152,7 +1125,6 @@ At line:1 char:28
 
     #[tokio::test]
     async fn a_restricted_policy_no_longer_blocks_detection_or_update() {
-        // CursorWindowsRegressions.test_alexis_restricted_policy_no_longer_blocks_detection_or_update
         let root = tempfile::tempdir().expect("root");
         let folder = windows_layout(
             root.path(),
@@ -1198,7 +1170,6 @@ At line:1 char:28
 
     #[tokio::test]
     async fn windows_reads_the_version_through_the_official_launcher() {
-        // CursorOemOutput.test_a_path_with_a_typographic_apostrophe_is_one_file_argument
         let root = tempfile::tempdir().expect("root");
         let folder = windows_layout(root.path(), &["cursor-agent.cmd", "cursor-agent.ps1"], &[]);
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -1235,7 +1206,6 @@ At line:1 char:28
             (true, true, true, Some("cursor-agent --version"), PROBE)
         );
 
-        // An older `.cmd`-only install: PowerShell's call operator, no script file, no policy.
         let _ = std::fs::remove_file(folder.join("cursor-agent.ps1"));
         let seen = Arc::new(Mutex::new(Vec::new()));
         let system = {
@@ -1269,8 +1239,6 @@ At line:1 char:28
             folder.join("cursor-agent.cmd").display()
         )));
     }
-
-    // --- what the updater's own words mean (Python `classify`) -------------------------------
 
     /// `classify` on a failed run with this output, with the notes it left.
     fn classified(
@@ -1311,7 +1279,6 @@ At line:1 char:28
 
     #[test]
     fn a_refusal_for_sign_in_is_sign_in_needed_with_its_reason() {
-        // robustness row 1, fix_round1 B4, lane_d R2-1
         let cases: Vec<(String, &str)> = [
             (
                 format!("Checking for updates...\n{REFUSED_SIGNIN}\n"),
@@ -1351,7 +1318,6 @@ At line:1 char:28
 
     #[test]
     fn a_tls_warning_never_hides_the_401_on_the_failure_line() {
-        // lane_d R2-1
         let output = "Warning: Setting the NODE_TLS_REJECT_UNAUTHORIZED environment variable to '0' makes TLS \
                       connections and HTTPS requests insecure. Please think twice.\n\
                       Error: Update failed: [unauthenticated] Error: Request failed with status code 401";
@@ -1368,7 +1334,6 @@ At line:1 char:28
 
     #[test]
     fn a_real_tls_failure_on_the_failure_line_stays_undetermined() {
-        // lane_d R2-1
         let output = "Warning: NODE_TLS_REJECT_UNAUTHORIZED is set to '0'\nError: Update failed: unable to \
                       verify the first certificate";
         let (failure, notes) = classified(output.into(), "update_failed", None);
@@ -1378,7 +1343,6 @@ At line:1 char:28
 
     #[test]
     fn named_causes_and_policy_words_decide_on_their_own() {
-        // fix_round1 B3, AlsoFixed.test_unauthorized_access_exception_is_not_a_policy_refusal
         for output in [
             "Error: ENOSPC: no space left on device, write",
             "Error: getaddrinfo ENOTFOUND api2.cursor.sh\n",
@@ -1418,14 +1382,11 @@ At line:1 char:28
                 Some(1)
             )
         );
-        // Any other code is not the updater's answer and stays as it is.
         let (failure, notes) = classified(REFUSED.into(), "timeout", None);
         assert_eq!((failure.code, notes), ("timeout", Vec::new()));
         let (failure, _) = classified("plain refusal".into(), "update_failed", None);
         assert_eq!((failure.code, failure.cause), ("update_failed", None));
     }
-
-    // --- the update ------------------------------------------------------------------------------
 
     fn notes(row: &Value) -> Vec<String> {
         row["diagnostics"]["notes"]
@@ -1442,7 +1403,6 @@ At line:1 char:28
 
     #[tokio::test]
     async fn windows_uses_powershell_launcher_for_probe_and_supported_update() {
-        // CursorTests.test_windows_uses_powershell_launcher_for_probe_and_supported_update
         let root = tempfile::tempdir().expect("root");
         let folder = windows_layout(root.path(), &["cursor-agent.cmd"], &[]);
         let probes = AtomicUsize::new(0);
@@ -1488,7 +1448,6 @@ At line:1 char:28
 
     #[tokio::test]
     async fn windows_in_use_staging_is_action_required_on_success_and_failure() {
-        // CursorTests.test_windows_in_use_staging_is_action_required_on_success_and_failure
         let root = tempfile::tempdir().expect("root");
         let folder = windows_layout(
             root.path(),
@@ -1525,7 +1484,6 @@ At line:1 char:28
             );
         }
         assert!(staged_folder.is_dir(), "a staged tree is never removed");
-        // A staged launcher counts too.
         let _ = std::fs::remove_dir(&staged_folder);
         std::fs::create_dir_all(folder.join("versions/pending-launchers")).expect("folder");
         executable(
@@ -1538,7 +1496,6 @@ At line:1 char:28
     #[cfg(unix)]
     #[tokio::test]
     async fn a_mac_update_runs_in_the_gui_session_and_reports_both_versions() {
-        // CursorTests.test_mac_update_runs_in_gui_and_reports_both_versions
         let root = tempfile::tempdir().expect("root");
         let old = binary(root.path(), OLD);
         let newer = binary(root.path(), NEW);
@@ -1584,7 +1541,6 @@ At line:1 char:28
             ),
             ("updated".into(), OLD.into(), NEW.into())
         );
-        // The app's own command is what ran; the launchctl plumbing is not recorded.
         assert_eq!(
             (
                 row["diagnostics"]["tool"].clone(),
@@ -1617,7 +1573,6 @@ At line:1 char:28
     #[cfg(unix)]
     #[tokio::test]
     async fn a_401_from_the_gui_session_is_sign_in_needed_with_its_command_and_exit() {
-        // B4MacGui.test_a_401_from_the_gui_session_is_sign_in_needed_with_its_command_and_exit
         let root = tempfile::tempdir().expect("root");
         let path = link(&binary(root.path(), OLD), root.path());
         let system = FakeSystem::answering(move |spec| {
@@ -1662,7 +1617,6 @@ At line:1 char:28
     #[cfg(unix)]
     #[tokio::test]
     async fn a_linux_native_update_keeps_the_running_process_and_the_login_files() {
-        // CursorTests.test_linux_native_update_keeps_running_process_and_login_files
         let root = tempfile::tempdir().expect("root");
         let versions = root.path().join("home/.local/share/cursor-agent/versions");
         let (old, newer) = (
@@ -1714,7 +1668,6 @@ At line:1 char:28
 
     #[tokio::test]
     async fn a_deadline_never_starts_the_updater() {
-        // CursorTests.test_deadline_never_starts_updater
         let root = tempfile::tempdir().expect("root");
         windows_layout(root.path(), &["cursor-agent.ps1"], &["2026.11.11-b912975"]);
         let system = FakeSystem::answering(|_| panic!("the updater ran"));
@@ -1736,7 +1689,6 @@ At line:1 char:28
     #[cfg(unix)]
     #[tokio::test]
     async fn a_copy_first_on_path_makes_the_row_say_so_never_updated() {
-        // B2CursorShadow.test_a_copy_first_on_path_makes_the_row_say_so_never_updated
         let root = tempfile::tempdir().expect("root");
         let version = "2026.11.11-b912975";
         let old = binary(root.path(), version);
@@ -1822,7 +1774,6 @@ At line:1 char:28
     #[cfg(unix)]
     #[tokio::test]
     async fn cursor_compares_versions_numerically_and_needs_a_strict_increase() {
-        // lane_d R2-2, fix_round2 C3
         let row = version_rows("2026.9.30-abcdef1", "2026.10.01-abcdef2").await;
         assert_eq!(
             (
@@ -1872,7 +1823,6 @@ At line:1 char:28
 
     #[tokio::test]
     async fn a_401_from_the_owner_pc_is_sign_in_needed_not_update_failed() {
-        // CursorWindowsRegressions.test_owner_pc_401_is_sign_in_needed_not_update_failed
         let root = tempfile::tempdir().expect("root");
         windows_layout(
             root.path(),
@@ -1914,14 +1864,12 @@ At line:1 char:28
             ),
             ("auth_required".into(), 1.into())
         );
-        // Classified from the output in memory; the output itself is not kept.
         assert!(row["diagnostics"].get("tail").is_none());
         assert!(!row.to_string().contains("unauthenticated"));
     }
 
     #[tokio::test]
     async fn a_401_in_an_unbound_session_log_leaves_signin_undetermined() {
-        // CursorWindowsRegressions.test_401_in_an_unbound_session_log_leaves_signin_undetermined
         let root = tempfile::tempdir().expect("root");
         windows_layout(
             root.path(),
@@ -1980,8 +1928,6 @@ At line:1 char:28
 
     #[tokio::test]
     async fn a_group_policy_that_overrides_bypass_falls_back_to_the_direct_step() {
-        // CursorWindowsRegressions.test_group_policy_that_overrides_bypass_is_reported_as_policy_blocked_after_a_direct_try
-        // B13CursorFallback.test_a_fallback_that_worked_is_what_ran
         let root = tempfile::tempdir().expect("root");
         let folder = windows_layout(
             root.path(),
@@ -2016,7 +1962,6 @@ At line:1 char:28
 
     #[tokio::test]
     async fn a_group_policy_plus_a_failed_direct_run_is_policy_blocked() {
-        // B13CursorFallback.test_group_policy_plus_a_failed_direct_run_is_policy_blocked
         let root = tempfile::tempdir().expect("root");
         windows_layout(
             root.path(),
@@ -2052,7 +1997,6 @@ At line:1 char:28
 
     #[tokio::test]
     async fn same_day_folders_under_group_policy_still_give_a_version() {
-        // B13CursorFallback.test_same_day_folders_under_group_policy_still_give_a_version
         let root = tempfile::tempdir().expect("root");
         let folder = windows_layout(
             root.path(),
@@ -2060,8 +2004,6 @@ At line:1 char:28
             &["2026.11.13-aaaaaaa", "2026.11.13-bbbbbbb"],
         );
         let later = folder.join("versions/2026.11.13-bbbbbbb");
-        // Windows opens a folder only with backup semantics, and setting its time needs
-        // write-attributes access.
         #[cfg(windows)]
         let handle = {
             use std::os::windows::fs::OpenOptionsExt;
@@ -2076,7 +2018,6 @@ At line:1 char:28
             .expect("folder")
             .set_modified(SystemTime::now() + Duration::from_secs(60))
             .expect("mtime");
-        // Same-day folders cannot be ordered the way PowerShell would: the launcher decides.
         let cx = context(
             root.path(),
             Platform::Windows,
@@ -2084,7 +2025,6 @@ At line:1 char:28
             FakeSystem::answering(|_| refused("timeout")),
         );
         assert_eq!(detect(&cx).await.expect("found").probe, Probe::Timeout);
-        // When no launcher can run, the most recently written one is the version.
         let cx = context(
             root.path(),
             Platform::Windows,
@@ -2102,7 +2042,6 @@ At line:1 char:28
 
     #[tokio::test]
     async fn the_updates_own_error_wins_over_another_sessions_401() {
-        // B3CursorLogs
         let root = tempfile::tempdir().expect("root");
         windows_layout(
             root.path(),
@@ -2166,7 +2105,6 @@ At line:1 char:28
 
     #[tokio::test]
     async fn windows_staged_files_take_precedence_over_policy_blocked() {
-        // app_update_cursor.py:322-327 checks cursor_staged before policy_blocked.
         let root = tempfile::tempdir().expect("root");
         let folder = windows_layout(
             root.path(),
@@ -2232,7 +2170,6 @@ At line:1 char:28
             rows.insert(name.into(), row);
         };
 
-        // Windows regression cases
         for (name, fake) in [
             (
                 "cursor_restricted_policy",
@@ -2284,7 +2221,6 @@ At line:1 char:28
             add(name, finish(update(&cx, &install).await, &cx));
         }
 
-        // Group policy direct fallback (ok, failed, and staged over policy)
         for (name, direct, stage_on_direct) in [
             ("cursor_group_policy_direct", None, false),
             ("cursor_b13_direct_ok", None, false),
@@ -2334,7 +2270,6 @@ At line:1 char:28
             add(name, finish(update(&cx, &install).await, &cx));
         }
 
-        // Windows .cmd-only update
         {
             let root = tempfile::tempdir().expect("root");
             windows_layout(root.path(), &["cursor-agent.cmd"], &[]);
@@ -2363,7 +2298,6 @@ At line:1 char:28
             );
         }
 
-        // Windows staged (success + failure)
         for (name, stderr) in [
             ("cursor_staged_success", None),
             (
@@ -2393,10 +2327,8 @@ At line:1 char:28
             add(name, finish(update(&cx, &install).await, &cx));
         }
 
-        // Unix-only fixtures (B2 shadow, Mac GUI update + 401, Linux native, numeric versions, attempt_one)
         #[cfg(unix)]
         {
-            // B2 shadow
             let root = tempfile::tempdir().expect("root");
             let version = "2026.11.11-b912975";
             let old = binary(root.path(), version);
@@ -2437,7 +2369,6 @@ At line:1 char:28
             let install = detect(&cx).await.expect("found");
             add("cursor_b2_shadow", finish(update(&cx, &install).await, &cx));
 
-            // B4 Mac GUI 401
             let root = tempfile::tempdir().expect("root");
             link(&binary(root.path(), "2026.11.11-b912975"), root.path());
             let cx = context(
@@ -2471,7 +2402,6 @@ At line:1 char:28
                 finish(update(&cx, &install).await, &cx),
             );
 
-            // Mac GUI update success
             let root = tempfile::tempdir().expect("root");
             let old = binary(root.path(), OLD);
             let newer = binary(root.path(), NEW);
@@ -2502,7 +2432,6 @@ At line:1 char:28
                 finish(update(&cx, &install).await, &cx),
             );
 
-            // Linux native update
             let root = tempfile::tempdir().expect("root");
             let versions = root.path().join("home/.local/share/cursor-agent/versions");
             let (old, newer) = (
@@ -2532,7 +2461,6 @@ At line:1 char:28
                 finish(update(&cx, &install).await, &cx),
             );
 
-            // Numeric version comparison cases
             for (name, before, after) in [
                 (
                     "cursor_ver_numeric_up",
@@ -2577,7 +2505,6 @@ At line:1 char:28
                 add(name, finish(update(&cx, &install).await, &cx));
             }
 
-            // attempt_one edge cases
             let root = tempfile::tempdir().expect("root");
             let cx = context(
                 root.path(),
@@ -2630,10 +2557,6 @@ At line:1 char:28
         }
 
         assert_eq!(rows.len(), if cfg!(unix) { 23 } else { 11 });
-        // Every row below is checked in, so each field of each row is compared on every run.
-        // Provenance: lane W4 recorded these rows matching the Python oracle row for row
-        // (REPORT-W4.md, 23/23); that oracle file is not in the tree, so the fixture was
-        // captured from the Rust rows and now detects drift from them.
         let oracle: serde_json::Map<String, Value> = serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/app-updates/cursor-rows.json"

@@ -1,12 +1,4 @@
 #!/usr/bin/env python3
-"""L5 fixture transport: real private socket + Rust Computer pool + recorder, never real SSH.
-
-As a runner: transport.py <aac-agent> <aac-http>. It runs each unchanged agent harness both
-in place and through a generated executable proxy, compares their printed counts, then checks
-the long-lived service's refusal, reuse, breaker, streaming and control boundaries.
-It is not part of `tests/spec/run.mjs`: that runner has no agent binary. Run it on Nas1.
-All binaries stay at their build paths. No keys or trust files are created.
-"""
 import concurrent.futures
 import contextlib
 import hashlib
@@ -260,7 +252,7 @@ def cursor_gates(agent, service):
 
 def record(root, agent, harness_env=None):
     if '-G' in sys.argv[1:]:
-        sys.exit(0)  # No-connect capability probes are not agent launcher calls.
+        sys.exit(0)
     root = Path(root)
     argv = shlex.split(sys.argv[-1])
     if argv[:4] == ['exec', '/usr/bin/python3', '-I', '-c'] and argv[5:6] == ['aac-deadline']:
@@ -338,14 +330,9 @@ def record(root, agent, harness_env=None):
             if 'input' in control: emit('progress', data={'input': control['input']})
             if control.get('cancel') and scenario != 'ignore-cancel':
                 emit('failure', failure={'cause': 'cancelled', 'detail': 'fixture cancelled', 'retry': {'kind':'never'}})
-                # The HTTP acknowledgement must wait through this gap until this process exits.
                 time.sleep(.1)
                 sys.exit(1)
         sys.exit(1)
-    # The SSH policy strips the caller's environment on the way out. The fixture recorder is the
-    # far computer: it restores the harness's own env (the proxy process inherited exactly what
-    # the in-place run gives the agent), so ambient-selector and LD_PRELOAD witnesses compare
-    # equal in place and through the service. The product's SSH env policy is unchanged.
     if harness_env is not None:
         os.execve(agent, [agent], json.loads(harness_env))
     else:
@@ -353,8 +340,6 @@ def record(root, agent, harness_env=None):
         os.execv(agent, [agent])
 
 def fixture_remote_env():
-    # A real SSH account has its own environment. The fake remote reproduces only
-    # corpus fixtures, never an ambient provider token or home.
     result = {}
     for key in ('ZAI_API_KEY', 'KIMI_API_KEY', 'OPENCODE_GO_API_KEY'):
         value = os.environ.get(key)
@@ -369,13 +354,10 @@ def fixture_remote_env():
 def proxy(agent, service, collection=False):
     wire = sys.stdin.read()
     request = json.loads(wire)
-    # Keep raw args: serde must not erase duplicate keys before the verb's original proof gate.
     match = re.search(r'"args"\s*:\s*', wire)
     decoder = json.JSONDecoder()
     _, end = decoder.raw_decode(wire[match.end():])
     args = wire[match.end():match.end()+end]
-    # Original trailing padding remains padding in the transported argument object, preserving
-    # the original whole-request cap witness without changing any semantic argument.
     trailing = len(wire.rstrip('\n')) - len(wire.rstrip())
     if trailing and args.endswith('}'): args = args[:-1] + ' ' * trailing + '}'
     with Service(agent, service, collection=collection, remote_env=fixture_remote_env()) as fixture:
@@ -430,7 +412,6 @@ def gates(agent, service):
             events=s.call(id='burst'+str(n))
             assert [e.get('data',{}).get('n') for e in events[:-1]]==list(range(16)), events
             assert events[-1]['type']=='result'
-    # Max L1: six HTTP deadlines, three transport timeouts, then an open circuit.
     with Service(agent, service) as s:
         assert s.call(id='timeout-warm')[-1]['type'] == 'result'
         s.scenario.write_text('ignore-cancel')
@@ -494,7 +475,6 @@ def collection_gates(agent, service):
         assert [t['stage'] for t in s.traces()] == ['probe', 'run']
 
         helper_route = '/internal/collect/failover-collect'
-        # This candidate deliberately fails validation before credential lookup or HTTP.
         helper_args = {'version': 1, 'provider': 'claude', 'action': 'collect', 'candidate': {}}
         assert s.ask(helper_route, s.payload(helper_args), principal=public)[0] == 401
         status, raw = s.ask(helper_route, s.payload(helper_args))
@@ -546,7 +526,6 @@ def collection_gates(agent, service):
         link.hardlink_to(disk)
         assert s.ask(route, {**sample, 'nextAttempt': 5678}, method='PUT') == (200, '{"saved":false}')
         assert json.loads(disk.read_text()) == sample
-        # Invalid files and peer/cooldown state are outside observation retention.
         for n in range(257):
             old = format(n, '064x')
             entry = disk.with_name(old + '.json')
@@ -572,8 +551,6 @@ def collection_gates(agent, service):
         status, raw = s.ask(cache_route, request, method='PUT')
         assert status == 200 and json.loads(raw) == {'value': remote['sample']}
         assert s.ask(cache_route, dict(request, manifestHash='a'*64), method='PUT') == (200, '{"value":null}')
-        # The console wallet pointer and wallet-source routes were retired with the standalone
-        # wallet row (2026-11-28): each OpenCode Go account reads its own pasted session.
 
     with Service(agent, service, collection=True, local_helper=True) as s:
         request = s.payload({'version':1,'provider':'claude','action':'collect','candidate':{},
@@ -639,7 +616,4 @@ def main():
     else:
         gates(agent, service)
     if '--gates-only' in sys.argv: return
-    # The Python quota harnesses (quota.py, quota-review.py, deadline_review.py) this loop compared are gone:
-    # quota-read is Rust and its recorded tables pin it (crates/aac-agent/src/quota). Nothing follows, so a
-    # plain run measures the gates above; --gates-only stays accepted for existing commands.
 if __name__=='__main__': main()

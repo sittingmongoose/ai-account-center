@@ -560,12 +560,10 @@ mod tests {
             assert_eq!(route(&same(pathname)), Route::Passthrough, "{pathname}");
             assert!(is_never_cached(pathname), "{pathname}");
         }
-        // Lookalikes are shell paths, not APIs.
         for pathname in ["/apiary", "/v0lt", "/ws-join", "/ws/", "/wss"] {
             assert_eq!(route(&same(pathname)), Route::NetworkFirst, "{pathname}");
             assert!(!is_never_cached(pathname), "{pathname}");
         }
-        // Whatever the method or origin, the worker never intercepts these.
         let post = |pathname| RequestFacts {
             method: "POST",
             same_origin: true,
@@ -584,7 +582,6 @@ mod tests {
             route(&cross("/pkg/0123456789ab/aac_web.js")),
             Route::Passthrough
         );
-        // Methods are compared as the browser reports them (upper case).
         let head = RequestFacts {
             method: "HEAD",
             same_origin: true,
@@ -664,7 +661,6 @@ mod tests {
                 "{pathname}"
             );
         }
-        // The immutable runtime is not a document; non-GET and cross-origin never qualify.
         assert_eq!(
             navigation_fallback_lookups(&same("/pkg/0123456789ab/aac_web.js")),
             Vec::new()
@@ -697,13 +693,10 @@ mod tests {
                 "{pathname}"
             );
         }
-        // The start URL itself needs no mirror; subresources are never HTML shells.
         assert!(!should_mirror_start_url(&same("/"), true, true));
         assert!(!should_mirror_start_url(&same("/accounts"), true, false));
         assert!(!should_mirror_start_url(&same("/bridge.js"), true, false));
-        // Subresource fetches never mirror either.
         assert!(!should_mirror_start_url(&same("/accounts"), false, true));
-        // Nor does a cross-origin or non-GET navigation.
         let cross = RequestFacts {
             method: GET,
             same_origin: false,
@@ -726,7 +719,6 @@ mod tests {
     fn only_plain_same_origin_200s_the_server_did_not_mark_no_store_are_stored() {
         assert!(cacheable(&ok("basic")));
         assert!(cacheable(&ok("default")));
-        // Browsers hide Set-Cookie from a worker; this only catches a synthetic response.
         assert!(!cacheable(&ResponseFacts {
             set_cookie: true,
             ..ok("basic")
@@ -739,7 +731,6 @@ mod tests {
         assert!(!cacheable(&control("private, No-Store")));
         assert!(!cacheable(&control("no-cache,no-store")));
         assert!(!cacheable(&control(" \tno-store\u{A0}, max-age=0")));
-        // The revalidated shell (no-cache) and the immutable runtime are stored.
         assert!(cacheable(&control("no-cache")));
         assert!(cacheable(&control("public, max-age=31536000, immutable")));
         assert!(cacheable(&control("no-storey")));
@@ -768,7 +759,6 @@ mod tests {
             "/app/pkg/x.wasm",
         ] {
             assert!(is_app_page(pathname), "{pathname}");
-            // still cached network-first, so a page seen online opens offline as its own copy
             assert_eq!(route(&same(pathname)), Route::NetworkFirst, "{pathname}");
             assert_eq!(
                 navigation_fallback_lookups(&same(pathname)),
@@ -822,7 +812,6 @@ mod tests {
     #[test]
     fn a_download_stands_in_the_new_copy_only_as_what_it_is() {
         let stored = cacheable(&ok("basic"));
-        // Page addresses must come back as the page; assets as themselves.
         for page in [
             "/",
             "/app/home",
@@ -846,7 +835,6 @@ mod tests {
         ] {
             assert!(!is_page_address(asset), "{asset}");
             assert!(precacheable(asset, stored, false, None), "{asset}");
-            // A missing asset the server answered with the page is refused.
             assert!(
                 !precacheable(asset, stored, false, Some("text/html")),
                 "{asset}"
@@ -879,7 +867,6 @@ mod tests {
                 );
             }
         }
-        // Redirected or uncacheable downloads never stand in.
         assert!(!precacheable(
             "/bridge.js",
             stored,
@@ -917,7 +904,6 @@ mod tests {
             stylesheet_in(page).as_deref(),
             Some("/app/app.css?v=0123456789ab")
         );
-        // The first quoted match wins; mixed quotes count, unquoted or malformed ones do not.
         let first = "\"/pkg/111111111111/aac_web.js\" '/pkg/222222222222/aac_web.js'";
         assert_eq!(runtime_path(first).as_deref(), Some("/pkg/111111111111"));
         assert_eq!(
@@ -974,7 +960,6 @@ mod tests {
             installed_stylesheet(&list).as_deref(),
             Some("/app/app.css?v=0123456789ab")
         );
-        // Only whole addresses count.
         assert_eq!(installed_runtime(&["/pkg/0123456789ab/aac_web.js?x"]), None);
         assert_eq!(
             installed_stylesheet(&["/app/app.css?v=0123456789abc"]),
@@ -1047,11 +1032,9 @@ mod tests {
     fn server_errors_and_the_installed_copy_rules() {
         assert!(is_server_error(500) && is_server_error(502) && is_server_error(599));
         assert!(!is_server_error(499) && !is_server_error(600) && !is_server_error(200));
-        // A packaged worker serves its own generation, except to the no-store build probe.
         assert!(reads_installed_copy(3, false));
         assert!(!reads_installed_copy(3, true));
         assert!(!reads_installed_copy(0, false));
-        // Only an unstamped development worker stores at runtime, and never a no-store request.
         assert!(stores_at_runtime(0, false, &ok("basic")));
         assert!(!stores_at_runtime(1, false, &ok("basic")));
         assert!(!stores_at_runtime(0, true, &ok("basic")));

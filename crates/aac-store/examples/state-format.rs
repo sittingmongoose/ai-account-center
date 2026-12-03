@@ -1,5 +1,3 @@
-//! Offline rollback of this branch's account-state format. Close the dashboard first and
-//! preserve the entire store directory. Newer schema versions are refused by Engine::open.
 use aac_store::{ops, usage};
 
 fn main() -> aac_store::error::Result<()> {

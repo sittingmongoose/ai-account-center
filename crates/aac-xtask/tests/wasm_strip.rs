@@ -4,8 +4,6 @@ use aac_xtask::ui::strip_names;
 
 #[test]
 fn strips_only_the_name_section() {
-    // Recorded with stripNameSection from 65843fa6b. The name section has a
-    // multi-byte LEB128 length and follows target_features and a standard section.
     let input = include_bytes!("fixtures/wasm-strip/input.wasm");
     let expected = include_bytes!("fixtures/wasm-strip/expected.wasm");
     assert_eq!(strip_names(input).expect("valid module"), expected);

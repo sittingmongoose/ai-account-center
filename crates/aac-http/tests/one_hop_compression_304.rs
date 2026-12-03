@@ -83,7 +83,6 @@ async fn start_fixture_server() -> RunningServer {
     fs::set_permissions(&ccs, fs::Permissions::from_mode(0o700)).unwrap();
     fs::set_permissions(&xdg, fs::Permissions::from_mode(0o700)).unwrap();
 
-    // Populate several synthetic writers so Status & Scoreboard are solidly > 1 KB.
     let writers = reports.join("v1/writers");
     for i in 0..8 {
         let wdir = writers.join(format!("synth-w-{i:02}"));
@@ -246,9 +245,6 @@ async fn start_fixture_server() -> RunningServer {
         }
         assert!(ready, "route {path} did not become ready");
     }
-    // A start-up pass that lands after the warm-up (they finish on their own clock) serves a
-    // cached view once marked stale and `refreshing`, then fresh. Wait until every measured
-    // route answers settled so the byte and ETag comparisons below compare one view.
     for path in [
         "/api/status",
         "/api/scoreboard",

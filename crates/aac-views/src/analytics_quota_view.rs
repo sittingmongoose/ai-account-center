@@ -127,7 +127,6 @@ fn row_json(
         "next": next_text,
         "nextTip": next_tip,
         "open": open.contains(&account.id),
-        // `...spark` comes last in the script's object; the keys are the same either way.
         "calmLine": spark.calm_line,
         "warnLine": spark.warn_line,
         "critLine": spark.crit_line,

@@ -179,8 +179,6 @@ impl SnapshotPublisher {
         sign_in_since: Option<i64>,
     ) -> Result<bool, ()> {
         let deps = &self.deps;
-        // Off until a folder is set, and nothing to publish without accounts: neither case
-        // may start the sign-in reads.
         let Some(chosen) = (deps.settings)() else {
             return Ok(false);
         };
@@ -216,15 +214,11 @@ impl SnapshotPublisher {
         history_text.push('\n');
         (deps.write)(directory, SNAPSHOT_HISTORY, &history_text).map_err(|_| ())?;
         drop(history_text);
-        // Rechecked against publication time, not the sample's, as late as the writes allow.
         if let Some(sign_in) = snapshot.get("signIn").and_then(Value::as_array) {
             let downgraded =
                 downgrade_crossed_sign_in_rows(sign_in, sign_in_started_at, (deps.now_ms)());
             snapshot["signIn"] = Value::Array(downgraded);
         }
-        // usage.json is the commit point of each pass. Downgrades only accumulate, so
-        // rechecking after each write converges: the pass ends only when a full markdown+JSON
-        // pair lands with the rows stable across both writes.
         let mut json_committed = false;
         let loop_result = self.commit_loop(
             &mut snapshot,
@@ -234,8 +228,6 @@ impl SnapshotPublisher {
         );
         if let Err(error) = loop_result {
             if json_committed {
-                // One best-effort JSON rewrite still carries the latest downgraded rows:
-                // machines read the JSON, and it must not keep an expired login published.
                 if let Some(sign_in) = snapshot.get("signIn").and_then(Value::as_array) {
                     let downgraded = downgrade_crossed_sign_in_rows(
                         sign_in,
@@ -253,7 +245,6 @@ impl SnapshotPublisher {
             return Err(error);
         }
         inner.warned = None;
-        // The store's hourly and daily files, once an hour (after usage.json commits a pass).
         let hour_key = format!(
             "{}\n{}",
             directory,
@@ -264,7 +255,6 @@ impl SnapshotPublisher {
         {
             inner.rollups_written = Some(hour_key);
         }
-        // The setting can change without a restart, so this follows it; unchanged, it is not rewritten.
         let locations = render_snapshot_locations(&chosen.locations);
         let locations_key = format!("{}\n{}", directory, locations);
         if inner.locations_written.as_deref() != Some(locations_key.as_str())
@@ -272,7 +262,6 @@ impl SnapshotPublisher {
         {
             inner.locations_written = Some(locations_key);
         }
-        // Once per folder and dashboard start; a failed copy is retried after the next sample.
         if inner.client_synced.as_deref() != Some(directory.as_str())
             && (deps.sync_client)(directory).is_ok()
         {
@@ -519,7 +508,6 @@ mod tests {
         let writes = Arc::new(Mutex::new(Vec::new()));
         let publisher = SnapshotPublisher::new(deps(Arc::clone(&writes)));
         let guard = publisher.try_begin().expect("first slot");
-        // A second sample while the first holds the slot: skipped, but noted.
         assert!(publisher.try_begin().is_none());
         publisher.note(&event());
         let mut guard = guard;
@@ -530,8 +518,6 @@ mod tests {
 
     #[test]
     fn crossed_deadline_during_a_slow_write_converges() {
-        // The row's deadline crosses while the markdown write is in flight; the published
-        // JSON must not present it as a future end, and the collected row is never mutated.
         let clock = Arc::new(AtomicI64::new(NOW));
         let writes = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&writes);
@@ -637,7 +623,6 @@ mod tests {
             Ok(())
         });
         let publisher = SnapshotPublisher::new(d);
-        // Ten samples across one hour: the callback runs once (the first, due sample).
         for step in 0..10 {
             let mut sample = event();
             sample.sampled_at = NOW + step * 60_000;
@@ -648,7 +633,6 @@ mod tests {
             1,
             "one build per hour, not per sample"
         );
-        // The next hour is due again: exactly one more build.
         let mut next_hour = event();
         next_hour.sampled_at = NOW + 3_600_000;
         assert!(publisher.publish(&next_hour));

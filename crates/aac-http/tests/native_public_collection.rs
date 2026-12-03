@@ -322,7 +322,6 @@ else:
         .clone();
     assert_eq!(row["status"], "unavailable");
     if !agent_on && !history_only {
-        // Revalidate the same generation before exercising the remote hosts.
         let current = get()
             .header(header::IF_NONE_MATCH, tag.clone())
             .send()
@@ -359,9 +358,6 @@ else:
         );
         assert_eq!(profile["status"], "needs_sign_in");
     } else {
-        // P3: Claude host operations are native only. With the agent off nothing replays
-        // through the old packaged Python helper, so the Mac sign-in state stays unknown
-        // instead of being read some other way.
         assert_eq!(
             profile["signInNeeded"],
             Value::Null,
@@ -599,7 +595,6 @@ else:
         json!({"job":null,"cancelling":false})
     );
 
-    // Retry keeps the same public admission: session, origin, JSON, empty {}.
     let retry_url = format!("{base}/api/app-updates/retry");
     let retry = origin(retry_url.clone()).send().await.unwrap();
     assert_eq!(
@@ -624,10 +619,6 @@ else:
         .unwrap();
     assert_eq!(retry_bad_body.status(), StatusCode::BAD_REQUEST);
 
-    // X1: the purge route itself — its session-bound approval, the spent-on-a-wrong-attempt
-    // token, the typed DELETE gate and the on-disk purge — had no test; the crate's only
-    // coverage drove approval/purge directly, so `Trash::handle`'s admission could be deleted
-    // with the suite green.
     let trash_dir = root.join("accounts");
     if !trash_dir.exists() {
         fs::create_dir(&trash_dir).unwrap();
@@ -672,8 +663,6 @@ else:
         .expect("issued token")
         .to_owned();
     assert_eq!(first.len(), 43);
-    // A second signed-in session holds the same account: the token is bound to the first,
-    // and the wrong presentation spends it (Approvals::apply_at's consume rule).
     let second = client
         .post(format!("{base}/api/auth/login"))
         .header(header::ORIGIN, &base)
@@ -712,7 +701,6 @@ else:
         .expect("second token")
         .to_owned();
     assert_ne!(second_token, first);
-    // A purge needs the typed word: anything else is refused before the token is spent.
     let untyped = json!({"confirmationToken": second_token, "confirm": "delete"}).to_string();
     let refused = post(cookie, untyped).send().await.unwrap();
     let status = refused.status();
@@ -740,8 +728,6 @@ else:
         serde_json::from_slice(&fs::read(trash_dir.join("trash.json")).unwrap()).unwrap();
     assert_eq!(trash["entries"], json!([]), "{trash}");
 
-    // The transport is disabled in this fixture. Start still owns the durable
-    // acknowledgement and publishes progress through the public event bus.
     let mut request = format!("ws://{address}/ws").into_client_request().unwrap();
     request
         .headers_mut()
@@ -782,7 +768,6 @@ else:
     .unwrap();
     drop(websocket);
 
-    // Close only our own fixture process and require a clean stop.
     let pid = child.id().unwrap();
     assert!(
         Command::new("/bin/kill")
@@ -1070,7 +1055,6 @@ async fn rust_answers_disabled_collection(env_override: bool, check_history: boo
 }
 
 fn seed_quota_history(root: &Path) {
-    // A non-prefixed id and an email-bound identity exercise the Store's identity lookup.
     file(
         root,
         "account-usage-accounts.json",
@@ -1135,7 +1119,6 @@ async fn check_saved_quota_history(client: &Client, base: &str, cookie: &str) {
         "zoneName":"UTC\u{00a0}",
         "page":{"range":"7d"}
     });
-    // Percent-encode the same UTF-8 bytes the browser sends via encodeURIComponent.
     let mut encoded = String::new();
     for byte in context.to_string().bytes() {
         write!(encoded, "%{byte:02X}").unwrap();
@@ -1239,8 +1222,6 @@ async fn check_saved_quota_history(client: &Client, base: &str, cookie: &str) {
         "malformed Analytics contexts: {failures:?}"
     );
 
-    // A realistic dashboard can exceed a proxy's header buffer and the ordinary 100 KiB JSON
-    // parser's limit. The view's bounded POST body preserves the same quota data and Unicode.
     context["dashboard"] = json!({"notes":"x".repeat(110 * 1024)});
     let view = request()
         .header(header::ORIGIN, base)

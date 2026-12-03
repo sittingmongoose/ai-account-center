@@ -165,7 +165,6 @@ impl DesktopTransport for ReqwestDesktopTransport {
                 ));
             }
             if status == 400 {
-                // `desktop_helpers.is_invalid_grant`: read at most 4096 bytes.
                 let mut err_body = Vec::new();
                 while let Ok(Some(chunk)) = resp.chunk().await {
                     let remaining = 4096usize.saturating_sub(err_body.len());

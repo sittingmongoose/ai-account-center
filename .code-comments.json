@@ -1,0 +1,122 @@
+{
+  "publicApi": [
+    "crates/aac-agent/**",
+    "crates/aac-api/**",
+    "crates/aac-claude-renew/**",
+    "crates/aac-config/**",
+    "crates/aac-core/**",
+    "crates/aac-diag/**",
+    "crates/aac-files/**",
+    "crates/aac-http/**",
+    "crates/aac-log/**",
+    "crates/aac-num/**",
+    "crates/aac-protocol/**",
+    "crates/aac-providers/**",
+    "crates/aac-renewal/**",
+    "crates/aac-snapshot/**",
+    "crates/aac-sw/**",
+    "crates/aac-transport/**",
+    "crates/aac-views/**",
+    "crates/aac-xtask/**"
+  ],
+  "keep": [
+    {
+      "name": "worker-precache-placeholder",
+      "prefix": "__AAC_PRECACHE__",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "classic-bridge-1",
+      "prefix": "The upgrade path for a cached classic page; not the classic app's bridge. The classic Slint app was retired (Leptos",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "classic-bridge-2",
+      "prefix": "finish, step 9) and its bridge with it. A device that chose the classic app (aac-frame=classic) can still open the",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "classic-bridge-3",
+      "prefix": "copy of the classic start page that its previous service worker stored (a slow launch falls back to it after 3 s),",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "classic-bridge-4",
+      "prefix": "and that page loads exactly one script: this address, as a module. Here it forgets the classic choice and moves the",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "classic-bridge-5",
+      "prefix": "page to the app frame, at the tab its address named (lib.rs page_from_location, case for case) with the rest of its",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "classic-bridge-6",
+      "prefix": "query and its #fragment. It loads nothing else, so it works whatever else the old cache holds.",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "classic-bridge-7",
+      "prefix": "The classic app's own query keys; the tab is in the frame's path instead (lib.rs kept_search).",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "classic-bridge-8",
+      "prefix": "A query key as URLSearchParams reads it (`+` is a space, `%XX` is decoded); a malformed one stays as written.",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "classic-bridge-9",
+      "prefix": "The frame address for a classic page's address: `/app/<tab>` plus the query without the classic keys.",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "classic-bridge-10",
+      "prefix": "Forget the classic choice and open the frame in this page's place (no history entry for the classic page). The",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "classic-bridge-11",
+      "prefix": "storage refused: the frame ignores the choice anyway",
+      "languages": [
+        "javascript"
+      ]
+    },
+    {
+      "name": "theme-token-markers-begin",
+      "prefix": "BEGIN THEME TOKENS (first generated from the retired web-dashboard/ui/theme.slint; this block is their source now)",
+      "languages": [
+        "css"
+      ]
+    },
+    {
+      "name": "theme-token-markers-end",
+      "prefix": "END THEME TOKENS",
+      "languages": [
+        "css"
+      ]
+    }
+  ]
+}

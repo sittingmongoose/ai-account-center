@@ -289,7 +289,6 @@ impl TerminalIo for DefaultIo {
         #[cfg(unix)]
         {
             #[allow(unsafe_code)]
-            // SAFETY: isatty queries kernel tty status of fds 0 and 1 without touching memory.
             unsafe {
                 libc::isatty(0) == 1 && libc::isatty(1) == 1
             }
@@ -383,7 +382,6 @@ impl SandboxChild for RealChild {
             && let Ok(pid) = i32::try_from(child.id())
         {
             #[allow(unsafe_code)]
-            // SAFETY: libc::kill sends SIGTERM to the child pid we own.
             unsafe {
                 libc::kill(pid, libc::SIGTERM);
             }
@@ -557,10 +555,6 @@ fn is_executable(path: &Path) -> bool {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Process-wide POSIX signal guard (SIGINT/SIGQUIT/SIGTSTP ignored; SIGHUP/SIGTERM abort)
-// ---------------------------------------------------------------------------
-
 #[cfg(unix)]
 static GLOBAL_ABORT_SIGNAL: AtomicI32 = AtomicI32::new(0);
 
@@ -584,7 +578,6 @@ impl AbortSignalGuard {
     fn install_abort() -> Self {
         GLOBAL_ABORT_SIGNAL.store(0, Ordering::SeqCst);
         #[allow(unsafe_code)]
-        // SAFETY: record_abort_signal only performs a lock-free atomic store.
         let (old_hup, old_term) = unsafe {
             let handler = record_abort_signal as *const () as libc::sighandler_t;
             (
@@ -607,7 +600,6 @@ impl AbortSignalGuard {
             return;
         }
         #[allow(unsafe_code)]
-        // SAFETY: SIG_IGN is a standard POSIX signal disposition.
         unsafe {
             self.old_int = libc::signal(libc::SIGINT, libc::SIG_IGN);
             self.old_quit = libc::signal(libc::SIGQUIT, libc::SIG_IGN);
@@ -625,7 +617,6 @@ impl AbortSignalGuard {
 impl Drop for AbortSignalGuard {
     fn drop(&mut self) {
         #[allow(unsafe_code)]
-        // SAFETY: restoring previously saved signal dispositions.
         unsafe {
             if self.tty_ignored {
                 libc::signal(libc::SIGINT, self.old_int);
@@ -637,10 +628,6 @@ impl Drop for AbortSignalGuard {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Holder record / staleness helpers (shared rules with holder-record.ts)
-// ---------------------------------------------------------------------------
 
 fn holder_record(now_ms: i64) -> Option<String> {
     let pid = std::process::id();
@@ -767,10 +754,6 @@ fn ensure_ccs_dir(ccs: &Path) -> std::io::Result<PathBuf> {
     std::fs::canonicalize(ccs)
 }
 
-// ---------------------------------------------------------------------------
-// Core terminal sign-in workflow (`terminal-signin.ts:runAntigravityTerminalSignIn`)
-// ---------------------------------------------------------------------------
-
 /// Run one terminal Antigravity sign-in; returns the CLI exit code.
 pub fn run_terminal_signin(profile_id: &str, deps: &mut TerminalSignInDeps<'_>) -> i32 {
     let fail = |io: &mut dyn TerminalIo, msg: &str| -> i32 {
@@ -830,7 +813,6 @@ pub fn run_terminal_signin(profile_id: &str, deps: &mut TerminalSignInDeps<'_>) 
             }
         }
     };
-    // Also check lock when registry is Absent (antigravity-profiles folder might exist with a lock).
     if matches!(mode, SignInMode::Add) {
         match AntigravityMaintenanceLease::lock_held_live(
             deps.ccs_dir,
@@ -888,7 +870,6 @@ pub fn run_terminal_signin(profile_id: &str, deps: &mut TerminalSignInDeps<'_>) 
         );
     }
 
-    // Claim <profile>.running marker (reclaiming stale marker if needed).
     let marker_name = format!("{profile_id}.running");
     let marker_path = ccs_root.join("antigravity-signin").join(&marker_name);
     let Some(holder_bytes) = holder_record(deps.runner.now_ms()) else {
@@ -935,7 +916,6 @@ pub fn run_terminal_signin(profile_id: &str, deps: &mut TerminalSignInDeps<'_>) 
             profile_staging::remove_antigravity_marker(root, &marker_name, marker_dev, marker_ino);
     };
 
-    // Prepare isolated staging directory.
     let Some(stage_nonce) = random_hex_8() else {
         release_marker(&ccs_root);
         return fail(
@@ -1364,8 +1344,6 @@ fn import_signin(
     };
 
     if let Some(expected) = live_expected {
-        // Run the renewal state machine synchronously via a tiny single-step future runner
-        // (antigravity_renewal::run only awaits the immediate Ready futures we return).
         let outcome = poll_ready(antigravity_renewal::run(|step| {
             let res: Result<bool, LifecycleErrorCode> = match step {
                 Effect::Save => save(&lease),
@@ -1493,7 +1471,6 @@ mod tests {
             args: &[String],
             _env: &BTreeMap<String, String>,
         ) -> Box<dyn SandboxChild> {
-            // Find the bound mask path (`--bind <mask> <real>/.gemini`) and write the token there.
             let mask_idx = args.iter().position(|a| a == "--bind").unwrap();
             let token_path =
                 PathBuf::from(&args[mask_idx + 1]).join("antigravity-cli/antigravity-oauth-token");
@@ -1616,7 +1593,6 @@ mod tests {
         let cred2 = cred_bytes("acc-2", "ref-2");
         let env = BTreeMap::new();
 
-        // 1. Add new profile "work"
         let mut io = FakeIo {
             interactive: true,
             output: String::new(),
@@ -1659,7 +1635,6 @@ mod tests {
                 .contains("Saved Antigravity profile \"work\" (work@example.com).")
         );
         assert_eq!(io.restored, vec![Some("0:5:bf".into())]);
-        // Staging folder and running marker cleaned up
         assert_eq!(
             std::fs::read_dir(ccs.join("antigravity-signin"))
                 .unwrap()
@@ -1667,7 +1642,6 @@ mod tests {
             0
         );
 
-        // 2. Sign in again with wrong Google account -> IdentityMismatch, nothing changed
         let mut io2 = FakeIo {
             interactive: true,
             output: String::new(),
@@ -1707,7 +1681,6 @@ mod tests {
         assert_eq!(run_terminal_signin("work", &mut deps2), 1);
         assert!(io2.output.contains("different Google account"));
 
-        // 3. Sign in again with same Google account while live -> renews saved AND live login
         let mut io3 = FakeIo {
             interactive: true,
             output: String::new(),
@@ -1754,8 +1727,7 @@ mod tests {
         );
         assert_eq!(backend3.live.as_ref().unwrap().1, sha256_hex(&cred2));
 
-        // 4. SIGHUP abort removes staging & marker and returns 129
-        let abort = Arc::new(AtomicI32::new(1)); // SIGHUP
+        let abort = Arc::new(AtomicI32::new(1));
         let mut io4 = FakeIo {
             interactive: true,
             output: String::new(),

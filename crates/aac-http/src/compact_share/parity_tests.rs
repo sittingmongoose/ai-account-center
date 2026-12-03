@@ -224,8 +224,6 @@ fn compact_readers_match_typescript_corpus_step_for_step() {
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/spec/share/cases.json");
     let text = std::fs::read_to_string(&file).expect("share parity corpus");
     let corpus: Corpus = serde_json::from_str(&text).expect("corpus parses");
-    // Everything below is a loop over the corpus, so an emptied or truncated file would run zero
-    // assertions and pass. 33 steps today; the floor is the corpus's size (TEST-AUDIT HD-8).
     assert!(
         corpus.steps.len() >= 33,
         "share parity corpus has {} steps, expected at least 33",
@@ -461,7 +459,6 @@ fn compact_readers_check_files_match_ts_vectors_and_dirty_flush() {
         "compact check files must match TS vectors byte-for-byte"
     );
 
-    // Quiet flush rewrites nothing (including writtenAt).
     writer.record_status_scan(&reports.snapshot(), &docs.snapshot(), &pins);
     writer.record_runs(&runs, &problems);
     writer.flush(&owners, now + 60_000);
@@ -471,7 +468,6 @@ fn compact_readers_check_files_match_ts_vectors_and_dirty_flush() {
         "unchanged rows rewrite nothing"
     );
 
-    // Mutate only vm.lead: only vm.lead.json changes.
     let mut more: Vec<RunRow> = runs
         .iter()
         .map(|r| RunRow {
@@ -660,9 +656,6 @@ fn compact_status_compose_matches_legacy_oracle_byte_for_byte_on_produce_vectors
     let usage = (!input["usage"].is_null()).then(|| UsageInput::parse(&input["usage"]).unwrap());
     let closed = closing_card_versions(&answers.answers);
 
-    // Complete `machines` with any host IDs from current `config/tables/hosts.json`
-    // (such as `odroid`, `1070ti`) that postdate the fixture, and also verify matching
-    // `Err(Unproven::Input)` when they are absent.
     let mut full_machines = input["machines"].clone();
     if let (Some(map), Some(sample)) = (
         full_machines.as_object_mut(),
@@ -681,7 +674,6 @@ fn compact_status_compose_matches_legacy_oracle_byte_for_byte_on_produce_vectors
         }
     }
 
-    // 1. Legacy oracle via `ReportView` + `sources::build` + `read_status::compose_with_reports`.
     let legacy_state = Arc::new(reports_state_from_wire(&input["reports"]));
     let legacy_report_view = ReportView::new(Arc::clone(&legacy_state), &closed, None);
     let legacy_sources = sources::build(&Readings {
@@ -730,7 +722,6 @@ fn compact_status_compose_matches_legacy_oracle_byte_for_byte_on_produce_vectors
     .unwrap();
     let (legacy_bytes, legacy_identity) = render_view(&legacy_view);
 
-    // 2. Compact path: `CompactAgentReportsState` + `CompactRegistrySnapshot` + `OwnedZone`.
     let compact_reports = Arc::new(CompactAgentReportsState::from_agent_reports_state(
         &legacy_state,
     ));
@@ -797,7 +788,6 @@ fn compact_status_compose_matches_legacy_oracle_byte_for_byte_on_produce_vectors
     );
     assert_eq!(compact_id_zone, legacy_identity, "ETag identity must match");
 
-    // 3. Compact path with `FactsSource::Wire(legacy_pres)` (mixed mode).
     let (compact_view_wire, _) = compose_compact(
         compact_parts,
         ReportsInput::Compact(&owned_reports),
@@ -1051,7 +1041,6 @@ fn live_scale_compact_status_and_check_are_byte_identical_and_fast() {
         problem: None,
     };
 
-    // Legacy oracle
     let legacy_rv = ReportView::new(Arc::clone(&legacy_reports_state), &closed, None);
     let legacy_sources = sources::build(&Readings {
         reports: sources::Reports::Native(&legacy_rv),
@@ -1102,7 +1091,6 @@ fn live_scale_compact_status_and_check_are_byte_identical_and_fast() {
     let legacy_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let (legacy_bytes, legacy_id) = render_view(&legacy_view);
 
-    // Compact path
     let owned_reports = OwnedReportsView::new(Arc::clone(&compact_reports_state), &closed);
     let mut compact_parts: Vec<(&str, &Json)> = vec![
         ("now", &now_val),
@@ -1148,9 +1136,6 @@ fn live_scale_compact_status_and_check_are_byte_identical_and_fast() {
         "live-scale Status compose: legacy={legacy_ms:.2}ms compact={compact_ms:.2}ms bytes={}",
         compact_bytes.len()
     );
-    // "and fast" was a printed number nothing checked. Both paths are timed in three alternating
-    // rounds and compared by their fastest run, with 5 ms of slack for a timer-heavy runner: a
-    // compact compose ten times slower than the legacy one fails here (TEST-AUDIT HD-10).
     let (mut legacy_min, mut compact_min) = (f64::MAX, f64::MAX);
     for _ in 0..3 {
         let started = std::time::Instant::now();
@@ -1184,7 +1169,6 @@ fn live_scale_compact_status_and_check_are_byte_identical_and_fast() {
          legacy={legacy_min:.2}ms"
     );
 
-    // Also prove CompactReadersCheckWriter matches ReadersCheckWriter on multi-writer scan + runs.
     let dir_a = tempfile::tempdir().unwrap();
     let dir_b = tempfile::tempdir().unwrap();
     let root_a = dir_a.path().canonicalize().unwrap();
@@ -1208,7 +1192,6 @@ fn live_scale_compact_status_and_check_are_byte_identical_and_fast() {
         .collect();
     let mut legacy_check = ReadersCheckWriter::new(root_a.clone());
     let mut compact_check = CompactReadersCheckWriter::new(root_b.clone());
-    // Use first 40 writers for fast filesystem flush comparison.
     let mut small_legacy = (*legacy_reports_state).clone();
     small_legacy.threads.truncate(40);
     small_legacy.tasks.truncate(10);
@@ -1506,7 +1489,6 @@ fn unreadable_files_from_other_threads_keep_agent_reports_current_and_listed() {
     assert_eq!(probs.len(), 1);
     assert_eq!(probs[0]["file"], "writers/windows.bad-worker/tasks.json");
 
-    // When nothing readable exists and a file is unreadable, the source stays unreadable.
     let only_bad = tempfile::tempdir().unwrap();
     let only_bad_dir = only_bad.path().join("v1/writers/windows.only-bad");
     std::fs::create_dir_all(&only_bad_dir).unwrap();
@@ -1633,7 +1615,6 @@ fn quota_bad_unattributed_row_is_skipped_and_counted_without_rejecting_report() 
     assert_eq!(state["good"]["doc"]["budgets"].as_array().unwrap().len(), 1);
     assert_eq!(state["good"]["skippedRows"], 2);
 
-    // Status compose keeps quota-watch current and counts the skipped rows.
     let empty_reports = Arc::new(CompactAgentReportsState::from_agent_reports_state(
         &AgentReportsState {
             root: "/fixture".into(),
@@ -1665,7 +1646,6 @@ fn quota_bad_unattributed_row_is_skipped_and_counted_without_rejecting_report() 
     assert_eq!(view["spend"]["skippedRows"], 2);
     assert_eq!(view["headline"]["counts"]["staleSources"], 0);
 
-    // Invalid top-level header (bad schema) is still refused and keeps the last good copy.
     let broken_header = json!({
         "schema": "quota-report@999",
         "writer": "vm.quota-watch",
@@ -1701,7 +1681,6 @@ fn a_stale_tasks_stream_stays_listed_and_out_of_every_headline_count() {
     std::fs::create_dir_all(&fresh_dir).unwrap();
     std::fs::create_dir_all(&stale_dir).unwrap();
     let item = |id: &str, title: &str, state: &str, at: i64| json!({"id": id, "title": title, "state": state, "updatedAt": iso(at)});
-    // One project, two streams: one written a minute ago, one whose last write is two days old (stale).
     let fresh = json!({
         "schema": "agent-reports/tasks@1",
         "writer": "vm.fresh-scout",
@@ -1756,7 +1735,6 @@ fn a_stale_tasks_stream_stays_listed_and_out_of_every_headline_count() {
     assert!(reader.scan(&NodeFs, (now - 5_000) as u64));
     let view = compose_status_for_test(Arc::new(reader.snapshot()), &Json::Null, now);
 
-    // The stream stays listed, labelled stale, with the numbers of its last write.
     let behind = view["projects"][0]["streams"]
         .as_array()
         .unwrap()
@@ -1767,7 +1745,6 @@ fn a_stale_tasks_stream_stays_listed_and_out_of_every_headline_count() {
     assert_eq!(behind["label"], "Behind");
     assert_eq!(behind["counts"]["blocked"], 3);
 
-    // No headline count, completion or sentence says them.
     assert_eq!(view["headline"]["counts"]["blockedItems"], 0);
     let runs: String = view["headline"]["runs"]
         .as_array()
@@ -1784,7 +1761,6 @@ fn a_stale_tasks_stream_stays_listed_and_out_of_every_headline_count() {
         "no headline sentence says them: {runs:?}"
     );
 
-    // Both composers over this one view say the same fresh-only totals.
     let stem = |strip: &Json, key: &str| {
         strip["items"]
             .as_array()

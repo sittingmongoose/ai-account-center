@@ -1,14 +1,3 @@
-//! The display time zone and the browser's own `Intl` facts, ported from `public/time-format.mjs` (J-02a).
-//!
-//! Every displayed time follows the display time zone from Settings (`America/New_York` until one is saved): the
-//! dashboard controller sets it from GET /api/accounts/preferences and after every save, and Analytics' controller
-//! from its own preferences read. The served views (Home, Details, Analytics) are composed in Rust (aac-views) with
-//! en-US words; what the server proves before it composes one is this browser's own `Intl`: its formatters write the
-//! expected punctuation ([`home_format_probe`]) and its time zone data gives the offsets the words are written with
-//! ([`zone_facts`]). Those facts must stay the browser's, never a second implementation: every value here is read
-//! from `Intl` through `js_sys`, and only the arithmetic over it (day starts, offset search) is Rust. That arithmetic
-//! is generic over [`Wall`] so host tests run it against a stand-in zone.
-
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -21,14 +10,11 @@ const DAY: f64 = 86_400_000.0;
 
 thread_local! {
     static DISPLAY_ZONE: RefCell<String> = RefCell::new(DEFAULT_DISPLAY_TIME_ZONE.to_string());
-    /// The display zone's parts formatter (`zonedParts`), rebuilt when the zone changes.
     static PARTS: RefCell<Option<(String, JsValue)>> = const { RefCell::new(None) };
     static ZONE_NAME: RefCell<Option<(String, JsValue)>> = const { RefCell::new(None) };
     static PROBES: RefCell<HashMap<String, Value>> = RefCell::new(HashMap::new());
     static ZONE_FACTS: RefCell<HashMap<String, Value>> = RefCell::new(HashMap::new());
 }
-
-// ---------------------------------------------------------------- the browser's Intl, through Reflect
 
 fn intl(name: &str) -> Option<js_sys::Function> {
     let intl = js_sys::Reflect::get(&js_sys::global(), &"Intl".into()).ok()?;
@@ -57,7 +43,6 @@ fn options(pairs: &[(&str, &str)]) -> js_sys::Object {
     object
 }
 
-/// `new Intl.<name>(locale, options)`; `None` when the engine refuses (an unknown zone is a RangeError).
 fn construct(name: &str, locale: Option<&str>, pairs: &[(&str, &str)]) -> Option<JsValue> {
     let ctor = intl(name)?;
     let args = js_sys::Array::new();
@@ -80,7 +65,6 @@ fn format(formatter: &JsValue, value: f64) -> String {
         .unwrap_or_default()
 }
 
-/// `formatter.formatToParts(new Date(ms))` as `(type, value)` pairs.
 fn format_to_parts(formatter: &JsValue, ms: f64) -> Vec<(String, String)> {
     let date = js_sys::Date::new(&JsValue::from_f64(ms));
     let Some(list) =
@@ -101,7 +85,6 @@ fn format_to_parts(formatter: &JsValue, ms: f64) -> Vec<(String, String)> {
         .collect()
 }
 
-/// JavaScript's `Number(text)`: NaN for anything that is not a number (a locale's own digits included).
 fn number(text: Option<&str>) -> f64 {
     match text {
         None => f64::NAN,
@@ -109,13 +92,10 @@ fn number(text: Option<&str>) -> f64 {
     }
 }
 
-/// JavaScript's `Math.round`: halves round up (toward +infinity), unlike `f64::round`.
 pub(crate) fn js_round(x: f64) -> f64 {
     (x + 0.5).floor()
 }
 
-/// `Number(string)` for the decimal digits a formatter writes: trimmed, empty is 0, anything else not a plain
-/// decimal is NaN.
 pub(crate) fn js_number(text: &str) -> f64 {
     let t = text.trim();
     if t.is_empty() {
@@ -130,9 +110,6 @@ pub(crate) fn js_number(text: &str) -> f64 {
     }
 }
 
-// ---------------------------------------------------------------- the display zone
-
-/// True for a zone `Intl` accepts (the server applies the same rule, plus its name shape).
 pub fn is_display_time_zone(value: &str) -> bool {
     if value.is_empty() || value.encode_utf16().count() > 64 {
         return false;
@@ -142,7 +119,6 @@ pub fn is_display_time_zone(value: &str) -> bool {
         .is_some()
 }
 
-/// Saves the display zone; false (and nothing changed) for one `Intl` refuses.
 pub fn set_display_time_zone(value: &str) -> bool {
     if !is_display_time_zone(value) {
         return false;
@@ -159,9 +135,6 @@ pub fn display_time_zone() -> String {
     DISPLAY_ZONE.with(|zone| zone.borrow().clone())
 }
 
-// ---------------------------------------------------------------- the wall clock and its arithmetic
-
-/// A display-zone wall clock (`zonedParts`): JavaScript numbers, NaN where the formatter wrote something else.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Parts {
     pub year: f64,
@@ -173,12 +146,10 @@ pub struct Parts {
     pub weekday_sun0: f64,
 }
 
-/// The display zone's parts of an instant: the browser's `Intl`, or a host test's stand-in.
 pub trait Wall {
     fn parts(&self, epoch: f64) -> Parts;
 }
 
-/// The browser's own wall clock in the display zone (`displayFormat` with the `zonedParts` options).
 pub struct DisplayWall;
 
 impl Wall for DisplayWall {
@@ -224,7 +195,6 @@ impl Wall for DisplayWall {
     }
 }
 
-/// `zonedParts`' reading of a formatter's parts.
 pub(crate) fn parts_from(parts: &[(String, String)]) -> Parts {
     let get = |kind: &str| {
         parts
@@ -253,7 +223,6 @@ pub(crate) fn parts_from(parts: &[(String, String)]) -> Parts {
     }
 }
 
-/// Days from 1970-01-01 to a proleptic Gregorian date (month 1..=12).
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
@@ -264,7 +233,6 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-/// A day number back to (year, month 1..=12, day).
 pub(crate) fn civil_from_days(z: i64) -> (i64, i64, i64) {
     let z = z + 719_468;
     let era = z.div_euclid(146_097);
@@ -278,8 +246,6 @@ pub(crate) fn civil_from_days(z: i64) -> (i64, i64, i64) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
-/// `Date.UTC(year, month0, day, hour, minute, second)` for finite inputs (MakeDay's month carry included); NaN
-/// otherwise.
 pub(crate) fn date_utc(
     year: f64,
     month0: f64,
@@ -309,7 +275,6 @@ fn date_of(p: &Parts) -> f64 {
     date_utc(p.year, p.month - 1.0, p.day, 0.0, 0.0, 0.0)
 }
 
-/// Midnight starting the display-zone day holding `epoch`, including midnight transitions.
 pub fn zoned_day_start(wall: &dyn Wall, epoch: f64) -> f64 {
     let want = wall.parts(epoch);
     let guess = date_of(&want);
@@ -335,8 +300,6 @@ pub fn zoned_day_start(wall: &dyn Wall, epoch: f64) -> f64 {
     start
 }
 
-/// `zoned_day_start` shifted by whole display-zone days: each step lands inside the next day (+25h forward clears a
-/// 25-hour Sunday; -1h back lands inside the day before) and re-truncates.
 pub fn zoned_add_days(wall: &dyn Wall, epoch: f64, n: i64) -> f64 {
     let mut start = zoned_day_start(wall, epoch);
     for _ in 0..n.max(0) {
@@ -348,25 +311,17 @@ pub fn zoned_add_days(wall: &dyn Wall, epoch: f64, n: i64) -> f64 {
     start
 }
 
-/// Midnight starting the display-zone month holding `epoch`.
 pub fn zoned_month_start(wall: &dyn Wall, epoch: f64) -> f64 {
     let day = wall.parts(epoch).day;
     let n = if day.is_finite() { 1 - day as i64 } else { 0 };
     zoned_add_days(wall, zoned_day_start(wall, epoch), n)
 }
 
-/// The display-zone hour holding `epoch`, truncated.
 pub fn zoned_hour_start(wall: &dyn Wall, epoch: f64) -> f64 {
     let p = wall.parts(epoch);
     epoch - (p.minute * 60.0 + p.second) * 1000.0 - (epoch % 1000.0)
 }
 
-// ---------------------------------------------------------------- the served views' proof of this browser
-
-/// What the formatters of `locale` (the browser's when `None`) write for fixed values (UTC instants), in order: two
-/// decimals, compact, money, the date and time, the clock, the day and clock, the day, and the collation of four
-/// letters. The server builds Home only when its en-US formatters write exactly these, and its served Analytics view
-/// writes en-US words only, so Analytics asks for `en-US` whatever the browser's locale is. Cached per locale.
 pub fn home_format_probe(locale: Option<&str>) -> Value {
     let key = locale.unwrap_or("").to_string();
     if let Some(known) = PROBES.with(|p| p.borrow().get(&key).cloned()) {
@@ -411,7 +366,6 @@ pub fn home_format_probe(locale: Option<&str>) -> Value {
     let second = date_utc(2026.0, 0.0, 5.0, 13.0, 7.0, 0.0);
     let words = |f: &Option<JsValue>, v: f64| f.as_ref().map(|f| format(f, v)).unwrap_or_default();
     let mut letters = ["b", "a", "B", "_"];
-    // `localeCompare(b, locale)`: an empty list is the browser's default locale, as `undefined` is
     let locales = js_sys::Array::new();
     if let Some(l) = locale {
         locales.push(&JsValue::from_str(l));
@@ -436,19 +390,11 @@ pub fn home_format_probe(locale: Option<&str>) -> Value {
     probe
 }
 
-/// The window Home's zone facts cover, in days around today (UTC): older or later instants make the server decline.
-/// Pinned with `ZONE_DAY` and `ZONE_STEP` against the server's producer (`crates/aac-http/src/zone_facts.rs`).
 pub const HOME_ZONE_DAYS: (i64, i64) = (120, 400);
-/// Analytics' window: its calendar can reach the oldest stored day (ten years back) and its words can name any day
-/// the answer covers, so the zone facts must cover every instant the view writes.
 pub const ANALYTICS_ZONE_DAYS: (i64, i64) = (3700, 400);
 const ZONE_DAY: i64 = 86_400_000;
 const ZONE_STEP: i64 = 6 * 3_600_000;
 
-/// This engine's UTC offsets (minutes) for `time_zone` over a window of whole UTC days around `now`, as
-/// `{from, to, offsets: [[start, minutes], ...]}`: each segment starts at the first second its offset holds (found by
-/// the same `Intl` the page formats with). The server builds a view only when every clock and day word it would
-/// write is the one these offsets give (aac-views `Zone`). Cached per zone and day.
 pub fn zone_facts(time_zone: &str, now: f64, days: (i64, i64)) -> Value {
     let day = (now / ZONE_DAY as f64).floor() * ZONE_DAY as f64;
     let key = format!("{time_zone}|{day}|{}|{}", days.0, days.1);
@@ -497,7 +443,6 @@ pub fn zone_facts(time_zone: &str, now: f64, days: (i64, i64)) -> Value {
     facts
 }
 
-/// The offset search of [`zone_facts`] over any offset function (host tests pass a stand-in zone).
 pub(crate) fn zone_facts_over(offset: &dyn Fn(f64) -> f64, now: f64, days: (i64, i64)) -> Value {
     let zone_day = ZONE_DAY as f64;
     let day = (now / zone_day).floor() * zone_day;
@@ -512,7 +457,6 @@ pub(crate) fn zone_facts_over(offset: &dyn Fn(f64) -> f64, now: f64, days: (i64,
             t = next;
             continue;
         }
-        // the first second in (t, next] whose offset is not the current one
         let mut lo = t / 1000.0;
         let mut hi = next / 1000.0;
         while hi - lo > 1.0 {
@@ -533,8 +477,6 @@ pub(crate) fn zone_facts_over(offset: &dyn Fn(f64) -> f64, now: f64, days: (i64,
     })
 }
 
-/// The short zone name shown beside times ("EDT", "EST"); empty when it cannot be read. Always en-US: it labels the
-/// served views' en-US words, so a browser locale must not change it.
 pub fn display_zone_name(now: f64) -> String {
     let zone = display_time_zone();
     let formatter = ZONE_NAME.with(|cell| {
@@ -563,8 +505,6 @@ pub fn display_zone_name(now: f64) -> String {
         .unwrap_or_default()
 }
 
-/// The browser probe for a page without the runtime's controllers (the device kit's spec page): the browser's
-/// default-locale probe, as JSON.
 #[wasm_bindgen::prelude::wasm_bindgen(js_name = homeFormatProbe)]
 pub fn home_format_probe_seam() -> String {
     home_format_probe(None).to_string()
@@ -574,8 +514,6 @@ pub fn home_format_probe_seam() -> String {
 pub(crate) mod tests {
     use super::*;
 
-    /// A stand-in display zone: New York's 2026 rules (EST -5 h, EDT -4 h from 2026-03-08 07:00Z to 2026-11-01
-    /// 06:00Z), the parts `Intl` would write.
     pub(crate) struct NewYork;
 
     pub(crate) fn ny_offset_minutes(epoch: f64) -> f64 {
@@ -588,7 +526,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// The parts `Intl` writes for `epoch` in a zone `offset_minutes` east of UTC.
     fn parts_at(epoch: f64, offset_minutes: f64) -> Parts {
         let local = (epoch / 1000.0).floor() * 1000.0 + offset_minutes * 60_000.0;
         let days = (local / DAY).floor() as i64;
@@ -611,7 +548,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// Any stand-in zone from its 2026 offset rule.
     struct Rule(fn(f64) -> f64);
 
     impl Wall for Rule {
@@ -624,13 +560,10 @@ pub(crate) mod tests {
         0.0
     }
 
-    /// Asia/Kolkata: +5:30 all year.
     fn kolkata_offset(_: f64) -> f64 {
         330.0
     }
 
-    /// Australia/Lord_Howe's 2026 rules: a half-hour daylight shift, +11:00 until 2026-04-04 15:00Z, +10:30 until
-    /// 2026-10-03 15:30Z, then +11:00 again.
     fn lord_howe_offset(epoch: f64) -> f64 {
         let standard_from = date_utc(2026.0, 3.0, 4.0, 15.0, 0.0, 0.0);
         let daylight_from = date_utc(2026.0, 9.0, 3.0, 15.0, 30.0, 0.0);
@@ -641,10 +574,6 @@ pub(crate) mod tests {
         }
     }
 
-    // The five cases the review compared against the retired time-format.mjs in Chromium (America/New_York on both
-    // sides of the fall-back hour, UTC, Asia/Kolkata, Australia/Lord_Howe): their exact offset windows and day starts.
-    // The words themselves (format probes, 12/24-hour locales, short zone names) are the browser's Intl, which a host
-    // test cannot call: the browser kit's analytics-locale check covers those.
     #[test]
     fn the_reviewed_zones_find_their_offset_windows() {
         let fall_back = date_utc(2026.0, 10.0, 1.0, 6.0, 0.0, 0.0);
@@ -675,7 +604,6 @@ pub(crate) mod tests {
 
     #[test]
     fn the_reviewed_zones_start_their_days_and_hours_in_the_zone() {
-        // New York's 25-hour Sunday: 01:30 EDT and 01:30 EST are the same day, which started at 04:00Z
         let fall_back = date_utc(2026.0, 10.0, 1.0, 6.0, 0.0, 0.0);
         let ny = Rule(ny_offset_minutes);
         for t in [fall_back - 30.0 * 60_000.0, fall_back + 30.0 * 60_000.0] {
@@ -698,7 +626,6 @@ pub(crate) mod tests {
             zoned_month_start(&utc, t),
             date_utc(2026.0, 5.0, 1.0, 0.0, 0.0, 0.0)
         );
-        // Kolkata: 20:00Z is 01:30 the next day
         let kolkata = Rule(kolkata_offset);
         let t = date_utc(2026.0, 5.0, 3.0, 20.0, 0.0, 0.0);
         assert_eq!(
@@ -713,7 +640,6 @@ pub(crate) mod tests {
             zoned_hour_start(&kolkata, t + 10.0 * 60_000.0),
             date_utc(2026.0, 5.0, 3.0, 19.0, 30.0, 0.0)
         );
-        // Lord Howe's daylight end: 2026-04-05 is 24.5 hours long, and its hours start at half past in UTC
         let lord_howe = Rule(lord_howe_offset);
         let t = date_utc(2026.0, 3.0, 4.0, 20.0, 0.0, 0.0);
         assert_eq!(
@@ -737,7 +663,6 @@ pub(crate) mod tests {
             date_utc(2026.0, 0.0, 5.0, 0.0, 7.0, 0.0),
             1_767_571_620_000.0
         );
-        // MakeDay carries a month past December into the next year
         assert_eq!(
             date_utc(2025.0, 12.0, 1.0, 0.0, 0.0, 0.0),
             date_utc(2026.0, 0.0, 1.0, 0.0, 0.0, 0.0)
@@ -749,7 +674,6 @@ pub(crate) mod tests {
     #[test]
     fn day_starts_follow_the_zone_across_daylight_saving() {
         let w = NewYork;
-        // 2026-03-08 is 23 hours long in New York; 2026-11-01 is 25
         let spring = date_utc(2026.0, 2.0, 8.0, 15.0, 0.0, 0.0);
         assert_eq!(
             zoned_day_start(&w, spring),
@@ -852,7 +776,6 @@ pub(crate) mod tests {
             ),
             (2026.0, 3.0, 10.0, 0.0, 5.0, 0.0, 2.0)
         );
-        // a locale's own digits are not numbers
         assert!(p(&[("year", "٢٠٢٦")]).year.is_nan());
     }
 }

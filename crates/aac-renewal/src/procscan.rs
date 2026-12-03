@@ -133,7 +133,6 @@ fn process_argv(process: &CodexProcessSnapshot) -> Vec<String> {
             .cloned()
             .collect();
     }
-    // split(/\s+(?=--)/): whitespace runs that look ahead to `--`.
     let text = &process.args[0];
     let mut words: Vec<String> = Vec::new();
     let mut current = String::new();
@@ -169,7 +168,6 @@ fn process_argv(process: &CodexProcessSnapshot) -> Vec<String> {
             out.push(word.clone());
             continue;
         }
-        // /^--(?:\s+([\s\S]*))?$/ : a bare `--`, or `--` plus words after it.
         if word == "--" {
             ended = true;
             out.push("--".into());
@@ -182,7 +180,6 @@ fn process_argv(process: &CodexProcessSnapshot) -> Vec<String> {
                     out.push(tail.to_owned());
                 }
             } else if let Some(ws) = rest.find(char::is_whitespace) {
-                // /^(--[^\s=]+)\s+([\s\S]+)$/ : a flag joined to its value.
                 let flag = &rest[..ws];
                 if !flag.is_empty() && !flag.contains('=') && ws < rest.len() {
                     out.push(format!("--{flag}"));
@@ -370,8 +367,6 @@ pub fn scan_codex_process_homes(scan: Option<&ScanProcesses>) -> CodexProcessSca
 #[allow(unsafe_code)]
 pub fn read_processes() -> Result<Vec<CodexProcessSnapshot>, ()> {
     use std::os::unix::fs::MetadataExt;
-    // SAFETY: getuid has no arguments, memory access or failure state
-    // (the aac-files::path::uid pattern).
     let uid = unsafe { libc::getuid() };
     let entries = std::fs::read_dir("/proc").map_err(|_| ())?;
     let mut processes = Vec::new();

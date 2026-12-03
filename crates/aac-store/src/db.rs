@@ -1,6 +1,3 @@
-//! redb tables (docs/store.md section 3). Keys are fixed-width big-endian byte strings, so byte
-//! order is numeric order and every prefix is a range scan. Strings are interned per kind.
-
 use crate::error::Result;
 use crate::fail;
 use redb::{ReadableTable, TableDefinition, WriteTransaction};
@@ -9,14 +6,12 @@ use serde::{Deserialize, Serialize};
 pub type Bytes = TableDefinition<'static, &'static [u8], &'static [u8]>;
 pub type Index = TableDefinition<'static, &'static [u8], ()>;
 
-// Core.
 pub const META: TableDefinition<'static, &'static str, &'static [u8]> = TableDefinition::new("meta");
 pub const DICT: Bytes = TableDefinition::new("dict");
 pub const DICT_REV: TableDefinition<'static, &'static [u8], u32> = TableDefinition::new("dict_rev");
 pub const CHECKPOINT: TableDefinition<'static, &'static str, &'static [u8]> = TableDefinition::new("checkpoint");
 pub const IDEM: TableDefinition<'static, &'static [u8], u64> = TableDefinition::new("idem");
 
-// Usage (phase 1).
 pub const ACCOUNT: Bytes = TableDefinition::new("account");
 pub const WINDOW: Bytes = TableDefinition::new("window");
 pub const SERIES: Bytes = TableDefinition::new("series");
@@ -29,20 +24,16 @@ pub const PERIOD: Bytes = TableDefinition::new("period");
 pub const ROLLUP_HOURS: Bytes = TableDefinition::new("rollup_hours");
 pub const ROLLUP_DAY: Bytes = TableDefinition::new("rollup_day");
 pub const DAY_CLOSED: Index = TableDefinition::new("day_closed");
-/// Disclosed loss findings, kept across opens: `kind:start:end` to a MessagePack
-/// `{finding, ledgered}`.
 pub const FINDING: TableDefinition<'static, &'static str, &'static [u8]> = TableDefinition::new("finding");
 
 pub const STORE_SCHEMA_VERSION: u64 = 2;
 
-/// Dictionary kinds.
 pub const KIND_ACCOUNT: u8 = 1;
 pub const KIND_WINDOW: u8 = 2;
 pub const KIND_PROVIDER: u8 = 3;
 pub const KIND_SOURCE: u8 = 4;
 pub const KIND_EVENT_TYPE: u8 = 5;
 
-/// Creates every table so read transactions never meet a missing one.
 pub fn create_tables(txn: &WriteTransaction) -> Result<()> {
     txn.open_table(META)?;
     txn.open_table(DICT)?;
@@ -70,12 +61,10 @@ pub fn create_tables(txn: &WriteTransaction) -> Result<()> {
     crate::activity::create_tables(txn)?;
     txn.open_table(crate::analytics_cache::TABLE)?;
     txn.open_table(crate::scoreboard_inputs::TABLE)?;
-    // Agent-report runs (Scoreboard v2): the runs projector's own tables.
     crate::runs::create_tables(txn)?;
     Ok(())
 }
 
-/// Big-endian key builder.
 #[derive(Default, Clone)]
 pub struct Key(pub Vec<u8>);
 
@@ -111,7 +100,6 @@ pub fn be_u64(b: &[u8], at: usize) -> u64 {
     u64::from_be_bytes(b[at..at + 8].try_into().unwrap())
 }
 
-/// The smallest key above every key starting with `prefix` (for prefix range scans).
 pub fn prefix_end(prefix: &[u8]) -> Vec<u8> {
     let mut end = prefix.to_vec();
     while let Some(last) = end.pop() {
@@ -133,7 +121,6 @@ pub fn set_meta(txn: &WriteTransaction, key: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
-/// Interns `text` under `kind`, returning its id (ids start at 1 per kind).
 pub fn intern(txn: &WriteTransaction, kind: u8, text: &str) -> Result<u32> {
     if text.len() > 512 {
         fail!("invalid", "dictionary text is over 512 bytes");
@@ -168,7 +155,6 @@ pub fn lookup_text<T: ReadableTable<&'static [u8], &'static [u8]>>(
         .map(|v| String::from_utf8_lossy(v.value()).into_owned()))
 }
 
-/// A projector's position in one log (docs/store.md 2.7), committed with its rows.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Checkpoint {
     pub log: String,
@@ -182,7 +168,6 @@ pub struct Checkpoint {
 }
 
 impl Checkpoint {
-    /// Folds one more event into the survivor-prefix digest chain.
     pub fn advance(&mut self, sequence: u64, event_id: &str) {
         self.survivor_prefix_sha256 = chain_digest(&self.survivor_prefix_sha256, sequence, event_id);
         self.last_sequence_id = sequence;
@@ -190,8 +175,6 @@ impl Checkpoint {
     }
 }
 
-/// One link of the survivor-prefix chain: the digest of the events a projection was built from,
-/// so a log that no longer holds them is detected at open (docs/store.md 2.6).
 pub fn chain_digest(previous: &str, sequence: u64, event_id: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
@@ -217,7 +200,6 @@ pub fn write_checkpoint(txn: &WriteTransaction, name: &str, checkpoint: &Checkpo
     Ok(())
 }
 
-/// A canonical MessagePack value with a leading version byte.
 pub fn pack<T: Serialize>(value: &T) -> Result<Vec<u8>> {
     let mut out = vec![1u8];
     out.extend_from_slice(&crate::msgpack::to_bytes(value)?);

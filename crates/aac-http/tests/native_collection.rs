@@ -87,8 +87,6 @@ async fn native_boot_builds_all_selectors_from_private_settings_without_a_feed()
             measured_source
         ]}),
     );
-    // Seed an existing v1 observation with the same source key the TS coordinator
-    // writes. Its current sample is eligible without launching any provider reader.
     let binding = json!([
         "zai:usage",
         "zai",

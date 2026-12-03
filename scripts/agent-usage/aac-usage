@@ -41,7 +41,6 @@ PROVIDERS = {
     "mistral": "mistral", "mistral-vibe": "mistral", "vibe": "mistral",
 }
 def computer_labels():
-    # Shipped table in source; the publisher copies it beside the standalone reader.
     here = Path(__file__).resolve().parent
     for file in (here / "computers.json", here.parent.parent / "web-dashboard/public/computers.json"):
         try:
@@ -58,13 +57,11 @@ STATUS = {"ok": "current", "cached": "cached earlier reading", "unavailable": "n
 
 
 def own_folder():
-    """This reader's folder when it lives beside a snapshot (the published copy), else None."""
     here = Path(os.path.realpath(__file__)).parent
     return here if (here / "usage.json").exists() else None
 
 
 def snapshot_folder(explicit=None):
-    """--dir, then AAC_USAGE_DIR, then this reader's own folder; None when none applies."""
     if explicit:
         return Path(explicit)
     if os.environ.get("AAC_USAGE_DIR"):
@@ -81,8 +78,6 @@ def require_folder(explicit=None):
 
 
 def locations(folder):
-    """[(where, path)] from locations.json beside the snapshot: where each group of computers finds
-    the folder, as the dashboard owner set it. Empty when absent or unreadable."""
     if folder is None:
         return []
     try:
@@ -193,7 +188,6 @@ def burn_text(burn, now, used_percent=None):
         parts.append("%s%%/h over 1 h" % number(burn["lastHour"]))
     full = parse_time(burn.get("projectedFullAt"))
     if full is not None and full <= now:
-        # "At its limit" is a measured 100%; a projection that has come due is not.
         if used_percent is not None and used_percent >= 100:
             parts.append("at its limit" + (" until the reset" if burn.get("runsOutBeforeReset") is True else ""))
         else:
@@ -209,8 +203,6 @@ def burn_text(burn, now, used_percent=None):
 
 
 def reset_passed(window, now, account_sampled_at=None):
-    """The dashboard's rule, judged when read: the reset is due and the reading predates it (or its
-    time is unknown). A reading taken at or after the reset is current."""
     if window.get("resetPassed"):
         return True
     reset = parse_time(window.get("resetAt"))
@@ -221,8 +213,6 @@ def reset_passed(window, now, account_sampled_at=None):
 
 
 def current_reading(window, now, account_sampled_at, stale_after):
-    """Whether a pace still says where usage is heading: the reading is no older than the snapshot's
-    stale limit when read (a snapshot that stopped updating, or a retained older reading, is not)."""
     sampled = parse_time(window.get("sampledAt")) or parse_time(account_sampled_at)
     return sampled is not None and (now - sampled).total_seconds() <= stale_after
 
@@ -244,7 +234,6 @@ def window_line(window, now, account_sampled_at=None, stale_after=300):
         limit = window.get("limit")
         parts.append("%s%s%s used" % (number(window["used"]),
                                       " of " + number(limit) if limit is not None else "", unit))
-    # The reset may have passed since the snapshot was written, not only before it.
     passed = reset_passed(window, now, account_sampled_at)
     if window.get("resetAt"):
         if passed:
@@ -277,13 +266,11 @@ def cmd_show(args):
     accounts = [a for a in snapshot.get("accounts", []) if matches(a, provider, args.account, args.all)]
     stale_after = snapshot.get("staleAfterSeconds") or 300
     if args.json:
-        # A reset that passed after the file was written makes its pace history, as in the text view.
         for account in accounts:
             for window in account.get("windows", []):
                 if not window.get("resetPassed") and reset_passed(window, now, account.get("sampledAt")):
                     window["resetPassed"] = True
                     window["burn"] = None
-                # A reading older than the stale limit when read carries no pace either.
                 if not current_reading(window, now, account.get("sampledAt"), stale_after):
                     window["burn"] = None
         payload = dict(snapshot, accounts=accounts)
@@ -302,8 +289,6 @@ def cmd_show(args):
     for line in login_attention_lines(snapshot):
         print(line)
     if not accounts:
-        # Quota rows can match nothing while sign-in health still applies to
-        # this machine: the section prints on, scoped only by --provider.
         print("No matching accounts.")
         sign_in_lines(snapshot, provider)
         return
@@ -313,7 +298,6 @@ def cmd_show(args):
             current = account.get("providerLabel")
             print("\n" + current)
         who = [account.get("label") or "?"]
-        # ownerEmail: the email the owner typed for an account whose provider reports none
         email = account.get("email") or account.get("ownerEmail")
         if email and email != account.get("label"):
             who.append(email)
@@ -364,15 +348,10 @@ def login_attention_lines(snapshot):
 
 
 def ascii(value):
-    """Terminal-safe form of a published value: the output rule is ASCII,
-    and backslashreplace keeps the information readable."""
     return str(value).encode("ascii", "backslashreplace").decode("ascii")
 
 
 def fix_command_text(row):
-    """(command, omitted) for a sign-in row: a command renders byte-exact
-    or not at all — a backslash-escaped path inside shell quotes is a
-    different directory, so a non-ASCII command is named as omitted."""
     command = row.get("fixCommand")
     if not command:
         return None, False
@@ -382,12 +361,6 @@ def fix_command_text(row):
 
 
 def sign_in_lines(snapshot, provider=None):
-    """The Sign-in health section, worst state first — the same stamp-derived
-    facts usage.md publishes (never a threshold word: a nonrenewable access
-    token can be critical with eight hours left), for the agents that read
-    this CLI instead. Rows carry machines and profile names rather than
-    emails, so --account does not scope them; --provider does. Output stays
-    ASCII."""
     rows = snapshot.get("signIn") or []
     if provider:
         rows = [r for r in rows if r.get("provider") == provider]
@@ -401,8 +374,6 @@ def sign_in_lines(snapshot, provider=None):
     for row in sorted(rows, key=lambda r: rank.get(r.get("state"), 9)):
         machine = row.get("machine") or row.get("platform") or "unknown"
         state = row.get("state")
-        # The snapshot may be read after a live row's deadline: that reading
-        # is past, not future, until the next sample rechecks it.
         end_dt = parse_time(row.get("loggedOutAt"))
         crossed = state in ("warn", "critical", "ok") and end_dt is not None and end_dt <= now
         refresh_dt = parse_time(row.get("refreshExpiresAt")) if not row.get("loggedOutAt") else None
@@ -454,15 +425,12 @@ def sign_in_lines(snapshot, provider=None):
             else:
                 command, omitted = fix_command_text(row)
                 if command:
-                    # usage.md's words: a known end is "before then"; only
-                    # an unnamed end waits for the window.
                     advice = ("re-login before then" if row.get("loggedOutAt")
                               else "re-login when the window ends")
                     line += " %s: `%s`" % (advice, command)
                 elif omitted:
                     line += " re-login command omitted (non-ASCII path)."
                 elif row.get("loggedOutAt"):
-                    # No command published; usage.md still gives the advice.
                     line += " re-login before then."
                 else:
                     line += " re-login when the window ends."
@@ -476,7 +444,6 @@ def sign_in_lines(snapshot, provider=None):
 
 
 def signins_doc(folder):
-    """claude-signins.json from the sign-in renewal runner, or None when no runner publishes here."""
     try:
         with open(folder / "claude-signins.json", encoding="utf-8") as handle:
             doc = json.load(handle)
@@ -486,7 +453,6 @@ def signins_doc(folder):
 
 
 def signins_notice(folder, now):
-    """One or two lines for the top of every view: what only a person can do, or a stopped runner."""
     doc = signins_doc(folder)
     if not doc:
         return []
@@ -564,15 +530,12 @@ def cmd_history(args):
 
 
 def run_cmd(explicit=None):
-    """How an agent on this computer runs this command: the published reader beside its snapshot
-    (the folder from --dir, else AAC_USAGE_DIR, else this reader's own folder)."""
     folder = snapshot_folder(explicit)
     if folder is None:
         return ("python <folder>\\aac-usage`" if os.name == "nt" else "python3 <folder>/aac-usage`") + \
             " (<folder> is the shared folder the dashboard writes to)"
     reader = folder / "aac-usage"
     if os.name == "nt":
-        # Single quotes are literal in PowerShell ('' escapes one) and in Git Bash ('\'' does).
         text = str(reader)
         powershell = "python '%s'" % text.replace("'", "''")
         bash = "python '%s'" % text.replace("\\", "/").replace("'", "'\\''")
@@ -610,8 +573,6 @@ def rules_text(kind="other", explicit=None):
 
 
 def install_block(path, text):
-    """Rewrites the managed block in place, so hard-linked rules files stay linked. The file keeps its
-    own line endings: a CRLF file stays CRLF, outside the block and in it."""
     old = ""
     if path.exists():
         with open(path, "r", encoding="utf-8", newline="") as handle:
@@ -635,15 +596,14 @@ def install_block(path, text):
 
 
 def rules_targets(home):
-    """(root folder, rules file, kind, create) for every agent on this computer, as pm-mail and agent-rules."""
     targets = [
-        (".claude", home / ".claude" / "CLAUDE.md", "claude", True),          # Claude Code (and Muse)
-        (".codex", home / ".codex" / "AGENTS.md", "other", True),             # Codex
-        (".omp", home / ".omp" / "agent" / "AGENTS.md", "other", True),       # OMP
-        (".gemini", home / ".gemini" / "config" / "GEMINI.md", "other", True),  # Antigravity
-        (".zcode", home / ".zcode" / "AGENTS.md", "other", True),             # zcode
-        (".claude-t3", home / ".claude-t3" / "CLAUDE.md", "claude", True),    # T3 Claude accounts
-        (".codex-t3", home / ".codex-t3" / "AGENTS.override.md", "other", False),  # T3 Codex accounts
+        (".claude", home / ".claude" / "CLAUDE.md", "claude", True),
+        (".codex", home / ".codex" / "AGENTS.md", "other", True),
+        (".omp", home / ".omp" / "agent" / "AGENTS.md", "other", True),
+        (".gemini", home / ".gemini" / "config" / "GEMINI.md", "other", True),
+        (".zcode", home / ".zcode" / "AGENTS.md", "other", True),
+        (".claude-t3", home / ".claude-t3" / "CLAUDE.md", "claude", True),
+        (".codex-t3", home / ".codex-t3" / "AGENTS.override.md", "other", False),
     ]
     for base, name, kind in ((".claude-t3", "CLAUDE.md", "claude"), (".codex-t3", "AGENTS.override.md", "other")):
         folder = home / base
@@ -673,9 +633,6 @@ def cmd_install_rules(args):
 def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         try:
-            # Terminal output is ASCII on every console encoding: a
-            # published value can never fail a print, and backslash
-            # escapes keep it readable.
             stream.reconfigure(encoding="ascii", errors="backslashreplace")
         except (AttributeError, ValueError):
             pass
@@ -687,7 +644,6 @@ def main(argv=None):
     parser.add_argument("--json", action="store_true", help="print JSON")
     sub = parser.add_subparsers(dest="cmd")
     history = sub.add_parser("history", help="the measured readings behind the burn rates")
-    # SUPPRESS keeps a value given before the subcommand (aac-usage --dir X history).
     history.add_argument("--provider", default=argparse.SUPPRESS)
     history.add_argument("--account", default=argparse.SUPPRESS)
     history.add_argument("--window", help="only windows whose key contains this, e.g. five_hour")

@@ -7,7 +7,7 @@
 //!
 //! The JavaScript objects are reached with unchecked casts (no `instanceof`), so the node tests' fakes for fetch,
 //! caches and events drive this same code.
-#![allow(unsafe_code)] // wasm-bindgen's generated glue
+#![allow(unsafe_code)]
 
 use crate::policy::{self, Lookup, RequestFacts, ResponseFacts, Route};
 use js_sys::{Array, Error, Function, Object, Promise, Reflect};
@@ -133,7 +133,6 @@ fn cacheable(response: &JsValue) -> bool {
         if !truthy(&headers) {
             return Ok(None);
         }
-        // `typeof === 'function'`, not `instanceof`: the headers may come from another realm (a test's fakes).
         match Reflect::get(&headers, &method.into()).map_err(|_| ())? {
             function if function.is_function() => function
                 .unchecked_into::<Function>()
@@ -404,13 +403,10 @@ impl Worker {
             let method = request.method();
             let pathname = url.pathname();
             let request_facts = facts(&method, &url, &pathname);
-            // Every page route serves the same index.html: mirror it under the start URL, so the installed app's
-            // first offline launch finds a shell.
             policy::should_mirror_start_url(&request_facts, navigates(request), is_html(value))
                 .then(|| on_origin(policy::START_URL_PATHNAME, &url).ok())
                 .flatten()
         });
-        // A separate copy per entry; the original stays with the page.
         let mirror_copy = match &mirror {
             Some(_) => Some(response.clone()?),
             None => None,
@@ -451,7 +447,6 @@ impl Worker {
             }
             Ok(response.into())
         });
-        // offline: the cache answers
         keep_alive(event, &settled(network.clone()));
         network
     }
@@ -478,8 +473,6 @@ impl Worker {
         request: &Request,
         timeout_ms: u32,
     ) -> JsResult<JsValue> {
-        // An installed generation serves its own page and dependencies until the next complete worker activates; the
-        // build probe uses no-store and must keep seeing the server.
         if policy::reads_installed_copy(self.precache.len(), no_store(request)) {
             let cached = self.cached_shell(request).await?;
             if truthy(&cached) {
@@ -512,8 +505,6 @@ impl Worker {
         match answered.await {
             Ok(response) => {
                 let status = response.unchecked_ref::<Response>().status();
-                // A no-store check (the frame's build check) never reads the cache: a proxy 5xx must not read as the
-                // server's newer build.
                 if policy::is_server_error(status) && !no_store(request) {
                     let cached = self.cached_shell(request).await?;
                     return Ok(if truthy(&cached) { cached } else { response });
@@ -565,7 +556,6 @@ impl Worker {
         let extendable: ExtendableEvent = handle(&event).unchecked_into();
         let worker = self.clone();
         let answer = match decision {
-            // /api, /v0, /ws, non-GET and cross-origin requests are never intercepted: no respondWith.
             Route::Passthrough => return,
             Route::CacheFirst => {
                 future_to_promise(async move { worker.cache_first(&extendable, &request).await })
@@ -633,7 +623,6 @@ impl Worker {
         match all.await {
             Ok(done) => Ok(done),
             Err(failure) => {
-                // A part failed: the partial copy goes (no worker uses this build's cache yet) and the install fails.
                 if let Ok(storage) = caches() {
                     let _ = wait(storage.delete(&self.cache)).await;
                 }

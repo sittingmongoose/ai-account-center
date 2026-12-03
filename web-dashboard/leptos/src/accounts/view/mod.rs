@@ -1,16 +1,6 @@
-//! The Accounts & Settings view built in Rust (`public/accounts-view.mjs` `accountsViewModel`).
-//!
-//! This is the composition half of wave 3: the page's own decisions (row status, action slots, footers, the inline
-//! flows, the lines under rows, the trash, Update apps, Sign-in & connection, the Settings cards and the about line)
-//! are built here from the dashboard answer and the page state the frame hands over. The clock is passed in — `now`
-//! plus the display zone and the page's two format calls — so every age and date word is testable off the browser and
-//! no word function reads `js_sys::Date` itself (the lead's call on the design step the previous seat left open).
-
 mod flows;
 mod panels;
 
-/// The usage-log tables the Settings form's own check reads (`accounts/controller/settings.rs`):
-/// `LOG_SOURCE_HOSTS`, `logSourceHostId`, `LOG_SOURCE_PATH_HINT` and `LOG_SOURCE_TOOL_LABEL`.
 pub use panels::{hosts_for_tool, log_source_hint, log_source_host_id, log_source_tool_label};
 mod results;
 mod rows;
@@ -20,8 +10,6 @@ use super::model::*;
 use crate::words;
 use serde_json::{Map, Value};
 
-/// The view-model's provider registry: `(id, label, longLabel)`, in the page's order
-/// (`view-model.mjs` `PROVIDER_REGISTRY`). The card's title is the long label.
 pub const PROVIDERS: &[(&str, &str, &str)] = &[
     ("claude", "Claude", "Claude"),
     ("codex", "Codex", "Codex"),
@@ -35,13 +23,10 @@ pub const PROVIDERS: &[(&str, &str, &str)] = &[
     ("mistral", "Mistral Vibe", "Mistral Vibe"),
 ];
 
-/// The providers whose own sign-in flows sit in the first column on a wide screen (`kinds::first_column`,
-/// the page's `COL_A`).
 pub fn first_column() -> &'static [&'static str] {
     super::kinds::first_column()
 }
 
-/// The registry's short label, else its long label, else the id itself.
 pub fn provider_label(id: &str) -> String {
     PROVIDERS
         .iter()
@@ -50,7 +35,6 @@ pub fn provider_label(id: &str) -> String {
         .unwrap_or_else(|| gates::provider_name(id))
 }
 
-/// The card's title.
 pub fn provider_long_label(id: &str) -> String {
     PROVIDERS
         .iter()
@@ -59,13 +43,9 @@ pub fn provider_long_label(id: &str) -> String {
         .unwrap_or_else(|| gates::provider_name(id))
 }
 
-/// One `Intl.DateTimeFormat` call in the display zone: the words for an instant and an option shape.
 pub type FormatFn = fn(f64, &[(&'static str, &'static str)], &str) -> String;
-/// `Date.parse` as the browser answers it: `None` where JavaScript gives `NaN`.
 pub type ParseFn = fn(&str) -> Option<f64>;
 
-/// The clock the view reads: the page's `now`, its display zone, and the two browser calls (formatting and
-/// parsing). Host tests pass stand-ins, so a view can be built and checked without a browser.
 #[derive(Clone)]
 pub struct Clock {
     pub now: f64,
@@ -75,7 +55,6 @@ pub struct Clock {
 }
 
 impl Clock {
-    /// The page's own clock: `now`, the saved display zone, `Date.parse` and `Intl`.
     pub fn browser(now: f64, zone: &str) -> Self {
         Self {
             now,
@@ -90,7 +69,6 @@ impl Clock {
     }
 }
 
-/// `Date.parse(value)` as the page's browser answers it.
 pub fn browser_parse(value: &str) -> Option<f64> {
     if value.is_empty() {
         return None;
@@ -99,7 +77,6 @@ pub fn browser_parse(value: &str) -> Option<f64> {
     (!ms.is_nan()).then_some(ms)
 }
 
-/// One `Intl.DateTimeFormat` call in the display zone, through the browser's own formatter.
 pub fn browser_format(ms: f64, options: &[(&'static str, &'static str)], zone: &str) -> String {
     let date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ms));
     let object = js_sys::Object::new();
@@ -110,13 +87,10 @@ pub fn browser_format(ms: f64, options: &[(&'static str, &'static str)], zone: &
     date.to_locale_string("en-US", &object).into()
 }
 
-/// The page state the frame hands over. Everything here is the frame's: the dashboard answer is separate, and the
-/// controller's state (registry, flows, lines, prefs, sign-in) comes along exactly as the JS controller keeps it.
 #[derive(Clone, Debug, Default, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Ctx {
     pub now: f64,
-    /// The display zone from Settings (`crate::intl`), `America/New_York` until one is saved.
     pub zone: String,
     pub profiles: Vec<Value>,
     pub platform: String,
@@ -139,7 +113,6 @@ pub struct Ctx {
     pub check: Value,
     pub signin: Value,
     pub prefs: Value,
-    /// A Claude Open's progress by profile id (`claude-open.mjs` `openProgress`).
     pub open_progress: Map<String, Value>,
     pub install: String,
 }
@@ -175,7 +148,6 @@ impl Ctx {
         self.lines.get(id)
     }
 
-    /// A visibility save with this prefix is waiting (`visPending`).
     pub fn waiting(&self, prefix: &str) -> bool {
         self.vis_pending.iter().any(|key| key.starts_with(prefix))
     }
@@ -185,7 +157,6 @@ impl Ctx {
     }
 }
 
-/// The text of a field, or `""` where the page's `text()` would say the same.
 pub(crate) fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or_default()
 }
@@ -214,7 +185,6 @@ pub(crate) fn object<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
     value.get(key).filter(|value| value.is_object())
 }
 
-/// The page's `article(word)`.
 pub(crate) fn article(word: &str) -> &'static str {
     match word.chars().next() {
         Some(first) if "aeiouAEIOU".contains(first) => "an",
@@ -222,16 +192,13 @@ pub(crate) fn article(word: &str) -> &'static str {
     }
 }
 
-/// A submitted caption's option shape: the day and the clock, in the display zone.
 pub(crate) const DATE_TIME: &[(&str, &str)] = &[
     ("month", "short"),
     ("day", "numeric"),
     ("hour", "numeric"),
     ("minute", "2-digit"),
 ];
-/// The day alone.
 pub(crate) const DAY: &[(&str, &str)] = &[("month", "short"), ("day", "numeric")];
-/// The clock alone.
 pub(crate) const CLOCK: &[(&str, &str)] = &[("hour", "numeric"), ("minute", "2-digit")];
 
 pub(crate) fn parsed(clock: &Clock, value: &str) -> Option<f64> {
@@ -253,7 +220,6 @@ pub(crate) fn date_time(clock: &Clock, iso: &str) -> String {
     }
 }
 
-/// One instant's words in the display zone with an option shape the caller names.
 pub(crate) fn format_ms(
     clock: &Clock,
     ms: f64,
@@ -276,7 +242,6 @@ pub(crate) fn clock_word(clock: &Clock, iso: &str) -> String {
     }
 }
 
-/// `relative(value, now)` against the page's clock.
 pub(crate) fn relative(clock: &Clock, iso: &str) -> String {
     match at(clock, iso) {
         Some(ms) => words::relative_ms((clock.now - ms) as i64),
@@ -284,7 +249,6 @@ pub(crate) fn relative(clock: &Clock, iso: &str) -> String {
     }
 }
 
-/// A page run (the seam's `Run`: text, emphasis, tone).
 pub(crate) fn run(text: impl Into<String>, strong: bool, tone: &str) -> crate::api::Run {
     crate::api::Run {
         text: text.into(),
@@ -293,7 +257,6 @@ pub(crate) fn run(text: impl Into<String>, strong: bool, tone: &str) -> crate::a
     }
 }
 
-/// The words one row's source column carries.
 pub fn source_lines(provider: &str, account: &Value, registry: Option<&Value>) -> (String, String) {
     let lines = rows::source_lines(provider, account, registry);
     (
@@ -302,7 +265,6 @@ pub fn source_lines(provider: &str, account: &Value, registry: Option<&Value>) -
     )
 }
 
-/// The trusted-network note the flow panels carry.
 pub(crate) fn trust_note(ctx: &Ctx) -> String {
     let network = ctx.signin.get("network").filter(|value| value.is_object());
     let trusted = match network
@@ -331,7 +293,6 @@ pub(crate) fn trust_note(ctx: &Ctx) -> String {
     }
 }
 
-/// The whole view: every card, in the page's registry order, split into the first column and the rest.
 pub fn view(data: &Value, ctx: &Ctx, clock: &Clock) -> AccountsView {
     let accounts = array(data, "accounts");
     let settings = data.get("settings").cloned().unwrap_or(Value::Null);
@@ -362,8 +323,6 @@ pub fn view(data: &Value, ctx: &Ctx, clock: &Clock) -> AccountsView {
             .filter(|account| text(account, "provider") == *id)
             .cloned()
             .collect();
-        // Accounts the registry lists that the dashboard has no row for yet (a profile created a moment ago). A
-        // discover or stored-key entry is never a stand-in: the server shows it only through its own rows.
         for reg in ctx.registry_accounts() {
             if text(reg, "provider") != *id {
                 continue;
@@ -531,7 +490,6 @@ pub fn view(data: &Value, ctx: &Ctx, clock: &Clock) -> AccountsView {
     }
 }
 
-/// One account row: its name and email, plan, status, source column, action slots and its two switches.
 #[allow(clippy::too_many_arguments)]
 fn build_row(
     provider: &str,
@@ -568,7 +526,6 @@ fn build_row(
     };
     let (status, mut sampled, mut sampled_tip) =
         rows::row_status(provider, account, registry, clock);
-    // A Claude Open in progress takes the "sampled" line while it runs.
     if provider == "claude"
         && let Some(opening) = ctx
             .open_progress
@@ -694,7 +651,6 @@ fn text_cap(account: &Value, key: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The home row facts a Claude Open needs: the profile id and whether each computer can open it.
 fn home_row(provider: &str, account: &Value, ctx: &Ctx) -> (String, bool, bool) {
     let profile = match provider {
         "claude" => text_cap(account, "claudeProfileId"),
@@ -725,8 +681,6 @@ fn home_row(provider: &str, account: &Value, ctx: &Ctx) -> (String, bool, bool) 
     )
 }
 
-/// The discover entry a per-key row comes from (`storedKeyEntry`): the parent's id, when the row id ends in eight
-/// hex digits and the parent is the OpenCode Go discover entry for the same provider.
 pub(crate) fn stored_key_entry(account: &Value, ctx: &Ctx) -> Option<String> {
     let id = text(account, "id");
     let (parent_id, suffix) = id.rsplit_once(':')?;
@@ -746,7 +700,6 @@ pub(crate) fn stored_key_entry(account: &Value, ctx: &Ctx) -> Option<String> {
         .then(|| parent_id.to_string())
 }
 
-/// The count of accounts a discover entry stands for, by parent id.
 pub(crate) fn stored_key_count(parent: &str, data: &Value, ctx: &Ctx) -> usize {
     array(data, "accounts")
         .iter()
@@ -772,7 +725,6 @@ mod tests {
     }
 
     fn stub_format(ms: f64, options: &[(&'static str, &'static str)], _zone: &str) -> String {
-        // The stand-in words are the epoch and the shape; the logic under test is which word is asked for where.
         let shape: Vec<&str> = options.iter().map(|(key, _)| *key).collect();
         format!("{ms:.0}[{}]", shape.join(","))
     }
@@ -812,7 +764,6 @@ mod tests {
         assert!(!view.refresh.known);
         assert_eq!(view.install, "hidden");
         assert_eq!(view.about.version, "Daylight Atlas dashboard");
-        // Every card keeps its kind line and slots from the table.
         assert_eq!(view.col_a[0].kind_label, "Desktop profile");
         assert_eq!(view.col_a[0].slots, 3);
     }
@@ -865,7 +816,6 @@ mod tests {
         let row = &provider.rows[0];
         assert!(!row.shown_dash);
         assert!(row.shown_tray, "the tray list's own value is kept");
-        // The provider's own switch wins on each surface; the account's switch is drawn flat with its value kept.
         assert!(!row.dash_enabled);
         assert!(!row.tray_acct_enabled);
         assert!(row.tray_acct_tip.starts_with("Hidden with its provider."));

@@ -1,15 +1,4 @@
 #!/usr/bin/env bash
-# Assemble and sign "AI Account Center.app" from a release build.
-#
-# Signing mode (CCS_BAR_SIGNING):
-#   adhoc        (default) ad-hoc sign with `codesign -s -`. Free, no Apple
-#                Developer account. Local installation retains Gatekeeper metadata.
-#   developer-id Sign with a Developer ID Application identity (set
-#                CCS_BAR_SIGN_IDENTITY) for the notarized public-launch path.
-#
-# Usage:
-#   ./Scripts/package_app.sh [version]
-#   CCS_BAR_SIGNING=developer-id CCS_BAR_SIGN_IDENTITY="Developer ID Application: ..." ./Scripts/package_app.sh 0.1.0
 set -euo pipefail
 
 SIGNING="${CCS_BAR_SIGNING:-adhoc}"
@@ -18,8 +7,6 @@ EXEC_NAME="CCSBar"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
-# Version precedence: explicit arg, else the committed `VERSION` file (the single
-# source of truth shared with the Bar Release CI workflow), else 0.0.0.
 VERSION="${1:-}"
 if [[ -z "$VERSION" && -f "$ROOT/VERSION" ]]; then
   VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION")"
@@ -43,8 +30,6 @@ cp "$BIN" "$APP/Contents/MacOS/$EXEC_NAME"
 sed "s/__VERSION__/$VERSION/g" "$ROOT/Resources/Info.plist" > "$APP/Contents/Info.plist"
 cp "$ROOT/LICENSE" "$APP/Contents/Resources/LICENSE"
 
-# Bundle the Apex Soft logo (menu-bar template, header mark, About icons) and the
-# official provider and platform marks so Bundle.main can resolve them at runtime.
 if [[ -d "$ROOT/Resources/Assets" ]]; then
   cp "$ROOT/Resources/Assets/"*.png "$APP/Contents/Resources/" 2>/dev/null || true
   cp "$ROOT/Resources/Assets/"*.svg "$APP/Contents/Resources/" 2>/dev/null || true
@@ -55,7 +40,6 @@ if [[ -d "$ROOT/Resources/Assets" ]]; then
   done
 fi
 
-# Build AppIcon.icns from AppIcon-source.png (1024x1024 RGBA PNG).
 ICON_SRC="$ROOT/Resources/AppIcon-source.png"
 if [[ -f "$ICON_SRC" ]]; then
   echo "[i] Building AppIcon.icns..."

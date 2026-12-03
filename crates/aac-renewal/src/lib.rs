@@ -8,8 +8,6 @@
 //! memory: plan entries, attempts, status files and logs carry names, codes and
 //! timestamps only. The TypeScript path stays the fallback until the cut.
 
-// The port mirrors the TS fixed-message failures: callers branch on success or
-// failure only, never on a cause (no detail may leak credential paths or text).
 #![allow(clippy::result_unit_err)]
 
 pub mod antigravity;

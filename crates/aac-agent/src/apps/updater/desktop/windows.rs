@@ -66,14 +66,12 @@ pub(super) async fn package(
     quiet: bool,
 ) -> Option<(Installed, Option<String>)> {
     let (identity, executable, _) = package_names(app_id);
-    // Sort-Object keeps the query a single object when two versions coexist mid-staging.
     let script = format!(
         "$ErrorActionPreference='Stop'; $p=Get-AppxPackage -Name {} | Sort-Object {{[Version]$_.Version}} -Descending | Select-Object -First 1; if($p){{@{{name=$p.Name;version=$p.Version.ToString();publisher=$p.Publisher;root=$p.InstallLocation;family=$p.PackageFamilyName}}|ConvertTo-Json -Compress}}",
         ps_quote(identity)
     );
     let raw = match shared::powershell(cx, &script, Duration::from_secs(30), None, quiet).await {
         Ok(raw) => raw,
-        // A query that ran out of time says nothing about the package.
         Err(failure) => {
             let probe = if failure.code == "timeout" {
                 Probe::Timeout
@@ -292,9 +290,6 @@ async fn remote_msix_identity(
 /// and reports on stdout, which stays private: a rejection for running apps is
 /// `quit_first`, any other deployment failure `update_failed`.
 async fn add_appx_package(cx: &Context, package: &Path, timeout: u64) -> Result<(), UpdateFailure> {
-    // Windows can retain a package resource or start an app-owned process after the
-    // close scan. The target-only shutdown closes that race without stopping other
-    // packages that merely share a framework dependency.
     let script = format!(
         "$ErrorActionPreference='Stop'; try {{ Add-AppxPackage -ForceTargetApplicationShutdown -Path {}; Write-Output 'CCS_ADDAPPX_OK' }} catch {{ Write-Output ('CCS_ADDAPPX_FAILED: ' + $_.Exception.ToString()) }}",
         ps_quote(&package.to_string_lossy())
@@ -402,13 +397,11 @@ fn process_package(item: &Process) -> Result<Option<String>, UpdateFailure> {
     }
     const APPMODEL_ERROR_NO_PACKAGE: i32 = 15700;
     let context = || UpdateFailure::new("restart_context");
-    // SAFETY: plain Win32 calls on a handle this function owns and closes.
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, item.pid);
         if handle.is_null() {
             return Err(context());
         }
-        // PACKAGE_FULL_NAME_MAX_LENGTH and its terminator.
         let mut length: u32 = 128;
         let mut name = vec![0u16; 128];
         let status = GetPackageFullName(handle, &mut length, name.as_mut_ptr());
@@ -474,7 +467,6 @@ async fn capture(
                 return Err(UpdateFailure::new("quit_first"));
             }
             let name = process_package(&item)?;
-            // Another package's instance: its start cannot be reproduced.
             if let Some(name) = &name
                 && !name.starts_with(&format!("{identity}_"))
             {
@@ -482,8 +474,6 @@ async fn capture(
             }
             let (_, relative) = desktop_data_folder(&item, Platform::Windows);
             if relative {
-                // A relative data directory only reopens from the folder the app ran
-                // in, so that folder is read before the arguments are planned.
                 let (cwd, env) = processes::windows_context(cx, item.pid).await?;
                 item.cwd = Some(cwd);
                 item.env = env;
@@ -493,8 +483,6 @@ async fn capture(
                 return Err(UpdateFailure::new("quit_first"));
             }
             if !arguments.is_empty() || name.is_none() {
-                // By path: the launcher's start for a profile, or a plain start of an
-                // unpackaged app. Its environment is part of that start.
                 let launch = if relative {
                     item.env.clone()
                 } else {
@@ -545,7 +533,6 @@ fn spawn_detached(mut command: std::process::Command) -> Result<(), UpdateFailur
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;
-        // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
         command.creation_flags(0x0000_0008 | 0x0000_0200);
     }
     command
@@ -559,13 +546,10 @@ fn spawn_detached(mut command: std::process::Command) -> Result<(), UpdateFailur
 async fn reopen(cx: &Context, install: &Installed, plans: &[Plan]) -> Result<u32, UpdateFailure> {
     for plan in plans {
         if let Some(aumid) = &plan.aumid {
-            // explorer.exe exits 1 even after it opened the app: only the scan decides.
             let mut command = std::process::Command::new(windows_explorer());
             command.arg(format!("shell:AppsFolder\\{aumid}"));
             spawn_detached(command)?;
         } else {
-            // The same direct start as AAC's Claude launcher: current exe, its folder,
-            // one data directory and the filtered live environment.
             let mut command = std::process::Command::new(&install.path);
             command
                 .args(&plan.arguments)
@@ -632,8 +616,6 @@ async fn replace(cx: &Context, install: &Installed, package_file: &Path, after: 
         {
             Ok(count) => forced = count,
             Err(failure) => {
-                // Never leave a closed instance closed: reopen what already ended
-                // from the untouched package.
                 let live = processes::live_contexts(cx, &contexts).await;
                 let closed: Vec<Plan> = plans
                     .iter()
@@ -665,11 +647,9 @@ async fn replace(cx: &Context, install: &Installed, package_file: &Path, after: 
     .await;
     let refreshed = refreshed.filter(|found| !found.path.as_os_str().is_empty());
     if let Err(failure) = deployed {
-        // Reopen from whatever package is registered now: the old one when the install failed.
         let reopened = reopen(cx, refreshed.as_ref().unwrap_or(install), &plans)
             .await
             .unwrap_or(0);
-        // A real deployment hold, not a preflight that closed nothing.
         let (status, code) = if failure.code == "quit_first" {
             (Status::ActionRequired, "package_in_use")
         } else {
@@ -759,7 +739,6 @@ pub(super) async fn update(cx: &Context, install: &Installed) -> AppRow {
             0,
         )
     };
-    // The version the package must name: only Codex's release feed pins one.
     let mut expected = None;
     if codex {
         let store = codex_store_version(cx, install).await;
@@ -768,20 +747,13 @@ pub(super) async fn update(cx: &Context, install: &Installed) -> AppRow {
             (Some((version, package_url)), _)
                 if version_tuple(Some(version)) > version_tuple(before) =>
             {
-                // The newer version's own Store-signed package: downloaded while Codex
-                // runs, then closed, installed and reopened like any MSIX.
                 expected = Some(version.clone());
                 url = package_url.clone();
             }
             (None, None) => return unknown(),
-            // The release feed could not establish the actionable version: that is
-            // not evidence the app is current.
             (None, Some(store)) if version_tuple(Some(store)) > version_tuple(before) => {
                 return unknown();
             }
-            // The release feed answered and names nothing newer: an ahead Store
-            // build is rollout telemetry, not an action for this computer. Or neither
-            // feed names a newer build: the app says the same.
             _ => return current(install),
         }
     }
@@ -792,7 +764,6 @@ pub(super) async fn update(cx: &Context, install: &Installed) -> AppRow {
         if let (Some(expected), Some(available)) = (&expected, &available)
             && available != expected
         {
-            // A package that contradicts its own release feed is never installed or called current.
             return Ok(Some(failed(install, "package_mismatch")));
         }
         if let Some(available) = &available
@@ -800,7 +771,6 @@ pub(super) async fn update(cx: &Context, install: &Installed) -> AppRow {
         {
             return Ok(Some(current(install)));
         }
-        // An instance that cannot be reopened answers before minutes of download.
         capture(cx, install).await?;
         Ok::<_, UpdateFailure>(None)
     }
@@ -846,8 +816,6 @@ pub(super) async fn update(cx: &Context, install: &Installed) -> AppRow {
         }
         Err(failure) => return failed(install, failure.code),
     };
-    // Add-AppxPackage verifies the Store/publisher signature and upgrades the same
-    // per-user package, preserving LocalState.
     if let Err(failure) = desktop_budget(cx, 1, RESERVE).and_then(|_| require_replace_time(cx)) {
         return failed(install, failure.code);
     }

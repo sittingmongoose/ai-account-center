@@ -65,8 +65,6 @@ async fn mutation_body_class(
     class: Class,
 ) -> Result<serde_json::Map<String, serde_json::Value>, Reply> {
     admission(&request, cap, class)?;
-    // The front door already imposed Express's parser cap. Lifecycle also checks
-    // the serialized object, including when the request was sent in chunks.
     let bytes = axum::body::to_bytes(request.into_body(), 100 * 1024)
         .await
         .map_err(|_| super::invalid_body())?;
@@ -317,7 +315,6 @@ mod tests {
             "an encrypted hop still carries a destructive change"
         );
 
-        // The owner's hop: a private-LAN peer on plain HTTP, inside `trusted_networks`.
         let mut trusted_plain = access();
         trusted_plain.plain_transport = true;
         trusted_plain.trusted_peer = true;
@@ -328,7 +325,6 @@ mod tests {
             "a signed-in peer the install trusts may save over plain HTTP"
         );
 
-        // A plain hop the trust ranges do not cover: refused, with the destructive routes' code.
         let mut public_plain = trusted_plain.clone();
         public_plain.secure_transport = false;
         public_plain.trusted_peer = false;
@@ -340,9 +336,6 @@ mod tests {
             "{text:?}"
         );
 
-        // The AU-1 replay shape: the front door never produces a secure plain hop from an
-        // untrusted peer, but the predicate must ask the peer's own trust rather than assume it
-        // from `secure_transport`.
         let mut replay = trusted_plain.clone();
         replay.trusted_peer = false;
         assert!(

@@ -292,8 +292,6 @@ fn expect(value: &AppRow, status: &str, code: &str, version: Option<&str>, attem
     );
 }
 
-// ------------------------------------------------------------------ fixtures
-
 /// A ZIP with stored entries (what `zipfile.writestr` makes for these tests).
 fn zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut out = Vec::new();
@@ -433,8 +431,6 @@ fn feed(value: &Value) -> Result<Vec<u8>, &'static str> {
     Ok(serde_json::to_vec(value).expect("fixture"))
 }
 
-// ------------------------------------------------------------------ XML readers
-
 #[test]
 fn plist_reads_top_level_keys_entities_and_hdiutil_output() {
     let info = xml::plist(
@@ -465,7 +461,6 @@ fn appx_identity_is_the_roots_direct_child_in_any_namespace() {
     assert_eq!(identity["Publisher"], "CN=OpenAI \"Inc\", O=x");
     let prefixed = "<p:Package xmlns:p=\"u\"><!-- c --><p:Identity Name='N' Version='1.0.0.0'></p:Identity><Applications/></p:Package>";
     assert_eq!(xml::appx_identity(prefixed).expect("fixture")["Name"], "N");
-    // Deeper elements and a missing root child are not the package identity.
     assert_eq!(
         xml::appx_identity("<Package><Properties><Identity Name='x'/></Properties></Package>"),
         None
@@ -496,8 +491,6 @@ fn launch_agent_plist_round_trips() {
     assert_eq!(value["KeepAlive"], false);
     assert_eq!(value["EnvironmentVariables"]["CODEX_NON_INTERACTIVE"], "1");
 }
-
-// ------------------------------------------------------------------ Windows (MSIX)
 
 #[test]
 fn windows_package_keeps_only_an_exact_package_family() {
@@ -534,7 +527,6 @@ async fn windows_package_query_timeout_is_not_not_installed() {
             .expect("fixture");
         assert_eq!(install.probe, probe);
     }
-    // An empty answer is the only "not installed".
     let cx = context(root.path(), Platform::Windows, Fake::silent());
     assert!(
         windows::package(&cx, "codex-desktop", false)
@@ -563,7 +555,6 @@ async fn windows_package_reads_the_registered_package() {
     assert_eq!(install.probe, Probe::Ok);
     assert_eq!(install.path, location.join("app/ChatGPT.exe"));
     assert_eq!(family.as_deref(), Some("OpenAI.Codex_2p2nqsd0c76g0"));
-    // A foreign name or a missing executable is an unreadable package, not an absent one.
     let foreign = Fake::new(|_| Ok(r#"{"name":"Impostor","root":"/x"}"#.into()));
     let cx = context(root.path(), Platform::Windows, foreign);
     let (install, _) = windows::package(&cx, "codex-desktop", false)
@@ -745,7 +736,6 @@ async fn windows_codex_with_no_newer_build_in_either_feed_is_current_without_the
         expect(&value, "current", "current", Some("26.930.3748.0"), false);
         assert_eq!(fake.fetched().len(), 2);
     }
-    // Neither feed answers: the check could not run.
     let fake = codex_feeds(None, None);
     let cx = context(root.path(), Platform::Windows, fake);
     let value = update_desktop(&cx, &windows_install("codex-desktop", "26.930.3748.0")).await;
@@ -783,7 +773,6 @@ async fn windows_unreopenable_running_app_reports_quit_first_before_any_download
     let root = temp();
     let fake = Fake::silent();
     *fake.remote.lock().expect("fixture") = msix("Claude", "CN=fixture", "3.0.0.0");
-    // This host's session cannot be read here, so no instance can be reopened exactly.
     fake.scans(vec![Ok(ProcessTable::new(vec![Process {
         pid: 31,
         ppid: 1,
@@ -863,7 +852,6 @@ async fn windows_not_running_installs_without_relaunching_anything() {
     assert_eq!(value.forced_stops, Some(0));
     assert_eq!(value.restart_targets, None);
     assert_eq!(phases(), ["downloading", "updating"]);
-    // Only the package itself was downloaded: no manifest decided, so the whole package did.
     assert_eq!(
         fake.fetched(),
         ["https://claude.ai/api/desktop/win32/x64/msix/latest/redirect"]
@@ -968,7 +956,6 @@ async fn windows_blocked_download_says_check_in_app_and_a_short_deadline_closes_
         false,
     );
     assert_eq!(fake.fetched().len(), 3, "three tries");
-    // With less than the replace time left nothing downloads (the reserve) or closes.
     let fake = claude_msix(root.path(), "CCS_ADDAPPX_OK", "2.19700.0.0");
     let cx = context_with(
         root.path(),
@@ -1001,8 +988,6 @@ fn a_local_zip_member_is_read_or_absent() {
     std::fs::write(&package, b"not a zip").expect("fixture");
     assert!(windows::local_zip_member(&package, "AppxManifest.xml", 1024).is_err());
 }
-
-// ------------------------------------------------------------------ Mac
 
 fn claude_feed(current: &str, url_version: &str) -> Result<Vec<u8>, &'static str> {
     feed(
@@ -1072,7 +1057,6 @@ async fn mac_running_codex_with_remembered_newer_dmg_reports_quit_first_without_
         false,
     );
     assert!(fake.fetched().is_empty());
-    // A different published DMG is not remembered.
     let other = Fingerprint {
         size: 1,
         ..fingerprint
@@ -1169,12 +1153,10 @@ async fn mac_running_codex_with_unknown_dmg_downloads_live_then_reports_quit_fir
         .map(|entry| entry.expect("fixture").file_name())
         .collect();
     assert_eq!(names, ["ChatGPT.app"]);
-    // The next click answers in seconds: the verified version is remembered.
     assert_eq!(
         mac::remembered_dmg_version(&cx, &install, Some(&fingerprint)).as_deref(),
         Some("26.930.41038")
     );
-    // The mounted image is always detached.
     assert!(
         fake.runs
             .lock()
@@ -1282,7 +1264,6 @@ async fn claude_feed_zip_installs_through_ditto_when_not_running() {
         .map(|entry| entry.expect("fixture").file_name())
         .collect();
     assert_eq!(names, ["Claude.app"]);
-    // Verified three times: the candidate, the staged copy and the installed bundle.
     let verifies = fake
         .runs
         .lock()
@@ -1443,8 +1424,6 @@ async fn mac_detection_reads_the_bundle_and_refuses_a_foreign_one() {
     assert_eq!(found.manager, "official-download");
 }
 
-// ------------------------------------------------------------------ Ubuntu (apt)
-
 const APT_POLICY_VM: &str = "chatgpt:\n  Installed: 26.930.51102\n  Candidate: 26.930.51102\n  Version table:\n *** 26.930.51102 100\n        100 /var/lib/dpkg/status\n";
 const APT_POLICY_NAS1: &str = "chatgpt:\n  Installed: 26.1007.21434\n  Candidate: 26.1007.21434\n  Version table:\n *** 26.1007.21434 500\n        500 https://persistent.oaistatic.com/codex-app-prod/linux/deb stable/main amd64 Packages\n        100 /var/lib/dpkg/status\n";
 
@@ -1472,7 +1451,6 @@ fn apt_sources_come_only_from_enabled_repositories() {
         linux::apt_package_sources(APT_POLICY_NAS1),
         ["https://persistent.oaistatic.com/codex-app-prod/linux/deb"]
     );
-    // A version row whose version is all digits must not read as a "500" source.
     assert!(linux::apt_package_sources("     2026 500\n").is_empty());
 }
 
@@ -1603,8 +1581,6 @@ async fn apt_failure_reports_its_code_and_dpkg_timeout_is_check_timeout() {
     assert_eq!(found.probe, Probe::Timeout);
 }
 
-// ------------------------------------------------------------------ the whole attempt (red on Unported)
-
 #[tokio::test]
 async fn attempt_reports_a_current_mac_claude_desktop() {
     let root = temp();
@@ -1663,8 +1639,6 @@ async fn attempt_reports_a_current_ubuntu_claude_desktop() {
     let value = attempt(updater("claude-desktop").expect("fixture"), &cx).await;
     expect(&value, "current", "current", Some("1.0.0"), false);
 }
-
-// ------------------------------------------------------------------ the Mac GUI runner
 
 #[test]
 fn launchctl_print_state_and_exit_code() {
@@ -1726,7 +1700,6 @@ async fn gui_command_waits_for_the_agent_and_records_the_apps_run() {
     let row = AppRow::new("cursor-cli", Platform::Mac, Status::Updated).to_value();
     let diagnostics = cx.record(|record| record.export(&row));
     assert_eq!(diagnostics["tool"], "cursor-agent", "{diagnostics}");
-    // The private folder is gone.
     assert_eq!(
         std::fs::read_dir(root.path().join("stage"))
             .expect("fixture")
@@ -1755,7 +1728,6 @@ async fn gui_command_names_a_failed_exit_a_lost_session_and_a_failed_cleanup() {
         .await
         .expect_err("fixture");
     assert_eq!(failure.code, "mac_gui_unavailable");
-    // The service vanished and the GUI domain with it: the session is gone.
     let fake = Fake::new({
         let calls = Mutex::new(0);
         move |argv| {
@@ -1788,9 +1760,6 @@ async fn gui_command_names_a_failed_exit_a_lost_session_and_a_failed_cleanup() {
         .await
         .expect_err("fixture");
     assert_eq!(failure.code, "mac_gui_cleanup_failed");
-    // UPD-10: the timeout is the product's own deadline, not a wall-clock wait. A paused clock
-    // lets the check count the polls: the service is printed at 0, 200 and 400 ms, and the run
-    // started at 600 ms is refused before it spawns.
     let polls = Arc::new(AtomicUsize::new(0));
     let counted = polls.clone();
     let fake = Fake::new(move |argv| match argv.get(1).map(String::as_str) {
@@ -1822,8 +1791,6 @@ async fn gui_command_names_a_failed_exit_a_lost_session_and_a_failed_cleanup() {
         "the paused clock says the timeout cost its own budget, not a second more"
     );
 }
-
-// ------------------------------------------------------------------ the Codex bridge (execute)
 
 /// The bridge's TypeScript `fixture()`: a CLI at 1.0.0 whose update installs 2.0.0, and a
 /// runtime that is busy twice before it stops.
@@ -2090,7 +2057,6 @@ async fn bridge_cli_restarts_the_daemon_or_says_it_did_not_come_up() {
         (Status::RestartFailed, "restart_failed")
     );
     assert_eq!(deps.marker, None);
-    // A failed updater stops nothing and names the version installed now.
     for (left, shown) in [(None, "1.0.0"), (Some("codex-cli 1.5.0"), "1.5.0")] {
         let mut deps = Bridge::new().idle(planned, 0, true);
         deps.version = "codex-cli 1.0.0".into();
@@ -2116,7 +2082,6 @@ async fn bridge_desktop_with_unchanged_bits_is_not_updated_and_owes_nothing() {
     let output = bridge::execute(&mut deps, &desktop("2.0.0")).await;
     assert_eq!(output.status, Status::Failed);
     assert_eq!(deps.marker, None);
-    // A changed version that is not the requested candidate is never "updated".
     let mut deps = Bridge::new().idle(RestartPlan::default(), 0, false);
     let output = bridge::execute(&mut deps, &desktop("3.0.0")).await;
     assert_ne!(output.status, Status::Updated);
@@ -2149,7 +2114,6 @@ async fn bridge_desktop_records_desktops_before_stop_and_relaunches_them() {
     assert_eq!(output.status, Status::Updated);
     assert_eq!(deps.marker, None);
     assert_eq!(output.restarted, 1);
-    // The first write happens inside stop(), with the install target.
     assert_eq!(deps.events[..2], ["stop", "mark"]);
     let plan = RestartPlan {
         daemon: true,
@@ -2318,9 +2282,6 @@ async fn bridge_lock_is_exclusive_and_a_stale_one_is_taken_over() {
         .await
         .expect("fixture");
     assert!(codex.join(".ccs-activation.lock").is_dir());
-    // Paused clock, virtual instants: the second acquire must wait out its whole 5 s window
-    // before it gives up. The old assertion measured `std::time::Instant` inside the paused
-    // runtime, where the wait is virtual and the elapsed time cannot reach 5 s (TEST-AUDIT UPD-6).
     let started = tokio::time::Instant::now();
     tokio::time::pause();
     let second = bridge::ActivationLock::acquire(&codex, 5).await;
@@ -2333,7 +2294,6 @@ async fn bridge_lock_is_exclusive_and_a_stale_one_is_taken_over() {
     );
     drop(held);
     assert!(!codex.join(".ccs-activation.lock").exists());
-    // A lock left by a bridge that died long ago is stale.
     std::fs::create_dir(codex.join(".ccs-activation.lock")).expect("fixture");
     let old = std::time::SystemTime::now() - Duration::from_secs(600);
     std::fs::File::open(codex.join(".ccs-activation.lock"))

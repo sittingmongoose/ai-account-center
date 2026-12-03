@@ -1,8 +1,3 @@
-//! Scoreboard v2 on the page: the by-model rows filtered, grouped Family > Model > Effort and
-//! sorted. The server decides every key (native/aac-status `group_keys`); this only orders.
-//! Families keep their order, a model's efforts stay together in effort order, and a sort
-//! orders models within a family (or every row when grouping is off).
-
 use serde::Deserialize;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -12,7 +7,6 @@ use std::collections::BTreeMap;
 pub struct Groups {
     pub families: Vec<FamilyRef>,
     pub efforts: Vec<String>,
-    /// View id to row key (`model|runtime|effort`) to its keys.
     pub views: BTreeMap<String, BTreeMap<String, RowKeys>>,
 }
 
@@ -31,7 +25,6 @@ pub struct RowKeys {
     pub family: String,
     pub model_order: i64,
     pub effort_order: i64,
-    /// Cells recommended, fine and avoid.
     pub verdicts: Vec<i64>,
     pub rank: Option<i64>,
     pub runs: i64,
@@ -65,7 +58,6 @@ pub enum SortKey {
     Recency,
 }
 
-/// (key, id, label) in the menu's order.
 pub const SORTS: [(SortKey, &str, &str); 6] = [
     (SortKey::Verdict, "verdict", "Verdict"),
     (SortKey::Rank, "rank", "Rank"),
@@ -92,9 +84,6 @@ impl SortKey {
     }
 }
 
-/// The cost a row is ranked by and its basis, shown while the board is sorted by Cost:
-/// `0.5 USD per task · Build`. `None` when the row has no measured cost or no unit, so a row
-/// never prints a bare number or a unitless one (sb2-R1-L1: a Cost sort's groups had no label).
 pub fn cost_text(k: Option<&RowKeys>) -> Option<String> {
     let k = k?;
     let cost = k.cost?;
@@ -107,7 +96,6 @@ pub fn cost_text(k: Option<&RowKeys>) -> Option<String> {
     Some(text)
 }
 
-/// Unknown values sort after known ones whatever the direction.
 fn known_first<T>(a: Option<T>, b: Option<T>, cmp: impl Fn(T, T) -> Ordering) -> Ordering {
     match (a, b) {
         (Some(x), Some(y)) => cmp(x, y),
@@ -125,7 +113,6 @@ fn by_verdict(a: &RowKeys, b: &RowKeys) -> Ordering {
         .then(b.runs.cmp(&a.runs))
 }
 
-/// Best first for the chosen sort.
 pub fn compare(sort: SortKey, a: &RowKeys, b: &RowKeys) -> Ordering {
     let primary = match sort {
         SortKey::Verdict => by_verdict(a, b),
@@ -133,8 +120,6 @@ pub fn compare(sort: SortKey, a: &RowKeys, b: &RowKeys) -> Ordering {
         SortKey::Runs => b.runs.cmp(&a.runs),
         SortKey::PassRate => known_first(a.pass_rate(), b.pass_rate(), |x, y| y.total_cmp(&x))
             .then(b.decided.unwrap_or(0).cmp(&a.decided.unwrap_or(0))),
-        // Costs compare only within one basis (the same unit in the same job): rows group by
-        // basis, cheapest first within it; an unknown cost sorts last, never as zero.
         SortKey::Cost => known_first(a.cost, b.cost, |x, y| {
             let basis = |k: &RowKeys| (k.cost_unit.clone(), k.cost_job.clone());
             basis(a).cmp(&basis(b)).then(x.total_cmp(&y))
@@ -148,7 +133,6 @@ pub fn compare(sort: SortKey, a: &RowKeys, b: &RowKeys) -> Ordering {
     primary.then_with(|| by_verdict(a, b))
 }
 
-/// What the page's family, model and effort filters hold (`Some("")` is "effort not recorded").
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RowFilter {
     pub family: Option<String>,
@@ -165,7 +149,6 @@ impl RowFilter {
     }
 }
 
-/// A by-model row as this module needs it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RowRef {
     pub key: String,
@@ -180,7 +163,6 @@ pub fn effort_of(key: &str) -> &str {
     key.splitn(3, '|').nth(2).unwrap_or("")
 }
 
-/// One line of the arranged list.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Line {
     Family {
@@ -189,15 +171,15 @@ pub enum Line {
         short: String,
         runs: i64,
     },
-    /// A model with more than one effort row: its name once, its efforts below. `first` is
-    /// the index of its first row (for its mark).
     Model {
         model: String,
         label: String,
         first: usize,
     },
-    /// A row by its index in the input; `sub` when it sits under a Model line.
-    Row { index: usize, sub: bool },
+    Row {
+        index: usize,
+        sub: bool,
+    },
 }
 
 const NONE: &str = "none";
@@ -208,7 +190,6 @@ fn family_of<'a>(keys: Option<&'a BTreeMap<String, RowKeys>>, key: &str) -> &'a 
         .unwrap_or(NONE)
 }
 
-/// Rows the filters keep, by index.
 pub fn kept(
     rows: &[RowRef],
     keys: Option<&BTreeMap<String, RowKeys>>,
@@ -230,7 +211,6 @@ pub fn kept(
         .collect()
 }
 
-/// The rows filtered, grouped and sorted.
 pub fn arrange(
     rows: &[RowRef],
     groups: Option<&Groups>,
@@ -242,7 +222,6 @@ pub fn arrange(
     let keys = groups.and_then(|g| g.views.get(view_id));
     let keep = kept(rows, keys, pick);
     let Some(keys) = keys else {
-        // No keys from the server: its own order, ungrouped.
         return keep
             .into_iter()
             .map(|index| Line::Row { index, sub: false })
@@ -294,7 +273,6 @@ pub fn arrange(
                 .unwrap_or_else(|| "Other".into()),
             runs: in_family.iter().map(|&i| k(i).runs).sum(),
         });
-        // Models of the family, each led by its best row for the sort.
         let mut models: Vec<(String, Vec<usize>)> = Vec::new();
         for &i in &in_family {
             let model = model_of(&rows[i].key).to_string();
@@ -338,13 +316,10 @@ pub fn arrange(
     out
 }
 
-/// The filter menus' choices from every row: families in order, then models and efforts within
-/// the chosen family (and model).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Facets {
     pub families: Vec<(String, String)>,
     pub models: Vec<(String, String)>,
-    /// (effort value, label); "" is "effort not recorded".
     pub efforts: Vec<(String, String)>,
 }
 
@@ -403,24 +378,18 @@ pub fn facets(rows: &[RowRef], groups: Option<&Groups>, view_id: &str, pick: &Ro
     }
 }
 
-/// A pass rate as the page prints it ("71%"), or "–".
 pub fn pass_text(keys: Option<&RowKeys>) -> String {
     keys.and_then(RowKeys::pass_rate)
         .map(|r| format!("{}%", (r * 100.0).round() as i64))
         .unwrap_or_else(|| "–".into())
 }
 
-/// The server's filters on the page (dates, real or benchmark, task type): each change reads
-/// the view again with them as the query string.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ServerFilter {
-    /// all, 7, 30, 90 or custom.
     pub dates: String,
     pub from: String,
     pub to: String,
-    /// all, real or benchmark.
     pub source: String,
-    /// A task type id, or empty for all.
     pub task: String,
 }
 
@@ -461,15 +430,12 @@ fn is_day(text: &str) -> bool {
 }
 
 impl ServerFilter {
-    /// The filters that differ from every run.
     pub fn active(&self) -> usize {
         usize::from(self.dates != "all")
             + usize::from(self.source != "all")
             + usize::from(!self.task.is_empty())
     }
 
-    /// The query string: `day(n)` is the local date n days ago. A preset of n days is from
-    /// `day(n - 1)` on; a custom range sends only real days, earlier first.
     pub fn query(&self, day: impl Fn(i64) -> String) -> String {
         let mut parts: Vec<String> = Vec::new();
         match self.dates.as_str() {
@@ -527,7 +493,6 @@ mod tests {
         }
     }
 
-    /// Opus (xhigh, high), Sol (max, medium, none), GLM max, an unplaced model.
     fn fixture() -> (Vec<RowRef>, Groups) {
         let rows: Vec<RowRef> = [
             ("openai/gpt-6.1-sol|codex|max", "Sol 6.1"),
@@ -664,7 +629,6 @@ mod tests {
                 "  anthropic/claude-opus-5-5|claude-code|high",
                 "  anthropic/claude-opus-5-5|claude-code|xhigh",
                 "# openai 1190",
-                // Sol's best row (max: two recommended) leads Astra's (one).
                 "= Sol 6.1",
                 "  openai/gpt-6.1-sol|codex|medium",
                 "  openai/gpt-6.1-sol|codex|max",
@@ -713,7 +677,6 @@ mod tests {
             flat(SortKey::Runs)[0],
             "anthropic/claude-opus-5-5|claude-code|xhigh"
         );
-        // Rank: 1s first (by verdict between them), unranked last.
         assert_eq!(
             &flat(SortKey::Rank)[..3],
             &[
@@ -729,7 +692,6 @@ mod tests {
                 "anthropic/claude-opus-5-5|claude-code|high".to_string(),
             ]
         );
-        // Cost: cheapest known first; unknown never sorts as zero.
         assert_eq!(
             &flat(SortKey::Cost)[..2],
             &[
@@ -886,13 +848,11 @@ mod tests {
             cost_text(Some(&full)).as_deref(),
             Some("0.5 USD per task · Build")
         );
-        // No job label: the value and unit still name the basis.
         let no_job = row(Some(0.1), Some("credits per word"), None);
         assert_eq!(
             cost_text(Some(&no_job)).as_deref(),
             Some("0.1 credits per word")
         );
-        // A bare number or a unitless one would not name a basis: nothing is printed.
         assert_eq!(cost_text(Some(&row(Some(0.4), None, Some("Build")))), None);
         assert_eq!(
             cost_text(Some(&row(Some(0.4), Some(""), Some("Build")))),
@@ -927,7 +887,6 @@ mod tests {
         ];
         rows.sort_by(|a, b| compare(SortKey::Cost, a, b));
         let got: Vec<Option<f64>> = rows.iter().map(|r| r.cost).collect();
-        // Each basis together, cheapest first within it; 0.1 credits never outranks USD rows by value.
         assert_eq!(got, vec![Some(0.2), Some(0.5), Some(0.1), Some(1.0), None]);
     }
 

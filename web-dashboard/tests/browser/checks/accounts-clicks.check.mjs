@@ -1,7 +1,3 @@
-// Accounts & Settings clicks: clicking an account row (it opens Details) or a provider's header switch must never push
-// the clicked control, or anything on the page, off the page; reported 2026-11-01 as "clicking providers can sometimes
-// go off the page". Ported from the classic canvas (?e2e probes) to the app frame's DOM when Slint was retired.
-// Synthetic accounts only, shaped like the dashboard payload.
 
 const at = (minutes) => new Date(Date.parse('2026-11-01T15:00:00Z') + minutes * 60_000).toISOString();
 
@@ -46,8 +42,6 @@ const FIXTURE = {
 			antigravityPlan: { class: 'pro', quotaPolicy: 'five-hour-weekly', models: ['gemini'], thirdPartyModels: true, creditsOverage: true },
 		}),
 		account('antigravity-2', 'antigravity', 'two@example.invalid', 'free', {
-			// The same pools under this account's own pool ids: the labels repeat, which is
-			// exactly the watch-pool row that pushed the cooldown buttons off the card.
 			windows: [quota('gemini-weekly', 'Gemini Models · Weekly', 44, 10080), quota('3p-weekly', 'Claude and GPT models · Weekly', 8, 10080)]
 				.map((w, i) => ({ ...w, poolId: ['party-gemini', 'party-3p'][i], poolLabel: ['Gemini Models', 'Claude and GPT models'][i] })),
 			antigravityPlan: { class: 'free', quotaPolicy: 'weekly', models: ['gemini'], thirdPartyModels: false },
@@ -56,21 +50,14 @@ const FIXTURE = {
 			windows: [quota('plan-reported', 'Grok and Composer', 90.34, 43200)],
 		}),
 	],
-	// The server's dashboard answer always carries the visibility lists and the refresh interval
-	// (aac-http account_usage/dashboard.rs). A stub without them made every later re-read forget the
-	// tray lists, which re-disabled the tray switches mid-test (the 2026-11-25 kit failure).
 	settings: {
 		refreshIntervalSeconds: 60, visibilityAvailable: true,
 		hiddenProviders: [], hiddenAccountIds: [], trayHiddenProviders: [], trayHiddenAccountIds: [],
 	},
 };
 
-// D tier (1280+), the F tiers in between (760-1279, where Details is a side panel or sheet), and the phone tier
-// separately below: every layout branch the page re-flows through. 1710 is the width the watch-pool overflow was
-// reported at.
 const WIDTHS = [1920, 1710, 1600, 1430, 1360, 1280, 1160, 1024, 900, 780];
 
-/** The fixture's accounts only: the registry is answered empty, so nothing from the server's own state is drawn. */
 const EMPTY_REGISTRY = { providers: [], accounts: [], jobs: [], trash: [] };
 const FIXTURE_IDS = FIXTURE.accounts.map((a) => a.id);
 
@@ -82,8 +69,6 @@ async function openAccounts(t) {
 	await t.until('the Accounts page is drawn from the dashboard', () => document.querySelectorAll('.route:not([hidden]) .acc-item[data-row]').length >= 3, null, { timeout: 45000, hard: true });
 }
 
-/** The frame fetches its pages for the offline copy 4 s after it starts (frame.rs warm_offline_copies). Let
- * them finish before the app is opened again, so the next open doesn't abort them (net::ERR_ABORTED). */
 async function warmCopiesDone(t) {
 	await t.page.waitForFunction(() => performance.now() > 4300, null, { timeout: 15000 });
 	await t.page.evaluate(async () => {
@@ -93,7 +78,6 @@ async function warmCopiesDone(t) {
 	});
 }
 
-/** The page's rectangle of a control, after scrolling it into view. */
 const rectOf = (t, selector) => t.page.evaluate((sel) => {
 	const el = document.querySelector(sel);
 	if (!el) return null;
@@ -102,7 +86,6 @@ const rectOf = (t, selector) => t.page.evaluate((sel) => {
 	return { x: r.x, y: r.y, width: r.width, height: r.height };
 }, selector);
 
-/** Nothing on the page runs past the left or right edge, and the page does not scroll sideways. */
 async function noSideways(t, name) {
 	const r = await t.page.evaluate(() => {
 		const w = innerWidth;
@@ -150,11 +133,9 @@ export const tests = {
 			await t.snap(`accounts-clicks-${width}`);
 			await warmCopiesDone(t);
 		}
-		// The next test (and file) starts at the default width, not the last one here
 		await t.viewport(1920, 1080);
 	},
 
-	// The header switches re-render a provider's card in place; nothing may move off the page.
 	async 'provider header switches keep the page on screen'(t) {
 		await t.viewport(1920, 1080);
 		await openAccounts(t);
@@ -169,7 +150,6 @@ export const tests = {
 				const after = await rectOf(t, sel);
 				if (after && (after.y < 0 || after.y + after.height > height)) throw new Error(`${probe} was pushed off the page by its own click: ${JSON.stringify({ rect, after })}`);
 				await noSideways(t, `nothing past the edge after ${probe}`);
-				// back as it was: these switches are saved by the server
 				await t.page.click(sel);
 				await t.page.waitForTimeout(400);
 			});
@@ -177,7 +157,6 @@ export const tests = {
 		await t.snap('accounts-clicks-switches');
 	},
 
-	// The phone tier stacks the rows and ends in the tab bar: the narrowest layout, where "went off the page" shows first.
 	async 'provider clicks keep the phone page on screen'(t) {
 		await t.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
 		await openAccounts(t);

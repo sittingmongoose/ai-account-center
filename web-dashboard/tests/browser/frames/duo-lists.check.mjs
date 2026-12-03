@@ -1,5 +1,3 @@
-// Every mutable sheet collection shares focus-safe ordering. Text-only task/stage rows use an
-// explicitly fixture-added tabindex to exercise the same contract without adding product controls.
 import { fixture, open, update } from './duo-poll.check.mjs';
 
 function report(labels = ['Neighbour', 'Target']) {
@@ -283,7 +281,6 @@ export const tests = {
       state: 'working',
     }));
     await setup(t, view);
-    // Task rows are text-only today. This fixture-only focusability seam exercises future controls too.
     await t.page
       .locator('.c2-sheet-host .c2-tg-rows > li')
       .first()
@@ -320,7 +317,6 @@ export const tests = {
       state: 'working',
     }));
     await setup(t, view);
-    // Stages have no intrinsic Tab stops; only the fixture adds a focusable row for this contract test.
     await t.page
       .locator('.c2-sheet-host .c2-stages li')
       .first()
@@ -350,7 +346,6 @@ export const tests = {
   'duo lists: task-group membership changes preserve a focused group control': async (t) => {
     const view = report([]);
     const pin = view.pinned.updates[0];
-    // Concept A: closed rows are under Finished, so the folding group here is Working (more than six rows fold).
     pin.left = Array.from({ length: 7 }, (_, i) => ({ id: `work-${i}`, title: `Working task ${i + 1}`, state: 'working' }));
     pin.done = [];
     await setup(t, view);

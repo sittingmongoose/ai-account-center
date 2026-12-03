@@ -1,19 +1,7 @@
-// A signed-in page left open while its readings change (owner report 2026-11-20: "I leave the page up and it
-// frequently flashes and reloads. Every 30-60 seconds or so"). Live updates must patch only what changed: no
-// navigation, no re-mount of the app or of a page's parts, no meter replaying its first sweep from zero, no blank
-// frame, and the scroll position and the focused control stay where they were.
-//
-// The dashboard's numbers change on every read (the refresh interval is 30 s here), so updates really arrive; the
-// page is opened with ?motion, so a re-created meter would visibly sweep from 0 again as it does for a person.
-// `--set idleSeconds=N` changes the 300 s idle period of the Home test (the Status and Analytics tests idle 90 s).
-// `film desktop home` is the same Home check on the run's own page, so it can be recorded (`--grep film --record`):
-//   browser-check run web-dashboard/tests/browser/checks/live-updates.check.mjs --grep film --record /abs/home-idle.mp4
 import { analyticsRequestContext } from '../rust-home-builder.mjs';
 import { homeAccounts, homeProfiles } from '../home-fixture.mjs';
 import { analyticsFixture } from '../device/analytics-fixture.mjs';
 
-/** Counts what a flash is made of, from the first script on: documents started (a navigation or reload), the app's
- * root and routes removed, element churn, meters created or swept back to zero, and frames with no page drawn. */
 function instrument() {
 	let docs = 0;
 	try {
@@ -24,7 +12,6 @@ function instrument() {
 		docs, armed: false, shellRemoved: 0, routeRemoved: 0, pageRemoved: 0, rowsRemoved: 0, metersAdded: 0, metersRemoved: 0,
 		sweeps: 0, removedEls: 0, blankFrames: 0, frames: 0, signinSeen: 0, naAtArm: 0, naMax: 0, naRestored: false,
 	});
-	// meters reading "Unavailable" on Home (a window whose reading went away)
 	const unavailable = () => [...document.querySelectorAll('.home .um-na')].filter((e) => e.textContent.trim() === 'Unavailable').length;
 	const count = (node, sel) => (node.nodeType !== 1 ? 0 : (node.matches(sel) ? 1 : 0) + node.querySelectorAll(sel).length);
 	const lastWidth = new WeakMap();
@@ -46,13 +33,11 @@ function instrument() {
 					f.signinSeen += count(n, '.signin-page');
 				}
 			} else if (r.type === 'attributes' && r.target.classList?.contains('fill')) {
-				// a meter's fill going back to (near) zero from a real reading: the first sweep replayed
 				const m = /width:\s*([\d.]+)%/.exec(r.target.getAttribute('style') || '');
 				if (!m) continue;
 				const w = Number(m[1]);
 				const before = lastWidth.get(r.target);
 				lastWidth.set(r.target, w);
-				// a meter whose reading went away (its track marked unavailable) empties on purpose
 				if (before !== undefined && before >= 5 && w < 1 && !r.target.closest('.um-track.na')) f.sweeps++;
 			}
 		}
@@ -79,7 +64,6 @@ function instrument() {
 			const m = /width:\s*([\d.]+)%/.exec(el.getAttribute('style') || '');
 			if (m) lastWidth.set(el, Number(m[1]));
 		}
-		// the scrolled boxes and the focused control as they are now
 		const scrolled = [document.scrollingElement, ...document.querySelectorAll('*')].filter((el) => el && el.scrollTop > 0);
 		f.scroll = scrolled.map((el) => ({ el, top: el.scrollTop }));
 		f.focus = document.activeElement;
@@ -89,7 +73,6 @@ function instrument() {
 		f.armed = true;
 	};
 	window.__flashRead = () => ({
-		// documents started since arming: a navigation or reload starts one
 		docs: Number(sessionStorage.getItem('aacFlashDocs') || 0) - Number(sessionStorage.getItem('aacFlashArmDocs') || 0),
 		navigations: performance.getEntriesByType('navigation').length,
 		shellRemoved: f.shellRemoved, routeRemoved: f.routeRemoved, pageRemoved: f.pageRemoved, rowsRemoved: f.rowsRemoved,
@@ -103,9 +86,6 @@ function instrument() {
 	});
 }
 
-/** Home's dashboard, its numbers moved on every read (and its refresh interval 30 s). Every fifth read from the third
- * on, the first Claude account's five-hour reading goes away (the meter must say Unavailable in place), and the next
- * read brings it back. */
 function changingDashboard(call) {
 	const data = homeAccounts();
 	data.settings = { ...data.settings, refreshIntervalSeconds: 30 };
@@ -128,11 +108,7 @@ function changingDashboard(call) {
 }
 
 async function stubChanging(t) {
-	// Home draws only the served view (`GET /api/views/home`, aac-views::home): each read of that route builds the
-	// kit's Rust service's view from the same changing answer, and is what the run counts as a read.
 	const reads = { dashboard: 0 };
-	// The profiles stub first: with the fixture builder on, that call installs the kit's own views route, and the
-	// answered route below must be the one registered last (Playwright runs the newest match first).
 	await t.app.stub('/api/claude/desktop-profiles', homeProfiles());
 	const answer = () => ({ ...changingDashboard(++reads.dashboard), server: { version: '', commit: null, views: ['home'] } });
 	await t.page.route((u) => new URL(u).pathname === '/api/accounts/dashboard', (r) => r.fulfill({ json: answer() }));
@@ -141,7 +117,6 @@ async function stubChanging(t) {
 		const json = await t.app.homeView({
 			dashboard: answer(),
 			profiles: homeProfiles().profiles,
-			// The composer proves the inventory envelope it is handed: the front door's empty Ubuntu one.
 			antigravity: { schemaVersion: 1, hostId: 'ubuntu', profiles: [] },
 			contextHeader: request.headers()['x-aac-home-context'],
 			platform: new URL(request.url()).searchParams.get('platform') ?? 'mac',
@@ -175,7 +150,6 @@ async function judge(t, label, r, { updates }) {
 	await t.check(`${label}: the focused control kept its focus`, r.sameFocus, `focus now on ${r.focus}`);
 }
 
-/** Scroll the page's own scroller down a little, and focus a control on screen, before arming. */
 async function scrollAndFocus(t, focusSel) {
 	await t.page.evaluate((sel) => {
 		const page = document.querySelector('.route:not([hidden]) .page');
@@ -187,7 +161,6 @@ async function scrollAndFocus(t, focusSel) {
 	}, focusSel);
 }
 
-/** The default desktop witness and the same idle checks on a touch viewport. */
 async function idleContext(t) {
 	const width = Number(t.args.width) || 1920;
 	const height = Number(t.args.height) || 1080;
@@ -215,19 +188,11 @@ export const tests = {
 		const last = await t.page.evaluate(() => [...document.querySelectorAll('.home .um')].map((m) => m.textContent).join('|'));
 		await t.check('home: the meters show the changed numbers', first !== last, 'the meters read the same before and after');
 		await judge(t, 'home', r, { updates: reads.dashboard - before });
-		// a live update turned a meter Unavailable mid-run, in place (no meter re-created, above), and the next read
-		// brought its number back
 		await t.check('home: a meter turned Unavailable mid-run', r.naMax > r.naAtArm, `Unavailable meters: ${r.naAtArm} at the start, at most ${r.naMax}`);
 		await t.check('home: the Unavailable meter got its reading back on the next read', r.naRestored, JSON.stringify({ naAtArm: r.naAtArm, naMax: r.naMax }));
 	},
 
 	async 'film desktop home: idle while readings change, for a recording'(t) {
-		// A clean context with service workers blocked: the run's shared context may already
-		// have an active worker from an earlier test, and sw.js passes /api requests through
-		// its own fetch, which page.route cannot intercept — the stubs would be bypassed and
-		// Home would draw the real empty dashboard (the 2026-11-24 sweep's load flake and
-		// TOOL-ISSUES 77's sequence leak). The worker is not this check's subject; the idle
-		// Home test above isolates the same way. Recording follows t.page.
 		await idleContext(t);
 		await t.page.addInitScript(instrument);
 		await t.app.signIn();
@@ -235,9 +200,6 @@ export const tests = {
 		await t.goto('/app/home?e2e&motion', { settleMs: 300 });
 		await t.until('Home drawn', () => document.querySelectorAll('.home .hrow').length >= 8, null, { timeout: 60000, hard: true });
 		await t.page.waitForTimeout(3000);
-		// B-9: arm the same scroll and focus the idle test arms, and judge them from the film's own
-		// result. The old overwrite (`scrollResets: [], sameFocus: true`) made the film report both
-		// as kept without ever having armed them.
 		await scrollAndFocus(t, '.hrow');
 		const before = reads.dashboard;
 		const r = await idle(t, Number(t.args.filmSeconds || 95), 'film');

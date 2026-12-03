@@ -32,7 +32,7 @@ pub struct Scale {
 }
 
 /// The round step `raw` rounds up to; a `raw` of zero or less gives 1 (the page never divides by zero).
-#[allow(clippy::neg_cmp_op_on_partial_ord)] // `!(raw > 0)` is also true for NaN, as the script's guard is
+#[allow(clippy::neg_cmp_op_on_partial_ord)]
 pub fn nice_step(raw: f64) -> f64 {
     if !(raw > 0.0) {
         return 1.0;
@@ -164,7 +164,7 @@ pub fn band_d(
 }
 
 /// A dashed line as separate subpaths (a path has no dash array): `dash` drawn, `gap` clear.
-#[allow(clippy::neg_cmp_op_on_partial_ord)] // as the script: a NaN length draws nothing
+#[allow(clippy::neg_cmp_op_on_partial_ord)]
 pub fn dash_line(x0: f64, y0: f64, x1: f64, y1: f64, dash: f64, gap: f64) -> String {
     let len = (x1 - x0).hypot(y1 - y0);
     if !(len > 0.0) {
@@ -283,7 +283,6 @@ impl MonoFn {
         let mut m = vec![0.0; n.saturating_sub(1)];
         for i in 0..n.saturating_sub(1) {
             let step = xs[i + 1] - xs[i];
-            // the script's `|| 1e-6`: two nodes at the same x (or a NaN step) get a hair of width
             let step = if step == 0.0 || step.is_nan() {
                 1e-6
             } else {
@@ -297,7 +296,6 @@ impl MonoFn {
             t[0] = m[0];
             t[n - 1] = m[n - 2];
             for i in 1..n - 1 {
-                // a turn on the curve flattens the tangent, so the sample cannot leave the node's own band
                 t[i] = if m[i - 1] * m[i] <= 0.0 {
                     0.0
                 } else {
@@ -344,8 +342,6 @@ impl MonoFn {
         )
     }
 }
-
-// ---------------------------------------------------------------- the x axis' calendar ticks
 
 /// What the trend's x axis spans: the plotted range `[a2, b)` and the bucket size the rows were cut at. The step
 /// decides the finest tick that may be tried (a chart of day buckets never labels an hour).
@@ -401,7 +397,6 @@ pub fn x_ticks(
     let span_ms = span as f64;
     let multi_year = analytics_time::parts(zone, range.a2)?.year
         != analytics_time::parts(zone, (range.a2).max(range.b - 1))?.year;
-    // k local days on from a local midnight: noon of the k-th day is inside it whatever the clock change
     let jump_days = |t: i64, k: i64| -> Option<i64> {
         analytics_time::day_start(zone, t + k * analytics_time::D + 12 * analytics_time::H)
     };
@@ -414,14 +409,12 @@ pub fn x_ticks(
             Candidate::Months(_) => true,
         })
         .collect();
-    // month starts only where a month is a small part of the range
     if span > 40 * analytics_time::D {
         for months in [1_i64, 2, 3, 6, 12, 24, 60, 120] {
             candidates.push(Candidate::Months(months));
         }
     }
 
-    // a step whose ticks average closer than the shortest label pair ("Sep" and "Oct") need can never fit
     let too_dense = |c: &Candidate| -> f64 {
         let period = match c {
             Candidate::Ms(ms) => *ms as f64,
@@ -446,8 +439,6 @@ pub fn x_ticks(
         }
         choices.push(list);
     }
-    // nothing fits: each step with every label that would touch its left neighbour dropped; the one that keeps the
-    // most labels wins, the coarser on a tie (its spacing stays even)
     let mut best: Vec<Tick> = Vec::new();
     for list in choices {
         let mut kept: Vec<Tick> = Vec::new();
@@ -489,7 +480,6 @@ fn ticks_for(
     let mut out: Vec<Tick> = Vec::new();
     if let Candidate::Months(months) = candidate {
         for (t, year, month) in month_starts(zone, range)? {
-            // two, three, six and twelve months count from January; whole years from a year divisible by them
             if (month - 1) % months.min(12) != 0 || (months > 12 && year % (months / 12) != 0) {
                 continue;
             }
@@ -514,7 +504,6 @@ fn ticks_for(
     let Candidate::Ms(step) = candidate else {
         return Some(out);
     };
-    // the first tick: the day after the range's day, or the next bucket boundary after the range's
     let mut t = if step >= analytics_time::D {
         analytics_time::add_days(zone, analytics_time::day_start(zone, range.a2)?, 1)?
     } else {
@@ -552,7 +541,6 @@ fn ticks_for(
                 label,
             });
         }
-        // the step after the last label may leave the proven window; that ends the axis, it does not lose it
         let next = if step >= analytics_time::D {
             jump_days(t, (step + analytics_time::D / 2) / analytics_time::D)
         } else {
@@ -577,7 +565,6 @@ fn month_starts(zone: &aac_num::intl::Zone, range: TickRange) -> Option<Vec<(i64
             starts.push((t, part.year, part.month));
         }
         let days = aac_num::civil::days_in_month(part.year, part.month);
-        // a month start past the grid's end may leave the proven window: stop there, do not lose the axis
         let Some(next) =
             analytics_time::day_start(zone, t + days * analytics_time::D + 12 * analytics_time::H)
         else {
@@ -657,7 +644,6 @@ mod tests {
                 },
             ]
         );
-        // the same range on a 240 px plot: the same two ticks, at the narrower plot's x
         let narrow = x_ticks(
             &zone,
             style(),
@@ -723,7 +709,6 @@ mod tests {
             x_ticks(&zone, style(), range(0, 1000, analytics_time::H), 700.0),
             None
         );
-        // an empty or inverted range is an empty axis, not a refusal
         assert_eq!(
             x_ticks(
                 &zone,
@@ -760,12 +745,10 @@ mod tests {
         assert_eq!((s.step, s.top), (0.25, 1.0));
         let s = nice_scale(6.0, 3.0);
         assert_eq!((s.step, s.top), (2.0, 6.0));
-        // a dollar axis keeps whole cents
         let s = cost_scale(0.004, 4.0);
         assert_eq!((s.step, s.top), (0.01, 0.04));
         let s = cost_scale(100.0, 4.0);
         assert_eq!((s.step, s.top), (25.0, 100.0));
-        // a max of zero reads as one: 1 / 2 is a half-dollar step, not a cent floor
         let s = cost_scale(0.0, 2.0);
         assert_eq!((s.step, s.top), (0.5, 1.0));
     }
@@ -778,7 +761,6 @@ mod tests {
             (200.0, "Nov 12")
         ]));
         assert!(!axis_labels_fit(&[(0.0, "Sep"), (20.0, "Oct")]));
-        // "Sep" is three characters: 18.6 px wide, so a pair needs 18.6 + 12 = 30.6 px of clear space
         assert!(!axis_labels_fit(&[(0.0, "Sep"), (30.0, "Oct")]));
         assert!(axis_labels_fit(&[(0.0, "Sep"), (31.0, "Oct")]));
         assert!(axis_labels_fit(&[]));
@@ -796,13 +778,11 @@ mod tests {
         );
         assert_eq!(line_d(0.0, 100.0, &some(&[10.0]), &no), "M0 10");
         assert_eq!(line_d(0.0, 100.0, &[], &no), "");
-        // one point short of a step: the spacing follows the count, as `Math.max(1, n - 1)` does
         assert_eq!(line_d(0.0, 10.0, &some(&[1.04, 2.06]), &no), "M0 1L10 2.1");
         assert_eq!(
             band_d(0.0, 100.0, &some(&[10.0, 20.0]), &some(&[30.0, 40.0]), &no),
             "M0 10L100 20L100 40L0 30Z"
         );
-        // a null sample lifts the pen and a break starts a new subpath: the line never crosses a gap
         assert_eq!(
             line_d(0.0, 100.0, &[Some(10.0), None, Some(30.0)], &no),
             "M0 10M100 30"
@@ -861,17 +841,14 @@ mod tests {
         for (x, want) in [(0.0, -5.0), (2.5, -2.5), (5.0, 0.0), (10.0, 5.0)] {
             assert_eq!(g.at(x), want, "two nodes at {x}");
         }
-        // one node is a constant; the curve never leaves its neighbours' band
         let h = MonoFn::new(&[3.0], &[7.0]).expect("one node");
         assert_eq!(h.at(3.0), 7.0);
         let flat = MonoFn::new(&[0.0, 1.0], &[10.0, 10.0]).expect("flat pair");
         assert_eq!(flat.at(0.5), 10.0);
-        // a turn flattens its tangent: the average of the two slopes would read 7.25 here, not 7
         let wobble = MonoFn::new(&[0.0, 1.0, 2.0, 3.0], &[0.0, 10.0, 4.0, 10.0]).expect("wobble");
         for (x, want) in [(0.5, 6.25), (1.5, 7.0), (2.5, 6.25)] {
             assert_eq!(wobble.at(x), want, "wobble at {x}");
         }
-        // two nodes at the same x get the script's hair of width (1e-6), so the sample stays finite
         let dup = MonoFn::new(&[0.0, 0.0, 1.0], &[0.0, 5.0, 10.0]).expect("duplicate x");
         for (x, want) in [
             (0.25, 7.656243671898203),
@@ -895,7 +872,6 @@ mod tests {
             dash_polyline(&[(0.0, 0.0), (10.0, 0.0)], &[3.0, 3.0]),
             "M0 0L3 0M6 0L9 0"
         );
-        // a knee starts a new dash only where the pattern turns the pen back on
         assert_eq!(
             dash_polyline(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)], &[4.0, 2.0]),
             "M0 0L4 0M6 0L10 0M10 2L10 6M10 8L10 10"
@@ -906,7 +882,6 @@ mod tests {
             "{rect}"
         );
         assert!(rect.ends_with("M3.5 0.7L4.5 0.5"), "{rect}");
-        // the script's own string has nineteen dashes
         assert_eq!(rect.matches('M').count(), 19, "{rect}");
         let small = dashed_rect(6.0, 6.0, 2.0);
         assert!(small.starts_with("M2.5 0.5L3.5 0.5L4.3 0.7"), "{small}");

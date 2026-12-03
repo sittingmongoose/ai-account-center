@@ -100,8 +100,6 @@ impl Producer {
 
     pub(crate) async fn lookup_recheck(&self, id: &str) -> Result<Option<Resolved>, Decline> {
         let base = match lookup(self.root.clone(), id).await? {
-            // A discover entry that may now stand for per-key rows resolves through the expansion
-            // below: once its stored keys have rows (or are all named) it is not read unpinned.
             Some(found)
                 if found.source.provider == "opencode-go"
                     && matches!(found.source.credential, sources::Credential::Discover) =>
@@ -132,8 +130,6 @@ impl Producer {
         if !rows.iter().any(|source| source.id == base) {
             return Ok(None);
         }
-        // The same expansion and pinning as sampling: only a stored key that no other entry
-        // names has a row, so a digest of a named key (a duplicate) stays unknown.
         Ok(self
             .expand_discovery(rows, legacy)
             .await
@@ -490,7 +486,6 @@ mod tests {
         }
         let before = held(&cache, "mac", false).0;
 
-        // The registered host changes after collection: nothing is published.
         registry(
             &root,
             json!([{
@@ -510,7 +505,6 @@ mod tests {
                 .await,
             Ok(false)
         );
-        // The credential selector changes: nothing is published.
         registry(
             &root,
             json!([{
@@ -531,7 +525,6 @@ mod tests {
                 .await,
             Ok(false)
         );
-        // The account is removed: the Re-check answers 404 and publishes nothing.
         registry(&root, json!([]));
         assert_eq!(
             producer
@@ -701,8 +694,6 @@ mod tests {
                 "{id}"
             );
         }
-        // Unknown digests, and the digest of a key another entry already names (no duplicate
-        // row), stay "not found" and read nothing.
         deps.collected
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -952,7 +943,6 @@ mod tests {
                     "{mode}: {id} reads only its own key"
                 );
             }
-            // Bare discover id and unknown digests stay 404 and read nothing once expanded.
             deps.collected
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -975,7 +965,6 @@ mod tests {
                 "{mode}: unknown ids must not collect"
             );
 
-            // Unreadable store keeps the bare discover entry as it was.
             deps.unreadable
                 .store(true, std::sync::atomic::Ordering::Relaxed);
             deps.now
@@ -1013,7 +1002,6 @@ mod tests {
             );
         }
 
-        // An invalid v1 manifest still refuses expansion and single-row recheck.
         let dir = tempfile::tempdir().expect("invalid v1 root");
         let root = fs::canonicalize(dir.path()).expect("canonical root");
         set_mode(&root, 0o700);

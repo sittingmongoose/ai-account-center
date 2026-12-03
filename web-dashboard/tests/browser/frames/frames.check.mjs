@@ -1,15 +1,8 @@
-// Each page in each format and theme, as a whole-page image. Sticky chrome is unpinned for the shot so the rail and
-// tab bar sit once at their place in the page, like the mockups' "Whole page" view.
 import fs from 'node:fs';
 import path from 'node:path';
 
 const PAGES = ['status', 'scoreboard'];
-// What the page's own picture is made of: at least one drawn member of this box exists on a
-// rendered page, so its boxes prove the shot is a page and not a blank frame (TEST-AUDIT B-2).
 const CONTENT = { status: '.c2-row', scoreboard: '.picks' };
-// The poses an installed app really gets (REAL-DEVICE-INFO.md, the 2026-11-11 review's U7): no top inset on the
-// iPhone or the open Duo (iOS keeps its status bar or band outside the page), and the folded Duo turned either way
-// with its strip on the right or the left. The Duo poses report the Duo's screen (466x678 in every pose).
 const DUO_SCREEN = { width: 466, height: 678 };
 const FORMATS = [
 	{ name: 'desktop', width: 1440, height: 900, safe: '0,0,0,0', mobile: false },
@@ -54,8 +47,6 @@ export const tests = Object.fromEntries(
 					const file = path.join(out, `${page}-${f.name}-${theme}.png`);
 					await t.page.screenshot({ path: file, fullPage: true });
 					await t.check(`${page} ${f.name} ${theme}: saved`, fs.statSync(file).size > 5000);
-					// A saved PNG is not proof the page drew (TEST-AUDIT B-2): the page's own boxes
-					// must exist, have a size and sit inside the window, and the content must paint.
 					const boxes = await t.page.evaluate((sel) => {
 						const drawn = [...document.querySelectorAll(sel)].filter((el) => el.getClientRects().length);
 						const first = drawn[0]?.getBoundingClientRect();
@@ -68,7 +59,6 @@ export const tests = Object.fromEntries(
 					await t.check(`${page} ${f.name} ${theme}: the page's content boxes are drawn`, boxes.count > 0 && !!boxes.box && boxes.box.w > 80 && boxes.box.h > 8, JSON.stringify(boxes));
 					await t.check(`${page} ${f.name} ${theme}: the first box sits inside the window`, !!boxes.box && boxes.box.x >= 0 && boxes.box.x + boxes.box.w <= boxes.window + 1, JSON.stringify(boxes));
 					await t.painted(CONTENT[page], `${page} ${f.name} ${theme}: the content paints`);
-					// The page itself must not scroll sideways at any format.
 					await t.check(`${page} ${f.name} ${theme}: no sideways scroll`, await t.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
 				},
 			])
@@ -76,7 +66,6 @@ export const tests = Object.fromEntries(
 	)
 );
 
-// The review screen at the Duo's landscape size: its Send and Back replace the deck's navigation.
 tests['status duo-landscape review light'] = async (t) => {
 	await t.newContext({ viewport: { width: 951, height: 669 }, isMobile: true, hasTouch: true, deviceScaleFactor: 1, serviceWorkers: 'block' });
 	await t.goto('/app/status?safe=0,84,34,0', { settleMs: 300 });

@@ -1,8 +1,6 @@
-//! Correction chains shared by the history store and the native Scoreboard composer.
 use serde_json::{Value as V, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-/// Effective rows and fixed, displayable refusals, keyed by run id.
 pub struct Resolution {
     pub rows: Vec<V>,
     pub refused: BTreeMap<String, String>,
@@ -11,8 +9,6 @@ fn s(v: &V) -> &str {
     v.as_str().unwrap_or("")
 }
 
-/// UTC whole seconds and the complete accepted fraction. Epoch providers supply only the
-/// whole-second normalization; no sub-millisecond information is taken from their millisecond values.
 fn written_at_parts(value: &V, epoch: &impl Fn(&V) -> Option<i64>) -> Option<(i64, u32)> {
     let text = value.as_str()?;
     let nanos = if let Some((_, suffix)) = text.split_once('.') {
@@ -27,7 +23,6 @@ fn written_at_parts(value: &V, epoch: &impl Fn(&V) -> Option<i64>) -> Option<(i6
     Some((epoch(value)?.div_euclid(1000), nanos))
 }
 
-/// Resolve complete, deduplicated history before a caller applies its filters.
 pub fn resolve(records: &[V], epoch: impl Fn(&V) -> Option<i64>) -> Resolution {
     let known: HashMap<&str, &V> = records.iter().map(|r| (s(&r["doc"]["id"]), r)).collect();
     let mut refused = BTreeMap::<String, String>::new();
@@ -182,7 +177,6 @@ pub fn resolve(records: &[V], epoch: impl Fn(&V) -> Option<i64>) -> Resolution {
     Resolution { rows, refused }
 }
 
-/// Resolve a RunsState envelope once, retaining source problems for the dashboard.
 pub fn resolve_state(state: &mut V, epoch: impl Fn(&V) -> Option<i64>) -> Option<()> {
     if state["correctionsResolved"] == true {
         return Some(());
@@ -216,7 +210,6 @@ mod tests {
             .iter()
             .map(|doc| json!({"doc":doc}))
             .collect();
-        // The fixture writes minute-separated UTC times. Epoch precision is exercised by the store suite.
         let result = resolve(&records, |v| {
             v.as_str().map(|v| if v.contains("16:01") { 60_000 } else { 0 })
         });

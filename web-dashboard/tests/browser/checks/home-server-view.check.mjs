@@ -1,19 +1,11 @@
-// Home draws exactly the native route's view. The fixtures build their views with the same Rust service.
 import { homeAccounts, homeProfiles } from '../home-fixture.mjs';
 
 const NOW = Math.floor(Date.now() / 60_000) * 60_000;
 
-/** The fixture renderer is on unless `--set rustHome=0` (the config's own rule). */
 const rustHomeOn = (t) => t.args.rustHome !== '0';
-/**
- * Whether the server under test offers Home. Every run boots the native launcher (`cut = true` in
- * browser-check.config.mjs since b30b40a19 deleted the JS front door), and that launcher offers Home
- * unless the config is told otherwise: `--set homeView=off` is the one boot that does not.
- */
 const homeOffered = (t) => t.args.homeView !== 'off';
 const fixtureBuilderOn = (t) => t.args.rustHome !== '0';
 
-/** The next answer of GET /api/views/home, with the context header the page sent. */
 function nextHomeView(t) {
 	return t.page.waitForResponse((r) => new URL(r.url()).pathname === '/api/views/home', { timeout: 60000 }).then(async (r) => ({
 		status: r.status(),
@@ -23,14 +15,12 @@ function nextHomeView(t) {
 	}));
 }
 
-/** The drawn Home, for a draw-to-draw comparison. */
 const homeDom = (t) => t.page.evaluate(() => document.querySelector('.route:not([hidden]) .home')?.outerHTML ?? '');
 
 async function homeIn(t, { width, height, mobile }) {
 	await t.newContext({ viewport: { width, height }, isMobile: mobile, hasTouch: mobile, deviceScaleFactor: 1, serviceWorkers: 'block' });
 	await t.page.clock.setFixedTime(new Date(NOW));
 	await t.app.signIn();
-	// the kit's stub offers the view and builds it with the kit's Rust service (`--set rustHome=1`)
 	await t.app.stub('/api/accounts/dashboard', homeAccounts(NOW - 90_000));
 	await t.app.stub('/api/claude/desktop-profiles', homeProfiles());
 	const reply = nextHomeView(t);
@@ -68,7 +58,6 @@ export const tests = {
 
 	async 'home server view: switch'(t) {
 		await t.app.open({ page: 'home' });
-		// asked from here with the page's session, not from the page: a 404 there is a console error by design
 		const cookie = (await t.page.context().cookies(t.run.baseURL)).map((c) => `${c.name}=${c.value}`).join('; ');
 		const get = (p, headers = {}) => fetch(new URL(p, t.run.baseURL), { headers: { cookie, ...headers } });
 		const dash = await (await get('/api/accounts/dashboard')).json();
@@ -76,7 +65,6 @@ export const tests = {
 		const answer = { views: dash.server?.views ?? null, status: home.status, body: await home.json().catch(() => null) };
 		if (homeOffered(t)) {
 			await t.check('on: the dashboard offers Home', JSON.stringify(answer.views) === '["home"]', JSON.stringify(answer.views));
-			// an unreadable context still answers the data, with no view and the reason the service named
 			await t.check('on: the route answers the data and the decline for an unreadable context', answer.status === 200 && answer.body?.schemaVersion === 1 && answer.body.view === null && typeof answer.body.decline === 'string' && answer.body.decline.length > 20, `${answer.status} ${JSON.stringify(answer.body)?.slice(0, 160)}`);
 		} else {
 			await t.check('off: nothing is offered', answer.views === null, JSON.stringify(answer.views));
@@ -87,9 +75,7 @@ export const tests = {
 	async 'home server view: real wiring'(t) {
 		if (!rustHomeOn(t)) { await t.check('switch off: nothing to wire (run with --set rustHome=1 or rustHomeFed=1)', true); return; }
 		await t.app.open({ page: 'home' });
-		// the first load learned the offer; a reload's first read asks the real front door, which asks the real Rust service
 		await t.until('the offer is remembered', () => localStorage.getItem('aac.homeServerView') === '1', null, { timeout: 30000, hard: true });
-		// the first read has answered (its sections are drawn), so the reload cuts no request off
 		await t.until('Home is drawn from its first read', () => !!document.querySelector('.route:not([hidden]) .home .hsec'), null, { timeout: 30000, hard: true });
 		const reply = nextHomeView(t);
 		await t.page.reload();
@@ -119,9 +105,6 @@ export const tests = {
 		await t.check('the kit\'s Rust service refused nothing it was given', stats.refused === 0 && stats.failed === 0 && stats.noContext === 0, JSON.stringify(stats));
 	},
 
-	// The page composes no Home: when the served answer has no view, Home draws either the preparing state (nothing
-	// to compose from yet) or the server's own refusal line, and the header's Refresh draws the next view. Both edges
-	// at the phone and the desktop size the release pins.
 	async 'home server view: no generation prepares, a decline refuses, Refresh recovers'(t) {
 		if (!fixtureBuilderOn(t)) { await t.check('the fixture builder runs with --set rustHome=1', true); return; }
 		const line = 'Home cannot be shown: this browser\'s number or date formats could not be proven. Refresh to try again.';
@@ -134,12 +117,10 @@ export const tests = {
 			const handler = (route) => route.fulfill({ status: 200, json: { ...served, ...answer } });
 			await t.page.route(view, handler);
 			try {
-				// No generation, no reason: the answer has nothing to compose from, so Home prepares (its page splash).
 				await pressRefresh(t, size.width);
 				await t.until(`${label}: Home prepares`, () => !!document.querySelector('.route:not([hidden]) .home .page-splash'), null, { timeout: 15000, hard: true });
 				await t.check(`${label}: no generation draws no rows`, await t.page.evaluate(() => document.querySelectorAll('.route:not([hidden]) .home .hrow, .route:not([hidden]) .home .hcard').length) === 0);
 				await t.check(`${label}: no generation says no refusal`, await t.page.evaluate(() => !document.querySelector('.route:not([hidden]) .home .hstate.w-crit')));
-				// A decline: the server's own sentence, in place of the view, and still no rows.
 				answer = { view: null, decline: line };
 				await pressRefresh(t, size.width);
 				await t.until(`${label}: the refusal is drawn`, () => document.querySelector('.route:not([hidden]) .home .hstate.w-crit')?.textContent.trim() === `Home cannot be shown: this browser's number or date formats could not be proven. Refresh to try again.`, null, { timeout: 15000, hard: true });
@@ -151,7 +132,6 @@ export const tests = {
 			} finally {
 				await t.page.unroute(view, handler);
 			}
-			// Refresh from the refusal: the served view comes back.
 			await pressRefresh(t, size.width);
 			await t.until(`${label}: Refresh draws the served view again`, () => document.querySelectorAll('.route:not([hidden]) .home .hrow').length >= 8, null, { timeout: 30000, hard: true });
 			await t.check(`${label}: the refusal is gone`, await t.page.evaluate(() => !document.querySelector('.route:not([hidden]) .home .hstate.w-crit')));
@@ -159,8 +139,6 @@ export const tests = {
 	},
 };
 
-/** The header's Refresh for this width (the phone's top bar below 900 px, the desktop chrome above it). A press
- * while the button still turns sends nothing, so this waits for the previous refresh to finish first. */
 async function pressRefresh(t, width) {
 	const idle = () => !document.querySelector('.refresh-btn.refreshing');
 	await t.until('the header Refresh has stopped', idle, null, { timeout: 20000, hard: true });

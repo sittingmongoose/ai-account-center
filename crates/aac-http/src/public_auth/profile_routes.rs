@@ -362,7 +362,6 @@ impl Profiles {
             let directory = profile_path
                 .trim_end_matches(['\\', '/'])
                 .replace('/', "\\");
-            // Keep the supported path length out of the encoded SSH command line.
             input = BASE64
                 .encode(format!("{directory}\\{HISTORY_FILE}"))
                 .into_bytes();
@@ -410,11 +409,6 @@ impl Profiles {
                 "Select a configured Claude desktop account and platform.",
             );
         };
-        // For a Claude desktop profile the *name* is the identity (auth audit F17): AAC never reads
-        // Claude's account metadata, so there is no email or subject to compare, and the guard is
-        // this name pattern plus the approval on removal. The key-only providers (cursor, qwen,
-        // muse) are the same shape: a key and a label, no identity recorded because none exists to
-        // record; their write gate is the secure-transport check.
         if !crate::claude_open::manifest::profile_id_pattern(&id) {
             return super::plain(
                 400,
@@ -648,7 +642,6 @@ async fn object_body(request: Request, limit: usize) -> Option<Map<String, Value
         .await
         .ok()?;
     if bytes.is_empty() {
-        // `express.json()` reads a bodyless JSON request as `{}`.
         return Some(Map::new());
     }
     serde_json::from_slice(&bytes).ok()
@@ -760,8 +753,6 @@ fn codex_facts(root: &Path) -> Option<Value> {
         None => Value::Null,
     };
     let names: Vec<&str> = records.iter().map(|record| record.name.as_str()).collect();
-    // TS ignores an unregistered `$CCS_CODEX_PROFILE` (one warning) and answers no active
-    // profile; passing null keeps that answer without the warning.
     let (codex_home, profile_env) = process_env();
     let profile = profile_env.filter(|profile| names.contains(&profile.as_str()));
     Some(json!({
@@ -901,8 +892,6 @@ mod tests {
             .desktop_profiles(&super::super::DashboardAccess::test_browser())
             .await;
         assert_eq!(reply.status().as_u16(), 200);
-        // The POST starts and the GET reads the same Profiles::open owner; neither may hop to
-        // the private service's separate ClaudeOpen.
         assert_eq!(profiles.host_requests(), 0);
     }
 

@@ -1,9 +1,3 @@
-//! One action slot (Slint `ActionControl`) and the line under a row (`RowLine`).
-//!
-//! A slot is live, off with its reason, "refused" (dimmed but clickable: the click opens the reason under the row
-//! through the `refuse` action) or "coming". A running action or save (`busy`) holds every live control except the one
-//! that is itself running. An off control's reason shows on hover (`title`) and, on a tap, under its row.
-
 use super::Page;
 use super::model::{Action, Line};
 use crate::ui::*;
@@ -21,8 +15,6 @@ fn style_class(style: &str) -> &'static str {
     }
 }
 
-/// Whether the control can run now: a button stays live while its own request runs (it shows the spinner), an icon
-/// does not.
 pub fn live(a: &Action, busy: bool) -> bool {
     match a.kind.as_str() {
         "icon" => a.enabled && !busy,
@@ -30,7 +22,6 @@ pub fn live(a: &Action, busy: bool) -> bool {
     }
 }
 
-/// The platform glyph a button names ("apple", "windows").
 fn glyph(platform: &str) -> Option<AnyView> {
     let id = match platform {
         "apple" | "mac" => "mac",
@@ -41,7 +32,6 @@ fn glyph(platform: &str) -> Option<AnyView> {
     Some(view! { <PlatformGlyph id=id.to_string()/> }.into_any())
 }
 
-/// One slot. `reason` gets the tip of an off control that was tapped (rows show it under themselves).
 #[component]
 pub fn ActionControl(
     a: Action,
@@ -122,7 +112,6 @@ pub fn ActionControl(
     }
 }
 
-/// The view's icon names to the icons this build carries.
 pub fn icon_name(name: &str) -> &'static str {
     match name {
         "trash" => "trash",
@@ -153,8 +142,6 @@ pub fn icon_name(name: &str) -> &'static str {
     }
 }
 
-/// The line under a row: a remove or restore confirmation with the server's effect sentences, a refusal with its
-/// reason, or a request in flight.
 #[component]
 pub fn RowLine(#[prop(into)] line: Signal<Line>, page: Page) -> impl IntoView {
     view! {
@@ -177,7 +164,6 @@ pub fn RowLine(#[prop(into)] line: Signal<Line>, page: Page) -> impl IntoView {
     }
 }
 
-/// The reason a tap on an off control opened under its row; the next tap anywhere in the row clears it.
 #[component]
 pub fn ReasonLine(reason: RwSignal<String>) -> impl IntoView {
     view! {
@@ -194,8 +180,6 @@ pub fn ReasonLine(reason: RwSignal<String>) -> impl IntoView {
 mod tests {
     use super::icon_name;
 
-    // Device pass r45: Remove wallet draws a close mark, so the key's own Remove is the row's one trash; an unmapped
-    // name would fall back to the info glyph.
     #[test]
     fn remove_wallet_draws_a_close_mark_not_a_second_trash() {
         assert_eq!(icon_name("close"), "close");

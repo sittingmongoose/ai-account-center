@@ -254,7 +254,6 @@ fn proven_not_sent_settles_the_reservation_and_survives_restart() {
     assert!(s.pending("route-account", NOW).unwrap()["pendingAttempt"].is_null());
     s.prepare("route-account", &key, &caller(), &snap, NOW, &entropy(8))
         .unwrap();
-    // A delayed ambiguous answer cannot undo a committed no-send receipt.
     assert_eq!(
         s.finish("route-account", &attempt, Outcome::Ambiguous, None, NOW, None)
             .unwrap()["outcome"],
@@ -314,7 +313,6 @@ fn fresh_verification_requires_exact_decrement_and_refill() {
             _ => {}
         };
         let r = if mode == 1 {
-            // This read started before begin; equal wall timestamps cannot make it post-claim proof.
             s.finish("route-account", &a, Outcome::Reset, Some(&after), NOW + 1, None)
         } else {
             s.read_finish("route-account", &a, Outcome::Reset, Some(&after), NOW + 1, None)
@@ -579,15 +577,12 @@ fn claude_fable_reset_stays_pending_when_the_reported_scope_does_not_fall() {
 
 #[test]
 fn a_codex_credit_gone_after_openai_said_reset_confirms_and_unlocks() {
-    // OpenAI removes a redeemed Codex credit from its list. With OpenAI's own `reset` on record, a newer read
-    // of the same identity without the credit settles the attempt; without it, the lock stays.
     for provider_said_reset in [true, false] {
         let (_d, mut s) = open();
         let mut snap = snapshot("codex");
         snap.read_ticket = Some(s.captured_ticket("route-account").unwrap());
         let (_, a) = begin(&mut s, &snap);
         if provider_said_reset {
-            // The 2026-11-16 shape: OpenAI answered `reset`, and no read proved it then.
             s.read_finish("route-account", &a, Outcome::Reset, None, NOW, None)
                 .unwrap();
         }
@@ -603,15 +598,12 @@ fn a_codex_credit_gone_after_openai_said_reset_confirms_and_unlocks() {
                 "claimed-unconfirmed"
             }
         );
-        // Settled means unlocked; unconfirmed keeps the account's lock.
         let lock = s.pending("route-account", NOW + 2).unwrap();
         assert_eq!(lock["attemptKey"].is_null(), provider_said_reset);
     }
 }
 #[test]
 fn a_codex_reset_in_the_same_call_as_a_credit_less_read_settles_the_claim() {
-    // L2: OpenAI's `reset`/`alreadyRedeemed` can arrive in the same finish call as the post-send read that no
-    // longer lists the credit. One call, not two, settles when OpenAI itself credited this attempt.
     for outcome in [Outcome::Reset, Outcome::PriorSuccess] {
         let (_d, mut s) = open();
         let mut snap = snapshot("codex");
@@ -628,7 +620,6 @@ fn a_codex_reset_in_the_same_call_as_a_credit_less_read_settles_the_claim() {
         assert_eq!(r["providerSuccess"], true);
         assert!(s.pending("route-account", NOW + 2).unwrap()["attemptKey"].is_null());
     }
-    // `ambiguous` means OpenAI gave no answer for this attempt; a missing credit alone proves nothing.
     let (_d, mut s) = open();
     let mut snap = snapshot("codex");
     snap.read_ticket = Some(s.captured_ticket("route-account").unwrap());
@@ -645,8 +636,6 @@ fn a_codex_reset_in_the_same_call_as_a_credit_less_read_settles_the_claim() {
 }
 #[test]
 fn a_stale_or_other_identity_credit_less_read_does_not_settle_a_codex_claim() {
-    // L3: with OpenAI's `reset` on record, the credit-less branch still needs a read that started after the
-    // claim, of the same identity. A pre-claim read ticket cannot confirm it.
     let (_d, mut s) = open();
     let mut snap = snapshot("codex");
     snap.read_ticket = Some(s.captured_ticket("route-account").unwrap());
@@ -656,14 +645,12 @@ fn a_stale_or_other_identity_credit_less_read_does_not_settle_a_codex_claim() {
     let mut after = snap.clone();
     after.observed_at_ms += 1;
     after.grants.remove(1);
-    // This read was captured before begin reserved the claim, so its ticket is older than the claim's.
     let r = s
         .finish("route-account", &a, Outcome::Ambiguous, Some(&after), NOW + 1, None)
         .unwrap();
     assert_eq!(r["outcome"], "claimed-unconfirmed");
     assert_eq!(r["providerSuccess"], true);
     assert_eq!(s.pending("route-account", NOW + 2).unwrap()["attemptKey"], a);
-    // Nor can another login confirm it, even from a fresh read ticket.
     let (_d, mut s) = open();
     let mut snap = snapshot("codex");
     snap.read_ticket = Some(s.captured_ticket("route-account").unwrap());
@@ -681,8 +668,6 @@ fn a_stale_or_other_identity_credit_less_read_does_not_settle_a_codex_claim() {
 }
 #[test]
 fn a_redeeming_codex_credit_has_its_own_reason_and_stays_unclaimable() {
-    // OpenAI reports the credit `redeeming` while it refills: the count stays, the credit is not spent, and it is
-    // neither usable nor saved, so its reason names what is happening instead of the generic "can't be used yet".
     let (_d, mut s) = open();
     let mut snap = snapshot("codex");
     snap.grants[1].usable = false;
@@ -697,7 +682,6 @@ fn a_redeeming_codex_credit_has_its_own_reason_and_stays_unclaimable() {
             .unwrap_err(),
         "redeeming"
     );
-    // A Claude grant that is merely not usable yet keeps the generic reason.
     let mut claude = snapshot("claude");
     claude.grants[1].usable = false;
     let inv = s.read_inventory("other-account", &claude, NOW, &entropy(42)).unwrap();
@@ -788,9 +772,6 @@ fn begin_refuses_a_pre_hold_token_during_cooldown() {
     let first = s
         .prepare("route-account", &k, &caller(), &snap, NOW, &entropy(2))
         .unwrap();
-    // A legacy multi-token database: a second confirmation issued before the cooldown
-    // hold existed. Single-token prepare now refuses a second issue, so begin's own
-    // hold check is the only guard left for a token that pre-dates the hold.
     let second_token = entropy(5);
     let second_key: String = {
         use sha2::Digest;
@@ -826,8 +807,6 @@ fn begin_refuses_a_pre_hold_token_during_cooldown() {
             .unwrap_err(),
         "cooldown"
     );
-    // The pre-hold token still burns, but the refused reservation leaves no pending
-    // attempt and no outstanding confirmation behind.
     let db = rusqlite::Connection::open(d.path().join("reset.sqlite")).unwrap();
     for table in ["confirmations", "claim_tokens"] {
         let n: i64 = db
@@ -847,9 +826,6 @@ fn prepare_reports_cooldown_before_rate_limit() {
     let (k, a) = begin(&mut s, &snap);
     s.read_finish("route-account", &a, Outcome::Cooldown, None, NOW, Some(60_000))
         .unwrap();
-    // Out of budget too: six prepare writes inside the 60 s window. The committed
-    // cooldown must win over the rate limit, exactly as gate(prepare=true) reports it,
-    // and the refusal must still issue no token.
     {
         let db = rusqlite::Connection::open(d.path().join("reset.sqlite")).unwrap();
         let canonical: String = db
@@ -875,15 +851,11 @@ fn prepare_reports_cooldown_before_rate_limit() {
 }
 #[test]
 fn native_dispatch_never_echoes_provider_bodies() {
-    // The refusal word, not the request: the provider's words are untrusted and the status service logs
-    // what it returns, so an error that echoed them would write them to the log.
     let err = aac_status::reset::dispatch(&json!({"providerBody":"synthetic-untrusted"}).to_string())
         .expect_err("an unknown request field is refused");
     assert_eq!(err, "shape");
     assert!(!err.contains("synthetic-untrusted"), "{err}");
     assert!(!err.contains("providerBody"), "{err}");
-    // The same words inside fields the parser does know: refused, and the refusal is a word rather than a
-    // message built from them.
     let err = aac_status::reset::dispatch(
         &json!({"dbPath":"/nonexistent/claims.sqlite","op":"synthetic-untrusted","account":"route",
                 "nowMs":0,"key":"","caller":"","token":"","entropy":"","reason":null})
@@ -923,7 +895,6 @@ fn unknown_kinds_keep_bounded_provider_words_and_known_kinds_have_none() {
     assert_eq!(g[2].words, None);
     assert_eq!(provider_words(&"x".repeat(80)).unwrap().len(), 48);
     assert_eq!(provider_words("  \u{7}  "), None);
-    // the public row carries the words for the unknown grant only, and never makes it claimable
     let (_d, mut s) = open();
     let mut snap = snapshot("claude");
     snap.grants[0].kind = "unknown".into();
@@ -951,7 +922,6 @@ fn a_confirmed_claim_reports_the_refilled_windows_from_the_verification_read() {
         .unwrap();
     assert_eq!(r["outcome"], "claimed");
     assert_eq!(r["windows"], json!([{"id":"seven_day","usedPercent":12.5}]));
-    // an unconfirmed result never reports windows
     let (_d, mut s) = open();
     let (_, a) = begin(&mut s, &snap);
     let r = s
@@ -1022,7 +992,6 @@ fn simultaneous_confirmations_produce_only_one_write_permission() {
             .unwrap_err(),
         "claim-token-outstanding"
     );
-    // Racing replays of the originating token still yield exactly one Write.
     let t2 = t1.clone();
     drop(s);
     let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));

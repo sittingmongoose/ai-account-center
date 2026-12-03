@@ -32,7 +32,6 @@ fn js_number(value: &Value) -> Value {
             return Value::Number(signed.into());
         }
     }
-    // Keep the f64 spelling for non-integer or out-of-range magnitudes.
     serde_json::Number::from_f64(raw).map_or_else(|| value.clone(), Value::Number)
 }
 

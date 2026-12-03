@@ -42,7 +42,6 @@ pub fn replace_file_atomically(file_path: &Path, content: &[u8]) -> Result<(), (
         file.sync_all().map_err(|_| ())?;
         drop(file);
         std::fs::rename(&temporary, file_path).map_err(|_| ())?;
-        // Windows cannot open a folder for fsync; the file itself was synced.
         #[cfg(unix)]
         if let Some(parent) = file_path.parent() {
             let dir = std::fs::File::open(parent).map_err(|_| ())?;
@@ -85,8 +84,6 @@ mod tests {
     fn a_planted_temp_link_is_never_followed() {
         let dir = tempfile::tempdir().expect("tempdir");
         let file = dir.path().join("auth.json");
-        // The exact temp name is random; a folder at the target path makes the
-        // rename fail and the write must report the fixed error.
         std::fs::create_dir(&file).expect("plant");
         assert!(replace_file_atomically(&file, b"x").is_err());
     }

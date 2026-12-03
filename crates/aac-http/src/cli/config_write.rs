@@ -101,8 +101,6 @@ pub fn read_tls_block(file: &Path) -> Result<Value, ()> {
             return Err(());
         }
     };
-    // The TS loader reports the same line before it throws (once per path per process; each
-    // CLI invocation is one process and reads the block once).
     let invalid = || {
         eprintln!(
             "[X] Failed to load config: Invalid config format in {}",
@@ -155,8 +153,6 @@ pub fn mutate(
     let map = values
         .as_object_mut()
         .ok_or("configuration layer must be an object")?;
-    // The product loader requires a numeric version >= 1; a config created here carries the
-    // current schema version (UNIFIED_CONFIG_VERSION), as the TS save's defaults do.
     map.entry("version".to_string()).or_insert(json!(14));
     let backup = backup_config(file, SystemTime::now())?;
     change(map);
@@ -421,13 +417,11 @@ mod tests {
     fn a_live_lock_blocks_and_a_dead_lock_is_taken_over() {
         let dir = tempfile::tempdir().unwrap();
         let lock = dir.path().join("config.yaml.lock");
-        // A dead owner with a fresh timestamp: the TS writer takes it over at once.
         std::fs::write(&lock, format!("999999\n{}\nother-token", now_ms())).unwrap();
         let held = acquire(dir.path()).expect("dead owner takeover");
         assert!(lock.exists());
         drop(held);
         assert!(!lock.exists(), "released on drop");
-        // A live owner (this process) holds: acquire refuses after its retries.
         std::fs::write(
             &lock,
             format!("{}\n{}\nother-token", std::process::id(), now_ms()),

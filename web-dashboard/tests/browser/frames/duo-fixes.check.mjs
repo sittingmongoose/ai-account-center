@@ -1,4 +1,3 @@
-// Regressions from the installed Duo app. Synthetic design fixtures; no provider refresh or real accounts.
 import { openFixtureDetails } from './duo-poll.check.mjs';
 import { readFileSync } from 'node:fs';
 const SCREEN = { width: 466, height: 678 };
@@ -15,8 +14,6 @@ async function open(t, width, height, safe, longPins = false) {
     const view = JSON.parse(
       readFileSync(new URL('../../../leptos/fixtures/status-design-view.json', import.meta.url))
     );
-    // A real report shape with enough content to fill a sheet. Keep the last row visible while its plate ends
-    // near the top of the viewport; on the base, a transformed plate then puts the tall sheet above the viewport.
     const rich = view.pinned.updates[0];
     view.pinned.updates = view.pinned.updates.map((p) => ({ ...rich, id: p.id, title: p.title }));
     await t.page.route(
@@ -27,8 +24,6 @@ async function open(t, width, height, safe, longPins = false) {
   await navigate(t, safe);
   await t.page.waitForSelector('.c2-rows button');
 }
-// The base's safe= override was immutable. For a faithful baseline, --set rawProbe=1 instead overrides only
-// computed env() padding, before WASM starts, with no resize or lifecycle event. Candidate runs use safe= itself.
 async function navigate(t, safe, options) {
   if (t.args.rawProbe) {
     await t.page.addInitScript(
@@ -50,7 +45,6 @@ async function navigate(t, safe, options) {
   }
   await t.goto(`/app/status?e2e${t.args.rawProbe ? '' : `&safe=${safe}`}`, options);
 }
-// The safe= override uses the same padding probe as env(). The fallback identifies it on the unmodified base.
 async function safe(t, padding) {
   await t.page.evaluate((padding) => {
     const probe =
@@ -177,7 +171,6 @@ export const tests = {
       await t.page.getAttribute('html', 'data-chrome'),
       'phone'
     );
-    // Beyond the old 350 ms settle window, with no resize/orientation event.
     await t.page.waitForTimeout(1700);
     await safe(t, '82px 0px 34px 0px');
     await t.page.waitForTimeout(250);
@@ -213,7 +206,6 @@ export const tests = {
     await t.page.waitForTimeout(100);
     await check('strip arrives');
     await safe(t, '0px');
-    // A real viewport event while env temporarily drops to zero must also retain clearance.
     await t.page.evaluate(() => dispatchEvent(new Event('resize')));
     await t.page.waitForTimeout(100);
     await check('strip briefly missing');
@@ -245,7 +237,6 @@ export const tests = {
         await trigger.focus();
         const y = await t.page.evaluate(() => scrollY);
         await t.check('pin opens far down the page', y > 1000, String(y));
-        // Record scroll at activation: Enter can finish scrolling a focused, animated row before its click.
         await t.page.evaluate(() =>
           document.addEventListener(
             'click',
@@ -255,7 +246,6 @@ export const tests = {
             { capture: true, once: true }
           )
         );
-        // Keyboard activation remains deterministic while its ancestor moves; it is a real UI event.
         await t.page.keyboard.press('Enter');
         await t.page.waitForSelector('.c2-sheet-host');
         await t.page.waitForTimeout(100);
@@ -282,7 +272,6 @@ export const tests = {
             document.documentElement.style.overflow === 'hidden'
         );
         await t.check('background scroll is locked', locked);
-        // Use DOM activation on the base too: an offscreen X must still close, as in the owner report.
         await t.page.locator('.sheet-close').evaluate((e) => e.click());
         await t.page.waitForSelector('.c2-sheet-host', { state: 'detached' });
         const restored = await t.page.evaluate(() => scrollY);
@@ -298,7 +287,6 @@ export const tests = {
   ),
 };
 
-// Disable only the inset probe's observer to exercise the launch/lifecycle fallback separately.
 async function noInsetObserver(t) {
   await t.page.addInitScript(() => {
     const Native = window.ResizeObserver;
@@ -315,7 +303,6 @@ async function noInsetObserver(t) {
     };
   });
 }
-// Like their neighbours, these block service workers: the fixture server has no /sw.js (duo-Astra-6-L1).
 tests['duo regression: startup settle catches delayed insets'] = async (t) => {
   await t.newContext({
     viewport: { width: 669, height: 869 },
@@ -364,7 +351,6 @@ for (const event of ['pageshow', 'focus', 'visibilitychange']) {
   };
 }
 
-// Interaction checks after viewport placement: close methods, scroll restoration, focus and nested scroll locks.
 tests['duo interactions: pin Escape scrim fling and reopen'] = async (t) => {
   await open(t, 669, 869, '82,0,34,0');
   const trigger = t.page.locator('.c2-row').first();
@@ -411,7 +397,6 @@ tests['duo interactions: pin Escape scrim fling and reopen'] = async (t) => {
 };
 tests['duo interactions: Details and approval use body with nested locks'] = async (t) => {
   await open(t, 951, 669, '0,84,34,0');
-  // The frame starts its dashboard controller on the first account-backed tab, then keeps it when returning to Status.
   await t.page.locator('.rail a[href="/app/home"]').click();
   await t.page.waitForFunction(() => window.aacFrameDashboard?.state?.().hasData === true);
   await t.page.locator('.rail a[href="/app/status"]').click();

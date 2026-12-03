@@ -1,13 +1,3 @@
-// Astra M3 regression: an active Claude Open appears on retained Home.
-//
-// A managed Open returns 202 from the native public front door, the
-// public profiles route shows its progress, and retained Home must show the same operation in
-// both modes (the native Home group on, and the view switch on with the group off).
-//
-//   AAC_M6_TARGET_CLI=<aac-http> bun tests/spec/home-active-open.mjs
-//   AAC_RECHECK_HOME_GROUP=off ...   (the second mode)
-//
-// Fixture data only, in a temporary CCS home; no provider is called.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';

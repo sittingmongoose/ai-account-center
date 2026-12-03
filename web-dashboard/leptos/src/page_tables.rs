@@ -1,34 +1,19 @@
-//! The tables the pages read, compiled in from their owners.
-//!
-//! Each table has exactly one source file in the repository (`config/tables/*.json`, and
-//! `crates/aac-views/src/pricing/data.json` for the pricing registry the Rust resolver reads), and the page asks the
-//! runtime for that file's own bytes through the `globalThis.aacWasm` seam instead of carrying a copy. A page module
-//! parses the string inside a function and memoises the result (rule A1 of
-//! `readonly/PORT-SEAM-DESIGN.md`: never at module body, because the modules are evaluated before the instance is
-//! bound).
-
 use wasm_bindgen::prelude::*;
 
-/// `config/tables/antigravity-columns.json`: the eight Antigravity pool columns and their plan subsets.
 const ANTIGRAVITY: &str = include_str!("../../../config/tables/antigravity-columns.json");
-/// `config/tables/cursor-plans.json`: the Cursor and X plan codes and their display names.
 const CURSOR_PLANS: &str = include_str!("../../../config/tables/cursor-plans.json");
-/// `crates/aac-views/src/pricing/data.json`: the pricing registry, its aliases, read by `aac-views` too.
 const MODEL_RATES: &str = include_str!("../../../crates/aac-views/src/pricing/data.json");
 
-/// The Antigravity column table, byte for byte the file the Rust table is generated from.
 #[wasm_bindgen(js_name = antigravityColumnsJson)]
 pub fn antigravity_columns_json() -> String {
     ANTIGRAVITY.to_string()
 }
 
-/// The Cursor plan table, byte for byte its owner.
 #[wasm_bindgen(js_name = cursorPlansJson)]
 pub fn cursor_plans_json() -> String {
     CURSOR_PLANS.to_string()
 }
 
-/// The pricing registry, byte for byte the file `aac-views` prices with.
 #[wasm_bindgen(js_name = modelRatesJson)]
 pub fn model_rates_json() -> String {
     MODEL_RATES.to_string()
@@ -45,7 +30,6 @@ mod tests {
 
     #[test]
     fn every_table_crosses_the_seam_unchanged() {
-        // The exports return the file's own bytes, so what the page parses is what the owner says.
         assert_eq!(antigravity_columns_json(), ANTIGRAVITY);
         assert_eq!(cursor_plans_json(), CURSOR_PLANS);
         assert_eq!(model_rates_json(), MODEL_RATES);

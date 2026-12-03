@@ -288,9 +288,6 @@ impl StoreHost {
         if let Some(root) = host.boot.dir.parent() {
             crate::analytics_storage::attach(root, &host);
         }
-        // One queue, STORE_PERMITS takers: a thread parks in recv holding the queue lock, and
-        // releases it before running the call, so the next free thread takes the next call.
-        // Workers hold a Weak: when the last Arc drops, the sender goes, recv ends, they exit.
         for _ in 0..STORE_PERMITS {
             let queue = Arc::clone(&host.queue);
             let weak = Arc::downgrade(&host);
@@ -351,7 +348,6 @@ impl StoreHost {
     /// store) is kept and named by `hostJobs`; the service still serves its other routes,
     /// and TS's `open` retries the dispatch and gets the same code.
     pub(crate) fn open_at_boot(self: &Arc<Self>) {
-        // The engine only: the boot never reads its status (that answer was discarded).
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             ops::open_slot(&self.slot, &self.boot.open_args())
         }));
@@ -730,7 +726,6 @@ impl StoreHost {
         };
         let models = strings("models");
         let routes = strings("routes");
-        // The bridge's MAX_PRICING_PAIRS cap, counting the empty route facts_table adds.
         if models.len() * (routes.len() + 1) > 8_000 {
             return Ok("null".to_string());
         }
@@ -775,10 +770,6 @@ impl StoreHost {
 
     fn jobs_json(&self) -> String {
         let engine = self.engine();
-        // The persisted failure records survive a host restart; each is one meta write
-        // holding a monotonic sequence plus code/time, so a backward wall clock cannot
-        // hide a new failure (round 3 L1). When a meta write fails, the newer in-memory
-        // record keeps the failure visible with `last*Persisted: false`.
         let (error, share) = engine
             .as_ref()
             .map(|engine| {
@@ -851,8 +842,6 @@ impl StoreHost {
             return Ok(json!({"state": "unavailable", "reason": reason}));
         };
         let status = ops::call(&engine, "status", "{}").map_err(|_| Decline::Internal)?;
-        // Byte statistics walk the whole file: measured on their own thread when due, so this
-        // read and the next never wait for them (the answer names when they were measured).
         if engine.stats_due(aac_store::engine::now_ms()) {
             let measuring = Arc::clone(&engine);
             let spawned = std::thread::Builder::new()
@@ -921,13 +910,6 @@ impl StoreHost {
                     .max(state.jobs.known_share_seq),
             )
         };
-        // R3 review L1: the operator warning must survive a host restart. Persist one
-        // record per failure kind — a monotonic sequence with the fixed code and time
-        // (never the message, which can name private paths). TS's hosted-jobs watch reads
-        // them back through `hostJobs` and warns as it does for the in-process loop; the
-        // sequence, not the wall time, identifies a new failure (round 3 L1).
-        // If `set_meta` fails, keep the failure record in memory so `hostJobs` still names
-        // it with a monotonic sequence and `last*Persisted: false`.
         let engine = self.engine();
         let stamp = |key: &str, record: Value| -> bool {
             let Some(engine) = engine.as_ref() else {
@@ -992,11 +974,6 @@ impl StoreHost {
             return Ok(false);
         };
         let at = now as i64;
-        // R3: read only the two meta keys this pass decides on. The old `status` call walked
-        // the whole database (`redb::WriteTransaction::stats()`) just to reach `meta`; on a
-        // 1.2 GB store that was a ~259 MiB spike every 15 minutes. `get_meta` is a bounded
-        // point read. Both keys are read before `maintain`, exactly the one snapshot the old
-        // `status` gave, so the verify/backup decisions are unchanged.
         let last_verify = engine
             .get_meta("last_verify_ms")
             .map_err(|e| e.to_string())?;
@@ -1147,20 +1124,16 @@ mod tests {
         let dir = root.path().join("store");
         let host = StoreHost::new(boot(dir.clone()));
         host.open_at_boot();
-        // TS's open on the opened boot is its status, never already_open.
         let opened = host.call_blocking("open", &json!({ "dir": dir }).to_string())?;
         assert!(opened.contains("\"state\":\"ready\""), "{opened}");
-        // Another folder is refused before dispatch can open it.
         let other = root.path().join("other");
         let refused = host.call_blocking("open", &json!({ "dir": other }).to_string());
         assert!(
             matches!(&refused, Err(e) if e.starts_with("invalid:")),
             "{refused:?}"
         );
-        // While the host holds the store, the kernel lock refuses a second writer.
         let second = ops::open_engine(&dir.to_string_lossy(), None, None);
         assert!(second.is_err_and(|e| e.code == "lock_held"));
-        // The write/read contract round-trips, NAPI-shaped errors included.
         let t = 1_790_000_000_000u64;
         host.call_blocking("record", &observation(t))?;
         let history = host.call_blocking(
@@ -1174,15 +1147,12 @@ mod tests {
             matches!(&unknown, Err(e) if e.starts_with("invalid:")),
             "{unknown:?}"
         );
-        // Status from the engine in process, and it is the healthy document rather than any
-        // `Ok`: `read_status` admits `degraded` too, so a store that opened with loss passed here.
         let status = host
             .status_value()
             .expect("status while the engine is open");
         assert_eq!(status["state"], "ready", "{status}");
         host.close_engine();
         assert!(host.status_value().is_err());
-        // The lock went with the engine: the same folder opens again.
         assert!(ops::open_engine(&dir.to_string_lossy(), None, None).is_ok());
         Ok(())
     }
@@ -1212,13 +1182,10 @@ mod tests {
         host.open_at_boot();
         let engine = host.engine().ok_or("engine")?;
         let now = aac_store::engine::now_ms();
-        // A live-shaped scanner checkpoint: 64 MiB the full-database stats walk would read.
         let blob = vec![0x5au8; 64 * 1024 * 1024];
         aac_store::analytics_cache::put(&engine, "live/scanner/ubuntu", &blob)
             .map_err(|e| e.to_string())?;
         drop(blob);
-        // Both intervals recently satisfied: the pass runs `maintain` and skips the backup,
-        // so its only reads are the meta point reads (and `maintain`'s own bounded work).
         engine
             .set_meta("last_verify_ms", &now.to_string())
             .map_err(|e| e.to_string())?;
@@ -1231,7 +1198,6 @@ mod tests {
         host.job_pass(now);
         let after = thread_rchar().ok_or("rchar after")?;
         let read = after.saturating_sub(before);
-        // The base reads the 64 MiB checkpoint (stats walk); the fix reads a few MiB at most.
         assert!(
             read < 32 * 1024 * 1024,
             "maintenance pass read {read} bytes; it must not walk the 64 MiB store"
@@ -1277,10 +1243,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_usage_read_during_the_boot_open_is_never_a_missing_store() -> Result<(), String> {
         let root = tempfile::tempdir().map_err(|e| e.to_string())?;
-        // Never opened: the bounded wait ends busy.
         let host = StoreHost::new(boot(root.path().join("never")));
         assert_eq!(host.usage_read_ready().await, Err(Decline::Busy));
-        // An open that finishes inside the wait: the read is served.
         let host = StoreHost::new(boot(root.path().join("store")));
         let opener = Arc::clone(&host);
         let open = std::thread::spawn(move || {
@@ -1291,7 +1255,6 @@ mod tests {
         open.join().map_err(|_| "the open panicked".to_string())?;
         assert_eq!(host.usage_read_ready().await, Ok(()));
         host.close_engine();
-        // A failed open (the store directory is a file): unsupported, as before.
         let blocked = root.path().join("a-file");
         std::fs::write(&blocked, b"x").map_err(|e| e.to_string())?;
         let failed = StoreHost::new(boot(blocked));
@@ -1307,7 +1270,6 @@ mod tests {
         let root = tempfile::tempdir().map_err(|e| e.to_string())?;
         let dir = root.path().join("store");
         {
-            // Enough history that rebuilding the projections from the logs takes a while.
             let engine =
                 ops::open_engine(&dir.to_string_lossy(), None, None).map_err(|e| e.to_string())?;
             for batch in 0..24u64 {
@@ -1330,7 +1292,6 @@ mod tests {
             }
             engine.close().map_err(|e| e.to_string())?;
         }
-        // Without its redb the next open rebuilds every projection from the logs.
         std::fs::remove_file(dir.join("aac.redb")).map_err(|e| e.to_string())?;
         let host = StoreHost::new(boot(dir));
         let opener = Arc::clone(&host);
@@ -1441,7 +1402,6 @@ mod tests {
     fn a_failed_share_backup_keeps_its_warning_across_a_host_restart() -> Result<(), String> {
         let root = tempfile::tempdir().map_err(|e| e.to_string())?;
         let dir = root.path().join("store");
-        // A file where the share folder should be: the local backup succeeds, the mirror fails.
         let share = root.path().join("share-copy");
         std::fs::write(&share, b"not a folder").map_err(|e| e.to_string())?;
         let mut config = boot(dir.clone());
@@ -1462,7 +1422,6 @@ mod tests {
             dir.join("backups").join("sets").is_dir(),
             "the local backup is intact"
         );
-        // Restart: the failure record survives in the store, not only this boot's memory.
         host.close_engine();
         drop(host);
         let reopened = StoreHost::new(boot(dir.clone()));
@@ -1479,7 +1438,6 @@ mod tests {
     fn a_failed_job_pass_persists_its_fixed_code_not_the_message() -> Result<(), String> {
         let root = tempfile::tempdir().map_err(|e| e.to_string())?;
         let dir = root.path().join("store");
-        // A file where the backup root should be: the pass fails before any mirror.
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         std::fs::write(dir.join("backups"), b"not a folder").map_err(|e| e.to_string())?;
         let host = StoreHost::new(boot(dir.clone()));
@@ -1494,8 +1452,6 @@ mod tests {
             "{code}"
         );
         assert_eq!(jobs["jobs"]["lastShareFailedMs"], Value::Null);
-        // The persisted record is one meta value: sequence, fixed code and time — no
-        // private path reaches it.
         let engine = host.engine().ok_or("engine")?;
         let persisted = engine
             .get_meta("ts:host_job_last_error")
@@ -1509,9 +1465,7 @@ mod tests {
             !persisted.contains(root.path().to_str().ok_or("root")?),
             "no private path: {persisted}"
         );
-        // The kernel lock lives until every Arc drops: release this one before the restart.
         drop(engine);
-        // Restart keeps the code and time.
         host.close_engine();
         drop(host);
         let reopened = StoreHost::new(boot(dir.clone()));
@@ -1527,9 +1481,6 @@ mod tests {
     #[test]
     fn a_backward_clock_still_names_a_new_failure() -> Result<(), String> {
         let root = tempfile::tempdir().map_err(|e| e.to_string())?;
-        // The error record: a file where the backup root should be fails every pass,
-        // whatever the clock says. The second pass is stamped earlier — a real backward
-        // step, not a 1970 fixture time the seal path would read as a different era.
         let now = aac_store::engine::now_ms();
         let dir = root.path().join("store");
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -1541,7 +1492,6 @@ mod tests {
         let jobs: Value = serde_json::from_str(&host.jobs_json()).map_err(|e| e.to_string())?;
         assert_eq!(jobs["jobs"]["lastErrorSeq"], json!(2));
         assert_eq!(jobs["jobs"]["lastErrorMs"], json!(now - 1_000));
-        // The sequence survives the restart too.
         host.close_engine();
         drop(host);
         let reopened = StoreHost::new(boot(dir.clone()));
@@ -1549,7 +1499,6 @@ mod tests {
         let jobs: Value = serde_json::from_str(&reopened.jobs_json()).map_err(|e| e.to_string())?;
         assert_eq!(jobs["jobs"]["lastErrorSeq"], json!(2));
         reopened.close_engine();
-        // The share record: mirror failures on due passes, the second stamped earlier.
         let dir = root.path().join("store-share");
         let share = root.path().join("share-copy");
         std::fs::write(&share, b"not a folder").map_err(|e| e.to_string())?;
@@ -1579,8 +1528,6 @@ mod tests {
     -> Result<(), String> {
         let root = tempfile::tempdir().map_err(|e| e.to_string())?;
         let now = aac_store::engine::now_ms();
-        // Fresh host: closing the engine's db while the host slot keeps it makes both the
-        // pass and set_meta fail, as when aac.redb refuses writes.
         let dir = root.path().join("store-unpersisted");
         let host = StoreHost::new(boot(dir));
         host.open_at_boot();
@@ -1595,7 +1542,6 @@ mod tests {
         assert_eq!(jobs["jobs"]["lastErrorCode"], json!("closed"), "{jobs}");
         assert_eq!(jobs["jobs"]["lastErrorPersisted"], json!(false), "{jobs}");
 
-        // A second unpersisted failure advances the sequence monotonically.
         host.job_pass(now + 1_000);
         let jobs: Value = serde_json::from_str(&host.jobs_json()).map_err(|e| e.to_string())?;
         assert_eq!(jobs["jobs"]["lastErrorSeq"], json!(2), "{jobs}");
@@ -1603,7 +1549,6 @@ mod tests {
         assert_eq!(jobs["jobs"]["lastErrorPersisted"], json!(false), "{jobs}");
         host.close_engine();
 
-        // After a persisted failure (seq 1), an unpersisted failure advances to seq 2.
         let dir = root.path().join("store-after-persisted");
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         std::fs::write(dir.join("backups"), b"not a folder").map_err(|e| e.to_string())?;
@@ -1630,8 +1575,6 @@ mod tests {
     #[test]
     fn a_reopened_host_names_a_new_instance_and_keeps_its_persisted_failure() -> Result<(), String>
     {
-        // M3: the watch resets its cursors when this identity changes, so a reopened host's
-        // persisted failure 1 is a baseline, not a failure already reported.
         let root = tempfile::tempdir().map_err(|e| e.to_string())?;
         let now = aac_store::engine::now_ms();
         let dir = root.path().join("store-instance");
@@ -1664,8 +1607,6 @@ mod tests {
         let root = tempfile::tempdir().map_err(|e| e.to_string())?;
         let now = aac_store::engine::now_ms();
 
-        // Case 1 (seq 1 -> 2): Boot 1 persists seq 1; Boot 2 restarts via open_at_boot,
-        // then the engine closes before the next failing pass.
         let dir1 = root.path().join("store-restart-seq1");
         std::fs::create_dir_all(&dir1).map_err(|e| e.to_string())?;
         std::fs::write(dir1.join("backups"), b"not a folder").map_err(|e| e.to_string())?;
@@ -1694,9 +1635,6 @@ mod tests {
         assert_eq!(jobs["jobs"]["lastErrorPersisted"], json!(false), "{jobs}");
         host2.close_engine();
 
-        // Case 2 (seq 2 -> 3): Boot 1 persists seq 1 and seq 2; Boot 2 opens via
-        // open_idempotent (after a locked open_at_boot), then the engine closes before
-        // the next failing pass — sequence must advance to 3, never regress to 1.
         let dir2 = root.path().join("store-restart-seq2");
         std::fs::create_dir_all(&dir2).map_err(|e| e.to_string())?;
         std::fs::write(dir2.join("backups"), b"not a folder").map_err(|e| e.to_string())?;
@@ -1717,8 +1655,6 @@ mod tests {
         holder.close().map_err(|e| e.to_string())?;
         drop(holder);
         host2.call_blocking("open", &json!({ "dir": dir2 }).to_string())?;
-        // Close immediately after open_idempotent without calling jobs_json() first,
-        // proving open_idempotent itself seeded the monotonic floor.
         let engine = host2.engine().ok_or("engine")?;
         engine.close().map_err(|e| e.to_string())?;
         drop(engine);
@@ -1730,9 +1666,6 @@ mod tests {
         assert_eq!(jobs["jobs"]["lastErrorPersisted"], json!(false), "{jobs}");
         host2.close_engine();
 
-        // Case 3 (jobs_json ratchets the floor): a persisted failure written after boot
-        // is observed via jobs_json(), raising the floor so a later closed-engine pass
-        // still advances monotonically.
         let dir3 = root.path().join("store-ratchet");
         let host3 = StoreHost::new(boot(dir3));
         host3.open_at_boot();
@@ -1763,8 +1696,6 @@ mod tests {
         let root = tempfile::tempdir().map_err(|e| e.to_string())?;
         let now = aac_store::engine::now_ms();
 
-        // Fresh host: closed engine makes set_meta fail on a share failure; sequence
-        // starts at 1 and advances monotonically with lastSharePersisted: false.
         let dir_fresh = root.path().join("store-share-unpersisted");
         let host = StoreHost::new(boot(dir_fresh));
         host.open_at_boot();
@@ -1790,8 +1721,6 @@ mod tests {
         assert_eq!(jobs["jobs"]["lastSharePersisted"], json!(false), "{jobs}");
         host.close_engine();
 
-        // Restarted host after persisted share failures (seq 1 -> 2, and seq 2 -> 3):
-        // Boot 1 persists seq 1, Boot 2 seeds floor and advances to seq 2 when closed.
         let dir_restart = root.path().join("store-share-restart");
         let share = root.path().join("share-copy-file");
         std::fs::write(&share, b"not a folder").map_err(|e| e.to_string())?;
@@ -1823,7 +1752,6 @@ mod tests {
         host2.close_engine();
         drop(host2);
 
-        // Second persisted share failure on Boot 3 (seq 2), then Boot 4 closed -> seq 3.
         let mut config3 = boot(dir_restart.clone());
         config3.share_backup_dir = Some(share);
         let host3 = StoreHost::new(config3);
@@ -1865,7 +1793,6 @@ mod tests {
         let mut config = boot(root.path().join("store"));
         config.snapshot_directory = Some(snapshot.clone());
         let instance = "0123456789abcdef0123456789abcdef";
-        // No share/ai-account-center folder yet: no derivation, nothing created.
         assert_eq!(config.share_root(instance), None);
         let project = root.path().join("share").join("ai-account-center");
         std::fs::create_dir_all(&project).map_err(|e| e.to_string())?;

@@ -1,9 +1,3 @@
-//! The frame's sign-in state machine, ported from `public/frame-session.mjs`. Every state, word and guard that the JS
-//! module decided is here, as plain Rust: the transitions are synchronous and take the server's answer as an argument,
-//! so the whole machine runs on the host (its tests are frame-session.test.mjs's, by name). The wasm half in
-//! `mod.rs` only makes the calls and hands their answers in; the clock, the display clock, storage and the view's
-//! sink are injected.
-
 #[cfg(test)]
 use std::cell::RefCell;
 #[cfg(test)]
@@ -15,12 +9,10 @@ use serde_json::{Value, json};
 use super::SessionView;
 use super::words::{self, Banner, Strength as WordStrength, Transport};
 
-/// One key's value in the browser's storage.
 pub type Reader = Rc<dyn Fn(&str) -> Option<String>>;
 pub type Writer = Rc<dyn Fn(&str, &str)>;
 pub type Remover = Rc<dyn Fn(&str)>;
 
-/// The browser's own storage (localStorage), as the sign-in reads and writes it.
 #[derive(Clone)]
 pub struct Store {
     get: Reader,
@@ -29,12 +21,10 @@ pub struct Store {
 }
 
 impl Store {
-    /// A storage made of its three calls (the browser's own, in `mod.rs`).
     pub fn new(get: Reader, set: Writer, remove: Remover) -> Store {
         Store { get, set, remove }
     }
 
-    /// A storage in memory, with the map it writes to (tests).
     #[cfg(test)]
     pub fn memory() -> (Store, Rc<RefCell<BTreeMap<String, String>>>) {
         let data: Rc<RefCell<BTreeMap<String, String>>> = Rc::new(RefCell::new(BTreeMap::new()));
@@ -51,7 +41,6 @@ impl Store {
         (store, data)
     }
 
-    /// No storage at all (a private window that refuses it): reads find nothing, writes are dropped.
     pub fn none() -> Store {
         Store {
             get: Rc::new(|_| None),
@@ -61,18 +50,14 @@ impl Store {
     }
 }
 
-/// What the machine is given from outside: the clock, the display clock and storage.
 #[derive(Clone)]
 pub struct Env {
     pub now: Rc<dyn Fn() -> f64>,
-    /// "3:05 PM" for a moment, in the device's own words.
     pub clock: Rc<dyn Fn(f64) -> String>,
     pub store: Store,
-    /// Every view the machine publishes.
     pub publish: Rc<dyn Fn(&SessionView)>,
 }
 
-/// The fields a transition may set on the view it publishes.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Extras {
     pub message: Option<String>,
@@ -91,7 +76,6 @@ pub struct Extras {
     pub fresh: bool,
 }
 
-/// A refused request: the status, the payload and the limiter headers, which the words need.
 #[derive(Clone, Debug, Default)]
 pub struct Refused {
     pub status: Option<u16>,
@@ -124,15 +108,12 @@ impl Refused {
         (n.is_finite() && n > 0.0).then_some(n.ceil() as u32)
     }
 
-    /// Tries left: the answer's `triesLeft`, else the limiter's RateLimit-Remaining header.
     pub fn tries_left(&self) -> Option<u32> {
         self.payload_u32("triesLeft")
             .or_else(|| words::tries_left(&self.headers))
     }
 }
 
-/// An HTTP date (Retry-After's other form) as a moment. The page reads it with the browser's own Date; the host
-/// tests have no Date and the parser finds nothing, so no word invents one.
 #[cfg(target_arch = "wasm32")]
 fn parse_date(text: &str) -> Option<f64> {
     let at = js_sys::Date::parse(text);
@@ -144,8 +125,6 @@ fn parse_date(_: &str) -> Option<f64> {
     None
 }
 
-/// The outcome of Sign out: `ok` false keeps this browser signed in, and `failure` says why. On success `page` is the
-/// signed-out page to show (the caller re-reads the check before drawing it, so its note is the current one).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SignOut {
     pub ok: bool,
@@ -195,8 +174,6 @@ impl Core {
         }
     }
 
-    // ---------------------------------------------------------------- publishing
-    /// One view, built from the state right now: the transport note follows the latest check, as the JS module's did.
     fn publish(&mut self, signed_in: bool, state: &str, extra: Extras) {
         let note = words::transport_note(self.transport, self.auth_check.as_ref());
         let view = SessionView {
@@ -234,7 +211,6 @@ impl Core {
         (self.env.publish)(&view);
     }
 
-    /// The note under the form as it is now (a sign-out re-checks it, so a trust change shows at once).
     pub fn transport_note(&self) -> String {
         words::transport_note(self.transport, self.auth_check.as_ref()).to_string()
     }
@@ -243,7 +219,6 @@ impl Core {
         self.auth_check.as_ref()
     }
 
-    /// The check's answer, kept for the dashboard controller and the note.
     pub fn set_auth_check(&mut self, check: Option<Value>) {
         self.auth_check = check;
     }
@@ -252,7 +227,6 @@ impl Core {
         (self.env.now)()
     }
 
-    // ---------------------------------------------------------------- storage
     fn remember_sign_in(&mut self) {
         let now = self.now() as i64;
         (self.env.store.set)(words::SESSION_KEY, &now.to_string());
@@ -278,7 +252,6 @@ impl Core {
         read(words::SEEN_KEY).or_else(|| read(words::SESSION_KEY))
     }
 
-    /// How long a remembered sign-in lasts, from the server's lifetime in hours.
     pub(super) fn learn_session_hours(&mut self, hours: i64) {
         if hours <= 0 {
             return;
@@ -287,8 +260,6 @@ impl Core {
         (self.env.store.set)(words::LIFETIME_KEY, &hours.to_string());
     }
 
-    // ---------------------------------------------------------------- the launch check
-    /// Starts a check; false when one is already out.
     pub fn begin_check(&mut self) -> bool {
         if self.checking {
             return false;
@@ -297,7 +268,6 @@ impl Core {
         true
     }
 
-    /// GET /api/auth/setup: the remembered lifetime and whether the setup form exists.
     pub fn apply_setup(&mut self, setup: Option<Value>) {
         let Some(setup) = setup else {
             return;
@@ -311,7 +281,6 @@ impl Core {
         self.code_required = setup.get("setupCodeRequired").and_then(Value::as_bool) == Some(true);
     }
 
-    /// GET /api/auth/check's answer: signed in, setup, an ended session, or nobody yet.
     pub fn answer_check(&mut self, result: Result<Value, Refused>) {
         self.checking = false;
         match result {
@@ -359,13 +328,10 @@ impl Core {
         }
     }
 
-    /// Check again, without the launch: only a signed-out, idle page asks.
     pub fn recheck_needed(&self) -> bool {
         !self.view.signed_in && !self.busy
     }
 
-    // ---------------------------------------------------------------- the states
-    /// The first-run form, or the command to set sign-in up on the server.
     pub fn show_setup(&mut self, extra: Extras) {
         if self.setup_form {
             let mut strength = words::strength("");
@@ -414,19 +380,15 @@ impl Core {
         );
     }
 
-    /// The signed-out page after a sign-out or an ended session. The caller re-reads the check afterwards and
-    /// publishes again if the transport note changed (`mod.rs`).
     pub fn show_signed_out(&mut self, state: &str, extra: Extras) {
         self.publish(false, state, extra);
     }
 
-    /// The server no longer knows this browser's session: say whether it ran out, ended early or was revoked.
     pub fn ended(&mut self, reason: Option<&str>) {
         let extras = self.ended_parts(reason);
         self.show_signed_out("expired", extras);
     }
 
-    /// The signed-out page's fields, for a caller that re-reads the check before drawing it.
     pub fn signed_out_parts(&mut self) -> Extras {
         self.forget_sign_in();
         Extras {
@@ -436,7 +398,6 @@ impl Core {
         }
     }
 
-    /// The ended session's fields (the banner and the forgotten marks), for the same re-check.
     pub fn ended_parts(&mut self, reason: Option<&str>) -> Extras {
         let reason = match reason {
             Some(r) => r.to_string(),
@@ -453,7 +414,6 @@ impl Core {
         }
     }
 
-    /// The limited state's countdown ran out.
     pub fn limit_over(&mut self) {
         if !self.view.signed_in && !self.busy && self.view.state == "limited" {
             self.publish(
@@ -468,8 +428,6 @@ impl Core {
         }
     }
 
-    // ---------------------------------------------------------------- sign in
-    /// Starts a sign-in; the body to POST, or None (empty fields are said here, and nothing is sent).
     pub fn begin_sign_in(&mut self, user: &str, password: &str, remember: bool) -> Option<Value> {
         if self.busy {
             return None;
@@ -497,7 +455,6 @@ impl Core {
             .or_else(|| words::retry_seconds(&error.headers, self.now(), &parse_date))
     }
 
-    /// POST /api/auth/login's answer.
     pub fn answer_sign_in(&mut self, user: &str, result: Result<Value, Refused>) {
         match result {
             Ok(answer) => {
@@ -567,7 +524,6 @@ impl Core {
         self.remember_sign_in();
         self.busy = false;
         self.publish(false, "success", Extras::default());
-        // `fresh`: signed in through the form just now, so the frame may reopen the tab this device showed last.
         self.publish(
             true,
             "default",
@@ -578,8 +534,6 @@ impl Core {
         );
     }
 
-    // ---------------------------------------------------------------- the setup form
-    /// Starts the first-run sign-in; the body to POST, or None (the form says what is missing).
     pub fn begin_create_sign_in(
         &mut self,
         user: &str,
@@ -613,7 +567,6 @@ impl Core {
         Some(body)
     }
 
-    /// POST /api/auth/setup's answer. True when the sign-in already exists: the caller then runs the check.
     pub fn answer_create_sign_in(&mut self, user: &str, result: Result<Value, Refused>) -> bool {
         match result {
             Ok(answer) => {
@@ -653,7 +606,6 @@ impl Core {
         }
     }
 
-    /// The setup form's live strength line while the password is typed.
     pub fn typing(&mut self, password: &str, confirm: &str) {
         if self.view.state != "setup" || !self.setup_form {
             return;
@@ -670,13 +622,10 @@ impl Core {
         (self.env.publish)(&view);
     }
 
-    // ---------------------------------------------------------------- sign out
-    /// Starts Sign out; false when a save or an Open runs (Sign out is never held by one).
     pub fn begin_logout(&mut self) -> bool {
         !self.busy
     }
 
-    /// POST /api/auth/logout's answer.
     pub fn answer_logout(&mut self, result: Result<Value, Refused>) -> SignOut {
         match result {
             Ok(_) => SignOut {
@@ -684,7 +633,6 @@ impl Core {
                 failure: None,
                 page: Some(self.signed_out_parts()),
             },
-            // a session another browser already signed out is signed out here too
             Err(error) if error.code() == Some("session_revoked") => SignOut {
                 ok: true,
                 failure: None,
@@ -779,7 +727,6 @@ mod tests {
             !view.fresh,
             "a session the browser already had is not a fresh sign-in"
         );
-        // the lifetime is remembered for the next sign-in page
         assert_eq!(
             h.store
                 .borrow()
@@ -848,8 +795,6 @@ mod tests {
         assert!(view.message_sub.as_deref().unwrap_or("").contains('3'));
     }
 
-    /// auth-view.test.mjs "the sign-in page reads tries and the pause from the answer, falling back to the limiter
-    /// headers" (`triesFrom`, `retryFrom`).
     #[test]
     fn tries_and_the_pause_come_from_the_answer_then_the_limiter_headers() {
         let h = Harness::new();
@@ -877,9 +822,6 @@ mod tests {
         assert_eq!(h.core.retry_from(&nothing), None);
     }
 
-    /// auth-view.test.mjs "a session that ended is told apart from one that ran out" (`rememberSignIn`,
-    /// `rememberSeen`, `lastSeenAt`, `forgetSignIn`): the session is measured from its last use, and signing out takes
-    /// the session's marks and the Analytics answers it kept out of this browser.
     #[test]
     fn a_session_is_measured_from_its_last_use_and_sign_out_forgets_its_marks() {
         const H: f64 = 3_600_000.0;
@@ -887,7 +829,6 @@ mod tests {
         assert_eq!(h.core.last_seen(), None);
         h.core.remember_sign_in();
         assert_eq!(h.core.last_seen(), Some(NOW));
-        // Signed in eight days ago and used an hour ago: it ended early, it did not run out.
         let signed_in = ((NOW - 8.0 * 24.0 * H) as i64).to_string();
         let seen = ((NOW - H) as i64).to_string();
         h.store
@@ -899,14 +840,12 @@ mod tests {
             words::ended_reason(h.core.last_seen(), 168, NOW),
             Some("ended")
         );
-        // Without a use on record the sign-in time stands in for it.
         h.store.borrow_mut().remove(words::SEEN_KEY);
         assert_eq!(h.core.last_seen(), Some(NOW - 8.0 * 24.0 * H));
         assert_eq!(
             words::ended_reason(h.core.last_seen(), 168, NOW),
             Some("expired")
         );
-        // A mark that is not a time is no session.
         h.store
             .borrow_mut()
             .insert(words::SESSION_KEY.into(), "soon".into());
@@ -926,15 +865,12 @@ mod tests {
         assert!(kept.get(words::SESSION_KEY).is_none());
         assert!(kept.get(words::SEEN_KEY).is_none());
         assert!(kept.get(words::ANALYTICS_SAVED_KEY).is_none());
-        // Signing out keeps the lifetime: the next sign-in page still knows how long a session lasts.
         assert_eq!(
             kept.get(words::LIFETIME_KEY).map(String::as_str),
             Some("720")
         );
     }
 
-    /// auth-view.test.mjs "the sign-in page keeps the session lifetime learned while signed in, and never guesses one"
-    /// (`rememberSessionHours`, `rememberedSessionHours`).
     #[test]
     fn the_lifetime_learned_while_signed_in_is_kept_and_never_guessed() {
         let with = |stored: Option<&str>| {
@@ -951,12 +887,10 @@ mod tests {
             };
             (Core::new(env, "aac.lan:3000".into(), Transport::Http), data)
         };
-        // Never learned means unknown, not 7 days; nonsense on record is unknown too.
         for stored in [None, Some("0"), Some("-5"), Some("1.5"), Some("week")] {
             assert_eq!(with(stored).0.session_hours, 0, "{stored:?}");
         }
         assert_eq!(with(Some("720")).0.session_hours, 720);
-        // A Settings change while signed in replaces it; nonsense is ignored.
         let (mut core, data) = with(Some("720"));
         core.learn_session_hours(2160);
         core.learn_session_hours(0);
@@ -966,7 +900,6 @@ mod tests {
             data.borrow().get(words::LIFETIME_KEY).map(String::as_str),
             Some("2160")
         );
-        // Storage that refuses everything (a private window) is not an error: the lifetime is unknown.
         let env = Env {
             now: Rc::new(|| NOW),
             clock: Rc::new(|_| "3:05 PM".into()),
@@ -1175,7 +1108,6 @@ mod tests {
                 .transport_note()
                 .starts_with("Local network trusted.")
         );
-        // trust turned off in another browser (or by Turn off here), then Sign out's fresh check
         h.core
             .set_auth_check(Some(json!({"trustedLocalNetwork": false})));
         assert!(h.core.begin_logout());
@@ -1203,7 +1135,6 @@ mod tests {
         let extras = h.core.signed_out_parts();
         h.core.show_signed_out("default", extras);
         assert!(h.core.recheck_needed());
-        // a check already out is not started twice
         assert!(h.core.begin_check());
         assert!(!h.core.begin_check());
     }

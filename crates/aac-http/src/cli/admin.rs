@@ -164,10 +164,6 @@ fn write_private(file: &Path, value: &Value, owner_only: bool) -> Result<(), ()>
     result.map_err(|_| ())
 }
 
-// ---------------------------------------------------------------------------
-// usage-hub
-// ---------------------------------------------------------------------------
-
 const HUB_HELP: &[&str] = &[
     "T3 usage hub (read-only CLIProxyAPI-compatible usage for T3 Code)",
     "",
@@ -489,10 +485,6 @@ pub fn usage_hub(args: &[String], ccs: &Path) -> i32 {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// usage-snapshot
-// ---------------------------------------------------------------------------
 
 const SNAPSHOT_HELP: &[&str] = &[
     "Agent usage snapshot (account usage for agents, in a shared folder)",
@@ -829,10 +821,6 @@ pub fn usage_snapshot(args: &[String], ccs: &Path) -> i32 {
     }
 }
 
-// ---------------------------------------------------------------------------
-// cursor-key
-// ---------------------------------------------------------------------------
-
 const CURSOR_HELP: &[&str] = &[
     "Cursor account key (whole-account Cursor usage in Analytics)",
     "",
@@ -1117,7 +1105,6 @@ pub fn cursor_key_command(args: &[String], ccs: &Path) -> i32 {
     cursor_key(args, ccs)
 }
 
-// The key is never printed; only this module's own tests read the stored hash.
 #[cfg(test)]
 mod tests {
     use super::*;

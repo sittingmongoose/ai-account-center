@@ -1,5 +1,3 @@
-//! Settled files keep their freshness, counts and disclosures (FINAL-NEON H1), and copy groups are
-//! ranked with their settled owners still present (FINAL-NEON M1).
 use aac_usage::{collector, discover::Env, protocol};
 use serde_json::{Value, json};
 use std::{
@@ -12,7 +10,6 @@ const SLOT_MS: i64 = 600_000;
 const NOW: i64 = 1_795_212_000_000;
 const OLD: i64 = NOW - 5 * 86_400_000;
 const CUTOFF: i64 = NOW - 3 * 86_400_000;
-/// 2026-11-14T12:00:00Z, before the settle line.
 const USED: i64 = 1_794_657_600_000;
 const USED_TEXT: &str = "2026-11-14T12:00:00Z";
 
@@ -95,7 +92,6 @@ fn settled_logs_keep_freshness_counts_and_disclosures() {
     assert_eq!(full["freshness"]["state"], "current");
     assert_eq!(full["freshness"]["newestDataMs"], USED);
 
-    // An older print disclosed an estimated clock; settling must not drop it.
     let mut previous = first.clone();
     for print in previous["kinds"]["codex"]["fingerprints"]
         .as_object_mut()
@@ -133,7 +129,6 @@ fn a_shorter_codex_copy_never_replaces_its_settled_owner() {
     let (key, owner_print) = prints(&settled, "codex").iter().next().unwrap();
     assert_eq!(owner_print["settledCheckedSlot"], NOW / SLOT_MS);
 
-    // An earlier, truncated copy of the same conversation turns up beside it.
     write_old(&codex_path(home.path(), COPY), &codex_lines("dup", &[200]));
     let after = scan(home.path(), "codex", Some(&settled));
     assert_eq!(
@@ -145,7 +140,6 @@ fn a_shorter_codex_copy_never_replaces_its_settled_owner() {
     assert_eq!(print["pathKey"], owner_print["pathKey"]);
     assert_eq!(after["discovery"]["kinds"]["codex"]["counts"]["filesFound"], 1);
 
-    // A longer copy outranks the settled owner: the conversation is read again, from that copy.
     write_old(&codex_path(home.path(), COPY), &codex_lines("dup", &[200, 500, 900]));
     let longer = scan(home.path(), "codex", Some(&after));
     assert_eq!(input(&longer), 900);
@@ -172,12 +166,9 @@ fn an_unsettled_claude_copy_reads_its_settled_group_whole() {
         NOW / SLOT_MS
     );
 
-    // A backup holding the session's first response appears in another project folder.
     let copy = home.path().join(".claude/projects/-home-u-b").join(name);
     write_old(&copy, &[claude_line("m1")]);
     let after = scan(home.path(), "claude", Some(&settled));
-    // The group is read whole, so its one count replaces the owner's cached rows; the copy alone
-    // would add its response again beside them.
     assert_eq!(input(&after), 200);
     let fresh = prints(&after, "claude");
     assert_eq!(fresh.len(), 2);

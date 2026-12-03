@@ -1,4 +1,3 @@
-//! Package-owned computers; never accepts host aliases, paths or commands from callers.
 use serde_json::Value;
 use std::{fmt, path::Path, sync::LazyLock};
 
@@ -7,12 +6,10 @@ static COMPUTERS: LazyLock<Value> = LazyLock::new(|| {
         .expect("packaged computer registry")
 });
 
-/// The packaged registry in its shipped order (`DASHBOARD_HOSTS` is its key list).
 pub fn registry() -> &'static Value {
     &COMPUTERS
 }
 
-/// The stable computer id of the legacy Linux T3 Codex host (`"ubuntu"` in the packaged table).
 #[must_use]
 pub fn t3_codex_computer_id() -> &'static str {
     COMPUTERS
@@ -25,29 +22,15 @@ pub fn t3_codex_computer_id() -> &'static str {
         .unwrap_or("ubuntu")
 }
 
-/// Plain SSH route resolved for one stable computer id for off-host Central Logins step 3.
-///
-/// Accepted ONLY when:
-/// - `<ccs>/config.yaml` has no `computers` override (no YAML sequence/mapping override),
-/// - `<ccs>/computers.json` (or packaged fallback) is a plain object table whose entry for `id`
-///   has a plain SSH alias (`[A-Za-z0-9.-]`, no `transport` / `Hostname` override, no IPv6), and
-/// - `<ccs>/claude-renew/config.json`, when present, resolves that computer to the exact same
-///   plain SSH alias.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EffectiveSshRoute {
-    /// Stable computer id (e.g. `"ubuntu"`).
     pub id: String,
-    /// Normalized host OS (`"linux"`, `"mac"`, `"windows"`).
     pub os: String,
-    /// Plain OpenSSH alias passed after `--` (never a `Hostname=` override, never IPv6).
     pub alias: String,
-    /// Global `agentTransportSsh.identityFile` from `config.yaml`, when present.
     pub identity_file: Option<String>,
-    /// Global `agentTransportSsh.knownHostsFile` from `config.yaml`, when present.
     pub known_hosts_file: Option<String>,
 }
 
-/// Plain reason an off-host step-3 SSH route was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RouteRefusal {
     ConfigDamaged,
@@ -130,11 +113,6 @@ struct GlobalSshSettings {
     known_hosts_file: Option<String>,
 }
 
-/// The scalar the `serde_yaml` loader in `aac-config` reads back for one `key: <value>` line,
-/// so a quoted path behaves the same there and here. A `#` starts a comment only outside a
-/// quoted scalar and only after whitespace: `"/k/key #1"` keeps its `#`, while `/k/key # note`
-/// drops the note. Empty, `null` and `~` mean "not set"; a value the loader could not read at
-/// all (an unterminated quote, a stray word after one) is damage, not absence.
 fn parse_yaml_string(raw: &str) -> Result<Option<String>, ()> {
     let trimmed = raw.trim();
     let decoded = match trimmed.as_bytes().first() {
@@ -152,7 +130,6 @@ fn parse_yaml_string(raw: &str) -> Result<Option<String>, ()> {
     Ok((!decoded.is_empty()).then_some(decoded))
 }
 
-/// The double-quoted scalar after its opening quote, with YAML's escapes decoded.
 fn double_quoted(input: &str) -> Result<String, ()> {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.char_indices();
@@ -173,7 +150,6 @@ fn double_quoted(input: &str) -> Result<String, ()> {
     Err(())
 }
 
-/// The single-quoted scalar after its opening quote, where `''` is one literal quote.
 fn single_quoted(input: &str) -> Result<String, ()> {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.char_indices();
@@ -193,7 +169,6 @@ fn single_quoted(input: &str) -> Result<String, ()> {
     Err(())
 }
 
-/// A plain scalar runs to the first `#` that follows whitespace; it has no way to hold one.
 fn plain_scalar(trimmed: &str) -> &str {
     for (at, byte) in trimmed.bytes().enumerate() {
         if byte == b'#' && (at == 0 || matches!(trimmed.as_bytes()[at - 1], b' ' | b'\t')) {
@@ -203,14 +178,12 @@ fn plain_scalar(trimmed: &str) -> &str {
     trimmed.trim_end()
 }
 
-/// What may follow a closing quote: the end of the value, or whitespace and a comment.
 fn after_quoted(rest: &str) -> Result<(), ()> {
     if rest.is_empty() {
         return Ok(());
     }
     let trimmed = rest.trim_start_matches([' ', '\t']);
     if trimmed.len() == rest.len() {
-        // No separator at all (`"a"b`): the YAML loader reads no such scalar.
         return Err(());
     }
     if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -219,7 +192,6 @@ fn after_quoted(rest: &str) -> Result<(), ()> {
     Err(())
 }
 
-/// One YAML double-quoted escape, reading any hex digits from the same iterator.
 fn escaped(escape: char, rest: &mut impl Iterator<Item = (usize, char)>) -> Result<char, ()> {
     Ok(match escape {
         '0' => '\0',
@@ -297,9 +269,6 @@ fn extract_ssh_object(ssh: &Value) -> Result<GlobalSshSettings, RouteRefusal> {
     })
 }
 
-/// Inspect `<ccs>/config.yaml` without building a YAML computer-table resolver: refuse ANY
-/// `computers` override (YAML sequence, YAML mapping, JSON, flow), refuse unparseable/ambiguous
-/// root syntax, and extract only global `agentTransportSsh.{identityFile, knownHostsFile}`.
 fn read_config_ssh_settings(bytes: &[u8]) -> Result<GlobalSshSettings, RouteRefusal> {
     let text = std::str::from_utf8(bytes).map_err(|_| RouteRefusal::ConfigDamaged)?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -390,7 +359,6 @@ fn read_config_ssh_settings(bytes: &[u8]) -> Result<GlobalSshSettings, RouteRefu
                 if clean.is_empty() {
                     in_ssh_section = true;
                 } else if clean == "null" || clean == "~" || clean == "{}" {
-                    // Explicit empty/null global SSH block.
                 } else if clean.starts_with('{') {
                     let parsed: Value = serde_json::from_str(clean).map_err(|_| RouteRefusal::ConfigDamaged)?;
                     out = extract_ssh_object(&parsed)?;
@@ -494,11 +462,6 @@ fn verify_renewal_alias(ccs: &Path, id: &str, expected_os: &str, expected_alias:
     Ok(())
 }
 
-/// Resolve the single accepted plain SSH route for stable computer `id` off-host.
-///
-/// Refuses any `config.yaml` `computers` override (including YAML sequences/mappings), any
-/// `transport` / `Hostname` override, any IPv6 route, any unparseable computer table, and any
-/// mismatch with `<ccs>/claude-renew/config.json`.
 pub fn resolve_ssh_route(ccs: &Path, id: &str) -> Result<EffectiveSshRoute, RouteRefusal> {
     let global_ssh = match read_hardened(&ccs.join("config.yaml"), 4 * 1024 * 1024) {
         Ok(Some(bytes)) => read_config_ssh_settings(&bytes)?,
@@ -513,7 +476,6 @@ pub fn resolve_ssh_route(ccs: &Path, id: &str) -> Result<EffectiveSshRoute, Rout
     let Some(map) = table.as_object() else {
         return Err(RouteRefusal::ComputersDamaged);
     };
-    // Match `aac-config` validation on the computer map so damaged tables fail closed everywhere.
     for row in map.values() {
         let Some(obj) = row.as_object() else {
             return Err(RouteRefusal::ComputersDamaged);
@@ -585,7 +547,6 @@ pub fn known_machine(machine: &str, remote_only: bool) -> bool {
     computer(machine).is_some_and(|row| !remote_only || row["sshAlias"].is_string())
 }
 
-/// Every registered computer in its shipped order: `(machineId, os, sshAlias)`.
 #[must_use]
 pub fn machine_rows() -> Vec<(&'static str, &'static str, Option<&'static str>)> {
     COMPUTERS
@@ -604,13 +565,11 @@ pub fn machine_rows() -> Vec<(&'static str, &'static str, Option<&'static str>)>
         .unwrap_or_default()
 }
 
-/// `MACHINE_IDS`: the machine ids in the registry's order.
 #[must_use]
 pub fn machine_ids() -> Vec<&'static str> {
     machine_rows().into_iter().map(|row| row.0).collect()
 }
 
-/// `MACHINE_LABELS`: the machine's `machineLabel`.
 #[must_use]
 pub fn machine_labels() -> Vec<(&'static str, &'static str)> {
     COMPUTERS
@@ -623,7 +582,6 @@ pub fn machine_labels() -> Vec<(&'static str, &'static str)> {
         .unwrap_or_default()
 }
 
-/// Match an exact registry id, machine id, alias or hostname, ignoring case.
 #[must_use]
 pub fn exact_computer(name: &str) -> Option<&'static str> {
     let lower = name.to_lowercase();
@@ -644,8 +602,6 @@ pub fn exact_computer(name: &str) -> Option<&'static str> {
     })
 }
 
-/// `namedComputer`: an exact id, alias or name, else the first non-legacy computer
-/// whose name the host contains.
 #[must_use]
 pub fn named_computer(name: &str) -> Option<&'static str> {
     if let Some(machine) = exact_computer(name) {
@@ -667,7 +623,6 @@ pub fn named_computer(name: &str) -> Option<&'static str> {
         .and_then(|(_, row)| row["machineId"].as_str())
 }
 
-/// `localComputer`: this host and platform's computer id, else the platform's default host.
 #[must_use]
 pub fn local_computer(host: &str, platform: &str) -> &'static str {
     let kind = match platform {
@@ -703,7 +658,6 @@ mod tests {
     #[test]
     fn registry_covers_alexis_and_rejects_unlisted_machines() {
         assert!(known_machine("alexis", true));
-        // The VM has an SSH route too (`ubuntu-vm`), for a dashboard that runs elsewhere.
         assert!(known_machine("vm", true));
         assert!(known_machine("vm", false));
         assert!(!known_machine("unregistered", false));
@@ -722,13 +676,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ccs = dir.path();
 
-        // 1. Default packaged fallback.
         let packaged = resolve_ssh_route(ccs, t3_codex_computer_id()).unwrap();
         assert_eq!(packaged.id, "ubuntu");
         assert_eq!(packaged.os, "linux");
         assert_eq!(packaged.alias, "ubuntu-vm");
 
-        // 2. Private <ccs>/computers.json plain alias replaces packaged endpoint.
         std::fs::write(
             ccs.join("computers.json"),
             serde_json::json!({
@@ -745,7 +697,6 @@ mod tests {
         let from_private = resolve_ssh_route(ccs, "ubuntu").unwrap();
         assert_eq!(from_private.alias, "replacement-vm");
 
-        // 3. Global agentTransportSsh settings in config.yaml (without computers override) work.
         std::fs::write(
             ccs.join("config.yaml"),
             "agentTransportSsh:\n  identityFile: /keys/id\n  knownHostsFile: /keys/known_hosts\n",
@@ -756,7 +707,6 @@ mod tests {
         assert_eq!(with_ssh.identity_file.as_deref(), Some("/keys/id"));
         assert_eq!(with_ssh.known_hosts_file.as_deref(), Some("/keys/known_hosts"));
 
-        // 4. Any computers override in config.yaml refuses cleanly.
         std::fs::write(
             ccs.join("config.yaml"),
             "computers:\n  ubuntu:\n    sshAlias: yaml-renamed-vm\n",
@@ -767,7 +717,6 @@ mod tests {
             Some(RouteRefusal::ComputerTableOverride)
         );
 
-        // 5. Null sshAlias or local transport refuses off-host with NoSshRoute.
         let _ = std::fs::remove_file(ccs.join("config.yaml"));
         std::fs::write(
             ccs.join("computers.json"),
@@ -776,7 +725,6 @@ mod tests {
         .unwrap();
         assert_eq!(resolve_ssh_route(ccs, "ubuntu").err(), Some(RouteRefusal::NoSshRoute));
 
-        // 6. Damaged private computers.json refuses fail-closed instead of falling back to packaged.
         std::fs::write(ccs.join("computers.json"), b"{not json").unwrap();
         assert_eq!(
             resolve_ssh_route(ccs, "ubuntu").err(),
@@ -786,7 +734,6 @@ mod tests {
 
     #[test]
     fn resolve_ssh_route_refuses_yaml_sequence_hostname_override_ipv6_and_renewal_mismatch() {
-        // 1. Review Finding 2: column-zero YAML sequence replacement table in config.yaml -> refuse.
         let d1 = tempfile::tempdir().unwrap();
         std::fs::write(
             d1.path().join("config.yaml"),
@@ -799,7 +746,6 @@ mod tests {
             "YAML sequence table in config.yaml must be refused"
         );
 
-        // 2. Hostname / transport override in private computers.json -> refuse.
         let d2 = tempfile::tempdir().unwrap();
         std::fs::write(
             d2.path().join("computers.json"),
@@ -820,7 +766,6 @@ mod tests {
             "Hostname / transport override in computers.json must be refused"
         );
 
-        // 3. IPv6 routes (unbracketed, bracketed, and in transport.host) -> refuse.
         for ipv6 in ["2001:db8::1", "[::1]"] {
             let d3 = tempfile::tempdir().unwrap();
             std::fs::write(
@@ -851,7 +796,6 @@ mod tests {
             Some(RouteRefusal::Ipv6Unsupported),
         );
 
-        // 4. Review Finding 3: Claude renewal alias != dashboard alias -> refuse.
         let d4 = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(d4.path().join("claude-renew")).unwrap();
         std::fs::write(
@@ -873,7 +817,6 @@ mod tests {
             "renewal alias differing from dashboard alias must be refused"
         );
 
-        // 4b. Damaged renewal config refuses fail-closed; array computers.json refuses.
         std::fs::write(d4.path().join("claude-renew/config.json"), b"{bad").unwrap();
         assert_eq!(
             resolve_ssh_route(d4.path(), "ubuntu").err(),
@@ -890,7 +833,6 @@ mod tests {
             Some(RouteRefusal::ComputersDamaged)
         );
 
-        // 5. Plain matching case (packaged ubuntu-vm == renewal ubuntu-vm, and private matching) -> works.
         let d5 = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(d5.path().join("claude-renew")).unwrap();
         std::fs::write(
@@ -920,8 +862,6 @@ mod tests {
 
     #[test]
     fn quoted_ssh_paths_read_the_way_the_yaml_loader_reads_them() {
-        // Astra review finding 2: `serde_yaml` keeps a `#` inside quotes and drops a comment
-        // after the closing quote, so both fields must decode to the plain path either way.
         let cases = [
             ("\"/mnt/aac/ssh/id_ed25519\"", "/mnt/aac/ssh/id_ed25519"),
             ("\"/mnt/aac/ssh/id_ed25519\" # mounted key", "/mnt/aac/ssh/id_ed25519"),
@@ -946,7 +886,6 @@ mod tests {
             assert_eq!(route.known_hosts_file.as_deref(), Some(expected), "{raw}");
         }
 
-        // Absent and null values stay unset; a value the loader could not read is damage.
         for raw in ["\"\"", "''", "null", "~"] {
             let dir = tempfile::tempdir().unwrap();
             std::fs::write(

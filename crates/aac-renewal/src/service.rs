@@ -293,8 +293,6 @@ impl CodexProfileRenewalService {
             }
         };
         let mut receiver = receiver;
-        // The sender drops after the state update; a changed() error means the
-        // cycle task ended without a value (never happens: it always sends).
         let _ = receiver.changed().await;
         let result = receiver.borrow().clone();
         result.ok()
@@ -389,7 +387,6 @@ impl CodexProfileRenewalService {
                 inner.timer.take()
             };
             let Some(mut timer) = timer else {
-                // Running without a timer only happens between stop and start.
                 tokio::task::yield_now().await;
                 continue;
             };
@@ -400,7 +397,6 @@ impl CodexProfileRenewalService {
                         self.stop();
                         return;
                     }
-                    // A false flip leaves the timer armed.
                     let mut inner = self.inner.lock().expect("renewal state");
                     inner.timer = Some(timer);
                     continue;
@@ -499,7 +495,6 @@ mod tests {
             random: Arc::new(|| 0.5),
             ..deps
         });
-        // random 0.5 -> regular delay exactly 6 h.
         assert_eq!(service.next_delay(None), 6 * 60 * 60_000);
         let soon = cycle(Some(iso(now + 10 * 60_000).expect("iso")));
         assert_eq!(service.next_delay(Some(&soon)), 10 * 60_000);
@@ -540,7 +535,6 @@ mod tests {
             let service = Arc::clone(&service);
             async move { service.run_cycle().await }
         });
-        // Wait until the cycle marks the profile renewing.
         loop {
             if service.get_status().await.renewing.is_some() {
                 break;
@@ -551,7 +545,6 @@ mod tests {
             service.get_status().await.renewing.as_deref(),
             Some("alpha")
         );
-        // A second caller attaches to the in-flight cycle before it finishes.
         let second = service.run_cycle();
         tokio::pin!(second);
         std::future::poll_fn(|cx| {
@@ -588,7 +581,6 @@ mod tests {
                     Box::pin(async move {
                         started.store(true, std::sync::atomic::Ordering::SeqCst);
                         gate.notified().await;
-                        // The service stopped mid-cycle: the generation moved on.
                         let check = options.should_continue.expect("shouldContinue");
                         assert!(!check());
                         Ok(cycle(None))
@@ -652,8 +644,6 @@ mod tests {
             let service = Arc::clone(&service);
             async move { service.run_until(rx).await }
         });
-        // First cycle 4 minutes out (random 0.5), then every 6 hours.
-        // Let the driver arm its first timer before time moves.
         tokio::task::yield_now().await;
         tokio::time::advance(Duration::from_millis(4 * 60_000)).await;
         tokio::task::yield_now().await;
@@ -661,8 +651,6 @@ mod tests {
         tokio::task::yield_now().await;
         let _ = tx.send(true);
         let _ = driver.await;
-        // Exactly one cycle per cadence, spaced by the cadence: `>= 2` could not tell this from a
-        // timer re-armed with no delay, which busy-fires inside a single advance.
         let stamps = stamps.lock().expect("lock").clone();
         assert_eq!(
             runs.load(std::sync::atomic::Ordering::SeqCst),

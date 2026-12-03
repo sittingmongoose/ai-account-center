@@ -1,6 +1,3 @@
-//! Peak memory of a long replay in a process holding only the store (docs/store.md 4.11).
-//! Windows only (reads the process's peak working set); run with
-//! cargo test --release --no-default-features --test replay_memory -- --ignored --nocapture
 #[cfg(windows)]
 mod common;
 

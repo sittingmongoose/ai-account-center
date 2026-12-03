@@ -1,11 +1,7 @@
 import Foundation
 import SystemConfiguration
 
-// Pairing this tray with the dashboard (CONTRACT-auth-devices sections 2a, 4, 5, 6, 7 and 8, as amended for the
-// trusted local network on 2026-10-02). The dashboard stays on plain HTTP at its LAN address; its owner switch
-// "Trust this local network" lets pairing work from a private address, at home or over the home VPN.
 
-/// `GET /api/auth/devices/me`.
 public struct DeviceSelf: Decodable, Sendable, Equatable {
   public let id: String
   public let name: String?
@@ -15,13 +11,11 @@ public struct DeviceSelf: Decodable, Sendable, Equatable {
   public let idleExpiresAt: String?
 }
 
-/// `POST /api/auth/devices/me/rotate`.
 public struct RotatedKey: Decodable, Sendable {
   public let token: String
   public let rotateAfter: String?
 }
 
-/// `POST /api/auth/devices/pair` 201: the only time the key is ever sent.
 public struct PairedDevice: Decodable, Sendable {
   public let deviceId: String
   public let token: String
@@ -31,8 +25,6 @@ public struct PairedDevice: Decodable, Sendable {
   public let rotateAfter: String?
 }
 
-/// The public `GET /api/auth/check` (and `GET /api/auth/setup`), only the fields the tray reads. Every field is
-/// optional: an older dashboard sends fewer of them.
 public struct AuthCheck: Decodable, Sendable, Equatable {
   public struct Connection: Decodable, Sendable, Equatable {
     public let peer: String?
@@ -45,26 +37,19 @@ public struct AuthCheck: Decodable, Sendable, Equatable {
   public let trustedLocalNetwork: Bool?
   public let connection: Connection?
 
-  /// A plain, short peer address to show; anything else is dropped.
   public var peer: String? {
     guard let value = connection?.peer, value != "unknown", value.count <= 64,
       value.range(of: "^[0-9A-Fa-f:.]+\\z", options: .regularExpression) != nil else { return nil }
     return value
   }
 
-  /// Pairing would be accepted from here: a secure transport, or the trusted local network.
   public var pairingAllowed: Bool { secureTransport == true || connection?.trusted == true }
 }
 
-/// The tray's own check of a dashboard address before any password goes to it over plain HTTP: private IPv4
-/// (10/8, 172.16/12, 192.168/16), IPv6 fc00::/7 and loopback are local; anything else (public, CGNAT, link-local,
-/// unknown) is not. A name is judged by every address it resolves to.
 public enum LocalNetwork {
   public enum Verdict: Sendable, Equatable {
     case local
-    /// The first address outside the local network.
     case outside(String)
-    /// The name did not resolve: nothing can be sent anyway, and the reachability check says so.
     case unresolved
   }
 
@@ -73,12 +58,11 @@ public enum LocalNetwork {
     if let zone = address.firstIndex(of: "%") { address = String(address[..<zone]) }
     if let v4 = ipv4(address) { return isLocalV4(v4) }
     guard let v6 = ipv6(address) else { return false }
-    // IPv4-mapped (::ffff:a.b.c.d) is judged as the IPv4 address.
     if v6[0..<10].allSatisfy({ $0 == 0 }) && v6[10] == 0xFF && v6[11] == 0xFF {
       return isLocalV4(Array(v6[12..<16]))
     }
-    if v6[0..<15].allSatisfy({ $0 == 0 }) && v6[15] == 1 { return true }  // ::1
-    return v6[0] & 0xFE == 0xFC  // fc00::/7
+    if v6[0..<15].allSatisfy({ $0 == 0 }) && v6[15] == 1 { return true }
+    return v6[0] & 0xFE == 0xFC
   }
 
   private static func isLocalV4(_ bytes: [UInt8]) -> Bool {
@@ -98,7 +82,6 @@ public enum LocalNetwork {
     return withUnsafeBytes(of: value) { Array($0) }
   }
 
-  /// Every address a host name resolves to (numeric hosts resolve to themselves).
   public static func resolve(_ host: String) -> [String] {
     var hints = addrinfo()
     hints.ai_family = AF_UNSPEC
@@ -120,9 +103,6 @@ public enum LocalNetwork {
     return addresses
   }
 
-  /// Plain HTTP from the packaged app reaches a numeric address, a `.local` name or a one-word name only: App Transport
-  /// Security, with local networking allowed, refuses every other host name before a request leaves this Mac
-  /// (`NSURLErrorAppTransportSecurityRequiresSecureConnection`). Checked on the Mac with macOS 27.2.
   public static func plainHTTPReaches(host: String) -> Bool {
     let bare = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]")).lowercased()
     if ipv4(bare) != nil || ipv6(bare.split(separator: "%").first.map(String.init) ?? bare) != nil { return true }
@@ -130,7 +110,6 @@ public enum LocalNetwork {
     return !name.contains(".") || name.hasSuffix(".local")
   }
 
-  /// Rechecked before each HTTP request, including cookie polls and saved-password sign-in.
   public static func requireLocalHTTP(_ url: URL, resolver: (String) -> [String] = resolve) throws {
     guard url.scheme?.lowercased() == "http", let host = url.host else { return }
     let bare = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
@@ -138,7 +117,6 @@ public enum LocalNetwork {
     guard verdict(host: host, resolver: resolver) == .local else { throw TransportSafetyError.notLocal }
   }
 
-  /// The verdict for a host: a literal address is judged as it is; a name by every address it resolves to.
   public static func verdict(host: String, resolver: (String) -> [String] = resolve) -> Verdict {
     let bare = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
     if ipv4(bare) != nil || ipv6(bare.split(separator: "%").first.map(String.init) ?? bare) != nil {
@@ -151,27 +129,16 @@ public enum LocalNetwork {
   }
 }
 
-/// What checking a dashboard address found (sign-in states 1, 2, 4, 5 and 8).
 public enum AddressCheck: Sendable, Equatable {
-  /// Not a usable address (no host, a path, a query, ...).
   case invalid
-  /// State 4. `seenAs` is the address the dashboard saw this Mac at, when the refusal came from the dashboard.
   case notLocal(URL, seenAs: String?)
-  /// State 5: the dashboard has not turned on "Trust this local network".
   case pairingOff(URL)
-  /// State 8: no answer within the time limit.
   case unreachable(URL)
-  /// State 8: it answered, but not as AI Account Center.
   case notDashboard(URL)
-  /// Sign-in is turned off on that dashboard, so there is nothing to pair with.
   case signInOff(URL)
-  /// A host name this Mac will not reach over plain HTTP (see `LocalNetwork.plainHTTPReaches`): use the numeric
-  /// address or a `.local` name.
   case insecureName(URL)
   case canonicalAddress(URL)
-  /// State 2: a dashboard with no password yet. `codeRequired` is true away from the dashboard machine.
   case setup(URL, codeRequired: Bool)
-  /// State 1, password step: pairing can go ahead.
   case ready(URL)
 
   public var url: URL? {
@@ -183,29 +150,18 @@ public enum AddressCheck: Sendable, Equatable {
   }
 }
 
-/// What a pair (or setup and pair) attempt found.
 public enum PairOutcome: Sendable {
-  /// 201, then `devices/me` 200: the version 2 connection to save.
   case paired(BarConnection, DeviceSelf)
-  /// 401 `invalid_credentials` (state 6).
   case wrongPassword(triesLeft: Int?)
-  /// 429 (state 7): when pairing opens again.
   case rateLimited(until: Date)
-  /// 403 `secure_transport_required`: the address check's answer now (state 4 or 5).
   case refused(AddressCheck)
-  /// 404 or 405: a dashboard without pairing yet. The tray keeps today's password login (section 8).
   case unsupported
-  /// Setup only: 403 `setup_code_required` or `setup_code_invalid`.
   case setupCode(triesLeft: Int?)
-  /// Setup only: 409 `already_configured`: the dashboard has a password now; go to the password step.
   case alreadyConfigured
-  /// A fixed sentence for anything else, and which field it is about.
   case failed(String, field: String?)
-  /// Cancel or Escape stopped the attempt: nothing was saved, and a key the dashboard had already issued was revoked.
   case cancelled
 }
 
-/// The dashboard's public sign-in routes: check, setup and pair. No session and no key are sent.
 public struct DashboardProbe: Sendable {
   public let baseURL: URL
   private let transport: BarHTTPTransport
@@ -215,8 +171,6 @@ public struct DashboardProbe: Sendable {
     self.transport = transport
   }
 
-  /// The Mac's own name (System Settings › General › Sharing), 1 to 64 printable characters. Read from the
-  /// system configuration store, which answers at once (`Host.current()` can wait on name lookups).
   public static func deviceName(_ candidate: String? = nil) -> String {
     let computer = SCDynamicStoreCopyComputerName(nil, nil) as String?
     let raw = candidate ?? computer ?? ProcessInfo.processInfo.hostName
@@ -225,8 +179,6 @@ public struct DashboardProbe: Sendable {
     return trimmed.isEmpty ? "Mac" : String(trimmed.prefix(64))
   }
 
-  /// An entered address as a dashboard origin: `http://` is added when the scheme is missing; a path, query, user or
-  /// fragment makes it unusable.
   public static func normalize(_ raw: String) -> URL? {
     var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty, text.count <= 255 else { return nil }
@@ -249,7 +201,6 @@ public struct DashboardProbe: Sendable {
     return request
   }
 
-  /// `GET /api/auth/check`: nil when it answered but not as the dashboard.
   public func check() async throws -> AuthCheck? {
     let (data, response) = try await transport.send(request("api/auth/check"))
     guard response.statusCode == 200, let value = try? JSONDecoder().decode(AuthCheck.self, from: data),
@@ -257,15 +208,12 @@ public struct DashboardProbe: Sendable {
     return value
   }
 
-  /// `GET /api/auth/setup`.
   public func setupInfo() async throws -> AuthCheck? {
     let (data, response) = try await transport.send(request("api/auth/setup"))
     guard response.statusCode == 200 else { return nil }
     return try? JSONDecoder().decode(AuthCheck.self, from: data)
   }
 
-  /// States 1, 2, 4, 5 and 8: the tray's own local-network check (nothing is sent to an outside address), then what
-  /// the dashboard says about this connection.
   public func checkAddress(resolver: @Sendable (String) -> [String] = { LocalNetwork.resolve($0) }) async -> AddressCheck {
     guard let host = baseURL.host else { return .invalid }
     let plain = baseURL.scheme?.lowercased() == "http"
@@ -292,10 +240,8 @@ public struct DashboardProbe: Sendable {
     return classify(answer, setup: setup)
   }
 
-  /// The address check's answer from `/api/auth/check` (and, for a fresh dashboard, `/api/auth/setup`).
   public func classify(_ answer: AuthCheck, setup: AuthCheck?) -> AddressCheck {
     if answer.accessMode == "open" { return .signInOff(baseURL) }
-    // An older dashboard reports none of these fields: try pairing and let it answer.
     let reports = answer.secureTransport != nil || answer.trustedLocalNetwork != nil || answer.connection != nil
     if reports && !answer.pairingAllowed {
       if answer.trustedLocalNetwork == true { return .notLocal(baseURL, seenAs: answer.peer) }
@@ -319,7 +265,6 @@ public struct DashboardProbe: Sendable {
       triesLeft: (object["triesLeft"] as? NSNumber)?.intValue, retryAfter: retry, reason: object["reason"] as? String)
   }
 
-  /// `POST /api/auth/devices/pair`. Only the 201's key is returned; every refusal is a fixed outcome.
   public func pair(username: String, password: String, installId: String, deviceName: String,
     appVersion: String?) async throws -> Result<PairedDevice, PairRefusal> {
     var body: [String: Any] = ["username": username, "password": password, "deviceName": deviceName,
@@ -335,7 +280,6 @@ public struct DashboardProbe: Sendable {
     return .failure(Self.refusal(reply, response))
   }
 
-  /// `POST /api/auth/setup`: first run. The session cookie it sets is never used; pairing follows.
   public func setup(username: String, password: String, setupCode: String?) async throws -> PairRefusal? {
     var body: [String: Any] = ["username": username, "password": password]
     if let setupCode, !setupCode.isEmpty { body["setupCode"] = setupCode }
@@ -344,7 +288,6 @@ public struct DashboardProbe: Sendable {
   }
 }
 
-/// A refused pair or setup, as the dashboard answered it (status and public code only; never its text).
 public struct PairRefusal: Error, Sendable, Equatable {
   public let status: Int
   public let code: String?
@@ -361,7 +304,6 @@ public struct PairRefusal: Error, Sendable, Equatable {
   }
 }
 
-/// The fixed sentences of the sign-in screen's messages (the concept's copy).
 public enum SignInCopy {
   public static let enterAddress = "Enter the dashboard address."
   public static let invalidAddress = "Enter an http address with a host and port, such as http://192.168.1.20:3000."

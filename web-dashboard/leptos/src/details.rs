@@ -1,11 +1,3 @@
-//! Details (PLAN step 6): one account's every visible window, its balances and packs, the facts of its reading, and
-//! the live-login mark and Claude's Open, drawn from `detailsViewModel` (view-model.mjs) through the seam (dash.rs). A side panel
-//! from 760 px of window width (right of the content, left of a Duo rail), a bottom sheet below.
-//!
-//! It opens over any tab when a row sends `details`. A row tapped while it is open swaps it in place; any other tap
-//! outside closes it. Closing sends `details-closed`, so the
-//! dashboard forgets it and consumes its Back entry; Back closes it from the dashboard's side.
-
 use crate::Page;
 use crate::frame::FrameCtx;
 use crate::resets::{ResetCtx, ResetDialog, ResetHistory, ResetsGroup, reading_is_live};
@@ -17,7 +9,6 @@ use wasm_bindgen::JsCast;
 use aac_api::details::{DetailsView, FactGroup, SignInGroup};
 use aac_api::home::MeterView;
 
-/// Details as the dashboard sent it; `None` while closed (or unreadable).
 pub fn parse(json: &str) -> Option<DetailsView> {
     if json.is_empty() {
         return None;
@@ -27,7 +18,6 @@ pub fn parse(json: &str) -> Option<DetailsView> {
         .filter(|d| !d.id.is_empty())
 }
 
-/// Severity of a used share, as the Slint theme draws it: warn from 80, crit from 95.
 fn severity(view: &MeterView) -> &'static str {
     if !view.has_value {
         "na"
@@ -40,8 +30,6 @@ fn severity(view: &MeterView) -> &'static str {
     }
 }
 
-/// One window: its caps label, the value with "used" and the reset, the bar, then the exact
-/// reset, the sample and where it was read.
 #[component]
 fn DetailMeter(m: MeterView) -> impl IntoView {
     let sev = severity(&m);
@@ -92,7 +80,6 @@ fn DetailMeter(m: MeterView) -> impl IntoView {
     }
 }
 
-/// True when the press landed inside the panel itself (or on the toasts over it).
 fn inside(target: Option<web_sys::EventTarget>) -> bool {
     target
         .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
@@ -109,7 +96,6 @@ pub fn DetailsOverlay(ctx: FrameCtx) -> impl IntoView {
     let dash = ctx.dash;
     let data = Memo::new(move |_| dash.details.with(|json| parse(json)));
     let open = Memo::new(move |_| data.with(|d| d.is_some()));
-    // The reset claims of the account on show: its inventory, the confirm dialog and the result line.
     let rc = ResetCtx::new();
     rc.watch_changes();
     Effect::new(move |_| {
@@ -131,14 +117,11 @@ pub fn DetailsOverlay(ctx: FrameCtx) -> impl IntoView {
         dash.details.set(String::new());
         dash.act("details-closed", "");
     };
-    // Escape, and a click anywhere else (desktop: the scrim lets clicks through, as the Slint slide-over did)
     let on_close = Callback::new(move |_| {
         if !rc.dialog_open() {
             close();
         }
     });
-    // Leaving Accounts retires the panel's opening: close it, so the retired panel isn't left open and hidden for the
-    // next account it shows.
     let retired = RwSignal::new(false);
     let on_retire = Callback::new(move |_| retired.set(true));
     Effect::new(move |_| {
@@ -150,10 +133,6 @@ pub fn DetailsOverlay(ctx: FrameCtx) -> impl IntoView {
             close();
         }
     });
-    // A press outside the panel closes it once the click is handled, unless that click asked for another account
-    // (a row: the panel swaps). Captured first, so a button that stops its click
-    // closes it too, as the Slint canvas did. iOS sends no click for a tap on a plain area (the page under the side
-    // panel, which lets taps through), so a press that ends without its click closes it a moment after the lift.
     let pressed: StoredValue<Option<(u64, u64)>> = StoredValue::new(None);
     let presses = StoredValue::new(0u64);
     let finish = move |before: u64| {
@@ -187,7 +166,6 @@ pub fn DetailsOverlay(ctx: FrameCtx) -> impl IntoView {
             let Some(Some(press)) = pressed.try_get_value() else {
                 return;
             };
-            // the click, when one comes, takes the press first; a tap that becomes a scroll is cancelled, not lifted
             let later = wasm_bindgen::closure::Closure::once_into_js(move || {
                 if pressed.try_get_value() == Some(Some(press)) {
                     let _ = pressed.try_set_value(None);
@@ -197,7 +175,6 @@ pub fn DetailsOverlay(ctx: FrameCtx) -> impl IntoView {
             let _ = window()
                 .set_timeout_with_callback_and_timeout_and_arguments_0(later.unchecked_ref(), 450);
         });
-    // Window listeners for the frame's life: after a sign-out their signals are gone and they do nothing.
     let _ = window().add_event_listener_with_callback_and_bool(
         "pointerdown",
         down.as_ref().unchecked_ref(),
@@ -217,7 +194,6 @@ pub fn DetailsOverlay(ctx: FrameCtx) -> impl IntoView {
     up.forget();
     lifted.forget();
     let busy = dash.busy;
-    // The phone sheet's grabber drags it down to close it, as the Status and Scoreboard sheets do.
     let drag = RwSignal::new(0.0);
     Effect::new(move |_| {
         if !open.get() {
@@ -231,7 +207,6 @@ pub fn DetailsOverlay(ctx: FrameCtx) -> impl IntoView {
     view! {
         <Show when=move || open.get()>
             <OverlayPortal on_close=on_close on_retire=on_retire trap_focus=false>
-            // A button, so iOS sends the tap's click; the window's listeners above close the panel.
             <button type="button" class="details-scrim" tabindex="-1" aria-label="Close"></button>
             <aside class="details" role="dialog" aria-modal="false" data-probe="details"
                 style=move || sheet_drag_style(drag.get())
@@ -282,7 +257,6 @@ pub fn DetailsOverlay(ctx: FrameCtx) -> impl IntoView {
                             })}
                             {match d.reading.clone() {
                                 Some(g) => view! { <ReadingGroup g=g/> }.into_any(),
-                                // a dashboard that sends no groups yet: the old label/value list
                                 None => view! {
                                     <section class="dt-sec">
                                         <span class="cap dt-cap">"Reading"</span>
@@ -304,7 +278,6 @@ pub fn DetailsOverlay(ctx: FrameCtx) -> impl IntoView {
     }
 }
 
-/// The "Reading" fact group: when it was sampled, the status as the answer, then Read from and Profile.
 #[component]
 fn ReadingGroup(g: FactGroup) -> impl IntoView {
     view! {
@@ -318,10 +291,8 @@ fn ReadingGroup(g: FactGroup) -> impl IntoView {
     }
 }
 
-/// Rows a fact group's table shows before "and N more" (the facts pattern).
 const FOLD_AFTER: usize = 6;
 
-/// The "Sign-ins" fact group: how many are good, the answer, then one row per computer and profile.
 #[component]
 fn SignInsGroup(g: SignInGroup) -> impl IntoView {
     let all = RwSignal::new(false);
@@ -409,7 +380,6 @@ mod tests {
         let s = d.sign_ins.unwrap();
         assert_eq!(s.rows[0].problem, "Logged out");
         assert!(s.browser_session.is_empty());
-        // a Z.ai or Qwen account never reads the claim inventory
         let z = parse(r#"{"id":"zai:a","provider":"zai","resetsMode":"zai","resetRows":[{"key":"z","state":"ready","left":2}]}"#).unwrap();
         assert!(z.reads_resets());
     }

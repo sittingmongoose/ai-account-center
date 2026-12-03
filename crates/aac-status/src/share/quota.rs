@@ -1,7 +1,3 @@
-//! The quota report (`quota-report.ts`): quota-watch's share copy at
-//! `<reports>/v1/quota/report.json` (`quota-report@1`), read with the agent-reports rules and
-//! projected to the sections the Status tab shows. One writer rewrites it whole.
-
 use super::{MISSING_GRACE_MS, PERSISTENT_SHARE_ERROR, ShareFs, TransientMisses, is_transient, stat_key};
 use crate::validate::{self, Invalid, Valid, count, fail, iso, list, obj, one_of, opt_iso, opt_text, text};
 use serde_json::{Map, Value as Json, json};
@@ -9,7 +5,6 @@ use serde_json::{Map, Value as Json, json};
 pub const QUOTA_REPORT_SCHEMA: &str = "quota-report@1";
 pub const QUOTA_REPORT_CAP: usize = 512 * 1024;
 
-/// A finite number, or null when the report gives none (`num`).
 fn num(value: Option<&Json>, field: &str) -> Valid<Option<f64>> {
     match value {
         None | Some(Json::Null) => Ok(None),
@@ -18,7 +13,6 @@ fn num(value: Option<&Json>, field: &str) -> Valid<Option<f64>> {
     }
 }
 
-/// A 0..1 share of a period (`share`).
 fn share(value: Option<&Json>, field: &str) -> Valid<Option<f64>> {
     let n = num(value, field)?;
     if let Some(n) = n
@@ -33,7 +27,6 @@ fn unit(value: Option<&Json>, field: &str) -> Valid<String> {
     one_of(value, field, &["credits", "percent"])
 }
 
-/// `estimate: false` only when the report says so; otherwise an estimate.
 fn estimate(value: Option<&Json>) -> bool {
     value != Some(&Json::Bool(false))
 }
@@ -62,7 +55,6 @@ fn period(value: Option<&Json>, field: &str) -> Valid<Json> {
     }))
 }
 
-/// The projected report (`project`): the sections the Status tab shows, in order.
 pub fn project(raw: &Json) -> Valid<Json> {
     let doc = obj(Some(raw), "document")?;
     if doc.get("schema").and_then(Json::as_str) != Some(QUOTA_REPORT_SCHEMA) {
@@ -152,7 +144,6 @@ pub fn project(raw: &Json) -> Valid<Json> {
     }))
 }
 
-/// Bytes of report.json -> the projected report and its digest, or a fixed reason.
 pub fn parse_quota_report(bytes: &[u8]) -> Result<(Json, String), String> {
     let raw = validate::share_json_from_bytes(bytes, QUOTA_REPORT_CAP)?;
     match project(&raw) {
@@ -161,7 +152,6 @@ pub fn parse_quota_report(bytes: &[u8]) -> Result<(Json, String), String> {
     }
 }
 
-/// The last good copy and when AAC first saw that version.
 #[derive(Clone, Debug)]
 pub struct QuotaGood {
     pub doc: Json,
@@ -184,7 +174,6 @@ pub struct QuotaReportState {
     pub problem: Option<QuotaProblem>,
 }
 
-/// The one file this reader reads, as `TransientMisses` names it.
 const REPORT: &str = "quota/report.json";
 
 pub struct QuotaReportReader {
@@ -221,7 +210,6 @@ impl QuotaReportReader {
         }
     }
 
-    /// No report listed: keep the last good copy through the rename gap, then report missing.
     fn absent(&mut self, now: u64) {
         self.misses.clear(REPORT);
         let missing_since = *self.missing_since.get_or_insert(now);
@@ -233,7 +221,6 @@ impl QuotaReportReader {
         }
     }
 
-    /// A failed stat or read of the listed report: the race once, a named problem twice.
     fn failed_read(&mut self, error: &std::io::Error, now: u64) {
         if !is_transient(error) {
             self.misses.clear(REPORT);
@@ -241,13 +228,11 @@ impl QuotaReportReader {
             return;
         }
         if let Some(since) = self.misses.miss(REPORT, now) {
-            // Read again on the first scan that can, whatever the stat says then.
             self.stat_key = String::new();
             self.set_problem(PERSISTENT_SHARE_ERROR, since);
         }
     }
 
-    /// One rescan; resolves whether anything the view shows changed (state, digest, reason).
     pub fn scan(&mut self, fs: &dyn ShareFs, now: u64) -> bool {
         let before = (
             self.state,
@@ -262,7 +247,6 @@ impl QuotaReportReader {
                 if error.kind() == std::io::ErrorKind::NotFound {
                     self.absent(now);
                 } else if is_transient(&error) {
-                    // A stale handle: keep everything and try again next scan.
                 } else {
                     self.state = "error";
                 }
@@ -330,7 +314,6 @@ impl QuotaReportReader {
             }
         };
         self.problem = None;
-        // An older write landing late: ignored.
         let seq = doc["seq"].as_u64().unwrap_or(0);
         if let Some(good) = &self.good
             && seq < good.doc["seq"].as_u64().unwrap_or(0)
@@ -368,7 +351,6 @@ impl QuotaReportReader {
     }
 }
 
-/// The snapshot as the Status envelope's `quota` member.
 pub fn state_json(state: &QuotaReportState) -> Json {
     let good = match &state.good {
         None => Json::Null,

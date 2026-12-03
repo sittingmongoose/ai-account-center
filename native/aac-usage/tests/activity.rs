@@ -1,7 +1,3 @@
-//! Activity is dated only by usage-bearing evidence (synthetic homes only, never the real home).
-//! A log, database or chat store touched without usage must not make a source look stale, and a
-//! real usage event must still advance both clocks.
-
 use aac_usage::{discover::Env, protocol, util::iso_ms};
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -85,7 +81,6 @@ fn scan(home: &Path, kinds: &[&str], prior: Option<&Value>) -> Value {
     protocol::scan(&request(kinds, prior), home, &env)
 }
 
-/// State, data clock, activity clock and whether the usage read was complete.
 fn clock(answer: &Value, kind: &str) -> (String, Option<i64>, Option<i64>, bool) {
     let freshness = &answer["discovery"]["kinds"][kind]["freshness"];
     (
@@ -100,7 +95,6 @@ fn current(at: i64) -> (String, Option<i64>, Option<i64>, bool) {
     ("current".into(), Some(at), Some(at), true)
 }
 
-/// One OMP session event carrying usage, or a probe event that carries none.
 fn omp_event(at: i64, usage: bool) -> String {
     let message = if usage {
         json!({"role":"assistant","model":"fixture-model","provider":"fixture-provider",
@@ -123,7 +117,6 @@ fn omp_probe_sessions_never_date_activity() {
     let first = scan(h, &["omp"], None);
     assert_eq!(clock(&first, "omp"), current(at1));
 
-    // An hourly probe session, written now and holding no usage at all, is metadata only.
     let probe = write(
         &h.join(".omp/agent/sessions/2026-11-20T16-00-00_probe.jsonl"),
         &omp_event(now_ms() - HOUR, false),
@@ -136,7 +129,6 @@ fn omp_probe_sessions_never_date_activity() {
     );
     assert_eq!(clock(&quiet, "omp"), current(at1));
 
-    // A real usage event still advances the data and the activity clock.
     let at2 = (now_ms() - 2 * HOUR) / 1000 * 1000;
     let mut text = fs::read_to_string(&real).unwrap();
     text.push_str(&omp_event(at2, true));
@@ -167,7 +159,6 @@ fn muse_session_files_touched_without_a_completed_model_never_date_activity() {
     let first = scan(h, &["muse"], None);
     assert_eq!(clock(&first, "muse"), current(at1));
 
-    // The 18:28Z update touched every Muse session file without completing a model call.
     touched(&real, now_ms() - HOUR);
     let probe = write(
         &h.join(".local/share/muse/sessions/session-two/session.jsonl"),
@@ -223,8 +214,6 @@ fn zcode_database_touches_and_thread_records_never_date_activity() {
     let first = scan(h, &["zcode"], None);
     assert_eq!(clock(&first, "zcode"), current(at1));
 
-    // A database touch with no new row, an empty write-ahead log and T3's thread record for the
-    // same provider instance: all metadata, none of it usage.
     touched(&db, now_ms() - HOUR);
     write(&h.join(".zcode/cli/db/db.sqlite-wal"), "");
     let t3 = h.join(".t3/userdata/statev2.sqlite");
@@ -245,7 +234,6 @@ fn zcode_database_touches_and_thread_records_never_date_activity() {
     let quiet = scan(h, &["zcode"], Some(&first));
     assert_eq!(clock(&quiet, "zcode"), current(at1));
 
-    // A real message row still advances the data clock.
     let at2 = (now_ms() - 2 * HOUR) / 1000 * 1000;
     zcode_row(&db, at2, 220);
     let grown = scan(h, &["zcode"], Some(&quiet));
@@ -293,8 +281,6 @@ fn cursor_chats_without_token_counts_never_date_activity() {
     let first = scan(h, &["cursor"], None);
     assert_eq!(clock(&first, "cursor"), current(at1));
 
-    // CLI transcripts and chat stores carry no numeric usage. Newer files must not claim staleness,
-    // and no token counts may be invented from them.
     let chat = h.join(".cursor/chats/project/chat/store.db");
     fs::create_dir_all(chat.parent().unwrap()).unwrap();
     Connection::open(&chat)
@@ -321,16 +307,11 @@ fn cursor_chats_without_token_counts_never_date_activity() {
         .sum();
     assert_eq!(inputs, 100);
 
-    // A completed SDK run with usage still advances the data clock.
     cursor_run(&store, second_run, 220);
     let grown = scan(h, &["cursor"], Some(&quiet));
     assert_eq!(clock(&grown, "cursor"), current(at2));
 }
 
-// ---- Medium 1: a usage-shaped append the reader cannot decode ------------------------------
-
-/// OMP's real field order: role, content, model, usage. A tear usually lands inside `content`,
-/// before any `"usage"` text exists.
 fn torn_omp_event(at: i64) -> String {
     format!(
         "{{\"type\":\"message\",\"timestamp\":{at},\"message\":{{\"role\":\"assistant\",\
@@ -338,7 +319,6 @@ fn torn_omp_event(at: i64) -> String {
     )
 }
 
-/// The rest of `torn_omp_event`: closes the text, names the model and carries the usage.
 const TORN_OMP_REST: &str = "ting\"}],\"model\":\"fixture-model\",\
     \"usage\":{\"input\":220,\"output\":30,\"cacheRead\":0,\"cacheWrite\":0}}}";
 
@@ -355,8 +335,6 @@ fn an_unreadable_omp_usage_append_is_unknown_and_retained() {
     let first = scan(h, &["omp"], None);
     assert_eq!(clock(&first, "omp"), current(at1));
 
-    // A torn usage record appended by an interrupted write cannot be measured. The measured
-    // date is kept, but coverage is unverified: never current.
     let torn = torn_omp_event(at2);
     let mut text = fs::read_to_string(&log).unwrap();
     text.push_str(&torn);
@@ -374,13 +352,11 @@ fn an_unreadable_omp_usage_append_is_unknown_and_retained() {
         100
     );
 
-    // The evidence travels on the fingerprint through an unchanged rescan.
     let again = scan(h, &["omp"], Some(&unread));
     assert_eq!(clock(&again, "omp"), ("unknown".into(), Some(at1), Some(at1), false));
     assert_eq!(again["kinds"]["omp"]["unreadUsage"], true);
     assert!(again["rows"].as_array().unwrap().is_empty());
 
-    // Completing the record at the same bytes verifies the usage and clears the flag.
     let mut text = fs::read_to_string(&log).unwrap();
     text.push_str(TORN_OMP_REST);
     text.push('\n');
@@ -399,8 +375,6 @@ fn an_unreadable_omp_usage_append_is_unknown_and_retained() {
     );
 }
 
-// ---- Medium 2: a write-ahead log the read could not see -----------------------------------
-
 #[cfg(unix)]
 #[test]
 fn cursor_unread_wal_is_incomplete_and_retried() {
@@ -411,8 +385,6 @@ fn cursor_unread_wal_is_incomplete_and_retried() {
     let (first_run, second_run) = ("2026-11-11T21:00:00Z", "2026-11-12T21:00:00Z");
     let at1 = iso_ms(first_run).unwrap();
     let at2 = iso_ms(second_run).unwrap();
-    // A staged store with a live write-ahead log: the first run is checkpointed, the second is
-    // committed only in the log.
     let stage = h.join("stage");
     fs::create_dir_all(&stage).unwrap();
     let source = stage.join("index.db");
@@ -449,8 +421,6 @@ fn cursor_unread_wal_is_incomplete_and_retried() {
     drop(writer);
     fs::remove_dir_all(&stage).ok();
 
-    // No shared-memory index can be created in a read-only folder: only the checkpointed run is
-    // visible, and the source must say so.
     fs::set_permissions(store.parent().unwrap(), fs::Permissions::from_mode(0o555)).unwrap();
     let blind = scan(h, &["cursor"], None);
     assert_eq!(blind["kinds"]["cursor"]["walUnread"], true);
@@ -465,8 +435,6 @@ fn cursor_unread_wal_is_incomplete_and_retried() {
         100
     );
 
-    // Once the folder is writable the normal read-only open must be retried even though the
-    // database and log bytes are unchanged, and its committed run counted.
     fs::set_permissions(store.parent().unwrap(), fs::Permissions::from_mode(0o755)).unwrap();
     let retried = scan(h, &["cursor"], Some(&blind));
     assert!(retried["kinds"]["cursor"].get("walUnread").is_none());
@@ -497,15 +465,11 @@ fn zcode_unread_wal_is_incomplete_coverage() {
              INSERT INTO model_usage VALUES ('s', 'fixture-model', 'fixture-provider', 1794517260000, 220, 30, 0, 0);",
         )
         .unwrap();
-    // Immutable reads never see the log: the measured date stays at the checkpointed row and
-    // coverage is unverified, never current.
     let answer = scan_with(h, &["zcode"], None, json!({"immutableSqlite": true}));
     assert_eq!(answer["kinds"]["zcode"]["walUnread"], true);
     assert_eq!(clock(&answer, "zcode"), ("unknown".into(), Some(at1), Some(at1), false));
     drop(writer);
 }
-
-// ---- Medium 4: a usage record with no event timestamp -------------------------------------
 
 #[cfg(unix)]
 fn varint(mut value: u64) -> Vec<u8> {
@@ -539,8 +503,6 @@ fn an_untimed_antigravity_step_is_counted_without_a_usage_date() {
     connection
         .execute_batch("CREATE TABLE steps (idx INTEGER, metadata BLOB)")
         .unwrap();
-    // Model and counters, no step timestamp and no trajectory: the reader's only date would be
-    // the file time.
     let metadata = [
         field_bytes(24, &field_bytes(12, b"claude-opus-4-6")),
         field_bytes(9, &[field_number(2, 100), field_number(3, 20)].concat()),
@@ -564,7 +526,6 @@ fn an_untimed_antigravity_step_is_counted_without_a_usage_date() {
     assert_eq!(first["kinds"]["antigravity"]["estimatedClock"], true);
     assert_eq!(clock(&first, "antigravity"), ("unknown".into(), None, None, true));
 
-    // A file-time change alone is not a usage date.
     touched(&db, now_ms() + 50 * 60 * 1000);
     let moved = scan(h, &["antigravity"], None);
     assert_eq!(clock(&moved, "antigravity"), ("unknown".into(), None, None, true));
@@ -588,8 +549,6 @@ fn an_omp_tear_inside_content_and_a_joined_record_are_both_accounted_for() {
     let at3 = (now_ms() - 2 * HOUR) / 1000 * 1000;
     let log = h.join(".omp/agent/sessions/2026-11-20T10-00-00_fixture.jsonl");
     let mut bytes = omp_event(at1, true).into_bytes();
-    // A tear lands inside `content`, before any `"usage"` text exists, and splits a multi-byte
-    // character (`U+1F600`): the line is not valid UTF-8.
     bytes.extend_from_slice(
         format!(
             "{{\"type\":\"message\",\"timestamp\":{at2},\"message\":{{\"role\":\"assistant\",\
@@ -598,7 +557,6 @@ fn an_omp_tear_inside_content_and_a_joined_record_are_both_accounted_for() {
         .as_bytes(),
     );
     bytes.extend_from_slice(&[0xF0, 0x9F]);
-    // The writer continued on the same line: a whole usage record follows the torn bytes.
     bytes.extend_from_slice(
         json!({"type":"message","timestamp":at3,
                "message":{"role":"assistant","model":"fixture-model",
@@ -607,7 +565,7 @@ fn an_omp_tear_inside_content_and_a_joined_record_are_both_accounted_for() {
         .as_bytes(),
     );
     bytes.push(b'\n');
-    write(&log, ""); // create the session folder
+    write(&log, "");
     fs::write(&log, bytes).unwrap();
 
     let first = scan(h, &["omp"], None);
@@ -623,7 +581,6 @@ fn an_omp_tear_inside_content_and_a_joined_record_are_both_accounted_for() {
         430
     );
 
-    // The evidence and the joined record both survive an unchanged rescan.
     let again = scan(h, &["omp"], Some(&first));
     assert_eq!(clock(&again, "omp"), ("unknown".into(), Some(at3), Some(at3), false));
     assert_eq!(again["kinds"]["omp"]["unreadUsage"], true);
@@ -681,7 +638,6 @@ fn an_estimated_antigravity_date_is_disclosed_across_unchanged_rescans() {
     connection
         .execute_batch("CREATE TABLE steps (idx INTEGER, metadata BLOB)")
         .unwrap();
-    // One timed step (a logged event date) and one untimed step (only the file time).
     let timed = [
         field_bytes(24, &field_bytes(12, b"claude-opus-4-6")),
         field_bytes(8, &field_number(1, 1_794_430_860)),
@@ -715,7 +671,6 @@ fn an_estimated_antigravity_date_is_disclosed_across_unchanged_rescans() {
     assert_eq!(clock(&first, "antigravity"), current(timed_at));
     assert_eq!(first["kinds"]["antigravity"]["estimatedClock"], true);
 
-    // The note persists while the database is unchanged: the flag is on the store print.
     let again = scan(h, &["antigravity"], Some(&first));
     assert_eq!(clock(&again, "antigravity"), current(timed_at));
     assert_eq!(again["kinds"]["antigravity"]["estimatedClock"], true);

@@ -49,8 +49,6 @@ fn git(root: &Path, args: &[&str]) {
 fn js_and_rust_personal_guards_agree() {
     let repo = repo_root();
 
-    // Allowlisted set: the real tree, whose allowlisted product files keep
-    // their pinned values on purpose. Both guards must pass it.
     let rust_problems = aac_xtask::guards::personal(&repo).expect("rust guard on the tree");
     assert!(
         rust_problems.is_empty(),
@@ -59,10 +57,6 @@ fn js_and_rust_personal_guards_agree() {
     let (js_ok, js_text) = js_passes(&repo, &repo);
     assert!(js_ok, "JS guard must pass the tree:\n{js_text}");
 
-    // Unallowlisted detail: an allowlisted file's bytes at a path the
-    // allowlist does not excuse. Both guards must fail and name the file.
-    // (The bytes are copied from tracked product code into scratch only;
-    // no blocked value is written in plain text here.)
     let tmp = tempfile::tempdir().expect("guard fixture dir");
     let fixture = tmp.path();
     fs::create_dir_all(fixture.join("src")).expect("fixture src");

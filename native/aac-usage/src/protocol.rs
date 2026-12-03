@@ -1,7 +1,3 @@
-//! The wire format: today's helper request and response (version 2), with `discovery`, `reader`,
-//! `sessions` (identity evidence) and `messages` added. Rows, session rows and fingerprints are the
-//! Python helper's, so the server's merge, cache and incremental rules are unchanged.
-
 use crate::collector::{Collector, Message, Row, SessionRow};
 use crate::discover::{self, Env};
 use crate::prior::{CompactHash, PriorPrint, PriorState, RawFingerprints, SettledConfirmed, unpack_settled_into};
@@ -43,26 +39,18 @@ pub struct Request {
     pub min_date_ms: i64,
     pub messages_before_ms: Option<i64>,
     pub immutable: bool,
-    /// Legacy/test override map; `parse_request` leaves this empty and stores parsed fingerprints
-    /// directly in `prior` as compact typed `PriorPrint` structs (R4).
     pub fingerprints: Map<String, Value>,
-    /// Compact typed prior fingerprints parsed from both inline `fingerprints` and `settledPacked`.
     pub prior: PriorState,
     pub extra_roots: Map<String, Value>,
-    /// Log folders an experiment harness kept (DESIGN 16.5): read through the copy rule, origin
-    /// `experiment`. Unlike `extraRoots`, which are tool homes read as defaults.
     pub experiment_roots: Map<String, Value>,
     pub budget: f64,
     pub presence: bool,
     pub messages: bool,
     pub cwd: bool,
-    /// Tests only, never read from a request: cut the scan after this many log lines, so a resumed
-    /// read is tested at fixed points instead of wall-clock ones.
     pub line_budget: Option<u64>,
 }
 
 impl Request {
-    /// Reconstruct one parsed prior fingerprint as JSON (used by tests verifying `settledPacked`).
     pub fn prior_print_json(&self, kind: &str, key: &str) -> Option<Value> {
         if let Some(val) = self.fingerprints.get(kind).and_then(|m| m.get(key)) {
             return Some(val.clone());
@@ -74,8 +62,6 @@ impl Request {
     }
 }
 
-/// Retain the full checkpoint for settled files even when active fingerprints must be trimmed.
-/// A file that changes on revalidation still has its hashes and its append cursor.
 pub fn pack_settled(prints: &Map<String, Value>) -> Option<String> {
     let bytes = serde_json::to_vec(prints).ok()?;
     if bytes.len() > MAX_SETTLED_BYTES {
@@ -84,8 +70,6 @@ pub fn pack_settled(prints: &Map<String, Value>) -> Option<String> {
     Some(STANDARD_NO_PAD.encode(zstd::bulk::compress(&bytes, 1).ok()?))
 }
 
-/// Stream-compress raw settled-fingerprints JSON bytes directly into a `settledPacked` string
-/// without buffering a `serde_json::Map<String, Value>` tree.
 pub fn pack_settled_from_reader(mut reader: impl std::io::Read) -> Option<String> {
     let mut compressed = Vec::new();
     let mut encoder = zstd::stream::write::Encoder::new(&mut compressed, 1).ok()?;
@@ -314,7 +298,6 @@ fn parse_request_inner(raw: &[u8], allow_fixture: bool) -> Result<(Request, Opti
     };
     let immutable = flag(fields.immutable_sqlite.as_ref(), "immutableSqlite", true)?;
     if flag(fields.zcode_records.as_ref(), "zcodeRecords", false)? {
-        // zcodeRecords is the dashboard computer's experiment mode, never sent to this scanner.
         return Err("request.zcodeRecords is not supported by this reader".into());
     }
     if messages_before_ms.is_some() && fields.fingerprints_present {
@@ -397,12 +380,10 @@ fn parse_request_inner(raw: &[u8], allow_fixture: bool) -> Result<(Request, Opti
     Ok((request, fields.fixture))
 }
 
-/// Parses `fingerprints` and `settledPacked` directly into compact typed [`PriorPrint`] structs.
 pub fn parse_request(raw: &[u8]) -> Result<Request, String> {
     parse_request_inner(raw, false).map(|(request, _)| request)
 }
 
-/// Parse a scan request while allowing an optional `_scanFixture` field (test/parity builds only).
 pub fn parse_request_with_fixture(raw: &[u8]) -> Result<(Request, Option<Value>), String> {
     parse_request_inner(raw, true)
 }
@@ -411,7 +392,6 @@ fn extras(request: &Request, kind: &str) -> Vec<PathBuf> {
     paths_of(&request.extra_roots, kind)
 }
 
-/// One kind's experiment folders: those to read, the search bound it hit, those it could not look in.
 type ExperimentDirs = (Vec<PathBuf>, Option<(usize, Option<usize>)>, Vec<PathBuf>);
 
 fn experiment_dirs(
@@ -715,9 +695,6 @@ impl Serialize for ScanAnswer {
 }
 
 impl ScanAnswer {
-    /// Give hours and fingerprints first claim on the frame. Choose how many complete message
-    /// records fit, then rewind the fingerprint of each file with an omitted message so the
-    /// next scan visits it. This does not require a second walk of the logs.
     fn bounded_bytes(mut self, cap: usize) -> Vec<u8> {
         let encode = |answer: &Self| serde_json::to_vec(answer).unwrap_or_else(|_| b"{}".to_vec());
         let full = encode(&self);
@@ -731,8 +708,6 @@ impl ScanAnswer {
         let reserve = b",\"messages\":[],\"messagesCut\":true".len();
         let mut left = cap.saturating_sub(base.len() + reserve);
         drop(base);
-        // Some readers order their aggregate rows by time. A transport page must keep each
-        // file's records in resume order, so a page boundary cannot jump an earlier offset.
         self.messages
             .sort_by(|a, b| (&a.kind, &a.filekey, a.offset).cmp(&(&b.kind, &b.filekey, b.offset)));
         let mut scratch = Vec::new();
@@ -758,8 +733,6 @@ impl ScanAnswer {
         for (kind, data) in &mut self.kinds {
             for (file, print) in &mut data.fingerprints.fresh {
                 if let Some(offset) = omitted.get(&(kind.as_str(), file.as_str())) {
-                    // Offset-based readers resume inclusively. A headless cursor also tells
-                    // the scanner to revisit this file when its bytes have not changed.
                     print.defer_messages_to(offset.unwrap_or(0));
                 }
             }
@@ -770,9 +743,6 @@ impl ScanAnswer {
         if bounded.len() <= cap {
             return bounded;
         }
-        // The hour-only body can be right at the limit. If it has no room for even the cut
-        // marker, publish the hours alone and let the next pass re-read the messages. Keep a
-        // headless cursor so freshly read files cannot settle like pre-66 prints.
         self.messages_wanted = false;
         for (_, data) in &mut self.kinds {
             for print in data.fingerprints.fresh.values_mut() {
@@ -797,7 +767,6 @@ impl Serialize for OrderedKindsWireRef<'_> {
     }
 }
 
-/// This binary's identity, for the version handshake.
 pub fn version_json() -> Value {
     json!({
         "name": NAME,
@@ -821,10 +790,8 @@ pub fn target() -> &'static str {
     }
 }
 
-/// The answer goes out once: from the scan, or from the watchdog when the scan is stuck.
 static ANSWERED: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
 
-/// Write the answer unless the watchdog already did; exit 1 when stdout fails.
 pub fn answer(response: &Value) {
     let mut answered = ANSWERED.lock().unwrap_or_else(|e| e.into_inner());
     if *answered {
@@ -837,7 +804,6 @@ pub fn answer(response: &Value) {
     *answered = true;
 }
 
-/// Write pre-serialized JSON bytes unless the watchdog already did; exit 1 when stdout fails.
 pub fn answer_bytes(response: &[u8]) {
     let mut answered = ANSWERED.lock().unwrap_or_else(|e| e.into_inner());
     if *answered {
@@ -850,8 +816,6 @@ pub fn answer_bytes(response: &[u8]) {
     *answered = true;
 }
 
-/// The answer for a scan that did not finish: every kind "pending" (nothing confirmed, nothing
-/// dropped), `stalled` set.
 pub fn stalled_answer(request: &Request) -> Value {
     let kinds: Map<String, Value> = request
         .kinds
@@ -872,8 +836,6 @@ pub fn stalled_answer(request: &Request) -> Value {
     })
 }
 
-/// Start the watchdog: at the deadline plus a grace (a fifth of the budget, 1 to 4 s) it answers
-/// for a scan that has not, and ends the process.
 pub fn watchdog(request: &Request) {
     let grace = (request.budget * 0.2).clamp(1.0, 4.0);
     let wait = Duration::from_secs_f64(request.budget + grace);
@@ -1033,7 +995,6 @@ fn finalize_kind(
     }
     let unreadable = kind == "antigravity" && collector.agy_unreadable > 0;
 
-    // Build discovery before taking `settled` / `fresh` / dropping `prior` for this kind.
     let discovery = if ran {
         let mut discovered = discover::discovery_kind(collector, home, env, kind, instances);
         if partial && kind != "cursor" {
@@ -1102,7 +1063,6 @@ fn finalize_kind(
         unreadable,
     };
 
-    // Release all per-kind collector buffers immediately now that this kind is finalized (R4).
     collector.drop_kind(kind);
 
     (answer, discovery)
@@ -1122,21 +1082,16 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
     collector.messages_wanted = request.messages;
     collector.messages_before_ms = request.messages_before_ms;
     collector.lines_left = request.line_budget;
-    // Sealed folders of the durable index beside it: an old folder whose logs are settled is stat'ed
-    // once, not listed again (seal.rs).
     if let Some(index) = index {
         collector.open_seals(&crate::seal::store_path(index));
         collector.decoded = Some(read::decoded::Cache::beside(index));
     }
-    // Network and FUSE mounts answer a probe first, or are never touched (FIX-ROUND-BIG 9). One under
-    // home may hold logs a walk from home would have found: those kinds are partial.
     collector.unanswered_mounts = crate::fsx::guard_mounts(Duration::from_secs(2));
     if let Some(cache) = &collector.decoded {
         cache.prune(collector.deadline());
     }
     let mounts_under_home = crate::fsx::avoided_under(home) > 0;
     let instances = discover::t3_instances(home);
-    // Experiment log folders outside PM-Experiments, found once per scan (DESIGN 16.5).
     let mut found: Option<discover::ExperimentRoots> = None;
     let mut kind_answers: Vec<(String, KindAnswer)> = Vec::with_capacity(request.kinds.len());
     let mut discovery_kinds = Map::new();
@@ -1209,7 +1164,6 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
             "devin" => read::devin::collect(&mut collector, home, env),
             "vibe" => read::vibe::collect(&mut collector, home, env),
             "antigravity" => read::antigravity::collect(&mut collector, home, env),
-            // A kind this scanner does not read answers nothing, never another tool's logs.
             _ => "not_installed",
         };
         ran_kinds.insert(kind.clone());
@@ -1243,7 +1197,6 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
         }
     }
 
-    // Any remaining kinds skipped after an earlier kind hit the deadline stay "pending".
     for kind in &request.kinds {
         if ran_kinds.contains(kind) {
             continue;
@@ -1271,7 +1224,6 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
         }
         discovery["tools"] = Value::Object(tools);
     }
-    // Seals this scan added, dropped or re-confirmed: written once, and not at all when unchanged.
     collector.save_seals();
 
     let mut rows = std::mem::take(&mut collector.row_list);
@@ -1338,21 +1290,16 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
     }
 }
 
-/// One scan: every requested kind in order, then the response as a JSON `Value`.
 pub fn scan(request: &Request, home: &Path, env: &Env) -> Value {
     let answer = scan_inner(request.clone(), home, env, None);
     serde_json::to_value(&answer).unwrap_or(Value::Null)
 }
 
-/// Owned scan that consumes `request` without cloning prior fingerprints and serializes the
-/// response directly to JSON bytes without allocating an intermediate `serde_json::Value` tree.
 pub fn scan_owned_bytes(request: Request, home: &Path, env: &Env) -> Vec<u8> {
     let answer = scan_inner(request, home, env, None);
     serde_json::to_vec(&answer).unwrap_or_else(|_| b"{}".to_vec())
 }
 
-/// The durable discovery index installed scanners share between short-lived pulls. Reader cursors
-/// and their measured usage remain owned by the existing fingerprint protocol.
 fn persistent_index(home: &Path, env: &Env) -> PathBuf {
     env.get("CCS_HOME")
         .map(PathBuf::from)
@@ -1361,30 +1308,23 @@ fn persistent_index(home: &Path, env: &Env) -> PathBuf {
         .join("analytics-scan-index-v1")
 }
 
-/// Installed scanners share a durable discovery index between short-lived pulls.
 pub fn scan_persistent(request: &Request, home: &Path, env: &Env) -> Value {
     let index = persistent_index(home, env);
     let answer = scan_inner(request.clone(), home, env, Some(&index));
     serde_json::to_value(&answer).unwrap_or(Value::Null)
 }
 
-/// `scan_owned_bytes` with the durable discovery index: what the installed agent and scanner run.
 pub fn scan_persistent_owned_bytes(request: Request, home: &Path, env: &Env) -> Vec<u8> {
     let index = persistent_index(home, env);
     let answer = scan_inner(request, home, env, Some(&index));
     serde_json::to_vec(&answer).unwrap_or_else(|_| b"{}".to_vec())
 }
 
-/// Agent scan bounded by the available bytes inside its result frame.
 pub fn scan_persistent_bounded_bytes(request: Request, home: &Path, env: &Env, cap: usize) -> Vec<u8> {
     let index = persistent_index(home, env);
     scan_inner(request, home, env, Some(&index)).bounded_bytes(cap)
 }
 
-/// The logs of a resumable kind not read to their end, named so the page can say which (DESIGN
-/// 16.1): those this call left part-read, those an earlier call did that this one did not reach
-/// (only while the kind was cut, else a file the scan did not find is gone), and those the decoder
-/// could not read. At most 20, largest first; the count is of all of them.
 pub fn unfinished_logs(collector: &Collector, kind: &str) -> (Vec<Value>, usize) {
     let mut found: Vec<(u8, u64, Value)> = Vec::new();
     let fresh = collector.fresh.get(kind);
@@ -1433,7 +1373,6 @@ pub fn unfinished_logs(collector: &Collector, kind: &str) -> (Vec<Value>, usize)
             ));
         }
     }
-    // Logs with no valid session header: named, never counted (RECHECK-BIG-1 M1).
     let mut headerless = HashSet::new();
     for (path, size) in &collector.no_session_logs {
         if headerless.insert(path.clone()) {

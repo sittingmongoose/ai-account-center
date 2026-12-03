@@ -17,7 +17,6 @@ const LISTS: [&str; 4] = [
 fn list(key: &str, input: &Value) -> Option<Vec<Value>> {
     if key.ends_with("Providers") {
         let providers = known_providers(input)?;
-        // Known provider IDs only. The stored-file reader separately drops retired providers.
         if providers.len() != input.as_array()?.len() || providers.len() > 32 {
             return None;
         }
@@ -58,7 +57,6 @@ fn change(key: &str, input: &Value, patch: bool) -> Option<Change> {
     if !patch {
         return Some(Change::Replace(list(key, input)?));
     }
-    // The TS guard normalizes both fields before sending the delta.
     let delta = input.as_object()?;
     if delta.len() != 2 {
         return None;

@@ -44,7 +44,6 @@ impl<'a> Client<'a> {
         }
     }
 
-    /// A capped window has no publishable cells. A completed window can replace whole hours.
     pub fn window(&mut self, start: i64, end: i64, page_limit: usize) -> Result<Option<Window>, &'static str> {
         let begin = iso(start).ok_or("bad_response")?;
         let finish = iso(end).ok_or("bad_response")?;
@@ -156,7 +155,6 @@ fn model(value: &Value) -> (String, bool) {
     if model == "Claude 4.5 Sonnet (Thinking)" {
         return ("claude-sonnet-4-5".into(), true);
     }
-    // Keep provider ids intact for the existing model matcher, including effort.
     if model.len() <= 200
         && model.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
         && model
@@ -190,8 +188,6 @@ fn measured(item: &Value, at_ms: i64) -> Option<(Event, bool)> {
     ]) {
         let value = usage.get(key)?;
         *count = value.as_u64().or_else(|| value.as_str()?.parse().ok())?;
-        // The existing hourly wire format uses JavaScript integers. Keep a whole
-        // 40-page sweep exact even if every item lands in one hour and model.
         if *count > 9_007_199_254_740_991 / (40 * PAGE_SIZE as u64 * 4) {
             return None;
         }

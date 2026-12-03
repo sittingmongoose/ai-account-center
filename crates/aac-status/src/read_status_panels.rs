@@ -161,9 +161,6 @@ pub(super) fn usage(i: &Inputs, source: &V) -> Option<V> {
                 continue;
             }
             let reset = i.at(&w["resetAt"]);
-            // A window the provider could not read carries its own status: it has no reading time,
-            // so it shows no age and is never fresh. The pass's own time stays on the panel row,
-            // never on a window (REVIEW-r15b M3).
             let failed = w
                 .get("status")
                 .and_then(|v| v.as_str())
@@ -213,8 +210,6 @@ pub(super) fn usage(i: &Inputs, source: &V) -> Option<V> {
                 let text = reset
                     .map(|r| format!("{who}: full in {}, before its {} reset", i.span_until(full), i.day(r)))
                     .unwrap_or_else(|| format!("{who}: full in {}", i.span_until(full)));
-                // Every rank moves by the same `now`, so the order does not. `ahead` and `span_until`
-                // are the decisions that change the bytes.
                 warnings.push(((full - i.now) as f64, json!({"tone":"warn","text":text})));
             }
         }
@@ -271,7 +266,6 @@ mod tests {
         usage(&i, &json!({"state": "ok"})).expect("usage composes")
     }
 
-    /// The same composer over an explicit account (its own `sampledAt`) and a dated presentation.
     fn usage_with(sample: V, facts: V) -> V {
         let facts = serde_json::from_value(facts).unwrap();
         let mut i = inputs(sample);
@@ -279,8 +273,6 @@ mod tests {
         usage(&i, &json!({"state": "ok"})).expect("usage composes")
     }
 
-    /// The reading's own time and age travel with the row; the account's sample stands in when
-    /// the window has none, and an unknown time stays null rather than a guessed age.
     #[test]
     fn a_usage_row_carries_its_readings_time_and_age() {
         const NOW: i64 = 1_700_000_000_000;
@@ -298,7 +290,6 @@ mod tests {
                 }, "order": {}
             })
         };
-        // The window's own 3-hour-old sample wins over the account's 10-minute-old one.
         let view = usage_with(
             json!({
                 "sampledAt": NOW,
@@ -318,8 +309,6 @@ mod tests {
         assert_eq!(row["asOf"], "2023-11-14T19:13:20.000Z");
         assert_eq!(row["ageSeconds"], 10_800.0);
 
-        // A window with no time of its own takes the account's, so ten minutes and three hours
-        // never look alike.
         let account_sampled = usage_with(
             json!({
                 "sampledAt": NOW,
@@ -337,7 +326,6 @@ mod tests {
             "the account's own sample time is the reading's when the window has none"
         );
 
-        // No time anywhere: unknown stays blank, never a made-up age.
         let unknown = usage_with(
             json!({
                 "sampledAt": null,
@@ -354,9 +342,6 @@ mod tests {
         assert!(unknown["accounts"][0]["ageSeconds"].is_null());
     }
 
-    /// REVIEW-r15b M3: a partial provider failure leaves an unavailable window beside a fresh
-    /// sibling under the same fresh account. The failed window has no reading time, so it shows
-    /// no age and is never fresh; the sibling keeps its own age.
     #[test]
     fn an_unavailable_window_shows_no_freshness_beside_a_fresh_sibling() {
         const NOW: i64 = 1_700_000_000_000;

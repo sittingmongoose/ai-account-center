@@ -336,10 +336,6 @@ fn runtime_layout(home: &Path, numbers: &[u32], active: u32) -> PathBuf {
     versions
 }
 
-// ---------------------------------------------------------------------------
-// 1. Red/green proof: `t3-code` updater is ported (was Unported -> unknown/readiness_unknown).
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn t3_updater_is_ported() {
     let root = tempfile::tempdir().expect("root");
@@ -356,10 +352,6 @@ async fn t3_updater_is_ported() {
         );
     }
 }
-
-// ---------------------------------------------------------------------------
-// 2. Detection tests (app_update_t3_test.py).
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn windows_detects_full_nightly_from_asar_and_rejects_impostor() {
@@ -414,7 +406,6 @@ async fn runtime_detection_uses_launcher_fallback_binary_and_timeout() {
     let home = root.path().join("home");
     let old_bin = create_runtime(&home, OLD);
     let new_bin = create_runtime(&home, NEW);
-    // Without launcher symlink, fallback picks the newest version's `t3` binary (not folder!).
     assert_eq!(runtime_install(&home), Some(new_bin.clone()));
 
     let launcher = home.join(".local/bin/t3");
@@ -429,10 +420,6 @@ async fn runtime_detection_uses_launcher_fallback_binary_and_timeout() {
     assert_eq!(install.probe, Probe::Timeout);
     assert_eq!(install.version, None);
 }
-
-// ---------------------------------------------------------------------------
-// 3. Release lookup, manifest verification, and failure mapping.
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn release_selection_ignores_drafts_and_stable_and_paginates() {
@@ -583,7 +570,6 @@ async fn download_blocked_maps_to_update_failed_and_current_skips_downloads() {
     assert_eq!(blocked["status"], "failed");
     assert_eq!(blocked["messageCode"], "update_failed");
 
-    // If the bundle on disk changed before an UpdateFailure, status is restart_failed.
     write_plist(&bundle, MAC_ID, NEW);
     let changed = update_t3_with(
         &cx,
@@ -598,10 +584,6 @@ async fn download_blocked_maps_to_update_failed_and_current_skips_downloads() {
     assert_eq!(changed["status"], "restart_failed");
     assert_eq!(changed["messageCode"], "update_failed");
 }
-
-// ---------------------------------------------------------------------------
-// 4. Ubuntu runtime update, pending restart, companions & pruning.
-// ---------------------------------------------------------------------------
 
 #[cfg(unix)]
 #[tokio::test]
@@ -742,7 +724,6 @@ async fn pending_restart_probe_timeout_retry_and_clear_on_matching_server() {
     assert_eq!(row["updateAttempted"], true);
     assert!(cx.state.join(PENDING_MARKER).exists());
 
-    // Next run: installed is NEW, running server is NEW -> marker cleared and row is current.
     let new_bin = create_runtime(&cx.host.home, NEW);
     let proc_new = create_fake_proc(
         root.path(),
@@ -893,13 +874,11 @@ fn prune_runtimes_keeps_active_rollback_running_cmdline_symlinks_and_caps_at_20(
         HashSet::from([named(2735), named(2752), named(2774)])
     );
     assert_eq!(prune_runtimes(&home, &proc), vec![named(2600)]);
-    // Missing /proc must return None and delete nothing!
     assert_eq!(
         running_runtime_versions(&real_versions, &root.path().join("no-proc")),
         None
     );
 
-    // Symlink in versions must never be followed or deleted.
     let outside = root.path().join("outside");
     std::fs::create_dir_all(&outside).expect("outside");
     std::fs::write(outside.join("keep.txt"), "keep").expect("keep");
@@ -919,7 +898,6 @@ fn prune_runtimes_keeps_active_rollback_running_cmdline_symlinks_and_caps_at_20(
         "keep"
     );
 
-    // 25 older versions -> at most 20 deleted, oldest first, keeping rollback + active.
     let root2 = tempfile::tempdir().expect("root2");
     let home2 = root2.path().join("home");
     let mut nums: Vec<u32> = (1000..1025).collect();
@@ -931,14 +909,9 @@ fn prune_runtimes_keeps_active_rollback_running_cmdline_symlinks_and_caps_at_20(
     assert_eq!(std::fs::read_dir(&versions2).expect("dir").count(), 6);
 }
 
-// ---------------------------------------------------------------------------
-// 5. Detached restart worker & lock / job completion logic.
-// ---------------------------------------------------------------------------
-
 #[test]
 fn job_finished_and_agent_job_finished_fail_closed() {
     let root = tempfile::tempdir().expect("root");
-    // Missing file: standalone=true, dashboard=false.
     assert!(job_finished(root.path(), false));
     assert!(!job_finished(root.path(), true));
 
@@ -980,7 +953,6 @@ fn job_finished_and_agent_job_finished_fail_closed() {
         assert!(!job_finished(root.path(), false));
     }
 
-    // agent_job_finished requires every app in APP_INVENTORY.
     let job_id = "0123456789abcdef0123456789abcdef";
     let mut results = Map::new();
     for app in aac_providers::app_inventory() {
@@ -1003,11 +975,9 @@ fn job_finished_and_agent_job_finished_fail_closed() {
 fn restart_lock_owner_alive_and_claim_recover_dead_markers() {
     let root = tempfile::tempdir().expect("root");
     let path = root.path().join("t3-restart.lock");
-    // Boolean pid is malformed: fresh counts as alive.
     common::write_private_json(&path, &json!({"pid": true})).expect("bool pid");
     assert!(restart_lock_owner_alive(&path, &shared::process_identity));
 
-    // Unreadable identity falls back to pid liveness; mismatched identity is dead.
     let my_pid = std::process::id();
     common::write_private_json(&path, &json!({"pid": my_pid, "identity": "unmatchable"}))
         .expect("mismatch");
@@ -1016,7 +986,6 @@ fn restart_lock_owner_alive_and_claim_recover_dead_markers() {
         "other:1".into()
     )));
 
-    // Stale dead pid is recovered by claim_restart_lock; live pid is held off.
     common::write_private_json(&path, &json!({"pid": 999_999_999})).expect("dead");
     let claimed = claim_restart_lock(&path, &|p| restart_lock_owner_alive(p, &|_| None));
     assert!(claimed.is_some());
@@ -1109,7 +1078,6 @@ async fn deferred_restart_waits_for_grace_reloads_restarts_and_handles_failures(
         .collect();
     assert_eq!(subcommands, ["show", "daemon-reload", "restart", "show"]);
 
-    // Unreadable marker never restarts.
     std::fs::write(state.join(PENDING_MARKER), "not json").expect("bad");
     let sys_bad = Arc::new(MockSystem::new());
     let cx_bad = context_with_arch(root.path(), Platform::Ubuntu, "x86_64", sys_bad.clone());
@@ -1136,7 +1104,6 @@ async fn deferred_restart_waits_for_grace_reloads_restarts_and_handles_failures(
     assert_eq!(err.code, "restart_failed");
     assert!(sys_bad.runs().is_empty());
 
-    // Parent EPERM (alive) keeps waiting until deadline.
     common::write_private_json(&state.join(PENDING_MARKER), &json!({"version": NEW})).expect("m");
     let sys_perm = Arc::new(MockSystem::new());
     let cx_perm = context_with_arch(root.path(), Platform::Ubuntu, "x86_64", sys_perm.clone());
@@ -1202,10 +1169,6 @@ fn worker_arguments_validates_fields() {
         .is_none()
     );
 }
-
-// ---------------------------------------------------------------------------
-// 6. Health check, Mac bundle swap/rollback, and Windows swap/rollback.
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn service_health_waits_11_min_migration_and_fails_fast_on_bad_unit_state() {
@@ -1276,7 +1239,6 @@ async fn service_health_waits_11_min_migration_and_fails_fast_on_bad_unit_state(
         assert!(clock.load(Ordering::SeqCst) < 60_000);
     }
 
-    // Desktop alive check ends early on crash.
     let cx = context_with_arch(
         root.path(),
         Platform::Windows,
@@ -1519,7 +1481,6 @@ async fn windows_signature_failure_and_installer_timeout_restore_old_bundle() {
     let pkg_sha = base64::engine::general_purpose::STANDARD.encode(sha2::Sha512::digest(pkg_bytes));
     let pkg_sha_sig = pkg_sha.clone();
 
-    // Signature failure stops nothing.
     let sys_sig = Arc::new(
         MockSystem::new()
             .on_download(move |url, dest, _| {
@@ -1558,7 +1519,6 @@ async fn windows_signature_failure_and_installer_timeout_restore_old_bundle() {
         .expect_err("sig failed");
     assert_eq!(err.0.code, "signature_failed");
 
-    // Installer timeout restores OLD bundle and retains `timeout` code.
     let exe_clone = exe.clone();
     let call_num = Arc::new(AtomicUsize::new(0));
     let call_ref = Arc::clone(&call_num);
@@ -1584,10 +1544,8 @@ async fn windows_signature_failure_and_installer_timeout_restore_old_bundle() {
             .on_run(move |_| {
                 let n = call_ref.fetch_add(1, Ordering::SeqCst);
                 if n == 0 {
-                    // verify_windows succeeds
                     Ok(CommandOutput::default())
                 } else {
-                    // nsis_silent mutates bundle then times out
                     write_asar(&exe_clone, NEW, "t3code");
                     Ok(CommandOutput {
                         stdout: "timeout\n".into(),
@@ -1603,10 +1561,6 @@ async fn windows_signature_failure_and_installer_timeout_restore_old_bundle() {
     assert_eq!(err2.0.code, "timeout");
     assert_eq!(windows_bundle_version(&exe).as_deref(), Some(OLD));
 }
-
-// ---------------------------------------------------------------------------
-// 7. RPC discovery, readiness, SHA-1, bearer, WS/Effect wire, Session, signals.
-// ---------------------------------------------------------------------------
 
 #[test]
 fn sha1_matches_rfc6455_and_empty_vectors() {
@@ -1637,7 +1591,6 @@ async fn discover_covers_unix_layouts_server_version_ipv6_windows_and_fail_close
         ("t3_absent", Some(FailureCause::T3Absent))
     );
 
-    // Create shim + standalone runtime.
     let home = root.path().join("home");
     let state = home.join(".t3/userdata/server-runtime.json");
     std::fs::create_dir_all(state.parent().expect("ud")).expect("ud");
@@ -1646,7 +1599,6 @@ async fn discover_covers_unix_layouts_server_version_ipv6_windows_and_fail_close
     std::fs::write(&shim, "").expect("shim");
     let rt = create_runtime(&home, "0.1.10-nightly.20261112.4580");
 
-    // Bad origins fail closed as t3_unreachable (since T3 is installed).
     for origin in [
         "http://example.com:4444",
         "http://user:secret@localhost:4444",
@@ -1664,7 +1616,6 @@ async fn discover_covers_unix_layouts_server_version_ipv6_windows_and_fail_close
         assert_eq!(err.code, "t3_unreachable", "origin {origin}");
     }
 
-    // IPv6 loopback [::1] accepted; without serverVersion desktop shim wins.
     std::fs::write(
         &state,
         json!({"version": 1, "origin": "http://[::1]:4444", "port": 4444}).to_string(),
@@ -1682,7 +1633,6 @@ async fn discover_covers_unix_layouts_server_version_ipv6_windows_and_fail_close
     );
     assert_eq!(ep.cli, vec![shim.as_os_str().to_owned()]);
 
-    // With serverVersion: matches the binary whose --version (without leading 'v') matches!
     std::fs::write(
         &state,
         json!({
@@ -1711,7 +1661,6 @@ async fn discover_covers_unix_layouts_server_version_ipv6_windows_and_fail_close
         .expect("matched runtime");
     assert_eq!(ep_rt.cli, vec![rt.as_os_str().to_owned()]);
 
-    // Windows layout uses Programs/t3code/T3 Code (Nightly).exe + resources/server.asar/...
     let cx_win = context_with_arch(
         root.path(),
         Platform::Windows,
@@ -1812,7 +1761,6 @@ async fn wait_ready_checks_absent_previous_server_missing_version_and_live_tcp()
         ("t3_absent", Some(FailureCause::T3Absent))
     );
 
-    // Create T3 shim and bind a real loopback listener.
     let home = root.path().join("home");
     std::fs::create_dir_all(home.join(".t3/bin")).expect("bin");
     std::fs::write(home.join(".t3/bin/t3"), "").expect("shim");
@@ -1821,7 +1769,6 @@ async fn wait_ready_checks_absent_previous_server_missing_version_and_live_tcp()
     let state = home.join(".t3/userdata/server-runtime.json");
     std::fs::create_dir_all(state.parent().expect("ud")).expect("ud");
 
-    // No serverVersion when expected_version is set -> no_server_version.
     std::fs::write(
         &state,
         json!({"version": 1, "origin": format!("http://127.0.0.1:{port}"), "port": port})
@@ -1838,7 +1785,6 @@ async fn wait_ready_checks_absent_previous_server_missing_version_and_live_tcp()
         ("t3_not_ready", Some("no_server_version"))
     );
 
-    // Previous version -> previous_server.
     std::fs::write(
         &state,
         json!({"version": 1, "origin": format!("http://127.0.0.1:{port}"), "port": port, "serverVersion": OLD})
@@ -1855,7 +1801,6 @@ async fn wait_ready_checks_absent_previous_server_missing_version_and_live_tcp()
         ("t3_not_ready", Some("previous_server"))
     );
 
-    // Matching version -> ready on attempt 1!
     std::fs::write(
         &state,
         json!({"version": 1, "origin": format!("http://127.0.0.1:{port}"), "port": port, "serverVersion": NEW})
@@ -1883,7 +1828,6 @@ async fn bearer_handles_ttl_retries_protection_lost_reply_and_retire() {
         "t3_install_timeout"
     );
 
-    // 1. Retries ONLY on t3_cli_not_started, succeeds on attempt 2, retires on close.
     let issue_calls = Arc::new(AtomicUsize::new(0));
     let ic = Arc::clone(&issue_calls);
     let revoked = Arc::new(Mutex::new(Vec::new()));
@@ -1948,7 +1892,6 @@ async fn bearer_handles_ttl_retries_protection_lost_reply_and_retire() {
         .expect("retired");
     assert_eq!(revoked.lock().expect("rv").as_slice(), &["sess-1"]);
 
-    // 2. Protection failure fails closed without retrying.
     let prot_calls = Arc::new(AtomicUsize::new(0));
     let pc = Arc::clone(&prot_calls);
     let err = rpc::Bearer::issue_with(
@@ -1970,7 +1913,6 @@ async fn bearer_handles_ttl_retries_protection_lost_reply_and_retire() {
     assert_eq!(err.code, "t3_issuer_protection_failed");
     assert_eq!(prot_calls.load(Ordering::SeqCst), 1);
 
-    // 3. Empty reply -> finds issued session by label, revokes it, reports t3_session_reply_lost.
     let captured_label = Arc::new(Mutex::new(String::new()));
     let cl = Arc::clone(&captured_label);
     let lost_revoked = Arc::new(Mutex::new(Vec::new()));
@@ -2023,7 +1965,6 @@ async fn bearer_handles_ttl_retries_protection_lost_reply_and_retire() {
     );
     assert_eq!(lost_revoked.lock().expect("lr").as_slice(), &["found-1"]);
 
-    // 4. Bad token after sessionId parsed revokes known session and reports t3_auth_failed.
     let bad_revoked = Arc::new(Mutex::new(Vec::new()));
     let br = Arc::clone(&bad_revoked);
     let err_bad = rpc::Bearer::issue_with(
@@ -2192,8 +2133,6 @@ fn a_read_that_carries_the_ack_and_the_interrupt_decodes_both() {
     let mut one_read = ack.clone();
     one_read.extend_from_slice(&interrupt);
 
-    // The single-frame decoder sees only the ack here; a test that waited for the Interrupt with it
-    // sat out its read timeout and reported the drop as a miss (the flake at load average ~13).
     assert!(String::from_utf8_lossy(&decode_client_frame(&one_read).1).contains("Ack"));
     let frames = client_frames(&one_read);
     assert_eq!(frames.len(), 2);
@@ -2256,7 +2195,6 @@ fn ws_effect_chunks_acks_ping_fragmentation_and_error_classification() {
         .collect();
     assert_eq!(tags, ["Request", "Pong", "Ack", "Ack"]);
 
-    // Fragmentation + interleaved WebSocket ping -> pong (0x8a).
     let mut frag = ws_server_frame(br#"{"_tag":"#, 1, false);
     frag.extend(ws_server_frame(b"pulse", 9, true));
     frag.extend(ws_server_frame(br#""Pong"}"#, 0, true));
@@ -2273,7 +2211,6 @@ fn ws_effect_chunks_acks_ping_fragmentation_and_error_classification() {
     let last_frame = sent2.lock().expect("s2").last().expect("pong").clone();
     assert_eq!(last_frame[0], 0x8a);
 
-    // Authorization vs setup error; instanceId never enters output!
     for (err_tag, expected_code) in [
         ("EnvironmentAuthorizationError", "t3_auth_failed"),
         ("ProviderSetupError", "t3_install_failed:rpc"),
@@ -2313,7 +2250,6 @@ fn ws_effect_chunks_acks_ping_fragmentation_and_error_classification() {
         assert!(!err.output.contains("antigravity_login2"));
     }
 
-    // Handshake failures always close the transport.
     for (status, accept, code) in [
         ("401 Unauthorized", true, "t3_auth_failed"),
         ("403 Forbidden", true, "t3_auth_failed"),
@@ -2368,7 +2304,6 @@ async fn session_over_real_local_ws_handles_start_once_reconnect_and_watch_settl
             );
             let _ = stream.write_all(resp.as_bytes());
             if n == 0 {
-                // Connection 0: answer provider.install.start, then drop on subscribe!
                 let mut fbuf = [0_u8; 4096];
                 let _ = stream.read(&mut fbuf);
                 let reply = serde_json::to_vec(&json!({
@@ -2378,10 +2313,8 @@ async fn session_over_real_local_ws_handles_start_once_reconnect_and_watch_settl
                 }))
                 .expect("json");
                 let _ = stream.write_all(&ws_server_frame(&reply, 1, true));
-                // Read subscribe request then drop TCP to force Session::subscribe reconnect!
                 let _ = stream.read(&mut fbuf);
             } else if n == 1 {
-                // Connection 1 (reconnected subscribe): yield succeeded chunk then Exit.
                 let mut fbuf = [0_u8; 4096];
                 let _ = stream.read(&mut fbuf);
                 let batch = serde_json::to_vec(&json!([
@@ -2390,12 +2323,8 @@ async fn session_over_real_local_ws_handles_start_once_reconnect_and_watch_settl
                 ]))
                 .expect("json");
                 let _ = stream.write_all(&ws_server_frame(&batch, 1, true));
-                let _ = stream.read(&mut fbuf); // Ack
+                let _ = stream.read(&mut fbuf);
             } else {
-                // Connection 2 (watch): stay quiet past settle so SettleTimeout fires. Hold the
-                // socket until the client gives up on its own 80 ms settle deadline and closes it
-                // (UPD-9): no wall-clock sleep decides the outcome, and the read timeout only
-                // keeps a panicking client from parking this thread forever.
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                 let mut fbuf = [0_u8; 4096];
                 let _ = stream.read(&mut fbuf);
@@ -2409,11 +2338,6 @@ async fn session_over_real_local_ws_handles_start_once_reconnect_and_watch_settl
         }
     });
 
-    // Build a real executable fake T3 CLI + issuer bootstrap shim? No, we can test Session with
-    // a tiny /bin/sh fake CLI by verifying auth_command directly, OR drive Session via a tiny
-    // wrapper script as `helper_binary`? Notice `Session` spawns `helper_binary() --t3-issuer`,
-    // and in unit tests `current_exe()` is the test binary! So let's test `Rpc` directly over
-    // real TCP for the 3-connection scenario AND test `issuer_bootstrap` directly below!
     let origin = Origin {
         host: "127.0.0.1".into(),
         port,
@@ -2433,7 +2357,6 @@ async fn session_over_real_local_ws_handles_start_once_reconnect_and_watch_settl
     assert!(dropped.is_recoverable());
     rpc0.close();
 
-    // Reconnect on connection 1.
     let mut rpc1 = rpc::Rpc::connect(&origin, TOKEN, deadline).expect("connect 1");
     let sub1 = rpc1
         .request("provider.install.subscribe", json!({"instanceId": "agy"}))
@@ -2446,7 +2369,6 @@ async fn session_over_real_local_ws_handles_start_once_reconnect_and_watch_settl
     assert_eq!(rpc1.receive_next(&sub1).expect("done"), None);
     rpc1.close();
 
-    // Connection 2: settle timeout fires cleanly before server finishes sleeping!
     let mut rpc2 = rpc::Rpc::connect(&origin, TOKEN, deadline).expect("connect 2");
     rpc2.settle = Some(std::time::Instant::now() + Duration::from_millis(80));
     let sub2 = rpc2
@@ -2464,20 +2386,13 @@ async fn session_over_real_local_ws_handles_start_once_reconnect_and_watch_settl
 
 #[tokio::test]
 async fn subcommand_issuer_bootstrap_and_session_signals() {
-    // Unknown flag returns None; missing args on --t3-issuer returns 125; invalid --t3-restart returns 2.
     assert_eq!(subcommand("--unknown", &[]), None);
     assert_eq!(subcommand(ISSUER_FLAG, &[]), Some(125));
     assert_eq!(subcommand(RESTART_FLAG, &[]), Some(2));
-    // Calling session_signals is idempotent and succeeds.
     session_signals().await;
     session_signals().await;
-    // terminate_cleanup runs cleanly when empty.
     rpc::terminate_cleanup(|_, _, _, _| true);
 }
-
-// ---------------------------------------------------------------------------
-// 8. Desktop self-updater (app_update_t3_self_update_test.py).
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn desktop_updater_offered_and_environment_descriptor_loopback_checks() {
@@ -2511,7 +2426,6 @@ async fn desktop_updater_offered_and_environment_descriptor_loopback_checks() {
         Some(&desc(SELF_OLD, "desktop-managed", true))
     ));
 
-    // Real loopback HTTP descriptor server + remote origin refusal.
     let root = tempfile::tempdir().expect("root");
     let home = root.path().join("home");
     let state = home.join(".t3/userdata/server-runtime.json");
@@ -2567,7 +2481,6 @@ async fn desktop_self_update_covers_handoff_refusal_answered_bad_reply_and_revok
     );
     let accept = |v: &str| exact_version(v).is_some_and(|v| newer(v, SELF_OLD));
 
-    // 1. Happy path: updateServer -> commitDesktopUpdate drops socket (handoff) -> wait_ready ok.
     let installed = rpc::desktop_self_update_core(
         &cx,
         SELF_NEW,
@@ -2590,7 +2503,6 @@ async fn desktop_self_update_covers_handoff_refusal_answered_bad_reply_and_revok
     .expect("self updated");
     assert_eq!(installed, SELF_NEW);
 
-    // 2. Refused commit -> update_failed with t3_self_update:t3_install_failed:rpc, never waits.
     let err_refused = rpc::desktop_self_update_core(
         &cx,
         SELF_NEW,
@@ -2616,7 +2528,6 @@ async fn desktop_self_update_covers_handoff_refusal_answered_bad_reply_and_revok
         )
     );
 
-    // 3. Commit that answers instead of stopping -> update_failed / t3_self_update_commit.
     let err_ans = rpc::desktop_self_update_core(
         &cx,
         SELF_NEW,
@@ -2639,7 +2550,6 @@ async fn desktop_self_update_covers_handoff_refusal_answered_bad_reply_and_revok
         ("update_failed", Some("t3_self_update_commit"))
     );
 
-    // 4. Bad prepare replies never call commit.
     for bad in [
         json!({"targetVersion": SELF_NEW, "method": "boot-service", "desktopUpdateToken": "req-1"}),
         json!({"targetVersion": SELF_OLD, "method": "desktop-app", "desktopUpdateToken": "req-1"}),
@@ -2666,7 +2576,6 @@ async fn desktop_self_update_covers_handoff_refusal_answered_bad_reply_and_revok
         );
     }
 
-    // 5. Revoke fails AFTER handoff + ready -> still succeeds with the confirmed new version!
     let ok_revoke_fail = rpc::desktop_self_update_core(
         &cx,
         SELF_NEW,
@@ -2686,7 +2595,6 @@ async fn desktop_self_update_covers_handoff_refusal_answered_bad_reply_and_revok
     .expect("confirmed despite revoke fail");
     assert_eq!(ok_revoke_fail, SELF_NEW);
 
-    // 6. Revoke fails AFTER handoff + NOT ready -> restart_failed / t3_not_ready (never t3_session_revoke_failed!).
     let err_not_ready = rpc::desktop_self_update_core(
         &cx,
         SELF_NEW,
@@ -2751,7 +2659,6 @@ async fn session_api_start_once_ambiguous_start_subscribe_reconnect_and_watch_se
             let mut fbuf = [0_u8; 4096];
             match idx {
                 0 => {
-                    // Connection 0: answer provider.install.start, then drop when subscribe arrives!
                     let _ = stream.read(&mut fbuf);
                     let reply = serde_json::to_vec(&json!({
                         "_tag": "Exit",
@@ -2760,10 +2667,9 @@ async fn session_api_start_once_ambiguous_start_subscribe_reconnect_and_watch_se
                     }))
                     .expect("json");
                     let _ = stream.write_all(&ws_server_frame(&reply, 1, true));
-                    let _ = stream.read(&mut fbuf); // subscribe arrives -> close socket
+                    let _ = stream.read(&mut fbuf);
                 }
                 1 => {
-                    // Connection 1: subscribe reconnect succeeds, yields 1 chunk + waits for Interrupt!
                     let _ = stream.read(&mut fbuf);
                     let chunk = serde_json::to_vec(&json!({
                         "_tag": "Chunk",
@@ -2773,7 +2679,6 @@ async fn session_api_start_once_ambiguous_start_subscribe_reconnect_and_watch_se
                     .expect("json");
                     let _ = stream.write_all(&ws_server_frame(&chunk, 1, true));
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                    // Expect Ack then Interrupt, in one read or two.
                     for _ in 0..2 {
                         let n = stream.read(&mut fbuf).unwrap_or(0);
                         if n == 0 {
@@ -2789,12 +2694,10 @@ async fn session_api_start_once_ambiguous_start_subscribe_reconnect_and_watch_se
                     }
                 }
                 2 => {
-                    // Connection 2: watch() -> stays quiet past settle -> client disconnects!
                     let _ = stream.read(&mut fbuf);
                     std::thread::sleep(Duration::from_millis(300));
                 }
                 _ => {
-                    // Connection 3: ambiguous start (drops socket mid-provider.install.start)!
                     let _ = stream.read(&mut fbuf);
                 }
             }
@@ -2823,14 +2726,12 @@ async fn session_api_start_once_ambiguous_start_subscribe_reconnect_and_watch_se
         .expect("start");
     assert_eq!(started["operationId"], "op-9");
 
-    // Start-once guard: calling provider.install.start a second time fails immediately.
     let second = session
         .call("provider.install.start", json!({"instanceId": "agy"}))
         .await
         .expect_err("start twice");
     assert_eq!(second.code, "t3_install_state_unknown");
 
-    // subscribe() drops on conn 0, reconnects automatically on conn 1, yields state, sends Interrupt on drop.
     {
         let mut sub = session.subscribe("agy").await.expect("subscribe");
         let item = sub.next().await.expect("some").expect("chunk");
@@ -2838,7 +2739,6 @@ async fn session_api_start_once_ambiguous_start_subscribe_reconnect_and_watch_se
     }
     session.disconnect();
 
-    // watch() times out cleanly on quiet conn 2 as t3_install_timeout.
     {
         let mut watch = session
             .watch("agy", Duration::from_millis(60))
@@ -2848,7 +2748,6 @@ async fn session_api_start_once_ambiguous_start_subscribe_reconnect_and_watch_se
         assert_eq!(err.code, "t3_install_timeout");
     }
 
-    // Separate fresh session: dropped socket during provider.install.start -> t3_install_state_unknown!
     let mut session2 = Session::with_test_bearer(&cx, &endpoint, TOKEN);
     let amb = session2
         .call("provider.install.start", json!({"instanceId": "agy"}))

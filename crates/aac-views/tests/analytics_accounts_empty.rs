@@ -36,7 +36,6 @@ fn count(payload: &Value, dashboard: Option<&Value>, now: i64) -> usize {
 #[test]
 fn the_full_dashboard_joins_every_history_account() {
     let (payload, dashboard, now) = fixture();
-    // The recorded JS answer for this case draws 13 quota rows.
     assert_eq!(count(&payload, Some(&dashboard), now), 13);
 }
 

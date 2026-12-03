@@ -55,8 +55,6 @@ async fn a_native_workflow_holds_its_provider_turn_until_it_settles()
 
 #[tokio::test]
 async fn every_native_owner_queue_name_is_accepted() -> Result<(), Box<dyn std::error::Error>> {
-    // Static Logins delivery (Check computers, Deliver, Copy, Remove, Trust) runs in
-    // the "logins" queue; a refused name failed every action with a registry error.
     let root = tempfile::tempdir()?;
     let path = root.path().canonicalize()?;
     let queues = LifecycleQueues::new(path);

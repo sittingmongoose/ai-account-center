@@ -1,7 +1,3 @@
-//! Analytics usage history (docs/store.md section 12): dedupe, replace and raise, settled hours,
-//! backfill, replay after day close, ranges across months, gaps and opt-in retention. Every store
-//! lives in a temporary folder; never the real home.
-
 mod common;
 
 use aac_store::activity;
@@ -13,8 +9,6 @@ use std::path::Path;
 
 const H: u64 = 3_600_000;
 const D: u64 = 86_400_000;
-/// 2025-08-01T00:00:00Z: every read below is in the past, as the store clamps read times to its
-/// clock and leaves out what is dated after it.
 const T0: u64 = 1_754_006_400_000;
 const SESSION_A: &str = "0123456789abcdef";
 const SESSION_B: &str = "fedcba9876543210";
@@ -53,7 +47,6 @@ fn report(
     })
 }
 
-/// A complete live read at `read_at` covering the 31 days before it.
 fn complete(computer: &str, read_at: u64, cells: Vec<Json>) -> Json {
     let from = (read_at - 31 * D) / H * H;
     report(computer, read_at, "ok", true, Some(from), cells)
@@ -63,7 +56,6 @@ fn ingest(engine: &Engine, reports: Vec<Json>) -> Json {
     call(engine, "activityIngest", json!({ "reports": reports }))
 }
 
-/// Every stored cell as `computer tool hour session model tokens`.
 fn dump(engine: &Engine) -> Vec<String> {
     activity::dump_cells(engine)
         .unwrap()
@@ -137,7 +129,6 @@ fn a_reread_replaces_and_never_adds() {
         150,
         "a re-read replaces the cell's totals"
     );
-    // the same hour read again without the cell: a measured zero inside a complete read
     let after = ingest(&engine, vec![complete("ubuntu", read + 120_000, vec![])]);
     assert_eq!(after["deleted"], 1);
     assert_eq!(tokens_in(&engine, hour, hour), 0);
@@ -177,7 +168,6 @@ fn a_partial_read_only_raises() {
     );
     assert_eq!(ingest(&engine, vec![higher])["put"], 1);
     assert_eq!(tokens_in(&engine, hour, hour), 120);
-    // a partial read never removes a cell
     let none = report("ubuntu", read + 180_000, "partial", false, None, vec![]);
     assert_eq!(ingest(&engine, vec![none])["deleted"], 0);
     assert_eq!(tokens_in(&engine, hour, hour), 120);
@@ -193,14 +183,12 @@ fn settled_hours_survive_deleted_logs() {
         &engine,
         vec![complete("ubuntu", read, vec![cell(old, Some(SESSION_A), "gpt-6", 100)])],
     );
-    // the tool cleaned up its old log: the next complete read no longer holds the hour
     let later = ingest(&engine, vec![complete("ubuntu", read + 2 * H, vec![])]);
     assert_eq!(
         later["deleted"], 0,
         "an hour behind the 72-hour settle line is never lowered"
     );
     assert_eq!(tokens_in(&engine, old, old), 100);
-    // nor raised by a live read
     let raise = complete("ubuntu", read + 4 * H, vec![cell(old, Some(SESSION_A), "gpt-6", 900)]);
     assert_eq!(ingest(&engine, vec![raise])["put"], 0);
     assert_eq!(tokens_in(&engine, old, old), 100);
@@ -239,7 +227,6 @@ fn backfill_adds_old_history_and_never_lowers() {
     assert_eq!(tokens_in(&engine, recent, recent), 100, "a backfill never lowers");
     let again = ingest(&engine, vec![deep]);
     assert_eq!((again["put"].as_u64(), again["events"].as_u64()), (Some(0), Some(0)));
-    // the deep read's coverage reaches back to the oldest hour it found
     let sources = call(
         &engine,
         "activitySources",
@@ -250,8 +237,6 @@ fn backfill_adds_old_history_and_never_lowers() {
     assert_eq!(call(&engine, "activityOldest", json!({})).as_u64(), Some(ancient));
 }
 
-/// r1 Medium: an incomplete backfill that carries unreadable-record evidence is recorded in
-/// scan history; one without evidence is not.
 #[test]
 fn incomplete_backfill_with_unreadable_evidence_is_scan_history() {
     let dir = temp_dir("act-backfill-evidence");
@@ -273,10 +258,6 @@ fn incomplete_backfill_with_unreadable_evidence_is_scan_history() {
     );
 }
 
-/// A mixed live read whose only readable hour falls before the Store's settle line adds no
-/// cells. With no verified cells retained the Store records the read as
-/// `unreadable/read_failed` (the evidence counts stay); with stored usage retained on a
-/// replaced hour or a day carried as unchanged, the read stays `partial`.
 #[test]
 fn mixed_reads_without_cells_or_stored_usage_are_read_failures() {
     let dir = temp_dir("act-mixed-empty");
@@ -306,8 +287,6 @@ fn mixed_reads_without_cells_or_stored_usage_are_read_failures() {
     assert_eq!(source["cause"], "read_failed");
     assert_eq!(source["counts"]["unreadable_records"], 1);
 
-    // Stored usage retained: an identical replay adds nothing but the read stays partial,
-    // and so does a read carrying the stored day as unchanged (sameDays).
     let dir = temp_dir("act-mixed-retained");
     let engine = open(&dir);
     let hour = read - 5 * H;
@@ -339,7 +318,6 @@ fn a_rebuild_from_the_logs_gives_the_same_tables() {
     {
         let engine = open(&dir);
         let start = T0 + 40 * D;
-        // a complete read holds every hour of its window, as the collectors' reads do
         let mut cells = Vec::new();
         for day in 0..6u64 {
             let read = start + day * D + 12 * H;
@@ -362,7 +340,6 @@ fn a_rebuild_from_the_logs_gives_the_same_tables() {
                 .is_empty(),
             "{maintained}"
         );
-        // a late change to a closed day (a computer that was off) goes to the ledger
         let mut late = report(
             "nas1",
             now,
@@ -384,7 +361,6 @@ fn a_rebuild_from_the_logs_gives_the_same_tables() {
         assert_eq!(range_after["rows"], range_before["rows"]);
         assert_eq!(range_after["sessions"]["total"], range_before["sessions"]["total"]);
     }
-    // the late change is a ledger event after the day's close
     let (ledger, _) = aac_store::log::Log::open(&dir.join("log/ledger"), "ledger", "l").unwrap();
     let mut kinds = Vec::new();
     ledger
@@ -403,7 +379,7 @@ fn a_rebuild_from_the_logs_gives_the_same_tables() {
 fn ranges_cross_months_by_hour_and_by_day() {
     let dir = temp_dir("act-months");
     let engine = open(&dir);
-    let days = [T0 + 29 * D, T0 + 45 * D, T0 + 62 * D, T0 + 101 * D]; // Aug 30, Sep 15, Oct 2, Nov 10
+    let days = [T0 + 29 * D, T0 + 45 * D, T0 + 62 * D, T0 + 101 * D];
     let read = T0 + 104 * D;
     let mut deep = report(
         "ubuntu",
@@ -445,7 +421,6 @@ fn an_unreachable_computer_is_a_gap_not_zero() {
     let dir = temp_dir("act-gaps");
     let engine = open(&dir);
     let day1 = T0 + 40 * D;
-    // the Mac's logs only reach back one day each time it is read
     let mac = |read: u64, cells| report("mac", read, "ok", true, Some((read - D) / H * H), cells);
     ingest(
         &engine,
@@ -486,7 +461,6 @@ fn an_unreachable_computer_is_a_gap_not_zero() {
     assert_eq!(gaps[0][0].as_u64(), Some(day1 + 13 * H));
     assert_eq!(gaps[0][1].as_u64(), Some(day1 + 3 * D + 12 * H));
     assert!(s["sources"][0]["badSinceMs"].is_null(), "a good read ends the outage");
-    // no row was invented for the days it could not be read
     let rows = call(
         &engine,
         "activityRange",
@@ -586,8 +560,6 @@ fn bad_reports_are_refused_whole() {
         .iter()
         .map(|r| (r["index"].as_u64().unwrap(), r["code"].as_str().unwrap().to_string()))
         .collect();
-    // The messages report (index 2) is accepted now: per-message records are kept
-    // (tests/store_messages.rs). The other four stay refused whole.
     assert_eq!(codes.len(), 4, "{answer}");
     assert!(codes.iter().all(|(index, _)| *index != 2), "{codes:?}");
     assert_eq!(answer["messages"], 1, "{answer}");
@@ -626,7 +598,6 @@ fn a_failed_read_is_a_state_and_never_a_zero() {
     );
     assert_eq!(s["sources"][0]["state"], "scan_failed");
     assert_eq!(s["sources"][0]["cause"], "timeout");
-    // the scan history keeps both reads
     let counts = call(&engine, "activityCounts", json!({}));
     assert_eq!(counts["scans"], 2);
 }
@@ -661,8 +632,6 @@ fn a_scanner_coverage_disclosure_survives_the_store_and_moves_with_its_scan() {
     assert!(counts["estimated_clock"].is_null());
     assert_eq!(call(&engine, "activityCounts", json!({}))["scans"], json!(1));
 
-    // The scanner names a usage-shaped record it could not decode and a date it estimated. The
-    // measured cell and date stay; the disclosure reaches the source and is a history row of its own.
     let mut disclosed = first.clone();
     disclosed["readAt"] = json!(iso(read + 60_000));
     disclosed["counts"]["unreadUsage"] = json!(true);
@@ -713,7 +682,6 @@ fn the_retired_codex_cache_is_imported_once_with_cached_input_taken_out() {
     let first = call(&engine, "activityImportCodexV1", args.clone());
     assert_eq!(first["imported"], true, "{first}");
     assert_eq!(first["records"], 3);
-    // uncached input: 1000 - 900 + 400 - 300 = 200 in hour 3; 70 in hour 30
     let range = call(&engine, "activityRange", json!({ "fromMs": T0, "toMs": T0 + 2 * D }));
     let rows: Vec<(u64, u64, u64)> = range["rows"]
         .as_array()
@@ -722,7 +690,6 @@ fn the_retired_codex_cache_is_imported_once_with_cached_input_taken_out() {
         .map(|r| (r[0].as_u64().unwrap(), r[5].as_u64().unwrap(), r[8].as_u64().unwrap()))
         .collect();
     assert_eq!(rows, vec![(T0 + 3 * H, 200, 1200), (T0 + 30 * H, 70, 0)]);
-    // output is imported as it is (it counts reasoning twice) and every cell keeps the flag
     let flags: Vec<u64> = range["rows"]
         .as_array()
         .unwrap()
@@ -743,10 +710,8 @@ fn the_retired_codex_cache_is_imported_once_with_cached_input_taken_out() {
         "no cost is invented; the server prices it"
     );
     assert_eq!(range["sessions"]["total"], 2);
-    // no raw session id or path is stored
     let dump = format!("{:?}", activity::dump_cells(&engine).unwrap());
     assert!(!dump.contains("raw-session") && !dump.contains("/private"));
-    // the scan history says where it came from: an import of a retired cache, two rollout files
     let sources = call(&engine, "activitySources", json!({ "fromMs": T0, "toMs": T0 + 2 * D }));
     assert_eq!(first["files"], 2);
     let counts = call(&engine, "activityCounts", json!({}));
@@ -757,7 +722,6 @@ fn the_retired_codex_cache_is_imported_once_with_cached_input_taken_out() {
     );
     let again = call(&engine, "activityImportCodexV1", args);
     assert_eq!(again["imported"], false);
-    // another version is refused
     let mut v2 = body.clone();
     v2["version"] = json!(2);
     let other = dir.join("v2.json");
@@ -781,8 +745,6 @@ fn wall_now() -> u64 {
 
 #[test]
 fn a_future_dated_record_never_freezes_live_writes() {
-    // The review's probe: a complete read dated ten days ahead carrying one 5-token cell, then a
-    // normal complete read with 100 tokens in the last hour.
     let dir = temp_dir("act-future");
     let engine = open(&dir);
     let now = wall_now();
@@ -797,8 +759,6 @@ fn a_future_dated_record_never_freezes_live_writes() {
         )],
     );
     assert_eq!(probe["put"], 0, "a record dated after now is not written: {probe}");
-    // Each later read is sent at a fresh clock reading: the store clamped the probe's read time to
-    // its own clock during that ingest, after `now`, and a read sent at `now` would look older.
     let normal = ingest(
         &engine,
         vec![complete(
@@ -813,8 +773,6 @@ fn a_future_dated_record_never_freezes_live_writes() {
         100,
         "the settle line stayed behind now"
     );
-    // a later read with the future record still in the log: the rest is written, the record is
-    // left out and counted with the reader's own count, never refused whole
     let mut mixed = complete(
         "ubuntu",
         wall_now(),
@@ -836,7 +794,6 @@ fn a_future_dated_record_never_freezes_live_writes() {
     let src = &sources["sources"][0];
     assert_eq!(src["futureDated"], 3, "{sources}");
     assert!(src["lastReadMs"].as_u64().unwrap() <= wall_now());
-    // the session that starts in the future is left out; the other one ends at the slack
     let range = call(
         &engine,
         "activityRange",
@@ -848,15 +805,11 @@ fn a_future_dated_record_never_freezes_live_writes() {
     assert!(sample[0]["lastMs"].as_u64().unwrap() <= wall_now() + 5 * 60_000);
 }
 
-/// History-L3: the per-computer union hides a single tool's failure (Codex reads failing while
-/// Claude reads work). `toolGaps` names the tool that left the hole while the union stays empty.
 #[test]
 fn a_single_tool_gap_is_named_beside_the_computers_union() {
     let dir = temp_dir("act-tool-gaps");
     let engine = open(&dir);
     let day1 = T0 + 40 * D;
-    // Codex read through day1, Claude through day1 + 12 h: the union covers the query, so the
-    // computer has no gap, but Codex's own history stops at day1.
     let mut codex = complete("mac", day1, vec![cell(day1 - 5 * H, Some(SESSION_A), "gpt-6", 5)]);
     codex["tool"] = json!("codex");
     let mut claude = complete(
@@ -881,7 +834,6 @@ fn a_single_tool_gap_is_named_beside_the_computers_union() {
     assert_eq!(tools[0]["tool"], "codex");
     let gaps = tools[0]["gaps"].as_array().unwrap();
     assert_eq!(gaps.len(), 1, "{gaps:?}");
-    // Codex's last cover reaches its read hour, so the first unread hour is day1 + 1 h.
     assert_eq!(gaps[0][0].as_u64(), Some(day1 + H));
     assert_eq!(gaps[0][1].as_u64(), Some(day1 + 12 * H));
 }

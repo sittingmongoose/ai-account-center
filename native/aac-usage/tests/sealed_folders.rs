@@ -1,6 +1,3 @@
-//! An old log folder whose logs are all settled is sealed: the next pass stats the folder where it
-//! listed it and stat'ed every entry, the answers stay exactly the same, and any change to the folder
-//! or to one of its logs reopens it.
 use aac_usage::{discover::Env, fsx, protocol};
 use serde_json::{Value, json};
 use std::fs::{self, OpenOptions};
@@ -12,9 +9,6 @@ const SLOT_MS: i64 = 600_000;
 const NOW: i64 = 1_795_212_000_000;
 const OLD: i64 = NOW - 5 * 86_400_000;
 
-/// One scan of the fixture home. `ccs` is the scanner's own cache folder: with it the scan keeps a
-/// durable seal index (`scan_persistent`, what the installed agent runs); without it nothing is
-/// sealed at all, which is the scan every answer must match.
 fn scan(home: &Path, ccs: Option<&Path>, previous: Option<&Value>, slot: i64) -> Value {
     let cutoff = NOW - 3 * 86_400_000;
     let mut prints = json!({"_store": {"settledBefore": {"claude": cutoff}, "settledSlot": slot}});
@@ -51,8 +45,6 @@ fn assistant(timestamp: &str, id: &str, input: u64, session: &str) -> Value {
     })
 }
 
-/// A transcript of `lines` assistant messages, an hour apart, dated before the store's cutoff, and a
-/// modification time old enough for its hours to settle.
 fn transcript(path: &Path, session: &str, lines: u64) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let mut file = OpenOptions::new().create_new(true).write(true).open(path).unwrap();
@@ -69,14 +61,12 @@ fn transcript(path: &Path, session: &str, lines: u64) {
         .unwrap();
 }
 
-/// A Claude transcript of one fixture project folder.
 fn transcript_path(home: &Path, project: u64, session: u64) -> std::path::PathBuf {
     home.join(format!(
         ".claude/projects/-home-fixture-work-{project}/session-{project}-{session}.jsonl"
     ))
 }
 
-/// Four Claude project folders of two transcripts each, every hour long settled.
 fn fixture(home: &Path) {
     for project in 0..4 {
         for session in 0..2 {
@@ -98,7 +88,6 @@ fn total_input(answer: &Value) -> u64 {
         .sum()
 }
 
-/// The seal index the scan wrote, as one entry per sealed folder.
 fn seals(ccs: &Path) -> Value {
     let path = ccs.join("analytics-sealed-folders-v1");
     serde_json::from_slice(&fs::read(&path).unwrap_or_default()).unwrap_or(Value::Null)
@@ -114,7 +103,6 @@ fn a_sealed_folder_is_not_listed_again_and_the_answers_match() {
     let ccs = tempfile::tempdir().unwrap();
     fixture(home.path());
 
-    // The same passes twice: one chain keeps the seal index, the plain scan seals nothing.
     let mut sealed: Option<Value> = None;
     let mut plain: Option<Value> = None;
     let mut listing_pass = 0;
@@ -129,10 +117,8 @@ fn a_sealed_folder_is_not_listed_again_and_the_answers_match() {
             "pass {pass}: the sealed answer is byte for byte the same"
         );
         if pass == 0 {
-            // Pass one reads the logs: eight files, two messages each.
             assert_eq!(total_input(&sealed_answer), 8 * (100 + 101));
         } else {
-            // The second pass lists the folders, settles every hour and seals them.
             assert_eq!(total_input(&sealed_answer), 0);
             assert_eq!(sealed_folders(ccs.path()), 4, "every settled folder is sealed");
             listing_pass = listings;
@@ -141,8 +127,6 @@ fn a_sealed_folder_is_not_listed_again_and_the_answers_match() {
         plain = Some(plain_answer);
     }
 
-    // The pass that sealed the folders still listed them. The pass after lists none of them: four
-    // listings fewer, on the same chain, so nothing else (discovery, other roots) moves the number.
     fsx::reset_listings();
     sealed = Some(scan(home.path(), Some(ccs.path()), sealed.as_ref(), NOW / SLOT_MS));
     let settled_listings = fsx::listings();
@@ -175,20 +159,17 @@ fn an_appended_settled_log_reopens_its_folder_on_the_next_slot() {
     }
     assert_eq!(sealed_folders(ccs.path()), 4);
 
-    // A resumed transcript keeps accruing usage after its earlier hours settled.
     let path = transcript_path(home.path(), 1, 0);
     let stamp = aac_usage::util::iso_from_ms(OLD + 3_600_000);
     let mut file = OpenOptions::new().append(true).open(&path).unwrap();
     writeln!(file, "{}", assistant(&stamp, "msg_resumed_99", 4400, "p1s0")).unwrap();
     drop(file);
 
-    // Within the same slot no file of a settled folder is stat'ed, exactly as before.
     sealed = scan(home.path(), Some(ccs.path()), Some(&sealed), slot);
     plain = scan(home.path(), None, Some(&plain), slot);
     assert_eq!(sealed, plain);
     assert_eq!(total_input(&sealed), 0);
 
-    // The next confirmation slot verifies the sealed files, finds the append, and reads it.
     sealed = scan(home.path(), Some(ccs.path()), Some(&sealed), slot + 1);
     plain = scan(home.path(), None, Some(&plain), slot + 1);
     assert_eq!(sealed, plain, "the appended hour is counted, sealed or not");
@@ -212,7 +193,6 @@ fn a_new_file_in_a_sealed_folder_is_found() {
     }
     assert_eq!(sealed_folders(ccs.path()), 4);
 
-    // A new transcript in a folder that was sealed: the folder's own stamp moved.
     transcript(&transcript_path(home.path(), 2, 2), "newcomer", 1);
     sealed = scan(home.path(), Some(ccs.path()), Some(&sealed), slot);
     plain = scan(home.path(), None, Some(&plain), slot);
@@ -235,7 +215,6 @@ fn a_sealed_folder_that_is_removed_or_replaced_is_walked_again() {
     }
     assert_eq!(sealed_folders(ccs.path()), 4);
 
-    // A steady settled pass, then a transcript leaves one sealed folder.
     fsx::reset_listings();
     sealed = scan(home.path(), Some(ccs.path()), Some(&sealed), slot);
     let settled_listings = fsx::listings();
@@ -251,7 +230,6 @@ fn a_sealed_folder_that_is_removed_or_replaced_is_walked_again() {
         settled_listings + 1,
         "only the changed folder is listed again ({changed_listings} against {settled_listings})"
     );
-    // The seal it earns then names the one log that is left.
     let files: Vec<String> = seals(ccs.path())["folders"]
         .as_object()
         .unwrap()
@@ -285,9 +263,7 @@ fn sealed_folders_stay_sealed_when_messages_are_requested() {
         protocol::scan_persistent(&request, home.path(), &env)
     };
 
-    // First scan establishes fingerprints without messages (simulating pre-R66 store).
     let seeded = scan(home.path(), Some(ccs.path()), None, slot);
-    // Second scan with messages=true seals all 4 settled folders without re-reading them.
     let pass1 = scan_msgs(Some(&seeded));
     assert_eq!(
         sealed_folders(ccs.path()),
@@ -299,14 +275,12 @@ fn sealed_folders_stay_sealed_when_messages_are_requested() {
         "settled pre-R66 files must not emit live messages"
     );
 
-    // Third scan with messages=true reuses the sealed folders without re-listing them.
     fsx::reset_listings();
     let pass2 = scan_msgs(Some(&pass1));
     let sealed_listings = fsx::listings();
     assert!(pass2["messages"].as_array().unwrap().is_empty());
     assert_eq!(total_input(&pass2), 0);
 
-    // Compare against a listing pass without seals.
     let unsealed_ccs = tempfile::tempdir().unwrap();
     fsx::reset_listings();
     let _ = scan(home.path(), Some(unsealed_ccs.path()), Some(&seeded), slot);

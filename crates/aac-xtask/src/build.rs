@@ -451,7 +451,6 @@ pub fn version(root: &Path, kind: Kind) -> Result<Value> {
         root.join(kind.crate_dir()).join("Cargo.toml")
     };
     let source = fs::read_to_string(path)?;
-    // Keep the script's null result when its canonical version declaration is absent.
     let pattern = if kind == Kind::Agent {
         r#"(?ms)\[workspace\.package\].*?^version = "([^"]+)""#
     } else {
@@ -1053,7 +1052,6 @@ mod tests {
         let outside = scratch("aac-x4-outside-");
         let dir = root.join("dist/native/aac-usage");
 
-        // No manifest entry for this target: nothing names the file, so nothing may run it.
         let (manifest, file) = staged(&dir, &json!({"name":"aac-usage-scan","targets":{}}));
         let executed = runnable_scanner(&file);
         let error = verify_local_dist(&root, &dir)
@@ -1066,7 +1064,6 @@ mod tests {
         assert!(error.contains("usage-log scanner entry"), "{error}");
         assert!(manifest.exists());
 
-        // An entry whose file resolves outside the staged folder: the bytes match, containment refuses.
         let outside_script = outside.join("aac-usage-scan");
         let executed = runnable_scanner(&outside_script);
         let bytes = fs::read(&outside_script).expect("fixture");

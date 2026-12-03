@@ -402,7 +402,6 @@ pub fn kpis(
         Vec::new()
     };
     let apport = !costs.exact;
-    // a cost that is all not logged reads "Not logged", never $0.00
     let cost_card = |num: Option<f64>, sub: Vec<Value>| -> (Option<f64>, Vec<Value>) {
         if partial && totals.cost <= TINY {
             (None, sub)

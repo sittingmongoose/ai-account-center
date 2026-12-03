@@ -1,6 +1,3 @@
-//! zcode's SQLite database (`~/.zcode/cli/db/db.sqlite`): `model_usage` grouped by hour and by
-//! session. Model names and integers only. The Python helper's `_scan_zcode_db`.
-
 use crate::collector::{Collector, MAX_SROWS};
 use crate::discover::Env;
 use crate::util::{self, Print};
@@ -35,14 +32,11 @@ fn same(prior: Option<&crate::prior::PriorPrint>, current: &Print) -> bool {
 }
 
 fn open(db: &Path, immutable: bool, deadline: Instant) -> rusqlite::Result<Connection> {
-    // The shared builder encodes `%` too (FIX-ROUND-BIG 11): `account%20one` is that folder, never
-    // `account one`.
     let connection = Connection::open_with_flags(
         super::sqlite::uri(db, immutable),
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     connection.busy_timeout(Duration::from_secs(5))?;
-    // A long query is interrupted at the scan's deadline instead of holding the scan (Wonder L6).
     connection.progress_handler(20_000, Some(move || Instant::now() >= deadline));
     Ok(connection)
 }
@@ -55,7 +49,6 @@ fn int(value: &Sql) -> Option<i64> {
 }
 
 fn number(value: &Sql) -> Option<f64> {
-    // Python: _non_negative_number(value or 0): NULL reads 0; text is no number.
     match value {
         Sql::Null => Some(0.0),
         Sql::Integer(v) if *v >= 0 => Some(*v as f64),
@@ -74,14 +67,11 @@ fn text(value: &Sql) -> Option<Value> {
 
 fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static str {
     let filekey = util::filekey("zcode", db);
-    // Only probed databases reach here, so a print that cannot be taken is a named read
-    // failure, never an absence (RECHECK-BIG-1 M3).
     let Some(mut current) = print_of(db) else {
         collector.read_failure("zcode", filekey);
         return "error";
     };
     if immutable && current.wal_size.unwrap_or(0) > 0 {
-        // An immutable open never reads the write-ahead log.
         collector.wal_unread = true;
         current.wal_unread = Some(true);
     }
@@ -159,7 +149,6 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
             return "ok";
         }
     }
-    // Sessions: the same integers by the log's own session id, with first and last event.
     let sessions: Vec<Vec<Sql>> = (|| -> rusqlite::Result<Vec<Vec<Sql>>> {
         let connection = open(db, immutable, collector.deadline())?;
         let mut statement = connection.prepare(
@@ -227,20 +216,12 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
             break;
         }
     }
-    // Per-message records: the same rows ungrouped, in a fixed order, from the resume mark.
-    // The table names no row id, so an event's identity is its full tuple plus how many
-    // identical tuples came before it; identical tuples share a started_at, so starting the
-    // query at the mark keeps every tuple's ordinal (and key) the same. The window binds to
-    // the cells' rule: the boundary hour the hour rows drop whole sends no messages either.
     if collector.messages_wanted && collector.capture.is_none() {
         let window = (collector.min_date_ms + 3_599_999).div_euclid(3_600_000) * 3_600_000;
         let (prior_mark, lookback) = collector
             .store_message_mark("zcode", &filekey)
             .map(|(mark, complete)| (mark as i64, complete))
             .unwrap_or((i64::MIN, false));
-        // Completed changed-store resumes look back 30 minutes so slower overlapping turns
-        // stamped before the shared watermark still emit (Store key dedupe absorbs repeats).
-        // Cap-cut resumes stay exact and inclusive at the mark.
         let floor = if lookback {
             prior_mark.saturating_sub(Collector::STORE_RESUME_LOOKBACK_MS)
         } else {
@@ -248,7 +229,6 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
         };
         let bound = floor.max(window);
         let mut mark = bound;
-        // Streamed like Devin's replies: an ungrouped history is never held whole.
         let sent = (|| -> rusqlite::Result<bool> {
             let connection = open(db, immutable, collector.deadline())?;
             let mut statement = connection.prepare(
@@ -316,7 +296,6 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
                     u64::try_from(started).ok(),
                 );
                 if collector.messages.len() == before {
-                    // The answer cap took this row: stop here; the mark below resumes at it.
                     return Ok(false);
                 }
                 mark = mark.max(started);
@@ -332,8 +311,6 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
                 collector.note_store_message_mark("zcode", &filekey, next_mark.max(0) as u64, complete);
             }
             Err(_) => {
-                // The grouped reads above already answered; a failed record read never
-                // confirms the database, so it is read (and can send) again next scan.
                 if collector.expired() {
                     collector.truncated = true;
                 }
@@ -347,7 +324,6 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
     "ok"
 }
 
-/// Python's `_collect_zcode`.
 pub fn collect(collector: &mut Collector, home: &Path, env: &Env, immutable: bool, extra: &[PathBuf]) -> &'static str {
     let override_path = env
         .get("ZCODE_DB_PATH")
@@ -374,9 +350,6 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env, immutable: boo
         }
     }
     let mut states = Vec::new();
-    // Each database is probed first (FIX-ROUND-BIG 9): one that does not answer, or is there but
-    // cannot be read, is named on its root.
-    // The probe is the first touch: even a link test would follow a linked folder above it.
     let answered = collector.gate_files("zcode", &dbs);
     for candidate in answered.into_iter().filter(|db| !crate::fsx::is_link(db)) {
         collector.count_root("zcode", &util::realpath(&candidate), std::slice::from_ref(&candidate));

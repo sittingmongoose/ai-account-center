@@ -1,5 +1,3 @@
-//! The signed-in frame's dashboard controller and signals for Home, Accounts & Settings and Details.
-
 mod controller;
 
 use crate::Page;
@@ -22,40 +20,22 @@ fn current(id: u64) -> Option<controller::Dashboard> {
     })
 }
 
-/// How many times a page asked for Details: a click outside the open panel that asked for another account swaps it
-/// instead of closing it (details.rs, as bridge.js `detailsOpens` did for the canvas).
 pub static DETAILS_ASKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// The latest view of each key, as raw JSON (each page parses its own types). Empty until the first answer: the pages
-/// show their loading state, never zeros.
 #[derive(Clone, Copy)]
 pub struct DashCtx {
-    /// Home (v3, `set_dashboard`); a server refusal (`home-refusal`) is what Home draws when the served view was declined.
     pub dashboard: RwSignal<String>,
-    /// The served Home answer's own refusal line (`Decline::refusal`): set when the answer had `view: null` and named a
-    /// reason, cleared when the frame has a view to show. Empty with an empty dashboard is the preparing state.
     pub home_refusal: RwSignal<String>,
-    /// Accounts & Settings v4 (`set_accounts`).
     pub accounts: RwSignal<String>,
-    /// The change-password strength (`set_accounts_strength`).
     pub strength: RwSignal<String>,
-    /// Details (`show_details`); empty while closed.
     pub details: RwSignal<String>,
-    /// Update apps (`set_update_status`).
     pub update: RwSignal<String>,
-    /// A save runs (`set_busy`).
     pub busy: RwSignal<bool>,
-    /// `{"seconds": 60, "confirmed": true}` (`set_refresh_interval`).
     pub refresh_interval: RwSignal<String>,
-    /// The frame header's line for Home and Accounts.
     pub chrome: RwSignal<String>,
-    /// The controller has loaded and started: only then do actions go to it.
     pub(crate) live: RwSignal<bool>,
-    /// The header's Refresh and Update apps, held while the controller loads (the first click counts).
     waiting: RwSignal<Vec<String>>,
-    /// The held Refresh's presses, told when it has finished (refreshing.rs).
     held_done: RwSignal<Vec<Done>>,
-    /// The id of the controller this page installed (0 until then): every call goes to that one only.
     controller: RwSignal<u64>,
 }
 
@@ -78,7 +58,6 @@ impl DashCtx {
         }
     }
 
-    /// One view from the controller. Unknown keys are ignored (Analytics' among them: it reads its own).
     pub(crate) fn receive(&self, key: &str, json: String) {
         crate::ui::reconcile_overlay_focus(|| match key {
             "dashboard" => {
@@ -112,7 +91,6 @@ impl DashCtx {
         });
     }
 
-    /// The session is gone (sign-out): nothing of it stays on screen.
     pub(crate) fn clear(&self) {
         for signal in [
             self.dashboard,
@@ -130,11 +108,9 @@ impl DashCtx {
         let _ = self.live.try_set(false);
         let _ = self.waiting.try_set(Vec::new());
         let _ = self.controller.try_set(0);
-        // a held Refresh will not run now: its button stops spinning
         self.release_held();
     }
 
-    /// The held Refresh's presses, finished without a refresh (the controller is gone or never loaded).
     fn release_held(&self) {
         for done in self
             .held_done
@@ -145,7 +121,6 @@ impl DashCtx {
         }
     }
 
-    /// Runs a dashboard page action on the signed-in frame's own controller.
     pub fn act(&self, kind: &str, value: &str) -> bool {
         self.current()
             .is_some_and(|dashboard| dashboard.act(kind, value))
@@ -155,12 +130,10 @@ impl DashCtx {
         current(self.controller.try_get_untracked()?)
     }
 
-    /// The header's Refresh or Update apps. Held until the controller has started.
     pub fn command(&self, action: &str) {
         self.command_then(action, None);
     }
 
-    /// Tell the header when a command finishes so its Refresh indicator stops.
     pub(crate) fn command_then(&self, action: &str, done: Option<Done>) {
         if let Some(dashboard) = self.current() {
             dashboard.command(action, done.into_iter().collect());
@@ -176,7 +149,6 @@ impl DashCtx {
         });
     }
 
-    /// Back has taken the Details history entry already.
     pub fn back(&self) -> bool {
         self.current()
             .is_some_and(|dashboard| dashboard.close_details(false))
@@ -187,15 +159,11 @@ impl DashCtx {
     }
 }
 
-/// What the controller says beside the views.
 pub(crate) enum Note {
-    /// A result or a failure: `(kind, title, body, ms)`.
     Toast(String, String, String, i32),
-    /// The session ended under the page (`expired`, with the reason) or Sign out finished (`default`).
     SignedOut(String, Option<String>),
 }
 
-/// The `toast` and `signed-out` details (JSON), read as the frame acts on them.
 pub(crate) fn note(key: &str, json: &str) -> Option<Note> {
     let v = serde_json::from_str::<serde_json::Value>(json).ok()?;
     let s = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
@@ -221,16 +189,12 @@ pub(crate) fn note(key: &str, json: &str) -> Option<Note> {
     }
 }
 
-/// An `e2e` page (`?e2e`, or after another parameter): the browser kit reads the last Accounts view and every toast
-/// off `window` (tests/browser/README.md, "Pages"). The hooks were the controller's until row 40's e2e half; the frame
-/// sets them now, from the views and notes it already receives.
 fn is_e2e(search: &str) -> bool {
     search
         .split(['?', '&'])
         .any(|part| part == "e2e" || part.starts_with("e2e="))
 }
 
-/// The page's address, as far as the hooks need it (the host builds have no window: an empty one).
 #[cfg(target_arch = "wasm32")]
 fn address() -> String {
     window().location().search().unwrap_or_default()
@@ -241,18 +205,11 @@ fn address() -> String {
     String::new()
 }
 
-/// Whether this page asked for the kit's hooks (read once: the address does not change in place).
 pub(crate) fn e2e() -> bool {
     static E2E: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *E2E.get_or_init(|| is_e2e(&address()))
 }
 
-/// The frame header's line (`view-model.mjs chromeView`), built in Rust (`aac-views::home::chrome_view`) from the
-/// dashboard answer and the page's own context (`X-AAC-Home-Context`'s shape, `homeContext()`), plus whether a refresh
-/// runs. Empty when the page's locale or zone facts are not ones this build proves: the caller keeps its last line.
-///
-/// Called from a function, never at a module body: page modules are evaluated before the instance is bound.
-/// Analytics' controller (analytics/controller.rs) calls it directly; the seam export stays for an older page.
 #[wasm_bindgen::prelude::wasm_bindgen(js_name = chromeView)]
 pub fn chrome_view(data_json: &str, ctx_json: &str, refreshing: bool) -> String {
     #[derive(Default, serde::Deserialize)]
@@ -272,16 +229,10 @@ pub fn chrome_view(data_json: &str, ctx_json: &str, refreshing: bool) -> String 
     serde_json::to_string(&line).unwrap_or_default()
 }
 
-/// The Home context a served Home or Details read carries (`X-AAC-Home-Context`, `aac-api` `HomeContext`), built here
-/// from the page's own facts: its clock, its platform, the tab's refresh interval, the signed-in user and host, and —
-/// from the browser's own `Intl` (`crate::intl`, once `public/time-format.mjs`) — its display zone, its format probe
-/// and its zone offsets. Those facts are read from `Intl` on every call, never a second implementation. Empty when
-/// the facts refuse: the caller then reads no served view rather than send a context this build cannot prove.
 pub(crate) fn home_context(json: &str) -> String {
     #[derive(Default, serde::Deserialize)]
     #[serde(rename_all = "camelCase", default)]
     struct In {
-        /// The page's clock (`Date.now()`): whole UTC milliseconds, as `aac-api` `HomeContext` reads it.
         now: i64,
         platform: String,
         interval_seconds: u32,
@@ -312,18 +263,12 @@ pub(crate) fn home_context(json: &str) -> String {
     )
 }
 
-/// The browser's proven facts, as `home_context_json` writes them into `HomeContext`.
 pub(crate) struct ContextFacts<'a> {
-    /// The display zone (`crate::intl::display_time_zone`).
     pub time_zone: &'a str,
-    /// The format probe (`crate::intl::home_format_probe`).
     pub probe: &'a serde_json::Value,
-    /// The zone's offsets (`crate::intl::zone_facts`).
     pub zone: &'a serde_json::Value,
 }
 
-/// The context's JSON, from facts already read: the pure half of `home_context` (host tests build it without a
-/// browser). Its keys are `aac-api` `HomeContext`'s exact names, and its zone is `HomeZone`'s shape.
 pub(crate) fn home_context_json(
     now: i64,
     platform: &str,
@@ -345,7 +290,6 @@ pub(crate) fn home_context_json(
     .to_string()
 }
 
-/// The last Accounts view, as an object (`window.__aacLastAccounts`).
 #[cfg(target_arch = "wasm32")]
 fn hook_accounts(json: &str) {
     let Ok(view) = js_sys::JSON::parse(json) else {
@@ -357,7 +301,6 @@ fn hook_accounts(json: &str) {
 #[cfg(not(target_arch = "wasm32"))]
 fn hook_accounts(_json: &str) {}
 
-/// One toast the controller raised (`window.__aacToasts`; the kit reads their titles).
 #[cfg(target_arch = "wasm32")]
 fn hook_toast(kind: &str, title: &str, body: &str) {
     let list = js_sys::Reflect::get(&window(), &"__aacToasts".into())
@@ -375,14 +318,10 @@ fn hook_toast(kind: &str, title: &str, body: &str) {
 #[cfg(not(target_arch = "wasm32"))]
 fn hook_toast(_kind: &str, _title: &str, _body: &str) {}
 
-/// Where a `dashboard` view goes before Home draws it: Analytics' follower (the L2 contract above).
 pub(crate) const FOLLOW_DASHBOARD: fn(&str) = crate::analytics::feed::dashboard_view;
 
-/// One view from the controller: a `dashboard` view goes to `follow` first (in the frame always
-/// `FOLLOW_DASHBOARD`), then every view lands in its signal.
 pub(crate) fn deliver(dash: &DashCtx, key: &str, json: String, follow: fn(&str)) {
     if key == "dashboard" {
-        // an account hidden, shown or removed: Analytics follows while its tab is away
         follow(&json);
     }
     if key == "accounts" && e2e() {
@@ -391,7 +330,6 @@ pub(crate) fn deliver(dash: &DashCtx, key: &str, json: String, follow: fn(&str))
     dash.receive(key, json);
 }
 
-/// Attach this controller to the signed-in frame and dispose its requests and timers with that frame.
 pub(crate) fn start(dash: DashCtx, route: Signal<Page>, noted: impl Fn(Note) + 'static) {
     static IDS: AtomicU64 = AtomicU64::new(0);
     let id = IDS.fetch_add(1, Ordering::Relaxed) + 1;
@@ -503,7 +441,6 @@ pub(crate) fn start(dash: DashCtx, route: Signal<Page>, noted: impl Fn(Note) + '
     });
 }
 
-/// Text that may arrive as `null` (NOTES.md: `default` is not enough for null).
 pub fn nullable<'de, D, T>(d: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -519,8 +456,6 @@ mod tests {
 
     #[test]
     fn the_kit_hooks_are_only_for_an_e2e_address() {
-        // the whole parameter, as the kit writes it; the JS regex's `\b` also read `?e2e-ish` as a hook, which nothing
-        // used, and this does not.
         for (search, e2e) in [
             ("", false),
             ("?page=home", false),
@@ -557,7 +492,6 @@ mod tests {
 
     #[test]
     fn analytics_views_are_dropped() {
-        // Analytics reads its own data (analytics/feed.rs): a view with its keys must not land anywhere
         let owner = Owner::new();
         owner.set();
         let dash = DashCtx::new();
@@ -584,7 +518,6 @@ mod tests {
         dash.command("update-apps");
         dash.command("refresh");
         dash.command("update-apps");
-        // the first click counts, once
         assert_eq!(
             dash.waiting.get_untracked(),
             vec!["update-apps".to_string(), "refresh".to_string()]
@@ -595,8 +528,6 @@ mod tests {
 
     #[test]
     fn the_home_context_is_aac_apis_own_shape() {
-        // The page's facts become the exact JSON `aac-api` `HomeContext` parses (the header the served reads carry):
-        // same names, a whole-millisecond clock and the zone's `[start, minutes]` segments.
         let json = home_context_json(
             1_764_000_000_000,
             "mac",
@@ -627,8 +558,6 @@ mod tests {
 
     #[test]
     fn de_bridged_dashboard_views_still_reach_analytics_first() {
-        // The L2 contract: the frame's own dashboard views (Home and Accounts no longer bridged) go to
-        // analytics::feed::dashboard_view, as the iframe's did, and only `dashboard` views do.
         assert!(std::ptr::fn_addr_eq(
             FOLLOW_DASHBOARD,
             crate::analytics::feed::dashboard_view as fn(&str)
@@ -644,7 +573,6 @@ mod tests {
         deliver(&dash, "details", "{\"id\":\"codex:one\"}".into(), record);
         deliver(&dash, "dashboard", home.into(), record);
         FOLLOWED.with(|f| assert_eq!(*f.borrow(), vec![home.to_string()]));
-        // and Home still draws it
         assert_eq!(dash.dashboard.get_untracked(), home);
         assert_eq!(dash.accounts.get_untracked(), "{\"version\":3}");
     }
@@ -677,7 +605,6 @@ mod tests {
             }
             _ => panic!("a sign-out"),
         }
-        // anything else is a view (or nothing): never a sign-out
         assert!(note("signed-out", r#"{"state":"loading"}"#).is_none());
         assert!(note("signed-out", "not json").is_none());
         assert!(note("dashboard", r#"{"version":2}"#).is_none());

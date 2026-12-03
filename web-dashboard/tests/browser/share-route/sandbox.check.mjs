@@ -30,7 +30,6 @@ export default async function (t) {
   await t.goto('/');
   const hits = await t.page.evaluate(async () => (await (await fetch('/hits')).json()).hits);
   await t.check('no script, image or frame reached protected API', hits === 0);
-  // The concept page is the hostile content: only its sandbox block and its four CSP refusals may log.
   await t.noConsoleErrors('only the concept page sandbox and CSP refusals', {
     allow: [
       /Blocked script execution in '[^']*\/api\/status\/deliverable\?path=share%2Fconcept\.html' because the document's frame is sandboxed/,

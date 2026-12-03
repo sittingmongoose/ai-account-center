@@ -6,10 +6,6 @@ const { spawnSync } = require('node:child_process');
 
 const gate = path.resolve(__dirname, '../../../scripts/ci-parity-gate.sh');
 
-// Run the real gate with stub git/hostname/bun. The gate cd's to its own repo root,
-// so the stubs live here and only answer the calls the early-exit branch makes:
-// rev-parse, ls-remote/fetch, show-ref, merge-base, ls-files, diff. The M0 binary is
-// theAAC_M0_NATIVE_BINARY fixture below; bun is a stub that records its call.
 function runGate({ rustDiff = '', baseKnown = true, native = true, host = 'ubuntuserver' } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-gate-fixture-'));
   try {
@@ -39,9 +35,6 @@ function runGate({ rustDiff = '', baseKnown = true, native = true, host = 'ubunt
     } else {
       nativePath = path.join(directory, 'missing-native');
     }
-    // The gate runs `node scripts/personal-detail-guard.js` before the early exit; link this
-    // machine's real node into the fixture PATH (Nas1 keeps node outside /usr/bin, and the
-    // test runner's own directory holds bun, not node) or every case dies with status 127.
     const nodeDir = (process.env.PATH || '').split(path.delimiter).find((dir) => {
       try {
         fs.accessSync(path.join(dir, 'node'), fs.constants.X_OK);
@@ -70,7 +63,6 @@ function runGate({ rustDiff = '', baseKnown = true, native = true, host = 'ubunt
   }
 }
 
-// Without the fix the early-exit branch never calls bun: these M0 assertions fail.
 test.skipIf(process.platform === 'win32')('M0 runs against installed natives when the branch has no Rust change', () => {
   const result = runGate({});
   expect(result.error).toBeUndefined();

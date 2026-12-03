@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Run after a full build from the current commit. Only dist/ is copied to the new checkout.
 set -euo pipefail
 
 root="$(git rev-parse --show-toplevel)"
@@ -15,7 +14,6 @@ cp -a "$root/dist" "$scratch/checkout/dist"
 cd "$scratch/checkout"
 test ! -e web-dashboard/public/sw-runtime.js
 
-# Reuse the build checkout's Cargo target directory, even when it was configured as a relative path.
 case "${CARGO_TARGET_DIR:-target}" in
   /*) ;;
   *) export CARGO_TARGET_DIR="$root/${CARGO_TARGET_DIR:-target}" ;;
@@ -30,7 +28,6 @@ fi
 cmp dist/ui/sw-runtime.js "$scratch/stage/dist/ui/sw-runtime.js"
 test ! -e web-dashboard/public/sw-runtime.js
 
-# An earlier build may have left its generated runtime beside the public sources.
 printf '%s\n' 'stale runtime from an earlier build' > web-dashboard/public/sw-runtime.js
 cargo run --locked -p aac-xtask -- release stage "$scratch/stage-with-legacy-worker"
 cmp dist/ui/sw-runtime.js "$scratch/stage-with-legacy-worker/dist/ui/sw-runtime.js"

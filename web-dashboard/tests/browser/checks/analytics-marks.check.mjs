@@ -1,10 +1,3 @@
-// The Analytics page's provider marks (MASTER row 39; AF analytics-icons-dup): in Duo open landscape the Z.ai and
-// Qwen marks drew a second copy below the row, which is the dark-theme layer of a two-layer mark landing in a second
-// grid row of its 16 px box (the 2026-11-28 `.pmark .mk.dk` fix). ui/icons.rs ProviderMark + Mark, and app.css's
-// `.pmark` rules. Both poses from the report: the Duo open on its side (951x669) and the phone turned (874x402).
-//
-// The check measures the DOM: every branded `.pmark` holds exactly one visible image inside its one-mark box.
-// The fixture's unbranded local model reserves an empty box.
 import { analyticsFixture } from '../device/analytics-fixture.mjs';
 import { serveView } from './analytics-page.check.mjs';
 
@@ -38,7 +31,6 @@ async function openAnalytics(t, safe = '') {
 	}, null, { timeout: 60000, hard: true });
 }
 
-/** Every provider mark on the page, as the DOM has it: the box, and each image with whether it is painted and where. */
 const marks = (t) => t.page.evaluate(() => [...document.querySelectorAll('.ax-page .pmark')].map((box) => {
 	const b = box.getBoundingClientRect();
 	return {
@@ -60,7 +52,6 @@ export const tests = {
 		]) {
 			await t.step(f.name, async () => {
 				await t.newContext({ viewport: { width: f.width, height: f.height }, isMobile: true, hasTouch: true, deviceScaleFactor: 1, serviceWorkers: 'block' });
-				// the reported pose: the light artwork, whose second (dark) layer used to stack below it
 				await t.page.addInitScript(() => { try { localStorage.setItem('aac-theme', 'light'); } catch {} });
 				await t.app.signIn();
 				await stubData(t);
@@ -75,7 +66,6 @@ export const tests = {
 				const problems = [];
 				for (const m of list) {
 					const painted = m.imgs.filter((i) => i.painted);
-					// The fixture's unbranded local model reserves an empty mark box.
 					const expectedLayers = m.provider === 'local-vllm-qwen' ? 0 : 1;
 					if (painted.length !== expectedLayers) problems.push(`${m.provider}: ${painted.length} painted image(s), expected ${expectedLayers}`);
 					if (m.box.height > 18.5) problems.push(`${m.provider}: box is ${m.box.height.toFixed(1)}px tall (one mark is 16)`);

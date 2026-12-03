@@ -1,14 +1,8 @@
-//! The Analytics view, `ANALYTICS_VIEW_VERSION` 7, exactly as the classic app handed it to Slint (`analyticsSlintModel` in
-//! public/analytics-data.mjs, with `usageView`, `quotaView` and `agendaView`). Every word, number and pixel position is
-//! decided there; the page only lays it out. Text and lists read through `nullable` (a `null` is empty); geometry
-//! numbers default to 0 when missing, and the page never shows a number it was not given as text.
-
 use crate::dash::nullable;
 use serde::Deserialize;
 
 pub const ANALYTICS_VIEW_VERSION: u32 = 7;
 
-/// A text run of a sentence (KPI sub-lines, the agenda's "now 27% used").
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Run {
@@ -29,7 +23,6 @@ pub struct AnalyticsView {
     pub agenda: Agenda,
 }
 
-/// The page state the Analytics controller keeps (analytics/page.rs, once bridge.js `analyticsPage`): the controls show it, the actions change it.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PageState {
@@ -76,7 +69,6 @@ pub struct Usage {
     pub calendar: Calendar,
 }
 
-/// The header line (also sent alone between refreshes as `analytics-head`, so "read 2m ago" ticks).
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Head {
@@ -175,8 +167,6 @@ pub struct PickItem {
     pub off: bool,
 }
 
-/// The usage trend, laid out by the Analytics controller (analytics-usage.mjs) in the pixels of the box the page reported (`analytics-layout trend`):
-/// `pw` x `ph` is the plot inside the fixed pads (`TREND_PAD`).
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Trend {
@@ -210,7 +200,6 @@ pub struct Trend {
     #[serde(deserialize_with = "nullable")]
     pub legend: Vec<LegendItem>,
     pub paths: TrendPaths,
-    /// Spans no computer was read for (plot-local px): drawn as gaps, never as zero.
     #[serde(deserialize_with = "nullable")]
     pub gaps: Vec<TrendGap>,
 }
@@ -273,7 +262,6 @@ pub struct Bucket {
     pub foot: String,
     #[serde(deserialize_with = "nullable")]
     pub foot2: String,
-    /// No computer's logs cover the bucket: every value reads "Not read".
     pub gap: bool,
 }
 
@@ -288,7 +276,6 @@ pub struct LegendItem {
     pub note: String,
 }
 
-/// The eleven trend paths, in plot pixels.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TrendPaths {
@@ -317,7 +304,6 @@ pub struct TrendPaths {
 }
 
 impl TrendPaths {
-    /// The paths in drawing order: total, total line, cost, the four bands, the four band lines.
     pub fn all(&self) -> [&str; 11] {
         [
             &self.total,
@@ -352,7 +338,6 @@ pub struct Cbm {
     pub empty: String,
 }
 
-/// One model: the row in Cost by model and its detail.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ModelRow {
@@ -363,7 +348,6 @@ pub struct ModelRow {
     #[serde(deserialize_with = "nullable")]
     pub provider: String,
     pub idx: i32,
-    /// The bar's length, percent of the widest.
     pub w: f64,
     pub fin: f64,
     pub fout: f64,
@@ -448,7 +432,6 @@ pub struct Donut {
     pub empty_text: String,
 }
 
-/// A donut arc: `a0`..`a1` in radians, clockwise from the top.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Seg {
@@ -568,7 +551,6 @@ pub struct TokRow {
     pub key: String,
     #[serde(deserialize_with = "nullable")]
     pub label: String,
-    /// Bar lengths in percent: the token share and the cost share.
     pub wt: f64,
     pub wc: f64,
     #[serde(deserialize_with = "nullable")]
@@ -601,7 +583,6 @@ pub struct Cache {
     pub ccost_share: String,
     pub reads: CacheSide,
     pub writes: CacheSide,
-    /// 0..1, the gauge's fill.
     pub read_frac: f64,
     #[serde(deserialize_with = "nullable")]
     pub note: String,
@@ -668,7 +649,6 @@ pub struct Heat {
     pub mode: String,
     #[serde(deserialize_with = "nullable")]
     pub sub: String,
-    /// 7 x 24, Monday first: state 0 outside the logs, 1 nothing logged, 2 a value at intensity `k`, 3 cost not logged.
     #[serde(deserialize_with = "nullable")]
     pub cells: Vec<HeatCell>,
     #[serde(deserialize_with = "nullable")]
@@ -715,7 +695,6 @@ pub struct Daily {
     pub other_hue: String,
 }
 
-/// One day (or hour): `h` is the bar's height in the plot (0..1), `cl` and `cx` the Claude and Codex parts of it.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct DailyBar {
@@ -732,7 +711,6 @@ pub struct DailyBar {
     pub total: String,
     #[serde(deserialize_with = "nullable")]
     pub foot: String,
-    /// No computer was read for this bar's time: a gap, not a zero.
     pub gap: bool,
 }
 
@@ -747,9 +725,6 @@ pub struct DailyRow {
     pub value: String,
 }
 
-/// The custom range picker: whole local days back to the oldest stored day, one Monday-first grid per
-/// month; `n` indexes every cell, `m` is a cell's month, `off` days can't be picked and `pad` cells fill
-/// a month's first week.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Calendar {
@@ -798,7 +773,6 @@ pub struct Day {
     pub today: bool,
     #[serde(deserialize_with = "nullable")]
     pub long: String,
-    /// The month (index into `Calendar::months`) whose grid shows this cell.
     pub m: i32,
     pub pad: bool,
 }
@@ -839,7 +813,6 @@ pub struct QGroup {
     pub rows: Vec<QRow>,
 }
 
-/// One account's main window: a step sparkline in a 600 x 24 viewbox, one path per severity.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct QRow {
@@ -884,8 +857,6 @@ pub struct QRow {
     pub na: String,
 }
 
-/// An open row's focus chart, laid out by the Analytics controller in the pixels of the reported focus box (`w` x `h`). Shapes and
-/// labels name theme colours by key; labels were placed so they never overlap.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Focus {
@@ -1009,7 +980,6 @@ pub struct Agenda {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct AgendaRow {
-    /// "day" (a day heading) or "line" (a reset or expiry).
     #[serde(deserialize_with = "nullable")]
     pub kind: String,
     #[serde(deserialize_with = "nullable")]
@@ -1032,7 +1002,6 @@ pub struct AgendaRow {
     pub tip: String,
 }
 
-/// `{"loading": bool, "error": "..."}` (`analytics-loading`).
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct LoadState {
@@ -1041,26 +1010,20 @@ pub struct LoadState {
     pub error: String,
 }
 
-/// Whether the numbers on screen are current (`analytics-fresh`). `stale`: they predate this visit's newest answer
-/// (kept in this browser or by the server while it computes the next); `updating`: newer ones are on their way. `note`
-/// says it in one short line ("Updating · 3 of 11 tools · data from 2m ago"); nothing is shown when it is empty.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Fresh {
     pub shown: bool,
     pub updating: bool,
     pub stale: bool,
-    /// The last read, or the server's last computation, failed: nothing newer is on its way.
     pub failed: bool,
     pub as_of: Option<f64>,
     #[serde(deserialize_with = "nullable")]
     pub note: String,
-    /// The whole sentence behind the short `note` (the strip's tip).
     #[serde(deserialize_with = "nullable")]
     pub tip: String,
 }
 
-/// The view, or None for an empty, unreadable or other-version push (the page then shows what it had).
 pub fn parse(json: &str) -> Option<AnalyticsView> {
     if json.is_empty() {
         return None;

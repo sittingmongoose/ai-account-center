@@ -135,7 +135,6 @@ pub fn validate_policy(policy: &Value) -> Checked<()> {
     let Some(root) = text(&policy["project"]["transcriptRoot"]) else {
         return Err(bad());
     };
-    // /^\/[^\\\x00-\x1f\x7f]+\/\.claude\/projects$/ plus the segment rules.
     const SUFFIX: &str = "/.claude/projects";
     let middle = root
         .strip_prefix('/')
@@ -746,7 +745,6 @@ async fn run_sequence(
     let mut offset = 0usize;
     while offset < total_count {
         let batch = &plan.records[offset..(offset + MICROBATCH_RECORDS).min(total_count)];
-        // The core's guard(): closed state and protected baseline before every batch.
         if !adapters
             .is_target_closed(profile_id, target_platform)
             .await
@@ -772,7 +770,6 @@ async fn run_sequence(
             })
             .await;
         let Ok(result) = result else {
-            // A lost append receipt is not proof that the remote writer did nothing.
             return Ok(json!({
                 "status": "refused", "reason": "create_only_transaction_unconfirmed",
                 "createdCount": *confirmed_count, "recoveryRequired": true
@@ -810,7 +807,6 @@ async fn run_sequence(
         if *confirmed_count == total_count {
             break;
         }
-        // Only between batches: the last receipt finished the marker, so a stop holds nothing.
         let elapsed_ok = started_at
             .zip((limits.clock)())
             .is_some_and(|(start, now)| now.saturating_sub(start) < limits.budget_ms);

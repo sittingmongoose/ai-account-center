@@ -70,7 +70,6 @@ impl Writer {
         Writer {
             full: Vec::with_capacity(capacity),
             identity: Vec::new(),
-            // Permanently inside a "hidden" member: nothing reaches the identity side.
             hidden: 1,
         }
     }
@@ -261,7 +260,6 @@ mod tests {
 
     #[test]
     fn strings_numbers_and_keys_are_written_as_node_writes_them() {
-        // Node: JSON.stringify(JSON.parse(text)) for each text.
         for (text, node) in [
             (
                 r#"{"b":1,"2":2,"a":3,"1":4}"#,
@@ -305,7 +303,6 @@ mod tests {
         w.value(&value);
         let (full, identity) = w.finish();
         assert_eq!(full, write(&value));
-        // Node: JSON.stringify(value, (k, v) => ['generatedAt','ageSeconds','cacheAgeSeconds'].includes(k) ? undefined : v)
         assert_eq!(
             String::from_utf8(identity).unwrap_or_default(),
             r#"{"a":1,"rows":[{"v":"é"},{}],"z":{}}"#

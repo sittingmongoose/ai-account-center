@@ -83,7 +83,6 @@ pub(super) async fn serve(
                 Some(Ok(_)) => continue,
             },
         };
-        // Revalidate the live record and network policy at each tick and before delivery.
         let state = {
             let runtime = runtime.clone();
             let facts = client.clone();
@@ -106,8 +105,6 @@ pub(super) async fn serve(
         {
             tokio::select! {
                 biased;
-                // A pending write may already have queued bytes. Drop the socket
-                // on invalidation so a close frame cannot flush those bytes.
                 _ = invalidated(&mut client.session) => return,
                 sent = send(&mut socket, Message::Text(text.into())) => {
                     if !sent { return; }

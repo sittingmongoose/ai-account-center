@@ -1,16 +1,3 @@
-//! A bounded, durable index of sealed folders.
-//!
-//! An old log folder whose every log is settled -- each measured hour already in the store, each
-//! print confirmed -- can add no new hour while nothing about the folder changes. This index keeps
-//! such a folder with the stamp of the folder itself (device, inode, modification time and size),
-//! so the next scan needs one stat where a listing and a stat per entry stood, and reopens the
-//! folder the moment the stamp differs or the ten-minute confirmation slot moves (an append to a
-//! settled log is then noticed, exactly where a settled file's own confirmation notices it).
-//!
-//! Only folder keys (digests of the path), stamps and log file names are stored: no log contents,
-//! no credentials, no reader cursors. The index is bounded in folders, names and bytes, and it is
-//! written only when a seal changed.
-
 use crate::util;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -18,22 +5,16 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-/// Folders the index keeps at most.
 const MAX_FOLDERS: usize = 20_000;
-/// Log file names the index keeps at most, all folders together.
 const MAX_NAMES: usize = 120_000;
-/// Bytes of the index file: what is read back and the most ever written.
 pub const MAX_BYTES: u64 = 8 * 1024 * 1024;
 const VERSION: u32 = 1;
-/// The index beside the durable discovery index the installed scanner shares between pulls.
 const FILE_NAME: &str = "analytics-sealed-folders-v1";
 
-/// The index file that belongs to a discovery index path (`~/.ccs/analytics-scan-index-v1`).
 pub fn store_path(index: &Path) -> PathBuf {
     index.with_file_name(FILE_NAME)
 }
 
-/// A folder's own stamp: device, inode, modification time (ns) and size, as one stat gives them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stamp {
     dev: u64,
@@ -60,7 +41,6 @@ struct Doc {
     folders: BTreeMap<String, Entry>,
 }
 
-/// One sealed folder: when its files were last confirmed, its stamp then, and its settled logs.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Entry {
     slot: u64,
@@ -69,9 +49,7 @@ pub struct Entry {
     #[serde(rename = "mtimeNs")]
     mtime_ns: i64,
     size: u64,
-    /// Order of the last seal or confirmation, so the oldest folder leaves first at the bound.
     seq: u64,
-    /// The folder's settled log file names, one per line (empty for an empty folder).
     files: String,
 }
 
@@ -87,7 +65,6 @@ impl Entry {
             size: self.size,
         }
     }
-    /// The settled log file names, in the order the listing gave them.
     pub fn files(&self) -> impl Iterator<Item = &str> {
         self.files.split('\n').filter(|name| !name.is_empty())
     }
@@ -96,7 +73,6 @@ impl Entry {
     }
 }
 
-/// The sealed folders one scan knows, loaded once and saved when a seal changed.
 pub struct Seals {
     path: Option<PathBuf>,
     folders: BTreeMap<String, Entry>,
@@ -106,8 +82,6 @@ pub struct Seals {
 }
 
 impl Seals {
-    /// No durable index (a one-off scan, or a computer whose cache folder is unavailable): nothing
-    /// is sealed and nothing is written.
     pub fn none() -> Seals {
         Seals {
             path: None,
@@ -118,8 +92,6 @@ impl Seals {
         }
     }
 
-    /// The seals `path` holds. A missing, oversized, corrupt or foreign-version file is an empty
-    /// index: the scan then walks every folder, as it did before the index existed.
     pub fn load(path: &Path) -> Seals {
         let mut seals = Seals::none();
         seals.path = Some(path.to_path_buf());
@@ -146,7 +118,6 @@ impl Seals {
         seals
     }
 
-    /// Whether a durable index is in use at all.
     pub fn enabled(&self) -> bool {
         self.path.is_some()
     }
@@ -155,8 +126,6 @@ impl Seals {
         self.folders.get(&key(kind, folder))
     }
 
-    /// A folder whose whole listing is settled logs, stamped now: it is not listed again until the
-    /// stamp differs or the confirmation slot moves.
     pub fn note(&mut self, kind: &str, folder: &Path, stamp: Stamp, slot: u64, files: &[Box<str>]) {
         if self.path.is_none() {
             return;
@@ -196,8 +165,6 @@ impl Seals {
         self.dirty = true;
     }
 
-    /// A seal whose files were verified again unchanged for this slot: no listing, and the next
-    /// slot verifies them once more.
     pub fn set_slot(&mut self, kind: &str, folder: &Path, slot: u64) {
         let key = key(kind, folder);
         self.seq += 1;
@@ -210,8 +177,6 @@ impl Seals {
         self.dirty = true;
     }
 
-    /// The folder changed, or its files are no longer settled: it is listed again and its seal
-    /// leaves the index.
     pub fn forget(&mut self, kind: &str, folder: &Path) {
         let key = key(kind, folder);
         let Some(entry) = self.folders.remove(&key) else {
@@ -237,8 +202,6 @@ impl Seals {
         true
     }
 
-    /// Write the index when a seal changed: a whole file, replaced by rename, no other pass's
-    /// index left half-written.
     pub fn save(&mut self) {
         if !self.dirty {
             return;
@@ -319,7 +282,6 @@ mod tests {
         assert_eq!(entry.slot(), 7);
         assert_eq!(entry.stamp(), stamp(9));
         assert_eq!(entry.files().collect::<Vec<_>>(), vec!["a.jsonl", "b.jsonl"]);
-        // A stamp that moved, or a sealed folder gone, leaves the index.
         reloaded.forget("codex", folder);
         assert!(reloaded.entry("codex", folder).is_none());
     }
@@ -340,7 +302,6 @@ mod tests {
             );
         }
         assert_eq!(seals.folders.len(), MAX_FOLDERS);
-        // The oldest seal left, the newest stayed.
         assert!(
             seals
                 .entry("codex", Path::new("/home/fixture/sessions/000000"))

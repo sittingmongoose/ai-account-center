@@ -50,7 +50,6 @@ fn claude_rows(extra: Vec<Value>) -> Result<Vec<Row>, String> {
     let case = case("view-model#32");
     let mut dashboard = case["dashboard"].clone();
     let mut presentation = case["presentation"].clone();
-    // Each added account gets its sort rank, as the front door feeds one per account; its times are the case's own.
     for (rank, account) in extra.iter().enumerate() {
         presentation["order"][account["id"].as_str().ok_or("id")?] = json!(rank + 1);
     }
@@ -139,7 +138,6 @@ fn a_failed_max_row_says_unavailable_in_every_missing_cell() -> Result<(), Strin
         "no Weekly window: an empty cell: {weekly}"
     );
     assert_eq!(weekly["naText"], "Unavailable", "{weekly}");
-    // No cell of the failed row says Not reported, keyed or not.
     for (key, c) in &failed.2 {
         assert!(
             !c["naText"]
@@ -149,7 +147,6 @@ fn a_failed_max_row_says_unavailable_in_every_missing_cell() -> Result<(), Strin
             "{key}: {c}"
         );
     }
-    // The cached Max row beside it keeps Not reported yet: its read succeeded.
     let cached = row(&rows, "claude:fake-one")?;
     assert_eq!(
         cell(cached, "seven_day_fable")?["naText"],

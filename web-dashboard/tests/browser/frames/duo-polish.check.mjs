@@ -1,11 +1,3 @@
-// Duo polish 2 (owner report 2, 2026-11-12, the real Duo on main eb5b96a2b). Synthetic fixtures; display-only safe=
-// insets; the measured Duo screen (466x678) so the frame detects the Duo.
-//   1. The landscape rail, folded and open, strip on either side, reads as one column from the top edge to the bottom
-//      edge: the clock and signal ring sit on the rail's own surface, with no darker block above it and no edge where
-//      the rail "starts", also under an open sheet's scrim. Controls still start below the strip's reserve.
-//   2. Open upright (band), every page's line in the band clears the screen's rounded top corners (about 55 pt) by
-//      12 pt (DEVICE-CHECKLIST.md), however long the page's summary is, with no extra gap above it.
-// browser-check run web-dashboard/tests/browser/frames --grep 'duo polish'
 import { readFileSync } from 'node:fs';
 
 const SCREEN = { width: 466, height: 678 };
@@ -24,7 +16,6 @@ const BAND_POSES = [
 ];
 const PAGES = { status: '.c2-row', scoreboard: '.picks', home: '.shell', analytics: '.shell', accounts: '.shell' };
 
-// The owner's real Status summary shape (three lines in the band at 669 pt), with made-up thread names.
 function longStatusView() {
   const view = JSON.parse(
     readFileSync(new URL('../../../leptos/fixtures/status-design-view.json', import.meta.url))
@@ -61,7 +52,6 @@ async function open(t, pose, theme, page = 'status', view = null) {
     );
   await t.goto(`/app/${page}?e2e&safe=${pose.safe}`);
   await t.page.waitForSelector(PAGES[page]);
-  // The frame recomputes 120 ms and 350 ms after a change; let fonts and the last pass settle.
   await t.page.evaluate(() => document.fonts.ready);
   await t.page.waitForTimeout(450);
 }
@@ -80,7 +70,6 @@ const contrast = (a, b) => {
 };
 const hex = (c) => '#' + c.map((v) => v.toString(16).padStart(2, '0')).join('');
 
-/** The painted colour of each row of a one-pixel column, top to bottom. */
 async function column(t, x, height) {
   const img = await t.pixels({ x, y: 0, width: 1, height }, { scroll: false });
   const rows = [];
@@ -91,15 +80,12 @@ async function column(t, x, height) {
   return rows;
 }
 
-/** One colour from the top edge to the bottom edge: the first row that differs from the top row, if any. */
 function seam(rows, tolerance = 3) {
   const top = rows[0];
   const y = rows.findIndex((c) => c.some((v, k) => Math.abs(v - top[k]) > tolerance));
   return y < 0 ? null : { y, above: hex(rows[y - 1]), below: hex(rows[y]) };
 }
 
-/** No hard edge: the first row that jumps from the row above it. An open sheet's soft shadow falls on the rail, so
- * under a scrim the column may shade gradually but must not step. */
 function step(rows, tolerance = 3) {
   const y = rows.findIndex((c, i) => i > 0 && c.some((v, k) => Math.abs(v - rows[i - 1][k]) > tolerance));
   return y < 0 ? null : { y, above: hex(rows[y - 1]), below: hex(rows[y]) };
@@ -122,9 +108,7 @@ const railGeometry = () => {
 };
 
 async function railColumns(t, label, g, scrim = false) {
-  // Inside the rail, clear of its controls (60 pt wide, centred) and of its edge line.
   const inner = g.side === 'left' ? Math.floor(g.rail.r) - 6 : Math.ceil(g.rail.x) + 5;
-  // The rail's edge line toward the page.
   const edge = g.side === 'left' ? Math.ceil(g.rail.r) - 1 : Math.floor(g.rail.x);
   const surface = await column(t, inner, g.h);
   const line = await column(t, edge, g.h);
@@ -169,7 +153,6 @@ for (const pose of RAIL_POSES)
         JSON.stringify({ reserve: g.reserve, tops: g.controls.map((c) => Math.round(c.y)) })
       );
       const surface = await railColumns(t, `${pose.name} ${theme}`, g);
-      // The clock and signal ring are white in either theme (black-translucent): their part of the rail stays dark.
       const top = surface.slice(2, Math.max(4, pose.reserve - 2));
       const min = Math.min(...top.map((c) => contrast([255, 255, 255], c)));
       await t.check(
@@ -177,7 +160,6 @@ for (const pose of RAIL_POSES)
         min >= 7,
         `minimum ${min.toFixed(2)}:1`
       );
-      // Under a sheet's scrim the whole rail dims together: no undimmed block left at its top.
       await t.page.locator('.c2-row').first().click();
       await t.page.waitForSelector('.sheet-close');
       await t.page.waitForTimeout(400);
@@ -201,7 +183,6 @@ for (const pose of RAIL_POSES)
         );
     };
 
-/** Every line of text in the band: its box, against the screen's rounded top corners. */
 const bandLines = () => {
   const info = document.querySelector('.band-info');
   const tabs = document.querySelector('.band-tabs').getBoundingClientRect();
@@ -230,7 +211,6 @@ const bandLines = () => {
   };
 };
 
-/** Whether a point dx, dy from a screen corner is `margin` clear of that rounded corner (frame.check.mjs). */
 const cornerClear = (dx, dy) =>
   dx >= RADIUS || dy >= RADIUS || Math.hypot(RADIUS - dx, RADIUS - dy) <= RADIUS - MARGIN;
 
@@ -258,7 +238,6 @@ for (const pose of BAND_POSES)
           bad.length === 0,
           JSON.stringify(bad.length ? bad : s.lines.slice(0, 2))
         );
-        // The band is the 82 pt strip; it grows only by what a long summary needs below the corner's clearance.
         if (s.info.h > 82.5)
           await t.check(
             `${label}: dense: a taller band starts its page line where the corner allows, no lower`,

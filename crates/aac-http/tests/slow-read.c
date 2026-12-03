@@ -1,9 +1,3 @@
-/* Test shim for crates/aac-http/tests/lifecycle.rs (Linux, LD_PRELOAD): every read() of the one
- * file named by AAC_SLOW_READ_PATH sleeps AAC_SLOW_READ_MS (default 1500) milliseconds, as a
- * stuck share or disk would. It appends "inflight <n>" to AAC_SLOW_READ_RECEIPT each time a
- * delayed read starts, n being how many delayed reads are asleep at once in this process, so the
- * test can prove both that the delay happened and how many blocking reads ever ran together.
- * Every other descriptor (the socket and the stdin pipe included) reads normally. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <limits.h>

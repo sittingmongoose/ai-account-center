@@ -42,9 +42,6 @@ if supervised and mode not in ("execute", "lost-ack", "group-denied", "stderr-re
 if mode == "sleep":
     time.sleep(scenario.get("seconds", 5))
 elif mode == "gate":
-    # Hold the invocation until the test writes gate-release (TRANS-13): the overlap the test
-    # measures is then decided by the channel limit, not by a sleep that may end too early or
-    # too late on a loaded host.
     release = root / "gate-release"
     while not release.exists():
         time.sleep(0.002)
@@ -157,12 +154,8 @@ elif mode == "shipping":
             if "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)" not in script:
                 raise RuntimeError("the Windows prepare reply is not explicitly UTF-8")
             if "partPath" in scenario:
-                # Raw reply, for the cases that assert the transport refuses a path it did
-                # not derive.
                 reply = scenario["partPath"]
             else:
-                # Mirrors the launcher: Join-Path $env:LOCALAPPDATA 'ai-account-center\bin'
-                # then Join-Path $d 'aac-agent-<hash>.part', with backslashes.
                 reply = (
                     scenario["localAppData"]
                     + "\\ai-account-center\\bin\\aac-agent-"

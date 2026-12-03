@@ -1,10 +1,3 @@
-/**
- * L4 drift tests (DESIGN-M3-COMPLETE 2.4): config/tables/*.json is the one provider, tool and
- * host table. Rust generates its constants from it (crates/aac-providers, whose `cargo test`
- * binds the Rust hand lists outside the workspace). Here: every remaining hand list (the page's
- * JS and the native bars) equals its projection of the table, so a one-sided edit of either side
- * fails.
- */
 import { describe, expect, it } from 'bun:test';
 import fs from 'fs';
 import path from 'path';
@@ -32,7 +25,6 @@ const ids = (keep: (row: Row) => boolean) => rows.filter(([, row]) => keep(row))
 const label = (id: string) => (providerTable.providers[id] as Row).label;
 const dashboard = ids((row) => row.dashboard);
 
-/** The quoted literals from the one occurrence of `anchor` up to the next `end`. */
 function literals(text: string, anchor: string, end: string): string[] {
   expect(text.split(anchor).length - 1).toBe(1);
   const from = text.indexOf(anchor) + anchor.length;
@@ -55,8 +47,6 @@ describe('the tables themselves', () => {
   it('hold only computers.json computers in the frozen storage allowlist', () => {
     const computers = json('web-dashboard/public/computers.json');
     for (const host of hostTable.legacyStorageHosts) expect(Object.keys(computers)).toContain(host);
-    // An immutable compatibility list (d5ec0fc64): its readers reject later hosts, so it is
-    // pinned rather than derived from the computer registry.
     expect(hostTable.legacyStorageHosts).toEqual(['ubuntu', 'mac', 'windows', 'nas1']);
   });
 });
@@ -70,18 +60,13 @@ describe("the page's JS lists equal the table", () => {
   });
 
   it('labels and key-store providers', async () => {
-    // The page's own provider labels are gone with account-actions.mjs: the Rust words read the table itself
-    // (`accounts/refusals.rs` `PROVIDERS`), so there is no hand list left to drift.
     const controller = read('web-dashboard/leptos/src/accounts/controller/mod.rs');
     expect(literals(controller, 'pub const KEY_PROVIDERS: &[&str] = &[', ']')).toEqual(
       ids((row) => row.keyStore)
     );
-    // The Analytics page's provider, tool and source lists are gone too: the served view derives them from
-    // aac-providers (`analytics_provider_table()`, `activity_tools()`), so there is no hand list to pin.
   });
 
   it('accounts lists: providers by label or long label, usage-log tools in order', async () => {
-    // The Settings usage-log tools are the Rust page's (`accounts/view/panels.rs` `LOG_SOURCE_TOOLS`), in its order.
     const panels = read('web-dashboard/leptos/src/accounts/view/panels.rs');
     const tools = panels.slice(
       panels.indexOf('pub const LOG_SOURCE_TOOLS: &[(&str, &str)] = &['),
@@ -135,7 +120,6 @@ describe('the Antigravity column table owns every copy', () => {
   });
 
   it('the zone window constants match the Rust producer', () => {
-    // The page's producer is the runtime's `crate::intl` (once public/time-format.mjs, J-02a).
     const view = read('web-dashboard/leptos/src/intl.rs');
     const rust = read('crates/aac-http/src/zone_facts.rs');
     const days = view.match(/pub const HOME_ZONE_DAYS: \(i64, i64\) = \((\d+), (\d+)\);/);

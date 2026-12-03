@@ -1,29 +1,11 @@
-//! Each provider's place in the view (`public/accounts-view.mjs` `ACCOUNT_KINDS` and `COL_A`).
-//!
-//! How a provider signs in, the section's kind line, the words in a row's source column, how many action slots a
-//! row keeps and how wide they need to be, and the card's own how-to sentence. `first_column` is the three
-//! providers whose own sign-in flows sit in the first column on a wide screen.
-//!
-//! The table is data, so the test holds each row against the page's line character for character (a retyped
-//! sentence, a slot count or a width would change a row's alignment), and counts the page's own rows so a provider
-//! added there cannot be missed here.
-
-/// One provider's row of that table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Kind {
-    /// `desktop` | `device` | `cli` | `app` | `apikey` | `browser`: the shape of the sign-in.
     pub kind: &'static str,
-    /// The section's kind line ("Desktop profile", "Device-code sign-in", …).
     pub kind_label: &'static str,
-    /// The glyph the row's source shows.
     pub icon: &'static str,
-    /// The words in the row's source column.
     pub src: &'static str,
-    /// How many action slots a row keeps.
     pub slots: u8,
-    /// The width those slots need, in the page's own units.
     pub acts_min: u16,
-    /// The card's how-to sentence.
     pub how: &'static str,
 }
 
@@ -47,7 +29,6 @@ const fn kind(
     }
 }
 
-/// The table, in the page's order (which is also the order the cards are laid out in).
 pub const KINDS: &[(&str, Kind)] = &[
     (
         "claude",
@@ -171,7 +152,6 @@ pub const KINDS: &[(&str, Kind)] = &[
     ),
 ];
 
-/// One provider's row, or nothing for an id the page has no card for.
 pub fn account_kind(provider: &str) -> Option<&'static Kind> {
     KINDS
         .iter()
@@ -179,13 +159,9 @@ pub fn account_kind(provider: &str) -> Option<&'static Kind> {
         .map(|(_, kind)| kind)
 }
 
-/// The providers whose own sign-in flows sit in the first column on a wide screen (`COL_A`).
 pub fn first_column() -> &'static [&'static str] {
     &["claude", "codex", "antigravity"]
 }
 
 #[cfg(test)]
-mod tests {
-    // The ACCOUNT_KINDS table is the Rust one now (`KINDS`): the JS copy it was pinned against was deleted with
-    // accounts-view.mjs, and the rows' own behaviour is tested through the view (`accounts/view/rows.rs`).
-}
+mod tests {}

@@ -1,8 +1,3 @@
-// Copying the words an unsent draft holds for a question that has closed (AAC-FOLLOWUPS wave4-Astra-L4 /
-// wave4-Sol-L4, "clipboard arguments"; MASTER row 40). cards.rs's UnsentClosed offers "Copy words" for exactly the
-// stored note: no added whitespace, no HTML, not trimmed to what the display shows. The kit replaces
-// navigator.clipboard.writeText with a recorder, seeds two drafts for cards the answer proves closed, and presses
-// the real buttons. Discard drops only its own row, and neither copy nor discard sends anything.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,7 +6,6 @@ const LEPTOS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..
 const DESIGN = JSON.parse(fs.readFileSync(path.join(LEPTOS, 'fixtures', 'status-design-view.json'), 'utf8'));
 const DESKTOP = { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 };
 
-// The exact stored notes: leading and trailing spaces, a line break, and text that would be markup if it were HTML.
 const NOTE_ONE = '  Line one.\nLine two.  ';
 const NOTE_TWO = '<b>not bold</b> & ampersand';
 
@@ -35,7 +29,6 @@ export const tests = {
 		await t.page.addInitScript(seed, [NOTE_ONE, NOTE_TWO]);
 		await t.app.signIn();
 
-		// The answer proves the card list complete and holds neither card, which is how a closed card is known.
 		const view = structuredClone(DESIGN);
 		view.refresh.pollSeconds = 600;
 		view.cards.open = [];

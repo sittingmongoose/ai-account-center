@@ -1,7 +1,3 @@
-//! G16: the Rust answer delivery replays what the TS delivery produced
-//! (tests/spec/answer-delivery-vectors.json, from tests/spec/answer-delivery-vectors.ts):
-//! the same steps in the same words, the same share files byte for byte (signed with the same
-//! fixture key), and the same rings.
 use aac_status::answer_delivery::*;
 use aac_status::answer_signing::load_or_create_answer_key;
 use serde_json::Value;
@@ -101,7 +97,6 @@ fn every_scenario_replays_byte_for_byte() {
     let mut replayed = 0;
     for scenario in v["scenarios"].as_array().unwrap() {
         let name = scenario["name"].as_str().unwrap();
-        // The retried pass is the failed pass plus one ring; its files are the same.
         if name == "ring-retry.retried" {
             continue;
         }
@@ -116,7 +111,6 @@ fn every_scenario_replays_byte_for_byte() {
         let mut entries = entries_before(scenario);
         let recorded = scenario["entries"].as_array().unwrap();
 
-        // 1. Every signed copy, in journal order.
         for i in 0..entries.len() {
             let id = entries[i].id.clone();
             for step in deliver_share(&v1, &entries, &id, &key, &|| true) {
@@ -132,16 +126,13 @@ fn every_scenario_replays_byte_for_byte() {
                 assert_eq!(step.detail, want["detail"].as_str().unwrap(), "{name} {}", step.step);
             }
         }
-        // 2. Every send summary.
         for (j, send) in sends(scenario).iter().enumerate() {
             let step = deliver_summary(&v1, &entries, send, &key, &|| true);
             let want = &scenario["sends"][j]["summary"];
             assert_eq!(step.state, want["state"], "{name} summary");
             assert_eq!(step.detail, want["detail"].as_str().unwrap(), "{name} summary");
-            // A second write finds this send's summary published and keeps it.
             assert_eq!(deliver_summary(&v1, &entries, send, &key, &|| true).state, "done");
         }
-        // 3. The ring plan and the rings.
         let off = name == "doorbell-off";
         let plan = ring_plan(&entries, &HashSet::new(), off);
         for (id, detail) in &plan.skipped {
@@ -164,7 +155,6 @@ fn every_scenario_replays_byte_for_byte() {
             assert_eq!(subject, ring["subject"].as_str().unwrap(), "{name}");
             assert_eq!(body, ring["body"].as_str().unwrap(), "{name}");
         }
-        // 4. Every file on the share, byte for byte.
         let want: BTreeMap<String, String> = scenario["files"]
             .as_object()
             .unwrap()
@@ -203,10 +193,8 @@ fn the_retry_plan_follows_retry_pending() {
     let plan = retry_plan(&entries, &all);
     assert!(plan.shares.is_empty() && plan.summaries.is_empty());
     assert_eq!(plan.rings, vec![entries[0].id.clone()]);
-    // The attempt cap ends retries.
     entries[0].doorbell.attempts = MAX_DELIVERY_ATTEMPTS;
     assert!(retry_plan(&entries, &all).rings.is_empty());
-    // A share still owed is retried; a send without its summary is retried.
     entries[0].share = Step {
         state: "failed".into(),
         attempts: 3,
@@ -228,7 +216,6 @@ fn a_dropped_write_never_publishes() {
     let v1 = reports.path().join("v1");
     std::fs::create_dir(&v1).unwrap();
     let entries = entries_before(single);
-    // `proceed` turns false after a few checks (a deadline or a lost writer mid-write).
     let calls = std::cell::Cell::new(0);
     let steps = deliver_share(&v1, &entries, &entries[0].id, &key, &|| {
         calls.set(calls.get() + 1);
@@ -236,8 +223,6 @@ fn a_dropped_write_never_publishes() {
     });
     assert_eq!(steps[0].state, "failed");
     assert!(!v1.join("answers").join("vm.lead--Q1.json").exists());
-    // No temp file is left behind either — and `keys/` itself must be there, or "no temp file" would
-    // pass over a folder the delivery never made.
     let keys = v1.join("keys");
     let leftovers: Vec<String> = std::fs::read_dir(&keys)
         .unwrap_or_else(|e| panic!("keys/ after the delivery started ({}): {e}", keys.display()))
@@ -246,7 +231,6 @@ fn a_dropped_write_never_publishes() {
         .filter(|name| name.starts_with('.'))
         .collect();
     assert_eq!(leftovers, Vec::<String>::new(), "no temp file in keys/");
-    // A missing v1 is the unavailable share, nothing created.
     let gone = reports.path().join("missing").join("v1");
     let steps = deliver_share(&gone, &entries, &entries[0].id, &key, &|| true);
     assert_eq!(steps[0].detail, SHARE_UNAVAILABLE_DETAIL);
@@ -311,7 +295,6 @@ fn the_doorbell_runs_pm_mail_with_the_body_on_stdin() {
         .detail,
         "pm-mail is not installed here."
     );
-    // PATH first, then the share's fallback; a bare name when neither holds it.
     assert_eq!(find_pm_mail(Some(dir.path().as_os_str())), bin);
 }
 

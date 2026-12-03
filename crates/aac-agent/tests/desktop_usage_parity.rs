@@ -33,7 +33,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 const NOW_ISO: &str = "2026-10-14T12:00:00Z";
-const NOW_SECS: f64 = 1_791_979_200.0; // 2026-10-14T12:00:00Z
+const NOW_SECS: f64 = 1_791_979_200.0;
 const RESET_MS: i64 = 1_792_022_400_000;
 const RESET_ISO: &str = "2026-10-15T00:00:00Z";
 
@@ -386,8 +386,6 @@ fn write_oauth_metadata(home: &Path, payload: &Value, mode: u32) -> PathBuf {
 /// bits above have no effect there).
 #[cfg(windows)]
 fn private_acl(path: &Path) {
-    // The local account name resolves under ssh too (USERDOMAIN may read WORKGROUP there),
-    // and icacls refuses verbatim \\?\ paths.
     let user = std::env::var("USERNAME").expect("USERNAME");
     let text = path.to_string_lossy();
     let plain = text.strip_prefix(r"\\?\").unwrap_or(&text);
@@ -399,10 +397,6 @@ fn private_acl(path: &Path) {
         .expect("icacls");
     assert!(status.success(), "icacls {}", path.display());
 }
-
-// =========================================================================
-// 1. Parser-vectors.json (58 cases) + desktop_helpers subtle parity tests
-// =========================================================================
 
 #[test]
 fn parser_vectors_json_all_desktop_helpers_and_cursor_cases() {
@@ -458,23 +452,19 @@ fn parser_vectors_json_all_desktop_helpers_and_cursor_cases() {
 
 #[test]
 fn desktop_helpers_safe_text_reset_at_retry_after_and_invalid_grant_parity() {
-    // Unicode whitespace after Bearer must be rejected (matches Python bearer\s).
     assert_eq!(du::safe_text(&json!("Bearer\u{00a0}secret"), 160), None);
     assert_eq!(du::safe_text(&json!("bearer\tsecret"), 160), None);
-    // Python str.strip() strips \x1f before the control-char check.
     assert_eq!(
         du::safe_text(&json!("\x1fhello"), 160).as_deref(),
         Some("hello")
     );
     assert_eq!(du::safe_text(&json!("hel\x1flo"), 160), None);
-    // Python fromisoformat does not trim whitespace or accept lowercase 'z'.
     assert_eq!(du::reset_at(&json!(" 2026-10-01T00:00:00Z ")), None);
     assert_eq!(du::reset_at(&json!("2026-10-01T00:00:00z")), None);
     assert_eq!(
         du::reset_at(&json!("2026-10-01T00:00:00-04:00")).as_deref(),
         Some("2026-10-01T04:00:00Z")
     );
-    // Fractional HTTP-date delta ceils to whole integer seconds (desktop_usage_test.py:791).
     assert_eq!(
         du::retry_after_seconds(&json!("Thu, 01 Jan 1970 00:46:40 GMT"), Some(1000.25)),
         1800
@@ -491,7 +481,6 @@ fn desktop_helpers_safe_text_reset_at_retry_after_and_invalid_grant_parity() {
         600
     );
 
-    // is_invalid_grant
     assert!(du::is_invalid_grant(
         br#"{"error":"invalid_grant","error_description":"revoked"}"#
     ));
@@ -506,7 +495,6 @@ fn desktop_helpers_safe_text_reset_at_retry_after_and_invalid_grant_parity() {
         assert!(!du::is_invalid_grant(bad), "should reject {bad:?}");
     }
 
-    // normalize_muse explicit null window_duration_mins overrides default 10080 (Python dict.get).
     let muse_null_dur = du::normalize_muse(&json!({
         "subs_usage": {
             "weekly": {"used_percent": 5, "window_duration_mins": null}
@@ -515,10 +503,6 @@ fn desktop_helpers_safe_text_reset_at_retry_after_and_invalid_grant_parity() {
     assert_eq!(muse_null_dur.len(), 1);
     assert!(muse_null_dur[0]["windowMinutes"].is_null());
 }
-
-// =========================================================================
-// 2. Antigravity Gemini per-model derivation + Argon/Hydrogen/Neon parity
-// =========================================================================
 
 #[test]
 fn antigravity_gemini_derivation_clustering_anchors_proto3_and_argon_exclusion() {
@@ -548,7 +532,6 @@ fn antigravity_gemini_derivation_clustering_anchors_proto3_and_argon_exclusion()
     );
     assert!(!w.to_string().contains("WTUS"));
 
-    // Weekly and unmatched period
     let weekly = du::normalize_antigravity_gemini(
         &json!({"buckets": [{"modelId": "gemini-3.8-flash-tiered", "remainingFraction": 0.35, "resetTime": "2026-11-01T15:27:30Z"}]}),
         &summary,
@@ -565,7 +548,6 @@ fn antigravity_gemini_derivation_clustering_anchors_proto3_and_argon_exclusion()
     assert_eq!(unmatched[0]["label"], "Gemini Models");
     assert!(unmatched[0]["windowMinutes"].is_null());
 
-    // Conflicting 5h + weekly anchors within 600s stay unknown regardless of order.
     let conflict_a = du::normalize_antigravity(
         &json!({"groups": [{"displayName": "Claude and GPT models", "buckets": [
         {"bucketId": "3p-weekly", "window": "weekly", "remainingFraction": 1, "resetTime": "2026-10-25T20:45:00Z"},
@@ -586,7 +568,6 @@ fn antigravity_gemini_derivation_clustering_anchors_proto3_and_argon_exclusion()
         assert_eq!(got[0]["label"], "Gemini Models");
     }
 
-    // Repeated same-period groups get -2 suffix; lone weekly keeps gemini-weekly.
     let repeated_anchors = du::normalize_antigravity(
         &json!({"groups": [{"displayName": "Claude and GPT models", "buckets": [
         {"bucketId": "3p-5h", "window": "5h", "remainingFraction": 1, "resetTime": "2026-10-25T20:50:00Z"}]}]}),
@@ -604,7 +585,6 @@ fn antigravity_gemini_derivation_clustering_anchors_proto3_and_argon_exclusion()
         .collect();
     assert_eq!(keys, vec!["gemini-5h", "gemini-5h-2"]);
 
-    // Cross-second boundary clustering uses earliest normalized reset.
     let clustered = du::normalize_antigravity_gemini(
         &json!({"buckets": [
             {"modelId": "gemini-3.8-flash", "remainingFraction": 0.5, "resetTime": "2026-10-25T20:42:34.900Z"},
@@ -616,7 +596,6 @@ fn antigravity_gemini_derivation_clustering_anchors_proto3_and_argon_exclusion()
     assert_eq!(clustered[0]["resetAt"], "2026-10-25T20:42:34Z");
     assert_eq!(clustered[0]["remainingPercent"], 50.0);
 
-    // Proto3 omitted fraction = 0.0; amount-only skipped; unsafe modelId counted but unlisted.
     let exhausted = du::normalize_antigravity_gemini(
         &json!({"buckets": [
             {"modelId": "gemini-3.8-flash", "remainingFraction": 0.55, "resetTime": "2026-10-25T20:42:36Z"},
@@ -642,7 +621,6 @@ fn antigravity_gemini_derivation_clustering_anchors_proto3_and_argon_exclusion()
         .is_empty()
     );
 
-    // Argon summary does NOT stand down Gemini derivation, and Hydrogen joins Gemini while Argon stays out.
     let argon_summary = du::normalize_antigravity(&json!({"groups": [
         {"displayName": "Claude and GPT models", "buckets": [
             {"bucketId": "3p-weekly", "window": "weekly", "remainingFraction": 1, "resetTime": "2026-11-20T05:56:22Z"},
@@ -666,16 +644,11 @@ fn antigravity_gemini_derivation_clustering_anchors_proto3_and_argon_exclusion()
     );
     assert!(!json!(hydro).to_string().to_lowercase().contains("argon"));
 
-    // Summary with Gemini key OR Gemini Models label stands down derivation.
     let mut with_label = summary.clone();
     with_label.push(json!({"key": "group-0-0", "label": "Gemini Models · 5-hour", "resetAt": "2026-10-25T20:42:30Z", "windowMinutes": 300}));
     assert!(du::antigravity_summary_has_gemini(&with_label));
     assert!(du::normalize_antigravity_gemini(&payload, &with_label).is_empty());
 }
-
-// =========================================================================
-// 3. Standalone credential discovery (Muse, Antigravity, Cursor)
-// =========================================================================
 
 #[test]
 fn standalone_credential_discovery_reads_without_mutation() {
@@ -683,7 +656,6 @@ fn standalone_credential_discovery_reads_without_mutation() {
     let home = dir.path();
     let env_map = test_env_map(home);
 
-    // OMP muse-code packed JSON + disabled/api_key ignored; DB SHA-256 unchanged.
     let omp_path = home.join(".omp/agent/agent.db");
     fs::create_dir_all(omp_path.parent().unwrap()).unwrap();
     let conn = Connection::open(&omp_path).unwrap();
@@ -730,7 +702,6 @@ fn standalone_credential_discovery_reads_without_mutation() {
     assert_eq!(sha256_file(&omp_path), before);
     assert!(!format!("{cred:?}").contains("fixture-login"));
 
-    // Native Muse auth.json preferred; relative XDG_CONFIG_HOME ignored.
     let muse_auth = home.join(".config/muse/auth.json");
     fs::create_dir_all(muse_auth.parent().unwrap()).unwrap();
     fs::write(
@@ -745,7 +716,6 @@ fn standalone_credential_discovery_reads_without_mutation() {
     assert_eq!(native_muse.source, "Muse CLI");
     assert_eq!(native_muse.email.as_deref(), Some("example@example.com"));
 
-    // Cursor Mac state.vscdb with ALL 4 keys including refreshToken + JWT exp * 1000.
     let vscdb = home.join("Library/Application Support/Cursor/User/globalStorage/state.vscdb");
     fs::create_dir_all(vscdb.parent().unwrap()).unwrap();
     let cconn = Connection::open(&vscdb).unwrap();
@@ -788,7 +758,6 @@ fn standalone_credential_discovery_reads_without_mutation() {
     assert_eq!(ccred.email.as_deref(), Some("example@example.com"));
     assert_eq!(ccred.plan.as_deref(), Some("premium"));
 
-    // Antigravity native consumer OAuth file.
     let agy_path = home.join(".gemini/antigravity-cli/antigravity-oauth-token");
     fs::create_dir_all(agy_path.parent().unwrap()).unwrap();
     fs::write(
@@ -813,10 +782,6 @@ fn standalone_credential_discovery_reads_without_mutation() {
     assert_eq!(acred.google_client.as_deref(), Some("consumer"));
 }
 
-// =========================================================================
-// 4. Antigravity OAuth client metadata, refresh, two services, deadlines
-// =========================================================================
-
 #[tokio::test]
 async fn antigravity_oauth_metadata_windows_acl_and_refresh_contract() {
     let dir = tempfile::tempdir().unwrap();
@@ -837,12 +802,10 @@ async fn antigravity_oauth_metadata_windows_acl_and_refresh_contract() {
     );
     assert_eq!(fs::read(&path).unwrap(), before);
 
-    // Windows ACL hook failing closed rejects even a valid file without leaking secret.
     let denied = du::antigravity_oauth_client_with(home, Some(&|_| false)).unwrap_err();
     assert_eq!(denied.status, "unavailable");
     assert!(!denied.message.contains("synthetic-app-value"));
 
-    // Shared 0o644 and symlink rejected on Unix.
     #[cfg(unix)]
     {
         use std::os::unix::fs::{PermissionsExt, symlink};
@@ -857,7 +820,6 @@ async fn antigravity_oauth_metadata_windows_acl_and_refresh_contract() {
         fs::remove_file(&path).unwrap();
     }
 
-    // Malformed payloads rejected safely.
     for bad in [
         json!({}),
         json!({"schemaVersion": true, "clientId": "fixture-client.apps.googleusercontent.com", "clientSecret": "synthetic-app-value"}),
@@ -870,7 +832,6 @@ async fn antigravity_oauth_metadata_windows_acl_and_refresh_contract() {
         assert!(!err.message.contains("bad secret"));
     }
 
-    // Refresh keeps original immutable and uses fixed Google route.
     write_oauth_metadata(home, &meta, 0o600);
     let transport =
         QueueDesktopTransport::new(vec![Ok(json!({"access_token": "renewed-fixture"}))]);
@@ -900,7 +861,6 @@ async fn antigravity_oauth_metadata_windows_acl_and_refresh_contract() {
     assert_eq!(renewed.refresh, original.refresh);
     assert_eq!(renewed.email, original.email);
 
-    // 401 refreshes at most once.
     let retry_transport = QueueDesktopTransport::new(vec![
         Err(UsageError::new("needs_sign_in", "Auth failed.")),
         Ok(json!({"access_token": "renewed-access"})),
@@ -934,7 +894,6 @@ async fn antigravity_two_services_failover_throttles_budgets_and_neon_derivation
         google_client: None,
     };
 
-    // 1. Both CLI and app services remain separate (CLI first, cli- prefix).
     let router = RouterDesktopTransport::new(vec![
         (format!("{AGY_BASE}loadCodeAssist"), Ok(load_pro())),
         (
@@ -993,7 +952,6 @@ async fn antigravity_two_services_failover_throttles_budgets_and_neon_derivation
     );
     assert_eq!(result["plan"], "Google AI Pro");
 
-    // 2. One service failing produces unavailable pools while the other still shows.
     let down = Err(UsageError::new("error", "down"));
     let router_one_down = RouterDesktopTransport::new(vec![
         (format!("{AGY_BASE}loadCodeAssist"), Ok(load_pro())),
@@ -1021,7 +979,6 @@ async fn antigravity_two_services_failover_throttles_budgets_and_neon_derivation
     assert!(r2["windows"][0]["usedPercent"].is_null());
     assert!(r2["windows"][9].get("status").is_none());
 
-    // 3. 429 on first service raises immediately without asking second; 429 on second keeps first + retryAfterSeconds.
     let throttled = UsageError {
         status: "error",
         message: "Throttled.",
@@ -1079,7 +1036,6 @@ async fn antigravity_two_services_failover_throttles_budgets_and_neon_derivation
     assert_eq!(r4["retryAfterSeconds"], 654);
     assert_eq!(r4["windows"][5]["status"], "unavailable");
 
-    // 4. Both required summaries run before optional per-model read inside one deadline (<= 22s).
     let no_gemini = json!({"groups": [cli_summary_pro()["groups"][1]]});
     let timed = RouterDesktopTransport::timed(
         4.0,
@@ -1123,7 +1079,6 @@ async fn antigravity_two_services_failover_throttles_budgets_and_neon_derivation
     );
     assert!(timed.elapsed_now() <= 22.0);
 
-    // 5. Optional read boundary is inclusive at AGY_OPTIONAL_BUDGET_SECONDS (13.0).
     let single_app: [(&str, &str); 1] = [("app", AGY_BASE)];
     let inclusive = QueueDesktopTransport::new(vec![
         Ok(load_pro()),
@@ -1152,7 +1107,6 @@ async fn antigravity_two_services_failover_throttles_budgets_and_neon_derivation
     assert_eq!(inclusive.calls().len(), 3);
     assert_eq!(r6["windows"][1]["key"], "gemini-5h");
 
-    // 6. Neon models join CLI Gemini Models window without creating a Neon pool, and loadCodeAssist falls back to CLI.
     let neon_per_model = json!({"buckets": [
         {"modelId": "gemini-3.8-flash-high", "remainingFraction": 1, "resetTime": "2026-11-20T03:06:23Z"},
         {"modelId": "gemini-4-neon-xhigh", "remainingFraction": 0.7032202, "resetTime": "2026-11-20T03:06:23Z"},
@@ -1213,7 +1167,6 @@ async fn antigravity_two_services_failover_throttles_budgets_and_neon_derivation
             || w["label"].as_str().unwrap_or("").contains("Neon")
     }));
 
-    // 7. Free tier shows zero on both services, weekly only.
     let free_router = RouterDesktopTransport::new(vec![
         (format!("{AGY_BASE}loadCodeAssist"), Ok(load_free())),
         (
@@ -1259,10 +1212,6 @@ async fn antigravity_two_services_failover_throttles_budgets_and_neon_derivation
     );
 }
 
-// =========================================================================
-// 5. Standalone desktop_usage::collect for Muse, Antigravity, Cursor
-// =========================================================================
-
 #[tokio::test]
 #[cfg_attr(
     windows,
@@ -1273,7 +1222,6 @@ async fn standalone_muse_collect_contract_and_portal_capsule_fallback() {
     let home = dir.path();
     let env_map = test_env_map(home);
 
-    // 1. Unavailable 15-key contract when no credential exists.
     let empty = du::collect_with(
         "muse",
         "ubuntu",
@@ -1308,7 +1256,6 @@ async fn standalone_muse_collect_contract_and_portal_capsule_fallback() {
     }
     assert_eq!(keys.len(), 15);
 
-    // 2. Active Muse with omitted usage is unavailable (not needs_sign_in) and never leaks api_key.
     let muse_cred = Credential {
         access: "dca:private-fixture".into(),
         source: "Muse CLI".into(),
@@ -1346,7 +1293,6 @@ async fn standalone_muse_collect_contract_and_portal_capsule_fallback() {
     assert!(!omitted.to_string().contains("never-export"));
     assert!(!omitted.to_string().contains("private-fixture"));
 
-    // 3. Successful Muse native response + capsule fallback with portal.
     let ok_transport = QueueDesktopTransport::new(vec![Ok(json!({
         "api_key": "sk-never-export",
         "user_email": "example@example.com",
@@ -1371,7 +1317,6 @@ async fn standalone_muse_collect_contract_and_portal_capsule_fallback() {
     assert_eq!(ok["windows"][0]["usedPercent"], 6.0);
     assert!(!ok.to_string().contains("never-export"));
 
-    // 4. Capsule-first path appends " + authenticated Meta web quota" and avoids native key mint when cached.
     let capsule_dir = home.join(".ccs/account-usage");
     fs::create_dir_all(&capsule_dir).unwrap();
     #[cfg(unix)]
@@ -1449,16 +1394,11 @@ async fn standalone_muse_collect_contract_and_portal_capsule_fallback() {
     assert_eq!(web["windows"][0]["usedPercent"], 25.0);
 }
 
-// =========================================================================
-// 6. Cursor native + failover parity & cursor_failure_contract_fixture
-// =========================================================================
-
 #[tokio::test]
 async fn cursor_native_and_failover_parity_all_plans_edge_cases_and_identity_conflict() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
 
-    // 1. cursor_cookie encodes subject and rejects non-JWT with UsageError.
     let cookie = du::cursor_cookie(&cursor_cred(None)).unwrap();
     assert!(cookie.starts_with("WorkosCursorSessionToken=fixture%3A%3A"));
     let bad_cookie = du::cursor_cookie(&Credential {
@@ -1474,7 +1414,6 @@ async fn cursor_native_and_failover_parity_all_plans_edge_cases_and_identity_con
     .unwrap_err();
     assert_eq!(bad_cookie.status, "needs_sign_in");
 
-    // 2. normalize_legacy falsy billingCycleEnd falls through to endOfMonth, and float period 2.0 accepted.
     let legacy = du::cursor_normalize_legacy(&json!({
         "billingCycleEnd": 0,
         "endOfMonth": "2026-10-01T00:00:00Z",
@@ -1489,7 +1428,6 @@ async fn cursor_native_and_failover_parity_all_plans_edge_cases_and_identity_con
     assert_eq!(float_period[0]["key"], "grok-shared-weekly");
     assert_eq!(float_period[0]["resetAt"], RESET_ISO);
 
-    // 3. Native desktop_usage::collect("cursor") and failover_additional::collect_with match identically.
     let replies = || {
         vec![
             Ok(json!({"membershipType": "premium"})),
@@ -1547,7 +1485,6 @@ async fn cursor_native_and_failover_parity_all_plans_edge_cases_and_identity_con
     assert_eq!(native["windows"], failover["sample"]["windows"]);
     assert_eq!(native["windows"][0]["usedPercent"], 0.0);
 
-    // 4. Plan observation survives primary quota failure on native desktop collector.
     let fail_client = QueuePlanTransport::json_replies(vec![
         Ok(json!({"membershipType": "premium"})),
         Err(CollectionError {
@@ -1574,7 +1511,6 @@ async fn cursor_native_and_failover_parity_all_plans_edge_cases_and_identity_con
     assert_eq!(failed_native["observedPlan"], "premium");
     assert_eq!(failed_native["observedPlanAt"], NOW_ISO);
 
-    // 5. Identity conflict discards plan and quota on native desktop collector.
     let mismatch_client = QueuePlanTransport::json_replies(vec![
         Ok(json!({"membershipType": "premium"})),
         Ok(cursor_current(json!(12.3456))),
@@ -1599,7 +1535,6 @@ async fn cursor_native_and_failover_parity_all_plans_edge_cases_and_identity_con
     assert!(mismatch_native.get("observedPlan").is_none());
     assert_eq!(mismatch_native["failureCode"], "account_mismatch");
 
-    // 6. All 4 new plans verify Connect headers (Authorization, Connect-Protocol-Version, POST "{}") vs Cookie GET.
     let hdr_client = QueuePlanTransport::json_replies(vec![
         Ok(json!({"membershipType": "plus"})),
         Ok(cursor_current(json!(12.3456))),
@@ -1658,10 +1593,6 @@ async fn cursor_native_and_failover_parity_all_plans_edge_cases_and_identity_con
     );
 }
 
-// =========================================================================
-// 7. Real local TCP HTTP safety tests for ReqwestDesktopTransport
-// =========================================================================
-
 async fn spawn_one_shot_http(response: Vec<u8>) -> (String, tokio::task::JoinHandle<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -1681,7 +1612,6 @@ async fn spawn_one_shot_http(response: Vec<u8>) -> (String, tokio::task::JoinHan
 async fn reqwest_desktop_transport_enforces_no_redirect_cap_429_401_and_400_invalid_grant() {
     let transport = ReqwestDesktopTransport::new(Some(1000.25)).unwrap();
 
-    // 1. Preserves custom AGY_USER_AGENT and accepts JSON object.
     let (url, req_task) = spawn_one_shot_http(
         b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 13\r\n\r\n{\"groups\":[]}".to_vec(),
     )
@@ -1703,7 +1633,6 @@ async fn reqwest_desktop_transport_enforces_no_redirect_cap_429_401_and_400_inva
             .contains(&format!("user-agent: {}", AGY_USER_AGENT.to_lowercase()))
     );
 
-    // 2. 302 redirect is refused (never followed) with exact desktop_helpers message.
     let (url302, _t) = spawn_one_shot_http(
         b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/other\r\nContent-Length: 0\r\n\r\n"
             .to_vec(),
@@ -1719,7 +1648,6 @@ async fn reqwest_desktop_transport_enforces_no_redirect_cap_429_401_and_400_inva
         "The usage service returned an unexpected redirect."
     );
 
-    // 3. 429 carries bounded integer retry_after without leaking upstream body.
     let (url429, _t) = spawn_one_shot_http(
         b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: Thu, 01 Jan 1970 00:46:40 GMT\r\nContent-Length: 19\r\n\r\nsk-private-response"
             .to_vec(),
@@ -1734,7 +1662,6 @@ async fn reqwest_desktop_transport_enforces_no_redirect_cap_429_401_and_400_inva
     assert_eq!(err429.retry_after, Some(1800));
     assert!(!err429.message.contains("sk-private"));
 
-    // 4. 401 -> needs_sign_in without echoing body.
     let (url401, _t) = spawn_one_shot_http(
         b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 14\r\n\r\nprivate-secret".to_vec(),
     )
@@ -1746,7 +1673,6 @@ async fn reqwest_desktop_transport_enforces_no_redirect_cap_429_401_and_400_inva
     assert_eq!(err401.status, "needs_sign_in");
     assert!(!err401.message.contains("private-secret"));
 
-    // 5. 400 invalid_grant -> needs_sign_in; other 400 and 500 invalid_grant -> error.
     let (url400_ig, _t) = spawn_one_shot_http(
         b"HTTP/1.1 400 Bad Request\r\nContent-Length: 62\r\n\r\n{\"error\":\"invalid_grant\",\"error_description\":\"ya29.FAKE-body\"}"
             .to_vec(),
@@ -1774,7 +1700,6 @@ async fn reqwest_desktop_transport_enforces_no_redirect_cap_429_401_and_400_inva
         .unwrap_err();
     assert_eq!(err500_ig.status, "error");
 
-    // 6. Oversized 200 (> 65536 bytes) refused with exact size-limit message.
     let big_body = format!("{{\"a\":\"{}\"}}", "x".repeat(66_000));
     let raw_big = format!(
         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
@@ -1807,7 +1732,6 @@ async fn antigravity_per_model_throttle_403_split_and_slow_summary_budget_skip()
         google_client: None,
     };
 
-    // 1. Optional per-model 429 preserves summary windows and attaches retryAfterSeconds.
     let single_app: [(&str, &str); 1] = [("app", AGY_BASE)];
     let per_model_429 = QueueDesktopTransport::new(vec![
         Ok(load_pro()),
@@ -1838,7 +1762,6 @@ async fn antigravity_per_model_throttle_403_split_and_slow_summary_budget_skip()
     assert_eq!(r_pm["windows"][0]["key"], "3p-5h");
     assert_eq!(r_pm["retryAfterSeconds"], 1800);
 
-    // 2. 403 on one service keeps the other; 403 on every service raises needs_sign_in.
     let refused = Err(UsageError::new(
         "needs_sign_in",
         "The saved account could not authenticate with the usage service.",
@@ -1889,7 +1812,6 @@ async fn antigravity_per_model_throttle_403_split_and_slow_summary_budget_skip()
     .unwrap_err();
     assert_eq!(err_both.status, "needs_sign_in");
 
-    // 3. Slow first summary (> 14 s) skips the second service without calling it.
     let slow = RouterDesktopTransport::timed(
         6.0,
         vec![
@@ -1924,7 +1846,6 @@ async fn antigravity_per_model_throttle_403_split_and_slow_summary_budget_skip()
     assert!(slow.elapsed_now() <= 22.0);
     assert_eq!(r_slow["windows"][5]["status"], "unavailable");
 
-    // 4. per_model=false skips retrieveUserQuota even when Gemini is absent.
     let no_gemini = json!({"groups": [cli_summary_pro()["groups"][1]]});
     let summary_only = QueueDesktopTransport::new(vec![Ok(no_gemini), Ok(app_summary_pro())]);
     let svcs = du::antigravity_services(
@@ -1947,7 +1868,6 @@ fn standalone_credentials_omp_and_auth_json_fallbacks_and_handles_table() {
     let home = dir.path();
     let env_map = test_env_map(home);
 
-    // Cursor auth.json fallback (when state.vscdb absent)
     let auth_path = home.join(".config/Cursor/auth.json");
     fs::create_dir_all(auth_path.parent().unwrap()).unwrap();
     let tok =
@@ -1963,7 +1883,6 @@ fn standalone_credentials_omp_and_auth_json_fallbacks_and_handles_table() {
     assert_eq!(c.email.as_deref(), Some("authjson@example.test"));
     fs::remove_file(&auth_path).unwrap();
 
-    // OMP fallback for both cursor and google-antigravity
     let omp_path = home.join(".omp/agent/agent.db");
     fs::create_dir_all(omp_path.parent().unwrap()).unwrap();
     let conn = Connection::open(&omp_path).unwrap();
@@ -2004,7 +1923,6 @@ fn standalone_credentials_omp_and_auth_json_fallbacks_and_handles_table() {
     assert_eq!(omp_agy.project.as_deref(), Some("proj-1"));
     assert_eq!(omp_agy.google_client.as_deref(), Some("antigravity"));
 
-    // handles() derives from aac-providers without accepting unknown/synthetic ids
     assert!(du::handles("antigravity"));
     assert!(du::handles("muse"));
     assert!(du::handles("cursor"));
@@ -2025,7 +1943,6 @@ async fn antigravity_budget_spans_token_refresh_and_muse_mismatch_inactive_contr
     });
     write_oauth_metadata(home, &meta, 0o600);
 
-    // 1. Budget spans token refresh: elapsed=18s skips optional per-model read (calls == 3).
     let single_app: [(&str, &str); 1] = [("app", AGY_BASE)];
     let transport = QueueDesktopTransport::new(vec![
         Ok(json!({"access_token": "renewed-access", "expires_in": 3600})),
@@ -2072,7 +1989,6 @@ async fn antigravity_budget_spans_token_refresh_and_muse_mismatch_inactive_contr
     assert_eq!(r["windows"][0]["key"], "3p-5h");
     assert_eq!(expired_cred.access, "expired-access");
 
-    // 2. Muse account_mismatch & inactive_subscription on standalone desktop_usage::collect.
     let muse_cred = Credential {
         access: "dca:fixture".into(),
         source: "Muse CLI".into(),

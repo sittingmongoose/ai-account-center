@@ -60,7 +60,6 @@ fn remove(parent: &Path, name: &str, valid: fn(&str) -> bool) -> io::Result<bool
     let target = parent.join(name);
     match fs::symlink_metadata(&target) {
         Ok(meta) if meta.is_dir() && !path::foreign(&meta) => {
-            // remove_dir_all does not follow symlinks inside the owned job directory.
             fs::remove_dir_all(target)?;
             Ok(true)
         }

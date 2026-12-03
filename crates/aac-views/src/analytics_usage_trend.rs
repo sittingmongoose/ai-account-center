@@ -536,7 +536,6 @@ mod tests {
                 19.0,
                 "M12.3 0L12.3 0M12.3 8.5L20.8 0M12.3 17L29.3 0M18.8 19L37.8 0M27.2 19L46.2 0M35.7 19L54.7 0M44.2 19L57.7 5.5M52.7 19L57.7 14",
             ),
-            // the real shape of an unread tail: one column wide, so every line collapses to a point
             (
                 100.0,
                 0.0,

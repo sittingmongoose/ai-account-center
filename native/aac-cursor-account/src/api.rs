@@ -1,8 +1,3 @@
-//! Cursor's two calls for the account's usage, and its plan usage (DESIGN 17.1; CURSOR.md source
-//! B, as T3's `accountUsage.ts` and `apiKey.ts` make them). Fixed host, no redirects (the token is
-//! never forwarded), 10 s per call, 1 MB per answer. Failures are fixed causes; nothing Cursor
-//! writes back is ever printed.
-
 use crate::util;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -16,13 +11,10 @@ const MAX_PAGES: usize = 200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {
-    /// 401 or 403: the key (or the token it gave) was refused.
     Rejected,
     Timeout,
     Network,
-    /// 5xx.
     Server,
-    /// Not the answer's expected shape, an inconsistent page count, a redirect, or too large.
     BadResponse,
 }
 
@@ -44,14 +36,10 @@ pub struct Client {
 }
 
 impl Client {
-    /// The fixed Cursor host. `base` replaces it only when it is a loopback `http://127.0.0.1:`
-    /// address (tests); anything else is ignored, so the key can only ever go to Cursor.
     pub fn new(base: Option<&str>) -> Client {
         Client::with_timeout(base, Duration::from_secs(10))
     }
 
-    /// The same client with a per-call timeout other than the shipping 10 s: tests that must
-    /// observe the timeout path itself (CURSOR-2) shorten it instead of sleeping 12 s.
     pub fn with_timeout(base: Option<&str>, timeout: Duration) -> Client {
         let base = base
             .filter(|b| b.starts_with("http://127.0.0.1:") && !b.contains('@'))
@@ -62,7 +50,6 @@ impl Client {
         Client { agent, base }
     }
 
-    /// The host this client talks to: the fixed Cursor API unless `new` adopted a loopback base.
     pub fn base(&self) -> &str {
         &self.base
     }
@@ -86,7 +73,6 @@ impl Client {
                 });
             }
             Err(ureq::Error::Transport(transport)) => {
-                // The I/O error's kind, not its words: Windows words a timeout differently.
                 let io_kind = std::error::Error::source(&transport)
                     .and_then(|source| source.downcast_ref::<std::io::Error>())
                     .map(std::io::Error::kind);
@@ -99,7 +85,6 @@ impl Client {
                 return Err(if timed_out { Failure::Timeout } else { Failure::Network });
             }
         };
-        // A redirect is an answer, never followed.
         if !(200..300).contains(&response.status()) {
             return Err(Failure::BadResponse);
         }
@@ -115,7 +100,6 @@ impl Client {
         serde_json::from_slice(&bytes).map_err(|_| Failure::BadResponse)
     }
 
-    /// The key traded for an access token, as `@cursor/sdk` does.
     pub fn exchange(&self, key: &str) -> Result<String, Failure> {
         let answer = self.post("/auth/exchange_user_api_key", key, "{}", false)?;
         answer
@@ -127,7 +111,6 @@ impl Client {
     }
 }
 
-/// The account a token names: 16 hex of sha256("aac-cursor-account-v1:" + the JWT's `sub`).
 pub fn account_hash(token: &str) -> Option<String> {
     let payload = util::base64url_decode(token.split('.').nth(1)?)?;
     let claims: Value = serde_json::from_slice(&payload).ok()?;
@@ -135,14 +118,11 @@ pub fn account_hash(token: &str) -> Option<String> {
     Some(util::sha256_hex(format!("aac-cursor-account-v1:{subject}").as_bytes())[..16].to_string())
 }
 
-/// One billed request.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Event {
     pub at_ms: i64,
     pub model: String,
-    /// The conversation as a session key (`aac-session-v1:cursor:`), never the raw id.
     pub session: Option<String>,
-    /// Input (uncached), output, cache read, cache write.
     pub tokens: [u64; 4],
     pub cents: Option<f64>,
 }
@@ -158,8 +138,6 @@ fn number(value: Option<&Value>) -> Result<Option<f64>, Failure> {
     }
 }
 
-/// One measured token count: a finite, non-negative integer (a count is never fractional; a
-/// missing field is `None`, which the caller treats as not measured, never as zero).
 fn count_of(usage: &serde_json::Map<String, Value>, key: &str) -> Result<Option<u64>, Failure> {
     match usage.get(key) {
         None | Some(Value::Null) => Ok(None),
@@ -171,11 +149,6 @@ fn count_of(usage: &serde_json::Map<String, Value>, key: &str) -> Result<Option<
     }
 }
 
-/// One raw event's verdict. `Unmeasured`: the event carries a `tokenUsage` without every
-/// measured count (the wire format documents no guarantee they are present, and an empty or
-/// incomplete object must never become measured zeros); it is counted separately and reads as
-/// not logged. `NoTokenUsage`: an in-range event with no `tokenUsage` at all; it is counted in
-/// `droppedNoTokenUsage` and, as usage whose counts were not logged, in the unmeasured count too.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Parsed {
     Outside,
@@ -234,7 +207,6 @@ fn event(raw: &Value, since_ms: i64, until_ms: i64) -> Result<Parsed, Failure> {
     Ok(verdict)
 }
 
-/// The longest suffix of `previous` equal to a prefix of `current` (T3's `boundaryOverlap`).
 fn boundary_overlap(previous: &[String], current: &[String]) -> usize {
     let mut sequence: Vec<&str> = current.iter().map(String::as_str).collect();
     sequence.push("\u{0}");
@@ -258,15 +230,12 @@ fn boundary_overlap(previous: &[String], current: &[String]) -> usize {
         .min(previous.len())
 }
 
-/// Raw counts for one successful page run. Measured and unmeasured events
-/// remain separate, and overlap rows are counted once as duplicates.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EventCounts {
     pub pages: usize,
     pub fetched: usize,
     pub kept: usize,
     pub dropped_out_of_window: usize,
-    /// In-range events without `tokenUsage`; each is also in the unmeasured count.
     pub dropped_no_token_usage: usize,
     pub dropped_duplicate: usize,
 }
@@ -282,10 +251,6 @@ impl EventCounts {
     }
 }
 
-/// Every billed event in [since, until], with raw counts and the unmeasured count. An event the account gained while paging can repeat at a page boundary:
-/// the final count proves how many copies to drop (T3's rule). A count that does not reconcile
-/// is a bad answer, never a partial total. An unmeasured event (no usable `tokenUsage`) counts
-/// separately and never becomes a row.
 pub fn events(
     client: &Client,
     token: &str,
@@ -371,8 +336,6 @@ pub fn events(
                 Parsed::Measured(event) => kept.push(event),
                 Parsed::Unmeasured => unmeasured += 1,
                 Parsed::Outside => counts.dropped_out_of_window += 1,
-                // An in-range event without `tokenUsage` is usage whose counts were not logged
-                // (review wave 82, Low 1): unmeasured, never skipped as if nothing happened.
                 Parsed::NoTokenUsage => {
                     counts.dropped_no_token_usage += 1;
                     unmeasured += 1;
@@ -387,27 +350,15 @@ pub fn events(
     Ok((kept, counts, unmeasured))
 }
 
-/// What an events answer with no event at all means, by the plan meter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Empty {
-    /// The meter shows no use over a span that holds the whole range: no usage.
     NoUse,
-    /// The meter shows use, all of it inside the range: the key's token cannot see the events.
     NotVisible,
-    /// The meter was not read, or cannot place its use inside the range or rule it out of it.
     Unverified,
 }
 
-/// A range whose end is this close to the read's time reaches "now" (the server asks through its
-/// own clock, a moment before the reader starts).
 pub const NOW_SKEW_MS: i64 = 5 * 60 * 1000;
 
-/// The verdict on an events answer with no event at all, from `quota`'s answer (None: it failed).
-/// Cursor answers `{}` both for no usage and for a key whose token may not see the events (the
-/// 2026-11-20 read: `{}` for the events while the meter read 49% used). The meter's figure covers
-/// its cycle from the start to `now_ms`: its use is inside [since, until] only when that whole span
-/// is, and its zero rules use out only when the span holds the whole range. Anything else, a cycle
-/// without a start, or a plan without a percentage, is unverified.
 pub fn empty_verdict(quota: Option<&Value>, since_ms: i64, until_ms: i64, now_ms: i64) -> Empty {
     let Some(quota) = quota else {
         return Empty::Unverified;
@@ -439,7 +390,6 @@ pub fn empty_verdict(quota: Option<&Value>, since_ms: i64, until_ms: i64, now_ms
     Empty::Unverified
 }
 
-/// One hour and model of the account's usage.
 #[derive(Default)]
 struct HourCell {
     tokens: [u64; 4],
@@ -448,7 +398,6 @@ struct HourCell {
     uncosted: u64,
 }
 
-/// The account's usage per hour and model: tokens, events, Cursor's own cost where it gave one.
 pub fn hourly(events: &[Event]) -> Vec<Value> {
     let mut cells: BTreeMap<(String, String), HourCell> = BTreeMap::new();
     for event in events {
@@ -483,7 +432,6 @@ pub fn hourly(events: &[Event]) -> Vec<Value> {
         .collect()
 }
 
-/// The plan usage the quota card shows (DESIGN 17.6), for comparison with the desktop sign-in.
 pub fn quota(client: &Client, token: &str) -> Result<Value, Failure> {
     let answer = client.post("/aiserver.v1.DashboardService/GetCurrentPeriodUsage", token, "{}", true)?;
     let Some(map) = answer.as_object() else {
@@ -500,8 +448,6 @@ pub fn quota(client: &Client, token: &str) -> Result<Value, Failure> {
     let mut plan = Map::new();
     if let Some(Value::Object(usage)) = map.get("planUsage") {
         for key in ["totalPercentUsed", "autoPercentUsed", "apiPercentUsed"] {
-            // The reported percentage, unclamped: a plan over its quota reads above 100, and a
-            // comparison must see that. Any cap belongs to the presentation.
             if let Some(value) = number(usage.get(key))? {
                 plan.insert(key.into(), json!(value));
             }

@@ -449,10 +449,6 @@ mod tests {
         assert_eq!(accounts[1]["actions"]["replaceKey"], true);
         assert_eq!(accounts[1]["actions"]["remove"], true);
 
-        // The view this response draws is the runtime's now (`web-dashboard/leptos/src/accounts/view/`); its own
-        // tests hold the words and actions, and the JS cross-check that ran here went with `accounts-view.mjs`.
-
-        // Without a discover parent in the registry, a digest row does not get stored-key actions.
         fs::write(
             &reg_file,
             serde_json::to_vec(&json!({

@@ -1,8 +1,3 @@
-//! The agent reports reader (`agent-reports-reader.ts`): `<reports>/v1/writers/<writer>/
-//! {thread.json,tasks.json,cards/*.json}`, scanned under the share rules: list first, stat
-//! then read only what changed, the last good copy with a named problem, `seq` ordering,
-//! the two-scan transient rule, the removal grace, and the scan's writer/card/byte limits.
-
 use super::{
     MISSING_GRACE_MS, PERSISTENT_LISTING_ERROR, PERSISTENT_SHARE_ERROR, Problem, SEQ_WENT_BACK, ShareFs,
     TransientMisses, compare, folder_row_problem, is_missing, is_transient, sha256_hex, share_local_path, showable,
@@ -15,7 +10,6 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// What one scan reads, so the share cannot grow the server without bound.
 #[derive(Clone, Copy)]
 pub struct Limits {
     pub writers: usize,
@@ -33,9 +27,6 @@ impl Default for Limits {
     }
 }
 
-/// One accepted revision: the projected document, its digest, and when AAC first saw it.
-/// The document is shared (`Arc`): a scan's snapshot hands the same documents to every
-/// reader of the pass, so taking one clones no document tree.
 #[derive(Clone, Debug)]
 pub struct SeenReport {
     pub file: String,
@@ -57,7 +48,6 @@ struct Entry {
     missing_since: Option<u64>,
 }
 
-/// The reader's snapshot: what the Status view's `reports` member holds.
 #[derive(Clone, Debug)]
 pub struct AgentReportsState {
     pub root: String,
@@ -68,13 +58,9 @@ pub struct AgentReportsState {
     pub tasks: Vec<Arc<SeenReport>>,
     pub cards: Vec<Arc<SeenReport>>,
     pub problems: Vec<Problem>,
-    /// Board files by the path a writer gave: modification time, or null.
     pub boards: Map<String, Json>,
 }
 
-/// How many passes a full re-dating of the writers past the limit takes: each pass
-/// re-stats one rotating slice of them, so a folder past the limit that changes is
-/// dated (and can re-enter) within this many passes instead of the next one.
 const REDATE_PASSES: usize = 6;
 
 pub struct AgentReportsReader {
@@ -92,10 +78,6 @@ pub struct AgentReportsReader {
     over_bytes: u64,
     misses: TransientMisses,
     listing_misses: TransientMisses,
-    /// Writer folder dates (folder mtime) as last statted, for the over-limit selection:
-    /// statting every folder every pass once past the writer limit was most of the scan's
-    /// idle cost. A kept writer is re-dated when its scan changed anything; writers past
-    /// the limit are re-dated in rotating slices ([`REDATE_PASSES`]).
     folder_dates: std::collections::HashMap<String, f64>,
     kept_writers: HashSet<String>,
     date_cursor: usize,
@@ -128,7 +110,6 @@ impl AgentReportsReader {
         self.scanned_at
     }
 
-    /// Whether the last scan covered all entries that could contain an open card.
     pub fn complete(&self) -> bool {
         self.complete
     }
@@ -137,12 +118,6 @@ impl AgentReportsReader {
         &self.root
     }
 
-    /// At most the writer limit of `names`: all of them when they fit, else those whose
-    /// folder changed most recently (never dated, 0, last), the tie in `localeCompare`
-    /// order — the selection the stat-every-folder pass made, now over held folder dates:
-    /// a folder never dated is statted at once (so the first over-limit scan stats all,
-    /// as before), kept folders are re-dated by the scan when they change, and folders
-    /// past the limit are re-dated one rotating slice per pass ([`REDATE_PASSES`]).
     fn select_writers(&mut self, names: Vec<String>, fs: &dyn ShareFs, dir: &Path) -> Vec<String> {
         let listed: HashSet<&str> = names.iter().map(String::as_str).collect();
         self.folder_dates.retain(|name, _| listed.contains(name.as_str()));
@@ -159,7 +134,6 @@ impl AgentReportsReader {
                 fresh.insert(name.as_str());
             }
         }
-        // Folders dated just above are current: the rotation re-dates only the rest.
         let mut unkept: Vec<&String> = names
             .iter()
             .filter(|name| !self.kept_writers.contains(*name) && !fresh.contains(name.as_str()))
@@ -193,9 +167,6 @@ impl AgentReportsReader {
         kept
     }
 
-    /// Refresh one kept writer's held folder date after its scan changed something: its
-    /// folder's mtime moved with the change, and the next selection must rank it by the
-    /// new date. A stat that fails keeps the held date (the folder was just listed).
     fn redate(&mut self, fs: &dyn ShareFs, dir: &Path, name: &str) {
         if self.folder_dates.contains_key(name)
             && let Ok(stat) = fs.stat(&dir.join(name))
@@ -229,7 +200,6 @@ impl AgentReportsReader {
                 since,
             });
         }
-        // A read error keeps the key empty so the next scan tries again.
         entry.stat_key = stat_key.to_string();
         if changed && let Some(good) = &mut entry.good {
             Arc::make_mut(good).problem = entry.problem.clone();
@@ -299,7 +269,6 @@ impl AgentReportsReader {
         true
     }
 
-    /// Stat and, when changed, read one listed file. Resolves whether it changed the view.
     #[expect(
         clippy::too_many_arguments,
         reason = "the scan retains bounded read context for each document"
@@ -336,7 +305,6 @@ impl AgentReportsReader {
             seen.insert(rel.to_string());
             return self.set_problem(rel, kind, writer, "is not a regular file", "", now);
         }
-        // A file over its own cap is never read or held, so it takes nothing from the budget.
         if stat.size <= cap as u64 {
             if self.scan_bytes + stat.size > self.limits.bytes {
                 self.over_bytes += 1;
@@ -365,7 +333,6 @@ impl AgentReportsReader {
         let bytes = match fs.read(file, cap) {
             Ok(bytes) => bytes,
             Err(super::ReadError::OverCap) => {
-                // The file grew past its cap after the stat: the reader's own cap refusal.
                 return self.set_problem(
                     rel,
                     kind,
@@ -391,8 +358,6 @@ impl AgentReportsReader {
         }
     }
 
-    /// A writer or `cards/` folder that could not be listed: not listed is not withdrawn;
-    /// its known files are kept, and a lasting failure is named on the folder and its rows.
     #[expect(
         clippy::too_many_arguments,
         reason = "the scan distinguishes failure scopes and transient retries"
@@ -449,7 +414,6 @@ impl AgentReportsReader {
         changed
     }
 
-    /// One rescan; resolves whether anything the view shows changed.
     pub fn scan(&mut self, fs: &dyn ShareFs, now: u64) -> bool {
         let writers_dir = self.root.join("v1").join("writers");
         let mut changed = false;
@@ -460,7 +424,6 @@ impl AgentReportsReader {
             Ok(writers) => writers,
             Err(error) => {
                 self.complete = false;
-                // A stale handle on the share: keep everything and try again next scan.
                 if error.kind() != std::io::ErrorKind::NotFound && is_transient(&error) {
                     return false;
                 }
@@ -516,9 +479,6 @@ impl AgentReportsReader {
         }
         let mut cards_visited = 0usize;
         let mut cards_over = 0usize;
-        // The previous kept writer and the changed flag as its scan started: a writer
-        // whose scan changed anything is re-dated as the next one starts (and after the
-        // loop), so every exit path of the per-writer body is covered once.
         let mut previous: Option<(&String, bool)> = None;
         for name in &kept {
             if let Some((done, was)) = previous.take()
@@ -528,7 +488,6 @@ impl AgentReportsReader {
             }
             previous = Some((name, changed));
             let base = writers_dir.join(name);
-            // List the folder first, then read: a listing refreshes the NFS view of a rename-over.
             let listed: HashSet<String> = match fs.list(&base) {
                 Ok(entries) => entries.into_iter().map(|entry| entry.name).collect(),
                 Err(error) => {
@@ -562,7 +521,6 @@ impl AgentReportsReader {
             let mut cards = match fs.list(&base.join("cards")) {
                 Ok(cards) => cards,
                 Err(error) => {
-                    // A listing failure is not a withdrawal: keep the cards already known.
                     if self.listing_failed(
                         name,
                         "cards/",
@@ -589,7 +547,6 @@ impl AgentReportsReader {
                     continue;
                 }
                 if !card.is_file {
-                    // A FIFO or a link where a card belongs: it may stand for an open card.
                     self.scan_partial = true;
                     if self.entries.contains_key(&rel) {
                         seen.insert(rel.clone());
@@ -676,8 +633,6 @@ impl AgentReportsReader {
             changed = true;
         }
         self.scanned_at = Some(now);
-        // A card refused for its content with no earlier good copy is absent from the list
-        // though it may be open: the list then proves nothing about closed cards.
         let unseen_card = self
             .entries
             .values()
@@ -687,16 +642,12 @@ impl AgentReportsReader {
     }
 
     fn refresh_board_paths(&mut self) {
-        // Read the retained documents in place: collecting them first cloned every
-        // thread/tasks document on every scan just to read two fields.
         let mut paths: Vec<String> = Vec::new();
         let mut push = |path: &str| {
             if !paths.iter().any(|held| held == path) {
                 paths.push(path.to_string());
             }
         };
-        // Two passes, tasks then threads, in entry order: the boards map's member order
-        // is part of the state text the parity fixtures pin byte for byte.
         for entry in self.entries.values() {
             if entry.kind == "tasks"
                 && let Some(row) = &entry.good
@@ -777,12 +728,7 @@ impl AgentReportsReader {
         }
     }
 
-    /// The card as it is on disk now (for an answer): read fresh, never from the last scan.
-    /// None when the share says the card is not there, the file does not pass the reader's
-    /// rules, or it is older than a seq this reader has already read. An error when the
-    /// share cannot say: that is not the card changing.
     pub fn read_card_now(&self, fs: &dyn ShareFs, card_id: &str) -> Result<Option<(Json, String)>, std::io::Error> {
-        // `cardId.slice(0, cardId.indexOf('--'))`: without a `--`, all but the last character.
         let at = card_id.find("--").unwrap_or_else(|| card_id.len().saturating_sub(1));
         let writer = &card_id[..at];
         if !is_writer_name(writer) {
@@ -796,8 +742,6 @@ impl AgentReportsReader {
                 if !is_missing(&error) {
                     return Err(error);
                 }
-                // No cards/ under a share that is there means no such card; an unmounted
-                // root looks the same, so ask v1 (this stat rejects if the share is gone).
                 fs.stat(&self.root.join("v1"))?;
                 return Ok(None);
             }
@@ -837,7 +781,6 @@ fn same_problems(before: &IndexMap<String, Problem>, after: &IndexMap<String, Pr
             .all(|(key, value)| before.get(key).map(|p| p.reason.as_str()) == Some(value.reason.as_str()))
 }
 
-/// One scan's folder problem: the prior scan's `since` stays while the reason does.
 fn put_folder_problem(
     folder_problems: &mut IndexMap<String, Problem>,
     before: &IndexMap<String, Problem>,
@@ -859,7 +802,6 @@ fn put_folder_problem(
     );
 }
 
-/// The snapshot as the Status envelope's `reports` member: Maps become objects, in order.
 pub fn state_json(state: &AgentReportsState) -> Json {
     let mut out = state_metadata(state);
     out.insert(
@@ -929,7 +871,6 @@ fn problem_json_ref(problem: &Problem) -> Json {
     })
 }
 
-/// The digest helper the readers share (re-exported for the check writer).
 pub fn digest(bytes: &[u8]) -> String {
     sha256_hex(bytes)
 }
@@ -943,8 +884,6 @@ mod folder_date_tests {
     use std::collections::HashMap;
     use std::io;
 
-    /// A share of empty writer folders with settable folder mtimes, counting folder
-    /// stats and recording which writer folders a scan listed (the kept set).
     struct StubFs {
         mtimes: RefCell<HashMap<String, f64>>,
         folder_stats: RefCell<usize>,
@@ -1015,11 +954,6 @@ mod folder_date_tests {
         }
     }
 
-    /// Row status-scan-cpu: past the writer limit the scan statted every writer folder
-    /// every pass. The first scan still dates all (the same selection as before); a
-    /// quiet second scan re-stats only its rotating slice, keeps the same writers, and
-    /// a folder past the limit that changes re-enters within REDATE_PASSES scans. On
-    /// the base the second scan stats all five folders again, so it fails here.
     #[test]
     fn over_limit_selection_holds_folder_dates_instead_of_statting_every_pass() {
         let fs = StubFs::new(&[
@@ -1050,7 +984,6 @@ mod folder_date_tests {
         );
         assert_eq!(fs.kept(), ["vm.d", "vm.e"], "the kept set stands on held dates");
 
-        // The oldest folder changes: it re-enters within the rotation bound.
         fs.mtimes.borrow_mut().insert("vm.a".to_string(), 99.0);
         let mut entered = false;
         for step in 0..6 {

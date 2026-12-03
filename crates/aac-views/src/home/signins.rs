@@ -81,7 +81,6 @@ pub fn line(cx: &Ctx, data: &Value, email: Option<&Value>) -> R<String> {
         })
         .collect();
     if !out.is_empty() {
-        // signInsFor's order: Mac, Windows, the other computers, then the profile name.
         let order: Vec<&str> = ["mac", "windows"]
             .into_iter()
             .chain(

@@ -226,7 +226,6 @@ async fn managed_codex_wins_over_an_earlier_path_copy_and_names_the_stray() {
         install.strays,
         vec![json!({"location": "usr-local", "version": "0.50.0", "shadows": true})]
     );
-    // An older shadowing copy is the one that runs: never "current".
     assert_eq!(current_block(&install), Some("older"));
     let row = blocked_current(&install, Some("0.60.0"), true, 0).expect("blocked");
     assert_eq!(row.status, Status::ActionRequired);
@@ -362,7 +361,6 @@ async fn windows_muse_cmd_with_its_launcher_is_native_and_probed_through_powersh
             .iter()
             .any(|word| word.ends_with(".muse-launcher.ps1"))
     );
-    // Never stopped or restarted on Windows: readiness has nothing to judge.
     assert_eq!(check_readiness(&cx, &install).await, Ok(()));
 }
 
@@ -449,14 +447,12 @@ async fn claude_is_current_only_at_or_above_the_newer_of_both_pointers() {
                "restartedProcesses":0})
     );
     assert!(CLAUDE.current(&cx, &claude(root, "2.1.2")).await.is_none());
-    // An unusual pointer (or one missing) leaves the usual checks to decide.
     let cx = context(
         root,
         host.clone(),
         Arc::new(pointers("2.1.3-beta", "2.1.1")),
     );
     assert!(CLAUDE.current(&cx, &claude(root, "2.1.3")).await.is_none());
-    // An npm or unusual install never reads the pointers.
     let fetched = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counter = fetched.clone();
     let cx = context(
@@ -474,7 +470,6 @@ async fn claude_is_current_only_at_or_above_the_newer_of_both_pointers() {
     assert!(CLAUDE.current(&cx, &npm).await.is_none());
     assert!(CLAUDE.current(&cx, &claude(root, "2.1")).await.is_none());
     assert_eq!(fetched.load(std::sync::atomic::Ordering::SeqCst), 0);
-    // A pending restart marker is never current.
     let cx = context(root, host, Arc::new(pointers("2.1.3", "2.1.3")));
     let marker = root.join("home/.ccs/app-updates/claude-code-pending-restart.json");
     std::fs::create_dir_all(marker.parent().expect("parent")).expect("folder");
@@ -680,12 +675,10 @@ async fn muse_runs_metas_installer_under_bash_with_upgrade_mode() {
     }));
     let cx = context(root, host, fake);
     let row = super::super::attempt(&MUSE, &cx).await;
-    // The binary changed and restarted; only the warm met a used-up quota: still updated.
     assert_eq!(
         (row.status, row.message_code(), row.version.as_deref()),
         (Status::Updated, "muse_quota_exhausted", Some("2.0.0"))
     );
-    // The reset Muse printed reaches the wire (it was dropped before W6).
     assert_eq!(row.quota_reset.as_deref(), Some("5 PM"));
     assert_eq!(row.to_value()["quotaReset"], "5 PM");
     assert_eq!(

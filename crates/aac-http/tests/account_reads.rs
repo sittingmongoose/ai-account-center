@@ -77,7 +77,6 @@ impl Service {
             root,
             socket,
         };
-        // The socket exists before chmod; wait until it answers.
         let deadline = Instant::now() + Duration::from_secs(5);
         while service
             .call("/api/health", &principal("session", "public"), None)
@@ -158,8 +157,6 @@ fn account_reads_need_a_dashboard_session() -> Result<()> {
     let s = Service::start()?;
     for path in ROUTES {
         for (kind, role) in [("session", "public"), ("device", "device"), ("hub", "hub")] {
-            // No body: these routes answer 401 before reading it, and a body written under
-            // load can surface as a broken pipe instead of the refusal (d7-home-T2).
             let (status, _) = s.call(path, &principal(kind, role), None)?;
             assert_eq!(status, 401, "{path} {kind}/{role}");
         }
@@ -199,7 +196,6 @@ fn visibility_answers_proven_files_and_never_writes() -> Result<()> {
         "{body}"
     );
     fs::set_permissions(s.dir(), fs::Permissions::from_mode(0o700))?;
-    // A duplicate key reads as JSON.parse reads it: the last value at the first position.
     s.write(
         "account-visibility.json",
         r#"{"version":1,"hiddenProviders":["zai"],"hiddenAccountIds":[],"hiddenProviders":["qwen"]}"#,
@@ -250,8 +246,6 @@ fn preferences_answer_admitted_zones_and_defaults_only() -> Result<()> {
         body,
         r#"{"timeZone":"Europe/Paris","snapshotCleanup":{"auto":false},"usageLogSources":[{"path":"/x","host":"nas1","tool":"muse","id":"m"}]}"#
     );
-    // The engine resolves this IANA name (an alias of Asia/Calcutta), so the native reader
-    // answers it and keeps the spelling the file holds.
     let kolkata =
         r#"{"timeZone":"Asia/Kolkata","snapshotCleanup":{"auto":true},"usageLogSources":[]}"#;
     s.write("dashboard-preferences.json", kolkata, 0o600)?;
@@ -312,7 +306,6 @@ fn compositions_answer_valid_inputs_and_refuse_the_rest() -> Result<()> {
         "dashboard":{"accounts":[]},"providerTable":[{"id":"codex","label":"Codex","order":1}],
         "providersWithActivity":["codex"]
     });
-    // The shared presentation envelope: ISO words only (no clock/day), one ranked id.
     let presentation = json!({
         "dates": {
             "1794690600000": {"iso":"2026-11-14T21:10:00.000Z"},
@@ -367,7 +360,6 @@ fn a_caller_runtime_folder_is_never_read() -> Result<()> {
     for p in [&caller, &sweeps] {
         fs::set_permissions(p, fs::Permissions::from_mode(0o700))?;
     }
-    // A reset home whose owning PID is gone: startup would delete it if it read this folder.
     let tagged = sweeps.join("aac-codex-reset-4000000-fixture");
     fs::create_dir_all(&tagged)?;
     let _service = Service::start_in(root, Some(&caller))?;

@@ -1,9 +1,3 @@
-// Home's test data for the browser kit (checks/home-page.check.mjs, home-images/): a dashboard response with every
-// kind of row and card Home draws. Made-up names only; never a real account.
-//   Claude: Pro, Max with a Fable window, one past 100% (overage), one with no Fable reading, one that failed to refresh.
-//   Codex: the live login, one at 97% used, one with no 5-hour window, credits and banked resets.
-//   Antigravity: one login with different T3 and app readings.
-//   Cards: Cursor (a meter and spend), Kimi Code, Z.ai (resets pack), Qwen, Muse Code, OpenCode Go (spend only).
 
 export function homeAccounts(now = Date.now()) {
 	const at = (minutes) => new Date(now + minutes * 60_000).toISOString();
@@ -41,7 +35,6 @@ export function homeAccounts(now = Date.now()) {
 				quota('five_hour', 'Five-hour usage', 31, 300, 200), quota('seven_day', 'Weekly usage', 58, 10080, 4000),
 				quota('seven_day_fable', 'Fable weekly', 12, 10080, 4000),
 			], { status: 'cached', message: 'Refresh failed; showing the last reading.' }),
-			// D2: a failed reading keeps its number but must say how old it is (sampledAt is 3h20m back).
 			claude('max-e', 'fifth.claude@example.invalid', 'max', [
 				quota('five_hour', 'Five-hour usage', 62, 300, 120),
 			], { status: 'error', message: 'Refresh failed.', sampledAt: at(-200), fetchedAt: at(-200) }),
@@ -78,7 +71,6 @@ export function homeAccounts(now = Date.now()) {
 	};
 }
 
-/** Claude desktop profiles for Open on Mac and Windows (GET /api/claude/desktop-profiles). */
 export function homeProfiles() {
 	return {
 		profiles: [

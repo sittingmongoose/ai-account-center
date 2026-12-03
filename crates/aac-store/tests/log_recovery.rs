@@ -1,5 +1,3 @@
-//! Crash-cut and corruption suites for one log (docs/store.md 2.6, 9.3).
-
 mod common;
 
 use aac_store::event::Event;
@@ -11,7 +9,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
 
-const T0: u64 = 1_793_000_000_000; // a fixed day, so no test crosses midnight by accident
+const T0: u64 = 1_793_000_000_000;
 
 fn note(i: u64) -> Event {
     Event::new(
@@ -25,7 +23,6 @@ fn note(i: u64) -> Event {
     )
 }
 
-/// Writes `batches` batches of 3 events; returns the sequences written.
 fn write_batches(dir: &Path, batches: u64) -> Vec<u64> {
     let (mut log, findings) = Log::open(dir, "readings", "r").unwrap();
     assert!(findings.is_empty(), "{findings:?}");
@@ -102,7 +99,6 @@ fn cuts_below_the_watermark_are_disclosed_as_loss() {
     let written = write_batches(&base, 2);
     let active = find(&base, ".active").pop().unwrap();
     let full = fs::read(&active).unwrap();
-    // Frame boundaries, to know which frames survive a cut.
     let scan = aac_store::log::scan(&full);
     for cut in 0..full.len() {
         let dir = temp_dir("loss-cut");
@@ -135,7 +131,6 @@ fn cuts_below_the_watermark_are_disclosed_as_loss() {
         );
         log.write(&[next.clone()]).unwrap();
         drop(log);
-        // The degraded segment stays disclosed and untouched after another open.
         let (log, _) = Log::open(&dir, "readings", "r").unwrap();
         assert!(log.manifest().segments.iter().any(|s| s.state == "degraded"));
         assert_eq!(read_all(&log).last().unwrap().0, next.sequence_id);
@@ -169,7 +164,6 @@ fn bit_flips_in_a_sealed_segment_lose_only_the_hit_frame() {
         let seen: Vec<u64> = read_all(&log).into_iter().map(|(s, _)| s).collect();
         let expected: Vec<u64> = written.iter().copied().filter(|s| *s != target.seq).collect();
         assert_eq!(seen, expected, "flip at {at}");
-        // A degraded sealed segment is never rewritten, and stays disclosed.
         assert_eq!(fs::read(&sealed).unwrap(), bytes);
         drop(log);
         let (log, _) = Log::open(&dir, "readings", "r").unwrap();
@@ -188,14 +182,12 @@ fn compression_round_trips_and_survives_crashes_between_steps() {
     log.seal().unwrap();
     let (start, raw, sha) = log.compress_candidates().pop().unwrap();
     let (temp, bytes) = Log::compress_file(&raw, &sha).unwrap();
-    // Crash before publishing: the temporary file is removed and the raw file kept.
     drop(log);
     let (log, findings) = Log::open(&dir, "readings", "r").unwrap();
     assert!(findings.is_empty(), "{findings:?}");
     assert!(!temp.exists());
     assert_eq!(read_all(&log).iter().map(|x| x.0).collect::<Vec<_>>(), written);
     drop(log);
-    // Publish, then crash before the raw file is removed: the next open finishes the job.
     let (log, _) = Log::open(&dir, "readings", "r").unwrap();
     let (temp, bytes2) = Log::compress_file(&raw, &sha).unwrap();
     assert_eq!(bytes, bytes2);
@@ -204,7 +196,6 @@ fn compression_round_trips_and_survives_crashes_between_steps() {
     drop(log);
     let _ = fs::remove_file(&temp);
     let (log, findings) = Log::open(&dir, "readings", "r").unwrap();
-    // The manifest still says raw; the raw file is present, the stray zst is dropped.
     assert!(findings.is_empty(), "{findings:?}");
     assert!(!zst.exists());
     assert_eq!(read_all(&log).iter().map(|x| x.0).collect::<Vec<_>>(), written);
@@ -267,7 +258,6 @@ fn sequences_are_never_reused_across_opens() {
         log.assign(&mut e).unwrap();
         assert!(e.sequence_id > last);
         last = e.sequence_id;
-        // Every other round "crashes" without writing the assigned event.
         if round % 2 == 0 {
             log.write(&[e]).unwrap();
         }

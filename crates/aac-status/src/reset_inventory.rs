@@ -1,4 +1,3 @@
-//! Private normalization only. Never add these IDs to the legacy exported balance rows.
 use serde::{Deserialize, Serialize};
 pub type Result<T> = std::result::Result<T, &'static str>;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -19,17 +18,12 @@ pub struct Grant {
     pub left: u32,
     pub expires_at_ms: Option<i64>,
     pub usable: bool,
-    /// The provider's own words for a kind AAC has not mapped (bounded and sanitised), so an unknown grant can be
-    /// shown as the provider names it. Absent for every mapped kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub words: Option<String>,
-    /// Private provider variant, bound to the chosen grant by its fingerprint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
 }
 
-/// Upstream kind words as display text: printable ASCII letters, digits and a few separators, at most 48 characters.
-/// Anything else is dropped, never echoed; empty input stays absent.
 pub fn provider_words(raw: &str) -> Option<String> {
     let kept: String = raw
         .chars()
@@ -39,7 +33,6 @@ pub fn provider_words(raw: &str) -> Option<String> {
     let kept = kept.split_whitespace().collect::<Vec<_>>().join(" ");
     (!kept.is_empty()).then_some(kept)
 }
-/// Private Store-issued order, committed with saved-login capture before provider I/O.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReadTicket {
@@ -52,13 +45,11 @@ pub struct ReadTicket {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Snapshot {
     pub identity: Identity,
-    // Legacy stored attempt/target snapshots predate read tickets; new inventory requires one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_ticket: Option<ReadTicket>,
     pub observed_at_ms: i64,
     pub grants: Vec<Grant>,
     pub windows: std::collections::BTreeMap<String, f64>,
-    /// False for Mac-only login, missing exact profile binding or an unproven host executor.
     pub executor_ready: bool,
     pub source_binding: String,
     #[serde(default)]
@@ -81,8 +72,6 @@ fn id(v: &Value) -> Result<Option<String>> {
     }
     Ok(Some(s.to_owned()))
 }
-/// Expiry values must be normalized by the existing collector's date parser; raw provider
-/// strings are NOT accepted here. Missing expiry remains unknown, never an invented date.
 pub fn claude(cedar: &Value, expiries: &[Option<i64>]) -> Result<Vec<Grant>> {
     if cedar["eligible"] != true {
         return Err("inventory-unavailable");
@@ -184,8 +173,6 @@ pub fn claude(cedar: &Value, expiries: &[Option<i64>]) -> Result<Vec<Grant>> {
         })
         .collect()
 }
-/// Exact-ID details from app-server or wham. No aggregate count can stand in for a grant.
-/// `known_type` must come from the pinned provider schema, not the response being parsed.
 pub fn codex(details: &Value, expiries: &[Option<i64>], known_type: &str, clears: &[String]) -> Result<Vec<Grant>> {
     let rows = details["credits"].as_array().ok_or("inventory-unavailable")?;
     if rows.len() > 256 || rows.len() != expiries.len() {

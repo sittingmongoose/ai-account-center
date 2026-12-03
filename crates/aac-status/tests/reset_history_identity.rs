@@ -99,7 +99,6 @@ fn unrelated_account_does_not_inherit_a_repointed_profiles_claim() {
             .unwrap()
             .is_empty()
     );
-    // Supported operation: import-default --force overwrites this saved login with account Y.
     let mut replacement = y.clone();
     replacement.identity.profile = x.identity.profile.clone();
     replacement.source_binding = "new-login-y".into();
@@ -180,7 +179,6 @@ fn reassignment_keeps_both_sibling_histories_and_unclaimed_prepares_after_restar
         store
             .read_inventory("new-sibling", &new_alias, NOW, &nonce(31))
             .unwrap();
-        // A prepare with no attempt still belongs to its immutable inventory target.
         let inventory = store.read_inventory("reused", &before, NOW, &nonce(32)).unwrap();
         let prepared = store
             .prepare(
@@ -192,7 +190,6 @@ fn reassignment_keeps_both_sibling_histories_and_unclaimed_prepares_after_restar
                 &nonce(33),
             )
             .unwrap();
-        // Burn without an attempt: its permanent prepare audit must retain original ownership.
         assert_eq!(
             store
                 .begin(
@@ -234,7 +231,6 @@ fn reassignment_keeps_both_sibling_histories_and_unclaimed_prepares_after_restar
         let store = Store::open(&dir.path().join("claims.sqlite")).unwrap();
         assert_eq!(store.history("old-sibling").unwrap(), original_history);
         assert_eq!(store.history("new-sibling").unwrap(), replacement_history);
-        // The audit remains append-only, including records excluded from the new view.
         let db = rusqlite::Connection::open(dir.path().join("claims.sqlite")).unwrap();
         assert_eq!(
             db.query_row("SELECT count(*) FROM history", [], |r| r.get::<_, i64>(0))

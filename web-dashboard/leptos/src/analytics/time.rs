@@ -1,15 +1,10 @@
-//! When you use the CLIs (a weekday x hour heatmap of cost or tokens, local time) and Daily (or Hourly) cost by
-//! provider. A mouse reads a cell or bar on hover; a touch pins it in the readout row.
-
 use super::{Ax, CardHead};
 use crate::ui::charts::*;
 use crate::ui::*;
 use leptos::prelude::*;
 
-/// The heatmap ramp's sample points for the legend (the Slint page's).
 const RAMP: [f64; 6] = [0.055, 0.447, 0.632, 0.775, 0.894, 1.0];
 
-/// The index an element under the pointer carries in `attr` (a touch keeps its first target, so look where it is).
 fn under(e: &web_sys::PointerEvent, attr: &str) -> Option<i32> {
     let el = document().element_from_point(e.client_x() as f32, e.client_y() as f32)?;
     el.closest(&format!("[{attr}]"))
@@ -105,7 +100,6 @@ pub fn HeatCard() -> impl IntoView {
                         }).collect_view()
                     }}
                 </div>
-                // each key keeps its swatch and its words together when the legend wraps
                 <div class="heat-legend">
                     <span class="hl-group">
                         <span class="q3">"Less"</span>
@@ -146,7 +140,6 @@ pub fn DailyCard() -> impl IntoView {
             observe_size(&el, move |w, h| size.set((w.round(), h.round())));
         }
     });
-    // The bars' labels are thinned for the reported width (analytics-usage.mjs `dailyView`): report this box.
     let reported = StoredValue::new((0.0f64, 0.0f64));
     Effect::new(move |_| {
         let (w, h) = size.get();

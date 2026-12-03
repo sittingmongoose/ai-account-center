@@ -20,10 +20,6 @@ function testSources(): string[] {
 }
 
 describe('tests run on a GitHub-hosted Ubuntu runner', () => {
-  // GitHub installs Node with `n` under /usr/local and setup-node adds its own copy from the
-  // tool cache; there is no /usr/bin/node there. A test that copied it failed only on GitHub,
-  // and the bucket runner hid the failure. Use process.execPath (the runtime running the test)
-  // or a PATH lookup instead.
   test('test code never relies on /usr/bin/node', () => {
     const systemNode = new RegExp(`['"\`]${['', 'usr', 'bin', 'node'].join('/')}(js)?['"\`]`);
     const offenders = testSources()

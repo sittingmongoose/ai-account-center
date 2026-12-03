@@ -1,5 +1,3 @@
-//! The `status@1` validator against hand-written documents and the packaged examples.
-
 use aac_status::status_doc::{LoopingState, parse_status_file};
 use serde_json::{Value, json};
 
@@ -77,14 +75,14 @@ fn the_writer_must_match_its_folder_and_the_schema_must_match() {
 #[test]
 fn written_at_must_be_a_real_calendar_moment() {
     for bad in [
-        "2026-02-30T10:00:00Z",      // February never has 30 days
-        "2026-02-29T10:00:00Z",      // 2026 is not a leap year
-        "2026-13-01T10:00:00Z",      // no month 13
-        "2026-11-08T24:00:00Z",      // no hour 24
-        "2026-11-08T10:00:60Z",      // no leap second
-        "2026-11-08T10:00:00+15:00", // offset past +14:00
-        "2026-11-08 10:00:00Z",      // not the ISO shape
-        "2026-11-08T10:00:00",       // no offset
+        "2026-02-30T10:00:00Z",
+        "2026-02-29T10:00:00Z",
+        "2026-13-01T10:00:00Z",
+        "2026-11-08T24:00:00Z",
+        "2026-11-08T10:00:60Z",
+        "2026-11-08T10:00:00+15:00",
+        "2026-11-08 10:00:00Z",
+        "2026-11-08T10:00:00",
     ] {
         let mut doc = valid();
         doc["writtenAt"] = json!(bad);
@@ -182,17 +180,11 @@ fn damaged_bytes_are_refused_with_the_shared_reasons() {
 
 #[test]
 fn there_is_exactly_one_secret_filter_and_it_is_the_rust_one() {
-    // Owner, 2026-11-19 (supersedes 2026-11-09): exactly one secret filter, the Rust one
-    // (`secret_policy` + `typed_secrets`). TypeScript keeps no copy and calls it through the
-    // native module until the cut; the owned share readers call it directly. The NAPI status
-    // parse runs after that check, so it does not repeat it. Joined at runtime so this source
-    // file holds no whole token.
     let api_key = ["sk", "ant", &"a".repeat(24)].join("-");
     let mut doc = valid();
     doc["summary"] = json!("Working.");
     doc["note"] = json!(format!("Use {api_key} for now."));
     let bytes = serde_json::to_vec(&doc).unwrap();
-    // The one filter refuses it, on both read paths' entry points.
     let source = std::str::from_utf8(&bytes).unwrap();
     assert_eq!(
         aac_status::secret_policy::find_secret_in(source, &doc),
@@ -200,7 +192,6 @@ fn there_is_exactly_one_secret_filter_and_it_is_the_rust_one() {
     );
     let reason = aac_status::validate::share_json_from_bytes(&bytes, 64 * 1024).unwrap_err();
     assert_eq!(reason, "refused: it contains what looks like an API key");
-    // The parse after it does not filter a second time.
     assert_eq!(parse(&doc).unwrap().doc.summary, "Working.");
     assert!(aac_status::validate::json_from_bytes(&bytes, 64 * 1024).is_ok());
 }
@@ -221,17 +212,15 @@ fn the_packaged_examples_agree_with_the_validator() {
 
 #[test]
 fn seq_must_be_a_safe_integer_so_ordering_never_rounds() {
-    // The safe maximum is read and kept exact; every place that compares a seq then holds a
-    // number JavaScript does too, so a newer report can never round onto an older one.
     let mut doc = valid();
-    doc["seq"] = json!(9_007_199_254_740_991u64); // 2^53-1, Number.MAX_SAFE_INTEGER
+    doc["seq"] = json!(9_007_199_254_740_991u64);
     let parsed = parse(&doc).unwrap();
     assert_eq!(parsed.doc.seq, 9_007_199_254_740_991);
-    doc["seq"] = json!(4.0); // a JSON `4.0` is JavaScript's 4
+    doc["seq"] = json!(4.0);
     assert_eq!(parse(&doc).unwrap().doc.seq, 4);
     for seq in [
-        json!(9_007_199_254_740_992u64), // 2^53: first unsafe integer
-        json!(9_007_199_254_740_993u64), // 2^53+1: reads as 2^53 in JavaScript
+        json!(9_007_199_254_740_992u64),
+        json!(9_007_199_254_740_993u64),
         json!(u64::MAX),
         json!(-1),
         json!(1.5),

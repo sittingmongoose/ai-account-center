@@ -1,13 +1,3 @@
-//! G16c parity: the Status feed's producers against the TypeScript vectors
-//! (recorded in `tests/spec/status-produce-vectors.json` before the Status cut).
-//!
-//! The parsers (browser-check, Simlock, host probes, the busy percent), the answered-cards
-//! merge and the six sources' content are compared with the recorded answers. The sources are
-//! compared as JSON here (this crate's maps are key-sorted without `preserve_order`); the byte
-//! comparison runs in `crates/aac-http/tests/status_produce_bytes.rs`, where the service build
-//! keeps Node's key order. The facts' key order follows first-seen order on both sides; their
-//! values are compared.
-
 use aac_status::answers_engine::{HistoryEntry, StepState};
 use aac_status::pins::MergedPin;
 use aac_status::produce::answers_feed::{AnswersFeed, merge_shared};
@@ -28,8 +18,6 @@ fn vectors() -> Json {
     serde_json::from_str(&std::fs::read_to_string(path).expect("status-produce-vectors.json")).expect("vectors parse")
 }
 
-/// Both sides as `JSON.stringify` writes them: a JSON number that is a whole value writes the
-/// same digits whether it was read as an integer or a binary64 (`aac_status::share::js_text`).
 fn assert_same(label: &str, rust: Json, ts: &Json) {
     assert_eq!(
         aac_status::share::js_text(&rust),
@@ -141,8 +129,6 @@ fn shared_answer_copies_fill_a_version_the_journal_has_not_closed() {
     assert_eq!(ids, expected);
 }
 
-/// Object keys sorted at every level: the composer reads by key, and the reference's spread puts
-/// `progress` where this typed struct writes it.
 fn canonical(value: &Json) -> String {
     match value {
         Json::Object(map) => {
@@ -310,9 +296,6 @@ fn the_six_sources_carry_the_same_content_as_the_front_door() {
     }
     let rust_facts: Json = serde_json::from_str(&built.facts).unwrap();
     let ts_facts: Json = serde_json::from_str(recorded["status-facts"]["facts"].as_str().unwrap()).unwrap();
-    // The epochs and ranks are the whole set. Dates are a subset: an instant outside the
-    // display zone's proved window keeps no word here (the reference's `Intl` writes one for
-    // any instant).
     assert_same("epochs", rust_facts["epochs"].clone(), &ts_facts["epochs"]);
     assert_same("order", rust_facts["order"].clone(), &ts_facts["order"]);
     let rust_dates = rust_facts["dates"].as_object().unwrap();

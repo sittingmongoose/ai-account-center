@@ -441,7 +441,6 @@ fn diagnostics(value: &Value) -> Option<Value> {
     if !notes.is_empty() {
         row["notes"] = json!(notes);
     }
-    // A failed installer's deciding line, scrubbed again here like adapter paths.
     if let Some(output) = display_path(&value["output"]) {
         row["output"] = json!(output);
     }
@@ -452,8 +451,6 @@ fn display_path(value: &Value) -> Option<String> {
     let text = value
         .as_str()
         .filter(|v| !v.is_empty() && v.len() <= 1024)?;
-    // Adapter paths come from the helper's U13 scrubber. Apply the shared scrubber
-    // again at the service boundary and drop credential flags before shortening.
     static FLAG: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r"(?i)(?:--?(?:token|api-key|secret|password|credential|authorization|bearer|session-key|device-code)|-p[ =])").expect("diagnostic credential flag")
     });

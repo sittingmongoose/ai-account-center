@@ -1,9 +1,4 @@
 #!/usr/bin/python3
-"""L5 recorder and agent stand-in for the Rust app-update service test.
-
-The fake SSH client verifies that L5 reuses the control path. It opens no
-socket and invokes no installer.
-"""
 import base64
 import json
 import os
@@ -59,7 +54,6 @@ def messages(host, request):
     if action == "acp-follow-up":
         assert os_name == "ubuntu" and (ROOT / "defer-acp").exists()
         saved = json.loads((ROOT / "app-updates/dashboard-job-expanded.json").read_text())["job"]
-        # The VM is read in place (trace name "ubuntu") although it has an alias.
         machine = next(key for key, value in COMPUTERS.items()
                        if ("ubuntu" if key == "ubuntu" else value.get("sshAlias")) == host)
         assert saved["hosts"][machine]["state"] == "done" and saved["state"] == "running"
@@ -133,7 +127,6 @@ def main():
         assert host in HOSTS and host != "ubuntu", host
         control = next((arg for arg in sys.argv if arg.startswith("ControlPath=")), None)
         assert "ControlMaster=auto" in sys.argv and control, sys.argv
-        # Distinct host master and same control path for its subsequent channels.
         marker = ROOT / f"master-{host}"
         warm = marker.exists()
         if not warm:
@@ -192,8 +185,6 @@ def main():
                 return
             assert json.loads(grant) == {"admit": True}, grant
             if (ROOT / f"old-agent-after-admission-{host}").exists():
-                # The deployed 54f17f2f4 agent accepts admission, then rejects the
-                # fourth "apps" key in apps::update::run.
                 trace(host, "old-agent-after-admission", True)
                 print(json.dumps({"type":"failure","protocol":1,"id":request["id"],
                                   "failure":{"cause":"refused","reason":None,

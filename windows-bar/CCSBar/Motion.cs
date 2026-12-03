@@ -5,13 +5,8 @@ using System.Windows.Media.Animation;
 
 namespace CCSBar;
 
-/// <summary>
-/// Shared motion tokens (ROUND2 "Motion"): values ease out and never pass their reading; springs (BackEase) are only
-/// used on controls such as the toggle knob, the segmented thumb and the gear turn.
-/// </summary>
 public static class Motion
 {
-    /// <summary>False for fixture renders and when Windows turns client-area animations off.</summary>
     private static bool? fixtureOverride;
     private static bool systemEnabled = SystemParameters.ClientAreaAnimation;
     public static bool Enabled { get => fixtureOverride ?? systemEnabled; set => fixtureOverride = value; }
@@ -31,9 +26,7 @@ public static class Motion
     public static readonly IEasingFunction Out = Freeze(new CubicEase { EasingMode = EasingMode.EaseOut });
     public static readonly IEasingFunction In = Freeze(new CubicEase { EasingMode = EasingMode.EaseIn });
     public static readonly IEasingFunction InOut = Freeze(new CubicEase { EasingMode = EasingMode.EaseInOut });
-    /// <summary>Constant speed: the rate-limit drain bar.</summary>
     public static readonly IEasingFunction Linear = Freeze(new PowerEase { Power = 1, EasingMode = EasingMode.EaseIn });
-    /// <summary>Controls only (toggle knob, segmented thumb, gear): a small overshoot. Never on a value.</summary>
     public static readonly IEasingFunction Spring = Freeze(new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.45 });
 
     public const int Fast = 140, Med = 260, Slow = 520, Draw = 900;
@@ -52,8 +45,6 @@ public static class Motion
             completed?.Invoke(target, EventArgs.Empty);
             return;
         }
-        // A DoubleAnimation whose origin is NaN throws on its first tick on the render thread, which kills the
-        // process (the 2026-10-02 Settings crash): arrive directly instead. Only previously fatal cases land here.
         var origin = from.HasValue && !double.IsNaN(from.Value) ? from : null;
         if (origin is null && target is DependencyObject current && current.GetValue(property) is double nan && double.IsNaN(nan))
         {
@@ -75,7 +66,6 @@ public static class Motion
         brush.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(to, Duration(milliseconds)) { EasingFunction = InOut });
     }
 
-    /// <summary>Samples an easing curve; value animations must stay within [0, 1] (no overshoot).</summary>
     public static bool NeverOvershoots(IEasingFunction easing)
     {
         double previous = 0;

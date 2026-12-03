@@ -1,8 +1,3 @@
-//! Per-message records from the database readers (history contract 1.4a): zcode's per-event
-//! `model_usage` rows and Antigravity's counted steps become `messages[]`, and a store first
-//! read before messages were asked for sends them on the first asking scan even though it did
-//! not change (the line readers' unsent rule, for databases). Synthetic homes only.
-
 use aac_usage::{discover::Env, protocol, util};
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -42,15 +37,11 @@ fn key16(text: &str) -> String {
     util::sha256_hex(text.as_bytes())[..16].to_string()
 }
 
-// ---- zcode -------------------------------------------------------------------------------
-
 fn zcode_home() -> tempfile::TempDir {
     let home = tempfile::tempdir().unwrap();
     let db = home.path().join(".zcode/cli/db/db.sqlite");
     fs::create_dir_all(db.parent().unwrap()).unwrap();
     let connection = Connection::open(&db).unwrap();
-    // Two identical events (same session, time, model and counts) and one distinct event.
-    // input_tokens includes the cache read, as the hourly rows already read it.
     connection
         .execute_batch(
             "CREATE TABLE model_usage (session_id TEXT, model_id TEXT, provider_id TEXT,
@@ -92,13 +83,11 @@ fn zcode_emits_one_message_per_usage_row() {
         (Some(50), Some(7), Some(0), Some(0))
     );
     assert_eq!(one["s"], util::session_key("zcode", Some("s-two")).unwrap().as_str());
-    // The cache read is taken out of the input, exactly as the hourly rows count it.
     let dup = sent
         .iter()
         .find(|m| m["at"] == 1_794_430_860_000u64)
         .expect("a duplicated event");
     assert_eq!((dup["i"].as_u64(), dup["cr"].as_u64()), (Some(100), Some(30)));
-    // The hourly rows are untouched by the new records.
     assert_eq!(
         answer["rows"]
             .as_array()
@@ -115,13 +104,10 @@ fn zcode_messages_backfill_once_for_an_unchanged_database() {
     let home = zcode_home();
     let plain = scan(home.path(), &["zcode"], None, false);
     assert!(messages(&plain).is_empty());
-    // The database did not change, but its messages were never sent: this scan sends them.
     let backfill = scan(home.path(), &["zcode"], Some(&plain), true);
     assert_eq!(messages(&backfill).len(), 3, "{backfill}");
-    // Sent now: an unchanged rescan sends none again, and the keys were stable.
     let quiet = scan(home.path(), &["zcode"], Some(&backfill), true);
     assert!(messages(&quiet).is_empty(), "{quiet}");
-    // The sent mark survives the quiet rescan's own prints: no later rescan sends them again.
     let quieter = scan(home.path(), &["zcode"], Some(&quiet), true);
     assert!(messages(&quieter).is_empty(), "{quieter}");
     let again = scan(home.path(), &["zcode"], None, true);
@@ -131,8 +117,6 @@ fn zcode_messages_backfill_once_for_an_unchanged_database() {
     fresh.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
     assert_eq!(first, fresh);
 }
-
-// ---- Antigravity --------------------------------------------------------------------------
 
 #[cfg(unix)]
 fn varint(mut value: u64) -> Vec<u8> {
@@ -157,8 +141,6 @@ fn field_bytes(field: u64, value: &[u8]) -> Vec<u8> {
 
 #[cfg(unix)]
 fn antigravity_step(connection: &Connection, idx: i64, seconds: u64, record: &[u8]) {
-    // One timed step: fields as the reader reads them (8 = stamp, 24.12 = model, 9 = usage
-    // with 2/5/4/3 = uncached/cached/written/output and 11 = a record id).
     let usage = [
         field_number(2, 100),
         field_number(5, 30),
@@ -233,8 +215,6 @@ fn antigravity_messages_backfill_once_for_unchanged_stores() {
     assert!(messages(&quieter).is_empty(), "{quieter}");
 }
 
-// ---- Devin (already emits; the unchanged store must still backfill once) ------------------
-
 fn devin_home() -> tempfile::TempDir {
     let home = tempfile::tempdir().unwrap();
     let db = home.path().join(".local/share/devin/cli/sessions.db");
@@ -277,13 +257,10 @@ fn devin_messages_backfill_once_for_an_unchanged_database() {
     assert!(messages(&quieter).is_empty(), "{quieter}");
 }
 
-// ---- Resume marks: a changed store sends only new rows, a capped store continues --------
-
 #[test]
 fn zcode_changed_store_sends_only_the_new_row() {
     let home = zcode_home();
     let db = home.path().join(".zcode/cli/db/db.sqlite");
-    // Add an older row 2 hours before the mark (outside the 30-minute lookback window).
     Connection::open(&db)
         .unwrap()
         .execute(
@@ -368,8 +345,6 @@ fn zcode_message_totals_match_the_hour_rows_at_the_boundary_hour() {
     let home = tempfile::tempdir().unwrap();
     let db = home.path().join(".zcode/cli/db/db.sqlite");
     fs::create_dir_all(db.parent().unwrap()).unwrap();
-    // Hour H starts at 1794430800000; the window opens 1 ms into it. The cells drop that
-    // boundary hour whole, so its rows must not become messages either.
     Connection::open(&db)
         .unwrap()
         .execute_batch(
@@ -457,8 +432,6 @@ fn zcode_row_appended_at_the_mark_still_sends() {
     let home = zcode_home();
     let first = scan(home.path(), &["zcode"], None, true);
     assert_eq!(messages(&first).len(), 3, "{first}");
-    // Appended after the completed send, with the last sent row's own started_at: inclusive
-    // resume plus key dedupe, or this row would never send.
     let db = home.path().join(".zcode/cli/db/db.sqlite");
     Connection::open(&db)
         .unwrap()
@@ -476,15 +449,12 @@ fn zcode_row_appended_at_the_mark_still_sends() {
     );
 }
 
-// ---- Deep guard fixes: lookback on completed changed-store resume, future-row guard, Lows ----
-
 #[test]
 fn zcode_overlapping_earlier_turn_emits_within_lookback_and_unchanged_stays_quiet() {
     let home = tempfile::tempdir().unwrap();
     let db = home.path().join(".zcode/cli/db/db.sqlite");
     fs::create_dir_all(db.parent().unwrap()).unwrap();
     let connection = Connection::open(&db).unwrap();
-    // s-old is 2 hours earlier (outside lookback); s-fast completes first at +70s.
     connection
         .execute_batch(
             "CREATE TABLE model_usage (session_id TEXT, model_id TEXT, provider_id TEXT,
@@ -498,7 +468,6 @@ fn zcode_overlapping_earlier_turn_emits_within_lookback_and_unchanged_stays_quie
     let first = scan(home.path(), &["zcode"], None, true);
     assert_eq!(messages(&first).len(), 2, "{first}");
 
-    // Overlapping slower turn commits with started_at 10s before s-fast.
     connection
         .execute(
             "INSERT INTO model_usage VALUES ('s-slow', 'fixture-model', 'fixture-provider', 1794430860000, 80, 12, 0, 0)",
@@ -571,7 +540,6 @@ fn devin_streaming_reply_completing_before_mark_emits_on_next_scan() {
     let first = scan(home.path(), &["devin"], None, true);
     assert_eq!(messages(&first).len(), 2, "{first}");
 
-    // Streaming reply finishes with final token metrics while retaining its earlier created_at.
     let slow_done = json!({"message_id": "m-slow", "role": "assistant",
         "metadata": {"created_at": "2026-09-18T22:48:24Z", "generation_model": "swe-2-max",
                      "metrics": {"input_tokens": 300, "output_tokens": 90,
@@ -623,7 +591,6 @@ fn antigravity_overlapping_conversation_step_emits_within_lookback() {
     let first = scan(home.path(), &["antigravity"], None, true);
     assert_eq!(messages(&first).len(), 2, "{first}");
 
-    // Another conversation flushes a step stamped 10s before conv-b's step.
     let a_conn = open_conv("conv-a.db");
     antigravity_step(&a_conn, 1, 1_794_430_860, b"rec-a");
     drop(a_conn);
@@ -700,7 +667,6 @@ fn zcode_future_dated_row_is_skipped_and_does_not_poison_mark() {
 #[test]
 fn devin_null_created_at_reply_retries_when_cut_by_message_cap() {
     let home = tempfile::tempdir().unwrap();
-    // Fill MAX_MESSAGES (20,000) in zcode before devin runs.
     let zdb = home.path().join(".zcode/cli/db/db.sqlite");
     fs::create_dir_all(zdb.parent().unwrap()).unwrap();
     let mut zconn = Connection::open(&zdb).unwrap();
@@ -722,7 +688,6 @@ fn devin_null_created_at_reply_retries_when_cut_by_message_cap() {
     tx.commit().unwrap();
     drop(zconn);
 
-    // One Devin reply with m.created_at IS NULL (dated from chat_message.metadata.created_at).
     let ddb = home.path().join(".local/share/devin/cli/sessions.db");
     fs::create_dir_all(ddb.parent().unwrap()).unwrap();
     let dconn = Connection::open(&ddb).unwrap();
@@ -817,7 +782,6 @@ fn store_messages_false_changed_read_preserves_mark_and_sends_new_rows() {
     let pass1 = scan(home.path(), &["zcode", "devin"], None, true);
     assert_eq!(messages(&pass1).len(), 4, "{pass1}");
 
-    // Both stores change before a messages:false scan.
     zconn
         .execute(
             "INSERT INTO model_usage VALUES ('s-2', 'fixture-model', 'fixture-provider', 1794430920000, 60, 8, 0, 0)",
@@ -840,8 +804,6 @@ fn store_messages_false_changed_read_preserves_mark_and_sends_new_rows() {
     let pass2 = scan(home.path(), &["zcode", "devin"], Some(&pass1), false);
     assert!(messages(&pass2).is_empty());
 
-    // Next messages:true scan sees unchanged stores since pass2: must send new rows without
-    // re-sending old rows from outside the lookback window.
     let pass3 = scan(home.path(), &["zcode", "devin"], Some(&pass2), true);
     let sent3 = messages(&pass3);
     let z_new = util::session_key("zcode", Some("s-2")).unwrap();

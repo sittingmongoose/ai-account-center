@@ -229,7 +229,6 @@ async fn a_cancel_is_forwarded_then_the_task_is_stopped_after_seven_seconds() {
     let root = tempfile::tempdir().expect("root");
     let host = host(root.path());
     let fake = scheduler(root.path(), silent_child, false);
-    // Never report finished: the cancel deadline must decide.
     struct Waiting(FakeScheduler);
     impl Scheduler for Waiting {
         fn run<'a>(&'a self, script: &'a str) -> BoxFuture<'a, Result<String, UpdateFailure>> {

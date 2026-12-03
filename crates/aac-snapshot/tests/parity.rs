@@ -128,7 +128,6 @@ fn golden_files_match_byte_for_byte() {
         render_snapshot_markdown(&snapshot, input["signInNow"].as_i64().expect("signInNow"));
     let json = format!("{}\n", stringify_pretty(&snapshot));
     let history_text = format!("{}\n", history.to_json());
-    // The streamed text is the value's own text.
     assert_eq!(history.to_json(), stringify(&history.value()));
     let read_golden =
         |name: &str| std::fs::read_to_string(golden_dir().join(name)).expect("golden file");
@@ -168,7 +167,6 @@ fn corpus_matches_the_typescript_writer() {
             render_snapshot_markdown(&snapshot, case["signInNow"].as_i64().expect("signInNow"));
         let json = format!("{}\n", stringify_pretty(&snapshot));
         let history_text = format!("{}\n", history.to_json());
-        // The streamed text is the value's own text.
         assert_eq!(history.to_json(), stringify(&history.value()));
         assert_bytes(
             &label,

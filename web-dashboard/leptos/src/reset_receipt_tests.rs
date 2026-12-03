@@ -81,7 +81,6 @@ mod recheck10_actual_consumed {
                 t[if settled { "afterRetry" } else { "duringRetry" }].clone(),
             )
             .unwrap();
-            // Other page B has already become current before old request A's no-send answer arrives.
             rc.take(route, inv.clone(), 120103.);
             let previous = rc.said.get_untracked();
             rc.claim_answer(&canonical, send, Answer::Refused(r), 120104.);

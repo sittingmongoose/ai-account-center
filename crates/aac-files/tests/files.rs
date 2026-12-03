@@ -51,7 +51,6 @@ fn writer_ownership_and_advisory_lock_are_enforced() {
 
 #[test]
 fn failed_partial_write_never_replaces_original_and_staging_is_removed() {
-    // Re-enter this existing test as an isolated child to kill it between staging and rename.
     if let Some(root) = std::env::var_os("AAC_M1_CRASH_ROOT") {
         let root = PathBuf::from(root);
         let store = registry(32)
@@ -61,8 +60,6 @@ fn failed_partial_write_never_replaces_original_and_staging_is_removed() {
             out.write_all(b"partial crash")?;
             out.flush()?;
             std::fs::write(root.join("stage-ready"), b"ready")?;
-            // FILES-7: block on the pipe the parent holds instead of parking 30 s. The parent
-            // kills this child; if the parent dies first the pipe closes and this exits at once.
             let mut sink = Vec::new();
             let _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut sink);
             Ok(())
@@ -88,8 +85,6 @@ fn failed_partial_write_never_replaces_original_and_staging_is_removed() {
     }));
     assert!(panic.is_err());
     assert_eq!(store.read().unwrap(), b"original");
-    // Exact names, not an entry count: a leaked stage file plus a missing lock kept the count
-    // at two while "staging is removed" was untested.
     let mut left: Vec<String> = std::fs::read_dir(root.path())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
@@ -145,7 +140,6 @@ fn caps_apply_to_streaming_writes_and_reads() {
         Cause::OutputTooLarge
     );
     assert_eq!(store.read().unwrap(), b"12345678");
-    // Even a callback swallowing the cap error cannot commit its partial stage.
     assert_eq!(
         store
             .write_with(|out| {
@@ -252,7 +246,6 @@ fn private_modes_and_symlink_refusal() {
     );
 }
 
-// Only the Unix takeover tests below use it (clippy -D warnings on Windows).
 #[cfg(unix)]
 fn private_file(path: &Path, bytes: &[u8]) {
     let mut options = std::fs::OpenOptions::new();
@@ -265,7 +258,6 @@ fn private_file(path: &Path, bytes: &[u8]) {
     std::io::Write::write_all(&mut options.open(path).unwrap(), bytes).unwrap();
 }
 
-// Only the Unix takeover tests below use it (clippy -D warnings on Windows).
 #[cfg(unix)]
 fn private_dir(path: &Path) {
     let mut builder = std::fs::DirBuilder::new();
@@ -277,7 +269,6 @@ fn private_dir(path: &Path) {
     builder.create(path).unwrap();
 }
 
-// Only the Unix takeover tests below use it (clippy -D warnings on Windows).
 #[cfg(unix)]
 fn age(path: &Path, seconds: u64) {
     let old = std::time::SystemTime::now() - std::time::Duration::from_secs(seconds);
@@ -289,7 +280,6 @@ fn age(path: &Path, seconds: u64) {
         .unwrap();
 }
 
-// Only the Unix takeover tests below use it (clippy -D warnings on Windows).
 #[cfg(unix)]
 fn dead_pid() -> u32 {
     let mut child = std::process::Command::new("true").spawn().unwrap();
@@ -312,7 +302,6 @@ fn an_aged_legacy_takeover_gate_does_not_block_the_next_session_owner() {
         &auth.join("sessions.owner"),
         &serde_json::to_vec(&claim).unwrap(),
     );
-    // A pre-cut listener made the gate and stopped before replacing the dead claim.
     let gate = auth.join("sessions.owner.lock");
     std::fs::create_dir(&gate).unwrap();
     age(&gate, 61);
@@ -337,7 +326,6 @@ fn a_crash_released_takeover_gate_is_reclaimed_immediately() {
         &auth.join("sessions.owner"),
         &serde_json::to_vec(&claim).unwrap(),
     );
-    // The gate a Rust takeover creates under its kernel lease; the crash released the lease.
     let gate = auth.join("sessions.owner.lock");
     let mut builder = std::fs::DirBuilder::new();
     {
@@ -356,7 +344,6 @@ fn a_crash_released_takeover_gate_is_reclaimed_immediately() {
 fn an_abandoned_empty_legacy_config_marker_is_reclaimed() {
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("config.yaml.lock");
-    // The pre-cut writer's exclusive open, stopped before the first byte.
     private_file(&marker, b"");
     age(&marker, 6);
     let lock = ConfigLock::take(dir.path()).expect("stale empty marker is reclaimed");
@@ -373,7 +360,6 @@ fn a_fresh_or_open_empty_config_marker_stays_busy() {
     private_file(&marker, b"");
     assert_eq!(ConfigLock::take(dir.path()).unwrap_err().cause, Cause::Busy);
     age(&marker, 6);
-    // A legacy writer stopped after its exclusive open still holds the descriptor.
     let writer = std::fs::OpenOptions::new()
         .write(true)
         .open(&marker)

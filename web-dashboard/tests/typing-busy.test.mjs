@@ -1,6 +1,3 @@
-// The build check must not reload over a focused iframe or an open confirmation (review L5):
-// typing() counts each as busy. Guards the wiring statically (the kit would need a real iframe
-// to focus, which is not run tonight).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -9,9 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const src = fs.readFileSync(path.join(dir, '../leptos/src/ui/device.rs'), 'utf8');
-// Only the implementation, not the in-module tests, proves the wiring.
 const impl = src.split('#[cfg(test)]')[0];
-/** One function's body, so a name defined or mentioned elsewhere in the file cannot satisfy a match. */
 const fnBody = (text, name) => {
 	const start = text.indexOf(`fn ${name}(`);
 	assert.notEqual(start, -1, `fn ${name} is present`);

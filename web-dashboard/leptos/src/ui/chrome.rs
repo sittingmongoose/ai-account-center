@@ -1,7 +1,3 @@
-//! The app frame's chrome (PLAN step 4): the desktop header, the phone's top and tab bars, the Duo's status-strip rail,
-//! or its status-band head with a tab row. Which one shows is `html[data-chrome]` (device.rs). With `?embed=1` a page is
-//! the content only (`PageShell`; the retired Slint shell drew the chrome around it).
-
 use super::controls::Spinner;
 use super::icons::{Icon, Logo};
 use super::parts::runs_view;
@@ -11,24 +7,16 @@ use crate::frame::FrameCtx;
 use crate::refreshing::Done;
 use leptos::prelude::*;
 
-/// What the chrome says about the page on screen: its age and health, and a one-line summary for the status band.
 #[derive(Clone, Copy)]
 pub struct ChromeInfo {
-    /// "1m ago"; empty until the first reading.
     pub updated: Signal<String>,
-    /// False while the last read failed (or the readings are cached).
     pub live: Signal<bool>,
     pub summary: Signal<Vec<Run>>,
-    /// The page's summary counts, drawn in the status band in place of `summary` when the page has them (Status).
     pub strip: Option<Signal<Option<Strip>>>,
-    /// The header's Refresh on this tab: reads again, and tells `Done` once that read has finished (refreshing.rs).
     pub refresh: Callback<Done>,
-    /// The status line's first word when it isn't "Updated" ("Refreshing", "Account data unavailable").
     pub lead: Option<Signal<String>>,
 }
 
-/// The theme setting the frame and the dashboard share (`aac-theme`: auto, light or dark). A device that last chose
-/// one in a build before `aac-theme` kept only light or dark under `ccs-slint-theme`, which still counts.
 pub fn stored_theme() -> String {
     let storage = window().local_storage().ok().flatten();
     let read = |key: &str| {
@@ -42,7 +30,6 @@ pub fn stored_theme() -> String {
     )
 }
 
-/// The theme from the stored setting, or the older builds' light or dark when there is none.
 pub(crate) fn theme_from(current: Option<&str>, legacy: Option<&str>) -> String {
     match current {
         Some(t @ ("light" | "dark")) => t.into(),
@@ -54,10 +41,6 @@ pub(crate) fn theme_from(current: Option<&str>, legacy: Option<&str>) -> String 
     }
 }
 
-/// The header's Update apps, from the dashboard's `update` view: the job the frame read and whether this press saw it
-/// finish. The words come from `update::update_words`, so the page no longer builds them; while a job runs it counts
-/// the results ("Updating 3 of 21") beside a spinner, it shows a check for 2 s when the job ends, and its tip says what
-/// the last run did. Empty (the plain button) until the dashboard controller has loaded.
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub(crate) struct UpdatePill {
@@ -68,7 +51,6 @@ pub(crate) struct UpdatePill {
     pub tip: String,
 }
 
-/// The `update` slot the frame pushes: the job as the server sent it, and whether the press saw it finish.
 #[derive(Default, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct UpdateSlot {
@@ -77,8 +59,6 @@ struct UpdateSlot {
 }
 
 impl UpdatePill {
-    /// The button's words for the slot the frame pushes; an empty or unreadable slot is the plain button (nothing
-    /// has been read yet), so the tip stays the label until the controller has answered once.
     fn read(json: &str) -> Self {
         let Ok(slot) = serde_json::from_str::<UpdateSlot>(json) else {
             return UpdatePill::default();
@@ -113,7 +93,6 @@ impl UpdatePill {
         }
     }
 
-    /// The tip: the view's own sentence, or the label while there is none.
     pub(crate) fn tip(&self) -> String {
         if self.tip.is_empty() {
             self.label()
@@ -123,7 +102,6 @@ impl UpdatePill {
     }
 }
 
-/// The Update apps button's icon: a spinner while a job runs, a check just after it ends, else the arrow.
 fn update_icon(pill: Memo<UpdatePill>) -> impl IntoView {
     move || {
         if pill.with(|p| p.running) {
@@ -138,7 +116,6 @@ fn update_pill(ctx: FrameCtx) -> Memo<UpdatePill> {
     Memo::new(move |_| ctx.dash.update.with(|j| UpdatePill::read(j)))
 }
 
-/// Saves and applies a theme; the frame tells the dashboard's iframe too.
 pub fn apply_theme(mode: &str) {
     if let Some(s) = window().local_storage().ok().flatten() {
         let _ = s.set_item("aac-theme", mode);
@@ -146,10 +123,6 @@ pub fn apply_theme(mode: &str) {
     crate::set_theme(mode);
 }
 
-/// The header's Refresh (owner report 2026-11-20: feedback on a tap, especially in the installed app, and motion while
-/// it refreshes). A press shows at once (`pressed` from the pointer's down to its up, on touch as with a mouse: no
-/// :hover or :active, which a phone keeps or skips; a drag off, a cancelled touch or a lost focus lets go); while the refresh it started runs the icon turns, the button is
-/// aria-busy and says "Refreshing", and another press starts nothing (refreshing.rs).
 #[component]
 fn RefreshButton(ctx: FrameCtx) -> impl IntoView {
     let pressed = RwSignal::new(false);
@@ -168,7 +141,6 @@ fn RefreshButton(ctx: FrameCtx) -> impl IntoView {
     }
 }
 
-/// The Refresh button's name and tip.
 pub(crate) fn refresh_label(busy: bool) -> &'static str {
     if busy { "Refreshing" } else { "Refresh" }
 }
@@ -177,8 +149,6 @@ fn status_words(ctx: FrameCtx) -> impl IntoView {
     view! {
         <span class="status-line">
             {move || {
-                // Before a page's first reading the line is empty: the page's own splash says it is loading
-                // (owner report 2026-11-20: no small "loading" words in the corner).
                 let Some(info) = ctx.info() else { return ().into_any() };
                 let updated = info.updated.get();
                 let lead = info.lead.map(|l| l.get()).unwrap_or_else(|| "Updated".into());
@@ -192,9 +162,6 @@ fn status_words(ctx: FrameCtx) -> impl IntoView {
     }
 }
 
-/// The rail's freshness (the rail layouts have no header line): a dot and the header's own words, the state word
-/// ("live", "old reading", or the lead such as "Offline") over the time ("1m ago"). Empty before the first reading,
-/// like the header. Its name is the header's sentence.
 fn rail_freshness(ctx: FrameCtx) -> impl IntoView {
     move || {
         let info = ctx.info()?;
@@ -225,9 +192,6 @@ fn rail_freshness(ctx: FrameCtx) -> impl IntoView {
     }
 }
 
-/// The rail's state and word for a lead ("Updated" or another first word) and whether the reading is live. The rail is
-/// 60 pt wide and has room for one line, so a longer lead shows one word: "Account data unavailable" is "Unavailable",
-/// and any other lead of several words its last word, capitalized. The header's whole sentence stays its name.
 pub(crate) fn rail_fresh_words(lead: &str, live: bool) -> (&'static str, String) {
     match (lead, live) {
         ("Updated", true) => ("live", "live".into()),
@@ -242,7 +206,6 @@ pub(crate) fn rail_fresh_words(lead: &str, live: bool) -> (&'static str, String)
     }
 }
 
-/// The five tabs as links: a plain click changes the tab in place; a modified click opens the page's own address.
 fn tab_links(ctx: FrameCtx) -> impl IntoView {
     Page::ALL
         .into_iter()
@@ -263,7 +226,6 @@ fn tab_links(ctx: FrameCtx) -> impl IntoView {
         .collect_view()
 }
 
-/// Refresh, Update apps and the account menu, as the phone bar, rail and band show them.
 fn tools(ctx: FrameCtx) -> impl IntoView {
     let pill = update_pill(ctx);
     view! {
@@ -287,19 +249,16 @@ fn theme_icon(mode: &str) -> &'static str {
     }
 }
 
-/// Whether Escape closes the account menu: only for the Escape key while the menu is open (review N1).
 pub(crate) fn menu_escapes(key: &str, open: bool) -> bool {
     key == "Escape" && open
 }
 
-/// The account menu: who is signed in, the theme, a reload, the device facts, and Sign out.
 #[component]
 fn AccountMenu(ctx: FrameCtx) -> impl IntoView {
     let theme = ctx.theme;
     let pick = move |mode: &'static str| {
         ctx.set_theme(mode);
     };
-    // Escape closes the menu, like the other overlays (review N1).
     let esc = window_event_listener(leptos::ev::keydown, move |e| {
         if menu_escapes(&e.key(), ctx.menu_open.get_untracked()) {
             ctx.menu_open.set(false);
@@ -336,8 +295,6 @@ fn AccountMenu(ctx: FrameCtx) -> impl IntoView {
     }
 }
 
-/// The frame: chrome around the current tab's content. `children` holds every tab's content; only the current one
-/// shows (frame.rs).
 #[component]
 pub fn FrameShell(ctx: FrameCtx, children: Children) -> impl IntoView {
     let theme = ctx.theme;
@@ -382,7 +339,6 @@ pub fn FrameShell(ctx: FrameCtx, children: Children) -> impl IntoView {
                 </div>
             </header>
             <header class="band-head">
-                // The band takes no taps (DUO-MEASURED.md): it shows the page line and a summary only.
                 <div class="band-info">
                     <div class="bi1"><b>{move || ctx.route.get().title()}</b>" · "{move || {
                         let Some(info) = ctx.info() else { return "reading".to_string() };
@@ -413,8 +369,6 @@ pub fn FrameShell(ctx: FrameCtx, children: Children) -> impl IntoView {
     }
 }
 
-/// A page's own wrapper. Embedded (`?embed=1`) it is the content box; in the app frame the page
-/// tells the frame what its chrome should say and draws its content only.
 #[component]
 pub fn PageShell(
     page: Page,
@@ -455,7 +409,6 @@ mod tests {
             rail_fresh_words("Refreshing", true),
             ("busy", "Refreshing".to_string())
         );
-        // One line on a 60 pt rail: the unavailable lead shows its last word.
         assert_eq!(
             rail_fresh_words("Account data unavailable", false),
             ("off", "Unavailable".to_string())
@@ -490,7 +443,6 @@ mod tests {
             running.tip(),
             "Updating apps on Mac · running apps may restart"
         );
-        // no expectedResults: twelve apps on each of the seven computers
         let no_total =
             UpdatePill::read(r#"{"job":{"state":"running","results":[{},{},{},{}]},"done":false}"#);
         assert_eq!(no_total.label(), "Updating 4 of 84");

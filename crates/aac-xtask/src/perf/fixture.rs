@@ -2017,7 +2017,6 @@ fn migrate_store_from_fixture(
         let mut runs_refused = 0_u64;
         let mut runs_passes = 0_u64;
 
-        // 1. Migrate quota observations
         let mut batch: Vec<Json> = Vec::with_capacity(2000);
         let mut flush_quota = |batch: &mut Vec<Json>| -> Result<(), Box<dyn Error>> {
             if batch.is_empty() {
@@ -2118,7 +2117,6 @@ fn migrate_store_from_fixture(
             }
         }
 
-        // 2. Migrate hourly activity & sessions
         let cover_from = iso_sec(now_ms - (days as i64) * DAY_MS);
         let read_at = iso_sec(now_ms);
 
@@ -2365,7 +2363,6 @@ fn migrate_store_from_fixture(
             }
         }
 
-        // 3. Migrate agent-report runs
         let mut more = true;
         let mut first_pass = true;
         while more {
@@ -2638,7 +2635,6 @@ fn parse_fixture_cli(args: &[String]) -> Result<ParsedFixtureCli, Box<dyn Error>
                 options.pricing_models_per_provider = next(&mut i, arg)?.parse()?;
             }
             "--skip-store" => options.skip_store = true,
-            // Accepted for CLI compatibility; Rust links `aac-store` directly.
             "--store-module" => {
                 let _ = next(&mut i, arg)?;
             }

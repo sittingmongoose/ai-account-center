@@ -1,13 +1,6 @@
-// Private output destination guard for `--set realPins=1` (TOOL-ISSUES status-regression-R1-L1).
-// Real-pins runs capture live thread/sheet words and optional screenshots into `t.run.dir`;
-// keeping that directory outside any Git checkout prevents accidental staging or upload.
 import fs from 'node:fs';
 import path from 'node:path';
 
-/**
- * Resolve `targetPath` to a canonical path even when trailing segments do not exist yet
- * or pass through symlinks (including a dangling symlink pointing into a Git checkout).
- */
 function canonicalizePath(targetPath, depth = 0) {
   let probe = path.resolve(targetPath);
   const tail = [];
@@ -30,7 +23,6 @@ function canonicalizePath(targetPath, depth = 0) {
   return tail.length ? path.join(probe, ...tail) : probe;
 }
 
-/** Return the enclosing Git checkout root (dir with `.git` directory or file), or null. */
 export function findGitCheckoutRoot(targetPath) {
   let cur = canonicalizePath(targetPath);
   while (true) {
@@ -43,10 +35,6 @@ export function findGitCheckoutRoot(targetPath) {
   }
 }
 
-/**
- * Refuse any `--set realPins=1` output directory that resolves inside a Git checkout
- * (normal clone, worktree, submodule, or symlink into one). Returns the canonical path.
- */
 export function assertSafeRealPinsOutputDir(dir) {
   if (typeof dir !== 'string' || !dir.trim()) {
     throw new Error('realPins: an output directory outside any Git checkout is required');

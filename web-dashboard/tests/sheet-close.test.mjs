@@ -1,6 +1,3 @@
-// A phone sheet's close button stays reachable while the sheet scrolls: it shares the grabber's
-// sticky strip instead of being positioned inside the scrolling sheet (pkg P recheck N2; the owner,
-// 2026-11-11: a Status sheet could not be closed on the Duo).
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -40,7 +37,6 @@ test('the top strip sticks to the top of the scrolling sheet and is opaque', () 
 	assert.doesNotMatch(grab, /position:\s*sticky/, 'only the strip sticks, so the button and grabber move together');
 });
 
-// iOS sends no click for a tap on a plain area (wave-2 device M1): Details closed only by its X there.
 test('Details closes on iOS by a tap outside and by its grabber', () => {
 	const src = fs.readFileSync(path.join(leptos, 'src/details.rs'), 'utf8').split('#[cfg(test)]')[0];
 	assert.match(src, /<button type="button" class="details-scrim"/, 'the phone scrim is a button, so iOS sends its click');

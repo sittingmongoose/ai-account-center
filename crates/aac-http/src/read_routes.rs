@@ -29,7 +29,6 @@ pub(crate) fn answer(
     cache: Option<&crate::account_usage::AccountUsageCache>,
 ) -> Result<Value, Decline> {
     match handler {
-        // D7: Home's view from the page's context and the three answers it reads, in the envelope.
         Handler::Home => {
             if query {
                 return Err(Decline::Unsupported);
@@ -38,22 +37,18 @@ pub(crate) fn answer(
                 .map_err(|_| Decline::Shape)?;
             aac_views::home::compose_named(envelope)
         }
-        // TS refused any query before forwarding; anything else is not the read it proved.
         Handler::Accounts => {
             if query {
                 return Err(Decline::Unsupported);
             }
             crate::account_reads::answer(path, root, bytes).ok_or(Decline::Unsupported)
         }
-        // TS consumed its query (platform, refresh) before forwarding the bare route.
         Handler::Profiles => {
             if query {
                 return Err(Decline::Unsupported);
             }
             crate::profile_reads::answer(path, root, bytes, cache).ok_or(Decline::Unsupported)
         }
-        // The file path and its range arrive in the body, never in the query; refusing one keeps
-        // the five read arms in step (the audit's F18 note).
         Handler::Files => {
             if query {
                 return Err(Decline::Unsupported);
@@ -61,7 +56,6 @@ pub(crate) fn answer(
             crate::read_files::answer(path, &crate::read_files::service_roots(), bytes)
                 .ok_or(Decline::Unsupported)
         }
-        // Status and Scoreboard take the presentation envelope (compose) or the reader snapshot.
         Handler::Status | Handler::Scoreboard => {
             if let Ok(envelope) = crate::json_object::from_slice(bytes, &["data", "presentation"]) {
                 return if handler == Handler::Status {

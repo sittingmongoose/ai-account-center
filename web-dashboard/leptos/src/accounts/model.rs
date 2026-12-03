@@ -1,19 +1,13 @@
-//! The Accounts & Settings view, version 4 (`public/accounts-view.mjs` `accountsViewModel`). Every word and every
-//! enabled, refused or "coming" decision is made there; these types only read it. Text and lists read through
-//! `nullable` (a `null` becomes empty), numbers stay strict.
-
 use crate::api::Run;
 use crate::dash::nullable;
 use serde::{Deserialize, Serialize};
 
-/// The version this page draws; any other is refused, not half-drawn (src/accounts.rs does the same).
 pub const ACCOUNTS_VIEW_VERSION: u64 = 4;
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AccountsView {
     pub version: u64,
-    /// The server dashboard's Central Logins step-3 state for Codex.
     pub logins_step3: bool,
     #[serde(deserialize_with = "nullable")]
     pub access_message: String,
@@ -34,7 +28,6 @@ pub struct AccountsView {
     pub about: About,
 }
 
-/// One fixed action slot (`action()` in accounts-view.mjs). kind: button | icon | quiet | empty.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Action {
@@ -109,10 +102,8 @@ pub struct Row {
     pub id: String,
     #[serde(deserialize_with = "nullable")]
     pub provider: String,
-    /// The heading: the account's name, else its email, else its label.
     #[serde(deserialize_with = "nullable")]
     pub email: String,
-    /// The email line under a named account's heading, or empty.
     #[serde(deserialize_with = "nullable")]
     pub sub_email: String,
     #[serde(deserialize_with = "nullable")]
@@ -129,14 +120,10 @@ pub struct Row {
     pub src_sub: String,
     #[serde(deserialize_with = "nullable")]
     pub profile: String,
-    /// The account's display name, as the dashboard row carries it (the rename seed).
     #[serde(deserialize_with = "nullable")]
     pub label: String,
-    /// Whether the row's name can be edited (the server PATCH supports this account kind).
     pub can_rename: bool,
-    /// Whether the edit also offers an Email field: a registry account whose provider reports no email.
     pub can_email: bool,
-    /// The email the owner typed for it (the Email field's seed), or empty.
     #[serde(deserialize_with = "nullable")]
     pub owner_email: String,
     #[serde(deserialize_with = "nullable")]
@@ -153,12 +140,10 @@ pub struct Row {
     pub tray_acct_tip: String,
 }
 
-/// The line under a row: a remove or restore confirmation, a refusal, or a request in flight (`lineView`).
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Line {
     pub shown: bool,
-    /// confirm | refuse | busy.
     #[serde(deserialize_with = "nullable")]
     pub kind: String,
     #[serde(deserialize_with = "nullable")]
@@ -185,7 +170,6 @@ pub struct TrashRow {
     pub line: Line,
 }
 
-/// The flow panel under a provider (`flowView`).
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Flow {
@@ -322,7 +306,6 @@ pub struct LogSources {
     pub tip: String,
 }
 
-/// One Update apps line (`updateResultsView` host items).
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UpdItem {
@@ -332,7 +315,6 @@ pub struct UpdItem {
     pub app: String,
     #[serde(deserialize_with = "nullable")]
     pub result: String,
-    /// good | crit | warn | run | "".
     #[serde(deserialize_with = "nullable")]
     pub tone: String,
     pub running: bool,
@@ -359,7 +341,6 @@ pub struct Update {
     pub shown: bool,
     pub running: bool,
     pub cancelling: bool,
-    /// The last run has failed or unknown rows that Retry failed would rerun.
     pub retry: bool,
     #[serde(deserialize_with = "nullable")]
     pub head_runs: Vec<Run>,
@@ -378,7 +359,6 @@ pub struct Lifetime {
     pub tip: String,
 }
 
-/// The password strength (`session/words.rs` `strength`, plus `matches`).
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Strength {
@@ -427,7 +407,6 @@ pub struct Network {
     pub busy: bool,
 }
 
-/// Sign-in & connection (`signinFacts`).
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Signin {
@@ -496,7 +475,6 @@ pub struct About {
     pub version: String,
 }
 
-/// The view, or why it can't be drawn: empty (nothing pushed yet), unreadable, or another version.
 pub fn parse(json: &str) -> Result<Option<AccountsView>, &'static str> {
     if json.is_empty() {
         return Ok(None);
@@ -509,9 +487,6 @@ pub fn parse(json: &str) -> Result<Option<AccountsView>, &'static str> {
     Ok(Some(view))
 }
 
-/// The Email field beside a name, checked like account-actions.mjs `emailProblem` and the server: one `@`,
-/// a dot in the domain with something on both sides, no spaces or control characters, at most 254
-/// characters. Empty clears it, so it is fine.
 pub fn email_problem(email: &str) -> Option<&'static str> {
     let value = email.trim();
     if value.is_empty() {
@@ -582,15 +557,11 @@ mod tests {
             serde_json::from_str(r#"{"id":"zai:acct:1","label":"Work","canRename":true}"#).unwrap();
         assert_eq!(row.label, "Work");
         assert!(row.can_rename);
-        // an older server sends neither: the row reads them as no name and no rename
         let plain: Row = serde_json::from_str(r#"{"id":"antigravity:profile:a1"}"#).unwrap();
         assert_eq!(plain.label, "");
         assert!(!plain.can_rename);
     }
 
-    /// The row the frame pushes after a save is what the page names: the heading (`email`), the email line
-    /// under it (`subEmail`), and the pencil's seeds (`label`, `ownerEmail`) all follow the pushed view, so a
-    /// patched view (the frame's answer to the save) names the account at once instead of the collected one.
     #[test]
     fn a_saved_name_and_email_are_what_the_row_draws() {
         let view = |json: &str| parse(json).unwrap().unwrap();
@@ -621,7 +592,6 @@ mod tests {
                 true
             )
         );
-        // the saved row is drawn as saved, and its pencil seeds the saved name and email
         assert_eq!(
             drawn(after),
             (
@@ -632,7 +602,6 @@ mod tests {
                 true
             )
         );
-        // a row whose provider reports the email offers no Email field: none is drawn under the name
         let provided = r#"{"version":4,"colA":[{"id":"codex","rows":[{"id":"codex:two",
             "email":"Second account","subEmail":"two@example.test","label":"Second account",
             "canRename":true}]}]}"#;

@@ -1,10 +1,8 @@
-// The node tests run the packaged Rust worker against fake fetch/caches.
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 
 const uiDir = new URL('../../../dist/ui/', import.meta.url);
 
-/** Read and check the shipped runtime before evaluating it. */
 export function runtimeSource() {
 	const runtimeUrl = new URL('sw-runtime.js', uiDir);
 	if (!fs.existsSync(runtimeUrl)) {
@@ -21,13 +19,8 @@ export function runtimeSource() {
 	return runtime.toString('utf8');
 }
 
-/** What a worker scope offers the runtime beyond the language's own globals (wasm-bindgen's glue reads these). */
 export const workerGlobals = () => ({ TextDecoder, TextEncoder, atob, console });
 
-/**
- * The worker's bare offline page (first visit while offline), read from its one source: the `OFFLINE_PAGE` literal in
- * crates/aac-sw/src/policy.rs (a `concat!` of plain string literals).
- */
 export function offlinePage() {
 	const source = fs.readFileSync(new URL('../../../crates/aac-sw/src/policy.rs', import.meta.url), 'utf8');
 	const block = /pub const OFFLINE_PAGE: &str = concat!\(([\s\S]*?)\r?\n\);/.exec(source);

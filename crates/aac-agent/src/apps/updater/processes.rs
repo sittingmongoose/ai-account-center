@@ -101,7 +101,6 @@ pub(crate) async fn native_scan(platform: Platform) -> Result<ProcessTable, Upda
                 .unwrap_or_else(|| PathBuf::from("powershell.exe"));
             super::os_windows::processes(powershell).await
         }
-        // A host scans only its own platform.
         #[allow(unreachable_patterns)]
         _ => Err(UpdateFailure::new("restart_context")),
     }
@@ -283,7 +282,6 @@ pub(crate) fn family(
             values.extend(children);
         }
     }
-    // Signed Codex desktop children in its per-user staged runtime, by fixed path AND ancestry.
     if platform == Platform::Windows && install.app_id == "codex-desktop" {
         let runtime = host.local.join("OpenAI/Codex/bin");
         let mut pids: HashSet<u32> = values.iter().map(|item| item.pid).collect();
@@ -660,7 +658,6 @@ pub(crate) async fn terminal_attached(cx: &Context, items: &[Process]) -> HashSe
             }
         }
         Platform::Windows => {
-            // Only this desktop session's processes are probed: window handles belong to one session.
             let Some(session) = own_session() else {
                 return attached;
             };
@@ -684,7 +681,6 @@ pub(crate) async fn terminal_attached(cx: &Context, items: &[Process]) -> HashSe
                 .timeout(Duration::from_secs(20))
                 .capture()
                 .quiet();
-            // An unreadable probe attaches nothing, so no Windows CLI instance is stopped.
             if let Ok(output) = cx.run(&spec).await
                 && let Ok(serde_json::Value::Array(found)) = serde_json::from_str(&output.stdout)
             {
@@ -795,8 +791,6 @@ pub(crate) async fn live_contexts(cx: &Context, contexts: &[Process]) -> Vec<Pro
             .unwrap_or_default();
     }
     let Ok(current) = scan(cx).await else {
-        // Python lets a failed rescan raise; a context that cannot be confirmed
-        // live is never signalled, so it is treated as gone here.
         return Vec::new();
     };
     contexts
@@ -847,7 +841,6 @@ pub(crate) async fn terminate_cli(
                     tokio::task::spawn_blocking(move || super::os_windows::ctrl_break(&pids)).await;
             }
         } else {
-            // A background Codex can share a console group with other tools: force only checked handles.
             grace = Duration::ZERO;
         }
     } else {
@@ -1088,7 +1081,6 @@ pub(crate) async fn restart_desktops(
                 #[cfg(windows)]
                 {
                     use std::os::windows::process::CommandExt as _;
-                    // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
                     command.creation_flags(0x0000_0008 | 0x0000_0200);
                 }
                 command
@@ -1096,7 +1088,6 @@ pub(crate) async fn restart_desktops(
                     .map_err(|_| UpdateFailure::new("restart_failed"))?;
             }
             Platform::Ubuntu if shared::in_service_cgroup() => {
-                // A plain start would stay in the dashboard's cgroup and count against its limit.
                 let unit = format!(
                     "aac-launch-{}-{}",
                     shared::sanitize_unit_fragment(install.app_id),
@@ -1411,13 +1402,9 @@ mod tests {
         }
     }
 
-    // safe_signal rescans on unix only; these two counts are the unix sequence.
     #[tokio::test(start_paused = true)]
     async fn a_survivor_is_counted_and_killed_after_the_grace_window() {
         let target = unreachable_target();
-        // Live through the kill's identity check: 1 initial, 2 the signal loop, 3 safe_signal's
-        // TERM check, 4 the zero-length grace check, 5 the survivor scan, 6 the KILL check; scan 7
-        // must find it gone.
         let system = Arc::new(Scripted {
             live: vec![target.clone()],
             live_scans: 6,
@@ -1463,9 +1450,6 @@ mod tests {
         .await
         .expect_err("nothing leaves the table");
         assert_eq!(failure.code, "restart_failed");
-        // 1 initial + 6 grace polls (0, 100, ..., 500 ms) + 1 survivor + ~51 polls over the 5 s
-        // window. The exact count depends on how the paused clock hands out the last tick, so it
-        // is a floor plus a ceiling that still proves both loops ran to their deadlines.
         let scans = system.scans.load(Ordering::SeqCst);
         assert!(
             (55..=65).contains(&scans),
@@ -1484,8 +1468,6 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     async fn target_of(pid: u32) -> Process {
-        // `sh -c 'exec sleep 5'` is the shell for a few microseconds, then sleep. Wait for the
-        // exec so the identity the test captures (exe included) is the one terminate_cli rescans.
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {
             #[cfg(target_os = "linux")]

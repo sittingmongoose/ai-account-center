@@ -16,8 +16,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::mpsc;
 
-// The relay's own grace before it SIGKILLs the CLI is one second, inside the fixed
-// program text below; it is shorter than [`KILL_GRACE_MS`].
 /// SIGTERM to the process group, then SIGKILL after this grace (`KILL_GRACE_MS`).
 const KILL_GRACE_MS: u64 = 2_000;
 /// The relay interpreter (`PTY_PYTHON`).
@@ -155,7 +153,6 @@ impl Handle {
 
 impl Drop for Handle {
     fn drop(&mut self) {
-        // An abandoned session (cancel, deadline, front-door death) still stops the CLI.
         self.kill();
     }
 }
@@ -207,7 +204,6 @@ impl Utf8Decoder {
             Err(error) => {
                 let valid = error.valid_up_to();
                 if error.error_len().is_none() {
-                    // Incomplete tail: keep it for the next chunk.
                     self.pending = buf[valid..].to_vec();
                     String::from_utf8_lossy(&buf[..valid]).into_owned()
                 } else {
@@ -283,7 +279,6 @@ pub fn spawn(command: &Command) -> Handle {
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
 
-    // Input relay: writes go to the child's stdin; a closed input drops the sender.
     if let Some(mut stdin) = stdin {
         tokio::spawn(async move {
             while let Some(text) = input_rx.recv().await {
@@ -297,8 +292,6 @@ pub fn spawn(command: &Command) -> Handle {
         drop(input_rx);
     }
 
-    // Output readers: one decoder per stream, both forwarding to the same listener.
-    // Their joins gate the exit event, the way Node's `close` follows the last `data`.
     let out_tx = event_tx.clone();
     let out_reader = stdout.map(|mut stdout| {
         tokio::spawn(async move {
@@ -344,7 +337,6 @@ pub fn spawn(command: &Command) -> Handle {
         })
     });
 
-    // Exit: wait for the child, then report once both readers have drained.
     tokio::spawn(async move {
         let status = child.wait().await;
         if let Some(reader) = out_reader {
@@ -439,7 +431,6 @@ impl Killer for GroupKiller {
         let group = nix::unistd::Pid::from_raw(pid);
         let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGTERM);
         let exited = self.exited.clone();
-        // A plain thread: the grace must fire even when the runtime is shutting down.
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(KILL_GRACE_MS));
             if !exited.load(Ordering::SeqCst) {
@@ -560,12 +551,8 @@ mod tests {
     async fn kill_stops_the_group() {
         let mut env = BTreeMap::new();
         env.insert("PATH".into(), std::env::var("PATH").unwrap_or_default());
-        // The shell writes its own grandchild's pid, so the test can name the process a group kill
-        // has to take: killing only the leader still ends the relay the exit event comes from.
         let dir = tempfile::tempdir().expect("pid dir");
         let pid_file = dir.path().join("sleep.pid");
-        // The shell ignores SIGHUP and the sleep inherits an ignored disposition, so the pty hangup
-        // that follows the leader's death cannot take the grandchild: only the group signal can.
         let script = format!(
             "trap '' HUP; sleep 30 & echo $! > {}; wait",
             pid_file.display()
@@ -577,7 +564,6 @@ mod tests {
             pty: true,
             antigravity_driver: None,
         });
-        // Wait for the shell to fork the sleep and write its pid.
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
         let mut sleep_pid = None;
         while tokio::time::Instant::now() < deadline {
@@ -610,7 +596,6 @@ mod tests {
             }
         }
         assert!(exit.is_some(), "relay did not exit after kill");
-        // The exit event only proves the leader went; the grandchild must go with the group.
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
         while process_alive(sleep_pid) && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;

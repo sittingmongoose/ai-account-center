@@ -111,7 +111,6 @@ pub(crate) fn write_lower_hex32(bytes: &[u8; 32], out: &mut String) {
         buf[i * 2] = HEX_CHARS[(byte >> 4) as usize];
         buf[i * 2 + 1] = HEX_CHARS[(byte & 0x0f) as usize];
     }
-    // SAFETY: HEX_CHARS are strictly ASCII.
     let text = std::str::from_utf8(&buf).unwrap_or_default();
     out.push_str(text);
 }

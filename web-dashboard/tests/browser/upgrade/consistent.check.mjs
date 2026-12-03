@@ -1,5 +1,3 @@
-// Real, different packaged builds served through native Rust StaticUi (aac-http).
-// Opt in with --set previousUi=<c281 UI> --set fix1Ui=<5c206f UI>.
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -47,7 +45,7 @@ async function start(t, version, { legacyHome = false } = {}) {
   await t.page.waitForFunction(() => !!navigator.serviceWorker.controller);
   await t.goto('/');
   await frame(t.page);
-  await t.page.waitForTimeout(6000); // historical frame warms its cache four seconds after startup
+  await t.page.waitForTimeout(6000);
   return { origin: new URL(t.page.url()).origin, builds };
 }
 
@@ -87,7 +85,6 @@ async function active(t, id) {
         }));
         if (value.id === id && value.state === 'activated' && !value.waiting && !value.installing) return value;
       } catch {
-        /* a retired worker */
       }
     }
     await t.page.waitForTimeout(100);

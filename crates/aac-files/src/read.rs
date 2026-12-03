@@ -85,8 +85,6 @@ impl Facts for fs::Metadata {
     }
 }
 
-// Share the conversion with a cfg-independent test at both mode_t widths: Darwin uses u16,
-// Linux uses u32. Keep the cast even where it is an identity conversion.
 #[cfg(any(unix, test))]
 macro_rules! mode_bits {
     ($mode:expr) => {{
@@ -121,7 +119,6 @@ impl Facts for RawStat {
     fn bits(&self) -> u32 {
         mode_bits!(self.0.st_mode)
     }
-    // dev_t and ino_t are platform-sized (already u64 on Linux, signed on macOS).
     #[allow(clippy::unnecessary_cast)]
     fn device(&self) -> u64 {
         self.0.st_dev as u64
@@ -254,7 +251,6 @@ pub enum Read {
 }
 
 impl fmt::Debug for Read {
-    // Never prints file contents: private files hold credentials.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Read::Bytes(bytes, _) => write!(f, "Bytes({} bytes)", bytes.len()),
@@ -372,7 +368,6 @@ pub fn opened_path(file: &File) -> Option<PathBuf> {
         let handle = file.as_raw_handle();
         let mut buffer = vec![0u16; 512];
         let length = loop {
-            // SAFETY: the buffer is a live, zeroed u16 slice and the handle is owned by `file`.
             let written = unsafe {
                 GetFinalPathNameByHandleW(
                     handle,
@@ -436,7 +431,6 @@ fn open_with(
     between: &mut dyn FnMut(Stage),
 ) -> Result<(File, Meta), Read> {
     let (file, meta) = open_path(path, policy, between)?;
-    // Check the final data handle regardless of how the path was resolved.
     #[cfg(windows)]
     if policy.mode == Mode::OwnerOnly {
         crate::windows_acl::admit_owner_only(&file)?;
@@ -489,7 +483,6 @@ fn open_named(
             Leaf::Absent => Read::Absent,
         });
     }
-    // Decide what the path alone can: an unusual, oversized, foreign or loose file is never opened.
     admit(&before, policy)?;
     between(Stage::Open);
     let file = open_descriptor(path).map_err(|error| {
@@ -541,8 +534,6 @@ fn open_below(
     let parts: Vec<_> = rest.components().collect();
     let mut dir = open_at(None, base.as_os_str(), directory_flags()).map_err(chain_error)?;
     for part in parts.iter().take(parts.len().saturating_sub(1)) {
-        // Check the name, then pin it: a link is refused before the open, and a swap between
-        // the two is caught by the open's own `O_NOFOLLOW | O_DIRECTORY`.
         let stat = stat_at(&dir, part.as_os_str()).map_err(chain_error)?;
         if stat.link() {
             return Err(Read::Link);
@@ -554,7 +545,6 @@ fn open_below(
         )
         .map_err(|error| match error.raw_os_error() {
             Some(libc::ELOOP) => Read::Link,
-            // O_DIRECTORY reports a link as ENOTDIR: say which the name became.
             Some(libc::ENOTDIR) => match stat_at(&dir, part.as_os_str()) {
                 Ok(now) if now.link() => Read::Link,
                 _ => Read::Unreadable(io::ErrorKind::NotADirectory),
@@ -566,8 +556,6 @@ fn open_below(
     let leaf = parts
         .last()
         .map_or(std::ffi::OsStr::new("."), |part| part.as_os_str());
-    // The leaf's stat goes through the pinned parent: its denial is the chain's, not the
-    // leaf's — the file itself was never opened (qwen lane 2 recheck L1).
     let before = stat_at(&dir, leaf).map_err(chain_error)?;
     if before.link() {
         return Err(match policy.leaf {
@@ -575,8 +563,6 @@ fn open_below(
             Leaf::Absent => Read::Absent,
         });
     }
-    // Decide what the pinned name alone can: an unusual, oversized, foreign or loose file is
-    // never opened.
     admit(&before, policy)?;
     between(Stage::Open);
     let file = open_at(
@@ -621,7 +607,6 @@ fn open_below(
         return Err(Read::Unproved);
     };
     let directory_access = FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
-    // The caller admitted the base itself, including any link through which it is reached.
     let mut dir = fs::OpenOptions::new()
         .access_mode(directory_access)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
@@ -711,8 +696,6 @@ fn windows_open_at(dir: &File, name: &std::ffi::OsStr, access: u32) -> io::Resul
     };
     let mut handle = std::ptr::null_mut();
     let mut status_block = IO_STATUS_BLOCK::default();
-    // SAFETY: attributes name one component of the live directory handle. Both output
-    // pointers are writable and the synchronous operation finishes before they go away.
     let status = unsafe {
         NtOpenFile(
             &mut handle,
@@ -724,12 +707,10 @@ fn windows_open_at(dir: &File, name: &std::ffi::OsStr, access: u32) -> io::Resul
         )
     };
     if status < 0 {
-        // SAFETY: this function only takes an NTSTATUS value.
         return Err(io::Error::from_raw_os_error(
             unsafe { RtlNtStatusToDosError(status) } as i32,
         ));
     }
-    // SAFETY: the successful call transferred this new file handle to us.
     Ok(unsafe { File::from_raw_handle(handle) })
 }
 
@@ -744,7 +725,6 @@ fn windows_open_data(checked: &File) -> Result<File, Read> {
             FILE_SHARE_WRITE, ReOpenFile,
         },
     };
-    // SAFETY: checked owns a valid handle. ReOpenFile opens that same object for data access.
     let handle = unsafe {
         ReOpenFile(
             checked.as_raw_handle(),
@@ -761,7 +741,6 @@ fn windows_open_data(checked: &File) -> Result<File, Read> {
             Read::Unreadable(error.kind())
         });
     }
-    // SAFETY: ReOpenFile returned a distinct owned handle.
     Ok(unsafe { File::from_raw_handle(handle) })
 }
 
@@ -822,7 +801,6 @@ fn opened_checks<B: Facts>(
     if !same_file(before, &opened) {
         return Err(Read::Unproved);
     }
-    // The descriptor is authoritative: the same inode may have grown or changed hands.
     admit(&opened, policy)?;
     Ok((file, opened))
 }
@@ -1096,7 +1074,6 @@ mod tests {
 
     #[test]
     fn stat_mode_bits_widen_both_narrow_and_wide_platform_types() {
-        // Removing the shared cast fails to compile this u16 case even on Linux.
         let narrow: u32 = mode_bits!(0o100600_u16);
         let wide: u32 = mode_bits!(0o100600_u32);
         assert_eq!(narrow, wide);
@@ -1113,7 +1090,6 @@ mod tests {
             read(&dir.path().join("none"), &plain(9)),
             Read::Absent
         ));
-        // A file below a file: not "absent", so each reader states its reference's meaning.
         assert!(matches!(
             read(&file.join("below"), &plain(9)),
             Read::Unreadable(io::ErrorKind::NotADirectory)
@@ -1140,8 +1116,6 @@ mod tests {
         fs::write(&file, b"12345678")?;
         assert!(matches!(read(&file, &plain(8)), Read::Bytes(..)));
         assert!(matches!(read(&file, &plain(7)), Read::TooLarge));
-        // Growth of the same inode after the path check: the descriptor's size decides; after the
-        // descriptor check: the cap + 1 read catches it.
         for stage in [Stage::Open, Stage::Read] {
             fs::write(&file, b"12345678")?;
             let mut grow = |now| {
@@ -1157,9 +1131,7 @@ mod tests {
                 "{stage:?}"
             );
         }
-        // `u64::MAX` reads without a cap.
         assert!(matches!(read(&file, &plain(u64::MAX)), Read::Bytes(ref b, _) if b.len() == 9));
-        // Oversized by its metadata: never opened (this one could not be).
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -1241,8 +1213,6 @@ mod tests {
         let scratch = tempfile::tempdir()?;
         fs::set_permissions(scratch.path(), fs::Permissions::from_mode(0o777))?;
         chown(scratch.path(), Some(65534), Some(65534))?;
-        // The checkout the suite runs from is usually private to its own user, so the child
-        // gets a copy of this binary that it can execute.
         let binary = scratch.path().join("test-binary");
         fs::copy(std::env::current_exe()?, &binary)?;
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o755))?;
@@ -1281,7 +1251,6 @@ mod tests {
         let file = userdata.join("settings.json");
         fs::write(&file, b"{}")?;
         let policy = ReadPolicy::capped(65536).ancestors(Ancestors::NoLinkBelow(home.path()));
-        // The leaf itself denied: the chain reads, the file does not open.
         fs::set_permissions(&file, fs::Permissions::from_mode(0o000))?;
         let leaf = read(&file, &policy);
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600))?;
@@ -1289,7 +1258,6 @@ mod tests {
             matches!(leaf, Read::Unreadable(io::ErrorKind::PermissionDenied)),
             "{leaf:?}"
         );
-        // An ancestor denied: the leaf was never opened, and the chain's denial is named.
         fs::set_permissions(&userdata, fs::Permissions::from_mode(0o000))?;
         let chain = read(&file, &policy);
         fs::set_permissions(&userdata, fs::Permissions::from_mode(0o700))?;
@@ -1300,7 +1268,6 @@ mod tests {
             ),
             "{chain:?}"
         );
-        // Search-only ancestors still read where the platform pins them search-capable.
         for mode in [0o300, 0o100] {
             fs::set_permissions(&userdata, fs::Permissions::from_mode(mode))?;
             let outcome = read(&file, &policy);
@@ -1322,15 +1289,12 @@ mod tests {
         let fifo = dir.path().join("fifo");
         let made = std::process::Command::new("mkfifo").arg(&fifo).status()?;
         assert!(made.success(), "mkfifo");
-        // A blocking open of a FIFO with no writer would hang this test.
         assert!(matches!(read(&fifo, &plain(1 << 20)), Read::NotRegular));
         assert!(matches!(read(dir.path(), &plain(1 << 20)), Read::Directory));
         assert!(matches!(
             read(Path::new("/dev/null"), &plain(9)),
             Read::NotRegular
         ));
-        // A FIFO swapped in after the check: the nonblocking open returns at once and the
-        // descriptor's own type refuses it.
         let file = dir.path().join("a.json");
         fs::write(&file, b"{}")?;
         let mut swap = |stage| {
@@ -1353,8 +1317,6 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let own = dir.path().join("own.json");
         fs::write(&own, b"{}")?;
-        // A file this user does not own. Root owns /etc/passwd, so on a root runner (the Docker
-        // job) the system file proves nothing: hand an owned fixture to another uid instead.
         let system = Path::new("/etc/passwd");
         let foreign = if fs::symlink_metadata(system)?.uid() == path::uid() {
             let foreign = dir.path().join("foreign.json");
@@ -1397,7 +1359,6 @@ mod tests {
             ));
         }
         assert!(matches!(read(&file, &plain(9)), Read::Bytes(..)));
-        // Loosened after the check: the descriptor's own mode decides.
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600))?;
         let mut loosen = |stage| {
             if stage == Stage::Open {
@@ -1419,7 +1380,6 @@ mod tests {
         let file = dir.path().join("a.json");
         fs::write(&file, b"checked")?;
         let other = dir.path().join("other.json");
-        // Another ordinary file renamed over the checked one: a second inode.
         let mut replace = |stage| {
             if stage == Stage::Open {
                 let _ = fs::write(&other, b"swapped");
@@ -1431,7 +1391,6 @@ mod tests {
             Read::Unproved
         ));
         assert!(matches!(read(&file, &plain(64)), Read::Bytes(ref b, _) if b == b"swapped"));
-        // A link swapped in: O_NOFOLLOW refuses it at the open.
         let target = dir.path().join("target.json");
         fs::write(&target, b"target")?;
         let mut relink = |stage| {
@@ -1444,7 +1403,6 @@ mod tests {
             read_with(&file, &plain(64), &mut relink),
             Read::Unproved
         ));
-        // A link to the very inode that was checked: still a link, never followed.
         fs::remove_file(&file)?;
         fs::write(&file, b"same inode")?;
         let moved = dir.path().join("moved.json");
@@ -1458,7 +1416,6 @@ mod tests {
             read_with(&file, &plain(64), &mut alias),
             Read::Unproved
         ));
-        // Removed in between.
         fs::remove_file(&file)?;
         fs::write(&file, b"again")?;
         let mut remove = |stage| {
@@ -1487,8 +1444,6 @@ mod tests {
         fs::create_dir(&attacker)?;
         fs::write(attacker.join("x.json"), b"attacker")?;
         let moved = base.join("sub.moved");
-        // The finding's window: the folder becomes a link after the ancestor walk and before the
-        // leaf's lstat, so path-only checks follow it consistently (Wonder L12).
         let mut swap = |stage| {
             if stage == Stage::Walk {
                 let _ = fs::rename(&sub, &moved);
@@ -1501,7 +1456,6 @@ mod tests {
             matches!(&outcome, Read::Bytes(b, _) if b == b"original"),
             "the swapped ancestor must not redirect the read: {outcome:?}"
         );
-        // A link already there at the walk is still refused.
         assert!(matches!(read(&file, &policy), Read::Link));
         Ok(())
     }
@@ -1637,7 +1591,6 @@ mod tests {
             {
                 return Err(error);
             }
-            // Windows can refuse a rename while an open handle pins the directory.
             fs::rename(&checked, &saved)?;
             fs::rename(&replacement, &checked)?;
         }

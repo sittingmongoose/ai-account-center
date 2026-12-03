@@ -153,8 +153,6 @@ fn choose_owners(migration: &Migration<'_>, archives: &[Archive<'_>]) -> Result<
         };
         states.push(json!({"tool":"claude","host":archive.computer,"state":state}));
     }
-    // Without a raw cache an earlier owner is unobserved. A confirmed cache that
-    // lacks the mirror, in contrast, lets another holder take ownership.
     let previous = legacy_owners(migration)?;
     let present: BTreeSet<_> = parts.iter().map(|part| part.host).collect();
     let absent: BTreeSet<_> = previous
@@ -189,15 +187,12 @@ fn choose_owners(migration: &Migration<'_>, archives: &[Archive<'_>]) -> Result<
             let Some(computer) = candidates.next().filter(|_| candidates.next().is_none()) else {
                 continue;
             };
-            // The same transcript is already in dated Store history on this source.
-            // Never treat a host known to hold this mirror as an original.
             originals.insert(name.clone());
             Arc::make_mut(&mut committed).insert(name, &computer);
         }
     }
     let selected = claude_mirrors::choose(&mut parts, &mut states, &previous, &committed);
     if selected != *stored_owners {
-        // Keep the same election if the boot stops between reports or before retirement.
         claude_mirrors::save(migration.store, claude_mirrors::HISTORY, &selected)?;
     }
     Ok(Selection {

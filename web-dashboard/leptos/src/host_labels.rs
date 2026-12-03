@@ -1,17 +1,7 @@
-//! The computer registry's display labels, read from the one copy the repository keeps.
-//!
-//! `web-dashboard/public/computers.json` is canonical (`crates/aac-status/src/computers.rs` embeds the same bytes and
-//! `aac-xtask` fingerprints it for the UI and agent builds), so the page
-//! asks the runtime for its labels through the `globalThis.aacWasm` seam instead of carrying a second copy of the
-//! table. Rows come back sorted by id: the order is stable for the pages and for the test below, while `host_rows`
-//! keeps the file's own order for the rows that need it.
-
 use wasm_bindgen::prelude::*;
 
-/// The canonical registry, byte for byte the file the Rust server reads.
 const REGISTRY: &str = include_str!("../../public/computers.json");
 
-/// Every registry row whose `label` is a string, as (id, label), sorted by id.
 pub fn host_labels() -> Vec<(String, String)> {
     let rows: serde_json::Map<String, serde_json::Value> =
         serde_json::from_str(REGISTRY).unwrap_or_default();
@@ -19,14 +9,10 @@ pub fn host_labels() -> Vec<(String, String)> {
         .into_iter()
         .filter_map(|(id, row)| Some((id, row.get("label")?.as_str()?.to_string())))
         .collect();
-    // Sort here, not by the map's order: `Map` is insertion-ordered whenever any dependency enables
-    // serde_json's `preserve_order` (the page's aac-views does), and this function promises id order.
     labels.sort_by(|a, b| a.0.cmp(&b.0));
     labels
 }
 
-/// Every registry row whose `label` is a string, in the file's own order: the order the header's Update tip and the
-/// Update app rows name the computers in (the retired `computers.mjs` gave its `HOST_IDS` the same order).
 pub fn host_rows() -> Vec<(String, String)> {
     struct InOrder(Vec<(String, String)>);
 
@@ -65,10 +51,6 @@ pub fn host_rows() -> Vec<(String, String)> {
     ROWS.clone()
 }
 
-/// The same table as a plain object, for a page module that reads it through `globalThis.aacWasm`.
-///
-/// Call it inside a function, never at a module body: page modules are evaluated before the instance is bound
-/// (`web-dashboard/leptos/index.html`, the seam block).
 #[wasm_bindgen(js_name = hostLabels)]
 pub fn host_labels_object() -> js_sys::Object {
     let out = js_sys::Object::new();
@@ -98,7 +80,6 @@ mod tests {
                 .any(|(id, label)| id == "nas1" && label == "Nas1"),
             "the registry's rows reach the table"
         );
-        // Sorted by id, so a page that shows the ids in order shows the same order every build.
         let mut sorted = labels.clone();
         sorted.sort();
         assert_eq!(labels, sorted);
@@ -115,7 +96,6 @@ mod tests {
             ]
         );
         assert_eq!(rows[4].1, "Alexis PC");
-        // the same rows as the sorted lookup, only in the file's own order
         let mut sorted = host_labels();
         sorted.sort();
         let mut rows_sorted = rows.clone();

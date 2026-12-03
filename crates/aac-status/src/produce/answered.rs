@@ -1,35 +1,23 @@
-//! G16c: the answered-card helpers the feed producers need.
-//!
-//! A port of `answered-cards.ts` (`resolvedCardWaits`, `activeBlocker`, `closingCardVersions`)
-//! over the readers' rows: an owner wait explicitly linked to a resolved card stops being a
-//! wait once that card is closed (answered, judged, objected to or sampled).
-
 use crate::answers_engine::{HistoryEntry, card_version, closing_card_versions};
 use serde_json::Value as Json;
 use std::collections::{HashMap, HashSet};
 
-/// One card row as the reports reader holds it.
 pub struct CardRow<'a> {
     pub writer: &'a str,
     pub doc: &'a Json,
     pub sha256: &'a str,
 }
 
-/// `closingCardVersions(answers)` over the feed's history entries.
 #[must_use]
 pub fn closed_versions(answers: &[HistoryEntry]) -> HashSet<String> {
     closing_card_versions(answers)
 }
 
-/// `resolvedCardWaits`: the writers' card references, each true when every card carrying it
-/// is resolved (a closed version, or not open).
 pub struct ResolvedWaits {
     writers: HashMap<String, HashMap<String, bool>>,
 }
 
 impl ResolvedWaits {
-    /// `true` when a writer's wait naming `reference` (or a `Card <ref>:` prefix in `words`) is
-    /// explained by a resolved card.
     #[must_use]
     pub fn answered(&self, writer: &str, reference: Option<&Json>, words: Option<&Json>) -> bool {
         let named = reference.and_then(Json::as_str).map(str::trim).unwrap_or("");
@@ -45,7 +33,6 @@ fn card_prefix(words: &str) -> Option<&str> {
     Some(name)
 }
 
-/// `resolvedCardWaits(reports.cards, closed)`.
 #[must_use]
 pub fn resolved_card_waits(cards: &[CardRow<'_>], closed: &HashSet<String>) -> ResolvedWaits {
     let mut writers: HashMap<String, HashMap<String, bool>> = HashMap::new();
@@ -66,14 +53,12 @@ pub fn resolved_card_waits(cards: &[CardRow<'_>], closed: &HashSet<String>) -> R
                 continue;
             };
             let held = refs.get(reference).copied();
-            // If two cards share a label, keep any wait an unresolved card could explain.
             refs.insert(reference.to_owned(), resolved && held != Some(false));
         }
     }
     ResolvedWaits { writers }
 }
 
-/// `activeBlocker`: an owner wait explained by a resolved card is no longer a wait.
 #[must_use]
 pub fn active_blocker(answered: &ResolvedWaits, writer: &str, blocker: Option<Json>) -> Option<Json> {
     let blocker = blocker?;
@@ -118,9 +103,7 @@ mod tests {
         let closed = resolved_card_waits(&cards, &closed_versions(&[entry("answer", "vm.lead--Q1", 2, "abc")]));
         assert!(closed.answered("vm.lead", Some(&json!("Q1")), None));
         assert!(closed.answered("vm.lead", None, Some(&json!("Card Q1: please pick"))));
-        // Another writer's wait is not explained by this writer's card.
         assert!(!closed.answered("mac.worker", Some(&json!("Q1")), None));
-        // A wait on an unknown reference is never resolved.
         assert!(!closed.answered("vm.lead", Some(&json!("Q9")), None));
     }
 
@@ -140,7 +123,6 @@ mod tests {
         );
         let waits = resolved_card_waits(&cards, &closed_versions(&[entry("answer", "vm.lead--Q1", 2, "abc")]));
         assert_eq!(active_blocker(&waits, "vm.lead", Some(blocker.clone())), None);
-        // Another kind of wait is never resolved by a card.
         assert!(active_blocker(&waits, "vm.lead", Some(json!({"kind":"review","what":"x"}))).is_some());
     }
 }

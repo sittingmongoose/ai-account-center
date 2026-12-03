@@ -85,7 +85,6 @@ pub(crate) fn decimal(raw: &str) -> bool {
     valid
 }
 
-// The only whitespace admitted before parsing: the six shared ASCII characters.
 pub(crate) fn space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{b}' | '\u{c}')
 }

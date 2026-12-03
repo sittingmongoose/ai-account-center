@@ -31,7 +31,7 @@ const DAILY_PAD: (f64, f64, f64, f64) = (58.0, 14.0, 18.0, 30.0);
 
 /// A UTC window for the heatmap's nominal hour labels (the engine formats `Date.UTC(2026,0,1,h)` in UTC).
 fn utc_window() -> Zone {
-    let from = 1_767_225_600_000_i64; // 2026-01-01T00:00:00Z
+    let from = 1_767_225_600_000_i64;
     Zone::proven(from, from + 400 * 24 * H, &[[from, 0]]).expect("a UTC window")
 }
 
@@ -66,7 +66,6 @@ pub fn heat_view(
     let mut cells = [[Cell::default(); 24]; 7];
     let day_rows = data.resolution == "day";
     let available = data.available && !day_rows;
-    // hours inside the read window count (zero when nothing ran); hours outside it stay empty, never zero
     #[allow(clippy::cast_precision_loss)]
     let start = (range.a2 as f64 / H as f64).ceil() as i64 * H;
     if available {

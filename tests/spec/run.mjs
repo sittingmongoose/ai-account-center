@@ -36,12 +36,9 @@ if (!policyCheck && process.argv.includes('--require-file-policy')) {
   throw new Error('Set AAC_XTASK_BINARY to a prebuilt aac-xtask to run the one-file policy check when local Rust builds are disabled.');
 }
 
-// The TypeScript server (src/) and its parity harnesses were retired; what remains checks the
-// shared tables, the vectors and the native binary.
 for (const step of [
   ['node', ['tests/spec/inventory.mjs']],
   ['bun', ['test', 'tests/spec/tables.test.ts']],
-  // L2: one file policy (no raw file mechanics outside aac-files).
   policyCheck,
   ['node', ['tests/spec/read-number-vectors.mjs']],
   ...(process.env.AAC_RUST_PUBLIC_BINARY

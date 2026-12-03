@@ -1,4 +1,3 @@
-//! The store's text log checkpoints distinguish an append from a replacement.
 use aac_usage::{discover::Env, protocol};
 use serde_json::{Value, json};
 use std::{
@@ -287,7 +286,6 @@ fn collector_drop_kind_releases_finished_kind_and_settled_packed_append_resumes(
     });
     let request = protocol::parse_request(wire.to_string().as_bytes()).expect("parse request");
 
-    // Verify Collector::drop_kind releases codex state without touching claude.
     let mut collector = aac_usage::collector::Collector::with_prior(0, 20.0, request.prior.clone());
     assert!(collector.prior_kind("codex").is_some_and(|m| !m.is_empty()));
     assert!(collector.prior_kind("claude").is_some_and(|m| !m.is_empty()));
@@ -301,8 +299,6 @@ fn collector_drop_kind_releases_finished_kind_and_settled_packed_append_resumes(
             .is_some_and(|m| m.get_str("keep").is_some())
     );
 
-    // Grow the settledPacked file and advance settledSlot so revalidation sees the growth and
-    // resumes via the block-compressed AppendBlobStore appendState.
     let grown = rollout(3, 120);
     fs::write(&path, &grown).unwrap();
     let mut grown_wire = wire.clone();
@@ -428,7 +424,6 @@ fn multi_kind_message_paging_keeps_cursor_and_devin_messages_across_pages() {
     let uncapped = protocol::scan_owned_bytes(build_request(true, None), home.path(), &env);
     let whole: Value = serde_json::from_slice(&uncapped).expect("parse uncapped");
     let hours = protocol::scan_owned_bytes(build_request(false, None), home.path(), &env);
-    // Cap sized so page 1 and page 2 fill with codex and omit cursor and devin entirely.
     let cap = hours.len() + (uncapped.len() - hours.len()) / 3;
     assert!(uncapped.len() > cap);
 
@@ -476,7 +471,6 @@ fn multi_kind_message_paging_keeps_cursor_and_devin_messages_across_pages() {
     );
     assert_eq!(seen.get("devin"), expected.get("devin"));
 
-    // Steady state after paging completes: zero re-emitted messages and Cursor stays "same".
     let steady_bytes =
         protocol::scan_persistent_bounded_bytes(build_request(true, previous.as_ref()), home.path(), &env, cap);
     let steady: Value = serde_json::from_slice(&steady_bytes).expect("parse steady page");
@@ -557,7 +551,6 @@ fn multi_store_cursor_message_paging_delivers_every_store_and_converges() {
 #[test]
 fn compressed_codex_rollout_retains_message_cursor_across_scans() {
     let home = tempfile::tempdir().expect("temp home");
-    // Large compressed file (raw_len >> compressed_len >= 256) and tiny compressed file (compressed_len < 256 < raw_len).
     let big_raw = rollout(50, 100);
     let big_zst = zstd::bulk::compress(big_raw.as_bytes(), 3).expect("compress big rollout");
     assert!(
@@ -720,8 +713,6 @@ fn twelve_thousand_settled_claude_files_stay_under_agent_cap_with_messages() {
                 "parser": {"model": null, "provider": null, "previous": null, "sessionDigest": null}
             }
         });
-        // Half carry Release-66 message cursors; half simulate first-upgrade Release-65 prints
-        // with no msgThrough/msgHead (whose historical messages come only from reimport-hours).
         if i % 2 == 0 {
             print["msgThrough"] = json!(meta.len());
             print["msgHead"] = json!(sample_head);
@@ -845,8 +836,6 @@ fn half_paged_file_does_not_settle_before_messages_finish() {
         "half-paged print (msgHead: null) must not settle"
     );
 
-    // End-to-end: a file whose hour settled while its message cursor was still headless
-    // must still be read and deliver its remaining messages.
     let home = tempfile::tempdir().expect("temp home");
     let path = fixture(home.path());
     let body = rollout(2, 100);
@@ -876,7 +865,6 @@ fn half_paged_file_does_not_settle_before_messages_finish() {
     let first = protocol::scan(&first_req, home.path(), &env);
     let mut fps = first["kinds"]["codex"]["fingerprints"].clone();
     let key = fps.as_object().expect("fps").keys().next().expect("key").clone();
-    // Simulate a half-paged cursor (offset 0, no msgHead) on a file now older than settledBefore.
     fps[&key]["msgThrough"] = json!(0);
     fps[&key].as_object_mut().expect("obj").remove("msgHead");
 
@@ -938,7 +926,6 @@ fn messages_false_growth_preserves_a_partial_prefix_for_the_next_messages_scan()
     assert_eq!(pass1["messages"].as_array().expect("p1").len(), 1);
     let key1 = pass1["messages"][0]["key"].as_str().expect("k1").to_owned();
 
-    // Grow the file during a messages=false (back-pressured / hours-only) pass.
     let turn2_line = format!(
         "{}\n",
         json!({"timestamp":"2026-11-03T03:39:31Z","type":"event_msg","payload":{
@@ -955,7 +942,6 @@ fn messages_false_growth_preserves_a_partial_prefix_for_the_next_messages_scan()
         "the previous cursor needs a verified prefix for the next message scan: {p2_print}"
     );
 
-    // File stops changing; back-pressure clears and messages=true resumes.
     let pass3 = run(true, Some(&pass2));
     let p3_msgs = pass3["messages"].as_array().expect("p3");
     assert_eq!(p3_msgs.len(), 1, "turn 2 must be delivered once after resume: {pass3}");
@@ -976,7 +962,6 @@ fn unterminated_trailing_jsonl_line_delivers_message_once_when_complete() {
         ("PATH".into(), String::new()),
     ]);
 
-    // 1. Codex
     let codex_path = fixture(h);
     let codex_prefix = format!(
         "{HEADER}\n{MODEL}\n{}\n",
@@ -991,7 +976,6 @@ fn unterminated_trailing_jsonl_line_delivers_message_once_when_complete() {
         }})
     );
 
-    // 2. Claude
     let claude_path = h.join(".claude/projects/p1/midwrite.jsonl");
     fs::create_dir_all(claude_path.parent().expect("claude parent")).expect("mkdir claude");
     let claude_prefix = format!(
@@ -1007,7 +991,6 @@ fn unterminated_trailing_jsonl_line_delivers_message_once_when_complete() {
             "usage":{"input_tokens":150,"output_tokens":15,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}})
     );
 
-    // 3. OMP
     let omp_path = h.join(".omp/agent/sessions/2026-11-03T03-38-31_midwrite.jsonl");
     fs::create_dir_all(omp_path.parent().expect("omp parent")).expect("mkdir omp");
     let omp_prefix = format!(
@@ -1023,7 +1006,6 @@ fn unterminated_trailing_jsonl_line_delivers_message_once_when_complete() {
             "usage":{"input":150,"output":15,"cacheRead":0,"cacheWrite":0}}})
     );
 
-    // 4. Vibe
     let vibe_dir = h.join(".vibe/logs/session/unified/vibe-midwrite");
     fs::create_dir_all(vibe_dir.join("journal")).expect("mkdir vibe");
     fs::write(
@@ -1067,7 +1049,6 @@ fn unterminated_trailing_jsonl_line_delivers_message_once_when_complete() {
     let vibe_prefix = vibe_record("act-1", 1_793_677_111_000, 100, 10);
     let vibe_turn2 = vibe_record("act-2", 1_793_677_171_000, 150, 15);
 
-    // 5. Muse
     let muse_path = h.join(".local/share/muse/sessions/muse-midwrite/session.jsonl");
     fs::create_dir_all(muse_path.parent().expect("muse parent")).expect("mkdir muse");
     let muse_prefix = format!(
@@ -1081,7 +1062,6 @@ fn unterminated_trailing_jsonl_line_delivers_message_once_when_complete() {
             "usage": {"input_tokens": 150, "output_tokens": 15, "cache_read_tokens": 0, "cache_write_tokens": 0}}}})
     );
 
-    // Also test a partial Line 1 (no newline yet at offset 0) on a second Claude file.
     let line1_path = h.join(".claude/projects/p1/partial-first-line.jsonl");
     let line1_full = format!(
         "{}\n",
@@ -1098,7 +1078,6 @@ fn unterminated_trailing_jsonl_line_delivers_message_once_when_complete() {
         ("muse", &muse_path, &muse_prefix, &muse_turn2),
     ];
 
-    // Pass 1: Turn 1 complete + first 40 bytes of Turn 2 (no trailing newline).
     for (_, path, prefix, turn2) in &cases {
         let partial = format!("{prefix}{}", &turn2[..40]);
         fs::write(path, partial.as_bytes()).expect("write pass1 partial");
@@ -1163,14 +1142,12 @@ fn unterminated_trailing_jsonl_line_delivers_message_once_when_complete() {
         "partial line 1 must leave msgThrough at 0"
     );
 
-    // Finish writing Turn 2 + trailing newline (and full Line 1 + newline).
     for (_, path, prefix, turn2) in &cases {
         let complete = format!("{prefix}{turn2}");
         fs::write(path, complete.as_bytes()).expect("write completed file");
     }
     fs::write(&line1_path, line1_full.as_bytes()).expect("write completed line 1");
 
-    // Pass 2: Turn 2 must be delivered for every reader, plus Line 1 on the partial-first-line file.
     let pass2 = run_all(Some(&pass1));
     let mut pass2_keys: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
     for m in pass2["messages"].as_array().expect("p2 messages") {
@@ -1216,7 +1193,6 @@ fn unterminated_trailing_jsonl_line_delivers_message_once_when_complete() {
         );
     }
 
-    // Pass 3: unchanged files must deliver 0 messages (delivered exactly once).
     let pass3 = run_all(Some(&pass2));
     assert!(
         pass3["messages"].as_array().expect("p3 messages").is_empty(),
@@ -1253,9 +1229,6 @@ fn unreached_old_files_past_message_cap_do_not_settle_and_deliver_once() {
     };
     let iso = aac_usage::util::iso_from_ms;
 
-    // 30 Claude files x 700 lines = 21,000 (> 20,000 page cap), plus 3 Codex x 50 and 3 omp x 50:
-    // page 1 hits the 20,000-message cap inside Claude, leaving unreached old files in Claude,
-    // Codex, and omp whose first message was never reached.
     let mut expected = 0usize;
     for f in 0..30usize {
         let mut body = String::new();
@@ -1449,8 +1422,6 @@ fn unreached_old_files_past_message_cap_do_not_settle_and_deliver_once() {
         }
         apply_answer(&mut prints, &answer);
         if pages == 1 {
-            // Unreached old files in every cut kind must have a headless cursor (msgThrough: 0)
-            // and remain unsettled so page 2 visits them.
             for kind in KINDS {
                 let unsent: Vec<&Value> = prints[kind]
                     .as_object()
@@ -1484,14 +1455,12 @@ fn unreached_old_files_past_message_cap_do_not_settle_and_deliver_once() {
     assert_eq!(dups, 0, "duplicated messages across pages");
     assert_eq!(seen.len(), expected, "every usage line delivered once");
 
-    // Steady state: all 36 files settled with cursors, 0 messages, small reply.
     let (req, _) = build_req(&prints);
     let reply = protocol::scan_persistent_bounded_bytes(protocol::parse_request(&req).expect("parse"), h, &env, CAP);
     let answer: Value = serde_json::from_slice(&reply).expect("decode steady");
     assert_eq!(answer["messages"].as_array().map_or(0, Vec::len), 0);
     assert!(reply.len() < CAP / 2);
 
-    // Pre-66 prints (no msgThrough/msgHead keys at all) must stay settled and skipped.
     for kind in KINDS {
         if let Some(m) = prints.get_mut(kind).and_then(Value::as_object_mut) {
             for p in m.values_mut() {
@@ -1555,7 +1524,6 @@ fn bounded_bytes_hours_only_fallback_keeps_old_files_unsettled_until_messages_se
         ("PATH".into(), String::new()),
     ]);
 
-    // Pass 1: cap smaller than the hours-only reply forces bounded_bytes' hours-only fallback.
     let req1 = protocol::parse_request(
         json!({
             "kinds": ["codex"],
@@ -1589,7 +1557,6 @@ fn bounded_bytes_hours_only_fallback_keeps_old_files_unsettled_until_messages_se
         "hours-only fallback print must not settle before messages send: {fp1}"
     );
 
-    // Pass 2: with settledBefore active and normal cap, the headless print stays open and sends all 5 messages.
     let fps1 = answer1["kinds"]["codex"]["fingerprints"].as_object().expect("fps1");
     let mut settled = serde_json::Map::new();
     let mut open = serde_json::Map::new();

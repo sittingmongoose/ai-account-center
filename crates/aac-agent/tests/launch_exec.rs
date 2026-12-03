@@ -111,12 +111,8 @@ fn main() {{
 fn direct_route_spawns_detached_with_the_spec_environment_and_cwd() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("direct.json");
-    // A compiled marker, not an app: it records the environment and cwd it was given.
-    // (A detached PowerShell exits 0 without writing under DETACHED_PROCESS, so the
-    // fixture must not depend on a console.)
     let exe = compile_recorder(dir.path(), &out, 0);
     let args = json!({"app": "codex-desktop", "exe": exe, "args": [], "cwd": dir.path(), "env": {"AAC_TEST_KEY": "fixture-value"}});
-    // Linux production always uses systemd. Pin the direct route in its fixture build.
     #[cfg(all(target_os = "linux", feature = "parity-fixtures"))]
     let args = {
         let mut args = args;
@@ -128,7 +124,6 @@ fn direct_route_spawns_detached_with_the_spec_environment_and_cwd() {
     let value = result_value(&event);
     assert_eq!(value["route"], "direct");
     assert!(value["pid"].as_u64().is_some_and(|pid| pid > 0), "{value}");
-    // The route is detached: the agent answers at spawn, the child writes when it runs.
     let mut recorded = None;
     for _ in 0..100 {
         if let Ok(content) = std::fs::read_to_string(&out) {
@@ -140,11 +135,9 @@ fn direct_route_spawns_detached_with_the_spec_environment_and_cwd() {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     let recorded = recorded.expect("the detached child wrote its marker");
-    // Full replacement: the child sees exactly the spec's environment, nothing inherited.
     assert_eq!(recorded["env"], json!([["AAC_TEST_KEY", "fixture-value"]]));
     assert_eq!(recorded["args"], json!([]));
     let cwd = recorded["cwd"].as_str().unwrap();
-    // current_dir and canonicalize may differ only by the verbatim \\?\ prefix.
     let plain = |p: &str| p.strip_prefix(r"\\?\").unwrap_or(p).to_string();
     assert_eq!(
         plain(cwd),
@@ -196,7 +189,6 @@ fn systemd_route_hands_the_reference_argv_and_environment_to_the_child() {
     assert_eq!(value["route"], "systemd-service");
     assert_eq!(value["unit"], "aac-launch-codex-app-server-4242-deadbeef");
     let recorded: Value = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
-    // The exact argv the reference builds for this spec (no value ever on the argv).
     let argv = recorded["args"].as_array().unwrap();
     let argv: Vec<&str> = argv.iter().map(|w| w.as_str().unwrap()).collect();
     let trampoline = concat!(
@@ -226,7 +218,6 @@ fn systemd_route_hands_the_reference_argv_and_environment_to_the_child() {
             "app-server",
         ]
     );
-    // The child's environment carries the values, the loader setting renamed.
     let env: Vec<(String, String)> = recorded["env"]
         .as_array()
         .unwrap()

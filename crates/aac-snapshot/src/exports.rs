@@ -80,9 +80,6 @@ fn complete_text(
     let metas = list.as_array().ok_or(ExportError)?;
     let by_identity = identity_map(rows, projected);
     let mut out = aac_views::js_json::Writer::plain(4096);
-    // The file envelope, written as raw `JSON.stringify` bytes (the keys are fixed words and
-    // the columns a fixed array, so no object-member ordering applies). The series array is
-    // streamed below; only the closing bracket follows the loop.
     out.raw(b"{\"version\":1,\"generatedAt\":");
     out.string(&crate::js::iso_of(now).unwrap_or_default());
     out.raw(b",\"resolution\":");
@@ -102,9 +99,6 @@ fn complete_text(
             .as_str()
             .ok_or(ExportError)?
             .to_owned();
-        // Pages contain at most 1,000 buckets for the selected account/window. The first
-        // non-empty page opens the series; later pages append. A series with no points is
-        // absent, exactly as the base's `if !points.is_empty()` guard.
         let mut opened = false;
         let mut from = from_ms;
         while from <= now {
@@ -175,7 +169,6 @@ fn page(
             - (from as f64 / step as f64).floor() as i64
             + 1;
         if buckets <= 1 {
-            // A single bucket exceeds the query cap: the export is incomplete.
             return Err(ExportError);
         }
         let middle = ((from as f64 / step as f64).floor() as i64 + buckets / 2) * step;

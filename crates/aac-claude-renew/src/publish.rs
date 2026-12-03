@@ -24,7 +24,6 @@ fn t(ms: Option<i64>) -> Value {
 pub fn document(cfg: &Config, st: &State, runner: &str, now: i64) -> Value {
     let skip: std::collections::HashSet<&str> = cfg.skip.iter().map(String::as_str).collect();
     let within = Config::ms(cfg.renew_within_hours);
-    // Step 3: a computer cut from renewal runs on a static token; its sign-in is not renewed.
     let eligible = |key: &str| {
         let profile = key.split_once('/').map_or("", |(_, p)| p);
         !cfg.ignore_profiles.iter().any(|i| i == profile)
@@ -235,8 +234,6 @@ mod tests {
             rows.iter().find(|r| r["profile"] == "old").expect("old")["autoRenew"],
             false
         );
-        // Step 3: the Mac is cut from renewal (another computer renews), so the Logins screen
-        // stops calling its sign-in auto-renewed.
         let mut cut = cfg.clone();
         cut.step3 = crate::step3::Step3::RenewOnly("ubuntu".into());
         let rows = document(&cut, &st, "ubuntu", now)["signIns"].clone();
@@ -247,8 +244,6 @@ mod tests {
                 .all(|r| r["autoRenew"] == false),
             "{rows:?}"
         );
-        // A retired profile later added to ignoreProfiles does not win the one-per-account
-        // renewal selection and falsify the active profile's published autoRenew state.
         let mut ignored = cfg.clone();
         ignored.step3 = crate::step3::Step3::RenewOnly("mac".into());
         ignored.ignore_profiles = vec!["aaa".into()];

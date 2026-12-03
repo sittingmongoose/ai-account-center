@@ -1,4 +1,3 @@
-# The decision functions accept metadata only; fixtures never query or change tasks.
 function ConvertTo-AiAccountCenterSid([string]$Identity) {
     if ($Identity -match '^S-1-') { return $Identity }
     if ([string]::IsNullOrWhiteSpace($Identity)) { throw 'A task identity is unavailable.' }
@@ -11,8 +10,6 @@ function Assert-AiAccountCenterSecurity($Security, [string]$UserSid) {
         $Security.OwnerSid -notin $trusted) {
         throw 'An existing task or executable has an unapproved owner or unavailable permissions.'
     }
-    # Generic write/all, delete, owner/DACL changes and file/directory write rights.
-    # Foreign read/execute grants do not authorize replacing an installed task/file.
     $writeMask = [long]0x500D0156
     foreach ($rule in $Security.Rules) {
         if ($rule.Kind -notin @('Allow', 'Deny') -or [string]::IsNullOrWhiteSpace($rule.Sid)) {
@@ -32,7 +29,6 @@ function Assert-AiAccountCenterTaskSnapshot($Snapshot, [string]$UserSid, [string
         throw 'An existing tray task conflicts with the expected current-user definition.'
     }
     $action = @($Snapshot.Actions)[0]
-    # The logon task starts the tray hidden with exactly "--background"; older installs have no arguments.
     if ($action.Execute -notin $AllowedExecutables -or [string]$action.Arguments -notin @('', '--background') -or
         $action.WorkingDirectory -ine [IO.Path]::GetDirectoryName($action.Execute)) {
         throw 'An existing tray task has an unapproved executable or action.'
@@ -84,7 +80,6 @@ function Get-AiAccountCenterInstallTasks([string]$CanonicalExe, [string]$LegacyE
         $LegacyExe -ine (Join-Path $localAppData 'CCS Bar\app\CCSBar.exe')) {
         throw 'Tray installation paths must belong to the current user local application directory.'
     }
-    # Both destinations are replaced, even when no task references one of them.
     foreach ($executable in @($CanonicalExe, $LegacyExe)) {
         $directory = [IO.Path]::GetDirectoryName($executable)
         foreach ($path in @($executable, $directory, ([IO.Path]::GetDirectoryName($directory)))) {
@@ -98,7 +93,6 @@ function Get-AiAccountCenterInstallTasks([string]$CanonicalExe, [string]$LegacyE
         }
     }
     $names = @('AI Account Center', 'CCS Bar')
-    # Enumerating with Stop distinguishes an absent task from unreadable task metadata.
     $tasks = @(Get-ScheduledTask -TaskPath '\' -ErrorAction Stop | Where-Object { $_.TaskName -in $names })
     $owned = @{}
     if ($tasks.Count -eq 0) { return $owned }

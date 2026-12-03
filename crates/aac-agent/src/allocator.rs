@@ -10,7 +10,6 @@ const _: () = {
     let _ = core::mem::size_of::<mimalloc::MiMalloc>();
 };
 
-// Exact `mi_option_t` discriminants from `libmimalloc-sys 0.1.49`.
 const MI_OPTION_VERBOSE: c_int = 2;
 const MI_OPTION_EAGER_COMMIT: c_int = 3;
 const MI_OPTION_ARENA_EAGER_COMMIT: c_int = 4;
@@ -35,9 +34,6 @@ unsafe extern "C" {
 /// Apply the tuned mimalloc options at process startup before spawning any worker threads.
 #[allow(unsafe_code)]
 pub fn tune_mimalloc() {
-    // SAFETY: `libmimalloc-sys` compiles `static.c` (including `options.c`) into the
-    // static `mimalloc` archive linked by `mimalloc = "0.1"`. All four option indices
-    // are valid `mi_option_t` values set at process entry before worker threads start.
     unsafe {
         mi_option_set(MI_OPTION_EAGER_COMMIT, TUNED_EAGER_COMMIT);
         mi_option_set(MI_OPTION_ARENA_EAGER_COMMIT, TUNED_EAGER_COMMIT);
@@ -65,7 +61,6 @@ pub struct TunedOptions {
 /// Read back the current runtime values of the tuned mimalloc options.
 #[allow(unsafe_code)]
 pub fn current_options() -> TunedOptions {
-    // SAFETY: `mi_option_get` reads static option descriptors from the linked mimalloc archive.
     unsafe {
         TunedOptions {
             eager_commit: mi_option_get(MI_OPTION_EAGER_COMMIT),

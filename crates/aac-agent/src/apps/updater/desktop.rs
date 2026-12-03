@@ -78,9 +78,6 @@ pub(super) async fn update_desktop(cx: &Context, install: &Installed) -> AppRow 
     if install.platform == Platform::Ubuntu {
         return linux::update(cx, install).await;
     }
-    // Older builds quit the app, installed, then relaunched it, and left this marker
-    // when the relaunch failed. Nothing reads it now (Windows reopens in the same
-    // run), so it is obsolete: drop it and run the normal check.
     let _ = std::fs::remove_file(restart_marker(cx, install.app_id));
     match install.platform {
         Platform::Mac => mac::update(cx, install).await,

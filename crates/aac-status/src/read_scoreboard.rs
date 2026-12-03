@@ -1,5 +1,3 @@
-//! Model Scoreboard base view, measures, grouping, ranking and source explanations. Input is
-//! the existing accepted reader state; no share scan, store write or provider refresh occurs.
 use crate::{
     read_context::{Context, Envelope, age, array, js_whitespace, number, plural, s},
     read_measures::{Index, decisive, measures, model, model_id, outcome},
@@ -16,17 +14,12 @@ fn label(verdict: &str) -> &str {
         _ => "Not enough data yet",
     }
 }
-/// The order `sort_by(newest)` gives `items` (indices; the same stable sort and comparator), with
-/// each item's epoch read once instead of at every comparison. The ids are compared only on a
-/// tie of epochs, exactly as `newest` compares them, so the facts it reads are the same.
 fn newest_order(items: &[&V], ctx: &Context) -> Vec<usize> {
     let mut order: Vec<usize> = (0..items.len()).collect();
     if items.len() < 2 {
         return order;
     }
     let epochs: Vec<Option<i64>> = items.iter().map(|item| ctx.epoch(&item["endedAt"])).collect();
-    // Each id's collation rank, read once: `ctx.compare` on two ranked, different ids is the
-    // order of their ranks; anything else goes to `ctx.compare` itself (equal ids, a missing rank).
     let ids: Vec<&str> = items.iter().map(|item| s(&item["id"])).collect();
     let ranks: Vec<Option<usize>> = ids.iter().map(|id| ctx.rank(id)).collect();
     order.sort_by(|&a, &b| {
@@ -335,10 +328,6 @@ fn traced_run_problem(files: &[&str], problems: &[V], now: i64, ctx: &Context) -
     }
     matched.then(|| (ctx.iso(earliest), age(now, earliest)))
 }
-/// A review file, or the dated folder holding it, that this pass could not read. The review keeps
-/// its last good copy and still joins, so every verdict that used at least one joined review
-/// carries the review source's failure and its first-observed time. With no finer provenance than
-/// the file, this does not try to trace which verdict used which review (2026-11-23 A).
 fn review_source_health(
     docs: &[&V],
     facts: &[&RowFacts],
@@ -369,8 +358,6 @@ fn review_source_health(
             }
         }
     };
-    // Reviews in the view, and reviews joined from outside its filter (whose file the owner
-    // still knows: `joinReviewFiles` runs alongside `joinReviews`).
     for (at, doc) in docs.iter().enumerate() {
         if !doc["review"].is_null() {
             consider(facts[at].file.as_str());
@@ -386,13 +373,6 @@ fn review_source_health(
     }
     matched.then(|| (ctx.iso(earliest), age(now, earliest)))
 }
-/// A ranked verdict rests on the retained catalog definitions. When this pass could not list the
-/// catalog, the verdict says so with the first time that listing failed — kept across failed
-/// scans by the reader, not re-stamped from `scannedAt` on each one. A listing that succeeded can
-/// still leave a file failed: the reader keeps that file's last good copy, and the ranking used
-/// it, so the verdict carries the same disclosure from the earliest reported file failure. A
-/// catalog input without the fact (an older reader) falls back to its last good read rather than
-/// inventing a time.
 fn catalog_verdict_health(catalog: &V, now: i64, ctx: &Context) -> Option<(V, V, V)> {
     if catalog["state"] == "error" {
         let at = ctx
@@ -410,10 +390,6 @@ fn catalog_verdict_health(catalog: &V, now: i64, ctx: &Context) -> Option<(V, V,
     Some((json!("unreadable"), ctx.iso(Some(at)), age(now, Some(at))))
 }
 
-/// One row's key from its parts: the model, the harness, the effort, then the process when the task is scored by
-/// process. This is the one grouping rule — the share reader's rows, the Store composer's rows and the words the
-/// service ranks for its collation are all built by this function, so a row key is always a ranked word
-/// (`scoreboard-acp-word`).
 pub fn row_key(model: &str, harness: &str, effort: &str, process: Option<(&str, &str)>) -> String {
     match process {
         Some((id, version)) => format!("{model}|{harness}|{effort}|{id}|{version}"),
@@ -483,14 +459,11 @@ fn base_rows(
             )?);
         }
         let mut row = json!({"key":key,"model":model(&first),"runtime":first["model"]["harness"],"effort":first["model"]["effort"],"process":if task["byProcess"]==true&&first["process"].is_object(){json!({"id":first["process"]["id"],"version":first["process"]["version"]})}else{V::Null},"observed":if observed.is_empty(){V::Null}else{column(&observed,"observed",&V::Null,task,catalog,index,ctx)?},"benchmarks":benchmarks});
-        // A surface its harness id does not name (`acp` is one) carries its own words, but only when every run in the
-        // row agrees on it: a row that mixes surfaces keeps the harness id's word rather than one surface's name.
         if let Some(surface) = group_surface(&runs)
             && let Some(obj) = row.as_object_mut()
         {
             obj.insert("runtimeLabel".to_owned(), json!(surface));
         }
-        // A row whose ranking used at least one joined review rests on the review source.
         let used_review = runs.iter().any(|run| !index.of(s(&run["id"])).is_empty());
         if let Some((as_of, age_seconds)) = traced_run_problem(&files, problems, now, ctx)
             .or_else(|| used_review.then(|| review_source.clone()).flatten())
@@ -504,8 +477,6 @@ fn base_rows(
     }
     Some(out)
 }
-/// The surface words one row may carry: the runs' answer when every run of the row gives the same one, else `None`.
-/// Two surfaces that share a harness id would otherwise be captioned by whichever of them ran first.
 fn group_surface(runs: &[V]) -> Option<String> {
     let mut labels = runs.iter().map(|run| {
         let harness = run["model"]["harness"].as_str();
@@ -599,7 +570,6 @@ fn judged_rows(base: &[V], task: &V, usage: &V, catalog: &V, ctx: &Context) -> O
             .into_iter()
             .find(|m| m["model"] == base["model"]);
         let mut row = json!({"key":base["key"],"model":base["model"],"label":catalog_model.as_ref().map(|m|m["label"].clone()).unwrap_or(base["model"].clone()),"inCatalog":catalog_model.is_some(),"runtime":base["runtime"],"effort":base["effort"],"process":base["process"],"n":{"observed":observed["n"].as_u64().unwrap_or(0),"benchmark":benchmarks.iter().filter_map(|c|c["n"].as_u64()).sum::<u64>()},"basis":headline.map(|h|h["source"].clone()),"benchmark":headline.map(|h|h["benchmark"].clone()),"ranked":headline.is_some(),"rank":headline.map(|h|h["rank"].clone()),"verdict":shown["verdict"],"verdictLabel":shown["verdictLabel"],"why":why,"observed":observed,"benchmarks":benchmarks});
-        // The row's surface words travel with the row: the dashboard reads them from here, not from `runtime`.
         if let Some(surface) = base.get("runtimeLabel")
             && let Some(obj) = row.as_object_mut()
         {
@@ -680,7 +650,6 @@ fn counted(counts: &[(String, usize)], ctx: &Context) -> String {
 }
 fn runs_source(input: &V, docs: &[&V], unscored: usize, index: &Index, now: i64, ctx: &Context) -> Option<V> {
     let mut source = runs_source_of(input, docs, unscored, index, now, ctx)?;
-    // A snapshot taken while the scan was still running is partial, whatever its state says.
     if input["runs"]["partial"] == true {
         source["detail"] = json!(format!(
             "{} The scan is still running; this view is partial.",
@@ -819,7 +788,6 @@ fn catalog_source(
     ctx: &Context,
 ) -> Option<V> {
     let mut source = catalog_source_of(input, missing_types, missing_models, now, ctx)?;
-    // A snapshot taken while the scan was still running is partial, whatever its state says.
     if input["catalog"]["partial"] == true {
         source["detail"] = json!(format!(
             "{} The scan is still running; this view is partial.",
@@ -919,8 +887,6 @@ fn catalog_source_of(
     }
     Some(source_finish(base, "ok", format!("{}{not_added}", parts.join(" "))))
 }
-/// [`bump`]'s counts in first-seen order, with the key's position held so a run's count is
-/// one lookup (the list is searched per run, with up to one entry per distinct model).
 #[derive(Default)]
 struct Tally {
     order: Vec<(String, usize)>,
@@ -944,21 +910,12 @@ fn bump(counts: &mut Vec<(String, usize)>, key: &str) {
     }
 }
 
-/// What compose reads of one row, besides the docs it shows: from the run as stored (`raw`,
-/// the row's `doc`) and its display-normalized doc. The R4 owner holds these per snapshot and
-/// catalog; the envelope path makes them per call. Same values either way.
 pub struct RowFacts {
-    /// `model(doc)` as text (`""` when null).
     model_id: String,
-    /// `raw.task.type`.
     kind: String,
-    /// `raw.model.id` is null.
     raw_model_null: bool,
-    /// `raw.model.id` as text.
     raw_model_id: String,
-    /// The row's `file`.
     file: String,
-    /// The doc carries a review (`Index` joins only those).
     has_review: bool,
 }
 
@@ -974,9 +931,6 @@ pub fn row_facts(row: &V, doc: &V) -> RowFacts {
     }
 }
 
-/// Each doc's position in `sort_by(newest)` over all `docs` (stable), under `facts`; None when
-/// that sort could not be proved (an unreadable time or a missing rank), so the caller sorts
-/// per request as before. Restricted to a subset, this order is that subset's stable sort.
 pub fn newest_positions(docs: &[&V], facts: std::sync::Arc<crate::read_context::Presentation>) -> Option<Vec<usize>> {
     let ctx = Context::shared(facts, None);
     let order = newest_order(docs, &ctx);
@@ -997,9 +951,6 @@ pub fn compose(envelope: Envelope) -> Option<V> {
     compose_in(Context::new(envelope.presentation), envelope.data).map(|(view, _)| view)
 }
 
-/// R4 owned: the same view over facts held once per pushed facts generation (shared by every
-/// request that names it) plus the request's own `now` and its date words, which a generation's
-/// facts cannot hold. Byte-equal to [`compose`] of an envelope whose facts also hold `now`.
 pub fn compose_fed(
     data: V,
     facts: std::sync::Arc<crate::read_context::Presentation>,
@@ -1008,8 +959,6 @@ pub fn compose_fed(
     compose_fed_keep(data, facts, now).map(|(view, _)| view)
 }
 
-/// [`compose_fed`], also handing back the (large) input so the caller can release it off its
-/// request path.
 pub fn compose_fed_keep(
     data: V,
     facts: std::sync::Arc<crate::read_context::Presentation>,
@@ -1023,9 +972,7 @@ pub fn compose_fed_keep(
 
 fn compose_in(ctx: Context, data: V) -> Option<(V, V)> {
     let mut input = data;
-    // Epoch facts normalize UTC seconds; the resolver separately retains all nine fractional digits.
     crate::run_corrections::resolve_state(&mut input["runs"], |v| ctx.epoch(v))?;
-    // Borrowed, not cloned: the docs move into their normalized list; only a review is copied.
     let docs_in = std::mem::take(&mut input["docs"]);
     let V::Array(docs_in) = docs_in else {
         return None;
@@ -1062,11 +1009,6 @@ fn compose_in(ctx: Context, data: V) -> Option<(V, V)> {
     Some((view, input))
 }
 
-/// R4 owned: [`compose_fed`] over rows and docs the caller holds, by reference. The caller
-/// guarantees what the envelope path establishes itself: `rows` are the runs state's rows
-/// (corrections resolved, unique run ids), `docs` the display-normalized doc of each row in
-/// the same order with its run's review merged in, and neither holds a prototype name (checked
-/// once per held snapshot). `data` is the envelope without `runs.runs` and `docs`.
 #[allow(clippy::too_many_arguments)]
 pub fn compose_fed_parts(
     data: &V,
@@ -1087,8 +1029,6 @@ pub fn compose_fed_parts(
     compose_core(&ctx, data, rows, docs, row_facts, order)
 }
 
-/// `order`: each row's position in the stable newest order (see [`newest_positions`]), when
-/// the caller holds it; otherwise the two sorts run here.
 fn compose_core(
     ctx: &Context,
     input: &V,
@@ -1110,7 +1050,6 @@ fn compose_core(
     let (mut no_model, mut no_type, mut unknown_model, mut unknown_type) = (0, 0, 0, 0);
     let (mut missing_types, mut missing_models, mut unknown_tally) =
         (Tally::default(), Tally::default(), Tally::default());
-    // The unscored runs, as (index into `raw`, reason): only the ten shown are built.
     let mut examples: Vec<(usize, &'static str)> = Vec::new();
     let mut by_type: HashMap<String, Vec<(V, &str)>> = HashMap::new();
     for (at, run) in docs.iter().enumerate() {
@@ -1144,9 +1083,6 @@ fn compose_core(
         };
         examples.push((at, reason));
     }
-    // Run files this view scored: its own rows and the retained reviews that join them from
-    // outside its filter. A refused file with an earlier good copy under either is scored from
-    // that copy, not counted as unscored (SB3 low, 2026-11-23 A).
     let join_files = array(&input["joinReviewFiles"]);
     let mut run_files: HashSet<&str> = facts.iter().map(|f| f.file.as_str()).collect();
     run_files.extend(join_files.iter().filter_map(|file| file.as_str()));
@@ -1164,7 +1100,6 @@ fn compose_core(
     let (missing_types, missing_models, mut unknown_counts) =
         (missing_types.order, missing_models.order, unknown_tally.order);
     unknown_counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| ctx.compare(&a.0, &b.0)));
-    // `newest` reads `endedAt` and `id`, which each example copies from its run.
     let example_order = match order {
         Some(order) => {
             let mut picked: Vec<usize> = (0..examples.len()).collect();
@@ -1178,7 +1113,6 @@ fn compose_core(
     };
     let unscored = json!({"total":scan_limit+unreadable+no_model+no_type+unknown_model+unknown_type,"scanLimit":scan_limit,"unreadable":unreadable,"noModel":no_model,"noTaskType":no_type,"unknownModel":unknown_model,"unknownTaskType":unknown_type,"unknownModels":unknown_counts.iter().take(20).map(|(id,n)|json!({"id":id,"runs":n})).collect::<Vec<_>>(),"examples":example_order.iter().take(10).map(|&i|{let (at,reason)=examples[i];let raw=raw[at];json!({"id":raw["id"],"model":raw["model"]["id"],"taskType":raw["task"]["type"],"reason":reason,"endedAt":raw["endedAt"]})}).collect::<Vec<_>>()});
     let join = array(&input["joinReviews"]);
-    // No run with a review: the index is empty (Index::new would skip every run).
     let index = if facts.iter().all(|f| !f.has_review) && join.iter().all(|r| r["review"].is_null()) {
         Index::empty()
     } else {
@@ -1217,9 +1151,6 @@ fn compose_core(
         let mut task_types = Vec::new();
         for task in wanted {
             let mut rows = judged_rows(bases.get(s(&task["id"]))?, task, usage, catalog, ctx)?;
-            // Every ranked verdict compared the retained catalog definitions with the runs; a
-            // listing that failed this pass is disclosed on each of them. A row's own failure is
-            // already named and stays the row's (a rarer case than the one this covers).
             if let Some((state, as_of, age_seconds)) = &catalog_health {
                 for row in &mut rows {
                     if row["ranked"] == true
@@ -1270,13 +1201,6 @@ fn compose_core(
     ctx.valid().then_some(view)
 }
 
-// byModel and groups keep their struct field order: the NAPI module TS calls
-// (`composeByModel`, `composeGroups`) serializes the same structs with `preserve_order`
-// (this crate's serde_json feature), so both paths emit the same member order. The
-// earlier key sort here mirrored a sorted-map build that no longer exists.
-
-// JSON.stringify emits integral JS Numbers as integer tokens. Match the input the
-// existing Node adapter parses, including numeric fields its DTO declares as i64.
 fn native_input(value: V) -> V {
     match value {
         V::Number(number) => {

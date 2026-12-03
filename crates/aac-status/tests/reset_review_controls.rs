@@ -86,8 +86,6 @@ fn mixed_finish_and_alias_checks_remain_monotone_after_restart() {
         for _ in 0..6 {
             connections.push(Store::open(&dir.path().join("claims.sqlite")).unwrap());
         }
-        // One capture per account: take every check's ticket before the locker holds the
-        // writer, then race the verification transactions (the behavior this test drives).
         let mut tickets_a = (0..4)
             .map(|_| store.captured_ticket("route-a").unwrap())
             .collect::<Vec<_>>()
@@ -127,10 +125,6 @@ fn mixed_finish_and_alias_checks_remain_monotone_after_restart() {
         barrier.wait();
         std::thread::sleep(std::time::Duration::from_millis(80));
         locker.execute_batch("COMMIT").unwrap();
-        // A budget, not a wait: six connections under one BEGIN IMMEDIATE finished in under a
-        // second on every host measured, but a Windows workspace run stalled here for 5.5 minutes
-        // without naming a holder. A stalled round now fails with its number instead of hanging
-        // the suite (and a Windows job's timeout).
         let deadline = Instant::now() + Duration::from_secs(30);
         let mut answers: Vec<Value> = Vec::with_capacity(6);
         for _ in 0..6 {

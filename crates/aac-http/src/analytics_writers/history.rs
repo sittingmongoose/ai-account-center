@@ -101,13 +101,10 @@ impl<'a> Source<'a> {
         pricing: &dyn collect::Pricing,
     ) -> Result<bool> {
         let complete = cache.apply(self.tool, response, complete, LOOKBACK);
-        // The scanner's own unreadable-record count, bounded like the live writer's (r1 Medium):
-        // an incomplete backfill records it in scan history, beyond the live window.
         let unreadable_records = unreadable_records_of(response, self.tool);
         let readable = super::has_readable_records(response, &cache, self.tool);
         let (_, cause) = super::scan_state(response, self.tool, readable);
         if self.tool == "claude" {
-            // A later computer can reveal the original of a mirror seen in this scan.
             analytics_cache::put(store, &self.checkpoint(), &cache.encode()?)?;
             let mut part = self.claude_part(cache, 0);
             super::claude_contributions::reconcile(
@@ -275,8 +272,6 @@ impl Job {
             &previous,
         );
         if owners != *previous {
-            // Persist the choices before publishing. A crash between computers must
-            // retry with the same choices, even after a completed checkpoint is removed.
             claude_mirrors::save(store, claude_mirrors::HISTORY, &owners)?;
         }
         for ((source, ready), part) in pending.into_iter().zip(parts) {
@@ -437,7 +432,6 @@ impl Job {
 pub(super) fn commit_report(store: &Engine, value: Value) -> Result<()> {
     for mut validated in report::contract_reports(&[value])? {
         let sessions = std::mem::take(&mut validated.sessions);
-        // Each report is below the contract cap. Only the last batch declares coverage.
         let total = sessions.chunks(contract::MAX_SESSIONS).len().max(1);
         let mut cells = std::mem::take(&mut validated.cells);
         for index in 0..total {
@@ -450,9 +444,6 @@ pub(super) fn commit_report(store: &Engine, value: Value) -> Result<()> {
                 part.state = "partial".into();
                 part.complete = false;
                 part.cover_from = None;
-                // A scan's unreadable-record evidence is scan-wide: every batch is ingested on
-                // its own, and each incomplete part would log its own `activity.read` to the
-                // append-only Ledger, duplicating the scan. Only the final batch publishes it.
                 if let Some(counts) = part.counts.as_mut() {
                     counts.unreadable_records = None;
                 }
@@ -1187,7 +1178,6 @@ mod tests {
             ("scanning", None),
             "a mixed scan is partial"
         );
-        // The validated count rides the backfill report.
         assert_eq!(
             unreadable_records_of(&Answer::from_value(&answer), "devin"),
             Some(2)
@@ -1210,7 +1200,6 @@ mod tests {
                 .len()
                 == 1
         );
-        // Through the writer: incomplete, readable hour stored, live state untouched.
         let engine = aac_store::ops::open_engine(
             home.join("store").to_str().expect("fixture path"),
             None,
@@ -1236,7 +1225,6 @@ mod tests {
                 .expect("commit historical Devin"),
             "a mixed backfill is incomplete"
         );
-        // Hour starts are stored: read a full day around the old reply.
         let range = aac_store::ops::call(
             &engine,
             "activityRange",
@@ -1270,8 +1258,6 @@ mod tests {
             "the backfill never becomes live state: {sources}"
         );
 
-        // A healthy Devin live scan and overlapping Codex history must leave the Devin
-        // backfill disclosure intact in the actual All response.
         let hour = |at: i64| {
             aac_num::ecma::to_iso_string(at.div_euclid(3_600_000) * 3_600_000).expect("hour")
         };

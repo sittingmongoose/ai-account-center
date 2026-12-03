@@ -1,7 +1,3 @@
-// Logins (Central Logins step 1) on Accounts & Settings: the real GET /api/accounts/logins answers a read-only view
-// with no secret field, and the plate draws every row of the device fixture (web-dashboard/leptos/fixtures/
-// logins-view.json, invented names only) as one aligned line on a desktop and as three short lines on a phone, with
-// no sideways scroll. LOOK: the two screenshots.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -97,7 +93,6 @@ export const tests = {
 	async 'logins: every row drawn on a desktop and a phone'(t) {
 		await t.newContext({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1, serviceWorkers: 'block', timezoneId: 'UTC' });
 		await t.app.stub('/api/accounts/logins', { ...FIXTURE, generatedAt: new Date().toISOString() });
-		// the registry answered empty, so no account but the fixture's can reach a screenshot
 		await t.app.stub('/api/accounts/registry', { providers: [], accounts: [], jobs: [], trash: [] });
 		await t.app.noResets();
 		await t.app.open({ page: 'accounts' });

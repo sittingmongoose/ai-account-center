@@ -1,7 +1,3 @@
-//! Claude Code transcripts (`projects/**/*.jsonl`): assistant messages with usage, one count per API
-//! response, copies of one transcript in several folders counted once (copy groups). The Python
-//! helper's `_parse_claude_line`, `_emit_claude_response` and `_scan_claude_groups`.
-
 use super::{Flush, LineBox, Outcome, Parse, newest_first, read_file_with};
 use crate::collector::{Collector, MAX_CLAUDE_KEYS, MAX_FILES, Tokens};
 use crate::discover::{self, Env, T3Instance};
@@ -13,7 +9,6 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// A response in progress: (message+request key, model, hour, tokens, epoch ms, session key, raw-key).
 #[derive(Clone, Debug)]
 pub struct Pending {
     pub key: Option<String>,
@@ -22,18 +17,13 @@ pub struct Pending {
     pub tokens: Tokens,
     pub epoch_ms: i64,
     pub session: Option<String>,
-    /// Per-message key source: the message id, else the line offset.
     pub message_key: String,
-    /// Byte offset of the response's latest line (an updated response is sent again, same key).
     pub offset: u64,
 }
 
-/// An SSH mirror transcript: a path part named `ssh-<uuid>`.
 pub fn is_mirror(path: &Path) -> bool {
     let normal = util::normpath(path);
     let parts: Vec<String> = normal.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-    // Bytes, never a string cut: a 40-byte name of multi-byte characters is simply no mirror
-    // (FIX-ROUND-BIG 8).
     parts[..parts.len().saturating_sub(1)].iter().any(|part| {
         let bytes = part.as_bytes();
         bytes.len() == 40
@@ -43,7 +33,6 @@ pub fn is_mirror(path: &Path) -> bool {
 }
 
 pub fn parse_line(line: &str, collector: &mut Collector, kind: &str, filekey: &str, line_box: &mut LineBox) {
-    // Pre-filter before parsing, so conversation content is never decoded.
     if !line.contains("\"type\"") || !line.contains("\"assistant\"") || !line.contains("\"usage\"") {
         return;
     }
@@ -144,7 +133,6 @@ pub fn parse_line(line: &str, collector: &mut Collector, kind: &str, filekey: &s
     emit(collector, kind, filekey, pending, line_box.message_from);
 }
 
-/// Identity of a response when copies are reconciled (Python: "m:<message id>", else the tuple).
 fn identity(pending: &Pending) -> String {
     match &pending.key {
         Some(key) => format!("m:{}", key.split('\n').next().unwrap_or("")),
@@ -158,7 +146,6 @@ fn identity(pending: &Pending) -> String {
     }
 }
 
-/// Copy groups being reconciled collect the best (most output) record per response here.
 pub struct Chosen(pub HashMap<String, Pending>);
 
 thread_local! {
@@ -188,7 +175,6 @@ fn emit(collector: &mut Collector, kind: &str, filekey: &str, pending: Pending, 
         }
         return;
     }
-    // A copy is the same API response: its message id, as the server's experiment dedup keys it.
     let record_key = pending
         .key
         .as_ref()
@@ -237,7 +223,6 @@ pub fn flush(collector: &mut Collector, kind: &str, filekey: &str, line_box: &mu
     }
 }
 
-/// Every byte of `small` is a prefix of `large` (bounded; a timeout keeps both for keyed dedupe).
 fn is_prefix(small: &Path, large: &Path, deadline: Instant) -> bool {
     let (Ok(a), Ok(b)) = (std::fs::metadata(small), std::fs::metadata(large)) else {
         return false;
@@ -283,7 +268,6 @@ enum GroupKey {
     Bytes(bool, u64, String, String),
 }
 
-/// Python's `_scan_claude_groups`. True when the scan stopped early.
 pub fn scan_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse, flush_fn: Option<Flush>) -> bool {
     let mut unique: Vec<PathBuf> = Vec::new();
     let mut seen = HashSet::new();
@@ -315,8 +299,6 @@ pub fn scan_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse, f
             }
         }
     }
-    // Settled files (FINAL-NEON M1) are grouped unread: by name and earlier group, and by bytes
-    // only where an unsettled file has their size, so an unsettled copy joins their group.
     let mut stamps: Vec<Option<util::Print>> = Vec::with_capacity(paths.len());
     for path in &paths {
         if collector.expired() {
@@ -375,8 +357,6 @@ pub fn scan_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse, f
         });
         groups[slot].1.push(path.clone());
     }
-    // A group whose members are all settled stays settled, unread. A group with any unsettled
-    // member is read whole, its settled members with it (FINAL-NEON M1).
     let mut groups: Vec<Vec<PathBuf>> = groups
         .into_iter()
         .map(|(_, g)| g)
@@ -429,7 +409,6 @@ pub fn scan_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse, f
                 collector.truncated = true;
             }
         }
-        // A subset cannot replace the coherent cached group: leave every member unconfirmed.
         if usable.len() != group.len() {
             continue;
         }
@@ -503,7 +482,6 @@ pub fn scan_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse, f
                 continue;
             }
             if dedupe && let Some(records) = records {
-                // Merge this copy's responses into the group's choice (more output wins).
                 for (id, pending) in records {
                     match chosen.get(&id) {
                         Some(prior) if pending.tokens[1] <= prior.tokens[1] => {}
@@ -532,7 +510,6 @@ pub fn scan_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse, f
         if parsed.is_empty() {
             continue;
         }
-        // Only parsed files and byte-verified prefixes of parsed files are fresh.
         let confirmed: HashSet<PathBuf> = parsed
             .iter()
             .cloned()
@@ -575,7 +552,6 @@ pub fn scan_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse, f
                 collector.confirm_file("claude", &key);
             }
         }
-        // A fully read group also retires previous owners no longer present.
         collector.replaced_files.extend(members.iter().cloned());
         for old in previous {
             if let Some(keys) = prior_groups.get(&old) {
@@ -586,7 +562,6 @@ pub fn scan_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse, f
     false
 }
 
-/// Python's `_collect_claude`: "not_installed" when no root exists, else "ok".
 pub fn collect(
     collector: &mut Collector,
     home: &Path,
@@ -596,12 +571,9 @@ pub fn collect(
     instances: &[T3Instance],
 ) -> &'static str {
     let mut plan = discover::claude_roots(home, env, extra, instances, collector.deadline());
-    // Home has more children than the signature search looks at: named, and the kind is partial
-    // (FIX-ROUND-BIG 6).
     if let Some((read, total)) = plan.limit {
         collector.search_limit("claude", read, Some(total));
     }
-    // An account base that could not be listed: named, and the kind is partial (RECHECK-BIG-1 M3).
     for base in &plan.failed_bases {
         collector.unreadable_folder("claude", base);
     }
@@ -609,14 +581,11 @@ pub fn collect(
         collector.note_root("claude", path, "signature");
         collector.root_failure("claude", path, "unreadable", cause);
     }
-    // Experiment log folders are read through the copy rule, like other homes' logs (DESIGN 16.5).
     plan.others
         .extend(experiments.iter().map(|p| (p.clone(), "experiment")));
     for (path, origin) in plan.defaults.iter().chain(plan.others.iter()) {
         collector.note_root("claude", path, origin);
     }
-    // Every folder is probed first (DESIGN 16.4): a link onto a mount that hangs is reported, never
-    // stat'ed again; one that answers is read through its real path.
     let defaults: Vec<PathBuf> = plan.defaults.iter().map(|(p, _)| p.clone()).collect();
     let dirs = crate::fsx::dedup_dirs(&collector.reachable_dirs("claude", &defaults));
     let candidates: Vec<PathBuf> = plan.others.iter().map(|(p, _)| p.clone()).collect();

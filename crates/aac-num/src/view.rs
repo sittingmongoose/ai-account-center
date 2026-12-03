@@ -131,7 +131,6 @@ mod tests {
         ] {
             assert!(!reading_admitted(x), "{x}");
         }
-        // The exact `String(x)` word keeps its own narrower proof.
         assert!(!string_admitted(58.333333333333336));
         assert!(string_admitted(1e12));
     }

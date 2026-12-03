@@ -125,9 +125,6 @@ fn check(config: &Config, req: &RequestInfo, session: &Browser) -> Outcome {
     let configured = config.configured();
     let session = session.as_ref().map(|(_, session)| session);
     let authenticated = session.is_some_and(|session| session.authenticated);
-    // Whether this connection may open /ws, by the upgrade's own predicate: the dashboard origin,
-    // and either a signed-in browser session (auth on, no device bearer) or this computer (auth off).
-    // The page stops reconnecting when this is false, instead of retrying a refused upgrade forever.
     let ws_allowed = origin_allowed(&req.headers)
         && if config.enabled {
             authenticated && bearer(&req.headers).is_none()
@@ -186,7 +183,6 @@ fn login(
         let password = login_field(&req.body["password"], 1024);
         let remember = optional_bool(&req.body, "rememberMe");
         let (Some(username), Some(password), Ok(remember)) = (username, password, remember) else {
-            // Login predates the strict auth request body contract.
             state.spend_login(&budget, false);
             return Err(plain(400, "Username and password required"));
         };
@@ -752,13 +748,10 @@ fn valid_hash(hash: &str) -> bool {
 }
 
 fn verify(password: &str, hash: &str) -> bool {
-    // Native npm bcrypt accepts 2a/2b. The TS format preflight also admits 2y,
-    // but bcrypt itself refuses it; Rust must never turn that refusal into a match.
     if !hash.starts_with("$2a$") && !hash.starts_with("$2b$") {
         return false;
     }
     let bytes = password.as_bytes();
-    // Only modern 2b promises truncation. Oversized legacy inputs are refused.
     if hash.starts_with("$2a$") && bytes.len() > 72 {
         return false;
     }
@@ -932,12 +925,9 @@ mod tests {
         );
         let lan: IpAddr = "192.168.1.50".parse().unwrap();
         let local: IpAddr = "127.0.0.1".parse().unwrap();
-        // Open mode from another device: the upgrade refuses a non-loopback peer, so check says
-        // the socket may not open and the page must stop reconnecting.
         let off_lan = check_value(&open, lan, &None).await;
         assert_eq!(off_lan["authRequired"], json!(false));
         assert_eq!(off_lan["wsAllowed"], json!(false));
-        // Open mode on this computer: unchanged, the socket may open.
         let off_local = check_value(&open, local, &None).await;
         assert_eq!(off_local["wsAllowed"], json!(true));
     }

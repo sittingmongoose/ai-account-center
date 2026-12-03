@@ -229,7 +229,6 @@ pub(crate) fn read_trash(root: &Path) -> Option<Vec<Value>> {
     }
     for entry in entries.iter_mut() {
         public_trash_entry(entry)?;
-        // The reference drops unknown per-host metadata and keeps every launcher field.
         for (_, detail) in entry["hosts"].as_object_mut()? {
             *detail = json!({"trashName":detail["trashName"],"launcher":detail["launcher"]});
         }

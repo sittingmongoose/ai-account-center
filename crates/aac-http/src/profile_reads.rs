@@ -113,19 +113,14 @@ pub(crate) fn answer(
             .ok()?;
             aac_views::codex_profiles::summary(&input).ok()
         }
-        // M3: an adopted collection answers the quota route from the generation it holds; the
-        // public route no longer has to wait for a local cache that the adoption switched off.
         "/api/codex/profiles/quotas" if bytes.is_empty() => {
             let at = now_ms();
             let rows = crate::codex_quotas::rows_from_cache(cache?, at);
             crate::codex_quotas::answer(root, rows, at)
         }
         "/api/codex/profiles/quotas" => aac_views::codex_profiles::quotas(envelope(bytes)?).ok(),
-        // G6: the installed runtime answers with its own live proof, workers and probes once TS
-        // stops sending its input. A host that cannot resolve its trusted paths declines (TS).
         "/api/antigravity/profiles" if bytes.is_empty() => antigravity_inventory(root),
         "/api/antigravity/profiles" => aac_views::antigravity::inventory(envelope(bytes)?).ok(),
-        // G6: the quota read once TS stops sending its input, from the installed host's worker.
         "/api/antigravity/profiles/quotas" if bytes.is_empty() => {
             antigravity_quotas(root, false, now_ms())
         }

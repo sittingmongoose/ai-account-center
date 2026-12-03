@@ -89,7 +89,6 @@ fn url_matches(text: &str) -> Vec<String> {
         } else {
             continue;
         };
-        // `\b` before the scheme: start of text or an ASCII non-word character.
         if pos > 0 {
             let prev = text[..pos].chars().next_back();
             if prev.is_some_and(is_word) {
@@ -104,7 +103,6 @@ fn url_matches(text: &str) -> Vec<String> {
             }
             end = start + i + c.len_utf8();
         }
-        // The match needs at least one character after the scheme (`+`).
         if end > start {
             out.push(text[pos..end].to_string());
         }
@@ -187,7 +185,6 @@ impl Parser {
         let budget = MAX_SIGNIN_OUTPUT_BYTES - self.examined;
         let bytes = chunk.len();
         let accepted = if bytes > budget {
-            // Buffer.subarray(0, budget).toString(): a cut code point becomes U+FFFD.
             decode_prefix(&chunk.as_bytes()[..budget])
         } else {
             chunk.to_string()
@@ -317,7 +314,6 @@ fn decode_prefix(bytes: &[u8]) -> String {
         Err(error) => {
             let valid = error.valid_up_to();
             let mut out = String::from_utf8_lossy(&bytes[..valid]).into_owned();
-            // The remainder is one incomplete sequence at the cut: one replacement char.
             if valid < bytes.len() {
                 out.push('\u{fffd}');
             }
@@ -444,7 +440,6 @@ mod tests {
             expects_user_code: false,
             keep_query: false,
         });
-        // A scheme inside a word is not a match; the trailing ')' is stripped.
         assert_eq!(
             parser.push("xhttps://auth.openai.com/a (https://auth.openai.com/b).\n"),
             State::Ready

@@ -1,4 +1,3 @@
-//! Optional experiment discovery must not turn a complete known-root read into a partial read.
 use aac_usage::{discover::Env, protocol};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
@@ -35,7 +34,6 @@ fn optional_search_bound_keeps_complete_known_roots_complete_and_unknown_prior_f
     write(&home.path().join(".codex/sessions/rollout-fixture.jsonl"), &rollout());
     let unrelated = home.path().join("unrelated");
     fs::create_dir(&unrelated).unwrap();
-    // Deterministic entry bound, independent of machine speed or a sleep.
     for n in 0..20_010 {
         fs::write(unrelated.join(format!("file-{n:05}")), "").unwrap();
     }
@@ -47,7 +45,6 @@ fn optional_search_bound_keeps_complete_known_roots_complete_and_unknown_prior_f
     }
     assert_eq!(answer["rows"][0]["i"], 123);
     let mut prior = answer["kinds"]["codex"]["fingerprints"].clone();
-    // Read earlier from a folder only the optional walk found: the cut walk may not reach it now.
     prior["ab".repeat(32)] = json!({"size":10,"mtimeMs":20,"optionalRoot":true});
     let answer = scan(home.path(), json!({"codex":prior}));
     assert_eq!(answer["kinds"]["codex"]["unconfirmedFiles"], 1);
@@ -93,8 +90,6 @@ fn optional_time_bound_does_not_assert_that_unknown_log_roots_are_unread() {
     );
 }
 
-// Search-bound REVIEW-cheap M1: a forwarded candidate whose log lies below the reader's depth
-// cap must give the usage or say partial, never a complete empty read.
 #[test]
 fn deep_known_candidate_never_looks_complete() {
     let home = tempfile::tempdir().unwrap();
@@ -115,9 +110,6 @@ fn deep_known_candidate_never_looks_complete() {
     );
 }
 
-// Big review Wonder L7: the depth cap marks partial only when it leaves an entry unread. An empty
-// folder past the cap (or one holding only names every walk skips) is a complete read, as in the
-// Python reference; a log past the cap is still partial.
 #[test]
 fn depth_cap_is_partial_only_when_it_leaves_an_entry_unread() {
     let deep = |home: &Path| {
@@ -155,11 +147,6 @@ fn rollout_for(id: &str) -> String {
     rollout().replace("search-bound-fixture", id)
 }
 
-/// Monday scan-partial (2026-11-23): Claude Code and Codex delete their own old logs. A file that
-/// was read from a known log folder and is gone now cannot be hiding in a place the cut optional
-/// walk did not reach: its retained print must not keep the kind partial on every scan. A file
-/// first found under a folder only the optional walk discovered stays unconfirmed when it is
-/// missing, because a later cut walk may simply not have reached that folder.
 #[test]
 fn a_known_root_file_that_is_gone_is_not_unconfirmed_but_an_optional_root_file_is() {
     let home = tempfile::tempdir().unwrap();
@@ -167,8 +154,6 @@ fn a_known_root_file_that_is_gone_is_not_unconfirmed_but_an_optional_root_file_i
         &home.path().join(".codex/sessions/rollout-known.jsonl"),
         &rollout_for("search-bound-known"),
     );
-    // Popped first by the walk (it takes the last-sorted child first), so it is found before the
-    // unrelated folder spends the entry bound.
     let optional = home.path().join("zlab/run/codex/rollout-optional.jsonl");
     write(&optional, &rollout_for("search-bound-optional"));
     let unrelated = home.path().join("unrelated");
@@ -188,7 +173,6 @@ fn a_known_root_file_that_is_gone_is_not_unconfirmed_but_an_optional_root_file_i
         "only the walk-found folder's file is optional: {first}"
     );
 
-    // A known-root file read earlier and deleted since (a tool's own cleanup).
     let mut prior = prints.clone();
     prior.insert("cd".repeat(32), json!({"size":10,"mtimeMs":20,"newestUsageMs":null}));
     let answer = scan(home.path(), json!({"codex":prior}));
@@ -198,7 +182,6 @@ fn a_known_root_file_that_is_gone_is_not_unconfirmed_but_an_optional_root_file_i
         "a gone file from a fully listed known folder is not unknown: {answer}"
     );
 
-    // The walk-found file goes missing: it may sit in a folder a cut walk did not reach.
     fs::remove_file(&optional).unwrap();
     let answer = scan(home.path(), json!({"codex":prints}));
     assert_eq!(answer["kinds"]["codex"]["unconfirmedFiles"], 1, "{answer}");

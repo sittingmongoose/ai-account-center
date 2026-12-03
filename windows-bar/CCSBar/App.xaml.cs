@@ -22,11 +22,8 @@ public partial class App : System.Windows.Application
     private bool ownsInstance;
     private Preferences preferences = new();
 
-    /// <summary>Registers the shared theme brushes under their token names so XAML can use DynamicResource.</summary>
     internal void RegisterTheme()
     {
-        // Application resources are sealed (frozen), so styles get frozen copies at the target colours, replaced on
-        // every theme change. Elements built in code hold the shared animated brushes and cross-fade instead.
         foreach (var key in Theme.Tokens.Keys)
         {
             var brush = new SolidColorBrush(Theme.Color(key, Theme.IsDark)); brush.Freeze();
@@ -44,8 +41,6 @@ public partial class App : System.Windows.Application
             var args = e.Args;
             if (args.Length > 0 && args[0] == "--configure-stdin")
             {
-                // { baseURL, username, password }: pairs at once and stores only the device key; when the dashboard
-                // cannot pair this computer (no pairing yet, not trusted, not reachable) it stores version 1 as before.
                 var input = await Console.In.ReadToEndAsync();
                 if (input.Length > 16_384) throw new ArgumentException("Connection input is too large.");
                 var settings = JsonSerializer.Deserialize<ConnectionSettings>(input, Formatting.Json) ?? throw new ArgumentException("Invalid connection settings.");
@@ -58,7 +53,6 @@ public partial class App : System.Windows.Application
             RegisterTheme();
             if (args.Length > 2 && args[0] == "--e2e")
             {
-                // A live end-to-end step against a sandbox dashboard (scripts/E2E.ps1), with AAC_TRAY_STATE_DIR set.
                 var report = await E2E.Run(args[1], args[2]);
                 WriteReport(Path.Combine(args[2], "e2e-" + args[1] + ".json"), report);
                 Shutdown(report.Passed ? 0 : 1); return;
@@ -71,8 +65,6 @@ public partial class App : System.Windows.Application
             }
             if (args.Length > 1 && args[0] == "--render-fixture")
             {
-                // Offline: the bundled sanitized fixture only. No connection, provider request or account change.
-                // Failures are reported in the output folder, never in the installed app's state folder.
                 CheckReport report;
                 try { report = await FixtureRender.Run(this, args[1], args.Length > 2 ? args[2] : null); }
                 catch (Exception error)
@@ -89,11 +81,9 @@ public partial class App : System.Windows.Application
                 Motion.Enabled = false;
                 var proof = new MainWindow(preferences);
                 MainWindow = proof;
-                // Render the actual live WPF tree without creating a second tray instance.
                 proof.Show();
                 await proof.Refresh(false);
                 proof.UpdateLayout();
-                // Let the Loaded-priority work (the layout updates) run before the capture.
                 await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Loaded);
                 proof.UpdateLayout();
                 await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
@@ -107,9 +97,6 @@ public partial class App : System.Windows.Application
             showRequest = new EventWaitHandle(false, EventResetMode.AutoReset, "Local\\CCSBar-Windows-show-v1");
             if (!ownsInstance)
             {
-                // Launching again (Start menu, desktop shortcut) shows the running tray's panel. Let it take the
-                // foreground: this process was started by the user, so it may pass that right on. A background start
-                // (the logon task, or its CCS Bar alias, while a tray already runs) leaves the running tray alone.
                 Trace(background ? "background start, tray already running" : "handing over to the running tray");
                 if (!background) { AllowSetForegroundWindow(-1); showRequest.Set(); }
                 Shutdown(0); return;
@@ -130,7 +117,6 @@ public partial class App : System.Windows.Application
             {
                 if (background) await window.Refresh(false);
                 else await window.OpenPopup();
-                // A stored version 1 password is traded for a device key once, by itself (contract section 8).
                 try { await window.MigrateIfDue(); } catch (Exception error) { Trace("migration skipped: " + error.GetType().Name); }
             }
             else await window.OpenPopup();
@@ -138,7 +124,6 @@ public partial class App : System.Windows.Application
         catch (Exception failure)
         {
             Trace("startup failed: " + failure.GetType().Name);
-            // Never log exception bodies: connection credentials and account identities stay private.
             if (e.Args.Length > 0 && e.Args[0].StartsWith("--", StringComparison.Ordinal) && e.Args[0] != "--background") { Shutdown(1); return; }
             Directory.CreateDirectory(SecureStore.StateDirectory);
             File.WriteAllText(Path.Combine(SecureStore.StateDirectory, "startup-status.txt"), "AI Account Center startup failed. Check the connection or reinstall AI Account Center.");
@@ -181,7 +166,7 @@ public partial class App : System.Windows.Application
             using var stream = TrayIcon.AppIconStream();
             window.Icon = BitmapFrame.Create(stream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
         }
-        catch { /* The window keeps the application icon. */ }
+        catch {  }
     }
 
     private void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
@@ -189,7 +174,6 @@ public partial class App : System.Windows.Application
         if (e.Category is not (UserPreferenceCategory.General or UserPreferenceCategory.Color or UserPreferenceCategory.VisualStyle)) return;
         Dispatcher.BeginInvoke(new Action(() =>
         {
-            // Qualified: .NET 9+ added Application.ThemeMode, which would otherwise shadow our enum here.
             if (Theme.Mode == CCSBar.ThemeMode.Auto) Theme.Apply(CCSBar.ThemeMode.Auto, animate: true);
             tray?.ApplyTheme();
         }));
@@ -219,8 +203,6 @@ public partial class App : System.Windows.Application
 
     [DllImport("user32.dll")] private static extern bool AllowSetForegroundWindow(int processId);
 
-    /// <summary>Milestones only (never data or credentials), written when AAC_TRAY_TRACE names a file; used by the
-    /// isolated reopen check to tell a missing signal from a window that could not be shown.</summary>
     internal static void Trace(string milestone)
     {
         var file = Environment.GetEnvironmentVariable("AAC_TRAY_TRACE");

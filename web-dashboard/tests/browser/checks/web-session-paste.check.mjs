@@ -1,16 +1,10 @@
-// Write-only pasted web-session UI (Qwen Token Plan, OpenCode Zen console wallet, Muse Code):
-// masked password input clears on submit, never echoes secrets into DOM or state, handles
-// Qwen intl/cn region switch, OpenCode multi-workspace picker, and honest "Needs sign-in · cached"
-// status on desktop (1440px) and phone (390px). Synthetic fixtures only.
 import { homeAccounts, homeProfiles } from '../home-fixture.mjs';
 
 const at = (minutes) => new Date(Date.parse('2026-11-26T15:00:00Z') + minutes * 60_000).toISOString();
-// The card's aria-label is "<card label> <identity> details", so match the identity anywhere in it.
 const OC_CARD = '.hcard[aria-label*="opencode.go@example.invalid"]';
 const WALLET = { key: 'zen-balance', label: 'Wallet', kind: 'balance', usedPercent: null, remainingPercent: null, resetAt: null, windowMinutes: null, used: null, limit: null, remaining: 18.25, unit: 'USD' };
 const WALLET_UNAVAILABLE = { ...WALLET, remaining: null, status: 'unavailable' };
 
-/** Home with the fixture's OpenCode Go card holding its 5-hour window plus, when given, its wallet window. */
 function withWalletDashboard(wallet) {
 	const data = homeAccounts();
 	const now = Date.now();
@@ -245,7 +239,6 @@ export const tests = {
 		await t.viewport(1440, 900);
 		await openStubbedAccounts(t);
 
-		// Intercept PUT /api/accounts/web-session/* with deterministic synthetic responses
 		const sent = [];
 		await t.page.route('**/api/accounts/web-session/*', async (route) => {
 			const req = route.request();
@@ -297,11 +290,9 @@ export const tests = {
 			await route.continue();
 		});
 
-		// Verify honest "Needs sign-in · cached" badge on expired Qwen row
 		const qwenBadge = await t.page.textContent('.route:not([hidden]) .acc-item[data-row="qwen:usage"]');
 		await t.check('expired Qwen row shows Needs sign-in · cached', /Needs sign-in · cached/.test(qwenBadge || ''), qwenBadge);
 
-		// Open Qwen Paste/Reconnect flow
 		await t.page.click('.route:not([hidden]) .acc-item[data-row="qwen:usage"] [data-probe="paste-session:qwen"]');
 		await t.page.waitForSelector('.route:not([hidden]) [data-probe="flow:qwen"] [data-probe="flow-input:qwen"]', { timeout: 10000 });
 		const inputAttrs = await t.page.evaluate(() => {
@@ -310,10 +301,8 @@ export const tests = {
 		});
 		await t.check('Qwen cookie field is masked password with autocomplete=off', inputAttrs?.type === 'password' && inputAttrs?.autocomplete === 'off', JSON.stringify(inputAttrs));
 
-		// Crop desktop Qwen paste panel + expired row for visual inspection
 		await t.crop('web-session-paste-qwen-desktop', '.route:not([hidden]) [data-probe="flow:qwen"]', 'desktop 1440: Qwen write-only paste flow with masked cookie field and region buttons');
 
-		// Switch region to China, submit synthetic cookie, verify field clears and secret never appears in DOM
 		const qwenSecret = 'login_aliyunid_ticket=fixture-secret-qwen-888';
 		await t.page.click('.route:not([hidden]) [data-probe="web-session-region:qwen:cn"]');
 		await t.page.fill('.route:not([hidden]) [data-probe="flow-input:qwen"]', qwenSecret);
@@ -324,7 +313,6 @@ export const tests = {
 		await t.check('Qwen PUT sent region=cn', sent[0]?.body?.region === 'cn', JSON.stringify(sent[0]));
 		await t.audit('web-session paste desktop 1440');
 
-		// Open OpenCode wallet paste flow from the account's own row -> 409 workspace picker -> pick Team Zen
 		const ocSecret = 'auth=fixture-secret-opencode-777';
 		await t.page.click('.route:not([hidden]) .acc-item[data-row="opencode-go:acct:9f2c41d0"] [data-probe="paste-session:opencode-go:acct:9f2c41d0"]');
 		await t.page.waitForSelector('.route:not([hidden]) [data-probe="flow-input:opencode-go"]', { timeout: 10000 });
@@ -355,9 +343,6 @@ export const tests = {
 		await t.audit('web-session paste phone 390');
 	},
 
-	// Device pass r45: Remove wallet did nothing (its action kind was missing from the frame's page actions, so the tap
-	// was dropped). This one CLICKS it and expects the DELETE and the toast, and checks the row's layout: one trash
-	// (the key's own Remove), and Remove wallet beside Reconnect wallet, never in the name line.
 	async 'accounts: OpenCode Go Remove wallet sends the DELETE and the row keeps one trash at phone 402x874'(t) {
 		await t.newContext({ viewport: { width: 402, height: 874 }, deviceScaleFactor: 1, isMobile: true, hasTouch: true, serviceWorkers: 'block' });
 		const sent = [];
@@ -401,7 +386,6 @@ export const tests = {
 		await t.until('the removal toast', () => [...document.querySelectorAll('.toast')].some((el) => /wallet session removed/.test(el.textContent)), null, { timeout: 10000, hard: true });
 		await t.equal('one DELETE for this key\'s wallet session', JSON.stringify(sent.map((s) => [s.method, new URL(s.url).pathname, s.body.accountId])),
 			JSON.stringify([['DELETE', '/api/accounts/web-session/opencode-wallet', id]]));
-		// the paste flow says which key it is for
 		await t.page.click(`${r} [data-probe="paste-session:${id}"]`);
 		await t.until('the paste flow names its key', () => /Paste wallet session for Key 9f2c41d0/.test(document.querySelector('.route:not([hidden]) [data-probe="flow:opencode-go"]')?.textContent || ''), null, { timeout: 10000, hard: true });
 		const cookie = await t.page.evaluate(() => { const el = document.querySelector('.route:not([hidden]) [data-probe="flow-input:opencode-go"]'); return el ? parseFloat(getComputedStyle(el).fontSize) : 0; });
@@ -456,7 +440,6 @@ export const tests = {
 		await t.crop('discovered-keys-section-402', '.route:not([hidden]) .prov[data-provider="opencode-go"]', 'phone 402: discovered OpenCode Go row shares the exact same controls as stored OpenCode Go rows');
 		await t.audit('discovered OpenCode Go keys phone 402');
 
-		// Rename + Email on discovered row
 		await t.page.click(`${rowSel} [data-probe="rename:${id}"]`);
 		await t.page.waitForSelector(`${rowSel} [data-probe="rename-email:${id}"]`, { timeout: 10000 });
 		await t.snap('discovered-keys-rename-open-402x874');
@@ -464,7 +447,6 @@ export const tests = {
 		await t.page.fill(`${rowSel} [data-probe="rename-email:${id}"]`, 'studio@example.invalid');
 		await t.page.keyboard.press('Enter');
 		await t.until('discovered key rename toast appears', () => [...document.querySelectorAll('.toast')].some((el) => /Renamed to Studio Key/.test(el.textContent)), null, { timeout: 10000, hard: true });
-		// The body as a value, keys sorted: the controller builds its JSON in Rust now and a JSON object has no order.
 		const sortedBody = (body) => (body && typeof body === 'object' && !Array.isArray(body))
 			? Object.fromEntries(Object.keys(body).sort().map((key) => [key, sortedBody(body[key])]))
 			: Array.isArray(body) ? body.map(sortedBody) : body;
@@ -472,12 +454,10 @@ export const tests = {
 			JSON.stringify(sortedBody(calls.find((c) => c.method === 'PATCH')?.body)),
 			JSON.stringify(sortedBody({ label: 'Studio Key', email: 'studio@example.invalid' })));
 
-		// Replace key opens key flow on discovered row
 		await t.page.click(`${rowSel} [data-probe="replace-key:${id}"]`);
 		await t.page.waitForSelector('.route:not([hidden]) [data-probe="flow-input:opencode-go"]', { timeout: 10000 });
 		await t.page.click('.route:not([hidden]) [data-probe="flow:opencode-go"] [data-probe="flow-cancel:opencode-go"]');
 
-		// Remove asks approval with external-app-untouched wording
 		await t.page.click(`${rowSel} [data-probe="remove:${id}"]`);
 		await t.until('discovered key remove confirmation appears',
 			() => /other app on Ubuntu is not changed or deleted/.test(document.querySelector('.route:not([hidden]) .prov[data-provider="opencode-go"]')?.textContent || ''),
@@ -489,9 +469,6 @@ export const tests = {
 		await t.check('no sideways overflow with discovered-key confirmation open', await t.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
 	},
 
-	// The deliverable screenshots (402x874): one OpenCode Go card with its wallet
-	// balance line inside the card, and the same card with no console session.
-	// A pasted session whose read failed with nothing cached reads Wallet Unavailable.
 	async 'opencode-go card shows the per-account Wallet line at phone 402x874'(t) {
 		await t.newContext({ viewport: { width: 402, height: 874 }, deviceScaleFactor: 1, isMobile: true, hasTouch: true, serviceWorkers: 'block' });
 		await t.app.signIn();
@@ -507,7 +484,6 @@ export const tests = {
 		await t.crop('opencode-go-card-with-wallet-phone-402', OC_CARD, 'phone 402: the OpenCode Go card carries the Wallet $18.25 balance under its 5-hour usage window');
 		const withText = await cardText();
 		await t.check('wallet balance line renders inside the OpenCode Go card', /Wallet/.test(withText) && withText.includes('18.25'), withText.slice(0, 160));
-		// Device pass r45: "Wallet" and "$18.25" share one line when they fit, the value level with the label's text.
 		const level = async () => t.page.evaluate((sel) => {
 			const amt = [...document.querySelectorAll(`${sel} .hamount`)].find((el) => /Wallet/.test(el.textContent));
 			const label = amt?.querySelector('dt span')?.getBoundingClientRect();

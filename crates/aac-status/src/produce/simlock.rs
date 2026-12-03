@@ -1,27 +1,15 @@
-//! G16c: `simlock status --json` as the Status feed carries it.
-//!
-//! A port of `parseSimlockStatus` (`status-collectors.ts`): capacity per platform and the
-//! leases, never a lease id, owner id or token. A daemon still starting, a failed daemon or an
-//! answer without its capacity and leases is a fixed refusal; a worker that is not connected
-//! names a problem and its devices' leases are marked last-known.
-
 use super::browsers::short_text;
 use serde::Serialize;
 use serde_json::Value as Json;
 
-/// A refused answer, in the TypeScript error's fixed words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SimlockError {
-    /// `simlock answered in an unknown shape.`
     Shape,
-    /// `Simlock is starting and has not read its devices yet.`
     Starting,
-    /// `The Simlock daemon reports that it failed.`
     Failed,
 }
 
 impl SimlockError {
-    /// The error's message, as the collector puts it on the source.
     #[must_use]
     pub fn message(self) -> &'static str {
         match self {
@@ -32,7 +20,6 @@ impl SimlockError {
     }
 }
 
-/// One platform's capacity.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Capacity {
@@ -43,7 +30,6 @@ pub struct Capacity {
     pub over_limit: bool,
 }
 
-/// One lease.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Lease {
@@ -53,11 +39,9 @@ pub struct Lease {
     pub holder: Option<String>,
     pub since: Option<String>,
     pub expires_at: Option<String>,
-    /// The lease is on a worker the gateway cannot reach: what it last knew.
     pub last_known: bool,
 }
 
-/// A gateway worker that is not connected.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkerProblem {
@@ -66,7 +50,6 @@ pub struct WorkerProblem {
     pub last_seen_at: Option<String>,
 }
 
-/// The whole reading.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Status {
     pub capacity: Vec<Capacity>,
@@ -102,13 +85,6 @@ fn max_running(value: &Json) -> Option<&Json> {
         .or_else(|| value.get("limit"))
 }
 
-/// `capacityFromWorkers`: the fleet's capacity added up from its workers.
-///
-/// Every worker reports an iPhone and an Android row, but runs only the platforms its catalog
-/// lists, and a drained worker takes no new phones. So running and reserved come from every
-/// worker, a platform's cap only from a worker that can run it (any platform when the worker
-/// lists no catalog) and is not drained, and `global` from every worker that is not drained.
-/// `None` when no worker carries capacity: an older gateway's own sum stands.
 fn capacity_from_workers(workers: Option<&Json>) -> Option<Json> {
     let mut rows = serde_json::Map::new();
     let mut carried = false;
@@ -157,10 +133,6 @@ fn capacity_from_workers(workers: Option<&Json>) -> Option<Json> {
     carried.then(|| Json::Object(rows))
 }
 
-/// `parseSimlockStatus`.
-///
-/// # Errors
-/// See [`SimlockError`].
 pub fn parse_status(raw: &Json) -> Result<Status, SimlockError> {
     let rec = raw.as_object().ok_or(SimlockError::Shape)?;
     let health = raw
@@ -300,8 +272,6 @@ mod tests {
             }
         }))
         .unwrap();
-        // Platform order follows the answer's own object order (Node's), which this crate's
-        // JSON map keeps only with `preserve_order`; compare the rows by platform.
         let mut capacity = status.capacity.clone();
         capacity.sort_by(|a, b| a.platform.cmp(&b.platform));
         assert_eq!(
@@ -384,8 +354,6 @@ mod tests {
 
     #[test]
     fn adds_the_fleets_phone_caps_from_the_workers_that_can_run_each_platform() {
-        // The real gateway on 2026-11-20: every worker reports iPhone and Android rows, the
-        // gateway summed 6 iPhones where only the Mac's 2 exist.
         let worker = |label: &str, catalog: &str, ios: u64, android: u64, drained: bool| {
             let mut worker = json!({
                 "id": label,

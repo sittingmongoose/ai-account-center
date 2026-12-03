@@ -16,7 +16,6 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
-// --- the fake remote -------------------------------------------------------------------------
 #[derive(Default)]
 struct FakeState {
     host_open_results: VecDeque<AgentOpen>,
@@ -119,7 +118,6 @@ impl Remote for FakeRemote {
     }
 }
 
-// --- fixture roots and the synthetic binding set ----------------------------------------------
 struct Root(PathBuf);
 impl Root {
     fn new() -> Self {
@@ -260,7 +258,6 @@ fn owner(root: &Root, remote: Arc<FakeRemote>) -> Arc<ClaudeOpen> {
     ))
 }
 
-// --- the fixtures ------------------------------------------------------------------------------
 #[tokio::test]
 async fn unknown_profile_is_404() {
     let root = Root::new();
@@ -381,8 +378,6 @@ async fn managed_open_copies_then_launches_with_progress() {
     root.write_manifest(json!([gmail_entry(Some(policy()))]));
     let remote = Arc::new(FakeRemote::new());
     let source = record_value(1, "windows");
-    // The core's call order: closed, collect(target), collect(source), verify, collect(source),
-    // then per batch: closed, protected, append, collect(target). Retention runs after a copy.
     remote.queue_helper(
         "closed-check",
         vec![
@@ -452,7 +447,6 @@ async fn managed_open_copies_then_launches_with_progress() {
             .iter()
             .any(|call| call["mode"] == json!("snapshot-cleanup"))
     );
-    // One finished marker, no hold.
     assert!(!super::markers::open_held(root.path(), "gmail", "mac"));
     let marker_root = root.path().join("claude-history-pending");
     assert_eq!(std::fs::read_dir(&marker_root).expect("dir").count(), 1);
@@ -637,7 +631,6 @@ async fn cleanup_totals_every_profile_and_platform() {
     store["id"] = json!("store");
     store["email"] = json!("store@example.test");
     store["windows"]["isDefault"] = json!(true);
-    // store has no Mac launcher: one target; gmail has two.
     store.as_object_mut().expect("obj").remove("mac");
     root.write_manifest(json!([store, gmail_entry(Some(policy()))]));
     let remote = Arc::new(FakeRemote::new());
@@ -687,7 +680,6 @@ async fn policy_change_stops_the_copy_but_open_proceeds() {
         "protected-check",
         vec![ok_bytes(json!({"unchanged": true}))],
     );
-    // The policy disappears before the first append: the copy stops cleanly, Open proceeds.
     let open = owner(&root, Arc::clone(&remote));
     let root_path = root.path().to_path_buf();
     let manifest_path = root_path.join("claude-desktop-profiles.json");

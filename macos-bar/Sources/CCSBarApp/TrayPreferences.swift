@@ -16,24 +16,18 @@ enum TrayAppearance: String, CaseIterable, Identifiable {
   }
 }
 
-/// Settings that belong to this Mac only, kept in the app's own defaults: Appearance, what the menu bar
-/// shows and the open shortcut. Nothing here is shared with the dashboard or the Windows tray.
 @MainActor
 final class TrayPreferences: ObservableObject {
   static let shared = TrayPreferences()
   private let defaults: UserDefaults
-  /// False for the self-test: choices apply in memory and nothing is written to disk.
   private let persist: Bool
 
   @Published var appearance: TrayAppearance {
     didSet { if persist { defaults.set(appearance.rawValue, forKey: Keys.appearance) }; apply() }
   }
-  /// The menu-bar provider: a provider id, or "none" for the icon alone. Stored under the earlier
-  /// menuBarSource key, whose "codex"/"antigravity"/"none" values carry over unchanged.
   @Published var menuBarProvider: String {
     didSet { if persist { defaults.set(menuBarProvider, forKey: Keys.menuBarSource) } }
   }
-  /// The Claude account the menu bar shows (Claude has no active account). Nil means the first one.
   @Published var menuBarClaudeAccountID: String? {
     didSet {
       if persist {
@@ -45,7 +39,6 @@ final class TrayPreferences: ObservableObject {
   @Published var menuBarMode: MenuBarMode {
     didSet { if persist { defaults.set(menuBarMode.rawValue, forKey: Keys.menuBarMode) } }
   }
-  /// The global Option-Command-A shortcut that opens the panel. On by default.
   @Published var openShortcutEnabled: Bool {
     didSet { if persist { defaults.set(openShortcutEnabled, forKey: Keys.openShortcut) } }
   }
@@ -70,7 +63,6 @@ final class TrayPreferences: ObservableObject {
     openShortcutEnabled = defaults.object(forKey: Keys.openShortcut) as? Bool ?? true
   }
 
-  /// Light, Dark or Auto for every window, popover and menu this app shows; Auto follows macOS.
   func apply() {
     NSApplication.shared.appearance = appearance.nsAppearance
   }

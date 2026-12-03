@@ -1,7 +1,3 @@
-//! Rules shared by every reader, each identical to the Python helper's
-//! (`scripts/analytics-remote/analytics_usage_remote.py`), so a computer can move from one helper to
-//! the other without its cached rows and fingerprints changing.
-
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -25,12 +21,10 @@ pub(crate) fn digest_hex(digest: &[u8]) -> String {
     text
 }
 
-/// A path as text, the way Python's `str(path)` spells it on this OS.
 pub fn path_text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// Python's `os.path.normpath` for an absolute path: `.` dropped, `..` applied, separators collapsed.
 pub fn normpath(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {
@@ -48,7 +42,6 @@ pub fn normpath(path: &Path) -> PathBuf {
     out
 }
 
-/// Python's `os.path.abspath`.
 pub fn abspath(path: &Path) -> PathBuf {
     if path.is_absolute() {
         normpath(path)
@@ -57,16 +50,13 @@ pub fn abspath(path: &Path) -> PathBuf {
     }
 }
 
-/// Python's `os.path.realpath`: links resolved; Windows' verbatim `\\?\` prefix dropped.
 pub fn realpath(path: &Path) -> PathBuf {
-    // Under a mount that did not answer, nothing is resolved (FIX-ROUND-BIG 9).
     if crate::fsx::avoided(path) {
         return abspath(path);
     }
     match fs::canonicalize(path) {
         Ok(real) => strip_verbatim(real),
         Err(_) => {
-            // realpath of a missing path resolves what exists and keeps the rest.
             let mut existing = path.to_path_buf();
             let mut rest = Vec::new();
             while !existing.as_os_str().is_empty() {
@@ -101,7 +91,6 @@ fn strip_verbatim(path: PathBuf) -> PathBuf {
     path
 }
 
-/// A file's key: sha256(kind NUL absolute path). A compressed Codex rollout keeps its plain owner.
 pub fn filekey(kind: &str, path: &Path) -> String {
     let absolute = path_text(&abspath(path));
     let owner = if kind == "codex" && absolute.ends_with(".jsonl.zst") {
@@ -120,8 +109,6 @@ pub fn filekey(kind: &str, path: &Path) -> String {
     text
 }
 
-/// A file key that names what a file holds (a Codex conversation, a Muse session) rather than where
-/// it lies (FIX-ROUND-BIG 1 and 2): every copy, and the file after a move, keep the same rows.
 pub fn filekey_text(kind: &str, text: &str) -> String {
     let mut digest = Sha256::new();
     digest.update(kind.as_bytes());
@@ -134,7 +121,6 @@ pub fn filekey_text(kind: &str, text: &str) -> String {
     out
 }
 
-/// Python's `int(stat.st_mtime * 1000)`: seconds as a double, then milliseconds truncated.
 pub fn mtime_ms(meta: &fs::Metadata) -> i64 {
     (mtime_seconds(meta) * 1000.0) as i64
 }
@@ -152,7 +138,6 @@ pub fn mtime_seconds(meta: &fs::Metadata) -> f64 {
     }
 }
 
-/// Nanoseconds since the epoch (Python's `st_mtime_ns`).
 pub fn mtime_ns(meta: &fs::Metadata) -> i128 {
     match meta.modified() {
         Ok(time) => match time.duration_since(std::time::UNIX_EPOCH) {
@@ -178,7 +163,6 @@ impl CodexMessagePrefix {
     }
 }
 
-/// A file's fingerprint: size, mtime and digests of its first and last 256 bytes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Print {
     pub size: u64,
@@ -191,49 +175,24 @@ pub struct Print {
     pub usage_skipped: Option<bool>,
     pub wal_size: Option<u64>,
     pub wal_mtime_ms: Option<i64>,
-    /// Byte offset up to which this file's per-message records were sent (DESIGN 11.1a).
     pub msg_through: Option<u64>,
-    /// Digest of the file's first min(msgThrough, 256) bytes when they were sent: a file that only
-    /// grew keeps them, a rewritten one does not.
     pub msg_head: Option<String>,
     pub(crate) codex_message_prefix: Option<CodexMessagePrefix>,
-    /// How far a read that the deadline cut got, and where this answer's rows for the file start
-    /// (DESIGN 16.1). None for a file read whole in one call.
     pub progress: Option<ReadProgress>,
-    /// Records (Cursor runs, Devin replies) this database's last read could not count: an unchanged
-    /// database says so again (FIX-ROUND-BIG 5).
     pub unreadable_records: Option<u64>,
-    /// Earliest dated unreadable record. For a nonzero count, None means all are undated.
     pub oldest_unreadable_ms: Option<i64>,
-    /// The requested cutoff of this SQLite read.
     pub sqlite_min_date_ms: Option<i64>,
-    /// The last read was immutable while the write-ahead log held rows: said again while unchanged.
     pub wal_unread: Option<bool>,
-    /// A usage-shaped record this file holds could not be decoded: the file's earlier measurement
-    /// stands, but coverage is unverified. Retained through unchanged scans, cleared on a verified
-    /// read.
     pub unread_usage: Option<bool>,
-    /// The file's numbers include a date the reader had to estimate from the file's time: counted,
-    /// but the measured clock never uses it.
     pub estimated_clock: Option<bool>,
-    /// The newest measured usage event in this file, retained through unchanged scans. None
-    /// means no event was measured, not a zero-token event. `usage_clock` versions this evidence.
     pub newest_usage_ms: Option<i64>,
     pub usage_clock: bool,
     pub path_key: Option<String>,
     pub file_identity: Option<String>,
     pub append_state: Option<Value>,
-    /// Read from a folder only the optional experiment walk found (not a known root and not a
-    /// requested experiment root). Only such a file, once missing, can be hiding in a folder a
-    /// later cut walk did not reach; a known root's missing file is gone.
     pub optional_root: Option<bool>,
 }
 
-/// A resumable read's place in one file (DESIGN 16.1). `through` is the decoded byte offset after
-/// the last complete line parsed: None once the file was read to its end. `from` is where this
-/// answer's rows for the file start, when they continue an earlier read (the server adds them to
-/// the rows it kept). `state` is the reader's carry-over between lines. `name` is the file name
-/// without its conversation id, and `decoded` the decoded size when the file says it.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct ReadProgress {
     pub through: Option<u64>,
@@ -243,9 +202,6 @@ pub struct ReadProgress {
     pub decoded: Option<u64>,
 }
 
-/// A log's name for the page (FIX-ROUND-BIG 18): never any part of the file name past what is
-/// checked. A Codex rollout is `rollout-<its time>-<session key>` (the contract's 16-hex session
-/// key, never the id); any other log is `log-<12 hex of its name>`. The extension is kept.
 pub fn display_name(path: &Path) -> String {
     let name = path
         .file_name()
@@ -418,7 +374,6 @@ impl Print {
 }
 
 pub fn fingerprint(path: &Path) -> Option<Print> {
-    // Regular files only, never a FIFO or a cloud placeholder (FIX-ROUND-BIG 9 and 15).
     let mut handle = crate::fsx::open_regular(path).ok()?;
     let meta = handle.metadata().ok()?;
     let mut buffer = vec![0u8; 256];
@@ -535,7 +490,6 @@ impl serde::Serialize for Print {
     }
 }
 
-/// The typed equivalent against a compact [`crate::prior::PriorPrint`].
 pub fn same_prior_print(prior: Option<&crate::prior::PriorPrint>, current: &Print) -> bool {
     let Some(prior) = prior else {
         return false;
@@ -550,9 +504,6 @@ fn has_control(text: &str) -> bool {
     text.chars().any(|c| (c as u32) < 0x20 || c as u32 == 0x7f)
 }
 
-/// The server's own credential screen for a usage text (`safe_usage_text`): a value it would
-/// refuse must never leave the scanner as a model or provider, or one odd log line turns the
-/// whole answer into `bad_response` (Fable L8).
 fn credential_shaped(text: &str) -> bool {
     let lower: Vec<char> = text.chars().flat_map(char::to_lowercase).collect();
     let at = |i: usize, word: &str| -> bool {
@@ -580,7 +531,6 @@ fn credential_shaped(text: &str) -> bool {
     })
 }
 
-/// Python's `str.strip()`: Unicode whitespace on both ends.
 pub fn py_strip(text: &str) -> &str {
     text.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
 }
@@ -601,12 +551,10 @@ pub fn clean_provider(value: Option<&Value>) -> Option<String> {
     clean_text(value, PROVIDER_MAX_LEN)
 }
 
-/// The published session key: sha256("aac-session-v1:<kind>:<id>")[0:16]; None without an id.
 pub fn session_key(kind: &str, session_id: Option<&str>) -> Option<String> {
     session_hash(kind, session_id).map(|hash| hash[..16].to_string())
 }
 
-/// The full 64-hex digest of the same namespace (the DB audit's `sessionHash`).
 pub fn session_hash(kind: &str, session_id: Option<&str>) -> Option<String> {
     let id = session_id?;
     if id.is_empty() {
@@ -622,12 +570,10 @@ pub fn session_hash(kind: &str, session_id: Option<&str>) -> Option<String> {
     Some(text)
 }
 
-/// The first `max` characters (Python's `text[:max]`).
 pub fn prefix_chars(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
 }
 
-/// Python's `_non_negative_number`: a finite number >= 0 that is not a boolean.
 pub fn non_negative(value: Option<&Value>) -> Option<f64> {
     let number = match value? {
         Value::Number(number) => number.as_f64()?,
@@ -640,7 +586,6 @@ pub fn non_negative(value: Option<&Value>) -> Option<f64> {
     }
 }
 
-/// Python's `int(float)`: truncation toward zero of a non-negative number.
 pub fn int_of(value: f64) -> u64 {
     if value >= 18446744073709551615.0 {
         u64::MAX
@@ -649,9 +594,6 @@ pub fn int_of(value: f64) -> u64 {
     }
 }
 
-// ------------------------------------------------------------------ time
-
-/// Days since 1970-01-01 to (year, month, day), proleptic Gregorian.
 fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -675,7 +617,6 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     era * 146_097 + doe as i64 - 719_468
 }
 
-/// Python's `_hour_label`: "YYYY-MM-DD HH:00" in UTC, None before the epoch or past now + 1 hour.
 pub fn hour_label(epoch_ms: i64, now_ms: i64) -> Option<String> {
     if epoch_ms < 0 || epoch_ms > now_ms + 3_600_000 {
         return None;
@@ -690,8 +631,6 @@ pub fn hour_label(epoch_ms: i64, now_ms: i64) -> Option<String> {
     Some(format!("{year:04}-{month:02}-{day:02} {hour:02}:00"))
 }
 
-/// ISO-8601 to epoch ms as Python's `datetime.fromisoformat` reads a log timestamp ("Z" accepted,
-/// a missing offset is UTC). Fractions of 1 to 9 digits; None when unusable.
 pub fn iso_ms(value: &str) -> Option<i64> {
     let text = py_strip(&value.replace('\u{feff}', "")).to_string();
     let bytes = text.as_bytes();
@@ -774,7 +713,6 @@ pub fn iso_ms(value: &str) -> Option<i64> {
     }
     let days = days_from_civil(year, month, day);
     let seconds = days * 86_400 + hour * 3600 + minute * 60 + second - offset_seconds;
-    // Python: int(moment.timestamp() * 1000), the timestamp a double.
     let timestamp = seconds as f64 + nanos as f64 / 1e9;
     Some((timestamp * 1000.0) as i64)
 }
@@ -788,7 +726,6 @@ fn days_in_month(year: i64, month: u32) -> u32 {
     }
 }
 
-/// Epoch ms as an ISO-8601 UTC string with milliseconds.
 pub fn iso_from_ms(epoch_ms: i64) -> String {
     let seconds = epoch_ms.div_euclid(1000);
     let millis = epoch_ms.rem_euclid(1000);
@@ -803,7 +740,6 @@ pub fn iso_from_ms(epoch_ms: i64) -> String {
     )
 }
 
-/// sha256 of a file's first `length` bytes (at most 256), for `msgHead`.
 pub fn head_digest(path: &Path, length: u64) -> Option<String> {
     let mut handle = crate::fsx::open_regular(path).ok()?;
     let mut buffer = vec![0u8; length.min(256) as usize];
@@ -869,7 +805,6 @@ mod tests {
 
     #[test]
     fn session_keys_use_the_published_namespace() {
-        // sha256("aac-session-v1:omp:abc")
         let full = session_hash("omp", Some("abc")).unwrap();
         assert_eq!(full.len(), 64);
         assert_eq!(session_key("omp", Some("abc")).unwrap(), full[..16]);

@@ -33,8 +33,6 @@ impl Writer {
                 backup: BackupClass::Snapshot,
             })?;
         }
-        // Legacy TS and Python still use the presence marker. The new writer additionally
-        // holds each file's kernel lease for the whole lifetime of its job.
         let legacy = registry.claim(root, Path::new(LEGACY), "app-updates")?;
         let expanded = registry.claim(root, Path::new(EXPANDED), "app-updates")?;
         let restart = root.join("t3-restart.lock");
@@ -185,8 +183,6 @@ pub(super) fn load(root: &Path) -> Option<Job> {
         job.finished_at = Some(clock());
         job.active_platform = None;
         job.hosts = None;
-        // The owner disappeared. Rows it never reported are unknown, so the
-        // dashboard can show them and Retry failed can rerun the entire scope.
         for host in hosts() {
             if job.in_scope(host) {
                 job.fill(host, "unknown", "host_unknown");
@@ -211,8 +207,6 @@ fn decode(saved: Value) -> Option<Job> {
         None => None,
         Some(value) => Some(decode_scope(value)?),
     };
-    // The legacy rollback view of a retry with no legacy hosts/apps has an
-    // empty host map and no expected rows. It is still a retry, not a full job.
     if scope.is_none()
         && raw["expectedResults"].as_u64() == Some(0)
         && raw["hosts"]

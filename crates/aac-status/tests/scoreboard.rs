@@ -1,7 +1,3 @@
-//! The Scoreboard by-model composer's words: the golden pair from the Leptos page
-//! builder's contract, then the cases the contract names (no effort, an unknown runtime,
-//! a job with nothing but not-enough-data rows) and the schema-drift refusals.
-
 use aac_status::ops;
 use aac_status::scoreboard::{ByModel, ViewIn, by_model};
 use serde_json::{Value, json};
@@ -10,13 +6,10 @@ fn fixture(name: &str) -> String {
     std::fs::read_to_string(format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
 }
 
-/// A fixture the whole repository shares: the scoreboard envelopes live in the root `tests/fixtures` (the Store
-/// composer's parity tests read the same file, so one envelope feeds both answers).
 fn shared_fixture(name: &str) -> String {
     std::fs::read_to_string(format!("{}/../../tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
 }
 
-/// JSON equality that treats 1 and 1.0 as the same number, as the page's JSON does.
 fn assert_same_json(actual: &Value, expected: &Value) {
     fn same(actual: &Value, expected: &Value) -> bool {
         match (actual, expected) {
@@ -95,8 +88,6 @@ fn the_golden_pair_through_the_dispatch_too() {
 
 #[test]
 fn a_run_naming_a_model_the_catalog_does_not_list_is_flagged_in_the_foot() {
-    // The golden's example/example-1 row: named in the foot with its runs. A catalog that knows
-    // every model in the runs flags nothing (B11).
     let view = by_model(&golden_view()).unwrap();
     for panel in &view.views {
         let words: Vec<&str> = panel.foot.iter().map(|run| run.text.as_str()).collect();
@@ -138,8 +129,6 @@ fn a_model_with_no_effort_reads_effort_unknown_and_names_without_the_dot() {
         .expect("the golden view has Haiku 5.5");
     assert_eq!(haiku.effort, None);
     assert_eq!(haiku.effort_text, "effort unknown");
-    // A pick's why for such a model names it without the " · effort" dot; the golden's
-    // Sonnet foot line does the same.
     let foot: Vec<&str> = view.views[0].foot.iter().map(|run| run.text.as_str()).collect();
     assert!(
         foot.iter().any(|text| text.contains("(Sonnet 5.5 has 2 runs)")),
@@ -149,8 +138,6 @@ fn a_model_with_no_effort_reads_effort_unknown_and_names_without_the_dot() {
 
 #[test]
 fn an_unknown_runtime_keeps_its_id_and_gets_no_mark() {
-    // The golden's example/example-1 row runs under OMP, which the maps know; an unknown
-    // one must pass through unnamed. Build a one-row view to say it precisely.
     let small: Value = json!({
         "catalog": {
             "minRuns": 5,
@@ -192,7 +179,6 @@ fn an_unknown_runtime_keeps_its_id_and_gets_no_mark() {
     assert_eq!(model.runtime, "new-runtime");
     assert_eq!(model.mark, None);
     assert_eq!(model.head, "new-runtime · ");
-    // A mark the maps do know still comes through on the golden's own rows.
     let golden_view = by_model(&golden_view()).unwrap();
     let glm = golden_view.views[0]
         .models
@@ -205,23 +191,16 @@ fn an_unknown_runtime_keeps_its_id_and_gets_no_mark() {
 
 #[test]
 fn a_shared_harness_id_reads_from_the_run_s_own_provider() {
-    // scoreboard-acp-word: `acp` is one harness id that Devin, zcode, OMP and Mistral Vibe all record, so the word
-    // comes from what the run already writes, its provider; every other harness keeps its known word, and an id no
-    // rule knows stays as written.
     for (provider, harness, expected) in [
         (None, Some("acp"), "ACP"),
         (Some(""), Some("acp"), "ACP"),
         (Some("  "), Some("acp"), "ACP"),
         (Some("mistral-vibe"), Some("acp"), "Mistral Vibe"),
-        // agent-report 1.9.6 writes the provider the fleet uses ("mistral") beside the ACP harness, and the runs
-        // before the naming rule wrote the id as `acpregistry`; both read the provider table's label.
         (Some("mistral"), Some("acp"), "Mistral Vibe"),
         (Some("mistral"), Some("acpregistry"), "Mistral Vibe"),
         (Some("devin"), Some("acp"), "Devin"),
-        // A surface that is also its own harness id is named by itself, capitalised and read from the tables.
         (Some("devin"), Some("devin"), "Devin"),
         (Some("omp"), Some("acp"), "OMP"),
-        // A harness that names itself keeps its own word, whatever provider a filer typed beside it.
         (Some("anthropic"), Some("codex"), "Codex"),
         (Some("mistral-vibe"), Some("codex"), "Codex"),
         (Some("mistral-vibe"), None, ""),
@@ -235,8 +214,6 @@ fn a_shared_harness_id_reads_from_the_run_s_own_provider() {
     }
 }
 
-/// The precision fixture with its three runs moved onto ACP surfaces and their correction chain dropped, so all three
-/// stay effective runs: `base` and `a-newer` share one canonical model, `z-older` is another surface's model.
 fn envelope_with_acp_surfaces(vibe_providers: (&str, &str)) -> Value {
     let mut envelope: Value =
         serde_json::from_str(&shared_fixture("run-corrections-precision-scoreboard.json")).unwrap();
@@ -284,7 +261,6 @@ fn envelope_with_acp_surfaces(vibe_providers: (&str, &str)) -> Value {
     envelope
 }
 
-/// The composed view's rows of the `build` task type under the `building` use, as `(model, runtime, runtimeLabel)`.
 fn build_rows(composed: &Value) -> Vec<(String, String, String)> {
     composed["uses"]
         .as_array()
@@ -318,8 +294,6 @@ fn compose_acp(vibe_providers: (&str, &str)) -> Value {
 
 #[test]
 fn a_row_of_one_acp_surface_reads_that_surface_s_own_words() {
-    // scoreboard-acp-word: `acp` is one harness id that Devin, zcode, OMP and Mistral Vibe all record, so a row of one
-    // surface reads the surface's words from the run's provider — not the acronym, and not the raw id.
     let composed = compose_acp(("mistral-vibe", "mistral-vibe"));
     let rows = build_rows(&composed);
     let vibe = rows
@@ -333,7 +307,6 @@ fn a_row_of_one_acp_surface_reads_that_surface_s_own_words() {
             .any(|(model, _, label)| model == "devin/devin-2" && label == "Devin"),
         "another surface keeps its own word: {rows:#?}"
     );
-    // Every other row keeps its bytes: only the ACP rows name a surface.
     for (model, runtime, label) in &rows {
         if runtime != "acp" {
             assert!(label.is_empty(), "{model} on {runtime} carries no label");
@@ -343,8 +316,6 @@ fn a_row_of_one_acp_surface_reads_that_surface_s_own_words() {
 
 #[test]
 fn a_row_of_two_acp_surfaces_keeps_the_harness_id_s_word() {
-    // The review's mixed group: one model, effort and `acp` harness from two providers. One caption must not speak for
-    // both, so the row keeps the harness id's own word ("ACP") instead of naming whichever run came first.
     let composed = compose_acp(("mistral-vibe", ""));
     let rows = build_rows(&composed);
     let vibe: Vec<&(String, String, String)> = rows
@@ -358,8 +329,6 @@ fn a_row_of_two_acp_surfaces_keeps_the_harness_id_s_word() {
 
 #[test]
 fn the_by_model_row_captions_a_named_surface_and_keeps_two_apart() {
-    // The dashboard's own rows: a row that names its surface reads it, and two surfaces of one model are two captions
-    // rather than one that speaks for both (`scoreboard-acp-word`).
     let row = |label: Option<&str>, added: u64| {
         let mut row = json!({
             "model": "mistral-vibe/mistral-medium-3", "label": "Mistral Medium 3", "runtime": "acp",
@@ -407,19 +376,15 @@ fn the_by_model_row_captions_a_named_surface_and_keeps_two_apart() {
     let model = &named.views[0].models[0];
     assert_eq!(model.runtime, "Mistral Vibe");
     assert_eq!(model.head, "Mistral Vibe · ");
-    // The owner's label rule (TL-AR196-BOTHNAMES): provider first, then the model, then the effort. The model
-    // word itself carries no second effort line: the page draws the server's one string.
     assert_eq!(model.label, "Mistral Vibe, Mistral Medium 3");
     assert_eq!(
         model.surface_label.as_deref(),
         Some("Mistral Vibe, Mistral Medium 3, high")
     );
-    // No surface words: every other row keeps its bytes, label and all.
     let plain = view(vec![row(None, 0)]);
     assert_eq!(plain.views[0].models[0].runtime, "ACP");
     assert_eq!(plain.views[0].models[0].label, "Mistral Medium 3");
     assert_eq!(plain.views[0].models[0].surface_label, None);
-    // Two surfaces of one model are two rows here too, each captioned on its own.
     let both = view(vec![row(Some("Mistral Vibe"), 0), row(Some("Devin"), 1)]);
     let captions: Vec<&str> = both.views[0]
         .models
@@ -430,9 +395,6 @@ fn the_by_model_row_captions_a_named_surface_and_keeps_two_apart() {
     assert!(captions.contains(&"Mistral Vibe") && captions.contains(&"Devin"));
 }
 
-/// The owner's rule for a Vibe and a Devin run (card TL-AR196-BOTHNAMES): the row reads provider, model, effort, and
-/// a run with no effort omits that part. The two surfaces arrive the way agent-report 1.9.6 writes them: Vibe as
-/// provider `mistral-vibe` on harness `acp`, Devin as provider `devin` on harness `devin`.
 #[test]
 fn an_acp_run_reads_provider_then_model_then_effort() {
     let row = |model: &str, label: &str, runtime: &str, surface: &str, effort: Option<&str>| {
@@ -498,7 +460,6 @@ fn an_acp_run_reads_provider_then_model_then_effort() {
     assert_eq!(devin.runtime, "Devin");
     assert_eq!(devin.label, "Devin, SWE-2.1 Max");
     assert_eq!(devin.surface_label.as_deref(), Some("Devin, SWE-2.1 Max, max"));
-    // A run without an effort omits that part rather than printing a placeholder.
     let no_effort = models
         .iter()
         .find(|m| m.model == "devin/swe-2-1-max" && m.effort.is_none())
@@ -517,7 +478,6 @@ fn a_job_with_only_not_enough_data_rows_has_no_column_and_is_named_in_the_foot()
     let foot: Vec<&str> = pipeline.foot.iter().map(|run| run.text.as_str()).collect();
     assert!(foot.iter().any(|text| text.contains("Build (Sonnet 5.5 has 2 runs)")));
     assert!(foot.iter().any(|text| text.contains("Research report")));
-    // The models' cell maps still carry the shown jobs only, null for a job not run.
     let sol = pipeline
         .models
         .iter()
@@ -537,8 +497,6 @@ fn unknown_fields_are_ignored_and_a_missing_required_field_refuses() {
     let expected: Value = serde_json::from_str(&fixture("scoreboard-by-model.json")).unwrap();
     assert_same_json(&serde_json::from_str::<Value>(&answer).unwrap(), &expected);
 
-    // A missing required field (a row without its verdict, a view without its catalog)
-    // rejects the call: the route then serves no byModel field, never a guess.
     let mut no_verdict: Value = serde_json::from_str(&fixture("scoreboard-view.json")).unwrap();
     no_verdict["uses"][0]["taskTypes"][0]["rows"][0]
         .as_object_mut()
@@ -570,9 +528,6 @@ fn the_read_note_comes_from_the_runs_source_detail() {
         "Which model to use for which job. Each row is one model at one effort. A verdict needs at least 5 runs"
     ));
 }
-
-// The reviewer's repro inputs (2026-11-09 spend/byModel recheck), plus the two refusals
-// the review accepted and asked to lock.
 
 fn facts_kept(view: &ByModel) -> Vec<(String, String, String)> {
     let mut out = Vec::new();
@@ -617,7 +572,6 @@ fn edit_objects(value: &mut Value, visit: &mut dyn FnMut(&mut serde_json::Map<St
 
 #[test]
 fn a_null_scout_value_is_omitted_not_printed_as_zero() {
-    // repro/scout-null.json: facts-kept.value is null, the bounds are still numbers. A2.
     let parsed: ViewIn = serde_json::from_str(&fixture("repro/scout-null.json")).unwrap();
     let view = by_model(&parsed).expect("a null scout measure is left out, not a refusal");
     let facts = facts_kept(&view);
@@ -637,7 +591,6 @@ fn a_null_scout_value_is_omitted_not_printed_as_zero() {
 
 #[test]
 fn a_null_scout_bound_is_omitted_not_printed_as_zero() {
-    // Same repro, with a known value and a null low bound: the note must not say 0%.
     let mut doc: Value = serde_json::from_str(&fixture("repro/scout-null.json")).unwrap();
     edit_objects(&mut doc, &mut |map| {
         if let Some(Value::Object(facts)) = map.get_mut("facts-kept") {
@@ -653,7 +606,6 @@ fn a_null_scout_bound_is_omitted_not_printed_as_zero() {
 
 #[test]
 fn an_avoid_row_without_cheating_says_how_many_runs() {
-    // repro/avoid-no-cheating.json: GLM 5.3 is Avoid on quality, with no cheating measure. A3.
     let parsed: ViewIn = serde_json::from_str(&fixture("repro/avoid-no-cheating.json")).unwrap();
     let view = by_model(&parsed).expect("a missing cheating measure is not a refusal of byModel");
     let mut subs = Vec::new();
@@ -676,8 +628,6 @@ fn an_avoid_row_without_cheating_says_how_many_runs() {
 
 #[test]
 fn the_rounds_each_item_took_to_pass_reach_the_cell_and_the_report() {
-    // The golden's Opus worknode-build quality carries firstTry: the cell and the report say how
-    // many items needed no fix round (B6).
     let parsed: ViewIn = serde_json::from_str(&fixture("scoreboard-view.json")).unwrap();
     let view = by_model(&parsed).expect("the golden view composes");
     let mut cell_subs = Vec::new();
@@ -718,7 +668,6 @@ fn the_rounds_each_item_took_to_pass_reach_the_cell_and_the_report() {
 
 #[test]
 fn a_view_without_first_try_keeps_the_plain_passed_sentence() {
-    // An older view that carries no firstTry adds no clause, never a 0 (B6).
     let mut doc: Value = serde_json::from_str(&fixture("scoreboard-view.json")).unwrap();
     edit_objects(&mut doc, &mut |map| {
         if let Some(Value::Object(quality)) = map.get_mut("quality") {
@@ -769,11 +718,6 @@ fn a_per_task_speed_with_no_value_is_still_refused() {
 
 #[test]
 fn the_pick_uses_the_same_process_as_the_cell_and_the_sheet() {
-    // D3 on real data's shape: one model, two processes. The older process (rank 1,
-    // recommended) and the newer one (rank 2, fine) must not both surface: the pick, the
-    // cell and the sheet all draw on the chosen process, so the pick says the only model
-    // tried and never compares the model with itself. A speed that formats to zero time
-    // reads "–", and one model reads "1 model", never "1 models".
     let misses = |value: f64| json!({ "value": value, "n": 12, "low": 0.01, "high": 0.03, "of": 19, "per": 1075 });
     let bench = |version: &str| {
         json!({
@@ -825,8 +769,6 @@ fn the_pick_uses_the_same_process_as_the_cell_and_the_sheet() {
     let meta: Vec<&str> = pipeline.meta.iter().map(|run| run.text.as_str()).collect();
     assert_eq!(meta, vec!["1", " model with runs · a verdict needs 5 runs of that job"]);
 
-    // The pick names the only model tried, with the chosen process's verdict — never
-    // the older process's "Benchmark only" comparison of the model with itself.
     let why = pipeline.picks[0]
         .why
         .iter()
@@ -835,8 +777,6 @@ fn the_pick_uses_the_same_process_as_the_cell_and_the_sheet() {
         .join("");
     assert_eq!(why, "One · e is the only model tried (12 runs, Fine).");
 
-    // The cell and the sheet agree with the pick (the same process, verdict fine), and
-    // the speed reads unknown, never "0.0 s".
     let model = &pipeline.models[0];
     let cell = model.cells.get("plan").unwrap().as_ref().unwrap();
     assert_eq!(cell.verdict, "fine");
@@ -854,9 +794,6 @@ fn the_pick_uses_the_same_process_as_the_cell_and_the_sheet() {
 
 #[test]
 fn a_demoted_row_with_reviews_names_how_many_in_the_cell() {
-    // M3: a demoted row whose reviews were read says how many, in the bar's own count —
-    // the reviewed items when a quality pass rate exists, else the review runs. "None
-    // reviewed yet" stays only for none at all.
     let mut doc: Value = serde_json::from_str(&fixture("scoreboard-view.json")).unwrap();
     for use_in in doc["uses"].as_array_mut().unwrap() {
         let use_id = use_in["id"].as_str().unwrap_or("").to_string();
@@ -866,11 +803,9 @@ fn a_demoted_row_with_reviews_names_how_many_in_the_cell() {
             }
             for row in task["rows"].as_array_mut().unwrap() {
                 let haiku = row["model"].as_str() == Some("anthropic/claude-haiku-5-5");
-                // The pipeline view's Haiku: 3 review runs read, no decided items (null per).
                 if haiku && use_id == "building" {
                     row["observed"]["reviews"] = json!(3);
                 }
-                // The pm-users view's Haiku: 3 review runs over 2 decided items.
                 if haiku && use_id == "pm-users" {
                     row["observed"]["reviews"] = json!(3);
                     row["observed"]["measures"]["quality"] = json!({
@@ -892,19 +827,14 @@ fn a_demoted_row_with_reviews_names_how_many_in_the_cell() {
             .and_then(|cell| cell.as_ref())
             .map(|cell| cell.sub.clone())
     };
-    // The bar's count: zero decided items where none are decided (review runs don't
-    // count), the items where they exist (2).
     assert_eq!(haiku_sub(&view.views[0]).unwrap(), vec!["5 runs, 0 reviewed, needs 5"]);
     assert_eq!(haiku_sub(&view.views[1]).unwrap(), vec!["5 runs, 2 reviewed, needs 5"]);
-    // The golden's own Haiku (no review runs at all) reads none (L-new-4).
     let golden = by_model(&golden_view()).unwrap();
     assert_eq!(haiku_sub(&golden.views[0]).unwrap(), vec!["5 runs, none reviewed yet"]);
 }
 
 #[test]
 fn unknown_model_runs_count_every_runtime_and_effort() {
-    // L1: one unknown model run at two efforts in one task type is two rows. The foot
-    // counts both; the old key (model without its effort) skipped the second.
     let mut doc: Value = serde_json::from_str(&fixture("scoreboard-view.json")).unwrap();
     for use_in in doc["uses"].as_array_mut().unwrap() {
         for task in use_in["taskTypes"].as_array_mut().unwrap() {
@@ -928,8 +858,6 @@ fn unknown_model_runs_count_every_runtime_and_effort() {
 
 #[test]
 fn speed_note_bounds_never_print_zero_times() {
-    // L5: a bound that formats to a zero time reads "–"; when both bounds read "–" the
-    // ranged note drops to the plain Over sentence.
     let mut doc: Value = serde_json::from_str(&fixture("scoreboard-view.json")).unwrap();
     for use_in in doc["uses"].as_array_mut().unwrap() {
         let use_id = use_in["id"].as_str().unwrap_or("").to_string();
@@ -942,8 +870,6 @@ fn speed_note_bounds_never_print_zero_times() {
                 if !opus {
                     continue;
                 }
-                // Scout's ranged note: both bounds sub-centisecond. The sheet now stands
-                // on the ranked benchmark column (the observed column is below the bar).
                 if use_id == "planning" && task_id == "scout" {
                     let speed = &mut row["observed"]["measures"]["speed"];
                     speed["low"] = json!(0.01);
@@ -956,7 +882,6 @@ fn speed_note_bounds_never_print_zero_times() {
                         }
                     }
                 }
-                // WorkNode build's per-task note: a sub-second fastest.
                 if use_id == "building" && task_id == "worknode-build" {
                     row["observed"]["measures"]["speed"]["perTask"]["low"] = json!(0.1);
                 }
@@ -988,9 +913,6 @@ fn speed_note_bounds_never_print_zero_times() {
 
 #[test]
 fn a_count_of_one_reads_singular() {
-    // L-new-2/L-new-5: "has 1 runs", "1 blind reviews" and "With 1 reviews" all read
-    // singular for one. (The golden's one-review rate note and one-review head left
-    // the page with the mechanical column, so those halves are pinned on edits.)
     let view = by_model(&golden_view()).unwrap();
     let text = serde_json::to_string(&view).unwrap();
     assert!(text.contains("GLM 5.3 · max has 1 run"), "{text}");
@@ -1003,7 +925,6 @@ fn a_count_of_one_reads_singular() {
         {
             *reviews = json!(1);
         }
-        // One review behind GLM's rate note.
         if map.get("model").and_then(|m| m.as_str()) == Some("zai/glm-5.3")
             && let Some(observed) = map.get_mut("observed")
             && let Some(quality) = observed.get_mut("measures").and_then(|m| m.get_mut("quality"))
@@ -1022,8 +943,6 @@ fn a_count_of_one_reads_singular() {
 
 #[test]
 fn a_cell_one_run_short_reads_singular() {
-    // sb2-R1-N1: a cell one run short of the bar says "1 run", not "1 runs". The
-    // golden's Haiku has only this job, so its head and sheet head count one run too.
     let mut doc: Value = serde_json::from_str(&fixture("scoreboard-view.json")).unwrap();
     for use_in in doc["uses"].as_array_mut().unwrap() {
         for task in use_in["taskTypes"].as_array_mut().unwrap() {
@@ -1054,7 +973,6 @@ fn a_cell_one_run_short_reads_singular() {
         assert_eq!(cell.word, "1 run");
         assert_eq!(cell.sub, vec!["needs 5".to_string()]);
     }
-    // No count phrase anywhere in the answer calls one run plural ("11 runs" is fine).
     let text = serde_json::to_string(&view).unwrap();
     for plural in ["1 runs", "1 real runs", "1 benchmark runs"] {
         for (at, _) in text.match_indices(plural) {
@@ -1069,8 +987,6 @@ fn a_cell_one_run_short_reads_singular() {
 
 #[test]
 fn unknown_speed_and_cost_are_not_called_the_same() {
-    // The review fixture builder's review runs, with wallSeconds and cost set to null.
-    // Both models stay Recommended. Unknown speed and unknown cost are not a tie. R1.
     let parsed: ViewIn = serde_json::from_str(&fixture("repro/unknown-speed-cost.json")).unwrap();
     let view = by_model(&parsed).expect("unknown speed and cost still compose");
     let text = serde_json::to_string(&view).unwrap();
@@ -1081,9 +997,6 @@ fn unknown_speed_and_cost_are_not_called_the_same() {
     assert!(text.contains("is also Recommended here, with 15 runs."));
     assert!(text.contains("is also Recommended here, with 8 runs."));
 }
-
-// ---------------------------------------------------------------------------------------------
-// Scoreboard v2: grouping and sort keys over the same rows as the matrix.
 
 fn identity() -> Value {
     json!({
@@ -1114,7 +1027,6 @@ fn every_matrix_row_has_its_family_order_and_sort_keys() {
     let view = with_identity();
     let groups = aac_status::scoreboard::group_keys(&view).unwrap();
     let words = by_model(&view).unwrap();
-    // The identity never changes the words: the golden pair still reproduces with it present.
     let expected: Value = serde_json::from_str(&fixture("scoreboard-by-model.json")).unwrap();
     assert_same_json(&serde_json::to_value(&words).unwrap(), &expected);
     let ids: Vec<&str> = groups.families.iter().map(|f| f.id.as_str()).collect();
@@ -1161,7 +1073,6 @@ fn without_identity_every_row_is_unplaced_and_the_call_still_answers() {
     assert!(answer.contains("\"views\""));
 }
 
-/// The foot's runs joined as the page draws them (one after another).
 fn foot_texts(view: &ViewIn) -> Vec<String> {
     by_model(view)
         .unwrap()
@@ -1173,7 +1084,6 @@ fn foot_texts(view: &ViewIn) -> Vec<String> {
 
 #[test]
 fn the_foot_never_runs_two_sentences_together() {
-    // Review of 6baa2f370: "...Muse Wonder 1.0.Models in runs but not in the catalog:".
     for text in foot_texts(&golden_view()) {
         assert!(
             text.contains("Muse Wonder 1.0. Models in runs but not in the catalog: example/example-1 (1 run)."),
@@ -1188,7 +1098,6 @@ fn the_foot_never_runs_two_sentences_together() {
         );
         assert!(!text.ends_with(' '), "{text:?}");
     }
-    // With nothing outside the catalog the note ends at its last sentence, with no stray space.
     let mut doc: Value = serde_json::from_str(&fixture("scoreboard-view.json")).unwrap();
     edit_objects(&mut doc, &mut |map| {
         if let Some(models) = map.get_mut("models").map(|value| value.as_array_mut().unwrap())
@@ -1210,8 +1119,6 @@ fn the_foot_never_runs_two_sentences_together() {
 
 #[test]
 fn why_only_fine_names_the_only_ranked_survivor() {
-    // A sibling with real runs is excluded for a non-count reason; the Fine sentence must
-    // not claim no other model has minRuns real runs.
     let ranked = json!({
         "model": "x/one", "label": "One", "runtime": "rt", "effort": "e",
         "process": null,
@@ -1504,8 +1411,8 @@ fn read_scoreboard_traces_failed_run_file_only_to_its_row_using_failure_since() 
     use aac_status::read_scoreboard::compose_fed;
     use std::sync::Arc;
 
-    let fail_at: i64 = 1_793_982_300_000; // 2026-11-06T16:25:00.000Z
-    let now: i64 = 1_793_982_600_000; // 2026-11-06T16:30:00.000Z (5m later; scan is fresh)
+    let fail_at: i64 = 1_793_982_300_000;
+    let now: i64 = 1_793_982_600_000;
     let make_run = |id: &str, model_id: &str, harness: &str, effort: &str| {
         json!({
             "schema": "agent-reports/run@1",
@@ -1596,7 +1503,6 @@ fn read_scoreboard_traces_failed_run_file_only_to_its_row_using_failure_since() 
     .unwrap();
     let date = Date::of_now(now, "4:30 PM".into(), "Nov 6".into()).unwrap();
     let view = compose_fed(data, Arc::new(facts), (now, date)).expect("compose_fed view");
-    // Sources shows scan age 0; only the traced Opus row carries failure age 300s (from fail_at).
     assert_eq!(view["sources"][0]["state"], json!("unreadable"));
     assert_eq!(view["sources"][0]["ageSeconds"].as_f64(), Some(0.0));
     let rows = view["uses"][0]["taskTypes"][0]["rows"].as_array().unwrap();
@@ -1613,17 +1519,11 @@ fn read_scoreboard_traces_failed_run_file_only_to_its_row_using_failure_since() 
     assert!(sol.get("ageSeconds").is_none());
 }
 
-// ---------------------------------------------------------------------------------------------
-// M1 (2026-11-22): a ranked verdict discloses the failed inputs its ranking used.
+const M1_NOW: i64 = 1_793_982_600_000;
+const M1_FAILED: i64 = 1_793_982_300_000;
+const M1_EARLIER: i64 = 1_793_982_000_000;
+const M1_HOUR: i64 = 1_793_985_900_000;
 
-const M1_NOW: i64 = 1_793_982_600_000; // 2026-11-06T16:30:00.000Z
-const M1_FAILED: i64 = 1_793_982_300_000; // 2026-11-06T16:25:00.000Z
-const M1_EARLIER: i64 = 1_793_982_000_000; // 2026-11-06T16:20:00.000Z
-const M1_HOUR: i64 = 1_793_985_900_000; // 2026-11-06T17:25:00.000Z (one hour after M1_FAILED)
-
-/// One observed build run on Opus and its blind review by Sol, with the catalog and scan state a
-/// caller sets: enough to rank one row (minRuns 1, one decisive review). `filtered` keeps only the
-/// build run in the view and joins the review from outside it; `now` is the request's clock.
 fn m1_envelope(
     catalog: Value,
     problems: Value,
@@ -1768,9 +1668,6 @@ fn a_failed_catalog_listing_is_disclosed_on_every_ranked_verdict() {
     assert_eq!(row["ageSeconds"].as_f64(), Some(300.0));
 }
 
-/// Sol M1 / Astra M3 (2026-11-23 C): the catalog folder lists, but `measures.json` could not be
-/// read and its retained copy supplied the weighting and the minimum-run rule. The ranked verdict
-/// says the catalog was unreadable, from the earliest reported file failure, and keeps its rank.
 #[test]
 fn a_failed_catalog_file_is_disclosed_on_every_ranked_verdict() {
     let (data, facts) = m1_envelope(
@@ -1826,9 +1723,6 @@ fn a_failed_retained_review_file_is_disclosed_on_the_row_it_reviewed() {
     );
 }
 
-/// 2026-11-23 A: the WorkNode build filter joins its review from outside the filter, and that
-/// joined review's file could not be read this pass. The verdict used the review, so it carries
-/// the review source's failure (the reviewer's first scenario).
 #[test]
 fn a_joined_review_outside_the_filter_discloses_its_failed_file() {
     let (data, facts) = m1_envelope(
@@ -1850,8 +1744,6 @@ fn a_joined_review_outside_the_filter_discloses_its_failed_file() {
     assert_eq!(row["ageSeconds"].as_f64(), Some(300.0));
 }
 
-/// 2026-11-23 A, second scenario: the review's dated folder could not be listed (the file name
-/// itself is fine), and the verdict that used the review still carries the failure.
 #[test]
 fn a_failed_review_dated_folder_discloses_the_verdict_that_used_it() {
     let (data, facts) = m1_envelope(
@@ -1873,9 +1765,6 @@ fn a_failed_review_dated_folder_discloses_the_verdict_that_used_it() {
     assert_eq!(row["ageSeconds"].as_f64(), Some(300.0));
 }
 
-/// SB3 (2026-11-23 A): the Store now names a writer's `runs` folder it could not list. The review
-/// under it is retained and still joins the filtered view, so the verdict that used it carries the
-/// review source's failure (the folder is an ancestor of the review file).
 #[test]
 fn a_failed_writer_runs_folder_discloses_the_verdict_that_used_its_retained_review() {
     let (data, facts) = m1_envelope(
@@ -1897,9 +1786,6 @@ fn a_failed_writer_runs_folder_discloses_the_verdict_that_used_its_retained_revi
     assert_eq!(row["ageSeconds"].as_f64(), Some(300.0));
 }
 
-/// SB3 low (2026-11-23 A): a refused review file that still joins from its earlier good copy is
-/// scored, so it is not counted as unscored; a refused file with no copy under the view or its
-/// joined reviews is. The parity case 9 shape: one unreadable, not two.
 #[test]
 fn a_retained_joined_review_with_an_earlier_copy_is_not_counted_unreadable() {
     let (data, facts) = m1_envelope(
@@ -1932,8 +1818,6 @@ fn a_retained_joined_review_with_an_earlier_copy_is_not_counted_unreadable() {
     );
 }
 
-/// 2026-11-23 B: a catalog listing that has failed for an hour ages the verdict by that hour, not
-/// from the latest failed scan's `scannedAt`.
 #[test]
 fn a_continuing_catalog_failure_ages_the_verdict_from_its_first_failure() {
     let (data, facts) = m1_envelope(

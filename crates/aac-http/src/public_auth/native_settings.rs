@@ -79,8 +79,6 @@ impl Settings {
     }
 
     async fn write_turn(&self, family: Family) -> Result<(OwnedMutexGuard<()>, Instant), Reply> {
-        // Queue before taking a read permit. Both waits use the same budget. Move the turn
-        // into the blocking writer so it stays held until the save finishes.
         let deadline = Instant::now() + LEASE_WAIT;
         let lock = self.write_turns[family as usize].clone();
         let turn = tokio::time::timeout_at(deadline.into(), lock.lock_owned())
@@ -115,8 +113,6 @@ impl Settings {
         let head = request.method() == Method::HEAD;
         let read = access.open_read(request.method());
         let reply = match access.principal {
-            // Open mode has no sessions: its reads are served to any peer that can reach the
-            // port (owner's F4 = B). `read` is false for a write, so a write keeps main's 401.
             DashboardPrincipal::Anonymous if read => match family {
                 Family::Settings => self.settings(request).await,
                 Family::Preferences => self.preferences(request).await,
@@ -310,7 +306,6 @@ impl Settings {
             Ok(Ok(value)) if value["state"] == "saved" => {
                 super::response(200, value["visibility"].clone())
             }
-            // A file that cannot be read back safely cannot take a partial update.
             Ok(Err(Decline::Shape)) | Ok(Ok(_)) => super::error(
                 500,
                 "visibility_unavailable",
@@ -324,7 +319,6 @@ impl Settings {
                 "Account visibility could not be saved.",
             ),
         };
-        // The change is saved; a failed hint never changes the answer.
         if reply.status() == 200 {
             self.events.publish(DashboardEvent::AccountsChanged {});
         }
@@ -345,9 +339,6 @@ impl Settings {
         if origin.is_empty() || !same {
             return Err(no_store(origin_refusal(family)));
         }
-        // F2 (AUTH-AUDIT): a save is a change. A trusted plain network hop may read these
-        // routes but never write them; loopback and an encrypted hop still may. The predicate
-        // is the lifecycle routes' own (`destructive_hop`), so the four writers cannot drift.
         if !access
             .as_ref()
             .is_some_and(super::lifecycle::destructive_hop)

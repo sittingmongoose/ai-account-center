@@ -258,7 +258,6 @@ mod tests {
             c.iter().next().map(|(name, _)| name.into_owned()),
             Some(digest(1))
         );
-        // An uppercase spelling is another name, as the string map held it.
         c.insert(&digest(1).to_uppercase(), "mac");
         assert_eq!(c.len(), 2);
     }

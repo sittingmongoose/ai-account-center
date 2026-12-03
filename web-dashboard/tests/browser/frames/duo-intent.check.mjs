@@ -1,4 +1,3 @@
-// Poll reconciliation may recover DOM-caused focus loss, never re-arm an abandoned action.
 import { fixture, open, update } from './duo-poll.check.mjs';
 
 async function setup(t, second = false) {
@@ -193,9 +192,6 @@ tests['duo focus intent: capture occurs after a delayed fetch, just before recon
     await t.check('the delayed response does not change Enter selection', !(await state(t)).viewer);
   };
 
-// One-shot fixture-only renderer interception places an input after the pre-update capture,
-// during a real focused-media removal. Sorts preserve focused DOM now; removals still need recovery.
-// A child consumes bubbling, as real widgets can do.
 for (const event of ['pointerdown', 'keydown', 'focusin']) {
   tests[`duo focus intent: consumed ${event} during reconciliation cancels recovery`] = async (
     t

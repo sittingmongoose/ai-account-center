@@ -1,7 +1,6 @@
 //! aac-num against its reference runtimes: every row of the corpora `tests/spec/num/make-node-corpus.mjs` and
 //! `make-python-corpus.py` wrote from real Node and real CPython, plus the M3 corpora the views were proven on
 //! (`tests/spec/read-numbers.json`, `tests/spec/agent/python-round8.json`).
-// Exact binary ties are written out in full on purpose.
 #![allow(clippy::excessive_precision)]
 use aac_num::{civil, ecma, intl, py, view};
 use serde_json::Value;
@@ -152,7 +151,6 @@ fn ecmascript_number_text_and_rounding_match_node() -> Result {
                 || format!("({x:e}).toPrecision({p})"),
             );
         }
-        // The view domain: admitted forms are Node's, others decline.
         let shown = view::string(x);
         if let Some(word) = &shown {
             c.eq(Some(word.as_str()), text(&row[1]), || {
@@ -485,8 +483,6 @@ fn python_round_repr_and_timestamps_match_cpython() -> Result {
             || format!("fromtimestamp({t})"),
         );
     }
-    // `None` declines (the collector falls back to Python): an impossible date, which Python reads as no time, and
-    // `T24:00:00`, which CPython 3.14 reads as the next midnight but older Pythons refuse.
     let mut declined = Vec::new();
     for row in rows(&doc, "resets")? {
         let s = text(&row[0]).unwrap_or("");

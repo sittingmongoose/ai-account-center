@@ -1,7 +1,3 @@
-//! Host tests for the Accounts controller: each one drives the controller the way the frame does — effects out, the
-//! answer back in — against a fake server, so every action's requests, toasts, lines, flows and state are checkable
-//! without a browser. The cases are the page's own (`tests/accounts-controller.test.mjs`), one per concern.
-
 use super::flows;
 use super::settings::log_source_problem;
 use super::*;
@@ -9,7 +5,6 @@ use crate::accounts::checks;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 
-/// A stand-in clock: the page's `Date.parse` and `Intl` answers, fixed.
 fn clock() -> crate::accounts::view::Clock {
     crate::accounts::view::Clock {
         now: 1_764_043_200_000.0,
@@ -26,7 +21,6 @@ fn clock() -> crate::accounts::view::Clock {
     }
 }
 
-/// One canned answer: an object, or a refusal.
 #[derive(Clone, Debug)]
 enum Answer {
     Ok(Value),
@@ -65,7 +59,6 @@ impl Server {
         })
     }
 
-    /// Run one batch of effects to quiescence; the frame's own work (fetch, toasts, setData, reload) is here.
     fn run(&mut self, ctl: &mut Controller, fx: Vec<Effect>) {
         let mut queue: VecDeque<Effect> = fx.into();
         let mut steps = 0;
@@ -99,7 +92,6 @@ impl Server {
                     self.toasts.push((kind.to_string(), title, body));
                 }
                 Effect::SetData(data) => {
-                    // the frame replaces its dashboard response and pushes it back
                     let more = ctl.command("dashboard", &json!({ "data": data }));
                     queue.extend(more);
                 }
@@ -156,7 +148,6 @@ fn show_on_dashboard_and_in_the_tray_save_only_their_own_list() {
         json!({ "hiddenProviders": ["zai"], "hiddenAccountIds": ["codex:x"], "trayHiddenProviders": [] }),
     ));
     act(&mut ctl, &mut server, "accounts-show", "kimi-code:hide");
-    // only hiddenProviders is sent: another browser's hidden account ids are never overwritten
     assert_eq!(
         server.calls[0].2,
         json!({ "hiddenProviders": { "hide": ["kimi-code"], "show": [] } })
@@ -166,9 +157,7 @@ fn show_on_dashboard_and_in_the_tray_save_only_their_own_list() {
     assert_eq!(settings["hiddenProviders"], json!(["zai", "kimi-code"]));
     assert_eq!(ctl.dashboard()["accounts"][0]["hidden"], json!(true));
     assert_eq!(server.last_toast().1, "Kimi Code hidden from the dashboard");
-    // the pending key is released, so the switch is live again
     assert!(ctl.state.vis_pending.is_empty());
-    // a refusal keeps the server's own lists
     let mut refused = Server::new(vec![(
         "PATCH /api/accounts/visibility",
         vec![Answer::Refused {
@@ -180,7 +169,6 @@ fn show_on_dashboard_and_in_the_tray_save_only_their_own_list() {
     act(&mut ctl, &mut refused, "accounts-show", "zai:hide");
     assert_eq!(ctl.dashboard()["settings"]["hiddenProviders"], json!([]));
     assert!(!refused.toasts.is_empty());
-    // without the tray field the server has no tray route: nothing is sent
     let mut old = Server::new(vec![]);
     let mut ctl = controller(dashboard(json!([]), json!({ "hiddenProviders": [] })));
     act(&mut ctl, &mut old, "accounts-tray", "zai:hide");
@@ -215,7 +203,6 @@ fn one_accounts_dashboard_and_tray_switches_are_independent() {
         server.calls[1].2,
         json!({ "trayHiddenAccountIds": { "hide": [id], "show": [] } })
     );
-    // an id the server would not accept in a list is never sent
     let mut bad = Server::new(vec![]);
     act(&mut ctl, &mut bad, "account-show", "Codex:Party|hide");
     assert!(bad.calls.is_empty());
@@ -255,7 +242,6 @@ fn a_rename_patches_the_row_and_sends_the_display_email_only_when_the_field_is_t
         json!("me@example.test")
     );
     assert_eq!(server.last_toast().1, "Renamed to Work");
-    // a bad name is refused before anything is sent, in a line under the row
     let mut quiet = Server::new(vec![]);
     act(&mut ctl, &mut quiet, "account-rename", "codex:party\n\n");
     assert!(quiet.calls.is_empty());
@@ -284,7 +270,6 @@ fn remove_asks_then_commits_with_the_servers_token_and_a_refusal_opens_a_line() 
     act(&mut ctl, &mut server, "remove", "codex:other");
     assert_eq!(ctl.state.lines["codex:other"]["kind"], json!("confirm"));
     assert_eq!(ctl.state.lines["codex:other"]["token"], json!("t-1"));
-    // the typed commit sends the ask's token; a second commit without the line does nothing
     act(&mut ctl, &mut server, "remove-commit", "codex:other");
     assert_eq!(server.calls[1].2, json!({ "confirmationToken": "t-1" }));
     assert!(ctl.state.lines.get("codex:other").is_none());
@@ -302,7 +287,6 @@ fn remove_asks_then_commits_with_the_servers_token_and_a_refusal_opens_a_line() 
         before,
         "a commit without its token sends nothing"
     );
-    // a refusal the server names opens the line, never a toast
     let mut refused = Server::new(vec![(
         "POST /api/accounts/claude%3Awork/remove",
         vec![Answer::Refused {
@@ -342,7 +326,6 @@ fn a_default_claude_profile_removes_only_after_its_email_is_typed() {
     assert_eq!(flow["step"], json!("type"));
     assert_eq!(flow["token"], json!("t-2"));
     assert!(ctl.state.lines.get("claude:work").is_none());
-    // the wrong email: the server's refusal in the page's words, the flow stays open
     act(
         &mut ctl,
         &mut server,
@@ -390,7 +373,6 @@ fn restore_and_purge_keep_their_approvals() {
     act(&mut ctl, &mut server, "restore-commit", "trash-9");
     assert_eq!(server.calls[1].2, json!({ "confirmationToken": "r-1" }));
     assert_eq!(server.last_toast().1, "Restored work");
-    // a permanent delete asks for the typed DELETE, and the wrong word is only an answer
     let mut purge = Server::new(vec![
         (
             "POST /api/accounts/trash/trash-9/purge",
@@ -457,7 +439,6 @@ fn the_session_block_saves_the_lifetime_and_the_trusted_network() {
     act(&mut ctl, &mut server, "session-lifetime", "7");
     assert_eq!(ctl.state.signin["session"]["sessionLifetimeDays"], json!(7));
     assert_eq!(server.last_toast().1, "Sessions now last 7 days");
-    // the same lifetime again is no request at all
     let before = server.calls.len();
     act(&mut ctl, &mut server, "session-lifetime", "7");
     assert_eq!(server.calls.len(), before);
@@ -501,12 +482,10 @@ fn the_password_form_refuses_before_sending_and_maps_the_servers_codes_to_fields
     let mut ctl = controller(dashboard(json!([]), json!({})));
     ctl.state.signin["pw"] = json!({ "open": true, "busy": false, "done": false, "field": "", "error": "", "nonce": 0, "strength": Value::Null });
     ctl.state.signin["devices"] = json!([{ "id": "d1", "name": "Mac tray" }]);
-    // the form's own checks first
     let before = server.calls.len();
     act(&mut ctl, &mut server, "pw-submit", "\n\n\n");
     assert_eq!(server.calls.len(), before);
     assert_eq!(ctl.state.signin["pw"]["field"], json!("cur"));
-    // wrong_password is the current field, not the whole form
     act(
         &mut ctl,
         &mut server,
@@ -549,7 +528,6 @@ fn a_pasted_session_holds_its_cookie_while_a_workspace_is_chosen() {
         "qwen\nname=value; other=1\n",
     );
     assert_eq!(ctl.state.flows["qwen"]["step"], json!("choose"));
-    // The view reads State directly. The cookie stays in the reducer's private secrets.
     assert!(!format!("{:?}", ctl.state).contains("name=value"));
     act(&mut ctl, &mut server, "web-session-pick", "qwen:w2");
     assert_eq!(server.calls[1].2["workspaceId"], json!("w2"));
@@ -598,7 +576,6 @@ fn a_supervised_sign_in_polls_its_job_and_asks_for_the_code_it_needs() {
         ctl.state.flows["muse"]["job"]["verification"]["userCode"],
         json!("ABCD-1234")
     );
-    // the code, then the poll the frame's timer drives
     act(&mut ctl, &mut server, "flow-submit", "muse\nABCD-1234\n");
     assert_eq!(server.calls[1].2, json!({ "code": "ABCD-1234" }));
     let fx = ctl.command("timer", &json!({ "provider": "muse" }));
@@ -627,7 +604,6 @@ fn a_registry_read_adopts_a_running_job_and_never_revives_a_dismissed_one() {
         ctl.state.flows["codex"]["email"],
         json!("work@example.test")
     );
-    // closing it remembers the job
     let fx = ctl.command(
         "handle",
         &json!({ "action": "flow-cancel", "value": "codex" }),
@@ -645,7 +621,6 @@ fn a_registry_read_adopts_a_running_job_and_never_revives_a_dismissed_one() {
 #[test]
 fn the_action_seam_is_the_pages_own_vocabulary() {
     let page = crate::page_actions::PAGE_ACTIONS;
-    // every kind the controller answers is one the page may send, so no row control is dropped by the allowlist
     for kind in HANDLED_ACTIONS {
         assert!(page.contains(kind), "{kind} is a page action");
     }
@@ -664,7 +639,6 @@ fn the_action_seam_is_the_pages_own_vocabulary() {
     ] {
         assert!(handles(kind), "{kind} is answered");
     }
-    // the frame's own commands are not the controller's
     for kind in ["refresh", "update-apps", "navigate", "theme", "logout"] {
         assert!(!handles(kind), "{kind} is not a page action");
     }

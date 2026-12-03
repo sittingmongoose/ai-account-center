@@ -1,8 +1,3 @@
-// Claude sign-in renewal on the dashboard (dashboard payload `claudeSignIns`, written by the
-// Rust renewal job): the Claude header says when a person is needed, a notice is raised once,
-// each Claude row names its renewal state, and Details lists the job, the browser session and
-// every computer's sign-in. In the app frame (ported from the classic canvas when Slint was
-// retired). Synthetic accounts and emails only.
 const NOW = Date.parse('2026-11-03T15:00:00Z');
 const at = (hours) => new Date(NOW + hours * 3600_000).toISOString().replace(/\.\d{3}Z$/, 'Z');
 
@@ -49,19 +44,12 @@ const FIXTURE = {
 
 const toasts = (t) => t.page.evaluate(() => (globalThis.__aacToasts || []).map((item) => item.title));
 
-/** Nothing on the page runs past the right edge, and the page does not scroll sideways. */
 const noSideways = async (t, name) => t.check(name, await t.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
 
 export const tests = {
 	async 'sign-in renewal: header, notice, rows and Details'(t) {
-		// A clean context with service workers blocked: the run's shared context may already
-		// have an active worker from an earlier test, and sw.js passes /api requests through
-		// its own fetch, which page.route cannot intercept — the stubs would be bypassed and
-		// the fixture's rows/notice would never render (TOOL-ISSUES 77's sequence leak, the
-		// same root cause as live-updates' film test). The worker is not this check's subject.
 		await t.newContext({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1, serviceWorkers: 'block' });
 		await t.app.stub('/api/accounts/dashboard', FIXTURE);
-		// Accounts draws the registry too: answered empty, so only the fixture's accounts are on the page
 		await t.app.stub('/api/accounts/registry', { providers: [], accounts: [], jobs: [], trash: [] });
 		await t.app.noResets();
 		await t.viewport(1920, 1080);
@@ -78,7 +66,6 @@ export const tests = {
 			'Claude header ends "1 sign-in step needs you" (warning tone); row metas read "Auto-renews · next end ..." and "Sign-in renewal needs you"; the red notice names two@example.invalid');
 		await t.audit('home with sign-in renewal');
 		await noSideways(t, 'no sideways scroll with sign-in renewal lines');
-		// The Accounts page rows open the same Details as Home's.
 		await t.app.open({ page: 'accounts' });
 		await t.until('both Claude rows are on the Accounts page', () => document.querySelectorAll('.route:not([hidden]) .acc-item[data-row^="claude-"]').length === 2, null, { timeout: 30000 });
 		for (const id of ['claude-1', 'claude-2']) {

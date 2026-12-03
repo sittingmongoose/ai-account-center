@@ -62,7 +62,6 @@ describe.skipIf(!haveNativeStoreServer)('Status with the history store off', () 
     const root = await mkdtemp(path.join(os.tmpdir(), 'aac-status-live-usage-'));
     let fixture: Awaited<ReturnType<typeof startNativeStoreServer>> | undefined;
     try {
-      // An unbound profile gives the collector a real account row without a provider probe.
       const account = {
         id: 'antigravity:acct:00000001',
         label: 'Fixture account',

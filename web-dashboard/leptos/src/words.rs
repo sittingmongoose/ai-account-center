@@ -1,22 +1,8 @@
-//! The words Accounts shares with Home, Details and the cards.
-//!
-//! `view-model.mjs` is where these live today, and every wave-3 module that draws an account row reads them from
-//! there (`accounts-view.mjs:11` imports nine of them, `accounts-controller.mjs:24` two). The wave-3 port builds the
-//! Accounts view in Rust, so the words it needs are here once, with the meanings the JavaScript gives them: the same
-//! five ruler words `view-model.mjs` exports, the account-name rule, the plan label (including Cursor's table), the
-//! update total and the catalog-pending test.
-//!
-//! The words that read a time parse with the browser's own `Date.parse` ([`relative`]), so they are exercised on the
-//! host through the measured age ([`relative_ms`]); everything else takes plain values and is tested directly.
-
 use serde_json::Value;
 use std::sync::OnceLock;
 
-/// Cursor and X plan codes and their display names, read directly from the shared configuration table.
 const CURSOR_PLANS: &str = include_str!("../../../config/tables/cursor-plans.json");
 
-/// One run of text in a page's line (`view-model.mjs` `run`): the words, whether they are emphasised, and the tone
-/// word the stylesheet colours by.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Run {
     pub text: String,
@@ -24,7 +10,6 @@ pub struct Run {
     pub tone: String,
 }
 
-/// view-model.mjs `run(value, strong = false, tone = '')`.
 pub fn run(text: impl Into<String>, strong: bool, tone: &str) -> Run {
     Run {
         text: text.into(),
@@ -33,7 +18,6 @@ pub fn run(text: impl Into<String>, strong: bool, tone: &str) -> Run {
     }
 }
 
-/// view-model.mjs `duration`: `2d 5h`, `2h 5m`, `1m` (never `0m`).
 pub fn duration(ms: i64) -> String {
     let m = ms.max(0) / 60_000;
     let (h, d) = (m / 60, m / 60 / 24);
@@ -46,7 +30,6 @@ pub fn duration(ms: i64) -> String {
     }
 }
 
-/// view-model.mjs `relative`, of an age the caller has already measured against the page's clock.
 pub fn relative_ms(delta: i64) -> String {
     if delta < 10_000 {
         "just now".into()
@@ -55,7 +38,6 @@ pub fn relative_ms(delta: i64) -> String {
     }
 }
 
-/// view-model.mjs `relative(value, now)`: the age of a server time, or `""` when it does not parse.
 pub fn relative(value: &str, now_ms: f64) -> String {
     match parsed(value) {
         Some(t) => relative_ms((now_ms - t) as i64),
@@ -63,7 +45,6 @@ pub fn relative(value: &str, now_ms: f64) -> String {
     }
 }
 
-/// `Date.parse(value)` as the browser answers it: `None` where JavaScript gives `NaN`.
 pub fn parsed(value: &str) -> Option<f64> {
     if value.is_empty() {
         return None;
@@ -72,7 +53,6 @@ pub fn parsed(value: &str) -> Option<f64> {
     (!ms.is_nan()).then_some(ms)
 }
 
-/// view-model.mjs `statusWord`: the reading's own word, never an invented one.
 pub fn status_word(status: &str) -> &'static str {
     match status {
         "ok" => "Live",
@@ -83,7 +63,6 @@ pub fn status_word(status: &str) -> &'static str {
     }
 }
 
-/// view-model.mjs `planLabel`: a Cursor code through its table, a short code title-cased, a longer name as it is.
 pub fn plan_label(plan: &str, provider: &str) -> String {
     if provider == "cursor" {
         return cursor_plan_label(plan);
@@ -98,7 +77,6 @@ pub fn plan_label(plan: &str, provider: &str) -> String {
     }
 }
 
-/// The X and legacy tables' label for a plan code, or the code itself if there is no match.
 pub fn cursor_plan_label(plan: &str) -> String {
     static TABLE: OnceLock<Value> = OnceLock::new();
     let table = TABLE.get_or_init(|| serde_json::from_str(CURSOR_PLANS).unwrap_or(Value::Null));
@@ -114,8 +92,6 @@ pub fn cursor_plan_label(plan: &str) -> String {
     plan.to_string()
 }
 
-/// view-model.mjs `platformLabel`: the computer registry's label, `Linux` for the shared Ubuntu sources, a
-/// title-cased id otherwise, and `Unknown` for none.
 pub fn platform_label(id: &str) -> String {
     if let Some((_, label)) = crate::host_labels::host_labels()
         .into_iter()
@@ -132,10 +108,6 @@ pub fn platform_label(id: &str) -> String {
     title_word(id)
 }
 
-/// view-model.mjs `accountName`: the name the owner gave the account is the heading and its email the line under it.
-/// A label that only repeats the email or the provider's own name is no name; then the heading stays the email, else
-/// the label. `owner_email` (typed where the provider reports none) shows only without a provider email.
-/// Returns (heading, email line).
 pub fn account_name(
     email: &str,
     owner_email: &str,
@@ -166,8 +138,6 @@ pub fn account_name(
     )
 }
 
-/// view-model.mjs `claudeSignInNeeded`: the computers the server says need a sign-in before Open, as
-/// `Mac`, `Windows` or `Mac and Windows`; `""` when none.
 pub fn claude_sign_in_needed(platforms: &[&str]) -> String {
     ["mac", "windows"]
         .iter()
@@ -177,8 +147,6 @@ pub fn claude_sign_in_needed(platforms: &[&str]) -> String {
         .join(" and ")
 }
 
-/// view-model.mjs `updateTotal`: the rows a run expects — the job's own count when it has one, else one row per app on
-/// every registered computer.
 pub fn update_total(expected: Option<f64>, hosts: usize, apps_per_host: u32) -> f64 {
     match expected {
         Some(n) if n.is_finite() && n > 0.0 => n,
@@ -186,12 +154,10 @@ pub fn update_total(expected: Option<f64>, hosts: usize, apps_per_host: u32) -> 
     }
 }
 
-/// view-model.mjs `isCatalogPending`: a failed row whose reason is that the app is not registered yet.
 pub fn is_catalog_pending(status: &str, message: &str) -> bool {
     (status == "restart_failed" || status == "failed") && message.contains("not registered yet")
 }
 
-/// The first character upper-cased, the rest unchanged (the JS `word[0].toUpperCase() + word.slice(1)`).
 fn title_word(word: &str) -> String {
     let mut chars = word.chars();
     match chars.next() {
@@ -206,7 +172,6 @@ mod tests {
 
     #[test]
     fn durations_read_in_the_pages_own_units() {
-        // view-model.mjs `duration`: days and hours, hours and minutes, then whole minutes with a floor of one.
         assert_eq!(duration(0), "1m");
         assert_eq!(duration(59_999), "1m");
         assert_eq!(duration(30 * 60_000), "30m");
@@ -218,7 +183,6 @@ mod tests {
 
     #[test]
     fn relatives_say_just_now_under_ten_seconds_and_the_age_after() {
-        // view-model.mjs `relative`: `just now` below ten seconds, else the duration and ` ago`.
         assert_eq!(relative_ms(0), "just now");
         assert_eq!(relative_ms(9_999), "just now");
         assert_eq!(relative_ms(10_000), "1m ago");
@@ -248,7 +212,6 @@ mod tests {
             "six characters stay as they are"
         );
         assert_eq!(plan_label("TEAM", "codex"), "TEAM");
-        // Cursor's codes are the canonical table's words, not a title-cased code.
         assert_eq!(plan_label("unified_ultra", "cursor"), "X Ultra");
         assert_eq!(plan_label("pro_plus", "cursor"), "Pro+");
         assert_eq!(plan_label("ultra", "cursor"), "Cursor Ultra");
@@ -269,7 +232,6 @@ mod tests {
 
     #[test]
     fn an_accounts_heading_is_the_name_the_owner_gave_it_and_its_email_the_line_under() {
-        // The four cases view-model.mjs `accountName` decides, plus the fallback.
         let named = account_name("me@x", "", "Work", "Claude", "Account identity unavailable");
         assert_eq!(named, ("Work".into(), "me@x".into()));
         let repeated_email =

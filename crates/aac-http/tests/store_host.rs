@@ -82,8 +82,6 @@ impl Drop for Service {
 
 impl Service {
     fn start(store: bool) -> Result<Self> {
-        // Under gate load a child can die before its first accept (runtime start, boot
-        // read): start over within the same deadline instead of failing the contract.
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             match Self::try_start(store, deadline) {
@@ -136,8 +134,6 @@ impl Service {
                 if Instant::now() >= deadline {
                     return Err("service failed to start".into());
                 }
-                // The health probe spends the start's own deadline, never a fresh one of its own:
-                // a listener that accepts and then stalls cannot be called ready past it.
                 if socket.exists()
                     && exchange_by(
                         &socket,
@@ -299,8 +295,6 @@ fn exchange_on_by(
     body: Option<&[u8]>,
     deadline: Instant,
 ) -> Result<Reply> {
-    // Connect, read and write are each capped by what is left, so a stalled peer ends the exchange
-    // inside the caller's budget instead of a fresh 15 s read on top of it (TOOL-ISSUES lows4a-T3).
     let left = remaining(deadline).ok_or("the exchange ran out of time")?;
     stream.set_read_timeout(Some(left.min(READ_BUDGET)))?;
     stream.set_write_timeout(Some(left.min(READ_BUDGET)))?;
@@ -347,17 +341,14 @@ fn observation(t: u64) -> String {
 fn the_hosted_store_answers_the_method_contract_and_the_status_route() -> Result<()> {
     let service = Service::start(true)?;
     let dir = service.store_dir();
-    // TS's open over the socket: the boot already opened the engine; its status answers.
     let opened = service.store(
         "open",
         &json!({ "dir": dir, "retentionDays": 0 }).to_string(),
     )?;
     assert_eq!(opened.status, 200, "{}", opened.body);
     assert_eq!(opened.json()?["state"], "ready");
-    // Only the front door reaches the store: a dashboard session is refused at the table.
     let refused = service.call("POST", "/internal/store/status", &admin(), Some(b"{}"))?;
     assert_eq!(refused.status, 401);
-    // A write and its read, the same answers the NAPI module gives.
     let t = 1_790_000_000_000u64;
     let recorded = service.store("record", &observation(t))?;
     assert_eq!(recorded.status, 200, "{}", recorded.body);
@@ -368,7 +359,6 @@ fn the_hosted_store_answers_the_method_contract_and_the_status_route() -> Result
     )?;
     assert_eq!(history.status, 200);
     assert!(history.body.contains("codex:first"), "{}", history.body);
-    // Digits in a real binding method name must reach dispatch (R3 socket-suite regression).
     let legacy = service.store(
         "activityImportCodexV1",
         &json!({
@@ -383,7 +373,6 @@ fn the_hosted_store_answers_the_method_contract_and_the_status_route() -> Result
         "{}",
         legacy.body
     );
-    // An unknown method is the binding's invalid, in its error shape.
     let unknown = service.store("noSuchMethod", "{}")?;
     assert_eq!(unknown.status, 500);
     assert!(
@@ -393,24 +382,19 @@ fn the_hosted_store_answers_the_method_contract_and_the_status_route() -> Result
         "{}",
         unknown.body
     );
-    // While the service holds the store, no second writer opens it (the kernel lock).
     let second = aac_store::ops::open_engine(&dir.to_string_lossy(), None, None);
     assert!(
         second.is_err_and(|e| e.code == "lock_held"),
         "the host is the one writer"
     );
-    // /api/store/status with no snapshot is answered from the Engine in process.
     let status = service.call("GET", "/api/store/status", &admin(), Some(b"{}"))?;
     assert_eq!(status.status, 200, "{}", status.body);
     let status = status.json()?;
     assert_eq!(status["state"], "ready");
     assert_eq!(status["instanceId"], opened.json()?["instanceId"]);
-    // The jobs record is readable, with no pass yet (the first waits minutes).
     let jobs = service.store("hostJobs", "{}")?;
     assert_eq!(jobs.json()?["open"], true);
     assert_eq!(jobs.json()?["jobs"]["passes"], 0);
-    // A clean service end closes the engine: the same files open in process afterwards,
-    // with the acknowledged write intact.
     let mut service = service;
     service.stop()?;
     let engine = aac_store::ops::open_engine(&dir.to_string_lossy(), None, None)
@@ -433,7 +417,6 @@ fn a_boot_without_the_store_config_never_opens_it() -> Result<()> {
         reply.body
     );
     assert!(!service.store_dir().exists(), "no store folder was made");
-    // The hosted status read declines too, so TS's snapshot path answers as before.
     let status = service.call("GET", "/api/store/status", &admin(), Some(b"{}"))?;
     assert_eq!(status.status, 503, "{}", status.body);
     Ok(())
@@ -444,18 +427,11 @@ fn a_boot_without_the_store_config_never_opens_it() -> Result<()> {
 /// still read that reply; the contract assertions apply to it unchanged.
 #[test]
 fn an_early_reply_is_read_even_when_the_body_write_hits_broken_pipe() -> Result<()> {
-    // The fixture's own socket: a root from a long TMPDIR would push it past SUN_LEN
-    // (TOOL-ISSUES pair2-astra-T2), so it comes from the short private root like the others.
     let dir = support::private_root("aac-store-early-")?;
     let socket = dir.path().join("early.sock");
     let listener = UnixListener::bind(&socket)?;
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().expect("fixture connect");
-        // Answer, then refuse the body: SHUT_RD makes the client's write hit EPIPE while
-        // the reply stays readable. The body queued before the shutdown must be drained
-        // before the close: a close with unread data resets the connection, and the reset
-        // destroys the reply read (the r4 gate run caught that flake). Drained, the pattern
-        // is deterministic — 30/30 in a syscall probe with the strict read criterion.
         let _ = stream
             .write_all(b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 12\r\n\r\n{\"ok\":false}");
         let _ = stream.shutdown(Shutdown::Read);
@@ -486,7 +462,6 @@ fn an_early_reply_is_read_even_when_the_body_write_hits_broken_pipe() -> Result<
 fn the_first_connect_retries_until_the_listener_answers() -> Result<()> {
     let dir = support::private_root("aac-store-late-")?;
     let socket = dir.path().join("late.sock");
-    // Bind and drop: the file stays, but connect reads ECONNREFUSED until the real bind.
     drop(UnixListener::bind(&socket)?);
     let mut server = None;
     let stream = connect_with_retry(&socket, Instant::now() + CONNECT_BUDGET, |error| {
@@ -510,7 +485,6 @@ fn the_first_connect_retries_until_the_listener_answers() -> Result<()> {
                     break;
                 }
             }
-            // Closing with unread request bytes can reset the connection before the reply is read.
             request
                 .into_inner()
                 .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}")
@@ -545,7 +519,6 @@ fn a_silent_listener_is_not_ready_past_the_deadline_and_costs_one_deadline_not_t
     let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let held = std::sync::Arc::clone(&done);
     let server = std::thread::spawn(move || {
-        // Accept and hold the connection open with nothing to say, until the test is finished.
         let _stream = listener.accept();
         while !held.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(10));
@@ -581,7 +554,6 @@ fn a_silent_listener_is_not_ready_past_the_deadline_and_costs_one_deadline_not_t
 #[test]
 fn a_fixture_that_binds_a_socket_takes_its_root_from_the_short_private_root() -> Result<()> {
     let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-    // Spelled in pieces so this test's own source does not carry the needle it looks for.
     let plain_root = ["tempfile", "::", "tempdir()"].concat();
     let mut checked = 0;
     for entry in fs::read_dir(&tests)? {

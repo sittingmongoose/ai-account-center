@@ -1,8 +1,3 @@
-//! Agent-report runs kept forever (Scoreboard v2 DESIGN.md sections 4 to 6): ingest from a
-//! synthetic share in a temporary folder, dedupe by run id + content hash, idempotent passes,
-//! backfill in passes with no cap, no pruning, rebuild from the ledger, catalog re-keying and
-//! the query filters. Synthetic data only; never the real share or home.
-
 mod common;
 
 use aac_store::engine::Engine;
@@ -15,7 +10,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const DAY: u64 = 86_400_000;
-/// 2026-11-01T00:00:00Z.
 const T0: u64 = 1_793_491_200_000;
 
 fn open(dir: &Path) -> Engine {
@@ -65,7 +59,6 @@ fn aliases_json(extra: &[(&str, &str)]) -> String {
         .to_string()
 }
 
-/// A synthetic share root with a catalog.
 struct Share {
     root: PathBuf,
 }
@@ -92,7 +85,6 @@ impl Share {
         fs::write(dir.join("thread.json"), doc.to_string()).unwrap();
     }
 
-    /// Writes one run file and returns its relative path.
     #[allow(clippy::too_many_arguments)]
     fn run(
         &self,
@@ -123,7 +115,6 @@ impl Share {
     }
 }
 
-/// One ingest pass as the TypeScript service makes it (its secret filter accepts all here).
 fn pass(engine: &Engine, share: &Share, now: u64, budget: usize, full: bool) -> (Json, Json) {
     let scan = call(
         engine,
@@ -175,8 +166,6 @@ fn scoreboard_input_schema_reopens_without_changing_run_history() {
     assert_eq!(original["runs"].as_array().unwrap().len(), 1);
     engine
         .with_db(|db| {
-            // Read before writing. This fails against the previous schema even though
-            // redb would silently create the missing table as part of a normal write.
             let read = db.begin_read()?;
             assert!(read.open_table(INPUTS)?.get("synthetic/catalog")?.is_none());
             let write = aac_store::engine::begin(db)?;
@@ -208,7 +197,6 @@ fn scoreboard_input_schema_reopens_without_changing_run_history() {
     assert_eq!(call(&engine, "runsQuery", json!({}))["runs"], original["runs"]);
 }
 
-/// Every row of the run tables, for equality checks.
 fn dump(engine: &Engine) -> Vec<(String, Vec<u8>, Vec<u8>)> {
     engine
         .with_db(|db| {
@@ -272,7 +260,6 @@ fn a_pass_stores_every_run_with_ids_identity_and_the_original_text() {
     assert_eq!(sol["file"], json!(path));
     assert_eq!(sol["doc"]["model"]["id"], json!("openai/gpt-6.1-sol"));
     assert_eq!(sol["doc"]["model"]["effort"], json!("xhigh"));
-    // Sol cannot run in Claude Code: corrected to its own harness, and the written one kept.
     assert_eq!(sol["identity"]["harness"], json!("codex"));
     assert_eq!(sol["identity"]["harnessSource"], json!("corrected"));
     assert_eq!(sol["identity"]["harnessRaw"], json!("claude-code"));
@@ -294,7 +281,6 @@ fn a_pass_stores_every_run_with_ids_identity_and_the_original_text() {
         json!({ "source": "agent-report", "id": "proj" })
     );
     assert_eq!(sol["ids"]["accountKey"], Json::Null);
-    // The -max name is not split.
     let qwen = &all[1];
     assert_eq!(qwen["doc"]["model"]["id"], json!("alibaba/qwen3.8-max"));
     assert_eq!(qwen["doc"]["model"]["effort"], Json::Null);
@@ -303,7 +289,6 @@ fn a_pass_stores_every_run_with_ids_identity_and_the_original_text() {
     assert_eq!(gemini["doc"]["model"]["effort"], json!("high"));
     assert_eq!(gemini["identity"]["harness"], json!("antigravity"));
     assert_eq!(gemini["ids"]["computer"], json!("windows"));
-    // The original document comes back byte for byte.
     let original = call(&engine, "runOriginal", json!({ "runId": "vm.lead--r1" }));
     assert_eq!(
         original.as_str().unwrap(),
@@ -332,7 +317,6 @@ fn ingest_is_idempotent_and_dedupes_by_run_id_and_content() {
     pass(&engine, &share, T0 + 10 * DAY, 100, false);
     let after_first = ledger_last(&engine);
     let tables = dump(&engine);
-    // Same files again, full pass: nothing read changes, nothing appended.
     let (scan, record) = pass(&engine, &share, T0 + 11 * DAY, 100, true);
     assert_eq!(
         scan["files"].as_array().unwrap().len(),
@@ -342,7 +326,6 @@ fn ingest_is_idempotent_and_dedupes_by_run_id_and_content() {
     assert_eq!(record["recorded"], json!(0));
     assert_eq!(ledger_last(&engine), after_first);
     assert_eq!(dump(&engine), tables);
-    // The same bytes handed in twice (a crash between scan and record, a repeated call).
     let text = fs::read_to_string(
         share
             .root
@@ -363,7 +346,6 @@ fn ingest_is_idempotent_and_dedupes_by_run_id_and_content() {
     assert_eq!(twice["recorded"], json!(0));
     assert_eq!(twice["known"], json!(2));
     assert_eq!(ledger_last(&engine), after_first);
-    // The same content under a second path (a copy) is one revision, and its path is remembered.
     let copy = format!("writers/vm.lead/runs/{}/vm.lead--r1.json", &iso(T0 + 2 * DAY)[..10]);
     let copied = call(
         &engine,
@@ -391,7 +373,6 @@ fn a_newer_seq_wins_across_day_folders_and_every_revision_is_kept() {
     let store = temp_dir("runs-seq-store");
     let engine = open(&store);
     pass(&engine, &share, T0 + 10 * DAY, 100, false);
-    // A correction with a higher seq, written into the next day's folder.
     share.run(
         "vm.lead",
         "r1",
@@ -409,13 +390,11 @@ fn a_newer_seq_wins_across_day_folders_and_every_revision_is_kept() {
     assert_eq!(all[0]["doc"]["model"]["effort"], json!("max"));
     let history = call(&engine, "runHistory", json!({ "runId": "vm.lead--r1" }));
     assert_eq!(history.as_array().unwrap().len(), 2);
-    // The older copy read again later never takes the head back.
     let old = history[0]["sha256"].as_str().unwrap().to_string();
     let original = call(&engine, "runOriginal", json!({ "runId": "vm.lead--r1", "sha256": old }));
     assert!(original.as_str().unwrap().contains("\"high\""));
     pass(&engine, &share, T0 + 12 * DAY, 100, true);
     assert_eq!(query(&engine, json!({}))[0]["doc"]["seq"], json!(2));
-    // Only the current revision is in the time index.
     assert_eq!(query(&engine, json!({ "toMs": T0 + DAY + 1 })).len(), 0);
 }
 
@@ -462,14 +441,9 @@ fn backfill_reads_everything_in_passes_with_no_cap() {
         }
     }
     assert_eq!(seen as u64, n);
-    // Full payload blocks are compressed.
     assert!(status["payloadBlocks"]["compressed"].as_u64().unwrap() >= 60);
 }
 
-/// SB3 (2026-11-23 A): a writer's `runs` folder that cannot be listed hides every date folder
-/// under it, so the scan names the folder (the owner keeps its first time and the composer marks
-/// the verdicts that used a retained review under it). A writer that never wrote a run has no
-/// `runs` folder: ordinary absence, not named.
 #[cfg(unix)]
 #[test]
 fn an_unreadable_writer_runs_folder_is_named_and_a_missing_one_is_not() {
@@ -485,7 +459,6 @@ fn an_unreadable_writer_runs_folder_is_named_and_a_missing_one_is_not() {
         Some("codex"),
         Some("build"),
     );
-    // A writer folder with a thread and no `runs` folder.
     share.thread("mac.reviews", "thread:delegated-task:command%3Areview%3A1");
     let store = temp_dir("runs-sb3-folder-store");
     let engine = open(&store);
@@ -515,7 +488,6 @@ fn an_unreadable_writer_runs_folder_is_named_and_a_missing_one_is_not() {
         scan["problems"]
     );
     assert_eq!(scan["problems"][0]["reason"], json!("folder could not be listed"));
-    // The retained run still reads from the store; the folder problem names why nothing new came.
     assert_eq!(query(&engine, json!({})).len(), 1);
     let (scan, _) = pass(&engine, &share, T0 + 12 * DAY, 100, true);
     assert_eq!(scan["state"], json!("ok"));
@@ -541,7 +513,6 @@ fn runs_are_kept_forever_and_a_rebuild_gives_the_same_tables() {
     {
         let engine = open(&store);
         pass(&engine, &share, T0 + DAY, 1000, false);
-        // Ten years later, with pruning, retirement and compaction.
         call(
             &engine,
             "maintain",
@@ -552,7 +523,6 @@ fn runs_are_kept_forever_and_a_rebuild_gives_the_same_tables() {
         tables = dump(&engine);
         engine.close().unwrap();
     }
-    // A lost redb is rebuilt from the ledger, row for row.
     fs::remove_file(store.join("aac.redb")).unwrap();
     let engine = open(&store);
     assert_eq!(dump(&engine), tables);
@@ -594,14 +564,11 @@ fn a_new_alias_rekeys_only_the_affected_runs_and_keeps_the_earlier_identity() {
     let all = query(&engine, json!({}));
     assert_eq!(all[1]["doc"]["model"]["id"], json!("openai/gpt-6.1-sol"));
     assert_eq!(all[1]["identity"]["modelCatalogHash"], second["catalogHash"]);
-    // The first run's identity was computed under the old catalog and did not change.
     assert_eq!(all[0]["identity"]["modelCatalogHash"], first["catalogHash"]);
-    // A damaged catalog write keeps the last good version: nothing is re-keyed.
     fs::write(share.root.join("v1/catalog/model-aliases.json"), "{ broken").unwrap();
     let (_, third) = pass(&engine, &share, T0 + 12 * DAY, 100, false);
     assert_eq!(third["catalogChanged"], json!(false));
     assert_eq!(third["rekeyed"], json!(0));
-    // The re-keying survives a rebuild from the ledger.
     engine.close().unwrap();
     drop(engine);
     fs::remove_file(store.join("aac.redb")).unwrap();
@@ -645,7 +612,6 @@ fn queries_filter_by_date_source_and_task_type() {
         Some("codex"),
         Some("review"),
     );
-    // A benchmark run.
     let path = share.run(
         "vm.lead",
         "d",
@@ -750,13 +716,8 @@ fn identity_table_orders_families_and_efforts() {
     assert_eq!(table["efforts"][5], json!("xhigh"));
 }
 
-// ---------------------------------------------------------------------------------------------
-// Review 1 regressions (H1, M1, M2). Synthetic values only.
-
-/// A synthetic credential shape (never a real one): the reviewer's witness.
 const WITNESS: &str = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123";
 
-/// Whether `needle` occurs in any file of the store folder, compressed segments decoded.
 fn store_holds(dir: &Path, needle: &[u8]) -> Vec<String> {
     let mut hits = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
@@ -785,7 +746,6 @@ fn a_refused_file_keeps_no_name_and_no_credential_reaches_the_db_or_the_ledger()
     let day = &iso(T0 + DAY)[..10];
     let dir = share.root.join("v1/writers/vm.lead/runs").join(day);
     fs::create_dir_all(&dir).unwrap();
-    // The witness as a file name and run id; and as text inside a document with a plain name.
     let mut doc = json!({
         "schema": "agent-reports/run@1", "id": format!("vm.lead--{WITNESS}"), "writer": "vm.lead", "seq": 1,
         "writtenAt": iso(T0 + DAY), "source": "observed",
@@ -825,11 +785,9 @@ fn a_refused_file_keeps_no_name_and_no_credential_reaches_the_db_or_the_ledger()
         let reasons: Vec<&str> = rows.iter().map(|r| r["reason"].as_str().unwrap()).collect();
         assert!(reasons.contains(&"refused: its file name looks like a credential"));
         assert!(reasons.contains(&"refused: it contains what looks like a credential"));
-        // A second pass reads neither again and adds nothing.
         let (scan, again) = pass(&engine, &share, T0 + 11 * DAY, 100, true);
         assert_eq!(scan["files"].as_array().unwrap().len(), 0);
         assert_eq!(again["refused"], json!(0));
-        // Sealed and compressed before the bytes are read.
         call(&engine, "maintain", json!({ "nowMs": T0 + 12 * DAY }));
         engine.close().unwrap();
     }
@@ -838,7 +796,6 @@ fn a_refused_file_keeps_no_name_and_no_credential_reaches_the_db_or_the_ledger()
         Vec::<String>::new(),
         "after sealing and close"
     );
-    // Reopened, then rebuilt from the ledger: still nowhere.
     {
         let engine = open(&store);
         assert!(!call(&engine, "runsRefused", json!({})).to_string().contains(WITNESS));
@@ -855,7 +812,6 @@ fn a_refused_file_keeps_no_name_and_no_credential_reaches_the_db_or_the_ledger()
         Vec::<String>::new(),
         "after a rebuild"
     );
-    // The witness file is still in the share copy: the check above is not vacuous.
     assert!(!store_holds(&share.root, WITNESS.as_bytes()).is_empty());
 }
 
@@ -865,7 +821,6 @@ fn a_sequence_past_u32_keeps_the_highest_correction() {
     let store = temp_dir("runs-m1-store");
     let big = 1u64 << 32;
     let engine = open(&store);
-    // The higher sequence first, then a lower one above 2^32, same writtenAt.
     share.run(
         "vm.lead",
         "r1",
@@ -925,7 +880,6 @@ fn a_copy_at_a_greater_path_keeps_the_typescript_winner() {
     let store = temp_dir("runs-m2-store");
     let engine = open(&store);
     let write = |ended: u64, outcome: &str| -> String {
-        // Same run id, seq and writtenAt in every copy: only the path breaks the tie.
         let path = share.run(
             "vm.lead",
             "r1",
@@ -944,10 +898,8 @@ fn a_copy_at_a_greater_path_keeps_the_typescript_winner() {
         fs::write(&file, doc).unwrap();
         path
     };
-    // Nov 01: A (done). Nov 03: the same A. Nov 02: B (failed).
     let first = write(T0 + DAY, "done");
     pass(&engine, &share, T0 + 10 * DAY, 100, false);
-    // The same bytes under Nov 03.
     let later = first.replace(&iso(T0 + DAY)[..10], &iso(T0 + 3 * DAY)[..10]);
     let later_file = share.root.join("v1").join(&later);
     fs::create_dir_all(later_file.parent().unwrap()).unwrap();
@@ -965,7 +917,6 @@ fn a_copy_at_a_greater_path_keeps_the_typescript_winner() {
             all[0]["doc"]["outcome"].as_str().unwrap().to_string(),
         )
     };
-    // The highest seq, then writtenAt, then the greatest path: A, seen at Nov 03.
     assert_eq!(winner(&engine), (later.clone(), "done".to_string()));
     assert_eq!(call(&engine, "runsStatus", json!({}))["revisions"], json!(2));
     engine.close().unwrap();
@@ -973,7 +924,6 @@ fn a_copy_at_a_greater_path_keeps_the_typescript_winner() {
     fs::remove_file(store.join("aac.redb")).unwrap();
     let engine = open(&store);
     assert_eq!(winner(&engine), (later.clone(), "done".to_string()), "after a rebuild");
-    // A fresh store reading all three files at once agrees.
     let fresh = temp_dir("runs-m2-fresh");
     let other = open(&fresh);
     pass(&other, &share, T0 + 13 * DAY, 100, true);
@@ -986,7 +936,6 @@ fn a_refusal_reason_never_quotes_the_writer_folder() {
     let day = &iso(T0 + DAY)[..10];
     let dir = share.root.join("v1/writers/vm.lead/runs").join(day);
     fs::create_dir_all(&dir).unwrap();
-    // An id naming another writer: the id rule's reason quotes the folder's writer.
     let doc = json!({
         "schema": "agent-reports/run@1", "id": "vm.other--x", "writer": "vm.lead", "seq": 1,
         "writtenAt": iso(T0 + DAY), "source": "observed",
@@ -1005,15 +954,9 @@ fn a_refusal_reason_never_quotes_the_writer_folder() {
     assert!(refused[0].get("writer").is_none());
     call(&engine, "maintain", json!({ "nowMs": T0 + 12 * DAY }));
     engine.close().unwrap();
-    // Nothing of the refused file's writer or name was kept.
     assert!(store_holds(&store, b"vm.lead").is_empty());
 }
 
-// ---------------------------------------------------------------------------------------------
-// Recheck 1 regressions (H2): every check is the shared secret policy, in Rust as in TypeScript.
-// Here Rust stands alone: the pass hands it every text, as if the TypeScript filter were absent.
-
-/// The reviewer's three witnesses (synthetic values only).
 const WRITER_KEY: &str = "sk-abcdefghijklmnopqrstuvwx";
 const USERINFO: &str = "synthetic-password123";
 const BASIC: &str = "c3ludGhldGljOnBhc3N3b3JkMTIz";
@@ -1022,7 +965,6 @@ const BASIC: &str = "c3ludGhldGljOnBhc3N3b3JkMTIz";
 fn the_shared_policy_keeps_the_recheck_witnesses_out_of_the_db_and_the_ledger() {
     let share = Share::new("runs-h2");
     let writer_key = format!("vm.{WRITER_KEY}");
-    // 1. A clean run under a writer folder named like a key, and that writer's thread.
     share.run(
         &writer_key,
         "a",
@@ -1034,7 +976,6 @@ fn the_shared_policy_keeps_the_recheck_witnesses_out_of_the_db_and_the_ledger() 
         Some("build"),
     );
     share.thread(&writer_key, "thread-plain-0");
-    // 2. URL userinfo on a local host in a task title, under a plain writer.
     let path = share.run(
         "vm.synthetic",
         "url",
@@ -1049,7 +990,6 @@ fn the_shared_policy_keeps_the_recheck_witnesses_out_of_the_db_and_the_ledger() 
     let mut doc: Json = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
     doc["task"]["title"] = json!(format!("https://agent:{USERINFO}@localhost/path"));
     fs::write(&file, doc.to_string()).unwrap();
-    // 3. A Basic credential as the thread value of that writer, whose other run is clean.
     share.thread("vm.synthetic", &format!("Basic {BASIC}"));
     share.run(
         "vm.synthetic",
@@ -1061,7 +1001,6 @@ fn the_shared_policy_keeps_the_recheck_witnesses_out_of_the_db_and_the_ledger() 
         Some("codex"),
         Some("build"),
     );
-    // Control: a plain thread value is still taken, so the thread check is not vacuous.
     share.thread("vm.plain", "thread-plain-1");
     share.run(
         "vm.plain",
@@ -1078,7 +1017,6 @@ fn the_shared_policy_keeps_the_recheck_witnesses_out_of_the_db_and_the_ledger() 
     {
         let engine = open(&store);
         let (scan, record) = pass(&engine, &share, T0 + 10 * DAY, 100, true);
-        // The scan handed every text over: Rust's own check refused them, not the scan.
         assert_eq!(scan["files"].as_array().unwrap().len(), 4);
         assert_eq!(scan["threads"].as_object().unwrap().len(), 3);
         assert_eq!(
@@ -1113,7 +1051,6 @@ fn the_shared_policy_keeps_the_recheck_witnesses_out_of_the_db_and_the_ledger() 
         for needle in needles {
             assert!(!json!([runs, refused]).to_string().contains(needle), "{needle}");
         }
-        // Sealed and compressed before the bytes are read.
         call(&engine, "maintain", json!({ "nowMs": T0 + 12 * DAY }));
         engine.close().unwrap();
     }
@@ -1143,7 +1080,6 @@ fn the_shared_policy_keeps_the_recheck_witnesses_out_of_the_db_and_the_ledger() 
             Vec::<String>::new(),
             "{needle} after a rebuild"
         );
-        // Each witness is in the share copy: the checks above are not vacuous.
         assert!(
             !store_holds(&share.root, needle.as_bytes()).is_empty(),
             "{needle} in the share"
@@ -1168,7 +1104,6 @@ fn a_catalog_text_the_policy_refuses_is_never_stored() {
     let engine = open(&store);
     pass(&engine, &share, T0 + 10 * DAY, 100, true);
     let before = call(&engine, "runsStatus", json!({}))["catalogHash"].clone();
-    // An alias text naming a credential: the last stored catalog stays current.
     let alias = format!("https://agent:{USERINFO}@localhost/model");
     share.set_aliases(&[(alias.as_str(), "openai/gpt-6.1-sol")]);
     let (_, record) = pass(&engine, &share, T0 + 11 * DAY, 100, true);
@@ -1422,7 +1357,6 @@ fn native_store_keeps_nanosecond_newer_sol_correction() {
     fs::remove_dir_all(share.root).unwrap();
 }
 
-/// One correction of an existing run: a new file with `corrects` and a later seq.
 #[allow(clippy::too_many_arguments)]
 fn write_correction(
     share: &Share,
@@ -1493,7 +1427,6 @@ fn every_page_names_its_snapshot_and_an_ingest_between_pages_changes_it() {
         first["catalogHash"],
         call(&engine, "runsStatus", json!({}))["catalogHash"]
     );
-    // The recheck's witness: an ingest commits between two pages of one multi-page read.
     write_correction(
         &share,
         "vm.probe",
@@ -1512,7 +1445,6 @@ fn every_page_names_its_snapshot_and_an_ingest_between_pages_changes_it() {
     );
     let third = call(&engine, "runsQuery", json!({"limit":2,"after":second["next"]}));
     assert_eq!(third["generation"], second["generation"]);
-    // Without a restart the consumer mixes snapshots: b0 counts twice (Sol and Opus).
     let mut mixed = ids(&first);
     mixed.extend(ids(&second));
     mixed.extend(ids(&third));
@@ -1520,7 +1452,6 @@ fn every_page_names_its_snapshot_and_an_ingest_between_pages_changes_it() {
         mixed.contains(&"vm.probe--b0".to_owned()) && mixed.contains(&"vm.probe--b0-fix".to_owned()),
         "the race this key prevents: {mixed:?}"
     );
-    // With the key, the reader restarts on the change and serves exactly one fresh snapshot.
     let fresh = call(&engine, "runsQuery", json!({}));
     assert_eq!(
         ids(&fresh),
@@ -1593,7 +1524,6 @@ fn uncorrected_pages_name_their_snapshot_too() {
         second["generation"].as_u64().unwrap() > first["generation"].as_u64().unwrap(),
         "a run recorded between pages moves the raw path's key too"
     );
-    // A catalog-only write moves the key without a new run.
     share.set_aliases(&[("raw-alias", "openai/gpt-6.1-sol")]);
     pass(&engine, &share, T0 + 3 * DAY, 1000, true);
     let third = call(&engine, "runsQuery", json!({"limit":2}));
@@ -1613,7 +1543,6 @@ fn scoreboard_aggregates_update_atomically_and_migrate_from_existing_runs() {
     let dir = share.root.join("v1/writers/vm.agg/runs").join(day);
     fs::create_dir_all(&dir).unwrap();
 
-    // 1. Review arrives BEFORE its target (simulating newest-days-first backfill).
     let rev_early = json!({
         "schema": "agent-reports/run@1",
         "id": "vm.agg--rev-1",
@@ -1639,7 +1568,6 @@ fn scoreboard_aggregates_update_atomically_and_migrate_from_existing_runs() {
     let engine = open(&db);
     pass(&engine, &share, T0 + 3 * DAY, 1000, true);
 
-    // 2. Now target-1 arrives (plus a correction fixture with supersedes + void + refused).
     let target = json!({
         "schema": "agent-reports/run@1",
         "id": "vm.agg--target-1",
@@ -1655,7 +1583,6 @@ fn scoreboard_aggregates_update_atomically_and_migrate_from_existing_runs() {
         "cost": { "credits": 2.5, "usd": 0.4 }
     });
     fs::write(dir.join("vm.agg--target-1.json"), target.to_string()).unwrap();
-    // Correction chain: target-2 -> target-2-fix (retains review on target-2), and target-3 -> void.
     let target2 = json!({
         "schema": "agent-reports/run@1",
         "id": "vm.agg--target-2",
@@ -1731,8 +1658,6 @@ fn scoreboard_aggregates_update_atomically_and_migrate_from_existing_runs() {
     }
     pass(&engine, &share, T0 + 4 * DAY, 1000, true);
 
-    // Effective runs: rev-1, target-1, target-2-fix (3 total).
-    // `runsStatus` and `read_for_scoreboard` must NOT trigger `resolved_history`.
     assert_eq!(call(&engine, "runsStatus", json!({}))["runs"], json!(3));
     let before = scoreboard_agg::read_for_scoreboard(
         &engine,
@@ -1750,7 +1675,6 @@ fn scoreboard_aggregates_update_atomically_and_migrate_from_existing_runs() {
     assert_eq!(before.effective_runs_total, 3);
     assert_eq!(before.correction_problems.len(), 1);
     assert_eq!(before.correction_problems[0].reason, "corrects names a missing run");
-    // Build bucket has target-1 (done, joined with rev-1!) + target-2-fix (done) = 2 runs, 1 joined review.
     let build_bucket = before
         .buckets
         .iter()
@@ -1761,7 +1685,6 @@ fn scoreboard_aggregates_update_atomically_and_migrate_from_existing_runs() {
     assert_eq!(build_bucket.1.joined_reviews.len(), 1);
     assert_eq!(build_bucket.1.joined_reviews[0].review_id, "vm.agg--rev-1");
 
-    // 3. Simulate a pre-migration v3 store: wipe all `run_sb_*` tables + meta keys, close, reopen.
     engine
         .with_db(|db_ref| {
             let txn = aac_store::engine::begin(db_ref)?;
@@ -1780,7 +1703,6 @@ fn scoreboard_aggregates_update_atomically_and_migrate_from_existing_runs() {
     engine.close().unwrap();
     drop(engine);
 
-    // Reopen triggers one-time migration from existing `run_head`/`run_payload`.
     let migrated = open(&db);
     let after = scoreboard_agg::read_for_scoreboard(
         &migrated,
@@ -1796,7 +1718,6 @@ fn scoreboard_aggregates_update_atomically_and_migrate_from_existing_runs() {
     );
     assert_eq!(after.correction_problems.len(), before.correction_problems.len());
 
-    // Confirm metadata version/seq stamped and a second reopen does not re-migrate.
     let seq_after = migrated
         .with_db(|db_ref| {
             let read = db_ref.begin_read()?;
@@ -1819,7 +1740,6 @@ fn scoreboard_aggregates_update_atomically_and_migrate_from_existing_runs() {
     migrated.close().unwrap();
     drop(migrated);
 
-    // Second reopen preserves identical aggregates.
     let reopened = open(&db);
     let after2 = scoreboard_agg::read_for_scoreboard(
         &reopened,
@@ -1835,9 +1755,6 @@ fn scoreboard_aggregates_update_atomically_and_migrate_from_existing_runs() {
     fs::remove_dir_all(share.root).unwrap();
 }
 
-/// Regression for H1: removing a correction, retargeting a correction, or retargeting a review off
-/// an active correction chain via higher-sequence revisions must keep persisted aggregates and
-/// effective totals identical to full resolution (including after reopen).
 #[test]
 fn h1_removing_or_retargeting_correction_or_review_keeps_aggregate_in_sync() {
     use aac_store::scoreboard_agg::{self, ScoreboardFilter};
@@ -1895,7 +1812,6 @@ fn h1_removing_or_retargeting_correction_or_review_keeps_aggregate_in_sync() {
         assert_eq!(agg_build_n, resolved_build_n, "{label}: build bucket n");
     };
 
-    // 1a. Ingest build A, then same-writer build B with `corrects: A`. Effective count == 1.
     fs::write(dir.join("a.json"), make_build("vm.h1--a", 1, 1000, None).to_string()).unwrap();
     fs::write(
         dir.join("b.json"),
@@ -1906,13 +1822,11 @@ fn h1_removing_or_retargeting_correction_or_review_keeps_aggregate_in_sync() {
     assert_matches_full(&engine, "after B corrects A");
     assert_eq!(call(&engine, "runsStatus", json!({}))["runs"], json!(1));
 
-    // Ingest higher-seq revision of B with NO `corrects`: both A and B must now be effective!
     fs::write(dir.join("b.json"), make_build("vm.h1--b", 2, 3000, None).to_string()).unwrap();
     pass(&engine, &share, T0 + 3 * DAY + 5000, 1000, true);
     assert_matches_full(&engine, "after removing corrects from B");
     assert_eq!(call(&engine, "runsStatus", json!({}))["runs"], json!(2));
 
-    // 1b. Add build C and retarget B (seq 3) to `corrects: C`: A and B effective, C superseded.
     fs::write(dir.join("c.json"), make_build("vm.h1--c", 1, 4000, None).to_string()).unwrap();
     fs::write(
         dir.join("b.json"),
@@ -1923,8 +1837,6 @@ fn h1_removing_or_retargeting_correction_or_review_keeps_aggregate_in_sync() {
     assert_matches_full(&engine, "after retargeting B to correct C");
     assert_eq!(call(&engine, "runsStatus", json!({}))["runs"], json!(2));
 
-    // 1c. Add build D and review R initially reviewing C (in active chain B -> C), then revise R
-    // to review unrelated effective target D instead.
     fs::write(dir.join("d.json"), make_build("vm.h1--d", 1, 6000, None).to_string()).unwrap();
     let make_rev = |seq: u64, ts_off: u64, target: &str| {
         json!({
@@ -1970,7 +1882,6 @@ fn h1_removing_or_retargeting_correction_or_review_keeps_aggregate_in_sync() {
     assert_eq!(build_bucket.1.joined_reviews[0].target_id, "vm.h1--d");
     assert_eq!(build_bucket.1.joined_reviews[0].review_id, "vm.h1--rev");
 
-    // Reopen must preserve the exact same verified totals.
     engine.close().unwrap();
     drop(engine);
     let reopened = open(&db);
@@ -1981,8 +1892,6 @@ fn h1_removing_or_retargeting_correction_or_review_keeps_aggregate_in_sync() {
     fs::remove_dir_all(share.root).unwrap();
 }
 
-/// Regression for H2: replay after a rollback to an older binary with a pending ledger tail must
-/// never certify an incomplete aggregate; pre-serve trust check must also catch tampering.
 #[test]
 fn h2_replay_after_rollback_with_pending_ledger_tail_rebuilds_aggregates() {
     use aac_store::scoreboard_agg::{self, ScoreboardFilter};
@@ -2010,13 +1919,10 @@ fn h2_replay_after_rollback_with_pending_ledger_tail_rebuilds_aggregates() {
         fs::write(dir.join(name), doc.to_string()).unwrap();
     };
 
-    // 1. Open store with landed binary and ingest A (initializes aggregates + trust stamp).
     let engine = open(&db);
     write_run("a.json", "vm.h2--a", 1000);
     pass(&engine, &share, T0 + 3 * DAY, 1000, true);
 
-    // Capture the post-A aggregate snapshot (tables + `sb_agg_*` meta) to simulate an older
-    // binary that does not update `run_sb_*` or `sb_agg_*` when committing B.
     let saved_after_a = engine
         .with_db(|db_ref| {
             let read = db_ref.begin_read()?;
@@ -2055,8 +1961,6 @@ fn h2_replay_after_rollback_with_pending_ledger_tail_rebuilds_aggregates() {
         })
         .unwrap();
 
-    // 2. Simulate rollback to old binary: ingest B so primary tables + ledger advance to B, then
-    // rewind ONLY `run_sb_*` and `sb_agg_*` back to post-A (exactly what old binary leaves).
     write_run("b.json", "vm.h2--b", 2000);
     pass(&engine, &share, T0 + 3 * DAY + 5000, 1000, true);
     engine
@@ -2128,12 +2032,9 @@ fn h2_replay_after_rollback_with_pending_ledger_tail_rebuilds_aggregates() {
     engine.close().unwrap();
     drop(engine);
 
-    // Snapshot the post-B (lagging-aggregate) redb file before appending C to the ledger.
     let saved_redb = db.join("aac.redb.post-b-old-bin");
     fs::copy(db.join("aac.redb"), &saved_redb).unwrap();
 
-    // 3. Ingest C so C is durably written to the ledger, then restore the post-B redb file so C
-    // sits in the pending ledger tail (crash after ledger sync, before redb commit).
     let engine2 = open(&db);
     write_run("c.json", "vm.h2--c", 3000);
     pass(&engine2, &share, T0 + 3 * DAY + 10_000, 1000, true);
@@ -2141,8 +2042,6 @@ fn h2_replay_after_rollback_with_pending_ledger_tail_rebuilds_aggregates() {
     drop(engine2);
     fs::rename(&saved_redb, db.join("aac.redb")).unwrap();
 
-    // 4. Upgrade / reopen: replay applies C from ledger tail, then `finish_replay` verifies the
-    // trust stamp and MUST rebuild all three runs (A, B, and C), never certifying a missing B!
     let upgraded = open(&db);
     let agg = scoreboard_agg::read_for_scoreboard(
         &upgraded,
@@ -2160,8 +2059,6 @@ fn h2_replay_after_rollback_with_pending_ledger_tail_rebuilds_aggregates() {
     let build_n: u64 = agg.buckets.iter().map(|(_, b)| b.n).sum();
     assert_eq!(build_n, 3, "bucket count must include B, not omit it");
 
-    // 5. Pre-serve trust check: tamper `sb_agg_head_digest` and wipe buckets without reopening;
-    // `read_for_scoreboard` must detect the mismatch before serving and rebuild cleanly.
     upgraded
         .with_db(|db_ref| {
             let txn = aac_store::engine::begin(db_ref)?;
@@ -2187,9 +2084,6 @@ fn h2_replay_after_rollback_with_pending_ledger_tail_rebuilds_aggregates() {
     let repaired_n: u64 = repaired.buckets.iter().map(|(_, b)| b.n).sum();
     assert_eq!(repaired_n, 3, "pre-serve trust mismatch must trigger rebuild");
 
-    // 6. Legacy v1 -> v2 upgrade path: seed legacy v1 `run_sb_path_hash` (&[u8] value) and
-    // `run_sb_bucket_members` tables with `sb_agg_version = "1"` and reopen; upgrade must drop
-    // legacy v1 tables cleanly without TableTypeMismatch and rebuild v2 aggregates.
     upgraded
         .with_db(|db_ref| {
             const LEGACY_PATH: redb::TableDefinition<&[u8], &[u8]> = redb::TableDefinition::new("run_sb_path_hash");
@@ -2223,10 +2117,6 @@ fn h2_replay_after_rollback_with_pending_ledger_tail_rebuilds_aggregates() {
     fs::remove_dir_all(share.root).unwrap();
 }
 
-/// Property-style test: ingest a deterministic pseudo-random sequence of runs, revisions,
-/// corrections (add/remove/retarget/void/refused), reviews (in-order/out-of-order/retargeted),
-/// same-path replacements, path refusals, and catalog rekeys, asserting aggregate totals match
-/// the full `ResolvedHistory` resolver after EVERY step.
 #[test]
 fn property_random_sequence_of_runs_corrections_reviews_refusals_matches_full_resolver() {
     use aac_store::scoreboard_agg::{self, ScoreboardFilter};
@@ -2324,7 +2214,6 @@ fn property_random_sequence_of_runs_corrections_reviews_refusals_matches_full_re
                 "step {step} ({fname}): effective_runs_total"
             );
 
-            // Filter resolved rows identically.
             let matched: Vec<_> = all_rows
                 .iter()
                 .filter(|r| {
@@ -2345,7 +2234,6 @@ fn property_random_sequence_of_runs_corrections_reviews_refusals_matches_full_re
             let agg_done: u64 = agg.buckets.iter().map(|(_, b)| b.outcome_done).sum();
             assert_eq!(agg_done, res_done, "step {step} ({fname}): done count");
 
-            // Verify cost credits sum in exact file-derived `(cursor_ms, run_id)` order.
             let mut matched_sorted: Vec<&runs::RunFact> = matched.iter().map(|r| r.as_ref()).collect();
             matched_sorted.sort_by(|a, b| a.cursor.0.cmp(&b.cursor.0).then_with(|| a.id.cmp(&b.id)));
             let matched_docs = runs::load_run_docs(eng, &matched_sorted).unwrap();
@@ -2374,7 +2262,6 @@ fn property_random_sequence_of_runs_corrections_reviews_refusals_matches_full_re
                 "step {step} ({fname}): IEEE-754 credit sum mismatch ({agg_credits} vs {res_credits})"
             );
 
-            // Verify joined reviews targeting matched runs match resolved effective reviews.
             let matched_ids: BTreeSet<&str> = matched.iter().map(|r| r.id.as_ref()).collect();
             let mut res_joins: BTreeMap<(String, String), usize> = BTreeMap::new();
             for r in all_rows {
@@ -2394,7 +2281,6 @@ fn property_random_sequence_of_runs_corrections_reviews_refusals_matches_full_re
             }
             assert_eq!(agg_joins, res_joins, "step {step} ({fname}): joined reviews");
 
-            // Verify correction problems match `resolved.problems()`.
             let res_probs: BTreeSet<(String, String)> = resolved
                 .problems()
                 .iter()
@@ -2412,7 +2298,6 @@ fn property_random_sequence_of_runs_corrections_reviews_refusals_matches_full_re
                 .collect();
             assert_eq!(agg_probs, res_probs, "step {step} ({fname}): correction problems");
 
-            // Verify every refused file with a retained effective run in `all_rows` resolves its path.
             let retained_by_hash: BTreeMap<String, String> = all_rows
                 .iter()
                 .map(|r| {
@@ -2437,7 +2322,6 @@ fn property_random_sequence_of_runs_corrections_reviews_refusals_matches_full_re
         clock += 2000;
         let op = if known.len() < 4 { 0 } else { rng.pick(10) };
         match op {
-            // 0..3: brand-new plain run (random out-of-order endedAt, optional cost)
             0..=3 => {
                 let w = writers[rng.pick(writers.len())];
                 let id = format!("{w}--run-{next_id}");
@@ -2474,7 +2358,6 @@ fn property_random_sequence_of_runs_corrections_reviews_refusals_matches_full_re
                     is_review: false,
                 });
             }
-            // 4: brand-new review targeting a known run OR a not-yet-arrived future run
             4 => {
                 let w = writers[rng.pick(writers.len())];
                 let id = format!("{w}--rev-{next_id}");
@@ -2515,7 +2398,6 @@ fn property_random_sequence_of_runs_corrections_reviews_refusals_matches_full_re
                     is_review: true,
                 });
             }
-            // 5: brand-new correction (valid same-writer, cross-writer refused, void, or missing target)
             5 => {
                 let target = known[rng.pick(known.len())].clone();
                 let w = if rng.pick(4) == 0 {
@@ -2559,7 +2441,6 @@ fn property_random_sequence_of_runs_corrections_reviews_refusals_matches_full_re
                     is_review: false,
                 });
             }
-            // 6: higher-seq revision of an existing run (toggle/retarget `corrects` or `review.of`)
             6 => {
                 let idx = rng.pick(known.len());
                 let mut entry = known[idx].clone();
@@ -2602,7 +2483,6 @@ fn property_random_sequence_of_runs_corrections_reviews_refusals_matches_full_re
                 entry.ended_ms = new_ended;
                 known[idx] = entry;
             }
-            // 7: overwrite an EXISTING run's file path with a DIFFERENT run ID (H4 trigger!)
             7 => {
                 let victim = known[rng.pick(known.len())].clone();
                 let id = format!("{}--samepath-{next_id}", victim.writer);
@@ -2631,7 +2511,6 @@ fn property_random_sequence_of_runs_corrections_reviews_refusals_matches_full_re
                     is_review: false,
                 });
             }
-            // 8: corrupt/refuse either a known path OR a brand-new unknown path
             8 => {
                 if rng.pick(2) == 0 {
                     let victim = &known[rng.pick(known.len())];
@@ -2643,7 +2522,6 @@ fn property_random_sequence_of_runs_corrections_reviews_refusals_matches_full_re
                     fs::write(share.root.join(&path), "{bad").unwrap();
                 }
             }
-            // 9: catalog alias change (rekey!)
             _ => {
                 let target = if step % 2 == 0 {
                     "openai/gpt-6.1-sol"
@@ -2675,8 +2553,6 @@ fn property_random_sequence_of_runs_corrections_reviews_refusals_matches_full_re
     fs::remove_dir_all(share.root).unwrap();
 }
 
-/// Phase 4, step 3: `ResolvedHistory` holds compact typed `RunFact` rows (~0.5 KB each, zero
-/// `doc_json`), while full run documents stay in redb `RUN_PAYLOAD` and load on demand.
 #[test]
 fn run_facts_are_typed_compact_and_load_documents_on_demand() {
     use std::sync::Arc;
@@ -2692,7 +2568,6 @@ fn run_facts_are_typed_compact_and_load_documents_on_demand() {
     let dir = share.root.join("v1/writers/vm.facts/runs").join(day);
     fs::create_dir_all(&dir).unwrap();
 
-    // Build a large (~8 KB) prose-heavy run document so retaining doc text would blow past 0.5 KB.
     let big_detail = "detailed-finding-prose-".repeat(35);
     let big_evidence: Vec<Json> = (0..12)
         .map(|i| {
@@ -2832,7 +2707,6 @@ fn run_facts_are_typed_compact_and_load_documents_on_demand() {
     assert!(link.overturned);
     assert!(!link.disputed);
 
-    // Load full documents on demand from redb RUN_PAYLOAD.
     let loaded_fix = runs::load_run_doc(&engine, fix_fact).unwrap().expect("fix doc");
     assert_eq!(loaded_fix["flags"][0]["detail"], json!(big_detail));
     assert_eq!(loaded_fix["evidence"].as_array().unwrap().len(), 12);
@@ -2846,7 +2720,6 @@ fn run_facts_are_typed_compact_and_load_documents_on_demand() {
     let rev_doc = batch_docs[rev_pos].as_ref().expect("rev doc");
     assert_eq!(rev_doc["review"]["of"], json!("vm.facts--target-1-fix"));
 
-    // A newer revision later recorded must NOT disturb on-demand loading of the older snapshot RunFact.
     let mut fix_v2 = fix.clone();
     fix_v2["seq"] = json!(2);
     fix_v2["task"]["title"] = json!("Revised v2 title");
@@ -2869,9 +2742,6 @@ fn run_facts_are_typed_compact_and_load_documents_on_demand() {
     fs::remove_dir_all(share.root).unwrap();
 }
 
-/// Phase 4, step 3: generations share unchanged `Arc<RunFact>` instances with zero whole-table
-/// copies and zero payload decompression for unchanged runs (and zero payload reads on cold open
-/// when `RUN_SB_FACT` is verified).
 #[test]
 fn run_facts_share_arcs_across_generations_and_avoid_whole_table_reads() {
     use aac_store::scoreboard_agg;
@@ -2934,7 +2804,6 @@ fn run_facts_share_arcs_across_generations_and_avoid_whole_table_reads() {
     let engine = open(&db);
     pass(&engine, &share, T0 + 3 * DAY, 1000, true);
 
-    // 1. Cold build from verified `RUN_SB_FACT` reads ZERO payload blocks.
     let gen1 = runs::resolved_history_snapshot(&engine).unwrap();
     assert_eq!(
         runs::history_payload_read_count(&engine),
@@ -2944,7 +2813,6 @@ fn run_facts_share_arcs_across_generations_and_avoid_whole_table_reads() {
     assert_eq!(gen1.facts().len(), 41);
     assert_eq!(gen1.accepted_facts().len(), 42);
 
-    // Every non-retargeted effective run in `facts()` shares the EXACT same `Arc<RunFact>` with `accepted_facts()`.
     let acc1_by_id: HashMap<&str, &Arc<runs::RunFact>> = gen1.accepted_facts().iter().map(|f| (&*f.id, f)).collect();
     for fact in gen1.facts() {
         if fact.review().is_none_or(|r| r.of == r.orig_of) {
@@ -2955,15 +2823,12 @@ fn run_facts_share_arcs_across_generations_and_avoid_whole_table_reads() {
             );
         }
     }
-    // Interned categorical strings share Arc pointers across runs.
     assert!(Arc::ptr_eq(&gen1.facts()[2].writer, &gen1.facts()[3].writer));
     assert!(Arc::ptr_eq(
         gen1.facts()[2].model_id.as_ref().unwrap(),
         gen1.facts()[3].model_id.as_ref().unwrap()
     ));
 
-    // 2. Append 1 brand-new run -> generation moves; every unchanged run keeps the SAME Arc pointer
-    //    and ONLY the 1 new run reads RUN_PAYLOAD.
     share.run(
         "vm.share",
         "plain-040",
@@ -2993,8 +2858,6 @@ fn run_facts_share_arcs_across_generations_and_avoid_whole_table_reads() {
         );
     }
 
-    // 3. Catalog alias change rekeys ONLY plain-000; unchanged runs still share Arcs, and even
-    //    the rekeyed run updates identity from Head+Dict with ZERO additional payload reads!
     share.set_aliases(&[("custom-alias", "openai/gpt-6.1-sol")]);
     pass(&engine, &share, T0 + 5 * DAY, 1000, true);
     let gen3 = runs::resolved_history_snapshot(&engine).unwrap();
@@ -3022,15 +2885,11 @@ fn run_facts_share_arcs_across_generations_and_avoid_whole_table_reads() {
         );
     }
 
-    // Keep gen1, gen2, gen3 alive together and verify runsQuery matches exact full docs.
     let q = call(&engine, "runsQuery", json!({ "includeReceipts": true }));
     assert_eq!(q["runs"].as_array().unwrap().len(), 42);
     assert_eq!(q["accepted"].as_array().unwrap().len(), 43);
     drop((gen1, gen2, gen3));
 
-    // 4. Fallback when `RUN_SB_FACT` is wiped/untrusted on a cold cache (AFTER reopen, so
-    // `finish_replay` cannot silently rebuild `run_sb_*` before the snapshot runs) must decode
-    // from `RUN_PAYLOAD` (positive payload_read_count delta) and match trusted facts identically.
     let trusted_snapshot = runs::resolved_history_snapshot(&engine).unwrap();
     let trusted_facts: Vec<runs::RunFact> = trusted_snapshot.facts().iter().map(|f| (**f).clone()).collect();
     let trusted_accepted: Vec<runs::RunFact> = trusted_snapshot
@@ -3043,7 +2902,6 @@ fn run_facts_share_arcs_across_generations_and_avoid_whole_table_reads() {
     drop(engine);
 
     let reopened = open(&db);
-    // Wipe `run_sb_*` AFTER reopen while `HistoryCache` is still completely cold.
     reopened
         .with_db(|db_ref| {
             let txn = aac_store::engine::begin(db_ref)?;
@@ -3089,9 +2947,6 @@ fn run_facts_share_arcs_across_generations_and_avoid_whole_table_reads() {
     fs::remove_dir_all(share.root).unwrap();
 }
 
-/// Deep review Astra H3: an upgraded release-1 ledger containing `"corrects": null` must still
-/// project cleanly (not drop to zero runs), and any unprojected head must NEVER be acknowledged
-/// as accepted by `accepted_receipts` without disclosing a projection problem.
 #[test]
 fn deep_h6_upgraded_store_handles_legacy_null_corrects_and_never_acks_unprojected_heads() {
     use aac_store::engine::LogId;
@@ -3158,7 +3013,6 @@ fn deep_h6_upgraded_store_handles_legacy_null_corrects_and_never_acks_unprojecte
         e
     };
 
-    // Part A: pre-a23d1f47c stored run with extra `"corrects": null`.
     let db_a = temp_dir("deep-h6-legacy-null-corrects");
     {
         let eng = open(&db_a);
@@ -3214,8 +3068,6 @@ fn deep_h6_upgraded_store_handles_legacy_null_corrects_and_never_acks_unprojecte
     }
     fs::remove_dir_all(db_a).unwrap();
 
-    // Part B: a stored head whose payload genuinely cannot parse must NOT be acknowledged as
-    // accepted AND must disclose a projection problem on the aggregate read.
     let db_b = temp_dir("deep-h6-unprojected-head");
     {
         let eng = open(&db_b);
@@ -3270,8 +3122,6 @@ fn deep_h6_upgraded_store_handles_legacy_null_corrects_and_never_acks_unprojecte
     fs::remove_dir_all(db_b).unwrap();
 }
 
-/// Deep review Astra H7: a revision committed between `resolved_history` row selection and
-/// metadata loading in `runsQuery` must never return a torn page mixing seq-1 doc with seq-2 ids.
 #[test]
 fn deep_h8_corrected_history_query_never_mixes_revisions_across_transactions() {
     use std::sync::Arc;
@@ -3281,7 +3131,6 @@ fn deep_h8_corrected_history_query_never_mixes_revisions_across_transactions() {
     let dir = share.root.join("v1/writers/vm.race/runs").join(day);
     fs::create_dir_all(&dir).unwrap();
 
-    // Unrelated valid correction so `has_corrections` is true and `runsQuery` uses resolved history.
     share.run(
         "vm.race",
         "c-orig",
@@ -3307,7 +3156,6 @@ fn deep_h8_corrected_history_query_never_mixes_revisions_across_transactions() {
     });
     fs::write(dir.join("vm.race--c-fix.json"), c_fix.to_string()).unwrap();
 
-    // Target run at seq=1 with task.type = "build".
     share.run(
         "vm.race",
         "target",
@@ -3324,8 +3172,6 @@ fn deep_h8_corrected_history_query_never_mixes_revisions_across_transactions() {
     pass(&engine, &share, T0 + 3 * DAY, 1000, true);
     let gen_before = runs::generation(&engine).unwrap();
 
-    // Between row selection and metadata read in `runsQuery`, commit seq=2 of `vm.race--target`
-    // with `task.type = "fix"`.
     let eng_hook = Arc::clone(&engine);
     let share_root = share.root.clone();
     engine.set_before_query_meta_read_hook(Box::new(move || {
@@ -3394,9 +3240,6 @@ fn deep_h8_corrected_history_query_never_mixes_revisions_across_transactions() {
     fs::remove_dir_all(share.root).unwrap();
 }
 
-/// Deep review Sol #7 / Astra M1: revising a run repeatedly with distinct interned strings
-/// (`process.version`) must release unreferenced strings from `HistoryCache::intern` instead of
-/// leaking them for the lifetime of the engine.
 #[test]
 fn deep_m1_history_interner_evicts_strings_from_retired_revisions() {
     let share = Share::new("deep-m1-intern");
@@ -3429,14 +3272,10 @@ fn deep_m1_history_interner_evicts_strings_from_retired_revisions() {
         assert_eq!(snap.facts().len(), 1);
         drop(snap);
         if seq == 1 {
-            // The live set is fixed — title, model, harness, effort, process id and the one current
-            // `process.version` — so the first pass already holds every string 120 revisions may keep.
             base_pool_len = runs::history_intern_pool_len(&engine);
         }
     }
     let final_pool_len = runs::history_intern_pool_len(&engine);
-    // Equality, not "baseline + 2": one or two retired versions kept alive per generation is exactly the
-    // leak the slack used to hide (measured: the pool is 9 from the first pass through the 120th).
     assert_eq!(
         final_pool_len, base_pool_len,
         "retired process.version strings leaked in HistoryCache::intern: final={final_pool_len}, base={base_pool_len}"
@@ -3471,7 +3310,6 @@ fn regular_scan_detects_in_place_corrupted_run_without_full_flag() {
     assert_eq!(rec0["recorded"], json!(1));
     assert_eq!(rec0["refused"], json!(0));
 
-    // Overwrite in place (parent date folder mtime does not change on POSIX).
     fs::write(&abs, b"{\"schema\":\0\0\0").unwrap();
     let (scan1, rec1) = pass(&engine, &share, T0 + 3 * DAY + 120_000, 100, false);
     assert_eq!(
@@ -3485,7 +3323,6 @@ fn regular_scan_detects_in_place_corrupted_run_without_full_flag() {
         "damaged file must be recorded refused: {rec1}"
     );
 
-    // Restore original bytes in place: next non-full pass clears the refusal.
     fs::write(&abs, &original).unwrap();
     let (scan2, _) = pass(&engine, &share, T0 + 3 * DAY + 240_000, 100, false);
     assert_eq!(
@@ -3506,8 +3343,6 @@ fn regular_scan_detects_in_place_corrupted_run_without_full_flag() {
     fs::remove_dir_all(share.root).unwrap();
 }
 
-/// scoreboard-acp-word: `acp` is one harness id that several surfaces record, so a run's provider is what tells them
-/// apart. Two providers on one model, harness and effort are two buckets, and each fact keeps the provider it read.
 #[test]
 fn two_acp_surfaces_of_one_model_stay_two_buckets() {
     use aac_store::scoreboard_agg::{self, ScoreboardFilter};
@@ -3525,7 +3360,6 @@ fn two_acp_surfaces_of_one_model_stay_two_buckets() {
             Some("acp"),
             Some("build"),
         );
-        // The helper writes a vendor provider; this run's provider is the surface that made the ACP request.
         let path = share.root.join("v1").join(&rel);
         let mut doc: Json = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         doc["model"]["provider"] = json!(provider);

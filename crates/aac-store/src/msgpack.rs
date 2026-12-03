@@ -1,8 +1,3 @@
-//! Canonical MessagePack (docs/store.md 2.3, Puppet Master's Case L-2 rules): string keys sorted
-//! by UTF-8 bytes, shortest encodings, no binary/extension/timestamp tags, no NaN or infinity,
-//! float32 only when it holds the exact float64 bits. The decoder is strict: it accepts only
-//! bytes that re-encode to themselves.
-
 use crate::error::{Error, Result};
 use crate::fail;
 
@@ -10,13 +5,11 @@ use crate::fail;
 pub enum Value {
     Nil,
     Bool(bool),
-    /// Negative integers only; non-negative integers are `UInt`.
     Int(i64),
     UInt(u64),
     F64(f64),
     Str(String),
     Array(Vec<Value>),
-    /// Keys strictly increasing by UTF-8 bytes.
     Map(Vec<(String, Value)>),
 }
 
@@ -174,14 +167,12 @@ fn write_len(out: &mut Vec<u8>, len: usize, fix: u8, tag16: u8, tag32: u8) -> Re
     Ok(())
 }
 
-/// Decodes exactly one canonical value filling all of `bytes`.
 pub fn decode(bytes: &[u8]) -> Result<Value> {
     let mut reader = Reader { bytes, pos: 0 };
     let value = reader.value(0)?;
     if reader.pos != bytes.len() {
         fail!("corrupt", "trailing bytes after value");
     }
-    // Canonical means the bytes are the one encoding of the value.
     if encode(&value)? != bytes {
         fail!("corrupt", "noncanonical MessagePack");
     }
@@ -228,7 +219,6 @@ impl Reader<'_> {
     }
 
     fn array(&mut self, len: usize, depth: usize) -> Result<Value> {
-        // A declared count never allocates beyond the bytes actually present.
         let mut items = Vec::with_capacity(len.min(self.bytes.len() - self.pos));
         for _ in 0..len {
             items.push(self.value(depth + 1)?);
@@ -324,7 +314,6 @@ impl Reader<'_> {
     }
 }
 
-/// JSON to canonical MessagePack. Objects become sorted maps; integers keep their sign class.
 pub fn from_json(value: &serde_json::Value) -> Result<Value> {
     from_json_depth(value, 0)
 }
@@ -382,12 +371,10 @@ pub fn to_json(value: &Value) -> serde_json::Value {
     }
 }
 
-/// Serializes a serde value as canonical MessagePack.
 pub fn to_bytes<T: serde::Serialize>(value: &T) -> Result<Vec<u8>> {
     encode(&from_json(&serde_json::to_value(value)?)?)
 }
 
-/// Reads canonical MessagePack into a serde value.
 pub fn from_bytes<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     Ok(serde_json::from_value(to_json(&decode(bytes)?))?)
 }
@@ -410,21 +397,14 @@ mod tests {
 
     #[test]
     fn decoder_rejects_noncanonical_bytes() {
-        // 5 encoded as uint8 instead of fixint.
         assert!(decode(&[0xcc, 0x05]).is_err());
-        // Unsorted map keys.
         assert!(decode(&[0x82, 0xa1, b'b', 0x01, 0xa1, b'a', 0x02]).is_err());
-        // Duplicate keys.
         assert!(decode(&[0x82, 0xa1, b'a', 0x01, 0xa1, b'a', 0x02]).is_err());
-        // Binary tag.
         assert!(decode(&[0xc4, 0x00]).is_err());
-        // Trailing value.
         assert!(decode(&[0x01, 0x02]).is_err());
-        // float64 that fits float32 exactly.
         let mut wide = vec![0xcb];
         wide.extend_from_slice(&1.5f64.to_be_bytes());
         assert!(decode(&wide).is_err());
-        // Invalid UTF-8.
         assert!(decode(&[0xa1, 0xff]).is_err());
     }
 

@@ -1,9 +1,3 @@
-//! Signed answers (`answer-signing.ts`), ported for Node crypto interop: canonical JSON in
-//! the RFC 8785 style (object keys sorted by UTF-16 code unit at every depth, strings and
-//! numbers as `JSON.stringify` writes them), Ed25519 over its UTF-8 bytes, PKCS#8 private /
-//! SPKI public PEM key files, and the key file's create/retry/repair lifecycle. The signed
-//! files are the authority; a reporter mirrors `verify_signed_answer` with the published key.
-
 use base64::Engine as _;
 use ed25519_dalek::pkcs8::{DecodePrivateKey, DecodePublicKey, EncodePublicKey};
 use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey};
@@ -17,7 +11,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const ANSWER_SCHEMA: &str = "agent-reports/answer@1";
 
-/// The signing key: the private key, its published SPKI PEM, and the key id.
 #[derive(Clone)]
 pub struct AnswerKey {
     signing: SigningKey,
@@ -32,7 +25,6 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// `JSON.stringify` of a string: the escapes Node writes, no others.
 fn json_string(text: &str, out: &mut String) {
     out.push('"');
     for c in text.chars() {
@@ -53,7 +45,6 @@ fn json_string(text: &str, out: &mut String) {
     out.push('"');
 }
 
-/// `JSON.stringify` of a number: integers up to 2^53 as digits, else `Number#toString`.
 fn json_number(number: &serde_json::Number, out: &mut String) {
     const EXACT: u64 = 1 << 53;
     let x = match (number.as_u64(), number.as_i64()) {
@@ -76,9 +67,6 @@ fn json_number(number: &serde_json::Number, out: &mut String) {
     }
 }
 
-/// Canonical JSON (`canonicalJson`): keys sorted by UTF-16 code unit at every depth, no
-/// whitespace, arrays in order. A parsed JSON value always has a canonical text (JavaScript's
-/// `undefined`, the one value it cannot hold, never reaches this side).
 pub fn canonical_json(value: &Json) -> String {
     let mut out = String::new();
     write_canonical(value, &mut out);
@@ -88,7 +76,6 @@ pub fn canonical_json(value: &Json) -> String {
 fn write_canonical(value: &Json, out: &mut String) {
     match value {
         Json::Object(map) => {
-            // Every own key counts (JSON has no undefined); sort by UTF-16 code unit.
             let mut keys: Vec<&String> = map.keys().collect();
             keys.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
             out.push('{');
@@ -119,16 +106,13 @@ fn write_canonical(value: &Json, out: &mut String) {
     }
 }
 
-/// First 16 hex characters of the SHA-256 of the public key's DER (SPKI) bytes.
 pub fn answer_key_id(spki_der: &[u8]) -> String {
     let digest = Sha256::digest(spki_der);
     digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
-/// A key file another process is still writing (or a crash left half of) is read again this many times.
 const KEY_READ_RETRIES: u32 = 5;
 const KEY_READ_PAUSE_MS: u64 = 20;
-/// A key file still empty or unreadable this long after its last write is broken: replaced.
 const BROKEN_KEY_AGE_MS: u64 = 60 * 1000;
 
 fn read_key(file: &Path) -> Result<Option<SigningKey>, String> {
@@ -141,7 +125,6 @@ fn read_key(file: &Path) -> Result<Option<SigningKey>, String> {
         Ok(("PRIVATE KEY", der)) => der,
         _ => return Ok(None),
     };
-    // A well-formed key of another algorithm is an error, not a broken file (Node's check).
     let info = match ed25519_dalek::pkcs8::PrivateKeyInfo::try_from(der.as_slice()) {
         Ok(info) => info,
         Err(_) => return Ok(None),
@@ -170,7 +153,6 @@ fn random_hex() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// A new private file, exclusively created (0600 where the platform has modes).
 fn create_private(path: &Path) -> std::io::Result<fs::File> {
     let file = fs::OpenOptions::new().write(true).create_new(true).open(path)?;
     #[cfg(unix)]
@@ -181,17 +163,10 @@ fn create_private(path: &Path) -> std::io::Result<fs::File> {
     Ok(file)
 }
 
-/// The PKCS#8 DER prefix of an Ed25519 private key, version 1 (RFC 8410 section 7): the
-/// seed only, no public key. Node writes exactly this; ed25519-dalek's own encoder writes
-/// version 2 (`MFECAQEw...`, the public key appended), which Bun's BoringSSL refuses with
-/// SEQUENCE_LENGTH_MISMATCH, and TS then treats the key file as broken and replaces it.
 const PKCS8_V1_ED25519_PREFIX: [u8; 16] = [
     0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
 ];
 
-/// The private key file's text: PKCS#8 v1 PEM, byte for byte what Node's
-/// `privateKey.export({ type: 'pkcs8', format: 'pem' })` writes (`MC4CAQAw...`). Reading
-/// still accepts v2, so a key an earlier build wrote keeps loading.
 pub fn private_key_pem(signing: &SigningKey) -> Result<String, String> {
     let mut der = Vec::with_capacity(48);
     der.extend_from_slice(&PKCS8_V1_ED25519_PREFIX);
@@ -199,15 +174,11 @@ pub fn private_key_pem(signing: &SigningKey) -> Result<String, String> {
     pem_rfc7468::encode_string("PRIVATE KEY", LineEnding::LF, &der).map_err(|e| e.to_string())
 }
 
-/// Creates the key file without ever showing another process half a key: whole to a private
-/// temp file, synced, then linked into place; where hard links fail, created in place exclusively.
 fn create_key_file(dir: &Path, file: &Path) -> Result<(), String> {
     let signing = SigningKey::generate(&mut rand_core::OsRng);
     let created = private_key_pem(&signing)?;
     let temp = dir.join(format!(".answer-key.{}.{}.tmp", std::process::id(), random_hex()));
     let result = (|| -> Result<(), String> {
-        // Written and synced through the handle that created it: a read-only handle cannot
-        // be synced on Windows (FlushFileBuffers needs write access).
         let mut handle = create_private(&temp).map_err(|e| e.to_string())?;
         handle.write_all(created.as_bytes()).map_err(|e| e.to_string())?;
         handle.sync_all().map_err(|e| e.to_string())?;
@@ -224,7 +195,6 @@ fn create_key_file(dir: &Path, file: &Path) -> Result<(), String> {
                 Err(error) => return Err(error.to_string()),
             },
         }
-        // The new name is durable only once its folder is.
         if let Ok(folder) = fs::File::open(dir) {
             let _ = folder.sync_all();
         }
@@ -234,8 +204,6 @@ fn create_key_file(dir: &Path, file: &Path) -> Result<(), String> {
     result
 }
 
-/// `<dir>/answer-key.pem` (PKCS#8, 0600), created on first use; a racing process uses the key
-/// the first one wrote. The answer store's writer lock is held before this runs.
 pub fn load_or_create_answer_key(dir: &Path) -> Result<AnswerKey, String> {
     let file = dir.join("answer-key.pem");
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -244,7 +212,6 @@ pub fn load_or_create_answer_key(dir: &Path) -> Result<AnswerKey, String> {
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
     }
-    // A crash between writing and cleaning up leaves a private key in a temp file: remove any an hour old.
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -273,8 +240,6 @@ pub fn load_or_create_answer_key(dir: &Path) -> Result<AnswerKey, String> {
         match read_key(&file)? {
             Some(key) => break key,
             None => {
-                // No file: create it. A broken file (read_key Ok(None) with a file present)
-                // is retried, then moved aside once it is old enough.
                 if !file.exists() {
                     create_key_file(dir, &file)?;
                     attempt += 1;
@@ -298,7 +263,6 @@ pub fn load_or_create_answer_key(dir: &Path) -> Result<AnswerKey, String> {
                 if now_ms().saturating_sub(mtime) < BROKEN_KEY_AGE_MS {
                     return Err("The answer key is being written. Try again in a minute.".to_string());
                 }
-                // Moved aside only while it is still the same broken file.
                 let same = stat_if_there(&file)
                     .map(|_meta| {
                         #[cfg(unix)]
@@ -346,7 +310,6 @@ fn signature_json(key: &AnswerKey, message: &[u8]) -> Json {
     serde_json::json!({"alg": "ed25519", "keyId": key.key_id, "value": value})
 }
 
-/// Signs an answer: the canonical JSON of the unsigned answer, Ed25519, base64.
 pub fn sign_answer(unsigned: &Json, key: &AnswerKey) -> Json {
     let mut signed = unsigned.clone();
     if let Some(object) = signed.as_object_mut() {
@@ -358,13 +321,10 @@ pub fn sign_answer(unsigned: &Json, key: &AnswerKey) -> Json {
     signed
 }
 
-/// Signs any AAC document the same way (the send summary).
 pub fn sign_document(doc: &Json, key: &AnswerKey) -> Json {
     sign_answer(doc, key)
 }
 
-/// The same check for any signed AAC document whose `schema` must equal `schema`
-/// (`verifySignedDocument`): the fixed refusal words, the key id, the canonical signature.
 pub fn verify_signed_document(file_text: &[u8], public_key_pem: &str, schema: &str) -> Result<Json, String> {
     let text = String::from_utf8_lossy(file_text);
     let doc: Json = serde_json::from_str(&text).map_err(|_| "not valid JSON".to_string())?;
@@ -414,7 +374,6 @@ pub fn verify_signed_document(file_text: &[u8], public_key_pem: &str, schema: &s
     Ok(doc)
 }
 
-/// Checks one answer file against the published public key (`verifySignedAnswer`).
 pub fn verify_signed_answer(file_text: &[u8], public_key_pem: &str) -> Result<Json, String> {
     verify_signed_document(file_text, public_key_pem, ANSWER_SCHEMA)
 }
