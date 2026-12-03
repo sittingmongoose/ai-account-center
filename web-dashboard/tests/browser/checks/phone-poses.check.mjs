@@ -636,7 +636,7 @@ export const tests = {
 		}
 		period.columns.push({ ...period.columns[0], id: 'claude:me|seven_day_fable', label: 'Claude seven day fable', accountLabel: 'me' });
 		for (const row of period.rows) row.cells.push(row.bucket ? { ...reading, text: '25%' } : null);
-		for (const row of period.rows) for (const credit of row.credits ?? []) if (credit.accountLabel === 'party') credit.accountLabel = 'lexxmariah';
+		for (const row of period.rows) for (const credit of row.credits ?? []) if (credit.accountLabel === 'party') credit.accountLabel = 'sharedteam';
 		period.credits = { label: 'Credits', accountLabel: 'all' };
 		await poseContext(t, p);
 		await openStatus(t, p, spend);
@@ -688,10 +688,10 @@ export const tests = {
 		await t.check('the table scrolled sideways', seen.scrolled > 0, facts, { hard: true });
 		await t.check('the folded limit has its footnote', /Also: Claude seven day fable · me 25%/.test(seen.note), facts);
 		await t.check('scrolled to the end, the footnote starts inside the card, not cut at the left', seen.noteLeft !== null && seen.noteLeft >= seen.left - 0.5 && seen.noteRight <= seen.right + 0.5, facts);
-		await t.check('lexxmariah is among the credit labels', seen.labels.includes('lexxmariah'), facts, { hard: true });
+		await t.check('sharedteam is among the credit labels', seen.labels.includes('sharedteam'), facts, { hard: true });
 		await t.check('no credit or account label breaks mid-word', seen.split.length === 0, facts);
 		await t.check('each credit amount stays on the line with its account', seen.orphans.length === 0, facts);
-		await t.crop('status-spend-scrolled-n5', '.spend-table', 'Duo open landscape, spend table scrolled to the end: lexxmariah whole on one line with its amount; "Also: Claude seven day fable · me 25%" starts at the card left');
+		await t.crop('status-spend-scrolled-n5', '.spend-table', 'Duo open landscape, spend table scrolled to the end: sharedteam whole on one line with its amount; "Also: Claude seven day fable · me 25%" starts at the card left');
 	},
 
 	async 'phone poses: Duo folded Safari keeps the rail clear of the address bar (N6)'(t) {
