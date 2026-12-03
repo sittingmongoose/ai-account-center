@@ -175,7 +175,13 @@ export const tests = {
 					locale: 'de-DE', timezoneId: 'Pacific/Honolulu', viewport: { width: 1440, height: 900 },
 					serviceWorkers: 'block',
 				});
-				await t.page.clock.setFixedTime(now);
+				await t.page.addInitScript((fixedTime) => {
+					window.Date = new Proxy(Date, {
+						apply: (NativeDate) => new NativeDate(fixedTime).toString(),
+						construct: (NativeDate, args, target) => Reflect.construct(NativeDate, args.length ? args : [fixedTime], target),
+						get: (NativeDate, property, receiver) => property === 'now' ? () => fixedTime : Reflect.get(NativeDate, property, receiver),
+					});
+				}, now);
 				await t.app.signIn();
 				await t.app.stub('/api/accounts/dashboard', ANALYTICS_DASHBOARD);
 				await t.app.stub('/api/accounts/preferences', { timeZone: zone });
@@ -184,6 +190,12 @@ export const tests = {
 				await t.goto('/app/analytics?e2e');
 				await t.until('the served Analytics view is drawn', () => document.querySelectorAll('.ax-page .kpi').length === 5,
 					null, { timeout: 30000, hard: true });
+				const timer = await t.page.evaluate(() => {
+					const handle = setTimeout(() => {}, 10000);
+					clearTimeout(handle);
+					return handle;
+				});
+				await t.check('the browser timer handle fits the Wasm binding', timer === (timer | 0), String(timer));
 				const context = seen.find((entry) => entry.answer)?.context;
 				await t.equal('the context uses the fixed clock', context?.now, now);
 				await t.equal('short display zone label', context?.zoneName, name);

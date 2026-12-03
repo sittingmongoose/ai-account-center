@@ -1389,7 +1389,7 @@ mod tests {
     #[tokio::test]
     async fn embedded_boot_invokes_private_service_in_process() {
         use std::os::unix::fs::PermissionsExt;
-        let scratch = tempfile::tempdir().unwrap();
+        let scratch = crate::private_root::private_root("embedded").unwrap();
         let ccs = scratch.path().join("ccs");
         std::fs::create_dir(&ccs).unwrap();
         std::fs::set_permissions(&ccs, std::fs::Permissions::from_mode(0o700)).unwrap();

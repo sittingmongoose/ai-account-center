@@ -807,10 +807,14 @@ pub fn build_ui(root: &Path) -> Result<Value> {
     assert_pins(&crate_dir)?;
     require_browser_toolchain(&crate_dir, capture)?;
     let cache = cache_root();
-    let target = std::env::var_os("CARGO_TARGET_DIR")
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| cache.join("cargo-target-wasm"));
+    let checkout = fs::canonicalize(root)?;
+    let target = match std::env::var_os("CARGO_TARGET_DIR").filter(|path| !path.is_empty()) {
+        Some(path) => {
+            let id = aac_core::sha256_hex(checkout.as_os_str().as_encoded_bytes());
+            checkout.join(path).join(format!("aac-ui-{}", &id[..16]))
+        }
+        None => checkout.join("target/aac-ui"),
+    };
     let wait = lock_wait(std::env::var("AAC_UI_BUILD_LOCK_WAIT_S").ok().as_deref());
     with_build_lock(&cache.join("ui-build.lock"), wait, || {
         execute(

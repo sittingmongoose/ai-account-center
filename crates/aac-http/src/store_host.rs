@@ -244,6 +244,7 @@ pub(crate) struct StoreHost {
     queue: Arc<Mutex<mpsc::Receiver<StoreCall>>>,
     state: Mutex<State>,
     ready_changed: Condvar,
+    stats_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 fn meta_ms(value: Option<String>) -> i64 {
@@ -284,6 +285,7 @@ impl StoreHost {
                 jobs: Jobs::default(),
             }),
             ready_changed: Condvar::new(),
+            stats_thread: Mutex::new(None),
         });
         if let Some(root) = host.boot.dir.parent() {
             crate::analytics_storage::attach(root, &host);
@@ -695,6 +697,7 @@ impl StoreHost {
             self.wait_ready();
             match method {
                 "open" => self.open_idempotent(args),
+                "close" => self.close_store().map(|()| r#"{"closed":true}"#.into()),
                 "recordDashboard" => self.record_dashboard(args),
                 "hostJobs" => Ok(self.jobs_json()),
                 "hostIdentity" => Ok(aac_store::build_identity().to_string()),
@@ -832,9 +835,21 @@ impl StoreHost {
     /// `/api/store/status` from the Engine in process (R3): the writer's own `status`,
     /// admitted by the same shape check the snapshot path uses. No engine, no answer.
     pub(crate) fn status_value(&self) -> Result<Value, Decline> {
+        self.status_value_measuring(|engine| {
+            if let Err(error) = engine.refresh_stats() {
+                tracing::warn!(target: "aac_http", code = error.code, "store stats not measured");
+            }
+        })
+    }
+
+    fn status_value_measuring(
+        &self,
+        measure: impl FnOnce(&Engine) + Send + 'static,
+    ) -> Result<Value, Decline> {
         if !self.ready_within(READY_WAIT) {
             return Err(Decline::Busy);
         }
+        let mut stats_thread = self.stats_thread.lock().unwrap_or_else(|p| p.into_inner());
         let Some(engine) = self.engine() else {
             let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
             let error = state.boot_error.as_deref().ok_or(Decline::Unsupported)?;
@@ -842,17 +857,20 @@ impl StoreHost {
             return Ok(json!({"state": "unavailable", "reason": reason}));
         };
         let status = ops::call(&engine, "status", "{}").map_err(|_| Decline::Internal)?;
-        if engine.stats_due(aac_store::engine::now_ms()) {
+        // Byte statistics walk the whole file: measured on their own thread when due, so this
+        // read and the next never wait for them (the answer names when they were measured).
+        if stats_thread
+            .as_ref()
+            .is_none_or(std::thread::JoinHandle::is_finished)
+            && engine.stats_due(aac_store::engine::now_ms())
+        {
             let measuring = Arc::clone(&engine);
-            let spawned = std::thread::Builder::new()
+            match std::thread::Builder::new()
                 .name("aac-store-stats".to_string())
-                .spawn(move || {
-                    if let Err(error) = measuring.refresh_stats() {
-                        tracing::warn!(target: "aac_http", code = error.code, "store stats not measured");
-                    }
-                });
-            if spawned.is_err() {
-                tracing::warn!(target: "aac_http", "store stats thread could not start");
+                .spawn(move || measure(&measuring))
+            {
+                Ok(thread) => *stats_thread = Some(thread),
+                Err(_) => tracing::warn!(target: "aac_http", "store stats thread could not start"),
             }
         }
         aac_store::read_status::from_writer(&status).ok_or(Decline::Unsupported)
@@ -1027,11 +1045,22 @@ impl StoreHost {
     pub(crate) fn close_engine(&self) {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _ = self.ready_within(Duration::from_secs(60));
-            let engine = self.slot.lock().unwrap_or_else(|p| p.into_inner()).take();
-            if let Some(engine) = engine {
-                let _ = engine.close();
-            }
+            let _ = self.close_store();
         }));
+    }
+
+    fn close_store(&self) -> Result<(), String> {
+        let mut stats_thread = self.stats_thread.lock().unwrap_or_else(|p| p.into_inner());
+        let engine = self.slot.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some(thread) = stats_thread.take()
+            && thread.join().is_err()
+        {
+            tracing::warn!(target: "aac_http", "store stats thread panicked");
+        }
+        if let Some(engine) = engine {
+            engine.close().map_err(|error| error.to_string())?;
+        }
+        Ok(())
     }
 }
 
@@ -1155,6 +1184,53 @@ mod tests {
         assert!(host.status_value().is_err());
         assert!(ops::open_engine(&dir.to_string_lossy(), None, None).is_ok());
         Ok(())
+    }
+
+    #[test]
+    fn closing_the_host_waits_for_an_in_flight_stats_measurement() {
+        let root = tempfile::tempdir().expect("Store fixture directory");
+        let dir = root.path().join("store");
+        let host = StoreHost::new(boot(dir.clone()));
+        host.open_at_boot();
+        let (started, measuring) = mpsc::channel();
+        let (release, finish) = mpsc::channel();
+        let (finished, measured) = mpsc::channel();
+        let status = host
+            .status_value_measuring(move |engine| {
+                started.send(()).expect("test waits for stats to start");
+                finish.recv().expect("test releases the stats thread");
+                finished
+                    .send(engine.refresh_stats())
+                    .expect("test checks the stats result");
+            })
+            .expect("Store status while stats are pending");
+        assert_eq!(status["state"], "ready");
+        measuring
+            .recv_timeout(Duration::from_secs(5))
+            .expect("stats worker started");
+
+        let (closed, done) = mpsc::channel();
+        let closer = std::thread::spawn(move || {
+            host.close_engine();
+            let reopened = ops::open_engine(&dir.to_string_lossy(), None, None).map(|_| ());
+            closed
+                .send(reopened)
+                .expect("test checks the reopen result");
+        });
+        let early = done.recv_timeout(Duration::from_millis(500));
+        release.send(()).expect("stats worker waits to be released");
+        closer.join().expect("Store close thread completed");
+        assert!(
+            matches!(early, Err(mpsc::RecvTimeoutError::Timeout)),
+            "close returned before stats released the store: {early:?}"
+        );
+        measured
+            .recv()
+            .expect("stats worker reported its result")
+            .expect("stats completed before Store close");
+        done.recv()
+            .expect("close thread reported its result")
+            .expect("Store reopened immediately");
     }
 
     /// R3: the 15-minute maintenance pass reads only the two meta keys it decides on, never

@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { homeAccounts, homeProfiles } from '../home-fixture.mjs';
 import { checkRenderedHome, offlineSignIn, renderedHome } from './home-checks.mjs';
+
+const RECOVERY_ACCOUNT = 'claude.recovery@example.invalid';
 
 const readBuild = (dir) => {
   const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'ui-build-manifest.json'), 'utf8'));
@@ -17,27 +18,23 @@ const frame = (page, ms = 15000) =>
   });
 
 const state = (page) =>
-  page.evaluate(async () => ({
+  page.evaluate(async (account) => ({
     frame: window.__aacFrame === true,
     path: location.pathname + location.search + location.hash,
     text: document.body.innerText.slice(0, 220),
     usableHome:
       !!document.querySelector('.home') &&
-      /Claude/.test(document.querySelector('.home').innerText) &&
+      document.querySelector('.home').innerText.includes(account) &&
       !/view version/.test(document.body.innerText),
     splash: !!document.getElementById('aac-boot') || !!document.querySelector('.boot-splash'),
     names: await caches.keys(),
-  }));
+  }), RECOVERY_ACCOUNT);
 
-async function start(t, version, { legacyHome = false } = {}) {
+async function start(t, version, { homeFixture = false } = {}) {
   await t.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: 'allow' });
   await t.goto('/__upgrade/ready');
   await t.app.signIn();
-  const { builds } = await t.app.control({ uiVersion: version, oldWorker: false, delayClassicMs: 0, failPath: null });
-  if (legacyHome) {
-    await t.page.route((u) => new URL(u).pathname === '/api/accounts/dashboard', (r) => r.fulfill({ json: homeAccounts() }));
-    await t.page.route((u) => new URL(u).pathname === '/api/claude/desktop-profiles', (r) => r.fulfill({ json: homeProfiles() }));
-  }
+  const { builds } = await t.app.control({ uiVersion: version, oldWorker: false, delayClassicMs: 0, failPath: null, homeFixture });
   await t.page.evaluate(async () => {
     await navigator.serviceWorker.register('/sw.js');
     await navigator.serviceWorker.ready;
@@ -99,7 +96,7 @@ tests['native Home returns a JSON null view when its context is missing'] = asyn
   await t.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: 'block' });
   await t.goto('/__upgrade/ready');
   await t.app.signIn();
-  await t.app.control({ uiVersion: 'current', oldWorker: false, delayClassicMs: 0, failPath: null });
+  await t.app.control({ uiVersion: 'current', oldWorker: false, delayClassicMs: 0, failPath: null, homeFixture: true });
   const base = t.run.baseURL;
   const cookie = (await t.page.context().cookies(base)).map(({ name, value }) => `${name}=${value}`).join('; ');
   const read = async (target, { auth = true, context } = {}) => {
@@ -112,19 +109,26 @@ tests['native Home returns a JSON null view when its context is missing'] = asyn
       status: response.status,
       explicitNullView: object && Object.hasOwn(body, 'view') && body.view === null,
       declined: Boolean(object && body.decline),
+      synthetic: JSON.stringify(body).includes(RECOVERY_ACCOUNT),
     };
   };
-  const home = '/api/views/home?platform=mac&refresh=false';
-  const unauthenticatedHome = await read(home, { auth: false });
-  const unauthenticatedDashboard = await read('/api/accounts/dashboard', { auth: false });
-  const badPlatform = await read('/api/views/home?platform=bogus&refresh=false');
-  const missingContext = await read(home);
-  const badContext = await read(home, { context: 'not-json' });
-  await t.equal('the real Home route requires sign-in', unauthenticatedHome.status, 401);
-  await t.equal('the real dashboard route requires sign-in', unauthenticatedDashboard.status, 401);
-  await t.equal('the real Home route rejects a bad platform', badPlatform.status, 400);
-  await t.check('missing context returns a JSON null view', missingContext.status === 200 && missingContext.explicitNullView, JSON.stringify(missingContext));
-  await t.check('malformed context returns a declined null view', badContext.status === 200 && badContext.explicitNullView && badContext.declined, JSON.stringify(badContext));
+  try {
+    const home = '/api/views/home?platform=mac&refresh=false';
+    const unauthenticatedHome = await read(home, { auth: false });
+    const unauthenticatedDashboard = await read('/api/accounts/dashboard', { auth: false });
+    const badPlatform = await read('/api/views/home?platform=bogus&refresh=false');
+    const missingContext = await read(home);
+    const badContext = await read(home, { context: 'not-json' });
+    await t.equal('the real Home route requires sign-in', unauthenticatedHome.status, 401);
+    await t.equal('the real dashboard route requires sign-in', unauthenticatedDashboard.status, 401);
+    await t.equal('the real Home route rejects a bad platform', badPlatform.status, 400);
+    await t.check('missing context returns a JSON null view', missingContext.status === 200 && missingContext.explicitNullView, JSON.stringify(missingContext));
+    await t.check('malformed context returns a declined null view', badContext.status === 200 && badContext.explicitNullView && badContext.declined, JSON.stringify(badContext));
+    await t.check('the enabled fixture leaves all declined reads free of synthetic data',
+      [unauthenticatedHome, unauthenticatedDashboard, badPlatform, missingContext, badContext].every((reply) => !reply.synthetic));
+  } finally {
+    await t.app.control({ homeFixture: false });
+  }
 };
 
 
@@ -149,28 +153,32 @@ for (const [version, setting] of [
 ]) {
   historicalTest(`cross-version ${version}: failed update, navigation, close last client, offline launch`, setting, async (t) => {
     const previous = readBuild(String(t.args[setting]));
-    const { origin, builds } = await start(t, version, { legacyHome: true });
-    await t.check('two genuinely different packaged runtimes', previous.buildId !== builds.current.buildId);
-    await t.check('the older shell shows offline Sign in before update', (await offline(t, origin, '/', offlineSignIn)).ready);
-    await t.goto('/__upgrade/ready');
-    await t.app.control({ uiVersion: 'current', failPath: '/' + builds.current.wasmPath });
-    await t.equal('interrupted replacement cannot install', await outcome(t.page), 'redundant');
-    await t.page.goto(origin + '/?e2e#kept', { waitUntil: 'commit' });
-    await checkRenderedHome(t, 'entry page recovers a rendered Home online');
-    const online = await state(t.page);
-    await t.check('retained controllers render the fixture account online', online.usableHome, JSON.stringify(online));
-    await t.equal('recovery preserves destination, query and fragment', online.path, '/app/home?e2e#kept');
-    await t.equal('the recovered app is not left under the loading splash', online.splash, false);
-    await t.app.leavePage(() => t.page.goto('about:blank'));
-    const after = await offline(t, origin, '/?e2e#kept', offlineSignIn);
-    await t.check('next offline launch shows the retained shell Sign in page', after.ready, JSON.stringify(after));
-    await t.equal('the offline retained app is not left under the loading splash', after.splash, false);
-    await t.equal('only the retained cache survives the failed install', JSON.stringify(after.names), JSON.stringify(['aac-shell-' + previous.shellBuildId]));
-    await t.shot('retained-' + version, 'Offline retained app after interrupted cross-version navigation. Synthetic data only.');
-    await t.noConsoleErrors('only the deliberately interrupted wasm request may fail', {
-      allow: [/Failed to load resource:.*(?:status of 503|ERR_FAILED).*\/aac_web_bg\.wasm/],
-    });
-    await t.app.cancelledReads(t);
+    try {
+      const { origin, builds } = await start(t, version, { homeFixture: true });
+      await t.check('two genuinely different packaged runtimes', previous.buildId !== builds.current.buildId);
+      await t.check('the older shell shows offline Sign in before update', (await offline(t, origin, '/', offlineSignIn)).ready);
+      await t.goto('/__upgrade/ready');
+      await t.app.control({ uiVersion: 'current', failPath: '/' + builds.current.wasmPath });
+      await t.equal('interrupted replacement cannot install', await outcome(t.page), 'redundant');
+      await t.page.goto(origin + '/?e2e#kept', { waitUntil: 'commit' });
+      await checkRenderedHome(t, 'entry page recovers a rendered Home online');
+      const online = await state(t.page);
+      await t.check('retained controllers render the fixture account online', online.usableHome, JSON.stringify(online));
+      await t.equal('recovery preserves destination, query and fragment', online.path, '/app/home?e2e#kept');
+      await t.equal('the recovered app is not left under the loading splash', online.splash, false);
+      await t.app.leavePage(() => t.page.goto('about:blank'));
+      const after = await offline(t, origin, '/?e2e#kept', offlineSignIn);
+      await t.check('next offline launch shows the retained shell Sign in page', after.ready, JSON.stringify(after));
+      await t.equal('the offline retained app is not left under the loading splash', after.splash, false);
+      await t.equal('only the retained cache survives the failed install', JSON.stringify(after.names), JSON.stringify(['aac-shell-' + previous.shellBuildId]));
+      await t.shot('retained-' + version, 'Offline retained app after interrupted cross-version navigation. Synthetic data only.');
+      await t.noConsoleErrors('only the deliberately interrupted wasm request may fail', {
+        allow: [/Failed to load resource:.*(?:status of 503|ERR_FAILED).*\/aac_web_bg\.wasm/],
+      });
+      await t.app.cancelledReads(t);
+    } finally {
+      await t.app.control({ homeFixture: false });
+    }
   });
 }
 

@@ -117,10 +117,10 @@ fi"#,
             .expect("tool mode");
     }
 
-    for (cache, target, expected_base) in [
-        (None, None, home.join(".cache")),
-        (Some(&xdg), None, xdg.clone()),
-        (Some(&xdg), Some(&explicit), xdg.clone()),
+    for (cache, target) in [
+        (None, None),
+        (Some(&xdg), None),
+        (Some(&xdg), Some(&explicit)),
     ] {
         let mut build = Command::new(env!("CARGO_BIN_EXE_aac-xtask"));
         build
@@ -143,8 +143,13 @@ fi"#,
             String::from_utf8_lossy(&result.stderr)
         );
         let calls = fs::read_to_string(&log).expect("wasm-pack calls");
-        let default = expected_base.join("ai-account-center/cargo-target-wasm");
-        let expected = target.unwrap_or(&default).to_string_lossy();
+        let checkout = fs::canonicalize(root).expect("absolute checkout path");
+        let id = aac_core::sha256_hex(checkout.as_os_str().as_encoded_bytes());
+        let expected_target = target.map_or_else(
+            || checkout.join("target/aac-ui"),
+            |target| target.join(format!("aac-ui-{}", &id[..16])),
+        );
+        let expected = expected_target.to_string_lossy();
         let leptos = root.join("web-dashboard/leptos");
         let worker = root.join(ui::SW_CRATE);
         let leptos = leptos.to_string_lossy();

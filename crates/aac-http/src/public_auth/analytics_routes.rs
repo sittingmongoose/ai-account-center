@@ -1392,7 +1392,7 @@ mod tests {
 
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = tempfile::tempdir().expect("owner socket directory");
+        let dir = crate::private_root::private_root("analytics").expect("owner socket directory");
         let root = dir.path().canonicalize().expect("owner root");
         let boot = "0123456789abcdef01234567";
         let secret = "a".repeat(64);

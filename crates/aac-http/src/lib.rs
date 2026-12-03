@@ -57,6 +57,9 @@ pub mod models_dev;
 /// The public owners one boot runs: the private service and the public host share them.
 mod owners;
 mod preferences_write;
+#[cfg(all(unix, test))]
+#[path = "../tests/support/private_root.rs"]
+mod private_root;
 mod profile_reads;
 pub mod public_auth;
 mod read_files;

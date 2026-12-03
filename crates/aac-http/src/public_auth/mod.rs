@@ -1769,7 +1769,7 @@ mod tests {
     /// the final open here can see a transient busy lease after the owner dropped it
     /// (session-owner-second-writer-flake-T1). The child has no sibling forks. It must actually
     /// run and pass the cases: a filter that matches nothing fails here instead of passing.
-    fn isolated_lease_case(name: &str, cases: fn()) {
+    fn isolated_lease_case(name: &str, cases: impl FnOnce()) {
         const CHILD: &str = "AAC_TOOL_BATCH_AUTH_CHILD";
         if std::env::var_os(CHILD).is_some() {
             cases();
@@ -2564,8 +2564,15 @@ mod tests {
         let _ = handle.await;
     }
 
-    #[tokio::test]
-    async fn settings_preference_write_conflict_preserves_both_clients() {
+    #[test]
+    fn settings_preference_write_conflict_preserves_both_clients() {
+        isolated_settings_lease_case(
+            "public_auth::tests::settings_preference_write_conflict_preserves_both_clients",
+            settings_preference_write_conflict(),
+        );
+    }
+
+    async fn settings_preference_write_conflict() {
         let (home, addr, handle) = settings_server().await;
         let first = format!(
             "Origin: http://{addr}\r\nContent-Type: application/json\r\nCookie: {}\r\n",
@@ -2656,8 +2663,25 @@ mod tests {
         assert_eq!(error, json!({"code": code, "error": message}));
     }
 
-    #[tokio::test]
-    async fn settings_refresh_write_conflict_leaves_the_previous_save_on_disk() {
+    fn isolated_settings_lease_case(name: &str, run: impl Future<Output = ()>) {
+        isolated_lease_case(name, || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(run);
+        });
+    }
+
+    #[test]
+    fn settings_refresh_write_conflict_leaves_the_previous_save_on_disk() {
+        isolated_settings_lease_case(
+            "public_auth::tests::settings_refresh_write_conflict_leaves_the_previous_save_on_disk",
+            settings_refresh_write_conflict(),
+        );
+    }
+
+    async fn settings_refresh_write_conflict() {
         let (home, addr, handle) = settings_server().await;
         let first = settings_write_headers(addr).await;
         let second = settings_write_headers(addr).await;
@@ -2713,8 +2737,15 @@ mod tests {
         let _ = handle.await;
     }
 
-    #[tokio::test]
-    async fn settings_visibility_write_conflict_preserves_both_clients() {
+    #[test]
+    fn settings_visibility_write_conflict_preserves_both_clients() {
+        isolated_settings_lease_case(
+            "public_auth::tests::settings_visibility_write_conflict_preserves_both_clients",
+            settings_visibility_write_conflict(),
+        );
+    }
+
+    async fn settings_visibility_write_conflict() {
         let (home, addr, handle) = settings_server().await;
         let first = settings_write_headers(addr).await;
         let second = settings_write_headers(addr).await;

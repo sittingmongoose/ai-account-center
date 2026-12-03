@@ -4,6 +4,7 @@ import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { homeSubstitutes } from './home-recovery.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const port = Number(process.argv[2]);
@@ -275,7 +276,8 @@ for (const [name, envKey] of [
 
 await Promise.all(started.map(({ name, child, port: p }) => waitForHealth(name, child, p)));
 
-const state = { oldWorker: false, uiVersion: 'current', delayClassicMs: 0, failPath: null };
+const homeReads = homeSubstitutes(JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures/home-view.json'), 'utf8')));
+const state = { oldWorker: false, uiVersion: 'current', delayClassicMs: 0, failPath: null, homeFixture: false };
 const isApiPath = (pathname) => /^\/(?:api|v0)(?:\/|$)|^\/ws$/i.test(pathname);
 
 function readJsonBody(req) {
@@ -325,6 +327,58 @@ function forwardHttp(req, res, targetPort, { stripCookie = false, omitContentTyp
   req.pipe(upstream);
 }
 
+function forwardHomeRead(req, res, substitute) {
+  const headers = { ...req.headers };
+  delete headers['accept-encoding'];
+  const upstream = http.request(
+    { host: '127.0.0.1', port: mainPort, path: req.url, method: req.method, headers },
+    (upstreamRes) => {
+      const chunks = [];
+      upstreamRes.on('data', (chunk) => chunks.push(chunk));
+      upstreamRes.on('end', () => {
+        if (res.writableEnded) return;
+        const raw = Buffer.concat(chunks);
+        const status = upstreamRes.statusCode || 502;
+        let synthetic = null;
+        if (status === 200) {
+          try {
+            synthetic = substitute(JSON.parse(raw.toString('utf8')));
+          } catch {
+            synthetic = null;
+          }
+        }
+        if (synthetic === null) {
+          res.writeHead(status, upstreamRes.headers);
+          res.end(raw);
+          return;
+        }
+        const body = Buffer.from(JSON.stringify(synthetic));
+        const out = { ...upstreamRes.headers };
+        delete out['content-length'];
+        delete out['content-encoding'];
+        delete out['transfer-encoding'];
+        res.writeHead(200, {
+          ...out,
+          'content-type': 'application/json; charset=utf-8',
+          'cache-control': 'no-store',
+          'content-length': body.length,
+        });
+        res.end(body);
+      });
+      upstreamRes.on('error', () => res.destroy());
+    }
+  );
+  upstream.on('error', () => {
+    if (!res.headersSent) res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' });
+    if (!res.writableEnded) res.end('Upstream native server unavailable.');
+  });
+  req.on('aborted', () => upstream.destroy());
+  res.on('close', () => {
+    if (!res.writableEnded) upstream.destroy();
+  });
+  req.pipe(upstream);
+}
+
 const server = http.createServer(async (req, res) => {
   let pathname = '/';
   try {
@@ -348,6 +402,7 @@ const server = http.createServer(async (req, res) => {
       try {
         const body = await readJsonBody(req);
         if (typeof body.oldWorker === 'boolean') state.oldWorker = body.oldWorker;
+        if (typeof body.homeFixture === 'boolean') state.homeFixture = body.homeFixture;
         if (typeof body.uiVersion === 'string') state.uiVersion = body.uiVersion;
         if (typeof body.delayClassicMs === 'number' && Number.isFinite(body.delayClassicMs) && body.delayClassicMs >= 0) {
           state.delayClassicMs = body.delayClassicMs;
@@ -385,6 +440,12 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (state.homeFixture && req.method === 'GET' && homeReads.has(pathname)) {
+    forwardHomeRead(req, res, homeReads.get(pathname));
+    return;
+  }
+
+  // Real auth, real APIs and /ws always go to the primary native Rust dashboard server.
   if (isApiPath(pathname)) {
     forwardHttp(req, res, mainPort);
     return;
