@@ -593,6 +593,9 @@ async fn dispatch(request: &Request) -> Result<serde_json::Value, Failure> {
     if request.verb == "quota-read" {
         return quota::run(&request.args).await;
     }
+    if request.verb == "agy-usage" {
+        return agy_usage::run_verb(&request.args).await;
+    }
     if request.verb == "web-session" {
         return web_session::run_verb(&request.args).await;
     }

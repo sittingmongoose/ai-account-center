@@ -32,6 +32,8 @@ pub const MAX_DEADLINE_MS: u64 = 600_000;
 pub const MAX_SIGNIN_SESSION_DEADLINE_MS: u64 = 960_000;
 #[allow(missing_docs)]
 pub const MAX_LOGIN_APPLY_DEADLINE_MS: u64 = 60_000;
+/// One `agy usage` read keeps its 30-second budget plus copy and transport margin.
+pub const MAX_AGY_USAGE_DEADLINE_MS: u64 = 60_000;
 
 /// The deadline cap for one verb.
 pub fn max_deadline_ms(verb: &str) -> u64 {
@@ -39,6 +41,8 @@ pub fn max_deadline_ms(verb: &str) -> u64 {
         MAX_SIGNIN_SESSION_DEADLINE_MS
     } else if matches!(verb, "login-apply" | "login-unapply") {
         MAX_LOGIN_APPLY_DEADLINE_MS
+    } else if verb == "agy-usage" {
+        MAX_AGY_USAGE_DEADLINE_MS
     } else {
         MAX_DEADLINE_MS
     }

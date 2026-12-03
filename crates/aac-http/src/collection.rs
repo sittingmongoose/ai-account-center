@@ -22,8 +22,9 @@ use tokio::{
     time::Instant,
 };
 
-const VERBS: [&str; 4] = [
+const VERBS: [&str; 5] = [
     "quota-read",
+    "agy-usage",
     "signin-expiry",
     "failover-inventory",
     "failover-collect",
@@ -98,10 +99,10 @@ impl Collection {
         verb: &str,
         args: &Value,
     ) -> Result<Value, &'static str> {
-        let deadline = if verb == "failover-collect" {
-            35_000
-        } else {
-            15_000
+        let deadline = match verb {
+            "failover-collect" => 35_000,
+            "agy-usage" => 45_000,
+            _ => 15_000,
         };
         let bytes = serde_json::to_vec(&json!({
             "computer":{"platform":platform,"sshHost":ssh_host},
@@ -263,11 +264,10 @@ fn stamp() -> i64 {
 
 impl Call {
     fn collection_request(&self, verb: &str) -> Option<Request> {
-        let collect = verb == "failover-collect";
-        let (deadline, cap) = if collect {
-            (35_000, MAX_FRAME_BYTES * 2)
-        } else {
-            (15_000, MAX_FRAME_BYTES)
+        let (deadline, cap) = match verb {
+            "failover-collect" => (35_000, MAX_FRAME_BYTES * 2),
+            "agy-usage" => (45_000, MAX_FRAME_BYTES),
+            _ => (15_000, MAX_FRAME_BYTES),
         };
         if !VERBS.contains(&verb)
             || !self.bounded(verb)

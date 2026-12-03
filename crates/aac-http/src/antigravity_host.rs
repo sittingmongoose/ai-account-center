@@ -37,6 +37,8 @@ fn host_key(ccs: &Path) -> PathBuf {
 pub struct Host {
     ccs: PathBuf,
     home: PathBuf,
+    agents: Arc<crate::agent_transport::Agents>,
+    collection: Arc<crate::collection::Collection>,
     state: Mutex<State>,
 }
 
@@ -46,6 +48,8 @@ impl Host {
         Self {
             ccs: ccs.to_path_buf(),
             home: home.to_path_buf(),
+            agents: Arc::new(crate::agent_transport::Agents::new(ccs.to_path_buf())),
+            collection: Arc::default(),
             state: Mutex::new(State {
                 identity: None,
                 service: QuotaService::default(),
@@ -179,7 +183,24 @@ impl Host {
         let live = self.live_identity(now);
         let mut guard = self.state.lock().ok()?;
         let guard = &mut *guard;
-        let mut collect = |_: &str| -> Option<Value> { None };
+        let registry = &state;
+        let mut collect = |profile_id: &str| -> Option<Value> {
+            let record = registry.profile(profile_id)?;
+            let bytes = read_credential_bytes(&self.ccs, record)?;
+            let ask = crate::antigravity_agy::ProfileAsk {
+                profile_id: &record.id,
+                email: &record.email,
+                identity_key: &record.identity_key,
+                credential_revision: &record.credential.fingerprint,
+            };
+            Some(crate::antigravity_agy::collect(
+                &self.agents,
+                &self.collection,
+                &ask,
+                &bytes,
+                now,
+            ))
+        };
         let read = crate::antigravity_quota::Read {
             ccs: &self.ccs,
             state: &state,
@@ -192,6 +213,28 @@ impl Host {
                 .get_accounts(&read, &mut collect, &mut guard.cooldowns, refresh),
         )
     }
+}
+
+fn read_credential_bytes(
+    ccs: &Path,
+    record: &crate::antigravity_runtime::ProfileRecord,
+) -> Option<Vec<u8>> {
+    let file = ccs
+        .join("antigravity-instances")
+        .join(&record.id)
+        .join("ubuntu")
+        .join(format!("credential-{}.bin", record.credential.fingerprint));
+    let bytes = match aac_files::read::read(
+        &file,
+        &aac_files::read::ReadPolicy::capped(16_384)
+            .leaf(aac_files::read::Leaf::Refuse)
+            .owner(aac_files::read::Owner::Mine)
+            .mode(aac_files::read::Mode::Private),
+    ) {
+        aac_files::read::Read::Bytes(bytes, _) => bytes,
+        _ => return None,
+    };
+    (sha256_hex(&bytes) == record.credential.fingerprint).then_some(bytes)
 }
 
 fn file_identity(home: &Path) -> Option<String> {

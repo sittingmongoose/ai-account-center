@@ -2590,11 +2590,11 @@ async fn additional_plans_kimi_zai_go_qwen_edge_cases() {
 fn agy_usage_staged_home_policy_timeout_and_version_checks() {
     use aac_agent::agy_usage::{
         AgyUsageOutcome, agy_version_supports_usage, parse_agy_usage_output, remaining_timeout_ms,
-        run_agy_usage_binary_with_runtime_dir,
+        run_agy_usage_with_runtime_dir,
     };
     use std::os::unix::fs::PermissionsExt;
 
-    assert_eq!(remaining_timeout_ms(14.0, 0.0), 12_000);
+    assert_eq!(remaining_timeout_ms(14.0, 0.0), 14_000);
     assert_eq!(remaining_timeout_ms(14.0, 10.0), 4_000);
     assert_eq!(remaining_timeout_ms(14.0, 15.0), 200);
     assert_eq!(remaining_timeout_ms(14.0, f64::NAN), 200);
@@ -2673,7 +2673,7 @@ fn agy_usage_staged_home_policy_timeout_and_version_checks() {
         AgyUsageOutcome::InvalidOutput
     );
     assert_eq!(
-        parse_agy_usage_output(Some(0), &"a".repeat(70 * 1024).into_bytes(), b""),
+        parse_agy_usage_output(Some(0), &"a".repeat(300 * 1024).into_bytes(), b""),
         AgyUsageOutcome::OversizedOutput
     );
     assert!(matches!(
@@ -2713,13 +2713,12 @@ fn agy_usage_staged_home_policy_timeout_and_version_checks() {
     .unwrap();
     fs::set_permissions(&agy_bin, fs::Permissions::from_mode(0o700)).unwrap();
 
-    let out_tmp_rt = run_agy_usage_binary_with_runtime_dir(
+    let token_bytes = br#"{"auth_method":"consumer","token":{"access_token":"fixture-access","refresh_token":"fixture-refresh","token_type":"Bearer","expiry":"2026-12-03T10:00:00Z"}}"#;
+    let out_tmp_rt = run_agy_usage_with_runtime_dir(
         &agy_bin,
         &home,
         Some(Path::new("/tmp")),
-        "fixture-access",
-        None,
-        1_795_728_000_000,
+        token_bytes,
         5_000,
     );
     assert!(matches!(out_tmp_rt, AgyUsageOutcome::Ok { .. }));
@@ -2738,38 +2737,22 @@ fn agy_usage_staged_home_policy_timeout_and_version_checks() {
     assert_eq!(fs::read_to_string(&xdg_mode_record).unwrap().trim(), "700");
 
     let missing_home = home.join("missing-home");
-    let bad_stage = run_agy_usage_binary_with_runtime_dir(
+    let bad_stage = run_agy_usage_with_runtime_dir(
         &agy_bin,
         &missing_home,
         Some(Path::new("/tmp")),
-        "fixture-access",
-        None,
-        1_795_728_000_000,
+        token_bytes,
         5_000,
     );
     assert_eq!(bad_stage, AgyUsageOutcome::StagingUnavailable);
-    let bad_token_stage = run_agy_usage_binary_with_runtime_dir(
-        &agy_bin,
-        &home,
-        Some(Path::new("/tmp")),
-        "",
-        None,
-        1_795_728_000_000,
-        5_000,
-    );
+    let bad_token_stage =
+        run_agy_usage_with_runtime_dir(&agy_bin, &home, Some(Path::new("/tmp")), b"", 5_000);
     assert_eq!(bad_token_stage, AgyUsageOutcome::StagingUnavailable);
 
     let rt_dir = tempfile::tempdir().unwrap();
     fs::set_permissions(rt_dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
-    let out_private_rt = run_agy_usage_binary_with_runtime_dir(
-        &agy_bin,
-        &home,
-        Some(rt_dir.path()),
-        "fixture-access",
-        None,
-        1_795_728_000_000,
-        5_000,
-    );
+    let out_private_rt =
+        run_agy_usage_with_runtime_dir(&agy_bin, &home, Some(rt_dir.path()), token_bytes, 5_000);
     assert!(matches!(out_private_rt, AgyUsageOutcome::Ok { .. }));
     let staged_rt = fs::read_to_string(&record_file).unwrap();
     assert!(Path::new(&staged_rt).starts_with(rt_dir.path().join("aac-agy-usage")));
@@ -2787,15 +2770,8 @@ fn agy_usage_staged_home_policy_timeout_and_version_checks() {
     .unwrap();
     fs::set_permissions(&slow_bin, fs::Permissions::from_mode(0o700)).unwrap();
     let start = std::time::Instant::now();
-    let timeout_out = run_agy_usage_binary_with_runtime_dir(
-        &slow_bin,
-        &home,
-        Some(rt_dir.path()),
-        "fixture-access",
-        None,
-        1_795_728_000_000,
-        250,
-    );
+    let timeout_out =
+        run_agy_usage_with_runtime_dir(&slow_bin, &home, Some(rt_dir.path()), token_bytes, 250);
     assert_eq!(timeout_out, AgyUsageOutcome::Timeout);
     assert!(start.elapsed() < std::time::Duration::from_secs(5));
     let staged_slow = fs::read_to_string(&slow_record).unwrap();

@@ -1,6 +1,10 @@
-use crate::failover_additional::desktop::normalize_antigravity;
-use aac_files::antigravity_store::parse_strict_json_object;
+use aac_core::{Cause, Failure};
+use aac_files::antigravity_store::{
+    parse_credential, parse_iso_datetime_utc_ms, parse_strict_json_object,
+};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -10,9 +14,9 @@ use std::sync::{
 };
 use std::time::{Duration, Instant, SystemTime};
 
-pub const OUTPUT_LIMIT: usize = 64 * 1024;
+pub const OUTPUT_LIMIT: usize = 256 * 1024;
 pub const STDERR_LIMIT: usize = 16 * 1024;
-pub const DEFAULT_TIMEOUT_MS: u64 = 12_000;
+pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 pub const METHOD_AGY_USAGE: &str = "agy-usage";
 pub const METHOD_HTTP_FALLBACK: &str = "http-fallback";
 
@@ -308,19 +312,12 @@ struct StagedAgyHome {
 }
 
 impl StagedAgyHome {
-    fn create(
-        home: &Path,
-        runtime_dir: Option<&Path>,
-        access_token: &str,
-        expiry_ms: Option<i64>,
-        now_ms: i64,
-    ) -> Result<Self, ()> {
-        if access_token.is_empty()
-            || access_token.len() > MAX_ACCESS_TOKEN_BYTES
-            || access_token.bytes().any(|b| b < 0x20 || b == 0x7f)
-        {
+    fn create(home: &Path, runtime_dir: Option<&Path>, token_bytes: &[u8]) -> Result<Self, ()> {
+        if token_bytes.is_empty() || token_bytes.len() > MAX_ACCESS_TOKEN_BYTES {
             return Err(());
         }
+        parse_credential(token_bytes).map_err(|_| ())?;
+        let token_text = std::str::from_utf8(token_bytes).map_err(|_| ())?;
         let parent = staged_parent_dir(home, runtime_dir)?;
         reclaim_stale_staged_dirs(&parent);
         let prefix = format!("{STAGED_PREFIX}{}-", std::process::id());
@@ -353,16 +350,7 @@ impl StagedAgyHome {
         ] {
             ensure_owner_private_dir(sub)?;
         }
-        let future_ms = expiry_ms.unwrap_or(0).max(now_ms.saturating_add(300_000));
-        let expiry_iso = aac_num::py::iso_seconds(future_ms.div_euclid(1000)).ok_or(())?;
-        let token_doc = json!({
-            "access_token": access_token,
-            "refresh_token": "aac-staged-no-refresh",
-            "token_type": "Bearer",
-            "expiry": expiry_iso,
-        });
-        let token_text = serde_json::to_string(&token_doc).map_err(|_| ())?;
-        aac_files::share::write_atomically(&cli_dir, "antigravity-oauth-token", &token_text, 0o600)
+        aac_files::share::write_atomically(&cli_dir, "antigravity-oauth-token", token_text, 0o600)
             .map_err(|_| ())?;
         Ok(Self {
             path: root,
@@ -589,46 +577,39 @@ pub fn parse_agy_usage_output(
     if raw_bucket_count == 0 {
         return AgyUsageOutcome::Empty { summary };
     }
-    if normalize_antigravity(&summary).is_empty() {
+    if summary_windows(&summary).is_empty() {
         return AgyUsageOutcome::InvalidOutput;
     }
     AgyUsageOutcome::Ok { summary }
 }
 
-pub fn run_agy_usage_binary(
+pub fn run_agy_usage_with_token_bytes(
     binary: &Path,
     home: &Path,
-    access_token: &str,
-    expiry_ms: Option<i64>,
-    now_ms: i64,
+    token_bytes: &[u8],
     timeout_ms: u64,
 ) -> AgyUsageOutcome {
     let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
-    run_agy_usage_binary_with_runtime_dir(
+    run_agy_usage_with_runtime_dir(
         binary,
         home,
         runtime_dir.as_deref(),
-        access_token,
-        expiry_ms,
-        now_ms,
+        token_bytes,
         timeout_ms,
     )
 }
 
-pub fn run_agy_usage_binary_with_runtime_dir(
+pub fn run_agy_usage_with_runtime_dir(
     binary: &Path,
     home: &Path,
     runtime_dir: Option<&Path>,
-    access_token: &str,
-    expiry_ms: Option<i64>,
-    now_ms: i64,
+    token_bytes: &[u8],
     timeout_ms: u64,
 ) -> AgyUsageOutcome {
     if !validate_agy_binary(binary) {
         return AgyUsageOutcome::UnsafeBinary;
     }
-    let Ok(staged) = StagedAgyHome::create(home, runtime_dir, access_token, expiry_ms, now_ms)
-    else {
+    let Ok(staged) = StagedAgyHome::create(home, runtime_dir, token_bytes) else {
         return AgyUsageOutcome::StagingUnavailable;
     };
 
@@ -636,10 +617,17 @@ pub fn run_agy_usage_binary_with_runtime_dir(
     dbus_addr.push(staged.path().join("no-bus"));
     let staged_tmp = staged.path().join("tmp");
 
+    let ssh_connection = std::env::var_os("SSH_CONNECTION")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| std::ffi::OsString::from("127.0.0.1 0 127.0.0.1 0"));
     let mut cmd = Command::new(binary);
     cmd.args(["usage", "--json"])
+        .current_dir(staged.path())
         .env_clear()
         .env("HOME", staged.path())
+        .env("USERPROFILE", staged.path())
+        .env("SSH_CONNECTION", &ssh_connection)
+        .env("AGY_ACP_FORCE_FILE_STORAGE", "1")
         .env("DBUS_SESSION_BUS_ADDRESS", &dbus_addr)
         .env("XDG_RUNTIME_DIR", &staged_tmp)
         .env("XDG_CONFIG_HOME", staged.path().join(".config"))
@@ -652,6 +640,24 @@ pub fn run_agy_usage_binary_with_runtime_dir(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    for key in ["SSL_CERT_FILE", "SSL_CERT_DIR"] {
+        if let Some(value) = std::env::var_os(key) {
+            cmd.env(key, value);
+        }
+    }
+    if std::env::var_os("SSL_CERT_FILE").is_none() && std::env::var_os("SSL_CERT_DIR").is_none() {
+        for candidate in [
+            "/etc/ssl/certs/ca-certificates.crt",
+            "/etc/ssl/certs/ca-bundle.crt",
+            "/etc/pki/tls/certs/ca-bundle.crt",
+            "/etc/ssl/cert.pem",
+        ] {
+            if Path::new(candidate).exists() {
+                cmd.env("SSL_CERT_FILE", candidate);
+                break;
+            }
+        }
+    }
 
     let Ok(mut child) = cmd.spawn() else {
         return AgyUsageOutcome::Unavailable;
@@ -751,14 +757,345 @@ pub fn run_agy_usage_binary_with_runtime_dir(
     }
 }
 
+fn window_text(value: Option<&Value>) -> Option<String> {
+    let text = value?.as_str()?.trim();
+    if text.is_empty()
+        || text.chars().count() > 160
+        || text.chars().any(|c| c < '\u{20}' || c == '\u{7f}')
+    {
+        return None;
+    }
+    Some(text.to_owned())
+}
+
+fn bucket_key(value: Option<&Value>) -> Option<String> {
+    let text = value?.as_str()?;
+    if text.is_empty()
+        || text.len() > 80
+        || !text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return None;
+    }
+    Some(text.to_ascii_lowercase())
+}
+
+fn round_percent(value: f64) -> f64 {
+    let clamped = value.clamp(0.0, 100.0);
+    aac_num::py::round(clamped, 4).unwrap_or(clamped)
+}
+
+/// Map one parsed `agy usage` summary to dashboard quota windows.
+pub fn summary_windows(summary: &Value) -> Vec<Value> {
+    let Some(groups) = summary.get("groups").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut windows = Vec::new();
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    for (group_index, group) in groups.iter().take(32).enumerate() {
+        let Some(group_obj) = group.as_object() else {
+            continue;
+        };
+        let group_name = window_text(
+            group_obj
+                .get("displayName")
+                .or_else(|| group_obj.get("name")),
+        )
+        .unwrap_or_else(|| "Antigravity".to_owned());
+        let model_ids: Vec<Value> = group_obj
+            .get("modelIds")
+            .and_then(Value::as_array)
+            .map(|ids| {
+                ids.iter()
+                    .filter_map(|id| window_text(Some(id)).map(Value::String))
+                    .take(64)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let Some(buckets) = group_obj.get("buckets").and_then(Value::as_array) else {
+            continue;
+        };
+        for (bucket_index, bucket) in buckets.iter().take(32).enumerate() {
+            let Some(bucket_obj) = bucket.as_object() else {
+                continue;
+            };
+            let Some(fraction) = bucket_obj
+                .get("remainingFraction")
+                .and_then(Value::as_f64)
+                .filter(|value| value.is_finite() && (0.0..=1.0).contains(value))
+            else {
+                continue;
+            };
+            let (window_label, minutes): (String, Option<f64>) =
+                match bucket_obj.get("window").and_then(Value::as_str) {
+                    Some("5h") => ("5-hour".to_owned(), Some(300.0)),
+                    Some("weekly") => ("Weekly".to_owned(), Some(10_080.0)),
+                    _ => (
+                        window_text(
+                            bucket_obj
+                                .get("displayName")
+                                .or_else(|| bucket_obj.get("name")),
+                        )
+                        .unwrap_or_else(|| "Quota".to_owned()),
+                        None,
+                    ),
+                };
+            let base_key = bucket_key(bucket_obj.get("bucketId").or_else(|| bucket_obj.get("id")))
+                .unwrap_or_else(|| format!("agy-{group_index}-{bucket_index}"));
+            let count = seen.entry(base_key.clone()).or_insert(0);
+            *count += 1;
+            let key = if *count == 1 {
+                base_key
+            } else {
+                format!("{base_key}-{count}")
+            };
+            let remaining = round_percent(fraction * 100.0);
+            let used = round_percent(100.0 - remaining);
+            let reset = bucket_obj
+                .get("resetTime")
+                .and_then(Value::as_str)
+                .filter(|text| {
+                    parse_iso_datetime_utc_ms(text)
+                        .map(|(ms, _)| ms > 0)
+                        .unwrap_or(false)
+                });
+            let mut window = json!({
+                "key": key,
+                "label": format!("{group_name} · {window_label}"),
+                "usedPercent": used,
+                "remainingPercent": remaining,
+                "resetAt": reset,
+                "windowMinutes": minutes,
+                "used": Value::Null,
+                "limit": Value::Null,
+                "unit": Value::Null,
+                "kind": "rate_limit",
+            });
+            if !model_ids.is_empty() {
+                window["modelIds"] = Value::Array(model_ids.clone());
+            }
+            windows.push(window);
+        }
+    }
+    windows
+}
+
+fn verb_reply(status: &'static str, reason: &'static str) -> Value {
+    json!({"status": status, "reason": reason, "windows": []})
+}
+
+fn valid_profile_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn verb_home(args: &Map<String, Value>) -> Option<PathBuf> {
+    match args.get("home") {
+        Some(value) => value
+            .as_str()
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute()),
+        None => std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute()),
+    }
+}
+
+/// Run one `agy-usage` agent verb request.
+pub async fn run_verb(args: &Value) -> Result<Value, Failure> {
+    let refused = |reason: &'static str| Failure::new(Cause::Refused, reason);
+    let Some(obj) = args.as_object() else {
+        return Err(refused("invalid agy-usage args"));
+    };
+    if obj.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "profileId" | "credentialBase64" | "home" | "agyBinary"
+        )
+    }) {
+        return Err(refused("unexpected agy-usage field"));
+    }
+    let Some(profile_id) = obj.get("profileId").and_then(Value::as_str) else {
+        return Err(refused("missing profile id"));
+    };
+    if !valid_profile_id(profile_id) {
+        return Err(refused("invalid profile id"));
+    }
+    let Some(encoded) = obj.get("credentialBase64").and_then(Value::as_str) else {
+        return Err(refused("missing credential"));
+    };
+    if encoded.is_empty() || encoded.len() > 24_000 {
+        return Err(refused("invalid credential size"));
+    }
+    let Ok(token_bytes) = STANDARD.decode(encoded) else {
+        return Err(refused("invalid credential encoding"));
+    };
+    if token_bytes.is_empty()
+        || token_bytes.len() > MAX_ACCESS_TOKEN_BYTES
+        || parse_credential(&token_bytes).is_err()
+    {
+        return Err(refused("invalid credential"));
+    }
+    let Some(home) = verb_home(obj) else {
+        return Ok(verb_reply(
+            "unavailable",
+            "Could not read Antigravity limits.",
+        ));
+    };
+    let binary = match obj.get("agyBinary") {
+        Some(value) => match value
+            .as_str()
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+        {
+            Some(path) => path,
+            None => return Err(refused("invalid agy binary path")),
+        },
+        None => match default_agy_binary(&home) {
+            Some(path) => path,
+            None => {
+                return Ok(verb_reply(
+                    "no_agy",
+                    "Antigravity limits need agy on a computer with the AAC agent.",
+                ));
+            }
+        },
+    };
+    match std::fs::symlink_metadata(&binary) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(verb_reply(
+                "no_agy",
+                "Antigravity limits need agy on a computer with the AAC agent.",
+            ));
+        }
+        Err(_) => {
+            return Ok(verb_reply(
+                "unavailable",
+                "Could not read Antigravity limits.",
+            ));
+        }
+    }
+    if !validate_agy_binary(&binary) {
+        return Ok(verb_reply(
+            "unavailable",
+            "Could not read Antigravity limits.",
+        ));
+    }
+    let outcome = crate::blocking(move || {
+        Ok(run_agy_usage_with_token_bytes(
+            &binary,
+            &home,
+            &token_bytes,
+            DEFAULT_TIMEOUT_MS,
+        ))
+    })
+    .await?;
+    Ok(match outcome {
+        AgyUsageOutcome::Ok { summary } => {
+            let windows = summary_windows(&summary);
+            if windows.is_empty() {
+                verb_reply(
+                    "unavailable",
+                    "Antigravity did not return usable quota information.",
+                )
+            } else {
+                json!({
+                    "status": "ok",
+                    "quotaMethod": METHOD_AGY_USAGE,
+                    "windows": windows,
+                })
+            }
+        }
+        AgyUsageOutcome::Empty { .. } => verb_reply(
+            "unavailable",
+            "Antigravity did not return usable quota information.",
+        ),
+        AgyUsageOutcome::NoQuotaPlan => verb_reply(
+            "no_quota_plan",
+            "This Antigravity plan does not include bundled coding quota.",
+        ),
+        AgyUsageOutcome::NotSignedIn => verb_reply(
+            "needs_sign_in",
+            "Sign in with Google to see Antigravity limits.",
+        ),
+        AgyUsageOutcome::UnsupportedVersion => verb_reply(
+            "update_antigravity",
+            "Update Antigravity to 1.5.22 or newer to see limits.",
+        ),
+        AgyUsageOutcome::Timeout => verb_reply(
+            "unavailable",
+            "Antigravity limits could not be read in time.",
+        ),
+        AgyUsageOutcome::UnsupportedPlatform | AgyUsageOutcome::UnsafeBinary => verb_reply(
+            "no_agy",
+            "Antigravity limits need agy on a computer with the AAC agent.",
+        ),
+        _ => verb_reply("unavailable", "Could not read Antigravity limits."),
+    })
+}
+
+fn read_token_file(path: &Path, access_token: &str) -> Option<Vec<u8>> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file()
+        || meta.file_type().is_symlink()
+        || meta.len() > MAX_ACCESS_TOKEN_BYTES as u64
+    {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let parsed = parse_credential(&bytes).ok()?;
+    (parsed.access_token == access_token).then_some(bytes)
+}
+
+fn sorted_entries(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+    paths.sort();
+    paths.truncate(32);
+    paths
+}
+
+fn saved_token_bytes(home: &Path, access_token: &str) -> Option<Vec<u8>> {
+    let instances = home.join(".ccs").join("antigravity-instances");
+    for profile_dir in sorted_entries(&instances) {
+        for file in sorted_entries(&profile_dir.join("ubuntu")) {
+            let is_credential = file
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("credential-") && name.ends_with(".bin"));
+            if is_credential && let Some(bytes) = read_token_file(&file, access_token) {
+                return Some(bytes);
+            }
+        }
+    }
+    None
+}
+
+/// Read quotas for the agent host's own Antigravity login file, bound to its access token.
 pub fn run_agy_usage_for_home(
     home: &Path,
     binary_override: Option<&Path>,
     access_token: &str,
-    expiry_ms: Option<i64>,
-    now_ms: i64,
+    _expiry_ms: Option<i64>,
+    _now_ms: i64,
     timeout_ms: u64,
 ) -> AgyUsageOutcome {
+    let native_path = home
+        .join(".gemini")
+        .join("antigravity-cli")
+        .join("antigravity-oauth-token");
+    let Some(token_bytes) = read_token_file(&native_path, access_token)
+        .or_else(|| saved_token_bytes(home, access_token))
+    else {
+        return AgyUsageOutcome::Unavailable;
+    };
     let binary = match binary_override {
         Some(path) => path.to_path_buf(),
         None => match default_agy_binary(home) {
@@ -766,5 +1103,5 @@ pub fn run_agy_usage_for_home(
             None => return AgyUsageOutcome::UnsupportedPlatform,
         },
     };
-    run_agy_usage_binary(&binary, home, access_token, expiry_ms, now_ms, timeout_ms)
+    run_agy_usage_with_token_bytes(&binary, home, &token_bytes, timeout_ms)
 }

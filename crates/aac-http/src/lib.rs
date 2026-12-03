@@ -17,6 +17,7 @@ mod analytics_saved;
 mod analytics_storage;
 mod analytics_writers;
 mod answers_owned;
+pub mod antigravity_agy;
 pub mod antigravity_host;
 pub mod antigravity_probes;
 pub mod antigravity_quota;
