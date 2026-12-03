@@ -620,6 +620,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-files/src/tool_key_file.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-files/src/web_session.rs",
       "kind": "safety",
       "evidence": [
