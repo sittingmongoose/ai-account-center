@@ -326,6 +326,14 @@ pub(crate) fn write_private_atomic(
     }
 }
 
+fn read_backup(ccs_root: &Path, key: &str) -> Result<Option<Vec<u8>>, Failure> {
+    let previous_dir = ccs_root.join(STORAGE_FOLDER).join(PREVIOUS_FOLDER);
+    if !check_root_and_dir(ccs_root, &previous_dir)? {
+        return Ok(None);
+    }
+    read_owner_only_file(ccs_root, &previous_dir.join(format!("{key}.json")))
+}
+
 fn write_backup(ccs_root: &Path, key: &str, bytes: &[u8]) -> Result<(), Failure> {
     let previous_dir = ccs_root.join(STORAGE_FOLDER).join(PREVIOUS_FOLDER);
     ensure_directory(&previous_dir)?;
@@ -460,16 +468,33 @@ fn apply_with_hook(
         ));
     }
     let created_file = current_bytes.is_none();
+    let prior_backup = if current_bytes.is_some() {
+        read_backup(ccs_root, &key)?
+    } else {
+        None
+    };
     if let Some(old) = current_bytes.as_deref() {
         write_backup(ccs_root, &key, old)?;
     }
-    write_private_atomic(
+    if let Err(error) = write_private_atomic(
         allowed_root,
         &path,
         &new_bytes,
         Some(&current_bytes),
         before_rename,
-    )?;
+    ) {
+        if current_bytes.is_some() {
+            match prior_backup.as_deref() {
+                Some(previous) => {
+                    let _ = write_backup(ccs_root, &key, previous);
+                }
+                None => {
+                    let _ = erase_backup(ccs_root, &key);
+                }
+            }
+        }
+        return Err(error);
+    }
     if created_file {
         write_created_marker(ccs_root, &key)?;
         erase_backup(ccs_root, &key)?;
@@ -1137,5 +1162,69 @@ mod tests {
         })
         .unwrap_err();
         assert_eq!(err.cause, Cause::PermissionDenied);
+    }
+
+    #[test]
+    fn l3_failed_apply_restores_or_erases_settings_backup() {
+        let (_dir, home, ccs, profile) = fixture();
+        let settings = profile.join(FILE_NAME);
+        let with_token_a = serde_json::to_vec(&json!({
+            "theme": "dark",
+            "env": {TOKEN_KEY: TOKEN_A}
+        }))
+        .unwrap();
+        write_0600(&settings, &with_token_a);
+        let backup = backup_path(&ccs, &profile);
+        let settings_clone = settings.clone();
+        let raced = serde_json::to_vec(&json!({
+            "theme": "light",
+            "env": {TOKEN_KEY: TOKEN_A}
+        }))
+        .unwrap();
+        let raced_clone = raced.clone();
+        let err = apply_with_hook(
+            &ccs,
+            &home,
+            &profile,
+            "work",
+            TOKEN_B,
+            &credential::fingerprint(TOKEN_A),
+            &mut || write_0600(&settings_clone, &raced_clone),
+        )
+        .unwrap_err();
+        assert_eq!(err.cause, Cause::ConfirmationInvalid);
+        assert!(!backup.exists());
+
+        let (_dir2, home2, ccs2, profile2) = fixture();
+        let settings2 = profile2.join(FILE_NAME);
+        let original = b"{\"theme\":\"dark\"}\n";
+        write_0600(&settings2, original);
+        assert_eq!(
+            apply(&ccs2, &home2, &profile2, "work", TOKEN_A, "absent").unwrap(),
+            Applied::Applied
+        );
+        let backup2 = backup_path(&ccs2, &profile2);
+        assert_eq!(fs::read(&backup2).unwrap(), original);
+        let settings2_clone = settings2.clone();
+        let raced2 = serde_json::to_vec(&json!({
+            "theme": "light",
+            "env": {TOKEN_KEY: TOKEN_A}
+        }))
+        .unwrap();
+        let raced2_clone = raced2.clone();
+        let err = apply_with_hook(
+            &ccs2,
+            &home2,
+            &profile2,
+            "work",
+            TOKEN_B,
+            &credential::fingerprint(TOKEN_A),
+            &mut || write_0600(&settings2_clone, &raced2_clone),
+        )
+        .unwrap_err();
+        assert_eq!(err.cause, Cause::ConfirmationInvalid);
+        assert_eq!(fs::read(&backup2).unwrap(), original);
+        let kept = String::from_utf8(fs::read(&backup2).unwrap()).unwrap();
+        assert!(!kept.contains("TESTONLY"));
     }
 }
