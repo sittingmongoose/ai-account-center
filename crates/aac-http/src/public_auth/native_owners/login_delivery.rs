@@ -1041,7 +1041,12 @@ fn target_list(
 fn agrees(entry: Option<&Entry>, computer: &str, expect: &str) -> bool {
     match entry.and_then(|e| e.holder(computer)) {
         None => expect == "absent",
-        Some(h) => h.seen == "seen" && h.fingerprint.as_deref() == Some(expect),
+        // Only a value the last contact actually read there can be confirmed: an unchecked,
+        // unreadable or wrong-computer holder needs a check first.
+        Some(h) => {
+            matches!(h.seen.as_str(), "seen" | "backup-only")
+                && h.fingerprint.as_deref() == Some(expect)
+        }
     }
 }
 

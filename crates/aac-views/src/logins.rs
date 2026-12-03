@@ -475,7 +475,7 @@ fn scan_row(
         ends_at: ends.map(|(iso, _)| iso),
         renewer: "You".into(),
         health: health.into(),
-        health_text: health_text.into(),
+        health_text: health_text,
         last_renewal: String::new(),
         ..LoginRow::default()
     })
@@ -1026,7 +1026,7 @@ mod tests {
                    "host": "windows", "status": "ok"}),
         ];
         let view = compose(&accounts, Some(&report), &[], &[], &empty_inventory(), NOW);
-        assert_eq!(view.rows.len(), 3);
+        assert_eq!(view.rows.len(), 4);
         let out = serde_json::to_string(&view).expect("test value");
         for leak in [
             "SECRET",
@@ -1725,7 +1725,11 @@ mod tests {
         let hostless = [json!({"provider": "codex", "email": email,
             "source": "Codex local quota", "status": "needs_sign_in"})];
         let view = compose(&hostless, None, &[], &[], &inventory, NOW);
-        assert_eq!(view.rows.len(), 2, "{:?}", view.rows);
+        assert_eq!(view.rows.len(), 3, "{:?}", view.rows);
+        assert_eq!(
+            view.rows.iter().filter(|row| row.read_at.is_some()).count(),
+            2
+        );
         assert!(
             view.rows
                 .iter()
