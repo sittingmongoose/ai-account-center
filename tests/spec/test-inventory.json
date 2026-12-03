@@ -326,6 +326,12 @@
       ]
     },
     {
+      "file": "crates/aac-agent/tests/agy_verb.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-agent/tests/antigravity_driver_parity.rs",
       "kind": "internal",
       "evidence": [],
@@ -526,6 +532,12 @@
       "evidence": [
         "table"
       ]
+    },
+    {
+      "file": "crates/aac-core/tests/no_google_internal_antigravity_apis.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
     },
     {
       "file": "crates/aac-files/src/auth_owner.rs",
@@ -962,6 +974,12 @@
     },
     {
       "file": "crates/aac-http/src/answers_owned.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-http/src/antigravity_agy.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -1655,12 +1673,6 @@
     },
     {
       "file": "crates/aac-http/tests/allocator.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
-      "file": "crates/aac-http/tests/antigravity_p1_parity.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
