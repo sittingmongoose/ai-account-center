@@ -82,6 +82,8 @@ pub struct DeliveryAccount {
     pub label: String,
     #[allow(missing_docs)]
     pub never_deliver: bool,
+    #[allow(missing_docs)]
+    pub never_deliver_fixed: bool,
 }
 
 /// A static kind.
@@ -286,10 +288,14 @@ mod tests {
         assert_eq!(view.computers[1].profiles, vec!["default".to_owned()]);
         assert!(view.logins[0].holders[0].profiles.is_empty());
         let marked: DeliveryView = serde_json::from_str(
-            r#"{"accounts":[{"id":"claude:a","neverDeliver":true},{"id":"claude:b"}]}"#,
+            r#"{"accounts":[{"id":"claude:a","neverDeliver":true,"neverDeliverFixed":true},{"id":"claude:b","neverDeliver":true},{"id":"claude:c"}]}"#,
         )
         .expect("test value");
-        assert!(marked.accounts[0].never_deliver && !marked.accounts[1].never_deliver);
+        assert!(marked.accounts[0].never_deliver && marked.accounts[0].never_deliver_fixed);
+        assert!(marked.accounts[1].never_deliver && !marked.accounts[1].never_deliver_fixed);
+        assert!(!marked.accounts[2].never_deliver && !marked.accounts[2].never_deliver_fixed);
+        let encoded = serde_json::to_value(&marked.accounts[0]).expect("test value");
+        assert_eq!(encoded["neverDeliverFixed"], serde_json::json!(true));
         assert_eq!(
             view.logins[0].holders[1].profiles,
             vec![ProfileUse {

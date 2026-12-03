@@ -429,13 +429,36 @@ impl Registry {
     }
 }
 
-const CL5_ACCOUNT: &str = "platyr";
+const PROTECTED_ACCOUNT_LOCAL_SHA256: &str =
+    "0fbcceaae1977bab1d7be30549247fecd78a75b3574d015eb097bcce71fd9f08";
 
-pub(super) fn is_cl5_account(value: &str) -> bool {
+#[cfg(test)]
+static PROTECTED_ACCOUNT_SHA256_TEST: std::sync::RwLock<Option<String>> =
+    std::sync::RwLock::new(None);
+
+fn protected_account_digest() -> std::borrow::Cow<'static, str> {
+    #[cfg(test)]
+    if let Some(digest) = PROTECTED_ACCOUNT_SHA256_TEST
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone()
+    {
+        return std::borrow::Cow::Owned(digest);
+    }
+    std::borrow::Cow::Borrowed(PROTECTED_ACCOUNT_LOCAL_SHA256)
+}
+
+fn matches_account_local_sha256(value: &str, expected_digest: &str) -> bool {
     let lower = value.trim().to_ascii_lowercase();
-    lower
-        .split(':')
-        .any(|part| part.split_once('@').map_or(part, |(head, _)| head) == CL5_ACCOUNT)
+    lower.split(':').any(|part| {
+        let local = part.split_once('@').map_or(part, |(head, _)| head).trim();
+        aac_core::sha256_hex(local.as_bytes()) == expected_digest
+    })
+}
+
+pub(super) fn is_protected_account(value: &str) -> bool {
+    let expected = protected_account_digest();
+    matches_account_local_sha256(value, expected.as_ref())
 }
 
 pub(super) fn is_never_deliver(
@@ -443,13 +466,14 @@ pub(super) fn is_never_deliver(
     account_id: &str,
     accounts: &[DeliveryAccount],
 ) -> bool {
-    if registry.never_deliver.iter().any(|id| id == account_id) || is_cl5_account(account_id) {
+    if registry.never_deliver.iter().any(|id| id == account_id) || is_protected_account(account_id)
+    {
         return true;
     }
     accounts
         .iter()
         .find(|a| a.id == account_id)
-        .is_some_and(|a| a.never_deliver || is_cl5_account(&a.label))
+        .is_some_and(|a| a.never_deliver || a.never_deliver_fixed || is_protected_account(&a.label))
 }
 
 impl Entry {
@@ -1180,13 +1204,15 @@ pub(super) fn parse_put(
     if !public_account_id(&json!(account)) || !credential::valid_account(account) {
         return Err(Refuse::InvalidBody);
     }
-    if is_cl5_account(account) {
+    if is_protected_account(account) {
         return Err(Refuse::NeverDeliver);
     }
     match accounts.iter().find(|a| a.id == account) {
         None => return Err(Refuse::UnknownAccount),
         Some(row) if row.provider != provider => return Err(Refuse::Identity),
-        Some(row) if row.never_deliver || is_cl5_account(&row.label) => {
+        Some(row)
+            if row.never_deliver || row.never_deliver_fixed || is_protected_account(&row.label) =>
+        {
             return Err(Refuse::NeverDeliver);
         }
         Some(_) => {}
@@ -1863,9 +1889,10 @@ pub(super) fn set_never_deliver(
         return Err(Refuse::InvalidBody);
     }
     let row = accounts.iter().find(|a| a.id == account);
-    let cl5 = is_cl5_account(account) || row.is_some_and(|a| is_cl5_account(&a.label));
+    let protected = is_protected_account(account)
+        || row.is_some_and(|a| a.never_deliver_fixed || is_protected_account(&a.label));
     if mark {
-        if row.is_none() && !cl5 {
+        if row.is_none() && !protected {
             return Err(Refuse::UnknownAccount);
         }
         if !registry.never_deliver.iter().any(|id| id == account) {
@@ -1876,7 +1903,7 @@ pub(super) fn set_never_deliver(
             registry.never_deliver.sort();
         }
     } else {
-        if cl5 {
+        if protected {
             return Err(Refuse::NeverDeliver);
         }
         registry.never_deliver.retain(|id| id != account);
@@ -2241,11 +2268,13 @@ pub(super) fn accounts(rows: &[Value]) -> Vec<DeliveryAccount> {
                 .or_else(|| row["label"].as_str())
                 .filter(|s| (1..=120).contains(&s.len()) && !s.contains(['\n', '\r']))
                 .unwrap_or(id);
+            let protected = is_protected_account(id) || is_protected_account(label);
             Some(DeliveryAccount {
                 id: id.to_owned(),
                 provider: provider.to_owned(),
                 label: label.to_owned(),
-                never_deliver: is_cl5_account(id) || is_cl5_account(label),
+                never_deliver: protected,
+                never_deliver_fixed: protected,
             })
         })
         .collect();
@@ -2319,10 +2348,13 @@ pub(super) fn view_with_signins(
     at: i64,
 ) -> DeliveryView {
     for account in &mut accounts {
+        let protected = account.never_deliver_fixed
+            || is_protected_account(&account.id)
+            || is_protected_account(&account.label);
+        account.never_deliver_fixed = protected;
         account.never_deliver = account.never_deliver
-            || registry.never_deliver.iter().any(|id| id == &account.id)
-            || is_cl5_account(&account.id)
-            || is_cl5_account(&account.label);
+            || protected
+            || registry.never_deliver.iter().any(|id| id == &account.id);
     }
     let mut key_providers: Vec<String> = aac_providers::PROVIDERS
         .iter()
@@ -4611,40 +4643,113 @@ mod tests {
         assert!(previous3.exists());
     }
 
+    struct ProtectedDigestGuard {
+        _lock: tokio::sync::MutexGuard<'static, ()>,
+    }
+
+    impl Drop for ProtectedDigestGuard {
+        fn drop(&mut self) {
+            *PROTECTED_ACCOUNT_SHA256_TEST
+                .write()
+                .unwrap_or_else(|p| p.into_inner()) = None;
+        }
+    }
+
+    async fn protected_digest_lock() -> tokio::sync::MutexGuard<'static, ()> {
+        static SERIAL: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+        SERIAL
+            .get_or_init(|| tokio::sync::Mutex::new(()))
+            .lock()
+            .await
+    }
+
+    async fn with_synthetic_protected_local(local: &str) -> ProtectedDigestGuard {
+        let lock = protected_digest_lock().await;
+        let digest = aac_core::sha256_hex(local.trim().to_ascii_lowercase().as_bytes());
+        *PROTECTED_ACCOUNT_SHA256_TEST
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = Some(digest);
+        ProtectedDigestGuard { _lock: lock }
+    }
+
+    async fn with_default_protected_digest() -> ProtectedDigestGuard {
+        let lock = protected_digest_lock().await;
+        *PROTECTED_ACCOUNT_SHA256_TEST
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = None;
+        ProtectedDigestGuard { _lock: lock }
+    }
+
+    #[tokio::test]
+    async fn h1_protected_account_matches_local_part_by_sha256_only() {
+        let _guard = with_default_protected_digest().await;
+        assert_eq!(PROTECTED_ACCOUNT_LOCAL_SHA256.len(), 64);
+        assert!(
+            PROTECTED_ACCOUNT_LOCAL_SHA256
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        );
+        assert_eq!(
+            PROTECTED_ACCOUNT_LOCAL_SHA256,
+            "0fbcceaae1977bab1d7be30549247fecd78a75b3574d015eb097bcce71fd9f08"
+        );
+        assert!(!is_protected_account("claude:me"));
+        assert!(!is_protected_account("claude:fenced-owner"));
+        assert!(!is_protected_account("claude:playtr"));
+        assert!(!is_protected_account(""));
+        assert!(!is_protected_account("claude:"));
+
+        let synthetic = aac_core::sha256_hex(b"fenced-owner");
+        for matched in [
+            "fenced-owner",
+            "claude:fenced-owner",
+            "fenced-owner@example.test",
+            "claude:org:fenced-owner@example.test",
+            "  CLAUDE:Fenced-Owner@Example.TEST  ",
+        ] {
+            assert!(
+                matches_account_local_sha256(matched, &synthetic),
+                "{matched}"
+            );
+        }
+        for unmatched in [
+            "claude:other@fenced-owner.test",
+            "claude:fenced-owner2",
+            "claude:my-fenced-owner",
+            "claude:me",
+            "",
+        ] {
+            assert!(
+                !matches_account_local_sha256(unmatched, &synthetic),
+                "{unmatched}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn f3_cl5_account_is_marked_never_deliver_and_crafted_requests_are_refused() {
+        let _guard = with_synthetic_protected_local("fenced-owner").await;
         let fake = Fake::new(&["ubuntu", "nas1"]);
         let known = known();
         let mut reg = enrolled(&fake, &known).await;
         let rows = super::accounts(&[
             json!({"id": "claude:me", "provider": "claude", "email": "me@example.test"}),
-            json!({"id": "claude:platyr", "provider": "claude", "email": "owner-excluded@example.test"}),
-            json!({"id": "claude:acct-9", "provider": "claude", "email": "platyr@example.test"}),
+            json!({"id": "claude:fenced-owner", "provider": "claude", "email": "owner-excluded@example.test"}),
+            json!({"id": "claude:acct-9", "provider": "claude", "email": "fenced-owner@example.test"}),
         ]);
         let v = view(&reg, &known, rows.clone(), AT);
-        assert!(
-            !v.accounts
-                .iter()
-                .find(|a| a.id == "claude:me")
-                .unwrap()
-                .never_deliver
-        );
-        assert!(
-            v.accounts
-                .iter()
-                .find(|a| a.id == "claude:platyr")
-                .unwrap()
-                .never_deliver
-        );
-        assert!(
-            v.accounts
-                .iter()
-                .find(|a| a.id == "claude:acct-9")
-                .unwrap()
-                .never_deliver
-        );
+        let me = v.accounts.iter().find(|a| a.id == "claude:me").unwrap();
+        assert!(!me.never_deliver && !me.never_deliver_fixed);
+        let by_id = v
+            .accounts
+            .iter()
+            .find(|a| a.id == "claude:fenced-owner")
+            .unwrap();
+        assert!(by_id.never_deliver && by_id.never_deliver_fixed);
+        let by_label = v.accounts.iter().find(|a| a.id == "claude:acct-9").unwrap();
+        assert!(by_label.never_deliver && by_label.never_deliver_fixed);
 
-        for target_account in ["claude:platyr", "claude:acct-9"] {
+        for target_account in ["claude:fenced-owner", "claude:acct-9"] {
             let mut crafted = put_body(TOKEN, &["ubuntu"]);
             crafted.insert("account".into(), json!(target_account));
             assert_eq!(
@@ -4654,7 +4759,7 @@ mod tests {
             );
         }
         let mut crafted_no_cache = put_body(TOKEN, &["ubuntu"]);
-        crafted_no_cache.insert("account".into(), json!("claude:platyr"));
+        crafted_no_cache.insert("account".into(), json!("claude:fenced-owner"));
         assert_eq!(
             parse_put(&crafted_no_cache, &[], &known).err(),
             Some(Refuse::NeverDeliver)
@@ -4672,7 +4777,7 @@ mod tests {
             login_id: None,
             kind: Kind::ClaudeToken,
             provider: "claude".into(),
-            account: "claude:platyr".into(),
+            account: "claude:fenced-owner".into(),
             secret: TOKEN.into(),
             expires_at: None,
             targets: vec![("ubuntu".into(), "absent".into())],
@@ -4684,7 +4789,10 @@ mod tests {
         );
         assert!(!file_exists(&fake, "ubuntu"));
 
-        for (login_id, account) in [("0a1b2c3d", "claude:acct-9"), ("0b1c2d3e", "claude:platyr")] {
+        for (login_id, account) in [
+            ("0a1b2c3d", "claude:acct-9"),
+            ("0b1c2d3e", "claude:fenced-owner"),
+        ] {
             reg.logins.push(Entry {
                 login_id: login_id.into(),
                 kind: Kind::ClaudeToken,
@@ -4734,7 +4842,7 @@ mod tests {
                 &mut reg,
                 &rows,
                 &body(json!({
-                    "account": "claude:platyr",
+                    "account": "claude:fenced-owner",
                     "neverDeliver": false,
                     "confirm": "never-deliver"
                 })),
@@ -4768,7 +4876,7 @@ mod tests {
         let raw_put = json!({
             "kind": "claude-token",
             "provider": "claude",
-            "account": "claude:platyr",
+            "account": "claude:fenced-owner",
             "secret": TOKEN,
             "expiresOn": null,
             "targets": [{"computer": "ubuntu", "expect": "absent"}],
@@ -4832,13 +4940,8 @@ mod tests {
         let bytes = serde_json::to_vec(&reg).unwrap();
         assert_eq!(Registry::parse(&bytes), Some(reg.clone()));
         let v = view(&reg, &known, rows.clone(), AT);
-        assert!(
-            v.accounts
-                .iter()
-                .find(|a| a.id == "claude:me")
-                .unwrap()
-                .never_deliver
-        );
+        let marked_me = v.accounts.iter().find(|a| a.id == "claude:me").unwrap();
+        assert!(marked_me.never_deliver && !marked_me.never_deliver_fixed);
 
         let put_new = parse_put(&put_body(OTHER, &["nas1"]), &rows, &known).unwrap();
         assert_eq!(
@@ -5749,6 +5852,7 @@ mod tests {
 
     #[tokio::test]
     async fn m1_apply_refuses_never_deliver_and_cl5_accounts_while_unapply_remains_allowed() {
+        let _guard = with_synthetic_protected_local("fenced-owner").await;
         let fake = Fake::new(&["ubuntu", "nas1"]);
         let known = known();
         let default_dir = fake.home("ubuntu").join(".claude");
@@ -5760,8 +5864,8 @@ mod tests {
 
         let rows = super::accounts(&[
             json!({"id": "claude:me", "provider": "claude", "email": "me@example.test"}),
-            json!({"id": "claude:platyr", "provider": "claude", "email": "owner-excluded@example.test"}),
-            json!({"id": "claude:acct-9", "provider": "claude", "email": "platyr@example.test"}),
+            json!({"id": "claude:fenced-owner", "provider": "claude", "email": "owner-excluded@example.test"}),
+            json!({"id": "claude:acct-9", "provider": "claude", "email": "fenced-owner@example.test"}),
         ]);
         let mut reg = enrolled(&fake, &known).await;
         let entry = first(&fake, &mut reg, &known, &["ubuntu"]).await;
@@ -5839,7 +5943,10 @@ mod tests {
             serde_json::from_slice(&std::fs::read(&work_settings).unwrap()).unwrap();
         assert!(work_after.get("env").is_none());
 
-        for (login_id, account) in [("1a2b3c4d", "claude:platyr"), ("2b3c4d5e", "claude:acct-9")] {
+        for (login_id, account) in [
+            ("1a2b3c4d", "claude:fenced-owner"),
+            ("2b3c4d5e", "claude:acct-9"),
+        ] {
             reg.logins.push(Entry {
                 login_id: login_id.into(),
                 kind: Kind::ClaudeToken,
@@ -5914,7 +6021,7 @@ mod tests {
                 login_id: "3c4d5e6f".into(),
                 kind: Kind::ClaudeToken,
                 provider: "claude".into(),
-                account: "claude:platyr".into(),
+                account: "claude:fenced-owner".into(),
                 fingerprint: Some(fp(TOKEN)),
                 expires_at: None,
                 created_at: "2026-11-27T05:00:00Z".into(),

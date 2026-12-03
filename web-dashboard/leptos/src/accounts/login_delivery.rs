@@ -365,8 +365,12 @@ pub(crate) fn never_offered(accounts: &[DeliveryAccount]) -> bool {
     !accounts.is_empty()
 }
 
+pub(crate) fn account_never(account: &DeliveryAccount) -> bool {
+    account.never_deliver || account.never_deliver_fixed
+}
+
 pub(crate) fn marked_never(accounts: &[DeliveryAccount], id: &str) -> bool {
-    !id.is_empty() && accounts.iter().any(|a| a.never_deliver && a.id == id)
+    !id.is_empty() && accounts.iter().any(|a| account_never(a) && a.id == id)
 }
 
 pub(crate) const NEVER_REFUSED: &str =
@@ -386,16 +390,8 @@ pub(crate) fn never_text(label: &str, never: bool) -> String {
     }
 }
 
-const NEVER_FIXED: &str = "platyr";
-
-pub(crate) fn never_fixed(id: &str, label: &str) -> bool {
-    [id, label].iter().any(|value| {
-        value
-            .trim()
-            .to_ascii_lowercase()
-            .split(':')
-            .any(|part| part.split_once('@').map_or(part, |(head, _)| head) == NEVER_FIXED)
-    })
+pub(crate) fn never_fixed(account: &DeliveryAccount) -> bool {
+    account.never_deliver_fixed
 }
 
 pub(crate) fn use_text(confirm: &str, fp: &str, profile: &str, computer: &str) -> String {
@@ -761,7 +757,7 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx, changed: RwSignal<u32>)
                                         accounts.iter().filter(|a| allowed.contains(&a.provider)).map(|a| {
                                             let id = a.id.clone();
                                             let selected = form.with_untracked(|f| f.account == id);
-                                            let never = a.never_deliver;
+                                            let never = account_never(a);
                                             let label = if never { format!("{} · {} · never delivered", a.label, a.provider) } else { format!("{} · {}", a.label, a.provider) };
                                             view! { <option value=id selected=selected disabled=never>{label}</option> }
                                         }).collect_view()
@@ -870,9 +866,9 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx, changed: RwSignal<u32>)
                     let all: Vec<String> = writable(&v.computers);
                     let labels_now = labels.get_untracked();
                     let computers_now = v.computers.clone();
-                    let never_ids: Vec<String> = v.accounts.iter().filter(|a| a.never_deliver).map(|a| a.id.clone()).collect();
-                    let never_list: Vec<(String, String)> = v.accounts.iter().filter(|a| a.never_deliver).map(|a| (a.id.clone(), a.label.clone())).collect();
-                    let open_list: Vec<(String, String)> = v.accounts.iter().filter(|a| !a.never_deliver).map(|a| (a.id.clone(), a.label.clone())).collect();
+                    let never_ids: Vec<String> = v.accounts.iter().filter(|a| account_never(a)).map(|a| a.id.clone()).collect();
+                    let never_list: Vec<DeliveryAccount> = v.accounts.iter().filter(|a| account_never(a)).cloned().collect();
+                    let open_list: Vec<(String, String)> = v.accounts.iter().filter(|a| !account_never(a)).map(|a| (a.id.clone(), a.label.clone())).collect();
                     let offered = never_offered(&v.accounts);
                     let never_line = offered.then(|| {
                         let pick = RwSignal::new(String::new());
@@ -880,8 +876,10 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx, changed: RwSignal<u32>)
                         view! {
                             <p class="ac-note ld-never" data-probe="ld-never">
                                 <span>"Never delivered:"</span>
-                                {never_list.into_iter().map(|(id, label)| {
-                                    let fixed = never_fixed(&id, &label);
+                                {never_list.into_iter().map(|account| {
+                                    let fixed = never_fixed(&account);
+                                    let id = account.id;
+                                    let label = account.label;
                                     let body = never_body(&id, false);
                                     let text = never_text(&label, false);
                                     let allow_id = id.clone();
@@ -1296,22 +1294,36 @@ mod tests {
 
     #[test]
     fn h1_the_protected_account_reads_as_fixed() {
-        assert!(never_fixed("claude:platyr", "owner@example.test"));
-        assert!(never_fixed("claude:acct-9", "platyr@example.test"));
-        assert!(!never_fixed("claude:me", "me@example.test"));
-        assert!(!never_fixed("claude:playtr", "playtr@example.test"));
+        let view = parse_view(
+            r#"{"version":1,"accounts":[
+                {"id":"claude:acct-9","provider":"claude","label":"owner@example.test","neverDeliver":true,"neverDeliverFixed":true},
+                {"id":"claude:acct-10","provider":"claude","label":"second@example.test","neverDeliver":false,"neverDeliverFixed":true},
+                {"id":"claude:me","provider":"claude","label":"me@example.test","neverDeliver":true,"neverDeliverFixed":false},
+                {"id":"claude:open","provider":"claude","label":"open@example.test"}
+            ]}"#,
+        )
+        .expect("test value");
+        assert!(never_fixed(&view.accounts[0]) && account_never(&view.accounts[0]));
+        assert!(never_fixed(&view.accounts[1]) && account_never(&view.accounts[1]));
+        assert!(!never_fixed(&view.accounts[2]) && account_never(&view.accounts[2]));
+        assert!(!never_fixed(&view.accounts[3]) && !account_never(&view.accounts[3]));
+        assert!(marked_never(&view.accounts, "claude:acct-9"));
+        assert!(marked_never(&view.accounts, "claude:acct-10"));
+        assert!(marked_never(&view.accounts, "claude:me"));
+        assert!(!marked_never(&view.accounts, "claude:open"));
     }
 
     #[test]
     fn h1_the_never_deliver_control_is_offered_whenever_delivery_accounts_exist() {
         let five: Vec<aac_api::login_delivery::DeliveryAccount> =
-            ["platyr", "alpha", "beta", "gamma", "delta"]
+            ["alpha", "beta", "gamma", "delta", "epsilon"]
                 .iter()
                 .map(|name| aac_api::login_delivery::DeliveryAccount {
                     id: format!("claude:{name}"),
                     provider: "claude".into(),
                     label: format!("{name}@example.test"),
                     never_deliver: false,
+                    never_deliver_fixed: false,
                 })
                 .collect();
         assert!(five.iter().all(|a| !a.never_deliver));

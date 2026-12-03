@@ -365,4 +365,28 @@ export const tests = {
 			.map((el) => el.textContent.trim().slice(0, 40)));
 		await t.check('the refusal, the never-delivered line and the form fit at 390', spill.length === 0, JSON.stringify(spill));
 	},
+
+	async 'login delivery: a fixed protected account shows Always from the server flag and offers no Allow'(t) {
+		const FIXED = {
+			...FIXTURE,
+			accounts: FIXTURE.accounts.map((a) => {
+				if (a.id === 'claude:ops') return { ...a, neverDeliver: true, neverDeliverFixed: true };
+				if (a.id === 'zai:1') return { ...a, neverDeliver: false, neverDeliverFixed: true };
+				if (a.id === 'claude:sam') return { ...a, neverDeliver: true, neverDeliverFixed: false };
+				return a;
+			}),
+		};
+		await signedInTransport(t, true);
+		await serveDeliveryView(t, FIXED);
+		await t.app.stub('/api/accounts/registry', { providers: [], accounts: [], jobs: [], trash: [] });
+		await t.app.noResets();
+		await t.app.open({ page: 'accounts' });
+		await t.until('the static logins are drawn', (n) => document.querySelectorAll(n).length > 0, ROWS, { timeout: 30000, hard: true });
+		await t.until('the fixed account shows Always', () => !!document.querySelector('[data-probe="ld-never-fixed:claude:ops"]'), null, { timeout: 10000, hard: true });
+		await t.check('fixed accounts show Always and never offer Allow', await t.page.locator('[data-probe="ld-never-fixed:claude:ops"]').innerText() === 'Always' && await t.page.locator('[data-probe="ld-never-allow:claude:ops"]').count() === 0 && await t.page.locator('[data-probe="ld-never-fixed:zai:1"]').innerText() === 'Always' && await t.page.locator('[data-probe="ld-never-allow:zai:1"]').count() === 0);
+		await t.check('an ordinary never-deliver account still offers Allow and not Always', await t.page.locator('[data-probe="ld-never-allow:claude:sam"]').count() === 1 && await t.page.locator('[data-probe="ld-never-fixed:claude:sam"]').count() === 0);
+		await t.check('a fixed-only row fences Replace and Copy and keeps Remove', await t.page.locator('[data-probe="ld-row:2c3d4e5f"] [data-probe="ld-replace"]').count() === 0 && await t.page.locator('[data-probe="ld-row:2c3d4e5f"] [data-probe="ld-copy"]').count() === 0 && await t.page.locator('[data-probe="ld-row:2c3d4e5f"] [data-probe="ld-remove"]').count() === 1);
+		await t.page.locator('[data-probe="ld-new"]').click();
+		await t.check('the fixed account cannot be picked for a new login', await t.page.locator('[data-probe="ld-account"] option[value="claude:ops"]').isDisabled());
+	},
 };
