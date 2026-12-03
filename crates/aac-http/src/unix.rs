@@ -2329,8 +2329,10 @@ async fn serve_inner(
     if let Some(owner) = answers_owned {
         let _ = tokio::task::spawn_blocking(move || owner.close()).await;
     }
-    if let Some(host) = store {
-        let _ = tokio::task::spawn_blocking(move || host.close_engine()).await;
+    if let Some(host) = store
+        && let Ok(Err(error)) = tokio::task::spawn_blocking(move || host.close_engine()).await
+    {
+        tracing::warn!(target: "aac_http", "store host did not close: {error}");
     }
     if let Some(task) = renewal_task {
         let _ = task.await;

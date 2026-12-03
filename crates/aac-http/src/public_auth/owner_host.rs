@@ -763,8 +763,11 @@ impl OwnerHost {
             self.local_stop
                 .store(true, std::sync::atomic::Ordering::Release);
             let local = self.local.lock().await.take();
-            if let Some(store) = local.and_then(|owners| owners.store.clone()) {
-                let _ = tokio::task::spawn_blocking(move || store.close_engine()).await;
+            if let Some(store) = local.and_then(|owners| owners.store.clone())
+                && let Ok(Err(error)) =
+                    tokio::task::spawn_blocking(move || store.close_engine()).await
+            {
+                tracing::warn!(target: "aac_http", "store host did not close: {error}");
             }
         }
     }
@@ -1386,13 +1389,53 @@ mod tests {
         assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
     }
 
-    #[tokio::test]
-    async fn embedded_boot_invokes_private_service_in_process() {
+    #[test]
+    fn embedded_boot_invokes_private_service_in_process() {
         use std::os::unix::fs::PermissionsExt;
+        const CHILD: &str = "AAC_TEST_EMBEDDED_BOOT_CCS";
+        if let Some(ccs) = std::env::var_os(CHILD).map(PathBuf::from) {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(embedded_boot_in_process(ccs));
+            return;
+        }
         let scratch = crate::private_root::private_root("embedded").unwrap();
-        let ccs = scratch.path().join("ccs");
-        std::fs::create_dir(&ccs).unwrap();
-        std::fs::set_permissions(&ccs, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let root = scratch.path();
+        let ccs = root.join("ccs");
+        for dir in ["ccs", "reports", "registry", "run"] {
+            std::fs::create_dir(root.join(dir)).unwrap();
+            std::fs::set_permissions(root.join(dir), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+        }
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "public_auth::owner_host::tests::embedded_boot_invokes_private_service_in_process",
+                "--test-threads=1",
+            ])
+            .env(CHILD, &ccs)
+            .env("CCS_HOME", &ccs)
+            .env("AAC_AGENT_REPORTS_DIR", root.join("reports"))
+            .env("AAC_PM_MAIL_REGISTRY_DIR", root.join("registry"))
+            .env("AAC_RUST_RUN_DIR", root.join("run"))
+            .env("XDG_RUNTIME_DIR", root.join("run"))
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&child.stdout);
+        assert!(
+            child.status.success() && stdout.contains("test result: ok. 1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        assert!(
+            root.join("reports").join("v1").is_dir(),
+            "the embedded service prepared the temporary reports root"
+        );
+    }
+
+    async fn embedded_boot_in_process(ccs: PathBuf) {
         let host = OwnerHost::new(ccs.clone(), true);
         host.start_cut(
             None,

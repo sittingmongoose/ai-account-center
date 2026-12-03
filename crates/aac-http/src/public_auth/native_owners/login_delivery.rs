@@ -3000,7 +3000,7 @@ mod tests {
         let engine = healthy.engine_for_test().unwrap();
         assert_eq!(aac_store::logins::record(&engine, &records).unwrap(), 0);
         drop(engine);
-        healthy.close_engine();
+        healthy.close_engine().expect("Store closed");
         jobs.stop().await;
     }
 

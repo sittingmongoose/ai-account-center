@@ -39,6 +39,8 @@ const VERIFY_EVERY_MS: u64 = 7 * DAY_MS;
 /// How long a read waits for the boot open before it answers busy instead of parking one of
 /// the store's few threads for the whole open.
 const READY_WAIT: Duration = Duration::from_secs(2);
+const CLOSE_BUDGET: Duration = Duration::from_secs(20);
+const CLOSE_POLL: Duration = Duration::from_millis(10);
 
 /// The boot's store config, resolved once by TS at start: the open arguments it would have
 /// given the NAPI module, plus the backup job's share inputs. Absent in the boot JSON, the
@@ -245,6 +247,7 @@ pub(crate) struct StoreHost {
     state: Mutex<State>,
     ready_changed: Condvar,
     stats_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    retiring: Mutex<Option<Arc<Engine>>>,
 }
 
 fn meta_ms(value: Option<String>) -> i64 {
@@ -286,6 +289,7 @@ impl StoreHost {
             }),
             ready_changed: Condvar::new(),
             stats_thread: Mutex::new(None),
+            retiring: Mutex::new(None),
         });
         if let Some(root) = host.boot.dir.parent() {
             crate::analytics_storage::attach(root, &host);
@@ -697,7 +701,9 @@ impl StoreHost {
             self.wait_ready();
             match method {
                 "open" => self.open_idempotent(args),
-                "close" => self.close_store().map(|()| r#"{"closed":true}"#.into()),
+                "close" => self
+                    .close_store(CLOSE_BUDGET)
+                    .map(|()| r#"{"closed":true}"#.into()),
                 "recordDashboard" => self.record_dashboard(args),
                 "hostJobs" => Ok(self.jobs_json()),
                 "hostIdentity" => Ok(aac_store::build_identity().to_string()),
@@ -1042,25 +1048,52 @@ impl StoreHost {
     /// `close` on an empty slot is already a no-op).
     /// The boot open no longer holds the slot while it runs, so a close that arrives during it
     /// first lets it finish (bounded), then closes the engine it opened.
-    pub(crate) fn close_engine(&self) {
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = self.ready_within(Duration::from_secs(60));
-            let _ = self.close_store();
-        }));
+    pub(crate) fn close_engine(&self) -> Result<(), String> {
+        self.close_engine_within(CLOSE_BUDGET)
     }
 
-    fn close_store(&self) -> Result<(), String> {
-        let mut stats_thread = self.stats_thread.lock().unwrap_or_else(|p| p.into_inner());
-        let engine = self.slot.lock().unwrap_or_else(|p| p.into_inner()).take();
-        if let Some(thread) = stats_thread.take()
+    fn close_engine_within(&self, budget: Duration) -> Result<(), String> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = self.ready_within(Duration::from_secs(60));
+            self.close_store(budget)
+        }))
+        .unwrap_or_else(|_| Err("panic: the store stopped this call".to_string()))
+    }
+
+    fn close_store(&self, budget: Duration) -> Result<(), String> {
+        let mut retiring = self.retiring.lock().unwrap_or_else(|p| p.into_inner());
+        {
+            let _admission = self.stats_thread.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(engine) = self.slot.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                *retiring = Some(engine);
+            }
+        }
+        let deadline = std::time::Instant::now() + budget;
+        while retiring
+            .as_ref()
+            .is_some_and(|engine| Arc::strong_count(engine) > 1)
+        {
+            if std::time::Instant::now() >= deadline {
+                return Err(
+                    "timeout: Store work still holds the engine; the writer stays held".to_string(),
+                );
+            }
+            std::thread::sleep(CLOSE_POLL);
+        }
+        let stats_thread = self
+            .stats_thread
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        if let Some(thread) = stats_thread
             && thread.join().is_err()
         {
             tracing::warn!(target: "aac_http", "store stats thread panicked");
         }
-        if let Some(engine) = engine {
-            engine.close().map_err(|error| error.to_string())?;
-        }
-        Ok(())
+        let Some(engine) = retiring.take() else {
+            return Ok(());
+        };
+        engine.close().map_err(|error| error.to_string())
     }
 }
 
@@ -1143,7 +1176,7 @@ mod tests {
         assert_eq!(record(&records)?, r#"{"stored":0}"#);
         records[0]["fact"]["unrecognized"] = json!("fixture");
         assert!(record(&records).is_err());
-        host.close_engine();
+        host.close_engine()?;
         Ok(())
     }
 
@@ -1180,7 +1213,7 @@ mod tests {
             .status_value()
             .expect("status while the engine is open");
         assert_eq!(status["state"], "ready", "{status}");
-        host.close_engine();
+        host.close_engine()?;
         assert!(host.status_value().is_err());
         assert!(ops::open_engine(&dir.to_string_lossy(), None, None).is_ok());
         Ok(())
@@ -1211,7 +1244,7 @@ mod tests {
 
         let (closed, done) = mpsc::channel();
         let closer = std::thread::spawn(move || {
-            host.close_engine();
+            host.close_engine().expect("Store closed");
             let reopened = ops::open_engine(&dir.to_string_lossy(), None, None).map(|_| ());
             closed
                 .send(reopened)
@@ -1231,6 +1264,101 @@ mod tests {
         done.recv()
             .expect("close thread reported its result")
             .expect("Store reopened immediately");
+    }
+
+    #[test]
+    fn a_stats_worker_that_outlasts_the_close_budget_times_out_and_keeps_the_writer() {
+        let root = tempfile::tempdir().expect("Store fixture directory");
+        let dir = root.path().join("store");
+        let host = StoreHost::new(boot(dir.clone()));
+        host.open_at_boot();
+        let (started, measuring) = mpsc::channel();
+        let (release, finish) = mpsc::channel();
+        let (finished, measured) = mpsc::channel();
+        host.status_value_measuring(move |engine| {
+            started.send(()).expect("test waits for stats to start");
+            finish.recv().expect("test releases the stats thread");
+            finished
+                .send(engine.refresh_stats())
+                .expect("test checks the stats result");
+        })
+        .expect("Store status while stats are pending");
+        measuring
+            .recv_timeout(Duration::from_secs(5))
+            .expect("stats worker started");
+
+        let (closed, done) = mpsc::channel();
+        let closer = {
+            let host = Arc::clone(&host);
+            std::thread::spawn(move || {
+                closed
+                    .send(host.close_engine_within(Duration::from_millis(200)))
+                    .expect("test checks the close result");
+            })
+        };
+        let first = done.recv_timeout(Duration::from_secs(5));
+        let held = ops::open_engine(&dir.to_string_lossy(), None, None).map(|_| ());
+        release.send(()).expect("stats worker waits to be released");
+        closer.join().expect("Store close thread completed");
+        let first = first.expect("close returned within its budget");
+        assert!(
+            first
+                .as_ref()
+                .is_err_and(|error| error.starts_with("timeout:")),
+            "{first:?}"
+        );
+        assert!(
+            held.as_ref().is_err_and(|error| error.code == "lock_held"),
+            "the writer stays held after a timed-out close: {held:?}"
+        );
+        measured
+            .recv()
+            .expect("stats worker reported its result")
+            .expect("stats completed");
+        host.close_engine()
+            .expect("Store closed after the worker finished");
+        ops::open_engine(&dir.to_string_lossy(), None, None).expect("Store reopened immediately");
+    }
+
+    #[test]
+    fn a_close_waits_for_an_active_analytics_pass_and_the_store_reopens_with_its_records()
+    -> Result<(), String> {
+        let root = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let dir = root.path().join("store");
+        let host = StoreHost::new(boot(dir.clone()));
+        host.open_at_boot();
+        let engine = host.analytics_engine().ok_or("analytics engine")?;
+        engine
+            .set_meta("test:committed", "before")
+            .map_err(|e| e.to_string())?;
+        let (started, pass_started) = mpsc::channel();
+        let pass = std::thread::spawn(move || {
+            started.send(()).expect("test waits for the pass to start");
+            std::thread::sleep(Duration::from_millis(300));
+            let late = engine.set_meta("test:late", "during");
+            drop(engine);
+            late
+        });
+        pass_started
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|e| e.to_string())?;
+        host.close_engine()?;
+        let reopened =
+            ops::open_engine(&dir.to_string_lossy(), None, None).map_err(|e| e.to_string())?;
+        assert_eq!(
+            reopened
+                .get_meta("test:committed")
+                .map_err(|e| e.to_string())?,
+            Some("before".to_string())
+        );
+        assert_eq!(
+            reopened.get_meta("test:late").map_err(|e| e.to_string())?,
+            Some("during".to_string())
+        );
+        reopened.close().map_err(|e| e.to_string())?;
+        pass.join()
+            .map_err(|_| "the Analytics pass panicked".to_string())?
+            .map_err(|e| e.to_string())
     }
 
     /// R3: the 15-minute maintenance pass reads only the two meta keys it decides on, never
@@ -1310,7 +1438,7 @@ mod tests {
         host.open_at_boot();
         assert!(host.status_value().is_ok());
         assert!(host.runs_history_blocking().is_ok());
-        host.close_engine();
+        host.close_engine()?;
         Ok(())
     }
 
@@ -1330,7 +1458,8 @@ mod tests {
         assert_eq!(host.usage_read_ready().await, Ok(()));
         open.join().map_err(|_| "the open panicked".to_string())?;
         assert_eq!(host.usage_read_ready().await, Ok(()));
-        host.close_engine();
+        host.close_engine()?;
+        // A failed open (the store directory is a file): unsupported, as before.
         let blocked = root.path().join("a-file");
         std::fs::write(&blocked, b"x").map_err(|e| e.to_string())?;
         let failed = StoreHost::new(boot(blocked));
@@ -1399,7 +1528,7 @@ mod tests {
             "a read waited {slowest:?} of a {opened_in:?} open"
         );
         assert!(host.analytics_engine().is_some());
-        host.close_engine();
+        host.close_engine()?;
         Ok(())
     }
 
@@ -1427,7 +1556,7 @@ mod tests {
             measured["redbStats"]["allocatedPages"].as_u64() > Some(0),
             "{measured}"
         );
-        host.close_engine();
+        host.close_engine()?;
         Ok(())
     }
 
@@ -1470,7 +1599,8 @@ mod tests {
         assert_eq!(jobs["jobs"]["lastShareFailedMs"], Value::Null);
         assert_eq!(jobs["jobs"]["lastErrorSeq"], Value::Null);
         assert_eq!(jobs["jobs"]["lastShareSeq"], Value::Null);
-        host.close_engine();
+        drop(engine);
+        host.close_engine()?;
         Ok(())
     }
 
@@ -1498,7 +1628,8 @@ mod tests {
             dir.join("backups").join("sets").is_dir(),
             "the local backup is intact"
         );
-        host.close_engine();
+        // Restart: the failure record survives in the store, not only this boot's memory.
+        host.close_engine()?;
         drop(host);
         let reopened = StoreHost::new(boot(dir.clone()));
         reopened.open_at_boot();
@@ -1506,7 +1637,7 @@ mod tests {
         assert_eq!(jobs["jobs"]["passes"], json!(0), "a fresh boot ran no pass");
         assert_eq!(jobs["jobs"]["lastShareFailedMs"], json!(now));
         assert_eq!(jobs["jobs"]["lastShareSeq"], json!(1));
-        reopened.close_engine();
+        reopened.close_engine()?;
         Ok(())
     }
 
@@ -1542,7 +1673,8 @@ mod tests {
             "no private path: {persisted}"
         );
         drop(engine);
-        host.close_engine();
+        // Restart keeps the code and time.
+        host.close_engine()?;
         drop(host);
         let reopened = StoreHost::new(boot(dir.clone()));
         reopened.open_at_boot();
@@ -1550,7 +1682,7 @@ mod tests {
         assert_eq!(jobs["jobs"]["lastErrorMs"], json!(now));
         assert_eq!(jobs["jobs"]["lastErrorCode"], json!(code));
         assert_eq!(jobs["jobs"]["lastErrorSeq"], json!(1));
-        reopened.close_engine();
+        reopened.close_engine()?;
         Ok(())
     }
 
@@ -1568,13 +1700,15 @@ mod tests {
         let jobs: Value = serde_json::from_str(&host.jobs_json()).map_err(|e| e.to_string())?;
         assert_eq!(jobs["jobs"]["lastErrorSeq"], json!(2));
         assert_eq!(jobs["jobs"]["lastErrorMs"], json!(now - 1_000));
-        host.close_engine();
+        // The sequence survives the restart too.
+        host.close_engine()?;
         drop(host);
         let reopened = StoreHost::new(boot(dir.clone()));
         reopened.open_at_boot();
         let jobs: Value = serde_json::from_str(&reopened.jobs_json()).map_err(|e| e.to_string())?;
         assert_eq!(jobs["jobs"]["lastErrorSeq"], json!(2));
-        reopened.close_engine();
+        reopened.close_engine()?;
+        // The share record: mirror failures on due passes, the second stamped earlier.
         let dir = root.path().join("store-share");
         let share = root.path().join("share-copy");
         std::fs::write(&share, b"not a folder").map_err(|e| e.to_string())?;
@@ -1595,7 +1729,7 @@ mod tests {
             jobs["jobs"]["lastShareFailedMs"],
             json!(now + DAY_MS - 1_000)
         );
-        host.close_engine();
+        host.close_engine()?;
         Ok(())
     }
 
@@ -1623,7 +1757,7 @@ mod tests {
         assert_eq!(jobs["jobs"]["lastErrorSeq"], json!(2), "{jobs}");
         assert_eq!(jobs["jobs"]["lastErrorMs"], json!(now + 1_000), "{jobs}");
         assert_eq!(jobs["jobs"]["lastErrorPersisted"], json!(false), "{jobs}");
-        host.close_engine();
+        host.close_engine()?;
 
         let dir = root.path().join("store-after-persisted");
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -1644,7 +1778,7 @@ mod tests {
         assert_eq!(jobs["jobs"]["lastErrorMs"], json!(now + 2_000), "{jobs}");
         assert_eq!(jobs["jobs"]["lastErrorCode"], json!("closed"), "{jobs}");
         assert_eq!(jobs["jobs"]["lastErrorPersisted"], json!(false), "{jobs}");
-        host.close_engine();
+        host.close_engine()?;
         Ok(())
     }
 
@@ -1664,7 +1798,7 @@ mod tests {
         assert!(!instance.is_empty(), "{first}");
         let again: Value = serde_json::from_str(&host.jobs_json()).map_err(|e| e.to_string())?;
         assert_eq!(again["instance"], json!(instance), "{again}");
-        host.close_engine();
+        host.close_engine()?;
         drop(host);
 
         let reopened = StoreHost::new(boot(dir));
@@ -1674,7 +1808,7 @@ mod tests {
         assert_ne!(restarted["instance"], json!(instance), "{restarted}");
         assert_eq!(restarted["jobs"]["lastErrorSeq"], json!(1), "{restarted}");
         assert_eq!(restarted["jobs"]["lastErrorPersisted"], json!(true));
-        reopened.close_engine();
+        reopened.close_engine()?;
         Ok(())
     }
 
@@ -1692,7 +1826,7 @@ mod tests {
         let jobs: Value = serde_json::from_str(&host1.jobs_json()).map_err(|e| e.to_string())?;
         assert_eq!(jobs["jobs"]["lastErrorSeq"], json!(1), "{jobs}");
         assert_eq!(jobs["jobs"]["lastErrorPersisted"], json!(true), "{jobs}");
-        host1.close_engine();
+        host1.close_engine()?;
         drop(host1);
 
         let host2 = StoreHost::new(boot(dir1));
@@ -1709,7 +1843,7 @@ mod tests {
         assert_eq!(jobs["jobs"]["lastErrorCode"], json!("closed"), "{jobs}");
         assert_eq!(jobs["jobs"]["lastErrorMs"], json!(now + 2_000), "{jobs}");
         assert_eq!(jobs["jobs"]["lastErrorPersisted"], json!(false), "{jobs}");
-        host2.close_engine();
+        host2.close_engine()?;
 
         let dir2 = root.path().join("store-restart-seq2");
         std::fs::create_dir_all(&dir2).map_err(|e| e.to_string())?;
@@ -1720,7 +1854,7 @@ mod tests {
         host1.job_pass(now + 1_000);
         let jobs: Value = serde_json::from_str(&host1.jobs_json()).map_err(|e| e.to_string())?;
         assert_eq!(jobs["jobs"]["lastErrorSeq"], json!(2), "{jobs}");
-        host1.close_engine();
+        host1.close_engine()?;
         drop(host1);
 
         let holder =
@@ -1740,7 +1874,7 @@ mod tests {
         assert_eq!(jobs["jobs"]["lastErrorCode"], json!("closed"), "{jobs}");
         assert_eq!(jobs["jobs"]["lastErrorMs"], json!(now + 3_000), "{jobs}");
         assert_eq!(jobs["jobs"]["lastErrorPersisted"], json!(false), "{jobs}");
-        host2.close_engine();
+        host2.close_engine()?;
 
         let dir3 = root.path().join("store-ratchet");
         let host3 = StoreHost::new(boot(dir3));
@@ -1762,7 +1896,7 @@ mod tests {
         let jobs: Value = serde_json::from_str(&host3.jobs_json()).map_err(|e| e.to_string())?;
         assert_eq!(jobs["jobs"]["lastErrorSeq"], json!(6), "{jobs}");
         assert_eq!(jobs["jobs"]["lastErrorPersisted"], json!(false), "{jobs}");
-        host3.close_engine();
+        host3.close_engine()?;
         Ok(())
     }
 
@@ -1795,7 +1929,7 @@ mod tests {
             "{jobs}"
         );
         assert_eq!(jobs["jobs"]["lastSharePersisted"], json!(false), "{jobs}");
-        host.close_engine();
+        host.close_engine()?;
 
         let dir_restart = root.path().join("store-share-restart");
         let share = root.path().join("share-copy-file");
@@ -1808,7 +1942,7 @@ mod tests {
         let jobs: Value = serde_json::from_str(&host1.jobs_json()).map_err(|e| e.to_string())?;
         assert_eq!(jobs["jobs"]["lastShareSeq"], json!(1), "{jobs}");
         assert_eq!(jobs["jobs"]["lastSharePersisted"], json!(true), "{jobs}");
-        host1.close_engine();
+        host1.close_engine()?;
         drop(host1);
 
         let host2 = StoreHost::new(boot(dir_restart.clone()));
@@ -1825,7 +1959,7 @@ mod tests {
             "{jobs}"
         );
         assert_eq!(jobs["jobs"]["lastSharePersisted"], json!(false), "{jobs}");
-        host2.close_engine();
+        host2.close_engine()?;
         drop(host2);
 
         let mut config3 = boot(dir_restart.clone());
@@ -1841,7 +1975,7 @@ mod tests {
         let jobs: Value = serde_json::from_str(&host3.jobs_json()).map_err(|e| e.to_string())?;
         assert_eq!(jobs["jobs"]["lastShareSeq"], json!(2), "{jobs}");
         assert_eq!(jobs["jobs"]["lastSharePersisted"], json!(true), "{jobs}");
-        host3.close_engine();
+        host3.close_engine()?;
         drop(host3);
 
         let host4 = StoreHost::new(boot(dir_restart));
@@ -1858,7 +1992,7 @@ mod tests {
             "{jobs}"
         );
         assert_eq!(jobs["jobs"]["lastSharePersisted"], json!(false), "{jobs}");
-        host4.close_engine();
+        host4.close_engine()?;
         Ok(())
     }
 
