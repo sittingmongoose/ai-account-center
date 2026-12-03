@@ -470,6 +470,7 @@ fn inventory_with(c: &Context, include_desktop: bool, decrypt: DesktopDecrypt) -
     }
     rows.extend(desktop.rows);
     let mut unique: Vec<Value> = vec![];
+    let mut dropped_selectors: Vec<String> = vec![];
     for row in rows {
         if let Some(old) = unique.iter_mut().find(|v| v["locator"] == row["locator"]) {
             let mut selectors: Vec<String> = old["selectors"]
@@ -486,13 +487,26 @@ fn inventory_with(c: &Context, include_desktop: bool, decrypt: DesktopDecrypt) -
         } else if unique.len() < MAX_SOURCES {
             unique.push(row);
         } else if let Some(selectors) = row["selectors"].as_array() {
-            incomplete.extend(
+            dropped_selectors.extend(
                 selectors
                     .iter()
                     .filter_map(Value::as_str)
                     .map(str::to_owned),
             );
         }
+    }
+    if !dropped_selectors.is_empty() {
+        let kept: std::collections::HashSet<&str> = unique
+            .iter()
+            .filter_map(|row| row["selectors"].as_array())
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        incomplete.extend(
+            dropped_selectors
+                .into_iter()
+                .filter(|selector| !kept.contains(selector.as_str())),
+        );
     }
     let mut needed = desktop.sign_in_needed;
     needed.sort();
@@ -1486,6 +1500,68 @@ mod tests {
         assert_eq!(
             out["incompleteSelectors"],
             json!(["claude-desktop-profile:store-15", "claude-profile:store-15"])
+        );
+    }
+
+    #[test]
+    fn over_cap_dropped_row_adds_only_selectors_no_kept_row_carries() {
+        let dir_all_kept = tempfile::tempdir().unwrap();
+        let home_all_kept = dir_all_kept.path();
+        let instances_all_kept = home_all_kept.join(".ccs/instances");
+        for i in 0..(MAX_SOURCES - 2) {
+            write_code_instance(
+                &instances_all_kept.join(format!("inst-{i:02}")),
+                &format!("22222222-2222-2222-2222-{i:012x}"),
+                "44444444-4444-4444-4444-444444444444",
+                &format!("inst-{i:02}@example.test"),
+                &format!("synthetic-token-{i:02}"),
+            );
+        }
+        discovery_fixture_markers(&home_all_kept.join("AppData/Roaming/Claude"));
+        let out_all_kept = discovery_fixture_inventory(home_all_kept, None);
+        assert_eq!(
+            out_all_kept["candidates"].as_array().unwrap().len(),
+            MAX_SOURCES
+        );
+        assert!(
+            out_all_kept.get("incompleteSelectors").is_none(),
+            "{out_all_kept}"
+        );
+
+        let dir_partial = tempfile::tempdir().unwrap();
+        let home_partial = dir_partial.path();
+        write(
+            &home_partial.join(".claude.json"),
+            json!({"oauthAccount":{
+                "accountUuid":"11111111-1111-1111-1111-111111111111",
+                "organizationUuid":"33333333-3333-3333-3333-333333333333",
+                "emailAddress":"default-code@example.test"
+            }}),
+        );
+        write(
+            &home_partial.join(".claude/.credentials.json"),
+            json!({"claudeAiOauth":{"accessToken":"synthetic-default","expiresAt":9_000_000_000_000_i64,"subscriptionType":"max"}}),
+        );
+        let instances_partial = home_partial.join(".ccs/instances");
+        for i in 0..(MAX_SOURCES - 1) {
+            write_code_instance(
+                &instances_partial.join(format!("inst-{i:02}")),
+                &format!("22222222-2222-2222-2222-{i:012x}"),
+                "44444444-4444-4444-4444-444444444444",
+                &format!("inst-{i:02}@example.test"),
+                &format!("synthetic-token-{i:02}"),
+            );
+        }
+        discovery_fixture_markers(&home_partial.join("AppData/Roaming/Claude"));
+        let out_partial = discovery_fixture_inventory(home_partial, None);
+        assert_eq!(
+            out_partial["candidates"].as_array().unwrap().len(),
+            MAX_SOURCES
+        );
+        assert_eq!(
+            out_partial["incompleteSelectors"],
+            json!(["claude-desktop-profile:default"]),
+            "{out_partial}"
         );
     }
 
