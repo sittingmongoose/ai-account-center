@@ -305,6 +305,53 @@ fn personal_guard_refuses_a_blocked_line_in_the_retired_bridge() {
     );
     assert_eq!(json!(guards::personal(dir.path()).expect("Rust guard")), js);
 }
+
+#[test]
+fn r72_l1_personal_guard_refuses_login_delivery_files_without_allowlist() {
+    let rust: Value =
+        serde_json::from_str(include_str!("../src/guard-policy.json")).expect("guard policy");
+    let targets = [
+        "crates/aac-http/src/public_auth/native_owners/login_delivery.rs",
+        "web-dashboard/leptos/src/accounts/login_delivery.rs",
+    ];
+    let allowed = rust["allowed"].as_object().expect("allowlist");
+    for path in targets {
+        assert!(
+            !allowed.contains_key(path),
+            "{path} must not stay in the guard allowlist"
+        );
+    }
+    let dir = tempfile::tempdir().expect("fixture checkout");
+    let fixture = dir.path().to_str().expect("fixture path");
+    let js = node(
+        r"const fs = require('node:fs');
+         const path = require('node:path');
+         const {execFileSync} = require('node:child_process');
+         const {scanText, scanRepository} = require('./scripts/personal-detail-guard.js');
+         const [root, first, second] = process.argv.slice(1);
+         const history = fs.readFileSync('crates/aac-agent/src/history.rs', 'utf8');
+         const hit = scanText(history).find(({kind}) => kind === 'word');
+         if (!hit) throw new Error('The allowlisted fixture has no blocked word');
+         const line = history.split('\n')[hit.line - 1] + '\n';
+         for (const rel of [first, second]) {
+           const planted = path.join(root, rel);
+           fs.mkdirSync(path.dirname(planted), {recursive: true});
+           fs.writeFileSync(planted, line);
+         }
+         execFileSync('git', ['init', '-q'], {cwd: root});
+         execFileSync('git', ['add', '--', first, second], {cwd: root});
+         console.log(JSON.stringify(scanRepository(root)));",
+        &[fixture, targets[0], targets[1]],
+    );
+    assert_eq!(
+        js,
+        json!([
+            {"file": targets[0], "kind": "word", "lines": [1], "count": 1},
+            {"file": targets[1], "kind": "word", "lines": [1], "count": 1}
+        ])
+    );
+    assert_eq!(json!(guards::personal(dir.path()).expect("Rust guard")), js);
+}
 #[test]
 fn inventory_matches_node_bytes() {
     let dir = scratch();
