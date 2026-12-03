@@ -801,14 +801,14 @@ fn profile(
 }
 
 fn inspect_settings(dir: &Path, home: &Path, ccs: &Path) -> aac_files::claude_settings::Inspection {
-    let base = if dir.starts_with(home) {
-        home
+    let (base, other) = if dir.starts_with(home) {
+        (home, ccs)
     } else if dir.starts_with(ccs) {
-        ccs
+        (ccs, home)
     } else {
         return aac_files::claude_settings::Inspection::Absent;
     };
-    aac_files::claude_settings::inspect(base, dir)
+    aac_files::claude_settings::inspect_within(base, other, dir)
 }
 fn service(root: &Root, suffix: &str) -> String {
     if root.kind == "default" || root.spelling.is_empty() {

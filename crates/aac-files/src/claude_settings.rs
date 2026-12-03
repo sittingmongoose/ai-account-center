@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 pub const FILE_NAME: &str = "settings.json";
 pub const MAX_BYTES: usize = 65_536;
 pub const UNSAFE_ERROR: &str = "settings file is not private";
+const OVERSIZED_SCAN_BYTES: u64 = 1_048_576;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Problem {
@@ -71,17 +72,22 @@ fn existing_fingerprint(object: &Map<String, Value>) -> Option<String> {
     Some(credential::fingerprint(token))
 }
 
-fn check_non_strict_token(root: &Path, file: &Path, problem: Problem) -> Inspection {
-    let Ok(canon_root) = fs::canonicalize(root) else {
-        return Inspection::NoToken;
-    };
+fn check_non_strict_token(
+    roots: [&Path; 2],
+    file: &Path,
+    problem: Problem,
+    cap: u64,
+) -> Inspection {
     let Ok(canon_file) = fs::canonicalize(file) else {
         return Inspection::NoToken;
     };
-    if !canon_file.starts_with(&canon_root) {
+    let inside = roots.iter().any(|root| {
+        fs::canonicalize(root).is_ok_and(|canon_root| canon_file.starts_with(&canon_root))
+    });
+    if !inside {
         return Inspection::NoToken;
     }
-    let policy = ReadPolicy::capped(MAX_BYTES as u64)
+    let policy = ReadPolicy::capped(cap)
         .mode(Mode::Any)
         .owner(Owner::Any)
         .ancestors(Ancestors::Any);
@@ -92,6 +98,13 @@ fn check_non_strict_token(root: &Path, file: &Path, problem: Problem) -> Inspect
 }
 
 pub fn inspect(root: &Path, dir: &Path) -> Inspection {
+    inspect_within(root, root, dir)
+}
+
+pub fn inspect_within(root: &Path, other_root: &Path, dir: &Path) -> Inspection {
+    let roots = [root, other_root];
+    let loose =
+        |problem| check_non_strict_token(roots, &dir.join(FILE_NAME), problem, MAX_BYTES as u64);
     let file = dir.join(FILE_NAME);
     match read::read(&file, &strict_policy(root)) {
         Read::Absent | Read::Unreadable(io::ErrorKind::NotADirectory) => Inspection::Absent,
@@ -123,16 +136,21 @@ pub fn inspect(root: &Path, dir: &Path) -> Inspection {
                     }
                 }
                 Read::Absent | Read::Unreadable(io::ErrorKind::NotADirectory) => Inspection::Absent,
-                Read::Link => check_non_strict_token(root, &file, Problem::Symlink),
-                Read::Foreign => check_non_strict_token(root, &file, Problem::Foreign),
+                Read::Link => loose(Problem::Symlink),
+                Read::Foreign => loose(Problem::Foreign),
+                Read::TooLarge => {
+                    check_non_strict_token(roots, &file, Problem::Unreadable, OVERSIZED_SCAN_BYTES)
+                }
                 _ => Inspection::NoToken,
             }
         }
-        Read::Link => check_non_strict_token(root, &file, Problem::Symlink),
-        Read::Foreign => check_non_strict_token(root, &file, Problem::Foreign),
+        Read::Link => loose(Problem::Symlink),
+        Read::Foreign => loose(Problem::Foreign),
+        Read::TooLarge => {
+            check_non_strict_token(roots, &file, Problem::Unreadable, OVERSIZED_SCAN_BYTES)
+        }
         Read::Directory
         | Read::NotRegular
-        | Read::TooLarge
         | Read::Unreadable(_)
         | Read::ChainUnreadable(_)
         | Read::Unproved => Inspection::NoToken,

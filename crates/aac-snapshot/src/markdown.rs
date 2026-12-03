@@ -492,10 +492,18 @@ pub(crate) fn login_attention_text(snapshot: &Value) -> Option<String> {
     let attention = &snapshot["loginAttention"];
     let ending_soon = attention["endingSoon"].as_u64()?;
     let unapplied = attention["unapplied"].as_u64()?;
-    if ending_soon == 0 && unapplied == 0 {
+    let ended = attention["ended"].as_u64().unwrap_or(0);
+    if ending_soon == 0 && unapplied == 0 && ended == 0 {
         return None;
     }
     let mut text = String::from("Login attention. ");
+    match ended {
+        0 => {}
+        1 => text.push_str("1 static login has ended and is still on a computer. "),
+        n => text.push_str(&format!(
+            "{n} static logins have ended and are still on computers. "
+        )),
+    }
     match ending_soon {
         0 => {}
         1 => text.push_str("1 static login ends within 30 days. "),

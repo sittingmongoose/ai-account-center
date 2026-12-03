@@ -27,11 +27,19 @@ fn owner(update: &V) -> String {
 pub(super) fn login_attention_item(attention: &V) -> Option<V> {
     let ending_soon = attention["endingSoon"].as_u64()?;
     let unapplied = attention["unapplied"].as_u64()?;
-    let warnings = ending_soon.checked_add(unapplied)?;
+    let ended = attention["ended"].as_u64().unwrap_or(0);
+    let warnings = ending_soon.checked_add(unapplied)?.checked_add(ended)?;
     if warnings == 0 {
         return None;
     }
     let mut detail = String::new();
+    if ended == 1 {
+        detail.push_str("1 static login has ended and is still on a computer. ");
+    } else if ended > 1 {
+        detail.push_str(&format!(
+            "{ended} static logins have ended and are still on computers. "
+        ));
+    }
     if ending_soon == 1 {
         detail.push_str("1 static login ends within 30 days. ");
     } else if ending_soon > 1 {

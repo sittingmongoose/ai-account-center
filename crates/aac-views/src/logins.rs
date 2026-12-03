@@ -261,6 +261,19 @@ fn unsafe_settings(sign_in: &[Value]) -> std::collections::BTreeSet<(String, Str
         .collect()
 }
 
+fn with_settings_warning(
+    signed_in: Option<(&'static str, &'static str)>,
+    settings_unsafe: bool,
+) -> (&'static str, String) {
+    match (signed_in, settings_unsafe) {
+        (Some((health, text)), false) => (health, text.into()),
+        (Some((health, text)), true) if health != "ok" && health != "unknown" => {
+            ("needs_you", format!("{text}, settings file not private"))
+        }
+        _ => ("needs_you", "Settings file not private".into()),
+    }
+}
+
 /// One Claude sign-in from the renewal report.
 fn renewal_row(
     row: &Value,
@@ -284,25 +297,22 @@ fn renewal_row(
     let need = email
         .as_ref()
         .and_then(|e| needs.iter().find(|(who, _)| who == e).map(|(_, r)| r));
-    let (health, health_text): (&str, String) = if settings_unsafe {
-        ("needs_you", "Settings file not private".into())
-    } else {
-        match state {
-            "logged_out" => ("needs_you", "Signed out".into()),
-            "no_refresh_token" => ("needs_you", "Needs sign-in".into()),
-            "not_signed_in" => ("needs_you", "Not signed in".into()),
-            "unreadable" => ("unknown", "Unreadable".into()),
-            "no_end_date" => ("unknown", "No end date".into()),
-            _ => match &ends {
-                Some((_, at)) if *at <= now => ("ended", "Ended".into()),
-                Some((_, at)) if !auto && *at - now <= EXPIRING_DAYS * DAY_MS => {
-                    ("expiring", "Ends soon".into())
-                }
-                _ if auto => ("ok", "Renews itself".into()),
-                _ => ("ok", "Working".into()),
-            },
-        }
+    let signed_in: (&str, &str) = match state {
+        "logged_out" => ("needs_you", "Signed out"),
+        "no_refresh_token" => ("needs_you", "Needs sign-in"),
+        "not_signed_in" => ("needs_you", "Not signed in"),
+        "unreadable" => ("unknown", "Unreadable"),
+        "no_end_date" => ("unknown", "No end date"),
+        _ => match &ends {
+            Some((_, at)) if *at <= now => ("ended", "Ended"),
+            Some((_, at)) if !auto && *at - now <= EXPIRING_DAYS * DAY_MS => {
+                ("expiring", "Ends soon")
+            }
+            _ if auto => ("ok", "Renews itself"),
+            _ => ("ok", "Working"),
+        },
     };
+    let (health, health_text) = with_settings_warning(Some(signed_in), settings_unsafe);
     let (health, health_text) = match need {
         Some(reason) if health != "needs_you" => (
             "needs_you",
@@ -428,20 +438,20 @@ fn scan_row(
         .and_then(Value::as_str)
         .is_some_and(|error| error.contains("keychain"));
     let ends = instant(row.get("loggedOutAt")).or_else(|| instant(row.get("refreshExpiresAt")));
-    let (health, health_text) = if settings_unsafe {
-        ("needs_you", "Settings file not private")
-    } else {
-        match row.get("state")?.as_str()? {
-            "logged_out" => ("needs_you", "Signed out"),
-            "ok" | "warn" | "critical" => match &ends {
-                Some((_, at)) if *at <= now => ("ended", "Ended"),
-                Some((_, at)) if *at - now <= EXPIRING_DAYS * DAY_MS => ("expiring", "Ends soon"),
-                _ => ("ok", "Working"),
-            },
-            "unavailable" if keychain => ("unknown", "Keychain not readable"),
-            _ => return None,
-        }
+    let signed_in = match row.get("state")?.as_str()? {
+        "logged_out" => Some(("needs_you", "Signed out")),
+        "ok" | "warn" | "critical" => Some(match &ends {
+            Some((_, at)) if *at <= now => ("ended", "Ended"),
+            Some((_, at)) if *at - now <= EXPIRING_DAYS * DAY_MS => ("expiring", "Ends soon"),
+            _ => ("ok", "Working"),
+        }),
+        "unavailable" if keychain => Some(("unknown", "Keychain not readable")),
+        _ => None,
     };
+    if signed_in.is_none() && !settings_unsafe {
+        return None;
+    }
+    let (health, health_text) = with_settings_warning(signed_in, settings_unsafe);
     Some(LoginRow {
         id: format!("claude:{host}:{profile}"),
         provider: "claude".into(),
@@ -514,6 +524,7 @@ fn delivered_row(
         "differs" if login.fingerprint.is_empty() => ("needs_you", "Computers disagree"),
         "differs" => ("needs_you", "Different copy here"),
         "other-end" => ("needs_you", "Other end date here"),
+        "backup-only" => ("needs_you", "Only an older backup here"),
         "unreadable" => ("unknown", "Not readable"),
         "other-account" => ("needs_you", "Another login under this id"),
         "wrong-computer" => ("needs_you", "Another computer answered"),
@@ -709,7 +720,9 @@ pub fn compose(
                     | "Browser session"
                     | "OpenCode settings"
             )
-            && tool_inventory::computer_was_read(inventory, &login.provider, &login.computer)
+            && email_value(account.get("email")).is_some_and(|email| {
+                tool_inventory::lists_account(inventory, &login.provider, &login.computer, &email)
+            })
         {
             continue;
         }
@@ -838,7 +851,8 @@ mod tests {
         assert_eq!(view.rows[0].health_text, "Sign in again");
         assert!(view.rows[0].read_at.is_none());
         let complete = compose(&accounts, None, &[], &[], &empty_inventory(), NOW);
-        assert!(complete.rows.is_empty());
+        assert_eq!(complete.rows.len(), 1);
+        assert_eq!(complete.rows[0].health_text, "Sign in again");
     }
 
     #[test]

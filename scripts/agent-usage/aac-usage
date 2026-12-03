@@ -330,9 +330,14 @@ def login_attention_lines(snapshot):
         return []
     ending_soon = attention.get("endingSoon")
     unapplied = attention.get("unapplied")
-    if type(ending_soon) is not int or type(unapplied) is not int:
+    ended = attention.get("ended", 0)
+    if type(ending_soon) is not int or type(unapplied) is not int or type(ended) is not int:
         return []
     details = []
+    if ended == 1:
+        details.append("1 static login has ended and is still on a computer.")
+    elif ended > 1:
+        details.append("%s static logins have ended and are still on computers." % ended)
     if ending_soon == 1:
         details.append("1 static login ends within 30 days.")
     elif ending_soon > 1:

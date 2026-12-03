@@ -152,14 +152,36 @@ fn row(
 
 type Snapshots = BTreeMap<(String, &'static str), ToolInventory>;
 
-pub(super) fn computer_was_read(inventory: &Snapshots, provider: &str, computer: &str) -> bool {
+pub(super) fn lists_account(
+    inventory: &Snapshots,
+    provider: &str,
+    computer: &str,
+    email: &str,
+) -> bool {
     inventory
         .iter()
         .any(|((host, candidate_provider), snapshot)| {
             *candidate_provider == provider
-                && snapshot.last_read.is_some()
                 && computer_label(host) == computer
+                && snapshot.last_read.as_ref().is_some_and(|read| {
+                    read.rows.iter().any(|login| {
+                        login
+                            .account
+                            .as_deref()
+                            .is_some_and(|account| account.eq_ignore_ascii_case(email))
+                    })
+                })
         })
+}
+
+type Health = Option<(&'static str, &'static str)>;
+
+fn merge_health(previous: &mut Health, health: Health) {
+    *previous = previous
+        .iter()
+        .copied()
+        .chain(health)
+        .min_by_key(|(kind, text)| (super::severity(kind), *text == "Working"));
 }
 
 pub(super) fn project(
@@ -172,7 +194,8 @@ pub(super) fn project(
     let Some(hosts) = aac_status::computers::registry().as_object() else {
         return;
     };
-    let mut accounts_by_email = BTreeMap::<_, Option<(&str, &str)>>::new();
+    let mut accounts_by_email = BTreeMap::<_, Health>::new();
+    let mut accounts_by_computer = BTreeMap::<_, Health>::new();
     for account in accounts {
         let Some(provider) = account["provider"].as_str().and_then(ToolProvider::find) else {
             continue;
@@ -180,15 +203,17 @@ pub(super) fn project(
         if let Some(email) = super::email_value(account.get("email")) {
             let health = (account["hidden"] != true)
                 .then(|| super::status_health(account["status"].as_str().unwrap_or("")));
+            let email = email.to_lowercase();
             accounts_by_email
-                .entry((provider.id(), email.to_lowercase()))
-                .and_modify(|previous| {
-                    *previous = previous
-                        .iter()
-                        .copied()
-                        .chain(health)
-                        .min_by_key(|(kind, text)| (super::severity(kind), *text == "Working"));
-                })
+                .entry((provider.id(), email.clone()))
+                .and_modify(|previous| merge_health(previous, health))
+                .or_insert(health);
+            let computer = super::name(account.get("host"))
+                .or_else(|| super::name(account.get("platform")))
+                .map(|host| computer_label(&host));
+            accounts_by_computer
+                .entry((provider.id(), email, computer))
+                .and_modify(|previous| merge_health(previous, health))
                 .or_insert(health);
         }
     }
@@ -205,13 +230,21 @@ pub(super) fn project(
                 unread.push(provider.label());
                 continue;
             };
+            let label = computer_label(host);
             for login in &read.rows {
-                let dashboard_health = login.account.as_ref().and_then(|email| {
-                    accounts_by_email.get(&(provider.id(), email.to_lowercase()))
-                });
-                if dashboard_health == Some(&None) {
+                let email = login.account.as_ref().map(|email| email.to_lowercase());
+                if email
+                    .as_ref()
+                    .and_then(|email| accounts_by_email.get(&(provider.id(), email.clone())))
+                    == Some(&None)
+                {
                     continue;
                 }
+                let dashboard_health = email.and_then(|email| {
+                    accounts_by_computer
+                        .get(&(provider.id(), email.clone(), Some(label.clone())))
+                        .or_else(|| accounts_by_computer.get(&(provider.id(), email, None)))
+                });
                 let mut projected = row(host, provider, login, read, stale, now);
                 if let Some(Some((kind, text))) = dashboard_health
                     && (*kind == "needs_you"

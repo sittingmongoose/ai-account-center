@@ -100,6 +100,7 @@ pub(super) enum Refuse {
     Confirm,
     TooMany,
     Registry,
+    ActivityStore,
     Unavailable,
 }
 
@@ -154,6 +155,11 @@ impl Refuse {
                 503,
                 "registry_unavailable",
                 "The login list could not be read or saved safely.",
+            ),
+            ActivityStore => error(
+                503,
+                "activity_store_unavailable",
+                "The activity store has not taken the recent login changes yet. Removing a login still works. Try again when the store is back.",
             ),
             Unavailable => error(
                 503,
@@ -414,7 +420,7 @@ impl Entry {
             fingerprint: fingerprint.map(str::to_owned),
             delivered_at,
             seen: seen.to_owned(),
-            profiles: same_generation.and_then(|h| h.profiles.clone()),
+            profiles: None,
             applied_fingerprints: previous
                 .map(|h| h.applied_fingerprints.clone())
                 .unwrap_or_default(),
@@ -508,6 +514,7 @@ impl Entry {
                 }
             }
             "seen" => "differs",
+            "backup-only" => "backup-only",
             "unreadable" => "unreadable",
             "other-account" => "other-account",
             "wrong-computer" => "wrong-computer",
@@ -1461,10 +1468,11 @@ pub(super) async fn remove(
                     Held::Has(fp, _) => fp.as_str(),
                     _ => expect.as_str(),
                 };
-                if entry.kind == Kind::ClaudeToken
-                    && let Some(ref list) = scanned
-                {
-                    entry.set_profiles(computer, Some(profile_uses(list, active_fp)));
+                if entry.kind == Kind::ClaudeToken {
+                    entry.set_profiles(
+                        computer,
+                        scanned.as_deref().map(|list| profile_uses(list, active_fp)),
+                    );
                 }
                 let live_applied =
                     scanned_applied_profiles(scanned.as_deref(), active_fp, &prev_applied);
@@ -1648,10 +1656,8 @@ pub(super) async fn check(calls: &dyn Calls, registry: &mut Registry, known: &[T
                 Held::Unreadable => entry.hold(computer, None, None, &now, "unreadable"),
                 Held::OtherAccount => entry.hold(computer, None, None, &now, "other-account"),
                 Held::Has(fp, _) => {
-                    let written = answer
-                        .logins
-                        .iter()
-                        .find(|s| s.login_id == entry.login_id)
+                    let live = answer.logins.iter().find(|s| s.login_id == entry.login_id);
+                    let written = live
                         .or_else(|| {
                             answer
                                 .previous
@@ -1665,8 +1671,15 @@ pub(super) async fn check(calls: &dyn Calls, registry: &mut Registry, known: &[T
                         Some(&fp),
                         expires_at.as_deref(),
                         &written_at,
-                        "seen",
+                        if live.is_some() {
+                            "seen"
+                        } else {
+                            "backup-only"
+                        },
                     );
+                    if live.is_none() {
+                        continue;
+                    }
                     if entry.kind == Kind::ClaudeToken
                         && let Some(list) = &answer.profiles
                     {
@@ -1888,9 +1901,10 @@ pub(super) async fn apply_with_accounts(
         } if on_disk_fp == fp => (key, scanned),
         Probe::Ready { .. } => return Ok(all("changed")),
     };
-    if let Some(ref list) = scanned {
-        entry.set_profiles(computer, Some(profile_uses(list, fp)));
-    }
+    entry.set_profiles(
+        computer,
+        scanned.as_deref().map(|list| profile_uses(list, fp)),
+    );
     let prev_applied = entry
         .holder(computer)
         .map(|h| h.applied_fingerprints.clone())
@@ -2030,9 +2044,10 @@ pub(super) async fn unapply(
         } if on_disk_fp == fp => (key, scanned),
         Probe::Ready { .. } => return Ok(all("changed")),
     };
-    if let Some(ref list) = scanned {
-        entry.set_profiles(computer, Some(profile_uses(list, fp)));
-    }
+    entry.set_profiles(
+        computer,
+        scanned.as_deref().map(|list| profile_uses(list, fp)),
+    );
     let mut results = Vec::with_capacity(profiles.len());
     for profile in &profiles {
         let label = format!("{computer}:{profile}");
@@ -2441,6 +2456,20 @@ fn save_registry(store: &aac_files::OwnedStore, registry: &Registry) -> Result<(
     store.write(&bytes).map_err(|_| Refuse::Registry)
 }
 
+fn activity_room(registry: &mut Registry, action: Action, targets: usize) -> Result<(), Refuse> {
+    let limit = aac_store::logins::BATCH_LIMIT;
+    let excess = (registry.pending_events.len() + targets).saturating_sub(limit);
+    if excess == 0 {
+        return Ok(());
+    }
+    if action != Action::Remove {
+        return Err(Refuse::ActivityStore);
+    }
+    let dropped = excess.min(registry.pending_events.len());
+    registry.pending_events.drain(..dropped);
+    Ok(())
+}
+
 pub(super) fn attention(root: &std::path::Path, at: i64) -> LoginAttention {
     load_registry(root).map_or_else(
         |_| LoginAttention::default(),
@@ -2644,10 +2673,7 @@ pub(super) async fn handle(native: &NativeOwners, action: Action, request: Reque
                     {
                         flush_activity(sink, &store, &mut registry, at).await;
                     }
-                    if registry.pending_events.len() + known.len() > aac_store::logins::BATCH_LIMIT
-                    {
-                        return Err(Refuse::Registry);
-                    }
+                    activity_room(&mut registry, action, known.len())?;
                     Some(storage::hex(
                         &storage::random::<16>().map_err(|_| Refuse::Registry)?,
                     ))
@@ -5891,9 +5917,10 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(states(&applied), ["applied"]);
-        let backup = fake
-            .home("ubuntu")
-            .join(".ccs/logins-settings/previous/work.json");
+        let backup = aac_files::claude_profile_settings::backup_path(
+            &fake.home("ubuntu").join(".ccs"),
+            &work_dir,
+        );
         assert!(backup.exists());
 
         fake.take_verbs();

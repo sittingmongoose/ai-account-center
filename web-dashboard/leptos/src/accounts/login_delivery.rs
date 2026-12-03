@@ -61,7 +61,7 @@ pub(crate) fn computer_blocked(c: &aac_api::login_delivery::DeliveryComputer) ->
 
 fn holder_blocked(state: &str) -> Option<&'static str> {
     match state {
-        "ok" | "differs" | "other-end" => None,
+        "ok" | "differs" | "other-end" | "backup-only" => None,
         "unreadable" => Some("its file cannot be read: fix it, then check computers"),
         "other-account" => Some("another account is there"),
         "wrong-computer" => Some("another computer answered"),
@@ -202,8 +202,10 @@ pub(crate) fn remove_body(login: &DeliveredLogin, computers: &[String]) -> Optio
         .holders
         .iter()
         .filter(|h| {
-            matches!(h.state.as_str(), "ok" | "differs" | "other-end")
-                && !h.fingerprint.is_empty()
+            matches!(
+                h.state.as_str(),
+                "ok" | "differs" | "other-end" | "backup-only"
+            ) && !h.fingerprint.is_empty()
                 && computers.contains(&h.computer)
         })
         .map(|h| (h.computer.clone(), h.fingerprint.clone()))
@@ -220,7 +222,7 @@ pub(crate) fn missing(login: &DeliveredLogin, computers: &[String]) -> Vec<(Stri
         .filter_map(|c| match login.holders.iter().find(|h| &h.computer == c) {
             None => Some((c.clone(), "absent".to_owned())),
             Some(h)
-                if matches!(h.state.as_str(), "differs" | "other-end")
+                if matches!(h.state.as_str(), "differs" | "other-end" | "backup-only")
                     && !h.fingerprint.is_empty() =>
             {
                 Some((c.clone(), h.fingerprint.clone()))
@@ -252,6 +254,7 @@ pub(crate) fn holders_line(login: &DeliveredLogin, labels: &[(String, String)]) 
                 "ok" => "ok".to_owned(),
                 "differs" => format!("other value {}", short(&h.fingerprint)),
                 "other-end" => "same value, other end date".into(),
+                "backup-only" => "older backup only".into(),
                 "unchecked" => "not checked".into(),
                 "unreadable" => "unreadable file".into(),
                 "other-account" => "another account".into(),

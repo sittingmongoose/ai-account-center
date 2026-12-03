@@ -4,6 +4,7 @@ use crate::step3_switch::valid_name;
 use crate::{ensure_directory, require_absolute, single_link, sync_directory, try_lock_file};
 use aac_core::{Cause, Failure};
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{self, Read as _, Write};
 use std::path::{Path, PathBuf};
@@ -61,13 +62,17 @@ pub fn profile_present(profile_dir: &Path) -> bool {
     fs::symlink_metadata(profile_dir).is_ok()
 }
 
-pub fn backup_path(ccs_root: &Path, profile_name: &str) -> Option<PathBuf> {
-    valid_name(profile_name).then(|| {
-        ccs_root
-            .join(STORAGE_FOLDER)
-            .join(PREVIOUS_FOLDER)
-            .join(format!("{profile_name}.json"))
-    })
+fn folder_key(profile_dir: &Path) -> String {
+    let digest = Sha256::digest(profile_dir.as_os_str().as_encoded_bytes());
+    let hex: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
+    format!("folder-{hex}")
+}
+
+pub fn backup_path(ccs_root: &Path, profile_dir: &Path) -> PathBuf {
+    ccs_root
+        .join(STORAGE_FOLDER)
+        .join(PREVIOUS_FOLDER)
+        .join(format!("{}.json", folder_key(profile_dir)))
 }
 
 fn settings_policy(root: &Path) -> ReadPolicy<'_> {
@@ -209,11 +214,11 @@ pub fn has_signin_file(allowed_root: &Path, profile_dir: &Path) -> bool {
     )
 }
 
-fn lock_profile(ccs_root: &Path, profile_name: &str) -> Result<File, Failure> {
+fn lock_profile(ccs_root: &Path, key: &str) -> Result<File, Failure> {
     require_absolute(ccs_root)?;
     let locks_dir = ccs_root.join(STORAGE_FOLDER).join(LOCKS_FOLDER);
     ensure_directory(&locks_dir)?;
-    let lock_path = locks_dir.join(format!("{profile_name}.lock"));
+    let lock_path = locks_dir.join(format!("{key}.lock"));
     let start = Instant::now();
     loop {
         match try_lock_file(&lock_path) {
@@ -299,20 +304,20 @@ pub(crate) fn write_private_atomic(
     }
 }
 
-fn write_backup(ccs_root: &Path, profile_name: &str, bytes: &[u8]) -> Result<(), Failure> {
+fn write_backup(ccs_root: &Path, key: &str, bytes: &[u8]) -> Result<(), Failure> {
     let previous_dir = ccs_root.join(STORAGE_FOLDER).join(PREVIOUS_FOLDER);
     ensure_directory(&previous_dir)?;
-    let path = previous_dir.join(format!("{profile_name}.json"));
+    let path = previous_dir.join(format!("{key}.json"));
     let _ = read_private_file(ccs_root, &path)?;
     write_private_atomic(ccs_root, &path, bytes, None, &mut || {})
 }
 
-fn erase_backup(ccs_root: &Path, profile_name: &str) -> Result<(), Failure> {
+fn erase_backup(ccs_root: &Path, key: &str) -> Result<(), Failure> {
     let previous_dir = ccs_root.join(STORAGE_FOLDER).join(PREVIOUS_FOLDER);
     if !check_root_and_dir(ccs_root, &previous_dir)? {
         return Ok(());
     }
-    let path = previous_dir.join(format!("{profile_name}.json"));
+    let path = previous_dir.join(format!("{key}.json"));
     match fs::symlink_metadata(&path) {
         Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => {
             fs::remove_file(&path)?;
@@ -324,29 +329,29 @@ fn erase_backup(ccs_root: &Path, profile_name: &str) -> Result<(), Failure> {
     }
 }
 
-fn write_created_marker(ccs_root: &Path, profile_name: &str) -> Result<(), Failure> {
+fn write_created_marker(ccs_root: &Path, key: &str) -> Result<(), Failure> {
     let created_dir = ccs_root.join(STORAGE_FOLDER).join(CREATED_FOLDER);
     ensure_directory(&created_dir)?;
-    let path = created_dir.join(format!("{profile_name}.flag"));
+    let path = created_dir.join(format!("{key}.flag"));
     let _ = read_private_file(ccs_root, &path)?;
     write_private_atomic(ccs_root, &path, b"1\n", None, &mut || {})
 }
 
-fn has_created_marker(ccs_root: &Path, profile_name: &str) -> bool {
+fn has_created_marker(ccs_root: &Path, key: &str) -> bool {
     let created_dir = ccs_root.join(STORAGE_FOLDER).join(CREATED_FOLDER);
     let Ok(true) = check_root_and_dir(ccs_root, &created_dir) else {
         return false;
     };
-    let path = created_dir.join(format!("{profile_name}.flag"));
+    let path = created_dir.join(format!("{key}.flag"));
     read_private_file(ccs_root, &path).ok().flatten().is_some()
 }
 
-fn erase_created_marker(ccs_root: &Path, profile_name: &str) -> Result<(), Failure> {
+fn erase_created_marker(ccs_root: &Path, key: &str) -> Result<(), Failure> {
     let created_dir = ccs_root.join(STORAGE_FOLDER).join(CREATED_FOLDER);
     if !check_root_and_dir(ccs_root, &created_dir)? {
         return Ok(());
     }
-    let path = created_dir.join(format!("{profile_name}.flag"));
+    let path = created_dir.join(format!("{key}.flag"));
     match fs::symlink_metadata(&path) {
         Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => {
             fs::remove_file(&path)?;
@@ -394,7 +399,8 @@ fn apply_with_hook(
     if expect != "absent" && !credential::valid_fingerprint(expect) {
         return Err(refused("invalid expect fingerprint"));
     }
-    let _lease = lock_profile(ccs_root, profile_name)?;
+    let key = folder_key(profile_dir);
+    let _lease = lock_profile(ccs_root, &key)?;
     if !check_root_and_dir(allowed_root, profile_dir)? {
         return Err(refused("profile folder does not exist"));
     }
@@ -430,7 +436,7 @@ fn apply_with_hook(
     }
     let created_file = current_bytes.is_none();
     if let Some(old) = current_bytes.as_deref() {
-        write_backup(ccs_root, profile_name, old)?;
+        write_backup(ccs_root, &key, old)?;
     }
     write_private_atomic(
         allowed_root,
@@ -440,10 +446,10 @@ fn apply_with_hook(
         before_rename,
     )?;
     if created_file {
-        write_created_marker(ccs_root, profile_name)?;
-        erase_backup(ccs_root, profile_name)?;
+        write_created_marker(ccs_root, &key)?;
+        erase_backup(ccs_root, &key)?;
     } else if current_fp.is_none() {
-        erase_created_marker(ccs_root, profile_name)?;
+        erase_created_marker(ccs_root, &key)?;
     }
     Ok(Applied::Applied)
 }
@@ -479,23 +485,24 @@ fn unapply_with_hook(
     if !credential::valid_fingerprint(expect) {
         return Err(refused("invalid expect fingerprint"));
     }
-    let _lease = lock_profile(ccs_root, profile_name)?;
+    let key = folder_key(profile_dir);
+    let _lease = lock_profile(ccs_root, &key)?;
     if !check_root_and_dir(allowed_root, profile_dir)? {
-        erase_backup(ccs_root, profile_name)?;
-        erase_created_marker(ccs_root, profile_name)?;
+        erase_backup(ccs_root, &key)?;
+        erase_created_marker(ccs_root, &key)?;
         return Ok(Unapplied::Absent);
     }
     let path = profile_dir.join(FILE_NAME);
     let Some(current_bytes) = read_private_file(allowed_root, &path)? else {
-        erase_backup(ccs_root, profile_name)?;
-        erase_created_marker(ccs_root, profile_name)?;
+        erase_backup(ccs_root, &key)?;
+        erase_created_marker(ccs_root, &key)?;
         return Ok(Unapplied::Absent);
     };
     let (mut map, current_fp) = parse_settings(&current_bytes)?;
     match current_fp.as_deref() {
         None => {
-            erase_backup(ccs_root, profile_name)?;
-            erase_created_marker(ccs_root, profile_name)?;
+            erase_backup(ccs_root, &key)?;
+            erase_created_marker(ccs_root, &key)?;
             return Ok(Unapplied::Absent);
         }
         Some(cur) if cur == expect => {}
@@ -511,7 +518,7 @@ fn unapply_with_hook(
     if remove_env {
         map.remove(ENV_KEY);
     }
-    if map.is_empty() && has_created_marker(ccs_root, profile_name) {
+    if map.is_empty() && has_created_marker(ccs_root, &key) {
         before_rename();
         let latest = read_private_file(allowed_root, &path)?;
         if latest.as_deref() != Some(current_bytes.as_slice()) {
@@ -531,8 +538,8 @@ fn unapply_with_hook(
             before_rename,
         )?;
     }
-    erase_backup(ccs_root, profile_name)?;
-    erase_created_marker(ccs_root, profile_name)?;
+    erase_backup(ccs_root, &key)?;
+    erase_created_marker(ccs_root, &key)?;
     Ok(Unapplied::Removed)
 }
 
@@ -615,7 +622,7 @@ mod tests {
             Inspect::Token(credential::fingerprint(TOKEN_A))
         );
 
-        let backup = backup_path(&ccs, "work").unwrap();
+        let backup = backup_path(&ccs, &profile);
         assert_eq!(fs::read(&backup).unwrap(), original);
         #[cfg(unix)]
         {
@@ -907,7 +914,7 @@ mod tests {
             Unapplied::Removed
         );
         assert!(!settings.exists());
-        assert!(!backup_path(&ccs, "work").unwrap().exists());
+        assert!(!backup_path(&ccs, &profile).exists());
 
         assert_eq!(
             apply(&ccs, &home, &profile, "work", TOKEN_A, "absent").unwrap(),

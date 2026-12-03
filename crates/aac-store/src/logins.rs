@@ -85,6 +85,10 @@ pub fn ending_soon(expires_at: Option<&str>, now: i64) -> bool {
         .is_some_and(|end| end > now && end <= now.saturating_add(WINDOW_MS))
 }
 
+pub fn ended(expires_at: Option<&str>, now: i64) -> bool {
+    expires_at.and_then(end_ms).is_some_and(|end| end <= now)
+}
+
 fn end_ms(stamp: &str) -> Option<i64> {
     if stamp.len() != 20 || !stamp.is_ascii() || !stamp.ends_with('Z') {
         return None;
@@ -126,6 +130,16 @@ impl Record {
     }
 }
 
+const FACT_FIELDS: [&str; 6] = ["loginId", "kind", "account", "computer", "fingerprint", "expiresAt"];
+
+fn replayed_fact(payload: serde_json::Value) -> Option<Fact> {
+    let serde_json::Value::Object(mut fields) = payload else {
+        return None;
+    };
+    fields.retain(|key, _| FACT_FIELDS.contains(&key.as_str()));
+    serde_json::from_value(serde_json::Value::Object(fields)).ok()
+}
+
 pub(crate) struct LoginProjector;
 
 impl Projector for LoginProjector {
@@ -154,8 +168,8 @@ impl Projector for LoginProjector {
         let Some(key) = event.idempotency_key.as_deref().filter(|key| hex(key, 64)) else {
             fail!("invalid", "login event has an invalid idempotency key");
         };
-        let fact: Fact = serde_json::from_value(msgpack::to_json(&event.payload))
-            .map_err(|_| Error::new("invalid", "invalid login event payload"))?;
+        let fact = replayed_fact(msgpack::to_json(&event.payload))
+            .ok_or_else(|| Error::new("invalid", "invalid login event payload"))?;
         if !fact.valid() {
             fail!("invalid", "invalid login event fields");
         }

@@ -92,6 +92,21 @@ pub(super) fn expiry_records(registry: &Registry, now: i64) -> Vec<Record> {
 pub(crate) struct LoginAttention {
     pub(crate) ending_soon: usize,
     pub(crate) unapplied: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub(crate) ended: usize,
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
+}
+
+fn ended_while_held(entry: &Entry, now: i64) -> bool {
+    logins::ended(entry.expires_at.as_deref(), now)
+        && entry.holders.iter().any(|holder| {
+            holder.seen == "seen"
+                && holder.fingerprint.is_some()
+                && holder.fingerprint == entry.fingerprint
+        })
 }
 
 impl LoginAttention {
@@ -121,6 +136,11 @@ pub(super) fn attention(registry: &Registry, now: i64) -> LoginAttention {
                         })
                     })
             })
+            .count(),
+        ended: registry
+            .logins
+            .iter()
+            .filter(|entry| ended_while_held(entry, now))
             .count(),
     }
 }
