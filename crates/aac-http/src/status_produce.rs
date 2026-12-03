@@ -3027,6 +3027,23 @@ mod low_tests {
         assert!(view.get("loginAttention").is_none());
         let items = view["headline"]["strip"]["items"].as_array().unwrap();
         assert!(items.iter().all(|item| item["key"] != "login-attention"));
+        aac_files::share::write_atomically(&ccs, "logins-registry.json", "{\"version\":", 0o600)
+            .expect("write a damaged login registry");
+        assert!(produce.publish(None, false));
+        let view = read();
+        assert_eq!(view["loginAttention"]["unavailable"], true, "{view}");
+        let items = view["headline"]["strip"]["items"].as_array().unwrap();
+        let item = items
+            .iter()
+            .find(|item| item["key"] == "login-attention")
+            .expect("an unreadable login list is named in the strip");
+        assert_eq!(item["value"], "?");
+        assert!(
+            item["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.contains("could not be read")),
+            "{item}"
+        );
     }
 
     /// L1: a panic inside a coalesced publish pass must not wedge `publish_running`. The RAII

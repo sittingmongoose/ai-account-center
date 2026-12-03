@@ -237,7 +237,11 @@ fn login_attention_folder(attention: serde_json::Value) -> tempfile::TempDir {
     folder
 }
 
-const LOGIN_ATTENTION_CASES: [(&str, &str); 3] = [
+const LOGIN_ATTENTION_CASES: [(&str, &str); 4] = [
+    (
+        r#"{"endingSoon": 0, "unapplied": 0, "unavailable": true}"#,
+        "Login attention unavailable. The login list could not be read safely, so login warnings are not known. Open Logins in Accounts & Settings.",
+    ),
     (
         r#"{"endingSoon": 1, "unapplied": 2}"#,
         "Login attention. 1 static login ends within 30 days. 2 delivered Claude token copies are unused by any profile on their computers. Open Logins in Accounts & Settings.",
