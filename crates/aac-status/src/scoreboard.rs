@@ -441,12 +441,12 @@ mod tests {
     }
 }
 
-fn verdict_word(verdict: &str) -> &'static str {
+pub(crate) fn verdict_word(verdict: &str) -> &'static str {
     match verdict {
         "recommended" => "Recommended",
         "fine" => "Fine",
-        "avoid" => "Avoid",
-        _ => "Not enough data",
+        "avoid" => "Avoid for this",
+        _ => "Not enough data yet",
     }
 }
 

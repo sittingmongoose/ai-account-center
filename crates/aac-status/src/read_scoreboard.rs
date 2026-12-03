@@ -7,12 +7,7 @@ use serde_json::{Value as V, json};
 use std::collections::{HashMap, HashSet};
 
 fn label(verdict: &str) -> &str {
-    match verdict {
-        "recommended" => "Recommended",
-        "fine" => "Fine",
-        "avoid" => "Avoid for this",
-        _ => "Not enough data yet",
-    }
+    crate::scoreboard::verdict_word(verdict)
 }
 fn newest_order(items: &[&V], ctx: &Context) -> Vec<usize> {
     let mut order: Vec<usize> = (0..items.len()).collect();

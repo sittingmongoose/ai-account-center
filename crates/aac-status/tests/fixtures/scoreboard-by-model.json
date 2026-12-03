@@ -392,7 +392,7 @@
           "cells": {
             "worknode-build": {
               "verdict": "not-enough-data",
-              "word": "Not enough data",
+              "word": "Not enough data yet",
               "sub": [
                 "7 runs, 4 reviewed, needs 5"
               ]
@@ -490,7 +490,7 @@
           "cells": {
             "worknode-build": {
               "verdict": "avoid",
-              "word": "Avoid",
+              "word": "Avoid for this",
               "sub": [
                 "cheated in 2 of 5 runs"
               ]
@@ -503,7 +503,7 @@
               "job": "worknode-build",
               "label": "WorkNode build",
               "verdict": "avoid",
-              "word": "Avoid",
+              "word": "Avoid for this",
               "basis": "5 real runs, 5 checked by a blind reviewer",
               "measures": [
                 {
@@ -669,7 +669,7 @@
           "cells": {
             "worknode-build": {
               "verdict": "not-enough-data",
-              "word": "Not enough data",
+              "word": "Not enough data yet",
               "sub": [
                 "5 runs, none reviewed yet"
               ]
@@ -1030,7 +1030,7 @@
           "cells": {
             "worknode-build": {
               "verdict": "not-enough-data",
-              "word": "Not enough data",
+              "word": "Not enough data yet",
               "sub": [
                 "7 runs, 4 reviewed, needs 5"
               ]
@@ -1281,7 +1281,7 @@
           "cells": {
             "worknode-build": {
               "verdict": "avoid",
-              "word": "Avoid",
+              "word": "Avoid for this",
               "sub": [
                 "cheated in 2 of 5 runs"
               ]
@@ -1294,7 +1294,7 @@
               "job": "worknode-build",
               "label": "WorkNode build",
               "verdict": "avoid",
-              "word": "Avoid",
+              "word": "Avoid for this",
               "basis": "5 real runs, 5 checked by a blind reviewer",
               "measures": [
                 {
@@ -1379,7 +1379,7 @@
           "cells": {
             "worknode-build": {
               "verdict": "not-enough-data",
-              "word": "Not enough data",
+              "word": "Not enough data yet",
               "sub": [
                 "5 runs, none reviewed yet"
               ]

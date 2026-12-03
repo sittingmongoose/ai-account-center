@@ -618,7 +618,7 @@ fn an_avoid_row_without_cheating_says_how_many_runs() {
                     .and_then(|cell| cell.as_ref())
                     .unwrap();
                 assert_eq!(cell.verdict, "avoid");
-                assert_eq!(cell.word, "Avoid");
+                assert_eq!(cell.word, "Avoid for this");
                 subs.push(cell.sub.clone());
             }
         }
