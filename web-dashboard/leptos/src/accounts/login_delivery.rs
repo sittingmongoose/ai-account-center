@@ -899,10 +899,11 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx, changed: RwSignal<u32>)
                     let never_line = offered.then(|| {
                         let pick = RwSignal::new(String::new());
                         let open_names = open_list.clone();
+                        let lead_alone = never_list.is_empty();
                         view! {
                             <p class="ac-note ld-never" data-probe="ld-never">
-                                <span>"Never delivered:"</span>
-                                {never_list.into_iter().map(|account| {
+                                {lead_alone.then(|| view! { <span class="ld-never-lead">"Never delivered:"</span> })}
+                                {never_list.into_iter().enumerate().map(|(index, account)| {
                                     let fixed = never_fixed(&account);
                                     let id = account.id;
                                     let label = account.label;
@@ -911,6 +912,7 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx, changed: RwSignal<u32>)
                                     let allow_id = id.clone();
                                     view! {
                                         <span class="ld-never-acct" data-probe=format!("ld-never:{id}")>
+                                            {(index == 0).then(|| view! { <span class="ld-never-lead">"Never delivered:"</span>" " })}
                                             {label.clone()}
                                             {fixed.then(|| view! { <span class="ld-never-fixed" data-probe=format!("ld-never-fixed:{id}") title="Always never delivered. This mark cannot be cleared.">"Always"</span> })}
                                             {(!fixed).then(move || view! { <button type="button" class="btn sm" data-probe=format!("ld-never-allow:{allow_id}") on:click=move |_| pending.set(Some(Pending::Never(body.clone(), text.clone())))>"Allow"</button> })}

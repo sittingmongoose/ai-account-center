@@ -84,6 +84,39 @@ const serveDeliveryView = async (t, first) => {
 	return view;
 };
 
+const NEVER_POSES = [
+	{ name: '382', viewport: { width: 382, height: 580 }, screen: { width: 466, height: 678 } },
+	{ name: '402', viewport: { width: 402, height: 812 } },
+];
+
+const measureNeverLine = () => {
+	const plate = document.querySelector('.route:not([hidden]) .lg-plate');
+	const line = plate?.querySelector('[data-probe="ld-never"]');
+	if (!line) return { missing: true };
+	const plateBox = plate.getBoundingClientRect();
+	const label = [...line.querySelectorAll('span')].find((el) => el.children.length === 0 && el.textContent.trim() === 'Never delivered:');
+	const first = line.querySelector('[data-probe^="ld-never:"]');
+	let firstWords = null;
+	if (first) {
+		const walker = document.createTreeWalker(first, NodeFilter.SHOW_TEXT);
+		while (!firstWords && walker.nextNode()) if (walker.currentNode.textContent.includes('@')) firstWords = walker.currentNode;
+	}
+	let firstLineTop = null;
+	if (firstWords) {
+		const range = document.createRange();
+		range.selectNodeContents(firstWords);
+		firstLineTop = range.getClientRects()[0]?.top ?? null;
+	}
+	const items = [...line.querySelectorAll('[data-probe^="ld-never"]')].filter((el) => el.getClientRects().length).map((el) => ({ probe: el.dataset.probe, pastPlate: Math.round(el.getBoundingClientRect().right - plateBox.right) }));
+	return {
+		plateScroll: plate.scrollWidth - plate.clientWidth,
+		docScroll: document.documentElement.scrollWidth - innerWidth,
+		labelTop: label ? Math.round(label.getBoundingClientRect().top) : null,
+		firstLineTop: firstLineTop === null ? null : Math.round(firstLineTop),
+		past: items.filter((i) => i.pastPlate > 1),
+	};
+};
+
 const fillSecret = async (t) => {
 	await t.until('secure transport unlocks the secret field', () => {
 		const el = document.querySelector('[data-probe="ld-secret"]');
@@ -527,5 +560,36 @@ export const tests = {
 		await t.viewport(390, 844);
 		await t.page.waitForTimeout(600);
 		await noSideways(t, 'no sideways scroll at 390 with zero logins');
+	},
+
+	async 'login delivery: the never line keeps its label with a long fixed account and fits the Logins plate on phones'(t) {
+		const LONG_FIXED = {
+			...FIXTURE,
+			accounts: FIXTURE.accounts.map((a) => (a.id === 'claude:ops' ? { ...a, neverDeliver: true, neverDeliverFixed: true } : a)),
+			logins: [],
+		};
+		for (const pose of NEVER_POSES) {
+			await t.step(pose.name, async () => {
+				await t.newContext({ viewport: pose.viewport, ...(pose.screen ? { screen: pose.screen } : {}), isMobile: true, hasTouch: true, deviceScaleFactor: 1, serviceWorkers: 'block' });
+				await t.app.signIn();
+				await t.page.route((u) => new URL(u).pathname === '/api/auth/check', async (route) => {
+					if (route.request().method() !== 'GET') return route.continue();
+					await route.fulfill({ json: authCheck(true) });
+				});
+				await serveDeliveryView(t, LONG_FIXED);
+				await t.app.stub('/api/accounts/registry', { providers: [], accounts: [], jobs: [], trash: [] });
+				await t.app.noResets();
+				await t.app.open({ page: 'accounts' });
+				await t.until('the never line is drawn', () => !!document.querySelector('.route:not([hidden]) .lg-plate [data-probe="ld-never-fixed:claude:ops"]'), null, { timeout: 45000, hard: true });
+				await t.page.evaluate(() => document.querySelector('.route:not([hidden]) [data-probe="ld-never"]').scrollIntoView({ block: 'center' }));
+				await t.page.waitForTimeout(400);
+				const m = await t.page.evaluate(measureNeverLine);
+				await t.check(`${pose.name}: the Logins plate does not scroll sideways inside itself`, !m.missing && m.plateScroll <= 1, JSON.stringify(m));
+				await t.check(`${pose.name}: every never-line item ends inside the Logins plate`, !m.missing && m.past.length === 0, JSON.stringify(m));
+				await t.check(`${pose.name}: the page does not scroll sideways`, !m.missing && m.docScroll <= 1, JSON.stringify(m));
+				await t.check(`${pose.name}: "Never delivered:" starts the same line as the first account`, m.labelTop !== null && m.firstLineTop !== null && Math.abs(m.labelTop - m.firstLineTop) <= 4, JSON.stringify(m));
+				await t.crop(`L2-never-line-${pose.name}`, '.route:not([hidden]) [data-probe="ld-never"]', `At ${pose.name} px: "Never delivered:" and ops.long-account-name@builders-collective.example share the first line, the address wraps inside the Logins plate, Always follows it, then Add an account and Never deliver fit the plate. Synthetic data only.`);
+			});
+		}
 	},
 };
