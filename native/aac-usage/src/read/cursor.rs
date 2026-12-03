@@ -438,7 +438,10 @@ fn read_delta(
     if !store.has_rowid()
         || prior.msg_future_after().is_some()
         || (collector.messages_wanted
-            && !(prior.msg_through() == Some(through.saturating_add(1)) && prior.msg_head().is_some()))
+            && !(prior.msg_through() == Some(through.saturating_add(1))
+                && prior
+                    .msg_head()
+                    .is_some_and(|head| prior.tail_eq(&head.to_hex_string()))))
     {
         return None;
     }
@@ -595,6 +598,7 @@ fn read_full_attempt(
                             .is_some_and(|id| prior.file_identity_eq_str(id))
                         && (prior.head_eq(creation)
                             || other_flag_creation.as_deref().is_some_and(|other| prior.head_eq(other)))
+                        && prior.msg_head().is_none_or(|head| prior.tail_eq(&head.to_hex_string()))
                 })?;
                 let end = i64::try_from(prior.read_through()?).ok()?;
                 Some((end, prior.msg_through()?, sqlite::same(Some(prior), &store.print)))
@@ -691,7 +695,7 @@ fn read_full_attempt(
                     withheld.release(collector, key, false);
                 }
             }
-            if aged_out || !(same_msgs || prefix_held == Some(true)) {
+            if aged_out || !((same_msgs && msg_from > 0) || prefix_held == Some(true)) {
                 seen.lost_proof = true;
             }
             let fresh_future = future_seen.then_some(future_limit);

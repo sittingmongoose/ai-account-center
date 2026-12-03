@@ -833,10 +833,78 @@ fn message_key(unit: &str) -> String {
     util::sha256_hex(format!("aac-msg-v1:antigravity:{unit}").as_bytes())[..16].to_string()
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct KeyLedger {
     sent: BTreeMap<String, i64>,
     pinned: BTreeMap<String, (String, i64)>,
+}
+
+#[derive(Clone)]
+pub struct AgySent {
+    pub key: String,
+    pub smallest: Option<String>,
+    pub at: i64,
+    pub quality: u8,
+}
+
+#[derive(Clone)]
+pub struct AgyLedgerPlan {
+    pub storekey: String,
+    pub prior_raw: Option<serde_json::Value>,
+    prior: KeyLedger,
+    prior_mark: i64,
+    min_date_ms: i64,
+    pub sent: Vec<AgySent>,
+}
+
+impl AgyLedgerPlan {
+    pub fn build(&self, kept: usize, next_mark: i64) -> Option<serde_json::Value> {
+        let delivered = &self.sent[..kept.min(self.sent.len())];
+        if delivered.is_empty() {
+            return self.prior_raw.clone();
+        }
+        let fresh_ledger = self.prior_mark <= 0;
+        let anchor = if fresh_ledger {
+            next_mark
+        } else {
+            self.prior_mark.min(next_mark)
+        };
+        let keep_from = anchor.saturating_sub(KeyLedger::SENT_RETAIN_MS);
+        let mut next = KeyLedger {
+            sent: self
+                .prior
+                .sent
+                .iter()
+                .filter(|(_, at)| **at >= keep_from)
+                .map(|(k, at)| (k.clone(), *at))
+                .collect(),
+            pinned: self
+                .prior
+                .pinned
+                .iter()
+                .filter(|(_, (_, at))| *at >= self.min_date_ms)
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        };
+        for entry in delivered {
+            if let Some(smallest) = entry
+                .smallest
+                .as_ref()
+                .filter(|smallest| smallest.as_str() != entry.key.as_str())
+            {
+                next.pinned.insert(smallest.clone(), (entry.key.clone(), entry.at));
+            }
+            let watermark = if fresh_ledger && entry.quality >= 2 {
+                entry.at
+            } else {
+                entry.at.max(next_mark)
+            };
+            if watermark >= keep_from {
+                next.sent.insert(entry.key.clone(), watermark);
+            }
+        }
+        Some(next.to_value())
+    }
 }
 
 impl KeyLedger {
@@ -1095,6 +1163,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     );
     struct PendingMessage {
         epoch_ms: i64,
+        quality: u8,
         key: String,
         smallest: Option<String>,
         session: Option<String>,
@@ -1155,6 +1224,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             };
             pending.push(PendingMessage {
                 epoch_ms,
+                quality: group.quality,
                 key,
                 smallest,
                 session: session_key,
@@ -1175,7 +1245,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     };
     let mut mark = floor;
     let mut complete = true;
-    let mut sent: Vec<(String, Option<String>, i64)> = Vec::new();
+    let mut sent: Vec<AgySent> = Vec::new();
     if collector.messages_wanted && collector.capture.is_none() && state.unreadable == 0 {
         for message in pending {
             if message.epoch_ms < floor {
@@ -1199,7 +1269,12 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
                 break;
             }
             mark = mark.max(message.epoch_ms);
-            sent.push((message.key, message.smallest, message.epoch_ms));
+            sent.push(AgySent {
+                key: message.key,
+                smallest: message.smallest,
+                at: message.epoch_ms,
+                quality: message.quality,
+            });
         }
     }
     collector.agy_unreadable = state.unreadable;
@@ -1209,38 +1284,28 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     if state.unreadable == 0 {
         let next_mark = if complete { mark.max(prior_mark) } else { mark };
         if !sent.is_empty() {
-            let fresh_ledger = prior_mark <= 0;
-            let anchor = if fresh_ledger {
-                next_mark
-            } else {
-                prior_mark.min(next_mark)
+            let prior_raw = collector
+                .pending
+                .get("antigravity")
+                .and_then(|prints| prints.get(&storekey))
+                .and_then(|print| print.msg_ids.clone());
+            let plan = AgyLedgerPlan {
+                storekey: storekey.clone(),
+                prior_raw,
+                prior: ledger,
+                prior_mark,
+                min_date_ms: collector.min_date_ms,
+                sent,
             };
-            let keep_from = anchor.saturating_sub(KeyLedger::SENT_RETAIN_MS);
-            let mut next = KeyLedger {
-                sent: ledger.sent.into_iter().filter(|(_, at)| *at >= keep_from).collect(),
-                pinned: ledger
-                    .pinned
-                    .into_iter()
-                    .filter(|(_, (_, at))| *at >= collector.min_date_ms)
-                    .collect(),
-            };
-            for (key, smallest, at) in sent {
-                if let Some(smallest) = smallest.filter(|smallest| *smallest != key) {
-                    next.pinned.insert(smallest, (key.clone(), at));
-                }
-                let watermark = if fresh_ledger { at } else { at.max(next_mark) };
-                if watermark >= keep_from {
-                    next.sent.insert(key, watermark);
-                }
-            }
-            let ids = next.to_value();
+            let ids = plan.build(plan.sent.len(), next_mark);
             if let Some(print) = collector
                 .pending
                 .get_mut("antigravity")
                 .and_then(|prints| prints.get_mut(&storekey))
             {
-                print.msg_ids = Some(ids);
+                print.msg_ids = ids;
             }
+            collector.agy_ledger = Some(plan);
         }
         collector.note_store_message_mark("antigravity", &storekey, next_mark.max(0) as u64, complete);
         collector.confirm_file("antigravity", &storekey);

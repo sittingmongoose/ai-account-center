@@ -1256,13 +1256,10 @@ struct Plan {
     /// Whether only the answer's prints are kept (otherwise the saved ones it left stay).
     enumerated: bool,
     snapshot: CursorSnapshot,
-    /// When outbox back-pressure refused staging for this tool, keep old message cursors.
     preserve_msg_cursors: bool,
+    dropped_prior: bool,
 }
 
-/// Preserve `old`'s message cursor onto `saved` when outbox back-pressure rejects staging for
-/// `kind`: hours and file metadata still commit, while message cursors never advance past
-/// un-staged records.
 fn keep_old_message_cursor(kind: &str, saved: Print, old: Option<&Print>) -> Print {
     let mut kept = keep_old_message_marks(kind, saved, old);
     let old_fields = old
@@ -1279,6 +1276,9 @@ fn keep_old_message_cursor(kind: &str, saved: Print, old: Option<&Print>) -> Pri
             None => kept.without(name),
         };
     }
+    if let Some(old_min) = old_fields.sqlite_min_date_ms.filter(|v| v.get() != "null") {
+        kept = kept.with("sqliteMinDateMs", old_min);
+    }
     kept
 }
 
@@ -1292,7 +1292,24 @@ fn keep_old_message_marks(kind: &str, saved: Print, old: Option<&Print>) -> Prin
         return saved.without("msgThrough").without("msgHead");
     };
     let saved_fields = saved.fields();
-    let same = scan_print::same_file(&old_fields, &saved_fields);
+    if scan_print::as_i64(saved_fields.sqlite_min_date_ms)
+        .zip(scan_print::as_i64(old_fields.sqlite_min_date_ms))
+        .is_some_and(|(new_min, old_min)| new_min < old_min)
+    {
+        return saved.with("msgThrough", &zero).without("msgHead");
+    }
+    let same = if kind == "cursor" {
+        scan_print::same(old_fields.size, saved_fields.size)
+            && scan_print::same(old_fields.mtime_ms, saved_fields.mtime_ms)
+            && scan_print::same(old_fields.tail, saved_fields.tail)
+            && scan_print::same(old_fields.wal_size, saved_fields.wal_size)
+            && scan_print::same(old_fields.wal_mtime_ms, saved_fields.wal_mtime_ms)
+            && (scan_print::text(old_fields.file_identity).is_none()
+                || scan_print::same(old_fields.file_identity, saved_fields.file_identity))
+            && scan_print::same(old_fields.read_through, saved_fields.read_through)
+    } else {
+        scan_print::same_file(&old_fields, &saved_fields)
+    };
     let cursor_head_checked =
         kind == "cursor" && old_fields.msg_head.is_some_and(|v| v.get() != "null");
     if same || cursor_head_checked {
@@ -1690,6 +1707,7 @@ impl Change<'_, '_, '_> {
         let mut rejected: HashSet<Arc<str>> = HashSet::new();
         let mut whole: HashSet<Arc<str>> = HashSet::new();
         let mut kept: HashSet<Arc<str>> = HashSet::new();
+        let mut dropped_prior = false;
         for (bucket, entries) in &by_bucket {
             let prior = self.prior(kind, *bucket, held.contains(bucket))?;
             prior_count += prior.len();
@@ -1723,6 +1741,9 @@ impl Change<'_, '_, '_> {
                     }
                 }
             }
+            if kind == "cursor" && prior.keys().any(|key| !kept.contains(key)) {
+                dropped_prior = true;
+            }
         }
         if snapshot == CursorSnapshot::Delta && (!rejected.is_empty() || prior_count != kept.len())
         {
@@ -1739,6 +1760,15 @@ impl Change<'_, '_, '_> {
                     .all(|field| state[field].as_u64().unwrap_or(0) == 0)
                 && state["searchLimit"].is_null()
                 && state["walUnread"] != true;
+        if kind == "cursor" && enumerated && !dropped_prior {
+            for bucket in &held {
+                if !by_bucket.contains_key(bucket) && !self.prior(kind, *bucket, true)?.is_empty() {
+                    dropped_prior = true;
+                    break;
+                }
+            }
+        }
+        let dropped_prior = enumerated && dropped_prior;
         let (rows, srows) = answer.take_rows(kind, |file| accepted.contains(file));
         let mut replace_rows = replace.clone();
         for row in rows.iter().chain(&srows) {
@@ -1779,6 +1809,7 @@ impl Change<'_, '_, '_> {
             enumerated,
             snapshot,
             preserve_msg_cursors: false,
+            dropped_prior,
         });
         Ok(complete)
     }
@@ -1849,7 +1880,20 @@ impl Change<'_, '_, '_> {
                             Outcome::Accepted { .. } => {
                                 let saved = plan.snapshot.save(print);
                                 let saved = if plan.preserve_msg_cursors {
-                                    keep_old_message_cursor(kind, saved, prior.get(&key))
+                                    let mut kept =
+                                        keep_old_message_cursor(kind, saved, prior.get(&key));
+                                    let rewind_cursor = kind == "cursor" && {
+                                        let fields = kept.fields();
+                                        (plan.dropped_prior
+                                            || (plan.snapshot == CursorSnapshot::Whole
+                                                && scan_print::is_true(fields.msg_copies)))
+                                            && scan_print::text(fields.msg_through).is_some()
+                                    };
+                                    if rewind_cursor {
+                                        let zero = RawValue::from_string("0".into()).expect("zero");
+                                        kept = kept.with("msgThrough", &zero).without("msgHead");
+                                    }
+                                    kept
                                 } else {
                                     saved
                                 };
@@ -4050,6 +4094,7 @@ mod tests {
         Checkpoint::load(&store, "fixture").expect("live load");
         assert!(clear_codex_tail_bytes(&store).expect("again").is_empty());
         assert_eq!(scanner_values(&store), after);
+    }
 
     fn dummy_staged_messages(count: usize) -> Vec<StagedMessage> {
         (0..count)
@@ -4566,6 +4611,167 @@ mod tests {
                 .iter()
                 .any(|m| m["key"] == shared.as_str() && m["i"].as_u64() == Some(160)),
             "{pass3}"
+        );
+    }
+
+    #[test]
+    fn refused_write_drops_r67_tail_bytes_while_keeping_message_cursor() {
+        let old = r67_state();
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let store = fixture_store(store_dir.path());
+        let seed_codex = json!({
+            "kinds": {"codex": {"state": "ok", "fingerprints": {
+                "leaky": {
+                    "size": 100,
+                    "mtimeMs": 100,
+                    "head": "h",
+                    "tail": "t",
+                    "fileIdentity": "9:1",
+                    "msgThrough": 42,
+                    "msgHead": "prior-head"
+                }
+            }}},
+            "rows": []
+        });
+        assert!(apply_writer_pass(
+            &store,
+            "fixture",
+            "codex",
+            &seed_codex,
+            0
+        ));
+
+        let full_outbox = serde_json::to_vec(&dummy_staged_messages(MAX_MESSAGES)).expect("full");
+        analytics_cache::put(&store, &messages_key("fixture", "codex"), &full_outbox)
+            .expect("fill codex outbox");
+
+        let mut leaky = cut_codex_print(&old, 100);
+        leaky["head"] = json!("h");
+        leaky["tail"] = json!("t");
+        leaky["msgThrough"] = json!(100);
+        leaky["msgHead"] = json!("new-head");
+        let refused_codex = cut_answer(json!({"leaky": leaky}));
+        assert!(!apply_writer_pass(
+            &store,
+            "fixture",
+            "codex",
+            &refused_codex,
+            0
+        ));
+
+        let saved_codex = checkpoint_prints(&store, "fixture", "codex");
+        assert_eq!(
+            saved_codex["leaky"]["msgThrough"],
+            json!(42),
+            "{saved_codex}"
+        );
+        assert_eq!(
+            saved_codex["leaky"]["msgHead"],
+            json!("prior-head"),
+            "{saved_codex}"
+        );
+        assert_eq!(saved_codex["leaky"]["readState"].get("prefixState"), None);
+        assert_eq!(saved_codex["leaky"]["readState"].get("archiveBind"), None);
+        assert_eq!(
+            saved_codex["leaky"]["appendState"]["parser"].get("prefixState"),
+            None
+        );
+        assert!(
+            scanner_values(&store)
+                .iter()
+                .all(|(_, bytes)| !holds(bytes, &old)),
+            "no release 67 tail bytes stored on refused codex write"
+        );
+
+        let seed_cursor = json!({
+            "kinds": {"cursor": {"state": "ok", "cursorSnapshot": "whole", "fingerprints": {
+                "a-orig": {
+                    "size": 4096,
+                    "mtimeMs": 10,
+                    "head": "schema",
+                    "tail": "t1",
+                    "fileIdentity": "1:1",
+                    "readThrough": 2,
+                    "msgThrough": 3,
+                    "msgHead": "t1"
+                },
+                "b-copy": {
+                    "size": 4096,
+                    "mtimeMs": 10,
+                    "head": "schema",
+                    "tail": "t2",
+                    "fileIdentity": "1:2",
+                    "readThrough": 2,
+                    "msgThrough": 3,
+                    "msgHead": "t2",
+                    "msgCopies": true
+                }
+            }}},
+            "rows": []
+        });
+        assert!(apply_writer_pass(
+            &store,
+            "fixture",
+            "cursor",
+            &seed_cursor,
+            0
+        ));
+        analytics_cache::put(&store, &messages_key("fixture", "cursor"), &full_outbox)
+            .expect("fill cursor outbox");
+
+        let refused_cursor = json!({
+            "kinds": {"cursor": {"state": "ok", "cursorSnapshot": "whole", "fingerprints": {
+                "b-copy": {
+                    "size": 4096,
+                    "mtimeMs": 10,
+                    "head": "schema",
+                    "tail": "t2",
+                    "fileIdentity": "1:2",
+                    "readThrough": 2,
+                    "msgThrough": 5,
+                    "msgHead": "t2",
+                    "msgCopies": true,
+                    "readState": {
+                        "prefixState": old,
+                        "archiveBind": "b".repeat(64)
+                    }
+                }
+            }}},
+            "rows": []
+        });
+        assert!(!apply_writer_pass(
+            &store,
+            "fixture",
+            "cursor",
+            &refused_cursor,
+            0
+        ));
+
+        let saved_cursor = checkpoint_prints(&store, "fixture", "cursor");
+        assert_eq!(
+            saved_cursor["b-copy"]["msgThrough"],
+            json!(0),
+            "{saved_cursor}"
+        );
+        assert!(
+            saved_cursor["b-copy"].get("msgHead").is_none(),
+            "{saved_cursor}"
+        );
+        assert_eq!(
+            saved_cursor["b-copy"]["readState"].get("prefixState"),
+            None,
+            "{saved_cursor}"
+        );
+        assert_eq!(
+            saved_cursor["b-copy"]["readState"].get("archiveBind"),
+            None,
+            "{saved_cursor}"
+        );
+        assert!(
+            scanner_values(&store)
+                .iter()
+                .all(|(_, bytes)| !holds(bytes, &old)),
+            "no release 67 tail bytes stored on refused cursor rewind"
         );
     }
 }

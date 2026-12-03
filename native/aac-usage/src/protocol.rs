@@ -537,10 +537,63 @@ impl Serialize for KindFingerprintsWire {
     }
 }
 
+#[derive(Clone, Default)]
+struct MsgState {
+    msg_through: Option<u64>,
+    msg_head: Option<String>,
+    codex_message_prefix: Option<crate::util::CodexMessagePrefix>,
+    msg_future_after: Option<i64>,
+    msg_copies: Option<bool>,
+    msg_ids: Option<Value>,
+    sqlite_min_date_ms: Option<i64>,
+}
+
+impl MsgState {
+    fn from_print(print: &Print) -> Self {
+        Self {
+            msg_through: print.msg_through,
+            msg_head: print.msg_head.clone(),
+            codex_message_prefix: print.codex_message_prefix.clone(),
+            msg_future_after: print.msg_future_after,
+            msg_copies: print.msg_copies,
+            msg_ids: print.msg_ids.clone(),
+            sqlite_min_date_ms: print.sqlite_min_date_ms,
+        }
+    }
+
+    fn from_prior(prior: &PriorPrint) -> Self {
+        Self {
+            msg_through: prior.msg_through(),
+            msg_head: prior.msg_head().map(|head| head.to_hex_string()),
+            codex_message_prefix: prior.codex_message_prefix().cloned(),
+            msg_future_after: prior.msg_future_after(),
+            msg_copies: prior.msg_copies().then_some(true),
+            msg_ids: prior
+                .extra("msgIds")
+                .and_then(|raw| serde_json::from_str(raw.get()).ok()),
+            sqlite_min_date_ms: prior.sqlite_min_date_ms(),
+        }
+    }
+
+    fn apply_to(&self, print: &mut Print) {
+        print.msg_through = self.msg_through;
+        print.msg_head = self.msg_head.clone();
+        print.codex_message_prefix = self.codex_message_prefix.clone();
+        print.msg_future_after = self.msg_future_after;
+        print.msg_copies = self.msg_copies;
+        print.msg_ids = self.msg_ids.clone();
+    }
+}
+
+fn is_whole_store(kind: &str) -> bool {
+    matches!(kind, "zcode" | "antigravity" | "devin")
+}
+
 struct KindAnswer {
     state: &'static str,
     cursor_snapshot: Option<&'static str>,
     fingerprints: KindFingerprintsWire,
+    prior_msg_state: HashMap<String, MsgState>,
     settled_packed: bool,
     partial: bool,
     read_failures: Option<usize>,
@@ -666,7 +719,9 @@ struct ScanAnswer {
     unanswered_mounts: usize,
     messages_wanted: bool,
     messages: Vec<Message>,
+    messages_limit: Option<usize>,
     messages_cut: bool,
+    agy_ledger: Option<read::antigravity::AgyLedgerPlan>,
 }
 
 impl Serialize for ScanAnswer {
@@ -685,7 +740,11 @@ impl Serialize for ScanAnswer {
             map.serialize_entry("unansweredMounts", &self.unanswered_mounts)?;
         }
         if self.messages_wanted {
-            map.serialize_entry("messages", &MessagesSlice(&self.messages))?;
+            let limit = self
+                .messages_limit
+                .unwrap_or(self.messages.len())
+                .min(self.messages.len());
+            map.serialize_entry("messages", &MessagesSlice(&self.messages[..limit]))?;
             if self.messages_cut {
                 map.serialize_entry("messagesCut", &true)?;
             }
@@ -694,7 +753,132 @@ impl Serialize for ScanAnswer {
     }
 }
 
+fn restore_whole_store_prior(kind: &str, print: &mut Print, prior: Option<&MsgState>) {
+    let widened = print
+        .sqlite_min_date_ms
+        .zip(prior.and_then(|state| state.sqlite_min_date_ms))
+        .is_some_and(|(new_min, old_min)| new_min < old_min);
+    if !widened
+        && let Some(prior) = prior
+        && prior.msg_through.is_some()
+    {
+        print.msg_through = prior.msg_through;
+        print.msg_head = prior.msg_head.as_ref().map(|_| "dirty".to_string());
+    } else {
+        print.msg_through = Some(0);
+        print.msg_head = None;
+    }
+    print.codex_message_prefix = None;
+    if kind == "antigravity" {
+        print.msg_ids = prior.and_then(|state| state.msg_ids.clone());
+    }
+}
+
+fn preserve_cursor_state(print: &mut Print, prior: Option<&MsgState>) {
+    if let Some(prior) = prior {
+        if prior.msg_copies == Some(true) {
+            print.msg_copies = Some(true);
+        }
+        if prior.msg_future_after.is_some() {
+            print.msg_future_after = prior.msg_future_after;
+        }
+    }
+}
+
 impl ScanAnswer {
+    fn restore_fresh(&mut self, saved_fresh: &[HashMap<String, MsgState>]) {
+        for ((_, data), saved) in self.kinds.iter_mut().zip(saved_fresh.iter()) {
+            for (file, print) in &mut data.fingerprints.fresh {
+                if let Some(state) = saved.get(file) {
+                    state.apply_to(print);
+                }
+            }
+        }
+    }
+
+    fn apply_partial_cut(&mut self, saved_fresh: &[HashMap<String, MsgState>], keep: usize) {
+        self.restore_fresh(saved_fresh);
+        let mut last_sent: HashMap<(&str, &str), Option<u64>> = HashMap::new();
+        let mut kept_count: HashMap<(&str, &str), usize> = HashMap::new();
+        for message in &self.messages[..keep] {
+            let key = (message.kind.as_str(), message.filekey.as_str());
+            last_sent.insert(key, message.offset);
+            *kept_count.entry(key).or_insert(0) += 1;
+        }
+        let mut omitted: HashMap<(&str, &str), Option<u64>> = HashMap::new();
+        for message in &self.messages[keep..] {
+            omitted
+                .entry((message.kind.as_str(), message.filekey.as_str()))
+                .or_insert(message.offset);
+        }
+        let agy_ledger = self.agy_ledger.as_ref();
+        for (kind, data) in &mut self.kinds {
+            for (file, print) in &mut data.fingerprints.fresh {
+                let lookup = (kind.as_str(), file.as_str());
+                let Some(first_omitted) = omitted.get(&lookup) else {
+                    continue;
+                };
+                let prior = data.prior_msg_state.get(file);
+                if is_whole_store(kind) {
+                    if let Some(last) = last_sent.get(&lookup) {
+                        let mark = last.unwrap_or(0);
+                        print.msg_through = Some(mark);
+                        print.msg_head = None;
+                        print.codex_message_prefix = None;
+                        if kind == "antigravity"
+                            && let Some(plan) = agy_ledger.filter(|plan| plan.storekey == *file)
+                        {
+                            let count = kept_count.get(&lookup).copied().unwrap_or(0);
+                            print.msg_ids = plan.build(count, mark as i64);
+                        }
+                    } else {
+                        restore_whole_store_prior(kind, print, prior);
+                    }
+                } else {
+                    print.defer_messages_to(first_omitted.unwrap_or(0));
+                    if kind == "cursor" {
+                        preserve_cursor_state(print, prior);
+                    }
+                }
+            }
+        }
+    }
+
+    fn apply_hours_only_fallback(&mut self, saved_fresh: &[HashMap<String, MsgState>]) {
+        self.restore_fresh(saved_fresh);
+        let mut first_dropped: HashMap<(&str, &str), Option<u64>> = HashMap::new();
+        for message in &self.messages {
+            first_dropped
+                .entry((message.kind.as_str(), message.filekey.as_str()))
+                .or_insert(message.offset);
+        }
+        for (kind, data) in &mut self.kinds {
+            for (file, print) in &mut data.fingerprints.fresh {
+                let prior = data.prior_msg_state.get(file);
+                if let Some(first_offset) = first_dropped.get(&(kind.as_str(), file.as_str())) {
+                    if is_whole_store(kind) {
+                        restore_whole_store_prior(kind, print, prior);
+                    } else {
+                        if prior.is_some_and(|state| state.msg_through.is_some()) {
+                            print.defer_messages_to(first_offset.unwrap_or(0));
+                        } else {
+                            print.msg_through = Some(first_offset.unwrap_or(0));
+                            print.msg_head = None;
+                            print.codex_message_prefix = None;
+                        }
+                        if kind == "cursor" {
+                            preserve_cursor_state(print, prior);
+                        }
+                    }
+                } else if print.msg_through.is_none() {
+                    print.msg_through = Some(0);
+                    print.msg_head = None;
+                    print.codex_message_prefix = None;
+                }
+            }
+        }
+    }
+
     fn bounded_bytes(mut self, cap: usize) -> Vec<u8> {
         let encode = |answer: &Self| serde_json::to_vec(answer).unwrap_or_else(|_| b"{}".to_vec());
         let full = encode(&self);
@@ -724,45 +908,40 @@ impl ScanAnswer {
             left -= bytes;
             keep += 1;
         }
-        let mut first_sent: BTreeMap<(String, String), Option<u64>> = BTreeMap::new();
-        for message in &self.messages[..keep] {
-            first_sent
-                .entry((message.kind.clone(), message.filekey.clone()))
-                .or_insert(message.offset);
-        }
-        let mut omitted = BTreeMap::new();
-        for message in &self.messages[keep..] {
-            omitted
-                .entry((message.kind.as_str(), message.filekey.as_str()))
-                .or_insert(message.offset);
-        }
-        for (kind, data) in &mut self.kinds {
-            for (file, print) in &mut data.fingerprints.fresh {
-                if let Some(offset) = omitted.get(&(kind.as_str(), file.as_str())) {
-                    print.defer_messages_to(offset.unwrap_or(0));
-                }
-            }
-        }
-        self.messages.truncate(keep);
+        let saved_fresh: Vec<HashMap<String, MsgState>> = self
+            .kinds
+            .iter()
+            .map(|(_, data)| {
+                data.fingerprints
+                    .fresh
+                    .iter()
+                    .map(|(file, print)| (file.clone(), MsgState::from_print(print)))
+                    .collect()
+            })
+            .collect();
         self.messages_wanted = true;
-        let bounded = encode(&self);
-        if bounded.len() <= cap {
-            return bounded;
+        loop {
+            self.apply_partial_cut(&saved_fresh, keep);
+            self.messages_limit = Some(keep);
+            let bounded = encode(&self);
+            if bounded.len() <= cap {
+                return bounded;
+            }
+            if keep == 0 {
+                break;
+            }
+            let excess = bounded.len() - cap;
+            let mut drop_bytes = 0usize;
+            while keep > 0 && drop_bytes < excess {
+                keep -= 1;
+                scratch.clear();
+                let _ = serde_json::to_writer(&mut scratch, &MessageWire(&self.messages[keep]));
+                drop_bytes += scratch.len() + usize::from(keep > 0);
+            }
         }
         self.messages_wanted = false;
-        for (kind, data) in &mut self.kinds {
-            for (file, print) in &mut data.fingerprints.fresh {
-                if let Some(offset) = first_sent.get(&(kind.clone(), file.clone())) {
-                    print.msg_through = Some(offset.unwrap_or(0));
-                    print.msg_head = None;
-                    print.codex_message_prefix = None;
-                } else if print.msg_through.is_none() {
-                    print.msg_through = Some(0);
-                    print.msg_head = None;
-                    print.codex_message_prefix = None;
-                }
-            }
-        }
+        self.messages_limit = Some(0);
+        self.apply_hours_only_fallback(&saved_fresh);
         encode(&self)
     }
 }
@@ -1048,9 +1227,20 @@ fn finalize_kind(
         }
         SettledWire::Full(full)
     };
+    let mut prior_msg_state = HashMap::new();
     let fresh = if collector.messages_before_ms.is_some() {
+        collector.fresh.remove(kind);
         BTreeMap::new()
     } else {
+        if collector.messages_wanted
+            && let Some(fresh_map) = collector.fresh.get(kind)
+        {
+            for key in fresh_map.keys() {
+                if let Some(prior) = collector.prior_print(kind, key) {
+                    prior_msg_state.insert(key.clone(), MsgState::from_prior(prior));
+                }
+            }
+        }
         collector.fresh.remove(kind).unwrap_or_default()
     };
 
@@ -1058,6 +1248,7 @@ fn finalize_kind(
         state,
         cursor_snapshot,
         fingerprints: KindFingerprintsWire { settled, fresh },
+        prior_msg_state,
         settled_packed: packed,
         partial,
         read_failures,
@@ -1298,7 +1489,9 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
         unanswered_mounts: collector.unanswered_mounts,
         messages_wanted: request.messages,
         messages,
+        messages_limit: None,
         messages_cut: collector.messages_cut,
+        agy_ledger: collector.agy_ledger.take(),
     }
 }
 

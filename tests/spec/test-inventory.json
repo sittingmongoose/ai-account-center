@@ -3248,6 +3248,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "native/aac-usage/tests/msg_readers_witness.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "native/aac-usage/tests/r67_privacy_repro.rs",
       "kind": "internal",
       "evidence": [],

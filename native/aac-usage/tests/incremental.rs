@@ -1817,6 +1817,7 @@ fn bounded_scan_rejects_prior_fingerprints() {
             Some("request.fingerprints must be omitted when messagesBeforeMs is set")
         );
     }
+}
 
 #[test]
 fn hours_only_fallback_keeps_the_cursor_of_a_file_whose_messages_were_already_sent() {
@@ -1911,4 +1912,188 @@ fn hours_only_fallback_keeps_the_cursor_of_a_file_whose_messages_were_already_se
         grown_key.as_str(),
         "the one message is the grown file's: {after}"
     );
+}
+
+#[test]
+fn plain_codex_bounded_bytes_partial_cut_keeps_verified_prefix() {
+    let home = tempfile::tempdir().expect("temp home");
+    let ccs = tempfile::tempdir().expect("temp ccs");
+    let path = fixture(home.path());
+    let mut body = format!("{HEADER}\n{MODEL}\n");
+    for n in 1..=4usize {
+        body.push_str(&codex_cursor_event(n * 1000, n * 100, n * 10));
+    }
+    assert!(body.len() > 600);
+    fs::write(&path, &body).expect("write rollout");
+    let env = Env::from([
+        ("CCS_HOME".into(), ccs.path().to_string_lossy().into_owned()),
+        ("HOME".into(), home.path().to_string_lossy().into_owned()),
+        ("PATH".into(), String::new()),
+    ]);
+    let request = |previous: Option<&Value>| {
+        let mut fingerprints = json!({"_store": {"settledBefore": {"codex": 0}, "settledSlot": 1}});
+        if let Some(previous) = previous {
+            fingerprints["codex"] = previous["kinds"]["codex"]["fingerprints"].clone();
+        }
+        protocol::parse_request(
+            json!({"kinds": ["codex"], "minDateMs": 0, "cwd": false, "messages": true, "fingerprints": fingerprints})
+                .to_string()
+                .as_bytes(),
+        )
+        .expect("request")
+    };
+    let full = protocol::scan_persistent_bounded_bytes(request(None), home.path(), &env, 8_389_552);
+    let mut lo = 1usize;
+    let mut hi = full.len();
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let bytes = protocol::scan_persistent_bounded_bytes(request(None), home.path(), &env, mid);
+        let parsed: Value = serde_json::from_slice(&bytes).expect("parse probe");
+        let got = parsed["messages"].as_array().map_or(0, Vec::len);
+        if got < 2 {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    let pass1: Value = serde_json::from_slice(&protocol::scan_persistent_bounded_bytes(
+        request(None),
+        home.path(),
+        &env,
+        lo,
+    ))
+    .expect("pass1");
+    assert_eq!(pass1["messagesCut"], true, "{pass1}");
+    let m1 = pass1["messages"].as_array().expect("m1");
+    assert_eq!(m1.len(), 2, "{pass1}");
+    let fp1 = print(&pass1);
+    assert!(
+        fp1["msgHead"].is_array(),
+        "partial cut must preserve verified plain Codex prefix array: {fp1}"
+    );
+
+    let pass2: Value = serde_json::from_slice(&protocol::scan_persistent_bounded_bytes(
+        request(Some(&pass1)),
+        home.path(),
+        &env,
+        8_389_552,
+    ))
+    .expect("pass2");
+    assert_ne!(pass2["messagesCut"], true, "{pass2}");
+    let m2 = pass2["messages"].as_array().expect("m2");
+    assert_eq!(m2.len(), 2, "pass2 must resume without re-sending first page: {pass2}");
+    let keys: std::collections::HashSet<String> = m1
+        .iter()
+        .chain(m2.iter())
+        .map(|m| m["key"].as_str().expect("key").to_owned())
+        .collect();
+    assert_eq!(keys.len(), 4, "all 4 turns must arrive once");
+    assert!(print(&pass2)["msgHead"].is_string(), "{pass2}");
+
+    let pass3: Value = serde_json::from_slice(&protocol::scan_persistent_bounded_bytes(
+        request(Some(&pass2)),
+        home.path(),
+        &env,
+        8_389_552,
+    ))
+    .expect("pass3");
+    assert!(pass3["messages"].as_array().expect("m3").is_empty(), "{pass3}");
+}
+
+#[test]
+fn bounded_one_shot_scan_keeps_fingerprints_empty_even_when_bounded_bytes_cuts() {
+    let home = tempfile::tempdir().expect("temp home");
+    let ccs = tempfile::tempdir().expect("temp ccs");
+    let path = fixture(home.path());
+    let t1 = "2026-12-01T08:00:00Z";
+    let t2 = "2026-12-01T08:30:00Z";
+    let t3 = "2026-12-01T09:00:00Z";
+    let line = |iso: &str, input: u64| {
+        format!(
+            "{}\n",
+            json!({
+                "timestamp": iso,
+                "type": "event_msg",
+                "payload": {"type": "token_count", "info": {"total_token_usage": {"input_tokens": input, "output_tokens": 5}}}
+            })
+        )
+    };
+    fs::write(
+        &path,
+        format!("{HEADER}\n{MODEL}\n{}{}{}", line(t1, 100), line(t2, 250), line(t3, 450)),
+    )
+    .expect("write rollout");
+
+    let start = aac_usage::util::iso_ms(t1).expect("start");
+    let end = aac_usage::util::iso_ms(t3).expect("end");
+    let env = Env::from([
+        ("CCS_HOME".into(), ccs.path().to_string_lossy().into_owned()),
+        ("HOME".into(), home.path().to_string_lossy().into_owned()),
+        ("PATH".into(), String::new()),
+    ]);
+    let bounded_req = || {
+        protocol::parse_request(
+            json!({
+                "kinds": ["codex"],
+                "minDateMs": start,
+                "cwd": false,
+                "messages": true,
+                "messagesBeforeMs": end
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .expect("bounded req")
+    };
+    let full = protocol::scan_persistent_bounded_bytes(bounded_req(), home.path(), &env, 8_389_552);
+    let mut lo = 1usize;
+    let mut hi = full.len();
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let bytes = protocol::scan_persistent_bounded_bytes(bounded_req(), home.path(), &env, mid);
+        let parsed: Value = serde_json::from_slice(&bytes).expect("probe");
+        let got = parsed["messages"].as_array().map_or(0, Vec::len);
+        if got < 1 {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    let cut: Value = serde_json::from_slice(&protocol::scan_persistent_bounded_bytes(
+        bounded_req(),
+        home.path(),
+        &env,
+        lo,
+    ))
+    .expect("cut");
+    assert_eq!(cut["messagesCut"], true, "{cut}");
+    assert_eq!(cut["messages"].as_array().expect("cut msgs").len(), 1, "{cut}");
+    assert_eq!(cut["kinds"]["codex"]["fingerprints"], json!({}), "{cut}");
+
+    let fallback: Value = serde_json::from_slice(&protocol::scan_persistent_bounded_bytes(
+        bounded_req(),
+        home.path(),
+        &env,
+        1,
+    ))
+    .expect("fallback");
+    assert!(fallback.get("messages").is_none(), "{fallback}");
+    assert_eq!(fallback["kinds"]["codex"]["fingerprints"], json!({}), "{fallback}");
+
+    let unbounded = protocol::parse_request(
+        json!({
+            "kinds": ["codex"],
+            "minDateMs": start,
+            "cwd": false,
+            "messages": true,
+            "fingerprints": {"codex": cut["kinds"]["codex"]["fingerprints"]}
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .expect("unbounded req");
+    let replayed = protocol::scan_persistent(&unbounded, home.path(), &env);
+    let msgs = replayed["messages"].as_array().expect("replayed msgs");
+    assert_eq!(msgs.len(), 3, "{replayed}");
+    assert!(msgs.iter().any(|m| m["at"] == end), "{replayed}");
 }
