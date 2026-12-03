@@ -843,6 +843,7 @@ struct KeyLedger {
 pub struct AgySent {
     pub key: String,
     pub smallest: Option<String>,
+    pub aliases: Vec<String>,
     pub at: i64,
     pub quality: u8,
 }
@@ -855,13 +856,25 @@ pub struct AgyLedgerPlan {
     prior_mark: i64,
     min_date_ms: i64,
     open_untimed: BTreeSet<String>,
+    observed_pins: Vec<(Vec<String>, String, i64)>,
+    seed_recent: Vec<(String, i64)>,
     pub sent: Vec<AgySent>,
+}
+
+fn pin_aliases(pinned: &mut BTreeMap<String, (String, i64)>, aliases: &[String], target: &str, at: i64) {
+    for alias in aliases {
+        let keep_at = pinned
+            .get(alias)
+            .filter(|(existing, _)| existing == target)
+            .map_or(at, |(_, existing_at)| (*existing_at).max(at));
+        pinned.insert(alias.clone(), (target.to_string(), keep_at));
+    }
 }
 
 impl AgyLedgerPlan {
     pub fn build(&self, kept: usize, next_mark: i64) -> Option<serde_json::Value> {
         let delivered = &self.sent[..kept.min(self.sent.len())];
-        if delivered.is_empty() {
+        if delivered.is_empty() && self.observed_pins.is_empty() && self.seed_recent.is_empty() {
             return self.prior_raw.clone();
         }
         let fresh_ledger = self.prior_mark <= 0;
@@ -876,7 +889,7 @@ impl AgyLedgerPlan {
                 .prior
                 .sent
                 .iter()
-                .filter(|(k, at)| **at >= keep_from || self.open_untimed.contains(*k))
+                .filter(|(k, at)| delivered.is_empty() || **at >= keep_from || self.open_untimed.contains(*k))
                 .map(|(k, at)| (k.clone(), *at))
                 .collect(),
             pinned: self
@@ -887,13 +900,28 @@ impl AgyLedgerPlan {
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),
         };
+        for (aliases, target, at) in &self.observed_pins {
+            pin_aliases(&mut next.pinned, aliases, target, *at);
+        }
+        for (key, at) in &self.seed_recent {
+            if *at >= keep_from {
+                next.sent
+                    .entry(key.clone())
+                    .and_modify(|existing| *existing = (*existing).max(*at))
+                    .or_insert(*at);
+            }
+        }
         for entry in delivered {
             if let Some(smallest) = entry
                 .smallest
                 .as_ref()
                 .filter(|smallest| smallest.as_str() != entry.key.as_str())
             {
-                next.pinned.insert(smallest.clone(), (entry.key.clone(), entry.at));
+                if entry.aliases.is_empty() {
+                    pin_aliases(&mut next.pinned, std::slice::from_ref(smallest), &entry.key, entry.at);
+                } else {
+                    pin_aliases(&mut next.pinned, &entry.aliases, &entry.key, entry.at);
+                }
             }
             let watermark = if fresh_ledger && entry.quality >= 2 {
                 entry.at
@@ -948,8 +976,7 @@ impl KeyLedger {
         })
     }
 
-    fn key_for(&self, ids: &[String]) -> String {
-        let keys: Vec<String> = ids.iter().map(|id| message_key(id)).collect();
+    fn key_for_keys(&self, keys: &[String]) -> String {
         if let Some((to, _)) = keys.iter().find_map(|key| self.pinned.get(key)) {
             return to.clone();
         }
@@ -957,8 +984,9 @@ impl KeyLedger {
         if self.sent.contains_key(&smallest) {
             return smallest;
         }
-        keys.into_iter()
-            .find(|key| self.sent.contains_key(key))
+        keys.iter()
+            .find(|key| self.sent.contains_key(*key))
+            .cloned()
             .unwrap_or(smallest)
     }
 }
@@ -1159,22 +1187,29 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         }
     }
     let mut unnamed: HashMap<String, u64> = HashMap::new();
-    let ledger = KeyLedger::from_prior(
-        collector
-            .prior_print("antigravity", &storekey)
-            .and_then(|prior| prior.extra("msgIds")),
-    );
+    let prior_msg_ids = collector
+        .prior_print("antigravity", &storekey)
+        .and_then(|prior| prior.extra("msgIds"));
+    let prior_has_ledger = prior_msg_ids.is_some();
+    let ledger = KeyLedger::from_prior(prior_msg_ids);
+    let (prior_mark, lookback) = collector
+        .store_message_mark("antigravity", &storekey)
+        .map(|(mark, complete)| (mark as i64, complete))
+        .unwrap_or((i64::MIN, false));
     struct PendingMessage {
         epoch_ms: i64,
         quality: u8,
         key: String,
         smallest: Option<String>,
+        aliases: Vec<String>,
         session: Option<String>,
         model: String,
         tokens: [u64; 4],
     }
     let mut pending: Vec<PendingMessage> = Vec::new();
     let mut open_untimed: BTreeSet<String> = BTreeSet::new();
+    let mut observed_pins: Vec<(Vec<String>, String, i64)> = Vec::new();
+    let mut seed_recent: Vec<(String, i64)> = Vec::new();
     for (index, group) in groups.iter().enumerate() {
         if group.parent != index || group.stamp < collector.min_date_ms as f64 {
             continue;
@@ -1214,7 +1249,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         }
         collector.note_session("antigravity", &group.session, None);
         if collector.messages_wanted {
-            let (key, smallest) = if group.ids.is_empty() {
+            let (key, smallest, aliases) = if group.ids.is_empty() {
                 let base = format!(
                     "a:{}|{epoch_ms}|{model}|[{}, {}, {}, {}]",
                     group.session, tokens[0], tokens[1], tokens[2], tokens[3]
@@ -1222,19 +1257,28 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
                 let ordinal = unnamed.entry(base.clone()).or_default();
                 let unit = format!("{base}|{ordinal}");
                 *ordinal += 1;
-                (message_key(&unit), None)
+                (message_key(&unit), None, Vec::new())
             } else {
-                let key = ledger.key_for(&group.ids);
+                let aliases: Vec<String> = group.ids.iter().map(|id| message_key(id)).collect();
+                let smallest = aliases[0].clone();
+                let key = ledger.key_for_keys(&aliases);
                 if group.quality < 2 {
                     open_untimed.insert(key.clone());
                 }
-                (key, Some(message_key(&group.ids[0])))
+                if key != smallest {
+                    observed_pins.push((aliases.clone(), key.clone(), epoch_ms));
+                }
+                if !prior_has_ledger && prior_mark > 0 {
+                    seed_recent.push((key.clone(), epoch_ms));
+                }
+                (key, Some(smallest), aliases)
             };
             pending.push(PendingMessage {
                 epoch_ms,
                 quality: group.quality,
                 key,
                 smallest,
+                aliases,
                 session: session_key,
                 model,
                 tokens,
@@ -1242,10 +1286,6 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         }
     }
     pending.sort_by(|a, b| a.epoch_ms.cmp(&b.epoch_ms).then_with(|| a.key.cmp(&b.key)));
-    let (prior_mark, lookback) = collector
-        .store_message_mark("antigravity", &storekey)
-        .map(|(mark, complete)| (mark as i64, complete))
-        .unwrap_or((i64::MIN, false));
     let floor = if lookback {
         prior_mark.saturating_sub(Collector::STORE_RESUME_LOOKBACK_MS)
     } else {
@@ -1281,6 +1321,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             sent.push(AgySent {
                 key: message.key,
                 smallest: message.smallest,
+                aliases: message.aliases,
                 at: message.epoch_ms,
                 quality: message.quality,
             });
@@ -1295,7 +1336,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             collector.carry_store_messages_sent("antigravity", &storekey);
         } else {
             let next_mark = if complete { mark.max(prior_mark) } else { mark };
-            if !sent.is_empty() {
+            if !sent.is_empty() || !observed_pins.is_empty() || !seed_recent.is_empty() {
                 let prior_raw = collector
                     .pending
                     .get("antigravity")
@@ -1308,6 +1349,8 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
                     prior_mark,
                     min_date_ms: collector.min_date_ms,
                     open_untimed,
+                    observed_pins,
+                    seed_recent,
                     sent,
                 };
                 let ids = plan.build(plan.sent.len(), next_mark);

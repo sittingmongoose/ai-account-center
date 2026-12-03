@@ -4547,3 +4547,169 @@ fn cursor_untouched_copy_is_sent_after_original_prunes_shared_run_behind_prior_h
     );
     assert!(messages(&fourth).is_empty(), "{fourth}");
 }
+
+#[test]
+fn antigravity_late_linked_smaller_earlier_copy_below_floor_never_takes_over_key() {
+    let home = tempfile::tempdir().unwrap();
+    let hour = agy_hour() - 3600;
+    let dir = agy_dir(home.path());
+    let conv_z = agy_conversation(&dir.join("z-original.db"), None);
+    agy_step(&conv_z, 1, agy_copy(Some(hour + 60), Some(b"rec-z"), b"shared-call"));
+    let conv_other = agy_conversation(&dir.join("m-other.db"), None);
+    agy_step(
+        &conv_other,
+        1,
+        agy_copy(Some(hour + 40 * 60), Some(b"other-1"), b"other-call-1"),
+    );
+    let pass1 = scan(home.path(), &["antigravity"], None, true);
+    assert!(sent_keys(&pass1).contains(&agy_key("11:rec-z")), "{pass1}");
+
+    let conv_a = agy_conversation(&dir.join("a-late-copy.db"), None);
+    agy_step(&conv_a, 1, agy_copy(Some(hour + 30), Some(b"rec-a"), b"shared-call"));
+    let pass2 = scan(home.path(), &["antigravity"], Some(&pass1), true);
+
+    agy_step(
+        &conv_other,
+        2,
+        agy_copy(Some(hour + 110 * 60), Some(b"other-2"), b"other-call-2"),
+    );
+    let pass3 = scan(home.path(), &["antigravity"], Some(&pass2), true);
+
+    agy_step(
+        &conv_other,
+        3,
+        agy_copy(Some(hour + 111 * 60), Some(b"other-3"), b"other-call-3"),
+    );
+    let pass4 = scan(home.path(), &["antigravity"], Some(&pass3), true);
+
+    let mut replay = pass4.clone();
+    for print in replay["kinds"]["antigravity"]["fingerprints"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+    {
+        print["msgThrough"] = json!(0);
+        print.as_object_mut().unwrap().remove("msgHead");
+    }
+    let pass5 = scan(home.path(), &["antigravity"], Some(&replay), true);
+    let keys5 = sent_keys(&pass5);
+    assert!(
+        !keys5.contains(&agy_key("11:rec-a")),
+        "late-linked copy seen below floor must not take over the published key: {pass5}"
+    );
+    assert!(keys5.contains(&agy_key("11:rec-z")), "{pass5}");
+}
+
+#[test]
+fn antigravity_pinned_group_keeps_first_key_when_intermediate_copy_is_replaced() {
+    let home = tempfile::tempdir().unwrap();
+    let hour = agy_hour() - 3600;
+    let dir = agy_dir(home.path());
+    let conv_z = agy_conversation(&dir.join("z-original.db"), None);
+    agy_step(&conv_z, 1, agy_copy(Some(hour + 60), Some(b"rec-z"), b"shared-call"));
+    let pass1 = scan(home.path(), &["antigravity"], None, true);
+    assert_eq!(sent_keys(&pass1), vec![agy_key("11:rec-z")], "{pass1}");
+
+    let conv_m_path = dir.join("m-middle.db");
+    let conv_m = agy_conversation(&conv_m_path, None);
+    agy_step(&conv_m, 1, agy_copy(Some(hour + 70), Some(b"rec-m"), b"shared-call"));
+    drop(conv_m);
+    let pass2 = scan(home.path(), &["antigravity"], Some(&pass1), true);
+    assert!(
+        sent_keys(&pass2).iter().all(|key| *key == agy_key("11:rec-z")),
+        "{pass2}"
+    );
+
+    let conv_other = agy_conversation(&dir.join("o-other.db"), None);
+    agy_step(
+        &conv_other,
+        1,
+        agy_copy(Some(hour + 70 * 60), Some(b"other-1"), b"other-call-1"),
+    );
+    let pass3 = scan(home.path(), &["antigravity"], Some(&pass2), true);
+    agy_step(
+        &conv_other,
+        2,
+        agy_copy(Some(hour + 140 * 60), Some(b"other-2"), b"other-call-2"),
+    );
+    let pass4 = scan(home.path(), &["antigravity"], Some(&pass3), true);
+    agy_step(
+        &conv_other,
+        3,
+        agy_copy(Some(hour + 141 * 60), Some(b"other-3"), b"other-call-3"),
+    );
+    let pass5 = scan(home.path(), &["antigravity"], Some(&pass4), true);
+
+    fs::remove_file(&conv_m_path).unwrap();
+    let conv_a = agy_conversation(&dir.join("a-late-copy.db"), None);
+    agy_step(&conv_a, 1, agy_copy(Some(hour + 50), Some(b"rec-a"), b"shared-call"));
+
+    let mut replay = pass5.clone();
+    for print in replay["kinds"]["antigravity"]["fingerprints"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+    {
+        print["msgThrough"] = json!(0);
+        print.as_object_mut().unwrap().remove("msgHead");
+    }
+    let pass6 = scan(home.path(), &["antigravity"], Some(&replay), true);
+    let keys6 = sent_keys(&pass6);
+    assert!(
+        !keys6.contains(&agy_key("11:rec-a")),
+        "replacing intermediate copy must not let a smaller late copy take over the key: {pass6}"
+    );
+    assert!(keys6.contains(&agy_key("11:rec-z")), "{pass6}");
+}
+
+#[test]
+fn antigravity_upgrade_without_ledger_seeds_recent_key_before_late_copy_takeover() {
+    let home = tempfile::tempdir().unwrap();
+    let hour = agy_hour() - 3600;
+    let dir = agy_dir(home.path());
+    let conv_z = agy_conversation(&dir.join("z-original.db"), None);
+    agy_step(&conv_z, 1, agy_copy(Some(hour + 60), Some(b"rec-z"), b"shared-call"));
+    let conv_other = agy_conversation(&dir.join("m-other.db"), None);
+    agy_step(
+        &conv_other,
+        1,
+        agy_copy(Some(hour + 40 * 60), Some(b"other-1"), b"other-call-1"),
+    );
+    let first = scan(home.path(), &["antigravity"], None, true);
+    assert!(sent_keys(&first).contains(&agy_key("11:rec-z")), "{first}");
+
+    let mut pre_ledger = first.clone();
+    for print in pre_ledger["kinds"]["antigravity"]["fingerprints"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+    {
+        print.as_object_mut().unwrap().remove("msgIds");
+    }
+
+    agy_step(
+        &conv_other,
+        2,
+        agy_copy(Some(hour + 45 * 60), Some(b"other-2"), b"other-call-2"),
+    );
+    let post_upgrade = scan(home.path(), &["antigravity"], Some(&pre_ledger), true);
+
+    let conv_a = agy_conversation(&dir.join("a-late-copy.db"), None);
+    agy_step(&conv_a, 1, agy_copy(Some(hour + 30), Some(b"rec-a"), b"shared-call"));
+    let mut replay = post_upgrade.clone();
+    for print in replay["kinds"]["antigravity"]["fingerprints"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+    {
+        print["msgThrough"] = json!(0);
+        print.as_object_mut().unwrap().remove("msgHead");
+    }
+    let after = scan(home.path(), &["antigravity"], Some(&replay), true);
+    let keys = sent_keys(&after);
+    assert!(
+        !keys.contains(&agy_key("11:rec-a")),
+        "upgraded store must seed recent published key so a late copy cannot take over: {after}"
+    );
+    assert!(keys.contains(&agy_key("11:rec-z")), "{after}");
+}
