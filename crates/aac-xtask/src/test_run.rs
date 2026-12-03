@@ -311,6 +311,14 @@ fn ensure_build_for_slow_bucket(root: &Path) -> Result<i32> {
     Ok(status.code().unwrap_or(1))
 }
 
+const POLICY_SKIP_MARKER: &str = "One-file policy NOT CHECKED";
+
+fn policy_skip_report(label: &str, output: &str) -> Option<String> {
+    strip_ansi(output).contains(POLICY_SKIP_MARKER).then(|| {
+        format!("[!] {label}: {POLICY_SKIP_MARKER} - this run skipped the one-file-policy check.")
+    })
+}
+
 fn list_failed_tests(output: &str) -> Vec<String> {
     let mut seen = Vec::new();
     for line in strip_ansi(output).lines() {
@@ -521,6 +529,9 @@ fn run_bun_test(
         fail(message, failures);
         return Ok(1);
     }
+    if let Some(notice) = policy_skip_report(&run.label, &combined) {
+        println!("{notice}");
+    }
     if run.quiet_on_pass {
         println!("[OK] {}", run.label);
     } else {
@@ -719,6 +730,20 @@ mod tests {
         assert!(err.contains("Bun ran 272 files"), "{err}");
         assert!(verify_reported_file_count(272, "Ran 2559 tests across 272 files").is_ok());
         assert!(verify_reported_file_count(1, "no summary").is_err());
+    }
+
+    #[test]
+    fn reports_a_one_file_policy_skip_instead_of_hiding_it() {
+        let notice = policy_skip_report(
+            "slow",
+            "pass 1\n\u{1b}[33m[!] One-file policy NOT CHECKED: local Rust builds are disabled and no AAC_XTASK_BINARY was provided.\u{1b}[0m\n2 pass\n",
+        )
+        .expect("a passing run that skipped the policy says so");
+        assert!(
+            notice.starts_with("[!] slow: One-file policy NOT CHECKED"),
+            "{notice}"
+        );
+        assert_eq!(policy_skip_report("slow", "pass 1\n2 pass\n"), None);
     }
 
     #[test]
