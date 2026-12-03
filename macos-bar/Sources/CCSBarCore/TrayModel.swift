@@ -295,7 +295,6 @@ public enum TrayColumns {
       return periodLabel ?? window.label
     }
   }
-
 }
 
 public enum AntigravityMissingCell: Sendable, Equatable {
