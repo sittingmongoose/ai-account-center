@@ -10,7 +10,7 @@ const LEAK = /sk-[A-Za-z0-9]|eyJ[A-Za-z0-9_-]{8}|access_?token|refresh_?token|co
 const noSideways = async (t, name) => t.check(name, await t.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
 
 const SECURE_ORIGIN = 'https://secure-aac.example';
-const authCheck = (secure) => ({
+const authCheck = (secure, destructive = secure) => ({
 	authRequired: true,
 	authEnabled: true,
 	authConfigured: true,
@@ -20,31 +20,33 @@ const authCheck = (secure) => ({
 	wsAllowed: true,
 	username: 'labadmin',
 	secureTransport: secure,
+	destructiveTransport: destructive,
 	secureOrigin: SECURE_ORIGIN,
 	trustedLocalNetwork: false,
 	connection: { peer: '192.0.2.44', trusted: false, proxied: false },
 });
 
-const signedInTransport = async (t, secure) => {
+/** A real signed-in session, with GET /api/auth/check afterwards speaking for the fixture's connection. */
+const signedInTransport = async (t, secure, destructive = secure) => {
 	await t.newContext({ viewport: { width: 1360, height: 900 }, deviceScaleFactor: 1, serviceWorkers: 'block' });
 	await t.app.signIn();
-	const transport = { secure, checks: 0 };
+	const transport = { secure, destructive, checks: 0 };
 	await t.page.route((u) => new URL(u).pathname === '/api/auth/check', async (route) => {
 		if (route.request().method() !== 'GET') return route.continue();
 		transport.checks += 1;
-		await route.fulfill({ json: authCheck(transport.secure) });
+		await route.fulfill({ json: authCheck(transport.secure, transport.destructive) });
 	});
 	return transport;
 };
 
-const openFixturePanel = async (t, secure) => {
-	const transport = await signedInTransport(t, secure);
+const openFixturePanel = async (t, secure, destructive = secure) => {
+	const transport = await signedInTransport(t, secure, destructive);
 	await t.app.stub('/api/accounts/logins/delivery', { ...FIXTURE, generatedAt: new Date().toISOString() });
 	await t.app.stub('/api/accounts/registry', { providers: [], accounts: [], jobs: [], trash: [] });
 	await t.app.noResets();
 	await t.app.open({ page: 'accounts' });
 	await t.until('the static logins are drawn', (n) => document.querySelectorAll(n).length > 0, ROWS, { timeout: 30000, hard: true });
-	if (secure) {
+	if (destructive) {
 		await t.until('the transport warning is clear', () => !document.querySelector('[data-probe="ld-transport"]'), null, { timeout: 10000, hard: true });
 	} else {
 		await t.until('the transport warning is shown', () => !!document.querySelector('[data-probe="ld-transport"]'), null, { timeout: 10000, hard: true });
@@ -209,6 +211,7 @@ export const tests = {
 		await t.page.locator('[data-probe="ld-review"]').click();
 		await t.until('the confirmation is shown', () => !!document.querySelector('[data-probe="ld-confirm"]'), null, { hard: true });
 		transport.secure = false;
+		transport.destructive = false;
 		const checksBefore = transport.checks;
 		await t.page.locator('[data-probe="ld-confirm-go"]').click();
 		await t.until('the transport refusal is shown', () => /secure connection/.test(document.querySelector('[data-probe="ld-refused"]')?.textContent || ''), null, { timeout: 10000, hard: true });
@@ -388,5 +391,25 @@ export const tests = {
 		await t.check('a fixed-only row fences Replace and Copy and keeps Remove', await t.page.locator('[data-probe="ld-row:2c3d4e5f"] [data-probe="ld-replace"]').count() === 0 && await t.page.locator('[data-probe="ld-row:2c3d4e5f"] [data-probe="ld-copy"]').count() === 0 && await t.page.locator('[data-probe="ld-row:2c3d4e5f"] [data-probe="ld-remove"]').count() === 1);
 		await t.page.locator('[data-probe="ld-new"]').click();
 		await t.check('the fixed account cannot be picked for a new login', await t.page.locator('[data-probe="ld-account"] option[value="claude:ops"]').isDisabled());
+	},
+
+	async 'login delivery: plain non-private trusted peer stays locked when destructiveTransport is false'(t) {
+		await openFixturePanel(t, true, false);
+		const secretRequests = watchSecretRequests(t);
+		const note = await t.page.locator('[data-probe="ld-transport"]').innerText();
+		await t.check('the plain message names the secure origin', note.includes(SECURE_ORIGIN) && note.includes('nothing is sent over plain HTTP'), note);
+		await t.page.locator('[data-probe="ld-new"]').click();
+		await t.check('secret entry stays disabled when destructiveTransport is false', await t.page.locator('[data-probe="ld-secret"]').isDisabled());
+		await t.page.locator('[data-probe="ld-account"]').selectOption('claude:sam');
+		await t.page.locator('[data-probe="ld-comp:ubuntu"]').check();
+		await t.page.evaluate((secret) => {
+			const el = document.querySelector('[data-probe="ld-secret"]');
+			el.value = secret;
+			el.dispatchEvent(new Event('input', { bubbles: true }));
+		}, SECRET);
+		await t.check('Review stays disabled', (await t.page.locator('[data-probe="ld-review"]').getAttribute('aria-disabled')) === 'true');
+		await t.page.evaluate(() => document.querySelector('[data-probe="ld-review"]')?.click());
+		await t.page.waitForTimeout(250);
+		await t.check('no request carries the secret', secretRequests.length === 0, secretRequests.join(', '));
 	},
 };

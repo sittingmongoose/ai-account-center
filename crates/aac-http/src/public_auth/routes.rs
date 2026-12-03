@@ -138,7 +138,9 @@ fn check(config: &Config, req: &RequestInfo, session: &Browser) -> Outcome {
         "authenticated":authenticated,"wsAllowed":ws_allowed,"username":session.and_then(|session| session.username.as_deref()),
         "signedOutReason":session.filter(|session| session.revoked).map(|_| "revoked"),
         "setupCodeRequired":!configured && !req.connection.direct_loopback,
-        "secureTransport":req.connection.secure,"secureOrigin":config.network.origin
+        "secureTransport":req.connection.secure,
+        "destructiveTransport":req.connection.destructive_transport(),
+        "secureOrigin":config.network.origin
     });
     if authenticated || !req.connection.lan_proxy {
         value["trustedLocalNetwork"] = json!(config.network.trust);
@@ -894,6 +896,15 @@ mod tests {
     use std::net::IpAddr;
 
     async fn check_value(config: &Config, peer: IpAddr, session: &Browser) -> Value {
+        check_value_with_tls(config, peer, false, session).await
+    }
+
+    async fn check_value_with_tls(
+        config: &Config,
+        peer: IpAddr,
+        tls: bool,
+        session: &Browser,
+    ) -> Value {
         let mut headers = HeaderMap::new();
         headers.insert("host", "localhost".parse().unwrap());
         let req = RequestInfo {
@@ -901,13 +912,13 @@ mod tests {
             raw_path: "/api/auth/check".into(),
             query: None,
             method: Method::GET,
-            connection: config.network.connection(&headers, peer, false),
+            connection: config.network.connection(&headers, peer, tls),
             headers,
             body: Value::Null,
             body_bytes: 0,
             json_content: false,
             has_body: false,
-            tls: false,
+            tls,
             at: 0,
         };
         let reply = check(config, &req, session).unwrap();
@@ -915,6 +926,66 @@ mod tests {
             .await
             .unwrap();
         serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn auth_check_reports_destructive_transport_as_the_destructive_hop_decides() {
+        let config = Config::new(
+            json!({
+                "dashboard_auth": {"enabled": true},
+                "dashboard_network": {
+                    "trust_local_network": true,
+                    "trusted_networks": [
+                        "10.0.0.0/8",
+                        "172.16.0.0/12",
+                        "192.168.0.0/16",
+                        "100.64.0.0/10",
+                        "203.0.113.0/24"
+                    ]
+                }
+            }),
+            &Overrides::default(),
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert("host", "localhost".parse().unwrap());
+        let assert_matches_hop = |peer: IpAddr, tls: bool, value: &Value| {
+            let conn = config.network.connection(&headers, peer, tls);
+            let mut access = super::super::DashboardAccess::test_browser();
+            access.secure_transport = conn.secure;
+            access.plain_transport = conn.plain_transport();
+            access.trusted_peer = conn.destructive_trust();
+            assert_eq!(
+                value["destructiveTransport"],
+                json!(super::super::lifecycle::destructive_hop(&access)),
+                "peer={peer} tls={tls}"
+            );
+        };
+        for peer in ["100.64.1.10", "203.0.113.10"] {
+            let ip: IpAddr = peer.parse().unwrap();
+            let plain_val = check_value_with_tls(&config, ip, false, &None).await;
+            assert_eq!(plain_val["secureTransport"], json!(true));
+            assert_eq!(plain_val["destructiveTransport"], json!(false));
+            assert_matches_hop(ip, false, &plain_val);
+            let tls_val = check_value_with_tls(&config, ip, true, &None).await;
+            assert_eq!(tls_val["secureTransport"], json!(true));
+            assert_eq!(tls_val["destructiveTransport"], json!(true));
+            assert_matches_hop(ip, true, &tls_val);
+        }
+        let lan: IpAddr = "192.168.1.50".parse().unwrap();
+        let lan_val = check_value(&config, lan, &None).await;
+        assert_eq!(lan_val["secureTransport"], json!(true));
+        assert_eq!(lan_val["destructiveTransport"], json!(true));
+        assert_matches_hop(lan, false, &lan_val);
+        let local: IpAddr = "127.0.0.1".parse().unwrap();
+        let local_val = check_value(&config, local, &None).await;
+        assert_eq!(local_val["secureTransport"], json!(true));
+        assert_eq!(local_val["destructiveTransport"], json!(true));
+        assert_matches_hop(local, false, &local_val);
+        let outside: IpAddr = "198.51.100.9".parse().unwrap();
+        let outside_val = check_value(&config, outside, &None).await;
+        assert_eq!(outside_val["secureTransport"], json!(false));
+        assert_eq!(outside_val["destructiveTransport"], json!(false));
+        assert_matches_hop(outside, false, &outside_val);
     }
 
     #[tokio::test]

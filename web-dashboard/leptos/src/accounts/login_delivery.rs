@@ -469,11 +469,15 @@ pub(crate) struct CredentialTransport {
 
 pub(crate) fn parse_transport(text: &str) -> Result<CredentialTransport, FetchError> {
     let value: serde_json::Value = serde_json::from_str(text).map_err(|_| FetchError::Malformed)?;
-    Ok(CredentialTransport {
-        secure: value
+    let secure = match value.get("destructiveTransport") {
+        Some(flag) => flag.as_bool().unwrap_or(false),
+        None => value
             .get("secureTransport")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false),
+    };
+    Ok(CredentialTransport {
+        secure,
         secure_origin: value
             .get("secureOrigin")
             .and_then(serde_json::Value::as_str)
@@ -1080,6 +1084,37 @@ mod tests {
         assert!(parse_transport("garbage").is_err());
     }
 
+    #[test]
+    fn m7_secret_entry_unlocks_only_when_the_destructive_hop_would_accept() {
+        let listed_plain = parse_transport(
+            r#"{"secureTransport":true,"destructiveTransport":false,"secureOrigin":"https://aac-secure.example"}"#,
+        )
+        .expect("test value");
+        assert!(!listed_plain.secure);
+        let note = transport_lock_note(Some(&Ok(listed_plain)), "http://127.0.0.1:4884")
+            .expect("test value");
+        assert!(note.contains("https://aac-secure.example"));
+        assert!(note.contains("nothing is sent over plain HTTP"));
+        let destructive = parse_transport(
+            r#"{"secureTransport":true,"destructiveTransport":true,"secureOrigin":"https://aac-secure.example"}"#,
+        )
+        .expect("test value");
+        assert!(destructive.secure);
+        assert!(transport_lock_note(Some(&Ok(destructive)), "http://127.0.0.1:4884").is_none());
+        let legacy_secure = parse_transport(r#"{"secureTransport":true}"#).expect("test value");
+        assert!(legacy_secure.secure);
+        let legacy_plain = parse_transport(r#"{"secureTransport":false}"#).expect("test value");
+        assert!(!legacy_plain.secure);
+        let bad_string =
+            parse_transport(r#"{"secureTransport":true,"destructiveTransport":"yes"}"#)
+                .expect("test value");
+        assert!(!bad_string.secure);
+        let bad_null = parse_transport(r#"{"secureTransport":true,"destructiveTransport":null}"#)
+            .expect("test value");
+        assert!(!bad_null.secure);
+    }
+
+    /// L2 M1: the confirmation belongs to the reviewed form, not a later edit.
     #[test]
     fn l2_m1_the_reviewed_delivery_is_an_immutable_snapshot() {
         let labels = vec![

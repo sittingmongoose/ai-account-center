@@ -310,12 +310,28 @@ pub(super) struct Connection {
     lan_encrypted: bool,
 }
 
+pub(super) fn destructive_transport(secure: bool, plain: bool, trusted: bool) -> bool {
+    secure && (!plain || trusted)
+}
+
 impl Connection {
+    pub(super) fn plain_transport(&self) -> bool {
+        matches!(self.transport, Transport::Plain)
+    }
+
     /// The peer's standing for a destructive change (AU-1): inside `trusted_networks` with
     /// `trust_local_network` on, and itself a private LAN address. Membership alone is not
     /// enough, because the operator's range list may name a public CIDR (REVIEW-r15a B1).
     pub(super) fn destructive_trust(&self) -> bool {
         self.trusted && private_lan(self.peer)
+    }
+
+    pub(super) fn destructive_transport(&self) -> bool {
+        destructive_transport(
+            self.secure,
+            self.plain_transport(),
+            self.destructive_trust(),
+        )
     }
 
     pub(super) fn description(&self) -> Value {

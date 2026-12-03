@@ -162,7 +162,11 @@ pub(super) fn secure_hop(access: &DashboardAccess) -> Result<(), Reply> {
 /// web-session deletion in `native_owners::lifecycle_sessions`, and the settings, preferences and
 /// visibility saves in `native_settings`.
 pub(super) fn destructive_hop(access: &DashboardAccess) -> bool {
-    access.secure_transport && (!access.plain_transport || access.trusted_peer)
+    super::policy::destructive_transport(
+        access.secure_transport,
+        access.plain_transport,
+        access.trusted_peer,
+    )
 }
 
 fn signin_command(query: &str) -> Reply {

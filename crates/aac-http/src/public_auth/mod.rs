@@ -1457,7 +1457,7 @@ fn authorize(state: &mut AuthRuntime, facts: Facts, ws: bool) -> Decision {
             auth_enabled: config.enabled,
             principal,
             secure_transport: req.connection.secure,
-            plain_transport: matches!(req.connection.transport, policy::Transport::Plain),
+            plain_transport: req.connection.plain_transport(),
             trusted_peer: req.connection.destructive_trust(),
             same_origin: origin,
             origin_present: header(&req.headers, "origin").is_some_and(|value| !value.is_empty()),
