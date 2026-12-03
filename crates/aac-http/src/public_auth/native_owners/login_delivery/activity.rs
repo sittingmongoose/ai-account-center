@@ -4,11 +4,16 @@ use aac_files::credential::Kind as CredentialKind;
 use aac_store::logins::{self, Fact, Kind, Record, Transition};
 use std::collections::BTreeSet;
 
+fn holder_expires_at(holder: &Holder) -> Option<&str> {
+    holder
+        .end_seen
+        .then_some(holder.expires_at.as_deref())
+        .flatten()
+}
+
 fn fact(entry: &Entry, holder: &Holder) -> Option<Fact> {
     let fingerprint = holder.fingerprint.as_ref()?;
-    let expires_at = (entry.fingerprint.as_ref() == Some(fingerprint))
-        .then(|| entry.expires_at.clone())
-        .flatten();
+    let expires_at = holder_expires_at(holder).map(str::to_owned);
     let fact = Fact {
         login_id: entry.login_id.clone(),
         kind: match entry.kind {
@@ -69,12 +74,13 @@ pub(super) fn expiry_records(registry: &Registry, now: i64) -> Vec<Record> {
     registry
         .logins
         .iter()
-        .filter(|entry| logins::ending_soon(entry.expires_at.as_deref(), now))
         .flat_map(|entry| {
             entry
                 .holders
                 .iter()
-                .filter(|holder| holder.seen == "seen")
+                .filter(|holder| {
+                    holder.seen == "seen" && logins::ending_soon(holder_expires_at(holder), now)
+                })
                 .filter_map(|holder| fact(entry, holder))
         })
         .filter(|fact| fact.expires_at.is_some())
@@ -112,12 +118,11 @@ impl LoginAttention {
 }
 
 fn ended_while_held(entry: &Entry, now: i64) -> bool {
-    logins::ended(entry.expires_at.as_deref(), now)
-        && entry.holders.iter().any(|holder| {
-            holder.seen == "seen"
-                && holder.fingerprint.is_some()
-                && holder.fingerprint == entry.fingerprint
-        })
+    entry.holders.iter().any(|holder| {
+        holder.seen == "seen"
+            && holder.fingerprint.is_some()
+            && logins::ended(holder_expires_at(holder), now)
+    })
 }
 
 impl LoginAttention {
@@ -131,7 +136,13 @@ pub(super) fn attention(registry: &Registry, now: i64) -> LoginAttention {
         ending_soon: registry
             .logins
             .iter()
-            .filter(|entry| logins::ending_soon(entry.expires_at.as_deref(), now))
+            .filter(|entry| {
+                entry.holders.iter().any(|holder| {
+                    holder.seen == "seen"
+                        && holder.fingerprint.is_some()
+                        && logins::ending_soon(holder_expires_at(holder), now)
+                })
+            })
             .count(),
         unapplied: registry
             .logins
@@ -205,5 +216,134 @@ mod tests {
         assert_eq!(warnings(&empty), 1);
         empty["logins"][0]["holders"][0]["seen"] = json!("wrong-computer");
         assert_eq!(warnings(&empty), 0);
+    }
+
+    #[test]
+    fn l1_activity_uses_per_holder_end_and_end_seen() {
+        let now = aac_num::ecma::parse_instant("2026-11-01T00:00:00Z").expect("valid timestamp");
+        let split_far_entry = json!({
+            "version": 1,
+            "checkedAt": "2026-11-01T00:00:00Z",
+            "logins": [{
+                "loginId": "01234567",
+                "kind": "claude-token",
+                "provider": "claude",
+                "account": "claude:fixture",
+                "fingerprint": "sha256:0000000000000000",
+                "expiresAt": "2027-06-01T00:00:00Z",
+                "createdAt": "2026-10-01T00:00:00Z",
+                "holders": [
+                    {
+                        "computer": "ubuntu",
+                        "fingerprint": "sha256:0000000000000000",
+                        "deliveredAt": "2026-10-01T00:00:00Z",
+                        "seen": "seen",
+                        "expiresAt": "2027-06-01T00:00:00Z",
+                        "endSeen": true
+                    },
+                    {
+                        "computer": "nas1",
+                        "fingerprint": "sha256:0000000000000000",
+                        "deliveredAt": "2026-10-01T00:00:00Z",
+                        "seen": "seen",
+                        "expiresAt": "2026-11-19T00:00:00Z",
+                        "endSeen": true
+                    }
+                ]
+            }]
+        });
+        let reg =
+            Registry::parse(split_far_entry.to_string().as_bytes()).expect("fixture registry");
+        assert_eq!(attention(&reg, now).ending_soon, 1);
+        let records = expiry_records(&reg, now);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].fact.computer, "nas1");
+        assert_eq!(
+            records[0].fact.expires_at.as_deref(),
+            Some("2026-11-19T00:00:00Z")
+        );
+
+        let split_soon_entry = json!({
+            "version": 1,
+            "checkedAt": "2026-11-01T00:00:00Z",
+            "logins": [{
+                "loginId": "01234567",
+                "kind": "claude-token",
+                "provider": "claude",
+                "account": "claude:fixture",
+                "fingerprint": "sha256:0000000000000000",
+                "expiresAt": "2026-11-19T00:00:00Z",
+                "createdAt": "2026-10-01T00:00:00Z",
+                "holders": [
+                    {
+                        "computer": "ubuntu",
+                        "fingerprint": "sha256:0000000000000000",
+                        "deliveredAt": "2026-10-01T00:00:00Z",
+                        "seen": "seen",
+                        "expiresAt": "2026-11-19T00:00:00Z",
+                        "endSeen": true
+                    },
+                    {
+                        "computer": "nas1",
+                        "fingerprint": "sha256:0000000000000000",
+                        "deliveredAt": "2026-10-01T00:00:00Z",
+                        "seen": "seen",
+                        "expiresAt": "2027-06-01T00:00:00Z",
+                        "endSeen": true
+                    },
+                    {
+                        "computer": "mac",
+                        "fingerprint": "sha256:0000000000000000",
+                        "deliveredAt": "2026-10-01T00:00:00Z",
+                        "seen": "seen",
+                        "expiresAt": null,
+                        "endSeen": false
+                    }
+                ]
+            }]
+        });
+        let reg2 =
+            Registry::parse(split_soon_entry.to_string().as_bytes()).expect("fixture registry");
+        assert_eq!(attention(&reg2, now).ending_soon, 1);
+        let records2 = expiry_records(&reg2, now);
+        assert_eq!(records2.len(), 1);
+        assert_eq!(records2[0].fact.computer, "ubuntu");
+        assert_eq!(
+            records2[0].fact.expires_at.as_deref(),
+            Some("2026-11-19T00:00:00Z")
+        );
+
+        let only_unchecked = json!({
+            "version": 1,
+            "checkedAt": "2026-11-01T00:00:00Z",
+            "logins": [{
+                "loginId": "01234567",
+                "kind": "claude-token",
+                "provider": "claude",
+                "account": "claude:fixture",
+                "fingerprint": "sha256:0000000000000000",
+                "expiresAt": "2026-11-19T00:00:00Z",
+                "createdAt": "2026-10-01T00:00:00Z",
+                "holders": [{
+                    "computer": "mac",
+                    "fingerprint": "sha256:0000000000000000",
+                    "deliveredAt": "2026-10-01T00:00:00Z",
+                    "seen": "seen",
+                    "expiresAt": null,
+                    "endSeen": false
+                }]
+            }]
+        });
+        let reg3 =
+            Registry::parse(only_unchecked.to_string().as_bytes()).expect("fixture registry");
+        assert_eq!(attention(&reg3, now).ending_soon, 0);
+        assert!(expiry_records(&reg3, now).is_empty());
+        let unchecked = fact(&reg3.logins[0], &reg3.logins[0].holders[0]).expect("fixture fact");
+        assert_eq!(unchecked.expires_at, None);
+
+        let ended_after =
+            aac_num::ecma::parse_instant("2026-11-25T00:00:00Z").expect("valid timestamp");
+        assert_eq!(attention(&reg, ended_after).ended, 1);
+        assert_eq!(attention(&reg3, ended_after).ended, 0);
     }
 }

@@ -3309,6 +3309,9 @@ mod tests {
         assert_eq!(activity::attention(&registry, end).ending_soon, 0);
         assert!(activity::expiry_records(&registry, end).is_empty());
         registry.logins[0].expires_at = None;
+        for holder in &mut registry.logins[0].holders {
+            holder.expires_at = None;
+        }
         assert_eq!(activity::attention(&registry, boundary).ending_soon, 0);
         assert!(activity::expiry_records(&registry, boundary).is_empty());
     }

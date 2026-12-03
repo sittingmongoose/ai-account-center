@@ -2989,7 +2989,9 @@ mod low_tests {
                 "computer": "ubuntu",
                 "fingerprint": "sha256:0000000000000000",
                 "deliveredAt": "2026-11-27T18:00:00Z",
-                "seen": "seen"
+                "seen": "seen",
+                "expiresAt": end,
+                "endSeen": true
             }],
         }]});
         let write_registry = |registry: &Json| {
