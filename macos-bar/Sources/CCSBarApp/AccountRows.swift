@@ -117,14 +117,14 @@ struct AccountRow: View {
     }
     if account.status == "needs_sign_in" {
       let needed = Text(verbatim: "Sign-in needed").foregroundColor(palette.warnText).fontWeight(.semibold)
-      let detail = [account.emailLine ?? "", TrayFormat.platformName(account.provenance)].filter { !$0.isEmpty }
+      let detail = [account.emailLine ?? "", account.provenanceLabel].filter { !$0.isEmpty }
       return detail.isEmpty ? needed : Text("\(needed) · \(detail.joined(separator: " · "))")
     }
     var parts: [String]
     if let email = account.emailLine {
       parts = [email]
     } else {
-      parts = [TrayFormat.planLabel(account.plan, provider: account.provider), TrayFormat.platformName(account.provenance)]
+      parts = [TrayFormat.planLabel(account.plan, provider: account.provider), account.provenanceLabel]
         .filter { !$0.isEmpty }
       if let sampled = AccountFormatting.date(account.sampledAt ?? account.fetchedAt) { parts.append(TrayFormat.relative(sampled)) }
     }

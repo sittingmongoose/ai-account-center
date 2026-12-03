@@ -182,7 +182,9 @@ public sealed class DashboardAccount
             Plan?.Trim().ToLowerInvariant().Replace('_', ' ').Replace('-', ' ') is "pro" or "claude pro");
     public string Platform { get; set; } = "";
     public string? Host { get; set; }
+    public string? HostLabel { get; set; }
     [JsonIgnore] public string Provenance => Host ?? Platform;
+    [JsonIgnore] public string ProvenanceLabel => Host != null && !string.IsNullOrEmpty(HostLabel) ? HostLabel : Formatting.PlatformName(Provenance);
     public string Source { get; set; } = "";
     public string Status { get; set; } = "unavailable";
     public string? Message { get; set; }

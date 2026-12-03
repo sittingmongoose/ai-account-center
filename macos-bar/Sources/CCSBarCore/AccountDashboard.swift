@@ -112,7 +112,12 @@ public struct DashboardAccount: Decodable, Identifiable, Sendable {
   public let planClass: String?
   public let platform: String
   public let host: String?
+  public let hostLabel: String?
   public var provenance: String { host ?? platform }
+  public var provenanceLabel: String {
+    if host != nil, let hostLabel, !hostLabel.isEmpty { return hostLabel }
+    return TrayFormat.platformName(provenance)
+  }
   public let source: String
   public let status: String
   public let message: String?
@@ -126,7 +131,7 @@ public struct DashboardAccount: Decodable, Identifiable, Sendable {
   public let antigravityPlan: AntigravityPlan?
 
   private enum CodingKeys: String, CodingKey {
-    case id, provider, providerLabel, label, email, plan, platform, host, source, status, message
+    case id, provider, providerLabel, label, email, plan, platform, host, hostLabel, source, status, message
     case fetchedAt, sampledAt, isActive, windows, capabilities, trayHidden, signInNeeded, antigravityPlan
     case planClass
   }
@@ -142,6 +147,7 @@ public struct DashboardAccount: Decodable, Identifiable, Sendable {
     planClass = (try? container.decodeIfPresent(String.self, forKey: .planClass)) ?? nil
     platform = try container.decode(String.self, forKey: .platform)
     host = try container.decodeIfPresent(String.self, forKey: .host)
+    hostLabel = (try? container.decodeIfPresent(String.self, forKey: .hostLabel)) ?? nil
     source = try container.decode(String.self, forKey: .source)
     status = try container.decode(String.self, forKey: .status)
     message = try container.decodeIfPresent(String.self, forKey: .message)

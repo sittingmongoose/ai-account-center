@@ -670,8 +670,8 @@ private func checkVisibleUsageWindows() throws {
   try expect(!maxWithoutFable.compactWindows.contains { $0.key == "seven_day_fable" },
     "No Claude Fable quota may be manufactured when absent")
   let proClaude = try decodeAccount(accountObject("claude-pro", "claude", claudeModelWindows, plan: "Pro"))
-  try expect(proClaude.compactWindows.map(\.key) == ["five_hour", "seven_day", "seven_day_opus"],
-    "Fable compact-bar preference applies only to Claude Max; all raw scoped windows stay in details")
+  try expect(proClaude.compactWindows.map(\.key) == ["five_hour", "seven_day", "seven_day_fable"],
+    "A reported Fable window keeps its compact slot on a Pro row too; scoped spill stays in details")
   let goOne = accountObject("go-account-one", "opencode-go", [
     window("go-first-hourly", "Hourly", ["usedPercent": 10, "remainingPercent": 90, "resetAt": "2026-12-31T01:00:00Z"]),
   ])
@@ -2976,20 +2976,21 @@ private func checkResetPassedField() throws {
 }
 
 private func checkPlanClassGate() throws {
-  func account(plan: String, planClass: Any?, provider: String = "claude") throws -> DashboardAccount {
+  func account(plan: String, planClass: Any?, provider: String = "claude", fable: Bool = true) throws -> DashboardAccount {
+    let core: [[String: Any]] = [
+      ["key": "five_hour", "label": "Five-hour", "usedPercent": 10, "remainingPercent": 90,
+       "resetAt": "2026-11-04T09:43:00Z", "windowMinutes": 300, "used": 10, "limit": 100, "unit": "requests"],
+      ["key": "seven_day", "label": "Weekly", "usedPercent": 20, "remainingPercent": 80,
+       "resetAt": "2026-11-09T09:43:00Z", "windowMinutes": 10080, "used": 20, "limit": 100, "unit": "requests"],
+    ]
+    let fableWindow: [String: Any] = ["key": "seven_day_fable", "label": "Fable", "usedPercent": 5, "remainingPercent": 95,
+      "resetAt": "2026-11-09T09:43:00Z", "windowMinutes": 10080, "used": 5, "limit": 100, "unit": "requests"]
     var object: [String: Any] = [
       "id": "claude-gate", "provider": provider, "providerLabel": "Claude", "label": "Gate",
       "email": NSNull(), "plan": plan, "platform": "mac", "source": "Fixture", "status": "ok",
       "message": NSNull(), "fetchedAt": NSNull(), "sampledAt": NSNull(), "isActive": false,
       "capabilities": ["codexProfile": NSNull(), "claudeProfileId": NSNull(), "claudePlatforms": []],
-      "windows": [
-        ["key": "five_hour", "label": "Five-hour", "usedPercent": 10, "remainingPercent": 90,
-         "resetAt": "2026-11-04T09:43:00Z", "windowMinutes": 300, "used": 10, "limit": 100, "unit": "requests"],
-        ["key": "seven_day", "label": "Weekly", "usedPercent": 20, "remainingPercent": 80,
-         "resetAt": "2026-11-09T09:43:00Z", "windowMinutes": 10080, "used": 20, "limit": 100, "unit": "requests"],
-        ["key": "seven_day_fable", "label": "Fable", "usedPercent": 5, "remainingPercent": 95,
-         "resetAt": "2026-11-09T09:43:00Z", "windowMinutes": 10080, "used": 5, "limit": 100, "unit": "requests"],
-      ],
+      "windows": fable ? core + [fableWindow] : core,
     ]
     object["planClass"] = planClass ?? NSNull()
     return try JSONDecoder().decode(DashboardAccount.self, from: JSONSerialization.data(withJSONObject: object))
@@ -3000,10 +3001,15 @@ private func checkPlanClassGate() throws {
     "The compact Max row gives the reported Fable window its own slot")
   let maxNamedPro = try account(plan: "Max 20x", planClass: "pro")
   try expect(!maxNamedPro.isMaxPlan, "A Pro class is decisive even when the name says Max")
-  guard case .notOnPlan = maxNamedPro.fableCell,
-        case .notOnPlan = try account(plan: "Claude Pro", planClass: nil).fableCell,
-        case .notApplicable = try account(plan: "Future plan", planClass: nil).fableCell else {
+  guard case .notOnPlan = try account(plan: "Max 20x", planClass: "pro", fable: false).fableCell,
+        case .notOnPlan = try account(plan: "Claude Pro", planClass: nil, fable: false).fableCell,
+        case .notApplicable = try account(plan: "Future plan", planClass: nil, fable: false).fableCell else {
     throw CheckFailure(description: "The Fable column labels confirmed Pro entitlements and keeps unknown plans blank")
+  }
+  guard case .window(let proWindow) = maxNamedPro.fableCell, proWindow.usedPercent == 5,
+        case .window = try account(plan: "Claude Pro", planClass: nil).fableCell,
+        case .window = try account(plan: "Future plan", planClass: nil).fableCell else {
+    throw CheckFailure(description: "A reported Fable window wins over the plan gate on any Claude plan")
   }
   let maxNamedNoClass = try account(plan: "claude-max-20x", planClass: nil)
   try expect(maxNamedNoClass.isMaxPlan, "Without a class the display name still gates")
@@ -3176,9 +3182,15 @@ private func checkDynamicClaudeWindows() throws {
     rawWindow("five_hour", "Five-hour usage", ["usedPercent": 12]),
     rawWindow("seven_day_fable", "Weekly Fable usage", ["usedPercent": 5]),
   ])
-  try expect(compactPro.compactWindows.map(\.key) == ["five_hour", "seven_day", "seven_day_opus"]
-    && !compactPro.compactWindows.contains { $0.key == "seven_day_fable" },
-    "Pro compact is core-first and excludes exact Fable")
+  try expect(compactPro.compactWindows.map(\.key) == ["five_hour", "seven_day", "seven_day_fable"],
+    "Pro compact is core-first and keeps a reported Fable window last")
+  let compactProNoFable = try account("claude-pro-compact-none", "claude", plan: "Pro", windows: [
+    rawWindow("seven_day_opus", "Weekly Opus usage", ["usedPercent": 56, "windowMinutes": 10080]),
+    rawWindow("seven_day", "Weekly usage", ["usedPercent": 34]),
+    rawWindow("five_hour", "Five-hour usage", ["usedPercent": 12]),
+  ])
+  try expect(compactProNoFable.compactWindows.map(\.key) == ["five_hour", "seven_day", "seven_day_opus"],
+    "Pro compact without a Fable window is core-first with the scoped meter")
 
   let withClears = try window("rate_limit_resets", "Rate-limit resets", ["used": 2, "limit": 5, "unit": "resets", "kind": "balance",
     "clears": ["five_hour", "seven_day"]])
@@ -3315,6 +3327,20 @@ private func checkReviewR2() async throws {
   object["accounts"] = accounts
   let sample = try JSONDecoder().decode(AccountDashboard.self, from: JSONSerialization.data(withJSONObject: object))
   try expect(sample.accounts[0].provenance == "nas1" && sample.accounts[0].platform == "mac", "Host provenance leaves platform intact")
+  try expect(sample.accounts[0].provenanceLabel == "Nas1", "A host without a registry label is title-cased")
+  var labelledObject = object
+  var labelledAccounts = accounts
+  labelledAccounts[0]["host"] = "alexis"
+  labelledAccounts[0]["hostLabel"] = "Alexis PC"
+  labelledObject["accounts"] = labelledAccounts
+  let labelled = try JSONDecoder().decode(AccountDashboard.self, from: JSONSerialization.data(withJSONObject: labelledObject))
+  try expect(labelled.accounts[0].provenanceLabel == "Alexis PC" && labelled.accounts[0].provenance == "alexis",
+    "A fallback computer is named by its registry label, and its id stays the provenance")
+  labelledAccounts[0]["host"] = nil
+  labelledObject["accounts"] = labelledAccounts
+  let hostless = try JSONDecoder().decode(AccountDashboard.self, from: JSONSerialization.data(withJSONObject: labelledObject))
+  try expect(hostless.accounts[0].host == nil && hostless.accounts[0].provenanceLabel == "Mac",
+    "A label without a host never renames the row's own platform")
   try expect(sample.accounts[0].visibleWindows.map(\.key) == ["pack-record", "pack-dated", "weekly"], "Only empty undated unidentified packs disappear; genuine zero meters remain")
   for (expiry, usable) in [("2020-01-01T00:00:00Z", false), ("2099-01-01T00:00:00Z", true), ("unknown", true)] {
     let data = try JSONSerialization.data(withJSONObject: ["key": "pack", "label": "Pack", "remaining": 4, "expiresAt": expiry])

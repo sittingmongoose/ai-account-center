@@ -1,6 +1,9 @@
 import Foundation
 
 extension DashboardAccount {
+  /// The compact Claude row: core exact windows first, then scoped/other meters in reported order,
+  /// Fable (exact `seven_day_fable`, on any plan that reports it) in its existing slot. Surface windows `seven_day_fable_*`
+  /// are ordinary scoped meters. Compact sizes stay documented: up to 3 for Claude, 2 exact for Codex.
   public var compactWindows: [AccountQuotaWindow] {
     if provider == "codex" {
       return ["five_hour", "seven_day"].compactMap { key in
@@ -11,15 +14,13 @@ extension DashboardAccount {
     let candidates = primary.isEmpty ? visibleWindows : primary
     if provider == "claude" {
       let core = ["five_hour", "seven_day"].compactMap { key in candidates.first { $0.key == key } }
-      if isMaxPlan, let fable = candidates.first(where: { $0.key == "seven_day_fable" }) {
+      if let fable = candidates.first(where: \.isFable) {
         let others = candidates.filter { candidate in
           candidate.key != fable.key && !core.contains { $0.key == candidate.key }
         }
         return Array((core + others).prefix(2)) + [fable]
       } else {
-        let others = candidates.filter { candidate in
-          candidate.key != "seven_day_fable" && !core.contains { $0.key == candidate.key }
-        }
+        let others = candidates.filter { candidate in !core.contains { $0.key == candidate.key } }
         return Array((core + others).prefix(3))
       }
     }

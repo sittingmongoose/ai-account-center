@@ -647,7 +647,7 @@ public partial class MainWindow : Window
         email.Uid = "account-heading:" + account.Id;
         identity.Children.Add(email);
         identity.Children.Add(RowMeta(account, OpenText(account.Id)));
-        identity.ToolTip = Ui.Tip(string.Join(" · ", new[] { account.Email ?? account.Label, Formatting.PlanLabel(account.Plan, account.Provider), Formatting.PlatformName(account.Provenance), account.SampledAt is null ? "" : "sampled " + Formatting.Relative(account.SampledAt ?? account.FetchedAt) }.Where(part => !string.IsNullOrEmpty(part))));
+        identity.ToolTip = Ui.Tip(string.Join(" · ", new[] { account.Email ?? account.Label, Formatting.PlanLabel(account.Plan, account.Provider), account.ProvenanceLabel, account.SampledAt is null ? "" : "sampled " + Formatting.Relative(account.SampledAt ?? account.FetchedAt) }.Where(part => !string.IsNullOrEmpty(part))));
         Grid.SetColumn(identity, 2); grid.Children.Add(identity);
         if (account.Status == "needs_sign_in" && !Meters(account).Any())
         {
@@ -688,7 +688,7 @@ public partial class MainWindow : Window
         }
         var parts = Formatting.AccountEmailLine(account) is { } email
             ? new[] { email }
-            : new[] { Formatting.PlatformName(account.Provenance), Formatting.PlanLabel(account.Plan, account.Provider), Formatting.Relative(account.SampledAt ?? account.FetchedAt) }.Where(part => !string.IsNullOrEmpty(part)).ToArray();
+            : new[] { account.ProvenanceLabel, Formatting.PlanLabel(account.Plan, account.Provider), Formatting.Relative(account.SampledAt ?? account.FetchedAt) }.Where(part => !string.IsNullOrEmpty(part)).ToArray();
         var text = Ui.Text(string.Join(" · ", parts), 11.5, "Ink3", trim: true);
         text.Uid = "account-meta:" + account.Id;
         if (account.SignInNeededText is { } needed)
@@ -699,7 +699,7 @@ public partial class MainWindow : Window
         else if (account.Status == "needs_sign_in")
         {
             text.Text = ""; text.Inlines.Add(new Run("Sign-in needed") { Foreground = Theme.Brush("WarnText"), FontWeight = FontWeights.SemiBold });
-            var detail = string.Join(" · ", new[] { Formatting.AccountEmailLine(account), Formatting.PlatformName(account.Provenance) }.Where(part => !string.IsNullOrEmpty(part)));
+            var detail = string.Join(" · ", new[] { Formatting.AccountEmailLine(account), account.ProvenanceLabel }.Where(part => !string.IsNullOrEmpty(part)));
             if (detail.Length > 0) text.Inlines.Add(new Run(" · " + detail));
         }
         if (account.Status is not ("ok" or "cached" or "needs_sign_in")) text.Inlines.Add(new Run(" · " + StatusWord(account)));
@@ -1299,7 +1299,7 @@ public partial class MainWindow : Window
         }
         var parts = new List<string> { Formatting.Sampled(account.SampledAt ?? account.FetchedAt) };
         if (account.Status == "cached") parts.Add("cached");
-        var platform = Formatting.PlatformName(account.Provenance); if (platform.Length > 0) parts.Add(platform);
+        var platform = account.ProvenanceLabel; if (platform.Length > 0) parts.Add(platform);
         var meta = Ui.Text(string.Join(" · ", parts), 11.5, "Ink3"); meta.Margin = new Thickness(0, 8, 0, 0); panel.Children.Add(meta);
     }
 

@@ -238,6 +238,10 @@ public static partial class Checks
             && Formatting.HasUsableCredit(new QuotaWindow { Remaining = 4 }, now);
         var host = JsonSerializer.Deserialize<DashboardAccount>("{\"platform\":\"ubuntu\",\"host\":\"nas1\"}", Formatting.Json)!;
         report.Checks["r2_host_provenance_preserves_activation_platform"] = host.Provenance == "nas1" && host.Platform == "ubuntu";
+        var labelled = JsonSerializer.Deserialize<DashboardAccount>("{\"platform\":\"ubuntu\",\"host\":\"alexis\",\"hostLabel\":\"Alexis PC\"}", Formatting.Json)!;
+        var unlabelledHost = JsonSerializer.Deserialize<DashboardAccount>("{\"platform\":\"ubuntu\",\"hostLabel\":\"Alexis PC\"}", Formatting.Json)!;
+        report.Checks["fallback_computer_is_named_by_its_registry_label"] = labelled.ProvenanceLabel == "Alexis PC" && labelled.Provenance == "alexis"
+            && host.ProvenanceLabel == "Nas1" && unlabelledHost.ProvenanceLabel == "Ubuntu";
         var codex = new DashboardAccount { Provider = "codex" };
         report.Checks["r2_codex_details_use_core_cadence_titles_only"] = Formatting.WindowLabel(codex, new QuotaWindow { Key = "seven_day", Label = "week" }) == "Weekly"
             && Formatting.WindowLabel(codex, new QuotaWindow { Key = "five_hour", Label = "5h" }) == "5-hour"
