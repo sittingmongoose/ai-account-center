@@ -1835,7 +1835,7 @@ pub(super) async fn apply_with_accounts(
             held: Held::Unreadable,
             ..
         } => {
-            entry.hold(computer, None, &stamp(at)?, "unreadable");
+            entry.hold(computer, None, None, &stamp(at)?, "unreadable");
             registry.put_entry(entry.clone());
             return Ok(all("unreadable"));
         }
@@ -1843,7 +1843,7 @@ pub(super) async fn apply_with_accounts(
             held: Held::OtherAccount,
             ..
         } => {
-            entry.hold(computer, None, &stamp(at)?, "other-account");
+            entry.hold(computer, None, None, &stamp(at)?, "other-account");
             registry.put_entry(entry.clone());
             return Ok(all("mismatch"));
         }
@@ -1977,7 +1977,7 @@ pub(super) async fn unapply(
             held: Held::Unreadable,
             ..
         } => {
-            entry.hold(computer, None, &stamp(at)?, "unreadable");
+            entry.hold(computer, None, None, &stamp(at)?, "unreadable");
             registry.put_entry(entry.clone());
             return Ok(all("unreadable"));
         }
@@ -1985,7 +1985,7 @@ pub(super) async fn unapply(
             held: Held::OtherAccount,
             ..
         } => {
-            entry.hold(computer, None, &stamp(at)?, "other-account");
+            entry.hold(computer, None, None, &stamp(at)?, "other-account");
             registry.put_entry(entry.clone());
             return Ok(all("mismatch"));
         }
@@ -4004,7 +4004,7 @@ mod tests {
         };
         let nas1_row = |reg: &Registry| {
             let logins = view(reg, &known, accounts(), AT).logins;
-            aac_views::logins::compose(&[], None, &[], &logins, AT)
+            aac_views::logins::compose(&[], None, &[], &logins, &BTreeMap::new(), AT)
                 .rows
                 .into_iter()
                 .find(|r| r.id.ends_with(":nas1"))
@@ -4761,6 +4761,7 @@ mod tests {
             None,
             std::slice::from_ref(&signin),
             &delivered_logins(root, &[], at),
+            &BTreeMap::new(),
             at,
         );
         (signin, view)
@@ -5449,6 +5450,8 @@ mod tests {
                     seen: "seen".into(),
                     profiles: None,
                     applied_fingerprints: BTreeMap::new(),
+                    expires_at: None,
+                    end_seen: true,
                 }],
             });
             fake.take_verbs();
@@ -5514,6 +5517,8 @@ mod tests {
                     seen: "seen".into(),
                     profiles: None,
                     applied_fingerprints: BTreeMap::new(),
+                    expires_at: None,
+                    end_seen: true,
                 }],
             });
             save_registry(&store, &stored_reg).unwrap();
