@@ -360,6 +360,7 @@ pub struct Print {
     pub msg_ids: Option<Value>,
     pub msg_copies: Option<bool>,
     pub msg_future_after: Option<i64>,
+    pub zcode_msg_rowid: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -440,6 +441,7 @@ impl Print {
             msg_ids: None,
             msg_copies: None,
             msg_future_after: None,
+            zcode_msg_rowid: None,
         }
     }
 
@@ -513,6 +515,9 @@ impl Print {
         }
         if let Some(after) = self.msg_future_after {
             map.insert("msgFutureAfter".into(), Value::from(after));
+        }
+        if let Some(rowid) = self.zcode_msg_rowid {
+            map.insert("zcodeMsgRowid".into(), Value::from(rowid));
         }
         if let Some(keys) = &self.devin_pending_messages {
             map.insert("devinPendingMessages".into(), json!(keys));
@@ -657,6 +662,9 @@ impl serde::Serialize for Print {
         }
         if let Some(after) = self.msg_future_after {
             map.serialize_entry("msgFutureAfter", &after)?;
+        }
+        if let Some(rowid) = self.zcode_msg_rowid {
+            map.serialize_entry("zcodeMsgRowid", &rowid)?;
         }
         if let Some(keys) = &self.devin_pending_messages {
             map.serialize_entry("devinPendingMessages", keys)?;

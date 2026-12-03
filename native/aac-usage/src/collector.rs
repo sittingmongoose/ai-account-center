@@ -72,6 +72,7 @@ pub struct Message {
     pub cost: f64,
     pub offset: Option<u64>,
     pub(crate) devin_cursor: Option<DevinCursor>,
+    pub(crate) zcode_rowid: Option<i64>,
 }
 
 pub struct Collector {
@@ -1357,6 +1358,7 @@ impl Collector {
             cost,
             offset,
             devin_cursor: None,
+            zcode_rowid: None,
         });
         if let Some(offset) = offset {
             self.msg_cursor.insert((kind.to_string(), filekey.to_string()), offset);
@@ -1395,14 +1397,21 @@ impl Collector {
             return;
         }
         let kept = self.prior_print(kind, key).and_then(|prior| {
-            prior
-                .msg_through()
-                .map(|through| (through, prior.msg_head().map(|_| "dirty".to_string())))
+            let head = prior.msg_head().map(|_| "dirty".to_string());
+            let rowid = if kind == "zcode" && head.is_none() {
+                prior.zcode_msg_rowid()
+            } else {
+                None
+            };
+            prior.msg_through().map(|through| (through, head, rowid))
         });
-        if let Some((through, head)) = kept {
+        if let Some((through, head, rowid)) = kept {
             self.set_pending(kind, key, |print| {
                 print.msg_through = Some(through);
                 print.msg_head = head;
+                if kind == "zcode" {
+                    print.zcode_msg_rowid = rowid;
+                }
             });
         }
     }
@@ -1415,14 +1424,21 @@ impl Collector {
 
     pub fn carry_store_messages_sent(&mut self, kind: &str, key: &str) {
         let kept = self.prior_print(kind, key).and_then(|prior| {
-            prior
-                .msg_through()
-                .map(|through| (through, prior.msg_head().map(|head| head.to_hex_string())))
+            let head = prior.msg_head().map(|head| head.to_hex_string());
+            let rowid = if kind == "zcode" && head.is_none() {
+                prior.zcode_msg_rowid()
+            } else {
+                None
+            };
+            prior.msg_through().map(|through| (through, head, rowid))
         });
-        if let Some((through, head)) = kept {
+        if let Some((through, head, rowid)) = kept {
             self.set_pending(kind, key, |print| {
                 print.msg_through = Some(through);
                 print.msg_head = head;
+                if kind == "zcode" {
+                    print.zcode_msg_rowid = rowid;
+                }
             });
         }
     }

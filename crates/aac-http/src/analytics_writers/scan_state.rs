@@ -1238,6 +1238,7 @@ fn keep_old_message_marks(
         return saved
             .with("msgThrough", &zero)
             .without("msgHead")
+            .without("zcodeMsgRowid")
             .without("devinNextKey")
             .without("devinCutOverlapMs")
             .without("devinNextRow")
@@ -1254,9 +1255,15 @@ fn keep_old_message_marks(
         .filter(|v| scan_print::as_u64(Some(v)).is_some())
     else {
         return if mode == MessageCursors::HoursOnlyRetry {
-            saved.with("msgThrough", &zero).without("msgHead")
+            saved
+                .with("msgThrough", &zero)
+                .without("msgHead")
+                .without("zcodeMsgRowid")
         } else {
-            saved.without("msgThrough").without("msgHead")
+            saved
+                .without("msgThrough")
+                .without("msgHead")
+                .without("zcodeMsgRowid")
         };
     };
     let saved_fields = saved.fields();
@@ -1267,6 +1274,7 @@ fn keep_old_message_marks(
         return saved
             .with("msgThrough", &zero)
             .without("msgHead")
+            .without("zcodeMsgRowid")
             .without("devinNextKey")
             .without("devinCutOverlapMs")
             .without("devinNextRow")
@@ -1311,17 +1319,27 @@ fn keep_old_message_marks(
     if same || cursor_head_checked {
         let with_through = saved.with("msgThrough", old_through);
         return match old_fields.msg_head.filter(|v| v.get() != "null") {
-            Some(old_head) => with_through.with("msgHead", old_head),
-            None => with_through.without("msgHead"),
+            Some(old_head) => with_through
+                .with("msgHead", old_head)
+                .without("zcodeMsgRowid"),
+            None => match old_fields.zcode_msg_rowid.filter(|v| v.get() != "null") {
+                Some(rowid) => with_through.without("msgHead").with("zcodeMsgRowid", rowid),
+                None => with_through.without("msgHead").without("zcodeMsgRowid"),
+            },
         };
     }
     if aac_providers::WHOLE_STORE_MESSAGE_KINDS.contains(&kind) {
         let with_through = saved.with("msgThrough", old_through);
         return if old_fields.msg_head.is_some_and(|v| v.get() != "null") {
             let dirty = RawValue::from_string("\"dirty\"".into()).expect("dirty");
-            with_through.with("msgHead", &dirty)
+            with_through
+                .with("msgHead", &dirty)
+                .without("zcodeMsgRowid")
         } else {
-            with_through.without("msgHead")
+            match old_fields.zcode_msg_rowid.filter(|v| v.get() != "null") {
+                Some(rowid) => with_through.without("msgHead").with("zcodeMsgRowid", rowid),
+                None => with_through.without("msgHead").without("zcodeMsgRowid"),
+            }
         };
     }
     let grew_same_head = old_fields.msg_head.is_some_and(|v| v.get() != "null")
@@ -4077,6 +4095,56 @@ mod tests {
             "the rewound pass keeps the ledger it rewinds to: {kept}"
         );
         assert!(kept.get("msgFutureAfter").is_none(), "{kept}");
+
+        let zcode_old = make_print(json!({
+            "size": 10,
+            "mtimeMs": 1,
+            "walSize": 0,
+            "walMtimeMs": 0,
+            "msgThrough": 1000,
+            "zcodeMsgRowid": 42,
+            "sqliteMinDateMs": 500
+        }));
+        let zcode_saved = make_print(json!({
+            "size": 20,
+            "mtimeMs": 2,
+            "walSize": 0,
+            "walMtimeMs": 0,
+            "msgThrough": 2000,
+            "msgHead": "store",
+            "sqliteMinDateMs": 500
+        }));
+        let kept = keep_old_message_cursor(
+            "zcode",
+            zcode_saved.clone(),
+            Some(&zcode_old),
+            MessageCursors::Backpressured,
+            0,
+        )
+        .to_value();
+        assert_eq!(kept["msgThrough"], json!(1000), "{kept}");
+        assert_eq!(kept["zcodeMsgRowid"], json!(42), "{kept}");
+        assert!(kept.get("msgHead").is_none(), "{kept}");
+
+        let zcode_widened = make_print(json!({
+            "size": 20,
+            "mtimeMs": 2,
+            "walSize": 0,
+            "walMtimeMs": 0,
+            "msgThrough": 2000,
+            "msgHead": "store",
+            "sqliteMinDateMs": 100
+        }));
+        let widened = keep_old_message_cursor(
+            "zcode",
+            zcode_widened,
+            Some(&zcode_old),
+            MessageCursors::Backpressured,
+            0,
+        )
+        .to_value();
+        assert_eq!(widened["msgThrough"], json!(0), "{widened}");
+        assert!(widened.get("zcodeMsgRowid").is_none(), "{widened}");
     }
 
     #[test]

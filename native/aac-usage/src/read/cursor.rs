@@ -93,7 +93,6 @@ pub fn tokens(input: u64, output: u64, read: u64, write: u64, total: Option<u64>
     }
 }
 
-const MAX_SCAN_ROWS: usize = 250_000;
 const MAX_DELTA_BYTES: usize = 16 * 1024 * 1024;
 type RunId = [u8; 32];
 
@@ -150,16 +149,20 @@ impl Prefix {
 }
 
 struct ReadBudget {
-    row_limit: usize,
+    row_limit: Option<usize>,
     rows: usize,
     bytes: usize,
     deadline: Instant,
 }
 
 impl ReadBudget {
+    fn exceeded_rows(&self) -> bool {
+        self.row_limit.is_some_and(|limit| self.rows > limit)
+    }
+
     fn note(&mut self) -> rusqlite::Result<()> {
         self.rows += 1;
-        if self.rows > self.row_limit || Instant::now() >= self.deadline {
+        if self.exceeded_rows() || Instant::now() >= self.deadline {
             return Err(rusqlite::Error::InvalidQuery);
         }
         Ok(())
@@ -909,10 +912,7 @@ pub fn collect(collector: &mut Collector, home: &Path, extra: &[PathBuf]) -> &'s
     let mut agents = HashMap::new();
     let mut seen = SeenRuns::default();
     let deadline = collector.deadline();
-    let row_limit = collector
-        .lines_left
-        .and_then(|limit| usize::try_from(limit).ok())
-        .map_or(MAX_SCAN_ROWS, |limit| limit.min(MAX_SCAN_ROWS));
+    let row_limit = collector.lines_left.and_then(|limit| usize::try_from(limit).ok());
     let new_budget = || ReadBudget {
         row_limit,
         rows: 0,
@@ -986,7 +986,7 @@ pub fn collect(collector: &mut Collector, home: &Path, extra: &[PathBuf]) -> &'s
         for db in &dbs {
             let key = util::filekey("cursor", db);
             if !read_full(collector, db, &key, &mut agents, &mut seen, &mut budget, same_store_set) {
-                if collector.expired() || collector.row_cap || budget.rows > budget.row_limit {
+                if collector.expired() || collector.row_cap || budget.exceeded_rows() {
                     collector.truncated = true;
                     discard_set(collector);
                     return "ok";

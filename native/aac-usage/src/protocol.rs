@@ -561,6 +561,7 @@ struct MsgState {
     msg_future_after: Option<i64>,
     msg_copies: Option<bool>,
     msg_ids: Option<Value>,
+    zcode_msg_rowid: Option<i64>,
     sqlite_min_date_ms: Option<i64>,
     devin_pending_messages: Option<Box<crate::read::devin::PendingMessages>>,
     devin_next_key: Option<String>,
@@ -578,6 +579,7 @@ impl MsgState {
             msg_future_after: print.msg_future_after,
             msg_copies: print.msg_copies,
             msg_ids: print.msg_ids.clone(),
+            zcode_msg_rowid: print.zcode_msg_rowid,
             sqlite_min_date_ms: print.sqlite_min_date_ms,
             devin_pending_messages: print.devin_pending_messages.clone(),
             devin_next_key: print.devin_next_key.clone(),
@@ -599,6 +601,7 @@ impl MsgState {
             msg_ids: prior
                 .extra("msgIds")
                 .and_then(|raw| serde_json::from_str(raw.get()).ok()),
+            zcode_msg_rowid: prior.zcode_msg_rowid(),
             sqlite_min_date_ms: prior.sqlite_min_date_ms(),
             devin_pending_messages: (!pending.is_empty()).then(|| Box::new(pending)),
             devin_next_key: prior.devin_next_key(),
@@ -615,6 +618,7 @@ impl MsgState {
         print.msg_future_after = self.msg_future_after;
         print.msg_copies = self.msg_copies;
         print.msg_ids = self.msg_ids.clone();
+        print.zcode_msg_rowid = self.zcode_msg_rowid;
         print.devin_pending_messages = self.devin_pending_messages.clone();
         print.devin_next_key = self.devin_next_key.clone();
         print.devin_cut_overlap_ms = self.devin_cut_overlap_ms;
@@ -825,6 +829,17 @@ fn restore_whole_store_prior(kind: &str, print: &mut Print, prior: Option<&MsgSt
     if kind == "antigravity" {
         print.msg_ids = prior.and_then(|state| state.msg_ids.clone());
     }
+    if kind == "zcode" {
+        print.zcode_msg_rowid = if !widened
+            && let Some(prior) = prior
+            && prior.msg_through.is_some()
+            && prior.msg_head.is_none()
+        {
+            prior.zcode_msg_rowid
+        } else {
+            None
+        };
+    }
     if kind == "devin" {
         if widened {
             print.devin_next_key = None;
@@ -1015,12 +1030,16 @@ impl ScanAnswer {
         self.restore_fresh(saved_fresh, saved_partial);
         let first_devin_omitted_forward = first_devin_forward(&self.messages[keep..]);
         let mut last_sent: HashMap<(&str, &str), Option<u64>> = HashMap::new();
+        let mut last_zcode_rowid: HashMap<&str, Option<i64>> = HashMap::new();
         let mut kept_count: HashMap<(&str, &str), usize> = HashMap::new();
         let mut last_devin_forward_ms: HashMap<&str, u64> = HashMap::new();
         for message in &self.messages[..keep] {
             let key = (message.kind.as_str(), message.filekey.as_str());
             last_sent.insert(key, message.offset);
             *kept_count.entry(key).or_insert(0) += 1;
+            if message.kind == "zcode" {
+                last_zcode_rowid.insert(message.filekey.as_str(), message.zcode_rowid);
+            }
             if message.kind == "devin"
                 && let Some(DevinCursor::Forward(node_ms, _)) = &message.devin_cursor
             {
@@ -1083,15 +1102,36 @@ impl ScanAnswer {
                         };
                         let prior_time = whole_store_mark_time(kind, prior_mark);
                         let advanced = mark > prior_time;
-                        let next_mark = if advanced { mark } else { prior_mark };
-                        print.msg_through = Some(next_mark);
-                        print.msg_head = advanced.then(|| "dirty".to_string());
-                        print.codex_message_prefix = None;
-                        if kind == "antigravity"
-                            && let Some(plan) = agy_ledger.filter(|plan| plan.storekey == *file)
-                        {
-                            let count = kept_count.get(&lookup).copied().unwrap_or(0);
-                            print.msg_ids = plan.build(count, next_mark as i64);
+                        if kind == "zcode" {
+                            if *first_omitted == Some(mark) {
+                                print.msg_through = Some(mark);
+                                print.msg_head = None;
+                                print.zcode_msg_rowid = last_zcode_rowid.get(file.as_str()).copied().flatten();
+                            } else if advanced {
+                                print.msg_through = Some(mark);
+                                print.msg_head = Some("dirty".to_string());
+                                print.zcode_msg_rowid = None;
+                            } else {
+                                print.msg_through = Some(prior_mark);
+                                print.msg_head = None;
+                                print.zcode_msg_rowid = if mark == prior_time {
+                                    last_zcode_rowid.get(file.as_str()).copied().flatten()
+                                } else {
+                                    prior.and_then(|state| state.zcode_msg_rowid)
+                                };
+                            }
+                            print.codex_message_prefix = None;
+                        } else {
+                            let next_mark = if advanced { mark } else { prior_mark };
+                            print.msg_through = Some(next_mark);
+                            print.msg_head = advanced.then(|| "dirty".to_string());
+                            print.codex_message_prefix = None;
+                            if kind == "antigravity"
+                                && let Some(plan) = agy_ledger.filter(|plan| plan.storekey == *file)
+                            {
+                                let count = kept_count.get(&lookup).copied().unwrap_or(0);
+                                print.msg_ids = plan.build(count, next_mark as i64);
+                            }
                         }
                     } else {
                         restore_whole_store_prior(kind, print, prior, &mut data.partial);
@@ -1220,7 +1260,13 @@ impl ScanAnswer {
         if self.messages_wanted && !self.messages.is_empty() {
             drop(full);
             self.messages.sort_by(|a, b| {
-                (&a.kind, &a.filekey, &a.devin_cursor, a.offset).cmp(&(&b.kind, &b.filekey, &b.devin_cursor, b.offset))
+                (&a.kind, &a.filekey, &a.devin_cursor, a.offset, a.zcode_rowid).cmp(&(
+                    &b.kind,
+                    &b.filekey,
+                    &b.devin_cursor,
+                    b.offset,
+                    b.zcode_rowid,
+                ))
             });
             let saved_fresh: Vec<HashMap<String, MsgState>> = self
                 .kinds

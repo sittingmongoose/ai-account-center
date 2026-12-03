@@ -1242,6 +1242,10 @@ impl PriorPrint {
         self.extra("msgFutureAfter").and_then(|value| value.get().parse().ok())
     }
 
+    pub fn zcode_msg_rowid(&self) -> Option<i64> {
+        self.extra("zcodeMsgRowid").and_then(|value| value.get().parse().ok())
+    }
+
     fn field_text(&self, name: &str) -> Option<&str> {
         self.rare
             .as_deref()?

@@ -441,3 +441,94 @@ fn rv_cursor_125k_store_after_refused_write_and_drain_completes() {
     assert_eq!(next["truncated"], false);
     assert!(messages(&next).is_empty(), "{next}");
 }
+
+#[test]
+fn rv_cursor_over_250k_store_pages_without_truncation() {
+    let now = now_ms();
+    let n = 250_005i64;
+    let home = tempfile::tempdir().unwrap();
+    let db = cursor_db(home.path());
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    {
+        let mut connection = Connection::open(&db).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE runs (run_id TEXT, agent_id TEXT, model TEXT, started_at TEXT,
+                  finished_at TEXT, usage_json TEXT);",
+            )
+            .unwrap();
+        let tx = connection.transaction().unwrap();
+        {
+            let mut insert = tx
+                .prepare("INSERT INTO runs VALUES (?1, 'agent-one', 'fixture-model', ?2, ?2, ?3)")
+                .unwrap();
+            for i in 0..n {
+                insert
+                    .execute(rusqlite::params![
+                        format!("run-{i:06}"),
+                        util::iso_from_ms(now - 15 * 86_400_000 + i * 1_000),
+                        cursor_usage(10),
+                    ])
+                    .unwrap();
+            }
+        }
+        tx.commit().unwrap();
+    }
+    let cutoff = now - 31 * 86_400_000;
+
+    let pass1 = scan_from(home.path(), &["cursor"], None, true, cutoff);
+    assert_eq!(
+        pass1["truncated"],
+        false,
+        "over-250k store must not truncate: {}",
+        summary(&pass1, "cursor")
+    );
+    assert_eq!(pass1["messagesCut"], true);
+    let sent1 = messages(&pass1);
+    assert_eq!(sent1.len(), 20_000);
+    let input1: u64 = pass1["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["i"].as_u64().unwrap_or(0))
+        .sum();
+    assert_eq!(input1, (n as u64) * 10);
+    let print1 = pass1["kinds"]["cursor"]["fingerprints"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap();
+    assert_eq!(print1["msgThrough"].as_u64(), Some(20_001));
+
+    cursor_append(&db, "run-after-250k", now - 3_600_000);
+    let pass2 = scan_from(home.path(), &["cursor"], Some(&pass1), true, cutoff);
+    assert_eq!(pass2["truncated"], false, "appended over-250k store must not truncate");
+    assert_eq!(pass2["messagesCut"], true);
+    let sent2 = messages(&pass2);
+    assert_eq!(sent2.len(), 20_000);
+    let input2: u64 = pass2["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["i"].as_u64().unwrap_or(0))
+        .sum();
+    assert_eq!(input2, (n as u64) * 10 + 77);
+    let print2 = pass2["kinds"]["cursor"]["fingerprints"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap();
+    assert_eq!(print2["msgThrough"].as_u64(), Some(40_001));
+
+    let pass3 = scan_from(home.path(), &["cursor"], Some(&pass2), true, cutoff);
+    assert_eq!(pass3["truncated"], false);
+    let sent3 = messages(&pass3);
+    assert_eq!(sent3.len(), 20_000);
+    let mut delivered: HashSet<String> = HashSet::new();
+    for m in sent1.iter().chain(&sent2).chain(&sent3) {
+        delivered.insert(m["key"].as_str().unwrap().to_string());
+    }
+    assert_eq!(delivered.len(), 60_000);
+}

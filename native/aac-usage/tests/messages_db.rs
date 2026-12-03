@@ -323,12 +323,8 @@ fn zcode_capped_store_continues_on_the_next_scan() {
     let rest = messages(&second);
     assert_eq!(
         rest.len(),
-        2,
-        "the capped row and one replay of the last delivered row: {second}"
-    );
-    assert!(
-        rest.iter().any(|m| m["at"] == 1_794_430_879_999u64),
-        "the resume is inclusive at the last delivered millisecond: {rest:?}"
+        1,
+        "resuming by (ms, rowid) sends only the capped row: {second}"
     );
     assert!(
         rest.iter().any(|m| m["at"] == 1_794_430_880_000u64),
@@ -4311,4 +4307,117 @@ fn r74_devin_null_sweep_still_rescans_when_real_null_reply_arrives_mid_sweep() {
     );
     assert_eq!(delivered, expected);
     assert!(messages(&scan(home.path(), &["devin"], Some(&prior), true)).is_empty());
+}
+
+#[test]
+fn zcode_late_earlier_sorting_row_in_full_page_millisecond_is_sent() {
+    let home = tempfile::tempdir().unwrap();
+    let mut conn = zcode_open(home.path());
+    let t = (now_ms() / 3_600_000 - 3) * 3_600_000;
+    let tx = conn.transaction().unwrap();
+    {
+        let mut insert = tx
+            .prepare("INSERT INTO model_usage VALUES (?1, 'fixture-model', 'fixture-provider', ?2, 10, 1, 0, 0)")
+            .unwrap();
+        for i in 0..20_001i64 {
+            insert.execute(params![format!("s-{i:05}"), t]).unwrap();
+        }
+        insert.execute(params!["s-later", t + 3_600_000]).unwrap();
+    }
+    tx.commit().unwrap();
+
+    let first = scan(home.path(), &["zcode"], None, true);
+    assert_eq!(first["messagesCut"], true, "{first}");
+    assert_eq!(messages(&first).len(), 20_000);
+    let mut delivered = message_keys(&first);
+
+    zcode_insert(&conn, "a-late-first", t);
+    let second = scan(home.path(), &["zcode"], Some(&first), true);
+    delivered.extend(message_keys(&second));
+
+    zcode_insert(&conn, "s-after", t + 7_200_000);
+    let third = scan(home.path(), &["zcode"], Some(&second), true);
+    delivered.extend(message_keys(&third));
+
+    let fourth = scan(home.path(), &["zcode"], Some(&third), true);
+    delivered.extend(message_keys(&fourth));
+
+    assert!(
+        delivered.contains(&zcode_fixture_key("a-late-first", t)),
+        "late earlier-sorting row at cut millisecond must not be skipped"
+    );
+    assert!(delivered.contains(&zcode_fixture_key("s-later", t + 3_600_000)));
+    assert!(delivered.contains(&zcode_fixture_key("s-after", t + 7_200_000)));
+    assert_eq!(delivered.len(), 20_004);
+    assert!(messages(&fourth).is_empty(), "steady state must be quiet: {fourth}");
+}
+
+#[test]
+fn zcode_bounded_bytes_cut_inside_one_millisecond_converges_and_keeps_late_row() {
+    let home = tempfile::tempdir().unwrap();
+    let conn = zcode_open(home.path());
+    let t0 = (now_ms() / 3_600_000 - 3) * 3_600_000;
+    for i in 0..12i64 {
+        zcode_insert(&conn, &format!("s-{i:02}"), t0);
+    }
+    let cap = cap_for_messages(home.path(), "zcode", None, 5);
+    let first = bounded_scan(home.path(), "zcode", None, cap);
+    assert_eq!(first["messagesCut"], true, "{first}");
+    assert_eq!(messages(&first).len(), 5, "{first}");
+    let mut delivered = message_keys(&first);
+
+    zcode_insert(&conn, "a-late-first", t0);
+    let mut prior = first;
+    let mut finished = false;
+    for _ in 0..6 {
+        let page = bounded_scan(home.path(), "zcode", Some(&prior), cap);
+        delivered.extend(message_keys(&page));
+        let cut = page["messagesCut"] == true;
+        prior = page;
+        if !cut {
+            finished = true;
+            break;
+        }
+    }
+    assert!(finished, "same-millisecond byte-cut paging must converge: {prior}");
+    assert!(delivered.contains(&zcode_fixture_key("a-late-first", t0)));
+    for i in 0..12i64 {
+        assert!(delivered.contains(&zcode_fixture_key(&format!("s-{i:02}"), t0)));
+    }
+    assert_eq!(delivered.len(), 13);
+    assert!(messages(&scan(home.path(), &["zcode"], Some(&prior), true)).is_empty());
+}
+
+#[test]
+fn zcode_identical_rows_split_across_same_millisecond_cut_keep_distinct_keys() {
+    let home = tempfile::tempdir().unwrap();
+    let mut conn = zcode_open(home.path());
+    let t = (now_ms() / 3_600_000 - 3) * 3_600_000;
+    let tx = conn.transaction().unwrap();
+    {
+        let mut insert = tx
+            .prepare(
+                "INSERT INTO model_usage VALUES ('same-session', 'fixture-model', 'fixture-provider', ?1, 10, 1, 0, 0)",
+            )
+            .unwrap();
+        for _ in 0..20_003i64 {
+            insert.execute([t]).unwrap();
+        }
+    }
+    tx.commit().unwrap();
+
+    let first = scan(home.path(), &["zcode"], None, true);
+    assert_eq!(first["messagesCut"], true);
+    assert_eq!(messages(&first).len(), 20_000);
+    let first_keys = message_keys(&first);
+    assert_eq!(first_keys.len(), 20_000);
+
+    let second = scan(home.path(), &["zcode"], Some(&first), true);
+    let second_keys = message_keys(&second);
+    assert_eq!(messages(&second).len(), 3, "{second}");
+    assert_eq!(second_keys.len(), 3);
+    assert!(second_keys.is_disjoint(&first_keys));
+
+    let third = scan(home.path(), &["zcode"], Some(&second), true);
+    assert!(messages(&third).is_empty(), "{third}");
 }

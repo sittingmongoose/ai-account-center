@@ -68,6 +68,8 @@ pub(super) struct Fields<'a> {
     #[serde(default, borrow, deserialize_with = "present")]
     pub msg_ids: Option<&'a RawValue>,
     #[serde(default, borrow, deserialize_with = "present")]
+    pub zcode_msg_rowid: Option<&'a RawValue>,
+    #[serde(default, borrow, deserialize_with = "present")]
     pub devin_pending_messages: Option<&'a RawValue>,
     #[serde(default, borrow, deserialize_with = "present")]
     pub devin_next_key: Option<&'a RawValue>,
