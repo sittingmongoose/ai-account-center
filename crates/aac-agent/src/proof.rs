@@ -105,3 +105,34 @@ pub(crate) fn words(raw: &str) -> impl Iterator<Item = &str> {
     ascii(raw);
     raw.split(space).filter(|s| !s.is_empty())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{reject, scope_opt};
+
+    #[test]
+    fn nested_scope_keeps_an_outer_rejection() {
+        let outer = scope_opt(|| {
+            reject();
+            assert_eq!(scope_opt(|| 1), Some(1));
+            2
+        });
+        assert_eq!(outer, None);
+    }
+
+    #[test]
+    fn nested_scope_keeps_an_inner_rejection_local() {
+        let outer = scope_opt(|| {
+            assert_eq!(
+                scope_opt(|| {
+                    reject();
+                    1
+                }),
+                None
+            );
+            assert_eq!(scope_opt(|| 2), Some(2));
+            3
+        });
+        assert_eq!(outer, Some(3));
+    }
+}
