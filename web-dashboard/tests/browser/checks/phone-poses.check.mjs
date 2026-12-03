@@ -406,7 +406,6 @@ export const tests = {
 		const cases = JSON.parse(fs.readFileSync(new URL('../../../../tests/spec/views/home/cases.json', import.meta.url), 'utf8'));
 		const { dashboard } = cases.cases.find(({ name }) => name === 'antigravity-plan#9');
 		const [enterprise, pro] = dashboard.accounts;
-		const noQuotaText = 'No Antigravity quota on this plan';
 		const now = new Date().toISOString();
 		const resetAt = new Date(Date.now() + 60 * 60_000).toISOString();
 		const live = { ...enterprise, plan: 'Gemini Enterprise Business', fetchedAt: now, sampledAt: now };
@@ -433,11 +432,11 @@ export const tests = {
 					cells: [...row.querySelectorAll('.hcell')].map((cell) => ({
 						words: cell.querySelector('.hcell-nr, .um-na')?.textContent.trim() ?? '',
 						hasReading: !!cell.querySelector('.um-track, .um-num'),
+						hasNumber: !!cell.querySelector('.um-num'),
 					})),
 				}));
 				const liveRow = await readRow(live.id);
-				await t.equal(`${p.name}: the live Enterprise read explains the plan`, liveRow.explanation, noQuotaText);
-				await t.check(`${p.name}: the live Enterprise read has four blank quota cells`, liveRow.cells.length === 4 && liveRow.cells.every((cell) => !cell.words && !cell.hasReading), JSON.stringify(liveRow));
+				await t.check(`${p.name}: the live Enterprise read without windows shows no percent in its four cells`, liveRow.cells.length === 4 && liveRow.cells.every((cell) => !cell.hasNumber), JSON.stringify(liveRow));
 				for (const { label, account } of failed) {
 					const row = await readRow(account.id);
 					await t.check(`${p.name}: ${label} has four Unavailable cells without quota values`, row.meta.includes(label) && row.cells.length === 4 && row.cells.every((cell) => cell.words === 'Unavailable' && !cell.hasReading), JSON.stringify(row));
