@@ -31,6 +31,7 @@ static REF: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"^@[A-Za-z0-9]{1,40}:e\d{1,6}$").expect("static regex"));
 
 const CHROME_DOCUMENT: &str = include_str!("chrome_document.py");
+const ANOTHER_ACCOUNT: &str = "Use another account";
 static REDIRECT_SLOT: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"^open\.[A-Za-z0-9]{6}$").expect("static regex"));
 
@@ -236,6 +237,10 @@ pub fn magic_link(source: &str) -> Option<String> {
 /// Whether page text shows a check only a person may pass.
 pub fn shows_check(texts: &[String]) -> bool {
     texts.iter().any(|t| CHECK.is_match(t))
+}
+
+fn is_email_choice(name: &str) -> bool {
+    name.to_lowercase().contains("email") && !name.contains('@')
 }
 
 /// A link that may be opened in a profile: claude.ai pages only, nothing that could escape the
@@ -541,7 +546,15 @@ ps -axo pid=,command= | awk -v d="--user-data-dir=$D " 'index($0" ", d) && $0 !~
         let mut buttons = self
             .find(window, "button", None)
             .into_iter()
-            .filter(|b| b.element.name.to_lowercase().contains("email"));
+            .filter(|b| is_email_choice(&b.element.name));
+        let button = buttons.next()?;
+        buttons.next().is_none().then_some(button)
+    }
+
+    fn another_account(&self, window: &FlowWindow) -> Option<FlowElement> {
+        let mut buttons = self
+            .find(window, "button", Some(ANOTHER_ACCOUNT))
+            .into_iter();
         let button = buttons.next()?;
         buttons.next().is_none().then_some(button)
     }
@@ -739,9 +752,11 @@ sqlite3 "file:$D/Default/Cookies?immutable=1" "select max(expires_utc) from cook
     ) -> SignInByMail {
         let start = Instant::now();
         let mut asked = false;
+        let mut saw_login = false;
         let mut saw_field = false;
         let mut refused = false;
         let mut pressed = false;
+        let mut left_chooser = false;
         let mut check_since: Option<Instant> = None;
         while start.elapsed() < self.waits.page && !asked {
             self.sleep();
@@ -763,6 +778,7 @@ sqlite3 "file:$D/Default/Cookies?immutable=1" "select max(expires_utc) from cook
             if page != Page::Login {
                 continue;
             }
+            saw_login = true;
             let field = self.email_field(window);
             let button = self.email_button(window);
             saw_field |= field.is_some();
@@ -786,6 +802,11 @@ sqlite3 "file:$D/Default/Cookies?immutable=1" "select max(expires_utc) from cook
                 (None, Some(choice)) if !pressed => {
                     pressed = self.press(Page::Login, &choice);
                 }
+                (None, None) if !left_chooser => {
+                    if let Some(another) = self.another_account(window) {
+                        left_chooser = self.press(Page::Login, &another);
+                    }
+                }
                 _ => {}
             }
         }
@@ -794,7 +815,9 @@ sqlite3 "file:$D/Default/Cookies?immutable=1" "select max(expires_utc) from cook
                 return SignInByMail::Check;
             }
             self.quit(email);
-            return SignInByMail::Failed(if saw_field {
+            return SignInByMail::Failed(if !saw_login {
+                "no_login_page"
+            } else if saw_field {
                 if refused {
                     "email_not_set"
                 } else {
@@ -1179,6 +1202,8 @@ mod tests {
         buttons: Mutex<Vec<&'static str>>,
         /// The press that reveals the field: the button's name and the fields it shows.
         reveal: Option<(&'static str, Vec<&'static str>)>,
+        reveal_buttons: Option<Vec<&'static str>>,
+        lands_on: Option<&'static str>,
         refuse_set: bool,
         /// Whether the mailed link signed this profile in (the app answers on the flow page).
         signed_in: Mutex<bool>,
@@ -1203,6 +1228,8 @@ mod tests {
                 fields: Mutex::new(fields),
                 buttons: Mutex::new(buttons),
                 reveal,
+                reveal_buttons: None,
+                lands_on: None,
                 refuse_set: false,
                 signed_in: Mutex::new(false),
                 flow_still_login: false,
@@ -1286,7 +1313,10 @@ mod tests {
                         *page = url;
                     }
                 } else {
-                    *page = "https://claude.ai/login?reauth=1".into();
+                    *page = self
+                        .lands_on
+                        .unwrap_or("https://claude.ai/login?reauth=1")
+                        .into();
                 }
                 return ok("AACNAVIGATE\n");
             }
@@ -1351,11 +1381,16 @@ mod tests {
             if s.contains("--role button") {
                 let buttons = self.buttons.lock().expect("lock").clone();
                 let wanted = asked_name(s);
-                let shown: Vec<&'static str> = buttons
+                let shown: Vec<String> = buttons
                     .into_iter()
-                    .filter(|b| wanted.is_none_or(|w| w == *b))
+                    .enumerate()
+                    .filter(|(_, b)| wanted.is_none_or(|w| w == *b))
+                    .map(|(i, name)| format!(r#"{{"name":"{name}","ref_id":"@s1:e{}"}}"#, i + 1))
                     .collect();
-                return ok(&matches(&shown));
+                return ok(&format!(
+                    r#"{{"ok":true,"data":{{"matches":[{}]}}}}"#,
+                    shown.join(",")
+                ));
             }
             if s.contains("--role statictext") {
                 return if *self.signed_in.lock().expect("lock") {
@@ -1382,6 +1417,9 @@ mod tests {
                     && *reveals == pressed
                 {
                     *self.fields.lock().expect("lock") = fields.clone();
+                    if let Some(buttons) = &self.reveal_buttons {
+                        *self.buttons.lock().expect("lock") = buttons.clone();
+                    }
                 }
                 if pressed == "Authorize" {
                     *self.page.lock().expect("lock") = CALLBACK.into();
@@ -1461,6 +1499,120 @@ mod tests {
             .position(|l| l == "set-value")
             .expect("the field is filled");
         assert!(pressed < filled, "press first, then fill: {log:?}");
+    }
+
+    fn fixture_view(view: &str) -> (Vec<&'static str>, Vec<&'static str>) {
+        let page: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/claude-login-page-2026-12-03.json"
+        ))
+        .expect("fixture json");
+        let names = |role: &str| -> Vec<&'static str> {
+            page["views"][view]["accessible"][role]
+                .as_array()
+                .expect("fixture role")
+                .iter()
+                .map(|name| {
+                    &*Box::leak(
+                        name.as_str()
+                            .expect("fixture name")
+                            .to_owned()
+                            .into_boxed_str(),
+                    )
+                })
+                .collect()
+        };
+        (names("textfield"), names("button"))
+    }
+
+    fn account_chooser_login() -> Login {
+        let (fields, buttons) = fixture_view("account_chooser");
+        let (after_fields, after_buttons) = fixture_view("after_use_another_account");
+        let mut fake = Login::new(fields, buttons, Some(("Use another account", after_fields)));
+        fake.reveal_buttons = Some(after_buttons);
+        fake
+    }
+
+    #[test]
+    fn sign_in_by_mail_fills_the_current_fresh_login_page() {
+        let (fields, buttons) = fixture_view("fresh_profile");
+        let fake = Login::new(fields, buttons, None);
+        let b = login_browser(&fake);
+        assert_eq!(b.sign_in_by_mail("a@b.com", || 0), SignInByMail::SignedIn);
+        let log = fake.logged();
+        assert!(log.contains(&"set-value".to_owned()), "{log:?}");
+        assert!(
+            log.contains(&"press Continue with email".to_owned()),
+            "{log:?}"
+        );
+    }
+
+    #[test]
+    fn sign_in_by_mail_leaves_the_account_chooser_through_use_another_account() {
+        let fake = account_chooser_login();
+        let b = login_browser(&fake);
+        assert_eq!(b.sign_in_by_mail("a@b.com", || 0), SignInByMail::SignedIn);
+        let log = fake.logged();
+        let left = log
+            .iter()
+            .position(|l| l == "press Use another account")
+            .expect("the chooser is left");
+        let filled = log
+            .iter()
+            .position(|l| l == "set-value")
+            .expect("the field is filled");
+        assert!(left < filled, "{log:?}");
+        assert!(
+            log.iter()
+                .filter(|l| l.starts_with("press "))
+                .all(|l| l == "press Use another account" || l == "press Continue with email"),
+            "{log:?}"
+        );
+    }
+
+    #[test]
+    fn sign_in_by_mail_never_takes_an_account_row_for_the_email_choice() {
+        let fake = account_chooser_login();
+        *fake.buttons.lock().expect("lock") = vec![
+            "Use another account",
+            "Fixture Person myemail@example.invalid",
+            "Remove myemail@example.invalid from this device",
+        ];
+        let b = login_browser(&fake);
+        assert_eq!(b.sign_in_by_mail("a@b.com", || 0), SignInByMail::SignedIn);
+        let log = fake.logged();
+        assert!(!log.iter().any(|l| l.contains("myemail@")), "{log:?}");
+    }
+
+    #[test]
+    fn sign_in_by_mail_names_a_chooser_that_never_shows_the_box() {
+        let mut fake = account_chooser_login();
+        fake.reveal = None;
+        let b = login_browser(&fake);
+        assert_eq!(
+            b.sign_in_by_mail("a@b.com", || 0),
+            SignInByMail::Failed("no_email_box")
+        );
+        let log = fake.logged();
+        assert_eq!(
+            log.iter()
+                .filter(|l| *l == "press Use another account")
+                .count(),
+            1,
+            "{log:?}"
+        );
+    }
+
+    #[test]
+    fn sign_in_by_mail_says_the_login_page_never_showed() {
+        let (fields, buttons) = fixture_view("fresh_profile");
+        let mut fake = Login::new(fields, buttons, None);
+        fake.lands_on = Some("https://claude.ai/new");
+        let b = login_browser(&fake);
+        assert_eq!(
+            b.sign_in_by_mail("a@b.com", || 0),
+            SignInByMail::Failed("no_login_page")
+        );
+        assert!(!fake.logged().contains(&"set-value".to_owned()));
     }
 
     #[test]

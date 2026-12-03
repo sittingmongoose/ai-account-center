@@ -1,0 +1,90 @@
+{
+  "source": "https://claude.ai/login, public sign-in page, loaded signed out in a temporary headless Chrome profile on 2026-12-03; the chooser view was rendered by seeding a made-up remembered account (fixture@example.invalid) into that temporary profile; nothing was typed or submitted",
+  "redaction": "element names and attributes only; generated ids, hCaptcha fields, marketing links and page text removed",
+  "views": {
+    "fresh_profile": {
+      "dom": [
+        {"tag": "claude-sign-in"},
+        {"tag": "button", "type": "button", "id": "google", "data-testid": "login-with-google", "text": "Continue with Google"},
+        {"tag": "button", "type": "button", "id": "apple", "data-testid": "login-with-apple", "text": "Continue with Apple"},
+        {"tag": "form", "method": "dialog"},
+        {"tag": "input", "type": "email", "id": "email", "autocomplete": "email", "placeholder": "Enter your email", "aria-label": "Email", "data-testid": "email"},
+        {"tag": "button", "type": "submit", "data-testid": "continue", "text": "Continue with email"},
+        {"tag": "button", "type": "button", "data-testid": "download-desktop-app", "text": "Download desktop app"}
+      ],
+      "accessible": {
+        "textfield": ["Email"],
+        "button": [
+          "Download desktop app",
+          "Try Claude",
+          "Try Claude",
+          "Try Claude",
+          "What is Claude and how does it work?",
+          "What should I use Claude for?",
+          "How much does it cost to use?",
+          "Privacy choices",
+          "Continue with Google",
+          "Continue with Apple",
+          "Continue with email",
+          "Play video"
+        ]
+      }
+    },
+    "account_chooser": {
+      "dom": [
+        {"tag": "claude-sign-in"},
+        {"tag": "h2", "text": "Choose an account"},
+        {"tag": "ul", "role": "list"},
+        {"tag": "button", "type": "button", "text": "Fixture Person fixture@example.invalid"},
+        {"tag": "button", "type": "button", "aria-label": "Remove fixture@example.invalid from this device"},
+        {"tag": "button", "type": "button", "data-testid": "login-use-another-account", "text": "Use another account"},
+        {"tag": "button", "type": "button", "data-testid": "download-desktop-app", "text": "Download desktop app"}
+      ],
+      "accessible": {
+        "textfield": [],
+        "button": [
+          "Download desktop app",
+          "Try Claude",
+          "Try Claude",
+          "Try Claude",
+          "What is Claude and how does it work?",
+          "What should I use Claude for?",
+          "How much does it cost to use?",
+          "Privacy choices",
+          "Use another account",
+          "Fixture Person fixture@example.invalid",
+          "Remove fixture@example.invalid from this device"
+        ]
+      }
+    },
+    "after_use_another_account": {
+      "dom": [
+        {"tag": "claude-sign-in"},
+        {"tag": "button", "type": "button", "data-testid": "login-all-accounts", "text": "All accounts"},
+        {"tag": "button", "type": "button", "id": "google", "data-testid": "login-with-google", "text": "Continue with Google"},
+        {"tag": "button", "type": "button", "id": "apple", "data-testid": "login-with-apple", "text": "Continue with Apple"},
+        {"tag": "form", "method": "dialog"},
+        {"tag": "input", "type": "email", "id": "email", "autocomplete": "email", "placeholder": "Enter your email", "aria-label": "Email", "data-testid": "email"},
+        {"tag": "button", "type": "submit", "data-testid": "continue", "text": "Continue with email"},
+        {"tag": "button", "type": "button", "data-testid": "download-desktop-app", "text": "Download desktop app"}
+      ],
+      "accessible": {
+        "textfield": ["Email"],
+        "button": [
+          "Download desktop app",
+          "Try Claude",
+          "Try Claude",
+          "Try Claude",
+          "What is Claude and how does it work?",
+          "What should I use Claude for?",
+          "How much does it cost to use?",
+          "Privacy choices",
+          "All accounts",
+          "Continue with Google",
+          "Continue with Apple",
+          "Continue with email"
+        ]
+      }
+    }
+  }
+}
