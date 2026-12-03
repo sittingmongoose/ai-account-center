@@ -2184,6 +2184,14 @@ pub fn claim_line_red(said: &Said, reason_covers_it: bool) -> bool {
     said.bad && !(reason_covers_it && recovery_guidance)
 }
 
+fn claim_line_offers_check(said: &Said, pending: bool) -> bool {
+    said.check || pending
+}
+
+pub fn inventory_note_check(mode: &str, bad: bool, claim_line_offers_check: bool) -> bool {
+    mode == "claim" && bad && !claim_line_offers_check
+}
+
 pub fn claim_line(said: Option<Said>, lock: &Unresolved) -> Option<Said> {
     said.or_else(|| {
         (lock.blocks() && lock.has_claim_evidence()).then(|| Said {
@@ -2285,7 +2293,7 @@ pub fn ResetsGroup(
         let said = rc.unresolved.with(|lock| claim_line(rc.said.get(), lock));
         let reason_covers_it = why().is_some_and(|(_, bad)| bad) && rc.token_until.get().is_none();
         said.map(|s| {
-            let show_check = s.check || pending;
+            let show_check = claim_line_offers_check(&s, pending);
             let red = claim_line_red(&s, reason_covers_it);
             view! {
                 <div class="fg-line fg-said" class:w-crit=red role="status" data-probe="reset-result">
@@ -2330,7 +2338,27 @@ pub fn ResetsGroup(
                     </tbody>
                 </table>
             })}
-            {move || why().map(|(text, bad)| view! { <p class="fg-line" class:w-crit=bad>{text}</p> })}
+            {move || why().map(|(text, bad)| {
+                let claim_check = rc.shows_claim_evidence()
+                    && rc.unresolved.with(|lock| {
+                        claim_line(rc.said.get(), lock)
+                            .is_some_and(|said| claim_line_offers_check(&said, lock.blocks()))
+                    });
+                if inventory_note_check(&mode_s.get_value(), bad, claim_check) {
+                    view! {
+                        <div class="fg-line fg-said" class:w-crit=bad role="status">
+                            <span>{text}</span>
+                            <button type="button" class="btn sm" data-probe="resets-check"
+                                disabled=move || rc.check_busy()
+                                on:click=move |e: web_sys::MouseEvent| { e.stop_propagation(); rc.check_again(); }>
+                                {move || if rc.check_busy() { "Checking\u{2026}" } else { "Check again" }}
+                            </button>
+                        </div>
+                    }.into_any()
+                } else {
+                    view! { <p class="fg-line" class:w-crit=bad>{text}</p> }.into_any()
+                }
+            })}
             {pending_line}
             {move || zai_external().then(|| view! {
                 <p class="fg-line"><a class="btn sm ghost" href="https://z.ai/manage-apikey/subscription" target="_blank" rel="noopener noreferrer">"Use in Z.ai \u{2197}"</a></p>

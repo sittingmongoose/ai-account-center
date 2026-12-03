@@ -11,6 +11,7 @@ pub(crate) struct Live {
     scanning: AtomicBool,
     refresh_gen: AtomicU64,
     answered_gen: AtomicU64,
+    collection_stopped: AtomicBool,
 }
 
 impl Live {
@@ -36,6 +37,14 @@ impl Live {
     /// A pending refresh request; the job answers it on its next tick without hiding it.
     pub(crate) fn take_refresh(&self) -> bool {
         self.pending_refresh()
+    }
+
+    pub(crate) fn collection_stopped(&self) -> bool {
+        self.collection_stopped.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_collection_stopped(&self, stopped: bool) {
+        self.collection_stopped.store(stopped, Ordering::Release);
     }
 
     /// Mark a pass running for the guard's lifetime. Dropping it completes a queued Refresh.

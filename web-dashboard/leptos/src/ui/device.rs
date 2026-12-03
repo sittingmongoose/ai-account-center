@@ -328,17 +328,20 @@ pub fn start(embed: bool) {
         }
         let _ = body.append_child(probe);
     }
-    let (screen_width, screen_height) = window()
-        .screen()
-        .ok()
-        .map(|s| {
-            (
-                s.width().unwrap_or(0) as f64,
-                s.height().unwrap_or(0) as f64,
-            )
-        })
-        .unwrap_or((0.0, 0.0));
-    let duo = is_duo(screen_width, screen_height);
+    let screen_size = || {
+        window()
+            .screen()
+            .ok()
+            .map(|s| {
+                (
+                    s.width().unwrap_or(0) as f64,
+                    s.height().unwrap_or(0) as f64,
+                )
+            })
+            .unwrap_or((0.0, 0.0))
+    };
+    let (start_width, start_height) = screen_size();
+    let duo = is_duo(start_width, start_height);
     let standalone = js_sys::Reflect::get(window().navigator().as_ref(), &"standalone".into())
         .ok()
         .and_then(|v| v.as_bool());
@@ -405,6 +408,7 @@ pub fn start(embed: bool) {
             let _ = style.set_property("--safe-bottom", &px(insets.bottom));
             let _ = style.set_property("--safe-left", &px(insets.left));
             // The tall reserve clears the Duo's clock and signal ring; any other device's rail starts near the top.
+            let (screen_width, screen_height) = screen_size();
             let browser_strip = duo
                 && (browser_tab_holds_the_status_bar(standalone, width, height)
                     || browser_owns_strip(screen_width, screen_height, width, height));

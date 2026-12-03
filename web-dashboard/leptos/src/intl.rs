@@ -10,6 +10,8 @@ const DAY: f64 = 86_400_000.0;
 
 thread_local! {
     static DISPLAY_ZONE: RefCell<String> = RefCell::new(DEFAULT_DISPLAY_TIME_ZONE.to_string());
+    static DISPLAY_ZONE_CHANGES: leptos::prelude::ArcTrigger = leptos::prelude::ArcTrigger::new();
+    /// The display zone's parts formatter (`zonedParts`), rebuilt when the zone changes.
     static PARTS: RefCell<Option<(String, JsValue)>> = const { RefCell::new(None) };
     static ZONE_NAME: RefCell<Option<(String, JsValue)>> = const { RefCell::new(None) };
     static PROBES: RefCell<HashMap<String, Value>> = RefCell::new(HashMap::new());
@@ -123,18 +125,34 @@ pub fn set_display_time_zone(value: &str) -> bool {
     if !is_display_time_zone(value) {
         return false;
     }
-    DISPLAY_ZONE.with(|zone| {
-        if *zone.borrow() != value {
+    store_display_time_zone(value);
+    true
+}
+
+fn store_display_time_zone(value: &str) {
+    let changed = DISPLAY_ZONE.with(|zone| {
+        let changed = *zone.borrow() != value;
+        if changed {
             *zone.borrow_mut() = value.to_string();
         }
+        changed
     });
-    true
+    if changed {
+        DISPLAY_ZONE_CHANGES.with(leptos::prelude::Notify::notify);
+    }
 }
 
 pub fn display_time_zone() -> String {
     DISPLAY_ZONE.with(|zone| zone.borrow().clone())
 }
 
+pub fn track_display_time_zone() {
+    DISPLAY_ZONE_CHANGES.with(leptos::prelude::Track::track);
+}
+
+// ---------------------------------------------------------------- the wall clock and its arithmetic
+
+/// A display-zone wall clock (`zonedParts`): JavaScript numbers, NaN where the formatter wrote something else.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Parts {
     pub year: f64,

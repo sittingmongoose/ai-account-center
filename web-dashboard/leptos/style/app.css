@@ -1284,7 +1284,7 @@ button.ut-row:disabled { cursor: default; opacity: 1; }
 .ft td small { display: block; color: var(--ink-3); font-size: 11px; line-height: 1.35; margin-top: 1px; font-weight: 400; font-variation-settings: 'wght' 400; }
 .ft td small.w-crit { color: var(--crit-text); font-weight: 600; font-variation-settings: 'wght' 600; }
 .ft .w { font-weight: 620; font-variation-settings: 'wght' 620; white-space: nowrap; }
-.ft .w small { white-space: normal; overflow-wrap: break-word; }
+.ft.signins-table .w small { white-space: normal; overflow-wrap: break-word; }
 .ft td.mono { overflow-wrap: break-word; }
 .ft tr.spent td, .ft tr.spent .w { color: var(--ink-3); font-weight: 400; font-variation-settings: 'wght' 400; }
 .ft .mono, .fp .mono { font-family: var(--mono); font-size: 11px; }

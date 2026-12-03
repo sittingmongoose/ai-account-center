@@ -366,8 +366,17 @@ fn compose_mode(
         }
     };
     let mut store = EngineStore::new(engine);
-    with_store(&mut store)
+    let mut answer = with_store(&mut store)?;
+    if live.collection_stopped()
+        && let Some(map) = answer.as_object_mut()
+    {
+        map.insert("refreshError".into(), json!(COLLECTION_STOPPED));
+    }
+    Ok(answer)
 }
+
+const COLLECTION_STOPPED: &str =
+    "AAC's history store can't be written, so Analytics collection has stopped.";
 
 /// The hosted Engine as the owned composition's store reads: the one writer's own method contract.
 pub(crate) struct EngineStore {

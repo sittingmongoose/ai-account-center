@@ -709,6 +709,7 @@ fn summary(label: &str, values: &mut [usize]) -> String {
 #[test]
 #[ignore = "memory twin soak: run alone with --features memory-twin --ignored --test-threads=1"]
 fn memory_twin_soak() {
+    #[cfg(not(all(target_os = "linux", feature = "linux-jemalloc")))]
     crate::allocator::tune_mimalloc();
     let minutes = env_u64("AAC_TWIN_MINUTES", 20);
     let wait_ms = env_u64("AAC_TWIN_WAIT_MS", 3000);

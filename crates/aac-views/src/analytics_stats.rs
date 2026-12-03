@@ -328,7 +328,10 @@ fn missing_in(history: Option<&History>, t: f64, t1: f64) -> (bool, Vec<String>)
     let overlaps = |(from, to): &(f64, f64)| *from < t1 && *to > t;
     let mut missing = Vec::new();
     for computer in &started {
-        let before = missing.len();
+        if computer.gaps.iter().any(overlaps) {
+            missing.push(computer.label.clone());
+            continue;
+        }
         missing.extend(
             computer
                 .tool_gaps
@@ -336,9 +339,6 @@ fn missing_in(history: Option<&History>, t: f64, t1: f64) -> (bool, Vec<String>)
                 .filter(|tool| tool.gaps.iter().any(overlaps))
                 .map(|tool| format!("{} ({})", computer.label, tool.label)),
         );
-        if missing.len() == before && computer.gaps.iter().any(overlaps) {
-            missing.push(computer.label.clone());
-        }
     }
     let whole = started
         .iter()

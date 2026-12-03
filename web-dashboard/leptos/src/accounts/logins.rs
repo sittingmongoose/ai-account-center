@@ -139,7 +139,7 @@ pub(crate) fn LoginsPlate(ctx: crate::frame::FrameCtx) -> impl IntoView {
         <section class="plate lg-plate" aria-label="Logins" data-card="logins">
             <super::CardHead title="Logins" meta=meta/>
             <div class="plate-body">
-                {move || state.with(|s| match s {
+                {move || { crate::intl::track_display_time_zone(); state.with(|s| match s {
                     None => view! { <p class="ac-note">"Reading logins…"</p> }.into_any(),
                     Some(Err(e)) => view! { <p class="ac-note crit">{format!("Logins could not be read. {}", e.sentence())}</p> }.into_any(),
                     Some(Ok(view)) => {
@@ -170,7 +170,7 @@ pub(crate) fn LoginsPlate(ctx: crate::frame::FrameCtx) -> impl IntoView {
                             }}
                         }.into_any()
                     }
-                })}
+                })}}
                 <super::login_delivery::DeliveryPanel ctx=ctx changed=delivery_changed/>
             </div>
         </section>

@@ -1692,12 +1692,12 @@ pub(crate) async fn analytics_jobs(
     let activity = async move {
         let models_dev = Arc::new(crate::models_dev::ModelsDevRefresh::new(&activity_root));
         let mut folders_cleared = false;
-        let mut tails_cleared = false;
+        let mut checkpoint_gate = CheckpointGate::default();
         let mut history = history::Job::default();
         let mut migration_retry = aac_store::engine::now_ms() + 120_000;
         while !activity_stop.load(Ordering::Acquire) {
             if let Some(engine) = activity_store.analytics_engine()
-                && activity_checkpoint_ready(&mut tails_cleared, || {
+                && activity_checkpoint_ready(&mut checkpoint_gate, &activity_live, || {
                     scan_state::clear_codex_tail_bytes(&engine)
                 })
             {
@@ -1786,12 +1786,21 @@ pub(crate) async fn analytics_jobs(
     );
 }
 
+const CHECKPOINT_FAILURES_SHOWN: u32 = 4;
+
+#[derive(Default)]
+struct CheckpointGate {
+    cleared: bool,
+    failures: u32,
+}
+
 fn activity_checkpoint_ready(
-    tails_cleared: &mut bool,
+    gate: &mut CheckpointGate,
+    live: &Arc<crate::analytics_live::Live>,
     clear: impl FnOnce() -> aac_store::error::Result<Vec<String>>,
 ) -> bool {
-    if !*tails_cleared {
-        *tails_cleared = match clear() {
+    if !gate.cleared {
+        match clear() {
             Ok(keys) => {
                 if !keys.is_empty() {
                     tracing::info!(
@@ -1799,18 +1808,26 @@ fn activity_checkpoint_ready(
                         "Analytics scanner checkpoints: release 67 Codex tail bytes cleared"
                     );
                 }
-                true
+                gate.cleared = true;
+                gate.failures = 0;
+                live.set_collection_stopped(false);
             }
             Err(error) => {
                 tracing::warn!(
                     code = error.code,
                     "Analytics scanner checkpoints: release 67 Codex tail bytes not cleared yet"
                 );
-                false
+                gate.failures = gate.failures.saturating_add(1);
+                if gate.failures >= CHECKPOINT_FAILURES_SHOWN {
+                    live.set_collection_stopped(true);
+                    if live.take_refresh() {
+                        drop(live.pass());
+                    }
+                }
             }
-        };
+        }
     }
-    *tails_cleared
+    gate.cleared
 }
 
 async fn run_writer(name: &'static str, writer: impl Future<Output = ()> + Send + 'static) {

@@ -302,7 +302,7 @@ fn SignInsGroup(g: SignInGroup) -> impl IntoView {
         <section class="fg" data-probe="details-signins">
             <div class="fg-cap"><h3 class="cap">"Sign-ins"</h3><span class="end">{g.head.clone()}</span></div>
             <p class="fg-sum"><b>{g.lead.clone()}</b>{(!g.rest.is_empty()).then(|| format!(" {}", g.rest))}</p>
-            <table class="ft">
+            <table class="ft signins-table">
                 <thead><tr><th class="cap">"Computer"</th><th class="cap">"Profile"</th><th class="cap">"Ends"</th><th class="cap r">"Renews"</th></tr></thead>
                 <tbody>
                     {move || {
