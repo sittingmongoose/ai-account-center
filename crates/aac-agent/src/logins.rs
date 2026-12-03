@@ -235,10 +235,15 @@ fn inventory(args: &Value) -> Result<Value, Failure> {
         Err(_) => push_unreadable(&mut unreadable, "?".to_owned()),
     }
     let mut profiles = Vec::new();
+    let mut profile_folders = serde_json::Map::new();
     for dir in crate::signin::claude_profile_dirs(&home, &ccs) {
         if dir.name == "default" && !claude_profile_settings::profile_present(&dir.path) {
             continue;
         }
+        profile_folders.insert(
+            dir.name.clone(),
+            Value::String(claude_profile_settings::folder_key(&dir.path)),
+        );
         let item = match claude_profile_settings::inspect(&dir.root, &dir.path) {
             Inspect::Absent => json!({"name": dir.name, "state": "absent"}),
             Inspect::Token(fp) => {
@@ -259,6 +264,7 @@ fn inventory(args: &Value) -> Result<Value, Failure> {
         "previous": previous,
         "unreadable": unreadable,
         "profiles": profiles,
+        "profileFolders": profile_folders,
         "tools": tools,
     }))
 }
@@ -457,6 +463,7 @@ fn apply(args: &Value) -> Result<Value, Failure> {
             "account",
             "fingerprint",
             "profile",
+            "folder",
             "expect",
             "home",
         ],
@@ -484,6 +491,15 @@ fn apply(args: &Value) -> Result<Value, Failure> {
     if !aac_files::login_rollback::valid_name(profile) {
         return Err(refused("invalid login request"));
     }
+    let wanted_folder = match args.get("folder") {
+        None => None,
+        Some(value) => Some(
+            value
+                .as_str()
+                .filter(|f| claude_profile_settings::valid_folder_key(f))
+                .ok_or_else(|| refused("invalid login request"))?,
+        ),
+    };
     let expect = text(args, "expect")?;
     if expect != "absent" && !credential::valid_fingerprint(expect) {
         return Err(refused("invalid login request"));
@@ -493,6 +509,13 @@ fn apply(args: &Value) -> Result<Value, Failure> {
         .ok_or_else(|| refused("unknown Claude profile"))?;
     if !claude_profile_settings::profile_present(&target.path) {
         return Err(refused("unknown Claude profile"));
+    }
+    let target_folder = claude_profile_settings::folder_key(&target.path);
+    if wanted_folder.is_some_and(|expected| expected != target_folder) {
+        return Err(Failure::new(
+            Cause::ConfirmationInvalid,
+            "profile folder changed since it was confirmed",
+        ));
     }
     let file = claim(&ccs, &wanted.2, &wanted.0)?;
     let record = file
@@ -523,6 +546,7 @@ fn apply(args: &Value) -> Result<Value, Failure> {
         "fingerprint": fingerprint,
         "written": written,
         "hasSignin": has_signin,
+        "folder": target_folder,
         "os": os(),
     }))
 }
@@ -531,7 +555,8 @@ fn unapply(args: &Value) -> Result<Value, Failure> {
     keys(
         args,
         &[
-            "computer", "loginId", "kind", "provider", "account", "profile", "expect", "home",
+            "computer", "loginId", "kind", "provider", "account", "profile", "folder", "expect",
+            "home",
         ],
         &[
             "computer", "loginId", "kind", "provider", "account", "profile", "expect",
@@ -546,6 +571,15 @@ fn unapply(args: &Value) -> Result<Value, Failure> {
     if !aac_files::login_rollback::valid_name(profile) {
         return Err(refused("invalid login request"));
     }
+    let wanted_folder = match args.get("folder") {
+        None => None,
+        Some(value) => Some(
+            value
+                .as_str()
+                .filter(|f| claude_profile_settings::valid_folder_key(f))
+                .ok_or_else(|| refused("invalid login request"))?,
+        ),
+    };
     let expect = text(args, "expect")?;
     if !credential::valid_fingerprint(expect) {
         return Err(refused("invalid login request"));
@@ -558,18 +592,30 @@ fn unapply(args: &Value) -> Result<Value, Failure> {
         return Err(Failure::new(Cause::IdentityMismatch, IDENTITY));
     }
     let Some(target) = crate::signin::find_claude_profile_dir(&home, &ccs, profile) else {
-        return Ok(json!({
+        let mut reply = json!({
             "ok": true,
             "removed": false,
             "os": os(),
-        }));
+        });
+        if let Some(folder) = wanted_folder {
+            reply["folder"] = json!(folder);
+        }
+        return Ok(reply);
     };
+    let target_folder = claude_profile_settings::folder_key(&target.path);
+    if wanted_folder.is_some_and(|expected| expected != target_folder) {
+        return Err(Failure::new(
+            Cause::ConfirmationInvalid,
+            "profile folder changed since it was confirmed",
+        ));
+    }
     let outcome =
         claude_profile_settings::unapply(&ccs, &target.root, &target.path, &target.name, expect)?;
     let removed = matches!(outcome, Unapplied::Removed);
     Ok(json!({
         "ok": true,
         "removed": removed,
+        "folder": target_folder,
         "os": os(),
     }))
 }
@@ -1660,5 +1706,66 @@ mod tests {
         assert_eq!(answer["written"], "created");
         assert_eq!(answer["fingerprint"], fp_third);
         assert!(live.exists());
+    }
+
+    #[test]
+    fn r74_login_inventory_and_apply_emit_ignorable_folder_keys_and_guard_folder_drift() {
+        let home = home();
+        let profile = home.path().join(".claude-t3").join("work");
+        std::fs::create_dir_all(&profile).unwrap();
+        let expected_folder = claude_profile_settings::folder_key(&profile);
+        let other_folder =
+            claude_profile_settings::folder_key(&home.path().join(".ccs/instances/work"));
+        assert_ne!(expected_folder, other_folder);
+
+        let inv = run(
+            "login-inventory",
+            &json!({"home": home.path().to_str().unwrap()}),
+        )
+        .unwrap();
+        assert_eq!(inv["profileFolders"]["work"], expected_folder);
+        let profiles = inv["profiles"].as_array().unwrap();
+        for item in profiles {
+            let obj = item.as_object().unwrap();
+            assert!(
+                obj.keys()
+                    .all(|k| matches!(k.as_str(), "name" | "state" | "fingerprint")),
+                "{obj:?}"
+            );
+        }
+
+        run("login-put", &put_args(&home, TOKEN, "absent")).unwrap();
+        let fp = credential::fingerprint(TOKEN);
+
+        let mut wrong_apply = apply_args(&home, "work", &fp, "absent");
+        wrong_apply["folder"] = json!(other_folder);
+        assert_eq!(
+            run("login-apply", &wrong_apply).unwrap_err().cause,
+            Cause::ConfirmationInvalid
+        );
+        assert!(!profile.join("settings.json").exists());
+
+        let mut ok_apply = apply_args(&home, "work", &fp, "absent");
+        ok_apply["folder"] = json!(expected_folder);
+        let applied = run("login-apply", &ok_apply).unwrap();
+        assert_eq!(applied["ok"], true);
+        assert_eq!(applied["written"], "applied");
+        assert_eq!(applied["folder"], expected_folder);
+
+        let mut wrong_unapply = unapply_args(&home, "work", &fp);
+        wrong_unapply["folder"] = json!(other_folder);
+        assert_eq!(
+            run("login-unapply", &wrong_unapply).unwrap_err().cause,
+            Cause::ConfirmationInvalid
+        );
+        assert!(profile.join("settings.json").exists());
+
+        let mut ok_unapply = unapply_args(&home, "work", &fp);
+        ok_unapply["folder"] = json!(expected_folder);
+        let unapplied = run("login-unapply", &ok_unapply).unwrap();
+        assert_eq!(unapplied["ok"], true);
+        assert_eq!(unapplied["removed"], true);
+        assert_eq!(unapplied["folder"], expected_folder);
+        assert!(!profile.join("settings.json").exists());
     }
 }

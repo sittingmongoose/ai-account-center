@@ -9,6 +9,7 @@ use aac_api::login_delivery::{
     DeliveryReceipt, DeliveryResult, DeliveryView, LoginHolder, ProfileUse,
 };
 use aac_core::Cause;
+use aac_files::claude_profile_settings;
 use aac_files::credential::{self, Kind, Refusal};
 use aac_files::login_rollback::valid_name;
 use serde::{Deserialize, Serialize};
@@ -213,15 +214,19 @@ impl SeenComputer {
 pub(super) struct StoredProfileUse {
     pub(super) name: String,
     pub(super) state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) folder: Option<String>,
     #[serde(flatten)]
     pub(super) newer: NewerFields,
 }
 
 impl StoredProfileUse {
+    #[cfg(test)]
     fn from_use(profile: ProfileUse) -> Self {
         Self {
             name: profile.name,
             state: profile.state,
+            folder: None,
             newer: NewerFields::new(),
         }
     }
@@ -292,6 +297,9 @@ impl Registry {
         let fp = |f: &Option<String>| f.as_deref().is_none_or(credential::valid_fingerprint);
         let valid_profile_use = |u: &StoredProfileUse| {
             valid_name(&u.name)
+                && u.folder
+                    .as_deref()
+                    .is_none_or(claude_profile_settings::valid_folder_key)
                 && matches!(
                     u.state.as_str(),
                     "applied" | "other-token" | "not-applied" | "unreadable"
@@ -339,9 +347,10 @@ impl Registry {
                                 list.len() <= 64 && list.iter().all(valid_profile_use)
                             })
                             && h.applied_fingerprints.len() <= 64
-                            && h.applied_fingerprints
-                                .iter()
-                                .all(|(k, v)| valid_name(k) && credential::valid_fingerprint(v))
+                            && h.applied_fingerprints.iter().all(|(k, v)| {
+                                (valid_name(k) || claude_profile_settings::valid_folder_key(k))
+                                    && credential::valid_fingerprint(v)
+                            })
                             && tool_use::valid_applied_tools(&h.applied_tools)
                     })
             });
@@ -435,23 +444,56 @@ pub(super) fn is_never_deliver(
 
 fn merge_stored_profiles(
     previous: Option<&[StoredProfileUse]>,
-    profiles: Option<Vec<ProfileUse>>,
+    profiles: Option<Vec<StoredProfileUse>>,
 ) -> Option<Vec<StoredProfileUse>> {
     profiles.map(|list| {
         list.into_iter()
             .map(|item| {
                 let newer = previous
-                    .and_then(|prev| prev.iter().find(|p| p.name == item.name))
+                    .and_then(|prev| {
+                        item.folder
+                            .as_deref()
+                            .and_then(|f| prev.iter().find(|p| p.folder.as_deref() == Some(f)))
+                            .or_else(|| prev.iter().find(|p| p.name == item.name))
+                    })
                     .map(|p| p.newer.clone())
                     .unwrap_or_default();
                 StoredProfileUse {
                     name: item.name,
                     state: item.state,
+                    folder: item.folder,
                     newer,
                 }
             })
             .collect()
     })
+}
+
+fn profile_matches_key(profile: &StoredProfileUse, key: &str) -> bool {
+    if claude_profile_settings::valid_folder_key(key) {
+        profile.folder.as_deref() == Some(key)
+    } else {
+        profile.name == key
+    }
+}
+
+fn applied_fingerprint_for<'a>(
+    applied_fingerprints: &'a BTreeMap<String, String>,
+    stored_profiles: Option<&[StoredProfileUse]>,
+    name: &str,
+    folder: Option<&str>,
+) -> Option<&'a str> {
+    if let Some(folder) = folder {
+        return applied_fingerprints.get(folder).map(String::as_str);
+    }
+    if let Some(fp) = applied_fingerprints.get(name) {
+        return Some(fp.as_str());
+    }
+    stored_profiles
+        .and_then(|list| list.iter().find(|p| p.name == name))
+        .and_then(|p| p.folder.as_deref())
+        .and_then(|f| applied_fingerprints.get(f))
+        .map(String::as_str)
 }
 
 impl Entry {
@@ -477,7 +519,7 @@ impl Entry {
         end: Option<&str>,
         at: &str,
         seen: &str,
-        profiles: Option<Vec<ProfileUse>>,
+        profiles: Option<Vec<StoredProfileUse>>,
     ) {
         let previous = self.holder(computer);
         let same_generation =
@@ -505,7 +547,7 @@ impl Entry {
         self.holders.sort_by(|a, b| a.computer.cmp(&b.computer));
     }
 
-    fn set_profiles(&mut self, computer: &str, profiles: Option<Vec<ProfileUse>>) {
+    fn set_profiles(&mut self, computer: &str, profiles: Option<Vec<StoredProfileUse>>) {
         if let Some(h) = self.holders.iter_mut().find(|h| h.computer == computer) {
             let previous = h.profiles.take();
             h.profiles = merge_stored_profiles(previous.as_deref(), profiles);
@@ -516,47 +558,110 @@ impl Entry {
         &mut self,
         computer: &str,
         profile: &str,
+        folder: Option<&str>,
         state: &str,
         applied_fp: Option<&str>,
         clear_applied_fp: bool,
     ) {
         if let Some(h) = self.holders.iter_mut().find(|h| h.computer == computer) {
             let list = h.profiles.get_or_insert_with(Vec::new);
-            match list.iter_mut().find(|item| item.name == profile) {
-                Some(item) => item.state = state.to_owned(),
+            let idx = folder
+                .and_then(|f| {
+                    list.iter()
+                        .position(|item| item.folder.as_deref() == Some(f))
+                })
+                .or_else(|| list.iter().position(|item| item.name == profile));
+            match idx {
+                Some(i) => {
+                    let item = &mut list[i];
+                    item.name = profile.to_owned();
+                    item.state = state.to_owned();
+                    if let Some(f) = folder {
+                        item.folder = Some(f.to_owned());
+                    }
+                }
                 None => {
-                    list.push(StoredProfileUse::from_use(ProfileUse {
+                    list.push(StoredProfileUse {
                         name: profile.to_owned(),
                         state: state.to_owned(),
-                    }));
-                    list.sort_by(|a, b| a.name.cmp(&b.name));
+                        folder: folder.map(str::to_owned),
+                        newer: NewerFields::new(),
+                    });
                 }
             }
+            list.sort_by(|a, b| a.name.cmp(&b.name));
             if clear_applied_fp {
+                if let Some(f) = folder {
+                    h.applied_fingerprints.remove(f);
+                }
                 h.applied_fingerprints.remove(profile);
             } else if let Some(fp) = applied_fp {
-                h.applied_fingerprints
-                    .insert(profile.to_owned(), fp.to_owned());
+                if let Some(f) = folder {
+                    h.applied_fingerprints.remove(profile);
+                    h.applied_fingerprints.insert(f.to_owned(), fp.to_owned());
+                } else {
+                    h.applied_fingerprints
+                        .insert(profile.to_owned(), fp.to_owned());
+                }
             }
         }
     }
 
-    fn clear_applied_profile(&mut self, computer: &str, profile: &str) {
+    fn clear_applied_profile(&mut self, computer: &str, profile: &str, folder: Option<&str>) {
         if let Some(h) = self.holders.iter_mut().find(|h| h.computer == computer) {
+            if let Some(f) = folder {
+                h.applied_fingerprints.remove(f);
+            }
+            if let Some(stored_folder) = h
+                .profiles
+                .as_deref()
+                .and_then(|list| list.iter().find(|p| p.name == profile))
+                .and_then(|p| p.folder.clone())
+            {
+                h.applied_fingerprints.remove(&stored_folder);
+            }
             h.applied_fingerprints.remove(profile);
         }
     }
 
     fn prune_applied_profiles(&mut self, computer: &str, scanned: &[ScannedProfile]) {
         if let Some(h) = self.holders.iter_mut().find(|h| h.computer == computer) {
-            h.applied_fingerprints.retain(|name, recorded| {
-                scanned.iter().any(|row| {
-                    row.name == *name
+            let has_folders = scanned.iter().any(|row| row.folder.is_some());
+            let previous = std::mem::take(&mut h.applied_fingerprints);
+            let mut next = BTreeMap::new();
+            for (key, recorded) in previous {
+                let is_folder = claude_profile_settings::valid_folder_key(&key);
+                let linked_name = (is_folder && !has_folders).then(|| {
+                    h.profiles
+                        .as_deref()
+                        .and_then(|list| list.iter().find(|p| p.folder.as_deref() == Some(&key)))
+                        .map(|p| p.name.as_str())
+                });
+                let matched = scanned.iter().find(|row| {
+                    let same_target = if is_folder {
+                        if has_folders {
+                            row.folder.as_deref() == Some(key.as_str())
+                        } else {
+                            linked_name.flatten() == Some(row.name.as_str())
+                        }
+                    } else {
+                        row.name == key
+                    };
+                    same_target
                         && (row.state == "unreadable"
                             || (row.state == "token"
                                 && row.fingerprint.as_deref() == Some(recorded.as_str())))
-                })
-            });
+                });
+                if let Some(row) = matched {
+                    let next_key = if is_folder {
+                        key
+                    } else {
+                        row.folder.clone().unwrap_or(key)
+                    };
+                    next.insert(next_key, recorded);
+                }
+            }
+            h.applied_fingerprints = next;
         }
     }
 
@@ -574,17 +679,25 @@ impl Entry {
                     }
                 }
             }
-            for (name, recorded) in &h.applied_fingerprints {
+            for (key, recorded) in &h.applied_fingerprints {
                 let backed = match &h.profiles {
-                    None => true,
-                    Some(profiles) => profiles.iter().find(|p| p.name == *name).is_some_and(|p| {
-                        matches!(p.state.as_str(), "applied" | "unreadable")
-                            || (p.state == "other-token"
-                                && h.fingerprint.as_deref() != Some(recorded.as_str()))
+                    None => Some(if claude_profile_settings::valid_folder_key(key) {
+                        "a Claude profile".to_owned()
+                    } else {
+                        key.clone()
                     }),
+                    Some(profiles) => profiles
+                        .iter()
+                        .find(|p| profile_matches_key(p, key))
+                        .and_then(|p| {
+                            let active = matches!(p.state.as_str(), "applied" | "unreadable")
+                                || (p.state == "other-token"
+                                    && h.fingerprint.as_deref() != Some(recorded.as_str()));
+                            active.then(|| p.name.clone())
+                        }),
                 };
-                if backed {
-                    names.insert(name.clone());
+                if let Some(name) = backed {
+                    names.insert(name);
                 }
             }
         }
@@ -661,19 +774,54 @@ struct ScannedProfile {
     state: String,
     #[serde(default)]
     fingerprint: Option<String>,
+    #[serde(default)]
+    folder: Option<String>,
 }
 
-fn parse_scanned_profiles(value: Option<&Value>) -> Result<Option<Vec<ScannedProfile>>, ()> {
+fn parse_scanned_profiles(
+    value: Option<&Value>,
+    folders_value: Option<&Value>,
+) -> Result<Option<Vec<ScannedProfile>>, ()> {
     let Some(raw) = value.filter(|v| !v.is_null()) else {
         return Ok(None);
     };
-    let list: Vec<ScannedProfile> = serde_json::from_value(raw.clone()).map_err(|_| ())?;
+    let mut folder_map = BTreeMap::new();
+    if let Some(raw_folders) = folders_value.filter(|v| !v.is_null()) {
+        let obj = raw_folders.as_object().ok_or(())?;
+        if obj.len() > 64 {
+            return Err(());
+        }
+        for (name, folder) in obj {
+            let key = folder
+                .as_str()
+                .filter(|k| claude_profile_settings::valid_folder_key(k))
+                .ok_or(())?;
+            if !valid_name(name) {
+                return Err(());
+            }
+            folder_map.insert(name.clone(), key.to_owned());
+        }
+    }
+    let mut list: Vec<ScannedProfile> = serde_json::from_value(raw.clone()).map_err(|_| ())?;
     if list.len() > 64 {
         return Err(());
     }
-    for item in &list {
+    for item in &mut list {
         if !valid_name(&item.name) {
             return Err(());
+        }
+        if item
+            .folder
+            .as_deref()
+            .is_some_and(|f| !claude_profile_settings::valid_folder_key(f))
+        {
+            return Err(());
+        }
+        if let Some(mapped) = folder_map.get(&item.name) {
+            if item.folder.as_deref().is_some_and(|f| f != mapped.as_str()) {
+                return Err(());
+            }
+            item.folder = Some(mapped.clone());
         }
         match item.state.as_str() {
             "absent" | "unreadable" if item.fingerprint.is_none() => {}
@@ -692,26 +840,36 @@ fn profile_uses(
     scanned: &[ScannedProfile],
     holder_fp: &str,
     applied_fingerprints: &BTreeMap<String, String>,
-) -> Vec<ProfileUse> {
-    let mut out: Vec<ProfileUse> = scanned
+    stored_profiles: Option<&[StoredProfileUse]>,
+) -> Vec<StoredProfileUse> {
+    let mut out: Vec<StoredProfileUse> = scanned
         .iter()
         .map(|item| {
+            let recorded = applied_fingerprint_for(
+                applied_fingerprints,
+                stored_profiles,
+                &item.name,
+                item.folder.as_deref(),
+            );
             let state = match item.state.as_str() {
                 "unreadable" => "unreadable",
                 "absent" => "not-applied",
                 "token"
                     if item.fingerprint.as_deref() == Some(holder_fp)
-                        || item.fingerprint.as_deref().is_some_and(|fp| {
-                            applied_fingerprints.get(&item.name).map(String::as_str) == Some(fp)
-                        }) =>
+                        || item
+                            .fingerprint
+                            .as_deref()
+                            .is_some_and(|fp| recorded == Some(fp)) =>
                 {
                     "applied"
                 }
                 _ => "other-token",
             };
-            ProfileUse {
+            StoredProfileUse {
                 name: item.name.clone(),
                 state: state.to_owned(),
+                folder: item.folder.clone(),
+                newer: NewerFields::new(),
             }
         })
         .collect();
@@ -775,7 +933,8 @@ async fn inventory(calls: &dyn Calls, registry: &Registry, target: &Target) -> I
                 Some(prev) => serde_json::from_value::<Vec<credential::Summary>>(prev.clone()),
             };
             let unreadable = serde_json::from_value::<Vec<String>>(value["unreadable"].clone());
-            let profiles = parse_scanned_profiles(value.get("profiles"));
+            let profiles =
+                parse_scanned_profiles(value.get("profiles"), value.get("profileFolders"));
             let tools = tool_use::parse_tools(value.get("tools"));
             match (logins, previous, unreadable, profiles, tools) {
                 (Ok(logins), Ok(previous), Ok(unreadable), Ok(profiles), Ok(tools)) => {
@@ -921,6 +1080,7 @@ fn scanned_applied_profiles(
     scanned: Option<&[ScannedProfile]>,
     fp: &str,
     applied_fingerprints: &BTreeMap<String, String>,
+    stored_profiles: Option<&[StoredProfileUse]>,
 ) -> Vec<String> {
     let mut names = BTreeSet::new();
     if let Some(list) = scanned {
@@ -928,7 +1088,12 @@ fn scanned_applied_profiles(
             if row.state == "token"
                 && let Some(row_fp) = row.fingerprint.as_deref()
                 && (row_fp == fp
-                    || applied_fingerprints.get(&row.name).map(String::as_str) == Some(row_fp))
+                    || applied_fingerprint_for(
+                        applied_fingerprints,
+                        stored_profiles,
+                        &row.name,
+                        row.folder.as_deref(),
+                    ) == Some(row_fp))
             {
                 names.insert(row.name.clone());
             }
@@ -1080,18 +1245,22 @@ async fn put_one(
     }
     if expect != "absent" {
         if entry.kind == Kind::ClaudeToken {
-            let prev_applied = entry
+            let (prev_applied, prev_stored) = entry
                 .holder(&target.id)
-                .map(|h| h.applied_fingerprints.clone())
+                .map(|h| (h.applied_fingerprints.clone(), h.profiles.clone()))
                 .unwrap_or_default();
             entry.set_profiles(
                 &target.id,
-                profiles
-                    .as_deref()
-                    .map(|list| profile_uses(list, &on_disk, &prev_applied)),
+                profiles.as_deref().map(|list| {
+                    profile_uses(list, &on_disk, &prev_applied, prev_stored.as_deref())
+                }),
             );
-            let live_applied =
-                scanned_applied_profiles(profiles.as_deref(), &on_disk, &prev_applied);
+            let live_applied = scanned_applied_profiles(
+                profiles.as_deref(),
+                &on_disk,
+                &prev_applied,
+                prev_stored.as_deref(),
+            );
             if !live_applied.is_empty() {
                 return PutOutcome::InUseProfiles(live_applied);
             }
@@ -1363,14 +1532,21 @@ async fn write_targets(
                 match state {
                     "delivered" | "unchanged" => {
                         landed = true;
-                        let prev_applied = entry
+                        let (prev_applied, prev_stored) = entry
                             .holder(id)
-                            .map(|h| h.applied_fingerprints.clone())
+                            .map(|h| (h.applied_fingerprints.clone(), h.profiles.clone()))
                             .unwrap_or_default();
                         let profiles = (entry.kind == Kind::ClaudeToken)
                             .then_some(scanned_profiles.as_deref())
                             .flatten()
-                            .map(|scanned| profile_uses(scanned, &fingerprint, &prev_applied));
+                            .map(|scanned| {
+                                profile_uses(
+                                    scanned,
+                                    &fingerprint,
+                                    &prev_applied,
+                                    prev_stored.as_deref(),
+                                )
+                            });
                         entry.hold_with_profiles(
                             id,
                             Some(&fingerprint),
@@ -1627,9 +1803,9 @@ pub(super) async fn remove(
                 key,
                 profiles: scanned,
             } => {
-                let prev_applied = entry
+                let (prev_applied, prev_stored) = entry
                     .holder(computer)
-                    .map(|h| h.applied_fingerprints.clone())
+                    .map(|h| (h.applied_fingerprints.clone(), h.profiles.clone()))
                     .unwrap_or_default();
                 let active_fp = match &held {
                     Held::Has(fp, _) | Held::BackupOnly(fp, _) => fp.as_str(),
@@ -1638,13 +1814,17 @@ pub(super) async fn remove(
                 if entry.kind == Kind::ClaudeToken {
                     entry.set_profiles(
                         computer,
-                        scanned
-                            .as_deref()
-                            .map(|list| profile_uses(list, active_fp, &prev_applied)),
+                        scanned.as_deref().map(|list| {
+                            profile_uses(list, active_fp, &prev_applied, prev_stored.as_deref())
+                        }),
                     );
                 }
-                let live_applied =
-                    scanned_applied_profiles(scanned.as_deref(), active_fp, &prev_applied);
+                let live_applied = scanned_applied_profiles(
+                    scanned.as_deref(),
+                    active_fp,
+                    &prev_applied,
+                    prev_stored.as_deref(),
+                );
                 if !live_applied.is_empty() {
                     applied_now = Some(live_applied);
                     "refused"
@@ -1825,6 +2005,9 @@ pub(super) async fn check(calls: &dyn Calls, registry: &mut Registry, known: &[T
         let mut ends: Vec<(String, Option<String>)> = Vec::new();
         for answer in &answers {
             let computer = &answer.computer;
+            if let Some(list) = &answer.profiles {
+                entry.prune_applied_profiles(computer, list);
+            }
             match held(entry, &answer.logins, &answer.previous, &answer.unreadable) {
                 Held::Absent => entry.drop_holder(computer),
                 Held::Unreadable => entry.hold(computer, None, None, &now, "unreadable"),
@@ -1836,14 +2019,14 @@ pub(super) async fn check(calls: &dyn Calls, registry: &mut Registry, known: &[T
                         .find(|s| s.login_id == entry.login_id)
                         .map(|s| s.written_at.clone())
                         .unwrap_or_default();
-                    let prev_applied = entry
+                    let (prev_applied, prev_stored) = entry
                         .holder(computer)
-                        .map(|h| h.applied_fingerprints.clone())
+                        .map(|h| (h.applied_fingerprints.clone(), h.profiles.clone()))
                         .unwrap_or_default();
                     let profiles = (entry.kind == Kind::ClaudeToken)
                         .then_some(answer.profiles.as_deref())
                         .flatten()
-                        .map(|list| profile_uses(list, &fp, &prev_applied));
+                        .map(|list| profile_uses(list, &fp, &prev_applied, prev_stored.as_deref()));
                     entry.hold_with_profiles(
                         computer,
                         Some(&fp),
@@ -1861,14 +2044,14 @@ pub(super) async fn check(calls: &dyn Calls, registry: &mut Registry, known: &[T
                         .find(|s| s.login_id == entry.login_id)
                         .map(|s| s.written_at.clone())
                         .unwrap_or_default();
-                    let prev_applied = entry
+                    let (prev_applied, prev_stored) = entry
                         .holder(computer)
-                        .map(|h| h.applied_fingerprints.clone())
+                        .map(|h| (h.applied_fingerprints.clone(), h.profiles.clone()))
                         .unwrap_or_default();
                     let profiles = (entry.kind == Kind::ClaudeToken)
                         .then_some(answer.profiles.as_deref())
                         .flatten()
-                        .map(|list| profile_uses(list, &fp, &prev_applied));
+                        .map(|list| profile_uses(list, &fp, &prev_applied, prev_stored.as_deref()));
                     entry.hold_with_profiles(
                         computer,
                         Some(&fp),
@@ -1878,9 +2061,6 @@ pub(super) async fn check(calls: &dyn Calls, registry: &mut Registry, known: &[T
                         profiles,
                     );
                 }
-            }
-            if let Some(list) = &answer.profiles {
-                entry.prune_applied_profiles(computer, list);
             }
             if let Some(tools) = &answer.tools {
                 tool_use::prune_applied_tools(entry, computer, tools);
@@ -2104,15 +2284,15 @@ pub(super) async fn apply_with_accounts(
         } if on_disk_fp == fp => (key, scanned),
         Probe::Ready { .. } => return Ok(all("changed")),
     };
-    let prev_applied = entry
+    let (prev_applied, prev_stored) = entry
         .holder(computer)
-        .map(|h| h.applied_fingerprints.clone())
+        .map(|h| (h.applied_fingerprints.clone(), h.profiles.clone()))
         .unwrap_or_default();
     entry.set_profiles(
         computer,
         scanned
             .as_deref()
-            .map(|list| profile_uses(list, fp, &prev_applied)),
+            .map(|list| profile_uses(list, fp, &prev_applied, prev_stored.as_deref())),
     );
     let mut results = Vec::with_capacity(profiles.len());
     for profile in &profiles {
@@ -2120,9 +2300,17 @@ pub(super) async fn apply_with_accounts(
         let scanned_row = scanned
             .as_deref()
             .and_then(|list| list.iter().find(|item| item.name == *profile));
+        let scanned_folder = scanned_row.and_then(|row| row.folder.as_deref());
         let expect = match scanned_row {
             Some(row) if row.state == "unreadable" => {
-                entry.set_profile_state(computer, profile, "unreadable", None, false);
+                entry.set_profile_state(
+                    computer,
+                    profile,
+                    scanned_folder,
+                    "unreadable",
+                    None,
+                    false,
+                );
                 results.push(apply_result(&label, "unreadable", false));
                 continue;
             }
@@ -2130,11 +2318,23 @@ pub(super) async fn apply_with_accounts(
                 if row.fingerprint.as_deref() == Some(fp) {
                     fp.to_owned()
                 } else if let Some(existing_fp) = row.fingerprint.as_deref()
-                    && prev_applied.get(profile).map(String::as_str) == Some(existing_fp)
+                    && applied_fingerprint_for(
+                        &prev_applied,
+                        prev_stored.as_deref(),
+                        profile,
+                        scanned_folder,
+                    ) == Some(existing_fp)
                 {
                     existing_fp.to_owned()
                 } else {
-                    entry.set_profile_state(computer, profile, "other-token", None, false);
+                    entry.set_profile_state(
+                        computer,
+                        profile,
+                        scanned_folder,
+                        "other-token",
+                        None,
+                        false,
+                    );
                     results.push(apply_result(&label, "changed", false));
                     continue;
                 }
@@ -2144,6 +2344,9 @@ pub(super) async fn apply_with_accounts(
         let mut args = entry.args();
         args["fingerprint"] = json!(fp);
         args["profile"] = json!(profile);
+        if let Some(folder) = scanned_folder {
+            args["folder"] = json!(folder);
+        }
         args["expect"] = json!(expect);
         args["computer"] = json!(key);
         match calls.call(target, "login-apply", args).await {
@@ -2152,6 +2355,25 @@ pub(super) async fn apply_with_accounts(
                     && value["fingerprint"] == fp
                     && value["os"].as_str() == Some(target.os()) =>
             {
+                let reply_folder = match value.get("folder") {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(raw) => raw
+                        .as_str()
+                        .filter(|f| claude_profile_settings::valid_folder_key(f))
+                        .map(Some)
+                        .ok_or(()),
+                };
+                let Ok(reply_folder) = reply_folder else {
+                    results.push(apply_result(&label, "mismatch", false));
+                    continue;
+                };
+                if let (Some(expected), Some(actual)) = (scanned_folder, reply_folder)
+                    && expected != actual
+                {
+                    results.push(apply_result(&label, "mismatch", false));
+                    continue;
+                }
+                let folder = reply_folder.or(scanned_folder);
                 let state = if value["written"] == "unchanged" {
                     "unchanged"
                 } else {
@@ -2159,14 +2381,28 @@ pub(super) async fn apply_with_accounts(
                 };
                 let has_signin = value["hasSignin"] == true;
                 let written_by_aac = (state == "applied").then_some(fp);
-                entry.set_profile_state(computer, profile, "applied", written_by_aac, false);
+                entry.set_profile_state(
+                    computer,
+                    profile,
+                    folder,
+                    "applied",
+                    written_by_aac,
+                    false,
+                );
                 results.push(apply_result(&label, state, has_signin));
             }
             LoginReply::Value(_) => results.push(apply_result(&label, "mismatch", false)),
             LoginReply::Failed(cause) => {
                 let state = apply_failed(cause);
                 if state == "unreadable" {
-                    entry.set_profile_state(computer, profile, "unreadable", None, false);
+                    entry.set_profile_state(
+                        computer,
+                        profile,
+                        scanned_folder,
+                        "unreadable",
+                        None,
+                        false,
+                    );
                 }
                 results.push(apply_result(&label, state, false));
             }
@@ -2249,15 +2485,15 @@ pub(super) async fn unapply(
         } if on_disk_fp == fp => (key, scanned),
         Probe::Ready { .. } => return Ok(all("changed")),
     };
-    let prev_applied = entry
+    let (prev_applied, prev_stored) = entry
         .holder(computer)
-        .map(|h| h.applied_fingerprints.clone())
+        .map(|h| (h.applied_fingerprints.clone(), h.profiles.clone()))
         .unwrap_or_default();
     entry.set_profiles(
         computer,
         scanned
             .as_deref()
-            .map(|list| profile_uses(list, fp, &prev_applied)),
+            .map(|list| profile_uses(list, fp, &prev_applied, prev_stored.as_deref())),
     );
     let mut results = Vec::with_capacity(profiles.len());
     for profile in &profiles {
@@ -2265,25 +2501,45 @@ pub(super) async fn unapply(
         let scanned_row = scanned
             .as_deref()
             .and_then(|list| list.iter().find(|item| item.name == *profile));
+        let scanned_folder = scanned_row.and_then(|row| row.folder.as_deref());
         if scanned.is_some() && scanned_row.is_none() {
-            entry.clear_applied_profile(computer, profile);
+            entry.clear_applied_profile(computer, profile, None);
             results.push(unapply_result(&label, "absent"));
             continue;
         }
-        let recorded = entry
-            .holder(computer)
-            .and_then(|h| h.applied_fingerprints.get(profile))
-            .cloned();
+        let recorded = entry.holder(computer).and_then(|h| {
+            applied_fingerprint_for(
+                &h.applied_fingerprints,
+                h.profiles.as_deref(),
+                profile,
+                scanned_folder,
+            )
+            .map(str::to_owned)
+        });
         let expect = match scanned_row {
             Some(row) if row.state == "unreadable" => {
-                entry.set_profile_state(computer, profile, "unreadable", None, false);
+                entry.set_profile_state(
+                    computer,
+                    profile,
+                    scanned_folder,
+                    "unreadable",
+                    None,
+                    false,
+                );
                 results.push(unapply_result(&label, "unreadable"));
                 continue;
             }
             Some(row) if row.state == "token" => match row.fingerprint.as_deref() {
                 Some(row_fp) if row_fp == fp || recorded.as_deref() == Some(row_fp) => row_fp,
                 _ => {
-                    entry.set_profile_state(computer, profile, "other-token", None, true);
+                    entry.set_profile_state(
+                        computer,
+                        profile,
+                        scanned_folder,
+                        "other-token",
+                        None,
+                        true,
+                    );
                     results.push(unapply_result(&label, "changed"));
                     continue;
                 }
@@ -2292,25 +2548,54 @@ pub(super) async fn unapply(
         };
         let mut args = entry.args();
         args["profile"] = json!(profile);
+        if let Some(folder) = scanned_folder {
+            args["folder"] = json!(folder);
+        }
         args["expect"] = json!(expect);
         args["computer"] = json!(key);
         match calls.call(target, "login-unapply", args).await {
             LoginReply::Value(value)
                 if value["ok"] == true && value["os"].as_str() == Some(target.os()) =>
             {
+                let reply_folder = match value.get("folder") {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(raw) => raw
+                        .as_str()
+                        .filter(|f| claude_profile_settings::valid_folder_key(f))
+                        .map(Some)
+                        .ok_or(()),
+                };
+                let Ok(reply_folder) = reply_folder else {
+                    results.push(unapply_result(&label, "mismatch"));
+                    continue;
+                };
+                if let (Some(expected), Some(actual)) = (scanned_folder, reply_folder)
+                    && expected != actual
+                {
+                    results.push(unapply_result(&label, "mismatch"));
+                    continue;
+                }
+                let folder = reply_folder.or(scanned_folder);
                 let state = if value["removed"] == true {
                     "unapplied"
                 } else {
                     "absent"
                 };
-                entry.set_profile_state(computer, profile, "not-applied", None, true);
+                entry.set_profile_state(computer, profile, folder, "not-applied", None, true);
                 results.push(unapply_result(&label, state));
             }
             LoginReply::Value(_) => results.push(unapply_result(&label, "mismatch")),
             LoginReply::Failed(cause) => {
                 let state = apply_failed(cause);
                 if state == "unreadable" {
-                    entry.set_profile_state(computer, profile, "unreadable", None, false);
+                    entry.set_profile_state(
+                        computer,
+                        profile,
+                        scanned_folder,
+                        "unreadable",
+                        None,
+                        false,
+                    );
                 }
                 results.push(unapply_result(&label, state));
             }
@@ -3115,6 +3400,7 @@ mod tests {
                             && let Some(map) = value.as_object_mut()
                         {
                             map.remove("profiles");
+                            map.remove("profileFolders");
                         }
                         LoginReply::Value(value)
                     }
@@ -3410,10 +3696,10 @@ mod tests {
         let mut registry = enrolled(&fake, &known).await;
         let entry = first(&fake, &mut registry, &known, &["ubuntu"]).await;
         let stale = || {
-            Some(vec![ProfileUse {
+            Some(vec![StoredProfileUse::from_use(ProfileUse {
                 name: "stale".into(),
                 state: "not-applied".into(),
-            }])
+            })])
         };
         registry.logins[0].set_profiles("ubuntu", stale());
         fake.no_profiles.push("ubuntu".into());
@@ -6292,10 +6578,12 @@ mod tests {
                 .profiles
                 .as_deref(),
             Some(
-                [StoredProfileUse::from_use(ProfileUse {
+                [StoredProfileUse {
                     name: "work".into(),
                     state: "applied".into(),
-                })]
+                    folder: Some(claude_profile_settings::folder_key(&work_dir)),
+                    newer: NewerFields::new(),
+                }]
                 .as_slice()
             )
         );
@@ -6390,7 +6678,10 @@ mod tests {
         let ubuntu = reg.entry(&id).unwrap().holder("ubuntu").unwrap();
         assert_eq!(ubuntu.fingerprint.as_deref(), Some(fp(TOKEN).as_str()));
         assert_eq!(
-            ubuntu.applied_fingerprints.get("work").map(String::as_str),
+            ubuntu
+                .applied_fingerprints
+                .get(&claude_profile_settings::folder_key(&work_dir))
+                .map(String::as_str),
             Some(fp(TOKEN).as_str())
         );
         let kept: Value = serde_json::from_slice(&std::fs::read(&work_settings).unwrap()).unwrap();
@@ -6484,14 +6775,17 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![("ubuntu:default", "applied"), ("ubuntu:work", "unchanged")]
         );
+        let default_folder = claude_profile_settings::folder_key(&default_dir);
+        let work_folder = claude_profile_settings::folder_key(&work_dir);
         let holder = reg.entry(&id).unwrap().holder("ubuntu").unwrap();
         assert_eq!(
             holder
                 .applied_fingerprints
-                .get("default")
+                .get(&default_folder)
                 .map(String::as_str),
             Some(fp(TOKEN).as_str())
         );
+        assert!(!holder.applied_fingerprints.contains_key(&work_folder));
         assert!(!holder.applied_fingerprints.contains_key("work"));
 
         let repeat = apply(
@@ -6514,10 +6808,11 @@ mod tests {
         assert_eq!(
             holder
                 .applied_fingerprints
-                .get("default")
+                .get(&default_folder)
                 .map(String::as_str),
             Some(fp(TOKEN).as_str())
         );
+        assert!(!holder.applied_fingerprints.contains_key(&work_folder));
         assert!(!holder.applied_fingerprints.contains_key("work"));
     }
 
@@ -7719,13 +8014,13 @@ mod tests {
         );
 
         let mut held = Registry::parse(&serde_json::to_vec(&rewritten).unwrap()).unwrap();
-        held.logins[0].set_profile_state("ubuntu", "work", "not-applied", None, true);
+        held.logins[0].set_profile_state("ubuntu", "work", None, "not-applied", None, true);
         held.logins[0].set_profiles(
             "ubuntu",
-            Some(vec![ProfileUse {
+            Some(vec![StoredProfileUse::from_use(ProfileUse {
                 name: "work".into(),
                 state: "applied".into(),
-            }]),
+            })]),
         );
         let after_rewrite = serde_json::to_value(&held).unwrap();
         assert_eq!(
@@ -8196,7 +8491,7 @@ mod tests {
                 .holder("ubuntu")
                 .unwrap()
                 .applied_fingerprints
-                .get("work")
+                .get(&claude_profile_settings::folder_key(&work_dir))
                 .map(String::as_str),
             Some(fp(TOKEN).as_str())
         );
@@ -8429,10 +8724,12 @@ mod tests {
         assert_eq!(
             holder.profiles.as_deref(),
             Some(
-                [StoredProfileUse::from_use(ProfileUse {
+                [StoredProfileUse {
                     name: "work".into(),
                     state: "applied".into(),
-                })]
+                    folder: Some(claude_profile_settings::folder_key(&work_dir)),
+                    newer: NewerFields::new(),
+                }]
                 .as_slice()
             )
         );
@@ -9139,7 +9436,10 @@ mod tests {
         let holder = reg.entry(&id).unwrap().holder("ubuntu").unwrap();
         assert_eq!(holder.fingerprint.as_deref(), Some(fp(OTHER).as_str()));
         assert_eq!(
-            holder.applied_fingerprints.get("work").map(String::as_str),
+            holder
+                .applied_fingerprints
+                .get(&claude_profile_settings::folder_key(&work_dir))
+                .map(String::as_str),
             Some(fp(TOKEN).as_str())
         );
 
@@ -9669,7 +9969,10 @@ mod tests {
         assert_eq!(entry.state(holder), "backup-only");
         assert_eq!(holder.fingerprint.as_deref(), Some(fp(OTHER).as_str()));
         assert_eq!(
-            holder.applied_fingerprints.get("work").map(String::as_str),
+            holder
+                .applied_fingerprints
+                .get(&claude_profile_settings::folder_key(&work_dir))
+                .map(String::as_str),
             Some(fp(TOKEN).as_str())
         );
         let v = view(&reg, &known, accounts(), AT + 2000);
@@ -9894,5 +10197,401 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(states(&removed), ["removed"]);
+    }
+
+    #[tokio::test]
+    async fn r74_server_keys_applied_fingerprints_by_folder_handles_name_drift_and_compat() {
+        const THIRD: &str = "sk-ant-oat01-TESTONLY-third-token-3333333333333";
+
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let t3_work = fake.home("ubuntu").join(".claude-t3").join("work");
+        let ccs_work = fake
+            .home("ubuntu")
+            .join(".ccs")
+            .join("instances")
+            .join("work");
+        std::fs::create_dir_all(&t3_work).unwrap();
+        let t3_folder = aac_files::claude_profile_settings::folder_key(&t3_work);
+        let ccs_folder = aac_files::claude_profile_settings::folder_key(&ccs_work);
+        assert_ne!(t3_folder, ccs_folder);
+
+        let known = known();
+        let mut reg = enrolled(&fake, &known).await;
+        let id = first(&fake, &mut reg, &known, &["ubuntu"]).await.login_id;
+
+        let applied = apply(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "computer": "ubuntu",
+                "fingerprint": fp(TOKEN),
+                "profiles": ["work"],
+                "confirm": "apply"
+            })),
+            AT + 500,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&applied), ["applied"]);
+        let holder = reg.entry(&id).unwrap().holder("ubuntu").unwrap();
+        assert_eq!(
+            holder
+                .applied_fingerprints
+                .get(&t3_folder)
+                .map(String::as_str),
+            Some(fp(TOKEN).as_str())
+        );
+        assert!(!holder.applied_fingerprints.contains_key("work"));
+
+        let pin_key = reg.pin("ubuntu").unwrap().key.clone();
+        aac_agent::login_verb(
+            "login-put",
+            &json!({
+                "loginId": id,
+                "kind": "claude-token",
+                "provider": "claude",
+                "account": "claude:me",
+                "secret": OTHER,
+                "expiresAt": null,
+                "expect": fp(TOKEN),
+                "computer": pin_key,
+                "home": fake.home("ubuntu").to_str().unwrap(),
+                "nowMs": AT + 1000
+            }),
+        )
+        .unwrap();
+
+        std::fs::create_dir_all(&ccs_work).unwrap();
+        write_0600(
+            &ccs_work.join("settings.json"),
+            &serde_json::to_vec(&json!({
+                "env": { "CLAUDE_CODE_OAUTH_TOKEN": THIRD }
+            }))
+            .unwrap(),
+        );
+
+        check(&fake, &mut reg, &known, AT + 1500).await;
+        let v = view(&reg, &known, accounts(), AT + 1500);
+        let vh = v.logins[0]
+            .holders
+            .iter()
+            .find(|h| h.computer == "ubuntu")
+            .unwrap();
+        assert_eq!(
+            vh.profiles,
+            vec![
+                ProfileUse {
+                    name: "work".into(),
+                    state: "other-token".into(),
+                },
+                ProfileUse {
+                    name: "work-2".into(),
+                    state: "applied".into(),
+                },
+            ]
+        );
+
+        let refused = remove(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "targets": targets(&[("ubuntu", &fp(OTHER))]),
+                "confirm": "remove"
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&refused), ["refused"]);
+        assert!(
+            refused.results[0].text.contains("work-2"),
+            "{:?}",
+            refused.results[0].text
+        );
+        assert!(
+            !refused.results[0].text.contains("(work)"),
+            "{:?}",
+            refused.results[0].text
+        );
+
+        let stopped = unapply(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "computer": "ubuntu",
+                "fingerprint": fp(OTHER),
+                "profiles": ["work-2"],
+                "confirm": "unapply"
+            })),
+            AT + 2000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&stopped), ["unapplied"]);
+        assert!(!t3_work.join("settings.json").exists());
+        assert!(ccs_work.join("settings.json").exists());
+        assert!(
+            reg.entry(&id)
+                .unwrap()
+                .holder("ubuntu")
+                .unwrap()
+                .applied_fingerprints
+                .is_empty()
+        );
+
+        let removed = remove(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "targets": targets(&[("ubuntu", &fp(OTHER))]),
+                "confirm": "remove"
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&removed), ["removed"]);
+
+        let fake2 = Fake::new(&["ubuntu", "nas1"]);
+        let t3_work2 = fake2.home("ubuntu").join(".claude-t3").join("work");
+        let ccs_work2 = fake2
+            .home("ubuntu")
+            .join(".ccs")
+            .join("instances")
+            .join("work");
+        std::fs::create_dir_all(&t3_work2).unwrap();
+        let mut reg2 = enrolled(&fake2, &known).await;
+        let id2 = first(&fake2, &mut reg2, &known, &["ubuntu"]).await.login_id;
+        let a2 = apply(
+            &fake2,
+            &mut reg2,
+            &known,
+            &body(json!({
+                "loginId": id2,
+                "computer": "ubuntu",
+                "fingerprint": fp(TOKEN),
+                "profiles": ["work"],
+                "confirm": "apply"
+            })),
+            AT + 500,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&a2), ["applied"]);
+        let pin_key2 = reg2.pin("ubuntu").unwrap().key.clone();
+        aac_agent::login_verb(
+            "login-put",
+            &json!({
+                "loginId": id2,
+                "kind": "claude-token",
+                "provider": "claude",
+                "account": "claude:me",
+                "secret": OTHER,
+                "expiresAt": null,
+                "expect": fp(TOKEN),
+                "computer": pin_key2,
+                "home": fake2.home("ubuntu").to_str().unwrap(),
+                "nowMs": AT + 1000
+            }),
+        )
+        .unwrap();
+        std::fs::remove_dir_all(&t3_work2).unwrap();
+        std::fs::create_dir_all(&ccs_work2).unwrap();
+        write_0600(
+            &ccs_work2.join("settings.json"),
+            &serde_json::to_vec(&json!({
+                "env": { "CLAUDE_CODE_OAUTH_TOKEN": TOKEN }
+            }))
+            .unwrap(),
+        );
+        check(&fake2, &mut reg2, &known, AT + 1500).await;
+        assert!(
+            reg2.entry(&id2)
+                .unwrap()
+                .holder("ubuntu")
+                .unwrap()
+                .applied_fingerprints
+                .is_empty()
+        );
+        let v2 = view(&reg2, &known, accounts(), AT + 1500);
+        assert_eq!(
+            v2.logins[0].holders[0].profiles,
+            vec![ProfileUse {
+                name: "work".into(),
+                state: "other-token".into(),
+            }]
+        );
+        let r2 = remove(
+            &fake2,
+            &mut reg2,
+            &known,
+            &body(json!({
+                "loginId": id2,
+                "targets": targets(&[("ubuntu", &fp(OTHER))]),
+                "confirm": "remove"
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&r2), ["removed"]);
+
+        struct LegacyAgent {
+            inner: Fake,
+            apply_had_folder: std::sync::Mutex<bool>,
+        }
+        impl Calls for LegacyAgent {
+            fn call<'a>(
+                &'a self,
+                target: &'a Target,
+                verb: &'static str,
+                args: Value,
+            ) -> Pending<'a> {
+                Box::pin(async move {
+                    if matches!(verb, "login-apply" | "login-unapply")
+                        && args.get("folder").is_some()
+                    {
+                        *self.apply_had_folder.lock().unwrap() = true;
+                        return LoginReply::Failed(Cause::Refused);
+                    }
+                    match self.inner.call(target, verb, args).await {
+                        LoginReply::Value(mut value) => {
+                            if let Some(obj) = value.as_object_mut() {
+                                obj.remove("profileFolders");
+                                obj.remove("folder");
+                            }
+                            LoginReply::Value(value)
+                        }
+                        other => other,
+                    }
+                })
+            }
+        }
+
+        let legacy_calls = LegacyAgent {
+            inner: Fake::new(&["ubuntu", "nas1"]),
+            apply_had_folder: std::sync::Mutex::new(false),
+        };
+        let legacy_work = legacy_calls
+            .inner
+            .home("ubuntu")
+            .join(".claude-t3")
+            .join("work");
+        std::fs::create_dir_all(&legacy_work).unwrap();
+        let legacy_folder = aac_files::claude_profile_settings::folder_key(&legacy_work);
+        let mut reg3 = enrolled(&legacy_calls.inner, &known).await;
+        let put3 = parse_put(&put_body(TOKEN, &["ubuntu"]), &accounts(), &known).unwrap();
+        let d3 = deliver(&legacy_calls, &mut reg3, &known, put3, AT)
+            .await
+            .unwrap();
+        let id3 = d3.login_id.clone();
+        let a3 = apply(
+            &legacy_calls,
+            &mut reg3,
+            &known,
+            &body(json!({
+                "loginId": id3,
+                "computer": "ubuntu",
+                "fingerprint": fp(TOKEN),
+                "profiles": ["work"],
+                "confirm": "apply"
+            })),
+            AT + 500,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&a3), ["applied"]);
+        assert!(!*legacy_calls.apply_had_folder.lock().unwrap());
+        assert_eq!(
+            reg3.entry(&id3)
+                .unwrap()
+                .holder("ubuntu")
+                .unwrap()
+                .applied_fingerprints
+                .get("work")
+                .map(String::as_str),
+            Some(fp(TOKEN).as_str())
+        );
+
+        let raw_reg = serde_json::to_vec(&reg3).unwrap();
+        let reparsed = Registry::parse(&raw_reg).unwrap();
+        assert_eq!(
+            reparsed.entry(&id3).unwrap().applied_profiles("ubuntu"),
+            vec!["work"]
+        );
+
+        check(&legacy_calls.inner, &mut reg3, &known, AT + 1000).await;
+        let upgraded = reg3.entry(&id3).unwrap().holder("ubuntu").unwrap();
+        assert_eq!(
+            upgraded
+                .applied_fingerprints
+                .get(&legacy_folder)
+                .map(String::as_str),
+            Some(fp(TOKEN).as_str())
+        );
+        assert!(!upgraded.applied_fingerprints.contains_key("work"));
+
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct R73ScannedProfile {
+            name: String,
+            state: String,
+            #[serde(default)]
+            fingerprint: Option<String>,
+        }
+        let live_inv = aac_agent::login_verb(
+            "login-inventory",
+            &json!({"home": legacy_calls.inner.home("ubuntu").to_str().unwrap()}),
+        )
+        .unwrap();
+        let parsed_by_r73: Vec<R73ScannedProfile> =
+            serde_json::from_value(live_inv["profiles"].clone()).unwrap();
+        assert_eq!(parsed_by_r73.len(), 1);
+        assert_eq!(parsed_by_r73[0].name, "work");
+        assert_eq!(parsed_by_r73[0].state, "token");
+        assert_eq!(
+            parsed_by_r73[0].fingerprint.as_deref(),
+            Some(fp(TOKEN).as_str())
+        );
+
+        let inline_folder = parse_scanned_profiles(
+            Some(&json!([{
+                "name": "work",
+                "state": "token",
+                "fingerprint": fp(TOKEN),
+                "folder": t3_folder
+            }])),
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(inline_folder[0].folder.as_deref(), Some(t3_folder.as_str()));
+        assert!(
+            parse_scanned_profiles(
+                Some(&json!([{
+                    "name": "work",
+                    "state": "absent",
+                    "folder": "not-a-folder-key"
+                }])),
+                None,
+            )
+            .is_err()
+        );
+        assert!(
+            parse_scanned_profiles(
+                Some(&json!([{
+                    "name": "work",
+                    "state": "absent",
+                    "folder": t3_folder
+                }])),
+                Some(&json!({"work": ccs_folder})),
+            )
+            .is_err()
+        );
     }
 }
