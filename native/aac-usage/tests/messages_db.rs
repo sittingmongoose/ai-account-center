@@ -2507,10 +2507,14 @@ fn zcode_hourly_usage_keeps_each_session_in_the_same_and_next_hour() {
 }
 
 fn standalone_scan(home: &Path, request: &Value, budget: Option<usize>) -> Vec<u8> {
+    standalone_scan_with(Path::new(env!("CARGO_BIN_EXE_aac-usage-scan")), home, request, budget)
+}
+
+fn standalone_scan_with(executable: &Path, home: &Path, request: &Value, budget: Option<usize>) -> Vec<u8> {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_aac-usage-scan"));
+    let mut cmd = Command::new(executable);
     if let Some(budget) = budget {
         cmd.args(["--max-output-bytes", &budget.to_string()]);
     }
@@ -2583,13 +2587,26 @@ fn standalone_scanner_resumes_a_page_within_the_caller_byte_budget() {
 
 #[test]
 fn devin_reply_finalized_behind_a_page_cursor_emits_once_across_processes() {
+    devin_reply_finalized_behind_cursor("output_tokens");
+}
+
+#[test]
+fn r70_devin_input_metrics_arriving_last_are_recovered() {
+    devin_reply_finalized_behind_cursor("input_tokens");
+}
+
+fn devin_reply_finalized_behind_cursor(last_metric: &str) {
     let home = devin_home();
     let db = home.path().join(".local/share/devin/cli/sessions.db");
     let mut connection = Connection::open(&db).unwrap();
     let tx = connection.transaction().unwrap();
     let early_node = 1_789_771_815i64;
     let mut streaming = json!({"message_id": "streaming", "role": "assistant",
-        "metadata": {"metrics": {"input_tokens": 300}}});
+        "metadata": {"metrics": {"input_tokens": 300, "output_tokens": 90}}});
+    streaming["metadata"]["metrics"]
+        .as_object_mut()
+        .unwrap()
+        .remove(last_metric);
     tx.execute(
         "INSERT INTO message_nodes (session_id, chat_message, created_at)
          VALUES ('devin-session-1', ?1, ?2)",
@@ -2618,7 +2635,11 @@ fn devin_reply_finalized_behind_a_page_cursor_emits_once_across_processes() {
     let first: Value = serde_json::from_slice(&standalone_scan(home.path(), &request, None)).unwrap();
     assert_eq!(messages(&first).len(), cap);
     assert_eq!(first["messagesCut"], true);
-    streaming["metadata"]["metrics"]["output_tokens"] = json!(90);
+    streaming["metadata"]["metrics"][last_metric] = if last_metric == "input_tokens" {
+        json!(300)
+    } else {
+        json!(90)
+    };
     connection
         .execute(
             "UPDATE message_nodes SET chat_message = ?1 WHERE created_at = ?2",
@@ -2654,4 +2675,147 @@ fn devin_reply_finalized_behind_a_page_cursor_emits_once_across_processes() {
             .any(|msg| msg["key"] == key16(&format!("aac-msg-v1:devin:devin-session-1:finished-{}", cap - 1)))
     );
     assert!(messages(&previous).is_empty(), "unchanged final page must be quiet");
+}
+
+#[test]
+fn r70_upgrade_recovers_an_old_hours_only_print_once() {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let home = tempfile::tempdir().unwrap();
+    let file = home
+        .path()
+        .join(".omp/agent/sessions/2026-11-24T10-00-00_recovery.jsonl");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let at = util::iso_ms("2026-11-24T10:00:00Z").unwrap();
+    let turn = json!({"type":"message","id":"old-turn","timestamp":"2026-11-24T10:00:00Z",
+        "message":{"role":"assistant","model":"fixture-model",
+            "usage":{"input":17,"output":2,"cacheRead":0,"cacheWrite":0}}});
+    fs::write(&file, format!("{turn}\n")).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_millis(at as u64)))
+        .unwrap();
+    let mut request = json!({"kinds":["omp"], "minDateMs":at - 60_000,
+        "fingerprints":{"_store":{"settledBefore":{"omp":at + 86_400_000}}}});
+    let prior_scanner = std::env::var_os("AAC_TEST_PRIOR_SCANNER")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_aac-usage-scan").into());
+    let old: Value =
+        serde_json::from_slice(&standalone_scan_with(&prior_scanner, home.path(), &request, None)).unwrap();
+    let prints = old["kinds"]["omp"]["fingerprints"].as_object().unwrap();
+    assert_eq!(prints.len(), 1);
+    let print = prints.values().next().unwrap();
+    assert!(print["pathKey"].is_string());
+    assert!(print.get("msgThrough").is_none());
+    request["messages"] = json!(true);
+    request["fingerprints"]["omp"] = json!(prints);
+    let recovered: Value = serde_json::from_slice(&standalone_scan(home.path(), &request, None)).unwrap();
+    assert_eq!(messages(&recovered).len(), 1);
+    assert_eq!(messages(&recovered)[0]["i"], 17);
+    request["fingerprints"]["omp"] = recovered["kinds"]["omp"]["fingerprints"].clone();
+    let quiet: Value = serde_json::from_slice(&standalone_scan(home.path(), &request, None)).unwrap();
+    assert!(messages(&quiet).is_empty());
+
+    let mut legacy = prints.clone();
+    legacy.values_mut().next().unwrap()["settledCheckedSlot"] = json!(at / 600_000);
+    request["fingerprints"]["omp"] = json!(legacy);
+    let previously_settled: Value = serde_json::from_slice(&standalone_scan(home.path(), &request, None)).unwrap();
+    assert!(messages(&previously_settled).is_empty());
+    request["fingerprints"]["omp"] = previously_settled["kinds"]["omp"]["fingerprints"].clone();
+    let still_settled: Value = serde_json::from_slice(&standalone_scan(home.path(), &request, None)).unwrap();
+    assert!(messages(&still_settled).is_empty());
+
+    for i in 0..130 {
+        let file = file.with_file_name(format!("2026-11-24T10-00-00_recovery-{i}.jsonl"));
+        fs::write(&file, format!("{turn}\n")).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_millis(at as u64)))
+            .unwrap();
+    }
+    request["messages"] = json!(false);
+    request["fingerprints"].as_object_mut().unwrap().remove("omp");
+    let prior: Value =
+        serde_json::from_slice(&standalone_scan_with(&prior_scanner, home.path(), &request, None)).unwrap();
+    request["messages"] = json!(true);
+    request["fingerprints"]["omp"] = prior["kinds"]["omp"]["fingerprints"].clone();
+    let first: Value = serde_json::from_slice(&standalone_scan(home.path(), &request, None)).unwrap();
+    assert_eq!(first["kinds"]["omp"]["partial"], true);
+    assert_eq!(messages(&first).len(), 128);
+    request["fingerprints"]["omp"] = first["kinds"]["omp"]["fingerprints"].clone();
+    let rest: Value = serde_json::from_slice(&standalone_scan(home.path(), &request, None)).unwrap();
+    assert_eq!(messages(&rest).len(), 3);
+    assert_ne!(rest["kinds"]["omp"]["partial"], true);
+}
+
+#[test]
+fn r70_devin_bounds_pending_keys_and_expires_them_when_the_database_is_unchanged() {
+    let home = devin_home();
+    let db = home.path().join(".local/share/devin/cli/sessions.db");
+    let mut connection = Connection::open(&db).unwrap();
+    let tx = connection.transaction().unwrap();
+    let at = 1_789_771_815i64;
+    {
+        let mut insert = tx
+            .prepare(
+                "INSERT INTO message_nodes (session_id, chat_message, created_at)
+             VALUES ('devin-session-1', ?1, ?2)",
+            )
+            .unwrap();
+        for i in 0..4_200 {
+            let reply = json!({"message_id":format!("pending-{i}"), "role":"assistant"});
+            insert.execute(rusqlite::params![reply.to_string(), at]).unwrap();
+        }
+    }
+    tx.commit().unwrap();
+    drop(connection);
+
+    let mut request = json!({"kinds":["devin"], "minDateMs":at * 1000, "messages":true});
+    let read = |ask: &Value| serde_json::from_slice::<Value>(&standalone_scan(home.path(), ask, None)).unwrap();
+    let first = read(&request);
+    let print = |answer: &Value| {
+        answer["kinds"]["devin"]["fingerprints"]
+            .as_object()
+            .unwrap()
+            .values()
+            .next()
+            .unwrap()
+            .clone()
+    };
+    let pending = print(&first)["devinPendingMessages"].clone();
+    let count = pending
+        .as_array()
+        .map(Vec::len)
+        .or_else(|| pending["keys"].as_object().map(serde_json::Map::len))
+        .unwrap();
+    assert!((1..=4096).contains(&count), "persisted {count} unfinished replies");
+    assert_eq!(first["kinds"]["devin"]["partial"], true);
+    request["fingerprints"]["devin"] = first["kinds"]["devin"]["fingerprints"].clone();
+    let quiet = read(&request);
+    assert_eq!(quiet["kinds"]["devin"]["partial"], true);
+    assert!(messages(&quiet).is_empty());
+    request["fingerprints"]["devin"] = quiet["kinds"]["devin"]["fingerprints"].clone();
+    let mut expiry_request = request.clone();
+    expiry_request["minDateMs"] = json!(at * 1000 + 1);
+    let expired = read(&expiry_request);
+    assert!(print(&expired).get("devinPendingMessages").is_none());
+    assert_ne!(expired["kinds"]["devin"]["partial"], true);
+
+    let connection = Connection::open(&db).unwrap();
+    connection
+        .execute("DELETE FROM message_nodes WHERE created_at = ?1", [at])
+        .unwrap();
+    drop(connection);
+    let deleted = read(&request);
+    assert!(
+        print(&deleted)["devinPendingMessages"]["keys"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(deleted["kinds"]["devin"]["partial"], true);
 }

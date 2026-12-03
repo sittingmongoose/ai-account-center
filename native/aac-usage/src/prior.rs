@@ -5,7 +5,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::{self, BufReader, Cursor, Read};
 
@@ -1242,12 +1242,43 @@ impl PriorPrint {
         self.extra("msgFutureAfter").and_then(|value| value.get().parse().ok())
     }
 
-    pub(crate) fn devin_pending_messages(&self) -> BTreeSet<String> {
+    fn field_text(&self, name: &str) -> Option<&str> {
         self.rare
-            .as_deref()
-            .and_then(|rare| rare.unknown.iter().find(|(key, _)| &**key == "devinPendingMessages"))
-            .and_then(|(_, raw)| serde_json::from_str(raw.get()).ok())
+            .as_deref()?
+            .unknown
+            .iter()
+            .find(|(key, _)| &**key == name)
+            .map(|(_, raw)| raw.get())
+    }
+
+    pub(crate) fn devin_pending_messages(&self) -> crate::read::devin::PendingMessages {
+        self.field_text("devinPendingMessages")
+            .map(crate::read::devin::PendingMessages::from_json)
             .unwrap_or_default()
+    }
+
+    pub(crate) fn has_legacy_devin_pending_messages(&self) -> bool {
+        self.field_text("devinPendingMessages")
+            .is_some_and(|raw| raw.trim_start().starts_with('['))
+    }
+
+    pub(crate) fn devin_next_row(&self) -> Option<i64> {
+        self.field_text("devinNextRow")?.parse().ok()
+    }
+
+    pub(crate) fn pre_message_settled_slot(&self) -> Option<u64> {
+        if self.msg_through().is_some() || self.msg_head().is_some() {
+            return None;
+        }
+        self.settled_checked_slot()
+            .filter(|slot| *slot < crate::collector::FIRST_MESSAGE_HISTORY_SLOT)
+    }
+
+    pub(crate) fn needs_message_recovery(&self, cutoff: i64) -> bool {
+        self.msg_through().is_none()
+            && self.msg_head().is_none()
+            && self.pre_message_settled_slot().is_none()
+            && self.newest_usage_ms().is_some_and(|at| at >= cutoff)
     }
 
     pub fn has_read_through_key(&self) -> bool {

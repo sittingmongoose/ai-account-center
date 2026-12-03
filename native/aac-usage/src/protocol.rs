@@ -896,18 +896,23 @@ impl ScanAnswer {
             .messages
             .iter()
             .filter(|message| message.kind == "devin" && message.offset.is_none())
-            .map(|message| message.key.len() + 3)
+            .map(|message| message.key.len() + 20)
             .sum();
-        let reserve = b",\"messages\":[],\"messagesCut\":true".len()
-            + if devin_revisit_bytes == 0 {
+        let devin_cursor_bytes = if self.messages.iter().any(|message| message.kind == "devin") {
+            40 + if devin_revisit_bytes == 0 {
                 0
             } else {
-                b",\"devinPendingMessages\":[]".len() + devin_revisit_bytes
-            };
+                64 + devin_revisit_bytes
+            }
+        } else {
+            0
+        };
+        let reserve = b",\"messages\":[],\"messagesCut\":true".len() + devin_cursor_bytes;
         let mut left = cap.saturating_sub(base.len() + reserve);
         drop(base);
-        self.messages
-            .sort_by(|a, b| (&a.kind, &a.filekey, a.offset).cmp(&(&b.kind, &b.filekey, b.offset)));
+        self.messages.sort_by(|a, b| {
+            (&a.kind, &a.filekey, a.offset, a.offset_tie).cmp(&(&b.kind, &b.filekey, b.offset, b.offset_tie))
+        });
         let mut scratch = Vec::new();
         let mut keep = 0;
         for message in &self.messages {
@@ -957,6 +962,46 @@ impl ScanAnswer {
         self.messages_limit = Some(0);
         self.apply_hours_only_fallback(&saved_fresh);
         encode(&self)
+    }
+
+    fn rewind_omitted_messages(&mut self, keep: usize) {
+        let mut omitted = BTreeMap::new();
+        for message in &self.messages[keep..] {
+            let (position, pending) = omitted
+                .entry((message.kind.as_str(), message.filekey.as_str()))
+                .or_insert_with(|| ((message.offset, message.offset_tie), Vec::new()));
+            if message.kind == "devin" {
+                if position.0.is_none() && message.offset.is_some() {
+                    *position = (message.offset, message.offset_tie);
+                }
+                if message.offset.is_none() {
+                    pending.push(message);
+                }
+            }
+        }
+        for (kind, data) in &mut self.kinds {
+            for (file, print) in &mut data.fingerprints.fresh {
+                let Some(((offset, tie), pending)) = omitted.remove(&(kind.as_str(), file.as_str())) else {
+                    continue;
+                };
+                print.msg_head = None;
+                if kind == "devin" {
+                    if let Some(offset) = offset {
+                        print.msg_through = Some(offset);
+                        print.devin_next_row = tie;
+                    }
+                    if !pending.is_empty() {
+                        let keys = print.devin_pending_messages.get_or_insert_with(Default::default);
+                        for message in pending {
+                            keys.insert(message.key.clone(), Some(message.at));
+                        }
+                        data.partial |= keys.overflowed();
+                    }
+                } else {
+                    print.msg_through = Some(offset.unwrap_or(0));
+                }
+            }
+        }
     }
 }
 
@@ -1294,7 +1339,7 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
     request.fingerprints.clear();
     let packed_kinds: HashSet<String> = request.prior.settled_packed_kinds.clone();
     let prior = std::mem::take(&mut request.prior);
-    let mut collector = Collector::with_prior(request.min_date_ms, request.budget, prior);
+    let mut collector = Collector::with_message_prior(request.min_date_ms, request.budget, prior, request.messages);
     collector.capture_cwd = request.cwd;
     collector.messages_wanted = request.messages;
     collector.messages_before_ms = request.messages_before_ms;
@@ -1606,4 +1651,54 @@ pub fn unfinished_logs(collector: &Collector, kind: &str) -> (Vec<Value>, usize)
     let count = found.len();
     found.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
     (found.into_iter().take(20).map(|(_, _, v)| v).collect(), count)
+}
+
+#[cfg(test)]
+#[test]
+fn r70_devin_byte_pages_advance_at_a_shared_timestamp() {
+    let home = tempfile::tempdir().unwrap();
+    let env = Env::default();
+    let db = crate::read::devin::database(home.path(), &env);
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let connection = rusqlite::Connection::open(db).unwrap();
+    connection.execute_batch(
+        "CREATE TABLE sessions (id TEXT PRIMARY KEY, working_directory TEXT, model TEXT);
+         INSERT INTO sessions VALUES ('session', NULL, 'fixture');
+         CREATE TABLE message_nodes (row_id INTEGER PRIMARY KEY, session_id TEXT, chat_message TEXT, created_at INTEGER);"
+    ).unwrap();
+    for id in ["first", "second"] {
+        let reply = json!({"message_id":id, "role":"assistant",
+            "metadata":{"metrics":{"input_tokens":1,"output_tokens":1}}});
+        connection
+            .execute(
+                "INSERT INTO message_nodes (session_id, chat_message, created_at)
+            VALUES ('session', ?1, 1_789_771_815)",
+                [reply.to_string()],
+            )
+            .unwrap();
+    }
+    drop(connection);
+    let cap = 16 * 1024 * 1024;
+    let mut input = json!({"kinds":["devin"], "minDateMs":0, "messages":true, "cwd":false});
+    let mut delivered = HashSet::new();
+    for _ in 0..2 {
+        let request = parse_request(input.to_string().as_bytes()).unwrap();
+        let mut answer = scan_inner(request, home.path(), &env, None);
+        answer.messages_wanted = false;
+        answer.discovery["fixturePad"] = json!("");
+        let overhead = serde_json::to_vec(&answer).unwrap().len();
+        answer.discovery["fixturePad"] = json!("a".repeat(cap - overhead - 330));
+        answer.messages_wanted = true;
+        let bytes = answer.bounded_bytes(cap);
+        assert!(bytes.len() <= cap);
+        let page: Value = serde_json::from_slice(&bytes).unwrap();
+        let sent = page["messages"].as_array().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert!(
+            delivered.insert(sent[0]["key"].as_str().unwrap().to_owned()),
+            "repeated the page boundary"
+        );
+        input["fingerprints"]["devin"] = page["kinds"]["devin"]["fingerprints"].clone();
+    }
+    assert_eq!(delivered.len(), 2);
 }

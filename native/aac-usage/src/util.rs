@@ -1,6 +1,5 @@
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
@@ -211,7 +210,8 @@ pub struct Print {
     pub msg_through: Option<u64>,
     pub msg_head: Option<String>,
     pub(crate) codex_message_prefix: Option<CodexMessagePrefix>,
-    pub devin_pending_messages: Option<Box<BTreeSet<String>>>,
+    pub devin_pending_messages: Option<Box<crate::read::devin::PendingMessages>>,
+    pub devin_next_row: Option<i64>,
     /// How far a read that the deadline cut got, and where this answer's rows for the file start
     /// (DESIGN 16.1). None for a file read whole in one call.
     pub progress: Option<ReadProgress>,
@@ -289,6 +289,7 @@ impl Print {
             msg_head: None,
             codex_message_prefix: None,
             devin_pending_messages: None,
+            devin_next_row: None,
             progress: None,
             unreadable_records: None,
             oldest_unreadable_ms: None,
@@ -378,6 +379,9 @@ impl Print {
         }
         if let Some(keys) = &self.devin_pending_messages {
             map.insert("devinPendingMessages".into(), json!(keys));
+        }
+        if let Some(row) = self.devin_next_row {
+            map.insert("devinNextRow".into(), json!(row));
         }
         if let Some(count) = self.unreadable_records {
             map.insert("unreadableRecords".into(), Value::from(count));
@@ -507,6 +511,9 @@ impl serde::Serialize for Print {
         }
         if let Some(keys) = &self.devin_pending_messages {
             map.serialize_entry("devinPendingMessages", keys)?;
+        }
+        if let Some(row) = self.devin_next_row {
+            map.serialize_entry("devinNextRow", &row)?;
         }
         if let Some(count) = self.unreadable_records {
             map.serialize_entry("unreadableRecords", &count)?;

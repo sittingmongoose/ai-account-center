@@ -641,6 +641,11 @@ fn compressed_codex_rollout_retains_message_cursor_across_scans() {
     }
 }
 
+fn legacy_settled_slot() -> u64 {
+    aac_usage::util::iso_ms("2026-12-01T18:00:00Z").expect("legacy settlement time") as u64
+        / aac_usage::collector::SETTLED_CHECK_MS
+}
+
 #[test]
 fn twelve_thousand_settled_claude_files_stay_under_agent_cap_with_messages() {
     use std::io::Write;
@@ -716,6 +721,8 @@ fn twelve_thousand_settled_claude_files_stay_under_agent_cap_with_messages() {
         if i % 2 == 0 {
             print["msgThrough"] = json!(meta.len());
             print["msgHead"] = json!(sample_head);
+        } else {
+            print["settledCheckedSlot"] = json!(legacy_settled_slot());
         }
         settled_map.insert(key, print);
     }
@@ -1467,6 +1474,7 @@ fn unreached_old_files_past_message_cap_do_not_settle_and_deliver_once() {
                 let obj = p.as_object_mut().expect("obj");
                 obj.remove("msgThrough");
                 obj.remove("msgHead");
+                obj.insert("settledCheckedSlot".into(), json!(legacy_settled_slot()));
             }
         }
     }

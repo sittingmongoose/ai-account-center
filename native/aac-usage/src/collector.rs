@@ -63,6 +63,7 @@ pub struct Message {
     pub tokens: Tokens,
     pub cost: f64,
     pub offset: Option<u64>,
+    pub(crate) offset_tie: Option<i64>,
 }
 
 pub struct Collector {
@@ -156,6 +157,8 @@ impl SettledPathIndex {
 }
 
 pub const SETTLED_CHECK_MS: u64 = 10 * 60 * 1000;
+pub(crate) const FIRST_MESSAGE_HISTORY_SLOT: u64 = 1_796_196_600_000 / SETTLED_CHECK_MS;
+const MAX_MESSAGE_RECOVERY_FILES_PER_KIND: usize = 128;
 
 pub fn settled_print(print: &Value, cutoff: i64) -> bool {
     print["pathKey"].is_string()
@@ -181,9 +184,20 @@ impl Collector {
     }
 
     pub fn with_prior(min_date_ms: i64, budget_seconds: f64, prior: PriorState) -> Collector {
+        Self::with_message_prior(min_date_ms, budget_seconds, prior, false)
+    }
+
+    pub(crate) fn with_message_prior(
+        min_date_ms: i64,
+        budget_seconds: f64,
+        prior: PriorState,
+        messages: bool,
+    ) -> Collector {
         let store_incremental = prior.store_incremental;
         let cursor_incremental = prior.cursor_incremental;
         let mut settled_paths: HashMap<String, SettledPathIndex> = HashMap::new();
+        let mut usage_partial = HashSet::new();
+        let recover_messages = messages && prior.settled_slot.is_none_or(|slot| slot >= FIRST_MESSAGE_HISTORY_SLOT);
         for (kind, cutoff) in &prior.settled_before {
             let Some(prints) = prior.kinds.get(kind) else {
                 continue;
@@ -192,19 +206,31 @@ impl Collector {
                 sha: CompactShaIndex::with_capacity(prints.len()),
                 other: HashMap::new(),
             };
+            let mut recovery_left = MAX_MESSAGE_RECOVERY_FILES_PER_KIND;
+            let mut recovery_deferred = false;
             for (idx, print) in prints.iter_indexed_prints() {
-                if print.is_settled(*cutoff)
-                    && let Some(path_key) = print.path_key_hash()
-                {
-                    match path_key {
-                        CompactHash::Sha256(bytes) => {
-                            by_path.sha.insert(&bytes, idx, |slot| prints.path_key_sha_at(slot));
-                        }
-                        CompactHash::Other(text) => {
-                            by_path.other.insert(text, idx);
-                        }
-                    }
+                if !print.is_settled(*cutoff) {
+                    continue;
                 }
+                if recover_messages && print.needs_message_recovery(min_date_ms) {
+                    if recovery_left > 0 {
+                        recovery_left -= 1;
+                        continue;
+                    }
+                    recovery_deferred = true;
+                }
+                match print.path_key_hash() {
+                    Some(CompactHash::Sha256(bytes)) => {
+                        by_path.sha.insert(&bytes, idx, |slot| prints.path_key_sha_at(slot));
+                    }
+                    Some(CompactHash::Other(text)) => {
+                        by_path.other.insert(text, idx);
+                    }
+                    None => {}
+                }
+            }
+            if recovery_deferred {
+                usage_partial.insert(kind.clone());
             }
             if !by_path.is_empty() {
                 settled_paths.insert(kind.clone(), by_path);
@@ -237,7 +263,7 @@ impl Collector {
             agy_unreadable: 0,
             agy_ledger: None,
             codex_compressed_unread: HashSet::new(),
-            usage_partial: HashSet::new(),
+            usage_partial,
             optional_roots: HashMap::new(),
             read_failures: HashMap::new(),
             replaced_files: BTreeSet::new(),
@@ -350,10 +376,13 @@ impl Collector {
                 .or_default()
                 .insert(path.to_owned(), key.clone());
         }
-        self.settled
-            .entry(kind.to_owned())
-            .or_default()
-            .insert(key, self.settled_slot);
+        let slot = self
+            .prior
+            .get_hash(kind, &key)
+            .and_then(PriorPrint::pre_message_settled_slot)
+            .filter(|_| self.settled_slot >= FIRST_MESSAGE_HISTORY_SLOT)
+            .unwrap_or(self.settled_slot);
+        self.settled.entry(kind.to_owned()).or_default().insert(key, slot);
         let count = self.root_counts.entry((kind.to_owned(), root.to_owned())).or_default();
         count.0 += 1;
         count.1 = count.1.max(mtime);
@@ -1285,6 +1314,7 @@ impl Collector {
             tokens,
             cost,
             offset,
+            offset_tie: None,
         });
         if let Some(offset) = offset {
             self.msg_cursor.insert((kind.to_string(), filekey.to_string()), offset);

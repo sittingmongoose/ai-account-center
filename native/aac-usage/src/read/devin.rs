@@ -4,8 +4,9 @@ use crate::discover::{Env, env_dir};
 use crate::prior::PriorPrint;
 use crate::util;
 use rusqlite::types::Value as Sql;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub fn database(home: &Path, env: &Env) -> PathBuf {
@@ -32,12 +33,71 @@ const REPLIES: &str = "SELECT m.session_id, \
      json_extract(m.chat_message, '$.metadata.metrics.output_tokens'), \
      json_extract(m.chat_message, '$.metadata.metrics.cache_read_tokens'), \
      json_extract(m.chat_message, '$.metadata.metrics.cache_creation_tokens'), \
-     s.working_directory, s.model \
+     s.working_directory, s.model, \
+     CASE WHEN typeof(m.created_at) = 'integer' AND m.created_at > 0 THEN m.created_at ELSE 0 END, m.rowid \
      FROM message_nodes m LEFT JOIN sessions s ON s.id = m.session_id \
      WHERE json_valid(m.chat_message) \
      AND (json_extract(m.chat_message, '$.metadata.metrics.output_tokens') IS NOT NULL \
+       OR json_extract(m.chat_message, '$.metadata.metrics.input_tokens') IS NOT NULL \
        OR json_extract(m.chat_message, '$.role') = 'assistant') \
-     ORDER BY m.created_at";
+     ORDER BY 13, m.rowid";
+
+const MAX_PENDING_MESSAGES: usize = 4096;
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingMessages {
+    keys: BTreeMap<String, Option<i64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    overflow_until_ms: Option<i64>,
+}
+
+impl PendingMessages {
+    pub fn from_json(raw: &str) -> Self {
+        let mut bounded = Self::default();
+        if let Ok(source) = serde_json::from_str::<Self>(raw) {
+            bounded.merge(source);
+        } else if let Ok(legacy) = serde_json::from_str::<Vec<String>>(raw) {
+            for key in legacy {
+                bounded.insert(key, None);
+            }
+        }
+        bounded
+    }
+
+    pub fn merge(&mut self, other: Self) {
+        self.overflow_until_ms = self.overflow_until_ms.max(other.overflow_until_ms);
+        for (key, age) in other.keys {
+            self.insert(key, age);
+        }
+    }
+
+    pub(crate) fn insert(&mut self, key: String, at: Option<i64>) {
+        if key.len() != 16 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return;
+        }
+        if let Some(age) = self.keys.get_mut(&key) {
+            *age = age.zip(at).map(|(old, new)| old.max(new));
+        } else if self.keys.len() < MAX_PENDING_MESSAGES {
+            self.keys.insert(key, at);
+        } else {
+            self.overflow_until_ms = self.overflow_until_ms.max(Some(at.unwrap_or(i64::MAX)));
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty() && self.overflow_until_ms.is_none()
+    }
+
+    pub(crate) fn overflowed(&self) -> bool {
+        self.overflow_until_ms.is_some()
+    }
+
+    pub fn prune(&mut self, cutoff: i64) {
+        self.keys.retain(|_, at| at.is_none_or(|at| at >= cutoff));
+        self.overflow_until_ms = self.overflow_until_ms.filter(|at| *at >= cutoff);
+    }
+}
 
 fn epoch_ms(stamp: &Sql, node: &Sql) -> Option<i64> {
     if let Some(text) = sqlite::text(stamp)
@@ -79,14 +139,15 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         collector.read_failure("devin", filekey);
         return "error";
     };
-    let prior_pending = collector
-        .prior_print("devin", &filekey)
-        .map(PriorPrint::devin_pending_messages)
-        .unwrap_or_default();
-    if sqlite::note_db(collector, "devin", &filekey, current) {
+    let prior = collector.prior_print("devin", &filekey);
+    let prior_row = prior.and_then(PriorPrint::devin_next_row);
+    let needs_pending_dates = prior.is_some_and(PriorPrint::has_legacy_devin_pending_messages);
+    let mut prior_pending = prior.map(PriorPrint::devin_pending_messages).unwrap_or_default();
+    prior_pending.prune(collector.min_date_ms);
+    if sqlite::note_db(collector, "devin", &filekey, current) && !needs_pending_dates {
         sqlite::replay(collector, "devin", &filekey);
         collector.carry_store_messages_sent("devin", &filekey);
-        save_pending_messages(collector, &filekey, prior_pending);
+        save_message_state(collector, &filekey, prior_pending, prior_row);
         collector.confirm_file("devin", &filekey);
         return "ok";
     }
@@ -108,7 +169,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     if !tables.iter().any(|t| t == "message_nodes") || !tables.iter().any(|t| t == "sessions") {
         collector.note_store_message_mark("devin", &filekey, 0, true);
         if wal_unread {
-            save_pending_messages(collector, &filekey, prior_pending);
+            save_message_state(collector, &filekey, prior_pending, prior_row);
         }
         collector.confirm_file("devin", &filekey);
         return "ok";
@@ -117,8 +178,9 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         collector.read_failure("devin", filekey);
         return "error";
     };
-    let Ok(replies) = statement.query_map([], |row| -> rusqlite::Result<Vec<Sql>> {
-        (0..12).map(|i| row.get::<_, Sql>(i)).collect()
+    let Ok(replies) = statement.query_map([], |row| -> rusqlite::Result<(Vec<Sql>, (u64, i64))> {
+        let fields = (0..12).map(|i| row.get::<_, Sql>(i)).collect::<rusqlite::Result<_>>()?;
+        Ok((fields, (row.get(12)?, row.get(13)?)))
     }) else {
         if collector.expired() {
             collector.truncated = true;
@@ -130,36 +192,33 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     let mut seen: HashSet<String> = HashSet::new();
     let mut incomplete: HashMap<String, Option<i64>> = HashMap::new();
     let mut unreadable = sqlite::Unreadable::default();
-    // Per-message sends resume from the last sent node's created_at (the query's order; the
-    // message time itself may come from the reply's own stamp). Completed changed-store
-    // resumes look back 30 minutes (matching seconds vs milliseconds) so streaming replies and
-    // overlapping sessions still emit; cap-cut resumes stay exact and inclusive at the mark.
     let widened = collector.window_widened("devin", &filekey);
-    let (prior_mark, lookback) = collector
-        .store_message_mark("devin", &filekey)
-        .map(|(mark, complete)| (mark as i64, complete))
-        .unwrap_or((i64::MIN, false));
+    let (prior_mark, lookback) = collector.store_message_mark("devin", &filekey).unwrap_or((0, false));
     let floor = if widened {
-        i64::MIN
+        (0, i64::MIN)
     } else if lookback {
         let window = if prior_mark > 1_000_000_000_000 {
             Collector::STORE_RESUME_LOOKBACK_MS
         } else {
             Collector::STORE_RESUME_LOOKBACK_SECS
         };
-        prior_mark.saturating_sub(window)
+        (prior_mark.saturating_sub(window as u64), i64::MIN)
     } else {
-        prior_mark
+        (prior_mark, prior_row.unwrap_or(i64::MIN))
     };
-    let mut mark = floor;
+    let mut mark = prior_mark;
+    let mut first_unsent = None;
     let mut cut = false;
-    let mut pending = if wal_unread {
-        prior_pending.clone()
-    } else {
-        BTreeSet::new()
+    let mut pending = PendingMessages {
+        keys: if wal_unread {
+            prior_pending.keys.clone()
+        } else {
+            BTreeMap::new()
+        },
+        overflow_until_ms: prior_pending.overflow_until_ms,
     };
     for reply in replies {
-        let Ok(reply) = reply else {
+        let Ok((reply, position)) = reply else {
             if collector.expired() {
                 collector.truncated = true;
                 return "ok";
@@ -187,10 +246,10 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         }
         let key = util::sha256_hex(format!("aac-msg-v1:devin:{scoped}").as_bytes())[..16].to_string();
         if streaming {
-            pending.insert(key);
+            pending.insert(key, at);
             continue;
         }
-        let owed = prior_pending.contains(&key);
+        let owed = prior_pending.keys.contains_key(&key);
         let (Some(at), Some(input), Some(output), Some(read), Some(write)) = (
             at,
             sqlite::count(&reply[6]),
@@ -200,9 +259,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         ) else {
             // Incomplete copies stay pending. A dated reply remains in range until its last
             // copy ages out, and an undated copy has no known expiry.
-            if owed {
-                pending.insert(key);
-            }
+            pending.insert(key, at);
             incomplete
                 .entry(scoped)
                 .and_modify(|seen| *seen = seen.zip(at).map(|(a, b)| a.max(b)))
@@ -211,12 +268,12 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         };
         let Some(hour) = util::hour_label(at, collector.now_ms) else {
             if owed {
-                pending.insert(key);
+                pending.insert(key, Some(at));
             }
             continue;
         };
         incomplete.remove(&scoped);
-        pending.remove(&key);
+        pending.keys.remove(&key);
         seen.insert(scoped);
         let raw_model = sqlite::text(&reply[5])
             .or_else(|| sqlite::text(&reply[11]))
@@ -230,13 +287,9 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         let session_key = util::session_key("devin", Some(&session));
         collector.sadd("devin", &filekey, session_key.as_deref(), &model, None, at, tokens, 0.0);
         collector.note_session("devin", &session, sqlite::text(&reply[10]));
-        let node = match &reply[4] {
-            Sql::Integer(value) => Some(*value),
-            _ => None,
-        };
-        let forward = node.is_none_or(|value| value >= floor);
+        let forward = position >= floor;
         if collector.messages_wanted && collector.capture.is_none() && (forward || owed) {
-            let offset = node.filter(|_| forward).and_then(|value| u64::try_from(value).ok());
+            let offset = forward.then_some(position.0);
             let before = collector.messages.len();
             collector.message(
                 "devin",
@@ -250,33 +303,47 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
                 0.0,
                 offset,
             );
-            if collector.messages.len() > before {
-                if let Some(value) = node.filter(|_| forward) {
-                    mark = mark.max(value);
+            if let Some(message) = collector.messages.get_mut(before) {
+                message.offset_tie = forward.then_some(position.1);
+                if forward {
+                    mark = mark.max(position.0);
                 }
                 continue;
+            }
+            if forward {
+                first_unsent.get_or_insert(position);
             }
             cut = true;
         }
         if owed {
-            pending.insert(key);
+            pending.insert(key, Some(at));
         }
     }
     for at in incomplete.into_values() {
         unreadable.record(at);
     }
     unreadable.publish(collector, "devin", &filekey);
-    let next_mark = if !cut { mark.max(prior_mark) } else { mark };
-    collector.note_store_message_mark("devin", &filekey, next_mark.max(0) as u64, !cut);
-    save_pending_messages(collector, &filekey, pending);
+    let (through, next_row) = if let Some((through, row)) = first_unsent {
+        (through, Some(row))
+    } else if cut || !collector.messages_wanted {
+        (prior_mark, prior_row)
+    } else {
+        (mark, None)
+    };
+    collector.note_store_message_mark("devin", &filekey, through, !cut);
+    save_message_state(collector, &filekey, pending, next_row);
     collector.confirm_file("devin", &filekey);
     "ok"
 }
 
-fn save_pending_messages(collector: &mut Collector, filekey: &str, keys: BTreeSet<String>) {
-    if !keys.is_empty() {
-        collector.set_pending("devin", filekey, |print| {
-            print.devin_pending_messages = Some(Box::new(keys));
-        });
+fn save_message_state(collector: &mut Collector, filekey: &str, pending: PendingMessages, next_row: Option<i64>) {
+    if pending.overflowed() {
+        collector.usage_partial.insert("devin".into());
     }
+    collector.set_pending("devin", filekey, |print| {
+        print.devin_next_row = next_row;
+        if !pending.is_empty() {
+            print.devin_pending_messages = Some(Box::new(pending));
+        }
+    });
 }

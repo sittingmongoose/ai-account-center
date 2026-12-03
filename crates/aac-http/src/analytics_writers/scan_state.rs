@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize, Serializer, ser::SerializeMap};
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 const REQUEST_BYTES: usize = 8 * 1024 * 1024;
@@ -1267,21 +1267,27 @@ struct Plan {
     dropped_prior: bool,
 }
 
-fn keep_devin_pending_messages(saved: Print, old: Option<&RawValue>) -> Print {
-    let Some(old) = old.filter(|raw| raw.get() != "null") else {
+fn keep_devin_message_state(saved: Print, old: &scan_print::Fields<'_>, cutoff: i64) -> Print {
+    use aac_usage::read::devin::PendingMessages;
+
+    let saved = match old.devin_next_row {
+        Some(row) => saved.with("devinNextRow", row),
+        None => saved.without("devinNextRow"),
+    };
+    let Some(old) = scan_print::text(old.devin_pending_messages) else {
         return saved;
     };
     let fields = saved.fields();
-    let Some(fresh) = fields.devin_pending_messages else {
-        return saved.with("devinPendingMessages", old);
-    };
-    if scan_print::same(Some(fresh), Some(old)) {
-        return saved;
+    let mut pending = scan_print::text(fields.devin_pending_messages)
+        .map(PendingMessages::from_json)
+        .unwrap_or_default();
+    pending.merge(PendingMessages::from_json(old));
+    pending.prune(cutoff);
+    if pending.is_empty() {
+        return saved.without("devinPendingMessages");
     }
-    let mut keys: BTreeSet<String> = serde_json::from_str(fresh.get()).unwrap_or_default();
-    keys.extend(serde_json::from_str::<BTreeSet<String>>(old.get()).unwrap_or_default());
-    match serde_json::value::to_raw_value(&keys) {
-        Ok(keys) => saved.with("devinPendingMessages", &keys),
+    match serde_json::value::to_raw_value(&pending) {
+        Ok(pending) => saved.with("devinPendingMessages", &pending),
         Err(_) => saved,
     }
 }
@@ -1291,8 +1297,9 @@ fn keep_old_message_cursor(
     saved: Print,
     old: Option<&Print>,
     mode: MessageCursors,
+    cutoff: i64,
 ) -> Print {
-    let mut kept = keep_old_message_marks(kind, saved, old, mode);
+    let mut kept = keep_old_message_marks(kind, saved, old, mode, cutoff);
     let old_fields = old
         .filter(|print| print.is_object())
         .map(Print::fields)
@@ -1318,14 +1325,18 @@ fn keep_old_message_marks(
     saved: Print,
     old: Option<&Print>,
     mode: MessageCursors,
+    cutoff: i64,
 ) -> Print {
     let zero = RawValue::from_string("0".into()).expect("zero");
     let Some(old) = old.filter(|print| print.is_object()) else {
-        return saved.with("msgThrough", &zero).without("msgHead");
+        return saved
+            .with("msgThrough", &zero)
+            .without("msgHead")
+            .without("devinNextRow");
     };
     let old_fields = old.fields();
     let saved = if kind == "devin" {
-        keep_devin_pending_messages(saved, old_fields.devin_pending_messages)
+        keep_devin_message_state(saved, &old_fields, cutoff)
     } else {
         saved
     };
@@ -1944,6 +1955,7 @@ impl Change<'_, '_, '_> {
                                         saved,
                                         prior.get(&key),
                                         plan.message_cursors,
+                                        self.cutoff,
                                     );
                                     let rewind_cursor = kind == "cursor" && {
                                         let fields = kept.fields();
@@ -3708,11 +3720,11 @@ mod tests {
     #[test]
     fn devin_pending_messages_survive_when_the_writer_only_saves_hours() {
         let old = Print::from_value(&json!({
-            "size": 100, "mtimeMs": 10, "msgThrough": 1789771714,
+            "size": 100, "mtimeMs": 10, "msgThrough": 1789771714, "devinNextRow": 2,
             "devinPendingMessages": ["0123456789abcdef", "1111111111111111"]
         }));
         let fresh = Print::from_value(&json!({
-            "size": 100, "mtimeMs": 20, "msgThrough": 1789771715, "msgHead": "store",
+            "size": 100, "mtimeMs": 20, "msgThrough": 1789771715, "msgHead": "store", "devinNextRow": 5,
             "devinPendingMessages": ["1111111111111111", "2222222222222222"]
         }));
         for mode in [
@@ -3720,12 +3732,13 @@ mod tests {
             MessageCursors::HoursOnlyRetry,
         ] {
             let saved =
-                keep_old_message_cursor("devin", fresh.clone(), Some(&old), mode).to_value();
+                keep_old_message_cursor("devin", fresh.clone(), Some(&old), mode, 1).to_value();
             assert_eq!(saved["msgThrough"], 1789771714);
             assert!(saved["msgHead"].is_null());
+            assert_eq!(saved["devinNextRow"], 2);
             assert_eq!(
-                saved["devinPendingMessages"],
-                json!(["0123456789abcdef", "1111111111111111", "2222222222222222"])
+                saved["devinPendingMessages"]["keys"],
+                json!({"0123456789abcdef": null, "1111111111111111": null, "2222222222222222": null})
             );
         }
     }
@@ -3746,8 +3759,13 @@ mod tests {
         }));
 
         // Brand-new file under back-pressure: must get msgThrough=0, no msgHead, and not settle.
-        let new_file =
-            keep_old_message_cursor("codex", saved.clone(), None, MessageCursors::Backpressured);
+        let new_file = keep_old_message_cursor(
+            "codex",
+            saved.clone(),
+            None,
+            MessageCursors::Backpressured,
+            cutoff,
+        );
         let new_val = new_file.to_value();
         assert_eq!(
             new_val["msgThrough"],
@@ -3776,6 +3794,7 @@ mod tests {
             saved_grown,
             Some(&new_file),
             MessageCursors::Backpressured,
+            cutoff,
         );
         let grown_val = grown_new.to_value();
         assert_eq!(
@@ -3801,6 +3820,7 @@ mod tests {
             saved.clone(),
             Some(&old_sealed),
             MessageCursors::Backpressured,
+            cutoff,
         );
         let rewritten_val = rewritten.to_value();
         assert_eq!(
@@ -3824,6 +3844,7 @@ mod tests {
             saved,
             Some(&old_pre66),
             MessageCursors::Backpressured,
+            cutoff,
         );
         let pre66_val = kept_pre66.to_value();
         assert!(
