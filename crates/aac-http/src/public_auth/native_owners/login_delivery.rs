@@ -433,6 +433,27 @@ pub(super) fn is_never_deliver(
         .is_some_and(|a| a.never_deliver || a.never_deliver_fixed || is_protected_account(&a.label))
 }
 
+fn merge_stored_profiles(
+    previous: Option<&[StoredProfileUse]>,
+    profiles: Option<Vec<ProfileUse>>,
+) -> Option<Vec<StoredProfileUse>> {
+    profiles.map(|list| {
+        list.into_iter()
+            .map(|item| {
+                let newer = previous
+                    .and_then(|prev| prev.iter().find(|p| p.name == item.name))
+                    .map(|p| p.newer.clone())
+                    .unwrap_or_default();
+                StoredProfileUse {
+                    name: item.name,
+                    state: item.state,
+                    newer,
+                }
+            })
+            .collect()
+    })
+}
+
 impl Entry {
     fn holder(&self, computer: &str) -> Option<&Holder> {
         self.holders.iter().find(|h| h.computer == computer)
@@ -446,6 +467,18 @@ impl Entry {
         at: &str,
         seen: &str,
     ) {
+        self.hold_with_profiles(computer, fingerprint, end, at, seen, None);
+    }
+
+    fn hold_with_profiles(
+        &mut self,
+        computer: &str,
+        fingerprint: Option<&str>,
+        end: Option<&str>,
+        at: &str,
+        seen: &str,
+        profiles: Option<Vec<ProfileUse>>,
+    ) {
         let previous = self.holder(computer);
         let same_generation =
             previous.filter(|h| h.fingerprint.as_deref() == fingerprint && fingerprint.is_some());
@@ -456,7 +489,7 @@ impl Entry {
             fingerprint: fingerprint.map(str::to_owned),
             delivered_at,
             seen: seen.to_owned(),
-            profiles: None,
+            profiles: merge_stored_profiles(previous.and_then(|h| h.profiles.as_deref()), profiles),
             applied_fingerprints: previous
                 .map(|h| h.applied_fingerprints.clone())
                 .unwrap_or_default(),
@@ -475,22 +508,7 @@ impl Entry {
     fn set_profiles(&mut self, computer: &str, profiles: Option<Vec<ProfileUse>>) {
         if let Some(h) = self.holders.iter_mut().find(|h| h.computer == computer) {
             let previous = h.profiles.take();
-            h.profiles = profiles.map(|list| {
-                list.into_iter()
-                    .map(|item| {
-                        let newer = previous
-                            .as_ref()
-                            .and_then(|prev| prev.iter().find(|p| p.name == item.name))
-                            .map(|p| p.newer.clone())
-                            .unwrap_or_default();
-                        StoredProfileUse {
-                            name: item.name,
-                            state: item.state,
-                            newer,
-                        }
-                    })
-                    .collect()
-            });
+            h.profiles = merge_stored_profiles(previous.as_deref(), profiles);
         }
     }
 
@@ -1329,12 +1347,18 @@ async fn write_targets(
                 match state {
                     "delivered" | "unchanged" => {
                         landed = true;
-                        entry.hold(id, Some(&fingerprint), expires_at.as_deref(), now, "seen");
-                        if entry.kind == Kind::ClaudeToken
-                            && let Some(ref scanned) = scanned_profiles
-                        {
-                            entry.set_profiles(id, Some(profile_uses(scanned, &fingerprint)));
-                        }
+                        let profiles = (entry.kind == Kind::ClaudeToken)
+                            .then_some(scanned_profiles.as_deref())
+                            .flatten()
+                            .map(|scanned| profile_uses(scanned, &fingerprint));
+                        entry.hold_with_profiles(
+                            id,
+                            Some(&fingerprint),
+                            expires_at.as_deref(),
+                            now,
+                            "seen",
+                            profiles,
+                        );
                     }
                     "wrong-computer" => entry.mark(id, "wrong-computer"),
                     "unreadable" => entry.hold(id, None, None, now, "unreadable"),
@@ -1790,12 +1814,18 @@ pub(super) async fn check(calls: &dyn Calls, registry: &mut Registry, known: &[T
                         .find(|s| s.login_id == entry.login_id)
                         .map(|s| s.written_at.clone())
                         .unwrap_or_default();
-                    entry.hold(computer, Some(&fp), expires_at.as_deref(), &written_at, "seen");
-                    if entry.kind == Kind::ClaudeToken
-                        && let Some(list) = &answer.profiles
-                    {
-                        entry.set_profiles(computer, Some(profile_uses(list, &fp)));
-                    }
+                    let profiles = (entry.kind == Kind::ClaudeToken)
+                        .then_some(answer.profiles.as_deref())
+                        .flatten()
+                        .map(|list| profile_uses(list, &fp));
+                    entry.hold_with_profiles(
+                        computer,
+                        Some(&fp),
+                        expires_at.as_deref(),
+                        &written_at,
+                        "seen",
+                        profiles,
+                    );
                     ends.push((fp, expires_at));
                 }
                 Held::BackupOnly(fp, expires_at) => {
@@ -1805,18 +1835,18 @@ pub(super) async fn check(calls: &dyn Calls, registry: &mut Registry, known: &[T
                         .find(|s| s.login_id == entry.login_id)
                         .map(|s| s.written_at.clone())
                         .unwrap_or_default();
-                    entry.hold(
+                    let profiles = (entry.kind == Kind::ClaudeToken)
+                        .then_some(answer.profiles.as_deref())
+                        .flatten()
+                        .map(|list| profile_uses(list, &fp));
+                    entry.hold_with_profiles(
                         computer,
                         Some(&fp),
                         expires_at.as_deref(),
                         &written_at,
                         "backup-only",
+                        profiles,
                     );
-                    if entry.kind == Kind::ClaudeToken
-                        && let Some(list) = &answer.profiles
-                    {
-                        entry.set_profiles(computer, Some(profile_uses(list, &fp)));
-                    }
                 }
             }
             if let Some(list) = &answer.profiles {
@@ -8963,6 +8993,47 @@ mod tests {
                 .take_verbs()
                 .iter()
                 .any(|(_, verb)| *verb == "login-apply")
+        );
+    }
+
+    #[tokio::test]
+    async fn r72_l2_check_and_write_targets_preserve_stored_profile_newer_fields() {
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let work_dir = fake.home("ubuntu").join(".claude-t3").join("work");
+        std::fs::create_dir_all(&work_dir).unwrap();
+        write_0600(&work_dir.join("settings.json"), br#"{"theme":"dark"}"#);
+
+        let mut reg = enrolled(&fake, &known).await;
+        let id = first(&fake, &mut reg, &known, &["ubuntu"]).await.login_id;
+        check(&fake, &mut reg, &known, AT + 500).await;
+
+        let mut raw = serde_json::to_value(&reg).unwrap();
+        raw["logins"][0]["holders"][0]["profiles"][0]["laterProfile"] = json!({"v": 3});
+        let mut parsed = Registry::parse(&serde_json::to_vec(&raw).unwrap())
+            .expect("registry with laterProfile parses");
+
+        check(&fake, &mut parsed, &known, AT + 1000).await;
+        let after_check = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(
+            after_check["logins"][0]["holders"][0]["profiles"][0]["laterProfile"],
+            json!({"v": 3})
+        );
+
+        let put_replace = parse_put(
+            &replace_body(&id, OTHER, &[("ubuntu", &fp(TOKEN))]),
+            &accounts(),
+            &known,
+        )
+        .unwrap();
+        let replaced = deliver(&fake, &mut parsed, &known, put_replace, AT + 1500)
+            .await
+            .unwrap();
+        assert_eq!(states(&replaced), ["delivered"]);
+        let after_deliver = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(
+            after_deliver["logins"][0]["holders"][0]["profiles"][0]["laterProfile"],
+            json!({"v": 3})
         );
     }
 }
