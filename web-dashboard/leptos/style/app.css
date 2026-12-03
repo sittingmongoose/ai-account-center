@@ -1005,6 +1005,7 @@ textarea.note::placeholder { color: var(--ink-4); }
 .acc-info > span, .acc-state > span, .acc-src > span { display: inline; }
 .acc-info > span + span::before, .acc-state > span + span::before, .acc-src > span + span::before { content: '\a0· '; color: var(--ink-4); }
 .acc-sampled { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.acc-why { white-space: normal; overflow-wrap: anywhere; min-width: 0; }
 .acc-status { white-space: nowrap; }
 .acc-sw { grid-area: sw; display: flex; gap: 6px 14px; align-items: center; flex-wrap: wrap; }
 .acc-acts { grid-area: acts; display: flex; gap: 8px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }

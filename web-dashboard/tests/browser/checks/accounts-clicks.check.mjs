@@ -56,6 +56,44 @@ const FIXTURE = {
 	},
 };
 
+const FALLBACK_FAILURE = 'Codex logins could not be checked on these fallback computers: Nas1, Lab (lab-b).';
+const FALLBACK_DASHBOARD = {
+	...FIXTURE,
+	accounts: [
+		FIXTURE.accounts.find((a) => a.id === 'codex-1'),
+		account('codex-fail', 'codex', 'two@example.invalid', 'plus', {
+			source: 'Codex T3 login on Ubuntu', status: 'unavailable', message: FALLBACK_FAILURE, fetchedAt: null, sampledAt: null,
+		}),
+	],
+};
+const FALLBACK_POSES = [
+	{ name: '402', viewport: { width: 402, height: 812 }, phone: true },
+	{ name: '382', viewport: { width: 382, height: 580 }, phone: true, screen: { width: 466, height: 678 } },
+	{ name: '1360', viewport: { width: 1360, height: 900 } },
+];
+
+const measureFallbackRow = (message) => {
+	const row = document.querySelector('.route:not([hidden]) .acc-item[data-row="codex-fail"]');
+	if (!row) return { missing: true };
+	const holder = [...row.querySelectorAll('.acc-state span')].find((el) => el.textContent === message);
+	if (!holder) return { missing: 'message', state: row.querySelector('.acc-state')?.textContent ?? null };
+	const box = (el) => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; };
+	const overlap = (a, b) => Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+	const lines = [...holder.getClientRects()].map((r) => ({ left: r.left, right: r.right, top: r.top, bottom: r.bottom }));
+	const rowBox = box(row.querySelector('.acc-row') ?? row);
+	const toggles = [...row.querySelectorAll('.acc-sw .tg')].filter((el) => el.getClientRects().length).map(box);
+	const source = row.querySelector('.acc-src');
+	return {
+		wraps: getComputedStyle(holder).whiteSpace !== 'nowrap',
+		pastRow: Math.round(Math.max(...lines.map((l) => l.right)) - rowBox.right),
+		overToggles: Math.round(lines.reduce((sum, line) => sum + toggles.reduce((n, sw) => n + overlap(line, sw), 0), 0)),
+		overSource: source ? Math.round(lines.reduce((sum, line) => sum + [...source.getClientRects()].reduce((n, piece) => n + overlap(line, piece), 0), 0)) : 0,
+		lines: lines.length,
+		docScroll: document.documentElement.scrollWidth,
+		vw: innerWidth,
+	};
+};
+
 const WIDTHS = [1920, 1710, 1600, 1430, 1360, 1280, 1160, 1024, 900, 780];
 
 const EMPTY_REGISTRY = { providers: [], accounts: [], jobs: [], trash: [] };
@@ -164,5 +202,31 @@ export const tests = {
 		await t.step('390: every account row survives its own click', () => everyRowSurvivesItsClick(t, 390));
 		await t.audit('accounts 390');
 		await t.snap('accounts-clicks-390');
+	},
+
+	async 'a Codex fallback failure message wraps inside its row and clears the toggles'(t) {
+		for (const pose of FALLBACK_POSES) {
+			await t.step(pose.name, async () => {
+				await t.newContext({
+					viewport: pose.viewport, deviceScaleFactor: 1, serviceWorkers: 'block',
+					...(pose.phone ? { isMobile: true, hasTouch: true } : {}),
+					...(pose.screen ? { screen: pose.screen } : {}),
+				});
+				await t.app.stub('/api/accounts/dashboard', FALLBACK_DASHBOARD);
+				await t.app.stub('/api/accounts/registry', EMPTY_REGISTRY);
+				await t.app.noResets();
+				await t.app.open({ page: 'accounts' });
+				await t.until('the failed Codex row is drawn', () => !!document.querySelector('.route:not([hidden]) .acc-item[data-row="codex-fail"] .acc-state'), null, { timeout: 45000, hard: true });
+				await t.page.waitForTimeout(500);
+				const m = await t.page.evaluate(measureFallbackRow, FALLBACK_FAILURE);
+				await t.check(`${pose.name}: the whole failure message is shown in the state`, !m.missing, JSON.stringify(m));
+				await t.check(`${pose.name}: the failure message wraps`, m.wraps === true, JSON.stringify(m));
+				await t.check(`${pose.name}: the failure message ends inside its row`, m.pastRow <= 1, JSON.stringify(m));
+				await t.check(`${pose.name}: the failure message never runs under the Dashboard and Tray toggles`, m.overToggles === 0, JSON.stringify(m));
+				await t.check(`${pose.name}: the failure message does not cover the source`, m.overSource === 0, JSON.stringify(m));
+				await t.check(`${pose.name}: no sideways scroll`, m.docScroll <= m.vw + 1, JSON.stringify(m));
+				await t.crop(`L1-codex-fallback-${pose.name}`, '.route:not([hidden]) .acc-item[data-row="codex-fail"]', `At ${pose.name} px: the Codex row reads Unavailable, then the fallback failure message wrapped over lines inside the row, clear of the Dashboard and Tray toggles. Synthetic data only.`);
+			});
+		}
 	},
 };

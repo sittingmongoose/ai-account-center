@@ -113,6 +113,8 @@ pub struct Row {
     #[serde(deserialize_with = "nullable")]
     pub sampled: String,
     #[serde(deserialize_with = "nullable")]
+    pub why: String,
+    #[serde(deserialize_with = "nullable")]
     pub sampled_tip: String,
     #[serde(deserialize_with = "nullable")]
     pub src: String,

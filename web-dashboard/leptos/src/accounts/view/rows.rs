@@ -19,7 +19,7 @@ pub fn row_status(
     account: &Value,
     registry: Option<&Value>,
     clock: &Clock,
-) -> (String, String, String) {
+) -> (String, String, String, String) {
     let lifecycle = |row: Option<&Value>| {
         row.and_then(|row| row.get("lifecycle"))
             .map(|lifecycle| text(lifecycle, "state").to_string())
@@ -35,6 +35,7 @@ pub fn row_status(
         return (
             "Needs sign-in".into(),
             "waiting for the first reading".into(),
+            String::new(),
             "Sign in inside the app; the row fills in after its first reading".into(),
         );
     }
@@ -42,6 +43,7 @@ pub fn row_status(
         return (
             "Signing in".into(),
             "sign-in running".into(),
+            String::new(),
             "A sign-in for this account is running".into(),
         );
     }
@@ -87,9 +89,10 @@ pub fn row_status(
     } else {
         String::new()
     };
-    let (sampled, tip) = match sampled_at {
+    let (sampled, why, tip) = match sampled_at {
         Some(at) => (
             format!("sampled {}", words::relative_ms((clock.now - at) as i64)),
+            String::new(),
             format!(
                 "Last reading {}{}",
                 super::format_ms(clock, at, super::DATE_TIME),
@@ -102,12 +105,16 @@ pub fn row_status(
         ),
         None => match text(account, "message") {
             message if provider == "codex" && status == "unavailable" && !message.is_empty() => {
-                (message.into(), message.into())
+                (String::new(), message.into(), message.into())
             }
-            _ => ("no reading yet".into(), "No reading has arrived yet".into()),
+            _ => (
+                "no reading yet".into(),
+                String::new(),
+                "No reading has arrived yet".into(),
+            ),
         },
     };
-    (word, sampled, tip)
+    (word, sampled, why, tip)
 }
 
 pub fn claude_default_profile(profile: Option<&Value>) -> bool {
@@ -1057,11 +1064,13 @@ mod tests {
             "id": "codex:work", "provider": "codex", "status": "ok",
             "sampledAt": "2026-11-14T11:55:00Z"
         });
-        let (word, sampled, tip) = row_status("codex", &account, None, &clock(1_763_121_600_000.0));
+        let (word, sampled, why, tip) =
+            row_status("codex", &account, None, &clock(1_763_121_600_000.0));
         assert_eq!(word, "");
         assert_eq!(sampled, "sampled 1m ago");
+        assert_eq!(why, "");
         assert!(tip.starts_with("Last reading 1763121540000"));
-        let (word, _, _) = row_status(
+        let (word, _, _, _) = row_status(
             "codex",
             &json!({
                 "status": "ok", "sampledAt": "2026-11-14T11:30:00Z"
@@ -1076,12 +1085,13 @@ mod tests {
     fn the_three_lifecycle_states_and_the_cached_pasted_session_say_their_own_words() {
         let pending =
             json!({ "status": "needs_sign_in", "lifecycle": { "state": "pending_sign_in" } });
-        let (word, sampled, _) = row_status("codex", &pending, None, &clock(1_763_121_600_000.0));
+        let (word, sampled, _, _) =
+            row_status("codex", &pending, None, &clock(1_763_121_600_000.0));
         assert_eq!(word, "Needs sign-in");
         assert_eq!(sampled, "waiting for the first reading");
         let running = json!({ "status": "needs_sign_in" });
         let registry = json!({ "lifecycle": { "state": "signing_in" } });
-        let (word, sampled, _) = row_status(
+        let (word, sampled, _, _) = row_status(
             "codex",
             &running,
             Some(&registry),
@@ -1095,11 +1105,11 @@ mod tests {
             "status": "needs_sign_in", "source": "Pasted console session",
             "sampledAt": "2026-11-14T11:55:00Z", "windows": [{}]
         });
-        let (word, _, tip) = row_status("qwen", &pasted, None, &clock(1_763_121_600_000.0));
+        let (word, _, _, tip) = row_status("qwen", &pasted, None, &clock(1_763_121_600_000.0));
         assert_eq!(word, "Needs sign-in \u{b7} cached");
         assert!(tip.ends_with(", from the cache"));
         let claude = json!({ "status": "ok", "provider": "claude", "signInNeeded": ["windows"] });
-        let (word, _, _) = row_status("claude", &claude, None, &clock(1_763_121_600_000.0));
+        let (word, _, _, _) = row_status("claude", &claude, None, &clock(1_763_121_600_000.0));
         assert_eq!(word, "Sign-in needed on Windows");
     }
 
@@ -1114,11 +1124,11 @@ mod tests {
                 "source": "Codex T3 login on Ubuntu", "status": "unavailable",
                 "message": message, "windows": [], "fetchedAt": null, "sampledAt": null
             });
-            let (word, sampled, tip) =
+            let (word, sampled, why, tip) =
                 row_status("codex", &account, None, &clock(1_763_121_600_000.0));
             assert_eq!(
-                (word.as_str(), sampled.as_str(), tip.as_str()),
-                ("Unavailable", message, message)
+                (word.as_str(), sampled.as_str(), why.as_str(), tip.as_str()),
+                ("Unavailable", "", message, message)
             );
         }
     }

@@ -524,7 +524,7 @@ fn build_row(
     } else {
         source_lines(provider, account, registry)
     };
-    let (status, mut sampled, mut sampled_tip) =
+    let (status, mut sampled, why, mut sampled_tip) =
         rows::row_status(provider, account, registry, clock);
     if provider == "claude"
         && let Some(opening) = ctx
@@ -579,6 +579,7 @@ fn build_row(
         meta: words::plan_label(plan, provider),
         status,
         sampled,
+        why,
         sampled_tip,
         src,
         src_sub,
