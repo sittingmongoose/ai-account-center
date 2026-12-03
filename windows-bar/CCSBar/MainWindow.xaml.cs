@@ -547,7 +547,7 @@ public partial class MainWindow : Window
         var windows = accounts.SelectMany(Meters).DistinctBy(window => window.Key).ToArray();
         var keys = windows.Select(window => window.Key).ToHashSet(StringComparer.Ordinal);
         bool noCli = keys.Count == 0 && accounts.Any(account =>
-            account.Status != "needs_sign_in" && account.AntigravityPlan?.QuotaPolicy != "none");
+            account.Status != "needs_sign_in" && (account.AntigravityPlan?.QuotaPolicy != "none" || account.Status is not ("ok" or "cached")));
         bool showCanonical = noCli || AntigravityKeys.Any(item => keys.Contains(item.Key));
         var result = AntigravityKeys.Where(_ => showCanonical)
             .Select(item => new Column(item.Key, item.Caption, a => Meters(a).FirstOrDefault(w => w.Key == item.Key))).ToList();
@@ -655,12 +655,19 @@ public partial class MainWindow : Window
             quiet.VerticalAlignment = VerticalAlignment.Center;
             Grid.SetColumn(quiet, Ui.MeterColumn(0)); Grid.SetColumnSpan(quiet, Math.Max(1, columns.Count) * 2 - 1); grid.Children.Add(quiet);
         }
-        else if (provider == "antigravity" && account.AntigravityPlan is { QuotaPolicy: "none" } && !Meters(account).Any())
+        else if (provider == "antigravity" && account.AntigravityPlan is { QuotaPolicy: "none" } && !Meters(account).Any()
+            && account.Status is ("ok" or "cached"))
         {
             var quiet = Ui.Text("No Antigravity quota on this plan", 12, "Ink3", trim: true);
             quiet.VerticalAlignment = VerticalAlignment.Center;
             Grid.SetColumn(quiet, Ui.MeterColumn(0)); Grid.SetColumnSpan(quiet, Math.Max(1, columns.Count) * 2 - 1); grid.Children.Add(quiet);
         }
+        else if (provider == "antigravity" && account.AntigravityPlan is { QuotaPolicy: "none" } && !Meters(account).Any())
+            for (int i = 0; i < columns.Count; i++)
+            {
+                var cell = MutedMeter(account.Id + "|" + columns[i].Key, AntigravityCliLabel, "Unavailable");
+                Grid.SetColumn(cell, Ui.MeterColumn(i)); Grid.SetColumnSpan(cell, 1); grid.Children.Add(cell);
+            }
         else for (int i = 0; i < columns.Count; i++)
         {
             var cell = Cell(provider, account, columns[i]);

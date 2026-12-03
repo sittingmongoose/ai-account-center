@@ -54,6 +54,32 @@ enum AntigravityTrayCheck {
     let oldDetails = try detailsText(old, "antigravity:app-only")
     check(noAppNumber(oldDetails) && oldDetails.contains("does not report"), "Details says an older dashboard does not report T3's quota")
 
+    func noQuotaPlan(_ status: String) throws -> AccountDashboard {
+      try dashboard { accounts in
+        accounts.filter { $0["provider"] as? String != "antigravity" || $0["id"] as? String == "antigravity:t3-down" }
+          .map { account in
+            var account = account
+            if account["provider"] as? String == "antigravity" {
+              account["status"] = status
+              account["windows"] = [[String: Any]]()
+              account["antigravityPlan"] = ["class": "workspace", "quotaPolicy": "none", "summary": "summary",
+                "models": ["Gemini 3.8 Flash"]]
+            }
+            return account
+          }
+      }
+    }
+    for status in ["ok", "cached"] {
+      let text = try panelText(noQuotaPlan(status))
+      check(text.contains("No Antigravity quota"), "a \(status) read of a no-quota plan shows the no-quota line")
+    }
+    for status in ["error", "unavailable"] {
+      let text = try panelText(noQuotaPlan(status))
+      check(!text.contains("No Antigravity quota") && count(text, "Unavailable") >= 4,
+        "a \(status) read of a no-quota plan reads Unavailable, never the no-quota line (read \(text))")
+    }
+
+    // No switching UI: two Antigravity accounts and one, none reported active; then one active.
     let none = try dashboard { $0.map { account in var account = account; account["isActive"] = false; return account } }
     let noneText = try panelText(none)
     let single = try dashboard { accounts in

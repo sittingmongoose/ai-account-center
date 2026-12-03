@@ -281,6 +281,16 @@ public static partial class Checks
         {
             window.UseFixtureConnection();
             var fixture = FixtureRender.LoadFixture(out _);
+            foreach (var status in new[] { "ok", "cached", "error", "unavailable" })
+            {
+                fixture.Accounts = new List<DashboardAccount> { new() { Id = "r2", Provider = "antigravity", Label = "Fixture", Status = status, AntigravityPlan = new AntigravityPlan { QuotaPolicy = "none" } } };
+                window.ApplyDashboardSample(fixture);
+                var noQuotaLine = Walk(window.ContentPanel).OfType<System.Windows.Controls.TextBlock>().Any(block => block.Text == "No Antigravity quota on this plan");
+                var cells = Walk(window.ContentPanel).OfType<Meter>().Where(meter => meter.Kind == MeterKind.Compact && meter.Key.StartsWith("r2|", StringComparison.Ordinal)).ToArray();
+                report.Checks[$"r2_no_quota_plan_{status}_read"] = !window.IsStale && (status is "ok" or "cached"
+                    ? noQuotaLine && cells.Length == 0
+                    : !noQuotaLine && cells.Length == 4 && cells.All(meter => meter is { Target: null, DrawnUnavailable: true, ValueShown: "Unavailable" }));
+            }
             foreach (var setup in new[] { true, false })
             {
                 fixture.Accounts = new List<DashboardAccount> { new() { Id = "r2", Provider = "antigravity", Label = "Fixture", Status = setup ? "needs_sign_in" : "ok", AntigravityPlan = setup ? null : new AntigravityPlan { QuotaPolicy = "none" } } };

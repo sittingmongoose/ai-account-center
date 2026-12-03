@@ -365,7 +365,18 @@ extension DashboardAccount {
     return nil
   }
 
+  /// The no-quota row line (ANTIGRAVITY-SPEC): `quotaPolicy == "none"` and nothing reported by either service (the
+  /// dashboard's own rule, on the raw windows) on a live or cached read, shown as one line instead of meters, like the
+  /// needs-sign-in line.
   public var antigravityNoQuota: Bool {
+    antigravityNoQuotaUnreported && ["ok", "cached"].contains(status)
+  }
+
+  public var antigravityNoQuotaUnread: Bool {
+    antigravityNoQuotaUnreported && !["ok", "cached", "needs_sign_in"].contains(status)
+  }
+
+  private var antigravityNoQuotaUnreported: Bool {
     provider == "antigravity" && antigravityPlan?.noQuota == true && windows.isEmpty
   }
 

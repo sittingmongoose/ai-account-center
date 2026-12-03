@@ -1317,13 +1317,22 @@ private func checkAntigravityPlanDisplay() throws {
     && AntigravityMissingCell.unavailable.text == "Unavailable",
     "The muted cell texts are the spec's exact strings")
 
-  let workspace = try account("agy-ws3", windows: [], plan: plan("workspace", "none"))
+  // The no-quota row line: quotaPolicy none with nothing reported, and only then.
+  let workspace = try account("agy-ws3", windows: [], plan: plan("workspace", "none"), status: "ok")
   try expect(workspace.antigravityNoQuota, "A no-quota plan with no windows shows the one-line row")
   let workspaceReporting = try account("agy-ws4", windows: [window("cli-gemini-weekly", "Gemini Models · Weekly", ["usedPercent": 3])],
     plan: plan("workspace", "none"))
   let claudeNoQuota = try account("claude-x", "claude", windows: [], plan: plan("workspace", "none"))
   try expect(!workspaceReporting.antigravityNoQuota && !pro.antigravityNoQuota && !claudeNoQuota.antigravityNoQuota,
     "Reported windows, a quota plan or another provider never show the no-quota line")
+  let workspaceCached = try account("agy-ws5", windows: [], plan: plan("workspace", "none"), status: "cached")
+  try expect(workspaceCached.antigravityNoQuota,
+    "A cached read of a no-quota plan with nothing reported shows the no-quota line")
+  for status in ["error", "unavailable"] {
+    let workspaceUnread = try account("agy-ws-\(status)", windows: [], plan: plan("workspace", "none"), status: status)
+    try expect(!workspaceUnread.antigravityNoQuota,
+      "A \(status) read of a no-quota plan never shows the no-quota line")
+  }
 
   let credits = window("google-ai-credits", "Google AI credits", ["used": 0, "limit": 250, "remaining": 250, "unit": "credits", "kind": "balance"])
   let withCredits = try account("agy-credits", windows: [credits], plan: plan("pro", "five-hour-weekly", overage: true))
