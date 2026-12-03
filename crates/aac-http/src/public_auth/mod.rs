@@ -1911,6 +1911,8 @@ mod tests {
             store_lock.lock().unwrap();
             let auth = DashboardAuth::open_with(root, Overrides::default(), 4, false).unwrap();
             let claim = auth.claim_release();
+            let mut go = String::new();
+            std::io::stdin().read_line(&mut go).unwrap();
             exit_with_owners_still_stopping(&auth, claim.as_ref());
         }
         let home = tempfile::tempdir().unwrap();
@@ -1918,6 +1920,7 @@ mod tests {
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", NAME, "--nocapture"])
             .env(CHILD, home.path())
+            .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
             .spawn()
@@ -1927,6 +1930,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert!(marker.exists(), "the child never took the claim");
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), b"stop\n").unwrap();
         while marker.exists() && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(1));
         }
