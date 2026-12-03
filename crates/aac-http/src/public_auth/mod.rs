@@ -1901,6 +1901,52 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
+    fn a_late_owner_stop_exits_as_soon_as_it_releases_the_claim() {
+        const CHILD: &str = "AAC_TEST_LATE_OWNER_STOP_ROOT";
+        const NAME: &str =
+            "public_auth::tests::a_late_owner_stop_exits_as_soon_as_it_releases_the_claim";
+        if let Some(root) = std::env::var_os(CHILD) {
+            let root = PathBuf::from(root);
+            let store_lock = std::fs::File::create(root.join("store.lock")).unwrap();
+            store_lock.lock().unwrap();
+            let auth = DashboardAuth::open_with(root, Overrides::default(), 4, false).unwrap();
+            let claim = auth.claim_release();
+            exit_with_owners_still_stopping(&auth, claim.as_ref());
+        }
+        let home = tempfile::tempdir().unwrap();
+        let marker = home.path().join("auth/sessions.owner");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture"])
+            .env(CHILD, home.path())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !marker.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(marker.exists(), "the child never took the claim");
+        while marker.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let released = std::time::Instant::now();
+        let status = child.wait().unwrap();
+        let lingered = released.elapsed();
+        let mut stderr = String::new();
+        std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut stderr).unwrap();
+        assert!(status.success(), "{status:?}\n{stderr}");
+        assert!(
+            lingered < Duration::from_millis(250),
+            "the process held its other locks for {lingered:?} after releasing the claim"
+        );
+        assert!(stderr.contains("did not stop within 1000 ms"), "{stderr}");
+        let store_lock = std::fs::File::open(home.path().join("store.lock")).unwrap();
+        store_lock.try_lock().expect("the store lock is free");
+    }
+
+    #[test]
+    #[cfg(unix)]
     fn a_stop_that_overruns_its_deadline_releases_the_claim_and_exits() {
         use std::os::unix::fs::DirBuilderExt;
         const CHILD: &str = "AAC_TEST_STOP_DEADLINE_ROOT";
