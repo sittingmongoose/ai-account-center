@@ -1062,6 +1062,12 @@ fn answered_wrong(registry: &mut Registry, computer: &str, answer: Inventory) {
     mark_all(registry, computer, "wrong-computer");
 }
 
+enum PutOutcome {
+    State(&'static str, Option<Vec<ScannedProfile>>),
+    InUseProfiles(Vec<String>),
+    InUseTools(Vec<String>),
+}
+
 /// Write one login to one computer. `expect` is what the page showed for that computer
 /// (`absent` or a fingerprint); the computer must hold exactly that, or already the new value.
 async fn put_one(
@@ -1072,7 +1078,7 @@ async fn put_one(
     secret: &str,
     expires_at: Option<&str>,
     expect: &str,
-) -> (&'static str, Option<Vec<ScannedProfile>>) {
+) -> PutOutcome {
     let fingerprint = credential::fingerprint(secret);
     let (held, key, profiles) = match probe(calls, registry, target, entry).await {
         Probe::Ready {
@@ -1080,20 +1086,42 @@ async fn put_one(
             key,
             profiles,
         } => (held, key, profiles),
-        Probe::Stop(state) => return (state, None),
+        Probe::Stop(state) => return PutOutcome::State(state, None),
     };
     let (on_disk, disk_end) = match held {
-        Held::Unreadable => return ("unreadable", None),
-        Held::OtherAccount => return ("mismatch", None),
+        Held::Unreadable => return PutOutcome::State("unreadable", None),
+        Held::OtherAccount => return PutOutcome::State("mismatch", None),
         Held::Absent => ("absent".to_owned(), None),
         Held::Has(fp, end) => (fp, end),
     };
     if on_disk != expect {
         return if on_disk == fingerprint && disk_end.as_deref() == expires_at {
-            ("unchanged", profiles)
+            PutOutcome::State("unchanged", profiles)
         } else {
-            ("changed", None)
+            PutOutcome::State("changed", None)
         };
+    }
+    if expect != "absent" {
+        if entry.kind == Kind::ClaudeToken {
+            entry.set_profiles(
+                &target.id,
+                profiles.as_deref().map(|list| profile_uses(list, &on_disk)),
+            );
+            let prev_applied = entry
+                .holder(&target.id)
+                .map(|h| h.applied_fingerprints.clone())
+                .unwrap_or_default();
+            let live_applied =
+                scanned_applied_profiles(profiles.as_deref(), &on_disk, &prev_applied);
+            if !live_applied.is_empty() {
+                return PutOutcome::InUseProfiles(live_applied);
+            }
+        } else if entry.kind == Kind::ApiKey {
+            let tools = tool_use::in_use_names(registry, &target.id, entry, &on_disk);
+            if !tools.is_empty() {
+                return PutOutcome::InUseTools(tools);
+            }
+        }
     }
     let mut args = entry.args();
     args["secret"] = json!(secret);
@@ -1107,14 +1135,14 @@ async fn put_one(
                 && value["os"].as_str() == Some(target.os()) =>
         {
             if value["written"] == "unchanged" {
-                ("unchanged", profiles)
+                PutOutcome::State("unchanged", profiles)
             } else {
-                ("delivered", profiles)
+                PutOutcome::State("delivered", profiles)
             }
         }
-        LoginReply::Value(_) => ("mismatch", None),
-        LoginReply::Failed(cause) => (failed(cause), None),
-        LoginReply::NoAnswer => ("unreachable", None),
+        LoginReply::Value(_) => PutOutcome::State("mismatch", None),
+        LoginReply::Failed(cause) => PutOutcome::State(failed(cause), None),
+        LoginReply::NoAnswer => PutOutcome::State("unreachable", None),
     }
 }
 
@@ -1343,7 +1371,7 @@ async fn write_targets(
             ));
             continue;
         }
-        let (state, scanned_profiles) = put_one(
+        match put_one(
             calls,
             registry,
             target,
@@ -1352,23 +1380,34 @@ async fn write_targets(
             expires_at.as_deref(),
             expect,
         )
-        .await;
-        match state {
-            "delivered" | "unchanged" => {
-                landed = true;
-                entry.hold(id, Some(&fingerprint), expires_at.as_deref(), now, "seen");
-                if entry.kind == Kind::ClaudeToken
-                    && let Some(ref scanned) = scanned_profiles
-                {
-                    entry.set_profiles(id, Some(profile_uses(scanned, &fingerprint)));
-                }
+        .await
+        {
+            PutOutcome::InUseProfiles(names) => {
+                results.push(applied_refusal(id, &names, "Not replaced"));
             }
-            "wrong-computer" => entry.mark(id, "wrong-computer"),
-            "unreadable" => entry.hold(id, None, None, now, "unreadable"),
-            "mismatch" if entry.holder(id).is_some() => entry.mark(id, "other-account"),
-            _ => {}
+            PutOutcome::InUseTools(names) => {
+                results.push(tool_use::tool_refusal(id, &names, "Not replaced"));
+            }
+            PutOutcome::State(state, scanned_profiles) => {
+                match state {
+                    "delivered" | "unchanged" => {
+                        landed = true;
+                        entry.hold(id, Some(&fingerprint), expires_at.as_deref(), now, "seen");
+                        if entry.kind == Kind::ClaudeToken
+                            && let Some(ref scanned) = scanned_profiles
+                        {
+                            entry.set_profiles(id, Some(profile_uses(scanned, &fingerprint)));
+                        }
+                    }
+                    "wrong-computer" => entry.mark(id, "wrong-computer"),
+                    "unreadable" => entry.hold(id, None, None, now, "unreadable"),
+                    "mismatch" if entry.holder(id).is_some() => entry.mark(id, "other-account"),
+                    // `changed`, `unreachable`, `refused`, `unenrolled`: the holder keeps what it last read.
+                    _ => {}
+                }
+                results.push(result(id, state));
+            }
         }
-        results.push(result(id, state));
     }
     if landed {
         entry.fingerprint = Some(fingerprint.clone());
@@ -7231,17 +7270,15 @@ mod tests {
             Some(fp(VIBE_KEY).as_str())
         );
 
-        set_vibe_record(&mut reg, &id, &BTreeMap::new());
-        let put = parse_put(
-            &mistral_replace(&id, VIBE_OTHER, &[("ubuntu", &fp(VIBE_KEY))]),
-            &mistral_rows(),
-            &known,
-        )
-        .unwrap();
-        let replaced = deliver(&fake, &mut reg, &known, put, AT + 1000)
-            .await
-            .unwrap();
-        assert_eq!(states(&replaced), ["delivered"]);
+        let mut direct = reg.entry(&id).unwrap().args();
+        direct["secret"] = json!(VIBE_OTHER);
+        direct["expiresAt"] = Value::Null;
+        direct["expect"] = json!(fp(VIBE_KEY));
+        direct["computer"] = json!(reg.pin("ubuntu").unwrap().key);
+        let LoginReply::Value(written) = fake.call(&known[0], "login-put", direct).await else {
+            panic!("expected direct login-put value");
+        };
+        assert_eq!(written["ok"], true);
         set_vibe_record(&mut reg, &id, &recorded);
         check(&fake, &mut reg, &known, AT + 2000).await;
         assert_eq!(holder_tools(&reg, &known, "ubuntu")[0].state, "other-key");
@@ -8278,5 +8315,172 @@ mod tests {
             .unwrap();
         assert_eq!(states(&delivered), ["delivered"]);
         assert!(vibe_record(&reg, &vid, "ubuntu").is_empty());
+    }
+
+    #[tokio::test]
+    async fn m4_replace_and_copy_refuse_live_in_use_tools_and_profiles() {
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let env = vibe_env(
+            &fake,
+            "ubuntu",
+            format!("MISTRAL_API_KEY='{VIBE_KEY}'\n").as_bytes(),
+        );
+        let mut reg = enrolled(&fake, &known).await;
+        let vid = mistral_delivered(&fake, &mut reg, &known, &["ubuntu", "nas1"]).await;
+        check(&fake, &mut reg, &known, AT).await;
+        assert_eq!(holder_tools(&reg, &known, "ubuntu")[0].state, "applied");
+        assert!(vibe_record(&reg, &vid, "ubuntu").is_empty());
+
+        fake.take_verbs();
+        let put = parse_put(
+            &mistral_replace(
+                &vid,
+                VIBE_OTHER,
+                &[("ubuntu", &fp(VIBE_KEY)), ("nas1", &fp(VIBE_KEY))],
+            ),
+            &mistral_rows(),
+            &known,
+        )
+        .unwrap();
+        let replaced = deliver(&fake, &mut reg, &known, put, AT + 1000)
+            .await
+            .unwrap();
+        assert_eq!(states(&replaced), ["refused", "delivered"]);
+        assert!(replaced.results[0].text.contains("Mistral Vibe"));
+        assert!(
+            fake.take_verbs()
+                .iter()
+                .all(|(computer, verb)| !(computer == "ubuntu" && *verb == "login-put"))
+        );
+        assert_eq!(
+            reg.entry(&vid)
+                .unwrap()
+                .holder("ubuntu")
+                .unwrap()
+                .fingerprint
+                .as_deref(),
+            Some(fp(VIBE_KEY).as_str())
+        );
+        assert_eq!(
+            std::fs::read_to_string(&env).unwrap(),
+            format!("MISTRAL_API_KEY='{VIBE_KEY}'\n")
+        );
+
+        fake.take_verbs();
+        let copied = copy(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": vid,
+                "from": {"computer": "nas1", "fingerprint": fp(VIBE_OTHER)},
+                "to": targets(&[("ubuntu", &fp(VIBE_KEY))]),
+                "confirm": "copy"
+            })),
+            AT + 2000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&copied), ["refused"]);
+        assert!(copied.results[0].text.contains("Mistral Vibe"));
+        assert!(
+            fake.take_verbs()
+                .iter()
+                .all(|(computer, verb)| !(computer == "ubuntu" && *verb == "login-put"))
+        );
+        assert_eq!(
+            reg.entry(&vid)
+                .unwrap()
+                .holder("ubuntu")
+                .unwrap()
+                .fingerprint
+                .as_deref(),
+            Some(fp(VIBE_KEY).as_str())
+        );
+
+        let put_claude =
+            parse_put(&put_body(TOKEN, &["ubuntu", "nas1"]), &accounts(), &known).unwrap();
+        let cid = deliver(&fake, &mut reg, &known, put_claude, AT + 2500)
+            .await
+            .unwrap()
+            .login_id;
+        let work_dir = fake.home("ubuntu").join(".claude-t3").join("work");
+        std::fs::create_dir_all(&work_dir).unwrap();
+        write_0600(
+            &work_dir.join("settings.json"),
+            &serde_json::to_vec(&json!({"env":{"CLAUDE_CODE_OAUTH_TOKEN":TOKEN}})).unwrap(),
+        );
+        if let Some(h) = reg
+            .logins
+            .iter_mut()
+            .find(|e| e.login_id == cid)
+            .and_then(|e| e.holders.iter_mut().find(|h| h.computer == "ubuntu"))
+        {
+            h.profiles = None;
+            h.applied_fingerprints.clear();
+        }
+
+        fake.take_verbs();
+        let put = parse_put(
+            &replace_body(&cid, OTHER, &[("ubuntu", &fp(TOKEN)), ("nas1", &fp(TOKEN))]),
+            &accounts(),
+            &known,
+        )
+        .unwrap();
+        let refused_claude = deliver(&fake, &mut reg, &known, put, AT + 3000)
+            .await
+            .unwrap();
+        assert_eq!(states(&refused_claude), ["refused", "delivered"]);
+        assert!(refused_claude.results[0].text.contains("work"));
+        assert!(
+            fake.take_verbs()
+                .iter()
+                .all(|(computer, verb)| !(computer == "ubuntu" && *verb == "login-put"))
+        );
+        let holder = reg.entry(&cid).unwrap().holder("ubuntu").unwrap();
+        assert_eq!(holder.fingerprint.as_deref(), Some(fp(TOKEN).as_str()));
+        assert_eq!(
+            holder.profiles.as_deref(),
+            Some(
+                [StoredProfileUse::from_use(ProfileUse {
+                    name: "work".into(),
+                    state: "applied".into(),
+                })]
+                .as_slice()
+            )
+        );
+
+        if let Some(h) = reg
+            .logins
+            .iter_mut()
+            .find(|e| e.login_id == cid)
+            .and_then(|e| e.holders.iter_mut().find(|h| h.computer == "ubuntu"))
+        {
+            h.profiles = None;
+            h.applied_fingerprints.clear();
+        }
+        fake.take_verbs();
+        let copied_claude = copy(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": cid,
+                "from": {"computer": "nas1", "fingerprint": fp(OTHER)},
+                "to": targets(&[("ubuntu", &fp(TOKEN))]),
+                "confirm": "copy"
+            })),
+            AT + 4000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&copied_claude), ["refused"]);
+        assert!(copied_claude.results[0].text.contains("work"));
+        assert!(
+            fake.take_verbs()
+                .iter()
+                .all(|(computer, verb)| !(computer == "ubuntu" && *verb == "login-put"))
+        );
     }
 }

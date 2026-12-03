@@ -223,21 +223,45 @@ fn precedence(tool: Tool) -> &'static str {
     }
 }
 
-pub(super) fn in_use(registry: &Registry, computer: &str, entry: &Entry, fp: &str) -> bool {
+pub(super) fn in_use_names(
+    registry: &Registry,
+    computer: &str,
+    entry: &Entry,
+    fp: &str,
+) -> Vec<String> {
+    if entry.kind != Kind::ApiKey {
+        return vec![];
+    }
     let recorded = entry.holder(computer).map(|h| &h.applied_tools);
-    entry.kind == Kind::ApiKey
-        && registry
-            .pin(computer)
-            .and_then(|pin| pin.tools.as_ref())
-            .is_some_and(|rows| {
-                rows.iter().any(|row| {
-                    Tool::admit(&row.tool).is_some_and(|t| t.provider() == entry.provider)
-                        && row.state == "key"
+    registry
+        .pin(computer)
+        .and_then(|pin| pin.tools.as_ref())
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    let tool = Tool::admit(&row.tool).filter(|t| t.provider() == entry.provider)?;
+                    (row.state == "key"
                         && row.fingerprint.as_ref().is_some_and(|held| {
                             held == fp || recorded.and_then(|m| m.get(&row.tool)) == Some(held)
-                        })
+                        }))
+                    .then(|| tool.label().to_owned())
                 })
-            })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub(super) fn in_use(registry: &Registry, computer: &str, entry: &Entry, fp: &str) -> bool {
+    !in_use_names(registry, computer, entry, fp).is_empty()
+}
+
+pub(super) fn tool_refusal(computer: &str, names: &[String], outcome: &str) -> DeliveryResult {
+    let joined = names.join(", ");
+    DeliveryResult {
+        computer: computer.to_owned(),
+        state: "refused".to_owned(),
+        text: format!("{outcome}: still in use by {joined}. Stop using it in {joined} first"),
+    }
 }
 
 pub(super) fn prune_applied_tools(entry: &mut Entry, computer: &str, tools: &[PinTool]) {
@@ -284,16 +308,11 @@ pub(super) fn applied_tool_refusal(
     computer: &str,
     outcome: &str,
 ) -> DeliveryResult {
-    let names = active_applied_tools(registry, entry, computer)
+    let names: Vec<String> = active_applied_tools(registry, entry, computer)
         .into_iter()
         .map(|word| Tool::admit(&word).map_or(word, |t| t.label().to_owned()))
-        .collect::<Vec<_>>()
-        .join(", ");
-    DeliveryResult {
-        computer: computer.to_owned(),
-        state: "refused".to_owned(),
-        text: format!("{outcome}: still in use by {names}. Stop using it in {names} first"),
-    }
+        .collect();
+    tool_refusal(computer, &names, outcome)
 }
 
 pub(super) fn in_use_result(computer: &str) -> DeliveryResult {
