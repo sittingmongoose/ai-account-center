@@ -388,11 +388,15 @@ Workspace `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt 
 boundary. The Linux integration test examines the child process's socket inodes
 against both TCP tables; unsigned requests are tested over the real Unix socket.
 
-On the VM, copy the matching prebuilt `aac-http` binary (for example into `dist/native/aac-http`)
-and the matching prebuilt `aac-xtask` binary from the build host, set `AAC_NO_LOCAL_RUST_BUILD=1`
-and a temporary `CCS_HOME`, and run the current spec entry points:
+On the VM, install frozen JS/TS dependencies (required by `m6-tray-parity.ts` and
+`m6-public-contract.ts`, which import `bcrypt` and `ws`), copy the matching prebuilt `aac-http`
+binary (for example into `dist/native/aac-http`) and the matching prebuilt `aac-xtask` binary
+from the build host, set `AAC_NO_LOCAL_RUST_BUILD=1` and a temporary `CCS_HOME`, and run the
+current spec entry points:
 
 ```sh
+export CCS_HOME="$(mktemp -d)"
+bun install --frozen-lockfile
 export AAC_NO_LOCAL_RUST_BUILD=1
 export AAC_RUST_PUBLIC_BINARY="$PWD/dist/native/aac-http"
 export AAC_XTASK_BINARY="/absolute/path/to/prebuilt/aac-xtask"
@@ -410,8 +414,8 @@ socket root, and the deadline under a stuck read with the bound on blocking read
 Keep-alive (20 requests, one connection), an in-place upgrade never attached and the startup sweep
 have no automated replacement yet.
 
-*History — retired M3 TS-vs-Rust parity harnesses (retired November 2026 with worker retirement and
-the `src/` deletion in `b30b40a19`):* `account-read-parity.ts`, `settings-parity.ts` (including
+*History — retired M3 TS-vs-Rust parity harnesses (retired in `f0ed851e4` on 2026-11-20 for
+`read-file-parity.ts` and in `b30b40a19` on 2026-11-26 for the `src/` deletion):* `account-read-parity.ts`, `settings-parity.ts` (including
 `--ts-only`), `read-route-parity.ts` (including `AAC_STATUS_MODULE`), `read-view-parity.ts`,
 `read-file-parity.ts`, and `read-http-parity.ts` previously drove the real TypeScript routers and
 readers against the Rust socket in off/on/shadow modes using `tests/spec/settings-numeric-forms.json`,
@@ -631,7 +635,7 @@ The M4c reference fixture uses the TypeScript runner for fallback.
   timeout plus the install margin.
 
 The live Rust check is `cargo test --locked -p aac-agent signin_session` (parser, state
-machine, journal). *(Historical, retired 2026-11-27 in `b30b40a19`:* the TS-vs-agent PTY
+machine, journal). *(Historical, retired 2026-11-26 in `b30b40a19`:* the TS-vs-agent PTY
 comparison script `bun tests/spec/agent/signin-session.mjs /path/to/aac-agent` was deleted
 with `src/`.)* Synthetic credentials and temporary roots only; no provider is contacted. A
 supervised live sign-in per provider remains the turn-on gate (decision 7).
@@ -842,7 +846,7 @@ point explicitly declines routes outside its ownership. See the producer table
 below for the transitions that publish a hint.
 
 The live Rust library tests still run via `cargo test --locked -p aac-http --lib` (and
-`cargo build --locked -p aac-http`). *(Historical, retired 2026-11-27 in `b30b40a19`:*
+`cargo build --locked -p aac-http`). *(Historical, retired 2026-11-26 in `b30b40a19`:*
 the TS-vs-Rust auth comparison script `bun tests/spec/m6-auth-parity.ts` and its
 `AAC_M6_OPENSSL` hook were deleted with `src/`; it previously compared statuses, body
 order, security/cookie/limiter headers, and TS-issued cookies/tokens across handoff and
@@ -860,16 +864,18 @@ a Rust restart.)*
 | `reset-claims-changed` | Existing successful claims and revocations | The owning Rust write calls `DashboardEvents::reset_claims_changed()` after commit. It assigns one id for all recipients. |
 | `signin-job` | The existing sign-in runner's state changes | Lane G supplies the public `DashboardSignInJob` to `DashboardEvent::SigninJob`. Rust applies verification and email redaction per connection. |
 
-In standalone fixture mode (`aac-http --public`, where `cut = false`), starting the child
-with piped stdin and `AAC_RUST_PUBLIC_EVENT_STDIN=1` causes
-`crates/aac-http/src/public_auth/mod.rs` to spawn
+In standalone fixture mode (`aac-http --public`, where `cut = false`), launching directly
+requires `AAC_RUST_PUBLIC_LISTEN` (for example `127.0.0.1:0`) and an explicit temporary
+`CCS_DIR` or `CCS_HOME` (`crates/aac-http/src/public_auth/mod.rs`); starting the child with
+piped stdin and `AAC_RUST_PUBLIC_EVENT_STDIN=1` (as `startRustFixture` in
+`tests/spec/m6-rust-fixture.ts` does) causes `public_auth/mod.rs` to spawn
 `DashboardEvents::read_feed(tokio::io::stdin())`
 (`crates/aac-http/src/public_auth/dashboard_events.rs`), reading newline-delimited
 `DashboardEvent` JSON frames from the parent process; embedded Rust owners publish directly
 via `DashboardEvents::publish` or pass a private `AsyncRead + Unpin` stream to
 `DashboardEvents::read_feed`. Start only one writer per private root, and detach or replace
 the old pipe when the child is restarted. This pipe carries sign-in verification data, so
-keep it out of logs, disk queues, and public routes. *(Historical, retired 2026-11-27 in
+keep it out of logs, disk queues, and public routes. *(Historical, retired 2026-11-26 in
 `b30b40a19`:* the transitional TypeScript producer adapters `attachDashboardEventFeed` and
 `startServer({ dashboardEventFeed: child.stdin, ... })` were deleted with `src/`.)*
 
@@ -884,7 +890,7 @@ events carry invalidation or progress only.
 bun tests/spec/m6-public-contract.ts /absolute/path/to/aac-http
 ```
 
-*(Historical, retired 2026-11-27 in `b30b40a19`:* `bun tests/spec/m6-events-parity.ts`
+*(Historical, retired 2026-11-26 in `b30b40a19`:* `bun tests/spec/m6-events-parity.ts`
 drove the TS adapter over the inherited pipe and was deleted with `src/`.)* The standalone
 public contract replay above launches `aac-http --public` (`cut = false` in
 `crates/aac-http/src/public_auth/mod.rs`), verifying its M6-owned routes (`/api/auth/*`,
@@ -938,7 +944,7 @@ Accounts collection, Re-check, App Updates and Home use native owners on both
 platforms. Accounts, the hub and WebSocket use the selected collection generation.
 Antigravity terminal sign-in (`crates/aac-http/src/cli/antigravity.rs`) and remote
 Codex stop/start (`crates/aac-agent/src/codex_update/`) are native in Rust too (the
-earlier separate Node helpers were retired on 2026-11-27 in `b30b40a19`).
+earlier separate Node helpers were retired on 2026-11-26 in `b30b40a19`).
 
 Lane H fixture tests use synthetic installers and closed recorders in Rust (both
 targets compile only on Unix, `#![cfg(unix)]`, and the Linux-hosted dashboard
@@ -1010,10 +1016,10 @@ Pass the resulting launcher binary (for example,
   `--require-complete`, because unmounted partial API trees return expected
   `503 route_unavailable` declines).
 
-*History (retired 2026-11-27):* `bun tests/spec/compose-app-update-parity.ts` and
+*History (retired 2026-11-26 in `b30b40a19`):* `bun tests/spec/compose-app-update-parity.ts` and
 `tests/spec/capture.ts --composed` (including its `--plain-home` flag for comparing
 the historical composition fixture against TypeScript goldens) were deleted with
-`src/` in `b30b40a19`.
+`src/`.
 
 
 ## H2 quota collection

@@ -80,8 +80,10 @@ Request correlation uses the `requestId` field on the entry (`Extra.request_id` 
 `crates/aac-log/src/lib.rs`). For each non-asset public HTTP request,
 `crates/aac-http/src/public_auth/request_log.rs` mints a fresh UUID v4 via
 `aac_log::request_id()`, attaches it to request extensions (`RequestId`), returns it in
-the `x-ccs-request-id` response header, forwards it on internal composed hops
-(`crates/aac-http/src/public_auth/compose.rs`), and records `request.completed`
+the `x-ccs-request-id` response header, forwards it on requests proxied through the
+optional non-cut loopback composition backend (`AAC_RUST_COMPOSE_UPSTREAM` in
+`crates/aac-http/src/public_auth/compose.rs`; normal native owner dispatch does not use
+that backend), and records `request.completed`
 (`context.statusCode`, `context.durationMs`, etc.). General HTTP 4xx and 5xx failures
 appear on `request.completed` via `context.statusCode`; `web.request.failed` is emitted
 only when a reply carries the `RequestFailure` extension (currently only
@@ -96,9 +98,9 @@ There is no global ordering guarantee across concurrent async work or processes.
 Use `timestamp`, stage, event, and process/run identifiers together when
 reconstructing a request.
 
-*History (retired 2026-11-27):* environment-variable inheritance through `CCS_REQUEST_ID`
+*History (retired 2026-11-26 in `b30b40a19`):* environment-variable inheritance through `CCS_REQUEST_ID`
 and incoming-header validation against `REQUEST_ID_PATTERN` belonged to the deleted
-TypeScript server (`b30b40a19`).
+TypeScript server.
 
 ## Redaction and Data Minimization
 
@@ -187,9 +189,9 @@ These are separate contracts:
 Do not put a numeric process exit code in `error.code`, and do not make log consumers
 derive process status from that string field.
 
-*History (retired 2026-11-27):* the TypeScript `CCSError` class and centralized exit-code
+*History (retired 2026-11-26 in `b30b40a19`):* the TypeScript `CCSError` class and centralized exit-code
 modules (`src/errors/exit-codes.ts`, `src/errors/error-types.ts`,
-`src/errors/error-handler.ts`) were deleted with the TypeScript server (`b30b40a19`).
+`src/errors/error-handler.ts`) were deleted with the TypeScript server.
 
 ## Runtime Emission and Configuration
 
@@ -237,11 +239,10 @@ on the serving thread (legacy `.gz` archives remain valid). Pruning removes arch
 Historical `cliproxy.logging` fields remain opaque compatibility data (`RETIRED_SECTIONS`
 in `crates/aac-config/src/lib.rs`); the current product does not start CLIProxy.
 
-*History (retired 2026-11-27):* the 60-second `server.event_loop_delay` JavaScript timer
+*History (retired 2026-11-26 in `b30b40a19`):* the 60-second `server.event_loop_delay` JavaScript timer
 (`src/utils/event-loop-monitor.ts`), in-memory live-buffer config, and rate-limited
 shadow-comparison logs (capped at two per route per minute while the Rust service
-shadowed the TypeScript server) were removed when the TypeScript server was deleted
-(`b30b40a19`).
+shadowed the TypeScript server) were removed when the TypeScript server was deleted.
 
 When adding a logging setting, update `LogConfig` and `LogConfig::from_yaml` in
 `crates/aac-log/src/lib.rs`, any affected dashboard surface, and the tests under

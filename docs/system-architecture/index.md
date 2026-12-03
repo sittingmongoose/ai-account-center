@@ -28,33 +28,51 @@ source; there is no configurable host list.
 | Ubuntu | Local; runs the dashboard | Dashboard, account state, saved Codex logins and Antigravity profiles, local collectors and log scans, app updates |
 | Mac | Fixed SSH alias | Claude desktop profiles, collectors, Analytics scan, app updates, native bar |
 | Windows | Fixed SSH alias | Claude desktop profiles, collectors, Analytics scan, app updates, native tray |
-| Nas1 | Fixed SSH alias `nas1-agent` | App updates, Analytics scan and verified usage fallback |
-| Alexis PC | Fixed SSH alias `alexis-windows` | Windows app updates, Status, Analytics scan and verified usage sources; no owner desktop profile or native-bar management |
-| Odroid | Fixed SSH alias `odroid` | App updates, Status, Analytics scan and verified usage sources; no dashboard, account state or builds |
-| 1070ti | Fixed SSH alias `1070ti` | App updates, Status, Analytics scan and verified usage sources; no dashboard, account state or builds |
+| Nas1 | Fixed SSH alias `nas1-agent` | App updates, Analytics scan, verified usage fallback, explicit static Central Logins delivery |
+| Alexis PC | Fixed SSH alias `alexis-windows` | Windows app updates, Status, Analytics scan, verified usage sources, explicit static Central Logins delivery; no owner desktop profile or native-bar management |
+| Odroid | Fixed SSH alias `odroid` | App updates, Status, Analytics scan, verified usage sources, explicit static Central Logins delivery; no dashboard or builds |
+| 1070ti | Fixed SSH alias `1070ti` | App updates, Status, Analytics scan, verified usage sources, explicit static Central Logins delivery; no dashboard or builds |
 
 Nas1, Odroid and 1070ti are extra Ubuntu computers. Their pinned agents run with
 `--platform ubuntu`, and the dashboard files their results under their own
-computer. None runs a dashboard or holds AAC-managed account state: AI Account
-Center is not installed there, and no account switching, Codex or Antigravity
-activation, key storage, sign-in or Claude desktop flow targets them (those APIs
-take host types that exclude them; neither Odroid nor 1070ti builds anything). The dashboard
-computer runs native `aac-agent` requests over the authenticated transport:
+computer. None runs a dashboard (AI Account Center is not installed there, and
+rotating sign-ins, Codex or Antigravity profile activation, and Claude desktop
+flows exclude them; neither Odroid nor 1070ti builds anything). Explicit Central
+Logins delivery targets all seven `usage_hosts()` computers
+(`crates/aac-http/src/public_auth/native_owners/login_delivery.rs`,
+`crates/aac-http/src/agent_transport.rs`) for static Claude `setup-token` tokens
+and provider API keys only. The dashboard computer runs native `aac-agent`
+requests over the authenticated transport:
 
-1. The pinned agent's app-update verb for explicit Update apps jobs (writes only when
-   explicitly triggered by an Update apps job).
+1. The pinned agent's app-update verb for explicit Update apps jobs (modifies
+   installed apps only when triggered).
 2. The pinned agent's `scan-usage` verb for Analytics (`crates/aac-agent/src/scan.rs`),
-   which reads provider logs and may update its local scanner discovery index
-   (`<CCS_HOME or ~/.ccs>/analytics-scan-index-v1`, `native/aac-usage/src/seal.rs`)
-   when folder seals change.
+   which reads provider logs through `protocol::scan_persistent_bounded_bytes`
+   (`native/aac-usage/src/protocol.rs`) and may create or update three scanner-owned
+   local artifacts under `<CCS_HOME or ~/.ccs>/`: `analytics-scan-index-v1/`
+   (`index.lock` and `index.json`, updated on optional-root directory walks in
+   `native/aac-usage/src/scan_index.rs`), `analytics-sealed-folders-v1` (updated when
+   folder seals change in `native/aac-usage/src/seal.rs`), and
+   `analytics-scan-index-v1-decoded/` (private seekable `.bin` decoded copies of
+   partially read compressed Codex archives plus `.skip` markers in
+   `native/aac-usage/src/read/decoded.rs`, removed when finished or pruned).
 3. The pinned agent's read-only `failover-inventory`, `quota-read` or `signin-expiry`
-   verbs for an explicit source or verified fallback.
+   verbs for an explicit source or verified fallback (never modify provider files;
+   return normalized, nonsecret data).
+4. The pinned agent's explicit Central Logins delivery verbs (`login-inventory`,
+   `login-put`, `login-remove`, `login-copy`; `crates/aac-agent/src/logins.rs`):
+   `login-inventory` creates `<ccs>/login-computer.json` on checked computers
+   (`crates/aac-files/src/credential.rs`), `login-put` and `login-remove` write or
+   delete static login files under `<ccs>/logins/` (with one-generation backups under
+   `<ccs>/logins/previous/`), and `login-copy` returns a requested static secret to
+   the dashboard process for delivery to other ticked computers (never returned in
+   API replies or logs).
 
-No Python or Node helper is installed on these computers. The read verbs (`scan-usage`,
-`failover-inventory`, `quota-read`, `signin-expiry`) never modify provider sign-ins or
-logs and return normalized, nonsecret data (only `scan-usage` updates its own local
-discovery index when seals change, and only explicit Update apps jobs modify installed
-apps).
+No Python or Node helper is installed on these computers. Provider logs and existing
+sign-ins remain read-only sources for the read verbs; scheduled `scan-usage` calls
+may update the three scanner-owned artifacts above, explicit Central Logins checks
+and writes touch `<ccs>/login-computer.json` and `<ccs>/logins/`, and explicit
+Update apps jobs modify installed apps.
 
 A quota reading belongs to a provider account. All providers can recover a
 reading from a matching verified identity on another configured computer;
@@ -94,7 +112,8 @@ range with hashed keys and whole-session totals, and the original CCS anomaly
 rules. The provider filter is validated against the server's provider table;
 errors carry a stable `code`.
 
-Analytics answer caching lives in `crates/aac-http/src/analytics_saved.rs`: answers are
+Analytics answer caching lives in `crates/aac-http/src/analytics_saved.rs`: successful `200`
+answers whose raw encoded body is at most 16 MiB (`MAX_RAW = 16 MiB`) are
 persisted across four fixed slots in the store's `analytics_cache` table
 (`answer/analytics/v1/0..3`, zstd-compressed MessagePack) and cached in memory with an
 idle trim target of four slots and 8 MiB (`MAX_ENTRIES = 4`, `MAX_BYTES = 8 MiB`; slots
@@ -107,7 +126,9 @@ version or age advances within the five-minute stale window, the caller triggers
 background recomposition (per-filter singleflight) and receives the previous answer marked
 `stale: true` and `refreshing: true` (as do other callers arriving while it runs). An explicit refresh waits for a fresh composition,
 and changed account inventory or capture/visibility settings prevent stale reuse. Every
-answer carries `asOf`, and a selection with no usable saved answer waits for its first
+successful `200` payload carries `asOf` (`crates/aac-http/src/analytics_route.rs`; error
+responses and conditional `304` replies in `crates/aac-http/src/public_auth/analytics_routes.rs`
+do not), and a selection with no usable saved answer waits for its first
 composition. (The legacy `account-analytics/analytics-views-v1.json` cache file from the
 retired TypeScript server is migrated into the store archive by
 `crates/aac-http/src/analytics_writers/migration.rs`.)
@@ -140,42 +161,58 @@ read); the writer (`crates/aac-http/src/analytics_writers.rs`,
 `crates/aac-store/src/collect.rs`) still applies the scan reply and rebuilds worker
 cells, session summaries and list-rate pricing from the checkpointed rows
 (`worker_for_report` / `cells_from_rows`). Remote computers contribute
-per-model, per-hour aggregates through the pinned Rust agent's `scan-usage` verb
-over the existing SSH channel, never raw events. Nas1, a second Ubuntu computer,
-is scanned the same way through its fixed alias without installing the dashboard or
-account state there; as on other remote computers, the pinned agent runs the persistent
-scanner (`crates/aac-agent/src/scan.rs`), which reads provider logs and may update its
-local scanner discovery index (`<CCS_HOME or ~/.ccs>/analytics-scan-index-v1`,
-`native/aac-usage/src/seal.rs`) when folder seals change. Each remote computer keeps its
+per-model, per-hour aggregates, per-session aggregates, and — on live scans (`messages: true`
+in `crates/aac-http/src/analytics_writers.rs`, omitted per tool under message-outbox
+backpressure in `crates/aac-http/src/analytics_writers/scan_state.rs` or on retry against
+older agents) — normalized per-message usage records (`messages[]`: tool kind, file key,
+hashed event key, timestamp, hashed session key, model, provider, four token counts, and
+cost; `native/aac-usage/src/protocol.rs`, parsed typed in
+`crates/aac-http/src/analytics_writers/scan_answer.rs`) through the pinned Rust agent's
+`scan-usage` verb over the existing SSH channel. Raw prompts, response text, raw session IDs,
+and raw log file paths never leave the host. Nas1, a second Ubuntu computer,
+is scanned the same way through its fixed alias without installing the dashboard; as on other
+remote computers, the pinned agent runs `protocol::scan_persistent_bounded_bytes`
+(`crates/aac-agent/src/scan.rs`), which reads provider logs and may create or update its
+three scanner-owned local artifacts under `<CCS_HOME or ~/.ccs>/` (`analytics-scan-index-v1/`
+in `scan_index.rs`, `analytics-sealed-folders-v1` in `seal.rs`, and
+`analytics-scan-index-v1-decoded/` in `read/decoded.rs`). Each remote computer keeps its
 own scan cache. The agent reads the scanner roots defined in `config/tables/tools.json`
 (Claude Code, Codex including T3 shadow homes, OMP, Muse Code, zcode, Antigravity,
 Mistral Vibe, Cursor, and Devin CLI) under its home folder, plus any extra usage-log
 roots saved for that computer (POSIX paths); saved Generic JSONL (`jsonl`) folders are
 read locally on the dashboard host by `crates/aac-http/src/analytics_writers.rs` rather
 than by the remote scanner.
-Beside its hourly rows each answer carries per-session aggregates whose key is a digest
-derived on the host that read the log — the same key the server's own readers derive at
-ingest — so raw session IDs and log file paths stay on the scanned host and
-`GET /api/accounts/analytics` returns a path-free session sample. Folder evidence is
-separate: `capture_cwd` (`crates/aac-http/src/analytics_route.rs`) defaults to `true`
-when `analytics-capture.json` is absent or omits `cwd`, and
+Beside its hourly rows and per-message usage records, each answer carries per-session
+aggregates whose key is a digest derived on the host that read the log — the same key the
+server's own readers derive at ingest — so raw session IDs and log file paths stay on the
+scanned host and `GET /api/accounts/analytics` returns a path-free session sample. Folder
+evidence is separate: `capture_cwd` (`crates/aac-http/src/analytics_route.rs`) defaults to
+`true` when `analytics-capture.json` is absent or omits `cwd`, and
 `crates/aac-http/src/analytics_writers.rs` forwards that setting in every `scan-usage`
 request. With folder capture enabled and folder evidence available, the scanner's wire
-`sessions` map transmits a home-shortened (`~`-prefixed when under `$HOME`) `cwd.path`
-alongside its `cwd.key` digest (and `t3` thread/provider-instance identifiers when
-present; `native/aac-usage/src/protocol.rs`, `native/aac-usage/src/discover.rs`), though
+`sessions` map transmits `cwd.path` (`~`-prefixed under `$HOME`, or absolute when outside
+`$HOME`; `native/aac-usage/src/discover.rs`) alongside its `cwd.key` digest. Independently
+of `cwd`, for Cursor T3 threads `collector.note_t3` (`native/aac-usage/src/collector.rs`,
+called unconditionally in `native/aac-usage/src/read/cursor.rs`) populates `sessions[*].t3`
+(`threadId`, `providerInstanceId`) on the wire (`native/aac-usage/src/protocol.rs`), though
 the live writer currently skips `sessions` unparsed
-(`crates/aac-http/src/analytics_writers/scan_answer.rs`). Owners can opt out of folder
-transmission and clear saved remote folders via `PUT /api/accounts/analytics/capture`
-with `{"cwd": false}` (`crates/aac-http/src/public_auth/analytics_routes.rs`).
+(`crates/aac-http/src/analytics_writers/scan_answer.rs`). Owners can disable working-folder
+capture and clear saved remote folders via `PUT /api/accounts/analytics/capture` with
+`{"cwd": false}` (`crates/aac-http/src/public_auth/analytics_routes.rs`); that toggle
+controls `cwd` only and does not affect `messages[]` or `sessions[*].t3`.
 OMP rows use the logged cost when nonzero, else list rates
 under the provider that served the call (a logged 0 is "not logged"); logged
 and unlogged events never share a compact row. Muse and zcode input exclude
 cache reads. A resumed OMP session copied into a second root counts once. A
 remote scan that does not answer keeps the last remote aggregates in the
-totals. `activity.sources` lists each tool from `config/tables/tools.json`
-(`activitySources` and `scannerOnlyKinds`) and host (Ubuntu, Mac, Windows, Nas1,
-Alexis PC, Odroid and 1070ti), measured by that host's own scan. Public source states
+totals. `activity.sources` is built from the source rows the writer or Store holds for
+registered tools in `config/tables/tools.json` (`activitySources` and `scannerOnlyKinds`)
+across the seven hosts (`crates/aac-http/src/analytics_writers.rs`,
+`crates/aac-views/src/analytics_owned.rs`, `crates/aac-views/src/analytics_activity.rs`),
+not a guaranteed live measurement for every tool/host pair: Generic JSONL (`jsonl`) rows
+appear only when folders are configured (read locally on the dashboard host, while non-local
+mappings publish as unreadable from that host), and an unavailable scanner produces
+failure-state rows without measuring that computer's logs. Public source states
 (`crates/aac-views/src/analytics_activity.rs`, `crates/aac-http/src/analytics_writers.rs`,
 `crates/aac-store/src/contract.rs`) are `ok`, `no_usage`, `cached`, `stale`, `scanning`,
 `not_installed`, `installed_no_logs`, `no_reader`, `unreadable`, `scan_failed`, and
@@ -183,8 +220,10 @@ Alexis PC, Odroid and 1070ti), measured by that host's own scan. Public source s
 (`installed_no_logs`) or no reader (`no_reader`, with cause `no_local_usage_records` or
 `no_reader_yet`) from `not_installed`. Cursor is actively scanned for local SDK run
 stores (`<home>/.cursor/projects/*/sdk-agent-store/*/index.db`,
-`native/aac-usage/src/read/cursor.rs`), reporting `no_reader` (`no_local_usage_records`)
-only when Cursor is installed without SDK usage records. Antigravity is read by the
+`native/aac-usage/src/read/cursor.rs`); when the SDK scanner finds no run store
+(`collector.run_stores == 0`), presence discovery (`native/aac-usage/src/protocol.rs`,
+`native/aac-usage/src/discover.rs`) checks Cursor installation signals and reports
+`no_reader` (`no_local_usage_records`) if Cursor is installed. Antigravity is read by the
 same packaged helper on every host, the VM included (reader):
 a port of T3 Code's reader over the conversation databases under `~/.gemini`,
 `~/.config/antigravity` and T3 Code's Antigravity instance folders, usage
@@ -219,7 +258,9 @@ Cursor, list the 30-day trash and restore from it
 browser session (a device token gets `device_scope`) and query validation
 (`GET /api/accounts/trash` rejects query strings with `unexpected_query`). Lifecycle
 mutations additionally require the dashboard `Origin`, `application/json`, no query
-string, and a strict bounded JSON object body; destructive changes also require
+string, declared content length or transfer encoding, and a bounded body (nonempty
+bodies must decode to a JSON object within the route cap, while a zero-length body
+decodes as `{}` before route-specific key checks); destructive changes also require
 `secure_hop`, and keys and device codes need a secure transport (HTTPS, a trusted local
 TLS proxy, a loopback tunnel or, when the owner turns it on, the trusted local network;
 `DashboardAccess.secure_transport` in `crates/aac-http/src/public_auth/mod.rs` and

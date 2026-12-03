@@ -269,13 +269,16 @@ Readers stream `.zst` segments with bounded memory (one 8 MiB window).
 
 ### 2.6 Recovery
 
-Start-up order (`crates/aac-store/src/engine.rs`): acquire `store.lock`, admit `store/release`,
-resume any pending root-level `restore.intent.json` (`finish_restore`), probe `aac.redb` read-only for
-`newer_store`, open (or create/quarantine) `aac.redb` and commit startup metadata
-(`clean_shutdown = "false"` and `log/instance-id`), then run `Log::open` to recover the `readings` and
-`ledger` manifests and segments (reconciling seal, compress, and retire steps from file presence, names,
-and hashes rather than separate intent files), and finally replay projectors (`engine.replay`). Release
-and schema admission still refuse newer or unreleased-build stores before any write.
+Start-up order (`crates/aac-store/src/engine.rs`): ensure/re-mode the store directory
+(`fsx::private_dir`) and open/lock `store.lock` (`fsx::lock_store`), admit `store/release`
+(`admit_release`, refusing newer or unreleased-build stores before modifying store data or pending
+restores), resume any pending root-level `restore.intent.json` (`finish_restore`), ensure
+`log/`, `quarantine/`, `tmp/` and clean temporary files (`fsx::remove_temporaries`), run a read-only
+`aac.redb` schema probe (`store_schema_version > STORE_SCHEMA_VERSION` refuses with `newer_store`
+before any writable redb open), open (or create/quarantine) `aac.redb` and commit startup metadata
+(`clean_shutdown = "false"` and `log/instance-id`), run `Log::open` to recover the `readings` and
+`ledger` manifests and segments (reconciling seal, compress, and retire steps from file presence,
+names, and hashes rather than separate intent files), and finally replay projectors (`engine.replay`).
 
 | Found | Action | Disclosed as |
 |---|---|---|
@@ -289,7 +292,7 @@ and schema admission still refuse newer or unreleased-build stores before any wr
 | `aac.redb` fails to open for any reason but another holder (`check_integrity()` fails, a file left by a kill while redb was creating it, which has no magic number, an empty or unreadable file) | move it to a unique private `quarantine/<YYYYMMDDTHHMMSSZ>-<reason>/` folder (`redb_corrupt` or `redb_unreadable`, suffixed on same-second collisions), create a new file, replay both logs from the start to rebuild logged projections (redb-only tables such as `analytics_cache` start empty; restoring migrated legacy Analytics archive blobs after losing both `aac.redb` and their source files requires a verified backup containing `aac.redb`). A new redb (new store, rebuild, restore without redb) is made under `tmp/aac.redb.<random>` and renamed into place only after its first commit, so a kill mid-creation leaves only that temporary file, which the next open removes | `redb_quarantined`; rebuild in progress |
 | A projector checkpoint that does not match the surviving events: an acknowledged event it was built from is gone or no longer validates (for example a bit flip in a sealed segment that is already projected), or the chain over retired events is not recorded | rebuild that projector's tables from the surviving events, then record the loss in the ledger | `projection_missing_events` (or `projection_unverifiable_missing`) with ordered bounds that hold the loss: from the first damaged or missing segment, or past the last surviving event, through the checkpoint (the whole covered range when neither is known); `projector_rebuilt`; the store is `degraded` |
 | Any disclosed loss, on a later open | kept in the `finding` table in the same transaction as the rows it explains (loss found by the checkpoint check, with the rebuild it causes), restored from the ledger's `store.integrity_detected` after a rebuild; each is written to the ledger once, in groups of at most a projector batch, each group marking its findings ledgered in its own commit, so a kill between groups leaves the rest for the next open | the same finding, until it is resolved (`accept-loss`, later) |
-| Store newer than the code (`store_schema_version`, a higher `store/release`, or an unknown frame/header version) | open nothing, change nothing | `newer_store`: the dashboard runs without history |
+| Store newer than the code (a higher `store/release`, `store_schema_version`, or an unknown frame/header version) | `store/release` refuses before modifying store data or pending restores (after `private_dir` and `store.lock`); `store_schema_version` refuses via a read-only redb probe before any writable redb open (after `store.lock`, pending restore handling, and temp-file cleanup); an unknown log frame/header version fails in `Log::open` after startup metadata is committed | `newer_store`: the dashboard runs without history |
 | Store written by one of the branch's unreleased test builds: logs or a redb file but no `store/release` marker, or a marker other than `1` (owner decision 2026-11-07: no upgrade from those builds) | open nothing, change nothing, delete nothing; a backup without `storeRelease: 1` is refused the same way | `unreleased_store`: "This store was written by an unreleased test build; move it aside and AAC will start a new one." The dashboard runs without history until the folder is moved |
 
 ### 2.7 Mirrored from Puppet Master, and left out
@@ -480,17 +483,17 @@ read per request.
 | Item | Setting | Why |
 |---|---|---|
 | 4.1 Location | `<getCcsDir()>/store/`, folder 0700, every file 0600, owner checked, no symlinks (same checks as today's history store). `CCS_HOME` moves it with the rest | tests use a temporary `CCS_HOME`, never the real home |
-| 4.2 Cache | redb `set_cache_size(32 MiB)` (redb's default is 1 GiB). `AAC_STORE_CACHE_MB`, 2 to 256 (`crates/aac-store/src/ops.rs`) | bounded; the working set (latest rows, today's readings, recent rollups) is a few MiB |
+| 4.2 Cache | redb `set_cache_size(2 MiB)` default (`Config::default` in `crates/aac-store/src/engine.rs`; redb's default is 1 GiB). Positive `AAC_STORE_CACHE_MB` overrides it in `crates/aac-http/src/store_host.rs` and is clamped to 2 to 256 MiB in `crates/aac-store/src/ops.rs` | bounded; Linux page cache backs `aac.redb` and the working set is small |
 | 4.3 Durability | log: group commit (2.5), `barrier` for answers, switches and store events. redb: `Durability::Immediate` with `set_quick_repair(true)`, one commit per projector batch | the log is the durability point; redb commits carry their checkpoint, so a lost redb commit is replayed, never doubled. Volume is about one batch a minute, so an fsync per commit costs nothing and keeps restart replay short |
-| 4.4 One writer | the dashboard server process. It holds `store.lock` (`flock` or `LockFileEx`, as PM's `pm.lock`) for its lifetime, and redb runs in `ConcurrencyMode::ExclusiveWriter` (its own file lock). Writes and queries run on the store host's blocking threads (`crates/aac-http/src/store_host.rs`) | a second process gets `lock_held` and reads through the API. redb 4.5's `SingleWriter` mode would let local readers open the file, but needs local file locks; ExclusiveWriter is chosen so nothing reads the file over a network share |
-| 4.5 How others read | the CLI on the dashboard machine calls the dashboard API as a paired device (bearer token); the read-only store routes are in the device scope (L6, approved). When the dashboard is stopped, `ai-account-center dashboard store ...` takes the lock and opens the store itself. Agents everywhere read the share export (8.3) | |
+| 4.4 One writer | the dashboard server process holds `store.lock` (`flock` or `LockFileEx`, as PM's `pm.lock`) as the sole writer, while `aac.redb` opens in `ConcurrencyMode::SingleWriter` (`crates/aac-store/src/engine.rs`). Writes and queries run on the store host's blocking threads (`crates/aac-http/src/store_host.rs`) | a second writer gets `lock_held` (only `dashboard store status` falls back to the API, section 8.2); `SingleWriter` allows read-only maintenance snapshots (such as `aac-xtask reimport-hours --dry-run` via `open_read_only`) while the dashboard holds `store.lock` |
+| 4.5 How others read | while the dashboard runs, `ai-account-center dashboard store status` falls back to `GET /api/store/status` as a paired device (`AAC_DASHBOARD_URL` and `AAC_DEVICE_TOKEN`, section 8.2), and `aac-xtask reimport-hours --dry-run` opens a read-only redb snapshot. When the dashboard is stopped, `ai-account-center dashboard store status\|check\|backup\|restore` take `store.lock` directly. Agents everywhere read the share export (8.3) | |
 | 4.6 Integrity at start | logs: manifest, every frame of each active segment, the watermark and checkpoints. Every surviving event of both logs is read at open and each checkpoint's survivor-prefix chain (`sha256(previous, sequence, event_id)` from the chain over retired events, kept in the manifest) is recomputed; a checkpoint that does not match is rebuilt (2.6). Sealed segments: SHA-256 at every open as part of that read (a matching segment is then walked frame by frame without decoding each event; a mismatch is salvaged frame by frame) and in the weekly check. Clean-shutdown fast path: a clean close records, in the transaction that sets `clean_shutdown`, each plainly sealed log's manifest fingerprint and a digest of the checkpoints (`verified_generation_v1`); the next open removes that record in the transaction that clears `clean_shutdown` and skips re-reading a log only when the fingerprint, the checkpoint digest and every segment file's size still match and the open found nothing for that log. A crash, a degraded or missing segment, an unknown retirement chain or any change means the full read; the weekly check still re-hashes every sealed segment. redb: `check_integrity()` at every start while the file is under 512 MiB (about 0.5 s per 100 MB), otherwise after an unclean shutdown and weekly | catches a bad file before anything trusts it |
-| 4.7 Backups | daily: copy newly sealed segments (immutable, so incremental) and both manifests to `store/backups/<id>/` with a backup manifest (relative files, SHA-256, sizes, store version, durable boundary per log); weekly: a redb snapshot (projector paused, final commit, file copy, reopen; under a second). Keep 7 daily and 4 weekly. Off-machine copy: decision D3 | logs alone rebuild all logged projections; the redb snapshot shortens restore and is also required to restore redb-only `analytics_cache` archive blobs if their legacy source files were removed |
-| Restore | `ai-account-center dashboard store restore <backup-dir>` with the dashboard stopped: validate the whole manifest first (an id and file names of `[A-Za-z0-9._-]`, file paths only `pool/<log>/<name>` or `sets/<id>/<name>`, the folder `<root>/sets/<id>`, every restored file listed with its SHA-256, a regular file inside the backup root and not a link), verify every hash, stage under a new `tmp/restore-<random>` (never a name from the manifest), check each staged copy's hash again, move current files to `quarantine/`, promote, then replay from the snapshot's checkpoints. An interrupted restore finishes from its root-level `restore.intent.json`, which may name only this store's `tmp/restore-*` and `quarantine/*` folders | a backup manifest is input: nothing it names may reach outside the store and its backup root |
+| 4.7 Backups | daily: pool newly sealed segments under `store/backups/pool/<log>/` and write both log manifests, any durable active-log prefixes, and the backup manifest (`backup.json`: relative files, SHA-256, sizes, `storeRelease: 1`, durable boundaries per log) into `store/backups/sets/<id>/`; weekly: also include a redb snapshot (file copy and reopen). Keep 7 daily and 4 weekly. Off-machine copy: decision D3 | logs alone rebuild all logged projections; the redb snapshot shortens restore and is also required to restore redb-only `analytics_cache` archive blobs if their legacy source files were removed |
+| Restore | `ai-account-center dashboard store restore <backup-set-dir>` (for example `store/backups/sets/<id>`) with the dashboard stopped: validate the whole manifest first (an id and file names of `[A-Za-z0-9._-]`, file paths only `pool/<log>/<name>` or `sets/<id>/<name>`, the folder `<root>/sets/<id>`, every restored file listed with its SHA-256, a regular file inside the backup root and not a link), verify every hash, stage under a new `tmp/restore-<random>` (never a name from the manifest), check each staged copy's hash again, move current files to `quarantine/`, promote the staged files, and return; recovery and replay from the restored checkpoints run on the next `Engine::open`. An interrupted restore finishes from its root-level `restore.intent.json`, which may name only this store's `tmp/restore-*` and `quarantine/*` folders | a backup manifest is input: nothing it names may reach outside the store and its backup root |
 | 4.8 Versions and migrations | The first merged store is release 1: `store/release` holds `1`, written when a store is created, and backups record `storeRelease: 1`; a store or backup without it is refused (2.6). `store_schema_version` 2 in `meta` (`crates/aac-store/src/db.rs`); the usage projector is version 4 (`USAGE_PROJECTOR_VERSION`, `crates/aac-store/src/usage.rs`); frame version 2 (Puppet Master's `SeglogFrameV2` profile) and header version 1; each event type has its own `schema_version`; each projector has a version in its checkpoint. A projector change bumps its version and rebuilds its tables from the logs. An event change adds a reader for the new version; old events are read by their own reader, never rewritten. Newer than the code: `newer_store` | projection tables are derived from the logs (see 2.1 for redb-only cache/archive tables) |
 | 4.9 Compaction | readings: whole-segment expiry (section 5). redb: janitor every 6 hours deletes expired rows in batches of at most 10,000 keys per transaction (PM's numbers), then a weekly `compact()` only when the file is over twice its used pages: a trimmed file has no free pages, and below one 4 GiB region redb doubles the file at the next commit | |
 | 4.10 Store unavailable | the store is linked into the dashboard, so there is no module to be missing; when it cannot open, `/api/usage/*` answers 503 `store_unavailable` and `/api/store/status` names the reason | honest unavailability, never invented history |
-| 4.11 Bounded memory | redb cache 32 MiB; one open group at most 1 MiB; projector batches at most 4,096 events; query responses at most 20,000 points per page; import caps: a run 32 KB, a quota report 512 KB, a quota ledger file 4 MiB. The 32 MB history file is no longer parsed or rewritten whole on each sample | target: under 64 MiB resident for the dashboard (phase 1 check) |
+| 4.11 Bounded memory | redb cache 2 MiB default (`AAC_STORE_CACHE_MB` 2 to 256 MiB); one open group at most 1 MiB; projector batches at most 4,096 events; query responses bounded with `truncated`; import caps: a run 32 KB, a quota report 512 KB, a quota ledger file 4 MiB. The 32 MB history file is no longer parsed or rewritten whole on each sample | target: under 64 MiB resident for the dashboard (phase 1 check) |
 | Kill switch | `AAC_STORE=off` disables the store: the dashboard behaves as 4.10 | rollback during phase 1 (section 10) |
 
 ## 5. Retention
@@ -661,9 +664,9 @@ paired device tokens (`crates/aac-http/src/public_auth/policy.rs`):
 | Mounted Route | Returns |
 |---|---|
 | `GET /api/store/status` | open state, versions, file sizes, each log's watermark and segments, projector checkpoints and lag, last integrity check and backup, gaps, and the storage-health findings. The read never opens a write transaction: redb page statistics and the capture tables' stored bytes walk the whole file, so they come from the last measurement (`redbStats.measuredAt`, `capture.bytesMeasuredAt`; null before the first), kept in `meta` as `redb_stats_v1` across restarts. A read finding them missing or over 6 hours old starts one measurement on its own thread. While the boot open runs, the read answers busy after at most 2 s |
-| `GET /api/usage/history?account&window&from&to&resolution=raw\|hour\|day` | points or rollups for series, paged |
+| `GET /api/usage/history?account&window&provider&from&to&resolution=raw\|hour\|day` | bounded points or rollups for matching series (`from`, `to`, `resolution`, `columns`, `series`, `truncated`; no cursor or page parameter — request narrower `from`/`to` windows if `truncated` is `true`, `crates/aac-http/src/usage_routes.rs`) |
 | `GET /api/usage/at?t=` | every series' reading at time T (or "no reading") |
-| `GET /api/usage/burn?account&window&span=1h\|6h\|24h\|7d\|30d\|90d&from&to` | burn rate, coverage, state (`measured`, `watched` = fresh readings with no change, or `unknown`), reset periods in the span. While the boot open runs, history, at and burn wait at most 2 s, then answer a retryable 503 store_failed, never store_unavailable |
+| `GET /api/usage/burn?account&window&provider&span=1h,6h,24h,7d,30d,90d` | burn rate, coverage, state (`measured`, `watched` = fresh readings with no change, or `unknown`), and reset periods over the comma-separated `span` windows ending at the request clock (`from` and `to` are rejected with `400 invalid_query`, `crates/aac-http/src/usage_routes.rs`). While the boot open runs, history, at and burn wait at most 2 s, then answer a retryable 503 `store_failed`, never `store_unavailable` |
 | existing `GET /api/accounts/analytics`, `/api/status/answers` | served from the store (browser session / open-mode read; not in paired device scope) |
 
 **Unmounted design routes (phases 2–3, not mounted in `native_group.rs` and not in device scope):**
@@ -720,8 +723,8 @@ crates/aac-store/
                               usage projector, queries, burn, sampling and observation helpers
   src/activity.rs, collect.rs, collect_value_oracle.rs, report.rs, contract.rs, scan_row.rs, legacy.rs, analytics_cache.rs
                               Analytics activity projector, report builders/trimmer, legacy imports, redb-only cache/archive
-  src/runs.rs, run_identity.rs, run_schema.rs, capture.rs, scoreboard_agg.rs, scoreboard_inputs.rs
-                              agent-report runs, capture projector, Scoreboard aggregation and derived inputs
+  src/runs.rs, run_identity.rs, run_schema.rs, capture.rs, logins.rs, scoreboard_agg.rs, scoreboard_inputs.rs
+                              agent-report runs, capture and Central Logins activity projectors, Scoreboard aggregation and derived inputs
   tests/                      Rust integration, crash-cut, recovery, packed-value, activity, message, run, capture, review and doc tests
 ```
 
@@ -793,7 +796,7 @@ Phases 0 and 1 are built on branch `t3/aac-store`. Phases 2 to 5 remain design.
 | Rollup values (3.1) | percentages and `consumed` as f32, credits f64, whole values in a varint | rollups are summaries shown to two decimals |
 | Tables (3.2) | added `account_state` (account status spans) and `day_closed` (closed days) | the history reconstruction and day closing need them |
 | Reconstruction | `historyRecords` rebuilds the JSON history's account records from the spans, adding readings on its grid (every 5 minutes within a day, hourly beyond) inside observed spans; a grid reading's `observedAt` is its time plus the span's first observation offset, kept between the span's first and last observation | the analytics route, burn rates and `history.json` keep their inputs: the same analytics buckets, values and gaps; times inside a bucket are the grid's, not each sample's minute |
-| Credentials (2.2) | every persisted string of an observation (account, window, pool, model ids, import reference), and every `set_meta` value, is refused, before the log append, when the shared secret policy (`config/secret-policy.json`, [secret-policy.md](secret-policy.md)) finds a credential in it. Usage text is not held to the policy's email scan (an address is personal data usage rows keep, not a credential), and an account id may be exactly `<provider>:<email address>` (a Claude account without a profile id is `claude:<email>`): one listed provider, one `:` and one `@`, an ordinary local part and a dotted DNS name, no localhost, internal name, IP address, port or path; anything near that shape is read as userinfo and refused (`tests/fixtures/usage-account-id-cases.json`). `src/secret.rs` keeps no patterns or thresholds of its own. Agent-report runs, threads and captures use the policy in full | the log is kept for good and copied to backups |
+| Credentials (2.2) | every persisted string of an observation (account, window, pool, model ids, import reference) is refused before the log append when the shared secret policy (`config/secret-policy.json`, [secret-policy.md](secret-policy.md)) finds a credential in it; likewise the `"setMeta"` JSON dispatch op (`crates/aac-store/src/ops.rs`, restricted to `ts:` keys) validates keys and values with `usage::text_ok` before writing to redb `meta` (internal Rust `Engine::set_meta` and `db::set_meta` calls do not run the secret policy). Usage text is not held to the policy's email scan (an address is personal data usage rows keep, not a credential), and an account id may be exactly `<provider>:<email address>` (a Claude account without a profile id is `claude:<email>`): one listed provider, one `:` and one `@`, an ordinary local part and a dotted DNS name, no localhost, internal name, IP address, port or path; anything near that shape is read as userinfo and refused (`tests/fixtures/usage-account-id-cases.json`). `src/secret.rs` keeps no patterns or thresholds of its own. Agent-report runs, threads and captures use the policy in full | the log is kept for good and copied to backups |
 | Burn route (8.1) | `/api/usage/burn` finds its series with `seriesList` (series metadata seen in the span), not from a point query | a capped point query left series out |
 | Filtered queries (3.2) | `seriesPoints`, `seriesList` and `historyRecords` choose their series through the indexes: identities through `dict_rev` and the account prefix, a provider through `series_by_provider`, a window key through the window table and then the keys of `series_by_provider`; they read only the selected series' `latest` rows, and the account state open at the range start by one reverse seek. Only an `account_ids` filter reads account rows (few, and `account_id` is not interned) | no metadata row of an unrelated series is read |
 | zstd (2.4) | level 9 | 50.7x on real segments against 54x at level 19, at 1/75 of the time and far less memory |
@@ -828,12 +831,12 @@ Phases 0 and 1 are built on branch `t3/aac-store`. Phases 2 to 5 remain design.
 | Packed values round-trip bit for bit; day values answer as a filter of every span; retention splits a day value | pass (`src/pack.rs`, `tests/store_packed.rs`) |
 | Sequences never reused; a newer store left byte-for-byte untouched; a second writer refused | pass |
 | Replay from nothing and from a mid-way checkpoint gives identical tables | pass, and now also when samples arrive after their day closed |
-| Analytics output and burn rates equal to the JSON history on the same samples | pass (Rust history/burn rules in `crates/aac-store/tests/store_usage.rs`; historical Phase-1 JS comparison `tests/unit/store/store-usage.test.ts` retired with `src/` on 2026-11-27) |
+| Analytics output and burn rates equal to the JSON history on the same samples | pass (Rust history/burn rules in `crates/aac-store/tests/store_usage.rs`; historical Phase-1 JS comparison `tests/unit/store/store-usage.test.ts` retired in `b30b40a19`, 2026-11-26) |
 | Backfill of the JSON file and a mixed archive folder; re-run imports nothing | pass |
 | Closed days keep rollups and final periods after their readings retire and redb is rebuilt | pass |
 | Backup to a local root and a mirror, restore from the mirror reproduces the tables; a tampered backup is refused | pass |
-| Kill during sampling loses no acknowledged reading | pass (historical Phase-1 kill drill `tests/unit/store/store-kill.test.ts`, 5 of 5 runs, retired with `src/` on 2026-11-27; crash-cut recovery covered by `crates/aac-store/tests/log_recovery.rs`) |
-| Device token reaches only the allowlisted GET routes | pass (`crates/aac-http/src/public_auth/policy.rs` `the_device_usage_scope_is_the_tables_own_device_rows` and `tests/unit/store/store-native-routes.test.ts`; historical `tests/unit/store/store-routes.test.ts` retired on 2026-11-20) |
+| Kill during sampling loses no acknowledged reading | pass (historical Phase-1 kill drill `tests/unit/store/store-kill.test.ts`, 5 of 5 runs, retired in `b30b40a19`, 2026-11-26; crash-cut recovery covered by `crates/aac-store/tests/log_recovery.rs`) |
+| Device token reaches only the allowlisted GET routes | pass (`crates/aac-http/src/public_auth/policy.rs` `the_device_usage_scope_is_the_tables_own_device_rows` and `tests/unit/store/store-native-routes.test.ts`; historical `tests/unit/store/store-routes.test.ts` retired in `936d01d06`, 2026-11-20) |
 | A sealed segment loses an acknowledged frame: the projection is rebuilt to the surviving events and the loss disclosed; retirement is not mistaken for loss | pass (`tests/store_review.rs`) |
 | Restore refuses manifests that reach outside (a traversing or absolute id, `..` or absolute file paths, a traversing segment name, a restored file without a hash, a linked file) and leaves the store and everything else unchanged | pass (`tests/store_review.rs`) |
 | Credential-shaped strings in every persisted field are refused and never reach the log; ordinary labels such as `Token requests` and `task-0123…cdef` are stored | pass (`tests/store_review.rs`, `src/secret.rs` over the shared policy, `tests/store_capture.rs` legacy shapes, synthetic values only) |
@@ -1018,7 +1021,7 @@ file-time-stamped steps emit with that stamp, exactly as its cells count them). 
 Only OMP logs a cost.
 On the dashboard's computer the usage scanner (`aac-usage-scan`) owns the scanner-kind tools (including
 Cursor and Devin, which have no non-scanner collector), and `crates/aac-http/src/analytics_writers.rs`
-builds their reports from the scanner rows via `aac_store::report::build_activity_reports`
+builds their reports from the scanner rows via `aac_store::report::build_activity_reports_owned`
 (`crates/aac-store/src/report.rs`), alongside local Generic JSONL (`jsonl`) reads via
 `analytics_jsonl`.
 Roots are diagnostics: a root names its `origin` (`default`, `env`, `tool_config`, `t3_instance`,
@@ -1036,7 +1039,7 @@ dated more than five minutes after that clock (`FUTURE_SLACK_MS`) is not written
 started before then ends there. Such records are counted, with the reader's own count
 (`counts.futureDated`), in the read's scan state (`futureDated` per source), and the page says how
 many. The Rust collectors and report builders drop and count them before sending (`cells_from_rows`
-in `crates/aac-store/src/collect.rs`; `build_activity_reports` and `rows_report` in
+in `crates/aac-store/src/collect.rs`; `build_activity_reports_owned` and `rows_report` in
 `crates/aac-store/src/report.rs`). Without this, one record dated ahead (a clock running fast, a
 remote host's clock, a bad log line) moved the source's settle line past now and froze every live
 write for that source.
@@ -1084,7 +1087,8 @@ Messages carry no settle or raise rule: a record is written to the ledger from i
 and readings retirement), a later live record of the same key replaces it (a streamed reply read
 again with its final counts), and only records that differ are written — one hour block compared at
 a time, so a whole history is never held to decide a report. Missing per-message records can be
-back-filled by additive re-import: `aac-xtask reimport-hours` re-reads the source logs for a chosen
+back-filled by additive re-import: `aac-xtask reimport-hours --computer <id> --tool <kind> --from <ISO hour> --to <ISO hour> [--ccs-home <dir>] [--store <dir>] [--dry-run] [--answer <file>] [--scan-bin <path>] [--home <dir>]`
+(`crates/aac-xtask/src/reimport.rs`, both UTC hour starts inclusive) re-reads the source logs for a chosen
 hour range and adds only per-message records whose `(computer, tool, key)` is not already stored
 for an hour that already has durable stored cells. It never deletes, clears, lowers, or overwrites
 stored messages or hour cells; same-key records with differing values keep the stored record and are
@@ -1092,8 +1096,9 @@ counted as conflicts. Re-read hour totals are compared against stored hour total
 hour (`higher`, `lower`, `missing_in_store`, `missing_in_reread`) without modifying cells; hours
 stay authoritative from the live path. Writes are put-only and idempotent on the ledger
 (`activity.messages` with no `clear` field; older logs carrying legacy `clear` fields still replay
-faithfully). `--dry-run` inspects a read-only snapshot while the dashboard runs and reports what an
-apply would add, plus conflicts and hour differences. Stop the dashboard before applying additions.
+faithfully). `--dry-run` inspects a read-only snapshot (`preview_reimport_hours` via `open_read_only`)
+while the dashboard runs and reports what an apply would add, plus conflicts and hour differences.
+Stop the dashboard before applying additions so the apply can take `store.lock`.
 
 ### 12.4 Replay
 
@@ -1121,7 +1126,7 @@ the range), `activityOldest`, `activityCounts`, `activityIngest`, `activityBackf
 `activityMessages`. The page's
 numbers come from the existing projection fed with these rows, covered by Rust integration tests
 (`crates/aac-store/tests/activity.rs` and `crates/aac-store/tests/report.rs`; the earlier TypeScript
-`tests/unit/store/store-activity.test.ts` was retired with `src/` on 2026-11-27).
+`tests/unit/store/store-activity.test.ts` was retired in `b30b40a19`, 2026-11-26).
 
 ### 12.7 Measured (two years of real data shape)
 
