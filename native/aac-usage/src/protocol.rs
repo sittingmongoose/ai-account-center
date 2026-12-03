@@ -3553,95 +3553,99 @@ fn r74_bounded_bytes_encoded_growth_past_estimate_rewinds_all_dropped_messages()
 }
 
 #[cfg(test)]
-#[test]
-fn r74_wincodex_bounded_bytes_commits_appended_file_over_thousands_of_unchanged_files() {
-    use std::io::Write as _;
+mod r74_wincodex_bounded_bytes {
+    use super::*;
 
-    let home = tempfile::tempdir().unwrap();
-    let dir = home.path().join(".codex/sessions/2026/11/15");
-    std::fs::create_dir_all(&dir).unwrap();
-    let mut appended_path = PathBuf::new();
-    for i in 0..2_000usize {
-        let id = format!("00000000-0000-4000-8000-{i:012}");
-        let path = dir.join(format!("rollout-2026-11-15T13-00-00-{id}.jsonl"));
-        let mut file = std::fs::File::create(&path).unwrap();
-        writeln!(
-            file,
-            "{}",
-            json!({"type":"session_meta","payload":{"id":id,"originator":"codex_cli_rs","cli_version":"1"}})
-        )
-        .unwrap();
-        writeln!(
-            file,
-            "{}",
-            json!({"type":"turn_context","payload":{"model":"gpt-6.1-sol"}})
-        )
-        .unwrap();
-        writeln!(
-            file,
-            "{}",
-            json!({"timestamp":"2026-11-15T13:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"output_tokens":10}}}})
-        )
-        .unwrap();
-        if i == 0 {
-            appended_path = path;
-        }
-    }
+    #[test]
+    fn r74_wincodex_bounded_bytes_commits_appended_file_over_thousands_of_unchanged_files() {
+        use std::io::Write as _;
 
-    let env = Env::default();
-    let scan = |input: &Value| {
-        scan_inner(
-            parse_request(input.to_string().as_bytes()).unwrap(),
-            home.path(),
-            &env,
-            None,
-        )
-    };
-    let mut request = json!({
-        "kinds": ["codex"],
-        "minDateMs": 0,
-        "messages": true,
-        "cwd": false,
-        "fingerprints": {"_store": {"settledBefore": {"codex": 0}, "settledSlot": 1}}
-    });
-    let pass1 = serde_json::to_value(scan(&request)).unwrap();
-    let prints = pass1["kinds"]["codex"]["fingerprints"].as_object().unwrap();
-    assert_eq!(prints.len(), 2_000);
-    let appended_key = crate::read::codex::file_key_for("00000000-0000-4000-8000-000000000000");
-    assert!(prints.contains_key(&appended_key));
-
-    {
-        let mut file = std::fs::OpenOptions::new().append(true).open(&appended_path).unwrap();
-        for step in 1..=3u64 {
-            let at = format!("2026-11-15T14:0{step}:00Z");
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".codex/sessions/2026/11/15");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut appended_path = PathBuf::new();
+        for i in 0..2_000usize {
+            let id = format!("00000000-0000-4000-8000-{i:012}");
+            let path = dir.join(format!("rollout-2026-11-15T13-00-00-{id}.jsonl"));
+            let mut file = std::fs::File::create(&path).unwrap();
             writeln!(
                 file,
                 "{}",
-                json!({"timestamp":at,"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100 + step * 50,"output_tokens":10 + step * 5}}}})
+                json!({"type":"session_meta","payload":{"id":id,"originator":"codex_cli_rs","cli_version":"1"}})
             )
             .unwrap();
+            writeln!(
+                file,
+                "{}",
+                json!({"type":"turn_context","payload":{"model":"gpt-6.1-sol"}})
+            )
+            .unwrap();
+            writeln!(
+                file,
+                "{}",
+                json!({"timestamp":"2026-11-15T13:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"output_tokens":10}}}})
+            )
+            .unwrap();
+            if i == 0 {
+                appended_path = path;
+            }
         }
-    }
 
-    request["fingerprints"]["codex"] = pass1["kinds"]["codex"]["fingerprints"].clone();
-    let cap = 512 * 1024;
-    let answer = scan(&request);
-    assert!(serde_json::to_vec(&answer).unwrap().len() > cap);
-    let bytes = answer.bounded_bytes(cap);
-    assert!(bytes.len() <= cap, "bounded answer {} > {cap}", bytes.len());
-    let page: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_ne!(
-        page["kinds"]["codex"]["messagePageOnly"], true,
-        "answer fell into message_only_page instead of stripping unchanged prints"
-    );
-    assert_eq!(page["truncated"], true);
-    assert_eq!(page["kinds"]["codex"]["partial"], true);
-    assert_eq!(page["messages"].as_array().unwrap().len(), 3);
-    assert!(!page["rows"].as_array().unwrap().is_empty());
-    assert!(page["discovery"]["kinds"]["codex"].is_object());
-    let out_prints = page["kinds"]["codex"]["fingerprints"].as_object().unwrap();
-    assert!(out_prints.contains_key(&appended_key));
-    assert!(out_prints.len() < 2_000);
+        let env = Env::default();
+        let scan = |input: &Value| {
+            scan_inner(
+                parse_request(input.to_string().as_bytes()).unwrap(),
+                home.path(),
+                &env,
+                None,
+            )
+        };
+        let mut request = json!({
+            "kinds": ["codex"],
+            "minDateMs": 0,
+            "messages": true,
+            "cwd": false,
+            "fingerprints": {"_store": {"settledBefore": {"codex": 0}, "settledSlot": 1}}
+        });
+        let pass1 = serde_json::to_value(scan(&request)).unwrap();
+        let prints = pass1["kinds"]["codex"]["fingerprints"].as_object().unwrap();
+        assert_eq!(prints.len(), 2_000);
+        let appended_key = crate::read::codex::file_key_for("00000000-0000-4000-8000-000000000000");
+        assert!(prints.contains_key(&appended_key));
+
+        {
+            let mut file = std::fs::OpenOptions::new().append(true).open(&appended_path).unwrap();
+            for step in 1..=3u64 {
+                let at = format!("2026-11-15T14:0{step}:00Z");
+                writeln!(
+                    file,
+                    "{}",
+                    json!({"timestamp":at,"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100 + step * 50,"output_tokens":10 + step * 5}}}})
+                )
+                .unwrap();
+            }
+        }
+
+        request["fingerprints"]["codex"] = pass1["kinds"]["codex"]["fingerprints"].clone();
+        let cap = 512 * 1024;
+        let answer = scan(&request);
+        assert!(serde_json::to_vec(&answer).unwrap().len() > cap);
+        let bytes = answer.bounded_bytes(cap);
+        assert!(bytes.len() <= cap, "bounded answer {} > {cap}", bytes.len());
+        let page: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_ne!(
+            page["kinds"]["codex"]["messagePageOnly"], true,
+            "answer fell into message_only_page instead of stripping unchanged prints"
+        );
+        assert_eq!(page["truncated"], true);
+        assert_eq!(page["kinds"]["codex"]["partial"], true);
+        assert_eq!(page["messages"].as_array().unwrap().len(), 3);
+        assert!(!page["rows"].as_array().unwrap().is_empty());
+        assert!(page["discovery"]["kinds"]["codex"].is_object());
+        let out_prints = page["kinds"]["codex"]["fingerprints"].as_object().unwrap();
+        assert!(out_prints.contains_key(&appended_key));
+        assert!(out_prints.len() < 2_000);
+    }
 }
 
 #[cfg(test)]
