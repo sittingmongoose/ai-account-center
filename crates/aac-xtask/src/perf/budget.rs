@@ -9,7 +9,9 @@
 use super::base_fixtures::{iso_ms, to_fixed_num};
 use super::fixture::{FixtureOptions, generate_memory_fixture};
 use super::http_client::{HttpClient, decode_content_encoding};
-use super::proc_mem::{MemorySample, is_pid_alive, sample_process_tree};
+use super::proc_mem::{
+    MemorySample, PEAK_POLL_INTERVAL, PeakReadings, PeakTracker, is_pid_alive, sample_process_tree,
+};
 use crate::SilentExit;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -272,8 +274,52 @@ pub struct MemorySummary {
     pub max_threads: u64,
     /// Maximum child count observed.
     pub max_children: usize,
+    /// Where `peakRssKiB` came from.
+    #[serde(default)]
+    pub peak_rss_source: PeakSource,
+    /// Where `childrenPeakRssKiB` came from.
+    #[serde(default)]
+    pub children_peak_rss_source: PeakSource,
+    /// Where `totalPeakRssKiB` came from.
+    #[serde(default)]
+    pub total_peak_rss_source: PeakSource,
+    /// Interval of the VmHWM peak polls in milliseconds (0 when none ran).
+    #[serde(default)]
+    pub peak_poll_interval_ms: u64,
+    /// Number of VmHWM peak polls taken.
+    #[serde(default)]
+    pub peak_poll_count: u64,
+    /// Distinct helper processes the peak polls saw.
+    #[serde(default)]
+    pub helpers_seen: usize,
     /// Note explaining `/proc` sampling limits for short-lived helpers.
     pub sampling_note: String,
+}
+
+/// The reading a reported peak came from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PeakSource {
+    /// The periodic process-tree samples.
+    #[default]
+    Samples,
+    /// The dashboard's kernel high-water mark (`VmHWM` in `/proc/<pid>/status`).
+    DashboardVmhwm,
+    /// Each helper's `VmHWM`, read on every peak poll while it runs.
+    HelperVmhwmPolls,
+    /// The dashboard RSS plus the helpers' `VmHWM` at one peak poll.
+    PeakPolls,
+}
+
+impl PeakSource {
+    fn label(self) -> &'static str {
+        match self {
+            PeakSource::Samples => "samples",
+            PeakSource::DashboardVmhwm => "dashboard VmHWM",
+            PeakSource::HelperVmhwmPolls => "helper VmHWM polls",
+            PeakSource::PeakPolls => "dashboard RSS + helper VmHWM polls",
+        }
+    }
 }
 
 /// One evaluated budget threshold row.
@@ -981,8 +1027,77 @@ pub fn summarize_samples(
         end_pss_mib: end_pss_kib.map(to_mib),
         max_threads: samples.iter().map(|s| s.threads).max().unwrap_or(1),
         max_children: samples.iter().map(|s| s.children_count).max().unwrap_or(0),
+        peak_rss_source: PeakSource::Samples,
+        children_peak_rss_source: PeakSource::Samples,
+        total_peak_rss_source: PeakSource::Samples,
+        peak_poll_interval_ms: 0,
+        peak_poll_count: 0,
+        helpers_seen: 0,
         sampling_note: SAMPLING_NOTE.to_string(),
     })
+}
+
+fn peak_poll_note() -> String {
+    format!(
+        "Dashboard peak RSS is its kernel high-water mark (VmHWM). Helper peaks are each helper's VmHWM, read every {} ms while it runs; total peak is the larger of the dashboard VmHWM and the dashboard RSS plus helper peaks at one poll. A helper that starts and exits between samples may be missed. PSS peaks come from the periodic samples.",
+        PEAK_POLL_INTERVAL.as_millis()
+    )
+}
+
+fn largest_source(candidates: &[(f64, PeakSource)]) -> (f64, PeakSource) {
+    candidates
+        .iter()
+        .copied()
+        .fold((f64::NEG_INFINITY, PeakSource::Samples), |best, next| {
+            if next.0 > best.0 { next } else { best }
+        })
+}
+
+pub(crate) fn apply_peak_readings(
+    mut memory: MemorySummary,
+    peaks: &PeakReadings,
+) -> MemorySummary {
+    if peaks.polls == 0 {
+        return memory;
+    }
+    let server_hwm_kib = peaks.server_hwm_kib.map(|kib| kib as f64);
+    let (peak_rss_kib, peak_rss_source) = largest_source(&[
+        (
+            server_hwm_kib.unwrap_or(f64::NEG_INFINITY),
+            PeakSource::DashboardVmhwm,
+        ),
+        (memory.peak_rss_kib, PeakSource::Samples),
+    ]);
+    let (children_peak_rss_kib, children_peak_rss_source) = largest_source(&[
+        (
+            peaks.children_peak_rss_kib as f64,
+            PeakSource::HelperVmhwmPolls,
+        ),
+        (memory.children_peak_rss_kib, PeakSource::Samples),
+    ]);
+    let (total_peak_rss_kib, total_peak_rss_source) = largest_source(&[
+        (
+            server_hwm_kib.unwrap_or(f64::NEG_INFINITY),
+            PeakSource::DashboardVmhwm,
+        ),
+        (peaks.total_peak_rss_kib as f64, PeakSource::PeakPolls),
+        (memory.total_peak_rss_kib, PeakSource::Samples),
+    ]);
+    memory.peak_rss_kib = peak_rss_kib;
+    memory.peak_rss_mib = to_mib(peak_rss_kib);
+    memory.peak_rss_source = peak_rss_source;
+    memory.children_peak_rss_kib = children_peak_rss_kib;
+    memory.children_peak_rss_mib = to_mib(children_peak_rss_kib);
+    memory.children_peak_rss_source = children_peak_rss_source;
+    memory.total_peak_rss_kib = total_peak_rss_kib;
+    memory.total_peak_rss_mib = to_mib(total_peak_rss_kib);
+    memory.total_peak_rss_source = total_peak_rss_source;
+    memory.max_children = memory.max_children.max(peaks.max_children);
+    memory.peak_poll_interval_ms = PEAK_POLL_INTERVAL.as_millis() as u64;
+    memory.peak_poll_count = peaks.polls;
+    memory.helpers_seen = peaks.helpers_seen;
+    memory.sampling_note = peak_poll_note();
+    memory
 }
 
 /// Check whether steady-window sampling met check-mode sufficiency requirements.
@@ -2125,6 +2240,21 @@ pub fn run_memory_budget_with_abort(
             take_sample(&s_samples, &s_poll_start, &s_exit);
         }
     });
+    let peak_tracker = Arc::new(Mutex::new(PeakTracker::new(child_pid)));
+    let p_tracker = Arc::clone(&peak_tracker);
+    let p_exit = Arc::clone(&unexpected_exit);
+    let p_stop = Arc::clone(&sampler_stop);
+    let peak_handle = thread::spawn(move || {
+        while !p_stop.load(Ordering::Acquire) {
+            if p_exit.lock().ok().is_some_and(|s| s.is_some()) {
+                break;
+            }
+            if let Ok(mut tracker) = p_tracker.lock() {
+                tracker.poll();
+            }
+            sleep_interruptible(PEAK_POLL_INTERVAL, &p_stop);
+        }
+    });
 
     let run_result = (|| -> Result<BudgetSummary, Box<dyn Error>> {
         if let Err(err) = wait_for_health(port, &abort, Duration::from_secs(60)) {
@@ -2197,6 +2327,15 @@ pub fn run_memory_budget_with_abort(
 
         take_sample(&samples, &poll_start_slot, &unexpected_exit);
         sampler_stop.store(true, Ordering::Release);
+        let peak_readings = match peak_tracker.lock() {
+            Ok(mut tracker) => {
+                if unexpected_exit.lock().ok().is_some_and(|s| s.is_none()) {
+                    tracker.poll();
+                }
+                tracker.readings()
+            }
+            Err(_) => PeakReadings::default(),
+        };
 
         let has_exit = unexpected_exit.lock().ok().is_some_and(|s| s.is_some());
         if !has_exit && !is_pid_alive(child_pid) {
@@ -2227,7 +2366,10 @@ pub fn run_memory_budget_with_abort(
         }
 
         let collected_samples = samples.lock().map(|v| v.clone()).unwrap_or_default();
-        let memory = summarize_samples(&collected_samples, opts.steady_after_sec, !opts.check)?;
+        let memory = apply_peak_readings(
+            summarize_samples(&collected_samples, opts.steady_after_sec, !opts.check)?,
+            &peak_readings,
+        );
         let routes = summarize_routes(&route_records, &poll_plan);
         let route_failures =
             evaluate_route_failures(&routes, opts.duration_sec, &poll_plan, opts.check);
@@ -2310,6 +2452,7 @@ pub fn run_memory_budget_with_abort(
     sampler_stop.store(true, Ordering::Release);
     stopping.store(true, Ordering::Release);
     let _ = sampler_handle.join();
+    let _ = peak_handle.join();
     let _ = watcher_handle.join();
     drop(guard);
     run_result
@@ -2345,19 +2488,22 @@ pub fn format_human_summary(summary: &BudgetSummary) -> String {
             pss(m.steady_median_pss_mib)
         ),
         format!(
-            "    server peak:               RSS={} MiB, PSS={}",
+            "    server peak:               RSS={} MiB ({}), PSS={}",
             num(m.peak_rss_mib),
+            m.peak_rss_source.label(),
             pss(m.peak_pss_mib)
         ),
         format!(
-            "    children peak:             RSS={} MiB, PSS={} (max children={})",
+            "    children peak:             RSS={} MiB ({}), PSS={} (max children={})",
             num(m.children_peak_rss_mib),
+            m.children_peak_rss_source.label(),
             pss(m.children_peak_pss_mib),
             m.max_children
         ),
         format!(
-            "    total peak:                RSS={} MiB, PSS={}",
+            "    total peak:                RSS={} MiB ({}), PSS={}",
             num(m.total_peak_rss_mib),
+            m.total_peak_rss_source.label(),
             pss(m.total_peak_pss_mib)
         ),
         format!("    {}", m.sampling_note),

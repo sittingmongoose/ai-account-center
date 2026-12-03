@@ -4,6 +4,7 @@ use super::base_fixtures::to_fixed_num;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
+use std::time::Duration;
 
 /// Parsed counters from `/proc/<pid>/smaps_rollup` or `/proc/<pid>/status`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -299,4 +300,224 @@ pub fn sample_process_tree(root_pid: i32, elapsed_sec: f64) -> Option<MemorySamp
             None
         },
     })
+}
+
+pub(crate) const PEAK_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+const PF_FORKNOEXEC: u64 = 0x0000_0040;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ProcStatusPeak {
+    pub(crate) hwm_kib: Option<u64>,
+    pub(crate) rss_kib: u64,
+}
+
+pub(crate) fn parse_proc_status_peak(text: &str) -> ProcStatusPeak {
+    let mut hwm_kib = None;
+    let mut rss_kib = 0_u64;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("VmHWM:") {
+            hwm_kib = parse_leading_u64(rest);
+        } else if let Some(rest) = line.strip_prefix("VmRSS:") {
+            rss_kib = parse_leading_u64(rest).unwrap_or(0);
+        }
+    }
+    ProcStatusPeak { hwm_kib, rss_kib }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ProcIdentity {
+    pub(crate) start_ticks: u64,
+    pub(crate) has_own_image: bool,
+}
+
+pub(crate) fn parse_proc_identity(text: &str) -> Option<ProcIdentity> {
+    let close = text.rfind(')')?;
+    let rest = text.get(close + 2..)?.trim();
+    let fields: Vec<&str> = rest.split_whitespace().collect();
+    let flags = fields.get(6)?.parse::<u64>().ok()?;
+    let start_ticks = fields.get(19)?.parse::<u64>().ok()?;
+    Some(ProcIdentity {
+        start_ticks,
+        has_own_image: flags & PF_FORKNOEXEC == 0,
+    })
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct PeakReadings {
+    pub(crate) server_hwm_kib: Option<u64>,
+    pub(crate) children_peak_rss_kib: u64,
+    pub(crate) total_peak_rss_kib: u64,
+    pub(crate) max_children: usize,
+    pub(crate) helpers_seen: usize,
+    pub(crate) polls: u64,
+}
+
+#[derive(Debug)]
+pub(crate) struct PeakTracker {
+    root_pid: i32,
+    helper_hwm_kib: BTreeMap<(i32, u64), u64>,
+    readings: PeakReadings,
+}
+
+impl PeakTracker {
+    pub(crate) fn new(root_pid: i32) -> Self {
+        Self {
+            root_pid,
+            helper_hwm_kib: BTreeMap::new(),
+            readings: PeakReadings::default(),
+        }
+    }
+
+    pub(crate) fn poll(&mut self) {
+        let root = self.root_pid;
+        let Ok(root_stat) = fs::read_to_string(format!("/proc/{root}/stat")) else {
+            return;
+        };
+        if matches!(read_proc_stat_state(&root_stat), Some("Z" | "X")) {
+            return;
+        }
+        let Ok(root_status) = fs::read_to_string(format!("/proc/{root}/status")) else {
+            return;
+        };
+        let server = parse_proc_status_peak(&root_status);
+        if let Some(hwm) = server.hwm_kib {
+            self.readings.server_hwm_kib = Some(self.readings.server_hwm_kib.unwrap_or(0).max(hwm));
+        }
+        let mut live_helpers = 0_usize;
+        let mut helpers_kib = 0_u64;
+        for kid in list_descendants(root) {
+            let Some(identity) = fs::read_to_string(format!("/proc/{kid}/stat"))
+                .ok()
+                .and_then(|text| parse_proc_identity(&text))
+            else {
+                continue;
+            };
+            let Ok(status) = fs::read_to_string(format!("/proc/{kid}/status")) else {
+                continue;
+            };
+            live_helpers += 1;
+            let reading = parse_proc_status_peak(&status);
+            let own_peak_kib = if identity.has_own_image {
+                reading.hwm_kib.unwrap_or(0).max(reading.rss_kib)
+            } else {
+                0
+            };
+            let recorded = self
+                .helper_hwm_kib
+                .entry((kid, identity.start_ticks))
+                .or_insert(0);
+            *recorded = (*recorded).max(own_peak_kib);
+            helpers_kib += *recorded;
+        }
+        let r = &mut self.readings;
+        r.polls += 1;
+        r.helpers_seen = self.helper_hwm_kib.len();
+        r.max_children = r.max_children.max(live_helpers);
+        r.children_peak_rss_kib = r.children_peak_rss_kib.max(helpers_kib);
+        r.total_peak_rss_kib = r.total_peak_rss_kib.max(server.rss_kib + helpers_kib);
+    }
+
+    pub(crate) fn readings(&self) -> PeakReadings {
+        self.readings.clone()
+    }
+}
+
+fn read_task_children(pid: i32) -> Option<Vec<i32>> {
+    let tasks = fs::read_dir(format!("/proc/{pid}/task")).ok()?;
+    let mut any_children_file = false;
+    let mut kids = Vec::new();
+    for task in tasks.flatten() {
+        if let Ok(text) = fs::read_to_string(task.path().join("children")) {
+            any_children_file = true;
+            kids.extend(
+                text.split_whitespace()
+                    .filter_map(|t| t.parse::<i32>().ok()),
+            );
+        }
+    }
+    any_children_file.then_some(kids)
+}
+
+fn list_descendants(root_pid: i32) -> Vec<i32> {
+    let Some(first) = read_task_children(root_pid) else {
+        return collect_descendants(root_pid, &list_proc_parents());
+    };
+    let mut visited = HashSet::from([root_pid]);
+    let mut found = Vec::new();
+    let mut stack = first;
+    while let Some(pid) = stack.pop() {
+        if !visited.insert(pid) {
+            continue;
+        }
+        found.push(pid);
+        stack.extend(read_task_children(pid).unwrap_or_default());
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_peak_reads_the_high_water_mark_and_current_rss() {
+        let text = "Name:\tdash\nVmPeak:\t  900000 kB\nVmHWM:\t  424653 kB\nVmRSS:\t   57890 kB\n";
+        assert_eq!(
+            parse_proc_status_peak(text),
+            ProcStatusPeak {
+                hwm_kib: Some(424_653),
+                rss_kib: 57_890
+            }
+        );
+        assert_eq!(parse_proc_status_peak("State:\tZ (zombie)\n").hwm_kib, None);
+    }
+
+    #[test]
+    fn identity_tells_a_child_that_has_not_exec_d_from_one_with_its_own_image() {
+        let forked = "4242 (ai account) S 4000 4242 4242 0 -1 4194368 10 0 0 0 0 0 0 0 20 0 1 0 987654 1000 10";
+        let executed = "4243 (nvidia-smi) S 4000 4243 4243 0 -1 4194304 10 0 0 0 0 0 0 0 20 0 1 0 987655 1000 10";
+        assert_eq!(
+            parse_proc_identity(forked),
+            Some(ProcIdentity {
+                start_ticks: 987_654,
+                has_own_image: false
+            })
+        );
+        assert_eq!(
+            parse_proc_identity(executed),
+            Some(ProcIdentity {
+                start_ticks: 987_655,
+                has_own_image: true
+            })
+        );
+        assert_eq!(parse_proc_identity("4244 (short) S 1"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tracker_keeps_a_helper_peak_after_the_helper_exits() {
+        let mut helper = std::process::Command::new("sleep")
+            .arg("2")
+            .spawn()
+            .expect("spawn sleep helper");
+        let root = i32::try_from(std::process::id()).expect("pid fits i32");
+        let mut tracker = PeakTracker::new(root);
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while tracker.readings().helpers_seen == 0 && std::time::Instant::now() < deadline {
+            tracker.poll();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let seen = tracker.readings();
+        let _ = helper.kill();
+        let _ = helper.wait();
+        tracker.poll();
+        let after = tracker.readings();
+        assert!(seen.helpers_seen >= 1, "{seen:?}");
+        assert!(seen.children_peak_rss_kib > 0, "{seen:?}");
+        assert!(after.server_hwm_kib.is_some_and(|kib| kib > 0), "{after:?}");
+        assert!(after.children_peak_rss_kib >= seen.children_peak_rss_kib);
+        assert!(after.total_peak_rss_kib >= after.children_peak_rss_kib);
+        assert!(after.polls > seen.polls);
+    }
 }

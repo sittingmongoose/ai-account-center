@@ -1862,5 +1862,8 @@ fn a_short_lived_helper_between_two_second_samples_is_counted() {
     );
     assert!(!summary.ok);
     let serialized = serde_json::to_value(&summary).expect("serialize summary");
-    assert_eq!(serialized["memory"]["childrenPeakRssSource"], "helper-vmhwm-polls");
+    assert_eq!(
+        serialized["memory"]["childrenPeakRssSource"],
+        "helper-vmhwm-polls"
+    );
 }
