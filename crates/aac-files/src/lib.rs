@@ -1321,13 +1321,29 @@ fn single_link(path: &Path) -> bool {
 
 /// `GetFileInformationByHandle`'s `nNumberOfLinks` for one regular file.
 #[cfg(windows)]
-#[allow(unsafe_code)]
 fn windows_links(path: &Path) -> Option<u32> {
+    let file = fs::File::open(path).ok()?;
+    windows_handle_links(&file)
+}
+
+#[cfg(unix)]
+pub(crate) fn single_link_file(_file: &File, meta: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    meta.nlink() == 1
+}
+
+#[cfg(not(unix))]
+pub(crate) fn single_link_file(file: &File, _meta: &fs::Metadata) -> bool {
+    windows_handle_links(file).is_some_and(|links| links == 1)
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn windows_handle_links(file: &File) -> Option<u32> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
     };
-    let file = fs::File::open(path).ok()?;
     let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
     let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, info.as_mut_ptr()) };
     (ok != 0).then(|| unsafe { info.assume_init() }.nNumberOfLinks)

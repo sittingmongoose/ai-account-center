@@ -1,4 +1,6 @@
-use crate::claude_profile_settings::{check_root_and_dir, read_private_file, write_private_atomic};
+use crate::claude_profile_settings::{
+    check_root_and_dir, read_owner_only_file, read_private_file, write_private_atomic,
+};
 use crate::credential::{self, Kind};
 use crate::{ensure_directory, require_absolute, sync_directory, try_lock_file};
 use aac_core::{Cause, Failure};
@@ -382,7 +384,7 @@ fn read_backup(ccs_root: &Path, tool: Tool) -> Result<Option<Backup>, Failure> {
     if !check_root_and_dir(ccs_root, &previous_dir)? {
         return Ok(None);
     }
-    let Some(bytes) = read_private_file(ccs_root, &backup_path(ccs_root, tool))? else {
+    let Some(bytes) = read_owner_only_file(ccs_root, &backup_path(ccs_root, tool))? else {
         return Ok(None);
     };
     let backup: Backup = serde_json::from_slice(&bytes).map_err(|_| damaged_file())?;
@@ -889,6 +891,34 @@ mod tests {
         assert_eq!(
             backup.line.as_deref(),
             Some(format!("MISTRAL_API_KEY={KEY_B}").as_str())
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn tool_backup_with_system_grant_is_refused_on_windows() {
+        let fx = fixture(true);
+        write_0600(&fx.env(), b"VIBE_ACTIVE_MODEL=devstral\n");
+        apply(&fx.ccs, &fx.home, Tool::MistralVibe, KEY_A, "absent").unwrap();
+        let path = backup_path(&fx.ccs, Tool::MistralVibe);
+        assert!(written_by_aac(&fx.ccs, Tool::MistralVibe, &fp(KEY_A)).unwrap());
+        let granted = std::process::Command::new("icacls")
+            .arg(&path)
+            .args(["/grant", "*S-1-5-18:R"])
+            .output()
+            .unwrap();
+        assert!(granted.status.success());
+        assert_eq!(
+            written_by_aac(&fx.ccs, Tool::MistralVibe, &fp(KEY_A))
+                .unwrap_err()
+                .cause,
+            Cause::PermissionDenied
+        );
+        assert_eq!(
+            unapply(&fx.ccs, &fx.home, Tool::MistralVibe, &fp(KEY_A))
+                .unwrap_err()
+                .cause,
+            Cause::PermissionDenied
         );
     }
 }

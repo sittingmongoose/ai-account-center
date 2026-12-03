@@ -1,7 +1,7 @@
 use crate::credential::{self, Kind};
 use crate::read::{self, Ancestors, Mode, Owner, Read, ReadPolicy};
 use crate::step3_switch::valid_name;
-use crate::{ensure_directory, require_absolute, single_link, sync_directory, try_lock_file};
+use crate::{ensure_directory, require_absolute, single_link_file, sync_directory, try_lock_file};
 use aac_core::{Cause, Failure};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -132,18 +132,43 @@ pub(crate) fn read_private_file(
     allowed_root: &Path,
     path: &Path,
 ) -> Result<Option<Vec<u8>>, Failure> {
-    let file = match read::open(path, &settings_policy(allowed_root)) {
-        Ok((file, _)) => file,
+    read_with_policy(allowed_root, path, false, &mut || {})
+}
+
+pub(crate) fn read_owner_only_file(
+    allowed_root: &Path,
+    path: &Path,
+) -> Result<Option<Vec<u8>>, Failure> {
+    read_with_policy(allowed_root, path, true, &mut || {})
+}
+
+fn read_with_policy(
+    allowed_root: &Path,
+    path: &Path,
+    owner_only: bool,
+    after_open: &mut dyn FnMut(),
+) -> Result<Option<Vec<u8>>, Failure> {
+    let (file, meta) = match read::open(path, &settings_policy(allowed_root)) {
+        Ok(opened) => opened,
         Err(Read::Absent) => return Ok(None),
         Err(Read::Directory | Read::NotRegular | Read::TooLarge) => return Err(damaged_file()),
         Err(_) => return Err(unsafe_file()),
     };
+    after_open();
     #[cfg(windows)]
-    crate::windows_acl::admit_grantees(
-        &file,
-        crate::windows_acl::Grantees::OwnerSystemAndAdministrators,
-    )
-    .map_err(|_| unsafe_file())?;
+    {
+        let grantees = if owner_only {
+            crate::windows_acl::Grantees::OwnerOnly
+        } else {
+            crate::windows_acl::Grantees::OwnerSystemAndAdministrators
+        };
+        crate::windows_acl::admit_grantees(&file, grantees).map_err(|_| unsafe_file())?;
+    }
+    #[cfg(not(windows))]
+    let _ = owner_only;
+    if !single_link_file(&file, &meta) {
+        return Err(unsafe_file());
+    }
     let mut bytes = Vec::new();
     (&file)
         .take(MAX_BYTES as u64 + 1)
@@ -151,9 +176,6 @@ pub(crate) fn read_private_file(
         .map_err(|_| unsafe_file())?;
     if bytes.len() > MAX_BYTES {
         return Err(damaged_file());
-    }
-    if !single_link(path) {
-        return Err(unsafe_file());
     }
     Ok(Some(bytes))
 }
@@ -308,7 +330,7 @@ fn write_backup(ccs_root: &Path, key: &str, bytes: &[u8]) -> Result<(), Failure>
     let previous_dir = ccs_root.join(STORAGE_FOLDER).join(PREVIOUS_FOLDER);
     ensure_directory(&previous_dir)?;
     let path = previous_dir.join(format!("{key}.json"));
-    let _ = read_private_file(ccs_root, &path)?;
+    let _ = read_owner_only_file(ccs_root, &path)?;
     write_private_atomic(ccs_root, &path, bytes, None, &mut || {})
 }
 
@@ -333,7 +355,7 @@ fn write_created_marker(ccs_root: &Path, key: &str) -> Result<(), Failure> {
     let created_dir = ccs_root.join(STORAGE_FOLDER).join(CREATED_FOLDER);
     ensure_directory(&created_dir)?;
     let path = created_dir.join(format!("{key}.flag"));
-    let _ = read_private_file(ccs_root, &path)?;
+    let _ = read_owner_only_file(ccs_root, &path)?;
     write_private_atomic(ccs_root, &path, b"1\n", None, &mut || {})
 }
 
@@ -343,7 +365,10 @@ fn has_created_marker(ccs_root: &Path, key: &str) -> bool {
         return false;
     };
     let path = created_dir.join(format!("{key}.flag"));
-    read_private_file(ccs_root, &path).ok().flatten().is_some()
+    read_owner_only_file(ccs_root, &path)
+        .ok()
+        .flatten()
+        .is_some()
 }
 
 fn erase_created_marker(ccs_root: &Path, key: &str) -> Result<(), Failure> {
@@ -1034,5 +1059,83 @@ mod tests {
         write_0600(&creds, b"{\"claudeAiOauth\":{}}");
         assert!(has_signin_file(&home, &profile));
         assert!(creds.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn backup_and_created_marker_with_system_grant_are_refused_on_windows() {
+        let (_dir, home, ccs, profile) = fixture();
+        let settings = profile.join(FILE_NAME);
+        write_0600(&settings, b"{\"theme\":\"dark\"}\n");
+        assert_eq!(
+            apply(&ccs, &home, &profile, "work", TOKEN_A, "absent").unwrap(),
+            Applied::Applied
+        );
+        let backup = backup_path(&ccs, &profile);
+        let granted = std::process::Command::new("icacls")
+            .arg(&backup)
+            .args(["/grant", "*S-1-5-18:R"])
+            .output()
+            .unwrap();
+        assert!(granted.status.success());
+        assert_eq!(
+            apply(
+                &ccs,
+                &home,
+                &profile,
+                "work",
+                TOKEN_B,
+                &credential::fingerprint(TOKEN_A)
+            )
+            .unwrap_err()
+            .cause,
+            Cause::PermissionDenied
+        );
+        assert_eq!(
+            inspect(&home, &profile),
+            Inspect::Token(credential::fingerprint(TOKEN_A))
+        );
+
+        let fresh = home.join(".claude-t3").join("fresh");
+        fs::create_dir_all(&fresh).unwrap();
+        assert_eq!(
+            apply(&ccs, &home, &fresh, "fresh", TOKEN_A, "absent").unwrap(),
+            Applied::Applied
+        );
+        let fresh_key = folder_key(&fresh);
+        assert!(has_created_marker(&ccs, &fresh_key));
+        let marker = ccs
+            .join(STORAGE_FOLDER)
+            .join(CREATED_FOLDER)
+            .join(format!("{fresh_key}.flag"));
+        let granted_marker = std::process::Command::new("icacls")
+            .arg(&marker)
+            .args(["/grant", "*S-1-5-18:R"])
+            .output()
+            .unwrap();
+        assert!(granted_marker.status.success());
+        assert!(!has_created_marker(&ccs, &fresh_key));
+        assert_eq!(
+            write_created_marker(&ccs, &fresh_key).unwrap_err().cause,
+            Cause::PermissionDenied
+        );
+    }
+
+    #[test]
+    fn hard_linked_file_swapped_after_open_is_still_refused() {
+        let (_dir, home, _ccs, profile) = fixture();
+        let settings = profile.join(FILE_NAME);
+        let hardlink = profile.join("hardlink.json");
+        let moved = profile.join("moved.json");
+        let decoy = profile.join("decoy.json");
+        write_0600(&settings, b"{\"theme\":\"linked\"}");
+        fs::hard_link(&settings, &hardlink).unwrap();
+        write_0600(&decoy, b"{\"theme\":\"decoy\"}");
+        let err = read_with_policy(&home, &settings, false, &mut || {
+            fs::rename(&settings, &moved).unwrap();
+            fs::rename(&decoy, &settings).unwrap();
+        })
+        .unwrap_err();
+        assert_eq!(err.cause, Cause::PermissionDenied);
     }
 }
