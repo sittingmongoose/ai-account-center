@@ -824,6 +824,12 @@ struct SourceRow {
     backfill_read: Option<ReadRow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bad_since: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    skipped_reads: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    skipped_before_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_skipped_read_ms: Option<u64>,
 }
 
 fn get_bytes(txn: &WriteTransaction, def: Bytes, key: &[u8]) -> Result<Option<Vec<u8>>> {
@@ -2353,7 +2359,24 @@ pub fn ingest(engine: &Engine, reports: &[Report]) -> Result<IngestResult> {
         let txn = begin(db)?;
         {
             let mut live = txn.open_table(ACT_LIVE)?;
-            for entry in &reads {
+            for (position, entry) in reads.iter().enumerate() {
+                let report_index = prepared[position].0;
+                if entry.read.kind.is_none()
+                    && result
+                        .skipped_cell_hours
+                        .get(&report_index)
+                        .is_some_and(|hours| !hours.is_empty())
+                {
+                    let c = intern(&txn, K_COMPUTER, &entry.c)?;
+                    let t = intern(&txn, K_TOOL, &entry.t)?;
+                    let mut src = read_source(&txn, c, t)?;
+                    src.skipped_reads = Some(src.skipped_reads.unwrap_or(0).saturating_add(1));
+                    if let Some(watermark) = result.skipped_observed_at_ms.get(&report_index).copied() {
+                        src.skipped_before_ms = Some(src.skipped_before_ms.unwrap_or(0).max(watermark));
+                    }
+                    src.last_skipped_read_ms = Some(src.last_skipped_read_ms.unwrap_or(0).max(entry.read.at));
+                    write_source(&txn, c, t, &src)?;
+                }
                 if entry.read.kind.is_some() {
                     continue;
                 }
@@ -3287,6 +3310,8 @@ pub fn sources(engine: &Engine, q: &SourcesQuery) -> Result<Json> {
                 "roots": current.map(|r| r.roots.clone()).unwrap_or_default(),
                 "badSinceMs": src.bad_since, "backfill": backfill,
                 "futureDated": current.and_then(|r| r.counts.as_ref()).and_then(|c| c.future_dated),
+                "skippedReads": src.skipped_reads, "skippedBeforeMs": src.skipped_before_ms,
+                "lastSkippedReadMs": src.last_skipped_read_ms,
                 "covered": covers.iter().map(|(a, b)| json!([*a as u64 * HOUR_MS, *b as u64 * HOUR_MS])).collect::<Vec<_>>(),
             });
             if let Some(historical) = historical.filter(|r| !r.complete)
@@ -3315,6 +3340,7 @@ pub fn sources(engine: &Engine, q: &SourcesQuery) -> Result<Json> {
                 "lastCompleteMs": null, "state": live.state, "cause": live.cause, "complete": live.complete,
                 "futureDated": live.counts.as_ref().and_then(|c| c.future_dated),
                 "counts": live.counts, "roots": live.roots, "badSinceMs": null, "backfill": null, "covered": [],
+                "skippedReads": null, "skippedBeforeMs": null, "lastSkippedReadMs": null,
             }));
         }
         let (from_h, to_h) = ((q.from_ms / HOUR_MS) as u32, (q.to_ms / HOUR_MS) as u32 + 1);

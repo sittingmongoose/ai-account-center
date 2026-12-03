@@ -150,6 +150,51 @@ fn ingestor_trims_unchanged_days_and_sessions() {
 }
 
 #[test]
+fn ingestor_bounds_resends_for_skipped_days_until_the_watermark() {
+    let hour = "2025-08-01T00:00:00.000Z";
+    let hour_ms = 1_754_006_400_000u64;
+    let hour_index = (hour_ms / 3_600_000) as u32;
+    let watermark = hour_ms + 50 * 60_000;
+    let report = |read_at: &str, tokens: u64| {
+        serde_json::json!({
+            "computer": "ubuntu", "tool": "codex", "readAt": read_at, "complete": true,
+            "cells": [{"hour": hour, "inputTokens": tokens}], "sessions": [],
+        })
+    };
+    let skipped = || IngestResult {
+        skipped_cell_hours: [(0usize, vec![hour_index])].into_iter().collect(),
+        skipped_observed_at_ms: [(0usize, watermark)].into_iter().collect(),
+        ..IngestResult::default()
+    };
+    let sent = |reports: &[Value]| reports[0]["cells"].as_array().map(Vec::len).unwrap_or(0);
+    let mut ingestor = Ingestor::new();
+    let (first, remember) = ingestor.trim(&[report("2025-08-01T00:50:00.000Z", 1200)]);
+    assert_eq!(sent(&first), 1);
+    ingestor.accept(remember, &IngestResult::default());
+    let (second, remember) = ingestor.trim(&[report("2025-08-01T00:10:00.000Z", 200)]);
+    assert_eq!(sent(&second), 1);
+    ingestor.accept(remember, &skipped());
+    let (third, remember) = ingestor.trim(&[report("2025-08-01T00:20:00.000Z", 200)]);
+    assert_eq!(sent(&third), 0);
+    assert_eq!(third[0]["sameDays"], serde_json::json!([hour_ms / 86_400_000]));
+    ingestor.accept(remember, &IngestResult::default());
+    let (fourth, remember) = ingestor.trim(&[report("2025-08-01T00:30:00.000Z", 250)]);
+    assert_eq!(sent(&fourth), 1);
+    ingestor.accept(remember, &skipped());
+    let (fifth, remember) = ingestor.trim(&[report("2025-08-01T00:40:00.000Z", 250)]);
+    assert_eq!(sent(&fifth), 0);
+    ingestor.accept(remember, &IngestResult::default());
+    let (sixth, remember) = ingestor.trim(&[report("2025-08-01T01:00:00.000Z", 250)]);
+    assert_eq!(sent(&sixth), 1);
+    ingestor.accept(remember, &IngestResult::default());
+    let (seventh, _) = ingestor.trim(&[report("2025-08-01T01:10:00.000Z", 250)]);
+    assert_eq!(sent(&seventh), 0);
+}
+
+/// MEM5 B #5: the pass hands its worker results over and the reports take their cells and
+/// sessions. A source listed twice must still read everything both times (the earlier reader
+/// copies, the last one takes), so every report is the one the borrowing builder makes.
+#[test]
 fn handed_over_results_build_the_same_reports_even_for_a_repeated_source() {
     let doc = vectors();
     let mut moved = 0usize;

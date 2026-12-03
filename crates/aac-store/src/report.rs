@@ -629,6 +629,7 @@ fn digest<T: serde::Serialize + ?Sized>(value: &T) -> PartDigest {
 pub struct Ingestor {
     days: HashMap<String, HashMap<i64, PartDigest>>,
     sessions: HashMap<String, HashMap<String, PartDigest>>,
+    skipped: HashMap<String, HashMap<i64, (PartDigest, i64)>>,
 }
 
 impl Ingestor {
@@ -666,9 +667,24 @@ impl Ingestor {
                 day_digests.insert(*day, digest(&by_day[day]));
             }
             let before = self.days.get(&key);
+            let before_skipped = self.skipped.get(&key);
+            let read_at = report["readAt"].as_str().and_then(parse_instant);
+            let mut skipped_same = HashMap::new();
             let same: Vec<i64> = day_order
                 .iter()
-                .filter(|day| before.and_then(|b| b.get(day)) == day_digests.get(day))
+                .filter(|day| {
+                    if before.and_then(|b| b.get(day)) == day_digests.get(day) {
+                        return true;
+                    }
+                    if let (Some((digest, watermark)), Some(at)) = (before_skipped.and_then(|s| s.get(day)), read_at)
+                        && Some(digest) == day_digests.get(day)
+                        && at < *watermark
+                    {
+                        skipped_same.insert(**day, *watermark);
+                        return true;
+                    }
+                    false
+                })
                 .copied()
                 .collect();
             let same_set: HashSet<i64> = same.iter().copied().collect();
@@ -738,6 +754,7 @@ impl Ingestor {
                     day_digests
                 },
                 sessions: session_digests,
+                skipped_same,
             });
         }
         (trimmed, remember)
@@ -750,11 +767,40 @@ impl Ingestor {
             if refused.contains(&index) {
                 self.days.remove(&item.key);
                 self.sessions.remove(&item.key);
+                self.skipped.remove(&item.key);
             } else {
+                let mut skipped = self.skipped.remove(&item.key).unwrap_or_default();
+                if let Some(first_day) = item.days.keys().min().copied() {
+                    skipped.retain(|day, _| *day >= first_day);
+                }
+                for day in item.days.keys() {
+                    skipped.remove(day);
+                }
                 if let Some(hours) = result.skipped_cell_hours.get(&index) {
+                    let watermark = result
+                        .skipped_observed_at_ms
+                        .get(&index)
+                        .copied()
+                        .unwrap_or(0)
+                        .min(i64::MAX as u64) as i64;
                     for hour in hours {
-                        item.days.remove(&i64::from(hour / 24));
+                        let day = i64::from(hour / 24);
+                        if let Some(digest) = item.days.remove(&day)
+                            && watermark > 0
+                        {
+                            skipped.insert(day, (digest, watermark));
+                        }
                     }
+                }
+                for (day, watermark) in &item.skipped_same {
+                    if let Some(digest) = item.days.remove(day) {
+                        skipped.insert(*day, (digest, *watermark));
+                    }
+                }
+                if skipped.is_empty() {
+                    self.skipped.remove(&item.key);
+                } else {
+                    self.skipped.insert(item.key.clone(), skipped);
                 }
                 self.days.insert(item.key.clone(), item.days);
                 self.sessions.insert(item.key, item.sessions);
@@ -766,6 +812,7 @@ impl Ingestor {
         for item in remember {
             self.days.remove(&item.key);
             self.sessions.remove(&item.key);
+            self.skipped.remove(&item.key);
         }
     }
 }
@@ -774,6 +821,7 @@ pub struct Remember {
     key: String,
     days: HashMap<i64, PartDigest>,
     sessions: HashMap<String, PartDigest>,
+    skipped_same: HashMap<i64, i64>,
 }
 
 pub fn contract_reports(reports: &[Value]) -> Result<Vec<crate::contract::Report>, serde_json::Error> {

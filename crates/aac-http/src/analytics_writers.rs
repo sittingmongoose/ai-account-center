@@ -3547,6 +3547,53 @@ mod tests {
     }
 
     #[test]
+    fn live_regression_backward_clock_resends_once_until_it_catches_up() {
+        let dir = tempfile::tempdir().expect("fixture home");
+        let engine =
+            aac_store::ops::open_engine(dir.path().to_str().expect("fixture path"), None, None)
+                .expect("open activity store");
+        let mut ingestor = Ingestor::new();
+        let hour = "2026-11-14T23:00:00.000Z";
+        for (at, reported, stored, sent) in [
+            ("2026-11-14T23:50:00.000Z", 1000, 1000, 1),
+            ("2026-11-14T23:10:00.000Z", 200, 1000, 1),
+            ("2026-11-14T23:20:00.000Z", 200, 1000, 0),
+            ("2026-11-14T23:30:00.000Z", 200, 1000, 0),
+            ("2026-11-14T23:40:00.000Z", 300, 1000, 1),
+            ("2026-11-14T23:45:00.000Z", 300, 1000, 0),
+            ("2026-11-14T23:59:00.000Z", 300, 300, 1),
+            ("2026-11-15T00:05:00.000Z", 300, 300, 0),
+        ] {
+            let mut shaped = Shaped::default();
+            shaped.keep(
+                &ingestor,
+                vec![(
+                    0,
+                    live_report(at, Some(hour), &[report_cell(hour, reported)]),
+                )],
+            );
+            let (typed, remember) = shaped.finish().expect("shaped live report");
+            assert_eq!(typed[0].cells.len(), sent, "{at}");
+            let result = ingest_live_reports(&engine, &typed).expect("ingest live report");
+            assert!(result.refused.is_empty());
+            ingestor.accept(remember, &result);
+            assert_eq!(activity_input_tokens(&engine), vec![stored], "{at}");
+        }
+        let at = |text| aac_store::contract::parse_iso(text).expect("source timestamp");
+        let source = &activity::sources(
+            &engine,
+            &activity::SourcesQuery {
+                from_ms: at("2026-11-14T23:00:00.000Z"),
+                to_ms: at("2026-11-15T01:00:00.000Z"),
+            },
+        )
+        .expect("stored source")["sources"][0];
+        assert_eq!(source["skippedReads"], 2);
+        assert_eq!(source["skippedBeforeMs"], at("2026-11-14T23:50:00.000Z"));
+        assert_eq!(source["lastSkippedReadMs"], at("2026-11-14T23:40:00.000Z"));
+    }
+
+    #[test]
     fn live_regression_cold_grid_uses_the_latest_complete_observation_without_a_ledger_event() {
         let dir = tempfile::tempdir().expect("fixture home");
         let open = || {
