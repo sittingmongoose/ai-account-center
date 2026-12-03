@@ -96,6 +96,48 @@ pub(crate) fn admit_owner_only(file: &File) -> Result<(), Read> {
     admit_grantees(file, Grantees::OwnerOnly)
 }
 
+unsafe fn admit_descriptor(
+    user: PSID,
+    owner: PSID,
+    acl: *const ACL,
+    grantees: Grantees,
+) -> Result<(), Read> {
+    unsafe {
+        if user.is_null() || owner.is_null() || acl.is_null() {
+            return Err(Read::BadMode);
+        }
+        let owner_admitted = EqualSid(user, owner) != 0
+            || (grantees == Grantees::OwnerSystemAndAdministrators
+                && (IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0
+                    || IsWellKnownSid(owner, WinLocalSystemSid) != 0));
+        if !owner_admitted {
+            return Err(Read::Foreign);
+        }
+        for index in 0..u32::from((*acl).AceCount) {
+            let mut entry = null_mut();
+            if GetAce(acl, index, &mut entry) == 0 || entry.is_null() {
+                return Err(Read::BadMode);
+            }
+            match u32::from((*entry.cast::<ACE_HEADER>()).AceType) {
+                ACCESS_DENIED_ACE_TYPE => {}
+                ACCESS_ALLOWED_ACE_TYPE => {
+                    let ace = entry.cast::<ACCESS_ALLOWED_ACE>();
+                    let grantee: PSID = addr_of!((*ace).SidStart).cast_mut().cast();
+                    let admitted = EqualSid(grantee, user) != 0
+                        || (grantees == Grantees::OwnerSystemAndAdministrators
+                            && (IsWellKnownSid(grantee, WinLocalSystemSid) != 0
+                                || IsWellKnownSid(grantee, WinBuiltinAdministratorsSid) != 0));
+                    if !admitted {
+                        return Err(Read::BadMode);
+                    }
+                }
+                _ => return Err(Read::BadMode),
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn admit_grantees(file: &File, grantees: Grantees) -> Result<(), Read> {
     struct Descriptor(windows_sys::Win32::Foundation::HLOCAL);
     impl Drop for Descriptor {
@@ -127,33 +169,8 @@ pub(crate) fn admit_grantees(file: &File, grantees: Grantees) -> Result<(), Read
         if owner.is_null() || acl.is_null() {
             return Err(Read::BadMode);
         }
-        let mine = with_user_sid(|user| EqualSid(user, owner) != 0)
-            .map_err(|err| Read::Unreadable(err.kind()))?;
-        if !mine {
-            return Err(Read::Foreign);
-        }
-        for index in 0..u32::from((*acl).AceCount) {
-            let mut entry = null_mut();
-            if GetAce(acl, index, &mut entry) == 0 || entry.is_null() {
-                return Err(Read::BadMode);
-            }
-            match u32::from((*entry.cast::<ACE_HEADER>()).AceType) {
-                ACCESS_DENIED_ACE_TYPE => {}
-                ACCESS_ALLOWED_ACE_TYPE => {
-                    let ace = entry.cast::<ACCESS_ALLOWED_ACE>();
-                    let grantee: PSID = addr_of!((*ace).SidStart).cast_mut().cast();
-                    let admitted = EqualSid(grantee, owner) != 0
-                        || (grantees == Grantees::OwnerSystemAndAdministrators
-                            && (IsWellKnownSid(grantee, WinLocalSystemSid) != 0
-                                || IsWellKnownSid(grantee, WinBuiltinAdministratorsSid) != 0));
-                    if !admitted {
-                        return Err(Read::BadMode);
-                    }
-                }
-                _ => return Err(Read::BadMode),
-            }
-        }
-        Ok(())
+        with_user_sid(|user| admit_descriptor(user, owner, acl, grantees))
+            .map_err(|err| Read::Unreadable(err.kind()))?
     }
 }
 
@@ -434,4 +451,283 @@ pub fn create_owner_only(path: &Path) -> io::Result<File> {
         }
         Ok(File::from_raw_handle(handle))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{claude_profile_settings, credential};
+    use std::io::Write as _;
+
+    const TEST_TOKEN: &str = "sk-ant-oat01-TESTONLY-canary-w1-token-aaaaaaaaaa";
+
+    fn run_icacls(path: &Path, args: &[&str]) -> io::Result<()> {
+        let output = std::process::Command::new("icacls")
+            .arg(path)
+            .args(args)
+            .output()?;
+        assert!(
+            output.status.success(),
+            "icacls {:?} failed: stdout={} stderr={}",
+            args,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        Ok(())
+    }
+
+    fn write_admin_owned_settings(path: &Path, bytes: &[u8]) -> io::Result<()> {
+        {
+            let mut file = create_owner_only(path)?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+        }
+        run_icacls(path, &["/grant", "*S-1-5-18:F", "*S-1-5-32-544:F"])?;
+        run_icacls(path, &["/setowner", "*S-1-5-32-544"])?;
+        Ok(())
+    }
+
+    #[test]
+    fn canary_w1_administrators_owned_profile_settings_admits_strict_dacl_and_refuses_loose_or_owner_only()
+    -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let home = crate::path::node::absolute(dir.path()).expect("absolute tempdir");
+        let profile_everyone = home.join(".claude-t3").join("work-everyone");
+        let profile_users = home.join(".claude-t3").join("work-users");
+        fs::create_dir_all(&profile_everyone)?;
+        fs::create_dir_all(&profile_users)?;
+
+        let body = serde_json::to_vec(&serde_json::json!({
+            "env": { claude_profile_settings::TOKEN_KEY: TEST_TOKEN }
+        }))
+        .expect("serialize settings");
+        let expected = claude_profile_settings::Inspect::Token(credential::fingerprint(TEST_TOKEN));
+
+        let settings_everyone = profile_everyone.join(claude_profile_settings::FILE_NAME);
+        write_admin_owned_settings(&settings_everyone, &body)?;
+        {
+            let file = File::open(&settings_everyone)?;
+            assert!(admit_grantees(&file, Grantees::OwnerSystemAndAdministrators).is_ok());
+            assert!(matches!(admit_owner_only(&file), Err(Read::Foreign)));
+        }
+        assert_eq!(
+            claude_profile_settings::inspect(&home, &profile_everyone),
+            expected
+        );
+        assert!(claude_profile_settings::read_owner_only_file(&home, &settings_everyone).is_err());
+
+        run_icacls(&settings_everyone, &["/grant", "*S-1-1-0:R"])?;
+        {
+            let file = File::open(&settings_everyone)?;
+            assert!(matches!(
+                admit_grantees(&file, Grantees::OwnerSystemAndAdministrators),
+                Err(Read::BadMode)
+            ));
+        }
+        assert_eq!(
+            claude_profile_settings::inspect(&home, &profile_everyone),
+            claude_profile_settings::Inspect::Unreadable
+        );
+
+        let settings_users = profile_users.join(claude_profile_settings::FILE_NAME);
+        write_admin_owned_settings(&settings_users, &body)?;
+        {
+            let file = File::open(&settings_users)?;
+            assert!(admit_grantees(&file, Grantees::OwnerSystemAndAdministrators).is_ok());
+        }
+        assert_eq!(
+            claude_profile_settings::inspect(&home, &profile_users),
+            expected
+        );
+        run_icacls(&settings_users, &["/grant", "*S-1-5-32-545:R"])?;
+        {
+            let file = File::open(&settings_users)?;
+            assert!(matches!(
+                admit_grantees(&file, Grantees::OwnerSystemAndAdministrators),
+                Err(Read::BadMode)
+            ));
+        }
+        assert_eq!(
+            claude_profile_settings::inspect(&home, &profile_users),
+            claude_profile_settings::Inspect::Unreadable
+        );
+
+        let owner_only_path = home.join("owner-only.json");
+        {
+            let mut file = create_owner_only(&owner_only_path)?;
+            file.write_all(&body)?;
+            file.sync_all()?;
+        }
+        {
+            let file = File::open(&owner_only_path)?;
+            assert!(admit_owner_only(&file).is_ok());
+        }
+        run_icacls(&owner_only_path, &["/grant", "*S-1-5-32-544:R"])?;
+        {
+            let file = File::open(&owner_only_path)?;
+            assert!(matches!(admit_owner_only(&file), Err(Read::BadMode)));
+        }
+        Ok(())
+    }
+
+    fn well_known_sid(kind: windows_sys::Win32::Security::WELL_KNOWN_SID_TYPE) -> Vec<u32> {
+        let mut size = SECURITY_MAX_SID_SIZE;
+        let mut buf = vec![0u32; (size as usize).div_ceil(size_of::<u32>())];
+        let ok = unsafe {
+            windows_sys::Win32::Security::CreateWellKnownSid(
+                kind,
+                null_mut(),
+                buf.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        assert_ne!(ok, 0, "CreateWellKnownSid failed for {kind}");
+        buf
+    }
+
+    fn with_test_acl<T>(sids: &[PSID], f: impl FnOnce(*const ACL) -> T) -> T {
+        let cap = size_of::<ACL>()
+            + sids.len() * (size_of::<ACCESS_ALLOWED_ACE>() + SECURITY_MAX_SID_SIZE as usize);
+        let mut buf = vec![0u32; cap.div_ceil(size_of::<u32>())];
+        let acl = buf.as_mut_ptr().cast::<ACL>();
+        let acl_len = (buf.len() * size_of::<u32>()) as u32;
+        unsafe {
+            assert_ne!(InitializeAcl(acl, acl_len, ACL_REVISION), 0);
+            for &sid in sids {
+                assert_ne!(
+                    AddAccessAllowedAce(acl, ACL_REVISION, FILE_ALL_ACCESS, sid),
+                    0
+                );
+            }
+        }
+        f(acl)
+    }
+
+    #[test]
+    fn canary_w1_descriptor_admits_system_and_refuses_foreign_owners() -> io::Result<()> {
+        let mut admin = well_known_sid(WinBuiltinAdministratorsSid);
+        let mut system = well_known_sid(WinLocalSystemSid);
+        let mut users = well_known_sid(windows_sys::Win32::Security::WinBuiltinUsersSid);
+        let mut everyone = well_known_sid(windows_sys::Win32::Security::WinWorldSid);
+        let admin_sid: PSID = admin.as_mut_ptr().cast();
+        let system_sid: PSID = system.as_mut_ptr().cast();
+        let users_sid: PSID = users.as_mut_ptr().cast();
+        let everyone_sid: PSID = everyone.as_mut_ptr().cast();
+
+        with_user_sid(|user| unsafe {
+            with_test_acl(&[user, system_sid, admin_sid], |strict_dacl| {
+                assert!(
+                    admit_descriptor(
+                        user,
+                        admin_sid,
+                        strict_dacl,
+                        Grantees::OwnerSystemAndAdministrators,
+                    )
+                    .is_ok()
+                );
+                assert!(
+                    admit_descriptor(
+                        user,
+                        system_sid,
+                        strict_dacl,
+                        Grantees::OwnerSystemAndAdministrators,
+                    )
+                    .is_ok()
+                );
+                assert!(
+                    admit_descriptor(
+                        user,
+                        user,
+                        strict_dacl,
+                        Grantees::OwnerSystemAndAdministrators,
+                    )
+                    .is_ok()
+                );
+                assert!(matches!(
+                    admit_descriptor(
+                        user,
+                        users_sid,
+                        strict_dacl,
+                        Grantees::OwnerSystemAndAdministrators,
+                    ),
+                    Err(Read::Foreign)
+                ));
+                assert!(matches!(
+                    admit_descriptor(
+                        user,
+                        everyone_sid,
+                        strict_dacl,
+                        Grantees::OwnerSystemAndAdministrators,
+                    ),
+                    Err(Read::Foreign)
+                ));
+                assert!(matches!(
+                    admit_descriptor(user, admin_sid, strict_dacl, Grantees::OwnerOnly),
+                    Err(Read::Foreign)
+                ));
+                assert!(matches!(
+                    admit_descriptor(user, system_sid, strict_dacl, Grantees::OwnerOnly),
+                    Err(Read::Foreign)
+                ));
+                assert!(matches!(
+                    admit_descriptor(user, user, strict_dacl, Grantees::OwnerOnly),
+                    Err(Read::BadMode)
+                ));
+            });
+
+            with_test_acl(&[user, system_sid, admin_sid, everyone_sid], |dacl| {
+                assert!(matches!(
+                    admit_descriptor(
+                        user,
+                        admin_sid,
+                        dacl,
+                        Grantees::OwnerSystemAndAdministrators,
+                    ),
+                    Err(Read::BadMode)
+                ));
+                assert!(matches!(
+                    admit_descriptor(
+                        user,
+                        system_sid,
+                        dacl,
+                        Grantees::OwnerSystemAndAdministrators,
+                    ),
+                    Err(Read::BadMode)
+                ));
+            });
+
+            with_test_acl(&[user, system_sid, admin_sid, users_sid], |dacl| {
+                assert!(matches!(
+                    admit_descriptor(
+                        user,
+                        admin_sid,
+                        dacl,
+                        Grantees::OwnerSystemAndAdministrators,
+                    ),
+                    Err(Read::BadMode)
+                ));
+                assert!(matches!(
+                    admit_descriptor(
+                        user,
+                        system_sid,
+                        dacl,
+                        Grantees::OwnerSystemAndAdministrators,
+                    ),
+                    Err(Read::BadMode)
+                ));
+            });
+
+            with_test_acl(&[user], |owner_only_dacl| {
+                assert!(admit_descriptor(user, user, owner_only_dacl, Grantees::OwnerOnly).is_ok());
+                assert!(matches!(
+                    admit_descriptor(user, admin_sid, owner_only_dacl, Grantees::OwnerOnly),
+                    Err(Read::Foreign)
+                ));
+                assert!(matches!(
+                    admit_descriptor(user, system_sid, owner_only_dacl, Grantees::OwnerOnly),
+                    Err(Read::Foreign)
+                ));
+            });
+        })
+    }
 }
