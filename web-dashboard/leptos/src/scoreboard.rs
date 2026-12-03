@@ -1964,6 +1964,30 @@ fn SourcesList(board: Board, open: RwSignal<bool>) -> impl IntoView {
 mod tests {
     use super::*;
 
+    fn by_model_row(key: &str, effort: &str, runtime: &str) -> ModelRow {
+        ModelRow {
+            key: key.into(),
+            label: "Opus 5.5".into(),
+            effort_text: effort.into(),
+            runtime: runtime.into(),
+            ..ModelRow::default()
+        }
+    }
+
+    #[test]
+    fn two_runtimes_of_one_model_at_one_effort_are_named_apart() {
+        let rows = [
+            by_model_row("claude-opus-5-5|claude-code|high", "high", "Claude Code"),
+            by_model_row("claude-opus-5-5|omp|high", "high", "OMP"),
+            by_model_row("claude-opus-5-5|claude-code|xhigh", "xhigh", "Claude Code"),
+            by_model_row("claude-fable-5-2|claude-code|high", "high", "Claude Code"),
+        ];
+        let twins = effort_twins(&rows);
+        assert!(twins.contains("claude-opus-5-5|claude-code|high"));
+        assert!(twins.contains("claude-opus-5-5|omp|high"));
+        assert_eq!(twins.len(), 2, "{twins:?}");
+    }
+
     #[test]
     fn verdict_notes_break_between_clauses() {
         let parts = sub_parts(&[

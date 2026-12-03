@@ -400,6 +400,19 @@ mod tests {
     }
 
     #[test]
+    fn a_sign_in_end_wraps_only_between_its_day_and_its_clock() {
+        assert_eq!(
+            end_lines("Dec 28 at 9:51 AM"),
+            ("Dec 28".to_string(), Some("at 9:51 AM".to_string()))
+        );
+        assert_eq!(
+            end_lines("Not reported"),
+            ("Not reported".to_string(), None)
+        );
+        assert_eq!(end_lines(""), (String::new(), None));
+    }
+
+    #[test]
     fn claim_inventory_is_read_without_public_reset_rows() {
         for provider in ["claude", "codex"] {
             let d = parse(&format!(

@@ -81,7 +81,7 @@ function row(base, key, label, effort, runs, cells, mark) {
 const K = (family, modelOrder, effortOrder, runs) => ({
 	family, modelOrder, effortOrder, verdicts: [0, 0, 0], rank: null, runs, passed: null, decided: null, cost: null, costUnit: null, costJob: null, lastRunAt: null,
 });
-function prodBoard(extraJobs = 0) {
+function prodBoard(extraJobs = 0, { twin = false } = {}) {
 	const golden = fixture('scoreboard-by-model.json');
 	const base = golden.views[0].models[0];
 	const jobs = [...JOBS, ...Array.from({ length: extraJobs }, (_, i) => ({ id: `extra-${i}`, label: `Extra job ${i + 1}` }))];
@@ -100,11 +100,13 @@ function prodBoard(extraJobs = 0) {
 		row(base, 'deepseek/deepseek-v4.1-flash|opencode|high', 'DeepSeek V4.1 Flash', 'high', 69, { research: NED(4) }, null),
 		// The shipped board marks GPT and Codex rows with the codex mark (there is no openai image).
 		row(base, 'openai/gpt-6.1-sol|codex|high', 'Sol 6.1', 'high', 33, { fix: cell('recommended', 'Recommended', ['10 of 14']) }, 'codex'),
+		...(twin ? [{ ...row(base, 'anthropic/claude-opus-5-5|omp|high', 'Opus 5.5', 'high', 4, { fix: FEW(4) }, 'claude'), runtime: 'OMP' }] : []),
 	].map((m) => ({ ...m, cells: fill(m.cells) }));
 	const keys = {
 		[models[0].key]: K('anthropic', 0, 2, 2), [models[1].key]: K('anthropic', 0, 3, 9), [models[2].key]: K('anthropic', 0, 4, 820),
 		[models[3].key]: K('anthropic', 1, 4, 5), [models[4].key]: K('deepseek', 3, 6, 143), [models[5].key]: K('deepseek', 3, 4, 69),
 		[models[6].key]: K('openai', 4, 4, 33),
+		...(twin ? { [models[7].key]: K('anthropic', 0, 4, 4) } : {}),
 	};
 	const views = golden.views.map((v) => ({ ...v, jobs, models }));
 	return {
@@ -295,6 +297,39 @@ export const tests = {
 		await t.page.evaluate(() => document.querySelector('.sb-matrix').scrollIntoView({ block: 'start' }));
 		await t.page.waitForTimeout(150);
 		await t.shot('m4-duo-open-landscape', 'M4 Duo open landscape: the five-job table fits its card');
+
+		await t.step('two runtimes of Opus 5.5 at high are named apart, and Pass keeps a margin', async () => {
+			await poseContext(t, p);
+			await openBoard(t, p, prodBoard(0, { twin: true }));
+			await t.page.waitForSelector('.sb-matrix table');
+			const named = await t.page.evaluate(() => {
+				const box = document.querySelector('.sb-matrix');
+				const card = box.getBoundingClientRect();
+				let model = '';
+				const highs = [];
+				for (const tr of box.querySelectorAll('tbody tr')) {
+					if (tr.classList.contains('sb-mod')) model = tr.querySelector('.t')?.textContent.trim() ?? '';
+					else if (tr.classList.contains('sb-fam')) model = '';
+					else if (tr.matches('[data-row].sub') && model === 'Opus 5.5' && tr.querySelector('.eff-w')?.textContent.trim() === 'high') {
+						highs.push([...tr.querySelectorAll('.mname .r')].filter((r) => r.getClientRects().length).map((r) => r.textContent.trim()).join(' '));
+					}
+				}
+				const passHead = [...box.querySelectorAll('thead th.num-col:not(.last-col) .cap')][0];
+				const passCells = [...box.querySelectorAll('tbody td.num-col:not(.last-col)')].filter((td) => td.textContent.trim());
+				const textRight = (el) => { const range = document.createRange(); range.selectNodeContents(el); return range.getBoundingClientRect().right; };
+				const margins = [passHead, ...passCells].map((el) => Math.round((card.right - textRight(el)) * 10) / 10);
+				const firstLeft = (() => { const td = box.querySelector('tbody tr[data-row] td:first-child'); const range = document.createRange(); range.selectNodeContents(td.querySelector('.t')); return range.getBoundingClientRect().left - card.left; })();
+				return { highs, margins, firstLeft: Math.round(firstLeft * 10) / 10 };
+			});
+			const facts = JSON.stringify(named);
+			await t.check('both Opus 5.5 high rows show their runtime', named.highs.length === 2 && named.highs.every(Boolean), facts);
+			await t.check('the two runtimes read differently', new Set(named.highs).size === 2 && named.highs.includes('Claude Code') && named.highs.includes('OMP'), facts);
+			await t.check('the Pass header and values end at least 10 px inside the card, like the first column starts', named.margins.length > 1 && named.margins.every((m) => m >= 10), facts);
+			await t.equal('twin rows: no word in the table splits across lines', (await t.page.evaluate(splitWords)).join(' | '), '');
+			await t.page.evaluate(() => document.querySelector('.sb-matrix').scrollIntoView({ block: 'start' }));
+			await t.page.waitForTimeout(150);
+			await t.shot('m4-duo-open-landscape-twins', 'Duo open landscape: Opus 5.5 high rows say Claude Code and OMP under "high"; PASS ends inside the card with the same margin as the first column');
+		});
 
 		// Past the card (nine jobs) the table scrolls sideways and keeps each row's name in view.
 		await poseContext(t, p);
@@ -589,6 +624,112 @@ export const tests = {
 		}
 	},
 
+	async 'phone poses: Duo landscape spend table keeps names whole and its footnote in view (N5)'(t) {
+		const p = POSE.duoOpenLandscape;
+		const spend = fixture('spend-by-stream.json');
+		const period = spend.periods[0];
+		spend.defaultPeriod = period.id;
+		const reading = period.rows[0].cells.find(Boolean);
+		for (let i = 0; i < 8; i++) {
+			period.columns.push({ ...period.columns[0], id: `account-${i + 1}`, accountLabel: `Account ${i + 1}` });
+			for (const row of period.rows) row.cells.push(row.bucket ? null : reading);
+		}
+		period.columns.push({ ...period.columns[0], id: 'claude:me|seven_day_fable', label: 'Claude seven day fable', accountLabel: 'me' });
+		for (const row of period.rows) row.cells.push(row.bucket ? { ...reading, text: '25%' } : null);
+		for (const row of period.rows) for (const credit of row.credits ?? []) if (credit.accountLabel === 'party') credit.accountLabel = 'lexxmariah';
+		period.credits = { label: 'Credits', accountLabel: 'all' };
+		await poseContext(t, p);
+		await openStatus(t, p, spend);
+		const table = t.page.locator('.spend-table');
+		await table.waitFor({ state: 'visible' });
+		await table.scrollIntoViewIfNeeded();
+		const seen = await table.evaluate(async (scroller) => {
+			scroller.scrollLeft = scroller.scrollWidth;
+			await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+			const box = scroller.getBoundingClientRect();
+			const note = scroller.querySelector('tr.fold');
+			const textRects = (el) => {
+				const rects = [];
+				const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+				for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+					if (!n.textContent.trim()) continue;
+					const range = document.createRange();
+					range.selectNodeContents(n);
+					rects.push(...[...range.getClientRects()].filter((r) => r.width > 0));
+				}
+				return rects;
+			};
+			const noteRects = note ? textRects(note) : [];
+			const split = [];
+			for (const el of scroller.querySelectorAll('.credits small, thead .acct')) {
+				const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+				for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+					for (const m of n.textContent.matchAll(/\S+/g)) {
+						const word = document.createRange();
+						word.setStart(n, m.index);
+						word.setEnd(n, m.index + m[0].length);
+						const tops = new Set([...word.getClientRects()].filter((r) => r.width > 0).map((r) => Math.round(r.top)));
+						if (tops.size > 1) split.push(m[0]);
+					}
+				}
+			}
+			const orphans = [...scroller.querySelectorAll('.credits .ci')].filter((ci) => {
+				const middles = textRects(ci).map((r) => (r.top + r.bottom) / 2);
+				return middles.length > 0 && Math.max(...middles) - Math.min(...middles) > 6;
+			}).map((ci) => ci.textContent);
+			return {
+				scrolled: scroller.scrollLeft, left: box.left, right: box.right, note: note?.textContent.replace(/\s+/g, ' ').trim() ?? '',
+				noteLeft: noteRects.length ? Math.min(...noteRects.map((r) => r.left)) : null,
+				noteRight: noteRects.length ? Math.max(...noteRects.map((r) => r.right)) : null,
+				labels: [...scroller.querySelectorAll('.credits small')].map((el) => el.textContent), split, orphans,
+			};
+		});
+		const facts = JSON.stringify(seen);
+		await t.check('the table scrolled sideways', seen.scrolled > 0, facts, { hard: true });
+		await t.check('the folded limit has its footnote', /Also: Claude seven day fable · me 25%/.test(seen.note), facts);
+		await t.check('scrolled to the end, the footnote starts inside the card, not cut at the left', seen.noteLeft !== null && seen.noteLeft >= seen.left - 0.5 && seen.noteRight <= seen.right + 0.5, facts);
+		await t.check('lexxmariah is among the credit labels', seen.labels.includes('lexxmariah'), facts, { hard: true });
+		await t.check('no credit or account label breaks mid-word', seen.split.length === 0, facts);
+		await t.check('each credit amount stays on the line with its account', seen.orphans.length === 0, facts);
+		await t.crop('status-spend-scrolled-n5', '.spend-table', 'Duo open landscape, spend table scrolled to the end: lexxmariah whole on one line with its amount; "Also: Claude seven day fable · me 25%" starts at the card left');
+	},
+
+	async 'phone poses: Duo folded Safari keeps the rail clear of the address bar (N6)'(t) {
+		const safariBarBand = 96;
+		for (const p of [POSE.duoFoldedSafari, POSE.duoFolded]) {
+			await t.step(p.name, async () => {
+				await poseContext(t, p);
+				await t.app.stub('/api/accounts/dashboard', homeAccounts());
+				await t.app.stub('/api/claude/desktop-profiles', homeProfiles());
+				await t.app.open({ page: 'home', query: `safe=${p.safe}` });
+				await t.until('the rail is drawn', () => !!document.querySelector('.rail button[aria-label="Account"]')?.getClientRects().length, null, { timeout: 45000, hard: true });
+				const f = await t.page.evaluate(() => {
+					const html = document.documentElement;
+					const rail = document.querySelector('.rail');
+					const box = (el) => { const r = el.getBoundingClientRect(); return { y: Math.round(r.top), b: Math.round(r.bottom) }; };
+					const tabs = [...rail.querySelectorAll('a')].filter((a) => a.getClientRects().length);
+					return {
+						chrome: html.dataset.chrome, h: innerHeight, w: innerWidth,
+						reserve: parseFloat(getComputedStyle(html).getPropertyValue('--rail-reserve')) || 0,
+						firstTab: box(tabs[0]), lastTab: box(tabs.at(-1)), account: box(rail.querySelector('button[aria-label="Account"]')),
+						fits: rail.scrollHeight <= rail.clientHeight + 1,
+					};
+				});
+				const facts = JSON.stringify(f);
+				await t.check(`${p.name}: a rail layout`, f.chrome === 'rail', facts, { hard: true });
+				await t.check(`${p.name}: every rail control fits without scrolling`, f.fits, facts);
+				if (p === POSE.duoFolded) {
+					await t.check(`${p.name}: the installed app keeps the status-area reserve`, f.reserve === 252 && f.firstTab.y >= 252, facts);
+				} else {
+					await t.check(`${p.name}: Safari keeps the status area in its own strip, so the tabs start near the top`, f.reserve === 12 && f.firstTab.y <= 24, facts);
+					await t.check(`${p.name}: Account ends above the band Safari's floating address bar covers`, f.account.b <= f.h - safariBarBand, facts);
+					await t.check(`${p.name}: the tools follow the tabs`, f.account.y - f.lastTab.b <= 200, facts);
+				}
+				await t.crop(`rail-n6-${p.name}`, '.rail', `${p.name}: the rail; in Safari the tabs start at the top and Account ends well above the bottom ${safariBarBand} px`);
+			});
+		}
+	},
+
 	async 'phone poses: an Accounts card opens Details'(t) {
 		if (t.args.homeDetails !== '1') return;
 		await poseContext(t, POSE.iphonePortrait);
@@ -613,7 +754,7 @@ export const tests = {
 			{ name: 'live', data: () => homeAccounts(), header: /Updated/ },
 			{ name: 'unavailable', data: () => ({ ...homeAccounts(), updatedAt: 'unknown' }), header: /Account data unavailable/ },
 		];
-		const poses = [POSE.duoFolded, POSE.duoFoldedTurned, POSE.duoOpenLandscape, POSE.iphoneLandscape, POSE.iphoneShortLandscape, POSE.iphoneToolbarLandscape];
+		const poses = [POSE.duoFolded, POSE.duoFoldedSafari, POSE.duoFoldedTurned, POSE.duoOpenLandscape, POSE.iphoneLandscape, POSE.iphoneShortLandscape, POSE.iphoneToolbarLandscape];
 		for (const st of states) for (const p of poses) {
 			await t.step(`${p.name} ${st.name}`, async () => {
 				const tag = `${p.name} ${st.name}`;

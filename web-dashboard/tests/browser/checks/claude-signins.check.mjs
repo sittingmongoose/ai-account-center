@@ -92,6 +92,68 @@ export const tests = {
 			await t.until('Details closed', () => !document.querySelector('.details'), null, { timeout: 5000 });
 		}
 	},
+	async 'sign-in renewal: the Details Sign-ins table fits at phone, Duo and desktop widths (N3)'(t) {
+		const shift = Date.now() - NOW;
+		const live = JSON.parse(JSON.stringify(FIXTURE).replace(/"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)"/g,
+			(_, iso) => JSON.stringify(new Date(Date.parse(iso) + shift).toISOString().replace(/\.\d{3}Z$/, 'Z'))));
+		const widest = live.claudeSignIns.signIns.find((row) => row.host === 'nas1');
+		widest.profile = 'jmtashjian';
+		widest.lastResult = 'signin_no_email_box';
+		const duoScreen = { width: 466, height: 678 };
+		const poses = [
+			{ name: 'phone-390', viewport: { width: 390, height: 844 }, mobile: true, safe: '' },
+			{ name: 'duo-folded', viewport: { width: 466, height: 678 }, mobile: true, screen: duoScreen, safe: '0,84,34,0' },
+			{ name: 'duo-open-landscape', viewport: { width: 951, height: 669 }, mobile: true, screen: duoScreen, safe: '0,84,34,0' },
+			{ name: 'desktop-1920', viewport: { width: 1920, height: 1080 }, mobile: false, safe: '' },
+		];
+		for (const pose of poses) await t.step(pose.name, async () => {
+			await t.newContext({ viewport: pose.viewport, ...(pose.screen ? { screen: pose.screen } : {}), ...(pose.mobile ? { isMobile: true, hasTouch: true } : {}), deviceScaleFactor: 1, serviceWorkers: 'block' });
+			await t.app.stub('/api/accounts/dashboard', live);
+			await t.app.stub('/api/accounts/registry', { providers: [], accounts: [], jobs: [], trash: [] });
+			await t.app.noResets();
+			await t.app.open({ page: 'accounts', ...(pose.safe ? { query: `safe=${pose.safe}` } : {}) });
+			await t.until('the Claude row is on the Accounts page', () => !!document.querySelector('.route:not([hidden]) .acc-item[data-row="claude-1"]'), null, { timeout: 30000, hard: true });
+			await t.page.click('.route:not([hidden]) .acc-item[data-row="claude-1"] .acc-email');
+			const block = t.page.locator('[data-probe="details-signins"]');
+			await block.waitFor({ state: 'visible', timeout: 15000 });
+			await block.scrollIntoViewIfNeeded();
+			await t.page.waitForTimeout(400);
+			const fit = await block.evaluate((section) => {
+				const body = section.closest('.dt-body');
+				const pad = parseFloat(getComputedStyle(body).paddingRight) || 0;
+				const edge = body.getBoundingClientRect().right - pad;
+				const table = section.querySelector('table');
+				const cut = [];
+				const split = [];
+				const walker = document.createTreeWalker(section, NodeFilter.SHOW_TEXT);
+				for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+					if (!n.textContent.trim() || !n.parentElement.getClientRects().length) continue;
+					const whole = document.createRange();
+					whole.selectNodeContents(n);
+					for (const r of whole.getClientRects()) if (r.width && r.right > edge + 0.5) cut.push(`${n.textContent.trim()} ${Math.round(r.right)}>${Math.round(edge)}`);
+					for (const m of n.textContent.matchAll(/\S+/g)) {
+						const range = document.createRange();
+						range.setStart(n, m.index);
+						range.setEnd(n, m.index + m[0].length);
+						const tops = new Set([...range.getClientRects()].filter((r) => r.width > 0).map((r) => Math.round(r.top)));
+						if (tops.size > 1) split.push(m[0]);
+					}
+				}
+				return {
+					edge, tableRight: table.getBoundingClientRect().right, tableScroll: table.scrollWidth, sectionWidth: section.clientWidth,
+					problems: [...section.querySelectorAll('small.w-crit')].map((el) => el.textContent), cut, split,
+				};
+			});
+			const facts = JSON.stringify(fit);
+			await t.check(`${pose.name}: the widest sign-in problem is in the fixture`, fit.problems.includes('Last try: signin no email box'), facts, { hard: true });
+			await t.check(`${pose.name}: the Sign-ins table stays inside the sheet padding`, fit.tableRight <= fit.edge + 0.5 && fit.tableScroll <= fit.sectionWidth + 1, facts);
+			await t.check(`${pose.name}: no Sign-ins header, word or date runs past the sheet padding`, fit.cut.length === 0, facts);
+			await t.check(`${pose.name}: no word in the Sign-ins block splits across lines`, fit.split.length === 0, facts);
+			await t.crop(`details-signins-${pose.name}`, '[data-probe="details-signins"]', `Details Sign-ins at ${pose.name}: "1 of 3 good" and RENEWS end inside the padding; the problem note wraps under the computer; ends wrap between day and time`);
+			await noSideways(t, `${pose.name}: no sideways scroll with Details open`);
+		});
+	},
+
 	async 'Claude Open: Details follows the served job and sends one POST'(t) {
 		for (const width of [402, 1920]) {
 			await t.newContext({

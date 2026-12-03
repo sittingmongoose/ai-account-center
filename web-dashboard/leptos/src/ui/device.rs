@@ -593,6 +593,55 @@ mod tests {
     }
 
     #[test]
+    fn a_browser_that_keeps_the_folded_strip_starts_the_rail_at_the_top() {
+        let (folded_short, folded_long) = (466.0, 678.0);
+        let safari_folded_width = 382.0;
+        assert!(browser_owns_strip(
+            folded_short,
+            folded_long,
+            safari_folded_width,
+            folded_long
+        ));
+        assert_eq!(
+            rail_start(
+                true,
+                true,
+                safari_folded_width,
+                folded_long,
+                Insets::default()
+            ),
+            12.0
+        );
+        let installed_folded = insets(0.0, 84.0, 34.0, 0.0);
+        assert!(!browser_owns_strip(
+            folded_short,
+            folded_long,
+            folded_short,
+            folded_long
+        ));
+        assert_eq!(
+            rail_start(true, false, folded_short, folded_long, installed_folded),
+            252.0
+        );
+        assert!(!browser_owns_strip(
+            folded_long,
+            folded_short,
+            folded_long,
+            folded_short
+        ));
+        assert!(!browser_owns_strip(669.0, 951.0, 951.0, 669.0));
+        assert!(!browser_owns_strip(669.0, 951.0, 587.0, 669.0));
+        assert_eq!(
+            rail_start(false, false, 874.0, 402.0, Insets::default()),
+            12.0
+        );
+        assert_eq!(
+            rail_start(true, false, 951.0, 669.0, Insets::default()),
+            216.0
+        );
+    }
+
+    #[test]
     fn landscape_reserve_survives_transient_zero_insets() {
         for height in [669.0, 587.0] {
             for i in [

@@ -95,7 +95,7 @@ export const tests = {
 	},
 
 	async 'logins: every row drawn on a desktop and a phone'(t) {
-		await t.newContext({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1, serviceWorkers: 'block' });
+		await t.newContext({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1, serviceWorkers: 'block', timezoneId: 'UTC' });
 		await t.app.stub('/api/accounts/logins', { ...FIXTURE, generatedAt: new Date().toISOString() });
 		// the registry answered empty, so no account but the fixture's can reach a screenshot
 		await t.app.stub('/api/accounts/registry', { providers: [], accounts: [], jobs: [], trash: [] });
@@ -148,8 +148,9 @@ export const tests = {
 		const renewers = await t.page.locator(`${ROWS} .lg-renew`).allInnerTexts();
 		await t.check('every renewer reads in full at 390', renewers.length === FIXTURE.rows.length && renewers.every((r, i) => r.replace(/\s+/g, ' ') === FIXTURE.rows[i].renewer), renewers);
 		const dates = t.page.locator(`${ROWS} .lg-dates time`);
-		await t.check('inventory rows show the read and observed change dates',
-			(await dates.allInnerTexts()).join('|') === 'Last read 2026-12-02 19:40 UTC|Last changed 2026-12-02 19:15 UTC|Last read 2026-12-02 19:35 UTC|Last read 2026-12-02 19:40 UTC');
+		const dateWords = (await dates.allInnerTexts()).join('|');
+		await t.check('inventory rows show the read and observed change dates in the display zone (Eastern), not UTC, on a device set to UTC',
+			dateWords === 'Last read Dec 2, 2:40 PM|Last changed Dec 2, 2:15 PM|Last read Dec 2, 2:35 PM|Last read Dec 2, 2:40 PM', dateWords);
 		const dateLayout = await dates.evaluateAll((items) => items.map((item) => {
 			const range = document.createRange();
 			range.selectNodeContents(item);
