@@ -513,3 +513,106 @@ fn a_transcript_past_260_characters_is_read() {
     let answer = protocol::scan(&request(&["claude"]), h, &env(h));
     assert_eq!(events(&answer, "claude"), 1);
 }
+
+#[test]
+fn plain_files_in_home_do_not_count_against_the_signature_folder_limit() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    for n in 0..600 {
+        fs::write(h.join(format!("000-plain-{n:04}.txt")), "x").unwrap();
+    }
+    write(&h.join("z-claude-home/.claude.json"), "{}");
+    write(
+        &h.join("z-claude-home/projects/p/a.jsonl"),
+        &claude_line("m-plain-1", "c-plain", "/home/u/p"),
+    );
+    write(&h.join("z-codex-home/config.toml"), "");
+    write(
+        &h.join("z-codex-home/sessions/rollout-2026-10-01T15-00-00-11111111-0000-0000-0000-000000000001.jsonl"),
+        &codex_rollout("plain-codex", 150),
+    );
+    #[cfg(unix)]
+    {
+        let outside = tempfile::tempdir().unwrap();
+        write(&outside.path().join("config.toml"), "");
+        write(
+            &outside
+                .path()
+                .join("sessions/rollout-2026-10-01T15-00-00-22222222-0000-0000-0000-000000000002.jsonl"),
+            &codex_rollout("outside-codex", 99),
+        );
+        std::os::unix::fs::symlink(outside.path(), h.join("000-ext-link")).unwrap();
+        std::os::unix::fs::symlink(h.join("000-plain-0000.txt"), h.join("000-file-link")).unwrap();
+        write(&h.join("nested/inner-codex/config.toml"), "");
+        write(
+            &h.join(
+                "nested/inner-codex/sessions/rollout-2026-10-01T15-00-00-33333333-0000-0000-0000-000000000003.jsonl",
+            ),
+            &codex_rollout("linked-codex", 175),
+        );
+        std::os::unix::fs::symlink(h.join("nested/inner-codex"), h.join("z-linked-codex")).unwrap();
+    }
+    let (codex, claude, limit) = discover::signature_homes(h);
+    assert_eq!(limit, None, "plain files must not trigger the folder limit");
+    assert!(codex.contains(&h.join("z-codex-home")), "{codex:?}");
+    #[cfg(unix)]
+    assert!(codex.contains(&h.join("z-linked-codex")), "{codex:?}");
+    assert_eq!(claude, vec![h.join("z-claude-home")]);
+
+    let answer = protocol::scan(&request(&["claude", "codex"]), h, &env(h));
+    for kind in ["claude", "codex"] {
+        assert_eq!(answer["kinds"][kind]["state"], "ok", "{kind}: {answer}");
+        assert!(answer["kinds"][kind].get("partial").is_none(), "{kind}: {answer}");
+        assert!(answer["kinds"][kind].get("searchLimit").is_none(), "{kind}: {answer}");
+        assert_eq!(
+            answer["discovery"]["kinds"][kind]["freshness"]["activityComplete"], true,
+            "{kind}: {answer}"
+        );
+    }
+    assert_eq!(events(&answer, "claude"), 1);
+    #[cfg(unix)]
+    assert_eq!(events(&answer, "codex"), 2);
+    #[cfg(not(unix))]
+    assert_eq!(events(&answer, "codex"), 1);
+}
+
+#[test]
+fn more_than_512_folders_still_hit_the_signature_limit() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    #[cfg(unix)]
+    let (plain_dirs, expected_total) = {
+        let outside = tempfile::tempdir().unwrap();
+        for n in 0..10 {
+            std::os::unix::fs::symlink(outside.path(), h.join(format!("ext-link-{n:02}"))).unwrap();
+        }
+        fs::write(h.join("plain.txt"), "x").unwrap();
+        for n in 0..10 {
+            std::os::unix::fs::symlink(h.join("plain.txt"), h.join(format!("file-link-{n:02}"))).unwrap();
+        }
+        let target = h.join("dir-0000");
+        fs::create_dir(&target).unwrap();
+        for n in 0..5 {
+            std::os::unix::fs::symlink(&target, h.join(format!("in-link-{n:02}"))).unwrap();
+        }
+        (510usize, 515usize)
+    };
+    #[cfg(not(unix))]
+    let (plain_dirs, expected_total) = (515usize, 515usize);
+    for n in 0..plain_dirs {
+        fs::create_dir_all(h.join(format!("dir-{n:04}"))).unwrap();
+    }
+    let (_, _, limit) = discover::signature_homes(h);
+    assert_eq!(limit, Some((discover::SIGNATURE_MAX_CHILDREN, expected_total)));
+    let answer = protocol::scan(&request(&["codex"]), h, &env(h));
+    assert_eq!(answer["kinds"]["codex"]["partial"], true, "{answer}");
+    assert_eq!(
+        answer["kinds"]["codex"]["searchLimit"],
+        json!({"read": discover::SIGNATURE_MAX_CHILDREN, "found": expected_total}),
+        "{answer}"
+    );
+    assert_eq!(
+        answer["discovery"]["kinds"]["codex"]["freshness"]["activityComplete"], false,
+        "{answer}"
+    );
+}

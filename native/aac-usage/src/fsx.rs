@@ -122,6 +122,10 @@ pub fn avoided(path: &Path) -> bool {
     false
 }
 
+pub fn is_avoided_entry(path: &Path) -> bool {
+    avoided_text(&path_text(&abspath(path)))
+}
+
 pub fn is_link(path: &Path) -> bool {
     !avoided_text(&path_text(&abspath(path)))
         && fs::symlink_metadata(path)
@@ -246,13 +250,17 @@ pub fn read_regular(path: &Path, limit: u64) -> Option<Vec<u8>> {
     (bytes.len() as u64 <= limit).then_some(bytes)
 }
 
-pub fn list_dir(directory: &Path) -> io::Result<Vec<String>> {
+pub fn read_dir(directory: &Path) -> io::Result<fs::ReadDir> {
     if avoided(directory) {
         return Err(io::Error::new(io::ErrorKind::TimedOut, "did not answer"));
     }
     LISTINGS.with(|count| count.set(count.get() + 1));
+    fs::read_dir(directory)
+}
+
+pub fn list_dir(directory: &Path) -> io::Result<Vec<String>> {
     let mut names: Vec<String> = Vec::new();
-    for entry in fs::read_dir(directory)? {
+    for entry in read_dir(directory)? {
         names.push(entry?.file_name().to_string_lossy().into_owned());
     }
     names.sort();

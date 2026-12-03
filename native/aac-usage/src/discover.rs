@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 pub const SIGNATURE_MAX_CHILDREN: usize = 512;
+pub const SIGNATURE_MAX_RAW_ENTRIES: usize = 16_384;
 pub const SIGNATURE_BUDGET: Duration = Duration::from_secs(2);
 const T3_SETTINGS_MAX_BYTES: u64 = 1024 * 1024;
 const CODEX_HOME_MARKERS: [&str; 2] = ["config.toml", "auth.json"];
@@ -96,8 +97,8 @@ fn signature_homes_checked(
     deadline: Instant,
 ) -> (Vec<PathBuf>, Vec<PathBuf>, Option<(usize, usize)>) {
     let (mut codex, mut claude) = (Vec::new(), Vec::new());
-    let names = match fsx::list_dir(home) {
-        Ok(names) => names,
+    let reader = match fsx::read_dir(home) {
+        Ok(reader) => reader,
         Err(error) => {
             if error.kind() != std::io::ErrorKind::NotFound {
                 failures.push((home.to_path_buf(), fsx::error_cause(&error)));
@@ -105,27 +106,72 @@ fn signature_homes_checked(
             return (codex, claude, None);
         }
     };
-    let total = names.len();
-    let limit = (total > SIGNATURE_MAX_CHILDREN).then_some((SIGNATURE_MAX_CHILDREN, total));
-    for (looked, name) in names.into_iter().take(SIGNATURE_MAX_CHILDREN).enumerate() {
+    let mut dirs: Vec<(String, PathBuf)> = Vec::new();
+    let mut raw_seen = 0usize;
+    let mut raw_limited = false;
+    for entry in reader {
         if Instant::now() >= deadline {
-            return (codex, claude, Some((looked, total)));
+            return (codex, claude, Some((0, dirs.len().max(1))));
         }
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                failures.push((home.to_path_buf(), fsx::error_cause(&error)));
+                return (codex, claude, None);
+            }
+        };
+        raw_seen += 1;
+        if raw_seen > SIGNATURE_MAX_RAW_ENTRIES {
+            raw_limited = true;
+            break;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
         if skipped(&name) || name == "PM-Experiments" || fsx::personal_or_cloud(&name) {
             continue;
         }
         let path = home.join(&name);
-        if is_link(&path) && link_inside(&path, home).is_none() {
+        if fsx::is_avoided_entry(&path) {
+            failures.push((path, "timed_out"));
             continue;
         }
-        match fsx::metadata(&path) {
-            Ok(meta) if meta.is_dir() => {}
-            Ok(_) => continue,
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => {
                 failures.push((path, fsx::error_cause(&error)));
                 continue;
             }
+        };
+        if file_type.is_symlink() {
+            if link_inside(&path, home).is_none() {
+                continue;
+            }
+            match fsx::metadata(&path) {
+                Ok(meta) if meta.is_dir() => {}
+                Ok(_) => continue,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    failures.push((path, fsx::error_cause(&error)));
+                    continue;
+                }
+            }
+        } else if !file_type.is_dir() {
+            continue;
+        }
+        dirs.push((name, path));
+    }
+    dirs.sort_by(|a, b| a.0.cmp(&b.0));
+    let total = dirs.len();
+    let limit = if raw_limited {
+        Some((SIGNATURE_MAX_RAW_ENTRIES, raw_seen))
+    } else if total > SIGNATURE_MAX_CHILDREN {
+        Some((SIGNATURE_MAX_CHILDREN, total))
+    } else {
+        None
+    };
+    for (looked, (_, path)) in dirs.into_iter().take(SIGNATURE_MAX_CHILDREN).enumerate() {
+        if Instant::now() >= deadline {
+            return (codex, claude, Some((looked, total)));
         }
         let entries = match fsx::list_dir(&path) {
             Ok(entries) => entries,
