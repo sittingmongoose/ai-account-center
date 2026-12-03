@@ -1868,7 +1868,10 @@ pub(super) async fn check(calls: &dyn Calls, registry: &mut Registry, known: &[T
         if entry.fingerprint.is_none()
             && let Some((first, end)) = ends.first().cloned()
             && ends.iter().all(|(fp, e)| fp == &first && e == &end)
-            && entry.holders.iter().all(|h| h.seen == "seen")
+            && entry
+                .holders
+                .iter()
+                .all(|h| matches!(h.seen.as_str(), "seen" | "backup-only"))
         {
             entry.fingerprint = Some(first);
             entry.expires_at = end;
@@ -9145,5 +9148,58 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(states(&removed), ["removed"]);
+    }
+
+    #[tokio::test]
+    async fn r72_l5_check_settles_consensus_fingerprint_with_backup_only_holder() {
+        let mut fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let mut reg = enrolled(&fake, &known).await;
+        let id = first(&fake, &mut reg, &known, &["ubuntu", "nas1"])
+            .await
+            .login_id;
+        let put_other = parse_put(
+            &replace_body(&id, OTHER, &[("nas1", &fp(TOKEN))]),
+            &accounts(),
+            &known,
+        )
+        .unwrap();
+        let replaced = deliver(&fake, &mut reg, &known, put_other, AT + 1000)
+            .await
+            .unwrap();
+        assert_eq!(states(&replaced), ["delivered"]);
+        std::fs::remove_file(fake.file("nas1", &id)).unwrap();
+
+        reg.logins.clear();
+        check(&fake, &mut reg, &known, AT + 2000).await;
+        let entry = reg.entry(&id).unwrap().clone();
+        assert_eq!(entry.fingerprint.as_deref(), Some(fp(TOKEN).as_str()));
+        assert_eq!(entry.state(entry.holder("ubuntu").unwrap()), "ok");
+        assert_eq!(entry.state(entry.holder("nas1").unwrap()), "backup-only");
+
+        let mut unchecked_reg = reg.clone();
+        let mut cleared = unchecked_reg.entry(&id).unwrap().clone();
+        cleared.fingerprint = None;
+        cleared.expires_at = None;
+        unchecked_reg.put_entry(cleared);
+        fake.down.push("nas1".into());
+        check(&fake, &mut unchecked_reg, &known, AT + 2500).await;
+        assert_eq!(unchecked_reg.entry(&id).unwrap().fingerprint, None);
+        fake.down.clear();
+
+        let put_ubuntu = parse_put(
+            &replace_body(&id, OTHER, &[("ubuntu", &fp(TOKEN))]),
+            &accounts(),
+            &known,
+        )
+        .unwrap();
+        let replaced_ubuntu = deliver(&fake, &mut reg, &known, put_ubuntu, AT + 3000)
+            .await
+            .unwrap();
+        assert_eq!(states(&replaced_ubuntu), ["delivered"]);
+        std::fs::remove_file(fake.file("ubuntu", &id)).unwrap();
+        reg.logins.clear();
+        check(&fake, &mut reg, &known, AT + 3500).await;
+        assert_eq!(reg.entry(&id).unwrap().fingerprint, None);
     }
 }
