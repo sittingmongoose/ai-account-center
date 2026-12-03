@@ -4421,3 +4421,129 @@ fn zcode_identical_rows_split_across_same_millisecond_cut_keep_distinct_keys() {
     let third = scan(home.path(), &["zcode"], Some(&second), true);
     assert!(messages(&third).is_empty(), "{third}");
 }
+
+#[test]
+fn antigravity_untimed_step_crossing_hour_after_one_hour_keeps_published_key() {
+    let home = tempfile::tempdir().unwrap();
+    let boundary = agy_hour() - 3600;
+    let dir = agy_dir(home.path());
+    let conv_a = agy_conversation(&dir.join("conv-a.db"), Some(boundary - 60));
+    agy_step(&conv_a, 1, agy_copy(None, None, b"shared-call"));
+
+    let pass1 = scan(home.path(), &["antigravity"], None, true);
+    assert_eq!(sent_keys(&pass1), vec![agy_key("7:shared-call")], "{pass1}");
+    assert_eq!(messages(&pass1)[0]["at"], (boundary - 60) * 1000);
+
+    let conv_b = agy_conversation(&dir.join("conv-b.db"), None);
+    agy_step(
+        &conv_b,
+        1,
+        agy_copy(Some(boundary + 65 * 60), Some(b"other-1"), b"other-call-1"),
+    );
+    let pass2 = scan(home.path(), &["antigravity"], Some(&pass1), true);
+
+    agy_step(
+        &conv_b,
+        2,
+        agy_copy(Some(boundary + 130 * 60), Some(b"other-2"), b"other-call-2"),
+    );
+    let pass3 = scan(home.path(), &["antigravity"], Some(&pass2), true);
+
+    agy_step(
+        &conv_b,
+        3,
+        agy_copy(Some(boundary + 131 * 60), Some(b"other-3"), b"other-call-3"),
+    );
+    let pass4 = scan(home.path(), &["antigravity"], Some(&pass3), true);
+
+    agy_step(
+        &conv_a,
+        2,
+        agy_copy(Some(boundary + 132 * 60), Some(b"step-2"), b"shared-call"),
+    );
+    let pass5 = scan(home.path(), &["antigravity"], Some(&pass4), true);
+    let keys5 = sent_keys(&pass5);
+    assert!(
+        !keys5.contains(&agy_key("11:step-2")),
+        "untimed step moving across hours must not switch to a second key: {pass5}"
+    );
+    assert!(keys5.contains(&agy_key("7:shared-call")), "{pass5}");
+    assert!(
+        messages(&pass5)
+            .iter()
+            .any(|m| m["key"] == agy_key("7:shared-call") && m["at"] == (boundary + 132 * 60) * 1000),
+        "{pass5}"
+    );
+}
+
+#[test]
+fn cursor_untouched_copy_is_sent_after_original_prunes_shared_run() {
+    let home = tempfile::tempdir().unwrap();
+    let original = cursor_store_at(home.path(), "a-original", true);
+    let copy = cursor_store_at(home.path(), "b-copy", true);
+    let now = now_ms();
+    cursor_run(&original, "shared-run", now - 2 * 3_600_000, 100);
+    cursor_run(&original, "keeper-run", now - 2 * 3_600_000 + 1000, 50);
+    cursor_run(&copy, "shared-run", now - 2 * 3_600_000, 160);
+    let first = scan(home.path(), &["cursor"], None, true);
+    assert_eq!(messages(&first).len(), 2, "{first}");
+
+    Connection::open(&original)
+        .unwrap()
+        .execute("DELETE FROM runs WHERE run_id = 'shared-run'", [])
+        .unwrap();
+    let second = scan(home.path(), &["cursor"], Some(&first), true);
+    let third = scan(home.path(), &["cursor"], Some(&second), true);
+    let shared = key16("aac-msg-v1:cursor:shared-run");
+    assert!(
+        messages(&second)
+            .iter()
+            .any(|m| m["key"] == shared.as_str() && m["i"].as_u64() == Some(160)),
+        "untouched surviving copy must send once original prunes shared-run: {second}"
+    );
+    assert!(messages(&third).is_empty(), "{third}");
+}
+
+#[test]
+fn cursor_untouched_copy_is_sent_after_original_prunes_shared_run_behind_prior_head() {
+    let home = tempfile::tempdir().unwrap();
+    let original = cursor_store_at(home.path(), "a-original", true);
+    let copy = cursor_store_at(home.path(), "b-copy", true);
+    let now = now_ms();
+    cursor_run(&original, "keeper-run", now - 3 * 3_600_000, 50);
+    cursor_run(&copy, "keeper-run", now - 3 * 3_600_000, 50);
+    let first = scan(home.path(), &["cursor"], None, true);
+    assert_eq!(messages(&first).len(), 1, "{first}");
+
+    cursor_run(&original, "shared-run", now - 2 * 3_600_000, 100);
+    cursor_run(&copy, "shared-run", now - 2 * 3_600_000, 160);
+    let second = scan(home.path(), &["cursor"], Some(&first), true);
+    let shared = key16("aac-msg-v1:cursor:shared-run");
+    assert!(
+        messages(&second)
+            .iter()
+            .any(|m| m["key"] == shared.as_str() && m["i"].as_u64() == Some(100)),
+        "{second}"
+    );
+
+    let orig_key = util::filekey("cursor", &original);
+    let mut rewound = second.clone();
+    rewound["kinds"]["cursor"]["fingerprints"][&orig_key]["msgThrough"] =
+        first["kinds"]["cursor"]["fingerprints"][&orig_key]["msgThrough"].clone();
+    rewound["kinds"]["cursor"]["fingerprints"][&orig_key]["msgHead"] =
+        first["kinds"]["cursor"]["fingerprints"][&orig_key]["msgHead"].clone();
+
+    Connection::open(&original)
+        .unwrap()
+        .execute("DELETE FROM runs WHERE run_id = 'shared-run'", [])
+        .unwrap();
+    let third = scan(home.path(), &["cursor"], Some(&rewound), true);
+    let fourth = scan(home.path(), &["cursor"], Some(&third), true);
+    assert!(
+        messages(&third)
+            .iter()
+            .any(|m| m["key"] == shared.as_str() && m["i"].as_u64() == Some(160)),
+        "surviving copy must send when original pruned a run behind prior msgHead: {third}"
+    );
+    assert!(messages(&fourth).is_empty(), "{fourth}");
+}

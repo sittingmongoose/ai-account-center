@@ -854,6 +854,7 @@ pub struct AgyLedgerPlan {
     prior: KeyLedger,
     prior_mark: i64,
     min_date_ms: i64,
+    open_untimed: BTreeSet<String>,
     pub sent: Vec<AgySent>,
 }
 
@@ -875,7 +876,7 @@ impl AgyLedgerPlan {
                 .prior
                 .sent
                 .iter()
-                .filter(|(_, at)| **at >= keep_from)
+                .filter(|(k, at)| **at >= keep_from || self.open_untimed.contains(*k))
                 .map(|(k, at)| (k.clone(), *at))
                 .collect(),
             pinned: self
@@ -899,7 +900,7 @@ impl AgyLedgerPlan {
             } else {
                 entry.at.max(next_mark)
             };
-            if watermark >= keep_from {
+            if watermark >= keep_from || entry.quality < 2 {
                 next.sent.insert(entry.key.clone(), watermark);
             }
         }
@@ -1173,6 +1174,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         tokens: [u64; 4],
     }
     let mut pending: Vec<PendingMessage> = Vec::new();
+    let mut open_untimed: BTreeSet<String> = BTreeSet::new();
     for (index, group) in groups.iter().enumerate() {
         if group.parent != index || group.stamp < collector.min_date_ms as f64 {
             continue;
@@ -1222,7 +1224,11 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
                 *ordinal += 1;
                 (message_key(&unit), None)
             } else {
-                (ledger.key_for(&group.ids), Some(message_key(&group.ids[0])))
+                let key = ledger.key_for(&group.ids);
+                if group.quality < 2 {
+                    open_untimed.insert(key.clone());
+                }
+                (key, Some(message_key(&group.ids[0])))
             };
             pending.push(PendingMessage {
                 epoch_ms,
@@ -1301,6 +1307,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
                     prior: ledger,
                     prior_mark,
                     min_date_ms: collector.min_date_ms,
+                    open_untimed,
                     sent,
                 };
                 let ids = plan.build(plan.sent.len(), next_mark);

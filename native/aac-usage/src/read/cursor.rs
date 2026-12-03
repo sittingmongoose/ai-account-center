@@ -635,6 +635,13 @@ fn read_full_attempt(
                     CursorPrefixCheck::Tail { end, .. } => (end, false),
                     CursorPrefixCheck::PriorHead { end } => (end, true),
                 });
+            let mut tail_check = pending_check
+                .filter(|(_, prior_head_only)| *prior_head_only)
+                .and_then(|_| collector.prior_print("cursor", key))
+                .filter(|prior| prior.read_state_json().get("aggregatePage") != Some(&Value::Bool(true)))
+                .and_then(|prior| prior.read_through())
+                .and_then(|through| i64::try_from(through).ok());
+            let mut tail_held = None;
             let mut msg_from = match marked {
                 Some((sent, _)) if same_msgs || (collector.messages_wanted && pending_check.is_some()) => sent,
                 _ => 0,
@@ -665,12 +672,20 @@ fn read_full_attempt(
             store.rows(join, has_rowid, Bound::Unbounded, |rowid, row| {
                 budget.note()?;
                 if pending_check.is_some_and(|(end, _)| rowid > end || !seal) {
+                    let prior_head_only = pending_check.is_some_and(|(_, prior_head_only)| prior_head_only);
                     pending_check = None;
                     prefix_held = Some(false);
+                    if !prior_head_only {
+                        tail_held = Some(false);
+                    }
                     msg_from = 0;
                     if let Some(withheld) = withheld.take() {
                         withheld.release(collector, key, false);
                     }
+                }
+                if tail_check.is_some_and(|end| rowid > end || !seal) {
+                    tail_check = None;
+                    tail_held = Some(false);
                 }
                 if seal {
                     prefix.note(rowid, row)?;
@@ -716,6 +731,9 @@ fn read_full_attempt(
                             }
                         });
                     prefix_held = Some(held);
+                    if !prior_head_only {
+                        tail_held = Some(held);
+                    }
                     if !held {
                         msg_from = 0;
                     }
@@ -723,15 +741,32 @@ fn read_full_attempt(
                         withheld.release(collector, key, held);
                     }
                 }
+                if let Some(check_end) = tail_check
+                    && check_end == rowid
+                {
+                    tail_check = None;
+                    let digest = prefix.digest();
+                    tail_held = Some(
+                        seal && collector
+                            .prior_print("cursor", key)
+                            .is_some_and(|prior| prior.tail_eq(&digest)),
+                    );
+                }
                 Ok(())
             })?;
-            if pending_check.take().is_some() {
+            if let Some((_, prior_head_only)) = pending_check.take() {
                 prefix_held = Some(false);
+                if !prior_head_only {
+                    tail_held = Some(false);
+                }
                 if let Some(withheld) = withheld.take() {
                     withheld.release(collector, key, false);
                 }
             }
-            if aged_out || !((same_msgs && msg_from > 0) || prefix_held == Some(true)) {
+            if tail_check.take().is_some() {
+                tail_held = Some(false);
+            }
+            if aged_out || !((same_msgs && msg_from > 0) || tail_held == Some(true)) {
                 seen.lost_proof = true;
             }
             let fresh_future = future_seen.then_some(future_limit);

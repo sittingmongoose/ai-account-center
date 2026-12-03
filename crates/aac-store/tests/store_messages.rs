@@ -1672,6 +1672,70 @@ fn preview_reimport_refuses_older_activity_projector_version_as_unsupported() {
     assert_eq!(preview.message_conflicts, 0);
 }
 
+#[test]
+fn antigravity_cross_hour_timestamp_upgrade_moves_single_message() {
+    let dir = temp_dir("msg-agy-cross-hour");
+    let boundary = T0 + 40 * D + 10 * H;
+    let before = boundary - 10_000;
+    let after = boundary + 10_000;
+    let key = "b36506e0d4d90cbd";
+    let agy_report = |read_at: u64, cells: Vec<Json>, msgs: Vec<Json>| {
+        let mut r = complete(read_at, cells, msgs);
+        r["tool"] = json!("antigravity");
+        r
+    };
+    let agy_messages = |engine: &Engine| {
+        call(
+            engine,
+            "activityMessages",
+            json!({
+                "computer": "ubuntu",
+                "tool": "antigravity",
+                "fromMs": boundary - H,
+                "toMs": boundary + H,
+            }),
+        )["messages"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    {
+        let engine = open(&dir);
+        let first = agy_report(
+            boundary,
+            vec![cell(boundary - H, 100)],
+            vec![message(before, key, 100, 20)],
+        );
+        assert_eq!(ingest(&engine, vec![first])["messages"], 1);
+        let second_cells = agy_report(boundary + 20_000, vec![cell(boundary, 100)], vec![]);
+        assert_eq!(ingest(&engine, vec![second_cells])["accepted"], 1);
+        let second_msgs = typed(agy_report(
+            boundary + 20_000,
+            vec![],
+            vec![message(after, key, 100, 20)],
+        ));
+        assert_eq!(activity::ingest_scanner_messages(&engine, &second_msgs).unwrap(), [0]);
+        let kept = agy_messages(&engine);
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(kept[0]["key"], key);
+        assert_eq!(kept[0]["at"], iso(after));
+        assert_eq!(kept[0]["inputTokens"], 100);
+        engine.close().unwrap();
+    }
+    for phase in ["restart", "rebuild"] {
+        if phase == "rebuild" {
+            std::fs::remove_file(dir.join("aac.redb")).unwrap();
+        }
+        let engine = open(&dir);
+        let kept = agy_messages(&engine);
+        assert_eq!(kept.len(), 1, "{phase}: {kept:?}");
+        assert_eq!(kept[0]["key"], key);
+        assert_eq!(kept[0]["at"], iso(after));
+        assert_eq!(kept[0]["inputTokens"], 100);
+        engine.close().unwrap();
+    }
+}
+
 fn zcode_hour_cells(legacy: bool, same_hour: bool) {
     use aac_store::collect::{cells_of_rows, worker_for_report, worker_from_rows};
     use aac_store::report::{self, ReportArgs, RowsReportArgs};
