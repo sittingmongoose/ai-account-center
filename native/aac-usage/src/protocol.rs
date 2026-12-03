@@ -724,6 +724,12 @@ impl ScanAnswer {
             left -= bytes;
             keep += 1;
         }
+        let mut first_sent: BTreeMap<(String, String), Option<u64>> = BTreeMap::new();
+        for message in &self.messages[..keep] {
+            first_sent
+                .entry((message.kind.clone(), message.filekey.clone()))
+                .or_insert(message.offset);
+        }
         let mut omitted = BTreeMap::new();
         for message in &self.messages[keep..] {
             omitted
@@ -744,11 +750,17 @@ impl ScanAnswer {
             return bounded;
         }
         self.messages_wanted = false;
-        for (_, data) in &mut self.kinds {
-            for print in data.fingerprints.fresh.values_mut() {
-                print.msg_through = Some(0);
-                print.msg_head = None;
-                print.codex_message_prefix = None;
+        for (kind, data) in &mut self.kinds {
+            for (file, print) in &mut data.fingerprints.fresh {
+                if let Some(offset) = first_sent.get(&(kind.clone(), file.clone())) {
+                    print.msg_through = Some(offset.unwrap_or(0));
+                    print.msg_head = None;
+                    print.codex_message_prefix = None;
+                } else if print.msg_through.is_none() {
+                    print.msg_through = Some(0);
+                    print.msg_head = None;
+                    print.codex_message_prefix = None;
+                }
             }
         }
         encode(&self)

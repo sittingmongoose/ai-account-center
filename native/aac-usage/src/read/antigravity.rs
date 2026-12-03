@@ -829,6 +829,16 @@ struct Group {
     id: String,
 }
 
+fn step_id(keys: &[String]) -> String {
+    for field in ["antigravity:11:", "antigravity:12:", "antigravity:7:"] {
+        if let Some(id) = keys.iter().filter(|key| key.starts_with(field)).min() {
+            return id.clone();
+        }
+    }
+    keys.iter().min().cloned().unwrap_or_default()
+}
+
+/// Python's `_collect_antigravity`.
 pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static str {
     let (dirs, present) = roots(home, env, collector);
     if !present {
@@ -972,11 +982,16 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             (groups[a].stamp, groups[a].quality)
         };
         let tokens: [u64; 4] = std::array::from_fn(|i| groups[a].tokens[i].max(groups[b].tokens[i]));
-        let id = [groups[a].id.clone(), groups[b].id.clone()]
-            .into_iter()
-            .filter(|id| !id.is_empty())
-            .min()
-            .unwrap_or_default();
+        let (first_id, other_id) = if first_is_target {
+            (&groups[a].id, &groups[b].id)
+        } else {
+            (&groups[b].id, &groups[a].id)
+        };
+        let id = if first_id.is_empty() {
+            other_id.clone()
+        } else {
+            first_id.clone()
+        };
         let source_size = groups[b].size;
         let target = &mut groups[a];
         target.tokens = tokens;
@@ -1001,7 +1016,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
                 stamp: candidate.stamp,
                 quality: candidate.quality,
                 tokens: candidate.tokens,
-                id: candidate.keys.iter().min().cloned().unwrap_or_default(),
+                id: step_id(&candidate.keys),
             });
             for key in &candidate.keys {
                 if let Some(existing) = identities.get(key).copied() {

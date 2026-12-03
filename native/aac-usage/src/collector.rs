@@ -1310,6 +1310,9 @@ impl Collector {
     }
 
     pub fn carry_store_messages_dirty(&mut self, kind: &str, key: &str) {
+        if self.window_widened(kind, key) {
+            return;
+        }
         let kept = self.prior_print(kind, key).and_then(|prior| {
             prior
                 .msg_through()
@@ -1323,6 +1326,15 @@ impl Collector {
         }
     }
 
+    pub fn window_widened(&self, kind: &str, key: &str) -> bool {
+        self.prior_print(kind, key)
+            .and_then(PriorPrint::sqlite_min_date_ms)
+            .is_some_and(|previous| previous > self.min_date_ms)
+    }
+
+    /// Keep an earlier send's mark on an unchanged store's new print, so confirming the store
+    /// as it stands does not forget where its messages got to. Call only on the unchanged
+    /// path: a changed store's new rows have sent nothing yet.
     pub fn carry_store_messages_sent(&mut self, kind: &str, key: &str) {
         let kept = self.prior_print(kind, key).and_then(|prior| {
             prior

@@ -1,5 +1,5 @@
 use super::sqlite;
-use crate::collector::Collector;
+use crate::collector::{Collector, MAX_MESSAGES};
 use crate::prior::CompactHash;
 use crate::util::{self, Print, ReadProgress};
 use rusqlite::types::{Value as Sql, ValueRef};
@@ -226,6 +226,71 @@ impl SeenRuns {
     }
 }
 
+enum MessageTo<'a> {
+    Skip,
+    Send,
+    Hold(&'a mut Vec<HeldMessage>),
+}
+
+struct HeldMessage {
+    key: String,
+    at: i64,
+    session: Option<String>,
+    model: String,
+    tokens: [u64; 4],
+    offset: Option<u64>,
+}
+
+impl HeldMessage {
+    fn send(self, collector: &mut Collector, filekey: &str) {
+        collector.message(
+            "cursor",
+            filekey,
+            self.key,
+            self.at,
+            self.session.as_deref(),
+            &self.model,
+            None,
+            self.tokens,
+            0.0,
+            self.offset,
+        );
+    }
+}
+
+struct Withheld {
+    from: u64,
+    limit: usize,
+    before_mark: Vec<HeldMessage>,
+    from_mark: Vec<HeldMessage>,
+}
+
+impl Withheld {
+    fn target(&mut self, offset: Option<u64>) -> MessageTo<'_> {
+        let list = if offset.is_some_and(|offset| offset < self.from) {
+            &mut self.before_mark
+        } else {
+            &mut self.from_mark
+        };
+        if list.len() < self.limit {
+            MessageTo::Hold(list)
+        } else {
+            MessageTo::Skip
+        }
+    }
+
+    fn release(self, collector: &mut Collector, filekey: &str, prefix_held: bool) {
+        if !prefix_held {
+            for message in self.before_mark {
+                message.send(collector, filekey);
+            }
+        }
+        for message in self.from_mark {
+            message.send(collector, filekey);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_run(
     collector: &mut Collector,
@@ -234,7 +299,7 @@ fn emit_run(
     runs_seen: &mut SeenRuns,
     unreadable: &mut sqlite::Unreadable,
     run: &[Sql],
-    emit_message: bool,
+    message: MessageTo<'_>,
     offset: Option<u64>,
 ) {
     let at = run_time(&run[3], &run[4]);
@@ -297,20 +362,21 @@ fn emit_run(
     if collector.capture_cwd && cwd.is_none() {
         *cwd = sqlite::text(&run[11]);
     }
-    if emit_message {
-        let key = util::sha256_hex(format!("aac-msg-v1:cursor:{run_id}").as_bytes())[..16].to_string();
-        collector.message(
-            "cursor",
-            filekey,
-            key,
-            epoch_ms,
-            session_key.as_deref(),
-            &model,
-            None,
-            split,
-            0.0,
-            offset,
-        );
+    if matches!(message, MessageTo::Skip) {
+        return;
+    }
+    let held = HeldMessage {
+        key: util::sha256_hex(format!("aac-msg-v1:cursor:{run_id}").as_bytes())[..16].to_string(),
+        at: epoch_ms,
+        session: session_key,
+        model,
+        tokens: split,
+        offset,
+    };
+    match message {
+        MessageTo::Send => held.send(collector, filekey),
+        MessageTo::Hold(list) => list.push(held),
+        MessageTo::Skip => {}
     }
 }
 
@@ -432,6 +498,12 @@ fn read_delta(
     if collector.messages_wanted {
         store.print.msg_through = Some(through.saturating_add(1));
         store.print.msg_head = Some(before);
+    } else if let Some(sent) = prior.msg_through() {
+        store.print.msg_through = Some(sent);
+        store.print.msg_head = prior
+            .msg_head()
+            .filter(|head| head.eq_str(&store.print.tail))
+            .map(|head| head.to_hex_string());
     }
     Some(Delta {
         key,
@@ -485,45 +557,68 @@ fn read_full_attempt(
     let mut resume_mismatch = false;
     let read: rusqlite::Result<_> = (|| {
         if let Some((join, creation)) = store.schema(collector.capture_cwd, collector.messages_wanted)? {
-            let can_resume_msgs = allow_msg_resume
-                && collector.messages_wanted
-                && creation.as_deref().is_some_and(|creation| {
-                    collector.prior_print("cursor", key).is_some_and(|prior| {
-                        prior.read_through().is_some()
-                            && prior.msg_through().is_some()
-                            && prior
-                                .sqlite_min_date_ms()
-                                .is_some_and(|prev| prev <= collector.min_date_ms)
-                            && !prior.wal_unread()
-                            && store.print.wal_unread != Some(true)
-                            && store
-                                .print
-                                .file_identity
-                                .as_deref()
-                                .is_some_and(|id| prior.file_identity_eq_str(id))
-                            && prior.head_eq(creation)
-                            && sqlite::same(Some(prior), &store.print)
-                    })
-                });
-            let msg_from = if can_resume_msgs {
-                collector
-                    .prior_print("cursor", key)
-                    .and_then(|prior| prior.msg_through())
-                    .unwrap_or(0)
-            } else {
-                0
+            let other_flag_creation = match creation {
+                Some(_) => store
+                    .schema(collector.capture_cwd, !collector.messages_wanted)?
+                    .and_then(|(_, other)| other),
+                None => None,
             };
+            let marked = creation.as_deref().and_then(|creation| {
+                let prior = collector.prior_print("cursor", key).filter(|prior| {
+                    prior
+                        .sqlite_min_date_ms()
+                        .is_some_and(|prev| prev <= collector.min_date_ms)
+                        && !prior.wal_unread()
+                        && store.print.wal_unread != Some(true)
+                        && store
+                            .print
+                            .file_identity
+                            .as_deref()
+                            .is_some_and(|id| prior.file_identity_eq_str(id))
+                        && (prior.head_eq(creation)
+                            || other_flag_creation.as_deref().is_some_and(|other| prior.head_eq(other)))
+                })?;
+                let end = i64::try_from(prior.read_through()?).ok()?;
+                Some((end, prior.msg_through()?, sqlite::same(Some(prior), &store.print)))
+            });
+            let same_msgs = allow_msg_resume && collector.messages_wanted && marked.is_some_and(|(_, _, same)| same);
+            let mut pending_check = marked.filter(|_| !same_msgs && allow_msg_resume).map(|(end, _, _)| end);
+            let mut msg_from = match marked {
+                Some((_, sent, _)) if same_msgs || (collector.messages_wanted && pending_check.is_some()) => sent,
+                _ => 0,
+            };
+            let mut withheld = pending_check
+                .filter(|_| collector.messages_wanted && !same_msgs && msg_from > 0)
+                .map(|_| Withheld {
+                    from: msg_from,
+                    limit: MAX_MESSAGES.saturating_sub(collector.messages.len()).saturating_add(1),
+                    before_mark: Vec::new(),
+                    from_mark: Vec::new(),
+                });
+            let mut prefix_held = None;
             let mut prefix = Prefix::default();
             let mut seal = creation.is_some();
             store.rows(join, seal, Bound::Unbounded, |rowid, row| {
                 budget.note()?;
+                if pending_check.is_some_and(|end| rowid > end || !seal) {
+                    pending_check = None;
+                    prefix_held = Some(false);
+                    msg_from = 0;
+                    if let Some(withheld) = withheld.take() {
+                        withheld.release(collector, key, false);
+                    }
+                }
                 if seal {
                     prefix.note(rowid, row)?;
                 }
                 let run = run_of(row)?;
                 seal &= run_time(&run[3], &run[4]).is_none_or(|at| at <= collector.now_ms.saturating_add(3_600_000));
                 let msg_offset = (seal && rowid >= 0).then_some(rowid as u64);
-                let emit_message = msg_from == 0 || msg_offset.is_none_or(|off| off >= msg_from);
+                let message = match withheld.as_mut() {
+                    Some(withheld) => withheld.target(msg_offset),
+                    None if msg_from == 0 || msg_offset.is_none_or(|off| off >= msg_from) => MessageTo::Send,
+                    None => MessageTo::Skip,
+                };
                 emit_run(
                     collector,
                     key,
@@ -531,18 +626,38 @@ fn read_full_attempt(
                     seen,
                     &mut unreadable,
                     &run,
-                    emit_message,
+                    message,
                     msg_offset,
                 );
                 if collector.row_cap {
                     return Err(rusqlite::Error::InvalidQuery);
                 }
+                if pending_check == Some(rowid) {
+                    pending_check = None;
+                    let held = seal
+                        && collector
+                            .prior_print("cursor", key)
+                            .is_some_and(|prior| prior.tail_eq(&prefix.digest()));
+                    prefix_held = Some(held);
+                    if !held {
+                        msg_from = 0;
+                    }
+                    if let Some(withheld) = withheld.take() {
+                        withheld.release(collector, key, held);
+                    }
+                }
                 Ok(())
             })?;
+            if pending_check.take().is_some() {
+                prefix_held = Some(false);
+                if let Some(withheld) = withheld.take() {
+                    withheld.release(collector, key, false);
+                }
+            }
             if let Some(creation) = creation.filter(|_| seal) {
                 store.print.head = creation;
                 finish_print(&mut store.print, prefix, collector.min_date_ms, None);
-                if can_resume_msgs {
+                if same_msgs {
                     let verified = collector.prior_print("cursor", key).is_some_and(|prior| {
                         prior.tail_eq(&store.print.tail)
                             && prior.read_through()
@@ -553,6 +668,7 @@ fn read_full_attempt(
                         return Ok(());
                     }
                 }
+                let resumed = same_msgs || prefix_held == Some(true);
                 if collector.messages_wanted {
                     let done_through = store
                         .print
@@ -567,15 +683,21 @@ fn read_full_attempt(
                     } else if let Some(last) = collector.msg_cursor.remove(&("cursor".to_owned(), key.to_owned())) {
                         store.print.msg_through = Some(last.saturating_add(1));
                         store.print.msg_head = None;
-                    } else if can_resume_msgs && let Some(prior) = collector.prior_print("cursor", key) {
+                    } else if resumed && let Some(prior) = collector.prior_print("cursor", key) {
                         store.print.msg_through = prior.msg_through();
                         store.print.msg_head = prior
                             .msg_head()
                             .filter(|head| head.eq_str(&store.print.tail))
                             .map(|head| head.to_hex_string());
                     }
+                } else if resumed && let Some(prior) = collector.prior_print("cursor", key) {
+                    store.print.msg_through = prior.msg_through();
+                    store.print.msg_head = prior
+                        .msg_head()
+                        .filter(|head| head.eq_str(&store.print.tail))
+                        .map(|head| head.to_hex_string());
                 }
-            } else if can_resume_msgs {
+            } else if same_msgs {
                 resume_mismatch = true;
             }
         }
@@ -747,7 +869,7 @@ pub fn collect(collector: &mut Collector, home: &Path, extra: &[PathBuf]) -> &'s
                     &mut seen,
                     &mut unreadable,
                     &run,
-                    true,
+                    MessageTo::Send,
                     None,
                 );
                 if collector.row_cap {

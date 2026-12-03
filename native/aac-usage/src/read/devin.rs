@@ -120,11 +120,18 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     let mut seen: HashSet<String> = HashSet::new();
     let mut incomplete: HashMap<String, Option<i64>> = HashMap::new();
     let mut unreadable = sqlite::Unreadable::default();
+    // Per-message sends resume from the last sent node's created_at (the query's order; the
+    // message time itself may come from the reply's own stamp). Completed changed-store
+    // resumes look back 30 minutes (matching seconds vs milliseconds) so streaming replies and
+    // overlapping sessions still emit; cap-cut resumes stay exact and inclusive at the mark.
+    let widened = collector.window_widened("devin", &filekey);
     let (prior_mark, lookback) = collector
         .store_message_mark("devin", &filekey)
         .map(|(mark, complete)| (mark as i64, complete))
         .unwrap_or((i64::MIN, false));
-    let floor = if lookback {
+    let floor = if widened {
+        i64::MIN
+    } else if lookback {
         let window = if prior_mark > 1_000_000_000_000 {
             Collector::STORE_RESUME_LOOKBACK_MS
         } else {

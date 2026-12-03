@@ -1,4 +1,7 @@
-use crate::collector::{Collector, MAX_SROWS};
+//! zcode's SQLite database (`~/.zcode/cli/db/db.sqlite`): `model_usage` grouped by hour and by
+//! session. Model names and integers only. The Python helper's `_scan_zcode_db`.
+
+use crate::collector::{Collector, MAX_MESSAGES, MAX_SROWS};
 use crate::discover::Env;
 use crate::util::{self, Print};
 use rusqlite::{Connection, OpenFlags, types::Value as Sql};
@@ -62,6 +65,25 @@ fn text(value: &Sql) -> Option<Value> {
     match value {
         Sql::Text(text) => Some(Value::String(text.clone())),
         _ => None,
+    }
+}
+
+const MSG_TIE_BITS: u32 = 22;
+const MSG_TIE_MASK: u64 = (1 << MSG_TIE_BITS) - 1;
+
+fn mark_of(started: i64, tie: u64) -> u64 {
+    if tie == 0 {
+        return started.max(0) as u64;
+    }
+    ((started.max(0) as u64) << MSG_TIE_BITS) | tie.min(MSG_TIE_MASK)
+}
+
+fn mark_split(mark: u64) -> (i64, u64) {
+    let started = mark >> MSG_TIE_BITS;
+    if started >= 1_000_000_000 {
+        (started as i64, mark & MSG_TIE_MASK)
+    } else {
+        (mark as i64, 0)
     }
 }
 
@@ -218,17 +240,26 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
     }
     if collector.messages_wanted && collector.capture.is_none() {
         let window = (collector.min_date_ms + 3_599_999).div_euclid(3_600_000) * 3_600_000;
-        let (prior_mark, lookback) = collector
-            .store_message_mark("zcode", &filekey)
-            .map(|(mark, complete)| (mark as i64, complete))
-            .unwrap_or((i64::MIN, false));
+        let (prior_mark, prior_tie, lookback) = match collector.store_message_mark("zcode", &filekey) {
+            Some((mark, complete)) => {
+                let (started, tie) = mark_split(mark);
+                (started, tie, complete)
+            }
+            None => (i64::MIN, 0, false),
+        };
+        // Completed changed-store resumes look back 30 minutes so slower overlapping turns
+        // stamped before the shared watermark still emit (Store key dedupe absorbs repeats).
+        // Cap-cut resumes stay exact and inclusive at the mark.
         let floor = if lookback {
             prior_mark.saturating_sub(Collector::STORE_RESUME_LOOKBACK_MS)
         } else {
             prior_mark
         };
         let bound = floor.max(window);
-        let mut mark = bound;
+        let mut skip = if !lookback && bound == floor { prior_tie } else { 0 };
+        let chained = skip > 0;
+        let mut mark = (bound, 0u64);
+        // Streamed like Devin's replies: an ungrouped history is never held whole.
         let sent = (|| -> rusqlite::Result<bool> {
             let connection = open(db, immutable, collector.deadline())?;
             let mut statement = connection.prepare(
@@ -279,9 +310,16 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
                     tokens[2],
                     tokens[3]
                 );
+                let at = if started == mark.0 { mark } else { (started, 0) };
                 let ordinal = seen.entry(unit.clone()).or_default();
-                let key = util::sha256_hex(format!("aac-msg-v1:zcode:{unit}|{ordinal}").as_bytes())[..16].to_string();
+                let nth = *ordinal;
                 *ordinal += 1;
+                if skip > 0 && started == bound {
+                    skip -= 1;
+                    mark = (at.0, at.1 + 1);
+                    continue;
+                }
+                let key = util::sha256_hex(format!("aac-msg-v1:zcode:{unit}|{nth}").as_bytes())[..16].to_string();
                 let before = collector.messages.len();
                 collector.message(
                     "zcode",
@@ -298,7 +336,7 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
                 if collector.messages.len() == before {
                     return Ok(false);
                 }
-                mark = mark.max(started);
+                mark = (at.0, at.1 + 1);
             }
             Ok(true)
         })();
@@ -307,8 +345,15 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
                 if collector.expired() {
                     collector.truncated = true;
                 }
-                let next_mark = if complete { mark.max(prior_mark) } else { mark };
-                collector.note_store_message_mark("zcode", &filekey, next_mark.max(0) as u64, complete);
+                let one_millisecond_fills_the_page = mark.1 >= MAX_MESSAGES as u64 || (chained && mark.0 == bound);
+                let next_mark = if complete {
+                    mark_of(mark.0.max(prior_mark), 0)
+                } else if one_millisecond_fills_the_page {
+                    mark_of(mark.0, mark.1)
+                } else {
+                    mark_of(mark.0, 0)
+                };
+                collector.note_store_message_mark("zcode", &filekey, next_mark, complete);
             }
             Err(_) => {
                 if collector.expired() {
