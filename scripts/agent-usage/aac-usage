@@ -440,6 +440,8 @@ def sign_in_lines(snapshot, provider=None):
             line += " refresh expires %s." % row["refreshExpiresAt"]
         elif state == "ok":
             line += " no exact end published yet."
+        if row.get("settingsWarning"):
+            line += " (%s)" % ascii(row["settingsWarning"])
         print(line)
 
 

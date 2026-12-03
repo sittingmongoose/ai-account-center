@@ -13,6 +13,7 @@ const DAY_MS: i64 = 86_400_000;
 const HOUR_MS: i64 = 3_600_000;
 /// A sign-in nobody renews by itself counts as ending soon this many days ahead.
 const EXPIRING_DAYS: i64 = 7;
+const DELIVERED_EXPIRING_DAYS: i64 = 30;
 const UNSAFE_SETTINGS_ERROR: &str = "settings file is not private";
 /// The Accounts page's order of providers: the shared table's Analytics order.
 static ORDER: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock::new(|| {
@@ -70,7 +71,7 @@ fn static_tokens(sign_in: &[Value]) -> BTreeMap<(String, String), StaticProfile>
             let _ = row.get("staticToken")?.as_str()?;
             let end_read = matches!(
                 row.get("state").and_then(Value::as_str),
-                Some("ok" | "logged_out")
+                Some("ok" | "warn" | "critical" | "logged_out")
             );
             let ends = instant(row.get("loggedOutAt")).filter(|_| end_read);
             Some((
@@ -348,15 +349,20 @@ fn renewal_row(
 fn static_row(host: &str, profile: &str, on: &StaticProfile, now: i64) -> LoginRow {
     let token = &on.token;
     let ended = on.end_read && token.ends_ms.is_some_and(|at| at <= now);
+    let soon = on.end_read
+        && token
+            .ends_ms
+            .is_some_and(|at| (at - now) / DAY_MS <= DELIVERED_EXPIRING_DAYS);
     let ends_text = match (on.end_read, token.ends_ms) {
         (false, _) => "Not known".into(),
         (true, None) => "No set end".into(),
         (true, Some(at)) => relative(at, now),
     };
-    let (health, health_text) = match (on.end_read, ended) {
-        (false, _) => ("unknown", "Not checked"),
-        (true, true) => ("ended", "Static token ended"),
-        (true, false) => ("ok", "Static token"),
+    let (health, health_text) = match (on.end_read, ended, soon) {
+        (false, _, _) => ("unknown", "Not checked"),
+        (true, true, _) => ("ended", "Static token ended"),
+        (true, false, true) => ("expiring", "Static token ends soon"),
+        (true, false, false) => ("ok", "Static token"),
     };
     LoginRow {
         id: format!("claude:{host}:{profile}"),

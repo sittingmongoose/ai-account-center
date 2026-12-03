@@ -2215,6 +2215,48 @@
           "sampledAt": "2027-01-15T07:59:00Z",
           "windows": []
         }
+      ],
+      "signIn": [
+        {
+          "provider": "claude",
+          "name": "loose",
+          "machine": "ubuntu",
+          "state": "ok",
+          "fixCommand": "",
+          "loggedOutAt": "2027-01-25T00:00:00Z",
+          "settingsWarning": "settings file is not private"
+        },
+        {
+          "provider": "claude",
+          "name": "party",
+          "machine": "mac",
+          "state": "unavailable",
+          "fixCommand": "claude /login",
+          "error": "credentials file missing or unreadable",
+          "staticToken": "sha256:b5d781900a1859d1"
+        }
+      ]
+    },
+    "args": [],
+    "expected": "AI Account Center usage, snapshot now ago (/snapshot/usage.json)\n\nCodex\n  Work  profile work  [Ubuntu VM]  current, sampled 1m ago\n\nSign-in health\n  claude | mac/party: not readable on this machine. (credentials file missing or unreadable)\n  claude | ubuntu/loose: healthy. sign-in ends 2027-01-25T00:00:00Z. (settings file is not private)\n",
+    "history": null,
+    "signins": null
+  },
+  {
+    "snapshot": {
+      "generatedAt": "2027-01-15T08:00:00Z",
+      "staleAfterSeconds": 300,
+      "accounts": [
+        {
+          "provider": "codex",
+          "providerLabel": "Codex",
+          "label": "Work",
+          "profile": "work",
+          "status": "ok",
+          "host": "ubuntu",
+          "sampledAt": "2027-01-15T07:59:00Z",
+          "windows": []
+        }
       ]
     },
     "args": [

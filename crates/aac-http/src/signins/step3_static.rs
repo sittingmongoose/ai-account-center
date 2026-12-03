@@ -107,11 +107,7 @@ fn account_word<'a>(row: &Value, account: &'a str) -> &'a str {
 /// token: its end, its account, and nothing to renew. A token the owner dated in the past is an
 /// ended sign-in with its real end, never a healthy row.
 pub fn project(rows: Vec<Value>, stat: &Static, now: i64) -> Vec<Value> {
-    let ended = |stamp: Option<&str>| -> bool {
-        stamp.is_some_and(|stamp| {
-            aac_num::ecma::parse_instant(stamp).is_some_and(|at: i64| at <= now)
-        })
-    };
+    use crate::public_auth::native_owners::{DELIVERED_DAY_MS, DELIVERED_EXPIRING_DAYS};
     rows.into_iter()
         .map(|row| {
             if row["settingsWarning"].as_str() == Some(aac_files::claude_settings::UNSAFE_ERROR) {
@@ -133,10 +129,15 @@ pub fn project(rows: Vec<Value>, stat: &Static, now: i64) -> Vec<Value> {
             };
             let mut row = row;
             let ends_at = login.token.ends_at.as_deref().filter(|_| login.end_read);
-            row["state"] = json!(match (login.end_read, ended(ends_at)) {
+            let ends_ms = login.token.ends_ms.filter(|_| login.end_read);
+            row["state"] = json!(match (login.end_read, ends_ms) {
                 (false, _) => "unavailable",
-                (true, true) => "logged_out",
-                (true, false) => "ok",
+                (true, Some(at)) if at <= now => "logged_out",
+                (true, Some(at)) if at - now < DELIVERED_DAY_MS => "critical",
+                (true, Some(at)) if (at - now) / DELIVERED_DAY_MS <= DELIVERED_EXPIRING_DAYS => {
+                    "warn"
+                }
+                (true, _) => "ok",
             });
             row["accessExpiresAt"] = Value::Null;
             row["refreshExpiresAt"] = Value::Null;

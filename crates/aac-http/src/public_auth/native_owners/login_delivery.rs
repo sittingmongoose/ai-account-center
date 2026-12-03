@@ -52,8 +52,8 @@ pub(crate) use activity::LoginAttention;
 pub(super) const PATH: &str = "/api/accounts/logins/delivery";
 const REGISTRY_ROW: &str = "login-registry";
 const DEADLINE_MS: u64 = 20_000;
-const DAY_MS: i64 = 86_400_000;
-const EXPIRING_DAYS: i64 = 30;
+pub(crate) const DAY_MS: i64 = 86_400_000;
+pub(crate) const EXPIRING_DAYS: i64 = 30;
 const MAX_LOGINS: usize = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

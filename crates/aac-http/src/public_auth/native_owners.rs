@@ -42,7 +42,9 @@ mod lifecycle_sessions;
 mod lifecycle_trash;
 mod login_delivery;
 mod logins;
-pub(crate) use login_delivery::LoginAttention;
+pub(crate) use login_delivery::{
+    DAY_MS as DELIVERED_DAY_MS, EXPIRING_DAYS as DELIVERED_EXPIRING_DAYS, LoginAttention,
+};
 pub(super) mod recheck;
 
 /// The delivered Claude static tokens under a boot root, by computer and fingerprint: the account

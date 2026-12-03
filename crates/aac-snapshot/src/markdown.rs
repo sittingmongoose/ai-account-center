@@ -211,9 +211,24 @@ fn unpaired_surrogate(_text: &str) -> bool {
     false
 }
 
+fn projected_static(row: &Value) -> bool {
+    let named = |key: &str| {
+        member(row, key)
+            .as_str()
+            .is_some_and(|text| !text.is_empty())
+    };
+    named("staticToken")
+        && named("account")
+        && member(row, "renewedBy").as_str() == Some("none")
+        && matches!(
+            member(row, "state").as_str(),
+            Some("ok" | "warn" | "critical" | "logged_out")
+        )
+}
+
 /// Central Logins step 3: a profile that signs in with a delivered static token says which one it is
 /// for, when the token ends and that nothing renews it.
-fn static_word(row: &Value) -> String {
+fn static_word(row: &Value, crossed_end: bool) -> String {
     let account = member(row, "account")
         .as_str()
         .filter(|account| !account.is_empty())
@@ -226,6 +241,9 @@ fn static_word(row: &Value) -> String {
         member(row, "state").as_str(),
     ) {
         (Some(at), Some("logged_out")) => format!(" ended {}", utc(at)),
+        (Some(at), _) if crossed_end => {
+            format!(" ended {} (past its deadline; awaiting recheck)", utc(at))
+        }
         (Some(at), _) => format!(", ends {}", utc(at)),
         (None, _) => String::new(),
     };
@@ -265,43 +283,39 @@ fn render_sign_in_markdown(profiles: &[Value], now: i64) -> Vec<String> {
         };
         let crossed_end = live && ended_at.is_some_and(|at| at <= now);
         let crossed_refresh = live && refresh_at.is_some_and(|at| at <= now);
-        let stat = member(row, "staticToken")
-            .as_str()
-            .is_some_and(|token| !token.is_empty());
-        let mut word = if stat {
-            static_word(row)
+        let stat = projected_static(row);
+        let word = if stat {
+            static_word(row, crossed_end)
+        } else if crossed_end {
+            format!(
+                "ended {} (past its deadline; awaiting recheck)",
+                utc(logged_out_at.as_str().unwrap_or(""))
+            )
+        } else if crossed_refresh {
+            format!(
+                "refresh expired {} (awaiting recheck)",
+                utc(member(row, "refreshExpiresAt").as_str().unwrap_or(""))
+            )
+        } else if state == "warn" || state == "critical" {
+            if names_end {
+                format!("ends {}", utc(logged_out_at.as_str().unwrap_or("")))
+            } else if let Some(refresh) = member(row, "refreshExpiresAt")
+                .as_str()
+                .filter(|s| !s.is_empty())
+            {
+                format!("refresh expires {}", utc(refresh))
+            } else if member(row, "accessExpiresAt").is_null()
+                || member(row, "accessExpiresAt") == &json!("")
+            {
+                "no access token in the store; the next run renews".into()
+            } else {
+                "exact end unknown".into()
+            }
         } else {
             signin_state_words(state)
                 .map(str::to_owned)
                 .unwrap_or_else(|| state.to_owned())
         };
-        if stat {
-        } else if crossed_end {
-            word = format!(
-                "ended {} (past its deadline; awaiting recheck)",
-                utc(logged_out_at.as_str().unwrap_or(""))
-            );
-        } else if crossed_refresh {
-            word = format!(
-                "refresh expired {} (awaiting recheck)",
-                utc(member(row, "refreshExpiresAt").as_str().unwrap_or(""))
-            );
-        } else if state == "warn" || state == "critical" {
-            if names_end {
-                word = format!("ends {}", utc(logged_out_at.as_str().unwrap_or("")));
-            } else if let Some(refresh) = member(row, "refreshExpiresAt")
-                .as_str()
-                .filter(|s| !s.is_empty())
-            {
-                word = format!("refresh expires {}", utc(refresh));
-            } else if member(row, "accessExpiresAt").is_null()
-                || member(row, "accessExpiresAt") == &json!("")
-            {
-                word = "no access token in the store; the next run renews".into();
-            } else {
-                word = "exact end unknown".into();
-            }
-        }
         let fix_command = member(row, "fixCommand").as_str().unwrap_or("");
         let auto_renew = member(row, "autoRenew") == &json!(true);
         let access = member(row, "accessExpiresAt");
@@ -405,11 +419,17 @@ fn render_sign_in_markdown(profiles: &[Value], now: i64) -> Vec<String> {
         let provider = member(row, "provider").as_str().unwrap_or("");
         let machine = member(row, "machine").as_str().unwrap_or("");
         let name = member(row, "name").as_str().unwrap_or("");
-        let tail = if detail.is_empty() {
+        let mut tail = if detail.is_empty() {
             String::new()
         } else {
             format!(" {detail}")
         };
+        if let Some(warning) = member(row, "settingsWarning")
+            .as_str()
+            .filter(|warning| !warning.is_empty())
+        {
+            tail.push_str(&format!(" ({warning})"));
+        }
         lines.push(format!(
             "- **{provider} · {machine}/{name}**{who}: {word}.{tail}"
         ));

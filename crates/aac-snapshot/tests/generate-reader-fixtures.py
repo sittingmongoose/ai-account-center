@@ -26,6 +26,7 @@ for pace,minutes,full in [(30,5,'2027-01-15T08:10:00Z'),(-2.5,60,None),(0,90,Non
 for state in ['ok','warn','critical','unavailable','unsupported','logged_out']:
     for extra in [{},{'loggedOutAt':'2027-01-15T09:00:00Z','accessExpiresAt':'2027-01-15T09:00:00Z'},{'loggedOutAt':'2027-01-15T07:00:00Z'},{'refreshExpiresAt':'2027-01-15T07:00:00Z'},{'accessExpiresAt':'2027-01-15T09:00:00Z'}]:
         doc=copy.deepcopy(base);doc['signIn']=[dict(provider='codex',name='work',machine='ubuntu',state=state,fixCommand='codex login',**extra)];case(doc)
+doc=copy.deepcopy(base);doc['signIn']=[dict(provider='claude',name='loose',machine='ubuntu',state='ok',fixCommand='',loggedOutAt='2027-01-25T00:00:00Z',settingsWarning='settings file is not private'),dict(provider='claude',name='party',machine='mac',state='unavailable',fixCommand='claude /login',error='credentials file missing or unreadable',staticToken='sha256:b5d781900a1859d1')];case(doc)
 for args in [('history',),('history','--json'),('history','--provider','openai'),('history','--window','weekly'),('history','--hours','1'),('history','--account','work')]:
     history={'version':1,'generatedAt':base['generatedAt'],'series':[{'provider':'codex','label':'Work','accountId':'codex:work','window':'weekly','windowLabel':'Weekly','points':[['2027-01-15T07:59:00Z',12.5,None],['2026-01-01T00:00:00Z',30,70],['invalid',40,None]]},{'provider':'claude','hidden':True,'points':[]}]}
     case(base,args,history=history)

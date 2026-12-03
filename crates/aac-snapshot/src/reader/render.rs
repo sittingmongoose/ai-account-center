@@ -239,7 +239,10 @@ fn sign_in(v: &Value, o: &Options, now: i64) -> String {
     let mut out = "\nSign-in health\n".to_string();
     for r in list {
         let state = s(r, "state");
-        let stat = !s(r, "staticToken").is_empty();
+        let stat = !s(r, "staticToken").is_empty()
+            && !s(r, "account").is_empty()
+            && s(r, "renewedBy") == "none"
+            && matches!(state, "ok" | "warn" | "critical" | "logged_out");
         let live = matches!(state, "ok" | "warn" | "critical");
         let crossed = live && time(r, "loggedOutAt").is_some_and(|t| t <= now);
         let refresh_crossed = live
@@ -255,6 +258,11 @@ fn sign_in(v: &Value, o: &Options, now: i64) -> String {
                 String::new()
             } else if state == "logged_out" {
                 format!(" ended {}", s(r, "loggedOutAt"))
+            } else if crossed {
+                format!(
+                    " ended {} (past its deadline; awaiting recheck)",
+                    s(r, "loggedOutAt")
+                )
             } else {
                 format!(", ends {}", s(r, "loggedOutAt"))
             };
@@ -357,6 +365,9 @@ fn sign_in(v: &Value, o: &Options, now: i64) -> String {
                 });
             }
             _ => (),
+        }
+        if !s(r, "settingsWarning").is_empty() {
+            line.push_str(&format!(" ({})", s(r, "settingsWarning")));
         }
         let _ = writeln!(out, "{line}");
     }
