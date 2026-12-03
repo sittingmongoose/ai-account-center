@@ -281,17 +281,30 @@ struct Staged(Option<std::path::PathBuf>);
 
 #[cfg(windows)]
 fn stage_private(dir: &Path, bytes: &[u8]) -> Result<Staged, Failure> {
+    stage_private_with(dir, |file| {
+        file.write_all(bytes)?;
+        file.flush()?;
+        file.sync_all()
+    })
+}
+
+#[cfg(windows)]
+fn stage_private_with(
+    dir: &Path,
+    write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> Result<Staged, Failure> {
     let parent = crate::windows_acl::open_dir(dir).map_err(|_| unsafe_settings())?;
     let name = format!(
         ".settings.json.{}.tmp",
         crate::profile_writes::random_hex_16()?
     );
-    let mut file =
-        crate::windows_acl::create_owner_only_file_at(&parent, std::ffi::OsStr::new(&name))?;
-    let staged = Staged(Some(dir.join(&name)));
-    file.write_all(bytes)?;
-    file.flush()?;
-    file.sync_all()?;
+    let mut staged = Staged(None);
+    {
+        let mut file =
+            crate::windows_acl::create_owner_only_file_at(&parent, std::ffi::OsStr::new(&name))?;
+        staged.0 = Some(dir.join(&name));
+        write(&mut file)?;
+    }
     Ok(staged)
 }
 
@@ -439,5 +452,28 @@ mod tests {
             inspect_within(&home, &outside, &profile),
             Inspection::NoToken
         );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn r71_l3_a_windows_failed_stage_write_leaves_no_tmp() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let profile = fs::canonicalize(dir.path()).expect("canonicalize");
+        let failed = stage_private_with(&profile, |file| {
+            file.write_all(b"partial")?;
+            Err(io::Error::other("simulated write failure"))
+        });
+        assert!(failed.is_err());
+        let leftovers: Vec<_> = fs::read_dir(&profile)
+            .expect("read_dir")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
     }
 }
