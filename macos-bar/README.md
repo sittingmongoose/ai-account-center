@@ -47,20 +47,15 @@ its threshold notch) was removed on 2026-11-14: the tray reads usage and opens C
   never added together. A T3 service that failed this read (its pools arrive `unavailable` with no numbers) reads
   Unavailable, never 0 and never the app's number, and Details says T3's quota could not be read. An older dashboard
   that sends only the app's pools reads Unavailable in all four columns, and Details says it does not report T3's
-  quota. The account-wide AI credits row stays in Details.
-- **Antigravity plan display.** When any canonical pool is reported, its four columns use Home's order and captions:
+  quota.
+- **Antigravity columns.** When any canonical pool is reported, its four columns use Home's order and captions:
   T3 Gemini 5hr, T3 Gemini wk, T3 Claude GPT 5hr, T3 Claude GPT wk. Extra T3 pools follow in reported order, up to five
   compact columns total. A reading with only extra pools shows those pools alone. "Not reported" for an extra pool
-  comes only from a live reading of T3's own service.
-  The dashboard's optional
-  `antigravityPlan` object (class, quotaPolicy, summary, models, thirdPartyModels, creditsOverage) drives the
-  honest gaps: a weekly-only plan's 5-hour cell reads "Weekly only", a plan without Claude/GPT models reads
-  "Not on plan" for that pool, and a plan with no Antigravity entitlement and no readings shows one line,
-  "No Antigravity quota on this plan", instead of meters. Details adds the plan's summary sentence, a
-  "Models:" line, the family-sharing note on paid Pro and Ultra plans, and labels the credits row
-  "AI credits (overage)" with the hint for the plan's overage setting. Details lists T3's windows
+  comes only from a live reading of T3's own service. Antigravity rows show no plan name, Google AI credits or
+  Google Cloud project: the CLI usage reading does not report them, and an older dashboard's plan, credits and
+  project keys are ignored. A missing canonical pool reads Unavailable. Details lists T3's windows
   in the row's order, each titled by its full pool name with the period as a subtitle, so a long pool
-  name never truncates. Without the object the section renders the same columns with plain Unavailable gaps.
+  name never truncates.
 - **Antigravity "Finish setup".** An Antigravity account that still needs its supervised login shows "Finish setup",
   which opens the dashboard. Any other Antigravity row's slot is the Active mark or empty.
 - **Hidden providers and accounts.** The tray follows the dashboard's "Show in tray" switch, which is independent of

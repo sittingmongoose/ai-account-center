@@ -708,7 +708,7 @@
       "providerLabel": "Antigravity",
       "label": "Antigravity account 1",
       "email": "antigravity-1@example.invalid",
-      "plan": "Google AI Pro",
+      "plan": null,
       "platform": "ubuntu",
       "source": "Sanitized fixture reading",
       "status": "cached",

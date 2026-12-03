@@ -708,7 +708,7 @@
       "providerLabel": "Antigravity",
       "label": "Both services live",
       "email": "agy-both@example.com",
-      "plan": "Google AI Pro",
+      "plan": null,
       "platform": "ubuntu",
       "source": "Sanitized fixture reading",
       "status": "ok",
@@ -836,19 +836,6 @@
           "limit": null,
           "unit": null,
           "kind": "rate_limit"
-        },
-        {
-          "key": "google-ai-credits",
-          "label": "AI credits (overage)",
-          "usedPercent": null,
-          "remainingPercent": null,
-          "resetAt": null,
-          "windowMinutes": null,
-          "used": 0,
-          "limit": 250,
-          "remaining": 250,
-          "unit": "credits",
-          "kind": "balance"
         }
       ],
       "capabilities": {
@@ -856,18 +843,6 @@
         "claudeProfileId": null,
         "claudePlatforms": [],
         "antigravityProfileId": "agy-t3-both"
-      },
-      "antigravityPlan": {
-        "class": "pro",
-        "quotaPolicy": "five-hour-weekly",
-        "summary": "Refreshes every 5 hours up to a weekly limit. T3 and the Antigravity app have separate limits.",
-        "models": [
-          "Gemini 3.8 Flash",
-          "Gemini 3.1 Pro",
-          "Claude Sonnet 5.5"
-        ],
-        "thirdPartyModels": true,
-        "creditsOverage": true
       }
     },
     {
@@ -876,7 +851,7 @@
       "providerLabel": "Antigravity",
       "label": "T3 service failed",
       "email": "agy-down@example.com",
-      "plan": "Google AI Pro",
+      "plan": null,
       "platform": "ubuntu",
       "source": "Sanitized fixture reading",
       "status": "ok",
@@ -1016,18 +991,6 @@
         "claudeProfileId": null,
         "claudePlatforms": [],
         "antigravityProfileId": "agy-t3-down"
-      },
-      "antigravityPlan": {
-        "class": "pro",
-        "quotaPolicy": "five-hour-weekly",
-        "summary": "Refreshes every 5 hours up to a weekly limit. T3 and the Antigravity app have separate limits.",
-        "models": [
-          "Gemini 3.8 Flash",
-          "Gemini 3.1 Pro",
-          "Claude Sonnet 5.5"
-        ],
-        "thirdPartyModels": true,
-        "creditsOverage": true
       }
     },
     {
@@ -1036,7 +999,7 @@
       "providerLabel": "Antigravity",
       "label": "Older dashboard",
       "email": "agy-old@example.com",
-      "plan": "Google AI Pro",
+      "plan": null,
       "platform": "ubuntu",
       "source": "Sanitized fixture reading",
       "status": "ok",
@@ -1111,18 +1074,6 @@
         "claudeProfileId": null,
         "claudePlatforms": [],
         "antigravityProfileId": "agy-app-only"
-      },
-      "antigravityPlan": {
-        "class": "pro",
-        "quotaPolicy": "five-hour-weekly",
-        "summary": "Refreshes every 5 hours up to a weekly limit. T3 and the Antigravity app have separate limits.",
-        "models": [
-          "Gemini 3.8 Flash",
-          "Gemini 3.1 Pro",
-          "Claude Sonnet 5.5"
-        ],
-        "thirdPartyModels": true,
-        "creditsOverage": true
       }
     },
     {

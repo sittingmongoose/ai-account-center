@@ -59,15 +59,6 @@ struct AccountRow: View {
           Text("No readings until the supervised CLI login finishes")
             .font(.system(size: 12)).foregroundStyle(palette.label3)
             .frame(maxWidth: .infinity, alignment: .leading)
-        } else if account.antigravityNoQuota {
-          Text("No Antigravity quota on this plan")
-            .font(.system(size: 12)).foregroundStyle(palette.label3)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        } else if account.antigravityNoQuotaUnread {
-          ForEach(layout.columns, id: \.key) { column in
-            MeterView(key: "\(account.id)|\(column.key)", window: nil, hovered: rowHovered)
-              .frame(maxWidth: .infinity, alignment: .leading)
-          }
         } else {
           ForEach(layout.columns, id: \.key) { column in
             cell(column.key).frame(maxWidth: .infinity, alignment: .leading)

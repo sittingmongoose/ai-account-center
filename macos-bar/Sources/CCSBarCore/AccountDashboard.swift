@@ -75,33 +75,6 @@ private struct FailableProvider: Decodable {
   init(from decoder: Decoder) throws { value = try? DashboardProvider(from: decoder) }
 }
 
-public struct AntigravityPlan: Decodable, Sendable, Equatable {
-  public let planClass: String?
-  public let quotaPolicy: String?
-  public let summary: String?
-  public let models: [String]
-  public let thirdPartyModels: Bool?
-  public let creditsOverage: Bool?
-
-  private enum CodingKeys: String, CodingKey {
-    case planClass = "class", quotaPolicy, summary, models, thirdPartyModels, creditsOverage
-  }
-
-  public init(from decoder: Decoder) throws {
-    let container = try decoder.container(keyedBy: CodingKeys.self)
-    planClass = (try? container.decodeIfPresent(String.self, forKey: .planClass)) ?? nil
-    quotaPolicy = (try? container.decodeIfPresent(String.self, forKey: .quotaPolicy)) ?? nil
-    summary = (try? container.decodeIfPresent(String.self, forKey: .summary)) ?? nil
-    models = ((try? container.decodeIfPresent(LenientStringList.self, forKey: .models)) ?? nil)?.values ?? []
-    thirdPartyModels = (try? container.decodeIfPresent(Bool.self, forKey: .thirdPartyModels)) ?? nil
-    creditsOverage = (try? container.decodeIfPresent(Bool.self, forKey: .creditsOverage)) ?? nil
-  }
-
-  public var sharesFamilyPool: Bool { ["pro", "ultra", "ultra-5x", "ultra-20x"].contains(planClass ?? "") }
-  public var weeklyOnly: Bool { quotaPolicy == "weekly" }
-  public var noQuota: Bool { quotaPolicy == "none" }
-}
-
 public struct DashboardAccount: Decodable, Identifiable, Sendable {
   public let id: String
   public let provider: String
@@ -128,11 +101,10 @@ public struct DashboardAccount: Decodable, Identifiable, Sendable {
   public let capabilities: AccountCapabilities
   public let trayHidden: Bool?
   public let signInNeeded: LenientStringList?
-  public let antigravityPlan: AntigravityPlan?
 
   private enum CodingKeys: String, CodingKey {
     case id, provider, providerLabel, label, email, plan, platform, host, hostLabel, source, status, message
-    case fetchedAt, sampledAt, isActive, windows, capabilities, trayHidden, signInNeeded, antigravityPlan
+    case fetchedAt, sampledAt, isActive, windows, capabilities, trayHidden, signInNeeded
     case planClass
   }
 
@@ -158,7 +130,6 @@ public struct DashboardAccount: Decodable, Identifiable, Sendable {
     capabilities = try container.decode(AccountCapabilities.self, forKey: .capabilities)
     trayHidden = try container.decodeIfPresent(Bool.self, forKey: .trayHidden)
     signInNeeded = try container.decodeIfPresent(LenientStringList.self, forKey: .signInNeeded)
-    antigravityPlan = (try? container.decodeIfPresent(AntigravityPlan.self, forKey: .antigravityPlan)) ?? nil
   }
 
   public var identity: String { email ?? label }

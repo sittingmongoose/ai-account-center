@@ -382,7 +382,7 @@
       "providerLabel": "Antigravity",
       "label": "Layout preview",
       "email": "preview@example.test",
-      "plan": "Subscription",
+      "plan": null,
       "platform": "mac",
       "source": "Preview fixture",
       "status": "ok",

@@ -296,22 +296,14 @@ public enum TrayColumns {
     }
   }
 
-  public static func amountLabel(provider: String, _ window: AccountQuotaWindow) -> String {
-    if provider == "antigravity" && window.key == "google-ai-credits" { return "AI credits (overage)" }
-    return window.label
-  }
 }
 
 public enum AntigravityMissingCell: Sendable, Equatable {
-  case weeklyOnly
-  case notOnPlan
   case notReported
   case unavailable
 
   public var text: String {
     switch self {
-    case .weeklyOnly: return "Weekly only"
-    case .notOnPlan: return "Not on plan"
     case .notReported: return "Not reported"
     case .unavailable: return "Unavailable"
     }
@@ -319,10 +311,6 @@ public enum AntigravityMissingCell: Sendable, Equatable {
 
   public var help: String {
     switch self {
-    case .weeklyOnly:
-      return "This plan has a weekly quota only; there is no 5-hour window to report."
-    case .notOnPlan:
-      return "This plan has no Claude or GPT models, so this pool is not reported."
     case .notReported:
       return "Google reports no such quota for this account."
     case .unavailable:
@@ -336,9 +324,6 @@ extension DashboardAccount {
     if !TrayColumns.antigravityKeys.contains(columnKey), status == "ok", antigravityCLILive {
       return .notReported
     }
-    guard let plan = antigravityPlan else { return .unavailable }
-    if ["cli-3p-5h", "cli-3p-weekly"].contains(columnKey), plan.thirdPartyModels == false { return .notOnPlan }
-    if ["cli-gemini-5h", "cli-3p-5h"].contains(columnKey), plan.weeklyOnly { return .weeklyOnly }
     return .unavailable
   }
 
@@ -350,7 +335,7 @@ extension DashboardAccount {
   }
 
   public var antigravityCLINotice: String? {
-    guard provider == "antigravity", status != "needs_sign_in", !antigravityNoQuota else { return nil }
+    guard provider == "antigravity", status != "needs_sign_in" else { return nil }
     let cli = windows.filter { $0.isMeter && TrayColumns.isAntigravityCLI($0.key) }
     if cli.contains(where: { $0.status == "unavailable" }) && !antigravityCLILive {
       return "T3 (Antigravity CLI) quota could not be read this time, so its pools show Unavailable."
@@ -362,25 +347,6 @@ extension DashboardAccount {
     return nil
   }
 
-  public var antigravityNoQuota: Bool {
-    antigravityNoQuotaUnreported && ["ok", "cached"].contains(status)
-  }
-
-  public var antigravityNoQuotaUnread: Bool {
-    antigravityNoQuotaUnreported && !["ok", "cached", "needs_sign_in"].contains(status)
-  }
-
-  private var antigravityNoQuotaUnreported: Bool {
-    provider == "antigravity" && antigravityPlan?.noQuota == true && windows.isEmpty
-  }
-
-  public func antigravityCreditsHint(_ window: AccountQuotaWindow) -> String? {
-    guard provider == "antigravity", window.key == "google-ai-credits",
-      let overage = antigravityPlan?.creditsOverage else { return nil }
-    return overage
-      ? "Used only after the plan quota runs out, when AI Credit Overages is on."
-      : "Not usable for Antigravity on this plan."
-  }
 }
 
 public struct TrayStatusSummary: Sendable, Equatable {
@@ -552,7 +518,7 @@ public enum TrayFormat {
   }
 
   public static func planLabel(_ plan: String?, provider: String) -> String {
-    guard let plan, !plan.isEmpty else { return "" }
+    guard provider != "antigravity", let plan, !plan.isEmpty else { return "" }
     if provider == "cursor" {
       return [
         "plus": "X Plus", "premium": "X Premium", "super": "X Super", "unified_ultra": "X Ultra",

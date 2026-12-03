@@ -193,7 +193,6 @@ public sealed class DashboardAccount
     public bool? TrayHidden { get; set; }
     public List<QuotaWindow> Windows { get; set; } = new();
     public AccountCapabilities Capabilities { get; set; } = new();
-    public AntigravityPlan? AntigravityPlan { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public System.Text.Json.JsonElement SignInNeeded { get; set; }
     [JsonIgnore] public IReadOnlyList<string> SignInNeededPlatforms
     {
@@ -276,17 +275,6 @@ public sealed class ClaudeOpenReply
     public string? Platform { get; set; }
     public string? State { get; set; }
     public string? OperationId { get; set; }
-}
-
-public sealed class AntigravityPlan
-{
-    public string Class { get; set; } = "";
-    public string QuotaPolicy { get; set; } = "";
-    public string Summary { get; set; } = "";
-    public List<string> Models { get; set; } = new();
-    public bool? ThirdPartyModels { get; set; }
-
-    [JsonIgnore] public bool IsProOrUltra => Class is "pro" or "pro-trial" or "ultra" or "ultra-5x" or "ultra-20x";
 }
 
 public static class Formatting
@@ -531,7 +519,7 @@ public static class Formatting
 
     public static string PlanLabel(string? plan, string provider)
     {
-        if (string.IsNullOrWhiteSpace(plan)) return "";
+        if (provider == "antigravity" || string.IsNullOrWhiteSpace(plan)) return "";
         if (provider == "cursor") return plan switch
         {
             "plus" => "X Plus", "premium" => "X Premium", "super" => "X Super", "unified_ultra" => "X Ultra",

@@ -546,8 +546,7 @@ public partial class MainWindow : Window
             return new() { new("5h", "5-hour", a => Formatting.CodexPrimaryWindows(a).FirstOrDefault(w => w.Key == "five_hour")), new("week", "Weekly", a => Formatting.CodexPrimaryWindows(a).FirstOrDefault(w => w.Key == "seven_day")) };
         var windows = accounts.SelectMany(Meters).DistinctBy(window => window.Key).ToArray();
         var keys = windows.Select(window => window.Key).ToHashSet(StringComparer.Ordinal);
-        bool noCli = keys.Count == 0 && accounts.Any(account =>
-            account.Status != "needs_sign_in" && (account.AntigravityPlan?.QuotaPolicy != "none" || account.Status is not ("ok" or "cached")));
+        bool noCli = keys.Count == 0 && accounts.Any(account => account.Status != "needs_sign_in");
         bool showCanonical = noCli || AntigravityKeys.Any(item => keys.Contains(item.Key));
         var result = AntigravityKeys.Where(_ => showCanonical)
             .Select(item => new Column(item.Key, item.Caption, a => Meters(a).FirstOrDefault(w => w.Key == item.Key))).ToList();
@@ -655,30 +654,13 @@ public partial class MainWindow : Window
             quiet.VerticalAlignment = VerticalAlignment.Center;
             Grid.SetColumn(quiet, Ui.MeterColumn(0)); Grid.SetColumnSpan(quiet, Math.Max(1, columns.Count) * 2 - 1); grid.Children.Add(quiet);
         }
-        else if (provider == "antigravity" && account.AntigravityPlan is { QuotaPolicy: "none" } && !Meters(account).Any()
-            && account.Status is ("ok" or "cached"))
-        {
-            var quiet = Ui.Text("No Antigravity quota on this plan", 12, "Ink3", trim: true);
-            quiet.VerticalAlignment = VerticalAlignment.Center;
-            Grid.SetColumn(quiet, Ui.MeterColumn(0)); Grid.SetColumnSpan(quiet, Math.Max(1, columns.Count) * 2 - 1); grid.Children.Add(quiet);
-        }
-        else if (provider == "antigravity" && account.AntigravityPlan is { QuotaPolicy: "none" } && !Meters(account).Any())
-            for (int i = 0; i < columns.Count; i++)
-            {
-                var cell = MutedMeter(account.Id + "|" + columns[i].Key, AntigravityCliLabel, "Unavailable");
-                Grid.SetColumn(cell, Ui.MeterColumn(i)); Grid.SetColumnSpan(cell, 1); grid.Children.Add(cell);
-            }
         else for (int i = 0; i < columns.Count; i++)
         {
             var cell = Cell(provider, account, columns[i]);
             if (cell is null) continue;
             Grid.SetColumn(cell, Ui.MeterColumn(i));
-            var spanPool = columns[i].Key == "cli-3p-5h"
-                && columns.ElementAtOrDefault(i + 1) is { Key: "cli-3p-weekly" } weekly && weekly.Pick(account) is null
-                && cell is Meter { ValueShown: "Not on plan" };
-            Grid.SetColumnSpan(cell, spanPool ? 3 : 1);
+            Grid.SetColumnSpan(cell, 1);
             grid.Children.Add(cell);
-            if (spanPool) i++;
         }
         var slot = ActionSlot(account);
         if (slot is not null) { var surface = SlotSurface(slot); Grid.SetColumn(surface, Ui.ActsColumn(columns.Count)); grid.Children.Add(surface); }
@@ -733,8 +715,7 @@ public partial class MainWindow : Window
         {
             if (provider != "antigravity") return null;
             var label = AntigravityMissingLabel(account, column.Key);
-            var tooltip = label is "Not on plan" or "Weekly only" ? account.AntigravityPlan!.Summary : AntigravityCliLabel;
-            return MutedMeter(key, tooltip, label);
+            return MutedMeter(key, AntigravityCliLabel, label);
         }
         if (provider == "antigravity" && window.Status == "unavailable")
             return MutedMeter(key, Formatting.WindowLabel(account, window), "Unavailable");
@@ -757,11 +738,6 @@ public partial class MainWindow : Window
 
     internal static string AntigravityMissingLabel(DashboardAccount account, string key)
     {
-        if (account.AntigravityPlan is { } plan)
-        {
-            if (key is "cli-3p-5h" or "cli-3p-weekly" && plan.ThirdPartyModels == false) return "Not on plan";
-            if (key is "cli-gemini-5h" or "cli-3p-5h" && plan.QuotaPolicy == "weekly") return "Weekly only";
-        }
         if (account.Status == "ok" && !AntigravityKeys.Any(item => item.Key == key)
             && Meters(account).Any(window => window.Cached != true && window.Status is not ("cached" or "unavailable")))
             return "Not reported";
@@ -973,7 +949,8 @@ public partial class MainWindow : Window
             var line = new StackPanel { Orientation = Orientation.Horizontal };
             line.Children.Add(Ui.Text(Formatting.FitMiddle(who, 170 - Formatting.TextWidth(stateText, 11.5)), 11.5, "Ink3"));
             line.Children.Add(Ui.Text(stateText, 11.5, "Ink3"));
-            var plan = string.IsNullOrWhiteSpace(representative.Plan) ? "" : $" ({representative.Plan})";
+            var planLabel = Formatting.PlanLabel(representative.Plan, provider);
+            var plan = planLabel.Length == 0 ? "" : $" ({planLabel})";
             line.ToolTip = Ui.Tip($"{Formatting.ProviderName(provider)} {representative.Email ?? representative.Label}{plan}: {StatusWord(representative).ToLowerInvariant()} {Formatting.Relative(representative.SampledAt ?? representative.FetchedAt)}.");
             line.Uid = "meta:" + representative.Id;
             identity.Children.Add(line);
@@ -1152,7 +1129,6 @@ public partial class MainWindow : Window
     {
         var panel = new StackPanel();
         panel.Children.Add(DetailWindows(account));
-        AddAntigravityPlanDetails(panel, account);
         AddDetailFooter(panel, account);
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 10, 0, 0) };
         if (provider == "claude" && Formatting.IsSafeClaudeProfile(account.Capabilities.ClaudeProfileId))
@@ -1263,27 +1239,6 @@ public partial class MainWindow : Window
     {
         var index = Array.FindIndex(AntigravityKeys, item => item.Key == window.Key);
         return index >= 0 ? index : AntigravityKeys.Length;
-    }
-
-    private static void AddAntigravityPlanDetails(StackPanel panel, DashboardAccount account)
-    {
-        var plan = account.AntigravityPlan;
-        if (plan is null) return;
-        if (!string.IsNullOrWhiteSpace(plan.Summary))
-        {
-            var summary = Ui.Text(plan.Summary, 12, "Ink2", wrap: true); summary.Margin = new Thickness(0, 10, 0, 0);
-            panel.Children.Add(summary);
-        }
-        if (plan.Models.Count > 0)
-        {
-            var models = Ui.Text("Models: " + string.Join(", ", plan.Models), 12, "Ink3", wrap: true); models.Margin = new Thickness(0, 4, 0, 0);
-            panel.Children.Add(models);
-        }
-        if (plan.IsProOrUltra)
-        {
-            var family = Ui.Text("Family members sharing this plan may share one quota pool.", 12, "Ink3", wrap: true); family.Margin = new Thickness(0, 4, 0, 0);
-            panel.Children.Add(family);
-        }
     }
 
     private static string AmountValue(QuotaWindow window)

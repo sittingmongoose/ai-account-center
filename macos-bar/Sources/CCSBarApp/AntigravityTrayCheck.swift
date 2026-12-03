@@ -56,7 +56,7 @@ enum AntigravityTrayCheck {
     let oldDetails = try detailsText(old, "antigravity:app-only")
     check(noAppNumber(oldDetails) && oldDetails.contains("does not report"), "Details says an older dashboard does not report T3's quota")
 
-    func noQuotaPlan(_ status: String) throws -> AccountDashboard {
+    func oldPlanKeys(_ status: String) throws -> AccountDashboard {
       try dashboard { accounts in
         accounts.filter { $0["provider"] as? String != "antigravity" || $0["id"] as? String == "antigravity:t3-down" }
           .map { account in
@@ -72,7 +72,7 @@ enum AntigravityTrayCheck {
       }
     }
     for status in ["ok", "cached", "error", "unavailable"] {
-      let text = try panelText(noQuotaPlan(status))
+      let text = try panelText(oldPlanKeys(status))
       check(!text.contains("No Antigravity quota") && count(text, "Unavailable") >= 4,
         "a \(status) read with an old plan key reads Unavailable, never a plan line (read \(text))")
     }

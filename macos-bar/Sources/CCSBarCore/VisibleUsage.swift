@@ -32,6 +32,7 @@ extension DashboardAccount {
           || Self.normalized(window.label).contains("chatpass") { return false }
         if Self.isProPlan(plan), Self.isFiveHour(window), !Self.hasUsageValue(window) { return false }
       case "antigravity":
+        if window.key == "google-ai-credits" { return false }
         if window.isMeter && !TrayColumns.isAntigravityCLI(window.key) { return false }
       case "qwen":
         let key = Self.normalized(window.key)

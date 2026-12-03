@@ -17,7 +17,8 @@ The panel is 760 logical pixels wide (850 tall), clamped to the monitor's work a
   "In T3 (Antigravity CLI)". When any canonical pool is reported, the tray uses Home's four captions in order:
   T3 Gemini 5hr, T3 Gemini wk, T3 Claude GPT 5hr, T3 Claude GPT wk. Extra T3 pools follow, up to five compact columns total.
   A missing extra pool shows "Not reported" when T3 has a live reading. The tray uses "Unavailable" for failed CLI
-  readings and keeps the plan summary, model list and plan-specific quota messages. App quotas and AI credit balances are
+  readings. Antigravity rows show no plan name, Google AI credits or Google Cloud project: the CLI usage reading
+  does not report them, and an older dashboard's plan, credits and project keys are ignored. App quotas are
   in the dashboard's Details pop-up.
 - **Other providers** (Cursor, Muse Code, Kimi Code, Qwen, Z.ai, OpenCode Go, and any provider the server adds later,
   with a neutral mark): one card per provider with up to three labelled meters; Qwen's packs button lists every pack.

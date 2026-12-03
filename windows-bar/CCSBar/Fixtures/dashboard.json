@@ -710,7 +710,7 @@
     "providerLabel": "Antigravity",
     "label": "Antigravity account 1",
     "email": "antigravity-1@example.com",
-    "plan": "Google AI Pro",
+    "plan": null,
     "platform": "ubuntu",
     "source": "Sanitized fixture reading",
     "status": "cached",
@@ -814,19 +814,6 @@
       "limit": null,
       "unit": null,
       "kind": "rate_limit"
-     },
-     {
-      "key": "google-ai-credits",
-      "label": "Google AI credits",
-      "usedPercent": null,
-      "remainingPercent": null,
-      "resetAt": null,
-      "windowMinutes": null,
-      "used": null,
-      "limit": null,
-      "unit": "credits",
-      "kind": "balance",
-      "remaining": 500
      }
     ],
     "capabilities": {
@@ -835,14 +822,6 @@
      "claudePlatforms": [],
      "antigravityProfileId": "example-1",
      "antigravityHostIds": ["ubuntu"]
-    },
-    "antigravityPlan": {
-     "class": "pro",
-     "quotaPolicy": "five-hour-weekly",
-     "summary": "Refreshes every 5 hours up to a weekly limit.",
-     "models": ["Gemini 3.8 Flash", "Gemini 3.7 Flash", "Gemini 3.6 Flash", "Gemini 3.1 Pro", "Claude Sonnet 5.5", "Claude Opus 5.5", "Claude Sonnet 4.6", "Claude Opus 4.6", "GPT-OSS-120B"],
-     "thirdPartyModels": true,
-     "creditsOverage": true
     }
    },
    {
@@ -851,7 +830,7 @@
     "providerLabel": "Antigravity",
     "label": "Antigravity account 3",
     "email": "antigravity-3@example.com",
-    "plan": "Free",
+    "plan": null,
     "platform": "ubuntu",
     "source": "Sanitized fixture reading",
     "status": "cached",
@@ -915,14 +894,6 @@
      "claudePlatforms": [],
      "antigravityProfileId": "example-3",
      "antigravityHostIds": ["ubuntu"]
-    },
-    "antigravityPlan": {
-     "class": "free",
-     "quotaPolicy": "weekly",
-     "summary": "Weekly quota only; no 5-hour refresh.",
-     "models": ["Gemini 3.8 Flash", "Gemini 3.7 Flash", "Gemini 3.6 Flash", "Gemini 3.1 Pro", "Claude Sonnet 4.6", "Claude Opus 4.6", "GPT-OSS-120B"],
-     "thirdPartyModels": true,
-     "creditsOverage": false
     }
    },
    {
@@ -931,7 +902,7 @@
     "providerLabel": "Antigravity",
     "label": "Antigravity account 5",
     "email": "antigravity-5@example.com",
-    "plan": "Google AI Pro",
+    "plan": null,
     "platform": "ubuntu",
     "status": "ok",
     "windows": [
@@ -973,7 +944,7 @@
     "providerLabel": "Antigravity",
     "label": "Antigravity account 4",
     "email": "antigravity-4@example.com",
-    "plan": "Google Workspace",
+    "plan": null,
     "platform": "ubuntu",
     "source": "Sanitized fixture reading",
     "status": "ok",
@@ -988,14 +959,6 @@
      "claudePlatforms": [],
      "antigravityProfileId": "example-4",
      "antigravityHostIds": ["ubuntu"]
-    },
-    "antigravityPlan": {
-     "class": "workspace",
-     "quotaPolicy": "none",
-     "summary": "This plan does not include Antigravity coding quota.",
-     "models": [],
-     "thirdPartyModels": false,
-     "creditsOverage": false
     }
    },
    {

@@ -1002,7 +1002,7 @@ private func checkTrayPresentation() throws {
     "Cursor X plan names must not rename another provider's plan")
   try expect(TrayFormat.planLabel("unified_ultra", provider: "cursor") == "X Ultra"
     && TrayFormat.planLabel("ultra", provider: "cursor") == "Cursor Ultra"
-    && TrayFormat.planLabel("ultra", provider: "antigravity") == "Ultra",
+    && TrayFormat.planLabel("ultra", provider: "codex") == "Ultra",
     "New and legacy Cursor Ultra subscriptions must remain distinct")
   try expect(TrayFormat.planLabel("pro_plus", provider: "cursor") == "Pro+"
     && TrayFormat.planLabel("future-plan", provider: "cursor") == "future-plan"
@@ -1167,7 +1167,7 @@ private func checkAccountHeading() throws {
 }
 
 
-private func checkAntigravityPlanDisplay() throws {
+private func checkAntigravityColumns() throws {
   func window(_ key: String, _ label: String, _ values: [String: Any] = [:]) -> [String: Any] {
     var result: [String: Any] = [
       "key": key, "label": label, "usedPercent": NSNull(), "remainingPercent": NSNull(), "resetAt": NSNull(),
@@ -1179,54 +1179,14 @@ private func checkAntigravityPlanDisplay() throws {
   let original = try JSONSerialization.jsonObject(with: dashboardJSON) as! [String: Any]
   let prototype = (original["accounts"] as! [[String: Any]])[0]
   func account(_ id: String, _ provider: String = "antigravity", windows: [[String: Any]] = [],
-    plan: Any? = nil, status: String? = nil) throws -> DashboardAccount {
+    status: String? = nil) throws -> DashboardAccount {
     var value = prototype
     value["id"] = id
     value["provider"] = provider
     value["windows"] = windows
     if let status { value["status"] = status }
-    value["antigravityPlan"] = plan ?? NSNull()
     return try JSONDecoder().decode(DashboardAccount.self, from: JSONSerialization.data(withJSONObject: value))
   }
-  func plan(_ planClass: String, _ policy: String, thirdParty: Bool? = nil, overage: Bool? = nil,
-    summary: String = "summary", models: [String] = ["Gemini 3.8 Flash"]) -> [String: Any] {
-    var value: [String: Any] = ["class": planClass, "quotaPolicy": policy, "summary": summary, "models": models]
-    value["thirdPartyModels"] = thirdParty.map { $0 as Any } ?? NSNull()
-    value["creditsOverage"] = overage.map { $0 as Any } ?? NSNull()
-    return value
-  }
-
-  let pro = try account("agy-pro", plan: plan("pro", "five-hour-weekly", thirdParty: true, overage: true))
-  try expect(pro.antigravityPlan?.planClass == "pro" && pro.antigravityPlan?.quotaPolicy == "five-hour-weekly"
-    && pro.antigravityPlan?.summary == "summary" && pro.antigravityPlan?.models == ["Gemini 3.8 Flash"]
-    && pro.antigravityPlan?.thirdPartyModels == true && pro.antigravityPlan?.creditsOverage == true,
-    "A full antigravityPlan must decode every field")
-  try expect(pro.antigravityPlan?.sharesFamilyPool == true && pro.antigravityPlan?.weeklyOnly == false
-    && pro.antigravityPlan?.noQuota == false, "Pro shares the family-pool note and is not weekly-only or no-quota")
-  for name in ["ultra", "ultra-5x", "ultra-20x"] {
-    let ultra = try account("agy-\(name)", plan: plan(name, "five-hour-weekly"))
-    try expect(ultra.antigravityPlan?.sharesFamilyPool == true,
-      "\(name) is a paid Ultra class and shares the family-pool note")
-  }
-  let free = try account("agy-free", plan: plan("free", "weekly"))
-  let ws = try account("agy-ws", plan: plan("workspace", "none"))
-  try expect(free.antigravityPlan?.sharesFamilyPool == false && ws.antigravityPlan?.sharesFamilyPool == false,
-    "Free and Workspace never show the family-pool note")
-  let plus = try account("agy-plus", plan: plan("plus", "weekly"))
-  try expect(plus.antigravityPlan?.weeklyOnly == true && ws.antigravityPlan?.noQuota == true,
-    "quotaPolicy maps to the weekly-only and no-quota rules")
-  let future = try account("agy-future", plan: plan("pro-max-2030", "five-hour-weekly"))
-  try expect(future.antigravityPlan?.planClass == "pro-max-2030" && future.antigravityPlan?.sharesFamilyPool == false,
-    "An unknown plan class must pass through without claiming a known class's rules")
-  let malformed = try account("agy-bad", plan: ["class": 42, "quotaPolicy": ["weekly"], "models": "nope",
-    "thirdPartyModels": "yes", "creditsOverage": 1, "summary": 7])
-  try expect(malformed.antigravityPlan != nil && malformed.antigravityPlan?.planClass == nil
-    && malformed.antigravityPlan?.models.isEmpty == true && malformed.antigravityPlan?.thirdPartyModels == nil,
-    "Malformed plan fields must read as absent, never fail the account")
-  let nonObject = try account("agy-worse", plan: 7)
-  let missing = try account("agy-none")
-  try expect(nonObject.antigravityPlan == nil && missing.antigravityPlan == nil,
-    "A non-object or missing antigravityPlan reads as an unknown plan")
 
   let scrambled = try account("agy-full", windows: [
     window("cli-3p-weekly", "Claude and GPT models · Weekly", ["usedPercent": 1]),
@@ -1268,44 +1228,32 @@ private func checkAntigravityPlanDisplay() throws {
     && TrayColumns.labelParts(" · B") == nil,
     "Labels without a whole pool · period pair stay one line")
 
-  let weekly = try account("agy-weekly", plan: plan("free", "weekly", thirdParty: true))
-  try expect(weekly.antigravityMissingCell("cli-gemini-5h") == .weeklyOnly && weekly.antigravityMissingCell("cli-3p-5h") == .weeklyOnly
-    && weekly.antigravityMissingCell("cli-gemini-weekly") == .unavailable,
-    "A weekly-only plan's 5-hour cells read Weekly only")
-  let geminiOnly = try account("agy-gemini", plan: plan("enterprise-standard", "pooled-7d", thirdParty: false))
-  try expect(geminiOnly.antigravityMissingCell("cli-3p-5h") == .notOnPlan
-    && geminiOnly.antigravityMissingCell("cli-3p-weekly") == .notOnPlan
-    && geminiOnly.antigravityMissingCell("cli-gemini-5h") == .unavailable,
-    "A plan with no Claude/GPT models reads Not on plan for both of that pool's cells")
-  let weeklyGeminiOnly = try account("agy-both", plan: plan("free", "weekly", thirdParty: false))
-  try expect(weeklyGeminiOnly.antigravityMissingCell("cli-3p-5h") == .notOnPlan,
-    "Not on plan beats Weekly only: a weekly Claude/GPT window does not exist either")
-  let noPlanAccount = try account("agy-noplan")
-  try expect(noPlanAccount.antigravityMissingCell("cli-gemini-5h") == .unavailable
-    && pro.antigravityMissingCell("cli-3p-weekly") == .unavailable,
-    "Without a plan fact that explains the gap, the cell keeps the unavailable treatment")
+  let noReading = try account("agy-empty")
+  try expect(noReading.antigravityMissingCell("cli-gemini-5h") == .unavailable
+    && noReading.antigravityMissingCell("cli-3p-weekly") == .unavailable,
+    "A missing canonical pool keeps the unavailable treatment")
   let argonFree = try account("agy-argon-free", windows: [
     window("cli-gemini-weekly", "Gemini Models · Weekly", ["usedPercent": 0, "windowMinutes": 10080]),
     window("cli-3p-weekly", "Claude and GPT models · Weekly", ["usedPercent": 0, "windowMinutes": 10080]),
-  ], plan: plan("free", "weekly", thirdParty: false), status: "ok")
+  ], status: "ok")
   let argonPro = try account("agy-argon-pro", windows: [
     window("cli-gemini-weekly", "Gemini Models · Weekly", ["usedPercent": 1, "windowMinutes": 10080]),
     window("cli-gemini-argon-wtu-weekly", "Gemini 4 Argon · Weekly", ["usedPercent": 1, "windowMinutes": 10080]),
-  ], plan: plan("pro", "five-hour-weekly", thirdParty: true), status: "ok")
+  ], status: "ok")
   try expect(TrayColumns.antigravity([argonPro, argonFree]).map(\.key).contains("cli-gemini-argon-wtu-weekly"),
     "The Argon pool gets its own column")
   try expect(argonFree.antigravityMissingCell("cli-gemini-argon-wtu-weekly") == .notReported
-    && argonFree.antigravityMissingCell("cli-gemini-5h") == .weeklyOnly
-    && argonFree.antigravityMissingCell("cli-3p-5h") == .notOnPlan,
-    "A pool another account reports reads Not reported; the four columns keep their plan wording")
-  let argonNoReading = try account("agy-argon-none", plan: plan("free", "weekly", thirdParty: false), status: "ok")
+    && argonFree.antigravityMissingCell("cli-gemini-5h") == .unavailable
+    && argonFree.antigravityMissingCell("cli-3p-5h") == .unavailable,
+    "A pool another account reports reads Not reported; canonical gaps stay Unavailable")
+  let argonNoReading = try account("agy-argon-none", status: "ok")
   let argonFailed = try account("agy-argon-failed", windows: [
     window("cli-gemini-weekly", "Gemini Models · Weekly", ["usedPercent": 0, "windowMinutes": 10080]),
-  ], plan: plan("free", "weekly", thirdParty: false), status: "error")
+  ], status: "error")
   let argonCached = try account("agy-argon-cached", windows: [
     window("cli-gemini-weekly", "Gemini Models · Weekly", ["usedPercent": 0, "windowMinutes": 10080]),
     window("cli-3p-weekly", "Claude and GPT models · Weekly", ["usedPercent": 0, "windowMinutes": 10080]),
-  ], plan: plan("free", "weekly", thirdParty: false), status: "cached")
+  ], status: "cached")
   try expect(argonNoReading.antigravityMissingCell("cli-gemini-argon-wtu-weekly") == .unavailable
     && argonFailed.antigravityMissingCell("cli-gemini-argon-wtu-weekly") == .unavailable
     && argonCached.antigravityMissingCell("cli-gemini-argon-wtu-weekly") == .unavailable,
@@ -1313,45 +1261,8 @@ private func checkAntigravityPlanDisplay() throws {
   try expect(AntigravityMissingCell.notReported.text == "Not reported"
     && AntigravityMissingCell.notReported.help == "Google reports no such quota for this account.",
     "The Not reported cell's text and tooltip")
-  try expect(AntigravityMissingCell.weeklyOnly.text == "Weekly only" && AntigravityMissingCell.notOnPlan.text == "Not on plan"
-    && AntigravityMissingCell.unavailable.text == "Unavailable",
-    "The muted cell texts are the spec's exact strings")
-
-  let workspace = try account("agy-ws3", windows: [], plan: plan("workspace", "none"), status: "ok")
-  try expect(workspace.antigravityNoQuota, "A no-quota plan with no windows shows the one-line row")
-  let workspaceReporting = try account("agy-ws4", windows: [window("cli-gemini-weekly", "Gemini Models · Weekly", ["usedPercent": 3])],
-    plan: plan("workspace", "none"))
-  let claudeNoQuota = try account("claude-x", "claude", windows: [], plan: plan("workspace", "none"))
-  try expect(!workspaceReporting.antigravityNoQuota && !pro.antigravityNoQuota && !claudeNoQuota.antigravityNoQuota,
-    "Reported windows, a quota plan or another provider never show the no-quota line")
-  let workspaceCached = try account("agy-ws5", windows: [], plan: plan("workspace", "none"), status: "cached")
-  try expect(workspaceCached.antigravityNoQuota,
-    "A cached read of a no-quota plan with nothing reported shows the no-quota line")
-  for status in ["error", "unavailable"] {
-    let workspaceUnread = try account("agy-ws-\(status)", windows: [], plan: plan("workspace", "none"), status: status)
-    try expect(!workspaceUnread.antigravityNoQuota,
-      "A \(status) read of a no-quota plan never shows the no-quota line")
-  }
-
-  let credits = window("google-ai-credits", "Google AI credits", ["used": 0, "limit": 250, "remaining": 250, "unit": "credits", "kind": "balance"])
-  let withCredits = try account("agy-credits", windows: [credits], plan: plan("pro", "five-hour-weekly", overage: true))
-  let creditWindow = withCredits.windows[0]
-  try expect(withCredits.antigravityCreditsHint(creditWindow)
-    == "Used only after the plan quota runs out, when AI Credit Overages is on.",
-    "An overage plan's credits row says when the credits are used")
-  let noOverage = try account("agy-nooverage", windows: [credits], plan: plan("free", "weekly", overage: false))
-  try expect(noOverage.antigravityCreditsHint(noOverage.windows[0]) == "Not usable for Antigravity on this plan.",
-    "A plan without overage says the credits are not usable for Antigravity")
-  let oldDashboard = try account("agy-old", windows: [credits])
-  try expect(oldDashboard.antigravityCreditsHint(creditWindow) == nil,
-    "Without the plan object the credits row reads as it always has")
-  try expect(TrayColumns.amountLabel(provider: "antigravity", creditWindow) == "AI credits (overage)"
-    && TrayColumns.amountLabel(provider: "claude", creditWindow) == "Google AI credits",
-    "Only the Antigravity credits window takes the overage label")
-  let meterWindow = scrambled.windows[0]
-  try expect(TrayColumns.amountLabel(provider: "antigravity", meterWindow) == meterWindow.label
-    && withCredits.antigravityCreditsHint(meterWindow) == nil,
-    "Pool windows keep their reported labels and carry no credits hint")
+  try expect(AntigravityMissingCell.unavailable.text == "Unavailable",
+    "The muted cell text is the spec's exact string")
 }
 
 
@@ -3449,8 +3360,8 @@ private func checkAntigravityCLIOnly() throws {
     try expect(cliKeys.map { shown(both, $0) } == [29.68, 8.48, 3.5, 6.25] && shown(both, "cli-gemini-argon-wtu-weekly") == 12.5,
       "Each T3 cell shows T3's own reading, never the app's and never a sum")
     try expect(!both.visibleWindows.contains { $0.isMeter && !$0.key.hasPrefix("cli-") }
-      && both.visibleWindows.contains { $0.key == "google-ai-credits" },
-      "No app pool is a tray window (Details included); the account-wide credits row stays")
+      && !both.visibleWindows.contains { $0.key == "google-ai-credits" },
+      "No app pool is a tray window (Details included) and there is no credits row")
     try expect(TrayColumns.detailsMeterOrder(provider: "antigravity", both.visibleWindows.filter(\.isMeter)).map(\.key)
       == cliKeys + ["cli-gemini-argon-wtu-weekly"], "Details lists T3's pools in the row's order")
     let firstDetails = both.visibleWindows.first { $0.key == "cli-gemini-5h" }.map { TrayColumns.fullLabel(provider: "antigravity", $0) }
@@ -3495,7 +3406,7 @@ private func checkAntigravityCLIOnly() throws {
       "An app-only dashboard's live app reading never makes a T3 pool read Not reported")
   }
 
-  scenario("plan wording on T3's columns") {
+  scenario("old plan keys ignored on T3's columns") {
     var weekly = try JSONSerialization.jsonObject(with: Data(contentsOf: fixture)) as! [String: Any]
     weekly["accounts"] = (weekly["accounts"] as! [[String: Any]]).filter { $0["id"] as? String == "antigravity:app-only" }
       .map { account in
@@ -3505,9 +3416,9 @@ private func checkAntigravityCLIOnly() throws {
         return account
       }
     let free = try JSONDecoder().decode(AccountDashboard.self, from: JSONSerialization.data(withJSONObject: weekly)).accounts[0]
-    try expect(free.antigravityMissingCell("cli-gemini-5h") == .weeklyOnly && free.antigravityMissingCell("cli-3p-weekly") == .notOnPlan
+    try expect(free.antigravityMissingCell("cli-gemini-5h") == .unavailable && free.antigravityMissingCell("cli-3p-weekly") == .unavailable
       && free.antigravityMissingCell("cli-gemini-weekly") == .unavailable,
-      "Weekly only and Not on plan apply to T3's columns")
+      "An old server's plan object never reword a missing T3 pool")
   }
   scenario("legacy cached flag") {
     let object = try JSONSerialization.jsonObject(with: Data(contentsOf: fixture)) as! [String: Any]
@@ -3561,8 +3472,8 @@ do {
   print("PASS Fable plan labels, exact Codex cells, menu-bar reading, two-decimal numbers, and no-overshoot motion")
   try checkAccountHeading()
   print("PASS account rows head with the Label and carry the email on their second line")
-  try checkAntigravityPlanDisplay()
-  print("PASS Antigravity plan decoding, four-column order, muted missing cells, no-quota line, and credits hint")
+  try checkAntigravityColumns()
+  print("PASS Antigravity four-column order, muted missing cells, and pool labels")
   try checkAntigravityHasNoPlanDisplay()
   print("PASS Antigravity rows show no plan, credits or project line; other providers keep their plan")
   try checkAntigravityCLIOnly()

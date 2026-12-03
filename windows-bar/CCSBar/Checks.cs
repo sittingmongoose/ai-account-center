@@ -293,18 +293,18 @@ public static partial class Checks
             var fixture = FixtureRender.LoadFixture(out _);
             foreach (var status in new[] { "ok", "cached", "error", "unavailable" })
             {
-                fixture.Accounts = new List<DashboardAccount> { new() { Id = "r2", Provider = "antigravity", Label = "Fixture", Status = status, AntigravityPlan = new AntigravityPlan { QuotaPolicy = "none" } } };
+                fixture.Accounts = new List<DashboardAccount> { new() { Id = "r2", Provider = "antigravity", Label = "Fixture", Status = status } };
                 window.ApplyDashboardSample(fixture);
-                var noQuotaLine = Walk(window.ContentPanel).OfType<System.Windows.Controls.TextBlock>().Any(block => block.Text == "No Antigravity quota on this plan");
+                var planLine = Walk(window.ContentPanel).OfType<System.Windows.Controls.TextBlock>().Any(block => block.Text == "No Antigravity quota on this plan");
                 var cells = Walk(window.ContentPanel).OfType<Meter>().Where(meter => meter.Kind == MeterKind.Compact && meter.Key.StartsWith("r2|", StringComparison.Ordinal)).ToArray();
-                report.Checks[$"r2_old_plan_key_{status}_read"] = !window.IsStale && !noQuotaLine && cells.Length == 4
+                report.Checks[$"r2_old_plan_key_{status}_read"] = !window.IsStale && !planLine && cells.Length == 4
                     && cells.All(meter => meter is { Target: null, DrawnUnavailable: true, ValueShown: "Unavailable" });
             }
             foreach (var setup in new[] { true, false })
             {
-                fixture.Accounts = new List<DashboardAccount> { new() { Id = "r2", Provider = "antigravity", Label = "Fixture", Status = setup ? "needs_sign_in" : "ok", AntigravityPlan = setup ? null : new AntigravityPlan { QuotaPolicy = "none" } } };
+                fixture.Accounts = new List<DashboardAccount> { new() { Id = "r2", Provider = "antigravity", Label = "Fixture", Status = setup ? "needs_sign_in" : "ok" } };
                 window.ApplyDashboardSample(fixture);
-                report.Checks[setup ? "r2_lone_setup_row_renders" : "r2_lone_no_quota_row_renders"] = !window.IsStale
+                report.Checks[setup ? "r2_lone_setup_row_renders" : "r2_lone_empty_antigravity_row_renders"] = !window.IsStale
                     && FixtureRender.FindUid(window.ContentPanel, "row:r2") is not null;
             }
             var shown = fixture.Accounts[0]; shown.Status = "error"; shown.Host = "nas1";
@@ -1068,8 +1068,7 @@ public static partial class Checks
         report.Checks["antigravity_cached_flag_cannot_explain_missing_extra_pool"] =
             MainWindow.AntigravityMissingLabel(account, extra.Key) == "Unavailable";
         account.Windows = [new() { Key = "gemini-weekly", UsedPercent = 29 }];
-        account.AntigravityPlan = new AntigravityPlan { QuotaPolicy = "weekly", ThirdPartyModels = false };
-        report.Checks["antigravity_old_plan_key_never_explains_missing_t3_cells"] =
+        report.Checks["antigravity_missing_canonical_t3_cells_read_unavailable"] =
             MainWindow.AntigravityMissingLabel(account, "cli-3p-5h") == "Unavailable"
             && MainWindow.AntigravityMissingLabel(account, "cli-gemini-5h") == "Unavailable"
             && MainWindow.AntigravityMissingLabel(account, "cli-gemini-weekly") == "Unavailable";

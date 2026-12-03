@@ -45,25 +45,6 @@ struct AccountDetailsBody: View {
         if let message = account.message {
           Text(message).font(.system(size: 12)).foregroundStyle(palette.label2).fixedSize(horizontal: false, vertical: true)
         }
-        if let plan = account.antigravityPlan {
-          VStack(alignment: .leading, spacing: 4) {
-            if let summary = plan.summary, !summary.isEmpty {
-              Text(summary).font(.system(size: 12)).foregroundStyle(palette.label2)
-                .fixedSize(horizontal: false, vertical: true)
-            }
-            if !plan.models.isEmpty {
-              Text("Models: \(plan.models.joined(separator: ", "))")
-                .font(.system(size: 11.5)).foregroundStyle(palette.label2)
-                .fixedSize(horizontal: false, vertical: true)
-            }
-            if plan.sharesFamilyPool {
-              Text("Family members sharing this plan may share one quota pool.")
-                .font(.system(size: 11.5)).foregroundStyle(palette.label3)
-                .fixedSize(horizontal: false, vertical: true)
-            }
-          }
-          .accessibilityElement(children: .combine)
-        }
         if let notice = account.antigravityCLINotice {
           Text(notice).font(.system(size: 12)).foregroundStyle(palette.warnText).fixedSize(horizontal: false, vertical: true)
         }
@@ -95,7 +76,7 @@ struct AccountDetailsBody: View {
         if !amounts.isEmpty {
           VStack(alignment: .leading, spacing: 0) {
             ForEach(amounts) { window in
-              AmountRow(window: window, provider: account.provider, hint: account.antigravityCreditsHint(window))
+              AmountRow(window: window, provider: account.provider)
             }
           }
         }
@@ -131,17 +112,15 @@ struct AccountDetailsBody: View {
 struct AmountRow: View {
   let window: AccountQuotaWindow
   var provider: String = ""
-  var hint: String? = nil
   var body: some View {
     withPalette { palette in
       VStack(alignment: .leading, spacing: 2) {
         HStack(alignment: .firstTextBaseline) {
-          Text(TrayColumns.amountLabel(provider: provider, window)).font(.system(size: 12.5)).foregroundStyle(palette.label)
+          Text(window.label).font(.system(size: 12.5)).foregroundStyle(palette.label)
           Spacer(minLength: 8)
           Text(value).font(.system(size: 12.5, weight: .medium)).monospacedDigit().foregroundStyle(palette.label)
         }
         if let sub { Text(sub).font(.system(size: 11)).foregroundStyle(palette.label2) }
-        if let hint { Text(hint).font(.system(size: 11)).foregroundStyle(palette.label3) }
       }
       .padding(.vertical, 6)
       .overlay(alignment: .top) { Rectangle().fill(palette.separator).frame(height: 0.5) }
