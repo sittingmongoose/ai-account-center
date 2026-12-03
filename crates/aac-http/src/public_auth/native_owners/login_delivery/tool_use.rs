@@ -240,25 +240,55 @@ pub(super) fn in_use(registry: &Registry, computer: &str, entry: &Entry, fp: &st
             })
 }
 
-pub(super) fn has_applied_tools(entry: &Entry, computer: &str) -> bool {
-    entry
-        .holder(computer)
-        .is_some_and(|h| !h.applied_tools.is_empty())
+pub(super) fn prune_applied_tools(entry: &mut Entry, computer: &str, tools: &[PinTool]) {
+    if let Some(holder) = entry.holders.iter_mut().find(|h| h.computer == computer) {
+        holder.applied_tools.retain(|tool, recorded| {
+            tools.iter().any(|row| {
+                row.tool == *tool
+                    && (row.state == "unreadable"
+                        || (row.state == "key"
+                            && row.fingerprint.as_deref() == Some(recorded.as_str())))
+            })
+        });
+    }
 }
 
-pub(super) fn applied_tool_refusal(entry: &Entry, computer: &str, outcome: &str) -> DeliveryResult {
-    let names = entry
-        .holder(computer)
-        .map(|h| {
-            h.applied_tools
-                .keys()
-                .map(|word| {
-                    Tool::admit(word).map_or_else(|| word.clone(), |t| t.label().to_owned())
-                })
-                .collect::<Vec<_>>()
-                .join(", ")
+fn active_applied_tools(registry: &Registry, entry: &Entry, computer: &str) -> Vec<String> {
+    let Some(holder) = entry.holder(computer) else {
+        return vec![];
+    };
+    let scanned = registry.pin(computer).and_then(|pin| pin.tools.as_deref());
+    holder
+        .applied_tools
+        .iter()
+        .filter(|(tool, recorded)| match scanned {
+            None => true,
+            Some(rows) => rows.iter().any(|row| {
+                row.tool == **tool
+                    && (row.state == "unreadable"
+                        || (row.state == "key"
+                            && row.fingerprint.as_deref() == Some(recorded.as_str())))
+            }),
         })
-        .unwrap_or_default();
+        .map(|(tool, _)| tool.clone())
+        .collect()
+}
+
+pub(super) fn has_applied_tools(registry: &Registry, entry: &Entry, computer: &str) -> bool {
+    !active_applied_tools(registry, entry, computer).is_empty()
+}
+
+pub(super) fn applied_tool_refusal(
+    registry: &Registry,
+    entry: &Entry,
+    computer: &str,
+    outcome: &str,
+) -> DeliveryResult {
+    let names = active_applied_tools(registry, entry, computer)
+        .into_iter()
+        .map(|word| Tool::admit(&word).map_or(word, |t| t.label().to_owned()))
+        .collect::<Vec<_>>()
+        .join(", ");
     DeliveryResult {
         computer: computer.to_owned(),
         state: "refused".to_owned(),
@@ -414,7 +444,7 @@ async fn reach(
             .map(|tool| tool_result(&label(&computer, *tool), state, *tool))
             .collect::<Vec<_>>()
     };
-    let probed = probe(calls, registry, request.target, &request.entry).await;
+    let probed = probe(calls, registry, request.target, &mut request.entry).await;
     let entry = &mut request.entry;
     Ok(match probed {
         Probe::Stop(state) => {
@@ -630,6 +660,7 @@ pub(super) async fn unapply_tools(
                 if held == fp || recorded.as_deref() == Some(held.as_str()) {
                     held
                 } else {
+                    set_applied_tool(&mut request.entry, &computer, tool, None);
                     results.push(tool_result(&at_label, "other-key", tool));
                     continue;
                 }

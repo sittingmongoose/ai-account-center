@@ -543,14 +543,19 @@ fn unapply(args: &Value) -> Result<Value, Failure> {
         return Err(refused("invalid login request"));
     }
     let (home, ccs) = roots(args)?;
-    let target = crate::signin::find_claude_profile_dir(&home, &ccs, profile)
-        .ok_or_else(|| refused("unknown Claude profile"))?;
     let file = claim(&ccs, &wanted.2, &wanted.0)?;
     if let Some(record) = file.read()?
         && !same(&record.summary, &wanted)
     {
         return Err(Failure::new(Cause::IdentityMismatch, IDENTITY));
     }
+    let Some(target) = crate::signin::find_claude_profile_dir(&home, &ccs, profile) else {
+        return Ok(json!({
+            "ok": true,
+            "removed": false,
+            "os": os(),
+        }));
+    };
     let outcome =
         claude_profile_settings::unapply(&ccs, &target.root, &target.path, &target.name, expect)?;
     let removed = matches!(outcome, Unapplied::Removed);
@@ -1566,6 +1571,24 @@ mod tests {
         assert_eq!(err.cause, Cause::NotInstalled);
         assert!(!home.path().join(".vibe").exists());
         let gone = run("login-unapply", &tool_args(&home, "mistral", None, &fp)).unwrap();
+        assert_eq!(gone["removed"], false);
+    }
+
+    #[test]
+    fn login_unapply_returns_absent_when_profile_folder_was_deleted() {
+        let home = home();
+        let profile = home.path().join(".claude-t3").join("work");
+        std::fs::create_dir_all(&profile).unwrap();
+        let settings = profile.join("settings.json");
+        write_0600(&settings, br#"{"theme":"dark"}"#);
+        run("login-put", &put_args(&home, TOKEN, "absent")).unwrap();
+        let fp = credential::fingerprint(TOKEN);
+        let applied = run("login-apply", &apply_args(&home, "work", &fp, "absent")).unwrap();
+        assert_eq!(applied["written"], "applied");
+        std::fs::remove_dir_all(&profile).unwrap();
+
+        let gone = run("login-unapply", &unapply_args(&home, "work", &fp)).unwrap();
+        assert_eq!(gone["ok"], true);
         assert_eq!(gone["removed"], false);
     }
 }
