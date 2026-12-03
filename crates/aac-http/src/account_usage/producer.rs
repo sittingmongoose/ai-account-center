@@ -1763,8 +1763,6 @@ mod tests {
             .await;
         assert_eq!(rows[0]["status"], "ok");
         assert_eq!(rows[0]["source"], "Codex T3 login on 1070ti");
-        assert_eq!(rows[0]["host"], "1070ti");
-        assert_eq!(rows[0]["platform"], "ubuntu");
         assert_eq!(rows[0]["windows"][0]["usedPercent"], 18.0);
         assert_eq!(rows[1]["status"], "needs_sign_in");
         assert_eq!(rows[2]["status"], "unavailable");

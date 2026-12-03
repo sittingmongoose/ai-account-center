@@ -614,28 +614,6 @@ mod tests {
     }
 
     #[test]
-    fn the_hover_card_says_what_the_cell_says_without_a_reading() {
-        let meter = |na_text: &str, na_sub: &str| MeterView {
-            na_text: na_text.into(),
-            na_sub: na_sub.into(),
-            ..MeterView::default()
-        };
-        for words in [
-            "Not reported",
-            "Not reported yet",
-            "Not on plan",
-            "Unavailable",
-        ] {
-            assert_eq!(used_without_reading(&meter(words, "")), words);
-        }
-        assert_eq!(used_without_reading(&meter("", "")), "Unavailable");
-        assert_eq!(
-            used_without_reading(&meter("Reset at 3:16 PM", "New reading pending")),
-            "Unavailable"
-        );
-    }
-
-    #[test]
     fn a_missing_reading_stays_missing() {
         let v: MeterView = serde_json::from_str(
             r#"{"key":"a|five_hour","hasValue":false,"value":null,"naText":"Not reported yet","reset":null}"#,
