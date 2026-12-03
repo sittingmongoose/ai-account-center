@@ -33,6 +33,7 @@ pub struct LineBox {
     pub previous: Option<[f64; 4]>,
     pub(crate) codex_prefix: Option<DualXxh64>,
     plain_message_prefix: Option<Sha256>,
+    plain_message_tail: Option<(u64, Sha256)>,
     plain_message_cut: Option<u64>,
     pub codex_prefix_saved: Option<String>,
     pub codex_prefix_state_saved: Option<String>,
@@ -57,12 +58,33 @@ impl LineBox {
         if let Some(hasher) = self.plain_message_prefix.as_mut() {
             hasher.update(bytes);
         }
+        self.plain_message_tail = None;
         self.through = through;
+    }
+
+    fn note_unterminated(&mut self, end: u64, tail: Option<Sha256>) {
+        self.plain_message_tail = tail.map(|hasher| (end - self.through, hasher));
+    }
+
+    fn tail_hasher(&self, bytes: &[u8]) -> Option<Sha256> {
+        self.plain_message_prefix.as_ref().map(|_| {
+            let mut hasher = Sha256::new();
+            hasher.update(bytes);
+            hasher
+        })
     }
 
     fn save_plain_codex_messages(&self, collector: &mut Collector, key: &str, complete: bool) {
         if let Some(hasher) = &self.plain_message_prefix {
-            let prefix = util::CodexMessagePrefix(self.through, util::digest_hex(&hasher.clone().finalize()));
+            let tail = self
+                .plain_message_tail
+                .as_ref()
+                .filter(|_| complete)
+                .map(|(len, tail)| util::UnterminatedTail {
+                    len: *len,
+                    digest: util::digest_hex(&tail.clone().finalize()),
+                });
+            let prefix = util::CodexMessagePrefix(self.through, util::digest_hex(&hasher.clone().finalize()), tail);
             collector.save_plain_codex_messages(
                 key,
                 self.plain_message_cut.unwrap_or(self.through),
@@ -350,6 +372,7 @@ pub fn read_lines<R: Read>(
             if let Some(hasher) = skipped_message_prefix.as_mut() {
                 hasher.update(&chunk);
             }
+            let mut skipped_tail = line_box.tail_hasher(&chunk);
             if let Some(hasher) = skipped_hash.as_mut() {
                 hasher.update(&chunk);
             }
@@ -369,6 +392,9 @@ pub fn read_lines<R: Read>(
                         if let Some(hasher) = skipped_message_prefix.as_mut() {
                             hasher.update(&chunk);
                         }
+                        if let Some(hasher) = skipped_tail.as_mut() {
+                            hasher.update(&chunk);
+                        }
                         if let Some(hasher) = skipped_hash.as_mut() {
                             hasher.update(&chunk);
                         }
@@ -381,6 +407,9 @@ pub fn read_lines<R: Read>(
                 line_box.through = offset;
                 line_box.codex_prefix = skipped_hash;
                 line_box.plain_message_prefix = skipped_message_prefix;
+                line_box.plain_message_tail = None;
+            } else {
+                line_box.note_unterminated(offset, skipped_tail);
             }
             continue;
         }
@@ -390,6 +419,8 @@ pub fn read_lines<R: Read>(
             Err(_) => {
                 if line_box.line_ended {
                     line_box.complete_line(offset, &chunk);
+                } else {
+                    line_box.note_unterminated(offset, line_box.tail_hasher(&chunk));
                 }
                 continue;
             }
@@ -401,6 +432,8 @@ pub fn read_lines<R: Read>(
         }
         if line_box.line_ended {
             line_box.complete_line(offset, &chunk);
+        } else {
+            line_box.note_unterminated(offset, line_box.tail_hasher(&chunk));
         }
         collector.count_line();
         if collector.row_cap {
@@ -555,9 +588,8 @@ pub fn read_into(
     line_box: &mut LineBox,
 ) -> Outcome {
     let outcome = read_into_inner(collector, kind, path, filekey, parse, flush, line_box);
-    if outcome == Outcome::Ok
+    if matches!(outcome, Outcome::Ok | Outcome::Unreadable)
         && kind == "codex"
-        && path.extension().is_some_and(|ext| ext == "zst")
         && let Some(cache) = &collector.decoded
     {
         cache.remove_finished(filekey);
@@ -1142,6 +1174,19 @@ pub fn scan_kind_files(
     false
 }
 
+fn forget_decoded_copy(collector: &Collector, path: &Path) {
+    if path_text(path).ends_with(".jsonl.zst")
+        && let Some(cache) = &collector.decoded
+    {
+        cache.remove_for_source(path);
+    }
+}
+
+/// Codex reads (RECHECK-BIG-1 M1 and M4): conversations are grouped by the validated
+/// `session_meta` payload id of each log's own header, never by its file name. A log whose head
+/// holds no valid header is named ("partly read: no session id") and never counted, so its copies
+/// can never count separately. Of each conversation only one copy is read: the longest that
+/// actually opens and decodes, trying the next candidate when one fails. True when cut short.
 fn scan_codex_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse, flush: Option<Flush>) -> bool {
     let mut order: Vec<String> = Vec::new();
     let mut groups: HashMap<String, Vec<PathBuf>> = HashMap::new();
@@ -1178,6 +1223,7 @@ fn scan_codex_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse,
                 {
                     continue;
                 }
+                forget_decoded_copy(collector, path);
                 let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
                 collector.no_session_logs.push((path.clone(), size));
                 collector.read_failure("codex", util::filekey("codex", path));
@@ -1186,6 +1232,7 @@ fn scan_codex_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse,
                 if gone(path) {
                     continue;
                 }
+                forget_decoded_copy(collector, path);
                 collector.read_failure("codex", util::filekey("codex", path));
                 if path_text(path).ends_with(".jsonl.zst") {
                     note_unreadable_log(collector, path);

@@ -149,17 +149,49 @@ pub fn mtime_ns(meta: &fs::Metadata) -> i128 {
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
-pub(crate) struct CodexMessagePrefix(pub u64, pub String);
+pub(crate) struct CodexMessagePrefix(pub u64, pub String, #[serde(skip)] pub Option<UnterminatedTail>);
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct UnterminatedTail {
+    pub len: u64,
+    pub digest: String,
+}
 
 impl CodexMessagePrefix {
     const SHA256_TAG: &str = "codex-message-prefix-sha256-v1:";
+    const TAIL_TAG: &str = ":unterminated:";
 
     pub fn from_complete(through: u64, head: &str) -> Option<Self> {
-        Some(Self(through, head.strip_prefix(Self::SHA256_TAG)?.to_owned()))
+        let rest = head.strip_prefix(Self::SHA256_TAG)?;
+        Some(match rest.split_once(Self::TAIL_TAG) {
+            None => Self(through, rest.to_owned(), None),
+            Some((digest, tail)) => {
+                let (len, tail_digest) = tail.split_once(':')?;
+                let tail = UnterminatedTail {
+                    len: len.parse().ok()?,
+                    digest: tail_digest.to_owned(),
+                };
+                Self(through, digest.to_owned(), Some(tail))
+            }
+        })
     }
 
     pub fn complete_head(&self) -> String {
-        format!("{}{}", Self::SHA256_TAG, self.1)
+        match &self.2 {
+            None => format!("{}{}", Self::SHA256_TAG, self.1),
+            Some(tail) => format!(
+                "{}{}{}{}:{}",
+                Self::SHA256_TAG,
+                self.1,
+                Self::TAIL_TAG,
+                tail.len,
+                tail.digest
+            ),
+        }
+    }
+
+    pub fn tail_len(&self) -> u64 {
+        self.2.as_ref().map_or(0, |tail| tail.len)
     }
 }
 

@@ -159,7 +159,7 @@ fn legacy_message_prefix(file: &mut File, prior: &PriorPrint, through: u64) -> O
         .map_or(0, |index| index + 1);
     Some((
         boundary as u64,
-        CodexMessagePrefix(boundary as u64, util::sha256_hex(&bytes[..boundary])),
+        CodexMessagePrefix(boundary as u64, util::sha256_hex(&bytes[..boundary]), None),
     ))
 }
 
@@ -192,7 +192,7 @@ pub(crate) fn restore_message_cursor(
         .or_else(|| CodexMessagePrefix::from_complete(through, &prior.msg_head()?.to_hex_string()));
     let verified = match prefix {
         Some(prefix) => {
-            let CodexMessagePrefix(end, digest) = &prefix;
+            let CodexMessagePrefix(end, digest, _) = &prefix;
             if through > *end || *end > current.size {
                 return;
             }
@@ -212,7 +212,32 @@ pub(crate) fn restore_message_cursor(
         }
     };
     let (boundary, prefix) = verified;
-    current.set_codex_message_cursor(boundary, prefix, allow_complete && complete && boundary == through);
+    let complete = allow_complete
+        && complete
+        && boundary == through
+        && prefix.0.checked_add(prefix.tail_len()) == Some(current.size)
+        && prefix
+            .2
+            .as_ref()
+            .is_none_or(|tail| tail_digest(file, prefix.0, tail.len, deadline).is_some_and(|seen| seen == tail.digest));
+    current.set_codex_message_cursor(boundary, prefix, complete);
+}
+
+fn tail_digest(file: &mut File, start: u64, len: u64, deadline: Instant) -> Option<String> {
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut hasher = Sha256::new();
+    let mut left = len;
+    let mut buffer = [0; 64 * 1024];
+    while left > 0 {
+        if Instant::now() >= deadline {
+            return None;
+        }
+        let chunk = left.min(buffer.len() as u64) as usize;
+        file.read_exact(&mut buffer[..chunk]).ok()?;
+        hasher.update(&buffer[..chunk]);
+        left -= chunk as u64;
+    }
+    Some(util::digest_hex(&hasher.finalize()))
 }
 
 fn number(value: Option<&Value>) -> f64 {

@@ -5,7 +5,7 @@ use crate::util::{self, path_text};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -546,7 +546,11 @@ pub fn scan_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse, f
                     let larger = covered_by(path)?;
                     let larger_through = through_by_path.get(&larger).copied()?;
                     let size = stamped.iter().find(|(_, p)| p == path).map(|(s, _)| *s)?;
-                    Some(larger_through.min(size))
+                    Some(if larger_through <= size {
+                        larger_through
+                    } else {
+                        last_line_end(path, size, collector.deadline())
+                    })
                 });
                 collector.sent_through("claude", &key, path, through);
                 collector.confirm_file("claude", &key);
@@ -562,6 +566,27 @@ pub fn scan_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse, f
     false
 }
 
+fn last_line_end(path: &Path, end: u64, deadline: Instant) -> u64 {
+    let Ok(mut file) = crate::fsx::open_regular(path) else {
+        return 0;
+    };
+    let mut buffer = vec![0; 64 * 1024];
+    let mut stop = end;
+    while stop > 0 && Instant::now() < deadline {
+        let start = stop.saturating_sub(buffer.len() as u64);
+        let chunk = &mut buffer[..(stop - start) as usize];
+        if file.seek(SeekFrom::Start(start)).is_err() || file.read_exact(chunk).is_err() {
+            return 0;
+        }
+        if let Some(index) = chunk.iter().rposition(|byte| *byte == b'\n') {
+            return start + index as u64 + 1;
+        }
+        stop = start;
+    }
+    0
+}
+
+/// Python's `_collect_claude`: "not_installed" when no root exists, else "ok".
 pub fn collect(
     collector: &mut Collector,
     home: &Path,

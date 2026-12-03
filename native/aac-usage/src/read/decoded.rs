@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-const MAGIC: &[u8; 8] = b"AACZST03";
-const HEADER: usize = 8 + 64 + 8 + 4;
+const MAGIC: &[u8; 8] = b"AACZST04";
+const PARTS: usize = 8 + 8 + 8 + 16;
+const HEADER: usize = 8 + 64 + 8 + PARTS + 4;
 const MAX_SOURCE_BYTES: usize = 64 * 1024;
 const MAX_DECODED: u64 = 256 * 1024 * 1024;
 const MAX_ENTRIES: usize = 8;
@@ -99,9 +100,9 @@ impl Cache {
             }
             if is_decoded_copy(&path) {
                 let discard = match CopyHeader::read(&path) {
-                    Ok(header) => match fsx::metadata(&header.source) {
-                        Ok(meta) => !meta.is_file(),
-                        Err(error) => matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory),
+                    Ok(header) => match fsx::open_regular(&header.source) {
+                        Ok(mut source) => source_parts(&mut source).map_or(true, |parts| parts != header.parts),
+                        Err(error) => error.kind() != io::ErrorKind::TimedOut,
                     },
                     Err(error) => matches!(error.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof),
                 };
@@ -119,6 +120,32 @@ impl Cache {
         }
     }
 
+    pub(crate) fn remove_for_source(&self, source: &Path) {
+        if !self.existing_directory() {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(&self.root) else {
+            return;
+        };
+        let source = util::abspath(source);
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|kind| kind.is_file())
+                && is_decoded_copy(&path)
+                && CopyHeader::read(&path).is_ok_and(|header| header.source == source)
+            {
+                let _ = decoded_files::remove(path);
+            }
+        }
+    }
+
+    /// Cache work is bounded by both clocks: validating a saved copy and preparing a new
+    /// one both hash compressed bytes, so each pass stops at the earlier of the per-scan
+    /// allowance and half the scan time left before `scan_deadline`, and its elapsed time
+    /// is charged to the allowance (never added back to the scan deadline). Past that
+    /// cap the caller streams with the rest of its budget. A private marker skips repeated
+    /// attempts for the same archive identity until it expires. A larger budget can retry a
+    /// timeout sooner. The returned reader is positioned at the first decoded byte.
     pub(crate) fn open(
         &mut self,
         source: &mut File,
@@ -281,6 +308,7 @@ impl Cache {
                 None => output.write_all(&[b'0'; 64])?,
             }
             output.write_all(&0u64.to_le_bytes())?;
+            output.write_all(&parts.encode())?;
             output.write_all(&(source_path.len() as u32).to_le_bytes())?;
             output.write_all(&source_path)?;
             let mut decoded = 0u64;
@@ -435,11 +463,34 @@ impl Read for HashReader<'_> {
     }
 }
 
+/// The parts of an archive's identity a fingerprint binds, beside its content hash.
+#[derive(Debug, PartialEq, Eq)]
 struct SourceParts {
     dev: u64,
     ino: u64,
     len: u64,
     mtime_ns: i128,
+}
+
+impl SourceParts {
+    fn encode(&self) -> [u8; PARTS] {
+        let mut bytes = [0; PARTS];
+        bytes[..8].copy_from_slice(&self.dev.to_le_bytes());
+        bytes[8..16].copy_from_slice(&self.ino.to_le_bytes());
+        bytes[16..24].copy_from_slice(&self.len.to_le_bytes());
+        bytes[24..].copy_from_slice(&self.mtime_ns.to_le_bytes());
+        bytes
+    }
+
+    fn decode(bytes: &[u8; PARTS]) -> Self {
+        let word = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().expect("eight header bytes"));
+        Self {
+            dev: word(0),
+            ino: word(8),
+            len: word(16),
+            mtime_ns: i128::from_le_bytes(bytes[24..].try_into().expect("sixteen header bytes")),
+        }
+    }
 }
 
 fn source_parts(source: &mut File) -> io::Result<SourceParts> {
@@ -500,6 +551,7 @@ struct CopyHeader {
     bytes: [u8; HEADER],
     len: u64,
     offset: u64,
+    parts: SourceParts,
     source: PathBuf,
 }
 
@@ -510,13 +562,13 @@ impl CopyHeader {
         let mut bytes = [0; HEADER];
         file.read_exact(&mut bytes)?;
         let len = u64::from_le_bytes(bytes[72..80].try_into().expect("decoded length field"));
-        let source_len = u32::from_le_bytes(bytes[80..].try_into().expect("source length field")) as usize;
-        let offset = (HEADER + source_len) as u64;
-        if &bytes[..8] != MAGIC
-            || source_len == 0
-            || source_len > MAX_SOURCE_BYTES
-            || file.metadata()?.len().checked_sub(offset) != Some(len)
-        {
+        let parts = SourceParts::decode(bytes[80..80 + PARTS].try_into().expect("source parts field"));
+        let source_len = u32::from_le_bytes(bytes[80 + PARTS..].try_into().expect("source length field")) as usize;
+        if &bytes[..8] != MAGIC || source_len == 0 || source_len > MAX_SOURCE_BYTES {
+            return Err(invalid());
+        }
+        let offset = HEADER as u64 + source_len as u64;
+        if file.metadata()?.len().checked_sub(offset) != Some(len) {
             return Err(invalid());
         }
         let mut source = vec![0; source_len];
@@ -529,6 +581,7 @@ impl CopyHeader {
             bytes,
             len,
             offset,
+            parts,
             source,
         })
     }
