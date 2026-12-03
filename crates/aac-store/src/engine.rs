@@ -184,6 +184,9 @@ pub trait Projector: Send + Sync {
         Ok(())
     }
     fn reset(&self, txn: &WriteTransaction) -> Result<()>;
+    fn reset_for_version_change(&self, txn: &WriteTransaction) -> Result<()> {
+        self.reset(txn)
+    }
 }
 
 pub struct Logs {
@@ -738,7 +741,7 @@ impl Engine {
                 keep_finding(&txn, f, false)?;
             }
             for (index, projector) in self.projectors.iter().enumerate() {
-                let mut stale = lost.contains(&index);
+                let mut version_changed = false;
                 {
                     let table = txn.open_table(db::CHECKPOINT)?;
                     for log in LogId::ALL {
@@ -748,18 +751,22 @@ impl Engine {
                         if let Some(cp) = db::read_checkpoint(&table, &Self::checkpoint_name(projector.as_ref(), log))?
                             && cp.projector_schema_version != projector.version()
                         {
-                            stale = true;
+                            version_changed = true;
                         }
                     }
                 }
-                if stale {
+                if lost.contains(&index) {
                     projector.reset(&txn)?;
-                    let mut table = txn.open_table(db::CHECKPOINT)?;
-                    for log in LogId::ALL {
-                        table.remove(Self::checkpoint_name(projector.as_ref(), log).as_str())?;
-                    }
-                    findings.push(finding("", "projector_rebuilt", projector.name()));
+                } else if version_changed {
+                    projector.reset_for_version_change(&txn)?;
+                } else {
+                    continue;
                 }
+                let mut table = txn.open_table(db::CHECKPOINT)?;
+                for log in LogId::ALL {
+                    table.remove(Self::checkpoint_name(projector.as_ref(), log).as_str())?;
+                }
+                findings.push(finding("", "projector_rebuilt", projector.name()));
             }
             db::create_tables(&txn)?;
             txn.commit()?;

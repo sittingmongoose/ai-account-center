@@ -10,7 +10,7 @@ use crate::pack::{Cursor, put_varint};
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition, WriteTransaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub const ACTIVITY_PROJECTOR_VERSION: u32 = 4;
 pub const SETTLE_HOURS: u32 = 72;
@@ -862,6 +862,20 @@ fn complete_coverage(
     if let Some(coverage) = &src.complete_coverage {
         return Ok(coverage.clone());
     }
+    let key = live_read_key(&report.computer, &report.tool);
+    let live = get_bytes(txn, ACT_LIVE, key.as_slice())?
+        .map(|row| db::unpack(&row))
+        .transpose()?;
+    recover_complete_coverage(txn, c, t, src, live.as_ref())
+}
+
+fn recover_complete_coverage(
+    txn: &WriteTransaction,
+    c: u32,
+    t: u32,
+    src: &SourceRow,
+    live: Option<&ReadRow>,
+) -> Result<CompleteCoverage> {
     let mut coverage = CompleteCoverage::default();
     if let Some(settled) = src.settle_h {
         let prefix = Key::new().u32(c).u32(t);
@@ -872,11 +886,54 @@ fn complete_coverage(
             coverage.observe_read(&db::unpack(row.value())?);
         }
     }
-    let key = live_read_key(&report.computer, &report.tool);
-    if let Some(row) = get_bytes(txn, ACT_LIVE, key.as_slice())? {
-        coverage.observe_read(&db::unpack(&row)?);
+    if let Some(row) = live {
+        coverage.observe_read(row);
     }
     Ok(coverage)
+}
+
+fn restore_live_coverage(db: &redb::Database) -> Result<()> {
+    let txn = begin(db)?;
+    let mut restored = false;
+    {
+        let live = txn.open_table(ACT_LIVE)?;
+        let dictionary = txn.open_table(ACT_DICT_REV)?;
+        for item in live.iter()? {
+            let (key, value) = item?;
+            let Ok(row) = db::unpack::<ReadRow>(value.value()) else {
+                continue;
+            };
+            if !row.complete || row.kind.is_some() {
+                continue;
+            }
+            let Some((computer, tool)) = std::str::from_utf8(key.value())
+                .ok()
+                .and_then(|key| key.split_once('\0'))
+            else {
+                continue;
+            };
+            let (Some(c), Some(t)) = (
+                db::lookup_id(&dictionary, K_COMPUTER, computer)?,
+                db::lookup_id(&dictionary, K_TOOL, tool)?,
+            ) else {
+                continue;
+            };
+            let mut source = read_source(&txn, c, t)?;
+            if source.complete_coverage.is_none() {
+                let coverage = recover_complete_coverage(&txn, c, t, &source, Some(&row))?;
+                if coverage.latest_at != 0 {
+                    source.last_complete = source.last_complete.max(Some(coverage.latest_at));
+                    source.complete_coverage = Some(coverage);
+                    write_source(&txn, c, t, &source)?;
+                    restored = true;
+                }
+            }
+        }
+    }
+    if restored {
+        txn.commit()?;
+    }
+    Ok(())
 }
 
 /// The newest closed day: every day at or before it is final in the ledger.
@@ -943,9 +1000,14 @@ impl Projector for ActivityProjector {
         Ok(())
     }
     fn finish_replay(&self, db: &redb::Database) -> Result<()> {
-        replay_readings_messages(db, u64::MAX)
+        replay_readings_messages(db, u64::MAX)?;
+        restore_live_coverage(db)
     }
     fn reset(&self, txn: &WriteTransaction) -> Result<()> {
+        txn.delete_table(ACT_LIVE)?;
+        self.reset_for_version_change(txn)
+    }
+    fn reset_for_version_change(&self, txn: &WriteTransaction) -> Result<()> {
         let epoch: u64 = db::get_meta(txn, RECOVERY_EPOCH)?
             .and_then(|epoch| epoch.parse().ok())
             .unwrap_or(0);
@@ -957,7 +1019,6 @@ impl Projector for ActivityProjector {
             ACT_COVER,
             ACT_SOURCE,
             ACT_SCAN,
-            ACT_LIVE,
             ACT_BACKFILL,
             ACT_MSG,
         ] {
@@ -1450,12 +1511,23 @@ fn project_day_closed(txn: &WriteTransaction, ev: &DayClosedEv) -> Result<()> {
 pub struct IngestResult {
     pub accepted: usize,
     pub refused: Vec<Json>,
+    #[serde(skip)]
+    pub skipped_cell_hours: BTreeMap<usize, Vec<u32>>,
     pub put: usize,
     pub deleted: usize,
     pub sessions: usize,
     pub messages: usize,
     pub events: usize,
     pub reads_logged: usize,
+}
+
+impl IngestResult {
+    pub fn refused_indices(&self) -> HashSet<usize> {
+        self.refused
+            .iter()
+            .filter_map(|refusal| refusal["index"].as_u64().map(|index| index as usize))
+            .collect()
+    }
 }
 
 struct Prepared<'a> {
@@ -1698,14 +1770,19 @@ fn dict_text(txn: &WriteTransaction, kind: u8, id: u32) -> Result<Option<String>
     Ok(text)
 }
 
-/// Decides one report's changes for the days `wanted` accepts (2.4.2 of the design): per
-/// computer, tool and hour, replace, raise or leave. Returns the puts, deletions and sessions.
+struct ReportChanges {
+    puts: Vec<CellEv>,
+    deletions: Vec<DelEv>,
+    sessions: Vec<SessEv>,
+    skipped_hours: Vec<u32>,
+}
+
 fn decide<'a>(
     txn: &WriteTransaction,
     p: &Prepared<'a>,
     wanted: &dyn Fn(u32) -> bool,
     observations: &mut BTreeMap<(&'a str, &'a str), CompleteCoverage>,
-) -> Result<(Vec<CellEv>, Vec<DelEv>, Vec<SessEv>)> {
+) -> Result<ReportChanges> {
     let r = p.checked.report;
     let kind = p.checked.kind;
     let live = kind == "live";
@@ -1739,6 +1816,7 @@ fn decide<'a>(
     days.retain(|d| wanted(*d) && !p.same.contains(d));
     let mut puts = Vec::new();
     let mut dels = Vec::new();
+    let mut skipped_hours = Vec::new();
     for day in days {
         let stored = load_day(txn, day, c, t)?;
         let mut by_hour: BTreeMap<u8, Vec<Cell>> = BTreeMap::new();
@@ -1763,6 +1841,7 @@ fn decide<'a>(
                 .and_then(|coverage| coverage.observed_at_by_hour.get(&h))
                 .is_some_and(|at| *at > read_at)
             {
+                skipped_hours.push(h);
                 continue;
             }
             let incoming: Vec<Cell> = match p.hours.get(&h) {
@@ -1822,7 +1901,12 @@ fn decide<'a>(
             sessions.push(ev);
         }
     }
-    Ok((puts, dels, sessions))
+    Ok(ReportChanges {
+        puts,
+        deletions: dels,
+        sessions,
+        skipped_hours,
+    })
 }
 
 #[derive(Default)]
@@ -1920,13 +2004,15 @@ fn push_messages(batch: &mut engine::Batch<'_>, c: &str, t: &str, puts: Vec<MsgE
     Ok(events)
 }
 
-fn ingest_prepared_messages(engine: &Engine, prepared: &[Prepared<'_>]) -> Result<(usize, usize)> {
-    if prepared.iter().all(|p| p.msgs.is_empty()) {
+/// Messages are ledgered from their first write. Old builds can retire the readings after
+/// closing the cells, even though their close did not record any messages.
+fn ingest_prepared_messages(engine: &Engine, prepared: &[(usize, Prepared<'_>)]) -> Result<(usize, usize)> {
+    if prepared.iter().all(|(_, p)| p.msgs.is_empty()) {
         return Ok((0, 0));
     }
     engine.commit(LogId::Ledger, |batch| {
         let (mut messages, mut events) = (0, 0);
-        for p in prepared.iter().filter(|p| !p.msgs.is_empty()) {
+        for (_, p) in prepared.iter().filter(|(_, p)| !p.msgs.is_empty()) {
             let r = p.checked.report;
             let puts = decide_messages(batch.txn, r, &p.msgs)?;
             messages += puts.len();
@@ -2082,7 +2168,7 @@ pub fn ingest(engine: &Engine, reports: &[Report]) -> Result<IngestResult> {
     let mut prepared = Vec::new();
     for (index, report) in reports.iter().enumerate() {
         match prepare(report, None) {
-            Ok(p) => prepared.push(p),
+            Ok(p) => prepared.push((index, p)),
             Err(e) => result
                 .refused
                 .push(json!({ "index": index, "code": e.code, "message": e.message })),
@@ -2110,22 +2196,29 @@ pub fn ingest(engine: &Engine, reports: &[Report]) -> Result<IngestResult> {
                 (LogId::Ledger, None) => false,
             };
             let (mut put, mut del, mut sess, mut events) = (0, 0, 0, 0);
-            for (index, p) in prepared.iter().enumerate() {
-                let (puts, dels, sessions) = decide(batch.txn, p, &wanted, &mut observations)?;
-                if !puts.is_empty() || !dels.is_empty() {
-                    touched[index] = true;
+            for (accepted_index, (report_index, p)) in prepared.iter().enumerate() {
+                let changes = decide(batch.txn, p, &wanted, &mut observations)?;
+                if !changes.puts.is_empty() || !changes.deletions.is_empty() {
+                    touched[accepted_index] = true;
                 }
-                put += puts.len();
-                del += dels.len();
-                sess += sessions.len();
+                if !changes.skipped_hours.is_empty() {
+                    result
+                        .skipped_cell_hours
+                        .entry(*report_index)
+                        .or_default()
+                        .extend(changes.skipped_hours);
+                }
+                put += changes.puts.len();
+                del += changes.deletions.len();
+                sess += changes.sessions.len();
                 let r = p.checked.report;
                 events += push_cells(
                     batch,
                     &r.computer,
                     &r.tool,
-                    puts,
-                    dels,
-                    sessions,
+                    changes.puts,
+                    changes.deletions,
+                    changes.sessions,
                     SessionCorrections::default(),
                 )?;
             }
@@ -2160,7 +2253,7 @@ pub fn ingest(engine: &Engine, reports: &[Report]) -> Result<IngestResult> {
     result.events += events;
     let mut reads: Vec<ReadEvEntry> = prepared
         .iter()
-        .map(|p| ReadEvEntry {
+        .map(|(_, p)| ReadEvEntry {
             c: p.checked.report.computer.clone(),
             t: p.checked.report.tool.clone(),
             read: read_row(p),
@@ -3137,7 +3230,10 @@ pub fn sources(engine: &Engine, q: &SourcesQuery) -> Result<Json> {
                 (a, b) => a.or(b),
             };
             tool.1.extend(covers.iter().copied());
-            let current = live.clone().or(src.read.clone());
+            let current = live
+                .as_ref()
+                .filter(|row| src.read.as_ref().is_none_or(|logged| row.at >= logged.at))
+                .or(src.read.as_ref());
             let mut historical = src.backfill_read;
             if historical.is_none() && let Some(job) = backfill.as_ref().filter(|b| b.state != "done") {
                 let lo = Key::new().u32(c).u32(t).u64(job.started.unwrap_or(0));
@@ -3155,11 +3251,11 @@ pub fn sources(engine: &Engine, q: &SourcesQuery) -> Result<Json> {
                 "computer": cn, "tool": tn,
                 "oldestMs": src.first_h.map(|h| h as u64 * HOUR_MS), "newestMs": src.last_h.map(|h| h as u64 * HOUR_MS),
                 "lastReadMs": last_read, "lastCompleteMs": last_complete,
-                "state": current.as_ref().map(|r| r.state.clone()), "cause": current.as_ref().and_then(|r| r.cause.clone()),
-                "complete": current.as_ref().map(|r| r.complete), "counts": current.as_ref().and_then(|r| r.counts.clone()),
-                "roots": current.as_ref().map(|r| r.roots.clone()).unwrap_or_default(),
+                "state": current.map(|r| r.state.clone()), "cause": current.and_then(|r| r.cause.clone()),
+                "complete": current.map(|r| r.complete), "counts": current.and_then(|r| r.counts.clone()),
+                "roots": current.map(|r| r.roots.clone()).unwrap_or_default(),
                 "badSinceMs": src.bad_since, "backfill": backfill,
-                "futureDated": current.as_ref().and_then(|r| r.counts.as_ref()).and_then(|c| c.future_dated),
+                "futureDated": current.and_then(|r| r.counts.as_ref()).and_then(|c| c.future_dated),
                 "covered": covers.iter().map(|(a, b)| json!([*a as u64 * HOUR_MS, *b as u64 * HOUR_MS])).collect::<Vec<_>>(),
             });
             if let Some(historical) = historical.filter(|r| !r.complete)

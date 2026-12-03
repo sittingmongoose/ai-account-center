@@ -1089,14 +1089,10 @@ fn stage_tool_messages(
 fn ingest_live_reports(
     engine: &aac_store::engine::Engine,
     reports: &[aac_store::contract::Report],
-) -> aac_store::error::Result<HashSet<usize>> {
+) -> aac_store::error::Result<activity::IngestResult> {
     use aac_store::contract::{MAX_MESSAGES, Report};
     let result = activity::ingest(engine, reports)?;
-    let refused: HashSet<usize> = result
-        .refused
-        .iter()
-        .filter_map(|r| r["index"].as_u64().map(|i| i as usize))
-        .collect();
+    let refused = result.refused_indices();
     for (index, report) in reports.iter().enumerate() {
         let publishable = matches!(report.state.as_str(), "ok" | "partial")
             || (report.state == "no_usage" && report.complete);
@@ -1138,7 +1134,7 @@ fn ingest_live_reports(
             );
         }
     }
-    Ok(refused)
+    Ok(result)
 }
 
 /// What [`apply_calls`] gave: the applied answers, and the save (None when not saved).
@@ -1547,8 +1543,8 @@ async fn activity_pass(
         && !typed.is_empty()
     {
         match ingest_live_reports(engine, &typed) {
-            Ok(refused) => {
-                guard.ingestor.accept(remember, &refused);
+            Ok(result) => {
+                guard.ingestor.accept(remember, &result);
             }
             Err(_) => guard.ingestor.forget(&remember),
         }
@@ -2644,6 +2640,7 @@ mod tests {
         assert!(
             ingest_live_reports(&engine, std::slice::from_ref(&report))
                 .expect("ingest partial")
+                .refused
                 .is_empty()
         );
         assert!(
@@ -2683,6 +2680,7 @@ mod tests {
         assert!(
             ingest_live_reports(&engine, std::slice::from_ref(&report))
                 .expect("ingest live")
+                .refused
                 .is_empty()
         );
         assert!(
@@ -2693,6 +2691,7 @@ mod tests {
         assert!(
             ingest_live_reports(&engine, &[report])
                 .expect("ingest live again")
+                .refused
                 .is_empty()
         );
         let kept = activity::dump_messages(&engine).expect("dump messages");
@@ -3379,9 +3378,9 @@ mod tests {
             let mut shaped = Shaped::default();
             shaped.keep(ingestor, vec![(0, report)]);
             let (typed, remember) = shaped.finish().expect("shaped live report");
-            let refused = ingest_live_reports(engine, &typed).expect("ingest live report");
-            assert!(refused.is_empty());
-            ingestor.accept(remember, &refused);
+            let result = ingest_live_reports(engine, &typed).expect("ingest live report");
+            assert!(result.refused.is_empty());
+            ingestor.accept(remember, &result);
         };
         let cover = Some("2026-11-14T22:00:00.000Z");
         write(
@@ -3479,6 +3478,35 @@ mod tests {
         assert_eq!(retry["put"], 0);
         assert_eq!(retry["deleted"], 0);
         assert_eq!(activity_input_tokens(&engine), vec![300, 600, 1200]);
+    }
+
+    #[test]
+    fn live_regression_retries_cells_skipped_by_observation_order() {
+        let dir = tempfile::tempdir().expect("fixture home");
+        let engine =
+            aac_store::ops::open_engine(dir.path().to_str().expect("fixture path"), None, None)
+                .expect("open activity store");
+        let mut ingestor = Ingestor::new();
+        let hour = "2026-11-14T23:00:00.000Z";
+        for (at, reported, stored) in [
+            ("2026-11-14T23:20:00.000Z", 1200, 1200),
+            ("2026-11-14T23:10:00.000Z", 200, 1200),
+            ("2026-11-14T23:30:00.000Z", 200, 200),
+        ] {
+            let mut shaped = Shaped::default();
+            shaped.keep(
+                &ingestor,
+                vec![(
+                    0,
+                    live_report(at, Some(hour), &[report_cell(hour, reported)]),
+                )],
+            );
+            let (typed, remember) = shaped.finish().expect("shaped live report");
+            let result = ingest_live_reports(&engine, &typed).expect("ingest live report");
+            assert!(result.refused.is_empty());
+            ingestor.accept(remember, &result);
+            assert_eq!(activity_input_tokens(&engine), vec![stored], "{at}");
+        }
     }
 
     #[test]
@@ -3937,6 +3965,7 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
         assert!(
             ingest_live_reports(&engine, &typed)
                 .expect("ingest live reports")
+                .refused
                 .is_empty()
         );
 
@@ -4053,6 +4082,7 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
         assert!(
             ingest_live_reports(&engine, &[partial_now])
                 .expect("ingest partial codex")
+                .refused
                 .is_empty()
         );
         let stored_codex: Vec<String> = activity::dump_messages(&engine)
@@ -4272,6 +4302,7 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
         assert!(
             ingest_live_reports(&engine, &typed)
                 .expect("ingest live reports")
+                .refused
                 .is_empty()
         );
         let cells = activity::dump_cells(&engine).expect("dump cells");
@@ -4481,8 +4512,8 @@ mod shaped_tests {
                 "pass with bump {bump}"
             );
             assert_eq!(new_remember.len(), old_remember.len());
-            before.accept(old_remember, &HashSet::new());
-            after.accept(new_remember, &HashSet::new());
+            before.accept(old_remember, &activity::IngestResult::default());
+            after.accept(new_remember, &activity::IngestResult::default());
         }
     }
 
@@ -4775,6 +4806,7 @@ mod shaped_tests {
             assert!(
                 ingest_live_reports(&engine, &[report])
                     .expect("ingest_live_reports")
+                    .refused
                     .is_empty()
             );
         };

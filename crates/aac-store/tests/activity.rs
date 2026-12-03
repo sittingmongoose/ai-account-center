@@ -75,6 +75,55 @@ fn tokens_in(engine: &Engine, from: u64, to: u64) -> u64 {
 }
 
 #[test]
+fn release_69_upgrade_preserves_coalesced_complete_activity() {
+    let compressed = include_bytes!("fixtures/activity-release-69-cd316296d.json.zst");
+    let decoder = zstd::stream::read::Decoder::new(compressed.as_slice()).unwrap();
+    let files: std::collections::BTreeMap<String, Vec<u8>> = serde_json::from_reader(decoder).unwrap();
+    let hour = 1_784_505_600_000;
+    let minute = 60_000;
+    for partial_first in [false, true] {
+        let dir = temp_dir("act-release-69-upgrade");
+        for (name, contents) in &files {
+            let path = dir.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, contents).unwrap();
+        }
+        let engine = open(&dir);
+        let sources_before = activity::sources(
+            &engine,
+            &activity::SourcesQuery {
+                from_ms: hour,
+                to_ms: hour + H,
+            },
+        )
+        .unwrap();
+        assert_eq!(tokens_in(&engine, hour, hour + H), 1200);
+        if partial_first {
+            let partial = report("ubuntu", hour + 50 * minute, "partial", false, None, vec![]);
+            assert_eq!(ingest(&engine, vec![partial])["refused"], json!([]));
+        }
+        let delayed = report(
+            "ubuntu",
+            hour + 20 * minute,
+            "ok",
+            true,
+            Some(hour),
+            vec![cell(hour, None, "gpt-6", 300)],
+        );
+        let result = ingest(&engine, vec![delayed]);
+        assert_eq!(result["refused"], json!([]));
+        assert_eq!(
+            tokens_in(&engine, hour, hour + H),
+            1200,
+            "partial first: {partial_first}"
+        );
+        let source = &sources_before["sources"][0];
+        assert_eq!(source["lastReadMs"], hour + 45 * minute);
+        assert_eq!(source["lastCompleteMs"], hour + 45 * minute);
+    }
+}
+
+#[test]
 fn the_same_report_twice_writes_nothing() {
     let dir = temp_dir("act-dedupe");
     let engine = open(&dir);

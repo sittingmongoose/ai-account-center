@@ -1050,12 +1050,7 @@ fn whole_pass(
     let digest = serde_json::to_vec(&typed).expect("typed reports");
     meter.step("ingest", || {
         let result = aac_store::activity::ingest(engine, &typed).expect("ingest");
-        let refused: HashSet<usize> = result
-            .refused
-            .iter()
-            .filter_map(|r| r["index"].as_u64().map(|i| i as usize))
-            .collect();
-        ingestor.accept(remember, &refused);
+        ingestor.accept(remember, &result);
         drop(typed);
     });
     let mut evidence = serde_json::to_vec(&states).expect("states");

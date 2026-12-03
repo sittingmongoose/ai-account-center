@@ -743,12 +743,19 @@ impl Ingestor {
         (trimmed, remember)
     }
 
-    pub fn accept(&mut self, remember: Vec<Remember>, refused: &HashSet<usize>) {
-        for (index, item) in remember.into_iter().enumerate() {
+    /// Remember a pass's digests as accepted (a refused report's key is dropped instead).
+    pub fn accept(&mut self, remember: Vec<Remember>, result: &crate::activity::IngestResult) {
+        let refused = result.refused_indices();
+        for (index, mut item) in remember.into_iter().enumerate() {
             if refused.contains(&index) {
                 self.days.remove(&item.key);
                 self.sessions.remove(&item.key);
             } else {
+                if let Some(hours) = result.skipped_cell_hours.get(&index) {
+                    for hour in hours {
+                        item.days.remove(&i64::from(hour / 24));
+                    }
+                }
                 self.days.insert(item.key.clone(), item.days);
                 self.sessions.insert(item.key, item.sessions);
             }
