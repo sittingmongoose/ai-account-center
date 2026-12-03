@@ -496,7 +496,7 @@ impl CredentialFile {
         let previous_dir = self.backup_dir()?;
         let path = previous_dir.join(&self.name);
         let lock = match &self.store._lock {
-            crate::StoreLock::Kernel { _file, .. } => _file.try_clone()?,
+            crate::StoreLock::Kernel { file, .. } => file.try_clone()?,
             crate::StoreLock::Config { .. } | crate::StoreLock::Folder { .. } => {
                 return Err(unsafe_file());
             }
@@ -515,9 +515,10 @@ impl CredentialFile {
             parents: crate::Parents::Private,
             mode: 0o600,
             _lock: crate::StoreLock::Kernel {
-                _file: lock,
+                file: lock,
                 #[cfg(unix)]
                 dir,
+                inherited: true,
             },
         };
         backup.write(bytes)

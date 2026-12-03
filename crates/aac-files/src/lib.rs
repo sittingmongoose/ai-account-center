@@ -208,21 +208,52 @@ pub struct OwnedStore {
 #[derive(Debug)]
 enum StoreLock {
     Kernel {
-        _file: File,
+        file: File,
         #[cfg(unix)]
         dir: File,
+        inherited: bool,
     },
     Folder {
         #[cfg(unix)]
         dir: File,
         #[cfg(not(unix))]
-        _file: File,
+        file: File,
+        inherited: bool,
     },
     Config {
         _guard: ConfigLock,
         #[cfg(unix)]
         dir: File,
     },
+}
+
+impl Drop for StoreLock {
+    fn drop(&mut self) {
+        match self {
+            StoreLock::Kernel {
+                file,
+                inherited: false,
+                ..
+            } => {
+                let _ = FileExt::unlock(file);
+            }
+            #[cfg(unix)]
+            StoreLock::Folder {
+                dir,
+                inherited: false,
+            } => {
+                let _ = FileExt::unlock(dir);
+            }
+            #[cfg(not(unix))]
+            StoreLock::Folder {
+                file,
+                inherited: false,
+            } => {
+                let _ = FileExt::unlock(file);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The exclusive, legacy-compatible marker for a configuration write.
@@ -366,10 +397,10 @@ pub enum AnswerAppendError {
 
 impl OwnedStore {
     #[cfg(unix)]
-    fn dir(&self) -> &File {
+    pub(crate) fn dir(&self) -> &File {
         match &self._lock {
             StoreLock::Kernel { dir, .. }
-            | StoreLock::Folder { dir }
+            | StoreLock::Folder { dir, .. }
             | StoreLock::Config { dir, .. } => dir,
         }
     }
@@ -495,12 +526,19 @@ impl OwnedStore {
                     let lock = open_lock_at(&dir, &lock_name)?;
                     FileExt::try_lock_exclusive(&lock)
                         .map_err(|_| Failure::new(Cause::Busy, "store writer already active"))?;
-                    StoreLock::Kernel { _file: lock, dir }
+                    StoreLock::Kernel {
+                        file: lock,
+                        dir,
+                        inherited: false,
+                    }
                 }
                 Lease::Folder => {
                     FileExt::try_lock_exclusive(&dir)
                         .map_err(|_| Failure::new(Cause::Busy, "store writer already active"))?;
-                    StoreLock::Folder { dir }
+                    StoreLock::Folder {
+                        dir,
+                        inherited: false,
+                    }
                 }
             }
         };
@@ -517,13 +555,19 @@ impl OwnedStore {
                     let lock = open_lock(&parent.join(lock_name))?;
                     FileExt::try_lock_exclusive(&lock)
                         .map_err(|_| Failure::new(Cause::Busy, "store writer already active"))?;
-                    StoreLock::Kernel { _file: lock }
+                    StoreLock::Kernel {
+                        file: lock,
+                        inherited: false,
+                    }
                 }
                 Lease::Folder => {
                     let lock = open_folder(parent)?;
                     FileExt::try_lock_exclusive(&lock)
                         .map_err(|_| Failure::new(Cause::Busy, "store writer already active"))?;
-                    StoreLock::Folder { _file: lock }
+                    StoreLock::Folder {
+                        file: lock,
+                        inherited: false,
+                    }
                 }
             }
         };
@@ -583,11 +627,15 @@ impl OwnedStore {
                     .parent()
                     .ok_or_else(|| Failure::new(Cause::Refused, "missing store parent"))?;
                 StoreLock::Kernel {
-                    _file: lock,
+                    file: lock,
                     dir: open_folder(parent)?,
+                    inherited: true,
                 }
             }
-            Lease::Folder => StoreLock::Folder { dir: lock },
+            Lease::Folder => StoreLock::Folder {
+                dir: lock,
+                inherited: true,
+            },
         };
         Ok(Self {
             path: file,
@@ -743,9 +791,9 @@ impl OwnedStore {
         };
         let folder = match &self._lock {
             #[cfg(unix)]
-            StoreLock::Folder { dir } => lease_folder(dir, parent),
+            StoreLock::Folder { dir, .. } => lease_folder(dir, parent),
             #[cfg(not(unix))]
-            StoreLock::Folder { _file: lock } => lease_folder(lock, parent),
+            StoreLock::Folder { file: lock, .. } => lease_folder(lock, parent),
             _ => return,
         };
         let Some(folder) = folder else {
@@ -837,22 +885,34 @@ impl OwnedStore {
     /// an individual record, since existing history stays in the append-only file.
     #[cfg(unix)]
     pub fn append_answer(&self, bytes: &[u8], cancel: &[u8]) -> Result<(), AnswerAppendError> {
-        use std::os::unix::fs::OpenOptionsExt;
+        use rustix::fs::{Mode, OFlags};
+        let Some(name) = self.path.file_name() else {
+            return Err(AnswerAppendError::Refused);
+        };
         if bytes.len() > self.max_size
             || cancel.len() > self.max_size
             || require_absolute(&self.path).is_err()
-            || reject_special(&self.path, true).is_err()
+            || reject_special_at(self.dir(), name, true).is_err()
         {
             return Err(AnswerAppendError::Refused);
         }
-        let mut file = fs::OpenOptions::new()
-            .append(true)
-            .create(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(&self.path)
-            .map_err(|_| AnswerAppendError::Refused)?;
+        let fd = rustix::fs::openat(
+            self.dir(),
+            name,
+            OFlags::WRONLY
+                | OFlags::APPEND
+                | OFlags::CREATE
+                | OFlags::NOFOLLOW
+                | OFlags::NONBLOCK
+                | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o600),
+        )
+        .map_err(|_| AnswerAppendError::Refused)?;
+        let mut file = File::from(fd);
         if !file.metadata().is_ok_and(|meta| meta.is_file()) {
+            return Err(AnswerAppendError::Refused);
+        }
+        if set_mode(&file, 0o600).is_err() {
             return Err(AnswerAppendError::Refused);
         }
         match file.write(bytes) {
@@ -944,16 +1004,47 @@ impl OwnedStore {
     /// Remove legacy settings staging files beside this store after a successful replacement.
     /// The writer lease is still held. Unlink never follows a symlink.
     pub fn clean_settings_temporaries(&self) {
-        let Some((parent, name)) = self.path.parent().zip(self.path.file_name()) else {
+        let Some(name) = self.path.file_name() else {
             return;
         };
         let prefix = format!("{}.", name.to_string_lossy());
-        if let Ok(entries) = fs::read_dir(parent) {
+        #[cfg(unix)]
+        {
+            use rustix::fs::{AtFlags, Dir, Mode, OFlags};
+            let Ok(scan_fd) = rustix::fs::openat(
+                self.dir(),
+                ".",
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                Mode::empty(),
+            ) else {
+                return;
+            };
+            let Ok(entries) = Dir::read_from(&scan_fd) else {
+                return;
+            };
             for entry in entries.flatten() {
-                let entry_name = entry.file_name();
-                let text = entry_name.to_string_lossy();
+                let raw = entry.file_name().to_bytes();
+                if raw == b"." || raw == b".." {
+                    continue;
+                }
+                let text = String::from_utf8_lossy(raw);
                 if text.starts_with(&prefix) && text.ends_with(".tmp") {
-                    let _ = fs::remove_file(entry.path());
+                    let _ = rustix::fs::unlinkat(self.dir(), entry.file_name(), AtFlags::empty());
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let Some(parent) = self.path.parent() else {
+                return;
+            };
+            if let Ok(entries) = fs::read_dir(parent) {
+                for entry in entries.flatten() {
+                    let entry_name = entry.file_name();
+                    let text = entry_name.to_string_lossy();
+                    if text.starts_with(&prefix) && text.ends_with(".tmp") {
+                        let _ = fs::remove_file(entry.path());
+                    }
                 }
             }
         }
@@ -1158,25 +1249,90 @@ impl OwnedStore {
     /// Trash stays on the same filesystem and is never purged implicitly.
     pub fn trash(&self) -> Result<PathBuf, Failure> {
         require_absolute(&self.path)?;
-        reject_special(&self.path, false)?;
         let parent = self
             .path
             .parent()
             .ok_or_else(|| Failure::new(Cause::Refused, "missing parent"))?;
-        let trash = parent.join(".trash");
-        ensure_directory(&trash)?;
-        let slot = tempfile::Builder::new().prefix("aac-").tempdir_in(&trash)?;
         let name = self
             .path
             .file_name()
             .ok_or_else(|| Failure::new(Cause::Refused, "missing name"))?;
-        let destination = slot.path().join(name);
-        fs::rename(&self.path, &destination)?;
-        let directory = slot.keep();
-        sync_directory(&directory)?;
-        sync_directory(&trash)?;
-        sync_directory(parent)?;
-        Ok(destination)
+        #[cfg(unix)]
+        {
+            use rustix::fs::{AtFlags, Mode, OFlags};
+            let dir = self.dir();
+            reject_special_at(dir, name, false)?;
+            match rustix::fs::mkdirat(dir, ".trash", Mode::from_raw_mode(0o700)) {
+                Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+                Err(error) => return Err(io::Error::from(error).into()),
+            }
+            let trash_fd = rustix::fs::openat(
+                dir,
+                ".trash",
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(|_| Failure::new(Cause::Refused, "non-directory ancestor refused"))?;
+            let trash_dir = File::from(trash_fd);
+            let mut created = None;
+            for _ in 0..16 {
+                let slot_name = format!("aac-{}", profile_writes::random_hex_16()?);
+                match rustix::fs::mkdirat(&trash_dir, &slot_name, Mode::from_raw_mode(0o700)) {
+                    Ok(()) => {
+                        let slot_fd = rustix::fs::openat(
+                            &trash_dir,
+                            &slot_name,
+                            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                            Mode::empty(),
+                        )
+                        .map_err(io::Error::from)?;
+                        created = Some((slot_name, File::from(slot_fd)));
+                        break;
+                    }
+                    Err(rustix::io::Errno::EXIST) => continue,
+                    Err(error) => return Err(io::Error::from(error).into()),
+                }
+            }
+            let (slot_name, slot_dir) =
+                created.ok_or_else(|| Failure::new(Cause::NotWritable, "trash staging failed"))?;
+            struct RmdirAtGuard<'a> {
+                parent: &'a File,
+                name: String,
+                armed: bool,
+            }
+            impl Drop for RmdirAtGuard<'_> {
+                fn drop(&mut self) {
+                    if self.armed {
+                        let _ = rustix::fs::unlinkat(self.parent, &self.name, AtFlags::REMOVEDIR);
+                    }
+                }
+            }
+            let mut guard = RmdirAtGuard {
+                parent: &trash_dir,
+                name: slot_name,
+                armed: true,
+            };
+            rustix::fs::renameat(dir, name, &slot_dir, name).map_err(io::Error::from)?;
+            guard.armed = false;
+            slot_dir.sync_all()?;
+            trash_dir.sync_all()?;
+            dir.sync_all()?;
+            Ok(parent.join(".trash").join(&guard.name).join(name))
+        }
+        #[cfg(not(unix))]
+        {
+            reject_special(&self.path, false)?;
+            let trash = parent.join(".trash");
+            ensure_directory(&trash)?;
+            let slot = tempfile::Builder::new().prefix("aac-").tempdir_in(&trash)?;
+            let destination = slot.path().join(name);
+            fs::rename(&self.path, &destination)?;
+            let directory = slot.keep();
+            sync_directory(&directory)?;
+            sync_directory(&trash)?;
+            sync_directory(parent)?;
+            Ok(destination)
+        }
     }
 }
 
@@ -1790,6 +1946,87 @@ mod tests {
         assert!(names(&keys).is_empty());
         store.remove().unwrap();
         assert!(!moved.join("zai-12345678.json").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn append_answer_writes_through_the_leased_descriptor_after_path_swap() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let store = OwnedStore::open(
+            &root,
+            Path::new("d/answers.jsonl"),
+            4096,
+            Parents::Private,
+            Lease::File,
+        )
+        .unwrap();
+        store.append_answer(b"first\n", b"").unwrap();
+        let d = root.join("d");
+        let moved = root.join("d-leased");
+        fs::rename(&d, &moved).unwrap();
+        fs::create_dir(&d).unwrap();
+        store.append_answer(b"second\n", b"").unwrap();
+        assert_eq!(
+            fs::read(moved.join("answers.jsonl")).unwrap(),
+            b"first\nsecond\n"
+        );
+        assert!(!d.join("answers.jsonl").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn trash_moves_the_leased_file_through_the_leased_descriptor_after_path_swap() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let store = OwnedStore::open(
+            &root,
+            Path::new("d/state.json"),
+            4096,
+            Parents::Private,
+            Lease::File,
+        )
+        .unwrap();
+        store.write(b"leased-original").unwrap();
+        let d = root.join("d");
+        let moved = root.join("d-leased");
+        fs::rename(&d, &moved).unwrap();
+        fs::create_dir(&d).unwrap();
+        fs::write(d.join("state.json"), b"unleased-decoy").unwrap();
+        let returned = store.trash().unwrap();
+        assert!(!moved.join("state.json").exists());
+        assert_eq!(fs::read(d.join("state.json")).unwrap(), b"unleased-decoy");
+        assert!(!d.join(".trash").exists());
+        let slot = returned
+            .parent()
+            .and_then(Path::file_name)
+            .expect("trash slot name");
+        let actual = moved.join(".trash").join(slot).join("state.json");
+        assert_eq!(fs::read(&actual).unwrap(), b"leased-original");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clean_settings_temporaries_unlinks_through_the_leased_descriptor_after_path_swap() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let store = OwnedStore::open(
+            &root,
+            Path::new("d/settings.json"),
+            4096,
+            Parents::Private,
+            Lease::File,
+        )
+        .unwrap();
+        let d = root.join("d");
+        fs::write(d.join("settings.json.1.tmp"), b"leased-tmp").unwrap();
+        let moved = root.join("d-leased");
+        fs::rename(&d, &moved).unwrap();
+        fs::create_dir(&d).unwrap();
+        fs::write(d.join("settings.json.2.tmp"), b"unleased-tmp").unwrap();
+        store.clean_settings_temporaries();
+        assert!(!moved.join("settings.json.1.tmp").exists());
+        assert!(d.join("settings.json.2.tmp").exists());
     }
 
     #[test]
