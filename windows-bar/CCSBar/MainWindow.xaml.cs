@@ -641,7 +641,7 @@ public partial class MainWindow : Window
         if (provider == "claude")
         {
             var columns = new List<Column> { new("5h", "5-hour", a => ClaudeWindow(a, "five_hour")), new("week", "Weekly", a => ClaudeWindow(a, "seven_day")) };
-            if (accounts.Any(account => account.IsMaxPlanAccount || account.Windows.Exists(Formatting.IsFable)))
+            if (accounts.Any(account => account.IsMaxPlanAccount))
                 columns.Add(new("fable", "Fable", a => Formatting.VisibleWindows(a).FirstOrDefault(Formatting.IsFable)));
             return columns;
         }
@@ -827,15 +827,18 @@ public partial class MainWindow : Window
         var key = account.Id + "|" + column.Key;
         if (provider == "claude" && column.Key == "fable")
         {
-            var (cell, fable) = FableCellOf(account);
-            return cell switch
+            if (account.IsProPlanAccount)
+                return MutedMeter(key, "This Claude plan has no Fable usage window.", "Not on plan");
+            if (!account.IsMaxPlanAccount) return null;
+            var fable = column.Pick(account);
+            if (fable is null)
             {
-                FableCell.Window => ShowMeter(key, MeterKind.Compact, CompactSpec(account, fable!)),
-                FableCell.NotOnPlan => MutedMeter(key, "This Claude plan has no Fable usage window.", "Not on plan"),
-                FableCell.NotReported => ShowMeter(key, MeterKind.Compact, new MeterSpec(null, "Fable usage is not reported yet. It appears here as its own weekly window once the dashboard sends one.", NaText: "Not reported yet")),
-                FableCell.Unavailable => ShowMeter(key, MeterKind.Compact, new MeterSpec(null, "Fable usage is unavailable.")),
-                _ => null,
-            };
+                var missing = account.Status is ("ok" or "cached") && !account.Windows.Exists(Formatting.IsFable)
+                    ? new MeterSpec(null, "Fable usage is not reported yet. It appears here as its own weekly window once the dashboard sends one.", NaText: "Not reported yet")
+                    : new MeterSpec(null, "Fable usage is unavailable.");
+                return ShowMeter(key, MeterKind.Compact, missing);
+            }
+            return ShowMeter(key, MeterKind.Compact, CompactSpec(account, fable));
         }
         var window = column.Pick(account);
         if (window is null)
@@ -850,18 +853,6 @@ public partial class MainWindow : Window
         var meter = ShowMeter(key, MeterKind.Compact, CompactSpec(account, window));
         meter.Margin = new Thickness(0, 0, 8, 0); // the 8 px overage gutter (a muted cell keeps none, set in MutedMeter)
         return meter;
-    }
-
-    internal enum FableCell { None, Window, Unavailable, NotReported, NotOnPlan }
-
-    internal static (FableCell Cell, QuotaWindow? Window) FableCellOf(DashboardAccount account)
-    {
-        if (account.Provider != "claude") return (FableCell.None, null);
-        if (Formatting.VisibleWindows(account).FirstOrDefault(Formatting.IsFable) is { } fable) return (FableCell.Window, fable);
-        if (account.Windows.Exists(Formatting.IsFable)) return (FableCell.Unavailable, null);
-        if (account.IsProPlanAccount) return (FableCell.NotOnPlan, null);
-        if (!account.IsMaxPlanAccount) return (FableCell.None, null);
-        return (account.Status is ("ok" or "cached") ? FableCell.NotReported : FableCell.Unavailable, null);
     }
 
     /// <summary>Use Home's plan reasons and require a live T3 reading before calling an extra pool unreported.</summary>

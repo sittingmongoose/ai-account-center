@@ -882,7 +882,12 @@ pub fn meter_view(cx: &Ctx, account: Acc, w: Option<&Win>, opts: MeterOpts) -> R
                         status => status,
                     }
                 };
-                source_line(cx, account, status)
+                Ok([
+                    or_text(str_field(account.get("source"))?, "", "Unknown source"),
+                    cx.host_label(account)?,
+                    status.into(),
+                ]
+                .join(" · "))
             };
             // Whether the meter is pending reads `now`, which the memo must never serve
             // across (R25 L1): a pending meter's source is computed, never kept. A source
@@ -906,15 +911,6 @@ pub fn meter_view(cx: &Ctx, account: Acc, w: Option<&Win>, opts: MeterOpts) -> R
         caption: String::new(),
         caption_tip: String::new(),
     })
-}
-
-pub(super) fn source_line(cx: &Ctx, account: Acc, status: &str) -> R<String> {
-    Ok([
-        or_text(str_field(account.get("source"))?, "", "Unknown source"),
-        cx.host_label(account)?,
-        status.into(),
-    ]
-    .join(" · "))
 }
 
 /// view-model.mjs `emptyCell`.

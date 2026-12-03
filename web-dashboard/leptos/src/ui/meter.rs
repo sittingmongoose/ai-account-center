@@ -335,16 +335,6 @@ fn position_tip(anchor: &web_sys::HtmlElement, card: &web_sys::HtmlElement) {
     );
 }
 
-fn used_without_reading(v: &MeterView) -> &str {
-    if !v.na_sub.is_empty() {
-        return "Unavailable";
-    }
-    match v.na_text.as_str() {
-        "" => "Unavailable",
-        words => words,
-    }
-}
-
 fn meter_text(full: &str, short: &str) -> impl IntoView + use<> {
     if full == short {
         full.to_owned().into_any()
@@ -490,8 +480,10 @@ pub fn UsageMeter(
                 format!(" · {}", v.amount)
             };
             format!("{}%{amount}", v.value_text)
+        } else if v.na_text == "Not reported yet" {
+            v.na_text.clone()
         } else {
-            used_without_reading(&v).to_string()
+            "Unavailable".to_string()
         };
         let used_note = if v.has_value {
             (!v.over_text.is_empty()).then(|| format!("{}% over the limit", v.over_text))
