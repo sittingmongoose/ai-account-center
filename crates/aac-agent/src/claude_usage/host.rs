@@ -525,6 +525,19 @@ async fn collect_code(
     }
 }
 
+fn read_refusal(result: &Outcome) -> Value {
+    if let Some(r) = result.reset_reason {
+        return json!({"unavailable":true,"reason":r});
+    }
+    if result.rate_limited {
+        return json!({"unavailable":true,"reason":"rate-limited"});
+    }
+    if result.status == "needs_sign_in" {
+        return json!({"unavailable":true,"reason":"signed-out"});
+    }
+    json!({"unavailable":true})
+}
+
 /// `claude_version_dirs` + `claude_claim_user_agent`: entry names only, never a binary run.
 fn claim_user_agent(dirs: &[PathBuf]) -> String {
     let mut best = CLI_FLOOR;
@@ -556,14 +569,23 @@ pub(crate) async fn reset_host(request: &Value) -> Value {
     let mut started = false;
     let result = run(request, &mut started).await;
     if request["action"] == "claim" && !started {
-        return match result["reason"].as_str() {
-            Some(r) if LOGIN_REASONS.iter().any(|(_, w)| *w == r) || r == "rate-limited" => {
-                json!({"outcome":"not-sent","reason":r})
-            }
-            _ => json!({"outcome":"not-sent"}),
-        };
+        return not_sent(&result);
     }
     result
+}
+fn not_sent(result: &Value) -> Value {
+    match result["reason"].as_str() {
+        Some(r) if LOGIN_REASONS.iter().any(|(_, w)| *w == r) || r == "rate-limited" => {
+            json!({"outcome":"not-sent","reason":r})
+        }
+        _ => json!({"outcome":"not-sent"}),
+    }
+}
+fn identity_changed() -> Value {
+    json!({"outcome":"identity-changed"})
+}
+fn grant_unavailable() -> Value {
+    json!({"outcome":"unavailable"})
 }
 fn ambiguous() -> Value {
     json!({"unavailable":true,"outcome":"ambiguous"})
@@ -670,16 +692,7 @@ async fn host(request: &Value, started: &mut bool) -> Result<Value, Unavailable>
         result
     };
     if result.status != "ok" || captured.len() != 1 {
-        if let Some(r) = result.reset_reason {
-            return Ok(json!({"unavailable":true,"reason":r}));
-        }
-        if result.rate_limited {
-            return Ok(json!({"unavailable":true,"reason":"rate-limited"}));
-        }
-        if result.status == "needs_sign_in" {
-            return Ok(json!({"unavailable":true,"reason":"signed-out"}));
-        }
-        return Ok(json!({"unavailable":true}));
+        return Ok(read_refusal(&result));
     }
     let private = captured.remove(0);
     let cedar = &private.usage["cedar_ember"];
@@ -749,7 +762,7 @@ async fn host(request: &Value, started: &mut bool) -> Result<Value, Unavailable>
             .and_then(Value::as_str)
             .is_some_and(|r| REQUEST_ID.is_match(r))
     {
-        return Ok(json!({"outcome":"identity-changed"}));
+        return Ok(identity_changed());
     }
     let matches: Vec<&Value> = cedar["grants"]
         .as_array()
@@ -758,10 +771,10 @@ async fn host(request: &Value, started: &mut bool) -> Result<Value, Unavailable>
         .filter(|g| g.is_object() && g.get("id") == body.get("grant_id"))
         .collect();
     if matches.len() != 1 || matches[0]["usable_now"] != true || matches[0]["paused"] != false {
-        return Ok(json!({"outcome":"unavailable"}));
+        return Ok(grant_unavailable());
     }
     if !desktop::is_uuid(&private.organization) {
-        return Ok(json!({"outcome":"identity-changed"}));
+        return Ok(identity_changed());
     }
     if !desktop::token_ok(&private.token) {
         return Ok(json!({"outcome":"unavailable"}));
@@ -837,6 +850,78 @@ mod tests {
         assert_eq!(
             claim_user_agent(&[dir.path().to_path_buf()]),
             "claude-cli/2.10.3 (external, cli)"
+        );
+    }
+
+    #[test]
+    fn a_pre_send_refusal_keeps_its_specific_reason_or_none() {
+        for (before_send, reason) in [
+            (
+                json!({"unavailable":true,"reason":"signed-out"}),
+                json!("signed-out"),
+            ),
+            (
+                json!({"unavailable":true,"reason":"rate-limited"}),
+                json!("rate-limited"),
+            ),
+            (
+                json!({"unavailable":true,"reason":"identity-unconfirmed"}),
+                json!("identity-unconfirmed"),
+            ),
+            (
+                json!({"unavailable":true,"reason":"no-matching-code-login"}),
+                json!("no-matching-code-login"),
+            ),
+            (
+                json!({"unavailable":true,"reason":"ambiguous-code-login"}),
+                json!("ambiguous-code-login"),
+            ),
+            (identity_changed(), json!("identity-changed")),
+            (grant_unavailable(), json!("grant-unavailable")),
+            (json!({"outcome":"unavailable"}), Value::Null),
+            (json!({"unavailable":true}), Value::Null),
+            (ambiguous(), Value::Null),
+            (
+                json!({"unavailable":true,"reason":"provider text"}),
+                Value::Null,
+            ),
+        ] {
+            let answer = not_sent(&before_send);
+            assert_eq!(answer["outcome"], "not-sent", "{before_send}");
+            assert_eq!(answer["reason"], reason, "{before_send}");
+            assert_eq!(
+                answer.as_object().unwrap().len(),
+                1 + usize::from(!reason.is_null())
+            );
+        }
+    }
+
+    #[test]
+    fn a_forbidden_usage_reply_after_a_verified_profile_is_never_signed_out() {
+        let forbidden = usage_error(HttpError {
+            status: Some(403),
+            retry_after: None,
+            invalid: false,
+        });
+        assert_eq!(forbidden.status, "forbidden");
+        assert_eq!(
+            read_refusal(&Outcome {
+                status: forbidden.status,
+                ..Default::default()
+            }),
+            json!({"unavailable":true})
+        );
+        let unauthorized = usage_error(HttpError {
+            status: Some(401),
+            retry_after: None,
+            invalid: false,
+        });
+        assert_eq!(
+            read_refusal(&Outcome {
+                status: unauthorized.status,
+                ..Default::default()
+            }),
+            json!({"unavailable":true,"reason":"signed-out"})
         );
     }
 

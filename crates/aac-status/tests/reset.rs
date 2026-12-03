@@ -1,6 +1,6 @@
 mod support;
 use aac_status::reset::*;
-use serde_json::json;
+use serde_json::{Value, json};
 use support::ReadFixtures;
 const NOW: i64 = 1_000_000;
 fn entropy(n: u8) -> String {
@@ -259,6 +259,35 @@ fn proven_not_sent_settles_the_reservation_and_survives_restart() {
             .unwrap()["outcome"],
         "not-sent"
     );
+}
+
+#[test]
+fn a_claude_no_send_receipt_names_the_identity_or_grant_reason_it_proved() {
+    for (reason, kept) in [
+        ("identity-changed", json!("identity-changed")),
+        ("grant-unavailable", json!("grant-unavailable")),
+        ("signed-out", json!("signed-out")),
+        ("rate-limited", json!("rate-limited")),
+        ("exact-grant-unavailable", Value::Null),
+        ("provider text", Value::Null),
+    ] {
+        let (_dir, mut s) = open();
+        let snap = snapshot("claude");
+        let (_, attempt) = begin(&mut s, &snap);
+        let receipt = s
+            .finish_refused(
+                "route-account",
+                &attempt,
+                Outcome::NotSent,
+                None,
+                NOW,
+                None,
+                Some(reason),
+            )
+            .unwrap();
+        assert_eq!(receipt["outcome"], "not-sent", "{reason}");
+        assert_eq!(receipt["refusalReason"], kept, "{reason}");
+    }
 }
 
 #[test]
