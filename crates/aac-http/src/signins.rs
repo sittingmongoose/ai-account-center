@@ -395,10 +395,11 @@ mod tests {
         .expect("serialize settings");
         write_admin_owned_settings(&profile.join("settings.json"), &body).expect("write settings");
         let fingerprint = aac_files::credential::fingerprint(token);
-        let payload = json!({"protocol":1,"verb":"signin-expiry","id":"windows-static","deadlineMs":1000,
+        let payload =
+            json!({"protocol":1,"verb":"signin-expiry","id":"windows-static","deadlineMs":1000,
             "args":{"home":home.path(),"nowMs":1800000000123_i64}})
-        .to_string()
-            + "\n";
+            .to_string()
+                + "\n";
         let mut output = Vec::new();
         let code = aac_agent::run(tokio::io::BufReader::new(payload.as_bytes()), &mut output)
             .await
@@ -421,7 +422,12 @@ mod tests {
             vec![row],
             &Static::new(
                 "ubuntu",
-                &[("windows", fingerprint.as_str(), "claude:fixture", Some(ends))],
+                &[(
+                    "windows",
+                    fingerprint.as_str(),
+                    "claude:fixture",
+                    Some(ends),
+                )],
             ),
             AT,
         );

@@ -43,6 +43,44 @@ fn strict_policy(root: &Path) -> ReadPolicy<'_> {
         .ancestors(Ancestors::NoLinkBelow(root))
 }
 
+fn inspect_policy(root: &Path) -> ReadPolicy<'_> {
+    ReadPolicy::capped(MAX_BYTES as u64)
+        .mode(Mode::Private)
+        .owner(Owner::Mine)
+        .ancestors(Ancestors::NoLinkBelow(root))
+}
+
+#[cfg(windows)]
+fn read_inspection(path: &Path, policy: &ReadPolicy) -> Read {
+    use std::io::Read as _;
+    let (file, meta) = match read::open(path, policy) {
+        Ok(opened) => opened,
+        Err(outcome) => return outcome,
+    };
+    if let Err(outcome) = crate::windows_acl::admit_grantees(
+        &file,
+        crate::windows_acl::Grantees::OwnerSystemAndAdministrators,
+    ) {
+        return outcome;
+    }
+    let mut bytes = Vec::new();
+    if let Err(error) = (&file)
+        .take(policy.cap.saturating_add(1))
+        .read_to_end(&mut bytes)
+    {
+        return Read::Unreadable(error.kind());
+    }
+    if bytes.len() as u64 > policy.cap {
+        return Read::TooLarge;
+    }
+    Read::Bytes(bytes, Box::new(meta))
+}
+
+#[cfg(not(windows))]
+fn read_inspection(path: &Path, policy: &ReadPolicy) -> Read {
+    read::read(path, policy)
+}
+
 fn extract_token(bytes: &[u8]) -> Option<String> {
     let value = serde_json::from_slice::<Value>(bytes).ok()?;
     let token = value.get("env")?.get("CLAUDE_CODE_OAUTH_TOKEN")?.as_str()?;
@@ -106,7 +144,7 @@ pub fn inspect_within(root: &Path, other_root: &Path, dir: &Path) -> Inspection 
     let loose =
         |problem| check_non_strict_token(roots, &dir.join(FILE_NAME), problem, MAX_BYTES as u64);
     let file = dir.join(FILE_NAME);
-    match read::read(&file, &strict_policy(root)) {
+    match read_inspection(&file, &inspect_policy(root)) {
         Read::Absent | Read::Unreadable(io::ErrorKind::NotADirectory) => Inspection::Absent,
         Read::Bytes(bytes, _) => {
             if !has_any_token(&bytes) {
@@ -510,18 +548,12 @@ mod tests {
         let home = crate::path::node::absolute(dir.path()).expect("absolute tempdir");
         let expected = Inspection::Token(credential::fingerprint(TOKEN));
 
-        for (name, owner) in [
-            ("administrators", "*S-1-5-32-544"),
-            ("system", "*S-1-5-18"),
-        ] {
+        for (name, owner) in [("administrators", "*S-1-5-32-544"), ("system", "*S-1-5-18")] {
             let profile = profile_with_settings(&home, name, owner)?;
             assert_eq!(inspect(&home, &profile), expected);
         }
 
-        for (name, grant) in [
-            ("users", "*S-1-5-32-545:R"),
-            ("everyone", "*S-1-1-0:R"),
-        ] {
+        for (name, grant) in [("users", "*S-1-5-32-545:R"), ("everyone", "*S-1-1-0:R")] {
             let profile = profile_with_settings(&home, name, "*S-1-5-32-544")?;
             run_icacls(&profile.join(FILE_NAME), &["/grant", grant])?;
             assert!(matches!(inspect(&home, &profile), Inspection::Unsafe(_)));
