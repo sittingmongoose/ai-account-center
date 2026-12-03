@@ -25,6 +25,9 @@ const VERIFY_EVERY_MS: u64 = 7 * DAY_MS;
 const READY_WAIT: Duration = Duration::from_secs(2);
 const CLOSE_BUDGET: Duration = Duration::from_secs(20);
 const CLOSE_POLL: Duration = Duration::from_millis(10);
+const BOOT_LOCK_WINDOW: Duration = Duration::from_secs(10);
+const BOOT_LOCK_RETRY: Duration = Duration::from_millis(100);
+const OPEN_RETRY_EVERY: Duration = Duration::from_secs(3);
 
 /// The boot's store config, resolved once by TS at start: the open arguments it would have
 /// given the NAPI module, plus the backup job's share inputs. Absent in the boot JSON, the
@@ -173,6 +176,24 @@ struct State {
     jobs: Jobs,
 }
 
+/// One open at the boot's arguments: the engine is open, another holder's lock is the only
+/// obstacle (worth another attempt), or the failure stands.
+enum OpenAttempt {
+    Opened,
+    Locked(String),
+    Failed(String),
+}
+
+/// How long the boot's open waits before its next attempt: short while a stopping dashboard is
+/// still expected to release `store/store.lock`, then every few seconds.
+fn retry_delay(elapsed: Duration) -> Duration {
+    if elapsed < BOOT_LOCK_WINDOW {
+        BOOT_LOCK_RETRY
+    } else {
+        OPEN_RETRY_EVERY
+    }
+}
+
 type AcceptedReceiptsReply = Result<(u64, u64, Vec<aac_store::runs::AcceptedReceipt>), String>;
 
 enum StoreCall {
@@ -307,14 +328,39 @@ impl StoreHost {
     }
 
     pub(crate) fn open_at_boot(self: &Arc<Self>) {
+        let (locked, error) = match self.attempt_open_at_boot() {
+            OpenAttempt::Opened => (false, None),
+            OpenAttempt::Locked(error) => (true, Some(error)),
+            OpenAttempt::Failed(error) => (false, Some(error)),
+        };
+        self.publish_boot_open(error);
+        if locked {
+            self.keep_opening_store();
+        }
+    }
+
+    /// One open at the boot's own arguments. `lock_held` is the one failure worth another
+    /// attempt: a stopping dashboard keeps `store/store.lock` for about a second after it
+    /// releases its owner claim, and a replacement that starts in that window would otherwise
+    /// stay unavailable for the life of the process.
+    fn attempt_open_at_boot(&self) -> OpenAttempt {
+        if self.engine().is_some() {
+            return OpenAttempt::Opened;
+        }
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             ops::open_slot(&self.slot, &self.boot.open_args())
         }));
-        let error = match outcome {
-            Ok(Ok(())) => None,
-            Ok(Err(error)) => Some(error.to_string()),
-            Err(_) => Some("panic: the store stopped this call".to_string()),
-        };
+        match outcome {
+            Ok(Ok(())) => OpenAttempt::Opened,
+            Ok(Err(error)) if error.code == "lock_held" => OpenAttempt::Locked(error.to_string()),
+            Ok(Err(error)) => OpenAttempt::Failed(error.to_string()),
+            Err(_) => OpenAttempt::Failed("panic: the store stopped this call".to_string()),
+        }
+    }
+
+    /// The open's answer for `hostJobs` and `/api/store/status`: no reason once the engine is
+    /// there, the reason the boot kept otherwise.
+    fn publish_boot_open(&self, error: Option<String>) {
         let (error_seq, share_seq) = if error.is_none() {
             self.engine()
                 .as_ref()
@@ -337,6 +383,37 @@ impl StoreHost {
         self.ready_changed.notify_all();
         if let Some(error) = &error {
             tracing::warn!(target: "aac_http", "store host open failed: {error}");
+        }
+    }
+
+    /// Keeps the boot's open alive while another process holds the store lock: every
+    /// [`BOOT_LOCK_RETRY`] for the first [`BOOT_LOCK_WINDOW`], then every [`OPEN_RETRY_EVERY`],
+    /// until an attempt opens the engine or this host goes away. The first open wins; no
+    /// retry starts once an engine is there.
+    fn keep_opening_store(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        let spawned = std::thread::Builder::new()
+            .name("aac-store-open".to_string())
+            .spawn(move || {
+                let started = std::time::Instant::now();
+                loop {
+                    std::thread::sleep(retry_delay(started.elapsed()));
+                    let Some(host) = weak.upgrade() else { return };
+                    match host.attempt_open_at_boot() {
+                        OpenAttempt::Locked(_) => {}
+                        OpenAttempt::Opened => {
+                            host.publish_boot_open(None);
+                            return;
+                        }
+                        OpenAttempt::Failed(error) => {
+                            host.publish_boot_open(Some(error));
+                            return;
+                        }
+                    }
+                }
+            });
+        if spawned.is_err() {
+            tracing::warn!(target: "aac_http", "store host could not start its open retry");
         }
     }
 
@@ -1894,5 +1971,142 @@ mod tests {
         config.share_backup_off = false;
         assert_eq!(config.share_root("not-an-instance"), None);
         Ok(())
+    }
+
+    fn boot_status(host: &StoreHost) -> Value {
+        host.status_value()
+            .unwrap_or_else(|decline| json!({ "state": format!("{decline:?}") }))
+    }
+
+    fn wait_for_open(host: &StoreHost) -> bool {
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        while std::time::Instant::now() < deadline {
+            if host.engine().is_some() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
+    fn holding_the_store_lock(root: &std::path::Path) -> (PathBuf, aac_store::engine::Engine) {
+        let dir = root.join("store");
+        let holder =
+            ops::open_engine(&dir.to_string_lossy(), None, None).expect("the holder opens");
+        (dir, holder)
+    }
+
+    #[test]
+    fn a_store_lock_released_after_the_boot_still_opens_the_store() {
+        let root = tempfile::tempdir().expect("scratch");
+        let (dir, holder) = holding_the_store_lock(root.path());
+        let host = StoreHost::new(boot(dir));
+        host.open_at_boot();
+        assert!(
+            host.engine().is_none(),
+            "the held lock keeps the boot closed"
+        );
+        assert_eq!(boot_status(&host)["reason"], json!("lock_held"));
+        std::thread::sleep(Duration::from_millis(1_000));
+        drop(holder);
+        assert!(
+            wait_for_open(&host),
+            "the boot opened the store after the holder left: {:?}",
+            boot_status(&host)
+        );
+        assert_eq!(boot_status(&host)["state"], json!("ready"));
+        host.close_engine().expect("closed");
+    }
+
+    #[test]
+    fn a_held_store_lock_reads_unavailable_lock_held_and_opens_when_released() {
+        let root = tempfile::tempdir().expect("scratch");
+        let (dir, holder) = holding_the_store_lock(root.path());
+        let host = StoreHost::new(boot(dir));
+        host.open_at_boot();
+        let jobs: Value = serde_json::from_str(&host.jobs_json()).expect("jobs");
+        assert_eq!(jobs["open"], json!(false), "{jobs}");
+        assert!(
+            jobs["bootError"]
+                .as_str()
+                .is_some_and(|error| error.starts_with("lock_held:")),
+            "{jobs}"
+        );
+        assert_eq!(boot_status(&host)["state"], json!("unavailable"));
+        assert_eq!(boot_status(&host)["reason"], json!("lock_held"));
+        assert_eq!(host.engine_unavailable_cause(), "store_unsafe");
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(
+            boot_status(&host)["reason"],
+            json!("lock_held"),
+            "a held lock keeps its honest reason"
+        );
+        drop(holder);
+        assert!(
+            wait_for_open(&host),
+            "the boot opened the store once the lock was free: {:?}",
+            boot_status(&host)
+        );
+        assert_eq!(boot_status(&host)["state"], json!("ready"));
+        let jobs: Value = serde_json::from_str(&host.jobs_json()).expect("jobs");
+        assert_eq!(jobs["bootError"], Value::Null, "{jobs}");
+        host.close_engine().expect("closed");
+    }
+
+    #[test]
+    fn the_boot_returns_at_once_while_the_store_lock_is_held_and_opens_it_later() {
+        let root = tempfile::tempdir().expect("scratch");
+        let (dir, holder) = holding_the_store_lock(root.path());
+        let host = StoreHost::new(boot(dir));
+        let started = std::time::Instant::now();
+        host.open_at_boot();
+        let took = started.elapsed();
+        assert!(
+            took < Duration::from_secs(1),
+            "the boot waited for the retry window: {took:?}"
+        );
+        drop(holder);
+        assert!(
+            wait_for_open(&host),
+            "the retry opened the store after the boot returned"
+        );
+        host.close_engine().expect("closed");
+    }
+
+    #[test]
+    fn a_boot_error_that_is_not_a_held_lock_is_kept_and_never_retried() {
+        let root = tempfile::tempdir().expect("scratch");
+        let blocked = root.path().join("a-file");
+        std::fs::write(&blocked, b"x").expect("a file where the store folder goes");
+        let host = StoreHost::new(boot(blocked.clone()));
+        host.open_at_boot();
+        assert_eq!(boot_status(&host)["reason"], json!("unsafe_path"));
+        std::fs::remove_file(&blocked).expect("the file is gone");
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(host.engine().is_none(), "only a held lock is retried");
+        assert_eq!(boot_status(&host)["reason"], json!("unsafe_path"));
+    }
+
+    #[test]
+    fn the_open_retry_is_short_inside_the_boot_window_then_every_few_seconds() {
+        assert_eq!(retry_delay(Duration::ZERO), BOOT_LOCK_RETRY);
+        assert_eq!(
+            retry_delay(BOOT_LOCK_WINDOW - Duration::from_millis(1)),
+            BOOT_LOCK_RETRY
+        );
+        assert_eq!(retry_delay(BOOT_LOCK_WINDOW), OPEN_RETRY_EVERY);
+        assert_eq!(
+            retry_delay(BOOT_LOCK_WINDOW + Duration::from_secs(600)),
+            OPEN_RETRY_EVERY
+        );
+        assert!(
+            BOOT_LOCK_WINDOW >= Duration::from_secs(9)
+                && BOOT_LOCK_WINDOW <= Duration::from_secs(11),
+            "the boot keeps trying for about ten seconds"
+        );
+        assert!(
+            OPEN_RETRY_EVERY <= Duration::from_secs(10),
+            "the background retry keeps trying every few seconds"
+        );
     }
 }
