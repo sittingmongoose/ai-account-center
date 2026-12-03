@@ -233,17 +233,20 @@ extension DashboardAccount {
     return meterWindows.first
   }
 
+  public var reportedFableWindow: AccountQuotaWindow? {
+    guard provider == "claude" else { return nil }
+    return visibleWindows.first(where: \.isFable)
+  }
+
   public var fableCell: FableCell {
     guard provider == "claude" else { return .notApplicable }
+    if let window = reportedFableWindow { return .window(window) }
     let planName = plan?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
       .replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ")
     if planClass == "pro" || (planClass == nil && (planName == "pro" || planName == "claude pro")) {
       return .notOnPlan
     }
     guard isMaxPlan else { return .notApplicable }
-    if let window = visibleWindows.first(where: { $0.key == "seven_day_fable" }) {
-      return .window(window)
-    }
     return status == "ok" || status == "cached" ? .notReported : .unavailable
   }
 
@@ -255,6 +258,10 @@ extension DashboardAccount {
 }
 
 public enum TrayColumns {
+  public static func claudeShowsFable(_ accounts: [DashboardAccount]) -> Bool {
+    accounts.contains { $0.isMaxPlan || $0.reportedFableWindow != nil }
+  }
+
   /// Google keeps two Antigravity quota services. The dashboard sends the one the Antigravity CLI in T3 spends as
   /// `cli-<bucket>` ("... · In T3 (Antigravity CLI)") and the Antigravity app's under the old keys. The tray shows
   /// T3's only (owner decision, 2026-11-20); the app's numbers are in the dashboard's Details.

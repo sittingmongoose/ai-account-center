@@ -635,6 +635,7 @@ impl Producer {
                         .as_str()
                         .unwrap_or(id);
                     row["source"] = json!(format!("Codex T3 login on {computer_label}"));
+                    row["host"] = json!(id);
                 }
                 row
             })

@@ -380,6 +380,17 @@ const READING_WORDS: [(&str, &str); 5] = [
     ("Unavailable", "AAC has no reading for this account."),
 ];
 
+fn names_computer(source: &str, computer: &str) -> bool {
+    let source = source.to_lowercase();
+    let named = format!(" on {}", computer.to_lowercase());
+    source.match_indices(&named).any(|(at, _)| {
+        source[at + named.len()..]
+            .chars()
+            .next()
+            .is_none_or(|next| !next.is_alphanumeric())
+    })
+}
+
 pub(crate) fn sample_words(cx: &Ctx, sampled: i64) -> R<String> {
     Ok(format!(
         "{}, {}",
@@ -401,6 +412,8 @@ pub fn reading_group(cx: &Ctx, account: Acc, profile: &str) -> R<FactGroup> {
         label: "Read from".into(),
         value: if source.is_empty() {
             format!("On {host}")
+        } else if names_computer(source, &host) {
+            source.into()
         } else {
             format!("{source}, on {host}")
         },
