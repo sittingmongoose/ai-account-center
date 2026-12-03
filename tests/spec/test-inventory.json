@@ -3223,6 +3223,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "native/aac-usage/src/read/mod.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "native/aac-usage/src/read/sqlite.rs",
       "kind": "internal",
       "evidence": [],
