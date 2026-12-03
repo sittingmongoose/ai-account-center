@@ -2097,3 +2097,103 @@ fn bounded_one_shot_scan_keeps_fingerprints_empty_even_when_bounded_bytes_cuts()
     assert_eq!(msgs.len(), 3, "{replayed}");
     assert!(msgs.iter().any(|m| m["at"] == end), "{replayed}");
 }
+
+#[test]
+fn plain_codex_cursor_replays_an_in_place_rewrite_of_an_unterminated_final_event() {
+    let home = tempfile::tempdir().unwrap();
+    let path = fixture(home.path());
+    let event = |second: u8, input: u8| {
+        let payload = json!({"type":"token_count","info":{"total_token_usage":{"input_tokens":input}}});
+        format!(r#"{{"timestamp":"2026-11-03T03:38:{second:02}Z","type":"event_msg","payload":{payload}}}"#)
+    };
+    let prefix = format!("{HEADER}\n{}", event(0, 10));
+    let prefix = format!("{prefix:292}\n{}\n", event(1, 20));
+    let rollout = |final_second| format!("{prefix}{:900}", event(final_second, 30));
+    let first = rollout(2);
+    let second = rollout(7);
+    assert_eq!(first.len(), second.len());
+    assert!(!first.ends_with('\n'));
+    let first_change = first
+        .bytes()
+        .zip(second.bytes())
+        .position(|(left, right)| left != right)
+        .unwrap();
+    assert!(first_change > first.rfind('\n').unwrap());
+    assert!(first_change > 256 && first_change < first.len() - 256);
+    fs::write(&path, &first).unwrap();
+    let original = scan_codex_messages(home.path(), None);
+    assert_eq!(original["messages"].as_array().unwrap().len(), 3);
+    let quiet = scan_codex_messages(home.path(), Some(&original));
+    assert_eq!(quiet["messages"], json!([]));
+
+    let mtime = fs::metadata(&path).unwrap().modified().unwrap();
+    let fingerprint = aac_usage::util::fingerprint(&path).unwrap();
+    let identity = aac_usage::fsx::identity(&path).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .and_then(|mut file| {
+            use std::io::{Seek, SeekFrom, Write};
+            file.seek(SeekFrom::Start(first_change as u64))?;
+            file.write_all(&second.as_bytes()[first_change..first_change + 1])?;
+            file.set_modified(mtime)
+        })
+        .unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), second);
+    assert_eq!(aac_usage::util::fingerprint(&path).unwrap(), fingerprint);
+    assert_eq!(aac_usage::fsx::identity(&path).unwrap(), identity);
+
+    let rewritten = scan_codex_messages(home.path(), Some(&quiet));
+    let fresh = scan_codex_messages(home.path(), None);
+    let rewritten_messages = rewritten["messages"].as_array().unwrap();
+    assert_eq!(rewritten_messages.len(), 1, "{rewritten}");
+    assert_eq!(rewritten_messages[0]["key"], fresh["messages"][2]["key"]);
+    assert_ne!(rewritten_messages[0]["key"], original["messages"][2]["key"]);
+    let settled = scan_codex_messages(home.path(), Some(&rewritten));
+    assert_eq!(settled["messages"], json!([]));
+}
+
+#[test]
+fn a_claude_copy_cut_inside_a_line_keeps_its_message_cursor_at_a_line_start() {
+    let home = tempfile::tempdir().unwrap();
+    let name = "0b6e8f8e-6d7c-4b8b-9d43-0e3f7b0d2a11.jsonl";
+    let line = |id: &str| {
+        format!(
+            "{}\n",
+            json!({"type":"assistant","timestamp":"2026-11-03T03:38:31Z","sessionId":"s-1",
+                "requestId":format!("r-{id}"),
+                "message":{"id":id,"model":"claude-opus-5-5","usage":{"input_tokens":100,"output_tokens":20}}})
+        )
+    };
+    let whole = format!("{}{}{}", line("m1"), line("m2"), line("m3"));
+    let boundary = line("m1").len();
+    let cut = boundary + line("m2").len() / 2;
+    let owner = home.path().join(".claude/projects/-home-u-a").join(name);
+    let copy = home.path().join(".claude/projects/-home-u-b").join(name);
+    for (path, bytes) in [(&owner, &whole[..]), (&copy, &whole[..cut])] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+    let request = protocol::parse_request(
+        json!({"kinds":["claude"],"minDateMs":0,"messages":true,"cwd":false})
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    let env = Env::from([
+        ("HOME".into(), home.path().to_string_lossy().into_owned()),
+        (
+            "CCS_HOME".into(),
+            home.path().join("ccs").to_string_lossy().into_owned(),
+        ),
+        ("PATH".into(), String::new()),
+    ]);
+    let answer = protocol::scan(&request, home.path(), &env);
+    assert_eq!(answer["messages"].as_array().unwrap().len(), 3, "{answer}");
+    let prints = answer["kinds"]["claude"]["fingerprints"].as_object().unwrap();
+    let copy_print = prints
+        .values()
+        .find(|print| print["size"] == cut as u64)
+        .unwrap_or_else(|| panic!("copy print in {prints:?}"));
+    assert_eq!(copy_print["msgThrough"], boundary as u64);
+}

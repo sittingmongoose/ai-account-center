@@ -1318,3 +1318,117 @@ fn resume_after_append_reads_only_the_new_part() {
     }
     assert_eq!(ztotals, clean.totals, "appended zstd archive totals match clean read");
 }
+
+fn decoded_copies(ccs: &Path) -> usize {
+    fs::read_dir(ccs.join("analytics-scan-index-v1-decoded"))
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "bin"))
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+fn copies_left_after(change: impl FnOnce(&Path, &Path)) -> usize {
+    let home = tempfile::tempdir().unwrap();
+    let ccs = home.path().join("test-ccs");
+    fs::create_dir(&ccs).unwrap();
+    let env = persistent_env(home.path(), &ccs);
+    let (source, _) = write_log(home.path(), 120, 16_000, "gpt-6.1-sol", true);
+    let mut prints = Map::new();
+    let mut totals = Totals::default();
+    for _ in 0..2 {
+        assert!(!persistent_step(home.path(), &env, &mut prints, &mut totals, 60_000, Some(25)).0);
+    }
+    assert_eq!(decoded_copies(&ccs), 1, "copy prepared");
+    change(home.path(), &source);
+    for _ in 0..2 {
+        let mut ask = request();
+        ask.fingerprints = json!({ "codex": prints.clone() }).as_object().unwrap().clone();
+        let answer = protocol::scan_persistent(&ask, home.path(), &env);
+        for (key, print) in answer["kinds"]["codex"]["fingerprints"].as_object().unwrap() {
+            prints.insert(key.clone(), print.clone());
+        }
+    }
+    decoded_copies(&ccs)
+}
+
+fn keep_mtime(path: &Path, write: impl FnOnce(&mut fs::File)) {
+    let stamp = fs::metadata(path).unwrap().modified().unwrap();
+    let mut file = fs::OpenOptions::new().write(true).open(path).unwrap();
+    write(&mut file);
+    file.set_modified(stamp).unwrap();
+}
+
+#[test]
+fn a_copy_is_removed_when_its_archive_header_is_damaged_in_place() {
+    let left = copies_left_after(|_, source| {
+        keep_mtime(source, |file| file.write_all(&[0x5a; 32]).unwrap());
+    });
+    assert_eq!(left, 0);
+}
+
+#[test]
+fn a_copy_is_removed_when_its_archive_is_half_truncated() {
+    let left = copies_left_after(|_, source| {
+        let len = fs::metadata(source).unwrap().len();
+        keep_mtime(source, |file| file.set_len(len / 2).unwrap());
+    });
+    assert_eq!(left, 0);
+}
+
+#[test]
+fn a_copy_is_removed_when_its_archive_is_emptied() {
+    let left = copies_left_after(|_, source| {
+        keep_mtime(source, |file| file.set_len(0).unwrap());
+    });
+    assert_eq!(left, 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_copy_is_removed_when_its_archive_can_no_longer_be_read() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let probe = tempfile::tempdir().unwrap();
+    if fs::metadata(probe.path()).unwrap().uid() == 0 {
+        return;
+    }
+    let left = copies_left_after(|_, source| {
+        fs::set_permissions(source, fs::Permissions::from_mode(0o000)).unwrap();
+    });
+    assert_eq!(left, 0);
+}
+
+#[test]
+fn a_copy_is_removed_when_a_longer_plain_copy_of_the_conversation_is_read() {
+    let left = copies_left_after(|_, source| {
+        let plain = source.with_extension("");
+        let mut out = fs::File::create(plain).unwrap();
+        for line in lines(121, 16_000, "gpt-6.1-sol") {
+            writeln!(out, "{line}").unwrap();
+        }
+    });
+    assert_eq!(left, 0);
+}
+
+#[test]
+fn a_copy_is_removed_when_its_archive_is_replaced_by_another_session() {
+    let left = copies_left_after(|home, source| {
+        let other = home.join("other.jsonl.zst");
+        let mut encoder = zstd::stream::write::Encoder::new(fs::File::create(&other).unwrap(), 1).unwrap();
+        for line in lines(3, 64, "gpt-6.1-sol") {
+            let line = line.replace(SESSION, "11111111-2222-4333-8444-555555555555");
+            encoder.write_all(line.as_bytes()).unwrap();
+            encoder.write_all(b"\n").unwrap();
+        }
+        encoder.finish().unwrap();
+        let bytes = fs::read(&other).unwrap();
+        keep_mtime(source, |file| {
+            file.set_len(0).unwrap();
+            file.write_all(&bytes).unwrap();
+        });
+        fs::remove_file(other).unwrap();
+    });
+    assert_eq!(left, 0);
+}
