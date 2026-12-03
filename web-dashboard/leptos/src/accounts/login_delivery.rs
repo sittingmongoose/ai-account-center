@@ -288,6 +288,15 @@ pub(crate) fn receipt_lines(receipt: &DeliveryReceipt, labels: &[(String, String
         .collect()
 }
 
+fn holder_for_use<'a>(
+    login: &'a DeliveredLogin,
+    computer: &str,
+) -> Option<&'a aac_api::login_delivery::LoginHolder> {
+    login.holders.iter().find(|h| {
+        h.computer == computer && matches!(h.state.as_str(), "ok" | "differs" | "other-end")
+    })
+}
+
 pub(crate) fn profile_uses(
     login: &DeliveredLogin,
     computer: &aac_api::login_delivery::DeliveryComputer,
@@ -295,11 +304,7 @@ pub(crate) fn profile_uses(
     if login.kind != "claude-token" || computer.state != "enrolled" {
         return vec![];
     }
-    let Some(holder) = login
-        .holders
-        .iter()
-        .find(|h| h.computer == computer.id && h.state == "ok")
-    else {
+    let Some(holder) = holder_for_use(login, &computer.id) else {
         return vec![];
     };
     let mut uses: Vec<ProfileUse> = computer
@@ -346,19 +351,41 @@ pub(crate) fn use_body(
     profile: &str,
     confirm: &str,
 ) -> Option<String> {
-    let holder = login
-        .holders
-        .iter()
-        .find(|h| h.computer == computer && h.state == "ok")?;
-    (login.kind == "claude-token"
-        && !login.fingerprint.is_empty()
-        && holder.fingerprint == login.fingerprint
-        && matches!(confirm, "apply" | "unapply"))
-    .then(|| {
-        json!({"loginId": login.login_id, "computer": computer, "fingerprint": login.fingerprint,
-            "profiles": [profile], "confirm": confirm})
+    if login.kind != "claude-token" {
+        return None;
+    }
+    let holder = holder_for_use(login, computer)?;
+    let allowed = match confirm {
+        "apply" => {
+            holder.state == "ok"
+                && !login.fingerprint.is_empty()
+                && holder.fingerprint == login.fingerprint
+        }
+        "unapply" => !holder.fingerprint.is_empty(),
+        _ => false,
+    };
+    allowed.then(|| {
+        json!({
+            "loginId": login.login_id,
+            "computer": computer,
+            "fingerprint": holder.fingerprint,
+            "profiles": [profile],
+            "confirm": confirm,
+        })
         .to_string()
     })
+}
+
+pub(crate) fn use_confirmation(
+    login: &DeliveredLogin,
+    computer: &str,
+    computer_label: &str,
+    profile: &str,
+    confirm: &str,
+) -> Option<(String, String)> {
+    let body = use_body(login, computer, profile, confirm)?;
+    let fp = holder_for_use(login, computer)?.fingerprint.as_str();
+    Some((body, use_text(confirm, fp, profile, computer_label)))
 }
 
 pub(crate) fn never_offered(accounts: &[DeliveryAccount]) -> bool {
@@ -964,15 +991,15 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx, changed: RwSignal<u32>)
                                                             <span class="ld-use-name">{clabel.clone()}</span>
                                                             {list.into_iter().map(|u| {
                                                                 let action = use_action(&u.state, fenced).and_then(|confirm| {
-                                                                    use_body(&use_login, &cid, &u.name, confirm).map(|body| (confirm, body))
+                                                                    use_confirmation(&use_login, &cid, &clabel, &u.name, confirm)
+                                                                        .map(|(body, text)| (confirm, body, text))
                                                                 });
-                                                                let text = action.as_ref().map(|(confirm, _)| use_text(confirm, &use_login.fingerprint, &u.name, &clabel)).unwrap_or_default();
                                                                 let probe = format!("ld-use:{cid}:{}", u.name);
                                                                 let tone = if u.state == "applied" { "ld-use good" } else if u.state == "not-applied" { "ld-use" } else { "ld-use warn" };
                                                                 view! {
                                                                     <span class=tone data-probe=probe.clone()>
                                                                         {format!("{} {}", u.name, use_word(&u.state))}
-                                                                        {action.map(|(confirm, body)| {
+                                                                        {action.map(|(confirm, body, text)| {
                                                                             let label = if confirm == "apply" { "Use" } else { "Stop" };
                                                                             view! { <button type="button" class="btn sm" data-probe=format!("{probe}:{confirm}")
                                                                                 on:click=move |_| pending.set(Some(if confirm == "apply" { Pending::Apply(body.clone(), text.clone()) } else { Pending::Unapply(body.clone(), text.clone()) }))>{label}</button> }
@@ -1292,9 +1319,9 @@ mod tests {
         );
         assert!(use_body(&l, "mac", "default", "apply").is_none());
         assert!(use_body(&l, "ubuntu", "party", "remove").is_none());
-        let mut mac = computer("mac", "enrolled", "mac-test");
-        mac.profiles = vec!["default".into()];
-        assert!(profile_uses(&l, &mac).is_empty());
+        let mut win = computer("win", "enrolled", "win-test");
+        win.profiles = vec!["default".into()];
+        assert!(profile_uses(&l, &win).is_empty());
         let mut key = l.clone();
         key.kind = "api-key".into();
         assert!(profile_uses(&key, &ubuntu).is_empty());
@@ -1532,5 +1559,82 @@ mod tests {
         assert!(remove_body(&l, &all).is_some_and(|b| b.contains(r#""computer":"mac""#)));
         assert_eq!(missing(&l, &all), vec![("mac".to_owned(), B.to_owned())]);
         assert_eq!(holder_blocked("backup-only"), None);
+    }
+
+    #[test]
+    fn m2_a_partial_replace_keeps_the_refused_computers_profiles_and_stop() {
+        let mut l = login();
+        l.fingerprint = B.into();
+        l.holders = vec![holder("ubuntu", A, "differs"), holder("nas1", B, "ok")];
+        l.holders[0].profiles = vec![ProfileUse {
+            name: "work".into(),
+            state: "applied".into(),
+        }];
+        let mut ubuntu = computer("ubuntu", "enrolled", "ubuntu-test");
+        ubuntu.profiles = vec!["work".into(), "party".into()];
+        let mut nas1 = computer("nas1", "enrolled", "nas1-test");
+        nas1.profiles = vec!["default".into()];
+        let uses = profile_uses(&l, &ubuntu);
+        let read: Vec<(String, String)> = uses
+            .iter()
+            .map(|u| (u.name.clone(), u.state.clone()))
+            .collect();
+        assert_eq!(
+            read,
+            vec![
+                ("work".to_owned(), "applied".to_owned()),
+                ("party".to_owned(), "not-applied".to_owned()),
+            ]
+        );
+        let (stop_raw, stop_text) =
+            use_confirmation(&l, "ubuntu", "Ubuntu", "work", "unapply").expect("test value");
+        let stop: serde_json::Value = serde_json::from_str(&stop_raw).expect("test value");
+        assert_eq!(stop["fingerprint"], serde_json::json!(A));
+        assert_eq!(stop["confirm"], serde_json::json!("unapply"));
+        assert!(stop_text.contains("00112233") && !stop_text.contains("8899aabb"));
+        assert!(use_body(&l, "ubuntu", "party", "apply").is_none());
+        let nas1_stop = use_body(&l, "nas1", "default", "unapply");
+        assert!(
+            nas1_stop.is_some_and(|b| b.contains(r#""fingerprint":"sha256:8899aabbccddeeff""#))
+        );
+        let nas1_use = use_body(&l, "nas1", "default", "apply");
+        assert!(nas1_use.is_some_and(|b| b.contains(r#""fingerprint":"sha256:8899aabbccddeeff""#)));
+        let mut other_end = l.clone();
+        other_end.holders[0].state = "other-end".into();
+        other_end.holders[0].fingerprint = B.into();
+        assert!(!profile_uses(&other_end, &ubuntu).is_empty());
+        let (stop_end_raw, stop_end_text) =
+            use_confirmation(&other_end, "ubuntu", "Ubuntu", "work", "unapply")
+                .expect("test value");
+        let stop_end: serde_json::Value = serde_json::from_str(&stop_end_raw).expect("test value");
+        assert_eq!(stop_end["fingerprint"], serde_json::json!(B));
+        assert!(stop_end_text.contains("8899aabb"));
+        assert!(use_body(&other_end, "ubuntu", "party", "apply").is_none());
+        let mut disagree = l.clone();
+        disagree.fingerprint.clear();
+        let (stop_disagree_raw, stop_disagree_text) =
+            use_confirmation(&disagree, "ubuntu", "Ubuntu", "work", "unapply").expect("test value");
+        let stop_disagree: serde_json::Value =
+            serde_json::from_str(&stop_disagree_raw).expect("test value");
+        assert_eq!(stop_disagree["fingerprint"], serde_json::json!(A));
+        assert!(stop_disagree_text.contains("00112233"));
+        let mut blank = l.clone();
+        blank.holders[0].fingerprint.clear();
+        assert!(use_body(&blank, "ubuntu", "work", "unapply").is_none());
+        for state in [
+            "unchecked",
+            "unreadable",
+            "backup-only",
+            "other-account",
+            "wrong-computer",
+        ] {
+            let mut blocked = l.clone();
+            blocked.holders[0].state = state.into();
+            assert!(profile_uses(&blocked, &ubuntu).is_empty(), "{state}");
+            assert!(
+                use_body(&blocked, "ubuntu", "work", "unapply").is_none(),
+                "{state}"
+            );
+        }
     }
 }

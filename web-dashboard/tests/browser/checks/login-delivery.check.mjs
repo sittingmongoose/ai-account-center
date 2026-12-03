@@ -251,7 +251,8 @@ export const tests = {
 		});
 		const uses = t.page.locator('[data-probe="ld-uses:0a1b2c3d"]');
 		await t.check('with no account marked never deliver, the never-deliver control is still shown', await t.page.locator('[data-probe="ld-never"]').count() === 1 && await t.page.locator('[data-probe="ld-never-mark"]').count() === 1);
-		await t.check('only the Claude token with profiles lists them', await t.page.locator('[data-probe^="ld-uses:"]').count() === 1 && await uses.count() === 1);
+		await t.check('only the Claude tokens list profiles, not the API key', await t.page.locator('[data-probe^="ld-uses:"]').count() === 2 && await uses.count() === 1 && await t.page.locator('[data-probe="ld-uses:2c3d4e5f"]').count() === 0);
+		await t.check('a differing token offers no Use', await t.page.locator('[data-probe="ld-uses:1b2c3d4e"] button').count() === 0);
 		const line = await uses.innerText();
 		await t.check('each profile reads in words', /Mac/.test(line) && /default uses it/.test(line) && /work uses another token/.test(line) && /Ubuntu/.test(line) && /party not using it/.test(line), line);
 		await t.check('a computer not read at the last check lists no profile', await t.page.locator('[data-probe="ld-use-comp:nas1"]').count() === 0);
@@ -411,5 +412,87 @@ export const tests = {
 		await t.page.evaluate(() => document.querySelector('[data-probe="ld-review"]')?.click());
 		await t.page.waitForTimeout(250);
 		await t.check('no request carries the secret', secretRequests.length === 0, secretRequests.join(', '));
+	},
+
+	async 'login delivery: a partial replace keeps the refused computer profiles and Stop'(t) {
+		const PARTIAL = {
+			...FIXTURE,
+			computers: FIXTURE.computers.map((c) => (c.id === 'ubuntu' ? { ...c, profiles: ['work', 'party'] } : c)),
+			logins: [
+				{
+					loginId: '0a1b2c3d',
+					kind: 'claude-token',
+					provider: 'claude',
+					account: 'claude:sam',
+					accountLabel: 'sam@alpha.example',
+					fingerprint: 'sha256:8899aabbccddeeff',
+					expiresAt: '2027-11-20T00:00:00Z',
+					endsText: '2027-11-20',
+					health: 'ok',
+					holders: [
+						{
+							computer: 'ubuntu',
+							deliveredAt: '2026-11-20T11:00:00Z',
+							fingerprint: 'sha256:0011223344556677',
+							state: 'differs',
+							profiles: [{ name: 'work', state: 'applied' }],
+						},
+						{
+							computer: 'nas1',
+							deliveredAt: '2026-11-27T11:00:00Z',
+							fingerprint: 'sha256:8899aabbccddeeff',
+							state: 'ok',
+							profiles: [],
+						},
+					],
+				},
+				{
+					loginId: '3d4e5f60',
+					kind: 'claude-token',
+					provider: 'claude',
+					account: 'claude:ops',
+					accountLabel: 'ops.long-account-name@builders-collective.example',
+					fingerprint: 'sha256:7766554433221100',
+					expiresAt: '2027-11-20T00:00:00Z',
+					endsText: '2027-11-20',
+					health: 'ok',
+					holders: [
+						{
+							computer: 'mac',
+							deliveredAt: '2026-11-20T11:00:00Z',
+							fingerprint: 'sha256:7766554433221100',
+							state: 'other-end',
+							profiles: [{ name: 'default', state: 'applied' }],
+						},
+					],
+				},
+			],
+		};
+		await signedInTransport(t, true);
+		await serveDeliveryView(t, PARTIAL);
+		await t.app.stub('/api/accounts/registry', { providers: [], accounts: [], jobs: [], trash: [] });
+		await t.app.noResets();
+		const unapplied = [];
+		await t.page.route((u) => new URL(u).pathname === '/api/accounts/logins/delivery/unapply', async (route) => {
+			unapplied.push(route.request().postData() || '');
+			await route.fulfill({ json: { loginId: '0a1b2c3d', fingerprint: 'sha256:8899aabbccddeeff', results: [{ computer: 'ubuntu:work', state: 'unapplied', text: 'Stopped' }] } });
+		});
+		await t.app.open({ page: 'accounts' });
+		await t.until('the partial replace rows are drawn', (n) => document.querySelectorAll(n).length === 2, ROWS, { timeout: 30000, hard: true });
+		const differsUses = t.page.locator('[data-probe="ld-uses:0a1b2c3d"]');
+		await t.check('the refused differs computer keeps its profile list', await differsUses.locator('[data-probe="ld-use-comp:ubuntu"]').count() === 1);
+		await t.check('the applied profile on the differs computer offers Stop', await differsUses.locator('[data-probe="ld-use:ubuntu:work:unapply"]').count() === 1);
+		await t.check('a non-applied profile on the differs computer offers no Use', await differsUses.locator('[data-probe="ld-use:ubuntu:party"] button').count() === 0);
+		await t.check('the ok computer still offers Use', await differsUses.locator('[data-probe="ld-use:nas1:default:apply"]').count() === 1);
+		const otherEndUses = t.page.locator('[data-probe="ld-uses:3d4e5f60"]');
+		await t.check('an other-end holder keeps Stop for applied and offers no Use', await otherEndUses.locator('[data-probe="ld-use:mac:default:unapply"]').count() === 1 && await otherEndUses.locator('[data-probe="ld-use:mac:work"] button').count() === 0);
+		await differsUses.locator('[data-probe="ld-use:ubuntu:work:unapply"]').click();
+		await t.until('the Stop confirmation is shown', () => !!document.querySelector('[data-probe="ld-confirm"]'), null, { hard: true });
+		const confirmText = await t.page.locator('[data-probe="ld-confirm"]').innerText();
+		await t.check('the Stop confirmation names the holder fingerprint rather than the newer login fingerprint', /profile work on Ubuntu/.test(confirmText) && confirmText.includes('00112233') && !confirmText.includes('8899aabb'), confirmText);
+		await t.page.locator('[data-probe="ld-confirm-go"]').click();
+		await t.until('the Stop receipt is shown', () => !!document.querySelector('[data-probe="ld-outcome"]'), null, { timeout: 10000, hard: true });
+		const body = JSON.parse(unapplied[0] || '{}');
+		await t.check('unapply sends the differs holder fingerprint', unapplied.length === 1 && body.loginId === '0a1b2c3d' && body.computer === 'ubuntu' && body.fingerprint === 'sha256:0011223344556677' && JSON.stringify(body.profiles) === '["work"]' && body.confirm === 'unapply', unapplied[0] || 'none');
 	},
 };
