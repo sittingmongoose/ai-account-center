@@ -62,10 +62,113 @@ pub fn profile_present(profile_dir: &Path) -> bool {
     fs::symlink_metadata(profile_dir).is_ok()
 }
 
-fn folder_key(profile_dir: &Path) -> String {
-    let digest = Sha256::digest(profile_dir.as_os_str().as_encoded_bytes());
+fn hash_folder_bytes(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
     let hex: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
     format!("folder-{hex}")
+}
+
+fn normalize_folder_bytes(raw: &[u8], fold_case: bool) -> Vec<u8> {
+    let replaced: Vec<u8> = raw
+        .iter()
+        .map(|&b| if b == b'\\' { b'/' } else { b })
+        .collect();
+    let (unc, body) = if let Some(rest) = replaced.strip_prefix(b"//?/") {
+        if rest.len() >= 4 && rest[..3].eq_ignore_ascii_case(b"unc") && rest[3] == b'/' {
+            (true, &rest[4..])
+        } else {
+            (false, rest)
+        }
+    } else if fold_case && replaced.starts_with(b"//") {
+        (true, &replaced[2..])
+    } else {
+        (false, replaced.as_slice())
+    };
+    let leading_slash = !unc && body.starts_with(b"/");
+    let segments: Vec<&[u8]> = body
+        .split(|&b| b == b'/')
+        .filter(|part| !part.is_empty() && *part != b".")
+        .collect();
+    let mut normalized = Vec::with_capacity(replaced.len());
+    if unc {
+        normalized.extend_from_slice(b"//");
+    } else if leading_slash {
+        normalized.push(b'/');
+    }
+    for (idx, part) in segments.iter().enumerate() {
+        if idx > 0 {
+            normalized.push(b'/');
+        }
+        normalized.extend_from_slice(part);
+    }
+    if fold_case
+        && !unc
+        && !leading_slash
+        && segments.len() == 1
+        && segments[0].len() == 2
+        && segments[0][0].is_ascii_alphabetic()
+        && segments[0][1] == b':'
+        && body.ends_with(b"/")
+    {
+        normalized.push(b'/');
+    }
+    if fold_case {
+        match std::str::from_utf8(&normalized) {
+            Ok(text) => text.to_lowercase().into_bytes(),
+            Err(_) => normalized
+                .into_iter()
+                .map(|b| b.to_ascii_lowercase())
+                .collect(),
+        }
+    } else {
+        normalized
+    }
+}
+
+fn folder_key_for_rules(profile_dir: &Path, fold_case: bool) -> String {
+    let normalized = normalize_folder_bytes(profile_dir.as_os_str().as_encoded_bytes(), fold_case);
+    hash_folder_bytes(&normalized)
+}
+
+/// Stable hashed storage key for a Claude profile folder.
+pub fn folder_key(profile_dir: &Path) -> String {
+    folder_key_for_rules(profile_dir, cfg!(windows))
+}
+
+/// Returns true when `key` matches the `folder-<32 lowercase hex>` format.
+pub fn valid_folder_key(key: &str) -> bool {
+    key.strip_prefix("folder-").is_some_and(|hex| {
+        hex.len() == 32 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+fn legacy_folder_keys_for_rules(
+    profile_dir: &Path,
+    current_key: &str,
+    windows: bool,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let raw = profile_dir.as_os_str().as_encoded_bytes();
+    let raw_key = hash_folder_bytes(raw);
+    if raw_key != current_key {
+        out.push(raw_key);
+    }
+    if windows {
+        let backslashes: Vec<u8> = raw
+            .iter()
+            .map(|&b| if b == b'/' { b'\\' } else { b })
+            .collect();
+        let trimmed = backslashes.strip_prefix(b"\\\\?\\").unwrap_or(&backslashes);
+        let win_key = hash_folder_bytes(trimmed);
+        if win_key != current_key && !out.contains(&win_key) {
+            out.push(win_key);
+        }
+    }
+    out
+}
+
+fn legacy_folder_keys(profile_dir: &Path, current_key: &str) -> Vec<String> {
+    legacy_folder_keys_for_rules(profile_dir, current_key, cfg!(windows))
 }
 
 pub fn backup_path(ccs_root: &Path, profile_dir: &Path) -> PathBuf {
@@ -413,6 +516,54 @@ fn erase_created_marker(ccs_root: &Path, key: &str) -> Result<(), Failure> {
     }
 }
 
+struct StorageKeys<'a> {
+    current: &'a str,
+    legacy: &'a [String],
+}
+
+struct ProfileTarget<'a> {
+    ccs_root: &'a Path,
+    allowed_root: &'a Path,
+    profile_dir: &'a Path,
+    profile_name: &'a str,
+}
+
+fn read_backup_for(ccs_root: &Path, keys: &StorageKeys<'_>) -> Result<Option<Vec<u8>>, Failure> {
+    if let Some(bytes) = read_backup(ccs_root, keys.current)? {
+        return Ok(Some(bytes));
+    }
+    for old in keys.legacy {
+        if let Some(bytes) = read_backup(ccs_root, old)? {
+            return Ok(Some(bytes));
+        }
+    }
+    Ok(None)
+}
+
+fn erase_backup_for(ccs_root: &Path, keys: &StorageKeys<'_>) -> Result<(), Failure> {
+    erase_backup(ccs_root, keys.current)?;
+    for old in keys.legacy {
+        erase_backup(ccs_root, old)?;
+    }
+    Ok(())
+}
+
+fn has_created_marker_for(ccs_root: &Path, keys: &StorageKeys<'_>) -> bool {
+    has_created_marker(ccs_root, keys.current)
+        || keys
+            .legacy
+            .iter()
+            .any(|old| has_created_marker(ccs_root, old))
+}
+
+fn erase_created_marker_for(ccs_root: &Path, keys: &StorageKeys<'_>) -> Result<(), Failure> {
+    erase_created_marker(ccs_root, keys.current)?;
+    for old in keys.legacy {
+        erase_created_marker(ccs_root, old)?;
+    }
+    Ok(())
+}
+
 pub fn apply(
     ccs_root: &Path,
     allowed_root: &Path,
@@ -441,6 +592,37 @@ fn apply_with_hook(
     expect: &str,
     before_rename: &mut dyn FnMut(),
 ) -> Result<Applied, Failure> {
+    let current = folder_key(profile_dir);
+    let legacy = legacy_folder_keys(profile_dir, &current);
+    let keys = StorageKeys {
+        current: &current,
+        legacy: &legacy,
+    };
+    apply_with_keys(
+        &ProfileTarget {
+            ccs_root,
+            allowed_root,
+            profile_dir,
+            profile_name,
+        },
+        token,
+        expect,
+        &keys,
+        before_rename,
+    )
+}
+
+fn apply_with_keys(
+    target: &ProfileTarget<'_>,
+    token: &str,
+    expect: &str,
+    keys: &StorageKeys<'_>,
+    before_rename: &mut dyn FnMut(),
+) -> Result<Applied, Failure> {
+    let ccs_root = target.ccs_root;
+    let allowed_root = target.allowed_root;
+    let profile_dir = target.profile_dir;
+    let profile_name = target.profile_name;
     if !valid_name(profile_name) {
         return Err(refused("invalid profile name"));
     }
@@ -449,8 +631,7 @@ fn apply_with_hook(
     if expect != "absent" && !credential::valid_fingerprint(expect) {
         return Err(refused("invalid expect fingerprint"));
     }
-    let key = folder_key(profile_dir);
-    let _lease = lock_profile(ccs_root, &key)?;
+    let _lease = lock_profile(ccs_root, keys.current)?;
     if !check_root_and_dir(allowed_root, profile_dir)? {
         return Err(refused("profile folder does not exist"));
     }
@@ -486,12 +667,12 @@ fn apply_with_hook(
     }
     let created_file = current_bytes.is_none();
     let prior_backup = if current_bytes.is_some() {
-        read_backup(ccs_root, &key)?
+        read_backup_for(ccs_root, keys)?
     } else {
         None
     };
     if let Some(old) = current_bytes.as_deref() {
-        write_backup(ccs_root, &key, old)?;
+        write_backup(ccs_root, keys.current, old)?;
     }
     if let Err(error) = write_private_atomic(
         allowed_root,
@@ -503,20 +684,25 @@ fn apply_with_hook(
         if current_bytes.is_some() {
             match prior_backup.as_deref() {
                 Some(previous) => {
-                    let _ = write_backup(ccs_root, &key, previous);
+                    let _ = write_backup(ccs_root, keys.current, previous);
                 }
                 None => {
-                    let _ = erase_backup(ccs_root, &key);
+                    let _ = erase_backup(ccs_root, keys.current);
                 }
             }
         }
         return Err(error);
     }
     if created_file {
-        write_created_marker(ccs_root, &key)?;
-        erase_backup(ccs_root, &key)?;
-    } else if current_fp.is_none() {
-        erase_created_marker(ccs_root, &key)?;
+        write_created_marker(ccs_root, keys.current)?;
+        erase_backup_for(ccs_root, keys)?;
+    } else {
+        for old in keys.legacy {
+            erase_backup(ccs_root, old)?;
+        }
+        if current_fp.is_none() {
+            erase_created_marker_for(ccs_root, keys)?;
+        }
     }
     Ok(Applied::Applied)
 }
@@ -546,30 +732,55 @@ fn unapply_with_hook(
     expect: &str,
     before_rename: &mut dyn FnMut(),
 ) -> Result<Unapplied, Failure> {
+    let current = folder_key(profile_dir);
+    let legacy = legacy_folder_keys(profile_dir, &current);
+    let keys = StorageKeys {
+        current: &current,
+        legacy: &legacy,
+    };
+    unapply_with_keys(
+        ccs_root,
+        allowed_root,
+        profile_dir,
+        profile_name,
+        expect,
+        &keys,
+        before_rename,
+    )
+}
+
+fn unapply_with_keys(
+    ccs_root: &Path,
+    allowed_root: &Path,
+    profile_dir: &Path,
+    profile_name: &str,
+    expect: &str,
+    keys: &StorageKeys<'_>,
+    before_rename: &mut dyn FnMut(),
+) -> Result<Unapplied, Failure> {
     if !valid_name(profile_name) {
         return Err(refused("invalid profile name"));
     }
     if !credential::valid_fingerprint(expect) {
         return Err(refused("invalid expect fingerprint"));
     }
-    let key = folder_key(profile_dir);
-    let _lease = lock_profile(ccs_root, &key)?;
+    let _lease = lock_profile(ccs_root, keys.current)?;
     if !check_root_and_dir(allowed_root, profile_dir)? {
-        erase_backup(ccs_root, &key)?;
-        erase_created_marker(ccs_root, &key)?;
+        erase_backup_for(ccs_root, keys)?;
+        erase_created_marker_for(ccs_root, keys)?;
         return Ok(Unapplied::Absent);
     }
     let path = profile_dir.join(FILE_NAME);
     let Some(current_bytes) = read_private_file(allowed_root, &path)? else {
-        erase_backup(ccs_root, &key)?;
-        erase_created_marker(ccs_root, &key)?;
+        erase_backup_for(ccs_root, keys)?;
+        erase_created_marker_for(ccs_root, keys)?;
         return Ok(Unapplied::Absent);
     };
     let (mut map, current_fp) = parse_settings(&current_bytes)?;
     match current_fp.as_deref() {
         None => {
-            erase_backup(ccs_root, &key)?;
-            erase_created_marker(ccs_root, &key)?;
+            erase_backup_for(ccs_root, keys)?;
+            erase_created_marker_for(ccs_root, keys)?;
             return Ok(Unapplied::Absent);
         }
         Some(cur) if cur == expect => {}
@@ -585,7 +796,7 @@ fn unapply_with_hook(
     if remove_env {
         map.remove(ENV_KEY);
     }
-    if map.is_empty() && has_created_marker(ccs_root, &key) {
+    if map.is_empty() && has_created_marker_for(ccs_root, keys) {
         before_rename();
         let latest = read_private_file(allowed_root, &path)?;
         if latest.as_deref() != Some(current_bytes.as_slice()) {
@@ -605,8 +816,8 @@ fn unapply_with_hook(
             before_rename,
         )?;
     }
-    erase_backup(ccs_root, &key)?;
-    erase_created_marker(ccs_root, &key)?;
+    erase_backup_for(ccs_root, keys)?;
+    erase_created_marker_for(ccs_root, keys)?;
     Ok(Unapplied::Removed)
 }
 
@@ -1261,5 +1472,154 @@ mod tests {
             .filter(|name| name.ends_with(".tmp"))
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    #[test]
+    fn r74_folder_key_normalizes_separators_and_reads_legacy_keys() {
+        let slash = Path::new("/home/user/.claude-t3/work");
+        let backslash = Path::new("/home/user\\.claude-t3\\work");
+        let trailing = Path::new("/home/user/.claude-t3/work/");
+        let collapsed = Path::new("/home/user//.claude-t3/./work/");
+        assert_eq!(folder_key(slash), folder_key(backslash));
+        assert_eq!(folder_key(slash), folder_key(trailing));
+        assert_eq!(folder_key(slash), folder_key(collapsed));
+        assert!(valid_folder_key(&folder_key(slash)));
+        assert!(!valid_folder_key("work"));
+        assert!(!valid_folder_key("folder-short"));
+        assert!(!valid_folder_key("folder-0123456789ABCDEF0123456789abcdef"));
+        assert_ne!(
+            folder_key(slash),
+            folder_key(Path::new("/home/user/.claude-t3/other"))
+        );
+        assert_ne!(
+            folder_key_for_rules(Path::new("/home/User/.claude-t3/work"), false),
+            folder_key_for_rules(Path::new("/home/user/.claude-t3/work"), false)
+        );
+
+        let win_backslash = Path::new(r"C:\Users\Alice\.claude-t3\work");
+        let win_slash = Path::new("c:/users/alice/.claude-t3/work/");
+        let win_verbatim = Path::new(r"\\?\C:\Users\ALICE\.claude-t3\work");
+        assert_eq!(
+            folder_key_for_rules(win_backslash, true),
+            folder_key_for_rules(win_slash, true)
+        );
+        assert_eq!(
+            folder_key_for_rules(win_backslash, true),
+            folder_key_for_rules(win_verbatim, true)
+        );
+        assert_eq!(
+            folder_key_for_rules(Path::new(r"\\?\UNC\Host\Share\Work\"), true),
+            folder_key_for_rules(Path::new("//host/share/work"), true)
+        );
+
+        let win_key = folder_key_for_rules(win_backslash, true);
+        let win_legacy = legacy_folder_keys_for_rules(win_backslash, &win_key, true);
+        assert_eq!(
+            win_legacy,
+            vec![hash_folder_bytes(
+                win_backslash.as_os_str().as_encoded_bytes()
+            )]
+        );
+        let win_slash_legacy = legacy_folder_keys_for_rules(
+            Path::new("C:/Users/Alice/.claude-t3/work"),
+            &win_key,
+            true,
+        );
+        assert!(win_slash_legacy.contains(&hash_folder_bytes(
+            win_backslash.as_os_str().as_encoded_bytes()
+        )));
+
+        let (_dir, home, ccs, profile) = fixture();
+        let new_key = folder_key(&profile);
+        let old_key = hash_folder_bytes(format!("{}/", profile.display()).as_bytes());
+        assert_ne!(new_key, old_key);
+        let settings = profile.join(FILE_NAME);
+        let token_only = serde_json::to_vec(&json!({
+            "env": {TOKEN_KEY: TOKEN_A}
+        }))
+        .unwrap();
+        write_0600(&settings, &token_only);
+        write_created_marker(&ccs, &old_key).unwrap();
+        assert_eq!(
+            unapply_with_keys(
+                &ccs,
+                &home,
+                &profile,
+                "work",
+                &credential::fingerprint(TOKEN_A),
+                &StorageKeys {
+                    current: &new_key,
+                    legacy: std::slice::from_ref(&old_key),
+                },
+                &mut || {},
+            )
+            .unwrap(),
+            Unapplied::Removed
+        );
+        assert!(!settings.exists());
+        assert!(!has_created_marker(&ccs, &old_key));
+        assert!(!has_created_marker(&ccs, &new_key));
+
+        let (_dir2, home2, ccs2, profile2) = fixture();
+        let new_key2 = folder_key(&profile2);
+        let old_key2 = hash_folder_bytes(format!("{}/", profile2.display()).as_bytes());
+        assert_ne!(new_key2, old_key2);
+        let settings2 = profile2.join(FILE_NAME);
+        let original = b"{\"theme\":\"dark\"}\n";
+        let with_token_a = serde_json::to_vec(&json!({
+            "theme": "dark",
+            "env": {TOKEN_KEY: TOKEN_A}
+        }))
+        .unwrap();
+        write_0600(&settings2, &with_token_a);
+        write_backup(&ccs2, &old_key2, original).unwrap();
+        let settings2_clone = settings2.clone();
+        let raced = serde_json::to_vec(&json!({
+            "theme": "light",
+            "env": {TOKEN_KEY: TOKEN_A}
+        }))
+        .unwrap();
+        let raced_clone = raced.clone();
+        let err = apply_with_keys(
+            &ProfileTarget {
+                ccs_root: &ccs2,
+                allowed_root: &home2,
+                profile_dir: &profile2,
+                profile_name: "work",
+            },
+            TOKEN_B,
+            &credential::fingerprint(TOKEN_A),
+            &StorageKeys {
+                current: &new_key2,
+                legacy: std::slice::from_ref(&old_key2),
+            },
+            &mut || write_0600(&settings2_clone, &raced_clone),
+        )
+        .unwrap_err();
+        assert_eq!(err.cause, Cause::ConfirmationInvalid);
+        assert_eq!(fs::read(backup_path(&ccs2, &profile2)).unwrap(), original);
+
+        #[cfg(windows)]
+        {
+            let (_dir3, home3, ccs3, profile3) = fixture();
+            let raw_old = hash_folder_bytes(profile3.as_os_str().as_encoded_bytes());
+            assert_ne!(raw_old, folder_key(&profile3));
+            let settings3 = profile3.join(FILE_NAME);
+            write_0600(&settings3, &token_only);
+            write_created_marker(&ccs3, &raw_old).unwrap();
+            assert_eq!(
+                unapply(
+                    &ccs3,
+                    &home3,
+                    &profile3,
+                    "work",
+                    &credential::fingerprint(TOKEN_A)
+                )
+                .unwrap(),
+                Unapplied::Removed
+            );
+            assert!(!settings3.exists());
+            assert!(!has_created_marker(&ccs3, &raw_old));
+        }
     }
 }
