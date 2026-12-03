@@ -290,12 +290,265 @@ pub fn note_oversized(collector: &mut Collector, kind: &str, filekey: &str, chun
         }
         "codex" => record_type.as_deref() != Some("response_item"),
         "claude" => record_type.is_none() || record_type.as_deref() == Some("assistant"),
+        "omp" => omp_oversized_may_carry_usage(prefix),
         _ => true,
     };
     if carries {
         collector.usage_partial.insert(kind.to_string());
-        collector.set_pending(kind, filekey, |print| print.usage_skipped = Some(true));
+        collector.set_pending(kind, filekey, |print| {
+            print.usage_skipped = Some(true);
+            if kind == "omp" {
+                print.omp_oversized_checked = true;
+            }
+        });
     }
+}
+
+#[derive(Clone, Copy)]
+enum OmpPrefixField<'a> {
+    Plain(&'a str),
+    NonString,
+    Unknown,
+}
+
+struct JsonPrefix<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> JsonPrefix<'a> {
+    fn new(text: &'a str) -> Self {
+        Self {
+            bytes: text.as_bytes(),
+            pos: 0,
+        }
+    }
+
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len() && matches!(self.bytes[self.pos], b' ' | b'\t' | b'\r' | b'\n') {
+            self.pos += 1;
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn take(&mut self, byte: u8) -> bool {
+        if self.peek() == Some(byte) {
+            self.pos += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn take_literal(&mut self, word: &[u8]) -> bool {
+        if self.bytes.get(self.pos..self.pos + word.len()) == Some(word) {
+            self.pos += word.len();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn read_string(&mut self) -> Option<Option<&'a str>> {
+        if !self.take(b'"') {
+            return None;
+        }
+        let start = self.pos;
+        let mut escaped = false;
+        while self.pos < self.bytes.len() {
+            match self.bytes[self.pos] {
+                b'\\' => {
+                    escaped = true;
+                    self.pos += 2;
+                    if self.pos > self.bytes.len() {
+                        return None;
+                    }
+                }
+                b'"' => {
+                    let end = self.pos;
+                    self.pos += 1;
+                    return Some(
+                        (!escaped)
+                            .then_some(&self.bytes[start..end])
+                            .and_then(|slice| std::str::from_utf8(slice).ok()),
+                    );
+                }
+                _ => self.pos += 1,
+            }
+        }
+        None
+    }
+
+    fn read_field(&mut self) -> Option<OmpPrefixField<'a>> {
+        self.skip_ws();
+        if self.peek() == Some(b'"') {
+            self.read_string().map(|value| match value {
+                Some(text) => OmpPrefixField::Plain(text),
+                None => OmpPrefixField::Unknown,
+            })
+        } else if self.skip_value(0) {
+            Some(OmpPrefixField::NonString)
+        } else {
+            None
+        }
+    }
+
+    fn skip_value(&mut self, depth: usize) -> bool {
+        self.skip_ws();
+        if depth > 8 {
+            return false;
+        }
+        match self.peek() {
+            Some(b'"') => self.read_string().is_some(),
+            Some(b'{') => {
+                self.pos += 1;
+                self.skip_ws();
+                if self.take(b'}') {
+                    return true;
+                }
+                loop {
+                    if self.read_string().is_none() {
+                        return false;
+                    }
+                    self.skip_ws();
+                    if !self.take(b':') || !self.skip_value(depth + 1) {
+                        return false;
+                    }
+                    self.skip_ws();
+                    if self.take(b',') {
+                        self.skip_ws();
+                        continue;
+                    }
+                    return self.take(b'}');
+                }
+            }
+            Some(b'[') => {
+                self.pos += 1;
+                self.skip_ws();
+                if self.take(b']') {
+                    return true;
+                }
+                loop {
+                    if !self.skip_value(depth + 1) {
+                        return false;
+                    }
+                    self.skip_ws();
+                    if self.take(b',') {
+                        self.skip_ws();
+                        continue;
+                    }
+                    return self.take(b']');
+                }
+            }
+            Some(b't') => self.take_literal(b"true"),
+            Some(b'f') => self.take_literal(b"false"),
+            Some(b'n') => self.take_literal(b"null"),
+            Some(b'-' | b'0'..=b'9') => {
+                while self
+                    .peek()
+                    .is_some_and(|b| matches!(b, b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9'))
+                {
+                    self.pos += 1;
+                }
+                self.peek()
+                    .is_some_and(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b',' | b'}' | b']'))
+            }
+            _ => false,
+        }
+    }
+}
+
+fn omp_oversized_may_carry_usage(prefix: &str) -> bool {
+    let mut parser = JsonPrefix::new(prefix);
+    parser.skip_ws();
+    if !parser.take(b'{') {
+        return true;
+    }
+    let mut top_type: Option<OmpPrefixField<'_>> = None;
+    let mut message_not_object = false;
+    let mut message_role: Option<OmpPrefixField<'_>> = None;
+    loop {
+        parser.skip_ws();
+        if parser.take(b'}') {
+            break;
+        }
+        let Some(key) = parser.read_string() else {
+            break;
+        };
+        parser.skip_ws();
+        if !parser.take(b':') {
+            break;
+        }
+        parser.skip_ws();
+        match key {
+            Some("type") => {
+                let Some(field) = parser.read_field() else {
+                    break;
+                };
+                top_type = Some(field);
+            }
+            Some("message") => {
+                if parser.take(b'{') {
+                    let mut closed = false;
+                    loop {
+                        parser.skip_ws();
+                        if parser.take(b'}') {
+                            closed = true;
+                            break;
+                        }
+                        let Some(sub_key) = parser.read_string() else {
+                            break;
+                        };
+                        parser.skip_ws();
+                        if !parser.take(b':') {
+                            break;
+                        }
+                        parser.skip_ws();
+                        if sub_key == Some("role") {
+                            let Some(field) = parser.read_field() else {
+                                break;
+                            };
+                            message_role = Some(field);
+                        } else if !parser.skip_value(0) {
+                            break;
+                        }
+                        parser.skip_ws();
+                        if parser.take(b',') {
+                            continue;
+                        }
+                        if parser.take(b'}') {
+                            closed = true;
+                        }
+                        break;
+                    }
+                    if !closed {
+                        break;
+                    }
+                } else if parser.skip_value(0) {
+                    message_not_object = true;
+                } else {
+                    break;
+                }
+            }
+            _ => {
+                if !parser.skip_value(0) {
+                    break;
+                }
+            }
+        }
+        parser.skip_ws();
+        if !parser.take(b',') {
+            break;
+        }
+    }
+    let non_message_type = matches!(top_type, Some(OmpPrefixField::NonString))
+        || matches!(top_type, Some(OmpPrefixField::Plain(t)) if t != "message");
+    let non_assistant_role = matches!(message_role, Some(OmpPrefixField::NonString))
+        || matches!(message_role, Some(OmpPrefixField::Plain(r)) if r != "assistant");
+    !(non_message_type || message_not_object || non_assistant_role)
 }
 
 fn envelope_type(text: &str) -> Option<String> {
@@ -561,6 +814,9 @@ fn append_from(collector: &Collector, kind: &str, path: &Path, key: &str, line: 
     let Some(prior) = prior_map.get_str(key) else {
         return 0;
     };
+    if kind == "omp" && prior.usage_skipped() && !prior.omp_oversized_checked() {
+        return 0;
+    }
     let Some(current) = collector.pending.get(kind).and_then(|files| files.get(key)) else {
         return 0;
     };

@@ -1266,6 +1266,10 @@ impl PriorPrint {
         self.field_text("devinClockMs") == Some("true")
     }
 
+    pub(crate) fn omp_oversized_checked(&self) -> bool {
+        self.field_text("ompOversizedChecked") == Some("true")
+    }
+
     pub(crate) fn devin_next_key(&self) -> Option<String> {
         let key: String = serde_json::from_str(self.field_text("devinNextKey")?).ok()?;
         (key.len() == 16 && key.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(key)

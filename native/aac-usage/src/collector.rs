@@ -133,6 +133,7 @@ pub struct Collector {
     recover_messages: bool,
     message_recoveries: HashMap<String, usize>,
     pub(crate) message_recovery_deferred: HashSet<String>,
+    omp_skipped_rechecks: HashSet<String>,
     pub settled: BTreeMap<String, BTreeMap<CompactHash, u64>>,
     settled_hits: HashMap<String, HashMap<PathBuf, CompactHash>>,
     seals: crate::seal::Seals,
@@ -298,6 +299,7 @@ impl Collector {
             recover_messages,
             message_recoveries: HashMap::new(),
             message_recovery_deferred: HashSet::new(),
+            omp_skipped_rechecks: HashSet::new(),
             settled: BTreeMap::new(),
             settled_hits: HashMap::new(),
             seals: crate::seal::Seals::none(),
@@ -570,6 +572,9 @@ impl Collector {
         if let Some(pending) = self.pending.get_mut(kind) {
             pending.remove(&key);
         }
+        if kind == "omp" {
+            self.omp_skipped_rechecks.remove(&key);
+        }
         self.read_failures.entry(kind.to_string()).or_default().insert(key);
         self.usage_partial.insert(kind.to_string());
     }
@@ -706,15 +711,21 @@ impl Collector {
                 current.msg_through = Some(through);
             }
         }
+        let recheck_omp_skipped =
+            kind == "omp" && same && prior.is_some_and(|p| p.usage_skipped() && !p.omp_oversized_checked());
         if let Some(point) = resume {
             self.resume.insert((kind.to_string(), key.clone()), point);
         }
         let unsent = self.messages_wanted && (current.msg_through.is_none() || current.msg_head.is_none());
+        if recheck_omp_skipped {
+            self.omp_skipped_rechecks.insert(key.clone());
+        }
         self.pending
             .entry(kind.to_string())
             .or_default()
             .insert(key.clone(), current);
-        if same && clock_known && !unsent && !resuming && !needs_checkpoint && !aggregate_resume {
+        if same && clock_known && !unsent && !resuming && !needs_checkpoint && !aggregate_resume && !recheck_omp_skipped
+        {
             None
         } else {
             Some(key)
@@ -836,11 +847,15 @@ impl Collector {
         let Some(mut pending) = self.pending.get(kind).and_then(|m| m.get(key)).cloned() else {
             return;
         };
+        let rechecked_omp_skipped = kind == "omp" && self.omp_skipped_rechecks.remove(key);
         if let Some(prior) = self.prior_print(kind, key)
             && util::same_prior_print(Some(prior), &pending)
         {
-            if prior.usage_skipped() {
+            if !rechecked_omp_skipped && prior.usage_skipped() {
                 pending.usage_skipped = Some(true);
+            }
+            if !rechecked_omp_skipped && prior.omp_oversized_checked() {
+                pending.omp_oversized_checked = true;
             }
             if prior.unread_usage() {
                 pending.unread_usage = Some(true);
@@ -1214,6 +1229,9 @@ impl Collector {
         self.srows.shrink_to_fit();
         if kind == "claude" {
             self.replaced_files.clear();
+        }
+        if kind == "omp" {
+            self.omp_skipped_rechecks.clear();
         }
         if kind == "codex" {
             self.codex_compressed_unread.clear();

@@ -333,6 +333,7 @@ pub struct Print {
     pub claude_mirror: Option<bool>,
     pub claude_group: Option<String>,
     pub usage_skipped: Option<bool>,
+    pub omp_oversized_checked: bool,
     pub wal_size: Option<u64>,
     pub wal_mtime_ms: Option<i64>,
     pub msg_through: Option<u64>,
@@ -411,6 +412,7 @@ impl Print {
             claude_mirror: None,
             claude_group: None,
             usage_skipped: None,
+            omp_oversized_checked: false,
             wal_size: None,
             wal_mtime_ms: None,
             msg_through: None,
@@ -483,6 +485,9 @@ impl Print {
         }
         if let Some(skipped) = self.usage_skipped {
             map.insert("usageSkipped".into(), Value::from(skipped));
+        }
+        if self.omp_oversized_checked {
+            map.insert("ompOversizedChecked".into(), Value::from(true));
         }
         if let Some(size) = self.wal_size {
             map.insert("walSize".into(), Value::from(size));
@@ -621,6 +626,9 @@ impl serde::Serialize for Print {
         }
         if let Some(skipped) = self.usage_skipped {
             map.serialize_entry("usageSkipped", &skipped)?;
+        }
+        if self.omp_oversized_checked {
+            map.serialize_entry("ompOversizedChecked", &true)?;
         }
         if let Some(size) = self.wal_size {
             map.serialize_entry("walSize", &size)?;
