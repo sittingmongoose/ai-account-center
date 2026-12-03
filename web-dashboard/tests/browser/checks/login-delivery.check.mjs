@@ -78,6 +78,18 @@ const capturePuts = async (t) => {
 	return bodies;
 };
 
+const markNever = (view, ids) => ({ ...view, accounts: view.accounts.map((a) => (ids.includes(a.id) ? { ...a, neverDeliver: true } : a)) });
+
+const serveDeliveryView = async (t, first) => {
+	const view = { current: first, reads: 0 };
+	await t.page.route((u) => new URL(u).pathname === '/api/accounts/logins/delivery', async (route) => {
+		if (route.request().method() !== 'GET') return route.continue();
+		view.reads += 1;
+		await route.fulfill({ json: { ...view.current, generatedAt: new Date().toISOString() } });
+	});
+	return view;
+};
+
 const fillSecret = async (t) => {
 	await t.until('secure transport unlocks the secret field', () => {
 		const el = document.querySelector('[data-probe="ld-secret"]');
@@ -278,15 +290,17 @@ export const tests = {
 	},
 
 	async 'login delivery: a never-deliver account is fenced on the page'(t) {
-		const MARKED = { ...FIXTURE, accounts: FIXTURE.accounts.map((a) => (a.id === 'claude:ops' ? { ...a, neverDeliver: true } : a)) };
+		const MARKED = markNever(FIXTURE, ['claude:ops']);
+		const BOTH = markNever(FIXTURE, ['claude:ops', 'claude:sam']);
 		await signedInTransport(t, true);
-		await t.app.stub('/api/accounts/logins/delivery', { ...MARKED, generatedAt: new Date().toISOString() });
+		const view = await serveDeliveryView(t, MARKED);
 		await t.app.stub('/api/accounts/registry', { providers: [], accounts: [], jobs: [], trash: [] });
 		await t.app.noResets();
 		const sent = [];
 		await t.page.route((u) => new URL(u).pathname === '/api/accounts/logins/delivery/never-deliver', async (route) => {
 			sent.push(route.request().postData() || '');
-			await route.fulfill({ json: { ...MARKED, generatedAt: new Date().toISOString() } });
+			view.current = BOTH;
+			await route.fulfill({ json: { ...BOTH, generatedAt: new Date().toISOString() } });
 		});
 		await t.app.open({ page: 'accounts' });
 		await t.until('the static logins are drawn', (n) => document.querySelectorAll(n).length > 0, ROWS, { timeout: 30000, hard: true });
@@ -307,7 +321,62 @@ export const tests = {
 		await t.page.waitForTimeout(800);
 		const body = JSON.parse(sent[0] || '{}');
 		await t.check('one request marks exactly that account', sent.length === 1 && body.account === 'claude:sam' && body.neverDeliver === true && body.confirm === 'never-deliver' && Object.keys(body).length === 3, sent[0] || 'none');
+		await t.until('the newly marked account is listed with Allow', () => !!document.querySelector('[data-probe="ld-never-allow:claude:sam"]'), null, { timeout: 10000, hard: true });
+		const picker = await t.page.evaluate(() => {
+			const select = document.querySelector('[data-probe="ld-never-pick"]');
+			const button = document.querySelector('[data-probe="ld-never-mark"]');
+			return { value: select?.value, shown: select?.selectedOptions[0]?.textContent, options: [...(select?.options || [])].map((o) => o.value), disabled: button?.getAttribute('aria-disabled') };
+		});
+		await t.check('after the change the picker shows Add an account and Never deliver is off', picker.value === '' && picker.shown === 'Add an account' && picker.disabled === 'true' && !picker.options.includes('claude:sam'), JSON.stringify(picker));
+		const marked = t.page.locator('[data-probe="ld-uses:0a1b2c3d"]');
+		await t.check('the newly marked token still lists its profiles', /party not using it/.test(await marked.innerText()) && /default uses it/.test(await marked.innerText()));
+		await t.check('a profile using the marked token keeps Stop', await t.page.locator('[data-probe="ld-use:mac:default:unapply"]').count() === 1);
+		await t.check('a profile not using the marked token offers no Use', await t.page.locator('[data-probe="ld-use:ubuntu:party"] button').count() === 0);
 		await t.page.locator('.ld').scrollIntoViewIfNeeded();
-		await t.crop('delivery-never-deliver', '.ld', 'Never deliver at 1360: the line "Never delivered: ops... Allow" with Add an account and Never deliver; the ops login row offers only Remove');
+		await t.crop('delivery-never-deliver', '.ld', 'Never deliver at 1360 after marking sam: the line "Never delivered:" lists ops and sam, each with Allow, then Add an account and a greyed Never deliver; the ops and sam rows offer only Remove; under the sam token Mac default keeps Stop and Ubuntu party has no Use');
+	},
+
+	async 'login delivery: an account marked never deliver while its form is open is never sent'(t) {
+		await signedInTransport(t, true);
+		const view = await serveDeliveryView(t, FIXTURE);
+		await t.app.stub('/api/accounts/registry', { providers: [], accounts: [], jobs: [], trash: [] });
+		await t.app.noResets();
+		const puts = await capturePuts(t);
+		const secretRequests = watchSecretRequests(t);
+		await t.app.open({ page: 'accounts' });
+		await t.until('the static logins are drawn', (n) => document.querySelectorAll(n).length > 0, ROWS, { timeout: 30000, hard: true });
+		await t.page.locator('[data-probe="ld-new"]').click();
+		await t.page.locator('[data-probe="ld-account"]').selectOption('claude:sam');
+		await fillSecret(t);
+		await t.page.locator('[data-probe="ld-comp:ubuntu"]').check();
+		await t.page.locator('[data-probe="ld-review"]').click();
+		await t.until('the confirmation is shown', () => !!document.querySelector('[data-probe="ld-confirm"]'), null, { hard: true });
+		view.current = markNever(FIXTURE, ['claude:sam']);
+		const readsBefore = view.reads;
+		await t.page.locator('a[href="/app/home"]:visible').first().click();
+		await t.until('Home is shown', () => location.pathname === '/app/home', null, { timeout: 10000, hard: true });
+		await t.page.locator('a[href="/app/accounts"]:visible').first().click();
+		await t.until('the panel reads the mark made elsewhere', () => !!document.querySelector('[data-probe="ld-never-allow:claude:sam"]'), null, { timeout: 10000, hard: true });
+		await t.check('the view was read again on returning to Accounts', view.reads > readsBefore, `${readsBefore} -> ${view.reads}`);
+		await t.check('the confirmation reviewed before the mark is still open', await t.page.locator('[data-probe="ld-confirm"]').count() === 1);
+		await t.page.locator('[data-probe="ld-confirm-go"]').click();
+		await t.page.waitForTimeout(800);
+		await t.check('nothing is delivered for the marked account', puts.length === 0 && secretRequests.length === 0, JSON.stringify({ puts: puts.length, secret: secretRequests }));
+		const refused = await t.page.locator('[data-probe="ld-refused"]').allInnerTexts();
+		await t.check('the page says the account is now marked and nothing was sent', refused.length === 1 && refused[0] === 'This account is now marked never deliver. Nothing was sent.', JSON.stringify(refused));
+		const form = await t.page.evaluate(() => {
+			const select = document.querySelector('[data-probe="ld-account"]');
+			return { open: !!document.querySelector('.ld-form'), value: select?.value, shown: select?.selectedOptions[0]?.textContent, review: document.querySelector('[data-probe="ld-review"]')?.getAttribute('aria-disabled') };
+		});
+		await t.check('the open form forgets the marked account and Review stays off', form.open && form.value === '' && form.shown === 'Pick an account' && form.review === 'true', JSON.stringify(form));
+		await t.page.locator('.ld').scrollIntoViewIfNeeded();
+		await t.crop('delivery-marked-while-open', '.ld', 'At 1360: the red line This account is now marked never deliver. Nothing was sent; the open form shows Pick an account with Review greyed; Never delivered: sam with Allow');
+		await t.viewport(390, 844);
+		await t.page.waitForTimeout(600);
+		await noSideways(t, 'no sideways scroll at 390 with the refusal and the open form');
+		const spill = await t.page.evaluate(() => [...document.querySelectorAll('[data-probe="ld-refused"], [data-probe="ld-never"] > *, .ld-form .field, .ld-form .ld-acts')]
+			.filter((el) => { const r = el.getBoundingClientRect(); return r.left < -1 || r.right > innerWidth + 1; })
+			.map((el) => el.textContent.trim().slice(0, 40)));
+		await t.check('the refusal, the never-delivered line and the form fit at 390', spill.length === 0, JSON.stringify(spill));
 	},
 };

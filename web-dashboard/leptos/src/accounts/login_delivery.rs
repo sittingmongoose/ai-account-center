@@ -5,7 +5,8 @@
 //! second step that names what will happen and the fingerprint the page showed.
 use crate::api::{FetchError, send};
 use aac_api::login_delivery::{
-    DELIVERY_VIEW_VERSION, DeliveredLogin, DeliveryReceipt, DeliveryView, ProfileUse,
+    DELIVERY_VIEW_VERSION, DeliveredLogin, DeliveryAccount, DeliveryReceipt, DeliveryView,
+    ProfileUse,
 };
 use leptos::prelude::*;
 use serde_json::json;
@@ -133,6 +134,10 @@ impl Form {
             blocked,
             ..Self::default()
         }
+    }
+
+    pub(crate) fn ready_for(&self, accounts: &[DeliveryAccount]) -> bool {
+        self.ready() && !marked_never(accounts, &self.account)
     }
 
     /// Ready to review: every field the server needs.
@@ -353,9 +358,9 @@ pub(crate) fn use_word(state: &str) -> &'static str {
     }
 }
 
-pub(crate) fn use_action(state: &str) -> Option<&'static str> {
+pub(crate) fn use_action(state: &str, never_deliver: bool) -> Option<&'static str> {
     match state {
-        "not-applied" => Some("apply"),
+        "not-applied" if !never_deliver => Some("apply"),
         "applied" => Some("unapply"),
         _ => None,
     }
@@ -382,9 +387,16 @@ pub(crate) fn use_body(
     })
 }
 
-pub(crate) fn never_offered(accounts: &[aac_api::login_delivery::DeliveryAccount]) -> bool {
+pub(crate) fn never_offered(accounts: &[DeliveryAccount]) -> bool {
     accounts.iter().any(|a| a.never_deliver)
 }
+
+pub(crate) fn marked_never(accounts: &[DeliveryAccount], id: &str) -> bool {
+    !id.is_empty() && accounts.iter().any(|a| a.never_deliver && a.id == id)
+}
+
+pub(crate) const NEVER_REFUSED: &str =
+    "This account is now marked never deliver. Nothing was sent.";
 
 pub(crate) fn never_body(account: &str, never: bool) -> String {
     json!({"account": account, "neverDeliver": never, "confirm": "never-deliver"}).to_string()
@@ -594,7 +606,7 @@ enum Pending {
 
 /// The static-logins section inside the Logins plate.
 #[component]
-pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx) -> impl IntoView {
+pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx, changed: RwSignal<u32>) -> impl IntoView {
     let state = RwSignal::new(None::<Result<DeliveryView, FetchError>>);
     let transport = RwSignal::new(None::<Result<CredentialTransport, FetchError>>);
     let form = RwSignal::new(Form::default());
@@ -628,6 +640,21 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx) -> impl IntoView {
                 .collect::<Vec<_>>(),
             _ => vec![],
         })
+    });
+    let accounts_now = Signal::derive(move || {
+        state.with(|s| match s {
+            Some(Ok(v)) => v.accounts.clone(),
+            _ => vec![],
+        })
+    });
+    Effect::new(move |_| {
+        let accounts = accounts_now.get();
+        if form.with_untracked(|f| marked_never(&accounts, &f.account)) {
+            form.update(|f| {
+                f.account.clear();
+                f.provider.clear();
+            });
+        }
     });
     let transport_secure =
         Signal::derive(move || transport.with(|answer| matches!(answer, Some(Ok(t)) if t.secure)));
@@ -666,6 +693,7 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx) -> impl IntoView {
             let _ = outcome.try_set(Some(lines));
             let _ = busy.try_set(false);
             read();
+            let _ = changed.try_update(|n| *n = n.wrapping_add(1));
         });
     };
     let start = move |login: Option<DeliveredLogin>| {
@@ -746,6 +774,7 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx) -> impl IntoView {
                             <label class="field">
                                 <span class="field-label">"Account"</span>
                                 <select class="field-input" data-probe="ld-account" disabled=move || replace || reviewing.get()
+                                    prop:value=move || form.with(|f| f.account.clone())
                                     on:change={
                                         move |e| {
                                             let id = event_target_value(&e);
@@ -807,8 +836,8 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx) -> impl IntoView {
                             <div class="ld-acts">
                                 <button type="button" class="btn sm" on:click=move |_| { form.set(Form::default()); open.set(false); pending.set(None); }>"Cancel"</button>
                                 <button type="button" class="btn sm primary" data-probe="ld-review"
-                                    aria-disabled=move || if form.with(Form::ready) && transport_secure.get() && !reviewing.get() { "false" } else { "true" }
-                                    on:click=move |_| if form.with_untracked(Form::ready) && transport_secure.get() && !reviewing.get() {
+                                    aria-disabled=move || if accounts_now.with(|a| form.with(|f| f.ready_for(a))) && transport_secure.get() && !reviewing.get() { "false" } else { "true" }
+                                    on:click=move |_| if accounts_now.with_untracked(|a| form.with_untracked(|f| f.ready_for(a))) && transport_secure.get() && !reviewing.get() {
                                         let reviewed = form.with_untracked(|f| f.clone());
                                         let text = deliver_text(&reviewed, &labels.get_untracked());
                                         pending.set(Some(Pending::Deliver(reviewed, text)));
@@ -840,6 +869,10 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx) -> impl IntoView {
                                 aria-disabled=move || if act == "put" && !transport_secure.get() { "true" } else { "false" }
                                 on:click=move |_| if act != "put" || transport_secure.get() {
                                     match &p2 {
+                                        Pending::Deliver(reviewed, _) if accounts_now.with_untracked(|a| marked_never(a, &reviewed.account)) => {
+                                            pending.set(None);
+                                            outcome.set(Some(Err(NEVER_REFUSED.to_owned())));
+                                        }
                                         Pending::Deliver(reviewed, _) => {
                                             // The secret leaves the page here: the body takes it out of the reviewed snapshot.
                                             let mut reviewed = reviewed.clone();
@@ -888,7 +921,7 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx) -> impl IntoView {
                                     }
                                 }).collect_view()}
                                 <span class="ld-never-mark">
-                                    <select class="field-input" data-probe="ld-never-pick" on:change=move |e| pick.set(event_target_value(&e))>
+                                    <select class="field-input" data-probe="ld-never-pick" prop:value=move || pick.get() on:change=move |e| pick.set(event_target_value(&e))>
                                         <option value="">"Add an account"</option>
                                         {open_list.into_iter().map(|(id, label)| view! { <option value=id>{label}</option> }).collect_view()}
                                     </select>
@@ -955,7 +988,7 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx) -> impl IntoView {
                                                         <span class="ld-use-comp" data-probe=format!("ld-use-comp:{cid}")>
                                                             <span class="ld-use-name">{clabel.clone()}</span>
                                                             {list.into_iter().map(|u| {
-                                                                let action = use_action(&u.state).and_then(|confirm| {
+                                                                let action = use_action(&u.state, fenced).and_then(|confirm| {
                                                                     use_body(&use_login, &cid, &u.name, confirm).map(|body| (confirm, body))
                                                                 });
                                                                 let text = action.as_ref().map(|(confirm, _)| use_text(confirm, &use_login.fingerprint, &u.name, &clabel)).unwrap_or_default();
@@ -1242,10 +1275,10 @@ mod tests {
                 ("spare".to_owned(), "uses another token"),
             ]
         );
-        assert_eq!(use_action("not-applied"), Some("apply"));
-        assert_eq!(use_action("applied"), Some("unapply"));
-        assert_eq!(use_action("other-token"), None);
-        assert_eq!(use_action("unreadable"), None);
+        assert_eq!(use_action("not-applied", false), Some("apply"));
+        assert_eq!(use_action("applied", false), Some("unapply"));
+        assert_eq!(use_action("other-token", false), None);
+        assert_eq!(use_action("unreadable", false), None);
         let body: serde_json::Value =
             serde_json::from_str(&use_body(&l, "ubuntu", "party", "apply").expect("test value"))
                 .expect("test value");
@@ -1331,6 +1364,40 @@ mod tests {
         assert!(copy_body(&l, &all).is_some_and(|b| b.contains(r#""computer":"mac""#)));
         assert!(remove_body(&l, &all).is_some_and(|b| b.contains(r#""computer":"mac""#)));
         assert_eq!(holder_blocked("other-end"), None);
+    }
+
+    #[test]
+    fn r70_a_never_deliver_token_offers_stop_on_a_profile_but_never_use() {
+        assert_eq!(use_action("not-applied", true), None);
+        assert_eq!(use_action("applied", true), Some("unapply"));
+        assert_eq!(use_action("other-token", true), None);
+        assert_eq!(use_action("unreadable", true), None);
+    }
+
+    #[test]
+    fn r70_a_form_whose_account_is_marked_never_deliver_after_it_opened_is_not_ready() {
+        let mut accounts = vec![aac_api::login_delivery::DeliveryAccount {
+            id: "claude:me".into(),
+            provider: "claude".into(),
+            label: "me@example.com".into(),
+            ..Default::default()
+        }];
+        let form = Form {
+            kind: "claude-token".into(),
+            provider: "claude".into(),
+            account: "claude:me".into(),
+            secret: SECRET.into(),
+            computers: vec!["ubuntu".into()],
+            ..Form::default()
+        };
+        assert!(form.ready_for(&accounts));
+        accounts[0].never_deliver = true;
+        assert!(form.ready());
+        assert!(!form.ready_for(&accounts));
+        assert!(marked_never(&accounts, "claude:me"));
+        assert!(!marked_never(&accounts, "claude:other"));
+        assert!(!marked_never(&accounts, ""));
+        assert!(NEVER_REFUSED.ends_with("Nothing was sent."));
     }
 
     #[test]

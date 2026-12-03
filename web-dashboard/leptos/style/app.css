@@ -924,6 +924,7 @@ textarea.note::placeholder { color: var(--ink-4); }
 .lg-acct { font-weight: 600; font-variation-settings: 'wght' 600; }
 .lg-comp, .lg-tool, .lg-where, .lg-kind, .lg-ends, .lg-renew { color: var(--ink-2); }
 .lg-row > .lg-h { white-space: normal; overflow-wrap: anywhere; color: var(--ink-2); }
+.lg-row > :is(.lg-comp, .lg-tool, .lg-where, .lg-kind, .lg-ends, .lg-renew) { white-space: normal; text-overflow: clip; overflow-wrap: break-word; text-wrap: balance; }
 .lg-row > .lg-dates { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 0 14px;
   color: var(--ink-3); font-size: var(--fs-tiny); line-height: 1.5; white-space: normal; overflow: visible; }
 .lg-dates > time { white-space: nowrap; }

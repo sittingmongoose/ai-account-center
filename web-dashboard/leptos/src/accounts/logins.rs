@@ -108,18 +108,31 @@ fn row_view(row: LoginRow) -> impl IntoView {
 pub(crate) fn LoginsPlate(ctx: crate::frame::FrameCtx) -> impl IntoView {
     let state = RwSignal::new(None::<Result<LoginsView, FetchError>>);
     let busy = RwSignal::new(false);
+    let asked = RwSignal::new(0u32);
+    let delivery_changed = RwSignal::new(0u32);
     let read = move || {
+        asked.update_untracked(|n| *n = n.wrapping_add(1));
         if busy.get_untracked() {
             return;
         }
         busy.set(true);
         leptos::task::spawn_local(async move {
-            let result = fetch().await;
+            loop {
+                let Some(reading) = asked.try_get_untracked() else {
+                    return;
+                };
+                let result = fetch().await;
+                let _ = state.try_set(Some(result));
+                match asked.try_get_untracked() {
+                    Some(latest) if latest != reading => continue,
+                    _ => break,
+                }
+            }
             let _ = busy.try_set(false);
-            let _ = state.try_set(Some(result));
         });
     };
     Effect::new(move |_| {
+        delivery_changed.track();
         if ctx.route.get() == crate::Page::Accounts {
             read();
         }
@@ -166,7 +179,7 @@ pub(crate) fn LoginsPlate(ctx: crate::frame::FrameCtx) -> impl IntoView {
                         }.into_any()
                     }
                 })}
-                <super::login_delivery::DeliveryPanel ctx=ctx/>
+                <super::login_delivery::DeliveryPanel ctx=ctx changed=delivery_changed/>
             </div>
         </section>
     }
