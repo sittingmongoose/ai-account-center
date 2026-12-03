@@ -1835,4 +1835,76 @@ mod tests {
         obs.clear_private_cache().unwrap();
         assert!(!obs.path().exists());
     }
+
+    #[cfg(windows)]
+    fn junction_to(base: &Path, name: &str) -> PathBuf {
+        let target = base.join(format!("{name}-target"));
+        let junction = base.join(name);
+        fs::create_dir(&target).unwrap();
+        let created = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&target)
+            .output()
+            .unwrap();
+        assert!(created.status.success(), "create a fixture directory junction");
+        junction
+    }
+
+    #[cfg(windows)]
+    const SETTINGS_TOKEN: &str = "sk-ant-oat01-TESTONLY-not-a-real-token-0000000000";
+
+    #[cfg(windows)]
+    #[test]
+    fn deep69_l3_a_windows_settings_write_is_owner_only_and_reads_back() {
+        use crate::claude_settings::{self, Inspection};
+        let dir = tempfile::tempdir().unwrap();
+        let home = fs::canonicalize(dir.path()).unwrap();
+        let profile = home.join("profile");
+        fs::create_dir(&profile).unwrap();
+        let fingerprint =
+            claude_settings::write_token(&home, &profile, SETTINGS_TOKEN, |_| Ok(())).unwrap();
+        let written = File::open(profile.join(claude_settings::FILE_NAME)).unwrap();
+        assert!(
+            windows_acl::admit_owner_only(&written).is_ok(),
+            "the settings file carries an owner-only protected DACL, not an inherited one"
+        );
+        drop(written);
+        assert_eq!(
+            claude_settings::inspect(&home, &profile),
+            Inspection::Token(fingerprint)
+        );
+        assert!(claude_settings::remove_token(&home, &profile, |_| Ok(())).unwrap());
+        let leftovers: Vec<_> = fs::read_dir(&profile)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn deep69_l3_a_windows_settings_write_refuses_a_junction() {
+        use crate::claude_settings;
+        let dir = tempfile::tempdir().unwrap();
+        let home = fs::canonicalize(dir.path()).unwrap();
+        let junction = junction_to(&home, "profile");
+        let refused =
+            claude_settings::write_token(&home, &junction, SETTINGS_TOKEN, |_| Ok(())).unwrap_err();
+        assert_eq!(refused.detail.as_str(), claude_settings::UNSAFE_ERROR);
+        assert!(!home.join("profile-target").join("settings.json").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn deep69_l3_a_windows_folder_lease_refuses_a_junction() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(dir.path()).unwrap();
+        let junction = junction_to(&base, "store");
+        assert!(open_folder(&junction).is_err());
+        assert!(!base.join("store-target").join(".writer.lock").exists());
+        assert!(open_folder(&base).is_ok());
+    }
 }

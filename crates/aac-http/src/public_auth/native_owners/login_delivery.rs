@@ -6879,4 +6879,165 @@ mod tests {
         assert!(vibe_record(&reg, &id, "ubuntu").is_empty());
         assert_eq!(std::fs::read_to_string(&env).unwrap(), mine);
     }
+
+    const RELEASE_69_TOP: &[&str] = &[
+        "version",
+        "checkedAt",
+        "computers",
+        "notes",
+        "neverDeliver",
+        "logins",
+        "pendingEvents",
+    ];
+    const RELEASE_69_PIN: &[&str] = &["computer", "key", "host", "enrolledAt", "seen"];
+    const RELEASE_69_NOTE: &[&str] = &["computer", "state", "host"];
+    const RELEASE_69_ENTRY: &[&str] = &[
+        "loginId",
+        "kind",
+        "provider",
+        "account",
+        "fingerprint",
+        "expiresAt",
+        "createdAt",
+        "holders",
+    ];
+    const RELEASE_69_HOLDER: &[&str] = &[
+        "computer",
+        "fingerprint",
+        "deliveredAt",
+        "seen",
+        "profiles",
+        "appliedFingerprints",
+    ];
+
+    fn release_69_refuses(registry: &Value) -> std::collections::BTreeSet<String> {
+        let mut refused = std::collections::BTreeSet::new();
+        let mut check = |level: &str, known: &[&str], object: &Value| {
+            for key in object.as_object().unwrap().keys() {
+                if !known.contains(&key.as_str()) {
+                    refused.insert(format!("{level}.{key}"));
+                }
+            }
+        };
+        check("registry", RELEASE_69_TOP, registry);
+        let list = |key: &str, from: &Value| from[key].as_array().cloned().unwrap_or_default();
+        for pin in list("computers", registry) {
+            check("computer", RELEASE_69_PIN, &pin);
+        }
+        for note in list("notes", registry) {
+            check("note", RELEASE_69_NOTE, &note);
+        }
+        for entry in list("logins", registry) {
+            check("login", RELEASE_69_ENTRY, &entry);
+            for holder in list("holders", &entry) {
+                check("holder", RELEASE_69_HOLDER, &holder);
+            }
+        }
+        refused
+    }
+
+    async fn release_69_era_registry() -> Value {
+        let mut fake = Fake::new(&["ubuntu", "nas1"]);
+        fake.no_tools = vec!["ubuntu".into(), "nas1".into()];
+        let known = known();
+        let mut reg = enrolled(&fake, &known).await;
+        first(&fake, &mut reg, &known, &["ubuntu"]).await;
+        check(&fake, &mut reg, &known, AT).await;
+        serde_json::to_value(&reg).unwrap()
+    }
+
+    #[tokio::test]
+    async fn deep69_m1_a_release_69_registry_reads_on_this_head() {
+        let mut legacy = release_69_era_registry().await;
+        for holder in legacy["logins"][0]["holders"].as_array_mut().unwrap() {
+            let holder = holder.as_object_mut().unwrap();
+            holder.remove("endSeen");
+            holder.remove("expiresAt");
+            holder.remove("appliedTools");
+        }
+        legacy["neverDeliver"] = json!(["claude:me"]);
+        assert!(release_69_refuses(&legacy).is_empty(), "{legacy}");
+        let read = Registry::parse(&serde_json::to_vec(&legacy).unwrap())
+            .expect("this head reads a release 69 registry");
+        assert_eq!(read.never_deliver, ["claude:me"]);
+        assert_eq!(read.logins.len(), 1);
+        assert!(read.logins[0].holders.iter().all(|h| !h.end_seen));
+    }
+
+    #[tokio::test]
+    async fn deep69_m1_this_heads_registry_against_the_release_69_rules() {
+        let written = release_69_era_registry().await;
+        let refused: Vec<String> = release_69_refuses(&written).into_iter().collect();
+        assert_eq!(
+            refused,
+            ["holder.endSeen", "holder.expiresAt"],
+            "release 69 refuses exactly the holder end fields this head writes for every delivered holder; any other new persisted field must be planned for rollback"
+        );
+        let mut stripped = written.clone();
+        for holder in stripped["logins"][0]["holders"].as_array_mut().unwrap() {
+            let holder = holder.as_object_mut().unwrap();
+            holder.remove("endSeen");
+            holder.remove("expiresAt");
+        }
+        assert!(release_69_refuses(&stripped).is_empty());
+        assert!(Registry::parse(&serde_json::to_vec(&written).unwrap()).is_some());
+    }
+
+    #[tokio::test]
+    async fn deep69_m1_newer_release_fields_survive_a_rewrite() {
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let mut reg = enrolled(&fake, &known).await;
+        first(&fake, &mut reg, &known, &["ubuntu"]).await;
+        let mut newer = serde_json::to_value(&reg).unwrap();
+        newer["laterRegistry"] = json!({"kept": true});
+        newer["notes"] = json!([{"computer": "far", "state": "taken", "host": "far-host", "laterNote": 1}]);
+        newer["computers"][0]["laterComputer"] = json!([1, 2]);
+        newer["computers"][0]["tools"] =
+            json!([{"tool": "mistral-vibe", "state": "absent", "laterTool": "x"}]);
+        newer["computers"][1]["tools"] = json!([]);
+        newer["logins"][0]["laterLogin"] = json!("x");
+        newer["logins"][0]["holders"][0]["laterHolder"] = json!({"a": 1});
+        let mut read = Registry::parse(&serde_json::to_vec(&newer).unwrap())
+            .expect("a newer release's fields do not drop the registry");
+        assert_eq!(read.computers[1].tools.as_deref(), Some(&[][..]));
+        read.never_deliver.push("claude:other".into());
+        let rewritten = serde_json::to_value(&read).unwrap();
+        assert_eq!(rewritten["laterRegistry"], newer["laterRegistry"]);
+        assert_eq!(rewritten["notes"][0]["laterNote"], 1);
+        assert_eq!(rewritten["computers"][0]["laterComputer"], json!([1, 2]));
+        assert_eq!(rewritten["computers"][0]["tools"][0]["laterTool"], "x");
+        assert_eq!(rewritten["logins"][0]["laterLogin"], "x");
+        assert_eq!(
+            rewritten["logins"][0]["holders"][0]["laterHolder"],
+            json!({"a": 1})
+        );
+        let mut held = Registry::parse(&serde_json::to_vec(&rewritten).unwrap()).unwrap();
+        let token = fp(TOKEN);
+        held.logins[0].hold("ubuntu", Some(token.as_str()), None, "2026-12-03T00:00:00Z", "seen");
+        let again = serde_json::to_value(&held).unwrap();
+        assert_eq!(
+            again["logins"][0]["holders"][0]["laterHolder"],
+            json!({"a": 1}),
+            "a holder rewritten by a check keeps a newer release's fields"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deep69_m1_an_unreadable_registry_reads_unavailable_in_sign_in_health() {
+        let dir = tempfile::tempdir().unwrap();
+        let (signin, _) = step3_projection(dir.path(), &json!("damaged"), AT);
+        assert_eq!(signin["state"], "unavailable");
+        assert_eq!(signin["error"], "login registry could not be read");
+        let (readable, _) = step3_projection(
+            dir.path(),
+            &json!({"version": 1, "checkedAt": null, "logins": []}),
+            AT,
+        );
+        assert_eq!(
+            readable["error"], "credentials file missing or unreadable",
+            "a readable registry without that token keeps the scan's reason"
+        );
+    }
 }
