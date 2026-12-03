@@ -97,6 +97,47 @@ fn utc(ms: i64) -> String {
     head.replace('T', " ")
 }
 
+fn skipped_scans_note(
+    activity: Option<&Value>,
+    host: &str,
+    tool: &str,
+    zone: &Zone,
+    style: intl::Style,
+) -> R<Option<String>> {
+    let Some(source) = activity
+        .and_then(|a| a.get("history"))
+        .and_then(|h| h.get("sources"))
+        .and_then(Value::as_array)
+        .and_then(|rows| {
+            rows.iter()
+                .find(|r| text(r.get("host")) == host && text(r.get("tool")) == tool)
+        })
+    else {
+        return Ok(None);
+    };
+    let Some(count) = integer(source.get("skippedReads")).filter(|n| *n > 0) else {
+        return Ok(None);
+    };
+    let instant = |key: &str| ecma::parse_instant(text(source.get(key)));
+    let Some(held) = instant("skippedBeforeAt") else {
+        return Ok(None);
+    };
+    if instant("lastReadAt").is_some_and(|read| read > held) {
+        return Ok(None);
+    }
+    let words =
+        |at: i64| crate::analytics_view::time_txt(zone, style, at).ok_or(js::Decline("locale"));
+    let last = match instant("lastSkippedReadAt") {
+        Some(at) => format!(" (the last dated {})", words(at)?),
+        None => String::new(),
+    };
+    Ok(Some(format!(
+        "{count} scan{} been skipped for being dated before a newer saved read{last}; totals hold the read from {} until a newer scan arrives.",
+        if count == 1 { " has" } else { "s have" },
+        words(held)?,
+    )))
+}
+
 /// `cursorAccountLine`: the Cursor account's one sentence.
 pub fn cursor_account_line(account: Option<&Value>, now: i64) -> R<String> {
     let Some(account) = account.filter(|a| a.is_object()) else {
@@ -643,7 +684,13 @@ pub fn included_view(payload: &Value, now: i64, zone: &Zone, style: intl::Style)
             let found = list
                 .iter()
                 .find(|r| text(r.get("tool")) == *tool && text(r.get("host")) == host);
-            cells.push(cell(found.copied(), host, tool)?);
+            let mut shown = cell(found.copied(), host, tool)?;
+            if found.is_some()
+                && let Some(note) = skipped_scans_note(activity, host, tool, zone, style)?
+            {
+                shown["tip"] = json!(format!("{} {note}", text(shown.get("tip"))).trim_start());
+            }
+            cells.push(shown);
         }
         rows.push(json!({ "tool": label, "cells": cells }));
     }

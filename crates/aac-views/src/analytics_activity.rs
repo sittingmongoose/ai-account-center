@@ -1216,6 +1216,11 @@ fn coverage_of(sources_state: &Value) -> R<Value> {
                 }
             }
         }
+        if let Some(count) = opt_num(source.get("skippedReads"))?.filter(|n| *n > 0.0) {
+            row["skippedReads"] = js_num(count);
+            row["skippedBeforeAt"] = at(source.get("skippedBeforeMs"))?;
+            row["lastSkippedReadAt"] = at(source.get("lastSkippedReadMs"))?;
+        }
         source_rows.push(row);
     }
     Ok(json!({
@@ -2915,6 +2920,27 @@ mod tests {
                 }]),
                 "{host}"
             );
+        }
+    }
+
+    #[test]
+    fn history_sources_carry_the_skipped_scan_count_and_times() {
+        let source = |skipped: Value| {
+            json!({"computers": [], "sources": [{
+                "computer": "ubuntu", "tool": "codex", "state": "ok",
+                "lastReadMs": 1_796_000_000_000u64, "skippedReads": skipped,
+                "skippedBeforeMs": 1_796_000_000_000u64, "lastSkippedReadMs": 1_795_998_500_000u64,
+            }]})
+        };
+        let history = coverage_of(&source(json!(2))).expect("history");
+        let row = &history["sources"][0];
+        assert_eq!(row["skippedReads"], 2);
+        assert_eq!(row["skippedBeforeAt"], "2026-11-30T00:53:20.000Z");
+        assert_eq!(row["lastSkippedReadAt"], "2026-11-30T00:28:20.000Z");
+        let quiet = coverage_of(&source(Value::Null)).expect("history");
+        let row = quiet["sources"][0].as_object().expect("source row");
+        for key in ["skippedReads", "skippedBeforeAt", "lastSkippedReadAt"] {
+            assert!(!row.contains_key(key), "{key}");
         }
     }
 

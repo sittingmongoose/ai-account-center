@@ -562,6 +562,56 @@ fn the_included_usage_disclosure_is_the_scripts_own() {
 }
 
 #[test]
+fn a_source_holding_a_newer_read_after_skipped_scans_says_why_in_its_tip() {
+    let record: Value = serde_json::from_str(&read("cases.json")).expect("cases.json parses");
+    let facts = facts(&record);
+    let probe: Vec<String> = record["probe"]
+        .as_array()
+        .expect("probe")
+        .iter()
+        .map(|v| v.as_str().expect("a probe word").to_owned())
+        .collect();
+    let style = intl::proven_style(&probe).expect("the recorded probe proves a style");
+    let tip = |last_read: &str| -> String {
+        let payload = serde_json::json!({"activity": {
+            "sources": [{"tool": "codex", "host": "ubuntu", "state": "ok",
+                "lastScanAt": "2026-11-30T18:50:00.000Z"}],
+            "history": {"sources": [{"host": "ubuntu", "tool": "codex", "lastReadAt": last_read,
+                "skippedReads": 2, "skippedBeforeAt": "2026-11-30T18:50:00.000Z",
+                "lastSkippedReadAt": "2026-11-30T18:25:00.000Z"}]},
+        }});
+        let included =
+            analytics_usage_included::included_view(&payload, facts.now, &facts.zone, style)
+                .expect("included");
+        included["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .flat_map(|row| row["cells"].as_array().cloned().unwrap_or_default())
+            .find(|cell| cell["id"] == "ubuntu")
+            .and_then(|cell| cell["tip"].as_str().map(str::to_owned))
+            .expect("the Ubuntu Codex cell")
+    };
+    let holding = tip("2026-11-30T18:50:00.000Z");
+    assert!(
+        holding.contains(
+            "2 scans have been skipped for being dated before a newer saved read (the last dated Nov 30, 1:25"
+        ),
+        "{holding}"
+    );
+    assert!(
+        holding.contains("totals hold the read from Nov 30, 1:50"),
+        "{holding}"
+    );
+    assert!(
+        holding.ends_with("until a newer scan arrives."),
+        "{holding}"
+    );
+    let caught_up = tip("2026-11-30T18:55:00.000Z");
+    assert!(!caught_up.contains("skipped"), "{caught_up}");
+}
+
+#[test]
 fn the_whole_usage_view_and_the_page_view_are_the_scripts_own() {
     let record: Value = serde_json::from_str(&read("cases.json")).expect("cases.json parses");
     let facts = facts(&record);
