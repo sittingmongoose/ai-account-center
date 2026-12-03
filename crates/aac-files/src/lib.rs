@@ -408,16 +408,18 @@ impl OwnedStore {
     /// Acquire the existing cross-language config writer lock for one read-modify-write.
     pub fn claim_dashboard_config(root: &Path) -> Result<Self, Failure> {
         require_absolute(root)?;
-        ensure_directory(root)?;
         let path = root.join("config.yaml");
         #[cfg(unix)]
         let dir = {
-            let dir = open_folder(root)?;
+            let dir = open_private_directory(root)?;
             reject_special_at(&dir, std::ffi::OsStr::new("config.yaml"), true)?;
             dir
         };
         #[cfg(not(unix))]
-        reject_special(&path, true)?;
+        {
+            ensure_directory(root)?;
+            reject_special(&path, true)?;
+        }
         Ok(Self {
             path,
             max_size: 4 * 1024 * 1024,
@@ -510,10 +512,7 @@ impl OwnedStore {
         #[cfg(unix)]
         let lock = {
             let dir = match parents {
-                Parents::Private => {
-                    ensure_directory(parent)?;
-                    open_folder(parent)?
-                }
+                Parents::Private => open_private_directory(parent)?,
                 Parents::Reference => reference_folder(parent)?,
             };
             match lease {
@@ -1663,28 +1662,132 @@ fn folders(parent: &Path, parents: Parents) -> Result<(), Failure> {
     }
 }
 
-fn ensure_directory(path: &Path) -> Result<(), Failure> {
-    let mut ancestors: Vec<_> = path
-        .ancestors()
-        .filter(|p| !p.as_os_str().is_empty())
-        .collect();
-    ancestors.reverse();
-    for directory in ancestors {
-        match fs::symlink_metadata(directory) {
-            Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
-            Ok(_) => {
+#[cfg(unix)]
+pub(crate) fn open_private_directory(path: &Path) -> Result<File, Failure> {
+    open_private_directory_with(path, true, &mut |_| {})
+}
+
+#[cfg(unix)]
+pub(crate) fn open_existing_private_directory(path: &Path) -> Result<File, Failure> {
+    open_private_directory_with(path, false, &mut |_| {})
+}
+
+#[cfg(unix)]
+fn open_private_directory_with(
+    path: &Path,
+    create: bool,
+    between: &mut dyn FnMut(usize),
+) -> Result<File, Failure> {
+    use rustix::fs::{Mode, OFlags};
+    use std::path::Component;
+    if !path.is_absolute() {
+        return Err(Failure::new(Cause::Refused, "store root must be absolute"));
+    }
+    let mut parts = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::RootDir | Component::CurDir => {}
+            Component::Normal(name) => parts.push(name),
+            Component::ParentDir | Component::Prefix(_) => {
                 return Err(Failure::new(
                     Cause::Refused,
                     "non-directory ancestor refused",
                 ));
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                private_builder().create(directory)?;
-            }
-            Err(error) => return Err(error.into()),
         }
     }
-    Ok(())
+    let mut dir = if parts.is_empty() {
+        File::from(
+            rustix::fs::open(
+                "/",
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(io::Error::from)?,
+        )
+    } else {
+        read::open_dir_handle(None, std::ffi::OsStr::new("/"), false)?
+    };
+    between(0);
+    let open_step = |parent: &File, part: &std::ffi::OsStr, is_last: bool| -> io::Result<File> {
+        if is_last {
+            rustix::fs::openat(
+                parent,
+                part,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map(File::from)
+            .map_err(io::Error::from)
+        } else {
+            read::open_dir_handle(Some(parent), part, true)
+        }
+    };
+    let map_open_error = |error: io::Error| -> Failure {
+        if matches!(
+            error.raw_os_error(),
+            Some(libc::ELOOP) | Some(libc::ENOTDIR)
+        ) {
+            Failure::new(Cause::Refused, "non-directory ancestor refused")
+        } else {
+            error.into()
+        }
+    };
+    for (index, part) in parts.iter().enumerate() {
+        let is_last = index + 1 == parts.len();
+        let next = match open_step(&dir, part, is_last) {
+            Ok(file) => file,
+            Err(error) if create && error.kind() == io::ErrorKind::NotFound => {
+                match rustix::fs::mkdirat(&dir, *part, Mode::from_raw_mode(0o700)) {
+                    Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+                    Err(error) => return Err(io::Error::from(error).into()),
+                }
+                open_step(&dir, part, is_last).map_err(map_open_error)?
+            }
+            Err(error) => return Err(map_open_error(error)),
+        };
+        dir = next;
+        between(index + 1);
+    }
+    if !dir.metadata()?.is_dir() {
+        return Err(Failure::new(
+            Cause::Refused,
+            "non-directory ancestor refused",
+        ));
+    }
+    Ok(dir)
+}
+
+fn ensure_directory(path: &Path) -> Result<(), Failure> {
+    #[cfg(unix)]
+    {
+        open_private_directory(path)?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        let mut ancestors: Vec<_> = path
+            .ancestors()
+            .filter(|p| !p.as_os_str().is_empty())
+            .collect();
+        ancestors.reverse();
+        for directory in ancestors {
+            match fs::symlink_metadata(directory) {
+                Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
+                Ok(_) => {
+                    return Err(Failure::new(
+                        Cause::Refused,
+                        "non-directory ancestor refused",
+                    ));
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    private_builder().create(directory)?;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(())
+    }
 }
 
 fn private_builder() -> fs::DirBuilder {
@@ -2027,6 +2130,38 @@ mod tests {
         store.clean_settings_temporaries();
         assert!(!moved.join("settings.json.1.tmp").exists());
         assert!(d.join("settings.json.2.tmp").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_directory_open_pins_ancestors_against_swap() {
+        use std::os::unix::fs::{MetadataExt, symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let mid = root.join("mid");
+        fs::create_dir(&mid).unwrap();
+        let attacker = root.join("attacker");
+        fs::create_dir(&attacker).unwrap();
+        let moved = root.join("mid-moved");
+        let target = mid.join("child/leaf");
+        let mid_depth = mid.components().count() - 1;
+        let opened = open_private_directory_with(&target, true, &mut |index| {
+            if index == mid_depth {
+                let _ = fs::rename(&mid, &moved);
+                let _ = symlink(&attacker, &mid);
+            }
+        })
+        .unwrap();
+        assert!(
+            !attacker.join("child").exists(),
+            "ancestor swap must not redirect directory creation into attacker"
+        );
+        let expected_leaf = moved.join("child/leaf");
+        assert!(expected_leaf.is_dir());
+        assert_eq!(
+            opened.metadata().unwrap().ino(),
+            fs::symlink_metadata(&expected_leaf).unwrap().ino()
+        );
     }
 
     #[test]

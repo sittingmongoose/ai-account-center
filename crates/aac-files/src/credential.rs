@@ -505,10 +505,7 @@ impl CredentialFile {
             return Err(unsafe_file());
         }
         #[cfg(unix)]
-        let dir = {
-            crate::ensure_directory(&previous_dir)?;
-            crate::open_folder(&previous_dir)?
-        };
+        let dir = crate::open_private_directory(&previous_dir)?;
         let backup = OwnedStore {
             path,
             max_size: MAX_BYTES,

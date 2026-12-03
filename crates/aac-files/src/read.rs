@@ -311,18 +311,35 @@ pub(crate) fn read_at(dir: &File, leaf: &std::ffi::OsStr, policy: &ReadPolicy) -
 /// The lifecycle private-JSON policy. A registered store may live in a symlinked
 /// directory, but its target must be a directory and must not be world-writable.
 pub fn private_store(path: &Path, cap: u64) -> Read {
+    private_store_with(path, cap, &mut || {})
+}
+
+fn private_store_with(path: &Path, cap: u64, between: &mut dyn FnMut()) -> Read {
     #[cfg(unix)]
     {
         let Some(parent) = path.parent() else {
             return Read::Unproved;
         };
-        match fs::metadata(parent) {
-            Ok(meta) if meta.is_dir() && meta.bits() & 0o002 == 0 => {}
+        let Some(leaf) = path.file_name() else {
+            return Read::Unproved;
+        };
+        let dir = match open_at(None, parent.as_os_str(), directory_flags()) {
+            Ok(dir) => dir,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Read::Absent,
+            Err(_) => return Read::Unproved,
+        };
+        match dir.metadata() {
+            Ok(meta) if meta.is_dir() && meta.bits() & 0o002 == 0 => {}
             _ => return Read::Unproved,
         }
+        between();
+        read_at(&dir, leaf, &ReadPolicy::capped(cap).mode(Mode::Private))
     }
-    read(path, &ReadPolicy::capped(cap).mode(Mode::Private))
+    #[cfg(not(unix))]
+    {
+        let _ = between;
+        read(path, &ReadPolicy::capped(cap).mode(Mode::Private))
+    }
 }
 
 /// Check the key store's private, non-link directory before reading key metadata.
@@ -789,6 +806,24 @@ fn chain_error(error: io::Error) -> Read {
         io::ErrorKind::NotADirectory => Read::Unreadable(io::ErrorKind::NotADirectory),
         kind => Read::ChainUnreadable(kind),
     }
+}
+
+#[cfg(unix)]
+pub(crate) fn open_dir_handle(
+    dir: Option<&File>,
+    name: &std::ffi::OsStr,
+    no_follow: bool,
+) -> io::Result<File> {
+    let mut flags = directory_flags();
+    if no_follow {
+        flags |= libc::O_NOFOLLOW;
+    }
+    open_at(dir, name, flags)
+}
+
+#[cfg(unix)]
+pub(crate) fn stat_at_is_link(dir: &File, name: &std::ffi::OsStr) -> io::Result<bool> {
+    stat_at(dir, name).map(|stat| stat.link())
 }
 
 #[cfg(unix)]
@@ -1749,6 +1784,37 @@ mod tests {
         fs::write(&file, b"fixture-secret-value")?;
         let text = format!("{:?}", read(&file, &plain(64)));
         assert_eq!(text, "Bytes(20 bytes)");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_store_pins_the_checked_parent_handle_against_swap() -> io::Result<()> {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = tempfile::tempdir()?;
+        let parent = dir.path().join("store");
+        fs::create_dir(&parent)?;
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o700))?;
+        let file = parent.join("data.json");
+        fs::write(&file, b"original")?;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600))?;
+        let attacker = dir.path().join("attacker");
+        fs::create_dir(&attacker)?;
+        fs::set_permissions(&attacker, fs::Permissions::from_mode(0o777))?;
+        fs::write(attacker.join("data.json"), b"attacker")?;
+        fs::set_permissions(
+            attacker.join("data.json"),
+            fs::Permissions::from_mode(0o600),
+        )?;
+        let moved = dir.path().join("store-moved");
+        let outcome = private_store_with(&file, 64, &mut || {
+            let _ = fs::rename(&parent, &moved);
+            let _ = symlink(&attacker, &parent);
+        });
+        assert!(
+            matches!(&outcome, Read::Bytes(bytes, _) if bytes == b"original"),
+            "swapped parent must not redirect private_store read: {outcome:?}"
+        );
         Ok(())
     }
 }

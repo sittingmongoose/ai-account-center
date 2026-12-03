@@ -121,26 +121,70 @@ pub(crate) enum Walk {
 }
 
 pub(crate) fn walk(base: &Path, path: &Path, leaf: bool) -> Walk {
+    walk_with(base, path, leaf, &mut |_| {})
+}
+
+fn walk_with(base: &Path, path: &Path, leaf: bool, between: &mut dyn FnMut(usize)) -> Walk {
     let Ok(rest) = path.strip_prefix(base) else {
         return Walk::Outside;
     };
-    let mut current = base.to_path_buf();
     let parts: Vec<_> = rest.components().collect();
     let checked = if leaf {
         parts.len()
     } else {
         parts.len().saturating_sub(1)
     };
-    for part in parts.iter().take(checked) {
-        current.push(part.as_os_str());
-        match fs::symlink_metadata(&current) {
-            Ok(m) if m.file_type().is_symlink() => return Walk::Link,
-            Ok(_) => {}
-            Err(e) if missing(&e) => return Walk::Clear,
-            Err(e) => return Walk::Failed(e.kind()),
-        }
+    if checked == 0 {
+        return Walk::Clear;
     }
-    Walk::Clear
+    #[cfg(unix)]
+    {
+        let mut dir = match crate::read::open_dir_handle(None, base.as_os_str(), false) {
+            Ok(dir) => dir,
+            Err(error) if missing(&error) => return Walk::Clear,
+            Err(error) => return Walk::Failed(error.kind()),
+        };
+        for (index, part) in parts.iter().take(checked).enumerate() {
+            let name = part.as_os_str();
+            match crate::read::stat_at_is_link(&dir, name) {
+                Ok(true) => return Walk::Link,
+                Ok(false) => {}
+                Err(error) if missing(&error) => return Walk::Clear,
+                Err(error) => return Walk::Failed(error.kind()),
+            }
+            if index + 1 < checked {
+                dir = match crate::read::open_dir_handle(Some(&dir), name, true) {
+                    Ok(next) => next,
+                    Err(error) if error.raw_os_error() == Some(libc::ELOOP) => return Walk::Link,
+                    Err(error) if error.raw_os_error() == Some(libc::ENOTDIR) => {
+                        match crate::read::stat_at_is_link(&dir, name) {
+                            Ok(true) => return Walk::Link,
+                            _ => return Walk::Clear,
+                        }
+                    }
+                    Err(error) if missing(&error) => return Walk::Clear,
+                    Err(error) => return Walk::Failed(error.kind()),
+                };
+            }
+            between(index);
+        }
+        Walk::Clear
+    }
+    #[cfg(not(unix))]
+    {
+        let mut current = base.to_path_buf();
+        for (index, part) in parts.iter().take(checked).enumerate() {
+            current.push(part.as_os_str());
+            match fs::symlink_metadata(&current) {
+                Ok(m) if m.file_type().is_symlink() => return Walk::Link,
+                Ok(_) => {}
+                Err(e) if missing(&e) => return Walk::Clear,
+                Err(e) => return Walk::Failed(e.kind()),
+            }
+            between(index);
+        }
+        Walk::Clear
+    }
 }
 
 /// True when a component strictly between `base` and `path` is a link, or cannot be checked.
@@ -390,6 +434,34 @@ mod tests {
         assert_eq!(hop("second"), Hop::Unproved);
         assert_eq!(hop("slash"), Hop::Unproved);
         assert_eq!(hop("a.json"), Hop::Unproved);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn walk_pins_ancestor_handles_against_mid_walk_swap() -> std::io::Result<()> {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir()?;
+        let base = dir.path().canonicalize()?;
+        let a = base.join("a");
+        fs::create_dir(&a)?;
+        let outside = base.join("outside");
+        fs::create_dir(&outside)?;
+        symlink(&outside, a.join("b"))?;
+        let decoy = base.join("decoy");
+        fs::create_dir_all(decoy.join("b"))?;
+        let moved = base.join("a-moved");
+        let target = a.join("b/x.json");
+        let outcome = walk_with(&base, &target, false, &mut |index| {
+            if index == 0 {
+                let _ = fs::rename(&a, &moved);
+                let _ = symlink(&decoy, &a);
+            }
+        });
+        assert!(
+            matches!(outcome, Walk::Link),
+            "swapping checked ancestor must not hide a real child symlink"
+        );
         Ok(())
     }
 }
