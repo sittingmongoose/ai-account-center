@@ -365,6 +365,11 @@ fn lock_tool(ccs_root: &Path, tool: Tool) -> Result<File, Failure> {
     }
 }
 
+pub fn written_by_aac(ccs_root: &Path, tool: Tool, fingerprint: &str) -> Result<bool, Failure> {
+    require_absolute(ccs_root)?;
+    Ok(read_backup(ccs_root, tool)?.is_some_and(|kept| kept.wrote == fingerprint))
+}
+
 pub fn backup_path(ccs_root: &Path, tool: Tool) -> PathBuf {
     ccs_root
         .join(STORAGE_FOLDER)
@@ -445,6 +450,9 @@ fn apply_with_hook(
     let new_line = key_line(tool, key)?;
     if expect != "absent" && !credential::valid_fingerprint(expect) {
         return Err(refused("invalid expect fingerprint"));
+    }
+    if !tool_dir_ready(home, tool)? {
+        return Err(not_installed());
     }
     let _lease = lock_tool(ccs_root, tool)?;
     if !tool_dir_ready(home, tool)? {
@@ -625,6 +633,19 @@ mod tests {
         let err = apply(&fx.ccs, &fx.home, Tool::MistralVibe, KEY_A, "absent").unwrap_err();
         assert_eq!(err.cause, Cause::NotInstalled);
         assert!(!Tool::MistralVibe.tool_dir(&fx.home).exists());
+        assert!(!fx.ccs.join(STORAGE_FOLDER).exists());
+    }
+
+    #[test]
+    fn written_by_aac_names_only_the_key_aac_last_wrote() {
+        let fx = fixture(true);
+        write_0600(&fx.env(), b"B=2\n");
+        apply(&fx.ccs, &fx.home, Tool::MistralVibe, KEY_A, "absent").unwrap();
+        assert!(written_by_aac(&fx.ccs, Tool::MistralVibe, &fp(KEY_A)).unwrap());
+        assert!(!written_by_aac(&fx.ccs, Tool::MistralVibe, &fp(KEY_B)).unwrap());
+        unapply(&fx.ccs, &fx.home, Tool::MistralVibe, &fp(KEY_A)).unwrap();
+        assert!(!written_by_aac(&fx.ccs, Tool::MistralVibe, &fp(KEY_A)).unwrap());
+        assert_eq!(fx.read(), "B=2\n");
     }
 
     #[test]

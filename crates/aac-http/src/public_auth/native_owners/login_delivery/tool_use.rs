@@ -201,8 +201,9 @@ pub(super) fn tool_targets() -> Vec<ToolTarget> {
                 label: tool.label().to_owned(),
                 supported: true,
                 text: format!(
-                    "AAC can put this key where {} reads it on each computer that holds it, and take it out again.",
-                    tool.label()
+                    "AAC can put this key where {} reads it on each computer that holds it, and take it out again. {}",
+                    tool.label(),
+                    precedence(tool)
                 ),
             });
         }
@@ -211,7 +212,16 @@ pub(super) fn tool_targets() -> Vec<ToolTarget> {
     out
 }
 
+fn precedence(tool: Tool) -> &'static str {
+    match tool {
+        Tool::MistralVibe => {
+            "Vibe reads ~/.vibe/.env; a MISTRAL_API_KEY set in the shell that starts it, or a VIBE_HOME elsewhere, takes precedence."
+        }
+    }
+}
+
 pub(super) fn in_use(registry: &Registry, computer: &str, entry: &Entry, fp: &str) -> bool {
+    let recorded = entry.holder(computer).map(|h| &h.applied_tools);
     entry.kind == Kind::ApiKey
         && registry
             .pin(computer)
@@ -220,9 +230,37 @@ pub(super) fn in_use(registry: &Registry, computer: &str, entry: &Entry, fp: &st
                 rows.iter().any(|row| {
                     Tool::admit(&row.tool).is_some_and(|t| t.provider() == entry.provider)
                         && row.state == "key"
-                        && row.fingerprint.as_deref() == Some(fp)
+                        && row.fingerprint.as_ref().is_some_and(|held| {
+                            held == fp || recorded.and_then(|m| m.get(&row.tool)) == Some(held)
+                        })
                 })
             })
+}
+
+pub(super) fn has_applied_tools(entry: &Entry, computer: &str) -> bool {
+    entry
+        .holder(computer)
+        .is_some_and(|h| !h.applied_tools.is_empty())
+}
+
+pub(super) fn applied_tool_refusal(entry: &Entry, computer: &str, outcome: &str) -> DeliveryResult {
+    let names = entry
+        .holder(computer)
+        .map(|h| {
+            h.applied_tools
+                .keys()
+                .map(|word| {
+                    Tool::admit(word).map_or_else(|| word.clone(), |t| t.label().to_owned())
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default();
+    DeliveryResult {
+        computer: computer.to_owned(),
+        state: "refused".to_owned(),
+        text: format!("{outcome}: still in use by {names}. Stop using it in {names} first"),
+    }
 }
 
 pub(super) fn in_use_result(computer: &str) -> DeliveryResult {
@@ -509,7 +547,9 @@ pub(super) async fn apply_tools(
                     && value["fingerprint"] == fp.as_str()
                     && value["os"].as_str() == Some(request.target.os()) =>
             {
-                set_applied_tool(&mut request.entry, &computer, tool, Some(&fp));
+                if value["written"] == "applied" {
+                    set_applied_tool(&mut request.entry, &computer, tool, Some(&fp));
+                }
                 set_pin_tool(
                     registry,
                     &computer,
@@ -567,7 +607,11 @@ pub(super) async fn unapply_tools(
     let mut results = Vec::with_capacity(request.tools.len());
     for tool in request.tools.clone() {
         let at_label = label(&computer, tool);
-        match scanned_row(registry, &computer, tool) {
+        let recorded = request
+            .entry
+            .holder(&computer)
+            .and_then(|h| h.applied_tools.get(tool.word()).cloned());
+        let expect = match scanned_row(registry, &computer, tool) {
             None => {
                 results.push(tool_result(&at_label, "old-agent", tool));
                 continue;
@@ -576,17 +620,20 @@ pub(super) async fn unapply_tools(
                 results.push(tool_result(&at_label, "unreadable", tool));
                 continue;
             }
-            Some(Some(row))
-                if row.state == "key" && row.fingerprint.as_deref() != Some(fp.as_str()) =>
-            {
-                results.push(tool_result(&at_label, "other-key", tool));
-                continue;
+            Some(Some(row)) if row.state == "key" => {
+                let held = row.fingerprint.unwrap_or_default();
+                if held == fp || recorded.as_deref() == Some(held.as_str()) {
+                    held
+                } else {
+                    results.push(tool_result(&at_label, "other-key", tool));
+                    continue;
+                }
             }
-            Some(_) => {}
-        }
+            Some(_) => recorded.unwrap_or_else(|| fp.clone()),
+        };
         let mut args = request.entry.args();
         args["tool"] = json!(tool.word());
-        args["expect"] = json!(fp);
+        args["expect"] = json!(expect);
         args["computer"] = json!(key);
         let state = match calls.call(request.target, "login-unapply", args).await {
             LoginReply::Value(value)

@@ -673,7 +673,9 @@ fn tool_unapply(args: &Value) -> Result<Value, Failure> {
         if !same(&record.summary, &wanted) {
             return Err(Failure::new(Cause::IdentityMismatch, IDENTITY));
         }
-        if record.summary.fingerprint != expect {
+        if record.summary.fingerprint != expect
+            && !tool_key_file::written_by_aac(&ccs, tool, expect)?
+        {
             return Err(Failure::new(Cause::ConfirmationInvalid, CHANGED));
         }
     }

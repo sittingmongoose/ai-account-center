@@ -1178,6 +1178,10 @@ async fn write_targets(
             results.push(applied_refusal(id, &in_use, "Not replaced"));
             continue;
         }
+        if tool_use::has_applied_tools(&entry, id) {
+            results.push(tool_use::applied_tool_refusal(&entry, id, "Not replaced"));
+            continue;
+        }
         let (state, scanned_profiles) = put_one(
             calls,
             registry,
@@ -1438,6 +1442,10 @@ pub(super) async fn remove(
         let recorded_applied = entry.applied_profiles(computer);
         if !recorded_applied.is_empty() {
             results.push(applied_refusal(computer, &recorded_applied, "Not removed"));
+            continue;
+        }
+        if tool_use::has_applied_tools(&entry, computer) {
+            results.push(tool_use::in_use_result(computer));
             continue;
         }
         let mut applied_now: Option<Vec<String>> = None;
@@ -6455,6 +6463,15 @@ mod tests {
             assert!(rows.iter().any(|r| r.tool == "omp"), "{provider}");
         }
         assert_eq!(by("mistral").len(), 2);
+        let vibe = by("mistral")
+            .into_iter()
+            .find(|t| t.supported)
+            .unwrap()
+            .text
+            .clone();
+        assert!(vibe.contains("~/.vibe/.env"), "{vibe}");
+        assert!(vibe.contains("MISTRAL_API_KEY set in the shell"), "{vibe}");
+        assert!(vibe.contains("VIBE_HOME"), "{vibe}");
         assert!(targets.iter().all(|t| t.supported || !t.text.is_empty()));
         assert!(
             targets
@@ -6551,5 +6568,260 @@ mod tests {
         .unwrap();
         assert_eq!(states(&taken), ["unapplied"]);
         assert_eq!(std::fs::read_to_string(&env).unwrap(), "KEEP=1\n");
+    }
+
+    fn mistral_replace(id: &str, secret: &str, list: &[(&str, &str)]) -> Map<String, Value> {
+        body(json!({
+            "loginId": id,
+            "kind": "api-key",
+            "provider": "mistral",
+            "account": "mistral:acct:11111111",
+            "secret": secret,
+            "expiresOn": null,
+            "targets": targets(list),
+            "confirm": "replace"
+        }))
+    }
+
+    fn vibe_record(reg: &Registry, id: &str, computer: &str) -> BTreeMap<String, String> {
+        reg.entry(id)
+            .and_then(|e| e.holder(computer))
+            .map(|h| h.applied_tools.clone())
+            .unwrap_or_default()
+    }
+
+    fn set_vibe_record(reg: &mut Registry, id: &str, record: &BTreeMap<String, String>) {
+        let mut entry = reg.entry(id).unwrap().clone();
+        for holder in &mut entry.holders {
+            holder.applied_tools = record.clone();
+        }
+        reg.put_entry(entry);
+    }
+
+    #[tokio::test]
+    async fn a_key_vibe_uses_is_not_replaced_there_until_vibe_stops_using_it() {
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let before = b"# vibe\nKEEP=1\n";
+        let env = vibe_env(&fake, "ubuntu", before);
+        let mut reg = enrolled(&fake, &known).await;
+        let id = mistral_delivered(&fake, &mut reg, &known, &["ubuntu", "nas1"]).await;
+        check(&fake, &mut reg, &known, AT).await;
+        let applied = tool_use::apply_tools(
+            &fake,
+            &mut reg,
+            &known,
+            &mistral_rows(),
+            &tool_body(&id, "ubuntu", "apply", None),
+            AT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&applied), ["applied"]);
+        let written = std::fs::read_to_string(&env).unwrap();
+
+        fake.take_verbs();
+        let shown = fp(VIBE_KEY);
+        let put = parse_put(
+            &mistral_replace(&id, VIBE_OTHER, &[("ubuntu", &shown), ("nas1", &shown)]),
+            &mistral_rows(),
+            &known,
+        )
+        .unwrap();
+        let replaced = deliver(&fake, &mut reg, &known, put, AT + 1000)
+            .await
+            .unwrap();
+        assert_eq!(states(&replaced), ["refused", "delivered"]);
+        assert!(replaced.results[0].text.contains("Mistral Vibe"));
+        no_secret(&replaced);
+        assert!(
+            fake.take_verbs()
+                .iter()
+                .all(|(computer, verb)| !(computer == "ubuntu" && *verb == "login-put"))
+        );
+        let ubuntu = reg.entry(&id).unwrap().holder("ubuntu").unwrap();
+        assert_eq!(ubuntu.fingerprint.as_deref(), Some(shown.as_str()));
+        assert_eq!(std::fs::read_to_string(&env).unwrap(), written);
+
+        let taken = tool_use::unapply_tools(
+            &fake,
+            &mut reg,
+            &known,
+            &tool_body(&id, "ubuntu", "unapply", None),
+            AT + 2000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&taken), ["unapplied"]);
+        assert_eq!(std::fs::read(&env).unwrap(), before);
+        assert!(vibe_record(&reg, &id, "ubuntu").is_empty());
+
+        let put = parse_put(
+            &mistral_replace(&id, VIBE_OTHER, &[("ubuntu", &shown)]),
+            &mistral_rows(),
+            &known,
+        )
+        .unwrap();
+        let again = deliver(&fake, &mut reg, &known, put, AT + 3000)
+            .await
+            .unwrap();
+        assert_eq!(states(&again), ["delivered"]);
+    }
+
+    #[tokio::test]
+    async fn an_old_key_aac_wrote_blocks_remove_until_stop_takes_it_out() {
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let before = b"# vibe\nKEEP=1\n";
+        let env = vibe_env(&fake, "ubuntu", before);
+        let mut reg = enrolled(&fake, &known).await;
+        let id = mistral_delivered(&fake, &mut reg, &known, &["ubuntu"]).await;
+        check(&fake, &mut reg, &known, AT).await;
+        let applied = tool_use::apply_tools(
+            &fake,
+            &mut reg,
+            &known,
+            &mistral_rows(),
+            &tool_body(&id, "ubuntu", "apply", None),
+            AT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&applied), ["applied"]);
+        let recorded = vibe_record(&reg, &id, "ubuntu");
+        assert_eq!(
+            recorded.get("mistral-vibe").map(String::as_str),
+            Some(fp(VIBE_KEY).as_str())
+        );
+
+        set_vibe_record(&mut reg, &id, &BTreeMap::new());
+        let put = parse_put(
+            &mistral_replace(&id, VIBE_OTHER, &[("ubuntu", &fp(VIBE_KEY))]),
+            &mistral_rows(),
+            &known,
+        )
+        .unwrap();
+        let replaced = deliver(&fake, &mut reg, &known, put, AT + 1000)
+            .await
+            .unwrap();
+        assert_eq!(states(&replaced), ["delivered"]);
+        set_vibe_record(&mut reg, &id, &recorded);
+        check(&fake, &mut reg, &known, AT + 2000).await;
+        assert_eq!(holder_tools(&reg, &known, "ubuntu")[0].state, "other-key");
+        assert!(tool_use::in_use(
+            &reg,
+            "ubuntu",
+            reg.entry(&id).unwrap(),
+            &fp(VIBE_OTHER)
+        ));
+
+        fake.take_verbs();
+        let current = fp(VIBE_OTHER);
+        let refused = remove(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({"loginId": id, "targets": targets(&[("ubuntu", current.as_str())]), "confirm": "remove"})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&refused), ["in-use"]);
+        assert!(
+            fake.take_verbs()
+                .iter()
+                .all(|(_, verb)| *verb != "login-remove")
+        );
+        assert_eq!(
+            std::fs::read_to_string(&env).unwrap(),
+            format!("# vibe\nKEEP=1\nMISTRAL_API_KEY='{VIBE_KEY}'\n")
+        );
+
+        let taken = tool_use::unapply_tools(
+            &fake,
+            &mut reg,
+            &known,
+            &tool_body(
+                &id,
+                "ubuntu",
+                "unapply",
+                Some(("fingerprint", json!(current))),
+            ),
+            AT + 3000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&taken), ["unapplied"]);
+        assert_eq!(std::fs::read(&env).unwrap(), before);
+        assert!(vibe_record(&reg, &id, "ubuntu").is_empty());
+
+        let removed = remove(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({"loginId": id, "targets": targets(&[("ubuntu", current.as_str())]), "confirm": "remove"})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&removed), ["removed"]);
+        assert_eq!(std::fs::read(&env).unwrap(), before);
+    }
+
+    #[test]
+    fn the_tool_record_survives_a_new_generation() {
+        let mut entry = Entry {
+            login_id: "5e6f7a8b".into(),
+            kind: Kind::ApiKey,
+            provider: "mistral".into(),
+            account: "mistral:acct:11111111".into(),
+            fingerprint: Some(fp(VIBE_KEY)),
+            expires_at: None,
+            created_at: "2026-12-03T00:00:00Z".into(),
+            holders: vec![Holder {
+                computer: "ubuntu".into(),
+                fingerprint: Some(fp(VIBE_KEY)),
+                delivered_at: "2026-12-03T00:00:00Z".into(),
+                seen: "seen".into(),
+                profiles: None,
+                applied_fingerprints: BTreeMap::new(),
+                applied_tools: BTreeMap::from([("mistral-vibe".to_owned(), fp(VIBE_KEY))]),
+            }],
+        };
+        entry.hold(
+            "ubuntu",
+            Some(&fp(VIBE_OTHER)),
+            "2026-12-03T01:00:00Z",
+            "seen",
+        );
+        let holder = entry.holder("ubuntu").unwrap();
+        assert_eq!(holder.fingerprint.as_deref(), Some(fp(VIBE_OTHER).as_str()));
+        assert_eq!(
+            holder.applied_tools.get("mistral-vibe").map(String::as_str),
+            Some(fp(VIBE_KEY).as_str())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_key_already_in_vibe_is_used_but_not_recorded_as_written_by_aac() {
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let mine = format!("export MISTRAL_API_KEY=\"{VIBE_KEY}\" # mine\n");
+        let env = vibe_env(&fake, "ubuntu", mine.as_bytes());
+        let mut reg = enrolled(&fake, &known).await;
+        let id = mistral_delivered(&fake, &mut reg, &known, &["ubuntu"]).await;
+        check(&fake, &mut reg, &known, AT).await;
+        assert_eq!(holder_tools(&reg, &known, "ubuntu")[0].state, "applied");
+        let same = tool_use::apply_tools(
+            &fake,
+            &mut reg,
+            &known,
+            &mistral_rows(),
+            &tool_body(&id, "ubuntu", "apply", None),
+            AT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&same), ["unchanged"]);
+        assert!(vibe_record(&reg, &id, "ubuntu").is_empty());
+        assert_eq!(std::fs::read_to_string(&env).unwrap(), mine);
     }
 }
