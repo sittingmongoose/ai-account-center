@@ -1672,3 +1672,195 @@ fn realistic_models_dev_cache_is_aged_past_its_ttl_and_served_live_sized() {
     );
     assert_eq!(aged["providers"]["openai"]["id"], "openai");
 }
+
+fn write_spiking_dashboard_py(dir: &Path, filename: &str, burst: &str) -> PathBuf {
+    let script_path = dir.join(filename);
+    let source = format!(
+        r#"import http.server
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+started_at = time.monotonic()
+args = sys.argv[1:]
+port = int(args[args.index('--port') + 1]) if '--port' in args else 0
+burst = {burst:?}
+burst_scheduled = threading.Event()
+
+def quiet_slot_after(delay):
+    candidate = time.monotonic() + delay
+    while True:
+        phase = (candidate - started_at) % 2.0
+        if 0.5 <= phase <= 1.2:
+            return candidate
+        candidate += 0.05
+
+def server_spike():
+    time.sleep(max(0.0, quiet_slot_after(0.4) - time.monotonic()))
+    blob = b'\x01' * (150 * 1024 * 1024)
+    time.sleep(0.2)
+    if blob[-1] != 1:
+        os._exit(19)
+    del blob
+    try:
+        import ctypes
+        ctypes.CDLL('libc.so.6').malloc_trim(0)
+    except Exception:
+        pass
+
+def short_child():
+    time.sleep(max(0.0, quiet_slot_after(0.4) - time.monotonic()))
+    helper = "import time\nblob = b'\\x01' * (48 * 1024 * 1024)\ntime.sleep(0.3)\nassert blob[-1] == 1\n"
+    subprocess.run([sys.executable, '-c', helper], check=False)
+
+def schedule_burst():
+    if burst_scheduled.is_set():
+        return
+    burst_scheduled.set()
+    work = server_spike if burst == 'server' else short_child
+    threading.Thread(target=work, daemon=True).start()
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+    def log_message(self, fmt, *a):
+        pass
+    def reply(self, status, payload, cookie=None):
+        body = json.dumps(payload).encode('utf-8')
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json')
+        if cookie:
+            self.send_header('Set-Cookie', cookie)
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def do_GET(self):
+        if self.path == '/api/health':
+            self.reply(200, {{'ok': True}})
+        elif self.path == '/api/auth/setup':
+            self.reply(200, {{'configured': False}})
+        else:
+            self.reply(200, {{'ok': True}})
+    def do_POST(self):
+        length = int(self.headers.get('Content-Length', '0'))
+        if length > 0:
+            self.rfile.read(length)
+        if self.path == '/api/auth/setup':
+            schedule_burst()
+            self.reply(201, {{'ok': True}}, 'aac_session=fake-token; HttpOnly; Path=/')
+        else:
+            self.reply(404, {{}})
+
+server = http.server.ThreadingHTTPServer(('127.0.0.1', port), Handler)
+def handle_term(_sig, _frame):
+    os._exit(0)
+signal.signal(signal.SIGTERM, handle_term)
+server.serve_forever()
+"#
+    );
+    fs::write(&script_path, source).expect("write spiking dashboard");
+    script_path
+}
+
+fn run_two_second_gate_on(script: &Path, config: &Path) -> aac_xtask::perf::budget::BudgetSummary {
+    let mut opts = RunOptions::default_for(&repo_root());
+    opts.duration_sec = 4.5;
+    opts.steady_after_sec = 0.0;
+    opts.sample_interval_sec = 2.0;
+    opts.check = true;
+    opts.config_path = config.to_path_buf();
+    opts.poll_plan = Some(vec![PollRoute {
+        name: "status".into(),
+        path: "/api/status".into(),
+        period_sec: 2.0,
+        offset_sec: 0.0,
+    }]);
+    opts.launcher_path = Some(PathBuf::from("python3"));
+    opts.launcher_args = Some(vec![
+        script.to_string_lossy().into(),
+        "--port".into(),
+        "{port}".into(),
+    ]);
+    run_memory_budget(&repo_root(), &opts).expect("two-second gate run")
+}
+
+fn violated_metrics(summary: &aac_xtask::perf::budget::BudgetSummary) -> Vec<String> {
+    summary
+        .threshold
+        .as_ref()
+        .expect("check mode evaluates thresholds")
+        .violations
+        .iter()
+        .map(|row| row.metric.clone())
+        .collect()
+}
+
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "the memory gate samples Linux /proc"
+)]
+fn a_200_ms_dashboard_spike_between_two_second_samples_fails_the_gate() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let config = tmp.path().join("spike-limits.json");
+    fs::write(
+        &config,
+        r#"{"schemaVersion":1,"limits":{"steadyRssMiB":100,"peakRssMiB":100,"childrenPeakRssMiB":16}}"#,
+    )
+    .expect("write limits");
+    let script = write_spiking_dashboard_py(tmp.path(), "spike.py", "server");
+    let summary = run_two_second_gate_on(&script, &config);
+    assert!(
+        summary.memory.steady_median_rss_mib < 100.0,
+        "the spike is short, so the steady median stays low: {:?}",
+        summary.memory
+    );
+    assert!(
+        summary.memory.peak_rss_mib > 150.0,
+        "the 150 MiB spike must be in the dashboard peak: {:?}",
+        summary.memory
+    );
+    assert!(summary.memory.total_peak_rss_mib >= summary.memory.peak_rss_mib);
+    assert_eq!(violated_metrics(&summary), vec!["peakRssMiB".to_string()]);
+    assert!(!summary.ok);
+    let serialized = serde_json::to_value(&summary).expect("serialize summary");
+    assert_eq!(serialized["memory"]["peakRssSource"], "dashboard-vmhwm");
+    assert!(format_human_summary(&summary).contains("(dashboard VmHWM)"));
+}
+
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "the memory gate samples Linux /proc"
+)]
+fn a_short_lived_helper_between_two_second_samples_is_counted() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let config = tmp.path().join("helper-limits.json");
+    fs::write(
+        &config,
+        r#"{"schemaVersion":1,"limits":{"steadyRssMiB":100,"peakRssMiB":100,"childrenPeakRssMiB":16}}"#,
+    )
+    .expect("write limits");
+    let script = write_spiking_dashboard_py(tmp.path(), "helper.py", "child");
+    let summary = run_two_second_gate_on(&script, &config);
+    assert!(
+        summary.memory.children_peak_rss_mib > 48.0,
+        "the 48 MiB helper must be in the children peak: {:?}",
+        summary.memory
+    );
+    assert!(summary.memory.max_children >= 1);
+    assert!(
+        summary.memory.total_peak_rss_mib
+            >= summary.memory.children_peak_rss_mib + summary.memory.steady_median_rss_mib * 0.5
+    );
+    assert_eq!(
+        violated_metrics(&summary),
+        vec!["childrenPeakRssMiB".to_string()]
+    );
+    assert!(!summary.ok);
+    let serialized = serde_json::to_value(&summary).expect("serialize summary");
+    assert_eq!(serialized["memory"]["childrenPeakRssSource"], "helper-vmhwm-polls");
+}
