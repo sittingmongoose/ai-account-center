@@ -421,3 +421,114 @@ fn a_fresh_or_open_empty_config_marker_stays_busy() {
     drop(writer);
     assert!(ConfigLock::take(dir.path()).is_ok());
 }
+
+#[cfg(unix)]
+#[test]
+fn account_keys_folder_lease_exclusion_fsync_and_crash_recovery() {
+    use std::os::unix::fs::PermissionsExt;
+    if let Some(root) = std::env::var_os("AAC_FOLDER_LEASE_CHILD") {
+        let root = PathBuf::from(root);
+        let store =
+            registry::claim_as_agent("account-keys", &root, Some("zai-12345678.json")).unwrap();
+        store.write(b"{\"held\":1}").unwrap();
+        std::fs::write(root.join("folder-lease-ready"), b"ready").unwrap();
+        let mut sink = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut sink);
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "account_keys_folder_lease_exclusion_fsync_and_crash_recovery",
+        ])
+        .env("AAC_FOLDER_LEASE_CHILD", &root)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let ready = root.join("folder-lease-ready");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !ready.exists() {
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("folder lease fixture child did not become ready");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    let busy = registry::claim_as_agent("account-keys", &root, Some("zai-87654321.json"));
+    assert_eq!(busy.unwrap_err().cause, Cause::Busy);
+
+    let keys = root.join("account-usage/keys");
+    assert_eq!(
+        std::fs::metadata(&keys).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    let mut entries: Vec<String> = std::fs::read_dir(&keys)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    entries.sort();
+    assert_eq!(entries, ["zai-12345678.json"]);
+
+    let key_file = keys.join("zai-12345678.json");
+    assert_eq!(
+        std::fs::metadata(&key_file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let policy = read::ReadPolicy::capped(4096)
+        .mode(read::Mode::OwnerOnly)
+        .ancestors(read::Ancestors::NoLinkBelow(&root));
+    assert!(matches!(
+        read::read(&key_file, &policy),
+        read::Read::Bytes(ref bytes, _) if bytes == b"{\"held\":1}"
+    ));
+
+    child.kill().unwrap();
+    assert!(!child.wait().unwrap().success());
+
+    let recovered =
+        registry::claim_as_agent("account-keys", &root, Some("zai-12345678.json")).unwrap();
+    assert_eq!(recovered.read().unwrap(), b"{\"held\":1}");
+    recovered.write(b"{\"recovered\":2}").unwrap();
+    assert_eq!(recovered.read().unwrap(), b"{\"recovered\":2}");
+    recovered.remove().unwrap();
+    assert!(!key_file.exists());
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+#[test]
+fn non_linux_writer_lease_enforces_exclusion_waits_and_cleans_up_on_drop() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let lease_path = root.join("writer.lock");
+    let first = WriterLease::try_take(&lease_path).unwrap();
+    assert!(lease_path.is_dir());
+    assert_eq!(
+        std::fs::symlink_metadata(&lease_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    assert_eq!(
+        WriterLease::try_take(&lease_path).unwrap_err().cause,
+        Cause::Busy
+    );
+
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        drop(first);
+    });
+    let second = WriterLease::take(&lease_path, std::time::Duration::from_secs(2)).unwrap();
+    releaser.join().unwrap();
+    assert!(lease_path.is_dir());
+    drop(second);
+    assert!(!lease_path.exists());
+}

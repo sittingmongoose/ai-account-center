@@ -2164,6 +2164,50 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_folder_lease_fsync_and_search_capable_paths_work() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+        assert!(read::search_capable());
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let keys = root.join("account-usage/keys");
+        fs::create_dir_all(&keys).unwrap();
+        fs::set_permissions(&keys, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let store =
+            registry::claim_as_agent("account-keys", &root, Some("zai-12345678.json")).unwrap();
+        assert_eq!(fs::symlink_metadata(&keys).unwrap().mode() & 0o777, 0o700);
+        store.write(b"{\"macos\":1}").unwrap();
+        store.dir().sync_all().unwrap();
+        assert_eq!(store.read().unwrap(), b"{\"macos\":1}");
+        assert_eq!(names(&keys), vec!["zai-12345678.json".to_owned()]);
+        assert_eq!(
+            registry::claim_as_agent("account-keys", &root, Some("zai-87654321.json"))
+                .unwrap_err()
+                .cause,
+            Cause::Busy
+        );
+        drop(store);
+
+        let sync_target = root.join("private-dir");
+        let dir_handle = open_private_directory(&sync_target).unwrap();
+        dir_handle.sync_all().unwrap();
+        assert_eq!(
+            fs::symlink_metadata(&sync_target).unwrap().mode() & 0o777,
+            0o700
+        );
+
+        let alias = root.join("alias");
+        symlink(&sync_target, &alias).unwrap();
+        assert_eq!(
+            open_private_directory(&alias.join("child"))
+                .unwrap_err()
+                .cause,
+            Cause::Refused
+        );
+    }
+
     #[test]
     fn account_keys_folder_lease_and_private_writes_qualify_cross_platform() {
         let dir = tempfile::tempdir().unwrap();
