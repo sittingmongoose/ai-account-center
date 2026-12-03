@@ -356,7 +356,7 @@ public static class Formatting
     {
         if (account.Provider == "antigravity" && !window.Key.StartsWith("cli-", StringComparison.Ordinal)) return false;
         var key = Normalize(window.Key); var label = Normalize(window.Label);
-        if (account.Provider == "claude" && IsFable(window) && (!account.IsMaxPlanAccount || window.DisplayPercent is null)) return false;
+        if (account.Provider == "claude" && IsFable(window) && window.DisplayPercent is null) return false;
         if (account.Provider == "codex")
         {
             if (IsChatPass(window.Key) || IsChatPass(window.Label)) return false;

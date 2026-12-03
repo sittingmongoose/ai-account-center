@@ -487,6 +487,9 @@ fn claude_section(
     let has_weekly = by_account
         .iter()
         .any(|m| m.iter().any(|w| w.key() == Some("seven_day")));
+    let reports_fable = by_account
+        .iter()
+        .any(|m| m.iter().any(|w| windows::is_fable(w)));
     let mut scoped: Vec<&str> = Vec::new();
     for meters in &by_account {
         for w in meters {
@@ -526,7 +529,7 @@ fn claude_section(
             short_label: String::new(),
         });
     }
-    if any_max {
+    if any_max || reports_fable {
         columns.push(ColumnView {
             key: "seven_day_fable".into(),
             label: "Fable".into(),
@@ -565,29 +568,26 @@ fn claude_section(
                     Some(w) => meter(cx, account, Some(w), "Weekly")?,
                     None => missing_cell(account),
                 },
-                "seven_day_fable" => {
-                    if is_max_plan(account)? {
-                        windows::meter_view(
-                            cx,
-                            account,
-                            fable.as_ref(),
-                            MeterOpts {
-                                label: "Fable",
-                                na_text: missing_words(account, "Not reported yet"),
-                            },
-                        )?
-                    } else if is_pro_plan(account)? {
-                        MeterView {
-                            key: format!("{}|seven_day_fable", text(account.get("id"))),
-                            label: "Fable".into(),
-                            full_label: "Fable".into(),
-                            na_text: "Not on plan".into(),
-                            ..MeterView::default()
-                        }
-                    } else {
-                        missing_cell(account)
-                    }
-                }
+                "seven_day_fable" => match &fable {
+                    Some(w) => meter(cx, account, Some(w), "Fable")?,
+                    None if is_pro_plan(account)? => MeterView {
+                        key: format!("{}|seven_day_fable", text(account.get("id"))),
+                        label: "Fable".into(),
+                        full_label: "Fable".into(),
+                        na_text: "Not on plan".into(),
+                        ..MeterView::default()
+                    },
+                    None if is_max_plan(account)? => windows::meter_view(
+                        cx,
+                        account,
+                        None,
+                        MeterOpts {
+                            label: "Fable",
+                            na_text: missing_words(account, "Not reported yet"),
+                        },
+                    )?,
+                    None => missing_cell(account),
+                },
                 key => match meters.iter().find(|w| w.key() == Some(key)) {
                     Some(w) => meter(cx, account, Some(w), &col.label)?,
                     None => missing_cell(account),
@@ -792,6 +792,7 @@ fn codex_section(cx: &Ctx, accounts: &[Acc]) -> R<SectionView> {
             weekly_cell.key = format!("{}|seven_day", text(account.get("id")));
             weekly_cell.value = None;
             weekly_cell.na_text = missing_words(account, "Not reported").into();
+            weekly_cell.source = windows::source_line(cx, account, windows::status_word(account)?)?;
         }
         cells.push(weekly_cell);
         let amounts = codex_amounts(cx, account)?;

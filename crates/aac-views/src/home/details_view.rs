@@ -269,7 +269,9 @@ fn details(
             row.sampled = sample_words(cx, at as i64)?;
         }
     }
-    let missing_fable = is_max_plan(account)? && !meters.iter().any(|w| windows::is_fable(w));
+    let missing_fable = super::normal(account)
+        && is_max_plan(account)?
+        && !meters.iter().any(|w| windows::is_fable(w));
     let mut facts = Vec::new();
     if !email_line.is_empty() {
         facts.push(Fact {

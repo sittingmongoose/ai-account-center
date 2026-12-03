@@ -27,7 +27,7 @@ struct SectionLayout {
     switch provider {
     case "claude":
       return SectionLayout(provider: provider, columns: [("5h", "5-hour"), ("week", "Weekly")]
-        + (accounts.contains(where: \.isMaxPlan) ? [("fable", "Fable")] : []))
+        + (TrayColumns.claudeShowsFable(accounts) ? [("fable", "Fable")] : []))
     case "codex":
       return SectionLayout(provider: provider, columns: [("5h", "5-hour"), ("week", "Weekly")])
     default:
