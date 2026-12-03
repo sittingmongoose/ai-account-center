@@ -604,6 +604,7 @@ async fn reading_identity_names_the_shown_reading_without_a_read() {
     assert_eq!(state.lock().expect("fixture state").calls.len(), calls);
 }
 
+#[cfg(unix)]
 fn opencode_reading_fixture() -> (
     tempfile::TempDir,
     UsageFailoverTarget,
@@ -647,6 +648,7 @@ fn opencode_reading_fixture() -> (
 /// disk still names the identity. The peek reads it without a provider call, without creating
 /// state and without writing anything, so an unreadable named key file never hides the
 /// unnamed key's row for that sample.
+#[cfg(unix)]
 #[tokio::test]
 async fn reading_identity_after_restart_peeks_the_saved_reading_without_a_read() {
     let (dir, target, template, state) = opencode_reading_fixture();
@@ -703,6 +705,7 @@ async fn reading_identity_after_restart_peeks_the_saved_reading_without_a_read()
     assert_eq!(state.lock().expect("fixture state").calls.len(), calls);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn reading_identity_ignores_old_disk_reading_after_cache_write_is_refused() {
     let (dir, target, template, state) = opencode_reading_fixture();

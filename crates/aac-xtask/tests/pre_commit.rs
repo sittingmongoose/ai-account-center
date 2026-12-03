@@ -1,5 +1,5 @@
+//! Pre-commit hook checks, run on Unix hosts.
 #![cfg(unix)]
-#![allow(missing_docs)]
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

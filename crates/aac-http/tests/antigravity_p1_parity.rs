@@ -7,7 +7,7 @@
 
 use aac_files::antigravity_store::{PrivateCredential, ProviderCallError, sha256_hex};
 use aac_http::antigravity_worker::{
-    CollectorDeps, JsonRequester, QuotaDeps, QuotaTransportError, SavedProfile, antigravity_load,
+    JsonRequester, QuotaDeps, QuotaTransportError, SavedProfile, antigravity_load,
     antigravity_reported_plan, antigravity_service_label, antigravity_services,
     antigravity_summary_has_gemini, collect_snapshot, handle_worker_bytes, normalize_antigravity,
     normalize_antigravity_credits, normalize_antigravity_gemini, request_json_http,
@@ -426,6 +426,7 @@ fn cli_antigravity_signin_runs_natively_without_node_or_ts() {
 #[cfg(target_os = "linux")]
 mod agy_usage_cli_red_green {
     use super::*;
+    use aac_http::antigravity_worker::CollectorDeps;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
 

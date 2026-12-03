@@ -305,7 +305,10 @@ mod tests {
         for (selected, expected) in [
             (r"missing\..\storage", cwd.join("storage")),
             (r"C:missing\..\storage", drive_cwd.join("storage")),
-            (r"\missing\..\storage", cwd.join(r"\storage")),
+            (
+                r"\missing\..\storage",
+                cwd.ancestors().last().expect("drive root").join("storage"),
+            ),
             (r"C:\missing\..\storage", PathBuf::from(r"C:\storage")),
             (
                 r"\\server\share\missing\..\storage",

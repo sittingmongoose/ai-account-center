@@ -4,7 +4,9 @@ use aac_xtask::{
     ui,
 };
 use serde_json::{Value, json};
-use std::{fs, path::PathBuf, process::Command};
+#[cfg(unix)]
+use std::process::Command;
+use std::{fs, path::PathBuf};
 fn root() -> PathBuf {
     std::env::var_os("AAC_X1_REPO")
         .map(PathBuf::from)
