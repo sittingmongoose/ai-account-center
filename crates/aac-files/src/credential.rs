@@ -406,7 +406,7 @@ impl CredentialFile {
         Ok(written)
     }
 
-    #[allow(missing_docs)]
+    /// Writes `record` only after `decide` accepts the current record (or the backup when none), backing up the old file first.
     pub fn replace_with_backup(
         &self,
         record: &Record,
