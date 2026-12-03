@@ -2386,8 +2386,15 @@ pub(super) fn accounts(rows: &[Value]) -> Vec<DeliveryAccount> {
     out
 }
 
-fn signin_profiles(sign_in: &[Value]) -> BTreeMap<String, Vec<(String, Option<String>)>> {
-    let mut by_computer: BTreeMap<String, BTreeMap<String, Option<String>>> = BTreeMap::new();
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SigninProfileState {
+    Absent,
+    Token(String),
+    Unreadable,
+}
+
+fn signin_profiles(sign_in: &[Value]) -> BTreeMap<String, Vec<(String, SigninProfileState)>> {
+    let mut by_computer: BTreeMap<String, BTreeMap<String, SigninProfileState>> = BTreeMap::new();
     for row in sign_in {
         if row["provider"].as_str() != Some("claude") {
             continue;
@@ -2413,20 +2420,32 @@ fn signin_profiles(sign_in: &[Value]) -> BTreeMap<String, Vec<(String, Option<St
         let Some(profile) = row["name"].as_str().filter(|name| valid_name(name)) else {
             continue;
         };
-        let static_fp = row["staticToken"]
+        let unreadable = row
+            .get("settingsWarning")
+            .and_then(Value::as_str)
+            .is_some_and(|warning| !warning.is_empty());
+        let state = if unreadable {
+            SigninProfileState::Unreadable
+        } else if let Some(fp) = row["staticToken"]
             .as_str()
             .filter(|tok| credential::valid_fingerprint(tok))
-            .map(str::to_owned);
+        {
+            SigninProfileState::Token(fp.to_owned())
+        } else {
+            SigninProfileState::Absent
+        };
         by_computer
             .entry(computer.to_owned())
             .or_default()
             .entry(profile.to_owned())
             .and_modify(|existing| {
-                if existing.is_none() {
-                    *existing = static_fp.clone();
+                if state == SigninProfileState::Unreadable
+                    || *existing == SigninProfileState::Absent
+                {
+                    *existing = state.clone();
                 }
             })
-            .or_insert(static_fp);
+            .or_insert(state);
     }
     by_computer
         .into_iter()
@@ -2498,16 +2517,19 @@ pub(super) fn view_with_signins(
                                 .map(|items| items.iter().map(StoredProfileUse::to_use).collect())
                                 .unwrap_or_default();
                             if let Some(scanned) = scanned_by_computer.get(&h.computer) {
-                                for (name, static_fp) in scanned {
+                                for (name, scanned_state) in scanned {
                                     if list.iter().any(|u| u.name == *name) {
                                         continue;
                                     }
-                                    let state = match static_fp.as_deref() {
-                                        Some(fp) if h.fingerprint.as_deref() == Some(fp) => {
+                                    let state = match scanned_state {
+                                        SigninProfileState::Unreadable => "unreadable",
+                                        SigninProfileState::Token(fp)
+                                            if h.fingerprint.as_deref() == Some(fp.as_str()) =>
+                                        {
                                             "applied"
                                         }
-                                        Some(_) => "other-token",
-                                        None => "not-applied",
+                                        SigninProfileState::Token(_) => "other-token",
+                                        SigninProfileState::Absent => "not-applied",
                                     };
                                     list.push(ProfileUse {
                                         name: name.clone(),
@@ -8484,6 +8506,52 @@ mod tests {
             fake.take_verbs()
                 .iter()
                 .all(|(computer, verb)| !(computer == "ubuntu" && *verb == "login-put"))
+        );
+    }
+
+    #[tokio::test]
+    async fn l4_signin_profiles_with_settings_warning_show_unreadable_before_check() {
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let mut reg = enrolled(&fake, &known).await;
+        first(&fake, &mut reg, &known, &["ubuntu"]).await;
+        reg.logins[0].holders[0].profiles = None;
+        let sign_in = vec![
+            json!({
+                "provider": "claude",
+                "machine": "ubuntu",
+                "name": "loose",
+                "settingsWarning": "settings file is not private"
+            }),
+            json!({
+                "provider": "claude",
+                "machine": "ubuntu",
+                "name": "clean"
+            }),
+            json!({
+                "provider": "claude",
+                "machine": "ubuntu",
+                "name": "used",
+                "staticToken": fp(TOKEN)
+            }),
+        ];
+        let v = view_with_signins(&reg, &known, accounts(), &sign_in, AT);
+        assert_eq!(
+            v.logins[0].holders[0].profiles,
+            vec![
+                ProfileUse {
+                    name: "clean".into(),
+                    state: "not-applied".into(),
+                },
+                ProfileUse {
+                    name: "loose".into(),
+                    state: "unreadable".into(),
+                },
+                ProfileUse {
+                    name: "used".into(),
+                    state: "applied".into(),
+                },
+            ]
         );
     }
 }
