@@ -31,7 +31,7 @@ if mode == "unreachable":
 if mode == "host-key":
     sys.stderr.write("Host key verification failed")
     sys.exit(255)
-if supervised and mode not in ("execute", "lost-ack", "group-denied", "stderr-relay", "signal-supervisor"):
+if supervised and mode not in ("execute", "lost-ack", "group-denied", "stderr-relay", "signal-supervisor", "missing-python", "missing-children", "startup-exit"):
     os.write(1, ready + failure_tag)
     budget = bytearray()
     while len(budget) < 8:
@@ -128,6 +128,19 @@ elif mode == "signal-supervisor":
     sys.exit(code)
 elif mode == "execute":
     os.execv("/bin/sh", ["/bin/sh", "-c", argv[-1]])
+elif mode == "missing-python":
+    shell = scenario.get("shell", "/bin/sh")
+    rewritten = argv[-1].replace("/usr/bin/python3", str(root / "missing-python3"), 1)
+    os.execv(shell, [shell, "-c", rewritten])
+elif mode == "missing-children":
+    rewritten = argv[-1].replace("'/proc/thread-self/children'", repr(str(root / "missing-children")), 1)
+    os.execv("/bin/sh", ["/bin/sh", "-c", rewritten])
+elif mode == "startup-exit":
+    err = scenario.get("stderr", "")
+    if err:
+        sys.stderr.write(err)
+        sys.stderr.flush()
+    sys.exit(int(scenario.get("code", 125)))
 elif mode == "shipping":
     if tool == "scp":
         if scenario.get("uploadFailure"):

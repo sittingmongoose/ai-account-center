@@ -609,6 +609,139 @@ sys.exit(result.returncode)
     }
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn remote_supervisor_startup_failures_report_reason_and_open_breaker() {
+    let sh_fixture = Fixture::new();
+    sh_fixture.scenario(json!({"mode": "missing-python", "shell": "/bin/sh"}));
+    let marker = sh_fixture.root.path().join("should-not-run");
+    let argv: [OsString; 2] = ["/usr/bin/touch".into(), marker.as_os_str().into()];
+    for _ in 0..3 {
+        let err = sh_fixture
+            .computer
+            .execute(&argv, &[], &sh_fixture.options())
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(err.cause, Cause::SshUnreachable);
+        assert_eq!(
+            err.detail.as_str(),
+            "remote deadline supervisor did not start (no-python)"
+        );
+    }
+    assert!(!marker.exists());
+    assert_eq!(sh_fixture.traces().len(), 3);
+    let opened = sh_fixture
+        .computer
+        .execute(&argv, &[], &sh_fixture.options())
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(opened.cause, Cause::SshUnreachable);
+    assert_eq!(opened.detail.as_str(), "transport circuit open");
+    assert_eq!(sh_fixture.traces().len(), 3);
+
+    if Path::new("/bin/bash").exists() {
+        let bash_fixture = Fixture::new();
+        bash_fixture.scenario(json!({"mode": "missing-python", "shell": "/bin/bash"}));
+        let err = bash_fixture
+            .computer
+            .execute(&argv, &[], &bash_fixture.options())
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(err.cause, Cause::SshUnreachable);
+        assert_eq!(
+            err.detail.as_str(),
+            "remote deadline supervisor did not start (no-python)"
+        );
+    }
+
+    let children_fixture = Fixture::new();
+    children_fixture.scenario(json!({"mode": "missing-children"}));
+    let err = children_fixture
+        .computer
+        .execute(&argv, &[], &children_fixture.options())
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(err.cause, Cause::SshUnreachable);
+    assert_eq!(
+        err.detail.as_str(),
+        "remote deadline supervisor did not start (no-children)"
+    );
+    assert!(!marker.exists());
+
+    let prctl_relay = r#"
+from pathlib import Path
+import ctypes, errno, os, subprocess, sys
+
+root = Path(sys.argv[2])
+seccomp = ctypes.CDLL('libseccomp.so.2')
+seccomp.seccomp_init.argtypes = [ctypes.c_uint32]
+seccomp.seccomp_init.restype = ctypes.c_void_p
+seccomp.seccomp_syscall_resolve_name.argtypes = [ctypes.c_char_p]
+seccomp.seccomp_rule_add.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int, ctypes.c_uint]
+seccomp.seccomp_load.argtypes = [ctypes.c_void_p]
+seccomp.seccomp_release.argtypes = [ctypes.c_void_p]
+
+def deny_prctl():
+    policy = seccomp.seccomp_init(0x7fff0000)
+    syscall_name = seccomp.seccomp_syscall_resolve_name(sys.argv[3].encode('ascii'))
+    if not policy or syscall_name < 0 or seccomp.seccomp_rule_add(policy, 0x00050000 | errno.EPERM, syscall_name, 0) or seccomp.seccomp_load(policy):
+        os._exit(126)
+    seccomp.seccomp_release(policy)
+
+result = subprocess.run(['/bin/sh', '-c', sys.argv[1]], preexec_fn=deny_prctl, check=False)
+sys.exit(result.returncode)
+"#;
+    let subreaper_fixture = Fixture::new();
+    subreaper_fixture
+        .scenario(json!({"mode": "group-denied", "relay": prctl_relay, "denied": "prctl"}));
+    let err = subreaper_fixture
+        .computer
+        .execute(&argv, &[], &subreaper_fixture.options())
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(err.cause, Cause::SshUnreachable);
+    assert_eq!(
+        err.detail.as_str(),
+        "remote deadline supervisor did not start (no-subreaper)"
+    );
+    assert!(!marker.exists());
+
+    let script_no_python = Fixture::new();
+    script_no_python
+        .scenario(json!({"mode": "startup-exit", "code": 125, "stderr": "no-python\n"}));
+    let err = script_no_python
+        .computer
+        .execute(&argv, &[], &script_no_python.options())
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(err.cause, Cause::SshUnreachable);
+    assert_eq!(
+        err.detail.as_str(),
+        "remote deadline supervisor did not start (no-python)"
+    );
+
+    let unrelated = Fixture::new();
+    unrelated
+        .scenario(json!({"mode": "startup-exit", "code": 127, "stderr": "permission denied\n"}));
+    let err = unrelated
+        .computer
+        .execute(&argv, &[], &unrelated.options())
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(err.cause, Cause::SshUnreachable);
+    assert_eq!(
+        err.detail.as_str(),
+        "remote deadline supervisor did not start"
+    );
+}
+
 #[tokio::test]
 async fn clones_limit_a_computer_to_four_concurrent_channels() {
     let fixture = Fixture::new();

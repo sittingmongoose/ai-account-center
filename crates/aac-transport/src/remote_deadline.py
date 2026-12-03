@@ -1,4 +1,3 @@
-import ctypes
 import os
 import select
 import signal
@@ -159,11 +158,26 @@ def relay(pid, sources, setup, end):
 
 
 def run_remote(tag, max_budget_ms, argv):
-    child_pids()
-    libc = ctypes.CDLL(None, use_errno=True)
-    libc.prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
-    if libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
-        return SUPERVISOR_FAILED
+    if (
+        sys.version_info < (3, 7)
+        or not all(hasattr(os, name) for name in ('pipe2', 'get_blocking', 'set_blocking'))
+        or not hasattr(time, 'monotonic_ns')
+        or not hasattr(select, 'poll')
+    ):
+        fail_startup(b'no-python')
+    try:
+        child_pids()
+    except (OSError, ValueError):
+        fail_startup(b'no-children')
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
+        subreaper = libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0
+    except (ImportError, AttributeError, OSError):
+        subreaper = False
+    if not subreaper:
+        fail_startup(b'no-subreaper')
 
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     for signum in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
@@ -198,6 +212,17 @@ def run_remote(tag, max_budget_ms, argv):
     if interrupted or not reaped:
         return SUPERVISOR_FAILED
     return DEADLINE_EXCEEDED
+
+
+def fail_startup(reason):
+    payload = reason + b'\n'
+    if hasattr(os, 'get_blocking') and hasattr(select, 'poll') and hasattr(time, 'monotonic_ns'):
+        report_failure(payload, SUPERVISOR_FAILED)
+    try:
+        write_all(2, payload)
+    except OSError:
+        pass
+    sys.exit(SUPERVISOR_FAILED)
 
 
 def report_failure(tag, code):

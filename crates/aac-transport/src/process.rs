@@ -1268,10 +1268,13 @@ impl Computer {
                     return Err(Failure::new(cause, "SSH transport failed"));
                 }
                 if supervised && failure_tag.is_none() {
-                    return Err(Failure::new(
-                        Cause::SshUnreachable,
-                        "remote deadline supervisor did not start",
-                    ));
+                    let detail = match remote_supervisor_start_reason(status.code(), &stderr) {
+                        Some(reason) => {
+                            format!("remote deadline supervisor did not start ({reason})")
+                        }
+                        None => "remote deadline supervisor did not start".to_owned(),
+                    };
+                    return Err(Failure::new(Cause::SshUnreachable, &detail));
                 }
                 if failure_tag.is_some_and(|tag| stderr.ends_with(&tag)) {
                     match status.code() {
@@ -1398,6 +1401,32 @@ async fn read_remote_start(
         Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => Ok(None),
         Err(error) => Err(Failure::from(error)),
     }
+}
+
+fn remote_supervisor_start_reason(code: Option<i32>, stderr: &[u8]) -> Option<&'static str> {
+    let text = String::from_utf8_lossy(stderr);
+    if code == Some(125) {
+        let last = text
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|line| !line.is_empty());
+        if let Some(reason) = match last {
+            Some("no-python") => Some("no-python"),
+            Some("no-children") => Some("no-children"),
+            Some("no-subreaper") => Some("no-subreaper"),
+            _ => None,
+        } {
+            return Some(reason);
+        }
+    }
+    if code == Some(127) {
+        let lower = text.to_ascii_lowercase();
+        if lower.contains("not found") || lower.contains("no such file or directory") {
+            return Some("no-python");
+        }
+    }
+    None
 }
 
 fn quote_remote_unix(value: &str) -> String {
