@@ -629,7 +629,9 @@ sqlite3 "file:$D/Default/Cookies?immutable=1" "select max(expires_utc) from cook
             }
             if login_page
                 && !asked_by_mail
-                && (self.email_field(&window).is_some() || self.email_button(&window).is_some())
+                && (self.email_field(&window).is_some()
+                    || self.email_button(&window).is_some()
+                    || self.another_account(&window).is_some())
             {
                 asked_by_mail = true;
                 match self.sign_in_by_mail_here(email, &window, &mail_secs) {
@@ -1751,5 +1753,49 @@ mod tests {
             b.authorize("a@b.com", URL, || 0),
             Authorize::Code("abcdefghijABCDEFGHIJ1234#abcdefghijABCDEFGHIJ1234".into())
         );
+    }
+
+    #[test]
+    fn authorize_leaves_the_account_chooser_by_mail_then_presses_authorize() {
+        let fake = account_chooser_login();
+        let b = login_browser(&fake);
+        assert_eq!(
+            b.authorize("a@b.com", URL, || 0),
+            Authorize::Code("abcdefghijABCDEFGHIJ1234#abcdefghijABCDEFGHIJ1234".into())
+        );
+        let log = fake.logged();
+        let left = log
+            .iter()
+            .position(|l| l == "press Use another account")
+            .expect("the chooser is left");
+        let filled = log
+            .iter()
+            .position(|l| l == "set-value")
+            .expect("the address is entered");
+        let submitted = log
+            .iter()
+            .position(|l| l == "press Continue with email")
+            .expect("email submit is pressed");
+        let linked = log
+            .iter()
+            .position(|l| l.contains("magic-link"))
+            .expect("the mailed link is opened");
+        let again = log
+            .iter()
+            .rposition(|l| *l == format!("open {URL}"))
+            .expect("the flow link is opened again");
+        let pressed = log
+            .iter()
+            .position(|l| l == "press Authorize")
+            .expect("Authorize is pressed");
+        assert!(
+            left < filled
+                && filled < submitted
+                && submitted < linked
+                && linked < again
+                && again < pressed,
+            "{log:?}"
+        );
+        assert_eq!(log.last(), Some(&"quit".to_owned()));
     }
 }
