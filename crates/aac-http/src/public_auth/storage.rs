@@ -187,6 +187,10 @@ impl Files {
         Ok(self.session_owner.verify()?)
     }
 
+    pub(super) fn claim_release(&self) -> aac_files::auth_owner::ClaimRelease {
+        self.session_owner.release_handle()
+    }
+
     pub(super) fn write(&self, file: &'static str, bytes: &[u8]) -> Result<(), StoreError> {
         self.verify_owner()?;
         self.entries.get(file).ok_or(StoreError)?.write(bytes)?;

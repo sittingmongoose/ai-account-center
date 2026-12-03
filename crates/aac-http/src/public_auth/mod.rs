@@ -57,6 +57,9 @@ pub use dashboard_events::{
 };
 pub use hub::HubCache;
 
+const OWNER_STOP_BUDGET: Duration = Duration::from_secs(1);
+const STOP_DEADLINE: Duration = Duration::from_millis(4500);
+
 /// Trust facts for downstream public routes, produced exclusively from the accepted request.
 #[derive(Clone)]
 pub struct DashboardAccess {
@@ -445,6 +448,14 @@ impl DashboardAuth {
         self.0.events.clone()
     }
 
+    fn claim_release(&self) -> Option<aac_files::auth_owner::ClaimRelease> {
+        self.0
+            .runtime
+            .lock()
+            .ok()
+            .map(|state| state.files.claim_release())
+    }
+
     /// Best-effort flush of rolling session expiry on normal shutdown.
     pub fn flush(&self) {
         if let Ok(mut state) = self.0.runtime.lock() {
@@ -507,6 +518,7 @@ pub(crate) async fn run_public_at(
     let interactive = std::io::stdout().is_terminal()
         || (!cut && std::env::var("AAC_RUST_COMPOSE_STDOUT_TTY").as_deref() == Ok("1"));
     let auth = DashboardAuth::open_public(root.clone(), interactive)?;
+    let claim = auth.claim_release();
     let groups = if cut {
         let config = auth
             .0
@@ -811,16 +823,25 @@ pub(crate) async fn run_public_at(
                 }
             })
         });
-    let signal_task = tokio::spawn(async move {
-        #[cfg(all(windows, feature = "parity-fixtures"))]
-        if std::env::var("AAC_RUST_CUT_FIXTURE_STOP_STDIN").as_deref() == Ok("1") {
-            let _ = tokio::io::copy(&mut tokio::io::stdin(), &mut tokio::io::sink()).await;
-        } else {
+    let signalled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let signal_task = tokio::spawn({
+        let signalled = signalled.clone();
+        let claim = claim.clone();
+        async move {
+            #[cfg(all(windows, feature = "parity-fixtures"))]
+            if std::env::var("AAC_RUST_CUT_FIXTURE_STOP_STDIN").as_deref() == Ok("1") {
+                let _ = tokio::io::copy(&mut tokio::io::stdin(), &mut tokio::io::sink()).await;
+            } else {
+                shutdown_signal().await;
+            }
+            #[cfg(not(all(windows, feature = "parity-fixtures")))]
             shutdown_signal().await;
+            signalled.store(true, std::sync::atomic::Ordering::Release);
+            if let Some(claim) = claim {
+                arm_stop_deadline(claim, STOP_DEADLINE);
+            }
+            signal.graceful_shutdown(Some(Duration::from_secs(3)));
         }
-        #[cfg(not(all(windows, feature = "parity-fixtures")))]
-        shutdown_signal().await;
-        signal.graceful_shutdown(Some(Duration::from_secs(3)));
     });
     let plain_listener = listener.into_std()?;
     let plain = axum_server::from_tcp(plain_listener)?
@@ -848,18 +869,33 @@ pub(crate) async fn run_public_at(
     }
     #[cfg(unix)]
     drop(owner_watch);
-    if let Some(host) = &owner_host {
-        host.stop_public().await;
-    }
-    #[cfg(not(unix))]
-    if let Some((stop, task)) = renewal {
-        let _ = stop.send(true);
-        let _ = task.await;
-    }
-    if let Some(host) = &owner_host {
-        host.stop().await;
+    let owners = async {
+        if let Some(host) = &owner_host {
+            host.stop_public().await;
+        }
+        #[cfg(not(unix))]
+        if let Some((stop, task)) = renewal {
+            let _ = stop.send(true);
+            let _ = task.await;
+        }
+        if let Some(host) = &owner_host {
+            host.stop().await;
+        }
+    };
+    if signalled.load(std::sync::atomic::Ordering::Acquire) {
+        if tokio::time::timeout(OWNER_STOP_BUDGET, owners)
+            .await
+            .is_err()
+        {
+            tracing::warn!("dashboard.stop.owners_late");
+        }
+    } else {
+        owners.await;
     }
     auth.flush();
+    if let Some(claim) = &claim {
+        claim.release();
+    }
     #[cfg(unix)]
     if result.is_ok() && owner_lost.load(std::sync::atomic::Ordering::Acquire) {
         return Err(std::io::Error::other("the private dashboard owner stopped"));
@@ -901,6 +937,23 @@ fn record_public_build(root: &std::path::Path) {
     ) > 0
     {
         tracing::warn!("web.deployed_build.unrecorded");
+    }
+}
+
+fn arm_stop_deadline(claim: aac_files::auth_owner::ClaimRelease, deadline: Duration) {
+    let armed = std::thread::Builder::new()
+        .name("aac-stop-deadline".into())
+        .spawn(move || {
+            std::thread::sleep(deadline);
+            claim.release();
+            eprintln!(
+                "[!] The dashboard did not stop within {} ms of the stop signal; it released its sign-in claim and exited.",
+                deadline.as_millis()
+            );
+            std::process::exit(0);
+        });
+    if armed.is_err() {
+        tracing::warn!("dashboard.stop.deadline_unarmed");
     }
 }
 
@@ -1813,6 +1866,40 @@ mod tests {
         assert!(
             DashboardAuth::open_with(root.to_path_buf(), Overrides::default(), 4, false).is_ok()
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_stop_that_overruns_its_deadline_releases_the_claim_and_exits() {
+        use std::os::unix::fs::DirBuilderExt;
+        const CHILD: &str = "AAC_TEST_STOP_DEADLINE_ROOT";
+        const NAME: &str =
+            "public_auth::tests::a_stop_that_overruns_its_deadline_releases_the_claim_and_exits";
+        if let Some(root) = std::env::var_os(CHILD) {
+            let owner = aac_files::auth_owner::SessionOwner::take(std::path::Path::new(&root))
+                .expect("the child takes the claim");
+            arm_stop_deadline(owner.release_handle(), Duration::from_millis(300));
+            std::thread::sleep(Duration::from_secs(30));
+            drop(owner);
+            panic!("the stop deadline did not end the process");
+        }
+        let home = tempfile::tempdir().unwrap();
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(home.path().join("auth"))
+            .unwrap();
+        let started = std::time::Instant::now();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture"])
+            .env(CHILD, home.path())
+            .output()
+            .unwrap();
+        let took = started.elapsed();
+        let stderr = String::from_utf8_lossy(&child.stderr);
+        assert!(child.status.success(), "{:?}\n{stderr}", child.status);
+        assert!(took < Duration::from_secs(10), "{took:?}");
+        assert!(stderr.contains("did not stop within 300 ms"), "{stderr}");
+        assert!(!home.path().join("auth/sessions.owner").exists());
     }
 
     #[test]

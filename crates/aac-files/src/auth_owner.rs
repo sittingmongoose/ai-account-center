@@ -44,6 +44,18 @@ enum Verdict {
     Held,
 }
 
+/// Gives up a live claim from any thread without the auth runtime: the file is removed
+/// while it is still this process's claim, and later verification refuses.
+#[derive(Clone)]
+pub struct ClaimRelease(Arc<Claim>);
+
+impl ClaimRelease {
+    /// Remove the claim if it is still ours; every later `verify` refuses.
+    pub fn release(&self) {
+        self.0.release();
+    }
+}
+
 /// The shared lifetime auth claim. The public TS listener also takes it before
 /// loading or writing persisted auth state.
 pub struct SessionOwner {
@@ -122,6 +134,11 @@ impl SessionOwner {
         }
         let file = pending.persist(&path).map_err(|_| busy())?;
         Self::start(root, path, claim, file)
+    }
+
+    /// A handle that releases this claim from a thread that cannot reach the auth runtime.
+    pub fn release_handle(&self) -> ClaimRelease {
+        ClaimRelease(Arc::clone(&self.claim))
     }
 
     fn start(root: &Path, path: PathBuf, bytes: Vec<u8>, file: File) -> Result<Self, Failure> {
@@ -226,6 +243,13 @@ impl Claim {
             return Err(busy());
         }
         Ok(())
+    }
+
+    fn release(&self) {
+        if self.verify().is_ok() {
+            self.lost.store(true, Ordering::Release);
+            let _ = fs::remove_file(&self.path);
+        }
     }
 
     fn refresh(&self, file: &File) -> Result<(), Failure> {
@@ -477,5 +501,26 @@ mod tests {
         assert_eq!(refused.err().map(|error| error.cause), Some(Cause::Busy));
         assert!(waited < Duration::from_secs(5), "{waited:?}");
         assert_eq!(fs::read(&marker).expect("claim intact"), claim);
+    }
+
+    #[test]
+    fn a_released_claim_is_removed_and_refuses_later_verification() {
+        let _source = boot_source();
+        let root = fixture_root();
+        let marker = root.path().join(SESSION_OWNER);
+        let owner = SessionOwner::take(root.path()).expect("claim taken");
+        let release = owner.release_handle();
+        release.release();
+        assert!(!marker.exists(), "the released claim is removed");
+        assert_eq!(
+            owner.verify().err().map(|error| error.cause),
+            Some(Cause::Busy)
+        );
+        let next = SessionOwner::take(root.path()).expect("the next owner takes the claim");
+        drop(owner);
+        assert!(marker.exists(), "the old owner leaves the next claim alone");
+        next.verify().expect("the next claim is intact");
+        drop(next);
+        assert!(!marker.exists());
     }
 }
