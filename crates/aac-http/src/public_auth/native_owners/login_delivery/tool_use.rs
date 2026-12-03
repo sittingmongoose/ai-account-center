@@ -455,6 +455,7 @@ async fn reach(
     registry: &mut Registry,
     request: &mut Request<'_>,
     at: i64,
+    allow_backup_only: bool,
 ) -> Result<Reached, Refuse> {
     let computer = request.computer.clone();
     let all = |state: &str, tools: &[Tool]| {
@@ -494,6 +495,11 @@ async fn reach(
             key,
             ..
         } if on_disk == request.fingerprint => Reached::Ready(key),
+        Probe::Ready {
+            held: Held::BackupOnly(on_disk, _),
+            key,
+            ..
+        } if allow_backup_only && on_disk == request.fingerprint => Reached::Ready(key),
         Probe::Ready { .. } => Reached::Done(all("changed", &request.tools)),
     })
 }
@@ -549,7 +555,7 @@ pub(super) async fn apply_tools(
     if replace.is_some() && request.tools.len() != 1 {
         return Err(Refuse::InvalidBody);
     }
-    let key = match reach(calls, registry, &mut request, at).await? {
+    let key = match reach(calls, registry, &mut request, at, false).await? {
         Reached::Done(results) => return Ok(receipt(&request.entry, results)),
         Reached::Ready(key) => key,
     };
@@ -652,7 +658,7 @@ pub(super) async fn unapply_tools(
         &["loginId", "computer", "fingerprint", "tools", "confirm"],
     )?;
     let mut request = parse_request(registry, known, body, "unapply")?;
-    let key = match reach(calls, registry, &mut request, at).await? {
+    let key = match reach(calls, registry, &mut request, at, true).await? {
         Reached::Done(results) => return Ok(receipt(&request.entry, results)),
         Reached::Ready(key) => key,
     };

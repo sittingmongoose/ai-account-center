@@ -768,6 +768,7 @@ async fn inventory(calls: &dyn Calls, registry: &Registry, target: &Target) -> I
 enum Held {
     Absent,
     Has(String, Option<String>),
+    BackupOnly(String, Option<String>),
     OtherAccount,
     Unreadable,
 }
@@ -784,20 +785,20 @@ fn held(
     {
         return Held::Unreadable;
     }
-    let found = logins
-        .iter()
-        .find(|s| s.login_id == entry.login_id)
-        .or_else(|| previous.iter().find(|s| s.login_id == entry.login_id));
-    match found {
-        None => Held::Absent,
-        Some(s)
-            if s.kind != entry.kind
-                || s.provider != entry.provider
-                || s.account != entry.account =>
-        {
+    let matches_entry = |s: &credential::Summary| {
+        s.kind == entry.kind && s.provider == entry.provider && s.account == entry.account
+    };
+    if let Some(s) = logins.iter().find(|s| s.login_id == entry.login_id) {
+        return if matches_entry(s) {
+            Held::Has(s.fingerprint.clone(), s.expires_at.clone())
+        } else {
             Held::OtherAccount
-        }
-        Some(s) => Held::Has(s.fingerprint.clone(), s.expires_at.clone()),
+        };
+    }
+    match previous.iter().find(|s| s.login_id == entry.login_id) {
+        None => Held::Absent,
+        Some(s) if !matches_entry(s) => Held::OtherAccount,
+        Some(s) => Held::BackupOnly(s.fingerprint.clone(), s.expires_at.clone()),
     }
 }
 
@@ -1034,14 +1035,15 @@ async fn put_one(
         } => (held, key, profiles),
         Probe::Stop(state) => return PutOutcome::State(state, None),
     };
-    let (on_disk, disk_end) = match held {
+    let (on_disk, disk_end, live) = match held {
         Held::Unreadable => return PutOutcome::State("unreadable", None),
         Held::OtherAccount => return PutOutcome::State("mismatch", None),
-        Held::Absent => ("absent".to_owned(), None),
-        Held::Has(fp, end) => (fp, end),
+        Held::Absent => ("absent".to_owned(), None, false),
+        Held::Has(fp, end) => (fp, end, true),
+        Held::BackupOnly(fp, end) => (fp, end, false),
     };
     if on_disk != expect {
-        return if on_disk == fingerprint && disk_end.as_deref() == expires_at {
+        return if live && on_disk == fingerprint && disk_end.as_deref() == expires_at {
             PutOutcome::State("unchanged", profiles)
         } else {
             PutOutcome::State("changed", None)
@@ -1069,10 +1071,11 @@ async fn put_one(
             }
         }
     }
+    let agent_expect = if live { expect } else { "absent" };
     let mut args = entry.args();
     args["secret"] = json!(secret);
     args["expiresAt"] = json!(expires_at);
-    args["expect"] = json!(expect);
+    args["expect"] = json!(agent_expect);
     args["computer"] = json!(key);
     match calls.call(target, "login-put", args).await {
         LoginReply::Value(value)
@@ -1585,7 +1588,7 @@ pub(super) async fn remove(
                     .map(|h| h.applied_fingerprints.clone())
                     .unwrap_or_default();
                 let active_fp = match &held {
-                    Held::Has(fp, _) => fp.as_str(),
+                    Held::Has(fp, _) | Held::BackupOnly(fp, _) => fp.as_str(),
                     _ => expect.as_str(),
                 };
                 if entry.kind == Kind::ClaudeToken {
@@ -1604,11 +1607,13 @@ pub(super) async fn remove(
                         Held::Unreadable => "unreadable",
                         Held::OtherAccount => "mismatch",
                         Held::Absent => "absent",
-                        Held::Has(fp, _) if &fp != expect => "changed",
-                        Held::Has(fp, _) if tool_use::in_use(registry, computer, &entry, &fp) => {
+                        Held::Has(fp, _) | Held::BackupOnly(fp, _) if &fp != expect => "changed",
+                        Held::Has(fp, _) | Held::BackupOnly(fp, _)
+                            if tool_use::in_use(registry, computer, &entry, &fp) =>
+                        {
                             "in-use"
                         }
-                        Held::Has(fp, _) => {
+                        Held::Has(fp, _) | Held::BackupOnly(fp, _) => {
                             let mut args = entry.args();
                             args["expect"] = json!(fp);
                             args["computer"] = json!(key);
@@ -1778,35 +1783,39 @@ pub(super) async fn check(calls: &dyn Calls, registry: &mut Registry, known: &[T
                 Held::Absent => entry.drop_holder(computer),
                 Held::Unreadable => entry.hold(computer, None, None, &now, "unreadable"),
                 Held::OtherAccount => entry.hold(computer, None, None, &now, "other-account"),
-                Held::Has(fp, _) => {
-                    let live = answer.logins.iter().find(|s| s.login_id == entry.login_id);
-                    let written = live
-                        .or_else(|| {
-                            answer
-                                .previous
-                                .iter()
-                                .find(|s| s.login_id == entry.login_id)
-                        })
-                        .map(|s| (s.written_at.clone(), s.expires_at.clone()));
-                    let (written_at, expires_at) = written.unwrap_or_default();
-                    entry.hold(
-                        computer,
-                        Some(&fp),
-                        expires_at.as_deref(),
-                        &written_at,
-                        if live.is_some() {
-                            "seen"
-                        } else {
-                            "backup-only"
-                        },
-                    );
+                Held::Has(fp, expires_at) => {
+                    let written_at = answer
+                        .logins
+                        .iter()
+                        .find(|s| s.login_id == entry.login_id)
+                        .map(|s| s.written_at.clone())
+                        .unwrap_or_default();
+                    entry.hold(computer, Some(&fp), expires_at.as_deref(), &written_at, "seen");
                     if entry.kind == Kind::ClaudeToken
                         && let Some(list) = &answer.profiles
                     {
                         entry.set_profiles(computer, Some(profile_uses(list, &fp)));
                     }
-                    if live.is_some() {
-                        ends.push((fp, expires_at));
+                    ends.push((fp, expires_at));
+                }
+                Held::BackupOnly(fp, expires_at) => {
+                    let written_at = answer
+                        .previous
+                        .iter()
+                        .find(|s| s.login_id == entry.login_id)
+                        .map(|s| s.written_at.clone())
+                        .unwrap_or_default();
+                    entry.hold(
+                        computer,
+                        Some(&fp),
+                        expires_at.as_deref(),
+                        &written_at,
+                        "backup-only",
+                    );
+                    if entry.kind == Kind::ClaudeToken
+                        && let Some(list) = &answer.profiles
+                    {
+                        entry.set_profiles(computer, Some(profile_uses(list, &fp)));
                     }
                 }
             }
@@ -2165,7 +2174,7 @@ pub(super) async fn unapply(
             return Ok(all("mismatch"));
         }
         Probe::Ready {
-            held: Held::Has(on_disk_fp, _),
+            held: Held::Has(on_disk_fp, _) | Held::BackupOnly(on_disk_fp, _),
             key,
             profiles: scanned,
         } if on_disk_fp == fp => (key, scanned),
@@ -8695,5 +8704,265 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(states(&removed), ["removed"]);
+    }
+
+    #[tokio::test]
+    async fn r72_m3_backup_only_replace_copy_absent_and_live_requirements() {
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let work_dir = fake.home("nas1").join(".claude-t3").join("work");
+        std::fs::create_dir_all(&work_dir).unwrap();
+        write_0600(&work_dir.join("settings.json"), br#"{"theme":"dark"}"#);
+
+        let mut reg = enrolled(&fake, &known).await;
+        let id = first(&fake, &mut reg, &known, &["ubuntu", "nas1"])
+            .await
+            .login_id;
+        let put_other = parse_put(
+            &replace_body(&id, OTHER, &[("nas1", &fp(TOKEN))]),
+            &accounts(),
+            &known,
+        )
+        .unwrap();
+        let replaced = deliver(&fake, &mut reg, &known, put_other, AT + 1000)
+            .await
+            .unwrap();
+        assert_eq!(states(&replaced), ["delivered"]);
+
+        std::fs::remove_file(fake.file("nas1", &id)).unwrap();
+        check(&fake, &mut reg, &known, AT + 2000).await;
+        assert_eq!(
+            reg.entry(&id)
+                .unwrap()
+                .state(reg.entry(&id).unwrap().holder("nas1").unwrap()),
+            "backup-only"
+        );
+        assert_eq!(
+            reg.entry(&id)
+                .unwrap()
+                .holder("nas1")
+                .unwrap()
+                .fingerprint
+                .as_deref(),
+            Some(fp(TOKEN).as_str())
+        );
+
+        let mut reg_absent = reg.clone();
+        let mut dropped = reg_absent.entry(&id).unwrap().clone();
+        dropped.drop_holder("nas1");
+        reg_absent.put_entry(dropped);
+        let over_backup = copy(
+            &fake,
+            &mut reg_absent,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "from": {"computer": "ubuntu", "fingerprint": fp(TOKEN)},
+                "to": targets(&[("nas1", "absent")]),
+                "confirm": "copy"
+            })),
+            AT + 2100,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&over_backup), ["changed"]);
+        assert!(reg_absent.entry(&id).unwrap().holder("nas1").is_none());
+        assert!(!fake.file("nas1", &id).exists());
+
+        fake.take_verbs();
+        let apply_backup = apply(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "computer": "nas1",
+                "fingerprint": fp(TOKEN),
+                "profiles": ["work"],
+                "confirm": "apply"
+            })),
+            AT + 2200,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&apply_backup), ["changed"]);
+        assert!(
+            !fake
+                .take_verbs()
+                .iter()
+                .any(|(_, verb)| *verb == "login-apply")
+        );
+
+        fake.take_verbs();
+        let copy_from_backup = copy(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "from": {"computer": "nas1", "fingerprint": fp(TOKEN)},
+                "to": targets(&[("ubuntu", &fp(TOKEN))]),
+                "confirm": "copy"
+            })),
+            AT + 2300,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&copy_from_backup), ["changed"]);
+        assert!(
+            !fake
+                .take_verbs()
+                .iter()
+                .any(|(_, verb)| *verb == "login-copy")
+        );
+
+        let copied = copy(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "from": {"computer": "ubuntu", "fingerprint": fp(TOKEN)},
+                "to": targets(&[("nas1", &fp(TOKEN))]),
+                "confirm": "copy"
+            })),
+            AT + 2400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&copied), ["delivered"]);
+        assert!(fake.file("nas1", &id).exists());
+        assert_eq!(
+            reg.entry(&id)
+                .unwrap()
+                .state(reg.entry(&id).unwrap().holder("nas1").unwrap()),
+            "ok"
+        );
+
+        std::fs::remove_file(fake.file("nas1", &id)).unwrap();
+        check(&fake, &mut reg, &known, AT + 3000).await;
+        assert_eq!(
+            reg.entry(&id)
+                .unwrap()
+                .state(reg.entry(&id).unwrap().holder("nas1").unwrap()),
+            "backup-only"
+        );
+
+        let put_third = parse_put(
+            &replace_body(&id, THIRD, &[("nas1", &fp(TOKEN))]),
+            &accounts(),
+            &known,
+        )
+        .unwrap();
+        let replaced_backup = deliver(&fake, &mut reg, &known, put_third, AT + 3500)
+            .await
+            .unwrap();
+        assert_eq!(states(&replaced_backup), ["delivered"]);
+        assert!(fake.file("nas1", &id).exists());
+        assert_eq!(
+            reg.entry(&id)
+                .unwrap()
+                .state(reg.entry(&id).unwrap().holder("nas1").unwrap()),
+            "ok"
+        );
+    }
+
+    #[tokio::test]
+    async fn r72_m3_backup_only_tool_apply_requires_live_and_unapply_accepts_backup() {
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let env = vibe_env(&fake, "ubuntu", b"KEEP=1\n");
+        let rows = mistral_rows();
+        let mut reg = enrolled(&fake, &known).await;
+        let id = mistral_delivered(&fake, &mut reg, &known, &["ubuntu"]).await;
+        let put_second = parse_put(
+            &mistral_replace(&id, VIBE_OTHER, &[("ubuntu", &fp(VIBE_KEY))]),
+            &rows,
+            &known,
+        )
+        .unwrap();
+        let replaced = deliver(&fake, &mut reg, &known, put_second, AT + 1000)
+            .await
+            .unwrap();
+        assert_eq!(states(&replaced), ["delivered"]);
+
+        check(&fake, &mut reg, &known, AT + 1500).await;
+        let applied = tool_use::apply_tools(
+            &fake,
+            &mut reg,
+            &known,
+            &rows,
+            &body(json!({
+                "loginId": id,
+                "computer": "ubuntu",
+                "fingerprint": fp(VIBE_OTHER),
+                "tools": ["mistral-vibe"],
+                "confirm": "apply"
+            })),
+            AT + 1600,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&applied), ["applied"]);
+
+        let live = fake
+            .home("ubuntu")
+            .join(format!(".ccs/logins/mistral-{id}.json"));
+        let backup = fake
+            .home("ubuntu")
+            .join(format!(".ccs/logins/previous/mistral-{id}.json"));
+        std::fs::remove_file(&backup).unwrap();
+        std::fs::rename(&live, &backup).unwrap();
+
+        check(&fake, &mut reg, &known, AT + 2000).await;
+        assert_eq!(
+            reg.entry(&id)
+                .unwrap()
+                .state(reg.entry(&id).unwrap().holder("ubuntu").unwrap()),
+            "backup-only"
+        );
+
+        let taken = tool_use::unapply_tools(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "computer": "ubuntu",
+                "fingerprint": fp(VIBE_OTHER),
+                "tools": ["mistral-vibe"],
+                "confirm": "unapply"
+            })),
+            AT + 2500,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&taken), ["unapplied"]);
+        assert_eq!(std::fs::read_to_string(&env).unwrap(), "KEEP=1\n");
+
+        fake.take_verbs();
+        let blocked_apply = tool_use::apply_tools(
+            &fake,
+            &mut reg,
+            &known,
+            &rows,
+            &body(json!({
+                "loginId": id,
+                "computer": "ubuntu",
+                "fingerprint": fp(VIBE_OTHER),
+                "tools": ["mistral-vibe"],
+                "confirm": "apply"
+            })),
+            AT + 3000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&blocked_apply), ["changed"]);
+        assert!(
+            !fake
+                .take_verbs()
+                .iter()
+                .any(|(_, verb)| *verb == "login-apply")
+        );
     }
 }
