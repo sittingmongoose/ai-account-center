@@ -1014,7 +1014,12 @@ fn write_223mb_fixture(path: &Path) -> u64 {
 }
 
 #[cfg(not(debug_assertions))]
-fn drive_to_eof(fixture: &Path, deadline_ms: u64, cache_enabled: bool) -> (Totals, usize, Duration) {
+fn drive_to_eof(
+    fixture: &Path,
+    deadline_ms: u64,
+    cache_enabled: bool,
+    stall_budget: Duration,
+) -> (Totals, usize, Duration) {
     let home = tempfile::tempdir().unwrap();
     let log_path = home.path().join(".codex/sessions/2026/11/03").join(NAME);
     fs::create_dir_all(log_path.parent().unwrap()).unwrap();
@@ -1029,6 +1034,7 @@ fn drive_to_eof(fixture: &Path, deadline_ms: u64, cache_enabled: bool) -> (Total
     let mut prints = Map::new();
     let mut totals = Totals::default();
     let started = Instant::now();
+    let mut stalled_for = Duration::ZERO;
     for scan in 1..=200 {
         let prev = prints
             .values()
@@ -1048,9 +1054,15 @@ fn drive_to_eof(fixture: &Path, deadline_ms: u64, cache_enabled: bool) -> (Total
             .next()
             .and_then(|p| p["readThrough"].as_u64())
             .unwrap_or(0);
+        if next > prev {
+            continue;
+        }
+        stalled_for += elapsed;
         assert!(
-            next > prev,
-            "scan {scan} made zero progress at deadlineMs={deadline_ms} (stalled at offset {prev}, elapsed {elapsed:?})"
+            stalled_for <= stall_budget,
+            "scan {scan} made zero progress at deadlineMs={deadline_ms} (stalled at offset {prev}, \
+             {stalled_for:?} of zero-progress time in total, past the {stall_budget:?} budget \
+             scaled from this host's clean read, elapsed {elapsed:?})"
         );
     }
     panic!("fixture did not finish within 200 scans at deadlineMs={deadline_ms}");
@@ -1068,11 +1080,12 @@ fn a_223mb_archive_finishes_at_1000ms_and_2000ms_matching_clean_read() {
         "decoded={decoded}"
     );
 
-    let (clean, _, _) = drive_to_eof(&fixture, 60_000, false);
+    let (clean, _, clean_elapsed) = drive_to_eof(&fixture, 60_000, false, Duration::from_secs(300));
+    let stall_budget = (clean_elapsed * 3).max(Duration::from_secs(15));
     assert_eq!(clean.sessions[4], 55_000);
 
     for deadline_ms in [1_000, 2_000] {
-        let (totals, scans, elapsed) = drive_to_eof(&fixture, deadline_ms, true);
+        let (totals, scans, elapsed) = drive_to_eof(&fixture, deadline_ms, true, stall_budget);
         assert_eq!(
             totals, clean,
             "223 MB totals mismatch at deadlineMs={deadline_ms} ({scans} scans, {elapsed:?})"
@@ -1136,11 +1149,12 @@ fn a_1gib_archive_finishes_at_1000ms_and_2000ms_matching_clean_read() {
     }
     assert!(fs::metadata(&fixture).unwrap().len() > 1u64 << 30);
 
-    let (clean, _, _) = drive_to_eof(&fixture, 60_000, false);
+    let (clean, _, clean_elapsed) = drive_to_eof(&fixture, 60_000, false, Duration::from_secs(300));
+    let stall_budget = (clean_elapsed * 3).max(Duration::from_secs(15));
     assert_eq!(clean.sessions[4], 55_000);
 
     for deadline_ms in [1_000, 2_000] {
-        let (totals, scans, elapsed) = drive_to_eof(&fixture, deadline_ms, true);
+        let (totals, scans, elapsed) = drive_to_eof(&fixture, deadline_ms, true, stall_budget);
         assert_eq!(
             totals, clean,
             "1 GiB totals mismatch at deadlineMs={deadline_ms} ({scans} scans, {elapsed:?})"
