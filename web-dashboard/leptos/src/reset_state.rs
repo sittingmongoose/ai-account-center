@@ -514,6 +514,9 @@ impl AccountState {
             if changed {
                 return plain_bad(ACCOUNT_CHANGED_UNAVAILABLE);
             }
+            if self.latest().is_some_and(|r| r.pending) {
+                return plain_bad(STILL_UNCONFIRMED);
+            }
             if self.latest().is_some() {
                 return plain_bad(EARLIER_RESULTS);
             }

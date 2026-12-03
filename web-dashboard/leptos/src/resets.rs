@@ -3291,6 +3291,37 @@ mod tests {
     }
 
     #[test]
+    fn an_unread_inventory_with_a_pending_claim_stays_red_and_unconfirmed() {
+        Owner::new().with(|| {
+            let rc = ResetCtx::new();
+            rc.show("claude:one", "claude", false);
+            let unread = inv(
+                &r#"{"status":"unavailable","reason":"reset-inventory-unavailable","grants":[],
+                "canonicalAccountKey":"KEY","bindingRevision":"1",
+                "evidence":{"canonicalAccountKey":"KEY","revision":"2","latestAttempt":{
+                "attemptKey":"ATTEMPT","attemptOrder":"1","pending":true,"providerSuccess":false,
+                "outcome":"claimed-unconfirmed","verification":"unconfirmed","windows":[]},
+                "pendingAttempts":[{"attemptKey":"ATTEMPT","attemptOrder":"1"}],
+                "claimTokens":{"untilMs":null,"tokenKeys":[]}}}"#
+                    .replace("KEY", &"7".repeat(64))
+                    .replace("ATTEMPT", &"9".repeat(64)),
+            );
+            rc.take("claude:one", unread, 1.);
+            let lock = rc.unresolved.get_untracked();
+            let said = claim_line(rc.said.get_untracked(), &lock).unwrap();
+            assert_eq!(said.text, reset_state::STILL_UNCONFIRMED);
+            assert!(said.bad);
+            assert!(said.check);
+            let (_, reason_red) = rc
+                .load
+                .with_untracked(|l| inventory_read_note(l, "claude"))
+                .unwrap();
+            assert!(reason_red);
+            assert!(claim_line_red(&said, reason_red));
+        });
+    }
+
+    #[test]
     fn claim_tokens_without_an_attempt_still_show_the_claim_line() {
         Owner::new().with(|| {
             let rc = ResetCtx::new();

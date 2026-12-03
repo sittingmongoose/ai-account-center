@@ -392,6 +392,9 @@ impl Model {
             if changed {
                 return Some(said(ACCOUNT_CHANGED_UNAVAILABLE, true, true));
             }
+            if self.pending().is_some() {
+                return Some(said(STILL_UNCONFIRMED, true, true));
+            }
             if latest.is_some() {
                 return Some(said(EARLIER_RESULTS, true, true));
             }
