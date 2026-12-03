@@ -529,6 +529,12 @@
       ]
     },
     {
+      "file": "crates/aac-files/src/claude_profile_settings.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-files/src/codex_identity.rs",
       "kind": "safety",
       "evidence": [
