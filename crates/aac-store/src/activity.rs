@@ -775,6 +775,38 @@ impl SessionRow {
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+struct CompleteCoverage {
+    latest_at: u64,
+    observed_at_by_hour: BTreeMap<u32, u64>,
+}
+
+impl CompleteCoverage {
+    fn settled_hour(&self) -> u32 {
+        ((self.latest_at / HOUR_MS) as u32).saturating_sub(SETTLE_HOURS)
+    }
+
+    fn observe(&mut self, from: u32, through: u32, at: u64) {
+        self.latest_at = self.latest_at.max(at);
+        let settled = self.settled_hour();
+        self.observed_at_by_hour.retain(|hour, _| *hour >= settled);
+        for hour in from.max(settled)..=through {
+            let latest = self.observed_at_by_hour.entry(hour).or_default();
+            *latest = (*latest).max(at);
+        }
+    }
+
+    fn observe_read(&mut self, read: &ReadRow) {
+        if read.kind.is_none()
+            && read.complete
+            && let (Some(from), Some(to)) = (read.cover_from_h, read.cover_to_h)
+            && from < to
+        {
+            self.observe(from, to - 1, read.at);
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 struct SourceRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     first_h: Option<u32>,
@@ -784,6 +816,8 @@ struct SourceRow {
     settle_h: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_complete: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    complete_coverage: Option<CompleteCoverage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     read: Option<ReadRow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -814,6 +848,38 @@ fn write_source(txn: &WriteTransaction, c: u32, t: u32, row: &SourceRow) -> Resu
     put_bytes(txn, ACT_SOURCE, Key::new().u32(c).u32(t).as_slice(), &db::pack(row)?)
 }
 
+fn live_read_key(computer: &str, tool: &str) -> Key {
+    Key::new().bytes(computer.as_bytes()).u8(0).bytes(tool.as_bytes())
+}
+
+fn complete_coverage(
+    txn: &WriteTransaction,
+    c: u32,
+    t: u32,
+    src: &SourceRow,
+    report: &Report,
+) -> Result<CompleteCoverage> {
+    if let Some(coverage) = &src.complete_coverage {
+        return Ok(coverage.clone());
+    }
+    let mut coverage = CompleteCoverage::default();
+    if let Some(settled) = src.settle_h {
+        let prefix = Key::new().u32(c).u32(t);
+        let lo = prefix.clone().u64(u64::from(settled) * HOUR_MS);
+        let hi = prefix.u64(u64::MAX);
+        for item in txn.open_table(ACT_SCAN)?.range(lo.as_slice()..=hi.as_slice())? {
+            let (_, row) = item?;
+            coverage.observe_read(&db::unpack(row.value())?);
+        }
+    }
+    let key = live_read_key(&report.computer, &report.tool);
+    if let Some(row) = get_bytes(txn, ACT_LIVE, key.as_slice())? {
+        coverage.observe_read(&db::unpack(&row)?);
+    }
+    Ok(coverage)
+}
+
+/// The newest closed day: every day at or before it is final in the ledger.
 fn closed_through<T: ReadableTable<&'static [u8], ()>>(table: &T) -> Result<Option<u32>> {
     Ok(table.last()?.map(|(k, _)| db::be_u32(k.value(), 0)))
 }
@@ -1224,6 +1290,19 @@ fn project_read(txn: &WriteTransaction, entry: &ReadEvEntry) -> Result<()> {
     )
 }
 
+fn extends_cover(txn: &WriteTransaction, c: u32, t: u32, read: &ReadRow) -> Result<bool> {
+    let (Some(from), Some(to)) = (read.cover_from_h, read.cover_to_h) else {
+        return Ok(false);
+    };
+    let prefix = Key::new().u32(c).u32(t);
+    let lo = prefix.clone().u32(0);
+    let hi = prefix.u32(from);
+    let table = txn.open_table(ACT_COVER)?;
+    let cover = table.range(lo.as_slice()..=hi.as_slice())?.next_back().transpose()?;
+    Ok(cover.is_none_or(|(_, end)| db::be_u32(end.value(), 0) < to))
+}
+
+/// Adds `[from, to)` to the source's covered spans, merging touching and overlapping ones.
 fn add_cover(txn: &WriteTransaction, c: u32, t: u32, from: u32, to: u32) -> Result<()> {
     let prefix = Key::new().u32(c).u32(t);
     let lo = prefix.clone().u32(0);
@@ -1619,10 +1698,13 @@ fn dict_text(txn: &WriteTransaction, kind: u8, id: u32) -> Result<Option<String>
     Ok(text)
 }
 
-fn decide(
+/// Decides one report's changes for the days `wanted` accepts (2.4.2 of the design): per
+/// computer, tool and hour, replace, raise or leave. Returns the puts, deletions and sessions.
+fn decide<'a>(
     txn: &WriteTransaction,
-    p: &Prepared<'_>,
+    p: &Prepared<'a>,
     wanted: &dyn Fn(u32) -> bool,
+    observations: &mut BTreeMap<(&'a str, &'a str), CompleteCoverage>,
 ) -> Result<(Vec<CellEv>, Vec<DelEv>, Vec<SessEv>)> {
     let r = p.checked.report;
     let kind = p.checked.kind;
@@ -1630,14 +1712,24 @@ fn decide(
     let c = intern(txn, K_COMPUTER, &r.computer)?;
     let t = intern(txn, K_TOOL, &r.tool)?;
     let src = read_source(txn, c, t)?;
-    let settle = src.settle_h;
-    let read_h = (p.checked.read_at_ms / HOUR_MS) as u32;
-    let cover_from = p.checked.cover_from_ms.map(|m| (m / HOUR_MS) as u32);
-    let replace_span = if live && r.complete {
-        cover_from.map(|f| (f.max(settle.unwrap_or(0)), read_h))
-    } else {
-        None
+    let read_at = p.checked.read_at_ms;
+    let read_h = (read_at / HOUR_MS) as u32;
+    let cover_from = p
+        .checked
+        .cover_from_ms
+        .filter(|_| live && r.complete)
+        .map(|m| (m / HOUR_MS) as u32);
+    let prior = match cover_from.map(|_| observations.entry((&r.computer, &r.tool))) {
+        Some(std::collections::btree_map::Entry::Occupied(entry)) => Some(entry.into_mut()),
+        Some(std::collections::btree_map::Entry::Vacant(entry)) => {
+            Some(entry.insert(complete_coverage(txn, c, t, &src, r)?))
+        }
+        None => None,
     };
+    let settle = src.settle_h.max(prior.as_deref().map(CompleteCoverage::settled_hour));
+    let replace_span = cover_from.map(|from| (from.max(settle.unwrap_or(0)), read_h));
+    // Every hour to decide: the report's, and with a complete live report every hour of the
+    // replace span (stored cells there that the report no longer has are removed).
     let mut days: BTreeSet<u32> = p.hours.keys().map(|h| h / 24).collect();
     if let Some((a, b)) = replace_span {
         for d in a / 24..=b / 24 {
@@ -1664,6 +1756,13 @@ fn decide(
         }
         for h in hours {
             if live && settle.map(|s| h < s).unwrap_or(false) {
+                continue;
+            }
+            if prior
+                .as_ref()
+                .and_then(|coverage| coverage.observed_at_by_hour.get(&h))
+                .is_some_and(|at| *at > read_at)
+            {
                 continue;
             }
             let incoming: Vec<Cell> = match p.hours.get(&h) {
@@ -1705,6 +1804,9 @@ fn decide(
                 }
             }
         }
+    }
+    if let (Some(coverage), Some(from)) = (prior, cover_from) {
+        coverage.observe(from, read_h, read_at);
     }
     let mut sessions = Vec::new();
     for (s, span) in r.sessions.iter().zip(p.checked.session_spans.iter()) {
@@ -1992,8 +2094,11 @@ pub fn ingest(engine: &Engine, reports: &[Report]) -> Result<IngestResult> {
     }
     let mut touched = vec![false; prepared.len()];
     let mut closed: Option<u32> = None;
+    let mut observations = BTreeMap::new();
+    let mut logs = engine.lock_logs();
     for log in [LogId::Readings, LogId::Ledger] {
-        let (put, del, sess, events) = engine.commit(log, |batch| {
+        observations.clear();
+        let (put, del, sess, events) = engine.commit_locked(&mut logs, log, |batch| {
             if log == LogId::Readings {
                 closed = closed_through(&batch.txn.open_table(ACT_DAY_CLOSED)?)?;
             }
@@ -2006,7 +2111,7 @@ pub fn ingest(engine: &Engine, reports: &[Report]) -> Result<IngestResult> {
             };
             let (mut put, mut del, mut sess, mut events) = (0, 0, 0, 0);
             for (index, p) in prepared.iter().enumerate() {
-                let (puts, dels, sessions) = decide(batch.txn, p, &wanted)?;
+                let (puts, dels, sessions) = decide(batch.txn, p, &wanted, &mut observations)?;
                 if !puts.is_empty() || !dels.is_empty() {
                     touched[index] = true;
                 }
@@ -2031,6 +2136,25 @@ pub fn ingest(engine: &Engine, reports: &[Report]) -> Result<IngestResult> {
         result.sessions += sess;
         result.events += events;
     }
+    if !observations.is_empty() {
+        engine.with_db(|db| {
+            let txn = begin(db)?;
+            for ((computer, tool), coverage) in observations {
+                let c = intern(&txn, K_COMPUTER, computer)?;
+                let t = intern(&txn, K_TOOL, tool)?;
+                let mut src = read_source(&txn, c, t)?;
+                if src.complete_coverage.as_ref() != Some(&coverage) {
+                    src.complete_coverage = Some(coverage);
+                    write_source(&txn, c, t, &src)?;
+                }
+            }
+            txn.commit()?;
+            Ok(())
+        })?;
+    }
+    drop(logs);
+    // Recovering a complete frame beyond a watermark can preserve a prefix of either
+    // log commit. Write no message frames until the cell commits on both logs have finished.
     let (messages, events) = ingest_prepared_messages(engine, &prepared)?;
     result.messages = messages;
     result.events += events;
@@ -2083,7 +2207,7 @@ pub fn ingest(engine: &Engine, reports: &[Report]) -> Result<IngestResult> {
                             || entry.read.kind != old.kind)
                 }
             };
-            if log_it {
+            if log_it || (entry.read.kind.is_none() && extends_cover(batch.txn, c, t, &entry.read)?) {
                 due.push(entry.clone());
             }
         }
@@ -2106,14 +2230,26 @@ pub fn ingest(engine: &Engine, reports: &[Report]) -> Result<IngestResult> {
         {
             let mut live = txn.open_table(ACT_LIVE)?;
             for entry in &reads {
-                let key = Key::new().bytes(entry.c.as_bytes()).u8(0).bytes(entry.t.as_bytes());
-                let newer = match live.get(key.as_slice())? {
-                    Some(v) => db::unpack::<ReadRow>(v.value())
-                        .map(|old| entry.read.at >= old.at)
-                        .unwrap_or(true),
-                    None => true,
-                };
-                if newer && entry.read.kind.is_none() {
+                if entry.read.kind.is_some() {
+                    continue;
+                }
+                let key = live_read_key(&entry.c, &entry.t);
+                let previous: Option<ReadRow> = live.get(key.as_slice())?.and_then(|row| db::unpack(row.value()).ok());
+                let complete_at = entry
+                    .read
+                    .complete
+                    .then_some(entry.read.at)
+                    .max(previous.as_ref().filter(|row| row.complete).map(|row| row.at));
+                if let Some(at) = complete_at {
+                    let c = intern(&txn, K_COMPUTER, &entry.c)?;
+                    let t = intern(&txn, K_TOOL, &entry.t)?;
+                    let mut src = read_source(&txn, c, t)?;
+                    if src.last_complete.is_none_or(|old| at > old) {
+                        src.last_complete = Some(at);
+                        write_source(&txn, c, t, &src)?;
+                    }
+                }
+                if previous.is_none_or(|row| entry.read.at >= row.at) {
                     live.insert(key.as_slice(), db::pack(&entry.read)?.as_slice())?;
                 }
             }
@@ -2968,7 +3104,7 @@ pub fn sources(engine: &Engine, q: &SourcesQuery) -> Result<Json> {
             let (cn, tn) = (names.get(K_COMPUTER, c)?, names.get(K_TOOL, t)?);
             seen.insert((cn.clone(), tn.clone()));
             let live: Option<ReadRow> = live_t
-                .get(Key::new().bytes(cn.as_bytes()).u8(0).bytes(tn.as_bytes()).as_slice())?
+                .get(live_read_key(&cn, &tn).as_slice())?
                 .map(|v| db::unpack(v.value()))
                 .transpose()?;
             let backfill: Option<BackfillRow> = backfill_t
@@ -2983,6 +3119,7 @@ pub fn sources(engine: &Engine, q: &SourcesQuery) -> Result<Json> {
                 covers.push((db::be_u32(k.value(), 8), db::be_u32(v.value(), 0)));
             }
             let last_read = live.as_ref().map(|l| l.at).max(src.read.as_ref().map(|r| r.at));
+            let last_complete = src.last_complete.max(live.as_ref().filter(|r| r.complete).map(|r| r.at));
             let entry = per_computer.entry(cn.clone()).or_default();
             entry.0 = match (entry.0, src.first_h) {
                 (Some(a), Some(b)) => Some(a.min(b)),
@@ -3017,7 +3154,7 @@ pub fn sources(engine: &Engine, q: &SourcesQuery) -> Result<Json> {
             let mut source = json!({
                 "computer": cn, "tool": tn,
                 "oldestMs": src.first_h.map(|h| h as u64 * HOUR_MS), "newestMs": src.last_h.map(|h| h as u64 * HOUR_MS),
-                "lastReadMs": last_read, "lastCompleteMs": src.last_complete,
+                "lastReadMs": last_read, "lastCompleteMs": last_complete,
                 "state": current.as_ref().map(|r| r.state.clone()), "cause": current.as_ref().and_then(|r| r.cause.clone()),
                 "complete": current.as_ref().map(|r| r.complete), "counts": current.as_ref().and_then(|r| r.counts.clone()),
                 "roots": current.as_ref().map(|r| r.roots.clone()).unwrap_or_default(),

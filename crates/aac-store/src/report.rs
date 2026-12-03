@@ -640,11 +640,11 @@ impl Ingestor {
         let mut trimmed = Vec::new();
         let mut remember = Vec::new();
         for report in reports {
+            let kind = report["kind"].as_str().unwrap_or("live");
             let key = format!(
-                "{}\u{0}{}\u{0}{}",
+                "{}\u{0}{}\u{0}{kind}",
                 report["computer"].as_str().unwrap_or(""),
                 report["tool"].as_str().unwrap_or(""),
-                report["kind"].as_str().unwrap_or("live")
             );
             let mut by_day: HashMap<i64, Vec<&Value>> = HashMap::new();
             let mut day_order: Vec<i64> = Vec::new();
@@ -732,7 +732,11 @@ impl Ingestor {
             trimmed.push(Value::Object(out));
             remember.push(Remember {
                 key,
-                days: day_digests,
+                days: if kind == "live" && report["complete"] != true {
+                    HashMap::new()
+                } else {
+                    day_digests
+                },
                 sessions: session_digests,
             });
         }

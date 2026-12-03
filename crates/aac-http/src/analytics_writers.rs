@@ -3354,6 +3354,216 @@ mod tests {
     }
 
     #[test]
+    fn live_regression_reconciles_a_complete_read_after_partial() {
+        complete_after_partial("2026-11-15T00:20:00.000Z", false);
+    }
+
+    #[test]
+    fn live_regression_reconciles_a_complete_read_across_the_settle_boundary() {
+        complete_after_partial("2026-11-18T01:00:00.000Z", true);
+    }
+
+    fn complete_after_partial(complete_at: &str, crosses_settle_line: bool) {
+        let dir = tempfile::tempdir().expect("fixture home");
+        let open = || {
+            aac_store::ops::open_engine(dir.path().to_str().expect("fixture path"), None, None)
+                .expect("open activity store")
+        };
+        let engine = open();
+        let mut ingestor = Ingestor::new();
+        let cells = [
+            report_cell("2026-11-14T22:00:00.000Z", 600),
+            report_cell("2026-11-14T23:00:00.000Z", 400),
+        ];
+        let write = |ingestor: &mut Ingestor, engine: &aac_store::engine::Engine, report| {
+            let mut shaped = Shaped::default();
+            shaped.keep(ingestor, vec![(0, report)]);
+            let (typed, remember) = shaped.finish().expect("shaped live report");
+            let refused = ingest_live_reports(engine, &typed).expect("ingest live report");
+            assert!(refused.is_empty());
+            ingestor.accept(remember, &refused);
+        };
+        let cover = Some("2026-11-14T22:00:00.000Z");
+        write(
+            &mut ingestor,
+            &engine,
+            live_report("2026-11-15T00:05:00.000Z", cover, &cells),
+        );
+        write(
+            &mut ingestor,
+            &engine,
+            live_report("2026-11-15T00:10:00.000Z", None, &cells[1..]),
+        );
+        assert_eq!(activity_input_tokens(&engine), vec![600, 400]);
+        drop(engine);
+        let engine = open();
+        write(
+            &mut ingestor,
+            &engine,
+            live_report(complete_at, cover, &cells[1..]),
+        );
+        assert_eq!(activity_input_tokens(&engine), vec![400], "{complete_at}");
+        let settle = activity::settled_before(&engine, "ubuntu").expect("settle line");
+        let old_hour =
+            aac_store::contract::parse_iso("2026-11-14T23:00:00.000Z").expect("old hour");
+        assert_eq!(settle["codex"] > old_hour, crosses_settle_line);
+        drop(engine);
+        let engine = open();
+        write(
+            &mut ingestor,
+            &engine,
+            live_report(complete_at, cover, &cells[1..]),
+        );
+        assert_eq!(activity_input_tokens(&engine), vec![400]);
+    }
+
+    #[test]
+    fn live_regression_preserves_newer_live_coverage_when_a_complete_read_arrives_late() {
+        let dir = tempfile::tempdir().expect("fixture home");
+        let open = || {
+            aac_store::ops::open_engine(dir.path().to_str().expect("fixture path"), None, None)
+                .expect("open activity store")
+        };
+        let engine = open();
+        let send = |engine: &aac_store::engine::Engine, value| {
+            let result = ingest_reports(engine, &[value]).expect("ingest live report");
+            assert_eq!(result["refused"], json!([]));
+            result
+        };
+        let newest = live_report(
+            "2026-11-14T23:20:00.000Z",
+            Some("2026-11-14T23:00:00.000Z"),
+            &[report_cell("2026-11-14T23:00:00.000Z", 1200)],
+        );
+        send(
+            &engine,
+            live_report(
+                "2026-11-14T23:15:00.000Z",
+                Some("2026-11-14T22:00:00.000Z"),
+                &[report_cell("2026-11-14T22:00:00.000Z", 600)],
+            ),
+        );
+        send(&engine, newest.clone());
+        drop(engine);
+        let engine = open();
+        send(
+            &engine,
+            live_report(
+                "2026-11-14T23:10:00.000Z",
+                Some("2026-11-14T21:00:00.000Z"),
+                &[
+                    report_cell("2026-11-14T21:00:00.000Z", 300),
+                    report_cell("2026-11-14T23:00:00.000Z", 200),
+                ],
+            ),
+        );
+        assert_eq!(activity_input_tokens(&engine), vec![300, 600, 1200]);
+        let at = |text| aac_store::contract::parse_iso(text).expect("source timestamp");
+        let source = &activity::sources(
+            &engine,
+            &activity::SourcesQuery {
+                from_ms: at("2026-11-14T21:00:00.000Z"),
+                to_ms: at("2026-11-15T00:00:00.000Z"),
+            },
+        )
+        .expect("stored source")["sources"][0];
+        assert_eq!(source["lastReadMs"], at("2026-11-14T23:20:00.000Z"));
+        assert_eq!(
+            source["covered"],
+            json!([[
+                at("2026-11-14T21:00:00.000Z"),
+                at("2026-11-15T00:00:00.000Z")
+            ]])
+        );
+        let retry = send(&engine, newest);
+        assert_eq!(retry["put"], 0);
+        assert_eq!(retry["deleted"], 0);
+        assert_eq!(activity_input_tokens(&engine), vec![300, 600, 1200]);
+    }
+
+    #[test]
+    fn live_regression_cold_grid_uses_the_latest_complete_observation_without_a_ledger_event() {
+        let dir = tempfile::tempdir().expect("fixture home");
+        let open = || {
+            aac_store::ops::open_engine(dir.path().to_str().expect("fixture path"), None, None)
+                .expect("open activity store")
+        };
+        let engine = open();
+        let full_at = "2026-11-14T23:45:00.000Z";
+        let cover = Some("2026-11-14T23:00:00.000Z");
+        for (at, tokens, logged) in [("2026-11-14T23:05:00.000Z", 200, 1), (full_at, 1200, 0)] {
+            let value = live_report(
+                at,
+                cover,
+                &[report_cell("2026-11-14T23:00:00.000Z", tokens)],
+            );
+            let result = ingest_reports(&engine, &[value]).expect("ingest live report");
+            assert_eq!(result["refused"], json!([]));
+            assert_eq!(result["readsLogged"], logged);
+        }
+        drop(engine);
+        let engine = Arc::new(open());
+        let cold = || {
+            crate::analytics_route::compose(
+                engine.clone(),
+                dir.path(),
+                None,
+                &crate::analytics_live::Live::default(),
+                Some("range=7d&tz=UTC"),
+                aac_store::contract::parse_iso("2026-11-15T00:00:00.000Z").expect("view clock")
+                    as i64,
+            )
+            .expect("native Analytics answer")["activity"]
+                .clone()
+        };
+        let activity = cold();
+        assert_eq!(activity["history"]["sources"][0]["lastReadAt"], full_at);
+        assert_eq!(activity["history"]["sources"][0]["lastFullReadAt"], full_at);
+        assert_eq!(activity["sources"][0]["lastScanAt"], full_at);
+
+        let partial_at = "2026-11-14T23:50:00.000Z";
+        ingest_reports(&engine, &[live_report(partial_at, None, &[])]).expect("partial report");
+        let mut failed = live_report("2026-11-14T23:55:00.000Z", None, &[]);
+        failed["state"] = json!("unreadable");
+        let result = ingest_reports(&engine, &[failed]).expect("failed read report");
+        assert_eq!(result["refused"], json!([]));
+        let activity = cold();
+        assert_eq!(
+            activity["history"]["sources"][0]["lastReadAt"],
+            "2026-11-14T23:55:00.000Z"
+        );
+        assert_eq!(activity["history"]["sources"][0]["lastFullReadAt"], full_at);
+        assert_eq!(activity["sources"][0]["lastScanAt"], full_at);
+    }
+
+    fn report_cell(hour: &str, tokens: u64) -> Value {
+        json!({"hour": hour, "route": "openai", "modelRaw": "gpt-6", "inputTokens": tokens,
+            "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0})
+    }
+
+    fn live_report(at: &str, cover: Option<&str>, cells: &[Value]) -> Value {
+        json!({"schema": report::USAGE_REPORT_SCHEMA, "computer": "ubuntu", "tool": "codex",
+            "readAt": at, "state": if cover.is_some() { "ok" } else { "partial" },
+            "complete": cover.is_some(), "coverFrom": cover, "cells": cells, "sessions": []})
+    }
+
+    fn activity_input_tokens(engine: &aac_store::engine::Engine) -> Vec<u64> {
+        let from = aac_store::contract::parse_iso("2026-11-14T00:00:00.000Z").expect("range start");
+        let to = aac_store::contract::parse_iso("2026-11-15T00:00:00.000Z").expect("range end");
+        aac_store::ops::call(
+            engine,
+            "activityRange",
+            &json!({"fromMs": from, "toMs": to}).to_string(),
+        )
+        .expect("stored activity range")["rows"]
+            .as_array()
+            .expect("range rows")
+            .iter()
+            .map(|row| row[5].as_u64().expect("input tokens"))
+            .collect()
+    }
+
+    #[test]
     fn ingest_reports_writes_and_source_states_reads() {
         let dir = tempfile::tempdir().expect("temp dir");
         let engine = aac_store::ops::open_engine(dir.path().to_str().expect("path"), None, None)
