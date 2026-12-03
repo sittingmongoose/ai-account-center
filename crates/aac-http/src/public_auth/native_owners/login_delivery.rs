@@ -2913,8 +2913,10 @@ pub(super) async fn handle(native: &NativeOwners, action: Action, request: Reque
                 let at = now();
                 let sink = native.login_event_sink.as_ref();
                 let operation = if let Some(sink) = sink
-                    && !matches!(action, Action::View | Action::Check | Action::Trust)
-                {
+                    && !matches!(
+                        action,
+                        Action::View | Action::Check | Action::Trust | Action::NeverDeliver
+                    ) {
                     if registry.pending_events.len() + known.len() > aac_store::logins::BATCH_LIMIT
                     {
                         flush_activity(sink, &store, &mut registry, at).await;
@@ -8553,5 +8555,129 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn l5_never_deliver_succeeds_when_pending_events_are_full_during_store_outage() {
+        use crate::{
+            public_auth::{DashboardEvents, DashboardPrincipal, HubCache},
+            store_host::{StoreBoot, StoreHost},
+        };
+        use axum::body::{Body, to_bytes};
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap();
+        let (mut native, jobs) = NativeOwners::start(
+            path.clone(),
+            super::super::Groups {
+                writes: true,
+                ..Default::default()
+            },
+            HubCache::default(),
+            DashboardEvents(tokio::sync::broadcast::channel(4).0),
+            Default::default(),
+            Arc::new(
+                crate::agent_transport::Agents::with_default(path.clone(), true)
+                    .with_fixture_registry(),
+            ),
+        )
+        .unwrap();
+        let blocked = path.join("blocked");
+        std::fs::write(&blocked, b"fixture").unwrap();
+        let failed = StoreHost::new(StoreBoot {
+            binding_identity: aac_store::build_identity(),
+            dir: blocked,
+            retention_days: 0,
+            cache_bytes: None,
+            activity_retention_days: None,
+            snapshot_directory: None,
+            share_backup_dir: None,
+            share_backup_off: true,
+        });
+        failed.open_at_boot();
+        native.login_event_sink = Some(LoginEventSink::Private(failed));
+
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let mut reg = enrolled(&fake, &known).await;
+        let put = parse_put(&put_body(TOKEN, &["ubuntu"]), &accounts(), &known).unwrap();
+        let receipt = deliver(&fake, &mut reg, &known, put, AT).await.unwrap();
+        let seed =
+            activity::receipt_records(None, &reg, &receipt, "abcdef0123456789abcdef0123456789", AT);
+        reg.pending_events = vec![seed[0].clone(); aac_store::logins::BATCH_LIMIT];
+        reg.never_deliver = vec!["claude:fenced".into()];
+        let (store, _) = read_registry(&native).unwrap();
+        save_registry(&store, &reg).unwrap();
+        drop(store);
+
+        let access = DashboardAccess {
+            auth_enabled: true,
+            principal: DashboardPrincipal::Browser {
+                username: "fixture".into(),
+            },
+            secure_transport: true,
+            plain_transport: false,
+            trusted_peer: false,
+            same_origin: true,
+            origin_present: true,
+            local_access: true,
+            session_id: Some("fixture".into()),
+            credential_transport: "https",
+            direct_loopback: true,
+            lan_proxy: false,
+            client_address: None,
+        };
+        let post = |tail: &str, payload: Value| {
+            let raw = payload.to_string();
+            let mut req = Request::builder()
+                .method(Method::POST)
+                .uri(format!("{PATH}{tail}"))
+                .header("content-type", "application/json")
+                .header("content-length", raw.len())
+                .body(Body::from(raw))
+                .unwrap();
+            req.extensions_mut().insert(access.clone());
+            req
+        };
+
+        let answer = handle(
+            &native,
+            Action::NeverDeliver,
+            post(
+                "/never-deliver",
+                json!({
+                    "account": "claude:fenced",
+                    "neverDeliver": false,
+                    "confirm": "never-deliver"
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(answer.status().as_u16(), 200);
+        let saved = load_registry(&path).unwrap();
+        assert!(saved.never_deliver.is_empty());
+        assert_eq!(saved.pending_events.len(), aac_store::logins::BATCH_LIMIT);
+
+        let blocked_copy = handle(
+            &native,
+            Action::Copy,
+            post(
+                "/copy",
+                json!({
+                    "loginId": receipt.login_id,
+                    "from": {"computer": "ubuntu", "fingerprint": receipt.fingerprint},
+                    "to": [{"computer": "nas1", "expect": "absent"}],
+                    "confirm": "copy"
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(blocked_copy.status().as_u16(), 503);
+        let bytes = to_bytes(blocked_copy.into_body(), 4096).await.unwrap();
+        assert!(String::from_utf8_lossy(&bytes).contains("activity_store_unavailable"));
+
+        jobs.stop().await;
     }
 }
