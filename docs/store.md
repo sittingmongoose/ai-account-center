@@ -20,7 +20,7 @@ The crate makes no network or provider calls. The report-secret policy the store
 exists once as `native/shared/secret_policy.rs`, and each crate compiles it on its own
 (`crates/aac-store/src/lib.rs`, `crates/aac-status/src/lib.rs`) instead of through a dependency.
 (The napi-rs Node binding that once let the TypeScript server call it was retired with that
-server on 2026-11-27.)
+server on 2026-11-26.)
 
 ## Current storage policy (2026-11-13)
 
@@ -705,7 +705,7 @@ whole and atomically:
 `crates/aac-store` is a Rust library (rlib) of the workspace: the dashboard's Rust listener
 (`crates/aac-http`), `aac-xtask` and `aac-snapshot` call it in process. There is no Node module:
 the Node binding (`src/node.rs`, the `napi`/`napi-build` build) and the loader that chose a
-`.node` file by platform were deleted with the TypeScript server on 2026-11-27.
+`.node` file by platform were deleted with the TypeScript server on 2026-11-26.
 
 ### 9.1 Crate
 
@@ -1223,7 +1223,7 @@ all-clear for previously detected corruption.
 contract of `aac_store::ops::dispatch`), and holds `store.lock` as the single-writer
 proof. The R3 migration that ran this host beside the TypeScript `AacStore` and its
 NAPI writer is over: the TypeScript server and the Node binding were deleted on
-2026-11-27, so there is no fallback path, no shadow mode and no second artifact to
+2026-11-26, so there is no fallback path, no shadow mode and no second artifact to
 keep at the same commit.
 
 `AAC_STORE=off`, `AAC_RUST_STORE=off` or `rustService.store: off` disables the

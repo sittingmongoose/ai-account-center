@@ -8,7 +8,7 @@ Rust service groups by default. See [Native supervision and reference fixtures](
 for the current boundary and verification commands.
 
 > **Status: historical (migration record).** The TypeScript server this document
-> names was deleted on 2026-11-27; every server piece is Rust today. Read every
+> names was deleted on 2026-11-26; every server piece is Rust today. Read every
 > "TS answers / TS keeps / TS fallback" sentence as the boundary that existed
 > while the Rust owners were being proven, not as the shipped runtime. Current
 > boundary: [system-architecture](system-architecture/index.md).
@@ -116,6 +116,10 @@ exactly once per request. Requests with bodies keep part 2's 4 MiB input and 2 M
 reply caps; larger answers use the TS fallback.
 
 ## Owned Analytics (R5 + A2)
+
+*History: this section records the migration-era TS-vs-Rust parity boundary. The TypeScript server
+and the `tests/spec` and `tests/unit` TS checks it names were deleted with `src/` on 2026-11-26
+(`b30b40a19`); read them as the checks of that time, not as current files.*
 
 `rustService.groups.analytics: on` (`AAC_RUST_GROUP_ANALYTICS` overrides), with the service `on`
 and the store hosted (`store: on`), lets Rust answer the whole `/api/accounts/analytics` read
@@ -292,6 +296,10 @@ ETags and all existing auth/origin/session checks. On Windows, where this servic
 is not built, the TS fallback remains available. No lifecycle step refreshes a provider.
 
 ## Lifecycle and bridge floor (L1)
+
+*History: this section records the migration-era TS-vs-Rust parity boundary. The TypeScript server
+and the `tests/spec` and `tests/unit` TS checks it names were deleted with `src/` on 2026-11-26
+(`b30b40a19`); read them as the checks of that time, not as current files.*
 
 L1 of the M3 completion design (`DESIGN-M3-COMPLETE.md` section 2.1). All of it is
 inert while the service is off.
@@ -642,6 +650,10 @@ supervised live sign-in per provider remains the turn-on gate (decision 7).
 
 ## Home, fed (R1)
 
+*History: this section records the migration-era TS-vs-Rust parity boundary. The TypeScript server
+and the `tests/spec` and `tests/unit` TS checks it names were deleted with `src/` on 2026-11-26
+(`b30b40a19`); read them as the checks of that time, not as current files.*
+
 R1 of the M3 completion design (`DESIGN-M3-COMPLETE.md` section 1.1): Home and the accounts dashboard at the
 **fed** level. Default-ready: with `rustService.mode: on` (the ceiling) and no explicit setting, the Home group
 is on and `GET /api/views/home` is answered from fed generations. `rustService.groups.home: off` in
@@ -726,6 +738,10 @@ snapshot).
 
 ### Home feed producer (G17)
 
+*History: this section records the migration-era TS-vs-Rust parity boundary. The TypeScript server
+and the `tests/spec` and `tests/unit` TS checks it names were deleted with `src/` on 2026-11-26
+(`b30b40a19`); read them as the checks of that time, not as current files.*
+
 The producer half of `views/home-feed.ts` — the dashboard's change-key text (`JSON.stringify({...dashboard,
 updatedAt: ''})`), its facts (`localeRanks(homeSortWords(...))` and `resetEpochs(...)`), the Antigravity ISO-only
 envelope (`rustAntigravityInventoryInput`), the Opens text, and `ensure`'s per-source change keys and generations
@@ -754,6 +770,10 @@ principal is refused), and `tests/unit/web-server/home-feed.test.ts` (the produc
 names the returned generations, pushes nothing itself, and falls back on a decline).
 
 ## Status, fed (R2)
+
+*History: this section records the migration-era TS-vs-Rust parity boundary. The TypeScript server
+and the `tests/spec` and `tests/unit` TS checks it names were deleted with `src/` on 2026-11-26
+(`b30b40a19`); read them as the checks of that time, not as current files.*
 
 R2 of the M3 completion design (`DESIGN-M3-COMPLETE.md` section 1.2): Status at the **fed** level. Off by default:
 `rustService.groups.status: on` in `config.yaml` (or `AAC_RUST_GROUP_STATUS=on`), under `rustService.mode: on`.
@@ -808,11 +828,17 @@ M3 envelope path and the fed path under Node on the large home (`read-http-parit
 
 ## R3: store ownership
 
-`rustService.store: on` (`AAC_RUST_STORE=on` overrides) under `mode: on` moves
-the history writer and its periodic jobs into this service. Off is the default;
-shadow keeps the NAPI writer. The boot validates the binding's compiled identity
-before opening the store. The internal store-method route retains the kernel
-single-writer lock and automatically rolls back to NAPI after five crashes.
+*History: this section records the R3 migration. Today the Rust listener always hosts
+the store: it is on unless `AAC_STORE=off`, `AAC_RUST_STORE` is set to anything other
+than `on`, or `rustService.store` in `config.yaml` is set to anything other than `on`
+(`crates/aac-http/src/store_host.rs`). The NAPI writer, shadow mode and the rollback
+to NAPI below were deleted with `src/` on 2026-11-26.*
+
+During the migration, `rustService.store: on` (`AAC_RUST_STORE=on` overrides) under
+`mode: on` moved the history writer and its periodic jobs into this service. Off was
+the default then; shadow kept the NAPI writer. The boot validated the binding's compiled
+identity before opening the store. The internal store-method route kept the kernel
+single-writer lock and automatically rolled back to NAPI after five crashes.
 See [store.md, Rust store host (final state)](store.md#15-rust-store-host-final-state)
 for the method contract, caps, shutdown order, fixture drills and turn-on soak.
 
@@ -1176,4 +1202,4 @@ service refuses owned flags without a store boot.
 
 The answer signing port (`aac-status::answer_signing`, native verbs `answerKeyLoad`,
 `answerSign`, `answerVerify`) runs natively in Rust (the earlier TypeScript signer fallback was
-retired with `src/` on 2026-11-27).
+retired with `src/` on 2026-11-26).
