@@ -2144,11 +2144,18 @@ impl ResetCtx {
         if self.check_ticket().is_some() {
             return;
         }
+        let me = *self;
         let Some(attempt) = self.unresolved.with_untracked(|u| u.key.clone()) else {
-            self.refresh();
+            if account.is_empty() {
+                return;
+            }
+            let id = self.begin_check(&identity);
+            spawn_local(async move {
+                me.read_current(&account).await;
+                me.retire_check(&identity, id);
+            });
             return;
         };
-        let me = *self;
         let id = self.begin_check(&identity);
         spawn_local(async move {
             match check(&account, &attempt).await {

@@ -53,7 +53,7 @@ const inventory = (spent = false, pending = null) => ({
 	] : [],
 });
 
-function resetServer({ claim = 'claimed', emptyWeekly = false, confirmMs = 120_000, two = false, checkGate = null, zaiLocal = false, largeCodex = false, readRefusal = null, readEvidence = false, claudeAccount = null, zaiAccount = null, history = false, codexRefusal = 'fixture-reading-only', zaiRefusal = null, unsampledCodex = false } = {}) {
+function resetServer({ claim = 'claimed', emptyWeekly = false, confirmMs = 120_000, two = false, checkGate = null, zaiLocal = false, largeCodex = false, readRefusal = null, readEvidence = false, claudeAccount = null, zaiAccount = null, history = false, codexRefusal = 'fixture-reading-only', zaiRefusal = null, unsampledCodex = false, readHold = null } = {}) {
 	const server = fakeServer();
 	const r = { spent: false, pending: null, claim };
 	const accounts = DASHBOARD.accounts.map((a) => (a === CLAUDE && claudeAccount ? claudeAccount(structuredClone(a)) : a === ZAI && zaiAccount ? zaiAccount(structuredClone(a)) : a));
@@ -114,7 +114,8 @@ function resetServer({ claim = 'claimed', emptyWeekly = false, confirmMs = 120_0
 				grant(KEY('f'), 'unknown', 'Other reset', 1, 16, false, 'unknown-grant-kind', '5-hour reset pack'),
 			],
 		} : { status: 'unavailable', reason: zaiRefusal ?? 'provider-read-only', grants: [] })],
-		['GET', /^\/api\/accounts\/claude%3Aone\/reset-claims$/, () => {
+		['GET', /^\/api\/accounts\/claude%3Aone\/reset-claims$/, async () => {
+			if (readHold?.gate) await readHold.gate;
 			if (readRefusal) {
 				return json(200, readEvidence
 					? { status: 'unavailable', reason: readRefusal, grants: [], history: [], canonicalAccountKey, bindingRevision: '1', evidence: evidence() }
@@ -778,5 +779,30 @@ export const tests = {
 		await t.noConsoleErrors('console: only the fixture\'s refused 503', { allow: [/status of 503/] });
 		await t.shot('resets-check-retired-offpage', 'A\'s Check again after its refused read landed while B was shown');
 		await t.app.provokedRequests([/\/api\/accounts\/claude%3Aone\/reset-claims\/check$/], 'the stubbed unavailable check (503)');
+	},
+
+	async 'resets: the inventory note Check again with no claim attempt reads once and says Checking while it reads'(t) {
+		const readHold = { gate: null };
+		const { server } = resetServer({ readRefusal: 'reset-inventory-unavailable', readHold });
+		await open(t, server);
+		await openDetails(t, 'claude:one');
+		const button = '.details [data-probe="resets-check"]';
+		await t.until('the unread inventory note offers Check again', (sel) => document.querySelector(sel)?.textContent === 'Check again', button, { timeout: 10000, hard: true });
+		const reads = () => resetRequests(server).filter((q) => q.method === 'GET' && q.path.endsWith('/claude%3Aone/reset-claims')).length;
+		const checks = () => resetRequests(server).filter((q) => q.path.endsWith('/check')).length;
+		let release;
+		readHold.gate = new Promise((resolve) => { release = resolve; });
+		const before = reads();
+		await t.page.click(button);
+		await t.until('the button says Checking while the read is held', (sel) => document.querySelector(sel)?.textContent === 'Checking\u2026', button, { timeout: 5000 });
+		await t.check('Check again is disabled while the read is held', await t.page.evaluate((sel) => document.querySelector(sel)?.disabled === true, button));
+		await t.page.evaluate((sel) => { for (let i = 0; i < 3; i++) document.querySelector(sel)?.click(); }, button);
+		await t.page.waitForTimeout(800);
+		await t.check('repeated taps while the read is held start one inventory read', reads() - before === 1, `reads started: ${reads() - before}`);
+		readHold.gate = null;
+		release();
+		await t.until('the button offers Check again after the read', (sel) => document.querySelector(sel)?.textContent === 'Check again', button, { timeout: 10000 });
+		await t.check('Check again is enabled after the read', await t.page.evaluate((sel) => document.querySelector(sel)?.disabled === false, button));
+		await t.check('no claim check was sent without an attempt', checks() === 0 && claims(server).length === 0, JSON.stringify(resetRequests(server)));
 	},
 };
