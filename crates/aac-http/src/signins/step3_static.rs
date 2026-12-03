@@ -208,7 +208,21 @@ mod tests {
     }
 
     #[test]
-    fn the_renewal_host_keeps_its_own_reading() {
+    fn the_renewal_host_with_a_matching_delivered_login_reads_as_that_token() {
+        let renewal = Static::new(
+            "ubuntu",
+            &[("ubuntu", TOKEN, "claude:me", Some("2027-11-29T00:00:00Z"))],
+        );
+        let rows = project(vec![row("ubuntu", "default", "unavailable")], &renewal, AT);
+        assert_eq!(rows[0]["state"], "ok");
+        assert_eq!(rows[0]["loggedOutAt"], "2027-11-29T00:00:00Z");
+        assert_eq!(rows[0]["account"], "me");
+        assert_eq!(rows[0]["renewedBy"], "none");
+        assert!(rows[0].get("error").is_none());
+    }
+
+    #[test]
+    fn the_renewal_host_without_a_matching_delivered_login_keeps_its_own_reading() {
         let rows = project(vec![row("ubuntu", "default", "ok")], &stat(), AT);
         assert_eq!(rows[0]["state"], "ok");
         assert!(rows[0].get("renewedBy").is_none());
