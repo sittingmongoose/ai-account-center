@@ -275,6 +275,7 @@ fn native_credential_worker_protocol_round_trip() {
     assert_eq!(restored["restored"], true);
 }
 
+#[cfg(unix)]
 #[test]
 fn masked_credential_state_and_read_match_driver_and_sandbox() {
     let dir = tempfile::tempdir().unwrap();
