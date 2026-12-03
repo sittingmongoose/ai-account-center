@@ -614,6 +614,16 @@ fn is_whole_store(kind: &str) -> bool {
     matches!(kind, "zcode" | "antigravity" | "devin")
 }
 
+fn whole_store_mark_time(kind: &str, mark: u64) -> u64 {
+    if kind == "zcode" {
+        let started = mark >> 22;
+        if started >= 1_000_000_000 {
+            return started;
+        }
+    }
+    mark
+}
+
 struct KindAnswer {
     state: &'static str,
     cursor_snapshot: Option<&'static str>,
@@ -983,13 +993,34 @@ impl ScanAnswer {
                     if !kept_count.contains_key(&lookup) {
                         restore_whole_store_prior(kind, print, prior, &mut data.partial);
                     } else if let Some((omitted_ms, omitted_key)) = first_devin_omitted_forward.get(file.as_str()) {
-                        print.msg_head = None;
                         if let Some(&kept_ms) = last_devin_forward_ms.get(file.as_str())
                             && kept_ms < *omitted_ms
                         {
-                            print.msg_through = Some(kept_ms.saturating_add(1));
+                            let widened = print
+                                .sqlite_min_date_ms
+                                .zip(prior.and_then(|state| state.sqlite_min_date_ms))
+                                .is_some_and(|(new_min, old_min)| new_min < old_min);
+                            let prior_mark = if widened {
+                                0
+                            } else {
+                                prior
+                                    .and_then(|state| {
+                                        let mark = state.msg_through?;
+                                        Some(if !state.devin_clock_ms && mark < 1_000_000_000_000 {
+                                            mark.saturating_mul(1000)
+                                        } else {
+                                            mark
+                                        })
+                                    })
+                                    .unwrap_or(0)
+                            };
+                            let candidate = kept_ms.saturating_add(1);
+                            let advanced = candidate > prior_mark;
+                            print.msg_through = Some(if advanced { candidate } else { prior_mark });
+                            print.msg_head = advanced.then(|| "dirty".to_string());
                             print.devin_next_key = None;
                         } else {
+                            print.msg_head = None;
                             print.msg_through = Some(*omitted_ms);
                             print.devin_next_key = Some(omitted_key.clone());
                         }
@@ -997,14 +1028,26 @@ impl ScanAnswer {
                 } else if is_whole_store(kind) {
                     if let Some(last) = last_sent.get(&lookup) {
                         let mark = last.unwrap_or(0);
-                        print.msg_through = Some(mark);
-                        print.msg_head = None;
+                        let widened = print
+                            .sqlite_min_date_ms
+                            .zip(prior.and_then(|state| state.sqlite_min_date_ms))
+                            .is_some_and(|(new_min, old_min)| new_min < old_min);
+                        let prior_mark = if widened {
+                            0
+                        } else {
+                            prior.and_then(|state| state.msg_through).unwrap_or(0)
+                        };
+                        let prior_time = whole_store_mark_time(kind, prior_mark);
+                        let advanced = mark > prior_time;
+                        let next_mark = if advanced { mark } else { prior_mark };
+                        print.msg_through = Some(next_mark);
+                        print.msg_head = advanced.then(|| "dirty".to_string());
                         print.codex_message_prefix = None;
                         if kind == "antigravity"
                             && let Some(plan) = agy_ledger.filter(|plan| plan.storekey == *file)
                         {
                             let count = kept_count.get(&lookup).copied().unwrap_or(0);
-                            print.msg_ids = plan.build(count, mark as i64);
+                            print.msg_ids = plan.build(count, next_mark as i64);
                         }
                     } else {
                         restore_whole_store_prior(kind, print, prior, &mut data.partial);

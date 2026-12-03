@@ -3526,3 +3526,84 @@ fn r71_devin_continuation_uses_opaque_tie_breaker_without_raw_row_ids() {
     assert!(saw_opaque_tie);
     assert_eq!(delivered.len(), 4);
 }
+
+#[test]
+fn zcode_bounded_bytes_partial_cut_keeps_30m_lookback_before_cut() {
+    let home = tempfile::tempdir().unwrap();
+    let conn = zcode_open(home.path());
+    let t0 = (now_ms() / 3_600_000 - 3) * 3_600_000 + 30 * 60_000;
+    let t_cut = t0 + 10 * 60_000;
+    let t_later = t0 + 90 * 60_000;
+    zcode_insert(&conn, "s-1", t0);
+    zcode_insert(&conn, "s-2", t_cut);
+    zcode_insert(&conn, "s-later", t_later);
+    let cap = cap_for_messages(home.path(), "zcode", None, 2);
+    let page1 = bounded_scan(home.path(), "zcode", None, cap);
+    assert_eq!(page1["messagesCut"], true, "{page1}");
+    assert_eq!(messages(&page1).len(), 2, "{page1}");
+
+    let t_before = t0 - 10 * 60_000;
+    zcode_insert(&conn, "s-before-cut", t_before);
+    let page2 = scan(home.path(), &["zcode"], Some(&page1), true);
+    let keys2 = message_keys(&page2);
+    assert!(keys2.contains(&zcode_fixture_key("s-before-cut", t_before)), "{page2}");
+    assert!(keys2.contains(&zcode_fixture_key("s-later", t_later)), "{page2}");
+    let page3 = scan(home.path(), &["zcode"], Some(&page2), true);
+    assert!(messages(&page3).is_empty(), "{page3}");
+}
+
+#[test]
+fn antigravity_bounded_bytes_partial_cut_keeps_30m_lookback_before_cut() {
+    let home = tempfile::tempdir().unwrap();
+    let hour = agy_hour();
+    let t0 = hour + 1800;
+    let t_cut = t0 + 600;
+    let t_later = t0 + 5400;
+    let conn = agy_conversation(&agy_dir(home.path()).join("conv.db"), None);
+    agy_step(&conn, 1, agy_copy(Some(t0), Some(b"rec-1"), b"call-1"));
+    agy_step(&conn, 2, agy_copy(Some(t_cut), Some(b"rec-2"), b"call-2"));
+    agy_step(&conn, 3, agy_copy(Some(t_later), Some(b"rec-later"), b"call-later"));
+    let cap = cap_for_messages(home.path(), "antigravity", None, 2);
+    let page1 = bounded_scan(home.path(), "antigravity", None, cap);
+    assert_eq!(page1["messagesCut"], true, "{page1}");
+    assert_eq!(messages(&page1).len(), 2, "{page1}");
+
+    agy_step(
+        &conn,
+        4,
+        agy_copy(Some(t0 - 600), Some(b"rec-before-cut"), b"call-before-cut"),
+    );
+    let page2 = scan(home.path(), &["antigravity"], Some(&page1), true);
+    let keys2 = sent_keys(&page2);
+    assert!(keys2.contains(&agy_key("11:rec-before-cut")), "{page2}");
+    assert!(keys2.contains(&agy_key("11:rec-later")), "{page2}");
+    let page3 = scan(home.path(), &["antigravity"], Some(&page2), true);
+    assert!(messages(&page3).is_empty(), "{page3}");
+}
+
+#[test]
+fn devin_bounded_bytes_partial_cut_keeps_30m_lookback_before_cut() {
+    let home = tempfile::tempdir().unwrap();
+    let conn = devin_open(home.path());
+    let t0 = (now_ms() / 3_600_000 - 3) * 3600 + 1800;
+    let t_cut = t0 + 600;
+    let t_later = t0 + 5400;
+    devin_insert(&conn, 1, "m-1", t0, 100);
+    devin_insert(&conn, 2, "m-2", t_cut, 110);
+    devin_insert(&conn, 3, "m-later", t_later, 120);
+    let cap = cap_for_messages(home.path(), "devin", None, 2);
+    let page1 = bounded_scan(home.path(), "devin", None, cap);
+    assert_eq!(page1["messagesCut"], true, "{page1}");
+    assert_eq!(messages(&page1).len(), 2, "{page1}");
+
+    devin_insert(&conn, 4, "m-before-cut", t0 - 600, 130);
+    let page2 = scan(home.path(), &["devin"], Some(&page1), true);
+    let keys2 = message_keys(&page2);
+    assert!(
+        keys2.contains(&key16("aac-msg-v1:devin:s-devin:m-before-cut")),
+        "{page2}"
+    );
+    assert!(keys2.contains(&key16("aac-msg-v1:devin:s-devin:m-later")), "{page2}");
+    let page3 = scan(home.path(), &["devin"], Some(&page2), true);
+    assert!(messages(&page3).is_empty(), "{page3}");
+}
