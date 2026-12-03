@@ -125,7 +125,7 @@ pub trait QuotaDeps {
     fn refresh(&self, refresh_token: &str) -> Result<Value, QuotaTransportError>;
     /// Collect normalized quota windows, pools, plan, and optional retryAfterSeconds.
     fn quota(&self, access: &str, email: &str) -> Result<Value, QuotaTransportError>;
-    #[allow(missing_docs)]
+    /// Collect quota with the saved credential at hand; by default the same as `quota`.
     fn quota_with_credential(
         &self,
         _credential: &PrivateCredential,
