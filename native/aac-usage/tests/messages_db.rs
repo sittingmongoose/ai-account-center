@@ -2106,3 +2106,346 @@ fn cursor_matured_run_does_not_move_the_cursor_past_held_rows() {
         "the edited row held behind a matured run is sent on a later page"
     );
 }
+
+fn bounded_scan_from(home: &Path, kind: &str, prior: Option<&Value>, cap: usize, min_date_ms: i64) -> Value {
+    let mut fingerprints = serde_json::Map::new();
+    if let Some(answer) = prior {
+        fingerprints.insert(kind.to_string(), answer["kinds"][kind]["fingerprints"].clone());
+    }
+    let body = json!({
+        "kinds": [kind], "minDateMs": min_date_ms, "deadlineMs": 60000, "presence": false,
+        "messages": true, "fingerprints": fingerprints,
+    });
+    let ask = protocol::parse_request(body.to_string().as_bytes()).unwrap();
+    let env = Env::from([
+        ("HOME".into(), home.to_string_lossy().into_owned()),
+        ("PATH".into(), String::new()),
+    ]);
+    serde_json::from_slice(&protocol::scan_persistent_bounded_bytes(ask, home, &env, cap)).unwrap()
+}
+
+fn cap_for_messages(home: &Path, kind: &str, prior: Option<&Value>, keep: usize) -> usize {
+    let full = scan(home, &[kind], prior, true);
+    let hours = scan(home, &[kind], prior, false);
+    let mut lo = serde_json::to_vec(&hours).unwrap().len();
+    let mut hi = serde_json::to_vec(&full).unwrap().len();
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let reply = bounded_scan(home, kind, prior, mid);
+        let got = reply["messages"].as_array().map_or(0, Vec::len);
+        if got < keep {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+fn zcode_open(home: &Path) -> Connection {
+    let db = home.join(".zcode/cli/db/db.sqlite");
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let conn = Connection::open(&db).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS model_usage (session_id TEXT, model_id TEXT, provider_id TEXT,
+          started_at INTEGER, input_tokens INTEGER, output_tokens INTEGER,
+          cache_read_input_tokens INTEGER, cache_creation_input_tokens INTEGER);",
+    )
+    .unwrap();
+    conn
+}
+
+fn zcode_insert(conn: &Connection, session: &str, started_at: i64) {
+    conn.execute(
+        "INSERT INTO model_usage VALUES (?1, 'fixture-model', 'fixture-provider', ?2, 10, 1, 0, 0)",
+        params![session, started_at],
+    )
+    .unwrap();
+}
+
+fn devin_open(home: &Path) -> Connection {
+    let db = home.join(".local/share/devin/cli/sessions.db");
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let conn = Connection::open(&db).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, working_directory TEXT, model TEXT);
+         CREATE TABLE IF NOT EXISTS message_nodes (row_id INTEGER PRIMARY KEY, session_id TEXT,
+           chat_message TEXT, created_at INTEGER);
+         INSERT OR IGNORE INTO sessions VALUES ('s-devin', '/home/u/proj', 'swe-2-max');",
+    )
+    .unwrap();
+    conn
+}
+
+fn devin_insert(conn: &Connection, row_id: i64, msg_id: &str, secs: i64, input: u64) {
+    let msg = json!({
+        "message_id": msg_id,
+        "role": "assistant",
+        "metadata": {
+            "created_at": util::iso_from_ms(secs * 1000),
+            "generation_model": "swe-2-max",
+            "request_id": format!("req-{msg_id}"),
+            "metrics": {
+                "input_tokens": input,
+                "output_tokens": 10,
+                "cache_read_tokens": 0,
+                "cache_creation_tokens": 0
+            }
+        }
+    })
+    .to_string();
+    conn.execute(
+        "INSERT INTO message_nodes VALUES (?1, 's-devin', ?2, ?3)",
+        params![row_id, msg, secs],
+    )
+    .unwrap();
+}
+
+#[test]
+fn zcode_bounded_bytes_partial_cut_keeps_late_and_overlap_rows() {
+    let home = tempfile::tempdir().unwrap();
+    let conn = zcode_open(home.path());
+    let t0 = (now_ms() / 3_600_000 - 3) * 3_600_000;
+    let t1 = t0 + 3_600_000;
+    for i in 0..10 {
+        zcode_insert(&conn, &format!("s-{i:02}"), t0);
+    }
+    zcode_insert(&conn, "s-later", t1);
+    let cap = cap_for_messages(home.path(), "zcode", None, 10);
+    let page1 = bounded_scan(home.path(), "zcode", None, cap);
+    assert_eq!(page1["messagesCut"], true, "{page1}");
+    assert_eq!(messages(&page1).len(), 10, "{page1}");
+
+    zcode_insert(&conn, "s-late-t0", t0);
+    zcode_insert(&conn, "s-overlap", t0 + 10 * 60_000);
+    let page2 = scan(home.path(), &["zcode"], Some(&page1), true);
+    let keys2 = message_keys(&page2);
+    assert!(keys2.contains(&zcode_fixture_key("s-late-t0", t0)), "{page2}");
+    assert!(
+        keys2.contains(&zcode_fixture_key("s-overlap", t0 + 10 * 60_000)),
+        "{page2}"
+    );
+    assert!(keys2.contains(&zcode_fixture_key("s-later", t1)), "{page2}");
+    let page3 = scan(home.path(), &["zcode"], Some(&page2), true);
+    assert!(messages(&page3).is_empty(), "{page3}");
+}
+
+#[test]
+fn antigravity_bounded_bytes_partial_cut_keeps_overlap_step() {
+    let home = tempfile::tempdir().unwrap();
+    let hour = agy_hour();
+    let t0 = hour + 60;
+    let t1 = t0 + 3600;
+    let conn = agy_conversation(&agy_dir(home.path()).join("conv.db"), None);
+    agy_step(&conn, 1, agy_copy(Some(t0), Some(b"rec-1"), b"call-1"));
+    agy_step(&conn, 2, agy_copy(Some(t0), Some(b"rec-2"), b"call-2"));
+    agy_step(&conn, 3, agy_copy(Some(t1), Some(b"rec-later"), b"call-later"));
+    let cap = cap_for_messages(home.path(), "antigravity", None, 2);
+    let page1 = bounded_scan(home.path(), "antigravity", None, cap);
+    assert_eq!(page1["messagesCut"], true, "{page1}");
+    assert_eq!(messages(&page1).len(), 2, "{page1}");
+
+    agy_step(
+        &conn,
+        4,
+        agy_copy(Some(t0 + 600), Some(b"rec-overlap"), b"call-overlap"),
+    );
+    let page2 = scan(home.path(), &["antigravity"], Some(&page1), true);
+    let keys2 = sent_keys(&page2);
+    assert!(keys2.contains(&agy_key("11:rec-overlap")), "{page2}");
+    assert!(keys2.contains(&agy_key("11:rec-later")), "{page2}");
+}
+
+#[test]
+fn devin_bounded_bytes_partial_cut_keeps_overlap_reply() {
+    let home = tempfile::tempdir().unwrap();
+    let conn = devin_open(home.path());
+    let t0 = (now_ms() / 3_600_000 - 3) * 3600;
+    let t1 = t0 + 3600;
+    devin_insert(&conn, 1, "m-1", t0, 100);
+    devin_insert(&conn, 2, "m-2", t0, 110);
+    devin_insert(&conn, 3, "m-later", t1, 120);
+    let cap = cap_for_messages(home.path(), "devin", None, 2);
+    let page1 = bounded_scan(home.path(), "devin", None, cap);
+    assert_eq!(page1["messagesCut"], true, "{page1}");
+    assert_eq!(messages(&page1).len(), 2, "{page1}");
+
+    devin_insert(&conn, 4, "m-overlap", t0 + 600, 130);
+    let page2 = scan(home.path(), &["devin"], Some(&page1), true);
+    let keys2 = message_keys(&page2);
+    assert!(keys2.contains(&key16("aac-msg-v1:devin:s-devin:m-overlap")), "{page2}");
+    assert!(keys2.contains(&key16("aac-msg-v1:devin:s-devin:m-later")), "{page2}");
+}
+
+#[test]
+fn zcode_hours_only_fallback_preserves_lookback_for_overlapping_turn() {
+    let home = tempfile::tempdir().unwrap();
+    let conn = zcode_open(home.path());
+    let t0 = (now_ms() / 3_600_000 - 3) * 3_600_000 + 30 * 60_000;
+    zcode_insert(&conn, "s-base", t0);
+    let first = scan(home.path(), &["zcode"], None, true);
+    assert_eq!(messages(&first).len(), 1, "{first}");
+
+    zcode_insert(&conn, "s-next", t0 + 25 * 60_000);
+    let fallback = bounded_scan(home.path(), "zcode", Some(&first), 1);
+    assert!(fallback.get("messages").is_none(), "{fallback}");
+
+    zcode_insert(&conn, "s-overlap", t0 - 10 * 60_000);
+    let third = scan(home.path(), &["zcode"], Some(&fallback), true);
+    let keys3 = message_keys(&third);
+    assert!(
+        keys3.contains(&zcode_fixture_key("s-overlap", t0 - 10 * 60_000)),
+        "{third}"
+    );
+    assert!(
+        keys3.contains(&zcode_fixture_key("s-next", t0 + 25 * 60_000)),
+        "{third}"
+    );
+}
+
+#[test]
+fn antigravity_hours_only_fallback_preserves_lookback_for_overlapping_step() {
+    let home = tempfile::tempdir().unwrap();
+    let hour = agy_hour();
+    let t0 = hour + 1800;
+    let conn = agy_conversation(&agy_dir(home.path()).join("conv.db"), None);
+    agy_step(&conn, 1, agy_copy(Some(t0), Some(b"rec-base"), b"call-base"));
+    let first = scan(home.path(), &["antigravity"], None, true);
+    assert_eq!(messages(&first).len(), 1, "{first}");
+
+    agy_step(&conn, 2, agy_copy(Some(t0 + 1500), Some(b"rec-next"), b"call-next"));
+    let fallback = bounded_scan(home.path(), "antigravity", Some(&first), 1);
+    assert!(fallback.get("messages").is_none(), "{fallback}");
+
+    agy_step(
+        &conn,
+        3,
+        agy_copy(Some(t0 - 600), Some(b"rec-overlap"), b"call-overlap"),
+    );
+    let third = scan(home.path(), &["antigravity"], Some(&fallback), true);
+    let keys3 = sent_keys(&third);
+    assert!(keys3.contains(&agy_key("11:rec-overlap")), "{third}");
+    assert!(keys3.contains(&agy_key("11:rec-next")), "{third}");
+}
+
+#[test]
+fn devin_hours_only_fallback_preserves_lookback_for_overlapping_reply() {
+    let home = tempfile::tempdir().unwrap();
+    let conn = devin_open(home.path());
+    let t0 = (now_ms() / 3_600_000 - 3) * 3600 + 1800;
+    devin_insert(&conn, 1, "m-base", t0, 100);
+    let first = scan(home.path(), &["devin"], None, true);
+    assert_eq!(messages(&first).len(), 1, "{first}");
+
+    devin_insert(&conn, 2, "m-next", t0 + 1500, 110);
+    let fallback = bounded_scan(home.path(), "devin", Some(&first), 1);
+    assert!(fallback.get("messages").is_none(), "{fallback}");
+
+    devin_insert(&conn, 3, "m-overlap", t0 - 600, 120);
+    let third = scan(home.path(), &["devin"], Some(&fallback), true);
+    let keys3 = message_keys(&third);
+    assert!(keys3.contains(&key16("aac-msg-v1:devin:s-devin:m-overlap")), "{third}");
+    assert!(keys3.contains(&key16("aac-msg-v1:devin:s-devin:m-next")), "{third}");
+}
+
+#[test]
+fn antigravity_bounded_bytes_partial_cut_keeps_delivered_key_in_ledger() {
+    let home = tempfile::tempdir().unwrap();
+    let hour = agy_hour();
+    let conn = agy_conversation(&agy_dir(home.path()).join("conv.db"), Some(hour));
+    agy_step(&conn, 1, agy_copy(Some(hour), None, b"call-2"));
+    agy_step(&conn, 2, agy_copy(Some(hour + 300), Some(b"step-mid"), b"call-mid"));
+    agy_step(
+        &conn,
+        3,
+        agy_copy(Some(hour + 7200), Some(b"step-later"), b"call-later"),
+    );
+    let cap = cap_for_messages(home.path(), "antigravity", None, 1);
+    let page1 = bounded_scan(home.path(), "antigravity", None, cap);
+    assert_eq!(page1["messagesCut"], true, "{page1}");
+    assert_eq!(sent_keys(&page1), vec![agy_key("7:call-2")], "{page1}");
+
+    agy_step(&conn, 4, agy_copy(Some(hour + 600), Some(b"step-2"), b"call-2"));
+    let page2 = scan(home.path(), &["antigravity"], Some(&page1), true);
+    let keys2 = sent_keys(&page2);
+    assert!(!keys2.contains(&agy_key("11:step-2")), "{page2}");
+    assert!(keys2.contains(&agy_key("7:call-2")), "{page2}");
+    assert!(keys2.contains(&agy_key("11:step-mid")), "{page2}");
+    assert!(keys2.contains(&agy_key("11:step-later")), "{page2}");
+}
+
+#[test]
+fn antigravity_fresh_ledger_keeps_untimed_copy_across_later_db_step() {
+    let home = tempfile::tempdir().unwrap();
+    let hour = agy_hour();
+    let dir = agy_dir(home.path());
+    let conv_a = agy_conversation(&dir.join("conv-a.db"), Some(hour + 2 * 60));
+    agy_step(&conv_a, 1, agy_copy(None, None, b"call-2"));
+    let conv_b = agy_conversation(&dir.join("conv-b.db"), None);
+    agy_step(
+        &conv_b,
+        1,
+        agy_copy(Some(hour + 65 * 60), Some(b"other-step"), b"other-call"),
+    );
+    let first = scan(home.path(), &["antigravity"], None, true);
+    assert!(sent_keys(&first).contains(&agy_key("7:call-2")), "{first}");
+
+    agy_step(&conv_a, 2, agy_copy(Some(hour + 55 * 60), Some(b"step-2"), b"call-2"));
+    let second = scan(home.path(), &["antigravity"], Some(&first), true);
+    let keys2 = sent_keys(&second);
+    assert!(!keys2.contains(&agy_key("11:step-2")), "{second}");
+    assert!(keys2.contains(&agy_key("7:call-2")), "{second}");
+}
+
+#[test]
+fn zcode_warm_bounded_bytes_partial_cut_converges() {
+    let home = tempfile::tempdir().unwrap();
+    let conn = zcode_open(home.path());
+    let t0 = (now_ms() / 3_600_000 - 2) * 3_600_000;
+    zcode_insert(&conn, "s-00", t0);
+    let first = scan(home.path(), &["zcode"], None, true);
+    assert_eq!(messages(&first).len(), 1, "{first}");
+
+    for i in 1..=12i64 {
+        zcode_insert(&conn, &format!("s-{i:02}"), t0 + i * 1000);
+    }
+    let cap = cap_for_messages(home.path(), "zcode", Some(&first), 5);
+    let mut prior = first;
+    let mut seen = BTreeSet::new();
+    let mut finished = false;
+    for _ in 0..8 {
+        let page = bounded_scan(home.path(), "zcode", Some(&prior), cap);
+        seen.extend(message_keys(&page));
+        let cut = page["messagesCut"] == true;
+        prior = page;
+        if !cut {
+            finished = true;
+            break;
+        }
+    }
+    assert!(finished);
+    for i in 1..=12i64 {
+        assert!(seen.contains(&zcode_fixture_key(&format!("s-{i:02}"), t0 + i * 1000)));
+    }
+}
+
+#[test]
+fn devin_widened_window_hours_only_fallback_sends_older_reply() {
+    let home = tempfile::tempdir().unwrap();
+    let conn = devin_open(home.path());
+    let now = now_ms();
+    let t_old = (now - 10 * 3_600_000) / 1000;
+    let t_new = (now - 2 * 3_600_000) / 1000;
+    let narrow = now - 5 * 3_600_000;
+    devin_insert(&conn, 1, "m-old", t_old, 100);
+    devin_insert(&conn, 2, "m-new", t_new, 200);
+    let first = scan_from(home.path(), &["devin"], None, true, narrow);
+    assert_eq!(messages(&first).len(), 1, "{first}");
+
+    let fallback = bounded_scan_from(home.path(), "devin", Some(&first), 1, 0);
+    assert!(fallback.get("messages").is_none(), "{fallback}");
+
+    let third = scan_from(home.path(), &["devin"], Some(&fallback), true, 0);
+    let keys3 = message_keys(&third);
+    assert!(keys3.contains(&key16("aac-msg-v1:devin:s-devin:m-old")), "{third}");
+}

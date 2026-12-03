@@ -384,3 +384,61 @@ fn rv_cursor_125k_store_busy_then_quiet_server_faithful() {
         "no Cursor pass is truncated below the 250,000-row limit"
     );
 }
+
+#[test]
+fn rv_cursor_125k_store_after_refused_write_and_drain_completes() {
+    let now = now_ms();
+    let n = 125_002i64;
+    let home = cursor_store(n, now);
+    let db = cursor_db(home.path());
+    let cutoff = now - 31 * 86_400_000;
+    let first = scan_from(home.path(), &["cursor"], None, true, cutoff);
+    assert_eq!(first["truncated"], false);
+    let mut sealed = first.clone();
+    for print in sealed["kinds"]["cursor"]["fingerprints"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+    {
+        let through = print["readThrough"].as_u64().unwrap();
+        let tail = print["tail"].clone();
+        print["msgThrough"] = json!(through + 1);
+        print["msgHead"] = tail;
+    }
+
+    cursor_append(&db, "run-refused-append", now - 3_600_000);
+    let refused_scan = scan_from(home.path(), &["cursor"], Some(&sealed), true, cutoff);
+    assert_eq!(refused_scan["truncated"], false);
+    let mut refused = refused_scan.clone();
+    let old_prints = &sealed["kinds"]["cursor"]["fingerprints"];
+    for (key, print) in refused["kinds"]["cursor"]["fingerprints"]
+        .as_object_mut()
+        .unwrap()
+        .iter_mut()
+    {
+        print["msgThrough"] = old_prints[key.as_str()]["msgThrough"].clone();
+        print["msgHead"] = old_prints[key.as_str()]["msgHead"].clone();
+    }
+
+    let drained = scan_from(home.path(), &["cursor"], Some(&refused), true, cutoff);
+    assert_eq!(drained["truncated"], false);
+    assert_eq!(messages(&drained).len(), 20_000);
+    let drained_print = drained["kinds"]["cursor"]["fingerprints"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap();
+    assert_eq!(drained_print["msgThrough"].as_u64(), Some(20_001));
+
+    let next = scan_from(home.path(), &["cursor"], Some(&drained), true, cutoff);
+    assert_eq!(next["truncated"], false);
+    assert_eq!(messages(&next).len(), 20_000);
+    let next_print = next["kinds"]["cursor"]["fingerprints"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap();
+    assert_eq!(next_print["msgThrough"].as_u64(), Some(40_001));
+}
