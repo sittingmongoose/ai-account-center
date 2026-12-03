@@ -545,7 +545,9 @@ async fn fetch_antigravity_quota_with_budget<'a>(
         .await
         .unwrap_or(crate::agy_usage::AgyUsageOutcome::Unavailable);
 
-        if let crate::agy_usage::AgyUsageOutcome::Ok { summary } = outcome {
+        if let crate::agy_usage::AgyUsageOutcome::Ok { summary } = outcome
+            && antigravity_summary_has_gemini(&normalize_antigravity(&summary))
+        {
             let cli_windows = normalize_antigravity(&summary);
             let mut windows = antigravity_service_label(cli_windows.clone(), "cli");
             if let Ok(load) = antigravity_load(transport, &headers).await {

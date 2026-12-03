@@ -1773,7 +1773,9 @@ impl<R: JsonRequester, C: Fn() -> i64> QuotaDeps for CollectorDeps<R, C> {
         ];
 
         match outcome {
-            aac_agent::agy_usage::AgyUsageOutcome::Ok { summary } => {
+            aac_agent::agy_usage::AgyUsageOutcome::Ok { summary }
+                if antigravity_summary_has_gemini(&normalize_antigravity(&summary)) =>
+            {
                 let cli_groups = agy_groups(&summary);
                 let cli_windows = normalize_antigravity(&summary);
                 let mut services = vec![ServiceResult {

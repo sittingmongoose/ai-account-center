@@ -1163,7 +1163,6 @@ async fn collect_antigravity_quota(
     sample: &mut Value,
     client: &dyn GoogleTransport,
     home: &Path,
-    platform: &str,
     started: Instant,
     env: &SpecialEnv<'_>,
 ) -> Result<(), GoogleHttpError> {
@@ -1175,7 +1174,7 @@ async fn collect_antigravity_quota(
         ("User-Agent".to_owned(), AGY_USER_AGENT.to_owned()),
     ];
 
-    if platform == "ubuntu" || env.agy_binary.is_some() {
+    if env.agy_binary.is_some() || crate::agy_usage::agy_supported_on_this_os() {
         let home_owned = home.to_path_buf();
         let bin_owned = env.agy_binary.clone();
         let access_owned = credential.access.clone();
@@ -1333,16 +1332,7 @@ async fn collect_antigravity(
     sample["status"] = json!("ok");
     sample["message"] = Value::Null;
     sample["source"] = json!(format!("Verified Antigravity account on {host_label}"));
-    collect_antigravity_quota(
-        &credential,
-        &mut sample,
-        client,
-        home,
-        platform,
-        started,
-        env,
-    )
-    .await?;
+    collect_antigravity_quota(&credential, &mut sample, client, home, started, env).await?;
     if sample
         .get("windows")
         .and_then(Value::as_array)

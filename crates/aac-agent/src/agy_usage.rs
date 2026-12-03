@@ -67,16 +67,12 @@ pub fn agy_version_supports_usage(version_output: &str) -> bool {
     false
 }
 
+pub const fn agy_supported_on_this_os() -> bool {
+    cfg!(target_os = "linux")
+}
+
 pub fn default_agy_binary(home: &Path) -> Option<PathBuf> {
-    #[cfg(target_os = "linux")]
-    {
-        Some(home.join(".local").join("bin").join("agy"))
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = home;
-        None
-    }
+    agy_supported_on_this_os().then(|| home.join(".local").join("bin").join("agy"))
 }
 
 pub fn validate_agy_binary(path: &Path) -> bool {
