@@ -1121,7 +1121,7 @@ mod tests {
                 "staticToken": "sha256:b5d781900a1859d1", "account": "me", "renewedBy": "none"
             }),
         ];
-        let view = compose(&[], Some(&report), &sign_in, &[], NOW);
+        let view = compose(&[], Some(&report), &sign_in, &[], &empty_inventory(), NOW);
         let row = |id: &str| {
             view.rows
                 .iter()
@@ -1525,7 +1525,7 @@ mod tests {
         );
         token.holders[1].state = "other-end".into();
         token.holders[1].fingerprint = token.fingerprint.clone();
-        let view = compose(&[], None, &[], &[token], NOW);
+        let view = compose(&[], None, &[], &[token], &empty_inventory(), NOW);
         let nas1 = view
             .rows
             .iter()
