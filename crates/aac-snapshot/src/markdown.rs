@@ -490,6 +490,11 @@ fn render_renewal_markdown(renewal: &Value, now: i64) -> Vec<String> {
 
 pub(crate) fn login_attention_text(snapshot: &Value) -> Option<String> {
     let attention = &snapshot["loginAttention"];
+    if attention["unavailable"] == true {
+        return Some(
+            "Login attention unavailable. The login list could not be read safely, so login warnings are not known. Open Logins in Accounts & Settings.".into(),
+        );
+    }
     let ending_soon = attention["endingSoon"].as_u64()?;
     let unapplied = attention["unapplied"].as_u64()?;
     let ended = attention["ended"].as_u64().unwrap_or(0);

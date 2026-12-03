@@ -94,10 +94,21 @@ pub(crate) struct LoginAttention {
     pub(crate) unapplied: usize,
     #[serde(skip_serializing_if = "is_zero")]
     pub(crate) ended: usize,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) unavailable: bool,
 }
 
 fn is_zero(count: &usize) -> bool {
     *count == 0
+}
+
+impl LoginAttention {
+    pub(crate) fn unavailable() -> Self {
+        Self {
+            unavailable: true,
+            ..Self::default()
+        }
+    }
 }
 
 fn ended_while_held(entry: &Entry, now: i64) -> bool {
@@ -142,6 +153,7 @@ pub(super) fn attention(registry: &Registry, now: i64) -> LoginAttention {
             .iter()
             .filter(|entry| ended_while_held(entry, now))
             .count(),
+        unavailable: false,
     }
 }
 

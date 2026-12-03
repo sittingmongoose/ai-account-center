@@ -328,6 +328,9 @@ def login_attention_lines(snapshot):
     attention = snapshot.get("loginAttention")
     if not isinstance(attention, dict):
         return []
+    if attention.get("unavailable") is True:
+        return ["Login attention unavailable. The login list could not be read safely, "
+                "so login warnings are not known. Open Logins in Accounts & Settings."]
     ending_soon = attention.get("endingSoon")
     unapplied = attention.get("unapplied")
     ended = attention.get("ended", 0)

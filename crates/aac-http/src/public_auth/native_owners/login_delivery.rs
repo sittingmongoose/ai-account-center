@@ -2472,7 +2472,7 @@ fn activity_room(registry: &mut Registry, action: Action, targets: usize) -> Res
 
 pub(super) fn attention(root: &std::path::Path, at: i64) -> LoginAttention {
     load_registry(root).map_or_else(
-        |_| LoginAttention::default(),
+        |_| LoginAttention::unavailable(),
         |r| activity::attention(&r, at),
     )
 }

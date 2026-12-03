@@ -25,6 +25,16 @@ fn owner(update: &V) -> String {
     }
 }
 pub(super) fn login_attention_item(attention: &V) -> Option<V> {
+    if attention["unavailable"] == true {
+        return Some(json!({
+            "key": "login-attention",
+            "value": "?",
+            "label": "login warnings unknown",
+            "short": "logins",
+            "tone": "warn",
+            "detail": "The login list could not be read safely, so login warnings are not known. Open Logins in Accounts & Settings.",
+        }));
+    }
     let ending_soon = attention["endingSoon"].as_u64()?;
     let unapplied = attention["unapplied"].as_u64()?;
     let ended = attention["ended"].as_u64().unwrap_or(0);

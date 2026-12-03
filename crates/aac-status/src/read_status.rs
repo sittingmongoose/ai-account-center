@@ -775,11 +775,22 @@ pub fn headline_strip(view: &V) -> Option<V> {
 }
 
 pub fn copy_login_attention(view: &mut V, attention: &V) {
-    if let (Some(ending_soon), Some(unapplied)) = (attention["endingSoon"].as_u64(), attention["unapplied"].as_u64())
-        && (ending_soon > 0 || unapplied > 0)
-    {
-        view["loginAttention"] = json!({"endingSoon": ending_soon, "unapplied": unapplied});
+    let Some((ending_soon, unapplied)) = attention["endingSoon"].as_u64().zip(attention["unapplied"].as_u64()) else {
+        return;
+    };
+    let ended = attention["ended"].as_u64().unwrap_or(0);
+    let unavailable = attention["unavailable"] == true;
+    if ending_soon == 0 && unapplied == 0 && ended == 0 && !unavailable {
+        return;
     }
+    let mut copied = json!({"endingSoon": ending_soon, "unapplied": unapplied});
+    if ended > 0 {
+        copied["ended"] = json!(ended);
+    }
+    if unavailable {
+        copied["unavailable"] = json!(true);
+    }
+    view["loginAttention"] = copied;
 }
 
 pub fn login_attention_item(attention: &V) -> Option<V> {
