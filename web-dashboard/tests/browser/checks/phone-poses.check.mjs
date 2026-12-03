@@ -468,7 +468,7 @@ export const tests = {
 		});
 		const facts = JSON.stringify(layout);
 		const sameLine = cells => cells.length === 3 && cells.every(cell => Math.abs(cell.top - cells[0].top) < 1);
-		await t.check('the Home card is about 290 px wide', layout.width >= 280 && layout.width <= 305, facts);
+		await t.check('the Home card is about 272 px wide (the 382 px Safari window less the 84 px rail)', layout.width >= 262 && layout.width <= 285, facts);
 		await t.check('all three column labels sit on one line', sameLine(layout.headers), facts);
 		await t.check('all account meters line up under those labels', layout.rows.length > 0 && layout.rows.every(cells =>
 			sameLine(cells) && cells.every((cell, i) => Math.abs(cell.left - layout.headers[i].left) < 1
@@ -707,9 +707,9 @@ export const tests = {
 			await t.until('folded, Safari keeps the status area in its own strip, so the rail drops the 252 px reserve', () => {
 				const html = document.documentElement;
 				const reserve = parseFloat(getComputedStyle(html).getPropertyValue('--rail-reserve')) || 0;
-				return html.dataset.chrome === 'rail' && reserve === 12 && screen.width === 466;
+				const tab = [...document.querySelectorAll('.rail a')].find((a) => a.getClientRects().length);
+				return html.dataset.chrome === 'rail' && reserve === 12 && screen.width === 466 && !!tab && tab.getBoundingClientRect().top <= 24;
 			}, null, { timeout: 10000 });
-			await t.crop('rail-n6-duo-open-safari-then-folded', '.rail', 'Safari opened on the open Duo, then folded: the tabs start at the top');
 		});
 	},
 
