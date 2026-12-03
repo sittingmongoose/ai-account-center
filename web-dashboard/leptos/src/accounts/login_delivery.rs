@@ -311,6 +311,9 @@ pub(crate) fn profile_uses(
     let Some(holder) = holder_for_use(login, &computer.id) else {
         return vec![];
     };
+    if holder.state != "ok" && holder.profiles.is_empty() {
+        return vec![];
+    }
     let mut uses: Vec<ProfileUse> = computer
         .profiles
         .iter()
@@ -1813,5 +1816,26 @@ mod tests {
             never_fixed(&current.accounts[1]),
             current_known
         ));
+    }
+
+    #[test]
+    fn r73_l2_non_ok_holder_with_empty_stored_profiles_renders_no_profile_rows() {
+        let mut ubuntu = computer("ubuntu", "enrolled", "ubuntu-test");
+        ubuntu.profiles = vec!["work".into(), "party".into()];
+        for state in ["backup-only", "differs", "other-end"] {
+            let mut l = login();
+            l.fingerprint = B.into();
+            l.holders = vec![holder("ubuntu", A, state)];
+            assert!(profile_uses(&l, &ubuntu).is_empty(), "{state}");
+            l.holders[0].profiles = vec![ProfileUse {
+                name: "work".into(),
+                state: "not-applied".into(),
+            }];
+            assert_eq!(profile_uses(&l, &ubuntu).len(), 2, "{state}");
+        }
+        let mut ok_login = login();
+        ok_login.fingerprint = A.into();
+        ok_login.holders = vec![holder("ubuntu", A, "ok")];
+        assert_eq!(profile_uses(&ok_login, &ubuntu).len(), 2);
     }
 }

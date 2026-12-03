@@ -150,13 +150,29 @@
      "computer": "mac",
      "deliveredAt": "2025-12-10T09:00:00Z",
      "fingerprint": "sha256:8899aabbccddeeff",
-     "state": "differs"
+     "state": "differs",
+     "profiles": [
+      {
+       "name": "default",
+       "state": "not-applied"
+      },
+      {
+       "name": "work",
+       "state": "not-applied"
+      }
+     ]
     },
     {
      "computer": "ubuntu",
      "deliveredAt": "2025-12-11T09:00:00Z",
      "fingerprint": "sha256:1122334455667788",
-     "state": "differs"
+     "state": "differs",
+     "profiles": [
+      {
+       "name": "party",
+       "state": "not-applied"
+      }
+     ]
     }
    ]
   },
