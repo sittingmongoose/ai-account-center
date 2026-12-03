@@ -368,7 +368,7 @@ export const tests = {
 				const seen = await t.page.evaluate((sel) => ({
 					details: document.querySelector('.details')?.innerText ?? '',
 					lines: [...document.querySelectorAll(`${sel} .fg-sum, ${sel} .fg-line`)].map((el) => el.innerText.replace(/\s+/g, ' ').trim()),
-					red: [...document.querySelectorAll(`${sel} .fg-line.w-crit`)].map((el) => el.innerText.replace(/\s+/g, ' ').trim()),
+					red: [...document.querySelectorAll(`${sel} .fg-line.w-crit`)].map((el) => (el.querySelector(':scope > span') ?? el).innerText.replace(/\s+/g, ' ').trim()),
 					result: document.querySelector(`${sel} [data-probe="reset-result"]`)?.innerText.replace(/\s+/g, ' ').trim() ?? null,
 					resultRed: !!document.querySelector(`${sel} [data-probe="reset-result"].w-crit`),
 					check: !!document.querySelector(`${sel} [data-probe="resets-check"]`),
@@ -381,6 +381,7 @@ export const tests = {
 						seen.result?.startsWith(EARLIER) && !seen.resultRed && seen.check, JSON.stringify(seen));
 				} else {
 					await t.check(`${c.name}: no claim line without claim history`, seen.result === null, JSON.stringify(seen.lines));
+					await t.check(`${c.name}: the unread inventory note offers Check again`, seen.check, JSON.stringify(seen));
 				}
 				await t.check(`${c.name}: exactly one red line in the Grants group`, seen.red.length === 1 && seen.red[0] === why, JSON.stringify(seen.red));
 				await t.check(`${c.name}: no "Usage is unavailable" text`, !/usage is unavailable/i.test(seen.details), JSON.stringify(seen.lines));
@@ -632,6 +633,48 @@ export const tests = {
 				await t.shot(`resets-dialog-${pose.name}`, `${pose.name}: the confirm dialog with full-width Cancel and Use this reset`);
 				await t.page.click('[data-probe="reset-dialog-cancel"]');
 				await t.check(`${pose.name}: nothing was claimed`, claims(server).length === 0);
+			});
+		}
+	},
+
+	async 'resets: on a 390 phone and the folded Duo the Resets time-left line stays whole on one line'(t) {
+		for (const pose of [{ name: 'phone-390', width: 390, height: 844, phone: true, safe: '0,0,34,0' }, { name: 'duo-folded', width: 466, height: 678, phone: true, duo: true, safe: '0,84,34,0' }]) {
+			await t.step(pose.name, async () => {
+				const { server } = resetServer({
+					readRefusal: 'stale-inventory',
+					claudeAccount: (a) => ({
+						...a, status: 'ok', message: null, sampledAt: at(-1), fetchedAt: at(-1),
+						windows: [
+							...a.windows.filter((w) => !w.key.startsWith('reset_credit')),
+							grantWindow(1, 'available', 1, 29, ['five_hour', 'seven_day', 'seven_day_overage_included']),
+							{ ...grantWindow(2, 'saved', 2, 34, ['seven_day', 'seven_day_overage_included']), limit: 2, used: 0 },
+							grantWindow(3, 'used', 0, 118, ['seven_day_overage_included']),
+						].map((w) => w.key.startsWith('reset_credit') ? { ...w, status: 'cached', sampledAt: at(-120) } : w),
+					}),
+				});
+				await open(t, server, pose);
+				await openDetails(t, 'claude:one');
+				await t.until('the saved row says 2 left', () => [...document.querySelectorAll('.details .resets-table td.w small')].some((s) => s.textContent.trim() === '2 left'), null, { timeout: 10000 });
+				await t.page.evaluate(() => document.querySelector('.details [data-probe="resets"]').scrollIntoView({ block: 'start' }));
+				const seen = await t.page.evaluate(() => {
+					const lines = (node) => {
+						const range = document.createRange();
+						range.selectNodeContents(node);
+						return new Set([...range.getClientRects()].filter((r) => r.width > 0).map((r) => Math.round(r.top))).size;
+					};
+					return [...document.querySelectorAll('.details .resets-table tbody td.w')].map((td) => {
+						const small = td.querySelector('small');
+						return {
+							word: td.firstChild?.textContent.trim() ?? '', wordLines: td.firstChild ? lines(td.firstChild) : 0,
+							left: small?.textContent.trim() ?? null, leftLines: small ? lines(small) : 0,
+							leftWraps: small ? getComputedStyle(small).whiteSpace !== 'nowrap' : false,
+						};
+					});
+				});
+				const facts = JSON.stringify(seen);
+				await t.check(`${pose.name}: every state word sits on one line`, seen.length > 0 && seen.every((c) => c.wordLines === 1), facts);
+				await t.check(`${pose.name}: each time-left line is one line, never an orphaned word`, seen.filter((c) => c.left).every((c) => c.leftLines === 1 && !c.leftWraps), facts);
+				await t.crop(`resets-time-left-${pose.name}`, '.details .resets-table', `${pose.name}: Resets rows with 2 left on one line`);
 			});
 		}
 	},

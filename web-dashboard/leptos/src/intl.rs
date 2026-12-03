@@ -779,3 +779,24 @@ pub(crate) mod tests {
         assert!(p(&[("year", "٢٠٢٦")]).year.is_nan());
     }
 }
+
+#[cfg(test)]
+mod display_zone_tracking_tests {
+    use super::*;
+    use leptos::prelude::*;
+
+    #[test]
+    fn a_display_zone_change_reaches_a_view_that_tracks_it() {
+        Owner::new().with(|| {
+            let shown = ArcMemo::new(|_| {
+                track_display_time_zone();
+                display_time_zone()
+            });
+            store_display_time_zone("UTC");
+            assert_eq!(shown.get(), "UTC");
+            store_display_time_zone("Europe/Berlin");
+            assert_eq!(shown.get(), "Europe/Berlin");
+            store_display_time_zone(DEFAULT_DISPLAY_TIME_ZONE);
+        });
+    }
+}

@@ -879,4 +879,40 @@ mod tests {
         );
         assert_eq!(date_label(&zone, style(), 0, 1000, 1000), None);
     }
+
+    #[test]
+    fn a_fully_unread_computer_is_named_once_and_a_partly_unread_one_by_tool() {
+        let hour = 3_600_000.0;
+        let t = 1_762_063_200_000.0;
+        let gap = (t, t + 2.0 * hour);
+        let tool = |label: &str, gaps: Vec<(f64, f64)>| ToolGaps {
+            label: label.into(),
+            gaps,
+        };
+        let history = History {
+            computers: vec![
+                Computer {
+                    oldest: Some(t - 48.0 * hour),
+                    gaps: vec![gap],
+                    tool_gaps: vec![tool("Codex", vec![gap]), tool("Claude Code", vec![gap])],
+                    label: "probe-nas".into(),
+                },
+                Computer {
+                    oldest: Some(t - 48.0 * hour),
+                    gaps: Vec::new(),
+                    tool_gaps: vec![tool("Codex", vec![gap])],
+                    label: "probe-mac".into(),
+                },
+                Computer {
+                    oldest: Some(t - 48.0 * hour),
+                    gaps: Vec::new(),
+                    tool_gaps: Vec::new(),
+                    label: "probe-win".into(),
+                },
+            ],
+        };
+        let (whole, missing) = missing_in(Some(&history), t, t + hour);
+        assert!(!whole);
+        assert_eq!(missing, vec!["probe-nas", "probe-mac (Codex)"]);
+    }
 }

@@ -3263,6 +3263,56 @@ mod tests {
     }
 
     #[test]
+    fn claim_tokens_without_an_attempt_still_show_the_claim_line() {
+        Owner::new().with(|| {
+            let rc = ResetCtx::new();
+            rc.show("claude:one", "claude", false);
+            let unread = inv(
+                &r#"{"status":"unavailable","reason":"reset-inventory-unavailable","grants":[],
+                "canonicalAccountKey":"KEY","bindingRevision":"1",
+                "evidence":{"canonicalAccountKey":"KEY","revision":"3","latestAttempt":null,
+                "pendingAttempts":[],"claimTokens":{"untilMs":null,"tokenKeys":["TOKEN"]}}}"#
+                    .replace("KEY", &"7".repeat(64))
+                    .replace("TOKEN", &"8".repeat(64)),
+            );
+            rc.take("claude:one", unread, 1.);
+            let lock = rc.unresolved.get_untracked();
+            assert_eq!(lock.key, None);
+            assert!(lock.blocks());
+            assert!(lock.has_claim_evidence());
+            assert!(claim_line(rc.said.get_untracked(), &lock).is_some());
+            assert_eq!(
+                claim_line(None, &lock).map(|said| said.text),
+                Some(STILL_UNCONFIRMED_LINE.to_string())
+            );
+        });
+    }
+
+    #[test]
+    fn only_claude_turns_an_unmapped_inventory_reason_into_the_unread_sentence() {
+        let unmapped = |provider: &str| {
+            let load = Load::Ready(inv(
+                r#"{"status":"unavailable","reason":"fixture-unmapped-reason","grants":[]}"#,
+            ));
+            inventory_read_note(&load, provider).unwrap()
+        };
+        let (codex, codex_bad) = unmapped("codex");
+        assert!(codex_bad);
+        assert_eq!(codex, format!("{CANT_USE_NOW} Resets can't be used from here."));
+        let (claude, _) = unmapped("claude");
+        assert_eq!(claude, format!("{INVENTORY_UNREAD} Resets can't be used from here."));
+    }
+
+    #[test]
+    fn a_red_claim_inventory_note_offers_check_again_once() {
+        assert!(inventory_note_check("claim", true, false));
+        assert!(!inventory_note_check("claim", true, true));
+        assert!(!inventory_note_check("claim", false, false));
+        assert!(!inventory_note_check("zai", true, false));
+        assert!(!inventory_note_check("", true, false));
+    }
+
+    #[test]
     fn reopen_deadline_ignores_a_skewed_server_expiry() {
         let skewed = NOW + 500_000.0;
         let deadline = confirm_deadline(NOW, Some(skewed), NOW);

@@ -1875,15 +1875,33 @@ mod tests {
 
     #[test]
     fn the_activity_tick_waits_until_codex_checkpoint_cleanup_succeeds() {
-        let mut cleared = false;
-        assert!(!activity_checkpoint_ready(&mut cleared, || {
+        let live = Arc::new(crate::analytics_live::Live::default());
+        let mut gate = CheckpointGate::default();
+        assert!(!activity_checkpoint_ready(&mut gate, &live, || {
             Err(aac_store::error::Error::new("io", "fixture write failed"))
         }));
-        assert!(!cleared);
-        assert!(activity_checkpoint_ready(&mut cleared, || Ok(vec![])));
-        assert!(activity_checkpoint_ready(&mut cleared, || panic!(
+        assert!(activity_checkpoint_ready(&mut gate, &live, || Ok(vec![])));
+        assert!(activity_checkpoint_ready(&mut gate, &live, || panic!(
             "already cleared"
         )));
+    }
+
+    #[test]
+    fn a_cleanup_that_keeps_failing_says_collection_stopped_and_answers_the_refresh() {
+        let live = Arc::new(crate::analytics_live::Live::default());
+        let mut gate = CheckpointGate::default();
+        live.request_refresh();
+        let fail = || Err(aac_store::error::Error::new("io", "fixture disk full"));
+        for _ in 1..CHECKPOINT_FAILURES_SHOWN {
+            assert!(!activity_checkpoint_ready(&mut gate, &live, fail));
+            assert!(!live.collection_stopped());
+            assert!(live.refreshing());
+        }
+        assert!(!activity_checkpoint_ready(&mut gate, &live, fail));
+        assert!(live.collection_stopped());
+        assert!(!live.refreshing());
+        assert!(activity_checkpoint_ready(&mut gate, &live, || Ok(vec![])));
+        assert!(!live.collection_stopped());
     }
 
     #[test]

@@ -6,12 +6,13 @@ import { homeAccounts, homeProfiles } from '../home-fixture.mjs';
 const LEPTOS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../leptos');
 const fixture = (name) => JSON.parse(fs.readFileSync(path.join(LEPTOS, 'fixtures', name), 'utf8'));
 const DUO_SCREEN = { width: 466, height: 678 };
+const DUO_OPEN_SCREEN = { width: 669, height: 951 };
 
 const POSE = {
 	iphonePortrait: { name: 'iphone-portrait', w: 402, h: 812, safe: '0,0,34,0', duo: false },
 	iphoneLandscape: { name: 'iphone-landscape', w: 874, h: 402, safe: '0,62,21,62', duo: false },
 	duoFolded: { name: 'duo-folded', w: 466, h: 678, safe: '0,84,34,0', duo: true },
-	duoFoldedSafari: { name: 'duo-folded-safari', w: 400, h: 580, safe: '0,84,34,0', duo: true },
+	duoFoldedSafari: { name: 'duo-folded-safari', w: 382, h: 580, safe: '0,0,0,0', duo: true },
 	duoFoldedTurned: { name: 'duo-folded-turned', w: 678, h: 466, safe: '0,84,34,0', duo: true },
 	duoOpenUpright: { name: 'duo-open-upright', w: 669, h: 869, safe: '0,0,34,0', duo: true },
 	duoOpenLandscape: { name: 'duo-open-landscape', w: 951, h: 669, safe: '0,84,34,0', duo: true },
@@ -689,6 +690,27 @@ export const tests = {
 				await t.crop(`rail-n6-${p.name}`, '.rail', `${p.name}: the rail; in Safari the tabs start at the top and Account ends well above the bottom ${safariBarBand} px`);
 			});
 		}
+		await t.step('duo-open-safari-then-folded', async () => {
+			await t.newContext({
+				viewport: { width: 669, height: 869 }, screen: DUO_OPEN_SCREEN,
+				isMobile: true, hasTouch: true, deviceScaleFactor: 1, serviceWorkers: 'block',
+			});
+			await t.app.stub('/api/accounts/dashboard', homeAccounts());
+			await t.app.stub('/api/claude/desktop-profiles', homeProfiles());
+			await t.app.open({ page: 'home', query: 'safe=0,0,0,0' });
+			await t.until('the open Duo draws its frame', () => !!document.documentElement.dataset.chrome, null, { timeout: 45000, hard: true });
+			const cdp = await t.page.context().newCDPSession(t.page);
+			await cdp.send('Emulation.setDeviceMetricsOverride', {
+				width: POSE.duoFoldedSafari.w, height: POSE.duoFoldedSafari.h, deviceScaleFactor: 1, mobile: true,
+				screenWidth: DUO_SCREEN.width, screenHeight: DUO_SCREEN.height,
+			});
+			await t.until('folded, Safari keeps the status area in its own strip, so the rail drops the 252 px reserve', () => {
+				const html = document.documentElement;
+				const reserve = parseFloat(getComputedStyle(html).getPropertyValue('--rail-reserve')) || 0;
+				return html.dataset.chrome === 'rail' && reserve === 12 && screen.width === 466;
+			}, null, { timeout: 10000 });
+			await t.crop('rail-n6-duo-open-safari-then-folded', '.rail', 'Safari opened on the open Duo, then folded: the tabs start at the top');
+		});
 	},
 
 	async 'phone poses: an Accounts card opens Details'(t) {

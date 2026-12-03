@@ -511,6 +511,29 @@ mod tests {
         assert_eq!(answer["history"]["status"], "unavailable");
     }
 
+    #[test]
+    fn a_stopped_collection_is_said_in_the_answer() {
+        let root = tempfile::tempdir().expect("fixture root");
+        let store = root.path().join("store");
+        let engine = aac_store::ops::open_engine(store.to_str().expect("store path"), None, None)
+            .expect("open fixture store");
+        let engine = Arc::new(engine);
+        let live = crate::analytics_live::Live::default();
+        let query = Some("range=7d&tz=UTC");
+        let now = 1_795_046_400_000;
+        let running = compose(Arc::clone(&engine), root.path(), None, &live, query, now)
+            .expect("compose while collecting");
+        assert!(running.get("refreshError").is_none_or(Value::is_null));
+        live.set_collection_stopped(true);
+        let stopped = compose(Arc::clone(&engine), root.path(), None, &live, query, now)
+            .expect("compose after collection stopped");
+        assert_eq!(stopped["refreshError"], json!(COLLECTION_STOPPED));
+        live.set_collection_stopped(false);
+        let resumed = compose(engine, root.path(), None, &live, query, now)
+            .expect("compose after collection resumed");
+        assert!(resumed.get("refreshError").is_none_or(Value::is_null));
+    }
+
     fn encoded(result: Answer, query: &str) -> Value {
         let (_, bytes) = encode(result, Some(query)).expect("encode");
         serde_json::from_slice(&bytes).expect("json")
