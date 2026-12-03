@@ -205,6 +205,16 @@ pub trait Projector: Send + Sync {
     ) -> Result<Vec<Finding>> {
         self.apply(txn, log, event)
     }
+    fn before_replay(
+        &self,
+        _db: &Database,
+        _log: LogId,
+        _event: &Event,
+        _flush: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        Ok(())
+    }
+
     /// Completes projection work that depends on the final state of both logs.
     fn finish_replay(&self, _db: &Database) -> Result<()> {
         Ok(())
@@ -895,6 +905,14 @@ impl Engine {
                 };
                 // The check above already reported what the logs hold; this pass only projects.
                 log.read_after(if floor == 0 { None } else { Some(floor) }, |event| {
+                    for index in 0..checkpoints.len() {
+                        let (projector, checkpoint) = &checkpoints[index];
+                        if event.sequence_id > checkpoint.last_sequence_id {
+                            self.projectors[*projector].before_replay(db, log_id, &event, &mut || {
+                                flush(&mut pending, &mut checkpoints, &mut findings)
+                            })?;
+                        }
+                    }
                     pending.push(event);
                     if pending.len() >= PROJECTOR_BATCH {
                         flush(&mut pending, &mut checkpoints, &mut findings)?;

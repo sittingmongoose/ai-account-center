@@ -10,7 +10,7 @@
 
 use crate::contract::{self, HOUR_MS, Report};
 use crate::db::{self, Key};
-use crate::engine::{self, DAY_MS, Engine, LogId, Projector, begin, now_ms};
+use crate::engine::{self, DAY_MS, Engine, LogId, Projector, ReplayReadings, begin, now_ms};
 use crate::error::Result;
 use crate::event::Event;
 use crate::fail;
@@ -23,7 +23,7 @@ use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Bump when projection rules change: the activity tables are then rebuilt from the logs.
-pub const ACTIVITY_PROJECTOR_VERSION: u32 = 2;
+pub const ACTIVITY_PROJECTOR_VERSION: u32 = 3;
 /// A source's hours more than this far behind its last complete read are settled: live reads
 /// no longer change them (a tool that deletes old logs can never erase history).
 pub const SETTLE_HOURS: u32 = 72;
@@ -66,6 +66,9 @@ pub const ACT_BACKFILL: Bytes = TableDefinition::new("act_backfill");
 /// `day u32 | computer u32 | tool u32 | hour u8` to one hour's per-message records: format
 /// byte 1, then a zstd frame of the packed records (`encode_msgs`, DESIGN 3.3a).
 pub const ACT_MSG: Bytes = TableDefinition::new("act_msg");
+const ACT_MSG_BY_KEY: TableDefinition<'static, &'static [u8], u32> = TableDefinition::new("act_msg_by_key");
+const ACT_MSG_REPLAY: TableDefinition<'static, u64, (u64, &'static [u8])> = TableDefinition::new("act_msg_replay");
+const ACT_MSG_DISPLACED: Index = TableDefinition::new("act_msg_displaced");
 
 const K_COMPUTER: u8 = 1;
 const K_TOOL: u8 = 2;
@@ -117,6 +120,9 @@ pub fn create_tables(txn: &WriteTransaction) -> Result<()> {
     txn.open_table(ACT_DICT_REV)?;
     txn.open_table(ACT_SESSION_BY_LAST)?;
     txn.open_table(ACT_DAY_CLOSED)?;
+    txn.open_table(ACT_MSG_BY_KEY)?;
+    txn.open_table(ACT_MSG_REPLAY)?;
+    txn.open_table(ACT_MSG_DISPLACED)?;
     Ok(())
 }
 
@@ -399,22 +405,26 @@ pub fn encode_msgs(msgs: &[MsgRec]) -> Result<Vec<u8>> {
     let mut payload = Vec::with_capacity(4 + msgs.len() * 32);
     put_varint(&mut payload, sorted.len() as u64);
     for m in sorted {
-        put_varint(&mut payload, m.off as u64);
-        payload.extend_from_slice(&m.key);
-        payload.extend_from_slice(&m.session);
-        for v in [m.thread, m.route, m.model, m.effort, m.account] {
-            put_varint(&mut payload, v as u64);
-        }
-        for v in [m.i, m.o, m.cw, m.cr] {
-            put_varint(&mut payload, v);
-        }
-        for v in [m.reasoning, m.logged, m.cost, m.fallback] {
-            put_opt(&mut payload, v);
-        }
+        pack_msg_record(&mut payload, m);
     }
     let mut out = vec![MSGS_VERSION];
     out.extend_from_slice(&zstd::bulk::compress(&payload, 9)?);
     Ok(out)
+}
+
+fn pack_msg_record(payload: &mut Vec<u8>, m: &MsgRec) {
+    put_varint(payload, m.off as u64);
+    payload.extend_from_slice(&m.key);
+    payload.extend_from_slice(&m.session);
+    for v in [m.thread, m.route, m.model, m.effort, m.account] {
+        put_varint(payload, v as u64);
+    }
+    for v in [m.i, m.o, m.cw, m.cr] {
+        put_varint(payload, v);
+    }
+    for v in [m.reasoning, m.logged, m.cost, m.fallback] {
+        put_opt(payload, v);
+    }
 }
 
 pub fn decode_msgs(bytes: &[u8]) -> Result<Vec<MsgRec>> {
@@ -470,6 +480,16 @@ pub fn decode_msgs(bytes: &[u8]) -> Result<Vec<MsgRec>> {
 
 fn msg_key(day: u32, c: u32, t: u32, hour: u8) -> Key {
     Key::new().u32(day).u32(c).u32(t).u8(hour)
+}
+
+fn msg_identity(c: u32, t: u32, key: &[u8; 8]) -> Key {
+    Key::new().u32(c).u32(t).bytes(key)
+}
+
+fn displaced_record_key(c: u32, t: u32, hour: u32, rec: &MsgRec) -> Key {
+    let mut key = Key::new().u32(c).u32(t).u32(hour);
+    pack_msg_record(&mut key.0, rec);
+    key
 }
 
 fn load_msgs(txn: &WriteTransaction, day: u32, c: u32, t: u32, hour: u8) -> Result<Vec<MsgRec>> {
@@ -913,39 +933,51 @@ impl Projector for ActivityProjector {
         true
     }
     fn apply(&self, txn: &WriteTransaction, _log: LogId, event: &Event) -> Result<Vec<Finding>> {
-        match event.event_type.as_str() {
-            "activity.cells" => {
-                let ev: CellsEv = serde_json::from_value(msgpack::to_json(&event.payload))?;
-                project_cells(txn, &ev)?;
-            }
-            "activity.messages" => {
-                let ev: MsgsEv = serde_json::from_value(msgpack::to_json(&event.payload))?;
-                project_messages(txn, &ev)?;
-            }
-            "activity.read" => {
-                let ev: ReadEv = serde_json::from_value(msgpack::to_json(&event.payload))?;
-                for entry in &ev.reads {
-                    project_read(txn, entry)?;
-                }
-            }
-            "activity.day_closed" => {
-                let ev: DayClosedEv = serde_json::from_value(msgpack::to_json(&event.payload))?;
-                project_day_closed(txn, &ev)?;
-            }
-            "activity.backfill" => {
-                let ev: BackfillEv = serde_json::from_value(msgpack::to_json(&event.payload))?;
-                let c = intern(txn, K_COMPUTER, &ev.c)?;
-                let t = intern(txn, K_TOOL, &ev.t)?;
-                put_bytes(
-                    txn,
-                    ACT_BACKFILL,
-                    Key::new().u32(c).u32(t).as_slice(),
-                    &db::pack(&ev.row)?,
-                )?;
-            }
-            _ => {}
+        apply_activity_event(txn, event, false)
+    }
+    fn apply_replay(
+        &self,
+        txn: &WriteTransaction,
+        log: LogId,
+        event: &Event,
+        _readings: ReplayReadings,
+    ) -> Result<Vec<Finding>> {
+        if log == LogId::Readings && event.event_type == "activity.messages" {
+            let ev: MsgsEv = serde_json::from_value(msgpack::to_json(&event.payload))?;
+            intern(txn, K_COMPUTER, &ev.c)?;
+            intern(txn, K_TOOL, &ev.t)?;
+            let payload = msgpack::encode(&event.payload)?;
+            txn.open_table(ACT_MSG_REPLAY)?
+                .insert(event.sequence_id, (event.observed_at_ms, payload.as_slice()))?;
+            return Ok(Vec::new());
         }
-        Ok(Vec::new())
+        apply_activity_event(txn, event, true)
+    }
+    fn before_replay(
+        &self,
+        db: &redb::Database,
+        log: LogId,
+        event: &Event,
+        flush: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()> {
+        if log == LogId::Ledger
+            && matches!(event.event_type.as_str(), "activity.messages" | "activity.day_closed")
+            && readings_messages_due(db, event.observed_at_ms)?
+        {
+            flush()?;
+            replay_readings_messages(db, event.observed_at_ms)?;
+        }
+        Ok(())
+    }
+    fn finish_replay(&self, db: &redb::Database) -> Result<()> {
+        replay_readings_messages(db, u64::MAX)?;
+        if !db.begin_read()?.open_table(ACT_MSG_DISPLACED)?.is_empty()? {
+            let txn = begin(db)?;
+            txn.delete_table(ACT_MSG_DISPLACED)?;
+            txn.open_table(ACT_MSG_DISPLACED)?;
+            txn.commit()?;
+        }
+        Ok(())
     }
     fn reset(&self, txn: &WriteTransaction) -> Result<()> {
         let epoch: u64 = db::get_meta(txn, RECOVERY_EPOCH)?
@@ -968,12 +1000,81 @@ impl Projector for ActivityProjector {
         txn.delete_table(ACT_DICT_REV)?;
         txn.delete_table(ACT_SESSION_BY_LAST)?;
         txn.delete_table(ACT_DAY_CLOSED)?;
+        txn.delete_table(ACT_MSG_BY_KEY)?;
+        txn.delete_table(ACT_MSG_REPLAY)?;
+        txn.delete_table(ACT_MSG_DISPLACED)?;
         for kind in KINDS {
             txn.open_table(db::META)?
                 .remove(format!("act_dict_next:{kind}").as_str())?;
         }
         create_tables(txn)
     }
+}
+
+fn apply_activity_event(txn: &WriteTransaction, event: &Event, replay: bool) -> Result<Vec<Finding>> {
+    match event.event_type.as_str() {
+        "activity.cells" => {
+            let ev: CellsEv = serde_json::from_value(msgpack::to_json(&event.payload))?;
+            project_cells(txn, &ev)?;
+        }
+        "activity.messages" => {
+            let ev: MsgsEv = serde_json::from_value(msgpack::to_json(&event.payload))?;
+            project_messages(txn, &ev, replay.then_some(ReplayMessage::Write))?;
+        }
+        "activity.read" => {
+            let ev: ReadEv = serde_json::from_value(msgpack::to_json(&event.payload))?;
+            for entry in &ev.reads {
+                project_read(txn, entry)?;
+            }
+        }
+        "activity.day_closed" => {
+            let ev: DayClosedEv = serde_json::from_value(msgpack::to_json(&event.payload))?;
+            project_day_closed(txn, &ev, replay)?;
+        }
+        "activity.backfill" => {
+            let ev: BackfillEv = serde_json::from_value(msgpack::to_json(&event.payload))?;
+            let c = intern(txn, K_COMPUTER, &ev.c)?;
+            let t = intern(txn, K_TOOL, &ev.t)?;
+            put_bytes(
+                txn,
+                ACT_BACKFILL,
+                Key::new().u32(c).u32(t).as_slice(),
+                &db::pack(&ev.row)?,
+            )?;
+        }
+        _ => {}
+    }
+    Ok(Vec::new())
+}
+
+fn readings_messages_due(db: &redb::Database, through_ms: u64) -> Result<bool> {
+    let read = db.begin_read()?;
+    let pending = read.open_table(ACT_MSG_REPLAY)?;
+    Ok(pending
+        .first()?
+        .is_some_and(|(_, record)| record.value().0 <= through_ms))
+}
+
+fn replay_readings_messages(db: &redb::Database, through_ms: u64) -> Result<()> {
+    while readings_messages_due(db, through_ms)? {
+        let txn = begin(db)?;
+        {
+            let mut pending = txn.open_table(ACT_MSG_REPLAY)?;
+            for _ in 0..engine::PROJECTOR_BATCH {
+                let (sequence, ev) = match pending.first()? {
+                    Some((sequence, record)) if record.value().0 <= through_ms => {
+                        let ev: MsgsEv = msgpack::from_bytes(record.value().1)?;
+                        (sequence.value(), ev)
+                    }
+                    _ => break,
+                };
+                project_messages(&txn, &ev, Some(ReplayMessage::Write))?;
+                pending.remove(sequence)?;
+            }
+        }
+        txn.commit()?;
+    }
+    Ok(())
 }
 
 fn cell_from_ev(txn: &WriteTransaction, ev: &CellEv) -> Result<(u32, Cell)> {
@@ -1254,46 +1355,84 @@ fn add_cover(txn: &WriteTransaction, c: u32, t: u32, from: u32, to: u32) -> Resu
     Ok(())
 }
 
-fn msg_from_ev(txn: &WriteTransaction, ev: &MsgEv) -> Result<(u32, u8, MsgRec)> {
-    Ok((
-        (ev.at / DAY_MS) as u32,
-        ((ev.at / HOUR_MS) % 24) as u8,
-        MsgRec {
-            off: (ev.at % HOUR_MS) as u32,
-            key: session_bytes(Some(&ev.k)),
-            session: session_bytes(ev.s.as_deref()),
-            thread: intern_opt(txn, K_THREAD, ev.th.as_deref())?,
-            route: intern(txn, K_MSG_ROUTE, &ev.r)?,
-            model: intern(txn, K_MSG_MODEL, &ev.m)?,
-            effort: intern_opt(txn, K_MSG_EFFORT, ev.e.as_deref())?,
-            account: intern_opt(txn, K_MSG_ACCOUNT, ev.a.as_deref())?,
-            i: ev.i,
-            o: ev.o,
-            cw: ev.cw,
-            cr: ev.cr,
-            reasoning: ev.rs,
-            logged: ev.ln,
-            cost: ev.cn,
-            fallback: ev.fb,
-        },
-    ))
+fn msg_from_ev(txn: &WriteTransaction, ev: &MsgEv) -> Result<MsgRec> {
+    Ok(MsgRec {
+        off: (ev.at % HOUR_MS) as u32,
+        key: session_bytes(Some(&ev.k)),
+        session: session_bytes(ev.s.as_deref()),
+        thread: intern_opt(txn, K_THREAD, ev.th.as_deref())?,
+        route: intern(txn, K_MSG_ROUTE, &ev.r)?,
+        model: intern(txn, K_MSG_MODEL, &ev.m)?,
+        effort: intern_opt(txn, K_MSG_EFFORT, ev.e.as_deref())?,
+        account: intern_opt(txn, K_MSG_ACCOUNT, ev.a.as_deref())?,
+        i: ev.i,
+        o: ev.o,
+        cw: ev.cw,
+        cr: ev.cr,
+        reasoning: ev.rs,
+        logged: ev.ln,
+        cost: ev.cn,
+        fallback: ev.fb,
+    })
 }
 
-/// One source's messages: cleared hours first, then each put replaces the record of its key
-/// (a response read again with its final counts; the same put twice changes nothing).
-fn project_messages(txn: &WriteTransaction, ev: &MsgsEv) -> Result<()> {
+#[derive(Clone, Copy)]
+enum ReplayMessage {
+    Write,
+    Snapshot,
+}
+
+#[derive(Default)]
+struct MessageHourChanges {
+    clear: bool,
+    remove: BTreeSet<[u8; 8]>,
+    put: BTreeMap<[u8; 8], MsgRec>,
+}
+
+fn project_messages(txn: &WriteTransaction, ev: &MsgsEv, replay: Option<ReplayMessage>) -> Result<()> {
     let c = intern(txn, K_COMPUTER, &ev.c)?;
     let t = intern(txn, K_TOOL, &ev.t)?;
-    let mut hours: BTreeMap<(u32, u8), (bool, Vec<MsgRec>)> = BTreeMap::new();
-    for h in &ev.clear {
-        hours.entry((h / 24, (h % 24) as u8)).or_default().0 = true;
+    let mut locations = txn.open_table(ACT_MSG_BY_KEY)?;
+    let mut displaced = replay.map(|_| txn.open_table(ACT_MSG_DISPLACED)).transpose()?;
+    let mut hours: BTreeMap<u32, MessageHourChanges> = BTreeMap::new();
+    for &h in &ev.clear {
+        let changes = hours.entry(h).or_default();
+        if changes.clear {
+            continue;
+        }
+        changes.clear = true;
+        for rec in load_msgs(txn, h / 24, c, t, (h % 24) as u8)? {
+            locations.remove(msg_identity(c, t, &rec.key).as_slice())?;
+        }
     }
     for p in &ev.put {
-        let (day, hour, rec) = msg_from_ev(txn, p)?;
-        hours.entry((day, hour)).or_default().1.push(rec);
+        let h = (p.at / HOUR_MS) as u32;
+        let rec = msg_from_ev(txn, p)?;
+        let identity = msg_identity(c, t, &rec.key);
+        let previous = locations.get(identity.as_slice())?.map(|hour| hour.value());
+        if previous != Some(h) {
+            if matches!(replay, Some(ReplayMessage::Snapshot))
+                && let Some(displaced) = &displaced
+                && displaced.get(displaced_record_key(c, t, h, &rec).as_slice())?.is_some()
+            {
+                continue;
+            }
+            if let Some(previous) = previous {
+                let changes = hours.entry(previous).or_default();
+                if let Some(earlier) = changes.put.remove(&rec.key)
+                    && let Some(displaced) = &mut displaced
+                {
+                    displaced.insert(displaced_record_key(c, t, previous, &earlier).as_slice(), ())?;
+                }
+                changes.remove.insert(rec.key);
+            }
+            locations.insert(identity.as_slice(), h)?;
+        }
+        hours.entry(h).or_default().put.insert(rec.key, rec);
     }
-    for ((day, hour), (clear, puts)) in hours {
-        let mut by_key: BTreeMap<[u8; 8], MsgRec> = if clear {
+    for (h, changes) in hours {
+        let (day, hour) = (h / 24, (h % 24) as u8);
+        let mut by_key: BTreeMap<[u8; 8], MsgRec> = if changes.clear {
             BTreeMap::new()
         } else {
             load_msgs(txn, day, c, t, hour)?
@@ -1301,16 +1440,21 @@ fn project_messages(txn: &WriteTransaction, ev: &MsgsEv) -> Result<()> {
                 .map(|m| (m.key, m))
                 .collect()
         };
-        for rec in puts {
-            by_key.insert(rec.key, rec);
+        for key in changes.remove {
+            if let Some(previous) = by_key.remove(&key)
+                && let Some(displaced) = &mut displaced
+            {
+                displaced.insert(displaced_record_key(c, t, h, &previous).as_slice(), ())?;
+            }
         }
+        by_key.extend(changes.put);
         let list: Vec<MsgRec> = by_key.into_values().collect();
         store_msgs(txn, day, c, t, hour, &list)?;
     }
     Ok(())
 }
 
-fn project_day_closed(txn: &WriteTransaction, ev: &DayClosedEv) -> Result<()> {
+fn project_day_closed(txn: &WriteTransaction, ev: &DayClosedEv, replay: bool) -> Result<()> {
     if ev.part == 0 {
         // The close is the whole truth of its day: every source's cells are replaced.
         let lo = Key::new().u32(ev.day);
@@ -1336,7 +1480,7 @@ fn project_day_closed(txn: &WriteTransaction, ev: &DayClosedEv) -> Result<()> {
         project_cells(txn, src)?;
     }
     for msgs in &ev.msgs {
-        project_messages(txn, msgs)?;
+        project_messages(txn, msgs, replay.then_some(ReplayMessage::Snapshot))?;
     }
     Ok(())
 }
@@ -1361,7 +1505,6 @@ struct Prepared<'a> {
     checked: contract::Checked<'a>,
     /// Cells by absolute hour, summed by identity.
     hours: BTreeMap<u32, Vec<CellEv>>,
-    /// Messages by absolute hour, deduped by key (the last of a key in the report stands).
     msgs: BTreeMap<u32, Vec<MsgEv>>,
     same: BTreeSet<u32>,
 }
@@ -1370,7 +1513,7 @@ fn nano_opt(v: Option<f64>) -> Option<u64> {
     v.map(contract::nano)
 }
 
-fn prepare(report: &Report) -> Result<Prepared<'_>> {
+fn prepare(report: &Report, message_hours: Option<std::ops::RangeInclusive<u32>>) -> Result<Prepared<'_>> {
     let checked = report.check()?;
     let mut hours: BTreeMap<u32, BTreeMap<(Option<String>, String, String, Option<String>, Option<String>), CellEv>> =
         BTreeMap::new();
@@ -1434,12 +1577,42 @@ fn prepare(report: &Report) -> Result<Prepared<'_>> {
             }
         }
     }
-    let mut msgs: BTreeMap<u32, BTreeMap<String, MsgEv>> = BTreeMap::new();
-    for (m, at) in report.messages.iter().zip(checked.message_ats.iter()) {
-        // dated after the store's clock: left out (counted in `checked.future_dated`)
-        let Some(at) = at else { continue };
+    let selected = select_messages(&checked, |hour| {
+        message_hours.as_ref().is_none_or(|hours| hours.contains(&hour))
+    });
+    let msgs = prepare_messages(&checked, selected.into_values());
+    Ok(Prepared {
+        checked,
+        hours: hours.into_iter().map(|(h, m)| (h, m.into_values().collect())).collect(),
+        msgs,
+        same: report.same_days.iter().copied().collect(),
+    })
+}
+
+fn select_messages<'a>(
+    checked: &contract::Checked<'a>,
+    include_hour: impl Fn(u32) -> bool,
+) -> BTreeMap<&'a str, (usize, u64)> {
+    let mut selected = BTreeMap::new();
+    for (index, (message, at)) in checked.report.messages.iter().zip(&checked.message_ats).enumerate() {
+        if let Some(at) = at
+            && include_hour((at / HOUR_MS) as u32)
+        {
+            selected.insert(message.key.as_str(), (index, *at));
+        }
+    }
+    selected
+}
+
+fn prepare_messages(
+    checked: &contract::Checked<'_>,
+    selected: impl Iterator<Item = (usize, u64)>,
+) -> BTreeMap<u32, Vec<MsgEv>> {
+    let mut msgs: BTreeMap<u32, Vec<MsgEv>> = BTreeMap::new();
+    for (index, at) in selected {
+        let m = &checked.report.messages[index];
         let ev = MsgEv {
-            at: *at,
+            at,
             k: m.key.clone(),
             s: m.session_key.clone(),
             th: m.thread.clone(),
@@ -1456,14 +1629,9 @@ fn prepare(report: &Report) -> Result<Prepared<'_>> {
             cn: nano_opt(m.cost_usd),
             fb: nano_opt(m.fallback_cost_usd),
         };
-        msgs.entry((at / HOUR_MS) as u32).or_default().insert(ev.k.clone(), ev);
+        msgs.entry((at / HOUR_MS) as u32).or_default().push(ev);
     }
-    Ok(Prepared {
-        checked,
-        hours: hours.into_iter().map(|(h, m)| (h, m.into_values().collect())).collect(),
-        msgs: msgs.into_iter().map(|(h, m)| (h, m.into_values().collect())).collect(),
-        same: report.same_days.iter().copied().collect(),
-    })
+    msgs
 }
 
 fn sess_ev(s: &contract::Session, computer: &str, (f, l): (u64, u64)) -> SessEv {
@@ -1739,19 +1907,18 @@ fn push_cells(
 /// same logs writes nothing. Messages carry no settle or raise
 /// rule (they never remove anything and never feed an hour total); one hour block at a
 /// time is compared, so a whole history is never held to decide a report.
-fn decide_messages(txn: &WriteTransaction, p: &Prepared<'_>) -> Result<Vec<MsgEv>> {
-    let r = p.checked.report;
-    let c = intern(txn, K_COMPUTER, &r.computer)?;
-    let t = intern(txn, K_TOOL, &r.tool)?;
+fn decide_messages(txn: &WriteTransaction, report: &Report, msgs: &BTreeMap<u32, Vec<MsgEv>>) -> Result<Vec<MsgEv>> {
+    let c = intern(txn, K_COMPUTER, &report.computer)?;
+    let t = intern(txn, K_TOOL, &report.tool)?;
     let mut puts = Vec::new();
-    for (h, list) in &p.msgs {
+    for (h, list) in msgs {
         let (day, hour) = (h / 24, (h % 24) as u8);
         let stored: BTreeMap<[u8; 8], MsgRec> = load_msgs(txn, day, c, t, hour)?
             .into_iter()
             .map(|m| (m.key, m))
             .collect();
         for ev in list {
-            let (_, _, rec) = msg_from_ev(txn, ev)?;
+            let rec = msg_from_ev(txn, ev)?;
             if stored.get(&rec.key) != Some(&rec) {
                 puts.push(ev.clone());
             }
@@ -1799,7 +1966,7 @@ fn ingest_prepared_messages(engine: &Engine, prepared: &[Prepared<'_>]) -> Resul
         let (mut messages, mut events) = (0, 0);
         for p in prepared.iter().filter(|p| !p.msgs.is_empty()) {
             let r = p.checked.report;
-            let puts = decide_messages(batch.txn, p)?;
+            let puts = decide_messages(batch.txn, r, &p.msgs)?;
             messages += puts.len();
             events += push_messages(batch, &r.computer, &r.tool, puts, Vec::new())?;
         }
@@ -1813,39 +1980,44 @@ fn ingest_prepared_messages(engine: &Engine, prepared: &[Prepared<'_>]) -> Resul
 /// source's settle line, older than the 31-day live window, or absent after a complete
 /// live report covering that hour).
 pub fn ingest_scanner_messages(engine: &Engine, report: &Report) -> Result<Vec<usize>> {
-    let mut p = prepare(report)?;
+    let checked = report.check()?;
     engine.commit(LogId::Ledger, |batch| {
         let c = intern(batch.txn, K_COMPUTER, &report.computer)?;
         let t = intern(batch.txn, K_TOOL, &report.tool)?;
         let src = read_source(batch.txn, c, t)?;
         let settle_h = src.settle_h;
-        let read_h = (p.checked.read_at_ms / HOUR_MS) as u32;
-        let live_window_start_h = (p.checked.read_at_ms.saturating_sub(31 * DAY_MS) / HOUR_MS) as u32;
+        let read_h = (checked.read_at_ms / HOUR_MS) as u32;
+        let live_window_start_h = (checked.read_at_ms.saturating_sub(31 * DAY_MS) / HOUR_MS) as u32;
         let covered = if report.complete {
-            p.checked.cover_from_ms.map(|from| ((from / HOUR_MS) as u32, read_h))
+            checked.cover_from_ms.map(|from| ((from / HOUR_MS) as u32, read_h))
         } else {
             None
         };
         let mut days = BTreeMap::new();
-        for &h in p.msgs.keys() {
-            if let std::collections::btree_map::Entry::Vacant(day) = days.entry(h / 24) {
-                let hours = load_day(batch.txn, h / 24, c, t)?
+        for &at in checked.message_ats.iter().flatten() {
+            let day = (at / DAY_MS) as u32;
+            if let std::collections::btree_map::Entry::Vacant(entry) = days.entry(day) {
+                let hours = load_day(batch.txn, day, c, t)?
                     .into_iter()
                     .fold(0u32, |mask, cell| mask | (1 << cell.hour));
-                day.insert(hours);
+                entry.insert(hours);
             }
         }
-        p.msgs.retain(|h, _| days[&(h / 24)] & (1 << (h % 24)) != 0);
-        let puts = decide_messages(batch.txn, &p)?;
+        let selected = select_messages(&checked, |h| days[&(h / 24)] & (1 << (h % 24)) != 0);
+        let msgs = prepare_messages(&checked, selected.values().copied());
+        let puts = decide_messages(batch.txn, report, &msgs)?;
         push_messages(batch, &report.computer, &report.tool, puts, Vec::new())?;
-        Ok(p.checked
+        Ok(checked
             .message_ats
             .iter()
+            .zip(&report.messages)
             .enumerate()
-            .filter_map(|(index, at)| {
+            .filter_map(|(index, (at, message))| {
                 let at = (*at)?;
                 let h = (at / HOUR_MS) as u32;
-                let published = p.msgs.contains_key(&h);
+                let published = selected
+                    .get(message.key.as_str())
+                    .is_some_and(|(winner, _)| index <= *winner);
                 let unpublishable = !published
                     && (settle_h.is_some_and(|settle| h < settle)
                         || h < live_window_start_h
@@ -1961,7 +2133,7 @@ pub fn ingest(engine: &Engine, reports: &[Report]) -> Result<IngestResult> {
     let mut result = IngestResult::default();
     let mut prepared = Vec::new();
     for (index, report) in reports.iter().enumerate() {
-        match prepare(report) {
+        match prepare(report, None) {
             Ok(p) => prepared.push(p),
             Err(e) => result
                 .refused
@@ -2162,8 +2334,8 @@ fn repair_projection(
     {
         fail!("invalid", "Analytics import repair must address one source");
     }
-    let raw_rows = prepare(raw)?;
-    let kept_rows = prepare(selected)?;
+    let raw_rows = prepare(raw, None)?;
+    let kept_rows = prepare(selected, None)?;
     let mut closed = None;
     let mut converged = true;
     for log in [LogId::Readings, LogId::Ledger] {
@@ -2676,9 +2848,15 @@ pub fn prune(engine: &Engine, now: u64, retention_days: Option<u64>) -> Result<J
                     .collect::<std::result::Result<_, _>>()?
             };
             {
-                let mut t = txn.open_table(ACT_MSG)?;
+                let mut messages = txn.open_table(ACT_MSG)?;
+                let mut locations = txn.open_table(ACT_MSG_BY_KEY)?;
                 for k in &msg_keys {
-                    t.remove(k.as_slice())?;
+                    let (c, t) = (db::be_u32(k, 4), db::be_u32(k, 8));
+                    if let Some(block) = messages.remove(k.as_slice())? {
+                        for message in decode_msgs(block.value())? {
+                            locations.remove(msg_identity(c, t, &message.key).as_slice())?;
+                        }
+                    }
                 }
             }
             n += msg_keys.len();
@@ -3590,7 +3768,7 @@ fn prepare_reimport(report: &Report, from_h: u32, to_h: u32) -> Result<Prepared<
     if from_h > to_h || to_h - from_h > 24 * 366 * 10 {
         fail!("invalid", "the re-import range is inverted or over ten years");
     }
-    prepare(report)
+    prepare(report, Some(from_h..=to_h))
 }
 
 /// Inspect the same store snapshot for both dry run and apply: counts new messages to add
@@ -3616,6 +3794,7 @@ fn reimport_preview(
     };
     let hours = read.open_table(ACT_HOUR)?;
     let messages = read.open_table(ACT_MSG)?;
+    let locations = read.open_table(ACT_MSG_BY_KEY)?;
     let dict = read.open_table(ACT_DICT)?;
     let mut names = Names::new(&dict);
     let mut text = |kind, id| names.opt(kind, id);
@@ -3675,6 +3854,9 @@ fn reimport_preview(
                 for ev in incoming_msgs {
                     let key = session_bytes(Some(&ev.k));
                     match stored_by_key.get(&key) {
+                        None if locations.get(msg_identity(c, t, &key).as_slice())?.is_some() => {
+                            message_conflicts += 1;
+                        }
                         None => messages_added += 1,
                         Some(rec) => {
                             let stored_ev = ev_from_msg(&mut text, day, hour, rec)?;
@@ -3719,14 +3901,6 @@ pub fn preview_reimport_hours(
     reimport_preview(db.as_ref(), &p, from_h, to_h)
 }
 
-/// Additive-only re-import for hours `[fromH, toH]`: adds only per-message records whose
-/// `(computer, tool, key)` is not already stored for that hour and whose hour already has
-/// durable stored cells. Never writes, lowers, clears, or deletes stored cells or messages.
-/// Same-key messages with differing values keep the stored record and are counted in
-/// `message_conflicts`. Re-read hour cell totals are compared against stored totals and
-/// reported in `hour_diffs`. Writes are put-only (`activity.messages` without `clear`) on
-/// `LogId::Ledger` and idempotent, so a crash mid-run never loses stored records and a rerun
-/// finishes.
 pub fn reimport_hours(
     engine: &Engine,
     report: &Report,
@@ -3757,9 +3931,6 @@ pub fn reimport_hours(
     Ok(result)
 }
 
-/// Additive decision for [`reimport_hours`]: selects only incoming messages in `[from_h, to_h]`
-/// for source-hours that already have durable stored cells and whose `(computer, tool, key)`
-/// is absent from that hour's stored `act_msg` block.
 fn decide_additive_messages(txn: &WriteTransaction, p: &Prepared<'_>, from_h: u32, to_h: u32) -> Result<Vec<MsgEv>> {
     let r = p.checked.report;
     let ids = {
@@ -3772,6 +3943,7 @@ fn decide_additive_messages(txn: &WriteTransaction, p: &Prepared<'_>, from_h: u3
     let (Some(c), Some(t)) = ids else {
         return Ok(Vec::new());
     };
+    let locations = txn.open_table(ACT_MSG_BY_KEY)?;
     let mut days: BTreeMap<u32, u32> = BTreeMap::new();
     let mut puts = Vec::new();
     for (&h, list) in p.msgs.range(from_h..=to_h) {
@@ -3788,10 +3960,9 @@ fn decide_additive_messages(txn: &WriteTransaction, p: &Prepared<'_>, from_h: u3
         if mask & (1u32 << hour) == 0 {
             continue;
         }
-        let stored_keys: BTreeSet<[u8; 8]> = load_msgs(txn, day, c, t, hour)?.into_iter().map(|m| m.key).collect();
         for ev in list {
             let key = session_bytes(Some(&ev.k));
-            if !stored_keys.contains(&key) {
+            if locations.get(msg_identity(c, t, &key).as_slice())?.is_none() {
                 puts.push(ev.clone());
             }
         }

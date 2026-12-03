@@ -1057,7 +1057,8 @@ Tables `act_dict`, `act_dict_rev`, `act_hour` (one packed value per UTC day, com
 `act_session`, `act_session_by_last` (a covering index: first and last time and an interned
 signature, so a range's sessions are counted without reading a row), `act_cover`, `act_source`,
 `act_day_closed`, `act_scan`, `act_backfill`, `act_msg` (one zstd-compressed packed block per UTC
-hour, computer and tool: its per-message records in time order, design 3.3a), and the volatile
+hour, computer and tool: its per-message records in time order, design 3.3a),
+`act_msg_by_key` (the absolute hour for each computer, tool and message key), and the volatile
 `act_live` (minute-precision last read, written without a log event). Events `activity.cells`
 (readings, or ledger for a closed day), `activity.messages` (ledger, put-only, written after durable
 hour cells and preserved across day close and readings retirement), `activity.read` (ledger, scan
@@ -1084,9 +1085,10 @@ read covered are gaps, shown as such.
 
 Messages carry no settle or raise rule: a record is written to the ledger from its first insert
 (after its hour's cells are durable, never feeding a total, and preserved across legacy day closes
-and readings retirement), a later live record of the same key replaces it (a streamed reply read
-again with its final counts), and only records that differ are written — one hour block compared at
-a time, so a whole history is never held to decide a report. Missing per-message records can be
+and readings retirement). A later live record with the same computer, tool and key replaces the
+existing record, such as a streamed reply read again with its final counts. If its timestamp changes
+hours, the same write moves the record to the new hour. Only records that differ are written.
+Missing per-message records can be
 back-filled by additive re-import: `aac-xtask reimport-hours --computer <id> --tool <kind> --from <ISO hour> --to <ISO hour> [--ccs-home <dir>] [--store <dir>] [--dry-run] [--answer <file>] [--scan-bin <path>] [--home <dir>]`
 (`crates/aac-xtask/src/reimport.rs`, both UTC hour starts inclusive) re-reads the source logs for a chosen
 hour range and adds only per-message records whose `(computer, tool, key)` is not already stored
@@ -1102,10 +1104,13 @@ Stop the dashboard before applying additions so the apply can take `store.lock`.
 
 ### 12.4 Replay
 
-Before a day closes only readings events touch it; its close replaces the whole day; later changes
-to it are ledger events after the close. Replay (readings, then ledger) therefore rebuilds the same
-tables; session merges are commutative. `retire_segments` also waits for the activity projector's
-readings checkpoint and for the oldest open activity day.
+Cell replay applies Readings before Ledger, so a day-close snapshot replaces the earlier cells.
+Session merges are commutative. Message replay merges legacy Readings writes with Ledger writes and
+day-close snapshots by their recorded observation time, preserving sequence order within each log.
+Readings come first when both logs record the same millisecond. Day-close snapshots can restore
+records after Readings retire. A snapshot skips a copy of a record that a replayed update already moved.
+`retire_segments` waits for the activity projector's readings checkpoint and the oldest open
+activity day.
 
 ### 12.5 Retention
 

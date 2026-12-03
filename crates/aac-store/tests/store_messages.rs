@@ -136,6 +136,299 @@ fn an_updated_message_replaces_by_key() {
 }
 
 #[test]
+fn rollback_readings_message_updates_survive_reupgrade_and_rebuild() {
+    use aac_store::engine::{Config, LogId, Projector};
+    use aac_store::error::Result;
+    use aac_store::event::Event;
+    use aac_store::log::Finding;
+    use redb::WriteTransaction;
+
+    struct Release67Activity;
+    impl Projector for Release67Activity {
+        fn name(&self) -> &'static str {
+            "activity"
+        }
+        fn version(&self) -> u32 {
+            1
+        }
+        fn reads(&self, _: LogId) -> bool {
+            true
+        }
+        fn apply(&self, txn: &WriteTransaction, log: LogId, event: &Event) -> Result<Vec<Finding>> {
+            activity::ActivityProjector.apply(txn, log, event)
+        }
+        fn reset(&self, txn: &WriteTransaction) -> Result<()> {
+            activity::ActivityProjector.reset(txn)
+        }
+    }
+
+    let dir = temp_dir("msg-rollback-update");
+    let read = T0 + 40 * D;
+    let hour = read - H;
+    {
+        let engine = open(&dir);
+        let result = ingest(
+            &engine,
+            vec![complete(
+                read,
+                vec![cell(hour, 100)],
+                vec![message(hour + 1_000, KEY_1, 100, 10)],
+            )],
+        );
+        assert_eq!(result["messages"], 1);
+        engine.close().unwrap();
+    }
+
+    let output_tokens = |engine: &Engine| {
+        messages(engine, hour, hour + H)
+            .iter()
+            .map(|message| message["outputTokens"].as_u64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    {
+        let rollback = Engine::open(&dir, Config::default(), vec![Box::new(Release67Activity)]).unwrap();
+        assert_eq!(output_tokens(&rollback), [10]);
+        rollback
+            .commit(LogId::Readings, |batch| {
+                let payload = aac_store::msgpack::from_json(&json!({
+                    "c": "ubuntu", "t": "codex",
+                    "put": [
+                        {"at": hour + 1_000, "k": KEY_1, "s": SESSION_A, "m": "gpt-6", "i": 100, "o": 42},
+                        {"at": hour + 2_000, "k": KEY_2, "s": SESSION_A, "m": "gpt-6", "i": 100, "o": 31},
+                    ],
+                }))?;
+                let observed_at = aac_store::engine::now_ms() + 1;
+                batch.push(Event::new("activity.messages", observed_at, payload))?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(output_tokens(&rollback), [42, 31]);
+        rollback.close().unwrap();
+    }
+
+    for phase in ["re-upgrade", "restart", "rebuild", "restart after rebuild"] {
+        if phase == "rebuild" {
+            std::fs::rename(dir.join("aac.redb"), dir.join("before-rebuild.redb")).unwrap();
+        }
+        let engine = open(&dir);
+        assert_eq!(output_tokens(&engine), [42, 31], "{phase}");
+        engine.close().unwrap();
+    }
+}
+
+#[test]
+fn rollback_message_clears_replay_between_ledger_writes_and_day_close_snapshots() {
+    use aac_store::engine::LogId;
+    use aac_store::event::Event;
+
+    let dir = temp_dir("msg-rollback-clear");
+    let hour = T0 + 40 * D;
+    let abs_hour = (hour / H) as u32;
+    let record = |hour: u64, key: &str, output: u64| json!({"at": hour, "k": key, "m": "gpt-6", "o": output});
+    let first = json!({
+        "c": "ubuntu", "t": "codex",
+        "put": [record(hour, KEY_1, 10), record(hour, KEY_2, 12)],
+    });
+    let clear = json!({
+        "c": "ubuntu", "t": "codex",
+        "clear": [abs_hour, abs_hour + 1], "put": [record(hour, KEY_1, 42)],
+    });
+    let close = json!({
+        "day": hour / D, "part": 0, "parts": 2,
+    });
+    let snapshot = json!({
+        "day": hour / D, "part": 1, "parts": 2,
+        "msgs": [{
+            "c": "ubuntu", "t": "codex",
+            "put": [record(hour, KEY_1, 55), record(hour + H, "cccccccccccccccc", 31)],
+        }],
+    });
+    let output_tokens = |engine: &Engine| {
+        messages(engine, hour, hour + 2 * H)
+            .iter()
+            .map(|message| message["outputTokens"].as_u64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    {
+        let engine = open(&dir);
+        for (offset, log, kind, payload) in [
+            (0, LogId::Ledger, "activity.messages", first),
+            (1, LogId::Readings, "activity.messages", clear),
+            (2, LogId::Ledger, "activity.day_closed", close),
+            (2, LogId::Ledger, "activity.day_closed", snapshot),
+        ] {
+            engine
+                .commit(log, |batch| {
+                    batch.push(Event::new(
+                        kind,
+                        hour + offset,
+                        aac_store::msgpack::from_json(&payload)?,
+                    ))?;
+                    Ok(())
+                })
+                .unwrap();
+        }
+        assert_eq!(output_tokens(&engine), [55, 31]);
+        engine.close().unwrap();
+    }
+
+    std::fs::rename(dir.join("aac.redb"), dir.join("before-rebuild.redb")).unwrap();
+    let engine = open(&dir);
+    assert_eq!(output_tokens(&engine), [55, 31]);
+    engine.close().unwrap();
+}
+
+#[test]
+fn cross_hour_scanner_revision_moves_the_single_message() {
+    let dir = temp_dir("msg-cross-hour-revision");
+    let ten_am = T0 + 40 * D + 10 * H;
+    let original_at = ten_am - 2_000;
+    let revised_at = ten_am + 2_000;
+    let key = "59aa4ad5589f17ff";
+    {
+        let engine = open(&dir);
+        let original = complete(ten_am, vec![cell(ten_am - H, 3)], vec![message(original_at, key, 0, 3)]);
+        assert_eq!(ingest(&engine, vec![original])["messages"], 1);
+        let revised_cells = complete(ten_am + 3_000, vec![cell(ten_am, 25)], vec![]);
+        assert_eq!(ingest(&engine, vec![revised_cells])["accepted"], 1);
+        let pending = typed(complete(ten_am + 3_000, vec![], vec![message(revised_at, key, 0, 25)]));
+        assert_eq!(activity::ingest_scanner_messages(&engine, &pending).unwrap(), [0]);
+        let kept = messages(&engine, original_at, revised_at);
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(kept[0]["outputTokens"], 25);
+
+        let partial = |read, messages| {
+            let mut report = complete(read, vec![], messages);
+            report["complete"] = json!(false);
+            report["coverFrom"] = Json::Null;
+            report["state"] = json!("partial");
+            typed(report)
+        };
+        let both = partial(
+            ten_am + 3_000,
+            vec![message(original_at, key, 0, 3), message(revised_at, key, 0, 25)],
+        );
+        assert_eq!(activity::ingest_scanner_messages(&engine, &both).unwrap(), [0, 1]);
+        let next_hour_pending = partial(
+            ten_am + H + 3_000,
+            vec![
+                message(ten_am + 10_000, KEY_2, 0, 7),
+                message(ten_am + H + 2_000, KEY_2, 0, 8),
+            ],
+        );
+        assert_eq!(
+            activity::ingest_scanner_messages(&engine, &next_hour_pending).unwrap(),
+            [0]
+        );
+        engine.close().unwrap();
+    }
+    for phase in ["restart", "rebuild"] {
+        if phase == "rebuild" {
+            std::fs::rename(dir.join("aac.redb"), dir.join("before-rebuild.redb")).unwrap();
+        }
+        let engine = open(&dir);
+        let kept = messages(&engine, original_at, revised_at);
+        assert_eq!(kept.len(), 1, "{phase}");
+        assert_eq!(kept[0]["key"], key);
+        assert_eq!(kept[0]["at"], iso(revised_at));
+        assert_eq!(kept[0]["outputTokens"], 25);
+        engine.close().unwrap();
+    }
+}
+
+#[test]
+fn cross_hour_rollback_move_survives_a_snapshot_of_the_old_hour() {
+    use aac_store::engine::LogId;
+    use aac_store::event::Event;
+
+    let midnight = T0 + 41 * D;
+    let original_at = midnight - 2_000;
+    let revised_at = midnight + 2_000;
+    for (snapshot_output, expected_at, expected_output) in [(3, revised_at, 25), (42, original_at, 42)] {
+        let dir = temp_dir("msg-rollback-move");
+        let message_put = |at: u64, output: u64| {
+            json!({
+                "c": "ubuntu", "t": "codex",
+                "put": [{"at": at, "k": KEY_1, "m": "gpt-6", "o": output}],
+            })
+        };
+        {
+            let engine = open(&dir);
+            for (offset, log, kind, payload) in [
+                (0, LogId::Ledger, "activity.messages", message_put(original_at, 3)),
+                (1, LogId::Readings, "activity.messages", message_put(revised_at, 25)),
+                (
+                    2,
+                    LogId::Ledger,
+                    "activity.day_closed",
+                    json!({"day": original_at / D, "part": 0, "parts": 1, "msgs": [message_put(original_at, snapshot_output)]}),
+                ),
+            ] {
+                engine
+                    .commit(log, |batch| {
+                        batch.push(Event::new(
+                            kind,
+                            midnight + offset,
+                            aac_store::msgpack::from_json(&payload)?,
+                        ))?;
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+            engine.close().unwrap();
+        }
+
+        std::fs::rename(dir.join("aac.redb"), dir.join("before-rebuild.redb")).unwrap();
+        let engine = open(&dir);
+        let kept = messages(&engine, original_at, revised_at);
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(kept[0]["at"], iso(expected_at));
+        assert_eq!(kept[0]["outputTokens"], expected_output);
+        engine.close().unwrap();
+    }
+}
+
+#[test]
+fn cross_hour_additive_reimport_keeps_the_existing_identity() {
+    let dir = temp_dir("msg-cross-hour-reimport");
+    let engine = open(&dir);
+    let read = T0 + 40 * D + 11 * H;
+    let hour = read - H;
+    let original_at = hour - 2_000;
+    let revised_at = hour + 2_000;
+    assert_eq!(
+        ingest(
+            &engine,
+            vec![complete(
+                read,
+                vec![cell(hour - H, 3), cell(hour, 25)],
+                vec![message(original_at, KEY_1, 0, 3)],
+            )],
+        )["messages"],
+        1
+    );
+
+    let incoming = typed(complete(
+        read,
+        vec![cell(hour, 25)],
+        vec![message(revised_at, KEY_1, 0, 25)],
+    ));
+    let target_hour = (hour / H) as u32;
+    for dry_run in [true, false] {
+        let result = activity::reimport_hours(&engine, &incoming, target_hour, target_hour, dry_run).unwrap();
+        assert_eq!(
+            (result.messages_added, result.message_conflicts, result.events),
+            (0, 1, 0)
+        );
+    }
+    let kept = messages(&engine, original_at, revised_at);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0]["at"], iso(original_at));
+    assert_eq!(kept[0]["outputTokens"], 3);
+    engine.close().unwrap();
+}
+
+#[test]
 fn messages_do_not_change_hour_totals() {
     // Golden: the same cells with and without messages give the same Analytics rows.
     let read = T0 + 40 * D;
@@ -1335,7 +1628,6 @@ fn preview_reimport_refuses_older_activity_projector_version_as_unsupported() {
         "must report unsupported (not false corrupt): {err}"
     );
 
-    // Opening the store once rebuilds the activity projection to v2 cleanly, after which preview works.
     {
         let engine = open(&dir);
         engine.close().expect("close rebuilt");
