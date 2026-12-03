@@ -258,6 +258,9 @@ fn quoted_value(raw: &str, quote: u8) -> Result<Value, Failure> {
 }
 
 fn unquoted_value(raw: &str) -> Value {
+    if raw.starts_with('#') {
+        return Value::Empty;
+    }
     let bytes = raw.as_bytes();
     let cut = bytes
         .windows(2)
@@ -980,5 +983,34 @@ mod tests {
         assert_eq!(err.cause, Cause::ConfirmationInvalid);
         assert!(!backup_path(&fresh.ccs, Tool::MistralVibe).exists());
         assert!(!written_by_aac(&fresh.ccs, Tool::MistralVibe, &fp(KEY_A)).unwrap());
+    }
+
+    #[test]
+    fn l2_comment_only_unquoted_value_counts_as_absent() {
+        for content in [
+            "A=1\nMISTRAL_API_KEY= # comment\nB=2\n",
+            "A=1\nMISTRAL_API_KEY=#comment\nB=2\n",
+        ] {
+            let fx = fixture(true);
+            write_0600(&fx.env(), content.as_bytes());
+            assert_eq!(inspect(&fx.home, Tool::MistralVibe), Inspect::Absent);
+            assert_eq!(
+                apply(&fx.ccs, &fx.home, Tool::MistralVibe, KEY_A, "absent").unwrap(),
+                Applied::Applied
+            );
+            assert_eq!(fx.read(), format!("A=1\nMISTRAL_API_KEY='{KEY_A}'\nB=2\n"));
+            assert_eq!(
+                unapply(&fx.ccs, &fx.home, Tool::MistralVibe, &fp(KEY_A)).unwrap(),
+                Unapplied::Restored
+            );
+            assert_eq!(fx.read(), content);
+        }
+
+        let quoted = fixture(true);
+        write_0600(&quoted.env(), b"MISTRAL_API_KEY='#literal'\n");
+        assert_eq!(
+            inspect(&quoted.home, Tool::MistralVibe),
+            Inspect::Key(fp("#literal"))
+        );
     }
 }
