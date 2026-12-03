@@ -480,10 +480,11 @@ fn apply_with_hook(
             "tool key file byte cap exceeded",
         ));
     }
-    let backup = match (read_backup(ccs_root, tool)?, current_fp.as_deref()) {
+    let prior_backup = read_backup(ccs_root, tool)?;
+    let backup = match (&prior_backup, current_fp.as_deref()) {
         (Some(kept), Some(current)) if kept.wrote == current => Backup {
             wrote: key_fp.clone(),
-            line: kept.line,
+            line: kept.line.clone(),
         },
         _ => Backup {
             wrote: key_fp.clone(),
@@ -491,13 +492,23 @@ fn apply_with_hook(
         },
     };
     write_backup(ccs_root, tool, &backup)?;
-    write_private_atomic(
+    if let Err(error) = write_private_atomic(
         home,
         &tool.file_path(home),
         &new_bytes,
         Some(&current_bytes),
         before_rename,
-    )?;
+    ) {
+        match &prior_backup {
+            Some(previous) => {
+                let _ = write_backup(ccs_root, tool, previous);
+            }
+            None => {
+                let _ = erase_backup(ccs_root, tool);
+            }
+        }
+        return Err(error);
+    }
     Ok(Applied::Applied)
 }
 
@@ -920,5 +931,54 @@ mod tests {
                 .cause,
             Cause::PermissionDenied
         );
+    }
+
+    #[test]
+    fn m6_failed_apply_restores_prior_backup_and_erases_new_backup() {
+        let fx = fixture(true);
+        let original = format!("A=1\nMISTRAL_API_KEY='{KEY_C}'\n");
+        write_0600(&fx.env(), original.as_bytes());
+        assert_eq!(
+            apply(&fx.ccs, &fx.home, Tool::MistralVibe, KEY_A, &fp(KEY_C)).unwrap(),
+            Applied::Applied
+        );
+        assert!(written_by_aac(&fx.ccs, Tool::MistralVibe, &fp(KEY_A)).unwrap());
+
+        let path = fx.env();
+        let raced = format!("A=2\nMISTRAL_API_KEY='{KEY_A}'\n");
+        let err = apply_with_hook(
+            &fx.ccs,
+            &fx.home,
+            Tool::MistralVibe,
+            KEY_B,
+            &fp(KEY_A),
+            &mut || write_0600(&path, raced.as_bytes()),
+        )
+        .unwrap_err();
+        assert_eq!(err.cause, Cause::ConfirmationInvalid);
+        assert_eq!(fx.read(), raced);
+        assert!(written_by_aac(&fx.ccs, Tool::MistralVibe, &fp(KEY_A)).unwrap());
+        assert!(!written_by_aac(&fx.ccs, Tool::MistralVibe, &fp(KEY_B)).unwrap());
+
+        let restored = unapply(&fx.ccs, &fx.home, Tool::MistralVibe, &fp(KEY_A)).unwrap();
+        assert_eq!(restored, Unapplied::Restored);
+        assert_eq!(fx.read(), format!("A=2\nMISTRAL_API_KEY='{KEY_C}'\n"));
+        assert!(!backup_path(&fx.ccs, Tool::MistralVibe).exists());
+
+        let fresh = fixture(true);
+        write_0600(&fresh.env(), b"A=1\n");
+        let fresh_path = fresh.env();
+        let err = apply_with_hook(
+            &fresh.ccs,
+            &fresh.home,
+            Tool::MistralVibe,
+            KEY_A,
+            "absent",
+            &mut || write_0600(&fresh_path, b"A=2\n"),
+        )
+        .unwrap_err();
+        assert_eq!(err.cause, Cause::ConfirmationInvalid);
+        assert!(!backup_path(&fresh.ccs, Tool::MistralVibe).exists());
+        assert!(!written_by_aac(&fresh.ccs, Tool::MistralVibe, &fp(KEY_A)).unwrap());
     }
 }
