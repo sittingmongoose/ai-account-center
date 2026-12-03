@@ -875,27 +875,8 @@ fn antigravity_section(
     for (account, own) in accounts.iter().zip(&meters) {
         let id = text(account.get("id"));
         let bound = native.accounts.iter().rev().find(|b| b.id == id);
-        let no_quota_plan = antigravity::no_quota(account);
-        let explains_no_quota = no_quota_plan && normal(account);
-        let no_quota = if explains_no_quota {
-            "No Antigravity quota on this plan"
-        } else {
-            ""
-        };
         let mut cells = Vec::new();
         for col in &columns {
-            if no_quota_plan {
-                let cell = if explains_no_quota {
-                    windows::empty_cell()
-                } else {
-                    MeterView {
-                        na_text: missing_words(account, "Not reported").into(),
-                        ..MeterView::default()
-                    }
-                };
-                cells.push(cell);
-                continue;
-            }
             let w = own.iter().find(|w| w.key() == Some(col.key.as_str()));
             let na = match w {
                 Some(_) => "Unavailable",
@@ -915,30 +896,21 @@ fn antigravity_section(
             }
             cells.push(cell);
         }
-        let plan = text(account.get("plan"));
         let profile = match bound.map(|b| b.profile.as_str()) {
             Some(p) if !p.is_empty() => p.to_string(),
             _ => str_field(get(account.get("capabilities"), "antigravityProfileId"))?
                 .unwrap_or("")
                 .into(),
         };
-        let quota_runs = if no_quota.is_empty() {
-            Vec::new()
-        } else {
-            vec![plain(no_quota)]
-        };
+        let quota_runs = Vec::new();
         rows.push(RowView {
             id: id.into(),
             provider: "antigravity".into(),
             profile,
             email: account_name(account, "Account identity unavailable").0,
             sub_email: account_name(account, "").1,
-            plan: plan.into(),
-            meta: joined(&[
-                plan.to_string(),
-                cx.host_label(account)?,
-                age_or_status(cx, account)?,
-            ]),
+            plan: String::new(),
+            meta: joined(&[cx.host_label(account)?, age_or_status(cx, account)?]),
             status: match bound {
                 Some(b) if !b.status.is_empty() => b.status.clone(),
                 _ => windows::status_word(account)?.into(),
@@ -953,7 +925,7 @@ fn antigravity_section(
             setup: false,
             can_mac: false,
             can_windows: false,
-            amounts_line: no_quota.into(),
+            amounts_line: String::new(),
             amounts_words: words_of(&quota_runs),
             amounts_runs: quota_runs,
             cells,

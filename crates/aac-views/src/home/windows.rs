@@ -204,25 +204,27 @@ pub fn visible<'a>(provider: Option<&str>, account: Acc<'a>) -> R<Vec<Win<'a>>> 
     let mut out = Vec::new();
     for w in rows {
         let desc = || description(&w);
-        let keep =
-            if (provider == Some("codex") && chat_pass(&desc())) || (qwen && subscription(&w)) {
-                false
-            } else if provider == Some("zai") && zai_pack_like(&desc()) {
-                let summary = reset_pack_summary(w.key().unwrap_or(""));
-                let mut any = false;
-                for k in ["used", "limit", "remaining"] {
-                    if let Some(x) = w.num(k)
-                        && (if summary { x > 0.0 } else { x != 0.0 })
-                    {
-                        any = true;
-                        break;
-                    }
+        let keep = if (provider == Some("antigravity") && w.key() == Some("google-ai-credits"))
+            || (provider == Some("codex") && chat_pass(&desc()))
+            || (qwen && subscription(&w))
+        {
+            false
+        } else if provider == Some("zai") && zai_pack_like(&desc()) {
+            let summary = reset_pack_summary(w.key().unwrap_or(""));
+            let mut any = false;
+            for k in ["used", "limit", "remaining"] {
+                if let Some(x) = w.num(k)
+                    && (if summary { x > 0.0 } else { x != 0.0 })
+                {
+                    any = true;
+                    break;
                 }
-                any || valid_date(w.get("expiresAt"))?.is_some()
-                    || valid_date(w.get("resetAt"))?.is_some()
-            } else {
-                true
-            };
+            }
+            any || valid_date(w.get("expiresAt"))?.is_some()
+                || valid_date(w.get("resetAt"))?.is_some()
+        } else {
+            true
+        };
         if !keep {
             continue;
         }
@@ -461,9 +463,6 @@ pub fn antigravity_service(key: Option<&str>) -> &'static str {
 
 /// antigravity-data.mjs `antigravityWindowLabel`.
 pub fn antigravity_window_label(w: &Win) -> String {
-    if w.key() == Some("google-ai-credits") {
-        return "AI credits (overage)".into();
-    }
     if let Some((_, label)) = ANTIGRAVITY_LABELS.iter().find(|(k, _)| Some(*k) == w.key()) {
         return (*label).into();
     }
@@ -563,9 +562,6 @@ pub fn full_window_label(provider: Option<&str>, w: &Win) -> R<String> {
         return Ok("Fable weekly".into());
     }
     let label = w.text("label");
-    if provider == Some("antigravity") && w.key() == Some("google-ai-credits") {
-        return Ok(antigravity_window_label(w));
-    }
     if provider == Some("codex") {
         let mapped = lookup(&[("week", "Weekly"), ("5h", "5-hour")], label)?;
         return match mapped {
@@ -1118,28 +1114,16 @@ pub fn amount_view(cx: &Ctx, account: Acc, w: &Win, no_expiry: bool) -> R<Amount
             expires,
         ]);
     }
-    let credits =
-        is_str(account.get("provider"), "antigravity") && w.key() == Some("google-ai-credits");
     Ok(AmountView {
         key: format!("{}|{}", text(account.get("id")), w.text("key")),
-        label: if credits {
-            antigravity_window_label(w)
-        } else if label.is_empty() {
+        label: if label.is_empty() {
             "Balance".into()
         } else {
             label
         },
         value,
         unit: suffix,
-        sub: joined(&[
-            sub,
-            if credits {
-                super::antigravity::credits_hint(account).into()
-            } else {
-                String::new()
-            },
-            cache_provenance(cx, account, w)?,
-        ]),
+        sub: joined(&[sub, cache_provenance(cx, account, w)?]),
         icon: icon.into(),
         spent,
     })

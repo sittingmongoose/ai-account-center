@@ -9,7 +9,6 @@ use super::windows::{Win, clears_text, status_word};
 use super::{Acc, Ctx};
 use crate::js::*;
 use serde_json::{Map, Value};
-use std::collections::BTreeSet;
 
 use aac_api::details::{Fact, FactGroup, ResetRow, SignInGroup, SignInRow};
 
@@ -44,147 +43,6 @@ pub fn antigravity_service_facts(account: Acc) -> Vec<Fact> {
         }
     }
     facts
-}
-
-fn claude_version(model: &str) -> Option<&str> {
-    let rest = model.strip_prefix("Claude ")?;
-    let rest = rest
-        .strip_prefix("Sonnet ")
-        .or_else(|| rest.strip_prefix("Opus "))?;
-    let (major, minor) = rest.split_once('.')?;
-    (!major.is_empty()
-        && !minor.is_empty()
-        && major.bytes().all(|b| b.is_ascii_digit())
-        && minor.bytes().all(|b| b.is_ascii_digit()))
-    .then_some(rest)
-}
-
-fn orchestrator(model: &str) -> bool {
-    model
-        .strip_prefix("Orchestrator (")
-        .and_then(|rest| rest.strip_suffix(')'))
-        .is_some_and(|inner| !inner.is_empty() && !inner.chars().any(is_line_terminator))
-}
-
-/// antigravity-data.mjs `antigravityPlanFacts`: the plan's models, grouped.
-pub fn antigravity_plan_facts(account: Acc) -> Vec<Fact> {
-    let plan = if is_str(account.get("provider"), "antigravity") {
-        obj(account.get("antigravityPlan"))
-    } else {
-        None
-    };
-    let Some(plan) = plan else {
-        return Vec::new();
-    };
-    let Some(Value::Array(list)) = plan.get("models") else {
-        return Vec::new();
-    };
-    let models: Vec<&str> = list
-        .iter()
-        .filter_map(|m| match m {
-            Value::String(s) => Some(s.as_str()),
-            _ => None,
-        })
-        .collect();
-    let versions: Vec<&str> = models
-        .iter()
-        .filter_map(|m| claude_version(m))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    let mut groups: Vec<String> = Vec::new();
-    if models.iter().any(|m| m.starts_with("Gemini ")) {
-        groups.push("Gemini".into());
-    }
-    if models.iter().any(|m| orchestrator(m)) {
-        groups.push("Orchestrator".into());
-    }
-    if !versions.is_empty() {
-        groups.push(format!("Claude {}", versions.join("/")));
-    }
-    if models.contains(&"GPT-OSS-120B") {
-        groups.push("GPT-OSS".into());
-    }
-    for model in &models {
-        if !model.starts_with("Gemini ")
-            && !orchestrator(model)
-            && claude_version(model).is_none()
-            && *model != "GPT-OSS-120B"
-        {
-            groups.push((*model).into());
-        }
-    }
-    let value = if groups.len() == 1 && groups[0] == "Gemini" {
-        "Gemini only".to_string()
-    } else if groups.is_empty() {
-        "None".to_string()
-    } else {
-        groups.join("; ")
-    };
-    vec![Fact {
-        label: "Models".into(),
-        value,
-        mono: false,
-    }]
-}
-
-/// antigravity-data.mjs `antigravityPlanNote`: the plan's paragraphs, wrapped to 40 columns with a leading blank
-/// line each (the Slint note's height).
-pub fn antigravity_plan_note(account: Acc) -> String {
-    let plan = if is_str(account.get("provider"), "antigravity") {
-        obj(account.get("antigravityPlan"))
-    } else {
-        None
-    };
-    let Some(plan) = plan else {
-        return String::new();
-    };
-    let mut paragraphs: Vec<String> = Vec::new();
-    if let Some(Value::String(summary)) = plan.get("summary") {
-        paragraphs.push(summary.clone());
-    }
-    if let Some(Value::Array(models)) = plan.get("models") {
-        let words: Vec<&str> = models
-            .iter()
-            .filter_map(|m| match m {
-                Value::String(s) => Some(s.as_str()),
-                _ => None,
-            })
-            .collect();
-        paragraphs.push(format!(
-            "Models: {}",
-            if words.is_empty() {
-                "None".to_string()
-            } else {
-                words.join(", ")
-            }
-        ));
-    }
-    if let Some(Value::String(class)) = plan.get("class")
-        && ["pro", "ultra", "ultra-5x", "ultra-20x"].contains(&class.as_str())
-    {
-        paragraphs.push("Family members sharing this plan may share one quota pool.".into());
-    }
-    let mut lines: Vec<String> = Vec::new();
-    for paragraph in paragraphs {
-        let mut wrapped = vec![String::new()];
-        for word in paragraph.split(js_whitespace) {
-            let last = wrapped.len() - 1;
-            let current = &wrapped[last];
-            if !current.is_empty() && utf16_len(current) + utf16_len(word) + 1 > 40 {
-                wrapped.push(word.to_string());
-            } else {
-                let mut line = current.clone();
-                if !line.is_empty() {
-                    line.push(' ');
-                }
-                line.push_str(word);
-                wrapped[last] = line;
-            }
-        }
-        lines.extend(wrapped);
-    }
-    lines.join("\n")
 }
 
 fn claude_grant(key: &str) -> Option<&'static str> {
@@ -396,7 +254,7 @@ pub fn reading_group(cx: &Ctx, account: Acc, profile: &str) -> R<FactGroup> {
     let fetched = valid_date(account.get("fetchedAt"))?;
     let source = text(account.get("source"));
     let host = cx.host_label(account)?;
-    let mut rows: Vec<Fact> = antigravity_plan_facts(account);
+    let mut rows: Vec<Fact> = Vec::new();
     rows.push(Fact {
         label: "Read from".into(),
         value: if source.is_empty() {
@@ -932,110 +790,6 @@ mod tests {
             .iter()
             .filter_map(|w| obj(Some(w)).map(windows::stand_in))
             .collect()
-    }
-
-    fn facts(account: Acc<'_>) -> Vec<(String, String)> {
-        antigravity_plan_facts(account)
-            .into_iter()
-            .map(|f| (f.label, f.value))
-            .collect()
-    }
-
-    #[test]
-    fn plan_models_group_under_short_names() {
-        let ultra = json!({
-            "provider": "antigravity",
-            "antigravityPlan": {
-                "class": "ultra",
-                "summary": "Refreshes every 5 hours up to a weekly limit.",
-                "models": [
-                    "Gemini 4 Neon", "Gemini 4 Carbon", "Gemini 4 Argon", "Gemini 4 Hydrogen",
-                    "Orchestrator (Neon)", "Orchestrator (Carbon)", "Orchestrator (Argon)",
-                    "Gemini 3.8 Flash", "Claude Sonnet 5.5", "Claude Opus 5.5", "GPT-OSS-120B"
-                ],
-                "thirdPartyModels": true,
-                "creditsOverage": true
-            }
-        });
-        assert_eq!(
-            facts(acc(&ultra)),
-            vec![(
-                "Models".to_string(),
-                "Gemini; Orchestrator; Claude 5.5; GPT-OSS".to_string()
-            )]
-        );
-        let gemini =
-            json!({"provider": "antigravity", "antigravityPlan": {"models": ["Gemini 3.8 Flash"]}});
-        assert_eq!(
-            facts(acc(&gemini)),
-            vec![("Models".to_string(), "Gemini only".to_string())]
-        );
-        let empty = json!({"provider": "antigravity", "antigravityPlan": {"models": []}});
-        assert_eq!(
-            facts(acc(&empty)),
-            vec![("Models".to_string(), "None".to_string())]
-        );
-        assert!(facts(acc(&json!({"provider": "antigravity"}))).is_empty());
-        assert!(
-            facts(acc(
-                &json!({"provider": "claude", "antigravityPlan": {"models": ["Gemini 4 Neon"]}})
-            ))
-            .is_empty()
-        );
-        assert!(
-            facts(acc(
-                &json!({"provider": "antigravity", "antigravityPlan": {"models": "Gemini 4 Neon"}})
-            ))
-            .is_empty()
-        );
-        let two = json!({"provider": "antigravity", "antigravityPlan": {"models": ["Claude Opus 5.5", "Claude Sonnet 5.4"]}});
-        assert_eq!(
-            facts(acc(&two)),
-            vec![("Models".to_string(), "Claude 5.4/5.5".to_string())]
-        );
-        let extra = json!({"provider": "antigravity", "antigravityPlan": {"models": ["Gemini 4 Neon", "Llama 7"]}});
-        assert_eq!(
-            facts(acc(&extra)),
-            vec![("Models".to_string(), "Gemini; Llama 7".to_string())]
-        );
-    }
-
-    #[test]
-    fn the_plan_note_names_every_paragraph_and_wraps_at_40() {
-        let ultra = json!({
-            "provider": "antigravity",
-            "antigravityPlan": {
-                "class": "ultra",
-                "summary": "Refreshes every 5 hours up to a weekly limit.",
-                "models": ["Gemini 4 Neon", "Orchestrator (Carbon)", "Claude Sonnet 5.5"]
-            }
-        });
-        let note = antigravity_plan_note(acc(&ultra));
-        let flat = note.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(flat.contains("Refreshes every 5 hours up to a weekly limit."));
-        assert!(flat.contains("Models: Gemini 4 Neon, Orchestrator (Carbon), Claude Sonnet 5.5"));
-        assert!(flat.contains("Family members sharing this plan may share one quota pool."));
-        for line in note.split('\n') {
-            assert!(line.encode_utf16().count() <= 40, "{line:?}");
-        }
-        assert!(note.starts_with("Refreshes every 5 hours"));
-        assert!(!note.contains("\n\n"));
-        let pro = json!({"provider": "antigravity", "antigravityPlan": {"class": "pro", "models": ["Gemini 4 Neon"]}});
-        assert!(antigravity_plan_note(acc(&pro)).contains("Family members"));
-        let free = json!({"provider": "antigravity", "antigravityPlan": {"class": "free", "models": ["Gemini 4 Neon"]}});
-        assert!(!antigravity_plan_note(acc(&free)).contains("Family members"));
-        assert_eq!(
-            antigravity_plan_note(acc(&json!({"provider": "antigravity"}))),
-            ""
-        );
-        let exact = json!({"provider": "antigravity", "antigravityPlan": {"summary": "1234567890123456789012345678901234 56789"}});
-        let note = antigravity_plan_note(acc(&exact));
-        let lines: Vec<&str> = note.split('\n').collect();
-        assert_eq!(lines, vec!["1234567890123456789012345678901234 56789"]);
-        let over = json!({"provider": "antigravity", "antigravityPlan": {"summary": "12345678901234567890123456789012345 56789"}});
-        let note = antigravity_plan_note(acc(&over));
-        let lines: Vec<&str> = note.split('\n').collect();
-        assert_eq!(lines, vec!["12345678901234567890123456789012345", "56789"]);
     }
 
     #[test]

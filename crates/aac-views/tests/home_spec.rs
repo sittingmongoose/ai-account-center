@@ -338,10 +338,15 @@ fn every_home_case_is_equal_or_declined_through_the_fed_path() -> Result<(), Str
     let mut failures = Vec::new();
     let mut words: BTreeMap<&str, usize> = BTreeMap::new();
     let mut built = 0;
+    let dump = std::env::var_os("HOME_SPEC_FED_DUMP");
+    let mut dumped = serde_json::Map::new();
     for case in &table.cases {
         match build_fed_case(case)? {
             Ok(view) => {
                 let got = serde_json::to_string(&view).map_err(|e| e.to_string())?;
+                if dump.is_some() {
+                    dumped.insert(case.name.clone(), got.clone().into());
+                }
                 match &case.expected {
                     Some(want) if *want == got => built += 1,
                     Some(want) => failures.push(format!(
@@ -356,6 +361,13 @@ fn every_home_case_is_equal_or_declined_through_the_fed_path() -> Result<(), Str
             }
             Err(word) => *words.entry(word.0).or_default() += 1,
         }
+    }
+    if let Some(path) = dump {
+        std::fs::write(
+            path,
+            serde_json::to_string_pretty(&dumped).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
     }
     assert!(
         failures.is_empty(),

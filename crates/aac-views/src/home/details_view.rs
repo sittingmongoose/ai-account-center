@@ -5,9 +5,8 @@
 //! are wasm-safe. The composer includes the selected Claude profile's current Open progress from the job store.
 
 use super::details::{
-    antigravity_plan_facts, antigravity_plan_note, antigravity_service_facts, claude_sign_in_facts,
-    claude_sign_in_group, claude_sign_in_note, is_reset_window, reading_group, reset_rows_of,
-    resets_mode, sample_words,
+    antigravity_service_facts, claude_sign_in_facts, claude_sign_in_group, claude_sign_in_note,
+    is_reset_window, reading_group, reset_rows_of, resets_mode, sample_words,
 };
 use super::windows::{self, MeterOpts, Win};
 use super::{Acc, Ctx, account_name, cursor_plan_note, is_max_plan, joined, plan_label, registry};
@@ -274,7 +273,6 @@ fn details(
             mono: false,
         });
     }
-    facts.extend(antigravity_plan_facts(account));
     facts.push(Fact {
         label: "Status".into(),
         value: state.into(),
@@ -370,7 +368,6 @@ fn details(
         can_mac,
         can_windows,
         note: joined(&[
-            antigravity_plan_note(account),
             cursor_plan_note(account).to_string(),
             progress,
             if provider == "claude" {

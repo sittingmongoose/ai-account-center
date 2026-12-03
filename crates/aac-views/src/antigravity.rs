@@ -199,6 +199,9 @@ fn pool_window_inner(value: &Value, time: TimeSource<'_>) -> Admit<Option<(Objec
     let Some(key) = safe_key(window.get("key"), 160) else {
         return Ok(None);
     };
+    if key == "google-ai-credits" {
+        return Ok(None);
+    }
     let used_percent = percent(window.get("usedPercent"));
     let remaining_percent = percent(window.get("remainingPercent"));
     let used = nonnegative(window.get("used"));
@@ -247,11 +250,7 @@ fn pool_window_inner(value: &Value, time: TimeSource<'_>) -> Admit<Option<(Objec
     out.insert("key".into(), json!(key));
     out.insert(
         "label".into(),
-        if key == "google-ai-credits" {
-            json!("AI credits (overage)")
-        } else {
-            json!(display_text(window.get("label"), 80).unwrap_or_else(|| "Model quota".into()))
-        },
+        json!(display_text(window.get("label"), 80).unwrap_or_else(|| "Model quota".into())),
     );
     out.insert(
         "usedPercent".into(),

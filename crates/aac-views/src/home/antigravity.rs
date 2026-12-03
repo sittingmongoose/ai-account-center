@@ -1,7 +1,6 @@
 use super::Acc;
 use super::windows::{Win, antigravity_canonical, antigravity_service, visible};
 use crate::js::*;
-use aac_providers::{ANTIGRAVITY_THIRD_PARTY, ANTIGRAVITY_WEEKLY_ONLY};
 use serde_json::Value;
 
 /// One bound profile (`antigravityView(...).antigravityAccounts[]`): only what Home reads.
@@ -146,13 +145,6 @@ pub fn native(cx: &super::Ctx, accounts: &[Value], inventory: Option<&Value>) ->
 
 /// antigravity-data.mjs `antigravityMissingWindow`.
 pub fn missing_window(account: Acc, key: &str) -> R<&'static str> {
-    let plan = account.get("antigravityPlan");
-    if ANTIGRAVITY_THIRD_PARTY.contains(&key) && is_false(get(plan, "thirdPartyModels")) {
-        return Ok("Not on plan");
-    }
-    if ANTIGRAVITY_WEEKLY_ONLY.contains(&key) && is_str(get(plan, "quotaPolicy"), "weekly") {
-        return Ok("Weekly only");
-    }
     if !antigravity_canonical(key) && has_live_reading(account, antigravity_service(Some(key)))? {
         return Ok("Not reported");
     }
@@ -175,20 +167,4 @@ fn has_live_reading(account: Acc, service: &str) -> R<bool> {
                 && !is_str(w.get("status"), "unavailable")
                 && antigravity_service(w.key()) == service
         }))
-}
-
-/// antigravity-data.mjs `antigravityNoQuota`.
-pub fn no_quota(account: Acc) -> bool {
-    is_str(account.get("provider"), "antigravity")
-        && is_str(get(account.get("antigravityPlan"), "quotaPolicy"), "none")
-        && array(account.get("windows")).is_empty()
-}
-
-/// antigravity-data.mjs `antigravityCreditsHint`.
-pub fn credits_hint(account: Acc) -> &'static str {
-    if is_false(get(account.get("antigravityPlan"), "creditsOverage")) {
-        "Not usable for Antigravity on this plan."
-    } else {
-        "Used only after the plan quota runs out, when AI Credit Overages is on."
-    }
 }

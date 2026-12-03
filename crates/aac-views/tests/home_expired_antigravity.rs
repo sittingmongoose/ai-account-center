@@ -120,7 +120,7 @@ fn assert_unavailable_enterprise_quota(
     for cell in &row.cells {
         assert_eq!(cell.na_text, "Unavailable");
         assert!(!cell.has_value);
-        assert_eq!(cell.value, None);
+        assert_eq!(cell.value_text, "");
     }
     assert!(row.amounts_line.is_empty());
     assert!(row.amounts_runs.is_empty());
@@ -138,12 +138,16 @@ fn enterprise_quota_requiring_sign_in_is_unavailable() -> Result<(), String> {
 }
 
 #[test]
-fn live_and_cached_enterprise_reads_explain_the_no_quota_plan() -> Result<(), String> {
+fn live_and_cached_enterprise_reads_show_unavailable_cells_and_no_plan_line() -> Result<(), String>
+{
     for read_status in ["ok", "cached"] {
         let row = enterprise_quota_row(read_status)?;
-        assert_eq!(row.amounts_line, "No Antigravity quota on this plan");
-        assert_eq!(row.amounts_runs[0].text, row.amounts_line);
-        assert!(row.cells.iter().all(|cell| cell.key.is_empty()));
+        assert!(row.amounts_line.is_empty());
+        assert!(row.amounts_runs.is_empty());
+        for cell in &row.cells {
+            assert_eq!(cell.na_text, "Unavailable");
+            assert!(!cell.has_value);
+        }
     }
     Ok(())
 }
