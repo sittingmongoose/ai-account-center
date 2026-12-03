@@ -5,7 +5,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::io::{self, BufReader, Cursor, Read};
 
@@ -1240,6 +1240,14 @@ impl PriorPrint {
 
     pub fn msg_future_after(&self) -> Option<i64> {
         self.extra("msgFutureAfter").and_then(|value| value.get().parse().ok())
+    }
+
+    pub(crate) fn devin_pending_messages(&self) -> BTreeSet<String> {
+        self.rare
+            .as_deref()
+            .and_then(|rare| rare.unknown.iter().find(|(key, _)| &**key == "devinPendingMessages"))
+            .and_then(|(_, raw)| serde_json::from_str(raw.get()).ok())
+            .unwrap_or_default()
     }
 
     pub fn has_read_through_key(&self) -> bool {

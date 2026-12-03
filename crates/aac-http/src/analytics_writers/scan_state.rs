@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize, Serializer, ser::SerializeMap};
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 const REQUEST_BYTES: usize = 8 * 1024 * 1024;
@@ -1244,6 +1244,13 @@ fn outcome(print: &Print, old: Option<&Print>, snapshot: CursorSnapshot) -> Outc
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MessageCursors {
+    Accept,
+    Backpressured,
+    HoursOnlyRetry,
+}
+
 /// An applied answer's prints, kept until the tool is written back one bucket at a time.
 struct Plan {
     /// The answer's prints, by bucket, in the answer's order.
@@ -1256,12 +1263,36 @@ struct Plan {
     /// Whether only the answer's prints are kept (otherwise the saved ones it left stay).
     enumerated: bool,
     snapshot: CursorSnapshot,
-    preserve_msg_cursors: bool,
+    message_cursors: MessageCursors,
     dropped_prior: bool,
 }
 
-fn keep_old_message_cursor(kind: &str, saved: Print, old: Option<&Print>) -> Print {
-    let mut kept = keep_old_message_marks(kind, saved, old);
+fn keep_devin_pending_messages(saved: Print, old: Option<&RawValue>) -> Print {
+    let Some(old) = old.filter(|raw| raw.get() != "null") else {
+        return saved;
+    };
+    let fields = saved.fields();
+    let Some(fresh) = fields.devin_pending_messages else {
+        return saved.with("devinPendingMessages", old);
+    };
+    if scan_print::same(Some(fresh), Some(old)) {
+        return saved;
+    }
+    let mut keys: BTreeSet<String> = serde_json::from_str(fresh.get()).unwrap_or_default();
+    keys.extend(serde_json::from_str::<BTreeSet<String>>(old.get()).unwrap_or_default());
+    match serde_json::value::to_raw_value(&keys) {
+        Ok(keys) => saved.with("devinPendingMessages", &keys),
+        Err(_) => saved,
+    }
+}
+
+fn keep_old_message_cursor(
+    kind: &str,
+    saved: Print,
+    old: Option<&Print>,
+    mode: MessageCursors,
+) -> Print {
+    let mut kept = keep_old_message_marks(kind, saved, old, mode);
     let old_fields = old
         .filter(|print| print.is_object())
         .map(Print::fields)
@@ -1282,14 +1313,31 @@ fn keep_old_message_cursor(kind: &str, saved: Print, old: Option<&Print>) -> Pri
     kept
 }
 
-fn keep_old_message_marks(kind: &str, saved: Print, old: Option<&Print>) -> Print {
+fn keep_old_message_marks(
+    kind: &str,
+    saved: Print,
+    old: Option<&Print>,
+    mode: MessageCursors,
+) -> Print {
     let zero = RawValue::from_string("0".into()).expect("zero");
     let Some(old) = old.filter(|print| print.is_object()) else {
         return saved.with("msgThrough", &zero).without("msgHead");
     };
     let old_fields = old.fields();
-    let Some(old_through) = old_fields.msg_through.filter(|v| v.get() != "null") else {
-        return saved.without("msgThrough").without("msgHead");
+    let saved = if kind == "devin" {
+        keep_devin_pending_messages(saved, old_fields.devin_pending_messages)
+    } else {
+        saved
+    };
+    let Some(old_through) = old_fields
+        .msg_through
+        .filter(|v| scan_print::as_u64(Some(v)).is_some())
+    else {
+        return if mode == MessageCursors::HoursOnlyRetry {
+            saved.with("msgThrough", &zero).without("msgHead")
+        } else {
+            saved.without("msgThrough").without("msgHead")
+        };
     };
     let saved_fields = saved.fields();
     if scan_print::as_i64(saved_fields.sqlite_min_date_ms)
@@ -1297,6 +1345,11 @@ fn keep_old_message_marks(kind: &str, saved: Print, old: Option<&Print>) -> Prin
         .is_some_and(|(new_min, old_min)| new_min < old_min)
     {
         return saved.with("msgThrough", &zero).without("msgHead");
+    }
+    if mode == MessageCursors::HoursOnlyRetry
+        && scan_print::same(saved_fields.msg_through, Some(old_through))
+    {
+        return saved;
     }
     let same = if kind == "cursor" {
         scan_print::same(old_fields.size, saved_fields.size)
@@ -1449,7 +1502,7 @@ impl Change<'_, '_, '_> {
                     );
                 }
                 if let Some(plan) = &mut self.plan {
-                    plan.preserve_msg_cursors = true;
+                    plan.message_cursors = MessageCursors::Backpressured;
                 }
                 return Ok(false);
             }
@@ -1469,7 +1522,7 @@ impl Change<'_, '_, '_> {
                 );
             }
             if let Some(plan) = &mut self.plan {
-                plan.preserve_msg_cursors = true;
+                plan.message_cursors = MessageCursors::Backpressured;
             }
             return Ok(false);
         }
@@ -1503,7 +1556,7 @@ impl Change<'_, '_, '_> {
                 "Analytics message outbox would exceed cap; applying back-pressure and keeping old message cursors"
             );
             if let Some(plan) = &mut self.plan {
-                plan.preserve_msg_cursors = true;
+                plan.message_cursors = MessageCursors::Backpressured;
             }
             return Ok(false);
         }
@@ -1518,6 +1571,12 @@ impl Change<'_, '_, '_> {
             self.written.bytes += 1;
         }
         Ok(true)
+    }
+
+    pub fn defer_retry_messages(&mut self) {
+        if let Some(plan) = &mut self.plan {
+            plan.message_cursors = MessageCursors::HoursOnlyRetry;
+        }
     }
 
     /// The kept tool's rows, session rows and identities, once it is written back (again by the
@@ -1808,7 +1867,7 @@ impl Change<'_, '_, '_> {
             rejected,
             enumerated,
             snapshot,
-            preserve_msg_cursors: false,
+            message_cursors: MessageCursors::Accept,
             dropped_prior,
         });
         Ok(complete)
@@ -1879,9 +1938,13 @@ impl Change<'_, '_, '_> {
                             Outcome::Unsaved | Outcome::Rejected => None,
                             Outcome::Accepted { .. } => {
                                 let saved = plan.snapshot.save(print);
-                                let saved = if plan.preserve_msg_cursors {
-                                    let mut kept =
-                                        keep_old_message_cursor(kind, saved, prior.get(&key));
+                                let saved = if plan.message_cursors != MessageCursors::Accept {
+                                    let mut kept = keep_old_message_cursor(
+                                        kind,
+                                        saved,
+                                        prior.get(&key),
+                                        plan.message_cursors,
+                                    );
                                     let rewind_cursor = kind == "cursor" && {
                                         let fields = kept.fields();
                                         (plan.dropped_prior
@@ -3643,6 +3706,31 @@ mod tests {
     }
 
     #[test]
+    fn devin_pending_messages_survive_when_the_writer_only_saves_hours() {
+        let old = Print::from_value(&json!({
+            "size": 100, "mtimeMs": 10, "msgThrough": 1789771714,
+            "devinPendingMessages": ["0123456789abcdef", "1111111111111111"]
+        }));
+        let fresh = Print::from_value(&json!({
+            "size": 100, "mtimeMs": 20, "msgThrough": 1789771715, "msgHead": "store",
+            "devinPendingMessages": ["1111111111111111", "2222222222222222"]
+        }));
+        for mode in [
+            MessageCursors::Backpressured,
+            MessageCursors::HoursOnlyRetry,
+        ] {
+            let saved =
+                keep_old_message_cursor("devin", fresh.clone(), Some(&old), mode).to_value();
+            assert_eq!(saved["msgThrough"], 1789771714);
+            assert!(saved["msgHead"].is_null());
+            assert_eq!(
+                saved["devinPendingMessages"],
+                json!(["0123456789abcdef", "1111111111111111", "2222222222222222"])
+            );
+        }
+    }
+
+    #[test]
     fn keep_old_message_cursor_marks_new_and_rewritten_files_unsent_and_preserves_pre_r66() {
         let make_print = |value: Value| Print::from_value(&value);
         let cutoff = 100i64;
@@ -3657,7 +3745,9 @@ mod tests {
             "msgHead": "mh-a"
         }));
 
-        let new_file = keep_old_message_cursor("codex", saved.clone(), None);
+        // Brand-new file under back-pressure: must get msgThrough=0, no msgHead, and not settle.
+        let new_file =
+            keep_old_message_cursor("codex", saved.clone(), None, MessageCursors::Backpressured);
         let new_val = new_file.to_value();
         assert_eq!(
             new_val["msgThrough"],
@@ -3681,7 +3771,12 @@ mod tests {
             "head": "head-a",
             "tail": "tail-b"
         }));
-        let grown_new = keep_old_message_cursor("codex", saved_grown, Some(&new_file));
+        let grown_new = keep_old_message_cursor(
+            "codex",
+            saved_grown,
+            Some(&new_file),
+            MessageCursors::Backpressured,
+        );
         let grown_val = grown_new.to_value();
         assert_eq!(
             grown_val["msgThrough"],
@@ -3701,7 +3796,12 @@ mod tests {
             "msgThrough": 500,
             "msgHead": "mh-old"
         }));
-        let rewritten = keep_old_message_cursor("codex", saved.clone(), Some(&old_sealed));
+        let rewritten = keep_old_message_cursor(
+            "codex",
+            saved.clone(),
+            Some(&old_sealed),
+            MessageCursors::Backpressured,
+        );
         let rewritten_val = rewritten.to_value();
         assert_eq!(
             rewritten_val["msgThrough"],
@@ -3719,7 +3819,12 @@ mod tests {
             "head": "head-a",
             "tail": "tail-a"
         }));
-        let kept_pre66 = keep_old_message_cursor("codex", saved, Some(&old_pre66));
+        let kept_pre66 = keep_old_message_cursor(
+            "codex",
+            saved,
+            Some(&old_pre66),
+            MessageCursors::Backpressured,
+        );
         let pre66_val = kept_pre66.to_value();
         assert!(
             pre66_val.get("msgThrough").is_none() && pre66_val.get("msgHead").is_none(),

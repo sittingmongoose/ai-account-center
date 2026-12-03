@@ -892,7 +892,18 @@ impl ScanAnswer {
         self.messages_wanted = false;
         self.messages_cut = true;
         let base = encode(&self);
-        let reserve = b",\"messages\":[],\"messagesCut\":true".len();
+        let devin_revisit_bytes: usize = self
+            .messages
+            .iter()
+            .filter(|message| message.kind == "devin" && message.offset.is_none())
+            .map(|message| message.key.len() + 3)
+            .sum();
+        let reserve = b",\"messages\":[],\"messagesCut\":true".len()
+            + if devin_revisit_bytes == 0 {
+                0
+            } else {
+                b",\"devinPendingMessages\":[]".len() + devin_revisit_bytes
+            };
         let mut left = cap.saturating_sub(base.len() + reserve);
         drop(base);
         self.messages

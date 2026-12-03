@@ -36,26 +36,42 @@ pub(super) struct Answer {
 
 /// An agent's answer bytes held until the pass applies them, after the computer's last call:
 /// compressed while another call waits.
-pub(super) enum Held {
-    Plain(Vec<u8>),
-    Compressed(Vec<u8>),
+pub(super) struct Held {
+    bytes: Vec<u8>,
+    compressed: bool,
+    pub hours_only_retry: bool,
 }
 
 impl Held {
-    /// Compress the bytes (kept as they are when they cannot be).
-    pub fn squeeze(&mut self) {
-        if let Held::Plain(bytes) = self
-            && let Ok(compressed) = zstd::bulk::compress(bytes, 1)
-        {
-            *self = Held::Compressed(compressed);
+    pub fn plain(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes,
+            compressed: false,
+            hours_only_retry: false,
         }
     }
 
-    /// The answer bytes.
+    pub fn hours_only(bytes: Vec<u8>) -> Self {
+        Self {
+            hours_only_retry: true,
+            ..Self::plain(bytes)
+        }
+    }
+
+    pub fn squeeze(&mut self) {
+        if !self.compressed
+            && let Ok(compressed) = zstd::bulk::compress(&self.bytes, 1)
+        {
+            self.bytes = compressed;
+            self.compressed = true;
+        }
+    }
+
     pub fn bytes(self) -> std::io::Result<Vec<u8>> {
-        match self {
-            Held::Plain(bytes) => Ok(bytes),
-            Held::Compressed(compressed) => zstd::stream::decode_all(&compressed[..]),
+        if self.compressed {
+            zstd::stream::decode_all(&self.bytes[..])
+        } else {
+            Ok(self.bytes)
         }
     }
 }

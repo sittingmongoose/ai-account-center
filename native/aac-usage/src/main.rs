@@ -1,11 +1,25 @@
 use std::io::Read;
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("--version") {
-        println!("{}", aac_usage::protocol::version_json());
-        return;
-    }
+    let mut args = std::env::args().skip(1);
+    let output_budget = match args.next().as_deref() {
+        Some("--version") => {
+            println!("{}", aac_usage::protocol::version_json());
+            return;
+        }
+        Some("--max-output-bytes") => match args
+            .next()
+            .and_then(|text| text.parse::<usize>().ok())
+            .filter(|bytes| *bytes > 0)
+        {
+            Some(bytes) => Some(bytes),
+            None => {
+                eprintln!("aac-usage-scan: output byte budget must be a positive integer");
+                std::process::exit(1);
+            }
+        },
+        _ => None,
+    };
     let mut raw = Vec::new();
     if std::io::stdin()
         .take(8 * 1024 * 1024 + 1)
@@ -32,6 +46,9 @@ fn main() {
         std::process::exit(1);
     };
     aac_usage::protocol::watchdog(&request);
-    let response = aac_usage::protocol::scan_persistent_owned_bytes(request, &home, &env);
+    let response = match output_budget {
+        Some(bytes) => aac_usage::protocol::scan_persistent_bounded_bytes(request, &home, &env, bytes),
+        None => aac_usage::protocol::scan_persistent_owned_bytes(request, &home, &env),
+    };
     aac_usage::protocol::answer_bytes(&response);
 }

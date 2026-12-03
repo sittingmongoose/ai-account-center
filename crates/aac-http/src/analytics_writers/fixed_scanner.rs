@@ -53,10 +53,10 @@ p="$HOME/.cache/ai-account-center/bin/aac-usage-scan-{prefix}"
 [ -x "$p" ] || exit {SCANNER_MISSING}
 got=$( (sha256sum "$p" 2>/dev/null || shasum -a 256 "$p" 2>/dev/null) | cut -c1-64)
 [ "$got" = "{hash}" ] || exit {SCANNER_MISSING}
-exec "$p""#,
+exec "$p" "$@""#,
         prefix = &hash[..12],
     );
-    Some(["/bin/sh".into(), "-c".into(), script.into()].into())
+    Some(["/bin/sh".into(), "-c".into(), script.into(), NAME.into()].into())
 }
 
 pub(super) fn eligible(host: &UsageHost) -> bool {
@@ -77,7 +77,7 @@ pub(super) async fn scan(
     let package = agent_transport::package_root().ok_or(Cause::AgentMissing)?;
     let directory = package.join("dist/native/aac-usage");
     let local = host.alias.is_none();
-    let argv = tokio::task::spawn_blocking(move || {
+    let mut argv = tokio::task::spawn_blocking(move || {
         let bytes = aac_files::read_bounded(&directory.join("manifest.json"), 65536).ok()?;
         let manifest = serde_json::from_slice(&bytes).ok()?;
         if local {
@@ -89,6 +89,11 @@ pub(super) async fn scan(
     .await
     .map_err(|_| Cause::AgentMissing)?
     .ok_or(Cause::AgentMissing)?;
+    argv.extend([
+        OsString::from("--max-output-bytes"),
+        max_bytes.to_string().into(),
+    ]);
+    // The arguments' text is written as it is held, then its line end.
     let input = aac_transport::Stdin::default()
         .part(args)
         .part(Arc::new(b"\n"));
@@ -122,7 +127,7 @@ mod tests {
     #[test]
     fn analytics_fixed_ssh_launch_requires_the_known_scanner_and_preserves_stdin() {
         let home = tempfile::tempdir().expect("fixture home");
-        let body = b"#!/bin/sh\nexec cat\n";
+        let body = b"#!/bin/sh\n[ \"$1\" = --max-output-bytes ] && [ \"$2\" = 4096 ] || exit 88\nexec cat\n";
         let hash = super::super::sha256_hex(body);
         let identity = aac_usage::protocol::version_json();
         assert_eq!(identity["target"], LINUX_TARGET);
@@ -156,6 +161,7 @@ mod tests {
         fs::set_permissions(&scanner, fs::Permissions::from_mode(0o700)).expect("executable");
         let mut child = Command::new(&argv[0])
             .args(&argv[1..])
+            .args(["--max-output-bytes", "4096"])
             .env("HOME", home.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

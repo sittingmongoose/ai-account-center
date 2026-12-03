@@ -2505,3 +2505,153 @@ fn zcode_hourly_usage_keeps_each_session_in_the_same_and_next_hour() {
     let reread = scan(home.path(), &["zcode"], Some(&legacy), false);
     assert_eq!(reread["rows"], answer["rows"]);
 }
+
+fn standalone_scan(home: &Path, request: &Value, budget: Option<usize>) -> Vec<u8> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_aac-usage-scan"));
+    if let Some(budget) = budget {
+        cmd.args(["--max-output-bytes", &budget.to_string()]);
+    }
+    let mut child = cmd
+        .env_clear()
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("CCS_HOME", home.join("ccs"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&serde_json::to_vec(request).unwrap())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{:?}", output.stderr);
+    output.stdout
+}
+
+#[test]
+fn standalone_scanner_resumes_a_page_within_the_caller_byte_budget() {
+    let home = tempfile::tempdir().unwrap();
+    let log = home.path().join(".omp/agent/sessions/2026-09-18T22-48-24_paged.jsonl");
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    let turns: String = (0..24)
+        .map(|i| {
+            json!({"type": "message", "id": format!("turn-{i}"),
+                "timestamp": "2026-09-18T22:48:24Z",
+                "message": { "role": "assistant", "model": "fixture-model",
+                    "usage": { "input": 1, "output": 2, "cacheRead": 0, "cacheWrite": 0 } }})
+            .to_string()
+                + "\n"
+        })
+        .collect();
+    fs::write(log, turns).unwrap();
+    let mut request = json!({"kinds": ["omp"], "minDateMs": 1789000000000i64, "messages": false});
+    let hours_only = standalone_scan(home.path(), &request, None).len();
+    request["messages"] = json!(true);
+    let full = standalone_scan(home.path(), &request, None);
+    let all: Value = serde_json::from_slice(&full).unwrap();
+    let expected: std::collections::BTreeSet<_> = messages(&all)
+        .iter()
+        .map(|msg| msg["key"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(expected.len(), 24);
+    let budget = hours_only + (full.len() - hours_only) / 2;
+
+    let mut delivered = std::collections::BTreeSet::new();
+    for _ in 0..5 {
+        let bytes = standalone_scan(home.path(), &request, Some(budget));
+        assert!(bytes.len() <= budget, "{} bytes exceeded {budget}", bytes.len());
+        let page: Value = serde_json::from_slice(&bytes).unwrap();
+        let sent = messages(&page);
+        assert!(!sent.is_empty(), "page made no progress: {page}");
+        for message in sent {
+            assert!(delivered.insert(message["key"].as_str().unwrap().to_owned()));
+        }
+        if page["messagesCut"] != true {
+            break;
+        }
+        request["fingerprints"]["omp"] = page["kinds"]["omp"]["fingerprints"].clone();
+    }
+    assert_eq!(delivered, expected);
+}
+
+#[test]
+fn devin_reply_finalized_behind_a_page_cursor_emits_once_across_processes() {
+    let home = devin_home();
+    let db = home.path().join(".local/share/devin/cli/sessions.db");
+    let mut connection = Connection::open(&db).unwrap();
+    let tx = connection.transaction().unwrap();
+    let early_node = 1_789_771_815i64;
+    let mut streaming = json!({"message_id": "streaming", "role": "assistant",
+        "metadata": {"metrics": {"input_tokens": 300}}});
+    tx.execute(
+        "INSERT INTO message_nodes (session_id, chat_message, created_at)
+         VALUES ('devin-session-1', ?1, ?2)",
+        rusqlite::params![streaming.to_string(), early_node],
+    )
+    .unwrap();
+    let cap = aac_usage::collector::MAX_MESSAGES;
+    {
+        let mut insert = tx
+            .prepare(
+                "INSERT INTO message_nodes (session_id, chat_message, created_at)
+             VALUES ('devin-session-1', ?1, ?2)",
+            )
+            .unwrap();
+        for i in 0..cap {
+            let reply = json!({"message_id": format!("finished-{i}"), "role": "assistant",
+                "metadata": {"metrics": {"input_tokens": 100, "output_tokens": 5}}});
+            insert
+                .execute(rusqlite::params![reply.to_string(), early_node + 7200 + i as i64])
+                .unwrap();
+        }
+    }
+    tx.commit().unwrap();
+
+    let mut request = json!({"kinds": ["devin"], "minDateMs": 1789000000000i64, "messages": true});
+    let first: Value = serde_json::from_slice(&standalone_scan(home.path(), &request, None)).unwrap();
+    assert_eq!(messages(&first).len(), cap);
+    assert_eq!(first["messagesCut"], true);
+    streaming["metadata"]["metrics"]["output_tokens"] = json!(90);
+    connection
+        .execute(
+            "UPDATE message_nodes SET chat_message = ?1 WHERE created_at = ?2",
+            rusqlite::params![streaming.to_string(), early_node],
+        )
+        .unwrap();
+    drop(connection);
+
+    request["fingerprints"]["devin"] = first["kinds"]["devin"]["fingerprints"].clone();
+    let mut hours_request = request.clone();
+    hours_request["messages"] = json!(false);
+    let budget = standalone_scan(home.path(), &hours_request, None).len() + 96;
+    let bounded_bytes = standalone_scan(home.path(), &request, Some(budget));
+    assert!(bounded_bytes.len() <= budget);
+    let bounded: Value = serde_json::from_slice(&bounded_bytes).unwrap();
+    assert_eq!(bounded["messagesCut"], true);
+    assert!(messages(&bounded).is_empty());
+
+    let mut sent = messages(&first);
+    let mut previous = bounded;
+    for _ in 0..2 {
+        request["fingerprints"]["devin"] = previous["kinds"]["devin"]["fingerprints"].clone();
+        previous = serde_json::from_slice(&standalone_scan(home.path(), &request, None)).unwrap();
+        sent.extend(messages(&previous));
+    }
+    let key = key16("aac-msg-v1:devin:devin-session-1:streaming");
+    let recovered: Vec<_> = sent.iter().filter(|msg| msg["key"] == key).collect();
+    assert_eq!(recovered.len(), 1, "the reply behind the cursor must be sent once");
+    assert_eq!(recovered[0]["at"], early_node * 1000);
+    assert_eq!(recovered[0]["o"], 90);
+    assert!(
+        sent.iter()
+            .any(|msg| msg["key"] == key16(&format!("aac-msg-v1:devin:devin-session-1:finished-{}", cap - 1)))
+    );
+    assert!(messages(&previous).is_empty(), "unchanged final page must be quiet");
+}

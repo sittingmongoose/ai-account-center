@@ -911,19 +911,19 @@ async fn scan_host(
     }
 }
 
-/// Older agents have no message paging. If their complete reply exceeded the frame cap,
-/// preserve the hour scan while the agent is upgraded. The retry asks for no sent cursors.
 async fn scan_live_host(
     agents: &Arc<crate::agent_transport::Agents>,
     host: &crate::agent_transport::UsageHost,
     args: Arc<crate::agent_transport::ArgsText>,
     call_id: &str,
-) -> Result<Vec<u8>, aac_core::Cause> {
+) -> Result<scan_answer::Held, aac_core::Cause> {
     use aac_core::Cause;
     use serde_json::value::RawValue;
     use std::collections::BTreeMap;
 
-    let answer = scan_host(agents, host, Arc::clone(&args), SCAN_DEADLINE_MS, call_id).await;
+    let answer = scan_host(agents, host, Arc::clone(&args), SCAN_DEADLINE_MS, call_id)
+        .await
+        .map(scan_answer::Held::plain);
     if !matches!(
         answer,
         Err(Cause::OutputTooLarge | Cause::AgentMismatch | Cause::Refused | Cause::Damaged)
@@ -950,6 +950,7 @@ async fn scan_live_host(
         call_id,
     )
     .await
+    .map(scan_answer::Held::hours_only)
 }
 
 fn failed_scan_states(host: &str, kinds: &[String], agent_missing: bool) -> Vec<Value> {
@@ -1177,11 +1178,14 @@ fn apply_calls<'h>(
                     Call::Answered { packed, answer } => (packed, answer),
                 };
                 let answer = answer.and_then(|held| {
+                    let hours_only_retry = held.hours_only_retry;
                     let bytes = held.bytes().map_err(|_| aac_core::Cause::Damaged)?;
-                    Answer::parse(&bytes, change.strings()).map_err(|_| aac_core::Cause::Damaged)
+                    Answer::parse(&bytes, change.strings())
+                        .map(|answer| (answer, hours_only_retry))
+                        .map_err(|_| aac_core::Cause::Damaged)
                 });
                 match answer {
-                    Ok(mut answer) if valid_scan_answer(&answer, &batch) => {
+                    Ok((mut answer, hours_only_retry)) if valid_scan_answer(&answer, &batch) => {
                         scanned = true;
                         for kind in &batch {
                             let (limited, discovering) = flags(kind);
@@ -1219,6 +1223,9 @@ fn apply_calls<'h>(
                                 claude_identities.as_ref(),
                             );
                             change.stage_tool_messages(kind, &tool_staged)?;
+                            if hours_only_retry {
+                                change.defer_retry_messages();
+                            }
                             if kind == "claude" {
                                 claude_state = Some(states.len());
                             } else {
@@ -1434,13 +1441,7 @@ async fn activity_pass(
             }
             let call_id = format!("g14-activity-{generation}-{host}-{}", batch[0]);
             let answer = scan_live_host(agents, computer, text, &call_id).await;
-            calls.push((
-                batch.clone(),
-                Call::Answered {
-                    packed,
-                    answer: answer.map(scan_answer::Held::Plain),
-                },
-            ));
+            calls.push((batch.clone(), Call::Answered { packed, answer }));
         }
         let guard = state.lock().unwrap_or_else(|p| p.into_inner());
         if guard.generation != generation {
@@ -2632,7 +2633,7 @@ mod tests {
                 kinds.clone(),
                 Call::Answered {
                     packed: HashSet::new(),
-                    answer: Ok(scan_answer::Held::Plain(
+                    answer: Ok(scan_answer::Held::plain(
                         serde_json::to_vec(&answer).expect("encode answer"),
                     )),
                 },
@@ -3881,10 +3882,252 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
                 .unwrap_or_else(|cause| {
                     panic!("{label}: scan_live_host must retry hours-only, got {cause:?}")
                 });
-            let answer: Value = serde_json::from_slice(&bytes).expect("valid v2 answer JSON");
+            let answer: Value = serde_json::from_slice(&bytes.bytes().expect("retry bytes"))
+                .expect("valid v2 answer JSON");
             assert_eq!(answer["version"], 2, "{label}: {answer}");
             assert_eq!(answer["rows"][0]["i"], 12, "{label}: {answer}");
         }
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn standalone_oversized_reply_retries_hours_and_recovers_settled_log_messages() {
+        use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+
+        let home = tempfile::tempdir().expect("fixture root");
+        let root = home.path().canonicalize().expect("canonical fixture root");
+        let computers = root.join("web-dashboard/public/computers.json");
+        fs::create_dir_all(computers.parent().expect("computer table parent"))
+            .expect("create computer table directory");
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web-dashboard/public/computers.json"),
+            computers,
+        )
+        .expect("copy computer table");
+        let directory = root.join("dist/native/aac-usage");
+        let target = "x86_64-unknown-linux-gnu";
+        let name = format!("{target}/aac-usage-scan");
+        let scanner = directory.join(&name);
+        fs::create_dir_all(scanner.parent().expect("scanner parent"))
+            .expect("create scanner directory");
+        let script = br#"#!/usr/bin/python3
+import json, os, sys
+from pathlib import Path
+request = json.load(sys.stdin)
+if request.get("messages"):
+    sys.stdout.buffer.write(b" " * (16777216 + 1))
+else:
+    sys.stdout.buffer.write(Path(os.environ["CCS_HOME"], "hours.json").read_bytes())
+"#;
+        fs::write(&scanner, script).expect("write scanner stub");
+        fs::set_permissions(scanner, fs::Permissions::from_mode(0o700))
+            .expect("make scanner executable");
+        fs::write(
+            directory.join("manifest.json"),
+            json!({
+                "name": "aac-usage-scan", "protocol": 3,
+                "targets": {target: {"file": name, "size": script.len(), "sha256": sha256_hex(script)}}
+            })
+            .to_string(),
+        )
+        .expect("write scanner manifest");
+
+        let test = "analytics_writers::tests::standalone_oversized_reply_recovers_messages_child";
+        let output = Command::new(std::env::current_exe().expect("test binary"))
+            .args(["--exact", test, "--nocapture", "--ignored"])
+            .env_clear()
+            .env("HOME", &root)
+            .env("CCS_HOME", &root)
+            .env("TMPDIR", &root)
+            .env("AAC_AGENT_PACKAGE_ROOT", &root)
+            .output()
+            .expect("run standalone scanner child");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains(&format!("test {test} ... ok")),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[tokio::test]
+    #[ignore = "driven by standalone_oversized_reply_retries_hours_and_recovers_settled_log_messages"]
+    async fn standalone_oversized_reply_recovers_messages_child() {
+        use std::{
+            fs,
+            time::{Duration, UNIX_EPOCH},
+        };
+
+        let home = PathBuf::from(std::env::var_os("CCS_HOME").expect("isolated scanner home"));
+        let now = aac_store::engine::now_ms() as i64;
+        let cutoff = now - 31 * DAY;
+        let kinds = vec!["omp".to_owned()];
+        let directory = home.join(".omp/agent/sessions");
+        fs::create_dir_all(&directory).expect("create OMP sessions directory");
+        let acknowledged = directory.join("2026-09-18T22-48-24_acknowledged.jsonl");
+        let old = directory.join("2026-09-18T22-48-24_old.jsonl");
+        let turn = |age, tokens| {
+            let timestamp = aac_num::ecma::to_iso_string(now - age).expect("turn timestamp");
+            json!({"type": "message", "id": format!("turn-{tokens}"), "timestamp": timestamp,
+                "message": {"role": "assistant", "model": "fixture-model",
+                    "usage": {"input": tokens, "output": 1, "cacheRead": 0, "cacheWrite": 0}}})
+            .to_string()
+                + "\n"
+        };
+        let first_turn = turn(DAY, 3);
+        fs::write(&acknowledged, &first_turn).expect("write acknowledged log");
+
+        let env = aac_usage::discover::env_from([
+            ("HOME".into(), home.to_string_lossy().into_owned()),
+            ("CCS_HOME".into(), home.to_string_lossy().into_owned()),
+        ]);
+        let scan = |request: &Value| {
+            let request = aac_usage::protocol::parse_request(request.to_string().as_bytes())
+                .expect("parse scan request");
+            aac_usage::protocol::scan(&request, &home, &env)
+        };
+        let initial = scan(&json!({"kinds": kinds, "minDateMs": cutoff, "messages": true}));
+        assert_eq!(
+            initial["messages"]
+                .as_array()
+                .expect("initial messages")
+                .len(),
+            1
+        );
+        let initial_prints = &initial["kinds"]["omp"]["fingerprints"];
+        let acknowledged_key = initial_prints
+            .as_object()
+            .expect("initial print map")
+            .keys()
+            .next()
+            .expect("acknowledged fingerprint key");
+        fs::write(&acknowledged, first_turn + &turn(DAY - 1000, 7)).expect("append the new turn");
+        fs::write(&old, turn(8 * DAY, 17)).expect("write eight-day-old log");
+        let mtime = UNIX_EPOCH + Duration::from_millis((now - 8 * DAY) as u64);
+        fs::File::options()
+            .write(true)
+            .open(&old)
+            .expect("open old log")
+            .set_times(fs::FileTimes::new().set_modified(mtime))
+            .expect("age old log");
+
+        let engine = aac_store::ops::open_engine(
+            home.join("store").to_str().expect("fixture store path"),
+            None,
+            None,
+        )
+        .expect("open scanner checkpoint store");
+        let pricing = ResolverPricing::new(&home);
+        let apply = |checkpoint: &mut scan_state::Checkpoint, answer| {
+            let (_, saved) = apply_calls(
+                checkpoint,
+                &engine,
+                "ubuntu",
+                (now, cutoff),
+                vec![(
+                    kinds.clone(),
+                    Call::Answered {
+                        packed: HashSet::new(),
+                        answer: Ok(answer),
+                    },
+                )],
+                &|_| (false, false),
+                &pricing,
+                &mut Vec::new(),
+            )
+            .expect("apply scanner reply");
+            saved
+                .expect("checkpoint save")
+                .expect("save scanner checkpoint");
+        };
+
+        let mut checkpoint =
+            scan_state::Checkpoint::load(&engine, "ubuntu").expect("load initial checkpoint");
+        let mut acknowledged_scan = initial.clone();
+        acknowledged_scan
+            .as_object_mut()
+            .expect("initial scan reply object")
+            .remove("messages");
+        apply(
+            &mut checkpoint,
+            scan_answer::Held::plain(
+                serde_json::to_vec(&acknowledged_scan).expect("encode acknowledged reply"),
+            ),
+        );
+
+        let request = json!({"kinds": kinds, "minDateMs": cutoff, "messages": true});
+        let settled = HashMap::from([("omp".to_owned(), (now - 3 * DAY) as u64)]);
+        let mut checkpoint =
+            scan_state::Checkpoint::load(&engine, "ubuntu").expect("load pre-retry checkpoint");
+        let requests = checkpoint
+            .requests(&engine, "ubuntu", request.clone(), &kinds, &settled, now)
+            .expect("build pre-retry request");
+        let args = checkpoint
+            .args(&engine, "ubuntu", &requests, &kinds)
+            .expect("build pre-retry arguments")
+            .expect("pre-retry arguments");
+        let mut hours_request = args.value();
+        hours_request
+            .as_object_mut()
+            .expect("hours request object")
+            .remove("messages");
+        fs::write(
+            home.join("hours.json"),
+            serde_json::to_vec(&scan(&hours_request)).expect("encode hours-only response"),
+        )
+        .expect("write hours-only response");
+
+        let agents = Arc::new(crate::agent_transport::Agents::new(home.clone()));
+        let host = crate::agent_transport::UsageHost {
+            id: "ubuntu".into(),
+            platform: "ubuntu",
+            alias: None,
+            agent_available: false,
+            fixed_ssh_available: false,
+        };
+        assert_eq!(
+            scan_host(
+                &agents,
+                &host,
+                Arc::clone(&args.text),
+                SCAN_DEADLINE_MS,
+                "oversized"
+            )
+            .await,
+            Err(aac_core::Cause::OutputTooLarge)
+        );
+        let retry = scan_live_host(&agents, &host, args.text, "hours-only")
+            .await
+            .expect("retry without messages");
+        apply(&mut checkpoint, retry);
+
+        let mut checkpoint =
+            scan_state::Checkpoint::load(&engine, "ubuntu").expect("reload saved retry");
+        let requests = checkpoint
+            .requests(&engine, "ubuntu", request, &kinds, &settled, now)
+            .expect("build recovery request");
+        let args = checkpoint
+            .args(&engine, "ubuntu", &requests, &kinds)
+            .expect("build recovery arguments")
+            .expect("recovery arguments");
+        let next = scan(&args.value());
+        let mut tokens: Vec<_> = next["messages"]
+            .as_array()
+            .expect("recovered messages")
+            .iter()
+            .map(|message| message["i"].as_u64().expect("message input tokens"))
+            .collect();
+        tokens.sort_unstable();
+        assert_eq!(
+            tokens,
+            [7, 17],
+            "the retry must leave both unsent messages due"
+        );
+        assert_eq!(
+            args.value()["fingerprints"]["omp"][acknowledged_key]["msgThrough"],
+            initial_prints[acknowledged_key]["msgThrough"]
+        );
     }
 
     #[test]
@@ -3963,7 +4206,7 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
                     kinds.clone(),
                     Call::Answered {
                         packed: HashSet::new(),
-                        answer: Ok(scan_answer::Held::Plain(
+                        answer: Ok(scan_answer::Held::plain(
                             serde_json::to_vec(&ans).expect("encode answer"),
                         )),
                     },
@@ -4095,7 +4338,7 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
                 kinds,
                 Call::Answered {
                     packed: HashSet::new(),
-                    answer: Ok(scan_answer::Held::Plain(
+                    answer: Ok(scan_answer::Held::plain(
                         serde_json::to_vec(&answer).expect("encode"),
                     )),
                 },
@@ -4157,7 +4400,7 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
                 vec!["omp".to_owned()],
                 Call::Answered {
                     packed: HashSet::new(),
-                    answer: Ok(scan_answer::Held::Plain(
+                    answer: Ok(scan_answer::Held::plain(
                         serde_json::to_vec(&omp_answer).expect("encode omp"),
                     )),
                 },
@@ -4220,7 +4463,7 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
                 vec!["muse".to_owned()],
                 Call::Answered {
                     packed: HashSet::new(),
-                    answer: Ok(scan_answer::Held::Plain(
+                    answer: Ok(scan_answer::Held::plain(
                         serde_json::to_vec(&muse_answer).expect("encode muse"),
                     )),
                 },
@@ -4296,7 +4539,7 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
                 kinds,
                 Call::Answered {
                     packed: HashSet::new(),
-                    answer: Ok(scan_answer::Held::Plain(
+                    answer: Ok(scan_answer::Held::plain(
                         serde_json::to_vec(&answer).expect("encode"),
                     )),
                 },
@@ -4795,7 +5038,7 @@ mod shaped_tests {
                     kinds.clone(),
                     Call::Answered {
                         packed: HashSet::new(),
-                        answer: Ok(scan_answer::Held::Plain(
+                        answer: Ok(scan_answer::Held::plain(
                             serde_json::to_vec(&answer).expect("encode answer"),
                         )),
                     },

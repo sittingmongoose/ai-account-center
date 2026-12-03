@@ -443,7 +443,7 @@ fn pass(
             batch,
             Call::Answered {
                 packed: args.packed,
-                answer: Ok(Held::Plain(bytes)),
+                answer: Ok(Held::plain(bytes)),
             },
         ));
     }
@@ -660,7 +660,7 @@ async fn soak_pass(
                 batch,
                 Call::Answered {
                     packed: args.packed,
-                    answer: Ok(Held::Plain(bytes)),
+                    answer: Ok(Held::plain(bytes)),
                 },
             ));
         }
@@ -902,7 +902,7 @@ fn whole_pass(
                         batch,
                         Call::Answered {
                             packed: args.packed,
-                            answer: Ok(Held::Plain(line)),
+                            answer: Ok(Held::plain(line)),
                         },
                     ));
                 }
