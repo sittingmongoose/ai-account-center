@@ -1228,6 +1228,7 @@ const REFUSAL_REASONS: &[&str] = &[
 ];
 fn refusal_reason(provider: &Value, reason: &str) -> bool {
     REFUSAL_REASONS.contains(&reason)
+        || provider == "claude" && matches!(reason, "identity-changed" | "grant-unavailable")
         || provider == "zai" && matches!(reason, "claim-unproven" | "grant-changed" | "identity-changed")
         || provider == "codex"
             && matches!(

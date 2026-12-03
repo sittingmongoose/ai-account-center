@@ -573,19 +573,20 @@ pub(crate) async fn reset_host(request: &Value) -> Value {
     }
     result
 }
+const PRE_SEND_REASONS: [&str; 3] = ["rate-limited", "identity-changed", "grant-unavailable"];
 fn not_sent(result: &Value) -> Value {
     match result["reason"].as_str() {
-        Some(r) if LOGIN_REASONS.iter().any(|(_, w)| *w == r) || r == "rate-limited" => {
+        Some(r) if LOGIN_REASONS.iter().any(|(_, w)| *w == r) || PRE_SEND_REASONS.contains(&r) => {
             json!({"outcome":"not-sent","reason":r})
         }
         _ => json!({"outcome":"not-sent"}),
     }
 }
 fn identity_changed() -> Value {
-    json!({"outcome":"identity-changed"})
+    json!({"outcome":"identity-changed","reason":"identity-changed"})
 }
 fn grant_unavailable() -> Value {
-    json!({"outcome":"unavailable"})
+    json!({"outcome":"unavailable","reason":"grant-unavailable"})
 }
 fn ambiguous() -> Value {
     json!({"unavailable":true,"outcome":"ambiguous"})
