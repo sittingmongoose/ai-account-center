@@ -1200,6 +1200,17 @@ impl PriorPrint {
         self.flags & FLAG_WAL_UNREAD != 0
     }
 
+    pub fn claude_name(&self) -> Option<&CompactHash> {
+        self.rare
+            .as_deref()
+            .and_then(|r| r.claude_name.as_ref())
+            .filter(|n| !n.is_empty())
+    }
+
+    pub fn claude_mirror(&self) -> Option<bool> {
+        (self.flags & FLAG_HAS_CLAUDE_MIRROR != 0).then_some(self.flags & FLAG_CLAUDE_MIRROR_VAL != 0)
+    }
+
     pub fn claude_group(&self) -> Option<&CompactHash> {
         self.rare
             .as_deref()

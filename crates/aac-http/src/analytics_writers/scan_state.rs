@@ -545,10 +545,12 @@ impl Requests {
         }
         let mut store = self.settings.clone();
         let mut packed = HashSet::new();
-        let mut files = Vec::new();
+        let mut selected = Vec::new();
         if let Some(prints) = fingerprints.get(kind) {
             let cutoff = self.settled.get(kind).copied().unwrap_or(0) as i64;
             let mut settled = Vec::new();
+            let mut files = Vec::new();
+            let mut raw_files_bytes = 0usize;
             for (key, print) in prints.iter() {
                 let fields = print.fields();
                 if scan_print::settled(&fields, cutoff) {
@@ -556,26 +558,40 @@ impl Requests {
                 } else {
                     let unfinished = scan_print::text(fields.read_through).is_none();
                     let mtime = scan_print::as_i64(fields.mtime_ms);
+                    raw_files_bytes =
+                        raw_files_bytes.saturating_add(json_len(&**key) + print.text().len() + 2);
                     files.push(((unfinished, std::cmp::Reverse(mtime)), key, print));
                 }
             }
-            if !settled.is_empty() {
-                store["settledPacked"][kind] = json!(pack_settled(&settled)?);
-                packed.insert(kind.clone());
-            }
             files.sort_by_key(|(order, _, _)| *order);
-        }
-        let base = json_len(&Frame {
-            args: &one,
-            prints: PrintsArg::One(&store, kind, None),
-        });
-        let mut remaining = REQUEST_BYTES.saturating_sub(base + kind.len() + 12);
-        let mut selected = Vec::new();
-        for (_, key, print) in files {
-            let bytes = json_len(&**key) + print.text().len() + 2;
-            if bytes <= remaining {
-                selected.push((key, print));
-                remaining -= bytes;
+            let mut overflow = raw_files_bytes > REQUEST_BYTES;
+            if !overflow {
+                if !settled.is_empty() {
+                    store["settledPacked"][kind] = json!(pack_settled(&settled)?);
+                    packed.insert(kind.clone());
+                }
+                let base = json_len(&Frame {
+                    args: &one,
+                    prints: PrintsArg::One(&store, kind, None),
+                });
+                let mut remaining = REQUEST_BYTES.saturating_sub(base + kind.len() + 12);
+                for (_, key, print) in &files {
+                    let bytes = json_len(&***key) + print.text().len() + 2;
+                    if bytes <= remaining {
+                        selected.push((*key, *print));
+                        remaining -= bytes;
+                    } else {
+                        overflow = true;
+                        break;
+                    }
+                }
+            }
+            if overflow {
+                let mut all = settled;
+                all.extend(files.into_iter().map(|(_, key, print)| (key, print)));
+                store["settledPacked"][kind] = json!(pack_settled(&all)?);
+                packed.insert(kind.clone());
+                selected.clear();
             }
         }
         let frame = Frame {
@@ -5269,5 +5285,333 @@ mod tests {
         assert_eq!(p5_msgs.len(), 1, "{pass5}");
         assert_eq!(p5_msgs[0]["key"], shared_key.as_str(), "{pass5}");
         assert_eq!(p5_msgs[0]["i"].as_u64(), Some(160), "{pass5}");
+    }
+
+    #[test]
+    fn r74_wincodex_request_packs_ten_thousand_unsettled_prints_and_preserves_appends() {
+        let home = tempfile::tempdir().expect("fixture home");
+        let dir = home.path().join(".codex/sessions/2026/11/15");
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let real_id = "11111111-1111-4111-8111-111111111111";
+        let real_path = dir.join(format!("rollout-2026-11-15T13-00-00-{real_id}.jsonl"));
+        {
+            let mut file = std::fs::File::create(&real_path).expect("create rollout");
+            writeln!(
+                file,
+                "{}",
+                json!({"type":"session_meta","payload":{"id":real_id,"originator":"codex_cli_rs","cli_version":"1"}})
+            )
+            .expect("meta");
+            writeln!(
+                file,
+                "{}",
+                json!({"type":"turn_context","payload":{"model":"gpt-6.1-sol"}})
+            )
+            .expect("turn");
+            writeln!(
+                file,
+                "{}",
+                json!({"timestamp":"2026-11-15T13:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"output_tokens":10}}}})
+            )
+            .expect("usage");
+        }
+        let env = aac_usage::discover::Env::from([
+            ("HOME".into(), home.path().to_string_lossy().into_owned()),
+            ("PATH".into(), String::new()),
+        ]);
+        let initial_req = aac_usage::protocol::parse_request(
+            json!({
+                "kinds": ["codex"],
+                "minDateMs": 0,
+                "messages": true,
+                "cwd": false,
+                "fingerprints": {"_store": {"settledBefore": {"codex": 1_000_000}, "settledSlot": 1}}
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .expect("parse initial");
+        let pass1 = aac_usage::protocol::scan(&initial_req, home.path(), &env);
+        let pass1_prints = pass1["kinds"]["codex"]["fingerprints"]
+            .as_object()
+            .expect("pass1 prints");
+        let (real_key, real_print) = pass1_prints
+            .iter()
+            .next()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .expect("real print");
+
+        let mut raw_codex = Map::new();
+        raw_codex.insert(real_key.clone(), real_print);
+        let mut expected_keys = vec![real_key.clone()];
+        let pad_head = "a".repeat(64);
+        let pad_tail = "b".repeat(64);
+        let v2_head = format!(
+            "codex-message-prefix-v2:2048:{}:{}:bind:{}",
+            "c".repeat(32),
+            "d".repeat(128),
+            "e".repeat(32)
+        );
+        let resume_key = aac_usage::util::sha256_hex(b"wincodex-resume-file");
+        for i in 0..10_000u64 {
+            let key = if i == 0 {
+                resume_key.clone()
+            } else {
+                aac_usage::util::sha256_hex(format!("wincodex-unsettled-{i}").as_bytes())
+            };
+            let mut entry = json!({
+                "newestUsageMs": 2_000_000 + i,
+                "size": 2048 + i,
+                "mtimeMs": 2_000_000 + i,
+                "head": pad_head,
+                "tail": pad_tail,
+                "pathKey": aac_usage::util::sha256_hex(format!("path-{i}").as_bytes()),
+                "fileIdentity": format!("fd00:{i:x}"),
+                "msgThrough": 2048,
+                "msgHead": v2_head,
+                "appendState": {
+                    "head": pad_head,
+                    "tail": pad_tail,
+                    "parser": {
+                        "model": "gpt-6.1-sol",
+                        "provider": "openai",
+                        "previous": [100.0, 10.0, 0.0, 0.0],
+                        "sessionDigest": format!("{i:016x}")
+                    }
+                }
+            });
+            if i == 0 {
+                entry["readThrough"] = json!(512);
+                entry["readState"] = json!({"model": "gpt-6.1-sol"});
+            }
+            raw_codex.insert(key.clone(), entry);
+            expected_keys.push(key);
+        }
+        for i in 0..50u64 {
+            let key = aac_usage::util::sha256_hex(format!("wincodex-settled-{i}").as_bytes());
+            raw_codex.insert(
+                key.clone(),
+                json!({
+                    "newestUsageMs": 100 + i,
+                    "size": 1024,
+                    "mtimeMs": 100 + i,
+                    "head": pad_head,
+                    "tail": pad_tail,
+                    "pathKey": aac_usage::util::sha256_hex(format!("settled-path-{i}").as_bytes()),
+                    "fileIdentity": format!("fd01:{i:x}"),
+                    "msgThrough": 1024,
+                    "msgHead": v2_head,
+                    "appendState": {"head": pad_head, "tail": pad_tail}
+                }),
+            );
+            expected_keys.push(key);
+        }
+
+        let raw_size = json_len(&raw_codex);
+        assert!(
+            raw_size > REQUEST_BYTES,
+            "fixture must exceed 8 MiB: {raw_size}"
+        );
+        let fingerprints = Fingerprints::from_value(&json!({"codex": Value::Object(raw_codex)}));
+        let kinds = ["codex".to_owned()];
+        let args = super::super::scan_request(&kinds, 0, json!({}), false, None, true);
+        let settled_before = [("codex".to_owned(), 1_000_000u64)].into_iter().collect();
+        let batches = requests(args, &kinds, &fingerprints, &settled_before, 600_000);
+        assert_eq!(batches.len(), 1);
+        let scan_args = batches[0]
+            .1
+            .as_ref()
+            .expect("packed codex request must fit");
+        assert!(scan_args.text.get().len() <= REQUEST_BYTES);
+        assert!(scan_args.packed.contains("codex"));
+        let parsed = aac_usage::protocol::parse_request(scan_args.text.get().as_bytes())
+            .expect("agent parses packed overflow request");
+        for key in &expected_keys {
+            assert!(
+                parsed.prior.get("codex", key).is_some(),
+                "saved print dropped before reaching agent: {key}"
+            );
+        }
+        assert_eq!(
+            parsed
+                .prior
+                .get("codex", &resume_key)
+                .and_then(|p| p.read_through()),
+            Some(512)
+        );
+
+        {
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&real_path)
+                .expect("append rollout");
+            writeln!(
+                file,
+                "{}",
+                json!({"timestamp":"2026-11-15T14:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":175,"output_tokens":25}}}})
+            )
+            .expect("append usage");
+        }
+        let pass2 = aac_usage::protocol::scan(&parsed, home.path(), &env);
+        assert_eq!(pass2["kinds"]["codex"]["settledPacked"], true);
+        let added_input: i64 = pass2["rows"]
+            .as_array()
+            .expect("pass2 rows")
+            .iter()
+            .filter_map(|r| r["i"].as_i64())
+            .sum();
+        assert_eq!(
+            added_input, 75,
+            "packed unsettled file must still detect appends: {pass2}"
+        );
+        assert_eq!(
+            pass2["messages"].as_array().expect("pass2 msgs").len(),
+            1,
+            "packed unsettled file must emit appended message: {pass2}"
+        );
+    }
+
+    #[test]
+    fn r74_wincodex_partial_answer_omitting_unchanged_prints_keeps_all_saved_files_and_rows() {
+        let home = tempfile::tempdir().expect("fixture home");
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let store = fixture_store(store_dir.path());
+        let dir = home.path().join(".codex/sessions/2026/11/15");
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let mut appended_path = std::path::PathBuf::new();
+        for i in 0..40usize {
+            let id = format!("22222222-2222-4222-8222-{i:012}");
+            let path = dir.join(format!("rollout-2026-11-15T13-00-00-{id}.jsonl"));
+            let mut file = std::fs::File::create(&path).expect("create rollout");
+            writeln!(
+                file,
+                "{}",
+                json!({"type":"session_meta","payload":{"id":id,"originator":"codex_cli_rs","cli_version":"1"}})
+            )
+            .expect("meta");
+            writeln!(
+                file,
+                "{}",
+                json!({"type":"turn_context","payload":{"model":"gpt-6.1-sol"}})
+            )
+            .expect("turn");
+            writeln!(
+                file,
+                "{}",
+                json!({"timestamp":"2026-11-15T13:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"output_tokens":10}}}})
+            )
+            .expect("usage");
+            if i == 0 {
+                appended_path = path;
+            }
+        }
+        let env = aac_usage::discover::Env::from([
+            ("HOME".into(), home.path().to_string_lossy().into_owned()),
+            ("PATH".into(), String::new()),
+        ]);
+        let build_req = |store: &Engine| {
+            let prior = checkpoint_prints(store, "fixture", "codex");
+            let wire = json!({
+                "kinds": ["codex"],
+                "minDateMs": 0,
+                "messages": true,
+                "cwd": false,
+                "fingerprints": {
+                    "_store": {"settledBefore": {"codex": 0}, "settledSlot": 1},
+                    "codex": prior,
+                }
+            });
+            aac_usage::protocol::parse_request(wire.to_string().as_bytes()).expect("parse req")
+        };
+        let apply_codex = |store: &Engine, answer: &Value| {
+            let mut checkpoint = Checkpoint::load(store, "fixture").expect("load cp");
+            let complete = answer["kinds"]["codex"]["partial"] != true
+                && answer["kinds"]["codex"]["state"] == "ok";
+            let changed = checkpoint
+                .change(store, "fixture", 0, None, |change| {
+                    let mut cache = change.tool("codex")?;
+                    let applied = change.apply(
+                        "codex",
+                        &mut cache,
+                        &mut Answer::from_value(answer),
+                        complete,
+                    )?;
+                    change.put("codex", cache)?;
+                    Ok((applied, true))
+                })
+                .expect("change");
+            changed.saved.expect("saved").expect("write");
+            changed.out
+        };
+
+        let pass1 = aac_usage::protocol::scan(&build_req(&store), home.path(), &env);
+        assert!(apply_codex(&store, &pass1));
+        let saved1 = checkpoint_prints(&store, "fixture", "codex");
+        assert_eq!(saved1.as_object().expect("saved1").len(), 40);
+
+        {
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&appended_path)
+                .expect("append");
+            writeln!(
+                file,
+                "{}",
+                json!({"timestamp":"2026-11-15T14:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":150,"output_tokens":15}}}})
+            )
+            .expect("append usage");
+        }
+
+        let cap = 16 * 1024;
+        let bytes2 = aac_usage::protocol::scan_persistent_bounded_bytes(
+            build_req(&store),
+            home.path(),
+            &env,
+            cap,
+        );
+        assert!(bytes2.len() <= cap, "pass2 {} > {cap}", bytes2.len());
+        let pass2: Value = serde_json::from_slice(&bytes2).expect("pass2 json");
+        assert_ne!(
+            pass2["kinds"]["codex"]["messagePageOnly"], true,
+            "pass2 fell into message_only_page: {pass2}"
+        );
+        assert_eq!(pass2["kinds"]["codex"]["partial"], true);
+        assert_eq!(pass2["messages"].as_array().expect("pass2 msgs").len(), 1);
+        assert!(
+            pass2["kinds"]["codex"]["fingerprints"]
+                .as_object()
+                .expect("pass2 prints")
+                .len()
+                < 40
+        );
+
+        assert!(!apply_codex(&store, &pass2));
+        let saved2 = checkpoint_prints(&store, "fixture", "codex");
+        assert_eq!(
+            saved2.as_object().expect("saved2").len(),
+            40,
+            "dashboard must retain all 39 omitted unchanged prints"
+        );
+        for (key, before) in saved1.as_object().expect("saved1") {
+            let after = &saved2[key];
+            assert!(after.is_object(), "omitted print lost: {key}");
+            if pass2["kinds"]["codex"]["fingerprints"].get(key).is_none() {
+                assert_eq!(after, before, "omitted unchanged print mutated: {key}");
+            }
+        }
+        let loaded2 = Cache::load(&store, "fixture").expect("load cache 2");
+        let total_in2: u64 = loaded2.rows.iter().map(|r| r.tokens[0]).sum();
+        assert_eq!(
+            total_in2, 4_050,
+            "all 40 files' usage must remain intact plus +50 append"
+        );
+
+        let pass3 = aac_usage::protocol::scan(&build_req(&store), home.path(), &env);
+        assert!(pass3["rows"].as_array().expect("pass3 rows").is_empty());
+        assert!(pass3["messages"].as_array().expect("pass3 msgs").is_empty());
+        assert!(apply_codex(&store, &pass3));
+        let loaded3 = Cache::load(&store, "fixture").expect("load cache 3");
+        let total_in3: u64 = loaded3.rows.iter().map(|r| r.tokens[0]).sum();
+        assert_eq!(total_in3, 4_050);
     }
 }

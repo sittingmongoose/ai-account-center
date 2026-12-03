@@ -1719,6 +1719,62 @@ fn forget_decoded_copy(collector: &Collector, path: &Path) {
     }
 }
 
+type RankedCodexGroup = (i128, String, String, Vec<PathBuf>);
+
+fn rank_codex_groups(
+    collector: &mut Collector,
+    order: Vec<String>,
+    mut groups: HashMap<String, Vec<PathBuf>>,
+    content_length: impl Fn(&Path) -> Option<u64>,
+) -> Option<Vec<RankedCodexGroup>> {
+    let cutoff = (collector.min_date_ms - 86_400_000) as f64;
+    let mut work: Vec<RankedCodexGroup> = Vec::new();
+    for filekey in order {
+        if collector.expired() {
+            collector.truncated = true;
+            return None;
+        }
+        let members = groups.remove(&filekey).unwrap_or_default();
+        let settled: Vec<PathBuf> = members
+            .iter()
+            .filter(|p| collector.settled_key("codex", p).is_some())
+            .cloned()
+            .collect();
+        if !settled.is_empty() && members.len() == 1 {
+            continue;
+        }
+        let recent: Vec<PathBuf> = members
+            .into_iter()
+            .filter(|p| match std::fs::metadata(p) {
+                Ok(meta) => util::mtime_seconds(&meta) * 1000.0 >= cutoff,
+                Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+            })
+            .collect();
+        if recent.is_empty() {
+            continue;
+        }
+        let candidates = rank_candidates(recent, &content_length);
+        if candidates
+            .first()
+            .is_some_and(|p| collector.settled_key("codex", p).is_some())
+        {
+            continue;
+        }
+        for path in &settled {
+            collector.unsettle("codex", path);
+        }
+        let newest = candidates
+            .iter()
+            .filter_map(|p| std::fs::metadata(p).ok().map(|m| util::mtime_ns(&m)))
+            .max()
+            .unwrap_or(i128::MIN);
+        let tie = candidates.first().map(|p| path_text(p)).unwrap_or_default();
+        work.push((newest, tie, filekey, candidates));
+    }
+    work.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    Some(work)
+}
+
 fn scan_codex_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse, flush: Option<Flush>) -> bool {
     let mut order: Vec<String> = Vec::new();
     let mut groups: HashMap<String, Vec<PathBuf>> = HashMap::new();
@@ -1772,47 +1828,9 @@ fn scan_codex_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse,
             }
         }
     }
-    let cutoff = (collector.min_date_ms - 86_400_000) as f64;
-    let mut work: Vec<(i128, String, String, Vec<PathBuf>)> = Vec::new();
-    for filekey in order {
-        let members = groups.remove(&filekey).unwrap_or_default();
-        let settled: Vec<PathBuf> = members
-            .iter()
-            .filter(|p| collector.settled_key("codex", p).is_some())
-            .cloned()
-            .collect();
-        if !settled.is_empty() && members.len() == 1 {
-            continue;
-        }
-        let recent: Vec<PathBuf> = members
-            .into_iter()
-            .filter(|p| match std::fs::metadata(p) {
-                Ok(meta) => util::mtime_seconds(&meta) * 1000.0 >= cutoff,
-                Err(error) => error.kind() != std::io::ErrorKind::NotFound,
-            })
-            .collect();
-        if recent.is_empty() {
-            continue;
-        }
-        let candidates = rank_candidates(recent, &content_length);
-        if candidates
-            .first()
-            .is_some_and(|p| collector.settled_key("codex", p).is_some())
-        {
-            continue;
-        }
-        for path in &settled {
-            collector.unsettle("codex", path);
-        }
-        let newest = candidates
-            .iter()
-            .filter_map(|p| std::fs::metadata(p).ok().map(|m| util::mtime_ns(&m)))
-            .max()
-            .unwrap_or(i128::MIN);
-        let tie = candidates.first().map(|p| path_text(p)).unwrap_or_default();
-        work.push((newest, tie, filekey, candidates));
-    }
-    work.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    let Some(work) = rank_codex_groups(collector, order, groups, content_length) else {
+        return true;
+    };
     for (_, _, filekey, candidates) in work {
         for path in &candidates {
             if collector.expired() {
@@ -1876,4 +1894,28 @@ fn scan_codex_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse,
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prior::PriorState;
+
+    #[test]
+    fn r74_wincodex_loop2_stops_at_deadline() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let p1 = dir.path().join("rollout-2026-11-15T13-00-00-a.jsonl");
+        let p2 = dir.path().join("rollout-2026-11-15T13-00-01-b.jsonl");
+        std::fs::write(&p1, "{\"type\":\"session_meta\",\"payload\":{\"id\":\"s1\"}}\n").expect("write p1");
+        std::fs::write(&p2, "{\"type\":\"session_meta\",\"payload\":{\"id\":\"s2\"}}\n").expect("write p2");
+        let mut collector = Collector::with_prior(0, 0.0, PriorState::default());
+        let order = vec!["k1".to_owned(), "k2".to_owned()];
+        let groups = HashMap::from([("k1".to_owned(), vec![p1]), ("k2".to_owned(), vec![p2])]);
+        let work = rank_codex_groups(&mut collector, order, groups, content_length);
+        assert!(
+            work.is_none(),
+            "expired collector must stop Loop 2 before ranking groups"
+        );
+        assert!(collector.truncated, "expired Loop 2 must mark collector truncated");
+    }
 }

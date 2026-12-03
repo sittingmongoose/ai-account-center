@@ -52,29 +52,51 @@ pub(super) fn requests(
                 let (settled, mut files): (Vec<_>, Vec<_>) = prints
                     .iter()
                     .partition(|(_, print)| aac_usage::collector::settled_print(print, cutoff));
-                if !settled.is_empty() {
-                    let settled = settled
-                        .into_iter()
-                        .map(|(key, print)| (key.clone(), print.clone()))
-                        .collect();
-                    let Some(packed) = aac_usage::protocol::pack_settled(&settled) else {
-                        return (vec![kind.clone()], Value::Null);
-                    };
-                    one["fingerprints"]["_store"]["settledPacked"][kind] = json!(packed);
-                }
                 files.sort_by_key(|(_, print)| {
                     (
                         print["readThrough"].is_null(),
                         std::cmp::Reverse(print["mtimeMs"].as_i64()),
                     )
                 });
-                let mut remaining = REQUEST_BYTES.saturating_sub(json_len(&one) + kind.len() + 12);
-                for (key, print) in files {
-                    let bytes = json!(key).to_string().len() + json_len(print) + 2;
-                    if bytes <= remaining {
-                        selected.insert(key.clone(), print.clone());
-                        remaining -= bytes;
+                let raw_files_bytes: usize = files
+                    .iter()
+                    .map(|(key, print)| json!(key).to_string().len() + json_len(print) + 2)
+                    .fold(0usize, usize::saturating_add);
+                let mut overflow = raw_files_bytes > REQUEST_BYTES;
+                if !overflow {
+                    if !settled.is_empty() {
+                        let settled_map = settled
+                            .iter()
+                            .map(|(key, print)| ((*key).clone(), (*print).clone()))
+                            .collect();
+                        let Some(packed) = aac_usage::protocol::pack_settled(&settled_map) else {
+                            return (vec![kind.clone()], Value::Null);
+                        };
+                        one["fingerprints"]["_store"]["settledPacked"][kind] = json!(packed);
                     }
+                    let mut remaining =
+                        REQUEST_BYTES.saturating_sub(json_len(&one) + kind.len() + 12);
+                    for (key, print) in &files {
+                        let bytes = json!(key).to_string().len() + json_len(print) + 2;
+                        if bytes <= remaining {
+                            selected.insert((*key).clone(), (*print).clone());
+                            remaining -= bytes;
+                        } else {
+                            overflow = true;
+                            break;
+                        }
+                    }
+                }
+                if overflow {
+                    let mut all = Map::new();
+                    for (key, print) in settled.into_iter().chain(files) {
+                        all.insert(key.clone(), print.clone());
+                    }
+                    let Some(packed) = aac_usage::protocol::pack_settled(&all) else {
+                        return (vec![kind.clone()], Value::Null);
+                    };
+                    one["fingerprints"]["_store"]["settledPacked"][kind] = json!(packed);
+                    selected.clear();
                 }
             }
             one["fingerprints"][kind] = Value::Object(selected);

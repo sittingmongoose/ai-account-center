@@ -553,7 +553,7 @@ impl Serialize for KindFingerprintsWire {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 struct MsgState {
     msg_through: Option<u64>,
     msg_head: Option<String>,
@@ -614,6 +614,29 @@ impl MsgState {
         }
     }
 
+    fn same_saved_progress(&self, other: &Self) -> bool {
+        let same_head = self.msg_head == other.msg_head
+            || (self.msg_through.is_some()
+                && self.msg_head.is_some()
+                && other.msg_head.is_some()
+                && self.codex_message_prefix.is_none()
+                && other.codex_message_prefix.is_none());
+        self.msg_through == other.msg_through
+            && same_head
+            && self.codex_message_prefix == other.codex_message_prefix
+            && self.msg_future_after == other.msg_future_after
+            && self.msg_copies == other.msg_copies
+            && self.msg_ids == other.msg_ids
+            && self.zcode_msg_rowid == other.zcode_msg_rowid
+            && self.sqlite_min_date_ms == other.sqlite_min_date_ms
+            && self.devin_pending_messages == other.devin_pending_messages
+            && self.devin_next_key == other.devin_next_key
+            && self.devin_cut_overlap_ms == other.devin_cut_overlap_ms
+            && self.devin_cut_replay == other.devin_cut_replay
+            && self.devin_null_messages == other.devin_null_messages
+            && self.devin_clock_ms == other.devin_clock_ms
+    }
+
     fn apply_to(&self, print: &mut Print) {
         print.msg_through = self.msg_through;
         print.msg_head = self.msg_head.clone();
@@ -651,6 +674,7 @@ struct KindAnswer {
     fingerprints: KindFingerprintsWire,
     prior_msg_state: HashMap<String, MsgState>,
     prior_unchanged: HashSet<String>,
+    prior_quiet: HashSet<String>,
     settled_packed: bool,
     partial: bool,
     message_recovery_deferred: bool,
@@ -1013,6 +1037,43 @@ fn same_saved_aggregate(prior: &PriorPrint, print: &Print) -> bool {
         && prior.wal_unread() == print.wal_unread.unwrap_or(false)
 }
 
+fn same_saved_print(prior_map: &crate::prior::PriorKindMap, prior: &PriorPrint, print: &Print) -> bool {
+    same_saved_aggregate(prior, print)
+        && print.progress.is_none()
+        && !prior.has_read_through_key()
+        && prior.read_state_json().is_null()
+        && print
+            .path_key
+            .as_deref()
+            .map_or(!prior.has_path_key(), |k| prior.path_key_eq(k))
+        && print
+            .file_identity
+            .as_deref()
+            .map_or(!prior.has_file_identity(), |id| prior.file_identity_eq_str(id))
+        && print.claude_name.as_deref().map_or(prior.claude_name().is_none(), |n| {
+            prior.claude_name().is_some_and(|p| p.eq_str(n))
+        })
+        && prior.claude_mirror() == print.claude_mirror
+        && print
+            .claude_group
+            .as_deref()
+            .map_or(prior.claude_group().is_none(), |g| {
+                prior.claude_group().is_some_and(|p| p.eq_str(g))
+            })
+        && print.unreadable_records == prior.unreadable_records()
+        && print.oldest_unreadable_ms.is_none()
+        && prior.oldest_unreadable_ms_entry().is_none()
+        && print.usage_clock
+        && prior.newest_usage_ms() == print.newest_usage_ms
+        && prior.usage_skipped() == (print.usage_skipped == Some(true))
+        && prior.unread_usage() == (print.unread_usage == Some(true))
+        && prior.estimated_clock() == (print.estimated_clock == Some(true))
+        && prior.optional_root() == (print.optional_root == Some(true))
+        && prior.omp_oversized_checked() == print.omp_oversized_checked
+        && prior_map.has_append_state(prior) == print.append_state.is_some()
+        && MsgState::from_prior(prior).same_saved_progress(&MsgState::from_print(print))
+}
+
 fn prune_cursor_replaced(data: &mut KindAnswer) {
     data.cursor_snapshot = None;
     let complete_inventory = data.read_failures.is_none()
@@ -1042,6 +1103,7 @@ impl KindAnswer {
             },
             prior_msg_state: HashMap::new(),
             prior_unchanged: HashSet::new(),
+            prior_quiet: HashSet::new(),
             settled_packed: false,
             partial: false,
             message_recovery_deferred: false,
@@ -1060,6 +1122,19 @@ impl KindAnswer {
             unreadable: false,
         }
     }
+}
+
+struct StashedQuiet {
+    prev_truncated: bool,
+    kinds: Vec<StashedKindQuiet>,
+}
+
+struct StashedKindQuiet {
+    idx: usize,
+    prev_partial: bool,
+    prev_cursor_snapshot: Option<&'static str>,
+    prev_replaced_files: Option<Vec<String>>,
+    removed: Vec<(String, Print)>,
 }
 
 impl ScanAnswer {
@@ -1392,6 +1467,122 @@ impl ScanAnswer {
         self.sessions.retain(|key, _| named.contains(key.as_str()));
     }
 
+    fn snapshot_fresh(&self) -> (Vec<HashMap<String, MsgState>>, Vec<bool>) {
+        let saved_fresh = self
+            .kinds
+            .iter()
+            .map(|(_, data)| {
+                data.fingerprints
+                    .fresh
+                    .iter()
+                    .map(|(file, print)| (file.clone(), MsgState::from_print(print)))
+                    .collect()
+            })
+            .collect();
+        let saved_partial = self.kinds.iter().map(|(_, data)| data.partial).collect();
+        (saved_fresh, saved_partial)
+    }
+
+    fn active_file_keys(&self) -> HashMap<String, HashSet<String>> {
+        let mut active: HashMap<String, HashSet<String>> = HashMap::new();
+        for row in &self.rows {
+            active.entry(row.kind.clone()).or_default().insert(row.filekey.clone());
+        }
+        for row in &self.srows {
+            active.entry(row.kind.clone()).or_default().insert(row.filekey.clone());
+        }
+        for message in &self.messages {
+            active
+                .entry(message.kind.clone())
+                .or_default()
+                .insert(message.filekey.clone());
+        }
+        active
+    }
+
+    fn has_droppable_prior_quiet(&self) -> bool {
+        let active = self.active_file_keys();
+        self.kinds.iter().any(|(kind, data)| {
+            if data.prior_quiet.is_empty() {
+                return false;
+            }
+            let active_files = active.get(kind);
+            data.fingerprints.fresh.keys().any(|file| {
+                data.prior_quiet.contains(file)
+                    && !active_files.is_some_and(|files| files.contains(file))
+                    && !data
+                        .replaced_files
+                        .as_ref()
+                        .is_some_and(|files| files.iter().any(|replaced| replaced == file))
+            })
+        })
+    }
+
+    fn drop_prior_quiet(&mut self) -> Option<StashedQuiet> {
+        let active = self.active_file_keys();
+        let prev_truncated = self.truncated;
+        let mut stashed = Vec::new();
+        for (idx, (kind, data)) in self.kinds.iter_mut().enumerate() {
+            if data.prior_quiet.is_empty() {
+                continue;
+            }
+            let active_files = active.get(kind);
+            let mut kept = BTreeMap::new();
+            let mut removed = Vec::new();
+            for (file, print) in std::mem::take(&mut data.fingerprints.fresh) {
+                let drop_file = data.prior_quiet.contains(&file)
+                    && !active_files.is_some_and(|files| files.contains(&file))
+                    && !data
+                        .replaced_files
+                        .as_ref()
+                        .is_some_and(|files| files.iter().any(|replaced| replaced == &file));
+                if drop_file {
+                    removed.push((file, print));
+                } else {
+                    kept.insert(file, print);
+                }
+            }
+            data.fingerprints.fresh = kept;
+            if !removed.is_empty() {
+                let prev_partial = data.partial;
+                let prev_cursor_snapshot = data.cursor_snapshot;
+                let prev_replaced_files = data.replaced_files.clone();
+                data.partial = true;
+                if kind == "cursor" {
+                    prune_cursor_replaced(data);
+                }
+                stashed.push(StashedKindQuiet {
+                    idx,
+                    prev_partial,
+                    prev_cursor_snapshot,
+                    prev_replaced_files,
+                    removed,
+                });
+            }
+        }
+        if stashed.is_empty() {
+            return None;
+        }
+        self.truncated = true;
+        Some(StashedQuiet {
+            prev_truncated,
+            kinds: stashed,
+        })
+    }
+
+    fn restore_prior_quiet(&mut self, stashed: StashedQuiet) {
+        self.truncated = stashed.prev_truncated;
+        for entry in stashed.kinds {
+            let data = &mut self.kinds[entry.idx].1;
+            data.partial = entry.prev_partial;
+            data.cursor_snapshot = entry.prev_cursor_snapshot;
+            data.replaced_files = entry.prev_replaced_files;
+            for (file, print) in entry.removed {
+                data.fingerprints.fresh.insert(file, print);
+            }
+        }
+    }
+
     fn bounded_bytes(mut self, cap: usize) -> Vec<u8> {
         let encode = |answer: &Self| serde_json::to_vec(answer).unwrap_or_else(|_| b"{}".to_vec());
         let full = encode(&self);
@@ -1409,34 +1600,43 @@ impl ScanAnswer {
                     b.zcode_rowid,
                 ))
             });
-            let saved_fresh: Vec<HashMap<String, MsgState>> = self
-                .kinds
-                .iter()
-                .map(|(_, data)| {
-                    data.fingerprints
-                        .fresh
-                        .iter()
-                        .map(|(file, print)| (file.clone(), MsgState::from_print(print)))
-                        .collect()
-                })
-                .collect();
-            let saved_partial: Vec<bool> = self.kinds.iter().map(|(_, data)| data.partial).collect();
+            let reserve = b",\"messages\":[],\"messagesCut\":true".len();
             self.messages_wanted = false;
             self.messages_cut = true;
-            let base = encode(&self).len();
-            let reserve = b",\"messages\":[],\"messagesCut\":true".len();
-            let mut left = cap.saturating_sub(base + reserve);
-            let mut keep = 0usize;
-            for message in &self.messages {
-                let bytes = json_size(&MessageWire(message)) + usize::from(keep > 0);
-                if bytes > left {
-                    break;
+            let mut base = encode(&self).len();
+            let first_msg = json_size(&MessageWire(&self.messages[0]));
+            let mut stashed_quiet: Option<StashedQuiet> = None;
+            if base + reserve + first_msg > cap
+                && let Some(stashed) = self.drop_prior_quiet()
+            {
+                stashed_quiet = Some(stashed);
+                self.messages_wanted = true;
+                self.messages_cut = false;
+                let trimmed = encode(&self);
+                if trimmed.len() <= cap {
+                    return trimmed;
                 }
-                left -= bytes;
-                keep += 1;
+                drop(trimmed);
+                self.messages_wanted = false;
+                self.messages_cut = true;
+                base = encode(&self).len();
             }
-            let max_keep = self.messages.len().saturating_sub(1).max(1);
-            keep = keep.saturating_add(1).min(max_keep).max(1);
+            let (mut saved_fresh, mut saved_partial) = self.snapshot_fresh();
+            let initial_keep = |messages: &[Message], base_len: usize| -> usize {
+                let mut left = cap.saturating_sub(base_len + reserve);
+                let mut keep = 0usize;
+                for message in messages {
+                    let bytes = json_size(&MessageWire(message)) + usize::from(keep > 0);
+                    if bytes > left {
+                        break;
+                    }
+                    left -= bytes;
+                    keep += 1;
+                }
+                let max_keep = messages.len().saturating_sub(1).max(1);
+                keep.saturating_add(1).min(max_keep).max(1)
+            };
+            let mut keep = initial_keep(&self.messages, base);
             self.messages_wanted = true;
             loop {
                 self.apply_partial_cut(&saved_fresh, &saved_partial, keep);
@@ -1446,6 +1646,27 @@ impl ScanAnswer {
                     return bounded;
                 }
                 if keep == 1 {
+                    if stashed_quiet.is_none() && self.has_droppable_prior_quiet() {
+                        self.restore_fresh(&saved_fresh, &saved_partial);
+                        if let Some(stashed) = self.drop_prior_quiet() {
+                            stashed_quiet = Some(stashed);
+                            self.messages_limit = None;
+                            self.messages_wanted = true;
+                            self.messages_cut = false;
+                            let trimmed = encode(&self);
+                            if trimmed.len() <= cap {
+                                return trimmed;
+                            }
+                            drop(trimmed);
+                            self.messages_wanted = false;
+                            self.messages_cut = true;
+                            base = encode(&self).len();
+                            (saved_fresh, saved_partial) = self.snapshot_fresh();
+                            keep = initial_keep(&self.messages, base);
+                            self.messages_wanted = true;
+                            continue;
+                        }
+                    }
                     if let Some(one) = self.message_only_page(&self.messages[0])
                         && one.len() <= cap
                     {
@@ -1462,6 +1683,11 @@ impl ScanAnswer {
                 if dropped == 0 {
                     keep -= 1;
                 }
+            }
+            if let Some(stashed) = stashed_quiet.take() {
+                self.restore_fresh(&saved_fresh, &saved_partial);
+                self.restore_prior_quiet(stashed);
+                (saved_fresh, saved_partial) = self.snapshot_fresh();
             }
             self.messages_wanted = false;
             self.messages_limit = Some(0);
@@ -2280,18 +2506,24 @@ fn finalize_kind(
     };
     let mut prior_msg_state = HashMap::new();
     let mut prior_unchanged = HashSet::new();
+    let mut prior_quiet = HashSet::new();
     let fresh = if collector.messages_before_ms.is_some() {
         collector.fresh.remove(kind);
         BTreeMap::new()
     } else {
-        if let Some(fresh_map) = collector.fresh.get(kind) {
+        if let Some(fresh_map) = collector.fresh.get(kind)
+            && let Some(prior_map) = collector.prior_kind(kind)
+        {
             for (key, print) in fresh_map {
-                if let Some(prior) = collector.prior_print(kind, key) {
+                if let Some(prior) = prior_map.get_str(key) {
                     if collector.messages_wanted {
                         prior_msg_state.insert(key.clone(), MsgState::from_prior(prior));
                     }
                     if same_saved_aggregate(prior, print) {
                         prior_unchanged.insert(key.clone());
+                    }
+                    if same_saved_print(prior_map, prior, print) {
+                        prior_quiet.insert(key.clone());
                     }
                 }
             }
@@ -2305,6 +2537,7 @@ fn finalize_kind(
         fingerprints: KindFingerprintsWire { settled, fresh },
         prior_msg_state,
         prior_unchanged,
+        prior_quiet,
         settled_packed: packed,
         partial,
         message_recovery_deferred: collector.message_recovery_deferred.remove(kind),
@@ -3007,6 +3240,7 @@ fn r74_page_aggregate_bounds_oversized_answer_with_no_active_kind() {
         },
         prior_msg_state: HashMap::new(),
         prior_unchanged: HashSet::new(),
+        prior_quiet: HashSet::new(),
         settled_packed: packed,
         partial: false,
         message_recovery_deferred: false,
@@ -3165,6 +3399,7 @@ fn r74_page_aggregate_cursor_over_estimate_strips_meta_without_empty_livelock() 
                     },
                     prior_msg_state: HashMap::new(),
                     prior_unchanged: HashSet::new(),
+                    prior_quiet: HashSet::new(),
                     settled_packed: false,
                     partial: !include_items,
                     message_recovery_deferred: false,
@@ -3315,4 +3550,139 @@ fn r74_bounded_bytes_encoded_growth_past_estimate_rewinds_all_dropped_messages()
     assert_eq!(delivered.len(), 15);
     let quiet = serde_json::to_value(scan(&request)).unwrap();
     assert!(quiet["messages"].as_array().unwrap().is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn r74_wincodex_bounded_bytes_commits_appended_file_over_thousands_of_unchanged_files() {
+    use std::io::Write as _;
+
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join(".codex/sessions/2026/11/15");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut appended_path = PathBuf::new();
+    for i in 0..2_000usize {
+        let id = format!("00000000-0000-4000-8000-{i:012}");
+        let path = dir.join(format!("rollout-2026-11-15T13-00-00-{id}.jsonl"));
+        let mut file = std::fs::File::create(&path).unwrap();
+        writeln!(
+            file,
+            "{}",
+            json!({"type":"session_meta","payload":{"id":id,"originator":"codex_cli_rs","cli_version":"1"}})
+        )
+        .unwrap();
+        writeln!(
+            file,
+            "{}",
+            json!({"type":"turn_context","payload":{"model":"gpt-6.1-sol"}})
+        )
+        .unwrap();
+        writeln!(
+            file,
+            "{}",
+            json!({"timestamp":"2026-11-15T13:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"output_tokens":10}}}})
+        )
+        .unwrap();
+        if i == 0 {
+            appended_path = path;
+        }
+    }
+
+    let env = Env::default();
+    let scan = |input: &Value| {
+        scan_inner(
+            parse_request(input.to_string().as_bytes()).unwrap(),
+            home.path(),
+            &env,
+            None,
+        )
+    };
+    let mut request = json!({
+        "kinds": ["codex"],
+        "minDateMs": 0,
+        "messages": true,
+        "cwd": false,
+        "fingerprints": {"_store": {"settledBefore": {"codex": 0}, "settledSlot": 1}}
+    });
+    let pass1 = serde_json::to_value(scan(&request)).unwrap();
+    let prints = pass1["kinds"]["codex"]["fingerprints"].as_object().unwrap();
+    assert_eq!(prints.len(), 2_000);
+    let appended_key = crate::read::codex::file_key_for("00000000-0000-4000-8000-000000000000");
+    assert!(prints.contains_key(&appended_key));
+
+    {
+        let mut file = std::fs::OpenOptions::new().append(true).open(&appended_path).unwrap();
+        for step in 1..=3u64 {
+            let at = format!("2026-11-15T14:0{step}:00Z");
+            writeln!(
+                file,
+                "{}",
+                json!({"timestamp":at,"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100 + step * 50,"output_tokens":10 + step * 5}}}})
+            )
+            .unwrap();
+        }
+    }
+
+    request["fingerprints"]["codex"] = pass1["kinds"]["codex"]["fingerprints"].clone();
+    let cap = 512 * 1024;
+    let answer = scan(&request);
+    assert!(serde_json::to_vec(&answer).unwrap().len() > cap);
+    let bytes = answer.bounded_bytes(cap);
+    assert!(bytes.len() <= cap, "bounded answer {} > {cap}", bytes.len());
+    let page: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_ne!(
+        page["kinds"]["codex"]["messagePageOnly"], true,
+        "answer fell into message_only_page instead of stripping unchanged prints"
+    );
+    assert_eq!(page["truncated"], true);
+    assert_eq!(page["kinds"]["codex"]["partial"], true);
+    assert_eq!(page["messages"].as_array().unwrap().len(), 3);
+    assert!(!page["rows"].as_array().unwrap().is_empty());
+    assert!(page["discovery"]["kinds"]["codex"].is_object());
+    let out_prints = page["kinds"]["codex"]["fingerprints"].as_object().unwrap();
+    assert!(out_prints.contains_key(&appended_key));
+    assert!(out_prints.len() < 2_000);
+}
+
+#[cfg(test)]
+#[test]
+fn r74_wincodex_same_saved_print_rejects_r74_field_changes() {
+    let base_json = json!({
+        "newestUsageMs": 1_794_747_600_000i64,
+        "size": 500,
+        "mtimeMs": 1_794_747_600_000i64,
+        "head": "a".repeat(64),
+        "tail": "b".repeat(64),
+        "msgThrough": 500,
+        "msgHead": "h".repeat(64),
+    });
+    let prior_map = crate::prior::PriorKindMap::default();
+    let prior = PriorPrint::from_value(&base_json).expect("prior");
+    let mut print = Print::plain(500, 1_794_747_600_000, "a".repeat(64), "b".repeat(64));
+    print.usage_clock = true;
+    print.newest_usage_ms = Some(1_794_747_600_000);
+    print.msg_through = Some(500);
+    print.msg_head = Some("h".repeat(64));
+    assert!(same_saved_print(&prior_map, &prior, &print));
+
+    let mut with_zcode = print.clone();
+    with_zcode.zcode_msg_rowid = Some(42);
+    assert!(!same_saved_print(&prior_map, &prior, &with_zcode));
+
+    let mut with_devin_replay = print.clone();
+    with_devin_replay.devin_cut_replay = Some(Box::new(crate::read::devin::CutReplay {
+        forward_ms: Some(1_000),
+        ..crate::read::devin::CutReplay::default()
+    }));
+    assert!(!same_saved_print(&prior_map, &prior, &with_devin_replay));
+
+    let mut with_omp_checked = print.clone();
+    with_omp_checked.omp_oversized_checked = true;
+    assert!(!same_saved_print(&prior_map, &prior, &with_omp_checked));
+
+    let mut omp_repair_json = base_json.clone();
+    omp_repair_json["readState"] = json!({"ompLegacyRepair": true});
+    let omp_repair_prior = PriorPrint::from_value(&omp_repair_json).expect("omp repair prior");
+    assert!(!same_saved_print(&prior_map, &omp_repair_prior, &print));
+    let _ = prior_map.len();
 }
