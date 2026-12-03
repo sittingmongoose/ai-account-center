@@ -5402,6 +5402,20 @@ mod tests {
     }
 
     fn write_0600(path: &std::path::Path, bytes: &[u8]) {
+        #[cfg(windows)]
+        if !path.exists() {
+            use std::io::Write as _;
+            let mut file = aac_files::windows_acl::create_owner_only(path).unwrap();
+            file.write_all(bytes).unwrap();
+            drop(file);
+            let granted = std::process::Command::new("icacls")
+                .arg(path)
+                .args(["/grant", "*S-1-5-18:F", "*S-1-5-32-544:F"])
+                .output()
+                .unwrap();
+            assert!(granted.status.success(), "grant SYSTEM and Administrators");
+            return;
+        }
         std::fs::write(path, bytes).unwrap();
         #[cfg(unix)]
         {
@@ -6088,7 +6102,7 @@ mod tests {
     async fn m2_remove_refused_while_applied_and_succeeds_after_unapply() {
         let fake = Fake::new(&["ubuntu", "nas1"]);
         let known = known();
-        let work_dir = fake.home("ubuntu").join(".claude-t3/work");
+        let work_dir = fake.home("ubuntu").join(".claude-t3").join("work");
         std::fs::create_dir_all(&work_dir).unwrap();
         let work_settings = work_dir.join("settings.json");
         write_0600(&work_settings, br#"{"theme":"dark","env":{"KEEP":"yes"}}"#);
