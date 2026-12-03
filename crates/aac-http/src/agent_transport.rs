@@ -256,6 +256,10 @@ pub(crate) fn package_root_for(exe: &Path) -> Option<PathBuf> {
 impl Registry {
     fn load(root: &Path, enabled_by_default: bool) -> Result<Self, Failure> {
         let package = package_root().ok_or_else(refused)?;
+        Self::load_at(root, enabled_by_default, package)
+    }
+
+    fn load_at(root: &Path, enabled_by_default: bool, package: PathBuf) -> Result<Self, Failure> {
         let mut options = LoadOptions::new(
             root.into(),
             package.join("web-dashboard/public/computers.json"),
@@ -602,6 +606,15 @@ impl Agents {
             active: Mutex::new(BTreeMap::new()),
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn with_fixture_registry(self) -> Self {
+        let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let registry = Registry::load_at(&self.root, self.enabled_by_default, package);
+        self.registry.send_replace(Some(Arc::new(registry)));
+        self.loading.store(true, Ordering::Release);
+        self
+    }
     async fn registered(
         &self,
         deadline: tokio::time::Instant,
@@ -706,6 +719,24 @@ impl Agents {
         };
         let clients = loaded(self.clients.subscribe(), deadline).await;
         registry.usage_hosts(clients.as_deref().and_then(|clients| clients.as_ref().ok()))
+    }
+
+    pub(crate) async fn linux_usage_computers(&self) -> Option<Vec<(String, String)>> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let registered = self.registered(deadline).await?;
+        let registry = registered.as_ref().as_ref().ok()?;
+        Some(
+            registry
+                .entries
+                .iter()
+                .map(|entry| &entry.config)
+                .filter(|config| {
+                    config.os == OperatingSystem::Linux
+                        && !config.metadata.contains_key(DASHBOARD_ONLY)
+                })
+                .map(|config| (config.id.as_str().to_owned(), config.label.clone()))
+                .collect(),
+        )
     }
 
     pub(crate) async fn app_call(

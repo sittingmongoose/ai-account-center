@@ -14,6 +14,7 @@ use super::{AccountUsageCache, Desktop, dashboard, rows, sampler, sources};
 use crate::{agent_transport::Agents, collection::Collection};
 use aac_core::UtcMs;
 use aac_files::{
+    login_rollback::CodexPin,
     read::{Ancestors, Read, ReadPolicy},
     registry::Owners,
 };
@@ -26,7 +27,7 @@ use std::{
     sync::{Arc, Weak},
     time::Duration,
 };
-use tokio::sync::{Mutex, watch};
+use tokio::sync::{Mutex, OnceCell, watch};
 
 /// Inputs from the adjacent Rust owners. This contains no normalized dashboard
 /// or provider rows collected by TypeScript.
@@ -80,6 +81,12 @@ type RenewalSnapshot = (
     i64,
     HashMap<String, aac_renewal::renewal::CodexProfileRenewalProfileStatus>,
 );
+
+struct CodexFallbackComputer {
+    id: String,
+    label: String,
+    inventory: OnceCell<Option<Value>>,
+}
 
 impl Producer {
     /// Open the production readers for the given canonical service root and file owners.
@@ -493,6 +500,66 @@ impl Producer {
             .ok()
     }
 
+    async fn codex_fallback_login<'a>(
+        &self,
+        computers: &'a [CodexFallbackComputer],
+        pin: &CodexPin,
+    ) -> Result<(&'a CodexFallbackComputer, &'a Value), codex_instances::Unavailable> {
+        use codex_instances::Unavailable;
+        let mut unreadable = Vec::new();
+        for computer in computers {
+            let inventory = computer
+                .inventory
+                .get_or_init(|| async {
+                    let root = self.root.clone();
+                    let id = computer.id.clone();
+                    let route = tokio::task::spawn_blocking(move || {
+                        aac_status::computers::resolve_ssh_route(&root, &id)
+                    })
+                    .await
+                    .ok()?
+                    .ok()?;
+                    if route.os != "linux" {
+                        return None;
+                    }
+                    self.codex_instance_inventory("ubuntu", Some(&computer.id))
+                        .await
+                })
+                .await;
+            match codex_instances::own_login(inventory, pin) {
+                Ok(login) => return Ok((computer, login)),
+                Err(Unavailable::NotListed) => unreadable.push(computer.label.clone()),
+                Err(Unavailable::NoLogin) => {}
+                Err(why) => return Err(why),
+            }
+        }
+        if unreadable.is_empty() {
+            Err(Unavailable::NoLogin)
+        } else {
+            Err(Unavailable::FallbackComputersUnreadable(unreadable))
+        }
+    }
+
+    async fn codex_fallback_computers(
+        &self,
+        here: Option<&str>,
+        primary: Option<&str>,
+    ) -> Option<Vec<CodexFallbackComputer>> {
+        Some(
+            self.agents
+                .linux_usage_computers()
+                .await?
+                .into_iter()
+                .filter(|(id, _)| Some(id.as_str()) != here && Some(id.as_str()) != primary)
+                .map(|(id, label)| CodexFallbackComputer {
+                    id,
+                    label,
+                    inventory: OnceCell::new(),
+                })
+                .collect(),
+        )
+    }
+
     /// Step 3: each profile read through the tool-owned login with its pinned identity, or
     /// unavailable with the reason. No saved copy, no local session file, no renewal note.
     async fn instance_codex_rows(
@@ -549,17 +616,7 @@ impl Producer {
         };
         let alias_ref = alias.as_deref();
         let inventory = self.codex_instance_inventory(platform, alias_ref).await;
-        let fallback = [
-            "odroid",
-            "1070ti",
-            "nas1",
-            aac_status::computers::t3_codex_computer_id(),
-        ]
-        .into_iter()
-        .filter(|id| Some(*id) != here && Some(*id) != alias_ref)
-        .map(|id| (id, tokio::sync::OnceCell::new()))
-        .collect::<Vec<_>>();
-        let fallback = &fallback;
+        let fallback = &OnceCell::new();
         let active = codex_instances::active(
             &inventory,
             &pins,
@@ -582,28 +639,29 @@ impl Producer {
                         label.as_deref(),
                     );
                 };
-                let primary = codex_instances::own_login(inventory, pin);
-                let mut target = primary.map(|login| (platform, alias_ref, login));
-                if primary == Err(Unavailable::NoLogin) {
-                    for (id, inventory) in fallback {
-                        let reply = inventory
-                            .get_or_init(|| async {
-                                let route =
-                                    aac_status::computers::resolve_ssh_route(&self.root, id)
-                                        .ok()?;
-                                if route.os != "linux" {
-                                    return None;
-                                }
-                                self.codex_instance_inventory("ubuntu", Some(id)).await
-                            })
-                            .await;
-                        if let Ok(login) = codex_instances::own_login(reply, pin) {
-                            target = Ok(("ubuntu", Some(*id), login));
-                            break;
+                let target = match codex_instances::own_login(inventory, pin) {
+                    Ok(login) => Ok((platform, alias_ref, login, None)),
+                    Err(Unavailable::NoLogin) => {
+                        match fallback
+                            .get_or_init(|| self.codex_fallback_computers(here, alias_ref))
+                            .await
+                        {
+                            Some(computers) => self.codex_fallback_login(computers, pin).await.map(
+                                |(computer, login)| {
+                                    (
+                                        "ubuntu",
+                                        Some(computer.id.as_str()),
+                                        login,
+                                        Some(&computer.label),
+                                    )
+                                },
+                            ),
+                            None => Err(Unavailable::FallbackListUnreadable),
                         }
                     }
-                }
-                let (platform, computer, login) = match target {
+                    Err(why) => Err(why),
+                };
+                let (platform, computer, login, computer_label) = match target {
                     Ok(target) => target,
                     Err(why) => {
                         return codex_instances::unavailable_row(
@@ -625,10 +683,7 @@ impl Producer {
                     failure.as_deref(),
                     label.as_deref(),
                 );
-                if let Some(id) = computer.filter(|id| Some(*id) != alias_ref) {
-                    let computer_label = aac_status::computers::registry()[id]["label"]
-                        .as_str()
-                        .unwrap_or(id);
+                if let Some(computer_label) = computer_label {
                     row["source"] = json!(format!("Codex T3 login on {computer_label}"));
                 }
                 row
@@ -1647,9 +1702,6 @@ mod tests {
     #[tokio::test]
     async fn step3_codex_looks_for_missing_pins_on_the_next_registered_computer() {
         let dir = tempfile::tempdir().expect("fixture root");
-        let owners = aac_files::registry::Owners::defaults(
-            aac_files::registry::rows().expect("bundled private files"),
-        );
         let pins = ["work", "primary", "unavailable"]
             .into_iter()
             .zip(['a', 'b', 'c'])
@@ -1681,7 +1733,7 @@ mod tests {
                 "plan": "pro"
             })
         };
-        let mut producer = Producer::new(dir.path().to_path_buf(), owners).with_home(None);
+        let mut producer = codex_fallback_producer(dir.path());
         producer.dashboard_computer_fixture = Some(None);
         let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
         let recorded = calls.clone();
@@ -1749,14 +1801,14 @@ mod tests {
         assert_eq!(rows[0]["source"], "Codex T3 login on 1070ti");
         assert_eq!(rows[0]["windows"][0]["usedPercent"], 18.0);
         assert_eq!(rows[1]["status"], "needs_sign_in");
-        assert_eq!(rows[2]["status"], "unavailable");
+        assert_codex_fallback_unavailable(&rows[2], "unreadComputers");
         let calls = calls.lock().unwrap();
         let inventories: Vec<_> = calls
             .iter()
             .filter(|(_, verb)| verb == "failover-inventory")
             .map(|(host, _)| host.as_str())
             .collect();
-        assert_eq!(inventories, ["ubuntu", "odroid", "1070ti", "nas1"]);
+        assert_eq!(inventories, ["ubuntu", "nas1", "odroid", "1070ti"]);
         assert_eq!(
             calls
                 .iter()
@@ -1764,6 +1816,157 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    fn codex_fallback_producer(root: &Path) -> Producer {
+        let owners = Owners::defaults(aac_files::registry::rows().expect("bundled private files"));
+        let agents = Agents::new(root.to_path_buf()).with_fixture_registry();
+        Producer::shared(
+            root.to_path_buf(),
+            owners,
+            Arc::new(agents),
+            Arc::default(),
+            Arc::default(),
+        )
+        .with_home(None)
+    }
+
+    fn assert_codex_fallback_unavailable(row: &Value, reason: &str) {
+        let messages: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/codex-instance-fallback.json"
+        ))
+        .unwrap();
+        assert_eq!(row["status"], "unavailable");
+        assert_eq!(row["windows"], json!([]));
+        assert!(row["fetchedAt"].is_null());
+        assert!(row["sampledAt"].is_null());
+        assert_eq!(row["message"], messages[reason]);
+    }
+
+    async fn codex_fallback_fixture(computers: &[u8], ask: AskFixture) -> Value {
+        let dir = tempfile::tempdir().expect("fixture root");
+        private_bytes(&dir.path().join("computers.json"), computers);
+        let mut producer = codex_fallback_producer(dir.path());
+        producer.dashboard_computer_fixture = Some(Some("ubuntu"));
+        producer.ask_fixture = Some(ask);
+        producer
+            .instance_codex_rows(
+                vec![SavedCodex {
+                    name: "work".into(),
+                    last_used: String::new(),
+                    label: None,
+                }],
+                codex_instances::Mode::Instance(std::collections::BTreeMap::from([(
+                    "work".into(),
+                    aac_files::login_rollback::CodexPin {
+                        identity: "a".repeat(64),
+                        email: "fixture@example.test".into(),
+                    },
+                )])),
+                1_795_280_400_000,
+            )
+            .await
+            .remove(0)
+    }
+
+    #[tokio::test]
+    async fn step3_codex_uses_configured_linux_order_and_labels() {
+        let computers = br#"{
+            "mac": {"label":"Mac", "os":"mac", "sshAlias":"mac"},
+            "z-lab": {"label":"Linux lab", "os":"linux", "sshAlias":"lab-route"},
+            "odroid": {"label":"Configured Odroid", "os":"linux", "sshAlias":"odroid"}
+        }"#;
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = calls.clone();
+        let row = codex_fallback_fixture(
+            computers,
+            Arc::new(move |_, alias, verb, args| {
+                recorded
+                    .lock()
+                    .unwrap()
+                    .push((alias.map(str::to_owned), verb.to_owned()));
+                if verb == "failover-inventory" {
+                    let candidates = alias
+                        .map(|_| {
+                            json!({
+                                "locator": "1".repeat(64),
+                                "selectors": ["t3"],
+                                "identity": {"kind":"codex-principal-v1", "key":"a".repeat(64)},
+                                "revision": "9".repeat(64),
+                                "email": "fixture@example.test"
+                            })
+                        })
+                        .into_iter()
+                        .collect::<Vec<_>>();
+                    Ok(json!({"version":1,"action":"inventory","candidates":candidates}))
+                } else {
+                    Ok(json!({
+                        "version": 1,
+                        "action": "collect",
+                        "candidate": args["candidate"],
+                        "sample": {
+                            "status": "ok",
+                            "sampledAt": "2026-11-29T14:00:00.000Z",
+                            "fetchedAt": "2026-11-29T14:00:00.000Z",
+                            "windows": [{
+                                "key": "five_hour",
+                                "usedPercent": 18.0,
+                                "remainingPercent": 82.0,
+                                "resetAt": "2026-11-29T19:00:00.000Z",
+                                "windowMinutes": 300
+                            }]
+                        }
+                    }))
+                }
+            }),
+        )
+        .await;
+        assert_eq!(row["source"], "Codex T3 login on Linux lab");
+        assert_eq!(row["status"], "ok");
+        assert_eq!(row["windows"][0]["usedPercent"], 18.0);
+        assert_eq!(
+            *calls.lock().unwrap(),
+            [
+                (None, "failover-inventory".into()),
+                (Some("z-lab".into()), "failover-inventory".into()),
+                (Some("z-lab".into()), "failover-collect".into()),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn step3_codex_reports_a_damaged_fallback_computer_list() {
+        let row = codex_fallback_fixture(
+            b"{not JSON",
+            Arc::new(|_, alias, verb, _| {
+                assert_eq!(alias, None);
+                assert_eq!(verb, "failover-inventory");
+                Ok(json!({"version":1,"action":"inventory","candidates":[]}))
+            }),
+        )
+        .await;
+        assert_codex_fallback_unavailable(&row, "unreadList");
+    }
+
+    #[tokio::test]
+    async fn step3_codex_reports_fallback_route_and_inventory_failures() {
+        let computers = br#"{
+            "offline": {"label":"Offline lab", "os":"linux", "sshAlias":"offline"},
+            "no-route": {"label":"No SSH route", "os":"linux"},
+            "incomplete": {"label":"Incomplete lab", "os":"linux", "sshAlias":"incomplete"}
+        }"#;
+        let row = codex_fallback_fixture(computers, Arc::new(|_, alias, verb, _| {
+            assert_eq!(verb, "failover-inventory");
+            match alias {
+                None => Ok(json!({"version":1,"action":"inventory","candidates":[]})),
+                Some("offline") => Err("transport fixture unavailable"),
+                Some("incomplete") => Ok(json!({
+                    "version":1,"action":"inventory","candidates":[],"incompleteSelectors":["t3"]
+                })),
+                _ => panic!("unexpected host"),
+            }
+        })).await;
+        assert_codex_fallback_unavailable(&row, "unreadConfiguredComputers");
     }
 
     /// Round-2 Findings 2 & 3 (usage): off-host step-3 Codex usage refuses YAML sequence tables,

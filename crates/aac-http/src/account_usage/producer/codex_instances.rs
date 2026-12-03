@@ -6,7 +6,7 @@
 use super::{inventory_complete, rows, valid_candidate};
 use aac_files::login_rollback::{CodexPin, Switch};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 /// How the Codex rows are read on this computer.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,18 +29,20 @@ pub(super) fn mode(read: Option<Result<Option<Switch>, aac_core::Failure>>) -> M
 }
 
 /// Why a row has no reading.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum Unavailable {
     Damaged,
     Unpinned,
     NotListed,
     NoLogin,
+    FallbackListUnreadable,
+    FallbackComputersUnreadable(Vec<String>),
     RouteRefused(aac_status::computers::RouteRefusal),
 }
 
 impl Unavailable {
-    fn message(self) -> &'static str {
-        match self {
+    fn message(&self) -> Cow<'static, str> {
+        let message = match self {
             Unavailable::Damaged => {
                 "The Central Logins switch file cannot be read, so no Codex login is read."
             }
@@ -51,8 +53,19 @@ impl Unavailable {
             Unavailable::NoLogin => {
                 "No T3 Codex instance on this computer is signed in to this account."
             }
+            Unavailable::FallbackListUnreadable => {
+                "The list of fallback computers for Codex could not be read."
+            }
+            Unavailable::FallbackComputersUnreadable(computers) => {
+                return format!(
+                    "Codex logins could not be checked on these fallback computers: {}.",
+                    computers.join(", ")
+                )
+                .into();
+            }
             Unavailable::RouteRefused(reason) => reason.message(),
-        }
+        };
+        message.into()
     }
 }
 

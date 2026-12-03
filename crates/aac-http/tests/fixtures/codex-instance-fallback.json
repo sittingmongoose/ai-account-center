@@ -1,0 +1,5 @@
+{
+  "unreadComputers": "Codex logins could not be checked on these fallback computers: Nas1.",
+  "unreadList": "The list of fallback computers for Codex could not be read.",
+  "unreadConfiguredComputers": "Codex logins could not be checked on these fallback computers: Offline lab, No SSH route, Incomplete lab."
+}
