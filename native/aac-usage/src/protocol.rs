@@ -507,6 +507,19 @@ enum SettledWire {
     Full(Vec<(CompactHash, Value)>),
 }
 
+impl SettledWire {
+    fn len(&self) -> usize {
+        match self {
+            Self::Packed(entries) => entries.len(),
+            Self::Full(entries) => entries.len(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
 struct KindFingerprintsWire {
     settled: SettledWire,
     fresh: BTreeMap<String, Print>,
@@ -629,6 +642,7 @@ struct KindAnswer {
     cursor_snapshot: Option<&'static str>,
     fingerprints: KindFingerprintsWire,
     prior_msg_state: HashMap<String, MsgState>,
+    prior_unchanged: HashSet<String>,
     settled_packed: bool,
     partial: bool,
     message_recovery_deferred: bool,
@@ -927,6 +941,33 @@ fn same_aggregate_file(prior: &PriorPrint, print: &Print) -> bool {
         && identity_match
 }
 
+fn same_saved_aggregate(prior: &PriorPrint, print: &Print) -> bool {
+    prior.read_state_json().get("aggregatePage") != Some(&Value::Bool(true))
+        && prior.has_newest_usage_key()
+        && same_aggregate_file(prior, print)
+        && prior.read_through() == print.progress.as_ref().and_then(|progress| progress.through)
+        && prior.sqlite_min_date_ms() == print.sqlite_min_date_ms
+        && prior.wal_unread() == print.wal_unread.unwrap_or(false)
+}
+
+fn prune_cursor_replaced(data: &mut KindAnswer) {
+    data.cursor_snapshot = None;
+    let complete_inventory = data.read_failures.is_none()
+        && data.search_limit.is_none()
+        && data.unreadable_folders.is_none()
+        && !data.wal_unread;
+    if complete_inventory {
+        if let Some(files) = &mut data.replaced_files {
+            files.retain(|file| !data.fingerprints.fresh.contains_key(file));
+            if files.is_empty() {
+                data.replaced_files = None;
+            }
+        }
+    } else {
+        data.replaced_files = None;
+    }
+}
+
 impl KindAnswer {
     fn pending() -> Self {
         Self {
@@ -937,6 +978,7 @@ impl KindAnswer {
                 fresh: BTreeMap::new(),
             },
             prior_msg_state: HashMap::new(),
+            prior_unchanged: HashSet::new(),
             settled_packed: false,
             partial: false,
             message_recovery_deferred: false,
@@ -1246,6 +1288,83 @@ impl ScanAnswer {
         self.page_aggregate(cap)
     }
 
+    fn bound_empty_aggregate(mut self, cap: usize, current: Vec<u8>) -> Vec<u8> {
+        let encode = |answer: &Self| serde_json::to_vec(answer).unwrap_or_else(|_| b"{}".to_vec());
+        self.truncated = true;
+        let active_idx = self
+            .kinds
+            .iter()
+            .position(|(_, data)| !data.fingerprints.settled.is_empty() || data.replaced_files.is_some());
+        if let Some(active_idx) = active_idx {
+            let active_kind = self.kinds[active_idx].0.clone();
+            if self.kinds.len() > 1 {
+                for (idx, (_, data)) in self.kinds.iter_mut().enumerate() {
+                    if idx != active_idx {
+                        *data = KindAnswer::pending();
+                    }
+                }
+                if let Some(kinds_obj) = self.discovery.get_mut("kinds").and_then(Value::as_object_mut) {
+                    kinds_obj.retain(|k, _| k == &active_kind);
+                }
+                let page = encode(&self);
+                if page.len() <= cap {
+                    return page;
+                }
+            }
+            self.discovery = json!({"kinds": {}});
+            let page = encode(&self);
+            if page.len() <= cap {
+                return page;
+            }
+            let data = &mut self.kinds[active_idx].1;
+            data.partial = true;
+            let total_settled = data.fingerprints.settled.len();
+            if total_settled > 0 {
+                let full_settled = std::mem::replace(&mut data.fingerprints.settled, SettledWire::Full(Vec::new()));
+                let empty_page = encode(&self);
+                if empty_page.len() <= cap {
+                    let mut lo = 0usize;
+                    let mut hi = total_settled;
+                    let mut best = empty_page;
+                    while lo < hi {
+                        let mid = lo + (hi - lo).div_ceil(2);
+                        let candidate = match &full_settled {
+                            SettledWire::Packed(entries) => SettledWire::Packed(entries[..mid].to_vec()),
+                            SettledWire::Full(entries) => SettledWire::Full(entries[..mid].to_vec()),
+                        };
+                        self.kinds[active_idx].1.fingerprints.settled = candidate;
+                        let page = encode(&self);
+                        if page.len() <= cap {
+                            best = page;
+                            lo = mid;
+                        } else {
+                            hi = mid - 1;
+                        }
+                    }
+                    return best;
+                }
+                self.kinds[active_idx].1.fingerprints.settled = SettledWire::Full(Vec::new());
+            }
+            self.kinds[active_idx].1.replaced_files = None;
+            let page = encode(&self);
+            if page.len() <= cap {
+                return page;
+            }
+        } else {
+            self.discovery = json!({"kinds": {}});
+            let page = encode(&self);
+            if page.len() <= cap {
+                return page;
+            }
+        }
+        for (_, data) in &mut self.kinds {
+            *data = KindAnswer::pending();
+        }
+        self.discovery = json!({"kinds": {}});
+        let page = encode(&self);
+        if page.len() <= cap { page } else { current }
+    }
+
     fn page_aggregate(mut self, cap: usize) -> Vec<u8> {
         let encode = |answer: &Self| serde_json::to_vec(answer).unwrap_or_else(|_| b"{}".to_vec());
         let current = encode(&self);
@@ -1264,13 +1383,21 @@ impl ScanAnswer {
             })
             .or_else(|| {
                 self.kinds.iter().position(|(kind, data)| {
-                    !data.fingerprints.fresh.is_empty()
+                    data.fingerprints
+                        .fresh
+                        .keys()
+                        .any(|key| !data.prior_unchanged.contains(key))
                         || self.rows.iter().any(|r| &r.kind == kind)
                         || self.srows.iter().any(|r| &r.kind == kind)
                 })
+            })
+            .or_else(|| {
+                self.kinds
+                    .iter()
+                    .position(|(_, data)| !data.fingerprints.fresh.is_empty())
             });
         let Some(active_idx) = active_idx else {
-            return current;
+            return self.bound_empty_aggregate(cap, current);
         };
         let active_kind = self.kinds[active_idx].0.clone();
 
@@ -1293,14 +1420,17 @@ impl ScanAnswer {
             }
         }
 
+        let mut cursor_pruned = false;
         if self.kinds[active_idx].1.fingerprints.fresh.len() > 1 {
             let mut ordered: Vec<String> = self.kinds[active_idx].1.fingerprints.fresh.keys().cloned().collect();
             let fresh_ref = &self.kinds[active_idx].1.fingerprints.fresh;
+            let unchanged_ref = &self.kinds[active_idx].1.prior_unchanged;
             ordered.sort_by_key(|key| {
                 let resuming = fresh_ref
                     .get(key)
                     .is_some_and(|p| p.progress.as_ref().is_some_and(|prog| prog.from.is_some()));
-                (!resuming, key.clone())
+                let unchanged = unchanged_ref.contains(key);
+                (!resuming, unchanged, key.clone())
             });
             let mut per_file: HashMap<&str, usize> = HashMap::new();
             for (key, print) in fresh_ref {
@@ -1330,8 +1460,8 @@ impl ScanAnswer {
             let data = &mut self.kinds[active_idx].1;
             data.partial = true;
             if active_kind == "cursor" {
-                data.cursor_snapshot = None;
-                data.replaced_files = None;
+                prune_cursor_replaced(data);
+                cursor_pruned = true;
             }
             let kept_set: HashSet<String> = ordered.iter().take(keep).cloned().collect();
             data.fingerprints.fresh.retain(|k, _| kept_set.contains(k));
@@ -1380,25 +1510,48 @@ impl ScanAnswer {
 
         self.truncated = true;
         self.kinds[active_idx].1.partial = true;
-        if active_kind == "cursor" {
-            self.kinds[active_idx].1.cursor_snapshot = None;
-            self.kinds[active_idx].1.replaced_files = None;
+        if active_kind == "cursor" && !cursor_pruned {
+            prune_cursor_replaced(&mut self.kinds[active_idx].1);
         }
         let target_file = self.kinds[active_idx].1.fingerprints.fresh.keys().next().cloned();
         let Some(target_file) = target_file else {
             return current;
         };
-        let prev_from = self.kinds[active_idx]
+        let (prev_from, original_through) = self.kinds[active_idx]
             .1
             .fingerprints
             .fresh
             .get(&target_file)
             .and_then(|p| p.progress.as_ref())
-            .and_then(|p| p.from);
-        let max_placeholder_key = all_srows
-            .last()
-            .map(srow_aggregate_key)
-            .or_else(|| all_rows.last().map(row_aggregate_key));
+            .map_or((None, None), |progress| {
+                (
+                    progress.from,
+                    (active_kind == "cursor").then_some(progress.through).flatten(),
+                )
+            });
+        let max_row_key = all_rows
+            .iter()
+            .max_by_key(|row| {
+                row.hour.len()
+                    + row.model.len()
+                    + row.provider.as_ref().map_or(0, String::len)
+                    + row.session.as_ref().map_or(0, String::len)
+            })
+            .map(row_aggregate_key);
+        let max_srow_key = all_srows
+            .iter()
+            .max_by_key(|row| row.session.len() + row.model.len() + row.provider.as_ref().map_or(0, String::len))
+            .map(srow_aggregate_key);
+        let max_placeholder_key = match (max_row_key, max_srow_key) {
+            (Some(r), Some(s)) => {
+                if json_size(&r) >= json_size(&s) {
+                    Some(r)
+                } else {
+                    Some(s)
+                }
+            }
+            (r, s) => r.or(s),
+        };
         let max_through = prev_from
             .unwrap_or(0)
             .saturating_add(total_rows as u64)
@@ -1480,6 +1633,7 @@ impl ScanAnswer {
         if kept_rows.is_empty() && kept_srows.is_empty() && !stripped_meta {
             self.kinds[active_idx].1.fingerprints.settled = SettledWire::Full(Vec::new());
             self.discovery = json!({"kinds": {}});
+            stripped_meta = true;
             base = encode(&self).len();
             if base <= cap {
                 let repacked = pack(base);
@@ -1504,9 +1658,9 @@ impl ScanAnswer {
             if let Some(print) = answer.kinds[active_idx].1.fingerprints.fresh.get_mut(&target_file) {
                 if complete {
                     print.usage_clock = true;
-                    print.progress = prev_from.map(|from| ReadProgress {
-                        from: Some(from),
-                        through: None,
+                    print.progress = (prev_from.is_some() || original_through.is_some()).then(|| ReadProgress {
+                        from: prev_from,
+                        through: original_through,
                         state: None,
                         name: None,
                         decoded: None,
@@ -1532,8 +1686,13 @@ impl ScanAnswer {
 
         apply_cursor(&mut self, last_key);
         let mut page = encode(&self);
+        if page.len() > cap && !stripped_meta {
+            self.kinds[active_idx].1.fingerprints.settled = SettledWire::Full(Vec::new());
+            self.discovery = json!({"kinds": {}});
+            page = encode(&self);
+        }
         while page.len() > cap {
-            if self.srows.pop().is_none() && self.rows.pop().is_none() {
+            if self.rows.len() + self.srows.len() <= 1 || (self.srows.pop().is_none() && self.rows.pop().is_none()) {
                 return current;
             }
             self.retain_referenced_sessions();
@@ -1935,16 +2094,20 @@ fn finalize_kind(
         SettledWire::Full(full)
     };
     let mut prior_msg_state = HashMap::new();
+    let mut prior_unchanged = HashSet::new();
     let fresh = if collector.messages_before_ms.is_some() {
         collector.fresh.remove(kind);
         BTreeMap::new()
     } else {
-        if collector.messages_wanted
-            && let Some(fresh_map) = collector.fresh.get(kind)
-        {
-            for key in fresh_map.keys() {
+        if let Some(fresh_map) = collector.fresh.get(kind) {
+            for (key, print) in fresh_map {
                 if let Some(prior) = collector.prior_print(kind, key) {
-                    prior_msg_state.insert(key.clone(), MsgState::from_prior(prior));
+                    if collector.messages_wanted {
+                        prior_msg_state.insert(key.clone(), MsgState::from_prior(prior));
+                    }
+                    if same_saved_aggregate(prior, print) {
+                        prior_unchanged.insert(key.clone());
+                    }
                 }
             }
         }
@@ -1956,6 +2119,7 @@ fn finalize_kind(
         cursor_snapshot,
         fingerprints: KindFingerprintsWire { settled, fresh },
         prior_msg_state,
+        prior_unchanged,
         settled_packed: packed,
         partial,
         message_recovery_deferred: collector.message_recovery_deferred.remove(kind),
@@ -2112,20 +2276,26 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
             env,
             &instances,
         );
+        let mut cursor_resumed = false;
         for (filekey, print) in &mut kind_answer.fingerprints.fresh {
             if let Some((from, _)) = aggregate_resumes.get(&(kind.clone(), filekey.clone())) {
+                let cursor_through = (kind == "cursor")
+                    .then(|| print.progress.as_ref().and_then(|progress| progress.through))
+                    .flatten();
                 print.progress = Some(ReadProgress {
                     from: Some(*from),
-                    through: None,
+                    through: cursor_through,
                     state: None,
                     name: None,
                     decoded: None,
                 });
                 if kind == "cursor" {
-                    kind_answer.cursor_snapshot = None;
-                    kind_answer.replaced_files = None;
+                    cursor_resumed = true;
                 }
             }
+        }
+        if cursor_resumed {
+            prune_cursor_replaced(&mut kind_answer);
         }
         kind_answers.push((kind.clone(), kind_answer));
         if let Some(discovered) = discovered {
@@ -2621,4 +2791,339 @@ fn r71_devin_sends_one_message_when_the_aggregate_frame_is_full() {
     assert_eq!(next["messages"].as_array().unwrap().len(), 1);
     assert_ne!(next["messages"][0]["key"], page["messages"][0]["key"]);
     assert_eq!(next["rows"][0]["i"], 2);
+}
+
+#[cfg(test)]
+#[test]
+fn r74_page_aggregate_bounds_oversized_answer_with_no_active_kind() {
+    let packed_entries: Vec<(CompactHash, u64)> = (0..120u64)
+        .map(|i| {
+            (
+                CompactHash::from_text(&util::sha256_hex(format!("claude-settled-{i}").as_bytes())),
+                42,
+            )
+        })
+        .collect();
+    let full_entries: Vec<(CompactHash, Value)> = (0..120u64)
+        .map(|i| {
+            (
+                CompactHash::from_text(&util::sha256_hex(format!("codex-settled-{i}").as_bytes())),
+                json!({"size": 100, "mtimeMs": 1000, "head": "h", "tail": "t", "settledCheckedSlot": 42}),
+            )
+        })
+        .collect();
+    let make_kind = |settled: SettledWire, packed: bool| KindAnswer {
+        state: "ok",
+        cursor_snapshot: None,
+        fingerprints: KindFingerprintsWire {
+            settled,
+            fresh: BTreeMap::new(),
+        },
+        prior_msg_state: HashMap::new(),
+        prior_unchanged: HashSet::new(),
+        settled_packed: packed,
+        partial: false,
+        message_recovery_deferred: false,
+        read_failures: None,
+        replaced_files: None,
+        compressed_unread: None,
+        unfinished: None,
+        wal_unread: false,
+        unread_usage: false,
+        estimated_clock: false,
+        unreadable_records: None,
+        unreadable_folders: None,
+        optional_search_limited: false,
+        unconfirmed_files: None,
+        search_limit: None,
+        unreadable: false,
+    };
+    let cap = 4096;
+
+    let multi = ScanAnswer {
+        truncated: false,
+        discovery_truncated: false,
+        kinds: vec![
+            (
+                "claude".to_string(),
+                make_kind(SettledWire::Packed(packed_entries), true),
+            ),
+            (
+                "codex".to_string(),
+                make_kind(SettledWire::Full(full_entries.clone()), false),
+            ),
+        ],
+        rows: Vec::new(),
+        srows: Vec::new(),
+        discovery: json!({"kinds": {"claude": {"pad": "a".repeat(2500)}, "codex": {"pad": "b".repeat(2500)}}}),
+        sessions: Map::new(),
+        unanswered_mounts: 0,
+        messages_wanted: false,
+        messages: Vec::new(),
+        messages_limit: None,
+        messages_cut: false,
+        agy_ledger: None,
+    };
+    let bytes = multi.bounded_bytes(cap);
+    assert!(
+        bytes.len() <= cap,
+        "multi-kind empty-fresh answer was {} > {cap}",
+        bytes.len()
+    );
+    let parsed: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(parsed["truncated"], true);
+
+    let single = ScanAnswer {
+        truncated: false,
+        discovery_truncated: false,
+        kinds: vec![("codex".to_string(), make_kind(SettledWire::Full(full_entries), false))],
+        rows: Vec::new(),
+        srows: Vec::new(),
+        discovery: json!({"kinds": {"codex": {"pad": "c".repeat(3000)}}}),
+        sessions: Map::new(),
+        unanswered_mounts: 0,
+        messages_wanted: false,
+        messages: Vec::new(),
+        messages_limit: None,
+        messages_cut: false,
+        agy_ledger: None,
+    };
+    let bytes = single.bounded_bytes(cap);
+    assert!(
+        bytes.len() <= cap,
+        "single-kind empty-fresh answer was {} > {cap}",
+        bytes.len()
+    );
+    let parsed: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(parsed["truncated"], true);
+}
+
+#[cfg(test)]
+#[test]
+fn r74_page_aggregate_cursor_over_estimate_strips_meta_without_empty_livelock() {
+    let filekey = util::sha256_hex(b"devin-cursor-over-estimate");
+    let mut print = Print::plain(100, 1000, "h".to_string(), "t".to_string());
+    print.usage_clock = true;
+    print.newest_usage_ms = Some(1_789_771_815_000);
+    let long_model = format!("m-{}", "x".repeat(150));
+    let row0 = Row {
+        kind: "devin".to_string(),
+        filekey: filekey.clone(),
+        model: long_model,
+        provider: None,
+        hour: "2026-11-11 10:00".to_string(),
+        session: None,
+        tokens: [10, 5, 0, 0],
+        cost: 0.0,
+        events: 1,
+    };
+    let mut rows = vec![row0.clone()];
+    for i in 1..=10 {
+        rows.push(Row {
+            kind: "devin".to_string(),
+            filekey: filekey.clone(),
+            model: format!("m-{i:02}-{}", "y".repeat(90)),
+            provider: None,
+            hour: format!("2026-11-11 {:02}:00", 10 + i),
+            session: None,
+            tokens: [10, 5, 0, 0],
+            cost: 0.0,
+            events: 1,
+        });
+    }
+    let srow0 = SessionRow {
+        kind: "devin".to_string(),
+        filekey: filekey.clone(),
+        session: "s".to_string(),
+        model: "x".to_string(),
+        provider: None,
+        first: 1_789_771_815_000,
+        last: 1_789_771_815_000,
+        tokens: [20, 10, 0, 0],
+        cost: 0.0,
+        events: 2,
+    };
+    let build = |include_items: bool, placeholder: Option<AggregateKey>| {
+        let mut p = print.clone();
+        if let Some(after) = placeholder {
+            p.usage_clock = false;
+            p.progress = Some(ReadProgress {
+                from: None,
+                through: Some((rows.len() + 1) as u64),
+                state: Some(
+                    serde_json::to_value(AggregateCursor {
+                        aggregate_page: true,
+                        after,
+                    })
+                    .unwrap(),
+                ),
+                name: None,
+                decoded: None,
+            });
+        }
+        let mut fresh = BTreeMap::new();
+        fresh.insert(filekey.clone(), p);
+        ScanAnswer {
+            truncated: !include_items,
+            discovery_truncated: false,
+            kinds: vec![(
+                "devin".to_string(),
+                KindAnswer {
+                    state: "ok",
+                    cursor_snapshot: None,
+                    fingerprints: KindFingerprintsWire {
+                        settled: SettledWire::Full(Vec::new()),
+                        fresh,
+                    },
+                    prior_msg_state: HashMap::new(),
+                    prior_unchanged: HashSet::new(),
+                    settled_packed: false,
+                    partial: !include_items,
+                    message_recovery_deferred: false,
+                    read_failures: None,
+                    replaced_files: None,
+                    compressed_unread: None,
+                    unfinished: None,
+                    wal_unread: false,
+                    unread_usage: false,
+                    estimated_clock: false,
+                    unreadable_records: None,
+                    unreadable_folders: None,
+                    optional_search_limited: false,
+                    unconfirmed_files: None,
+                    search_limit: None,
+                    unreadable: false,
+                },
+            )],
+            rows: if include_items { rows.clone() } else { Vec::new() },
+            srows: if include_items { vec![srow0.clone()] } else { Vec::new() },
+            discovery: json!({"kinds": {"devin": {"pad": "p".repeat(600)}}}),
+            sessions: Map::new(),
+            unanswered_mounts: 0,
+            messages_wanted: false,
+            messages: Vec::new(),
+            messages_limit: None,
+            messages_cut: false,
+            agy_ledger: None,
+        }
+    };
+    let base_with_small_placeholder = serde_json::to_vec(&build(false, Some(srow_aggregate_key(&srow0))))
+        .unwrap()
+        .len();
+    let row0_len = json_size(&RowWire(&row0));
+    let cap = base_with_small_placeholder + row0_len + 10;
+
+    let bytes = build(true, None).bounded_bytes(cap);
+    assert!(bytes.len() <= cap, "answer exceeded cap: {} > {cap}", bytes.len());
+    let parsed: Value = serde_json::from_slice(&bytes).unwrap();
+    let kept = parsed["rows"].as_array().unwrap().len() + parsed["srows"].as_array().unwrap().len();
+    assert!(
+        kept >= 1 && kept < rows.len() + 1,
+        "expected partial forward progress, got {kept}: {parsed}"
+    );
+    let fp = &parsed["kinds"]["devin"]["fingerprints"][&filekey];
+    assert_eq!(fp["readState"]["aggregatePage"], true, "missing aggregate cursor: {fp}");
+}
+
+#[cfg(test)]
+#[test]
+fn r74_bounded_bytes_encoded_growth_past_estimate_rewinds_all_dropped_messages() {
+    let home = tempfile::tempdir().unwrap();
+    let env = Env::default();
+    let db = crate::read::devin::database(home.path(), &env);
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let connection = rusqlite::Connection::open(db).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, working_directory TEXT, model TEXT);
+             INSERT INTO sessions VALUES ('session', NULL, 'fixture');
+             CREATE TABLE message_nodes (row_id INTEGER PRIMARY KEY, session_id TEXT, chat_message TEXT, created_at INTEGER);",
+        )
+        .unwrap();
+    for i in 0..8 {
+        let reply = json!({"message_id": format!("pend-{i}"), "role": "assistant"});
+        connection
+            .execute(
+                "INSERT INTO message_nodes (session_id, chat_message, created_at) VALUES ('session', ?1, 1789771815)",
+                [reply.to_string()],
+            )
+            .unwrap();
+    }
+    let anchor = json!({"message_id": "anchor", "role": "assistant",
+        "metadata": {"metrics": {"input_tokens": 10, "output_tokens": 1}}});
+    connection
+        .execute(
+            "INSERT INTO message_nodes (session_id, chat_message, created_at) VALUES ('session', ?1, 1789779015)",
+            [anchor.to_string()],
+        )
+        .unwrap();
+    let scan = |input: &Value| {
+        scan_inner(
+            parse_request(input.to_string().as_bytes()).unwrap(),
+            home.path(),
+            &env,
+            None,
+        )
+    };
+    let mut request = json!({"kinds": ["devin"], "minDateMs": 0, "messages": true, "cwd": false});
+    let initial = serde_json::to_value(scan(&request)).unwrap();
+    assert_eq!(initial["messages"].as_array().unwrap().len(), 1);
+    request["fingerprints"]["devin"] = initial["kinds"]["devin"]["fingerprints"].clone();
+
+    connection
+        .execute(
+            "UPDATE message_nodes SET chat_message = json_set(chat_message, '$.metadata.metrics.input_tokens', 20,
+             '$.metadata.metrics.output_tokens', 2) WHERE created_at = 1789771815",
+            [],
+        )
+        .unwrap();
+    for i in 0..4 {
+        let reply = json!({"message_id": format!("fwd-{i}"), "role": "assistant",
+            "metadata": {"metrics": {"input_tokens": 5, "output_tokens": 1}}});
+        connection
+            .execute(
+                "INSERT INTO message_nodes (session_id, chat_message, created_at) VALUES ('session', ?1, 1789782615)",
+                [reply.to_string()],
+            )
+            .unwrap();
+    }
+    for i in 0..2 {
+        let reply = json!({"message_id": format!("null-{i}"), "role": "assistant",
+            "metadata": {"created_at": "2026-09-18T22:48:24Z", "metrics": {"input_tokens": 3, "output_tokens": 1}}});
+        connection
+            .execute(
+                "INSERT INTO message_nodes (session_id, chat_message, created_at) VALUES ('session', ?1, NULL)",
+                [reply.to_string()],
+            )
+            .unwrap();
+    }
+    drop(connection);
+
+    let full_answer = scan(&request);
+    assert_eq!(full_answer.messages.len(), 15);
+    let mut hours_only = scan(&request);
+    hours_only.messages_wanted = false;
+    let base_len = serde_json::to_vec(&hours_only).unwrap().len();
+    let msg_len = json_size(&MessageWire(&full_answer.messages[0]));
+    let cap = base_len + b",\"messages\":[],\"messagesCut\":true".len() + msg_len * 3 + 40;
+
+    let mut delivered = HashSet::new();
+    let mut settled = false;
+    for _ in 0..20 {
+        let bytes = scan(&request).bounded_bytes(cap);
+        assert!(bytes.len() <= cap, "page exceeded cap: {} > {cap}", bytes.len());
+        let page: Value = serde_json::from_slice(&bytes).unwrap();
+        for m in page["messages"].as_array().unwrap() {
+            delivered.insert(m["key"].as_str().unwrap().to_owned());
+        }
+        request["fingerprints"]["devin"] = page["kinds"]["devin"]["fingerprints"].clone();
+        if page["messagesCut"] != true {
+            settled = true;
+            break;
+        }
+    }
+    assert!(settled, "devin pages did not converge under encoded growth");
+    assert_eq!(delivered.len(), 15);
+    let quiet = serde_json::to_value(scan(&request)).unwrap();
+    assert!(quiet["messages"].as_array().unwrap().is_empty());
 }

@@ -519,7 +519,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     } else {
         prior_null.next_key.as_deref().unwrap_or("")
     };
-    let null_rescan_after = (prior_null.rescan && null_in_progress) || (changed && null_in_progress);
+    let null_rescan_after = null_in_progress && (prior_null.rescan || (changed && prior_null.sweep_digest.is_none()));
     let Ok(mut statement) = connection.prepare(REPLIES) else {
         collector.read_failure("devin", filekey);
         return "error";

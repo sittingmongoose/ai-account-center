@@ -3811,3 +3811,504 @@ fn devin_byte_cut_checkpoint_resumes_in_the_prior_scanner() {
     );
     assert!(messages(&scan(home.path(), &["devin"], Some(&resumed), true)).is_empty());
 }
+
+fn write_cursor_store(db: &Path, agent_prefix: &str, model: &str, count: usize, at_iso: &str) {
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let mut conn = Connection::open(db).unwrap();
+    let tx = conn.transaction().unwrap();
+    tx.execute_batch(
+        "PRAGMA journal_mode=DELETE;
+         CREATE TABLE agents (agent_id TEXT PRIMARY KEY, workspace_ref TEXT);
+         CREATE TABLE runs (run_id TEXT PRIMARY KEY, agent_id TEXT, model TEXT, usage_json TEXT,
+           started_at TEXT, finished_at TEXT);",
+    )
+    .unwrap();
+    let usage = r#"{"inputTokens":7,"outputTokens":3,"cacheReadTokens":0,"cacheWriteTokens":0,"totalTokens":10}"#;
+    for i in 0..count {
+        let agent = format!("{agent_prefix}-agent-{i:05}");
+        let run = format!("{agent_prefix}-run-{i:05}");
+        tx.execute(
+            "INSERT INTO agents VALUES (?1, '/home/u/proj')",
+            rusqlite::params![&agent],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO runs VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+            rusqlite::params![&run, &agent, model, usage, at_iso],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+}
+
+fn bounded_in_process(home: &Path, request: &Value, cap: usize) -> Vec<u8> {
+    let env = Env::from([
+        ("HOME".to_string(), home.to_string_lossy().into_owned()),
+        ("CCS_HOME".to_string(), home.join("ccs").to_string_lossy().into_owned()),
+        ("PATH".to_string(), String::new()),
+    ]);
+    let parsed = protocol::parse_request(request.to_string().as_bytes()).unwrap();
+    protocol::scan_persistent_bounded_bytes(parsed, home, &env, cap)
+}
+
+fn merge_kind_prints(saved: &mut serde_json::Map<String, Value>, kind_answer: &Value) {
+    if kind_answer["cursorSnapshot"] == "whole" {
+        saved.clear();
+    } else if let Some(replaced) = kind_answer["replacedFiles"].as_array() {
+        for key in replaced.iter().filter_map(Value::as_str) {
+            saved.remove(key);
+        }
+    }
+    if let Some(fresh) = kind_answer["fingerprints"].as_object() {
+        for (k, v) in fresh {
+            saved.insert(k.clone(), v.clone());
+        }
+    }
+}
+
+#[test]
+fn r74_cursor_single_oversized_store_pages_and_settles() {
+    let home = tempfile::tempdir().unwrap();
+    let db = home
+        .path()
+        .join(".cursor/projects/p-single/sdk-agent-store/s1/index.db");
+    let at_ms = (now_ms() / 3_600_000 - 2) * 3_600_000;
+    let at_iso = util::iso_from_ms(at_ms);
+    let model = format!("cursor-model-{}", "x".repeat(120));
+    write_cursor_store(&db, "single", &model, 400, &at_iso);
+
+    let cutoff = at_ms - 86_400_000;
+    let base_req = json!({"kinds": ["cursor"], "minDateMs": cutoff, "messages": false, "cwd": false});
+    let uncapped_bytes = bounded_in_process(home.path(), &base_req, 64 * 1024 * 1024);
+    let uncapped: Value = serde_json::from_slice(&uncapped_bytes).unwrap();
+    let cap = uncapped_bytes.len() / 2;
+
+    let mut request = base_req;
+    let mut seen_sessions = BTreeSet::new();
+    let mut row_input = 0u64;
+    let mut pages = 0usize;
+    let mut finished = false;
+    for _ in 0..8 {
+        let bytes = bounded_in_process(home.path(), &request, cap);
+        assert!(bytes.len() <= cap, "page {pages} exceeded cap: {} > {cap}", bytes.len());
+        let page: Value = serde_json::from_slice(&bytes).unwrap();
+        for row in page["rows"].as_array().unwrap() {
+            row_input += row["i"].as_u64().unwrap();
+        }
+        for srow in page["srows"].as_array().unwrap() {
+            let sid = srow["s"].as_str().unwrap().to_owned();
+            assert!(
+                seen_sessions.insert(sid),
+                "duplicate cursor session across aggregate pages"
+            );
+        }
+        pages += 1;
+        request["fingerprints"]["cursor"] = page["kinds"]["cursor"]["fingerprints"].clone();
+        if page["kinds"]["cursor"]["partial"] != true {
+            finished = true;
+            break;
+        }
+    }
+    assert!(finished, "single oversized cursor store did not finish");
+    assert!(pages >= 2, "expected multiple aggregate pages");
+    let expected_input: u64 = uncapped["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["i"].as_u64().unwrap())
+        .sum();
+    assert_eq!(row_input, expected_input);
+    assert_eq!(seen_sessions.len(), 400);
+    let final_fp = request["fingerprints"]["cursor"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap();
+    assert_eq!(
+        final_fp["readThrough"].as_u64(),
+        Some(400),
+        "lost SQLite readThrough: {final_fp}"
+    );
+    assert!(final_fp.get("readState").is_none(), "stale readState: {final_fp}");
+
+    let quiet_bytes = bounded_in_process(home.path(), &request, cap);
+    assert!(quiet_bytes.len() <= cap);
+    let quiet: Value = serde_json::from_slice(&quiet_bytes).unwrap();
+    assert_ne!(
+        quiet["kinds"]["cursor"]["partial"], true,
+        "cursor re-entered partial paging: {quiet}"
+    );
+    assert!(
+        quiet["rows"].as_array().unwrap().is_empty(),
+        "cursor resent rows on quiet pass"
+    );
+    assert!(
+        quiet["srows"].as_array().unwrap().is_empty(),
+        "cursor resent srows on quiet pass"
+    );
+
+    let mut msg_req = json!({"kinds": ["cursor"], "minDateMs": cutoff, "messages": true, "cwd": false});
+    let mut delivered_msgs = BTreeSet::new();
+    let mut msg_sessions = BTreeSet::new();
+    let mut msg_finished = false;
+    let mut saved_prints = serde_json::Map::new();
+    for step in 0..450 {
+        if !saved_prints.is_empty() {
+            msg_req["fingerprints"]["cursor"] = Value::Object(saved_prints.clone());
+        }
+        let bytes = bounded_in_process(home.path(), &msg_req, cap);
+        assert!(
+            bytes.len() <= cap,
+            "msg step {step} exceeded cap: {} > {cap}",
+            bytes.len()
+        );
+        let page: Value = serde_json::from_slice(&bytes).unwrap();
+        for m in messages(&page) {
+            delivered_msgs.insert(m["key"].as_str().unwrap().to_owned());
+        }
+        for srow in page["srows"].as_array().unwrap() {
+            msg_sessions.insert(srow["s"].as_str().unwrap().to_owned());
+        }
+        merge_kind_prints(&mut saved_prints, &page["kinds"]["cursor"]);
+        if page["messagesCut"] != true && page["kinds"]["cursor"]["partial"] != true {
+            msg_finished = true;
+            break;
+        }
+    }
+    assert!(msg_finished, "cursor messages+aggregate paging did not finish");
+    assert_eq!(delivered_msgs.len(), 400);
+    assert_eq!(msg_sessions.len(), 400);
+    msg_req["fingerprints"]["cursor"] = Value::Object(saved_prints);
+    let quiet_msg_bytes = bounded_in_process(home.path(), &msg_req, cap);
+    assert!(quiet_msg_bytes.len() <= cap);
+    let quiet_msg: Value = serde_json::from_slice(&quiet_msg_bytes).unwrap();
+    assert!(messages(&quiet_msg).is_empty(), "quiet cursor msg pass resent messages");
+    assert!(quiet_msg["rows"].as_array().unwrap().is_empty());
+    assert!(quiet_msg["srows"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn r74_cursor_multiple_oversized_stores_page_and_settle() {
+    let home = tempfile::tempdir().unwrap();
+    let at_ms = (now_ms() / 3_600_000 - 2) * 3_600_000;
+    let at_iso = util::iso_from_ms(at_ms);
+    let model = format!("cursor-multi-{}", "y".repeat(120));
+    let db_a = home.path().join(".cursor/projects/p-a/sdk-agent-store/s1/index.db");
+    let db_b = home.path().join(".cursor/projects/p-b/sdk-agent-store/s1/index.db");
+    write_cursor_store(&db_a, "store-a", &model, 250, &at_iso);
+    write_cursor_store(&db_b, "store-b", &model, 250, &at_iso);
+
+    let cutoff = at_ms - 86_400_000;
+    let base_req = json!({"kinds": ["cursor"], "minDateMs": cutoff, "messages": false, "cwd": false});
+    let uncapped_bytes = bounded_in_process(home.path(), &base_req, 64 * 1024 * 1024);
+    let cap = uncapped_bytes.len() * 2 / 3;
+
+    let mut saved = serde_json::Map::new();
+    let mut seen_sessions = BTreeSet::new();
+    let mut finished = false;
+    for step in 0..8 {
+        let mut req = base_req.clone();
+        if !saved.is_empty() {
+            req["fingerprints"]["cursor"] = Value::Object(saved.clone());
+        }
+        let bytes = bounded_in_process(home.path(), &req, cap);
+        assert!(bytes.len() <= cap, "step {step} exceeded cap: {} > {cap}", bytes.len());
+        let page: Value = serde_json::from_slice(&bytes).unwrap();
+        for srow in page["srows"].as_array().unwrap() {
+            seen_sessions.insert(srow["s"].as_str().unwrap().to_owned());
+        }
+        merge_kind_prints(&mut saved, &page["kinds"]["cursor"]);
+        if page["kinds"]["cursor"]["partial"] != true {
+            finished = true;
+            break;
+        }
+    }
+    assert!(finished, "two oversized cursor stores never settled");
+    assert_eq!(saved.len(), 2);
+    assert_eq!(seen_sessions.len(), 500);
+
+    let mut quiet_req = base_req.clone();
+    quiet_req["fingerprints"]["cursor"] = Value::Object(saved.clone());
+    let quiet_bytes = bounded_in_process(home.path(), &quiet_req, cap);
+    assert!(quiet_bytes.len() <= cap);
+    let quiet: Value = serde_json::from_slice(&quiet_bytes).unwrap();
+    assert_ne!(quiet["kinds"]["cursor"]["partial"], true);
+    assert!(quiet["rows"].as_array().unwrap().is_empty());
+    assert!(quiet["srows"].as_array().unwrap().is_empty());
+
+    let db_c = home.path().join(".cursor/projects/p-c/sdk-agent-store/s1/index.db");
+    write_cursor_store(&db_c, "store-c", &model, 250, &at_iso);
+    let mut added_settled = false;
+    for step in 0..8 {
+        let mut req = base_req.clone();
+        req["fingerprints"]["cursor"] = Value::Object(saved.clone());
+        let bytes = bounded_in_process(home.path(), &req, cap);
+        assert!(bytes.len() <= cap, "add step {step} exceeded cap");
+        let page: Value = serde_json::from_slice(&bytes).unwrap();
+        for srow in page["srows"].as_array().unwrap() {
+            seen_sessions.insert(srow["s"].as_str().unwrap().to_owned());
+        }
+        merge_kind_prints(&mut saved, &page["kinds"]["cursor"]);
+        if page["kinds"]["cursor"]["partial"] != true {
+            added_settled = true;
+            break;
+        }
+    }
+    assert!(added_settled, "adding 3rd oversized cursor store did not settle");
+    assert_eq!(saved.len(), 3);
+    assert_eq!(seen_sessions.len(), 750);
+
+    fs::remove_dir_all(home.path().join(".cursor/projects/p-a")).unwrap();
+    let mut deleted_settled = false;
+    for step in 0..8 {
+        let mut req = base_req.clone();
+        req["fingerprints"]["cursor"] = Value::Object(saved.clone());
+        let bytes = bounded_in_process(home.path(), &req, cap);
+        assert!(bytes.len() <= cap, "delete step {step} exceeded cap");
+        let page: Value = serde_json::from_slice(&bytes).unwrap();
+        merge_kind_prints(&mut saved, &page["kinds"]["cursor"]);
+        if page["kinds"]["cursor"]["partial"] != true {
+            deleted_settled = true;
+            break;
+        }
+    }
+    assert!(
+        deleted_settled,
+        "deleting 1 of 3 oversized cursor stores did not settle"
+    );
+    assert_eq!(saved.len(), 2);
+
+    let devin_db = home.path().join(".local/share/devin/cli/sessions.db");
+    fs::create_dir_all(devin_db.parent().unwrap()).unwrap();
+    let mut devin_conn = Connection::open(&devin_db).unwrap();
+    let tx = devin_conn.transaction().unwrap();
+    tx.execute_batch(
+        "PRAGMA journal_mode=DELETE;
+         CREATE TABLE sessions (id TEXT PRIMARY KEY, working_directory TEXT, model TEXT);
+         CREATE TABLE message_nodes (row_id INTEGER PRIMARY KEY, session_id TEXT, chat_message TEXT, created_at INTEGER);",
+    )
+    .unwrap();
+    for i in 0..450i64 {
+        let sid = format!("devin-bulk-{i:04}");
+        tx.execute(
+            "INSERT INTO sessions VALUES (?1, '/home/u/proj', ?2)",
+            rusqlite::params![&sid, &model],
+        )
+        .unwrap();
+        let reply = json!({"message_id": "agg", "role": "assistant",
+            "metadata": {"metrics": {"input_tokens": 5, "output_tokens": 1}}});
+        tx.execute(
+            "INSERT INTO message_nodes VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![i + 1, &sid, reply.to_string(), at_ms / 1000],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+    drop(devin_conn);
+
+    let mut saved_devin = serde_json::Map::new();
+    let mut devin_sessions = BTreeSet::new();
+    let mut multi_kind_done = false;
+    for step in 0..10 {
+        let mut req = json!({
+            "kinds": ["cursor", "devin"],
+            "minDateMs": cutoff,
+            "messages": false,
+            "cwd": false,
+            "fingerprints": {"cursor": Value::Object(saved.clone())},
+        });
+        if !saved_devin.is_empty() {
+            req["fingerprints"]["devin"] = Value::Object(saved_devin.clone());
+        }
+        let bytes = bounded_in_process(home.path(), &req, cap);
+        assert!(bytes.len() <= cap, "multi-kind step {step} exceeded cap");
+        let page: Value = serde_json::from_slice(&bytes).unwrap();
+        for srow in page["srows"].as_array().unwrap() {
+            if srow["k"] == "devin" {
+                devin_sessions.insert(srow["s"].as_str().unwrap().to_owned());
+            }
+        }
+        if page["kinds"]["devin"]["state"] == "ok" {
+            merge_kind_prints(&mut saved_devin, &page["kinds"]["devin"]);
+        }
+        if page["kinds"]["cursor"]["state"] == "ok" {
+            merge_kind_prints(&mut saved, &page["kinds"]["cursor"]);
+        }
+        if page["truncated"] != true
+            && page["kinds"]["devin"]["state"] == "ok"
+            && page["kinds"]["devin"]["partial"] != true
+        {
+            multi_kind_done = true;
+            break;
+        }
+    }
+    assert!(multi_kind_done, "unchanged cursor starved oversized devin");
+    assert_eq!(devin_sessions.len(), 450);
+}
+
+fn populate_devin_null_replies(conn: &mut Connection, count: usize, at_iso: &str) -> BTreeSet<String> {
+    let tx = conn.transaction().unwrap();
+    tx.execute_batch(
+        "PRAGMA journal_mode=DELETE;
+         CREATE TABLE sessions (id TEXT PRIMARY KEY, working_directory TEXT, model TEXT);
+         CREATE TABLE message_nodes (row_id INTEGER PRIMARY KEY, session_id TEXT, chat_message TEXT, created_at INTEGER);
+         INSERT INTO sessions VALUES ('s-null', '/home/u/proj', 'swe-2-max');",
+    )
+    .unwrap();
+    let mut expected = BTreeSet::new();
+    {
+        let mut stmt = tx
+            .prepare("INSERT INTO message_nodes (row_id, session_id, chat_message, created_at) VALUES (?1, 's-null', ?2, NULL)")
+            .unwrap();
+        for i in 0..count {
+            let msg_id = format!("null-{i:05}");
+            let payload = format!(
+                r#"{{"message_id":"{msg_id}","role":"assistant","metadata":{{"created_at":"{at_iso}","metrics":{{"input_tokens":1,"output_tokens":1}}}}}}"#
+            );
+            stmt.execute(rusqlite::params![(i + 1) as i64, payload]).unwrap();
+            expected.insert(key16(&format!("aac-msg-v1:devin:s-null:{msg_id}")));
+        }
+    }
+    tx.commit().unwrap();
+    expected
+}
+
+#[test]
+fn r74_devin_null_sweep_does_not_rescan_on_concurrent_non_null_write() {
+    let home = tempfile::tempdir().unwrap();
+    let db = home.path().join(".local/share/devin/cli/sessions.db");
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let base_secs = (now_ms() / 3_600_000 - 2) * 3600;
+    let at_iso = util::iso_from_ms(base_secs * 1000);
+    let mut conn = Connection::open(&db).unwrap();
+    let mut expected = populate_devin_null_replies(&mut conn, 10_005, &at_iso);
+    devin_insert(&conn, 20_001, "norm-1", base_secs + 60, 10);
+    expected.insert(key16("aac-msg-v1:devin:s-devin:norm-1"));
+
+    let scan1 = scan(home.path(), &["devin"], None, true);
+    assert_eq!(scan1["messagesCut"], true, "first scan should hit 10k replay budget");
+    let mut delivered = message_keys(&scan1);
+    assert_eq!(delivered.len(), 10_001);
+    let fp1 = scan1["kinds"]["devin"]["fingerprints"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap();
+    assert!(fp1["devinNullMessages"]["nextKey"].is_string());
+    assert!(fp1["devinNullMessages"]["sweepDigest"].is_string());
+
+    devin_insert(&conn, 20_002, "norm-2", base_secs + 120, 11);
+    expected.insert(key16("aac-msg-v1:devin:s-devin:norm-2"));
+    bump_mtime(&db);
+
+    let scan2 = scan(home.path(), &["devin"], Some(&scan1), true);
+    delivered.extend(message_keys(&scan2));
+    assert_eq!(delivered, expected);
+    let fp2 = scan2["kinds"]["devin"]["fingerprints"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap();
+    assert_ne!(
+        scan2["messagesCut"], true,
+        "concurrent non-null write scheduled an extra NULL sweep: {}",
+        fp2["devinNullMessages"]
+    );
+    assert_ne!(
+        fp2["devinNullMessages"]["rescan"], true,
+        "devinNullMessages.rescan should stay false when NULL set is unchanged: {}",
+        fp2["devinNullMessages"]
+    );
+    assert!(fp2["devinNullMessages"]["digest"].is_string());
+    assert!(fp2["devinNullMessages"].get("nextKey").is_none());
+    assert!(fp2["devinNullMessages"].get("sweepDigest").is_none());
+
+    let scan3 = scan(home.path(), &["devin"], Some(&scan2), true);
+    assert!(
+        messages(&scan3).is_empty(),
+        "unexpected extra NULL sweep emitted {} messages",
+        messages(&scan3).len()
+    );
+}
+
+#[test]
+fn r74_devin_null_sweep_still_rescans_when_real_null_reply_arrives_mid_sweep() {
+    let home = tempfile::tempdir().unwrap();
+    let db = home.path().join(".local/share/devin/cli/sessions.db");
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let base_secs = (now_ms() / 3_600_000 - 2) * 3600;
+    let at_iso = util::iso_from_ms(base_secs * 1000);
+    let mut conn = Connection::open(&db).unwrap();
+    let mut expected = populate_devin_null_replies(&mut conn, 10_005, &at_iso);
+
+    let scan1 = scan(home.path(), &["devin"], None, true);
+    assert_eq!(scan1["messagesCut"], true);
+    let mut delivered = message_keys(&scan1);
+    let fp1 = scan1["kinds"]["devin"]["fingerprints"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap();
+    let next_key = fp1["devinNullMessages"]["nextKey"].as_str().unwrap().to_owned();
+
+    let mut late_id = String::new();
+    let mut late_key = String::new();
+    for attempt in 0..10_000u64 {
+        let candidate_id = format!("late-null-{attempt}");
+        let candidate_key = key16(&format!("aac-msg-v1:devin:s-null:{candidate_id}"));
+        if candidate_key < next_key {
+            late_id = candidate_id;
+            late_key = candidate_key;
+            break;
+        }
+    }
+    assert!(
+        !late_key.is_empty(),
+        "could not find a NULL key sorting before {next_key}"
+    );
+    let late_payload = format!(
+        r#"{{"message_id":"{late_id}","role":"assistant","metadata":{{"created_at":"{at_iso}","metrics":{{"input_tokens":2,"output_tokens":1}}}}}}"#
+    );
+    conn.execute(
+        "INSERT INTO message_nodes (row_id, session_id, chat_message, created_at) VALUES (20001, 's-null', ?1, NULL)",
+        [late_payload],
+    )
+    .unwrap();
+    expected.insert(late_key.clone());
+    bump_mtime(&db);
+
+    let scan2 = scan(home.path(), &["devin"], Some(&scan1), true);
+    delivered.extend(message_keys(&scan2));
+    assert_eq!(scan2["messagesCut"], true, "digest change must schedule rescan");
+    let fp2 = scan2["kinds"]["devin"]["fingerprints"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap();
+    assert_eq!(fp2["devinNullMessages"]["rescan"], true);
+
+    let mut prior = scan2;
+    let mut finished = false;
+    for _ in 0..6 {
+        let page = scan(home.path(), &["devin"], Some(&prior), true);
+        delivered.extend(message_keys(&page));
+        let cut = page["messagesCut"] == true;
+        prior = page;
+        if !cut {
+            finished = true;
+            break;
+        }
+    }
+    assert!(finished, "rescan after late NULL reply did not settle");
+    assert!(
+        delivered.contains(&late_key),
+        "missed late NULL reply inserted before nextKey"
+    );
+    assert_eq!(delivered, expected);
+    assert!(messages(&scan(home.path(), &["devin"], Some(&prior), true)).is_empty());
+}

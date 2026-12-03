@@ -589,10 +589,9 @@ fn read_full_attempt(
             };
             let marked = creation.as_deref().and_then(|creation| {
                 let prior = collector.prior_print("cursor", key).filter(|prior| {
-                    prior.read_state_json().get("aggregatePage") != Some(&Value::Bool(true))
-                        && prior
-                            .sqlite_min_date_ms()
-                            .is_some_and(|prev| prev <= collector.min_date_ms)
+                    prior
+                        .sqlite_min_date_ms()
+                        .is_some_and(|prev| prev <= collector.min_date_ms)
                         && !prior.wal_unread()
                         && store.print.wal_unread != Some(true)
                         && store
@@ -604,7 +603,13 @@ fn read_full_attempt(
                             || other_flag_creation.as_deref().is_some_and(|other| prior.head_eq(other)))
                 })?;
                 let sent = prior.msg_through()?;
-                if prior.msg_head().is_none_or(|head| prior.tail_eq(&head.to_hex_string())) {
+                let aggregate_page = prior.read_state_json().get("aggregatePage") == Some(&Value::Bool(true));
+                if aggregate_page {
+                    let end = prior
+                        .msg_head()
+                        .and_then(|_| i64::try_from(sent.checked_sub(1)?).ok())?;
+                    Some((sent, CursorPrefixCheck::PriorHead { end }))
+                } else if prior.msg_head().is_none_or(|head| prior.tail_eq(&head.to_hex_string())) {
                     let end = i64::try_from(prior.read_through()?).ok()?;
                     Some((
                         sent,
