@@ -590,15 +590,50 @@ async fn local_gpu_util_with(
     result.stdout.lines().next()?.trim().parse().ok()
 }
 
+/// How long a local GPU reading is reused before another Status pass spawns the helper. Starting
+/// NVML peaks near 21 MiB, above the 16 MiB helper ceiling, so it runs at most once an interval.
+const GPU_READING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// One local GPU reading and when the helper produced it.
+struct GpuReading {
+    taken_at: std::time::Instant,
+    util: Option<i64>,
+}
+
+/// The reading the local Status passes on this machine share.
+static GPU_READING: tokio::sync::Mutex<Option<GpuReading>> = tokio::sync::Mutex::const_new(None);
+
 async fn local_gpu_util() -> Option<i64> {
-    local_gpu_util_with(
+    local_gpu_util_cached(
+        &GPU_READING,
         std::path::Path::new("nvidia-smi"),
         &[
             std::path::Path::new("/dev/nvidiactl"),
             std::path::Path::new("/dev/dxg"),
         ],
+        std::time::Instant::now(),
     )
     .await
+}
+
+async fn local_gpu_util_cached(
+    reading: &tokio::sync::Mutex<Option<GpuReading>>,
+    program: &std::path::Path,
+    device_paths: &[&std::path::Path],
+    now: std::time::Instant,
+) -> Option<i64> {
+    let mut reading = reading.lock().await;
+    if let Some(kept) = reading.as_ref()
+        && now.duration_since(kept.taken_at) < GPU_READING_INTERVAL
+    {
+        return kept.util;
+    }
+    let util = local_gpu_util_with(program, device_paths).await;
+    *reading = Some(GpuReading {
+        taken_at: now,
+        util,
+    });
+    util
 }
 
 async fn local_display_problem() -> Option<String> {
@@ -1497,5 +1532,134 @@ mod tests {
         let present = local_gpu_util_with(&fake_smi, &[fake_dev.as_path()]).await;
         assert_eq!(present, Some(37));
         assert!(marker.exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    fn counting_nvidia_smi(
+        dir: &std::path::Path,
+        answer: &str,
+    ) -> (std::path::PathBuf, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let spawned = dir.join("spawned");
+        let program = dir.join("fake-nvidia-smi");
+        std::fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\nprintf 'x\\n' >> '{}'\n{answer}\n",
+                spawned.display()
+            ),
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&program).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&program, perms).unwrap();
+        (program, spawned)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn spawns(spawned: &std::path::Path) -> usize {
+        std::fs::read_to_string(spawned)
+            .map(|text| text.lines().count())
+            .unwrap_or(0)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn two_status_passes_inside_the_reading_interval_spawn_the_gpu_helper_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let (fake_smi, spawned) = counting_nvidia_smi(temp.path(), "printf '41\\n'");
+        let device = temp.path().join("nvidiactl");
+        std::fs::write(&device, "").unwrap();
+        let device_paths = [device.as_path()];
+        let reading: tokio::sync::Mutex<Option<GpuReading>> = tokio::sync::Mutex::new(None);
+        let cfg = temp.path().join("config.json");
+        config(&cfg, &json!({"max_browsers": 10}));
+        let browsers = temp.path().join("browsers");
+        std::fs::create_dir(&browsers).unwrap();
+        let backend = LocalBackend {
+            config: cfg,
+            browsers,
+            records: None,
+            browser_prefix: "browser-",
+            record_prefix: None,
+        };
+        let start = std::time::Instant::now();
+
+        let first = read_local_browser_state_with(
+            &backend,
+            || async { None },
+            || local_gpu_util_cached(&reading, &fake_smi, &device_paths, start),
+            || async { None },
+        )
+        .await
+        .unwrap();
+        let second = read_local_browser_state_with(
+            &backend,
+            || async { None },
+            || {
+                local_gpu_util_cached(
+                    &reading,
+                    &fake_smi,
+                    &device_paths,
+                    start + std::time::Duration::from_secs(59),
+                )
+            },
+            || async { None },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!((first.gpu_util, second.gpu_util), (Some(41), Some(41)));
+        assert_eq!(spawns(&spawned), 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_status_pass_after_the_reading_interval_spawns_the_gpu_helper_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let (fake_smi, spawned) = counting_nvidia_smi(temp.path(), "printf '41\\n'");
+        let device = temp.path().join("nvidiactl");
+        std::fs::write(&device, "").unwrap();
+        let device_paths = [device.as_path()];
+        let reading: tokio::sync::Mutex<Option<GpuReading>> = tokio::sync::Mutex::new(None);
+        let start = std::time::Instant::now();
+
+        let first = local_gpu_util_cached(&reading, &fake_smi, &device_paths, start).await;
+        let later = local_gpu_util_cached(
+            &reading,
+            &fake_smi,
+            &device_paths,
+            start + std::time::Duration::from_secs(60),
+        )
+        .await;
+
+        assert_eq!((first, later), (Some(41), Some(41)));
+        assert_eq!(spawns(&spawned), 2);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_failed_gpu_helper_reads_unavailable_and_is_never_zero() {
+        let temp = tempfile::tempdir().unwrap();
+        let (fake_smi, spawned) =
+            counting_nvidia_smi(temp.path(), "printf 'No devices were found\\n'\nexit 6");
+        let device = temp.path().join("nvidiactl");
+        std::fs::write(&device, "").unwrap();
+        let device_paths = [device.as_path()];
+        let reading: tokio::sync::Mutex<Option<GpuReading>> = tokio::sync::Mutex::new(None);
+        let start = std::time::Instant::now();
+
+        let failed = local_gpu_util_cached(&reading, &fake_smi, &device_paths, start).await;
+        let kept = local_gpu_util_cached(
+            &reading,
+            &fake_smi,
+            &device_paths,
+            start + std::time::Duration::from_secs(10),
+        )
+        .await;
+
+        assert_eq!((failed, kept), (None, None));
+        assert_eq!(spawns(&spawned), 1);
     }
 }
