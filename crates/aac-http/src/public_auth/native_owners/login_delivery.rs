@@ -1800,12 +1800,12 @@ pub(super) async fn check(calls: &dyn Calls, registry: &mut Registry, known: &[T
                             "backup-only"
                         },
                     );
+                    if entry.kind == Kind::ClaudeToken
+                        && let Some(list) = &answer.profiles
+                    {
+                        entry.set_profiles(computer, Some(profile_uses(list, &fp)));
+                    }
                     if live.is_some() {
-                        if entry.kind == Kind::ClaudeToken
-                            && let Some(list) = &answer.profiles
-                        {
-                            entry.set_profiles(computer, Some(profile_uses(list, &fp)));
-                        }
                         ends.push((fp, expires_at));
                     }
                 }
@@ -8547,5 +8547,153 @@ mod tests {
         assert!(String::from_utf8_lossy(&bytes).contains("activity_store_unavailable"));
 
         jobs.stop().await;
+    }
+
+    #[tokio::test]
+    async fn r72_m2_backup_only_applied_claude_profile_keeps_profile_list_and_unwedges_after_stop()
+    {
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let work_dir = fake.home("ubuntu").join(".claude-t3").join("work");
+        std::fs::create_dir_all(&work_dir).unwrap();
+        let work_settings = work_dir.join("settings.json");
+        write_0600(&work_settings, br#"{"theme":"dark"}"#);
+
+        let mut reg = enrolled(&fake, &known).await;
+        let put_first = parse_put(&put_body(OTHER, &["ubuntu"]), &accounts(), &known).unwrap();
+        let receipt = deliver(&fake, &mut reg, &known, put_first, AT)
+            .await
+            .unwrap();
+        assert_eq!(states(&receipt), ["delivered"]);
+        let id = receipt.login_id;
+
+        let put_second = parse_put(
+            &replace_body(&id, TOKEN, &[("ubuntu", &fp(OTHER))]),
+            &accounts(),
+            &known,
+        )
+        .unwrap();
+        let replaced = deliver(&fake, &mut reg, &known, put_second, AT + 1000)
+            .await
+            .unwrap();
+        assert_eq!(states(&replaced), ["delivered"]);
+
+        let applied = apply(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "computer": "ubuntu",
+                "fingerprint": fp(TOKEN),
+                "profiles": ["work"],
+                "confirm": "apply"
+            })),
+            AT + 1500,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&applied), ["applied"]);
+
+        let live = fake.file("ubuntu", &id);
+        let backup = fake
+            .home("ubuntu")
+            .join(format!(".ccs/logins/previous/claude-{id}.json"));
+        std::fs::remove_file(&backup).unwrap();
+        std::fs::rename(&live, &backup).unwrap();
+
+        check(&fake, &mut reg, &known, AT + 2000).await;
+        let entry = reg.entry(&id).unwrap().clone();
+        let holder = entry.holder("ubuntu").unwrap();
+        assert_eq!(entry.state(holder), "backup-only");
+        assert_eq!(holder.fingerprint.as_deref(), Some(fp(TOKEN).as_str()));
+        assert_eq!(
+            holder.profiles.as_ref().map(|items| {
+                items
+                    .iter()
+                    .map(|p| (p.name.as_str(), p.state.as_str()))
+                    .collect::<Vec<_>>()
+            }),
+            Some(vec![("work", "applied")])
+        );
+        let v = view(&reg, &known, accounts(), AT + 2000);
+        let view_holder = v.logins[0]
+            .holders
+            .iter()
+            .find(|h| h.computer == "ubuntu")
+            .unwrap();
+        assert_eq!(view_holder.state, "backup-only");
+        assert_eq!(
+            view_holder.profiles,
+            vec![ProfileUse {
+                name: "work".into(),
+                state: "applied".into(),
+            }]
+        );
+        assert_eq!(activity::attention(&reg, AT + 2000).unapplied, 0);
+
+        let refused_remove = remove(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "targets": targets(&[("ubuntu", &fp(TOKEN))]),
+                "confirm": "remove"
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&refused_remove), ["refused"]);
+        assert!(refused_remove.results[0].text.contains("work"));
+
+        let put_refused = parse_put(
+            &replace_body(&id, THIRD, &[("ubuntu", &fp(TOKEN))]),
+            &accounts(),
+            &known,
+        )
+        .unwrap();
+        let refused_replace = deliver(&fake, &mut reg, &known, put_refused, AT + 2500)
+            .await
+            .unwrap();
+        assert_eq!(states(&refused_replace), ["refused"]);
+        assert!(refused_replace.results[0].text.contains("work"));
+
+        let stopped = unapply(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "computer": "ubuntu",
+                "fingerprint": fp(TOKEN),
+                "profiles": ["work"],
+                "confirm": "unapply"
+            })),
+            AT + 3000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&stopped), ["unapplied"]);
+        assert!(
+            reg.entry(&id)
+                .unwrap()
+                .applied_profiles("ubuntu")
+                .is_empty()
+        );
+
+        let removed = remove(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "targets": targets(&[("ubuntu", &fp(TOKEN))]),
+                "confirm": "remove"
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&removed), ["removed"]);
     }
 }

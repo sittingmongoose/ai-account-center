@@ -293,7 +293,11 @@ fn holder_for_use<'a>(
     computer: &str,
 ) -> Option<&'a aac_api::login_delivery::LoginHolder> {
     login.holders.iter().find(|h| {
-        h.computer == computer && matches!(h.state.as_str(), "ok" | "differs" | "other-end")
+        h.computer == computer
+            && matches!(
+                h.state.as_str(),
+                "ok" | "differs" | "other-end" | "backup-only"
+            )
     })
 }
 
@@ -1628,13 +1632,7 @@ mod tests {
         let mut blank = l.clone();
         blank.holders[0].fingerprint.clear();
         assert!(use_body(&blank, "ubuntu", "work", "unapply").is_none());
-        for state in [
-            "unchecked",
-            "unreadable",
-            "backup-only",
-            "other-account",
-            "wrong-computer",
-        ] {
+        for state in ["unchecked", "unreadable", "other-account", "wrong-computer"] {
             let mut blocked = l.clone();
             blocked.holders[0].state = state.into();
             assert!(profile_uses(&blocked, &ubuntu).is_empty(), "{state}");
@@ -1643,5 +1641,38 @@ mod tests {
                 "{state}"
             );
         }
+    }
+
+    #[test]
+    fn r72_m2_backup_only_holder_offers_stop_only_and_never_use() {
+        let mut l = login();
+        l.fingerprint = A.into();
+        l.holders = vec![holder("ubuntu", A, "backup-only")];
+        l.holders[0].profiles = vec![ProfileUse {
+            name: "work".into(),
+            state: "applied".into(),
+        }];
+        let mut ubuntu = computer("ubuntu", "enrolled", "ubuntu-test");
+        ubuntu.profiles = vec!["work".into(), "party".into()];
+
+        let uses: Vec<(String, String)> = profile_uses(&l, &ubuntu)
+            .into_iter()
+            .map(|u| (u.name, u.state))
+            .collect();
+        assert_eq!(
+            uses,
+            vec![
+                ("work".to_owned(), "applied".to_owned()),
+                ("party".to_owned(), "not-applied".to_owned()),
+            ]
+        );
+        let (stop_raw, stop_text) =
+            use_confirmation(&l, "ubuntu", "Ubuntu", "work", "unapply").expect("stop confirmation");
+        let stop: serde_json::Value = serde_json::from_str(&stop_raw).expect("stop json");
+        assert_eq!(stop["fingerprint"], serde_json::json!(A));
+        assert_eq!(stop["confirm"], serde_json::json!("unapply"));
+        assert!(stop_text.contains("00112233"));
+        assert!(use_body(&l, "ubuntu", "party", "apply").is_none());
+        assert!(use_body(&l, "ubuntu", "work", "apply").is_none());
     }
 }
