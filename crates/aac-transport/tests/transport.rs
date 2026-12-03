@@ -380,6 +380,7 @@ async fn timeout_cancel_and_output_cap_terminate_processes() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn remote_deadline_stops_the_child_and_grandchild_without_acknowledgement() {
     let fixture = Fixture::new();
@@ -425,6 +426,7 @@ time.sleep(3)
     }
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn remote_watchdog_preserves_control_bytes_and_redirected_background_work() {
     let fixture = Fixture::new();
@@ -492,6 +494,7 @@ sys.exit(87)
     .expect("successful exit must preserve redirected background work");
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn remote_startup_delay_does_not_extend_the_caller_deadline() {
     let fixture = Fixture::new();
@@ -519,6 +522,7 @@ async fn remote_startup_delay_does_not_extend_the_caller_deadline() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_remote_descendant_holding_an_output_pipe_stays_bound_to_the_deadline() {
     let fixture = Fixture::new();
@@ -1139,7 +1143,11 @@ async fn l5_openssh_option_paths_with_spaces_are_one_literal_path() {
 
 #[tokio::test]
 async fn l5_early_exit_keeps_87_instead_of_epipe_and_does_not_open_breaker() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::for_os(if cfg!(target_os = "macos") {
+        OperatingSystem::Mac
+    } else {
+        OperatingSystem::Linux
+    });
     fixture.scenario(json!({"mode": "execute"}));
     for _ in 0..4 {
         let output = fixture
@@ -1155,6 +1163,7 @@ async fn l5_early_exit_keeps_87_instead_of_epipe_and_does_not_open_breaker() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn remote_child_exit_codes_are_distinct_from_supervisor_failures() {
     let fixture = Fixture::new();
@@ -1555,9 +1564,7 @@ async fn close_foreign_masters_exits_live_and_purges_dead() {
 fn close_foreign_masters_is_best_effort() {
     let dir = tempfile::tempdir().unwrap();
     // A cm-* socket younger than the 2 s mid-creation guard: possibly being created right now.
-    let fresh = dir
-        .path()
-        .join("cm-3333333333333333-dddddddddddddddddddddddddddddddddddddddd");
+    let fresh = dir.path().join("cm-3333333333333333-fresh");
     drop(std::os::unix::net::UnixListener::bind(&fresh).unwrap());
     // A cm-* entry that is not a socket at all.
     let regular = dir.path().join("cm-not-a-socket");
