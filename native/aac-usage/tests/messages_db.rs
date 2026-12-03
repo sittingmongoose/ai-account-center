@@ -2449,3 +2449,59 @@ fn devin_widened_window_hours_only_fallback_sends_older_reply() {
     let keys3 = message_keys(&third);
     assert!(keys3.contains(&key16("aac-msg-v1:devin:s-devin:m-old")), "{third}");
 }
+
+#[test]
+fn zcode_hourly_usage_keeps_each_session_in_the_same_and_next_hour() {
+    let home = zcode_home();
+    let db = home.path().join(".zcode/cli/db/db.sqlite");
+    Connection::open(db)
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO model_usage VALUES ('s-two', 'fixture-model', 'fixture-provider', 1794434520000, 75, 8, 0, 0);
+             INSERT INTO model_usage VALUES (NULL, 'fixture-model', 'fixture-provider', 1794434520000, 90, 9, 0, 0);",
+        )
+        .unwrap();
+    let answer = scan(home.path(), &["zcode"], None, false);
+    let a = util::session_key("zcode", Some("s-one")).unwrap();
+    let b = util::session_key("zcode", Some("s-two")).unwrap();
+    let mut hours = answer["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row["h"].as_str().unwrap(),
+                row["s"].as_str(),
+                row["i"].as_u64().unwrap(),
+                row["o"].as_u64().unwrap(),
+                row["cr"].as_u64().unwrap(),
+                row["cw"].as_u64().unwrap(),
+                row["n"].as_u64().unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let first = util::hour_label(1_794_430_860_000, 1_794_434_520_000).unwrap();
+    let second = util::hour_label(1_794_434_520_000, 1_794_434_520_000).unwrap();
+    let mut expected = vec![
+        (first.as_str(), Some(a.as_str()), 200, 40, 60, 10, 2),
+        (first.as_str(), Some(b.as_str()), 50, 7, 0, 0, 1),
+        (second.as_str(), Some(b.as_str()), 75, 8, 0, 0, 1),
+        (second.as_str(), Some(""), 90, 9, 0, 0, 1),
+    ];
+    hours.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(hours, expected);
+
+    let quiet = scan(home.path(), &["zcode"], Some(&answer), false);
+    assert_eq!(quiet["rows"].as_array().unwrap().len(), 0);
+    let mut legacy = answer.clone();
+    for print in legacy["kinds"]["zcode"]["fingerprints"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+    {
+        print.as_object_mut().unwrap().remove("sqliteMinDateMs");
+    }
+    let reread = scan(home.path(), &["zcode"], Some(&legacy), false);
+    assert_eq!(reread["rows"], answer["rows"]);
+}

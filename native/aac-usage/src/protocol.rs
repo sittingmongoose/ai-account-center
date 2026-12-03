@@ -432,7 +432,7 @@ struct RowWire<'a>(&'a Row);
 impl Serialize for RowWire<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let row = self.0;
-        let len = if row.provider.is_some() { 11 } else { 10 };
+        let len = 10 + usize::from(row.provider.is_some()) + usize::from(row.session.is_some());
         let mut map = serializer.serialize_map(Some(len))?;
         map.serialize_entry("k", &row.kind)?;
         map.serialize_entry("f", &row.filekey)?;
@@ -441,6 +441,9 @@ impl Serialize for RowWire<'_> {
             map.serialize_entry("p", provider)?;
         }
         map.serialize_entry("h", &row.hour)?;
+        if let Some(session) = &row.session {
+            map.serialize_entry("s", session)?;
+        }
         map.serialize_entry("i", &row.tokens[0])?;
         map.serialize_entry("o", &row.tokens[1])?;
         map.serialize_entry("cr", &row.tokens[2])?;

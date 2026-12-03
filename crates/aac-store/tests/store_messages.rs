@@ -1671,3 +1671,166 @@ fn preview_reimport_refuses_older_activity_projector_version_as_unsupported() {
     assert_eq!(preview.messages_unchanged, 1);
     assert_eq!(preview.message_conflicts, 0);
 }
+
+fn zcode_hour_cells(legacy: bool, same_hour: bool) {
+    use aac_store::collect::{cells_of_rows, worker_for_report, worker_from_rows};
+    use aac_store::report::{self, ReportArgs, RowsReportArgs};
+    use aac_store::scan_row::ScanRow;
+
+    let read = T0 + 40 * D;
+    let first = read - 5 * H;
+    let second = if same_hour { first } else { first + H };
+    let session_b = "fedcba9876543210";
+    let hour_row = |at, session: Option<&str>, input, output, events| {
+        let time = iso(at);
+        let mut row = json!({
+            "k": "zcode", "f": "one-database", "m": "fixture-model", "p": "fixture-provider",
+            "h": time[..16].replace('T', " "), "i": input, "o": output, "n": events,
+        });
+        if let Some(session) = session {
+            row["s"] = json!(session);
+        }
+        serde_json::from_value::<ScanRow>(row).unwrap()
+    };
+    let session_row = |at, session, input, output| {
+        serde_json::from_value::<ScanRow>(json!({
+            "k": "zcode", "f": "one-database", "m": "fixture-model", "p": "fixture-provider",
+            "s": session, "a": at, "z": at + 60_000, "i": input, "o": output, "n": 1,
+        }))
+        .unwrap()
+    };
+    let rows = if legacy && same_hour {
+        vec![hour_row(first, None, 300, 30, 2)]
+    } else {
+        vec![
+            hour_row(first, (!legacy).then_some(SESSION_A), 100, 10, 1),
+            hour_row(second, (!legacy).then_some(session_b), 200, 20, 1),
+        ]
+    };
+    let a = session_row(first, SESSION_A, 100, 10);
+    let b = session_row(second, session_b, 200, 20);
+    let rows = rows.iter().collect::<Vec<_>>();
+    let expected = if legacy && same_hour {
+        vec![(iso(first), None, 300, 30, 2)]
+    } else {
+        vec![
+            (iso(first), (!legacy).then_some(SESSION_A.to_owned()), 100, 10, 1),
+            (iso(second), (!legacy).then_some(session_b.to_owned()), 200, 20, 1),
+        ]
+    };
+    let pricing = &aac_store::kimi_history::Unpriced;
+    for sessions in [[&a, &b], [&b, &a]] {
+        let history = worker_from_rows(&rows, &sessions, "ubuntu", read as i64, pricing);
+        let live = worker_for_report(&rows, &sessions, "ubuntu", read as i64, pricing);
+        assert_eq!(live["cells"], history["cells"]);
+        assert_eq!(
+            cells_of_rows(&rows, &sessions, read as i64, pricing),
+            history["cells"].as_array().unwrap().as_slice()
+        );
+        let live = report::build_activity_reports(&ReportArgs {
+            local: &Default::default(),
+            remote: &[json!({"tool": "zcode", "host": "ubuntu", "data": live})],
+            states: &[json!({
+                "tool": "zcode", "host": "ubuntu", "state": "ok", "complete": true, "lastScanAt": iso(read),
+            })],
+            window_from_ms: (read - D) as i64,
+            now: read as i64,
+            local_complete: &Default::default(),
+            scanner_owned: &Default::default(),
+        });
+        let history = report::rows_report(&RowsReportArgs {
+            computer: "ubuntu",
+            tool: "zcode",
+            data: &[history],
+            kind: "backfill",
+            read_at: read as i64,
+            complete: true,
+            unreadable_records: None,
+            cause: None,
+            now: read as i64,
+        });
+        assert_eq!(live.len(), 1);
+        for report in [&live[0], &history] {
+            let dir = temp_dir("zcode-hour-cells");
+            let engine = open(&dir);
+            let result = ingest(&engine, vec![report.clone()]);
+            assert_eq!(result["accepted"], 1, "{result}");
+            drop(engine);
+            let reopened = open(&dir);
+            let range = call(&reopened, "activityRange", json!({"fromMs": first, "toMs": read}));
+            let total: u64 = range["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row[5].as_u64().unwrap() + row[6].as_u64().unwrap())
+                .sum();
+            assert_eq!(total, 330);
+            assert_eq!(range["sessions"]["total"], 2);
+            let mut summaries = range["sessions"]["sample"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|session| {
+                    let part = &session["parts"][0];
+                    (
+                        session["sessionKey"].as_str().unwrap(),
+                        part["inputTokens"].as_u64().unwrap(),
+                        part["outputTokens"].as_u64().unwrap(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            summaries.sort_unstable();
+            assert_eq!(summaries, [(SESSION_A, 100, 10), (session_b, 200, 20)]);
+            let mut cells = activity::dump_cells(&reopened)
+                .unwrap()
+                .into_iter()
+                .map(|(_, _, cell)| (iso(u64::from(cell.h) * H), cell.s, cell.i, cell.o, cell.ev.unwrap()))
+                .collect::<Vec<_>>();
+            cells.sort_unstable();
+            assert_eq!(cells, expected);
+        }
+    }
+}
+
+#[test]
+fn zcode_keeps_same_hour_sessions_after_reopen() {
+    zcode_hour_cells(false, true);
+}
+
+#[test]
+fn zcode_keeps_different_hour_sessions_after_reopen() {
+    zcode_hour_cells(false, false);
+}
+
+#[test]
+fn zcode_legacy_aggregate_hours_have_unknown_session_after_reopen() {
+    zcode_hour_cells(true, true);
+    zcode_hour_cells(true, false);
+}
+
+#[test]
+fn zcode_hourly_unknown_session_stays_unknown_with_one_session_summary() {
+    use aac_store::scan_row::ScanRow;
+
+    let known = serde_json::from_value::<ScanRow>(json!({
+        "k":"zcode", "f":"zcode-db", "m":"fixture-model", "s":SESSION_A
+    }))
+    .unwrap();
+    let row = |session| {
+        serde_json::from_value::<ScanRow>(json!({
+            "k":"zcode", "f":"zcode-db", "m":"fixture-model", "h":"2025-09-09 19:00",
+            "s":session, "i":100, "o":10, "n":1
+        }))
+        .unwrap()
+    };
+    let cells = |session| {
+        aac_store::collect::cells_of_rows(
+            &[&row(session)],
+            &[&known, &known],
+            (T0 + 40 * D) as i64,
+            &aac_store::kimi_history::Unpriced,
+        )
+    };
+    assert_eq!(cells(None)[0]["sessionKey"], SESSION_A);
+    assert!(cells(Some(""))[0]["sessionKey"].is_null());
+}

@@ -21,6 +21,7 @@ pub struct Row {
     pub model: String,
     pub provider: Option<String>,
     pub hour: String,
+    pub session: Option<String>,
     pub tokens: Tokens,
     pub cost: f64,
     pub events: u64,
@@ -40,7 +41,7 @@ pub struct SessionRow {
     pub events: u64,
 }
 
-type RowKey = (String, String, String, String, String, bool);
+type RowKey = (String, String, String, String, String, Option<String>, bool);
 type SessionRowKey = (String, String, String, String, String, bool);
 
 #[derive(Clone, Debug, Default)]
@@ -847,6 +848,7 @@ impl Collector {
             model.to_string(),
             provider.unwrap_or("").to_string(),
             hour.to_string(),
+            None,
             cost > 0.0,
         );
         let index = match self.rows.get(&key) {
@@ -863,6 +865,7 @@ impl Collector {
                     model: model.to_string(),
                     provider: provider.filter(|p| !p.is_empty()).map(str::to_string),
                     hour: hour.to_string(),
+                    session: None,
                     tokens: [0; 4],
                     cost: 0.0,
                     events: 0,
@@ -887,6 +890,7 @@ impl Collector {
         model: &str,
         provider: Option<&str>,
         hour: &str,
+        session: &str,
         tokens: Tokens,
         events: u64,
     ) -> bool {
@@ -896,6 +900,7 @@ impl Collector {
             model.to_string(),
             provider.unwrap_or("").to_string(),
             hour.to_string(),
+            Some(session.to_string()),
             false,
         );
         let index = match self.rows.get(&key) {
@@ -912,6 +917,7 @@ impl Collector {
                     model: model.to_string(),
                     provider: provider.filter(|p| !p.is_empty()).map(str::to_string),
                     hour: hour.to_string(),
+                    session: Some(session.to_string()),
                     tokens: [0; 4],
                     cost: 0.0,
                     events: 0,
@@ -1088,6 +1094,7 @@ impl Collector {
                 row.model.clone(),
                 row.provider.clone().unwrap_or_default(),
                 row.hour.clone(),
+                row.session.clone(),
                 row.cost > 0.0,
             );
             self.row_list.push(row);

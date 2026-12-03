@@ -2491,21 +2491,20 @@ impl Window {
     }
 }
 
-/// Merge rows of one (tool, file, model, provider, hour or session) and logged-cost class, in
-/// place: each first row keeps its order and takes the later ones' sums.
 fn fold(rows: &mut Vec<ScanRow>, session: bool) {
     let none: Arc<str> = Arc::from("");
     let mut positions: HashMap<_, usize> = HashMap::new();
     let mut write = 0;
     for read in 0..rows.len() {
         let row = &rows[read];
-        let slot = if session { &row.session } else { &row.hour };
+        let hour = if session { None } else { row.hour.clone() };
         let key = (
             Arc::clone(&row.kind),
             Arc::clone(&row.file),
             Arc::clone(&row.model),
             row.provider.clone().unwrap_or_else(|| Arc::clone(&none)),
-            slot.clone().unwrap_or_else(|| Arc::clone(&none)),
+            hour,
+            row.session.clone(),
             row.cost > 0.0,
         );
         match positions.get(&key) {
@@ -2545,6 +2544,41 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::io::Write;
+
+    #[test]
+    fn zcode_checkpoint_keeps_hourly_sessions_distinct() {
+        let answer = json!({
+            "kinds": {"zcode": {"state": "ok", "fingerprints": {"file": {"size": 100, "sqliteMinDateMs": 0}}}},
+            "rows": [
+                {"k": "zcode", "f": "file", "h": "2026-11-10 12:00", "s": "aaaaaaaaaaaaaaaa", "m": "fixture", "i": 100, "n": 1},
+                {"k": "zcode", "f": "file", "h": "2026-11-10 12:00", "s": "bbbbbbbbbbbbbbbb", "m": "fixture", "i": 200, "n": 1},
+                {"k": "zcode", "f": "file", "h": "2026-11-10 12:00", "s": "", "m": "fixture", "i": 50, "n": 1},
+                {"k": "zcode", "f": "file", "h": "2026-11-10 12:00", "s": "aaaaaaaaaaaaaaaa", "m": "fixture", "i": 25, "n": 1}
+            ]
+        });
+        let legacy = json!({
+            "kinds": {"zcode": {"state": "ok", "fingerprints": {"file": {"size": 100}}}},
+            "rows": [{"k": "zcode", "f": "file", "h": "2026-11-10 12:00", "m": "fixture", "i": 375, "n": 4}]
+        });
+        let mut cache = Cache::default();
+        assert!(cache.apply_value("zcode", &legacy, true, 0));
+        assert!(cache.apply_value("zcode", &answer, true, 0));
+        let saved = cache.encode().expect("checkpoint");
+        let reopened = Cache::decode(&saved).expect("reload checkpoint");
+        let rows = reopened
+            .rows
+            .iter()
+            .map(|row| (row.session.as_deref(), row.tokens[0], row.events))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rows,
+            [
+                (Some("aaaaaaaaaaaaaaaa"), 125, 2),
+                (Some("bbbbbbbbbbbbbbbb"), 200, 1),
+                (Some(""), 50, 1),
+            ]
+        );
+    }
 
     #[test]
     fn analytics_deep_cursor_move_keeps_one_readable_contribution() {

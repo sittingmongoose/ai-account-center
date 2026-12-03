@@ -28,6 +28,10 @@ fn same(prior: Option<&crate::prior::PriorPrint>, current: &Print) -> bool {
     };
     prior.size().unwrap_or(0) == current.size
         && prior.has_newest_usage_key()
+        && prior
+            .sqlite_min_date_ms()
+            .zip(current.sqlite_min_date_ms)
+            .is_some_and(|(previous, cutoff)| previous <= cutoff)
         && prior.wal_unread() == current.wal_unread.unwrap_or(false)
         && prior.mtime_ms().unwrap_or(0) == current.mtime_ms
         && prior.wal_size().unwrap_or(0) == current.wal_size.unwrap_or(0)
@@ -97,6 +101,7 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
         collector.wal_unread = true;
         current.wal_unread = Some(true);
     }
+    current.sqlite_min_date_ms = Some(collector.min_date_ms);
     let unchanged =
         same(collector.prior_print("zcode", &filekey), &current) && !collector.store_messages_unsent("zcode", &filekey);
     collector
@@ -117,11 +122,11 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
         let mut statement = connection.prepare(
             "SELECT model_id, provider_id, CAST(started_at / 3600000 AS INTEGER) * 3600, \
              SUM(input_tokens), SUM(output_tokens), SUM(cache_read_input_tokens), \
-             SUM(cache_creation_input_tokens), COUNT(*) FROM model_usage WHERE started_at >= ? \
-             GROUP BY model_id, provider_id, CAST(started_at / 3600000 AS INTEGER)",
+             SUM(cache_creation_input_tokens), COUNT(*), session_id FROM model_usage WHERE started_at >= ? \
+             GROUP BY model_id, provider_id, CAST(started_at / 3600000 AS INTEGER), session_id",
         )?;
         let rows = statement.query_map([collector.min_date_ms], |row| {
-            (0..8)
+            (0..9)
                 .map(|i| row.get::<_, Sql>(i))
                 .collect::<rusqlite::Result<Vec<Sql>>>()
         })?;
@@ -159,12 +164,18 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
         let Some(hour) = util::hour_label(epoch_ms, collector.now_ms) else {
             continue;
         };
+        let raw_session = match &group[8] {
+            Sql::Text(session) => Some(session.as_str()),
+            _ => None,
+        };
+        let session = util::session_key("zcode", raw_session).unwrap_or_default();
         if !collector.add_many(
             "zcode",
             &filekey,
             &model,
             provider.as_deref(),
             &hour,
+            &session,
             tokens,
             count as u64,
         ) {

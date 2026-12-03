@@ -176,12 +176,25 @@ struct Slot {
     unlogged: [f64; 4],
 }
 
-fn cells_from_rows(
-    rows: &[&ScanRow],
-    session_of: &HashMap<&str, &str>,
-    now: i64,
-    pricing: &dyn Pricing,
-) -> (Vec<Value>, u64) {
+/// `toCompact` then `cellsFromCompact` (keyed): the absolute totals of each UTC hour, session,
+/// route and model, priced with the fed facts.
+fn cells_from_rows(rows: &[&ScanRow], srows: &[&ScanRow], now: i64, pricing: &dyn Pricing) -> (Vec<Value>, u64) {
+    let mut legacy_sessions: HashMap<&str, Option<&str>> = HashMap::new();
+    for row in srows {
+        if let Some(session) = row.session.as_deref()
+            && !row.file.is_empty()
+            && !session.is_empty()
+        {
+            legacy_sessions
+                .entry(&row.file)
+                .and_modify(|only| {
+                    if *only != Some(session) {
+                        *only = None;
+                    }
+                })
+                .or_insert(Some(session));
+        }
+    }
     let limit = now + FUTURE_SLACK_MS;
     let mut hours: HashMap<&str, Option<i64>> = HashMap::new();
     let mut labels: HashMap<(&str, &str, Option<&str>), usize> = HashMap::new();
@@ -220,7 +233,11 @@ fn cells_from_rows(
                         routes.len() - 1
                     })
             });
-        let session = session_of.get(&*row.file).copied().filter(|key| is_hex16(key));
+        let session = row
+            .session
+            .as_deref()
+            .or_else(|| legacy_sessions.get(&*row.file).copied().flatten())
+            .filter(|key| is_hex16(key));
         let hour_ms = at.div_euclid(HOUR) * HOUR;
         let index = *slots.entry((hour_ms, session, route)).or_insert_with(|| {
             order.push(Slot {
@@ -413,16 +430,7 @@ fn each_session(srows: &[&ScanRow], pricing: &dyn Pricing, mut each: impl FnMut(
 }
 
 pub fn worker_from_rows(rows: &[&ScanRow], srows: &[&ScanRow], host: &str, now: i64, pricing: &dyn Pricing) -> Value {
-    let mut session_of: HashMap<&str, &str> = HashMap::new();
-    for row in srows {
-        if let Some(session) = row.session.as_deref()
-            && !row.file.is_empty()
-            && !session.is_empty()
-        {
-            session_of.insert(&row.file, session);
-        }
-    }
-    let (cells, future) = cells_from_rows(rows, &session_of, now, pricing);
+    let (cells, future) = cells_from_rows(rows, srows, now, pricing);
     let session = sessions_from_rows(srows, pricing);
     let mut result = Map::new();
     result.insert("hourly".into(), json!([]));
@@ -436,17 +444,7 @@ pub fn worker_from_rows(rows: &[&ScanRow], srows: &[&ScanRow], host: &str, now: 
 }
 
 pub fn worker_for_report(rows: &[&ScanRow], srows: &[&ScanRow], host: &str, now: i64, pricing: &dyn Pricing) -> Value {
-    let mut session_of: HashMap<&str, &str> = HashMap::new();
-    for row in srows {
-        if let Some(session) = row.session.as_deref()
-            && !row.file.is_empty()
-            && !session.is_empty()
-        {
-            session_of.insert(&row.file, session);
-        }
-    }
-    let (cells, future) = cells_from_rows(rows, &session_of, now, pricing);
-    drop(session_of);
+    let (cells, future) = cells_from_rows(rows, srows, now, pricing);
     let limit = now + crate::report::FUTURE_SLACK_MS;
     let mut sessions = crate::report::SessionsOf::new(limit);
     each_session(srows, pricing, |session| sessions.push(&session));
@@ -464,16 +462,7 @@ pub fn worker_for_report(rows: &[&ScanRow], srows: &[&ScanRow], host: &str, now:
 }
 
 pub fn cells_of_rows(rows: &[&ScanRow], srows: &[&ScanRow], now: i64, pricing: &dyn Pricing) -> Vec<Value> {
-    let mut session_of: HashMap<&str, &str> = HashMap::new();
-    for row in srows {
-        if let Some(session) = row.session.as_deref()
-            && !row.file.is_empty()
-            && !session.is_empty()
-        {
-            session_of.insert(&row.file, session);
-        }
-    }
-    cells_from_rows(rows, &session_of, now, pricing).0
+    cells_from_rows(rows, srows, now, pricing).0
 }
 
 pub fn report_messages(msgs: &[&ScanMessage], now: i64, pricing: &dyn Pricing) -> (Vec<Value>, u64) {

@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 use super::*;
+use std::collections::HashSet;
 
 fn as_f64(value: &Value) -> f64 {
     value.as_f64().unwrap_or(0.0)
@@ -395,23 +396,31 @@ pub fn worker_from_scan(
     pricing: &dyn Pricing,
 ) -> Value {
     let compact = to_compact(rows);
-    let mut session_of: HashMap<String, String> = HashMap::new();
+    let mut sessions_by_file: HashMap<&str, HashSet<&str>> = HashMap::new();
     for row in srows {
         if let (Some(file), Some(key)) = (row["f"].as_str(), row["s"].as_str())
             && !file.is_empty()
             && !key.is_empty()
         {
-            session_of.insert(file.to_string(), key.to_string());
+            sessions_by_file.entry(file).or_default().insert(key);
         }
     }
     let keyed_compact: Vec<Value> = compact
         .iter()
         .enumerate()
         .map(|(index, entry)| {
-            let file = rows[index]["f"].as_str().unwrap_or("");
-            let session_id = session_of.get(file).cloned().unwrap_or_default();
+            let row = &rows[index];
+            let file = row["f"].as_str().unwrap_or("");
+            let session_id = row["s"].as_str().or_else(|| {
+                let found = sessions_by_file.get(file)?;
+                if found.len() == 1 {
+                    found.iter().next().copied()
+                } else {
+                    None
+                }
+            });
             let mut entry = entry.clone();
-            entry["entry"]["sessionId"] = json!(session_id);
+            entry["entry"]["sessionId"] = json!(session_id.unwrap_or_default());
             entry
         })
         .collect();
