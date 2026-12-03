@@ -1175,6 +1175,30 @@ mod tests {
     }
 
     #[test]
+    fn a_static_token_ending_soon_reads_as_ending_soon() {
+        let report = json!({"runner": "ubuntu", "generatedAt": iso(NOW), "stale": false, "needsYou": [],
+            "signIns": [{"host": "mac", "profile": "me", "state": "not_signed_in", "autoRenew": false}]});
+        let sign_in = [json!({
+            "name": "me", "provider": "claude", "platform": "mac", "machine": "mac",
+            "loggedOutAt": iso(NOW + 2 * HOUR_MS), "state": "critical", "fixCommand": "",
+            "staticToken": "sha256:b5d781900a1859d1", "account": "me", "renewedBy": "none"
+        })];
+        let view = compose(&[], Some(&report), &sign_in, &[], &empty_inventory(), NOW);
+        assert_eq!(view.rows[0].health, "expiring");
+        assert_eq!(view.rows[0].health_text, "Static token ends soon");
+        assert_eq!(view.rows[0].ends_text, "in 2 hours");
+        assert_eq!(view.counts.expiring, 1);
+        let later = [json!({
+            "name": "me", "provider": "claude", "platform": "mac", "machine": "mac",
+            "loggedOutAt": iso(NOW + 31 * DAY_MS), "state": "ok", "fixCommand": "",
+            "staticToken": "sha256:b5d781900a1859d1", "account": "me", "renewedBy": "none"
+        })];
+        let view = compose(&[], Some(&report), &later, &[], &empty_inventory(), NOW);
+        assert_eq!(view.rows[0].health, "ok");
+        assert_eq!(view.rows[0].health_text, "Static token");
+    }
+
+    #[test]
     fn every_row_says_where_its_login_lives_in_words_only() {
         let report = json!({"runner": "ubuntu", "generatedAt": iso(NOW), "stale": false, "needsYou": [],
         "signIns": [

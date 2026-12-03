@@ -270,4 +270,16 @@ mod tests {
         let rows = project(vec![plain.clone()], &stat(), AT);
         assert_eq!(rows, vec![plain]);
     }
+
+    #[test]
+    fn a_token_ending_soon_warns_by_the_delivered_login_thresholds() {
+        let at = |ends: &str| {
+            let soon = Static::new("ubuntu", &[("mac", TOKEN, "claude:me", Some(ends))]);
+            project(vec![row("mac", "me", "unavailable")], &soon, AT)[0]["state"].clone()
+        };
+        assert_eq!(at("2027-01-15T10:00:00Z"), "critical");
+        assert_eq!(at("2027-01-18T08:00:00Z"), "warn");
+        assert_eq!(at("2027-02-14T09:00:00Z"), "warn");
+        assert_eq!(at("2027-02-15T08:00:00Z"), "ok");
+    }
 }

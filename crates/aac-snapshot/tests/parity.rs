@@ -221,3 +221,41 @@ fn a_static_token_profile_reads_as_that_token_in_the_share_markdown() {
         "{markdown}"
     );
 }
+
+#[test]
+fn only_a_projected_static_token_reads_as_one_and_its_end_and_settings_warning_show() {
+    let now = aac_snapshot::js::date_parse_str("2027-01-15T08:00:00Z").expect("clock");
+    let snapshot = serde_json::json!({
+        "version": 1, "generatedAt": "2027-01-15T08:00:00.000Z", "refreshSeconds": 60,
+        "staleAfterSeconds": 300, "accounts": [],
+        "signIn": [
+            {"name": "party", "provider": "claude", "platform": "mac", "machine": "mac",
+             "state": "unavailable", "fixCommand": "claude /login",
+             "error": "credentials file missing or unreadable",
+             "staticToken": "sha256:b5d781900a1859d1"},
+            {"name": "default", "provider": "claude", "platform": "ubuntu", "machine": "ubuntu",
+             "state": "logged_out", "fixCommand": "claude /login",
+             "loggedOutAt": "2027-01-14T00:00:00Z", "staticToken": "sha256:b5d781900a1859d1"},
+            {"name": "expired-cached", "provider": "claude", "platform": "mac", "machine": "mac",
+             "state": "ok", "fixCommand": "", "loggedOutAt": "2027-01-14T00:00:00Z",
+             "staticToken": "sha256:b5d781900a1859d1", "account": "me", "renewedBy": "none"},
+            {"name": "unread", "provider": "claude", "platform": "nas1", "machine": "nas1",
+             "state": "unavailable", "fixCommand": "", "loggedOutAt": null,
+             "staticToken": "sha256:b5d781900a1859d1", "account": "me", "renewedBy": "none",
+             "error": "end of the delivered token not read on this computer"},
+            {"name": "loose", "provider": "claude", "platform": "ubuntu", "machine": "ubuntu",
+             "state": "ok", "fixCommand": "", "loggedOutAt": "2027-01-25T00:00:00Z",
+             "settingsWarning": "settings file is not private"}
+        ]
+    });
+    let markdown = render_snapshot_markdown(&snapshot, now);
+    for line in [
+        "- **claude · mac/party**: not readable on this machine. (credentials file missing or unreadable)",
+        "- **claude · ubuntu/default**: already logged out. sign-in ended 2027-01-14 00:00 UTC; re-login: `claude /login`",
+        "- **claude · mac/expired-cached**: static token for me ended 2027-01-14 00:00 UTC (past its deadline; awaiting recheck), renewed by: none needed.",
+        "- **claude · ubuntu/loose**: healthy. sign-in ends 2027-01-25 00:00 UTC (settings file is not private)",
+        "- **claude · nas1/unread**: not readable on this machine. (end of the delivered token not read on this computer)",
+    ] {
+        assert!(markdown.lines().any(|l| l == line), "{line}\n{markdown}");
+    }
+}
