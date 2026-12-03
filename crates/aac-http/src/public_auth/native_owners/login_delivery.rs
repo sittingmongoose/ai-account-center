@@ -803,12 +803,12 @@ fn scanned_applied_profiles(
     names.into_iter().collect()
 }
 
-fn remove_applied_refusal(computer: &str, profiles: &[String]) -> DeliveryResult {
+fn applied_refusal(computer: &str, profiles: &[String], outcome: &str) -> DeliveryResult {
     DeliveryResult {
         computer: computer.to_owned(),
         state: "refused".to_owned(),
         text: format!(
-            "Not removed: still in use on Claude profiles ({}). Stop using it on these profiles first",
+            "{outcome}: still in use on Claude profiles ({}). Stop using it on these profiles first",
             profiles.join(", ")
         ),
     }
@@ -1156,6 +1156,11 @@ async fn write_targets(
         let Some(target) = find(known, id) else {
             continue;
         };
+        let in_use = entry.applied_profiles(id);
+        if !in_use.is_empty() {
+            results.push(applied_refusal(id, &in_use, "Not replaced"));
+            continue;
+        }
         let (state, scanned_profiles) = put_one(
             calls,
             registry,
@@ -1415,7 +1420,7 @@ pub(super) async fn remove(
         };
         let recorded_applied = entry.applied_profiles(computer);
         if !recorded_applied.is_empty() {
-            results.push(remove_applied_refusal(computer, &recorded_applied));
+            results.push(applied_refusal(computer, &recorded_applied, "Not removed"));
             continue;
         }
         let mut applied_now: Option<Vec<String>> = None;
@@ -1475,7 +1480,7 @@ pub(super) async fn remove(
             }
         };
         if let Some(names) = applied_now {
-            results.push(remove_applied_refusal(computer, &names));
+            results.push(applied_refusal(computer, &names, "Not removed"));
             continue;
         }
         match state {
@@ -1900,7 +1905,8 @@ pub(super) async fn apply_with_accounts(
                     "applied"
                 };
                 let has_signin = value["hasSignin"] == true;
-                entry.set_profile_state(computer, profile, "applied", Some(fp), false);
+                let written_by_aac = (state == "applied").then_some(fp);
+                entry.set_profile_state(computer, profile, "applied", written_by_aac, false);
                 results.push(apply_result(&label, state, has_signin));
             }
             LoginReply::Value(_) => results.push(apply_result(&label, "mismatch", false)),
@@ -5017,16 +5023,63 @@ mod tests {
             &known,
         )
         .unwrap();
-        deliver(&fake, &mut reg, &known, put, AT + 1000)
+        let refused = deliver(&fake, &mut reg, &known, put, AT + 1000)
             .await
             .unwrap();
-        let v_rot = view(&reg, &known, accounts(), AT + 1000);
+        assert_eq!(states(&refused), ["refused"]);
+        assert!(refused.results[0].text.contains("default, work"));
         assert!(
-            v_rot.logins[0].holders[0]
-                .profiles
-                .iter()
-                .all(|p| p.state == "other-token")
+            refused.results[0]
+                .text
+                .contains("Stop using it on these profiles first")
         );
+        let kept: Value = serde_json::from_slice(&std::fs::read(&work_settings).unwrap()).unwrap();
+        assert_eq!(kept["env"]["CLAUDE_CODE_OAUTH_TOKEN"], TOKEN);
+
+        let unapplied = unapply(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "computer": "ubuntu",
+                "fingerprint": fp(TOKEN),
+                "profiles": ["default", "work"],
+                "confirm": "unapply"
+            })),
+            AT + 2000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            unapplied
+                .results
+                .iter()
+                .map(|r| (r.computer.as_str(), r.state.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("ubuntu:default", "unapplied"),
+                ("ubuntu:work", "unapplied")
+            ]
+        );
+        assert!(!default_dir.join("settings.json").exists());
+        assert!(default_dir.join(".credentials.json").exists());
+        let work_after: Value =
+            serde_json::from_slice(&std::fs::read(&work_settings).unwrap()).unwrap();
+        assert_eq!(work_after["theme"], "dark");
+        assert_eq!(work_after["env"]["KEEP"], "yes");
+        assert!(work_after["env"].get("CLAUDE_CODE_OAUTH_TOKEN").is_none());
+
+        let put = parse_put(
+            &replace_body(&id, OTHER, &[("ubuntu", &fp(TOKEN))]),
+            &accounts(),
+            &known,
+        )
+        .unwrap();
+        let replaced = deliver(&fake, &mut reg, &known, put, AT + 3000)
+            .await
+            .unwrap();
+        assert_eq!(states(&replaced), ["delivered"]);
 
         let rotated = apply(
             &fake,
@@ -5039,58 +5092,27 @@ mod tests {
                 "profiles": ["work"],
                 "confirm": "apply"
             })),
-            AT + 2000,
+            AT + 4000,
         )
         .await
         .unwrap();
         assert_eq!(states(&rotated), ["applied"]);
-
-        let unapplied = unapply(
-            &fake,
-            &mut reg,
-            &known,
-            &body(json!({
-                "loginId": id,
-                "computer": "ubuntu",
-                "fingerprint": fp(OTHER),
-                "profiles": ["default", "work"],
-                "confirm": "unapply"
-            })),
-            AT + 3000,
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            unapplied
-                .results
-                .iter()
-                .map(|r| (r.computer.as_str(), r.state.as_str()))
-                .collect::<Vec<_>>(),
-            vec![("ubuntu:default", "changed"), ("ubuntu:work", "unapplied")]
-        );
-
-        let default_json: Value =
-            serde_json::from_slice(&std::fs::read(default_dir.join("settings.json")).unwrap())
-                .unwrap();
-        assert_eq!(default_json["env"]["CLAUDE_CODE_OAUTH_TOKEN"], TOKEN);
-
-        let work_after: Value =
+        let work_rotated: Value =
             serde_json::from_slice(&std::fs::read(&work_settings).unwrap()).unwrap();
-        assert_eq!(work_after["theme"], "dark");
-        assert_eq!(work_after["env"]["KEEP"], "yes");
-        assert!(work_after["env"].get("CLAUDE_CODE_OAUTH_TOKEN").is_none());
+        assert_eq!(work_rotated["env"]["CLAUDE_CODE_OAUTH_TOKEN"], OTHER);
+        assert_eq!(work_rotated["env"]["KEEP"], "yes");
 
-        let v2 = view(&reg, &known, accounts(), AT + 3000);
+        let v2 = view(&reg, &known, accounts(), AT + 4000);
         assert_eq!(
             v2.logins[0].holders[0].profiles,
             vec![
                 ProfileUse {
                     name: "default".into(),
-                    state: "other-token".into(),
+                    state: "not-applied".into(),
                 },
                 ProfileUse {
                     name: "work".into(),
-                    state: "not-applied".into(),
+                    state: "applied".into(),
                 },
             ]
         );
@@ -5685,5 +5707,190 @@ mod tests {
         assert!(reg.logins.is_empty());
         assert!(!fake.file("ubuntu", &id).exists());
         assert!(!fake.file("nas1", &id).exists());
+    }
+
+    #[tokio::test]
+    async fn n1_replace_refused_while_applied_and_succeeds_after_unapply() {
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let work_dir = fake.home("ubuntu").join(".claude-t3/work");
+        std::fs::create_dir_all(&work_dir).unwrap();
+        let work_settings = work_dir.join("settings.json");
+        write_0600(&work_settings, br#"{"theme":"dark"}"#);
+
+        let mut reg = enrolled(&fake, &known).await;
+        let entry = first(&fake, &mut reg, &known, &["ubuntu", "nas1"]).await;
+        let id = entry.login_id.clone();
+        let applied = apply(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "computer": "ubuntu",
+                "fingerprint": fp(TOKEN),
+                "profiles": ["work"],
+                "confirm": "apply"
+            })),
+            AT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&applied), ["applied"]);
+
+        fake.take_verbs();
+        let put = parse_put(
+            &replace_body(&id, OTHER, &[("ubuntu", &fp(TOKEN)), ("nas1", &fp(TOKEN))]),
+            &accounts(),
+            &known,
+        )
+        .unwrap();
+        let refused = deliver(&fake, &mut reg, &known, put, AT + 1000)
+            .await
+            .unwrap();
+        assert_eq!(states(&refused), ["refused", "delivered"]);
+        assert!(refused.results[0].text.contains("work"));
+        assert!(
+            refused.results[0]
+                .text
+                .contains("Stop using it on these profiles first")
+        );
+        assert!(
+            fake.take_verbs()
+                .iter()
+                .all(|(computer, verb)| !(computer == "ubuntu" && *verb == "login-put"))
+        );
+        let ubuntu = reg.entry(&id).unwrap().holder("ubuntu").unwrap();
+        assert_eq!(ubuntu.fingerprint.as_deref(), Some(fp(TOKEN).as_str()));
+        assert_eq!(
+            ubuntu.applied_fingerprints.get("work").map(String::as_str),
+            Some(fp(TOKEN).as_str())
+        );
+        let kept: Value = serde_json::from_slice(&std::fs::read(&work_settings).unwrap()).unwrap();
+        assert_eq!(kept["env"]["CLAUDE_CODE_OAUTH_TOKEN"], TOKEN);
+
+        let unapplied = unapply(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "computer": "ubuntu",
+                "fingerprint": fp(TOKEN),
+                "profiles": ["work"],
+                "confirm": "unapply"
+            })),
+            AT + 2000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&unapplied), ["unapplied"]);
+
+        fake.take_verbs();
+        let put = parse_put(
+            &replace_body(&id, OTHER, &[("ubuntu", &fp(TOKEN))]),
+            &accounts(),
+            &known,
+        )
+        .unwrap();
+        let replaced = deliver(&fake, &mut reg, &known, put, AT + 3000)
+            .await
+            .unwrap();
+        assert_eq!(states(&replaced), ["delivered"]);
+        assert!(
+            fake.take_verbs()
+                .iter()
+                .any(|(computer, verb)| computer == "ubuntu" && *verb == "login-put")
+        );
+        assert_eq!(
+            reg.entry(&id)
+                .unwrap()
+                .holder("ubuntu")
+                .unwrap()
+                .fingerprint
+                .as_deref(),
+            Some(fp(OTHER).as_str())
+        );
+        for text in [
+            serde_json::to_string(&refused).unwrap(),
+            serde_json::to_string(&replaced).unwrap(),
+        ] {
+            assert!(!text.contains("TESTONLY"), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn apply_records_a_profile_as_written_only_when_it_wrote_the_token() {
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let default_dir = fake.home("ubuntu").join(".claude");
+        let work_dir = fake.home("ubuntu").join(".claude-t3/work");
+        std::fs::create_dir_all(&default_dir).unwrap();
+        std::fs::create_dir_all(&work_dir).unwrap();
+        let placed =
+            serde_json::to_vec(&json!({"env": {"CLAUDE_CODE_OAUTH_TOKEN": TOKEN}})).unwrap();
+        write_0600(&work_dir.join("settings.json"), &placed);
+
+        let mut reg = enrolled(&fake, &known).await;
+        let entry = first(&fake, &mut reg, &known, &["ubuntu"]).await;
+        let id = entry.login_id.clone();
+        let applied = apply(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "computer": "ubuntu",
+                "fingerprint": fp(TOKEN),
+                "profiles": ["default", "work"],
+                "confirm": "apply"
+            })),
+            AT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            applied
+                .results
+                .iter()
+                .map(|r| (r.computer.as_str(), r.state.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("ubuntu:default", "applied"), ("ubuntu:work", "unchanged")]
+        );
+        let holder = reg.entry(&id).unwrap().holder("ubuntu").unwrap();
+        assert_eq!(
+            holder
+                .applied_fingerprints
+                .get("default")
+                .map(String::as_str),
+            Some(fp(TOKEN).as_str())
+        );
+        assert!(!holder.applied_fingerprints.contains_key("work"));
+
+        let repeat = apply(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "computer": "ubuntu",
+                "fingerprint": fp(TOKEN),
+                "profiles": ["default"],
+                "confirm": "apply"
+            })),
+            AT + 1000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&repeat), ["unchanged"]);
+        let holder = reg.entry(&id).unwrap().holder("ubuntu").unwrap();
+        assert_eq!(
+            holder
+                .applied_fingerprints
+                .get("default")
+                .map(String::as_str),
+            Some(fp(TOKEN).as_str())
+        );
+        assert!(!holder.applied_fingerprints.contains_key("work"));
     }
 }
