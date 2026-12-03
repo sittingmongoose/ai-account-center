@@ -23,7 +23,7 @@ use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Bump when projection rules change: the activity tables are then rebuilt from the logs.
-pub const ACTIVITY_PROJECTOR_VERSION: u32 = 3;
+pub const ACTIVITY_PROJECTOR_VERSION: u32 = 4;
 /// A source's hours more than this far behind its last complete read are settled: live reads
 /// no longer change them (a tool that deletes old logs can never erase history).
 pub const SETTLE_HOURS: u32 = 72;
@@ -66,9 +66,10 @@ pub const ACT_BACKFILL: Bytes = TableDefinition::new("act_backfill");
 /// `day u32 | computer u32 | tool u32 | hour u8` to one hour's per-message records: format
 /// byte 1, then a zstd frame of the packed records (`encode_msgs`, DESIGN 3.3a).
 pub const ACT_MSG: Bytes = TableDefinition::new("act_msg");
-const ACT_MSG_BY_KEY: TableDefinition<'static, &'static [u8], u32> = TableDefinition::new("act_msg_by_key");
+const ACT_MSG_LOCATION: TableDefinition<'static, &'static [u8], (u32, bool)> = TableDefinition::new("act_msg_location");
+const LEGACY_MSG_BY_KEY: TableDefinition<'static, &'static [u8], u32> = TableDefinition::new("act_msg_by_key");
 const ACT_MSG_REPLAY: TableDefinition<'static, u64, (u64, &'static [u8])> = TableDefinition::new("act_msg_replay");
-const ACT_MSG_DISPLACED: Index = TableDefinition::new("act_msg_displaced");
+const LEGACY_MSG_DISPLACED: Index = TableDefinition::new("act_msg_displaced");
 
 const K_COMPUTER: u8 = 1;
 const K_TOOL: u8 = 2;
@@ -120,9 +121,8 @@ pub fn create_tables(txn: &WriteTransaction) -> Result<()> {
     txn.open_table(ACT_DICT_REV)?;
     txn.open_table(ACT_SESSION_BY_LAST)?;
     txn.open_table(ACT_DAY_CLOSED)?;
-    txn.open_table(ACT_MSG_BY_KEY)?;
+    txn.open_table(ACT_MSG_LOCATION)?;
     txn.open_table(ACT_MSG_REPLAY)?;
-    txn.open_table(ACT_MSG_DISPLACED)?;
     Ok(())
 }
 
@@ -405,26 +405,22 @@ pub fn encode_msgs(msgs: &[MsgRec]) -> Result<Vec<u8>> {
     let mut payload = Vec::with_capacity(4 + msgs.len() * 32);
     put_varint(&mut payload, sorted.len() as u64);
     for m in sorted {
-        pack_msg_record(&mut payload, m);
+        put_varint(&mut payload, m.off as u64);
+        payload.extend_from_slice(&m.key);
+        payload.extend_from_slice(&m.session);
+        for v in [m.thread, m.route, m.model, m.effort, m.account] {
+            put_varint(&mut payload, v as u64);
+        }
+        for v in [m.i, m.o, m.cw, m.cr] {
+            put_varint(&mut payload, v);
+        }
+        for v in [m.reasoning, m.logged, m.cost, m.fallback] {
+            put_opt(&mut payload, v);
+        }
     }
     let mut out = vec![MSGS_VERSION];
     out.extend_from_slice(&zstd::bulk::compress(&payload, 9)?);
     Ok(out)
-}
-
-fn pack_msg_record(payload: &mut Vec<u8>, m: &MsgRec) {
-    put_varint(payload, m.off as u64);
-    payload.extend_from_slice(&m.key);
-    payload.extend_from_slice(&m.session);
-    for v in [m.thread, m.route, m.model, m.effort, m.account] {
-        put_varint(payload, v as u64);
-    }
-    for v in [m.i, m.o, m.cw, m.cr] {
-        put_varint(payload, v);
-    }
-    for v in [m.reasoning, m.logged, m.cost, m.fallback] {
-        put_opt(payload, v);
-    }
 }
 
 pub fn decode_msgs(bytes: &[u8]) -> Result<Vec<MsgRec>> {
@@ -484,12 +480,6 @@ fn msg_key(day: u32, c: u32, t: u32, hour: u8) -> Key {
 
 fn msg_identity(c: u32, t: u32, key: &[u8; 8]) -> Key {
     Key::new().u32(c).u32(t).bytes(key)
-}
-
-fn displaced_record_key(c: u32, t: u32, hour: u32, rec: &MsgRec) -> Key {
-    let mut key = Key::new().u32(c).u32(t).u32(hour);
-    pack_msg_record(&mut key.0, rec);
-    key
 }
 
 fn load_msgs(txn: &WriteTransaction, day: u32, c: u32, t: u32, hour: u8) -> Result<Vec<MsgRec>> {
@@ -933,7 +923,7 @@ impl Projector for ActivityProjector {
         true
     }
     fn apply(&self, txn: &WriteTransaction, _log: LogId, event: &Event) -> Result<Vec<Finding>> {
-        apply_activity_event(txn, event, false)
+        apply_activity_event(txn, event)
     }
     fn apply_replay(
         &self,
@@ -951,7 +941,7 @@ impl Projector for ActivityProjector {
                 .insert(event.sequence_id, (event.observed_at_ms, payload.as_slice()))?;
             return Ok(Vec::new());
         }
-        apply_activity_event(txn, event, true)
+        apply_activity_event(txn, event)
     }
     fn before_replay(
         &self,
@@ -970,14 +960,7 @@ impl Projector for ActivityProjector {
         Ok(())
     }
     fn finish_replay(&self, db: &redb::Database) -> Result<()> {
-        replay_readings_messages(db, u64::MAX)?;
-        if !db.begin_read()?.open_table(ACT_MSG_DISPLACED)?.is_empty()? {
-            let txn = begin(db)?;
-            txn.delete_table(ACT_MSG_DISPLACED)?;
-            txn.open_table(ACT_MSG_DISPLACED)?;
-            txn.commit()?;
-        }
-        Ok(())
+        replay_readings_messages(db, u64::MAX)
     }
     fn reset(&self, txn: &WriteTransaction) -> Result<()> {
         let epoch: u64 = db::get_meta(txn, RECOVERY_EPOCH)?
@@ -1000,9 +983,10 @@ impl Projector for ActivityProjector {
         txn.delete_table(ACT_DICT_REV)?;
         txn.delete_table(ACT_SESSION_BY_LAST)?;
         txn.delete_table(ACT_DAY_CLOSED)?;
-        txn.delete_table(ACT_MSG_BY_KEY)?;
+        txn.delete_table(ACT_MSG_LOCATION)?;
         txn.delete_table(ACT_MSG_REPLAY)?;
-        txn.delete_table(ACT_MSG_DISPLACED)?;
+        txn.delete_table(LEGACY_MSG_BY_KEY)?;
+        txn.delete_table(LEGACY_MSG_DISPLACED)?;
         for kind in KINDS {
             txn.open_table(db::META)?
                 .remove(format!("act_dict_next:{kind}").as_str())?;
@@ -1011,7 +995,7 @@ impl Projector for ActivityProjector {
     }
 }
 
-fn apply_activity_event(txn: &WriteTransaction, event: &Event, replay: bool) -> Result<Vec<Finding>> {
+fn apply_activity_event(txn: &WriteTransaction, event: &Event) -> Result<Vec<Finding>> {
     match event.event_type.as_str() {
         "activity.cells" => {
             let ev: CellsEv = serde_json::from_value(msgpack::to_json(&event.payload))?;
@@ -1019,7 +1003,7 @@ fn apply_activity_event(txn: &WriteTransaction, event: &Event, replay: bool) -> 
         }
         "activity.messages" => {
             let ev: MsgsEv = serde_json::from_value(msgpack::to_json(&event.payload))?;
-            project_messages(txn, &ev, replay.then_some(ReplayMessage::Write))?;
+            project_messages(txn, &ev, MessageSource::Write)?;
         }
         "activity.read" => {
             let ev: ReadEv = serde_json::from_value(msgpack::to_json(&event.payload))?;
@@ -1029,7 +1013,7 @@ fn apply_activity_event(txn: &WriteTransaction, event: &Event, replay: bool) -> 
         }
         "activity.day_closed" => {
             let ev: DayClosedEv = serde_json::from_value(msgpack::to_json(&event.payload))?;
-            project_day_closed(txn, &ev, replay)?;
+            project_day_closed(txn, &ev)?;
         }
         "activity.backfill" => {
             let ev: BackfillEv = serde_json::from_value(msgpack::to_json(&event.payload))?;
@@ -1068,7 +1052,7 @@ fn replay_readings_messages(db: &redb::Database, through_ms: u64) -> Result<()> 
                     }
                     _ => break,
                 };
-                project_messages(&txn, &ev, Some(ReplayMessage::Write))?;
+                project_messages(&txn, &ev, MessageSource::Write)?;
                 pending.remove(sequence)?;
             }
         }
@@ -1376,8 +1360,7 @@ fn msg_from_ev(txn: &WriteTransaction, ev: &MsgEv) -> Result<MsgRec> {
     })
 }
 
-#[derive(Clone, Copy)]
-enum ReplayMessage {
+enum MessageSource {
     Write,
     Snapshot,
 }
@@ -1389,13 +1372,13 @@ struct MessageHourChanges {
     put: BTreeMap<[u8; 8], MsgRec>,
 }
 
-fn project_messages(txn: &WriteTransaction, ev: &MsgsEv, replay: Option<ReplayMessage>) -> Result<()> {
+fn project_messages(txn: &WriteTransaction, ev: &MsgsEv, source: MessageSource) -> Result<()> {
     let c = intern(txn, K_COMPUTER, &ev.c)?;
     let t = intern(txn, K_TOOL, &ev.t)?;
-    let mut locations = txn.open_table(ACT_MSG_BY_KEY)?;
-    let mut displaced = replay.map(|_| txn.open_table(ACT_MSG_DISPLACED)).transpose()?;
+    let mut locations = txn.open_table(ACT_MSG_LOCATION)?;
+    let is_write = matches!(source, MessageSource::Write);
     let mut hours: BTreeMap<u32, MessageHourChanges> = BTreeMap::new();
-    for &h in &ev.clear {
+    for &h in ev.clear.iter().filter(|_| is_write) {
         let changes = hours.entry(h).or_default();
         if changes.clear {
             continue;
@@ -1409,24 +1392,19 @@ fn project_messages(txn: &WriteTransaction, ev: &MsgsEv, replay: Option<ReplayMe
         let h = (p.at / HOUR_MS) as u32;
         let rec = msg_from_ev(txn, p)?;
         let identity = msg_identity(c, t, &rec.key);
-        let previous = locations.get(identity.as_slice())?.map(|hour| hour.value());
-        if previous != Some(h) {
-            if matches!(replay, Some(ReplayMessage::Snapshot))
-                && let Some(displaced) = &displaced
-                && displaced.get(displaced_record_key(c, t, h, &rec).as_slice())?.is_some()
-            {
-                continue;
-            }
-            if let Some(previous) = previous {
-                let changes = hours.entry(previous).or_default();
-                if let Some(earlier) = changes.put.remove(&rec.key)
-                    && let Some(displaced) = &mut displaced
-                {
-                    displaced.insert(displaced_record_key(c, t, previous, &earlier).as_slice(), ())?;
-                }
-                changes.remove.insert(rec.key);
-            }
-            locations.insert(identity.as_slice(), h)?;
+        let previous = locations.get(identity.as_slice())?.map(|location| location.value());
+        if !is_write && previous.is_some_and(|(_, written)| written) {
+            continue;
+        }
+        if let Some((previous_hour, _)) = previous
+            && previous_hour != h
+        {
+            let changes = hours.entry(previous_hour).or_default();
+            changes.put.remove(&rec.key);
+            changes.remove.insert(rec.key);
+        }
+        if previous != Some((h, is_write)) {
+            locations.insert(identity.as_slice(), (h, is_write))?;
         }
         hours.entry(h).or_default().put.insert(rec.key, rec);
     }
@@ -1441,11 +1419,7 @@ fn project_messages(txn: &WriteTransaction, ev: &MsgsEv, replay: Option<ReplayMe
                 .collect()
         };
         for key in changes.remove {
-            if let Some(previous) = by_key.remove(&key)
-                && let Some(displaced) = &mut displaced
-            {
-                displaced.insert(displaced_record_key(c, t, h, &previous).as_slice(), ())?;
-            }
+            by_key.remove(&key);
         }
         by_key.extend(changes.put);
         let list: Vec<MsgRec> = by_key.into_values().collect();
@@ -1454,7 +1428,7 @@ fn project_messages(txn: &WriteTransaction, ev: &MsgsEv, replay: Option<ReplayMe
     Ok(())
 }
 
-fn project_day_closed(txn: &WriteTransaction, ev: &DayClosedEv, replay: bool) -> Result<()> {
+fn project_day_closed(txn: &WriteTransaction, ev: &DayClosedEv) -> Result<()> {
     if ev.part == 0 {
         // The close is the whole truth of its day: every source's cells are replaced.
         let lo = Key::new().u32(ev.day);
@@ -1480,7 +1454,7 @@ fn project_day_closed(txn: &WriteTransaction, ev: &DayClosedEv, replay: bool) ->
         project_cells(txn, src)?;
     }
     for msgs in &ev.msgs {
-        project_messages(txn, msgs, replay.then_some(ReplayMessage::Snapshot))?;
+        project_messages(txn, msgs, MessageSource::Snapshot)?;
     }
     Ok(())
 }
@@ -2849,7 +2823,7 @@ pub fn prune(engine: &Engine, now: u64, retention_days: Option<u64>) -> Result<J
             };
             {
                 let mut messages = txn.open_table(ACT_MSG)?;
-                let mut locations = txn.open_table(ACT_MSG_BY_KEY)?;
+                let mut locations = txn.open_table(ACT_MSG_LOCATION)?;
                 for k in &msg_keys {
                     let (c, t) = (db::be_u32(k, 4), db::be_u32(k, 8));
                     if let Some(block) = messages.remove(k.as_slice())? {
@@ -3794,7 +3768,7 @@ fn reimport_preview(
     };
     let hours = read.open_table(ACT_HOUR)?;
     let messages = read.open_table(ACT_MSG)?;
-    let locations = read.open_table(ACT_MSG_BY_KEY)?;
+    let locations = read.open_table(ACT_MSG_LOCATION)?;
     let dict = read.open_table(ACT_DICT)?;
     let mut names = Names::new(&dict);
     let mut text = |kind, id| names.opt(kind, id);
@@ -3943,7 +3917,7 @@ fn decide_additive_messages(txn: &WriteTransaction, p: &Prepared<'_>, from_h: u3
     let (Some(c), Some(t)) = ids else {
         return Ok(Vec::new());
     };
-    let locations = txn.open_table(ACT_MSG_BY_KEY)?;
+    let locations = txn.open_table(ACT_MSG_LOCATION)?;
     let mut days: BTreeMap<u32, u32> = BTreeMap::new();
     let mut puts = Vec::new();
     for (&h, list) in p.msgs.range(from_h..=to_h) {

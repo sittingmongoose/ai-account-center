@@ -1058,7 +1058,7 @@ Tables `act_dict`, `act_dict_rev`, `act_hour` (one packed value per UTC day, com
 signature, so a range's sessions are counted without reading a row), `act_cover`, `act_source`,
 `act_day_closed`, `act_scan`, `act_backfill`, `act_msg` (one zstd-compressed packed block per UTC
 hour, computer and tool: its per-message records in time order, design 3.3a),
-`act_msg_by_key` (the absolute hour for each computer, tool and message key), and the volatile
+`act_msg_location` (the hour and whether the record came from a write or a snapshot), and the volatile
 `act_live` (minute-precision last read, written without a log event). Events `activity.cells`
 (readings, or ledger for a closed day), `activity.messages` (ledger, put-only, written after durable
 hour cells and preserved across day close and readings retirement), `activity.read` (ledger, scan
@@ -1108,7 +1108,8 @@ Cell replay applies Readings before Ledger, so a day-close snapshot replaces the
 Session merges are commutative. Message replay merges legacy Readings writes with Ledger writes and
 day-close snapshots by their recorded observation time, preserving sequence order within each log.
 Readings come first when both logs record the same millisecond. Day-close snapshots can restore
-records after Readings retire. A snapshot skips a copy of a record that a replayed update already moved.
+records after Readings retire. A surviving explicit write takes precedence over day-close copies
+of the same computer, tool and message key.
 `retire_segments` waits for the activity projector's readings checkpoint and the oldest open
 activity day.
 

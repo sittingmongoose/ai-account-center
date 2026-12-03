@@ -143,13 +143,13 @@ fn rollback_readings_message_updates_survive_reupgrade_and_rebuild() {
     use aac_store::log::Finding;
     use redb::WriteTransaction;
 
-    struct Release67Activity;
-    impl Projector for Release67Activity {
+    struct LegacyActivity(u32);
+    impl Projector for LegacyActivity {
         fn name(&self) -> &'static str {
             "activity"
         }
         fn version(&self) -> u32 {
-            1
+            self.0
         }
         fn reads(&self, _: LogId) -> bool {
             true
@@ -186,7 +186,7 @@ fn rollback_readings_message_updates_survive_reupgrade_and_rebuild() {
             .collect::<Vec<_>>()
     };
     {
-        let rollback = Engine::open(&dir, Config::default(), vec![Box::new(Release67Activity)]).unwrap();
+        let rollback = Engine::open(&dir, Config::default(), vec![Box::new(LegacyActivity(1))]).unwrap();
         assert_eq!(output_tokens(&rollback), [10]);
         rollback
             .commit(LogId::Readings, |batch| {
@@ -204,6 +204,14 @@ fn rollback_readings_message_updates_survive_reupgrade_and_rebuild() {
             .unwrap();
         assert_eq!(output_tokens(&rollback), [42, 31]);
         rollback.close().unwrap();
+    }
+
+    {
+        let release69 = Engine::open(&dir, Config::default(), vec![Box::new(LegacyActivity(2))]).unwrap();
+        assert_eq!(output_tokens(&release69), [10, 31]);
+        let closed = activity::close_days(&release69, read + 80 * H).unwrap();
+        assert_eq!(closed["closed"].as_array().unwrap().len(), 1);
+        release69.close().unwrap();
     }
 
     for phase in ["re-upgrade", "restart", "rebuild", "restart after rebuild"] {
@@ -268,13 +276,13 @@ fn rollback_message_clears_replay_between_ledger_writes_and_day_close_snapshots(
                 })
                 .unwrap();
         }
-        assert_eq!(output_tokens(&engine), [55, 31]);
+        assert_eq!(output_tokens(&engine), [42, 31]);
         engine.close().unwrap();
     }
 
     std::fs::rename(dir.join("aac.redb"), dir.join("before-rebuild.redb")).unwrap();
     let engine = open(&dir);
-    assert_eq!(output_tokens(&engine), [55, 31]);
+    assert_eq!(output_tokens(&engine), [42, 31]);
     engine.close().unwrap();
 }
 
@@ -344,7 +352,7 @@ fn cross_hour_rollback_move_survives_a_snapshot_of_the_old_hour() {
     let midnight = T0 + 41 * D;
     let original_at = midnight - 2_000;
     let revised_at = midnight + 2_000;
-    for (snapshot_output, expected_at, expected_output) in [(3, revised_at, 25), (42, original_at, 42)] {
+    for snapshot_output in [3, 42] {
         let dir = temp_dir("msg-rollback-move");
         let message_put = |at: u64, output: u64| {
             json!({
@@ -382,9 +390,90 @@ fn cross_hour_rollback_move_survives_a_snapshot_of_the_old_hour() {
         let engine = open(&dir);
         let kept = messages(&engine, original_at, revised_at);
         assert_eq!(kept.len(), 1, "{kept:?}");
-        assert_eq!(kept[0]["at"], iso(expected_at));
-        assert_eq!(kept[0]["outputTokens"], expected_output);
+        assert_eq!(kept[0]["at"], iso(revised_at));
+        assert_eq!(kept[0]["outputTokens"], 25);
         engine.close().unwrap();
+    }
+}
+
+#[test]
+fn ledger_revision_survives_both_day_closes_with_or_without_readings() {
+    use aac_store::engine::LogId;
+    use aac_store::event::Event;
+
+    let midnight = T0 + 41 * D;
+    let original_at = midnight - 2_000;
+    let revised_at = midnight + 2_000;
+    let put = |at: u64, key: &str, output: u64| json!({"at": at, "k": key, "m": "gpt-6", "o": output});
+    for retire in [false, true] {
+        let dir = temp_dir("msg-closed-rollback-move");
+        let original = put(original_at, KEY_1, 3);
+        let revised = put(revised_at, KEY_1, 25);
+        let snapshot_only = put(original_at - 1, KEY_2, 31);
+        {
+            let engine = open(&dir);
+            for (offset, log, kind, payload) in [
+                (
+                    0,
+                    LogId::Readings,
+                    "activity.messages",
+                    json!({"c":"ubuntu","t":"codex","put":[original,snapshot_only]}),
+                ),
+                (
+                    1,
+                    LogId::Ledger,
+                    "activity.messages",
+                    json!({"c":"ubuntu","t":"codex","put":[revised]}),
+                ),
+                (
+                    2,
+                    LogId::Ledger,
+                    "activity.day_closed",
+                    json!({"day":original_at / D,"part":0,"parts":1,"msgs":[{"c":"ubuntu","t":"codex","put":[original,snapshot_only]}]}),
+                ),
+                (
+                    3,
+                    LogId::Ledger,
+                    "activity.day_closed",
+                    json!({"day":revised_at / D,"part":0,"parts":1,"msgs":[{"c":"ubuntu","t":"codex","put":[revised]}]}),
+                ),
+            ] {
+                engine
+                    .commit(log, |batch| {
+                        batch.push(Event::new(
+                            kind,
+                            midnight + offset,
+                            aac_store::msgpack::from_json(&payload)?,
+                        ))?;
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+            if retire {
+                let mut logs = engine.lock_logs();
+                logs.readings.seal().unwrap();
+                let start = logs.readings.manifest().segments.last().unwrap().start_seq;
+                assert!(!logs.readings.retire_through(start).unwrap().is_empty());
+            }
+            engine.close().unwrap();
+        }
+
+        std::fs::rename(dir.join("aac.redb"), dir.join("before-rebuild.redb")).unwrap();
+        for phase in ["rebuild", "restart"] {
+            let engine = open(&dir);
+            let kept = messages(&engine, original_at - 1, revised_at);
+            let actual: Vec<_> = kept
+                .iter()
+                .map(|row| (row["key"].as_str().unwrap(), row["outputTokens"].as_u64().unwrap()))
+                .collect();
+            assert_eq!(
+                actual,
+                [(KEY_2, 31), (KEY_1, 25)],
+                "{phase}, readings retired: {retire}"
+            );
+            assert_eq!(kept[1]["at"], iso(revised_at));
+            engine.close().unwrap();
+        }
     }
 }
 
