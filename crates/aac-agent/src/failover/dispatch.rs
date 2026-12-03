@@ -571,13 +571,13 @@ fn login_presence_uses_fixed_locations_and_the_recorded_change_date() {
     assert!(omp["changedAt"].is_null());
 }
 
-fn unread(raw: &Value, selectors: &Value) -> bool {
+fn unread(raw: &Value, selectors: &Value, platform: &str) -> bool {
     raw["failed"] == true
         || raw["incompleteSelectors"]
             .as_array()
             .is_some_and(|incomplete| {
-                let instance_listing_only =
-                    incomplete.iter().any(|s| s == "claude-code-instances:*");
+                let instance_listing_only = platform == "windows"
+                    && incomplete.iter().any(|s| s == "claude-code-instances:*");
                 incomplete.iter().any(|s| {
                     s == "*"
                         || selectors.as_array().is_some_and(|ss| {
@@ -751,7 +751,7 @@ pub(crate) async fn execute(request: &Value, adapter: &mut impl Adapter, now: i6
     }
     let Some((public, private)) = before_rows.iter().find(|(p, _)| same(p, &wanted)) else {
         return failure(
-            if unread(&before, &wanted["selectors"]) {
+            if unread(&before, &wanted["selectors"], context.platform) {
                 "unavailable"
             } else {
                 "source_changed"
@@ -768,7 +768,7 @@ pub(crate) async fn execute(request: &Value, adapter: &mut impl Adapter, now: i6
                 unverified(&result)
             } else if rows(&after, provider).iter().any(|(p, _)| same(p, public)) {
                 finish(&result, public, provider, context.platform, now)
-            } else if unread(&after, &public["selectors"]) {
+            } else if unread(&after, &public["selectors"], context.platform) {
                 unverified(&result)
             } else {
                 changed(&result)

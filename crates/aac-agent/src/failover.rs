@@ -448,7 +448,7 @@ struct ClaudeCode {
 /// Claude Code logins under `~/.claude`, `~/.ccs/instances/*`, and T3 homes, with each root
 /// isolated in its own proof scope so one damaged `.claude.json` or `.credentials.json` marks
 /// only that root's selectors incomplete instead of collapsing the whole Claude inventory.
-fn claude_code_candidates(home: &Path, ccs: &Path) -> ClaudeCode {
+fn claude_code_candidates(home: &Path, ccs: &Path, windows: bool) -> ClaudeCode {
     let mut out = ClaudeCode {
         rows: vec![],
         incomplete: vec![],
@@ -468,9 +468,10 @@ fn claude_code_candidates(home: &Path, ccs: &Path) -> ClaudeCode {
         }
         None => {
             out.instance_listing_unread = true;
-            let default_instance = instances.join("default");
-            if proof::scope_opt(|| metadata(&default_instance).is_some_and(|m| m.is_dir()))
-                != Some(false)
+            if windows
+                && proof::scope_opt(|| {
+                    metadata(&instances.join("default")).is_some_and(|m| m.is_dir())
+                }) != Some(false)
             {
                 out.incomplete.push("claude-profile:default".into());
             }

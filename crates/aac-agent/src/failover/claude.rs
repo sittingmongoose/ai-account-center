@@ -440,7 +440,7 @@ fn desktop_root(
 }
 
 fn inventory(c: &Context) -> Value {
-    inventory_with(c, cfg!(windows), desktop::decrypt_cache)
+    inventory_with(c, c.platform == "windows", desktop::decrypt_cache)
 }
 
 fn inventory_with(c: &Context, include_desktop: bool, decrypt: DesktopDecrypt) -> Value {
@@ -452,12 +452,16 @@ fn inventory_with(c: &Context, include_desktop: bool, decrypt: DesktopDecrypt) -
     } else {
         Desktop::default()
     };
-    let code = claude_code_candidates(&c.home, &c.ccs);
+    let windows = c.platform == "windows";
+    let code = claude_code_candidates(&c.home, &c.ccs, windows);
     let mut rows = desktop.selected_rows;
     rows.extend(code.rows);
     let mut incomplete = desktop.incomplete;
     if code.instance_listing_unread && !incomplete.iter().any(|s| s == "claude-profile:*") {
-        incomplete.extend(["claude-profile:*".into(), "claude-code-instances:*".into()]);
+        incomplete.push("claude-profile:*".into());
+        if windows {
+            incomplete.push("claude-code-instances:*".into());
+        }
     }
     incomplete.extend(code.incomplete);
     match proof::scope_opt(|| mac_keychain(&c.home)) {

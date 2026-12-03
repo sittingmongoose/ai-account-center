@@ -108,6 +108,7 @@ pub trait FailoverDeps: Send + Sync {
 struct SavedReading {
     reading: UsageReading,
     host: String,
+    source_host_key: Option<String>,
     candidate: UsageCandidate,
     fallback: bool,
 }
@@ -213,6 +214,11 @@ fn candidate_matches_target(target: &UsageFailoverTarget, candidate: &UsageCandi
             .email
             .as_deref()
             .is_none_or(|email| email_matches(target.expected_email.as_deref(), Some(email)))
+}
+
+fn windows_claude_source_key(target: &UsageFailoverTarget, host: &UsageHost) -> Option<String> {
+    (target.provider == "claude" && host.platform == "windows")
+        .then(|| aac_core::sha256_hex(host.key()))
 }
 
 fn response_is_rate_limited(response: &Value) -> bool {
@@ -437,6 +443,11 @@ impl FailoverCoordinator {
                                 reading,
                                 candidate,
                                 host: host.to_owned(),
+                                source_host_key: saved
+                                    .get("sourceHostKey")
+                                    .and_then(Value::as_str)
+                                    .filter(|key| hex_digest(key))
+                                    .map(str::to_owned),
                                 fallback: saved.get("fallback") == Some(&json!(true)),
                             });
                         }
@@ -476,14 +487,21 @@ impl FailoverCoordinator {
     fn persist(&self, target: &UsageFailoverTarget, state: &mut State) {
         self.validate_saved(target, state);
         let key = self.key(target);
+        let saved = state.saved.as_ref().map(|s| {
+            let mut value = json!({
+                "reading": s.reading.value(), "candidate": s.candidate.value(), "host": s.host, "fallback": s.fallback,
+            });
+            if let Some(key) = &s.source_host_key {
+                value["sourceHostKey"] = json!(key);
+            }
+            value
+        });
         let value = json!({
             "version": 1,
             "key": key,
             "identity": state.identity.as_ref().map(|i| i.value()).unwrap_or(Value::Null),
             "primary": state.primary.as_ref().map(|c| c.value()).unwrap_or(Value::Null),
-            "saved": state.saved.as_ref().map(|s| json!({
-                "reading": s.reading.value(), "candidate": s.candidate.value(), "host": s.host, "fallback": s.fallback,
-            })).unwrap_or(Value::Null),
+            "saved": saved,
             "nextAttempt": state.next_attempt,
             "fresh": state.fresh.map(Value::Bool).unwrap_or(Value::Null),
             "freshUntil": state.fresh_until,
@@ -708,6 +726,61 @@ impl FailoverCoordinator {
         }
     }
 
+    fn evict_unread_windows_claude(
+        &self,
+        target: &UsageFailoverTarget,
+        state: &mut State,
+        host: &UsageHost,
+        candidates: Option<&[UsageCandidate]>,
+    ) {
+        let (Some(candidates), Some(saved), Some(host_key)) = (
+            candidates,
+            state.saved.as_ref(),
+            windows_claude_source_key(target, host),
+        ) else {
+            return;
+        };
+        let same_host = match &saved.source_host_key {
+            Some(saved_key) => saved_key == &host_key,
+            None => {
+                !saved.fallback
+                    && saved.host == host.host
+                    && matches!(target.primary_sources.as_slice(), [source]
+                        if source.host.key() == host.key()
+                            && saved.candidate.selectors.contains(&source.selector))
+                    && state
+                        .primary
+                        .as_ref()
+                        .is_some_and(|primary| primary.locator == saved.candidate.locator)
+            }
+        };
+        if !same_host
+            || candidates.iter().any(|candidate| {
+                candidate.locator == saved.candidate.locator
+                    && same_identity(Some(&candidate.identity), Some(&saved.candidate.identity))
+            })
+        {
+            return;
+        }
+        let selectors = &saved.candidate.selectors;
+        let desktop = selectors
+            .iter()
+            .any(|s| s.starts_with("claude-desktop-profile:"));
+        let gaps = self
+            .unread_selectors
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(gaps) = gaps.get(&self.inventory_key(target, host))
+            && selectors.iter().any(|s| {
+                s != "discover"
+                    && (!desktop || s.starts_with("claude-desktop-profile:"))
+                    && selector_unread(s, gaps)
+            })
+        {
+            state.saved = None;
+        }
+    }
+
     async fn inventory(
         &self,
         target: &UsageFailoverTarget,
@@ -924,6 +997,7 @@ impl FailoverCoordinator {
         let mut lists = Vec::new();
         for host in dedup {
             let candidates = self.inventory(target, &host).await;
+            self.evict_unread_windows_claude(target, state, &host, candidates.as_deref());
             lists.push((host, candidates));
         }
         for (host, _) in &lists {
@@ -1265,6 +1339,7 @@ impl FailoverCoordinator {
             for host in source_hosts {
                 let candidates = self.inventory(target, &host).await;
                 self.apply_inventory_sign_in(target, state, &host);
+                self.evict_unread_windows_claude(target, state, &host, candidates.as_deref());
                 let selected: Vec<UsageCandidate> = candidates
                     .as_ref()
                     .map(|c| {
@@ -1300,16 +1375,6 @@ impl FailoverCoordinator {
                 let selected_unread =
                     candidates.is_some() && selector_unread(&source.selector, &unread);
                 let host_cleanly_empty = candidates.is_some() && !selected_unread;
-                if selected_unread
-                    && target.provider == "claude"
-                    && host.platform == "windows"
-                    && state.saved.as_ref().is_some_and(|saved| {
-                        saved.host == host.host
-                            && saved.candidate.selectors.contains(&source.selector)
-                    })
-                {
-                    state.saved = None;
-                }
                 if !selected.is_empty() && host_cleanly_empty {
                     saw_selected_mismatch = true;
                 }
@@ -1464,6 +1529,7 @@ impl FailoverCoordinator {
                     reading: retained,
                     candidate: primaries[0].1.clone(),
                     host: primaries[0].0.host.clone(),
+                    source_host_key: windows_claude_source_key(target, &primaries[0].0),
                     fallback: false,
                 });
                 state.fresh = Some(template.get("status").and_then(Value::as_str) == Some("ok"));
@@ -1804,6 +1870,7 @@ impl FailoverCoordinator {
                 reading: retained,
                 candidate: candidate.clone(),
                 host: host.host.clone(),
+                source_host_key: windows_claude_source_key(target, host),
                 fallback,
             });
             state.fresh = Some(reading.status == "ok");
@@ -2335,6 +2402,7 @@ mod tests {
             saved: Some(SavedReading {
                 reading,
                 host: "ubuntu".to_owned(),
+                source_host_key: None,
                 candidate,
                 fallback: false,
             }),
