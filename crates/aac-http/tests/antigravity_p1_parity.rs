@@ -424,7 +424,18 @@ mod agy_usage_cli_red_green {
                  case \"$HOME\" in\n\
                    /tmp/aac-agy-usage-*) echo 'staged directly in /tmp' >&2; exit 93 ;;\n\
                  esac\n\
-                 if [ -n \"${{DBUS_SESSION_BUS_ADDRESS:-}}\" ] || [ -n \"${{GEMINI_API_KEY:-}}\" ]; then echo 'leaked env' >&2; exit 97; fi\n\
+                 case \"${{DBUS_SESSION_BUS_ADDRESS:-}}\" in\n\
+                   \"unix:path=$HOME/\"*) ;;\n\
+                   *) echo 'bad dbus addr' >&2; exit 97 ;;\n\
+                 esac\n\
+                 bus_path=\"${{DBUS_SESSION_BUS_ADDRESS#unix:path=}}\"\n\
+                 if [ -e \"$bus_path\" ]; then echo 'bus path exists' >&2; exit 97; fi\n\
+                 case \"${{XDG_RUNTIME_DIR:-}}\" in\n\
+                   \"$HOME/\"*) ;;\n\
+                   *) echo 'bad runtime dir' >&2; exit 96 ;;\n\
+                 esac\n\
+                 if [ ! -d \"$XDG_RUNTIME_DIR\" ]; then echo 'missing runtime dir' >&2; exit 96; fi\n\
+                 if [ -n \"${{GEMINI_API_KEY:-}}\" ]; then echo 'leaked env' >&2; exit 97; fi\n\
                  tok=\"$HOME/.gemini/antigravity-cli/antigravity-oauth-token\"\n\
                  if [ ! -f \"$tok\" ]; then echo 'missing token' >&2; exit 96; fi\n\
                  if grep -q 'fixture-real-refresh-secret' \"$tok\"; then echo 'leaked refresh' >&2; exit 95; fi\n\

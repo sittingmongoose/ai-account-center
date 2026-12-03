@@ -2149,7 +2149,7 @@ async fn agy_usage_desktop_reads_via_cli_and_falls_back_on_failure() {
     fs::write(
         &agy_bin,
         format!(
-            "#!/bin/sh\nif [ \"$1\" != \"usage\" ] || [ \"$2\" != \"--json\" ]; then exit 99; fi\ncat \"{}\"\nexit 0\n",
+            "#!/bin/sh\nif [ \"$1\" != \"usage\" ] || [ \"$2\" != \"--json\" ]; then exit 99; fi\ncase \"${{DBUS_SESSION_BUS_ADDRESS:-}}\" in \"unix:path=$HOME/\"*) ;; *) exit 97 ;; esac\nbus_path=\"${{DBUS_SESSION_BUS_ADDRESS#unix:path=}}\"\nif [ -e \"$bus_path\" ]; then exit 97; fi\ncase \"${{XDG_RUNTIME_DIR:-}}\" in \"$HOME/\"*) ;; *) exit 96 ;; esac\nif [ ! -d \"$XDG_RUNTIME_DIR\" ]; then exit 96; fi\ncat \"{}\"\nexit 0\n",
             ok_out.display()
         ),
     )

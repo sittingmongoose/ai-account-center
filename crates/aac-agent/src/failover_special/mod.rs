@@ -6,6 +6,7 @@
 //! prefixed with `_` are private process data, never part of the wire inventory.
 pub(crate) mod wallet;
 
+use crate::desktop_usage::AGY_REQUIRED_BUDGET_SECONDS;
 pub use crate::failover_additional::InventoryResult;
 use crate::failover_additional::{
     desktop::{
@@ -32,7 +33,7 @@ use std::{
     path::{Component, Path, PathBuf},
     pin::Pin,
     sync::LazyLock,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const MAX_BYTES: usize = 1024 * 1024;
@@ -1137,17 +1138,23 @@ async fn collect_antigravity_app_only(
     client: &dyn GoogleTransport,
     headers: &[(String, String)],
     project: &str,
+    started: Instant,
     cli_windows: &[Value],
-) -> Result<Vec<Value>, GoogleHttpError> {
+) -> (Vec<Value>, Option<u64>) {
+    if started.elapsed().as_secs_f64() > AGY_REQUIRED_BUDGET_SECONDS {
+        return (antigravity_unavailable_windows(cli_windows), None);
+    }
     let url = format!("{AGY_BASE}retrieveUserQuotaSummary");
     let body = json!({ "project": project });
     match client.request_json(&url, headers, Some(&body), false).await {
         Ok(summary) => {
             let _groups = agy_groups(&summary);
-            Ok(normalize_antigravity(&summary))
+            (normalize_antigravity(&summary), None)
         }
-        Err(err @ GoogleHttpError::RateLimited(_)) => Err(err),
-        Err(_) => Ok(antigravity_unavailable_windows(cli_windows)),
+        Err(GoogleHttpError::RateLimited(retry)) => {
+            (antigravity_unavailable_windows(cli_windows), Some(retry))
+        }
+        Err(_) => (antigravity_unavailable_windows(cli_windows), None),
     }
 }
 
@@ -1157,8 +1164,8 @@ async fn collect_antigravity_quota(
     client: &dyn GoogleTransport,
     home: &Path,
     platform: &str,
-    now_secs: Option<f64>,
-    agy_binary: Option<&Path>,
+    started: Instant,
+    env: &SpecialEnv<'_>,
 ) -> Result<(), GoogleHttpError> {
     let headers = vec![
         (
@@ -1168,15 +1175,19 @@ async fn collect_antigravity_quota(
         ("User-Agent".to_owned(), AGY_USER_AGENT.to_owned()),
     ];
 
-    if platform == "ubuntu" || agy_binary.is_some() {
+    if platform == "ubuntu" || env.agy_binary.is_some() {
         let home_owned = home.to_path_buf();
-        let bin_owned = agy_binary.map(Path::to_path_buf);
+        let bin_owned = env.agy_binary.clone();
         let access_owned = credential.access.clone();
         let expiry_ms = credential
             .expires
             .filter(|v| v.is_finite())
             .map(|v| v as i64);
-        let now_ms = (now_unix_secs(now_secs) * 1000.0) as i64;
+        let now_ms = (now_unix_secs(env.now_secs) * 1000.0) as i64;
+        let timeout_ms = crate::agy_usage::remaining_timeout_ms(
+            AGY_REQUIRED_BUDGET_SECONDS,
+            started.elapsed().as_secs_f64(),
+        );
         let outcome = tokio::task::spawn_blocking(move || {
             crate::agy_usage::run_agy_usage_for_home(
                 &home_owned,
@@ -1184,7 +1195,7 @@ async fn collect_antigravity_quota(
                 &access_owned,
                 expiry_ms,
                 now_ms,
-                crate::agy_usage::DEFAULT_TIMEOUT_MS,
+                timeout_ms,
             )
         })
         .await
@@ -1193,26 +1204,44 @@ async fn collect_antigravity_quota(
         if let crate::agy_usage::AgyUsageOutcome::Ok { summary } = outcome {
             let cli_windows = normalize_antigravity(&summary);
             let mut windows = antigravity_service_label(cli_windows.clone(), "cli");
-            if let Ok(load) = antigravity_load(client, &headers).await {
-                let (plan, reported) = antigravity_reported_plan(&load);
-                sample["plan"] = json!(plan);
-                if let Some(rep) = reported {
-                    sample["reportedPlan"] = rep;
+            match antigravity_load(client, &headers).await {
+                Ok(load) => {
+                    let (plan, reported) = antigravity_reported_plan(&load);
+                    sample["plan"] = json!(plan);
+                    if let Some(rep) = reported {
+                        sample["reportedPlan"] = rep;
+                    }
+                    let project_raw = match load.get("cloudaicompanionProject") {
+                        Some(Value::Object(obj)) => obj.get("id").or_else(|| obj.get("projectId")),
+                        other => other,
+                    };
+                    if let Some(project) = project_raw
+                        .and_then(|v| safe_text(v, 160))
+                        .or_else(|| credential.project.clone())
+                    {
+                        let (app_windows, retry) = collect_antigravity_app_only(
+                            client,
+                            &headers,
+                            &project,
+                            started,
+                            &cli_windows,
+                        )
+                        .await;
+                        windows.extend(antigravity_service_label(app_windows, "app"));
+                        if let Some(retry) = retry
+                            && sample.get("retryAfterSeconds").is_none()
+                        {
+                            sample["retryAfterSeconds"] = json!(retry);
+                        }
+                    }
+                    windows.extend(normalize_antigravity_credits(&load));
                 }
-                let project_raw = match load.get("cloudaicompanionProject") {
-                    Some(Value::Object(obj)) => obj.get("id").or_else(|| obj.get("projectId")),
-                    other => other,
-                };
-                if let Some(project) = project_raw
-                    .and_then(|v| safe_text(v, 160))
-                    .or_else(|| credential.project.clone())
-                {
-                    let app_windows =
-                        collect_antigravity_app_only(client, &headers, &project, &cli_windows)
-                            .await?;
-                    windows.extend(antigravity_service_label(app_windows, "app"));
+                Err(GoogleHttpError::RateLimited(retry)) => {
+                    if sample.get("retryAfterSeconds").is_none() {
+                        sample["retryAfterSeconds"] = json!(retry);
+                    }
                 }
-                windows.extend(normalize_antigravity_credits(&load));
+                Err(_) => {}
             }
             sample["windows"] = Value::Array(windows);
             sample["quotaMethod"] = json!(crate::agy_usage::METHOD_AGY_USAGE);
@@ -1256,6 +1285,7 @@ async fn collect_antigravity(
     platform: &str,
     env: &SpecialEnv<'_>,
 ) -> Result<Value, GoogleHttpError> {
+    let started = Instant::now();
     let Some(mut credential) = candidate
         .get("_credential")
         .and_then(Credential::from_private_value)
@@ -1309,8 +1339,8 @@ async fn collect_antigravity(
         client,
         home,
         platform,
-        env.now_secs,
-        env.agy_binary.as_deref(),
+        started,
+        env,
     )
     .await?;
     if sample

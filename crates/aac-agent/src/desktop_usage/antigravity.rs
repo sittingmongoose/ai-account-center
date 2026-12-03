@@ -530,8 +530,8 @@ async fn fetch_antigravity_quota_with_budget<'a>(
             .filter(|v| v.is_finite())
             .map(|v| v as i64);
         let now_ms = (now_unix_secs(env.now_secs) * 1000.0) as i64;
-        let rem_ms = ((AGY_REQUIRED_BUDGET_SECONDS - elapsed()).max(0.2) * 1000.0) as u64;
-        let timeout_ms = rem_ms.min(crate::agy_usage::DEFAULT_TIMEOUT_MS);
+        let timeout_ms =
+            crate::agy_usage::remaining_timeout_ms(AGY_REQUIRED_BUDGET_SECONDS, elapsed());
         let outcome = tokio::task::spawn_blocking(move || {
             crate::agy_usage::run_agy_usage_for_home(
                 &home_owned,

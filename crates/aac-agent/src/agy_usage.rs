@@ -34,7 +34,16 @@ pub enum AgyUsageOutcome {
     OversizedOutput,
     Timeout,
     UnsafeBinary,
+    StagingUnavailable,
     UnsupportedPlatform,
+}
+
+pub fn remaining_timeout_ms(budget_secs: f64, elapsed_secs: f64) -> u64 {
+    if !budget_secs.is_finite() || !elapsed_secs.is_finite() {
+        return 200;
+    }
+    let rem_ms = ((budget_secs - elapsed_secs.max(0.0)).max(0.2) * 1000.0) as u64;
+    rem_ms.min(DEFAULT_TIMEOUT_MS)
 }
 
 pub fn agy_version_supports_usage(version_output: &str) -> bool {
@@ -624,17 +633,23 @@ pub fn run_agy_usage_binary_with_runtime_dir(
     }
     let Ok(staged) = StagedAgyHome::create(home, runtime_dir, access_token, expiry_ms, now_ms)
     else {
-        return AgyUsageOutcome::UnsafeBinary;
+        return AgyUsageOutcome::StagingUnavailable;
     };
+
+    let mut dbus_addr = std::ffi::OsString::from("unix:path=");
+    dbus_addr.push(staged.path().join("no-bus"));
+    let staged_tmp = staged.path().join("tmp");
 
     let mut cmd = Command::new(binary);
     cmd.args(["usage", "--json"])
         .env_clear()
         .env("HOME", staged.path())
+        .env("DBUS_SESSION_BUS_ADDRESS", &dbus_addr)
+        .env("XDG_RUNTIME_DIR", &staged_tmp)
         .env("XDG_CONFIG_HOME", staged.path().join(".config"))
         .env("XDG_DATA_HOME", staged.path().join(".local").join("share"))
         .env("XDG_CACHE_HOME", staged.path().join(".cache"))
-        .env("TMPDIR", staged.path().join("tmp"))
+        .env("TMPDIR", &staged_tmp)
         .env("NO_COLOR", "1")
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
         .env("PATH", "/usr/local/bin:/usr/bin:/bin")

@@ -1754,9 +1754,10 @@ impl<R: JsonRequester, C: Fn() -> i64> QuotaDeps for CollectorDeps<R, C> {
         email: &str,
     ) -> Result<Value, QuotaTransportError> {
         let expiry_ms = parse_credential(credential.raw()).ok().map(|c| c.expiry_ms);
-        let rem_ms =
-            ((AGY_REQUIRED_BUDGET_SECONDS - self.elapsed_seconds()).max(0.2) * 1000.0) as u64;
-        let timeout_ms = rem_ms.min(aac_agent::agy_usage::DEFAULT_TIMEOUT_MS);
+        let timeout_ms = aac_agent::agy_usage::remaining_timeout_ms(
+            AGY_REQUIRED_BUDGET_SECONDS,
+            self.elapsed_seconds(),
+        );
         let outcome = aac_agent::agy_usage::run_agy_usage_for_home(
             &self.home,
             None,

@@ -3350,7 +3350,7 @@ async fn agy_usage_failover_reads_native_and_saved_profiles_via_cli_and_falls_ba
     fs::write(
         &agy_bin,
         format!(
-            "#!/bin/sh\nif [ \"$1\" != \"usage\" ] || [ \"$2\" != \"--json\" ]; then exit 99; fi\ncat \"{}\"\nexit 0\n",
+            "#!/bin/sh\nif [ \"$1\" != \"usage\" ] || [ \"$2\" != \"--json\" ]; then exit 99; fi\ncase \"${{DBUS_SESSION_BUS_ADDRESS:-}}\" in \"unix:path=$HOME/\"*) ;; *) exit 97 ;; esac\nbus_path=\"${{DBUS_SESSION_BUS_ADDRESS#unix:path=}}\"\nif [ -e \"$bus_path\" ]; then exit 97; fi\ncase \"${{XDG_RUNTIME_DIR:-}}\" in \"$HOME/\"*) ;; *) exit 96 ;; esac\nif [ ! -d \"$XDG_RUNTIME_DIR\" ]; then exit 96; fi\ncat \"{}\"\nexit 0\n",
             ok_out.display()
         ),
     )
@@ -3457,7 +3457,7 @@ async fn agy_usage_failover_saved_profile_and_omp_read_via_cli() {
     fs::write(
         &agy_bin,
         format!(
-            "#!/bin/sh\nif ! grep -q 'fixture-private-access' \"$HOME/.gemini/antigravity-cli/antigravity-oauth-token\"; then exit 91; fi\ncat \"{}\"\nexit 0\n",
+            "#!/bin/sh\ncase \"${{DBUS_SESSION_BUS_ADDRESS:-}}\" in \"unix:path=$HOME/\"*) ;; *) exit 97 ;; esac\nbus_path=\"${{DBUS_SESSION_BUS_ADDRESS#unix:path=}}\"\nif [ -e \"$bus_path\" ]; then exit 97; fi\ncase \"${{XDG_RUNTIME_DIR:-}}\" in \"$HOME/\"*) ;; *) exit 96 ;; esac\nif [ ! -d \"$XDG_RUNTIME_DIR\" ]; then exit 96; fi\nif ! grep -q 'fixture-private-access' \"$HOME/.gemini/antigravity-cli/antigravity-oauth-token\"; then exit 91; fi\ncat \"{}\"\nexit 0\n",
             ok_out.display()
         ),
     )
@@ -3511,7 +3511,7 @@ async fn agy_usage_failover_saved_profile_and_omp_read_via_cli() {
     fs::write(
         &omp_agy,
         format!(
-            "#!/bin/sh\nif ! grep -q 'fixture-omp-access' \"$HOME/.gemini/antigravity-cli/antigravity-oauth-token\"; then exit 92; fi\ncat \"{}\"\nexit 0\n",
+            "#!/bin/sh\ncase \"${{DBUS_SESSION_BUS_ADDRESS:-}}\" in \"unix:path=$HOME/\"*) ;; *) exit 97 ;; esac\nbus_path=\"${{DBUS_SESSION_BUS_ADDRESS#unix:path=}}\"\nif [ -e \"$bus_path\" ]; then exit 97; fi\ncase \"${{XDG_RUNTIME_DIR:-}}\" in \"$HOME/\"*) ;; *) exit 96 ;; esac\nif [ ! -d \"$XDG_RUNTIME_DIR\" ]; then exit 96; fi\nif ! grep -q 'fixture-omp-access' \"$HOME/.gemini/antigravity-cli/antigravity-oauth-token\"; then exit 92; fi\ncat \"{}\"\nexit 0\n",
             ok_out.display()
         ),
     )
@@ -3544,13 +3544,98 @@ async fn agy_usage_failover_saved_profile_and_omp_read_via_cli() {
 }
 
 #[cfg(target_os = "linux")]
+#[tokio::test]
+async fn agy_usage_failover_app_429_keeps_cli_windows_and_retry_after() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agy-usage.json");
+    let fixtures: Value = serde_json::from_str(&fs::read_to_string(fixture_path).unwrap()).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    let ccs = home.join(".ccs");
+    let token_bytes = agy_native_json(
+        "fixture-private-access",
+        "2099-01-01T00:00:00Z",
+        &fake_jwt(EMAIL, SUBJECT, "sig"),
+    )
+    .to_string();
+    write_private(
+        &home,
+        ".gemini/antigravity-cli/antigravity-oauth-token",
+        token_bytes.as_bytes(),
+    );
+
+    let bin_dir = home.join(".local/bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    fs::set_permissions(&bin_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let ok_out = home.join("agy-ok.json");
+    fs::write(&ok_out, fixtures["ok"]["stdout"].to_string()).unwrap();
+    let agy_bin = bin_dir.join("agy");
+    fs::write(
+        &agy_bin,
+        format!(
+            "#!/bin/sh\ncase \"${{DBUS_SESSION_BUS_ADDRESS:-}}\" in \"unix:path=$HOME/\"*) ;; *) exit 97 ;; esac\nbus_path=\"${{DBUS_SESSION_BUS_ADDRESS#unix:path=}}\"\nif [ -e \"$bus_path\" ]; then exit 97; fi\ncase \"${{XDG_RUNTIME_DIR:-}}\" in \"$HOME/\"*) ;; *) exit 96 ;; esac\nif [ ! -d \"$XDG_RUNTIME_DIR\" ]; then exit 96; fi\ncat \"{}\"\nexit 0\n",
+            ok_out.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&agy_bin, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let candidate =
+        special::inventory("antigravity", &home, "ubuntu", Some(&ccs)).candidates[0].clone();
+    let google = MockGoogle::new(vec![
+        Ok(json!({"email": EMAIL, "id": SUBJECT, "verified_email": true})),
+        Ok(json!({
+            "cloudaicompanionProject": "fixture-project",
+            "planInfo": {"planType": "Google AI Pro"}
+        })),
+        Err(GoogleHttpError::RateLimited(654)),
+    ]);
+    let res = special::collect_with(
+        &candidate,
+        &home,
+        "ubuntu",
+        Some(&ccs),
+        &SpecialEnv {
+            google: Some(&google),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(res["failureCode"], Value::Null);
+    assert_eq!(res["sample"]["quotaMethod"], "agy-usage");
+    assert_eq!(res["sample"]["plan"], "Google AI Pro");
+    assert_eq!(res["sample"]["retryAfterSeconds"], 654);
+    let windows = res["sample"]["windows"].as_array().unwrap();
+    let cli_weekly = windows
+        .iter()
+        .find(|w| w["key"] == "cli-gemini-weekly")
+        .unwrap();
+    assert_eq!(cli_weekly["remainingPercent"], 91.52);
+    assert_eq!(cli_weekly["resetAt"], "2026-12-09T23:00:00Z");
+    let app_weekly = windows
+        .iter()
+        .find(|w| w["key"] == "gemini-weekly")
+        .unwrap();
+    assert_eq!(app_weekly["status"], "unavailable");
+    assert!(app_weekly["usedPercent"].is_null());
+    assert!(app_weekly["remainingPercent"].is_null());
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn agy_usage_staged_home_policy_timeout_and_version_checks() {
     use aac_agent::agy_usage::{
-        AgyUsageOutcome, agy_version_supports_usage, parse_agy_usage_output,
+        AgyUsageOutcome, agy_version_supports_usage, parse_agy_usage_output, remaining_timeout_ms,
         run_agy_usage_binary_with_runtime_dir,
     };
     use std::os::unix::fs::PermissionsExt;
+
+    assert_eq!(remaining_timeout_ms(14.0, 0.0), 12_000);
+    assert_eq!(remaining_timeout_ms(14.0, 10.0), 4_000);
+    assert_eq!(remaining_timeout_ms(14.0, 15.0), 200);
+    assert_eq!(remaining_timeout_ms(14.0, f64::NAN), 200);
 
     assert!(!agy_version_supports_usage("1.5.21"));
     assert!(agy_version_supports_usage("1.5.22"));
@@ -3648,12 +3733,18 @@ fn agy_usage_staged_home_policy_timeout_and_version_checks() {
     let ok_out = home.join("agy-ok.json");
     fs::write(&ok_out, fixtures["ok"]["stdout"].to_string()).unwrap();
     let record_file = home.join("recorded-home.txt");
+    let dbus_record = home.join("recorded-dbus.txt");
+    let xdg_record = home.join("recorded-xdg.txt");
+    let xdg_mode_record = home.join("recorded-xdg-mode.txt");
     let agy_bin = bin_dir.join("agy");
     fs::write(
         &agy_bin,
         format!(
-            "#!/bin/sh\nprintf '%s' \"$HOME\" > \"{}\"\ncat \"{}\"\nexit 0\n",
+            "#!/bin/sh\nprintf '%s' \"$HOME\" > \"{}\"\nprintf '%s' \"${{DBUS_SESSION_BUS_ADDRESS:-}}\" > \"{}\"\nprintf '%s' \"${{XDG_RUNTIME_DIR:-}}\" > \"{}\"\nstat -c '%a' \"${{XDG_RUNTIME_DIR:-/nonexistent}}\" > \"{}\" 2>/dev/null || true\ncase \"${{DBUS_SESSION_BUS_ADDRESS:-}}\" in \"unix:path=$HOME/\"*) ;; *) exit 97 ;; esac\nbus_path=\"${{DBUS_SESSION_BUS_ADDRESS#unix:path=}}\"\nif [ -e \"$bus_path\" ]; then exit 97; fi\ncase \"${{XDG_RUNTIME_DIR:-}}\" in \"$HOME/\"*) ;; *) exit 96 ;; esac\nif [ ! -d \"$XDG_RUNTIME_DIR\" ]; then exit 96; fi\ncat \"{}\"\nexit 0\n",
             record_file.display(),
+            dbus_record.display(),
+            xdg_record.display(),
+            xdg_mode_record.display(),
             ok_out.display()
         ),
     )
@@ -3674,6 +3765,37 @@ fn agy_usage_staged_home_policy_timeout_and_version_checks() {
     let expected_cache_parent = home.join(".cache/ai-account-center/agy-usage");
     assert!(Path::new(&staged_cache).starts_with(&expected_cache_parent));
     assert!(!Path::new(&staged_cache).exists());
+    assert_eq!(
+        fs::read_to_string(&dbus_record).unwrap(),
+        format!("unix:path={staged_cache}/no-bus")
+    );
+    assert_eq!(
+        fs::read_to_string(&xdg_record).unwrap(),
+        format!("{staged_cache}/tmp")
+    );
+    assert_eq!(fs::read_to_string(&xdg_mode_record).unwrap().trim(), "700");
+
+    let missing_home = home.join("missing-home");
+    let bad_stage = run_agy_usage_binary_with_runtime_dir(
+        &agy_bin,
+        &missing_home,
+        Some(Path::new("/tmp")),
+        "fixture-access",
+        None,
+        1_795_728_000_000,
+        5_000,
+    );
+    assert_eq!(bad_stage, AgyUsageOutcome::StagingUnavailable);
+    let bad_token_stage = run_agy_usage_binary_with_runtime_dir(
+        &agy_bin,
+        &home,
+        Some(Path::new("/tmp")),
+        "",
+        None,
+        1_795_728_000_000,
+        5_000,
+    );
+    assert_eq!(bad_token_stage, AgyUsageOutcome::StagingUnavailable);
 
     let rt_dir = tempfile::tempdir().unwrap();
     fs::set_permissions(rt_dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
