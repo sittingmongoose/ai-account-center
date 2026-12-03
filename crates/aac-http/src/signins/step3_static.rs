@@ -140,7 +140,14 @@ pub fn project(rows: Vec<Value>, stat: &Static, now: i64) -> Vec<Value> {
             if stat.registry_unreadable_on(computer) {
                 let mut row = row;
                 row["state"] = json!("unavailable");
+                row["accessExpiresAt"] = Value::Null;
+                row["refreshExpiresAt"] = Value::Null;
+                row["loggedOutAt"] = Value::Null;
                 row["error"] = json!(REGISTRY_UNREADABLE);
+                if let Some(fields) = row.as_object_mut() {
+                    fields.remove("autoRenew");
+                    fields.remove("renewFrom");
+                }
                 return row;
             }
             let Some(login) = stat.login(computer, fingerprint) else {
@@ -319,5 +326,58 @@ mod tests {
         assert_eq!(rows[1]["state"], "unavailable");
         assert_eq!(rows[1]["error"], REGISTRY_UNREADABLE);
         assert_eq!(rows[1]["staticToken"], TOKEN);
+    }
+
+    #[test]
+    fn r71_l1_unreadable_registry_clears_stamps_and_renewal_fields() {
+        let unreadable = Static {
+            renewal_host: Some("ubuntu".to_owned()),
+            logins: BTreeMap::new(),
+            registry_unreadable: true,
+        };
+        let dual = |machine: &str, name: &str| {
+            json!({
+                "name": name,
+                "provider": "claude",
+                "platform": machine,
+                "machine": machine,
+                "accessExpiresAt": "2027-01-01T00:00:00Z",
+                "refreshExpiresAt": "2027-02-01T00:00:00Z",
+                "loggedOutAt": "2027-02-01T00:00:00Z",
+                "autoRenew": true,
+                "renewFrom": "ubuntu",
+                "state": "ok",
+                "fixCommand": "",
+                "staticToken": TOKEN
+            })
+        };
+        let mut without_token = dual("mac", "plain");
+        without_token.as_object_mut().unwrap().remove("staticToken");
+        let rows = project(
+            vec![
+                dual("ubuntu", "default"),
+                dual("mac", "party"),
+                without_token.clone(),
+            ],
+            &unreadable,
+            AT,
+        );
+        assert_eq!(rows[0]["state"], "ok");
+        assert_eq!(rows[0]["accessExpiresAt"], "2027-01-01T00:00:00Z");
+        assert_eq!(rows[0]["refreshExpiresAt"], "2027-02-01T00:00:00Z");
+        assert_eq!(rows[0]["loggedOutAt"], "2027-02-01T00:00:00Z");
+        assert_eq!(rows[0]["autoRenew"], true);
+        assert_eq!(rows[0]["renewFrom"], "ubuntu");
+        assert_eq!(rows[1]["state"], "unavailable");
+        assert_eq!(rows[1]["error"], REGISTRY_UNREADABLE);
+        assert_eq!(rows[1]["accessExpiresAt"], Value::Null);
+        assert_eq!(rows[1]["refreshExpiresAt"], Value::Null);
+        assert_eq!(rows[1]["loggedOutAt"], Value::Null);
+        assert!(rows[1].get("autoRenew").is_none());
+        assert!(rows[1].get("renewFrom").is_none());
+        assert!(rows[1].get("account").is_none());
+        assert!(rows[1].get("renewedBy").is_none());
+        assert_eq!(rows[1]["staticToken"], TOKEN);
+        assert_eq!(rows[2], without_token);
     }
 }
