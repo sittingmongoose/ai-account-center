@@ -2215,3 +2215,165 @@ async fn agy_usage_desktop_reads_via_cli_and_falls_back_on_failure() {
         .expect("derived cli gemini window");
     assert_eq!(cli_gemini["remainingPercent"], 40.0);
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn agy_usage_desktop_load_failure_and_missing_project_mark_app_unavailable() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agy-usage.json");
+    let fixtures: Value = serde_json::from_str(&fs::read_to_string(fixture_path).unwrap()).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let bin_dir = home.join(".local/bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    fs::set_permissions(&bin_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let ok_out = home.join("agy-ok.json");
+    fs::write(&ok_out, fixtures["ok"]["stdout"].to_string()).unwrap();
+    let agy_bin = bin_dir.join("agy");
+    fs::write(
+        &agy_bin,
+        format!("#!/bin/sh\ncat \"{}\"\nexit 0\n", ok_out.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&agy_bin, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let cred = Credential {
+        access: "fixture-access".into(),
+        source: "Antigravity CLI".into(),
+        refresh: String::new(),
+        expires: None,
+        email: None,
+        project: None,
+        plan: None,
+        google_client: None,
+    };
+
+    let router_down = RouterDesktopTransport::new(vec![
+        (
+            format!("{AGY_BASE}loadCodeAssist"),
+            Err(UsageError::new("unavailable", "down")),
+        ),
+        (
+            format!("{AGY_CLI_BASE}loadCodeAssist"),
+            Err(UsageError::new("unavailable", "down")),
+        ),
+    ]);
+    let mut sample_down = du::account("antigravity", "ubuntu");
+    sample_down["plan"] = json!("Google AI Pro");
+    du::fetch_antigravity(
+        &cred,
+        &mut sample_down,
+        home,
+        &DesktopEnv {
+            desktop_transport: Some(&router_down),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(sample_down["quotaMethod"], "agy-usage");
+    assert_eq!(sample_down["plan"], "Google AI Pro");
+    let down_windows = sample_down["windows"].as_array().unwrap();
+    assert_eq!(down_windows.len(), 8);
+    assert_eq!(
+        down_windows
+            .iter()
+            .filter(|w| {
+                w["status"] == "unavailable"
+                    && w["label"]
+                        .as_str()
+                        .is_some_and(|l| l.ends_with("In the Antigravity app"))
+            })
+            .count(),
+        4
+    );
+
+    let router_rl = RouterDesktopTransport::new(vec![
+        (
+            format!("{AGY_BASE}loadCodeAssist"),
+            Err(UsageError {
+                status: "rate_limited",
+                message: "limited",
+                failure_code: Some("rate_limited"),
+                retry_after: Some(900),
+            }),
+        ),
+        (
+            format!("{AGY_CLI_BASE}loadCodeAssist"),
+            Err(UsageError::new("unavailable", "fallback down")),
+        ),
+    ]);
+    let mut sample_rl = du::account("antigravity", "ubuntu");
+    du::fetch_antigravity(
+        &cred,
+        &mut sample_rl,
+        home,
+        &DesktopEnv {
+            desktop_transport: Some(&router_rl),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(sample_rl["retryAfterSeconds"], 900);
+    assert_eq!(
+        sample_rl["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|w| {
+                w["status"] == "unavailable"
+                    && w["label"]
+                        .as_str()
+                        .is_some_and(|l| l.ends_with("In the Antigravity app"))
+            })
+            .count(),
+        4
+    );
+
+    let router_no_project = RouterDesktopTransport::new(vec![(
+        format!("{AGY_BASE}loadCodeAssist"),
+        Ok(json!({
+            "planInfo": {"planType": "Google AI Ultra"},
+            "paidTier": {
+                "id": "g1-ultra-tier",
+                "name": "Google AI Ultra",
+                "availableCredits": [{"creditAmount": "250"}]
+            }
+        })),
+    )]);
+    let mut sample_no_project = du::account("antigravity", "ubuntu");
+    du::fetch_antigravity(
+        &cred,
+        &mut sample_no_project,
+        home,
+        &DesktopEnv {
+            desktop_transport: Some(&router_no_project),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(sample_no_project["plan"], "Google AI Ultra");
+    let np_windows = sample_no_project["windows"].as_array().unwrap();
+    assert_eq!(np_windows.len(), 9);
+    assert_eq!(
+        np_windows
+            .iter()
+            .filter(|w| {
+                w["status"] == "unavailable"
+                    && w["label"]
+                        .as_str()
+                        .is_some_and(|l| l.ends_with("In the Antigravity app"))
+            })
+            .count(),
+        4
+    );
+    assert!(
+        np_windows
+            .iter()
+            .any(|w| w["key"] == "google-ai-credits" && w["remaining"] == 250.0)
+    );
+}

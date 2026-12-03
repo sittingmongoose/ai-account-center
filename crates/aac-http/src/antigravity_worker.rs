@@ -54,6 +54,8 @@ pub struct SavedProfile {
     pub identity_key: String,
     /// Expected SHA-256 revision of the credential bytes.
     pub credential_revision: String,
+    #[allow(missing_docs)]
+    pub plan: Option<String>,
     /// Immutable private credential.
     pub credential: PrivateCredential,
 }
@@ -1049,12 +1051,22 @@ pub fn antigravity_load<R: JsonRequester>(
     ) {
         Ok(val) => Ok(val),
         Err(err) if err.status == "needs_sign_in" => Err(err),
-        Err(_) => req.request_json(
+        Err(first) => match req.request_json(
             &format!("{AGY_CLI_BASE}loadCodeAssist"),
             headers,
             Some(&body),
             false,
-        ),
+        ) {
+            Ok(val) => Ok(val),
+            Err(second)
+                if second.status == "needs_sign_in"
+                    || second.is_rate_limited()
+                    || !first.is_rate_limited() =>
+            {
+                Err(second)
+            }
+            Err(_) => Err(first),
+        },
     }
 }
 
@@ -1475,7 +1487,10 @@ pub fn collect_snapshot(profile: &SavedProfile, deps: &dyn QuotaDeps) -> Value {
             .ok_or_else(|| AuthError::auth("Invalid observation clock."))?;
         base["status"] = json!("fresh");
         base["email"] = json!(identity.email);
-        base["plan"] = data_obj.get("plan").cloned().unwrap_or(Value::Null);
+        base["plan"] = match data_obj.get("plan") {
+            Some(plan) => plan.clone(),
+            None => profile.plan.as_deref().map_or(Value::Null, |p| json!(p)),
+        };
         base["fetchedAt"] = json!(stamp);
         base["sampledAt"] = json!(stamp);
         base["windows"] = Value::Array(windows);
@@ -1774,23 +1789,54 @@ impl<R: JsonRequester, C: Fn() -> i64> QuotaDeps for CollectorDeps<R, C> {
                     windows: cli_windows.clone(),
                     retry_after: None,
                 }];
-                let load = antigravity_load(&self.requester, &headers).ok();
-                let (plan, reported, credits) = match &load {
-                    Some(load_val) => {
-                        let (p, rep) = antigravity_reported_plan(load_val);
-                        let project_raw = match load_val.get("cloudaicompanionProject") {
-                            Some(Value::Object(obj)) => {
-                                obj.get("id").or_else(|| obj.get("projectId"))
+                let (plan, reported, credits, load_ok) =
+                    match antigravity_load(&self.requester, &headers) {
+                        Ok(load_val) => {
+                            let (p, rep) = antigravity_reported_plan(&load_val);
+                            let project_raw = match load_val.get("cloudaicompanionProject") {
+                                Some(Value::Object(obj)) => {
+                                    obj.get("id").or_else(|| obj.get("projectId"))
+                                }
+                                other => other,
+                            };
+                            if let Some(project) = safe_text(project_raw, 160) {
+                                services.push(self.app_service_only(
+                                    &headers,
+                                    &project,
+                                    &cli_windows,
+                                ));
+                            } else {
+                                services.push(ServiceResult {
+                                    service: "app",
+                                    base: AGY_BASE,
+                                    status: "unavailable",
+                                    groups: Vec::new(),
+                                    windows: antigravity_unavailable_windows(&cli_windows),
+                                    retry_after: None,
+                                });
                             }
-                            other => other,
-                        };
-                        if let Some(project) = safe_text(project_raw, 160) {
-                            services.push(self.app_service_only(&headers, &project, &cli_windows));
+                            (p, rep, normalize_antigravity_credits(&load_val), true)
                         }
-                        (p, rep, normalize_antigravity_credits(load_val))
-                    }
-                    None => (None, None, Vec::new()),
-                };
+                        Err(err) => {
+                            services.push(ServiceResult {
+                                service: "app",
+                                base: AGY_BASE,
+                                status: if err.is_rate_limited() {
+                                    "rate_limited"
+                                } else {
+                                    "unavailable"
+                                },
+                                groups: Vec::new(),
+                                windows: antigravity_unavailable_windows(&cli_windows),
+                                retry_after: if err.is_rate_limited() {
+                                    err.valid_retry_after()
+                                } else {
+                                    None
+                                },
+                            });
+                            (None, None, Vec::new(), false)
+                        }
+                    };
                 let mut windows = Vec::new();
                 let mut pools = Vec::new();
                 let mut throttled: Option<u64> = None;
@@ -1815,11 +1861,13 @@ impl<R: JsonRequester, C: Fn() -> i64> QuotaDeps for CollectorDeps<R, C> {
                 windows.extend(credits);
                 let mut result = json!({
                     "email": email,
-                    "plan": plan,
                     "windows": windows,
                     "pools": pools,
                     "quotaMethod": aac_agent::agy_usage::METHOD_AGY_USAGE,
                 });
+                if load_ok {
+                    result["plan"] = json!(plan);
+                }
                 if let Some(rep) = reported {
                     result["reportedPlan"] = rep;
                 }
@@ -1980,6 +2028,7 @@ pub fn decode_worker_request(raw: &[u8]) -> Result<WorkerRequest, AuthError> {
                     email: email.to_owned(),
                     identity_key: identity_key.to_owned(),
                     credential_revision: credential_revision.to_owned(),
+                    plan: None,
                     credential: cred,
                 },
             })
@@ -2106,6 +2155,7 @@ pub fn collect_quota_live(home: &Path, request: &QuotaRequest<'_>) -> Option<Val
         email: request.email.to_owned(),
         identity_key: request.identity_key.to_owned(),
         credential_revision: request.credential_revision.to_owned(),
+        plan: request.identity.plan.clone(),
         credential: cred,
     };
     let deps = CollectorDeps::new(home, LiveHttpRequester, system_now_ms);

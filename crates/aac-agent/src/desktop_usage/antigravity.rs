@@ -324,16 +324,25 @@ pub async fn antigravity_load(
     {
         Ok(v) => Ok(v),
         Err(err) if err.status == "needs_sign_in" => Err(err),
-        Err(_) => {
-            transport
-                .request_json(
-                    &format!("{AGY_CLI_BASE}loadCodeAssist"),
-                    headers,
-                    Some(&body),
-                    false,
-                )
-                .await
-        }
+        Err(first) => match transport
+            .request_json(
+                &format!("{AGY_CLI_BASE}loadCodeAssist"),
+                headers,
+                Some(&body),
+                false,
+            )
+            .await
+        {
+            Ok(v) => Ok(v),
+            Err(second)
+                if second.status == "needs_sign_in"
+                    || antigravity_rate_limited(&second)
+                    || !antigravity_rate_limited(&first) =>
+            {
+                Err(second)
+            }
+            Err(_) => Err(first),
+        },
     }
 }
 
@@ -548,36 +557,55 @@ async fn fetch_antigravity_quota_with_budget<'a>(
         {
             let cli_windows = normalize_antigravity(&summary);
             let mut windows = antigravity_service_label(cli_windows.clone(), "cli");
-            if let Ok(load) = antigravity_load(transport, &headers).await {
-                let (plan, reported) = antigravity_reported_plan(&load);
-                result["plan"] = json!(plan);
-                if let Some(rep) = reported {
-                    result["reportedPlan"] = rep;
+            match antigravity_load(transport, &headers).await {
+                Ok(load) => {
+                    let (plan, reported) = antigravity_reported_plan(&load);
+                    result["plan"] = json!(plan);
+                    if let Some(rep) = reported {
+                        result["reportedPlan"] = rep;
+                    }
+                    let project_raw = match load.get("cloudaicompanionProject") {
+                        Some(Value::Object(obj)) => obj.get("id").or_else(|| obj.get("projectId")),
+                        other => other,
+                    };
+                    if let Some(project) = project_raw
+                        .and_then(|v| safe_text(v, 160))
+                        .or_else(|| credential.project.clone())
+                    {
+                        let (app_windows, retry) = fetch_antigravity_app_only(
+                            transport,
+                            &headers,
+                            &project,
+                            elapsed,
+                            &cli_windows,
+                        )
+                        .await;
+                        windows.extend(antigravity_service_label(app_windows, "app"));
+                        if let Some(retry) = retry
+                            && result.get("retryAfterSeconds").is_none()
+                        {
+                            result["retryAfterSeconds"] = json!(retry);
+                        }
+                    } else {
+                        windows.extend(antigravity_service_label(
+                            antigravity_unavailable_windows(&cli_windows),
+                            "app",
+                        ));
+                    }
+                    windows.extend(normalize_antigravity_credits(&load));
                 }
-                let project_raw = match load.get("cloudaicompanionProject") {
-                    Some(Value::Object(obj)) => obj.get("id").or_else(|| obj.get("projectId")),
-                    other => other,
-                };
-                if let Some(project) = project_raw
-                    .and_then(|v| safe_text(v, 160))
-                    .or_else(|| credential.project.clone())
-                {
-                    let (app_windows, retry) = fetch_antigravity_app_only(
-                        transport,
-                        &headers,
-                        &project,
-                        elapsed,
-                        &cli_windows,
-                    )
-                    .await;
-                    windows.extend(antigravity_service_label(app_windows, "app"));
-                    if let Some(retry) = retry
+                Err(error) => {
+                    windows.extend(antigravity_service_label(
+                        antigravity_unavailable_windows(&cli_windows),
+                        "app",
+                    ));
+                    if antigravity_rate_limited(&error)
+                        && let Some(retry) = antigravity_retry_after(&error)
                         && result.get("retryAfterSeconds").is_none()
                     {
                         result["retryAfterSeconds"] = json!(retry);
                     }
                 }
-                windows.extend(normalize_antigravity_credits(&load));
             }
             result["windows"] = Value::Array(windows);
             result["quotaMethod"] = json!(crate::agy_usage::METHOD_AGY_USAGE);

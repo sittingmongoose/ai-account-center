@@ -340,6 +340,7 @@ fn collect_snapshot_and_worker_bytes_bind_identity_and_strip_unknown_window_stat
         email: "alice@example.com".into(),
         identity_key: id_key.clone(),
         credential_revision: rev.clone(),
+        plan: None,
         credential: cred,
     };
     let snap = collect_snapshot(&profile, &deps);
@@ -453,6 +454,7 @@ mod agy_usage_cli_red_green {
             email: "alice@example.com".into(),
             identity_key: id_key,
             credential_revision: rev,
+            plan: None,
             credential: PrivateCredential::new(raw).unwrap(),
         }
     }
@@ -579,7 +581,7 @@ mod agy_usage_cli_red_green {
         assert_eq!(snap_no_load["quotaMethod"], "agy-usage");
         assert!(snap_no_load["plan"].is_null());
         assert!(snap_no_load.get("reportedPlan").is_none());
-        assert_eq!(snap_no_load["windows"].as_array().unwrap().len(), 4);
+        assert_eq!(snap_no_load["windows"].as_array().unwrap().len(), 8);
 
         let dir_partial = tempfile::tempdir().unwrap();
         write_fixture_agy(dir_partial.path(), "ok_missing_fields", false);
@@ -966,5 +968,153 @@ mod agy_usage_cli_red_green {
             assert_eq!(snap["status"], "fresh", "{kind}");
             assert_eq!(snap["quotaMethod"], "http-fallback", "{kind}");
         }
+    }
+
+    #[test]
+    fn agy_usage_load_failure_and_missing_project_mark_app_unavailable_and_carry_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        write_fixture_agy(dir.path(), "ok", false);
+        let mut known_plan_profile = fixture_profile();
+        known_plan_profile.plan = Some("Google AI Pro".into());
+
+        let mut map_down = HashMap::new();
+        map_down.insert(
+            "https://www.googleapis.com/oauth2/v2/userinfo".into(),
+            Ok(userinfo_ok()),
+        );
+        map_down.insert(
+            "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist".into(),
+            Err(QuotaTransportError::new("unavailable", "down")),
+        );
+        map_down.insert(
+            "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist".into(),
+            Err(QuotaTransportError::new("unavailable", "down")),
+        );
+        let req_down = MockReq {
+            responses: Mutex::new(map_down),
+            calls: Mutex::new(Vec::new()),
+        };
+        let deps_down = CollectorDeps::new(dir.path(), req_down, || 1_795_728_000_000);
+        let snap_down = collect_snapshot(&known_plan_profile, &deps_down);
+        assert_eq!(snap_down["status"], "fresh");
+        assert_eq!(snap_down["quotaMethod"], "agy-usage");
+        assert_eq!(snap_down["plan"], "Google AI Pro");
+        let down_windows = snap_down["windows"].as_array().unwrap();
+        assert_eq!(down_windows.len(), 8);
+        let down_app: Vec<&Value> = down_windows
+            .iter()
+            .filter(|w| {
+                w["label"]
+                    .as_str()
+                    .is_some_and(|l| l.ends_with("In the Antigravity app"))
+            })
+            .collect();
+        assert_eq!(down_app.len(), 4);
+        for w in down_app {
+            assert_eq!(w["status"], "unavailable");
+            assert!(w["remainingPercent"].is_null());
+        }
+
+        let mut map_rl = HashMap::new();
+        map_rl.insert(
+            "https://www.googleapis.com/oauth2/v2/userinfo".into(),
+            Ok(userinfo_ok()),
+        );
+        map_rl.insert(
+            "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist".into(),
+            Err(QuotaTransportError::rate_limited(900)),
+        );
+        map_rl.insert(
+            "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist".into(),
+            Err(QuotaTransportError::new("unavailable", "fallback down")),
+        );
+        let req_rl = MockReq {
+            responses: Mutex::new(map_rl),
+            calls: Mutex::new(Vec::new()),
+        };
+        let deps_rl = CollectorDeps::new(dir.path(), req_rl, || 1_795_728_000_000);
+        let snap_rl = collect_snapshot(&known_plan_profile, &deps_rl);
+        assert_eq!(snap_rl["status"], "fresh");
+        assert_eq!(snap_rl["plan"], "Google AI Pro");
+        assert_eq!(snap_rl["retryAfterSeconds"], 900);
+        let rl_app_count = snap_rl["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|w| {
+                w["status"] == "unavailable"
+                    && w["label"]
+                        .as_str()
+                        .is_some_and(|l| l.ends_with("In the Antigravity app"))
+            })
+            .count();
+        assert_eq!(rl_app_count, 4);
+
+        let mut map_no_project = HashMap::new();
+        map_no_project.insert(
+            "https://www.googleapis.com/oauth2/v2/userinfo".into(),
+            Ok(userinfo_ok()),
+        );
+        map_no_project.insert(
+            "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist".into(),
+            Ok(json!({
+                "planInfo": {"planType": "Google AI Ultra"},
+                "paidTier": {
+                    "id": "g1-ultra-tier",
+                    "name": "Google AI Ultra",
+                    "availableCredits": [{"creditAmount": "250"}]
+                }
+            })),
+        );
+        let req_no_project = MockReq {
+            responses: Mutex::new(map_no_project),
+            calls: Mutex::new(Vec::new()),
+        };
+        let deps_no_project = CollectorDeps::new(dir.path(), req_no_project, || 1_795_728_000_000);
+        let snap_no_project = collect_snapshot(&known_plan_profile, &deps_no_project);
+        assert_eq!(snap_no_project["status"], "fresh");
+        assert_eq!(snap_no_project["plan"], "Google AI Ultra");
+        let np_windows = snap_no_project["windows"].as_array().unwrap();
+        assert_eq!(np_windows.len(), 9);
+        assert_eq!(
+            np_windows
+                .iter()
+                .filter(|w| {
+                    w["status"] == "unavailable"
+                        && w["label"]
+                            .as_str()
+                            .is_some_and(|l| l.ends_with("In the Antigravity app"))
+                })
+                .count(),
+            4
+        );
+        assert!(
+            np_windows
+                .iter()
+                .any(|w| w["key"] == "google-ai-credits" && w["remaining"] == 250.0)
+        );
+
+        let mut map_fresh_no_tier = HashMap::new();
+        map_fresh_no_tier.insert(
+            "https://www.googleapis.com/oauth2/v2/userinfo".into(),
+            Ok(userinfo_ok()),
+        );
+        map_fresh_no_tier.insert(
+            "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist".into(),
+            Ok(json!({"cloudaicompanionProject": "fixture-project"})),
+        );
+        map_fresh_no_tier.insert(
+            "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary".into(),
+            Ok(http_app_summary()),
+        );
+        let req_fresh_no_tier = MockReq {
+            responses: Mutex::new(map_fresh_no_tier),
+            calls: Mutex::new(Vec::new()),
+        };
+        let deps_fresh_no_tier =
+            CollectorDeps::new(dir.path(), req_fresh_no_tier, || 1_795_728_000_000);
+        let snap_fresh_no_tier = collect_snapshot(&known_plan_profile, &deps_fresh_no_tier);
+        assert_eq!(snap_fresh_no_tier["status"], "fresh");
+        assert!(snap_fresh_no_tier["plan"].is_null());
     }
 }
