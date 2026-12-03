@@ -8,7 +8,7 @@
 
 use crate::Page;
 use crate::frame::FrameCtx;
-use crate::resets::{ResetCtx, ResetDialog, ResetHistory, ResetsGroup};
+use crate::resets::{ResetCtx, ResetDialog, ResetHistory, ResetsGroup, reading_is_live};
 use crate::status::{SheetGrab, sheet_drag_style};
 use crate::ui::*;
 use leptos::prelude::*;
@@ -278,7 +278,7 @@ pub fn DetailsOverlay(ctx: FrameCtx) -> impl IntoView {
                                 {(!d.note.is_empty()).then(|| view! { <p class="icon-note q3"><Icon name="info"/><span>{d.note.clone()}</span></p> })}
                             </section>
                             {(!d.resets_mode.is_empty() || !d.reset_rows.is_empty() || !d.balances.is_empty()).then(|| view! {
-                                <ResetsGroup rc=rc mode=d.resets_mode.clone() reading_rows=d.reset_rows.clone() balances=d.balances.clone()/>
+                                <ResetsGroup rc=rc mode=d.resets_mode.clone() reading_rows=d.reset_rows.clone() reading_live=reading_is_live(&d.state) balances=d.balances.clone()/>
                             })}
                             {match d.reading.clone() {
                                 Some(g) => view! { <ReadingGroup g=g/> }.into_any(),

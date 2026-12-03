@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 #[path = "reset_state.rs"]
 mod reset_state;
-use reset_state::{AccountState, Evidence, Unresolved};
+use reset_state::{AccountState, EARLIER_RESULTS, Evidence, NEEDS_READ, Unresolved};
 
 // ---- the wire (reset-claim-routes.ts) ----------------------------------------------------------------------------
 
@@ -1005,10 +1005,17 @@ fn inventory_read_note(load: &Load, provider: &str) -> Option<(String, bool)> {
     }
 }
 
-fn reading_stands_in_for_inventory(load: &Load, mode: &str) -> bool {
+const LIVE_READING: &str = "Live";
+
+pub fn reading_is_live(state: &str) -> bool {
+    state == LIVE_READING
+}
+
+fn reading_stands_in_for_inventory(load: &Load, mode: &str, reading_live: bool) -> bool {
+    let provider_lists_only = matches!(load, Load::Ready(i) if i.reason == "provider-read-only");
     match mode {
         "claim" => true,
-        "zai" => !matches!(load, Load::Ready(i) if i.reason == "provider-read-only"),
+        "zai" => !(provider_lists_only && reading_live),
         _ => false,
     }
 }
@@ -1019,6 +1026,7 @@ fn rows_for_load(
     mode: &str,
     reading_rows: &[ReadingRow],
     now: f64,
+    reading_live: bool,
 ) -> (Vec<Row>, bool) {
     match load {
         Load::Ready(inventory) if inventory.status == "ok" || inventory.status == "unsupported" => {
@@ -1026,7 +1034,8 @@ fn rows_for_load(
         }
         _ => {
             let rows = rows_from_reading(reading_rows, now);
-            let last_reported = !rows.is_empty() && reading_stands_in_for_inventory(load, mode);
+            let last_reported =
+                !rows.is_empty() && reading_stands_in_for_inventory(load, mode, reading_live);
             (rows, last_reported)
         }
     }
@@ -1068,11 +1077,18 @@ pub fn row_reported_words(row: &Row) -> String {
 
 pub fn last_reported_summary(rows: &[Row], mode: &str) -> String {
     let (one, many) = match mode {
+        "zai" => ("reset card", "reset cards"),
         "zai-local" => ("reset pack", "reset packs"),
         _ => ("rate-limit reset", "rate-limit resets"),
     };
     let c = counts_by(rows, |r| r.recorded);
-    if c.ready > 0 {
+    if c.ready > 0 && c.not_yet > 0 {
+        format!(
+            "{} available and {} saved, not usable yet, when last reported.",
+            plural(c.ready, one, many),
+            c.not_yet
+        )
+    } else if c.ready > 0 {
         format!("{} left when last reported.", plural(c.ready, one, many))
     } else if c.not_yet > 0 {
         format!(
@@ -1085,6 +1101,18 @@ pub fn last_reported_summary(rows: &[Row], mode: &str) -> String {
         format!("No {many} left when last reported.")
     } else {
         format!("No {many} listed.")
+    }
+}
+
+pub const ZAI_CARDS_LAST_REPORTED: &str =
+    "Check them in Z.ai; AAC lists them but can't use them from here.";
+
+pub fn last_reported_rest(rows: &[Row], mode: &str) -> String {
+    let c = counts_by(rows, |r| r.recorded);
+    if mode == "zai" && c.ready + c.not_yet > 0 {
+        ZAI_CARDS_LAST_REPORTED.into()
+    } else {
+        String::new()
     }
 }
 
@@ -1258,7 +1286,10 @@ mod inventory_read_note_tests {
         let (live_rows, live_last_reported) =
             rows_for_load(&read_only, "zai", "zai", &reading, now, true);
         assert!(!live_last_reported);
-        assert_eq!(summary(&live_rows, "zai", &|_| String::new()).0, "2 reset cards ready.");
+        assert_eq!(
+            summary(&live_rows, "zai", &|_| String::new()).0,
+            "2 reset cards ready."
+        );
         assert_eq!(row_word(live_rows[0].phase, live_last_reported), "Ready");
 
         let (rows, last_reported) = rows_for_load(&read_only, "zai", "zai", &reading, now, false);
@@ -1276,7 +1307,11 @@ mod inventory_read_note_tests {
         assert_eq!(lead, "2 reset cards left when last reported.");
         assert_eq!(last_reported_rest(&rows, "zai"), ZAI_CARDS_LAST_REPORTED);
         assert!(ZAI_CARDS_LAST_REPORTED.contains("Z.ai"));
-        assert!(!format!("{lead} {ZAI_CARDS_LAST_REPORTED}").to_lowercase().contains("ready"));
+        assert!(
+            !format!("{lead} {ZAI_CARDS_LAST_REPORTED}")
+                .to_lowercase()
+                .contains("ready")
+        );
         assert_eq!(last_reported_rest(&rows, "claim"), "");
         let none_left = rows_from_reading(&reading[1..], now);
         assert_eq!(last_reported_rest(&none_left, "zai"), "");
@@ -1285,7 +1320,14 @@ mod inventory_read_note_tests {
     #[test]
     fn only_a_live_reading_status_counts_as_live() {
         assert!(reading_is_live("Live"));
-        for state in ["Cached", "Refresh failed", "Sign-in needed", "Unavailable", "", "live"] {
+        for state in [
+            "Cached",
+            "Refresh failed",
+            "Sign-in needed",
+            "Unavailable",
+            "",
+            "live",
+        ] {
             assert!(!reading_is_live(state), "{state}");
         }
     }
@@ -2271,6 +2313,11 @@ impl Default for ResetCtx {
 
 pub const STILL_UNCONFIRMED_LINE: &str = "A reset claim on this account is still unconfirmed. AAC won't use another until it confirms this one.";
 
+pub fn claim_line_red(said: &Said, reason_covers_it: bool) -> bool {
+    let recovery_guidance = matches!(said.text.as_str(), EARLIER_RESULTS | NEEDS_READ);
+    said.bad && !(reason_covers_it && recovery_guidance)
+}
+
 pub fn claim_line(said: Option<Said>, lock: &Unresolved) -> Option<Said> {
     said.or_else(|| {
         (lock.blocks() && lock.has_claim_evidence()).then(|| Said {
@@ -2289,6 +2336,7 @@ pub fn ResetsGroup(
     rc: ResetCtx,
     mode: String,
     reading_rows: Vec<ReadingRow>,
+    reading_live: bool,
     balances: Vec<aac_api::home::AmountView>,
 ) -> impl IntoView {
     let mode_c = mode.clone();
@@ -2298,7 +2346,7 @@ pub fn ResetsGroup(
         let now = js_sys::Date::now();
         let provider = rc.provider.get();
         rc.load
-            .with(|load| rows_for_load(load, &provider, &mode_r, &reading_rows, now))
+            .with(|load| rows_for_load(load, &provider, &mode_r, &reading_rows, now, reading_live))
     });
     let has_rows = move || rows.with(|(rows, _)| !rows.is_empty());
     let mode_s = StoredValue::new(mode.clone());
@@ -2313,7 +2361,10 @@ pub fn ResetsGroup(
         let (lead, rest) = rows.with(|(r, last_reported)| {
             if mode != "zai" || zai_external() {
                 if *last_reported {
-                    return (last_reported_summary(r, &mode), String::new());
+                    return (
+                        last_reported_summary(r, &mode),
+                        last_reported_rest(r, &mode),
+                    );
                 }
                 return summary(r, &mode, &day);
             }
@@ -2370,10 +2421,12 @@ pub fn ResetsGroup(
         }
         let pending = rc.unresolved.with(Unresolved::blocks);
         let said = rc.unresolved.with(|lock| claim_line(rc.said.get(), lock));
+        let reason_covers_it = why().is_some_and(|(_, bad)| bad) && rc.token_until.get().is_none();
         said.map(|s| {
             let show_check = s.check || pending;
+            let red = claim_line_red(&s, reason_covers_it);
             view! {
-                <div class="fg-line fg-said" class:w-crit=s.bad role="status" data-probe="reset-result">
+                <div class="fg-line fg-said" class:w-crit=red role="status" data-probe="reset-result">
                     <span>{s.text.clone()}{move || rc.token_until.get().map(|until| format!(" Unconsumed claim tokens expire by {}. Check again then.", when(until)))}</span>
                     {show_check.then(|| view! {
                         <button type="button" class="btn sm" data-probe="resets-check"
