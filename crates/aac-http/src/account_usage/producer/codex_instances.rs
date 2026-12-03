@@ -84,6 +84,29 @@ fn tool_owned(row: &Value) -> bool {
         && selectors(row).all(|s| !s.starts_with("codex-profile:") || s == "codex-profile:default")
 }
 
+pub(super) fn display_labels(computers: Vec<(String, String)>) -> Vec<(String, String)> {
+    let shown: Vec<String> = computers
+        .iter()
+        .map(|(id, label)| match label.trim() {
+            "" => id.clone(),
+            label => label.to_owned(),
+        })
+        .collect();
+    computers
+        .into_iter()
+        .zip(&shown)
+        .map(|((id, _), name)| {
+            let repeated = shown.iter().filter(|other| *other == name).count() > 1;
+            let label = if repeated && *name != id {
+                format!("{name} ({id})")
+            } else {
+                name.clone()
+            };
+            (id, label)
+        })
+        .collect()
+}
+
 /// The tool-owned login for this pin: same identity kind and key, else none. Several T3
 /// instances signed in to one account read the same quota; the lowest locator is used.
 pub(super) fn own_login<'a>(

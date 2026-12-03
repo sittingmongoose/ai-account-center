@@ -6,7 +6,13 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
-fn host_label(account: &Value) -> String {
+/// `hostLabel(account)` in the page: the computer the account was read on, by its own label.
+pub fn host_label(account: &Value) -> String {
+    let configured = text(account, "hostLabel").trim();
+    if !configured.is_empty() {
+        return configured.to_string();
+    }
+    // The page spreads `account?.host ?? account?.platform`: a host that is there wins even when it is empty.
     match account.get("host").and_then(Value::as_str) {
         Some(host) => words::platform_label(host),
         None => words::platform_label(text(account, "platform")),
@@ -187,6 +193,22 @@ mod tests {
         assert_eq!(
             source_lines("codex", &json!({ "host": "mac" }), None),
             pair("Codex CLI device login", "mac")
+        );
+    }
+
+    #[test]
+    fn a_codex_reading_from_a_fallback_computer_names_that_computer() {
+        let row = json!({
+            "provider": "codex", "platform": "ubuntu", "host": "z-lab", "hostLabel": "Linux lab",
+            "source": "Codex T3 login on Linux lab", "status": "ok",
+            "windows": [{ "key": "five_hour", "usedPercent": 18.0 }]
+        });
+        assert_eq!(
+            source_lines("codex", &row, None),
+            vec![
+                "Codex CLI device login".to_string(),
+                "Linux lab".to_string()
+            ]
         );
     }
 }

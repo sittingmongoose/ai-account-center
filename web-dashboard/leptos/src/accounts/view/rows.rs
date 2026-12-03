@@ -11,15 +11,11 @@ pub fn source_lines(provider: &str, account: &Value, registry: Option<&Value>) -
 }
 
 pub fn host_label(account: &Value) -> String {
-    let id = match account.get("host").and_then(Value::as_str) {
-        Some(host) => host,
-        None => text(account, "platform"),
-    };
-    words::platform_label(id)
+    crate::accounts::rows::host_label(account)
 }
 
 pub fn row_status(
-    _provider: &str,
+    provider: &str,
     account: &Value,
     registry: Option<&Value>,
     clock: &Clock,
@@ -104,7 +100,12 @@ pub fn row_status(
                 }
             ),
         ),
-        None => ("no reading yet".into(), "No reading has arrived yet".into()),
+        None => match text(account, "message") {
+            message if provider == "codex" && status == "unavailable" && !message.is_empty() => {
+                (message.into(), message.into())
+            }
+            _ => ("no reading yet".into(), "No reading has arrived yet".into()),
+        },
     };
     (word, sampled, tip)
 }
@@ -1100,6 +1101,26 @@ mod tests {
         let claude = json!({ "status": "ok", "provider": "claude", "signInNeeded": ["windows"] });
         let (word, _, _) = row_status("claude", &claude, None, &clock(1_763_121_600_000.0));
         assert_eq!(word, "Sign-in needed on Windows");
+    }
+
+    #[test]
+    fn an_unavailable_codex_row_shows_why_its_fallback_check_failed() {
+        for message in [
+            "The list of fallback computers for Codex could not be read.",
+            "Codex logins could not be checked on these fallback computers: Nas1, Lab (lab-b).",
+        ] {
+            let account = json!({
+                "id": "codex:work", "provider": "codex", "platform": "ubuntu",
+                "source": "Codex T3 login on Ubuntu", "status": "unavailable",
+                "message": message, "windows": [], "fetchedAt": null, "sampledAt": null
+            });
+            let (word, sampled, tip) =
+                row_status("codex", &account, None, &clock(1_763_121_600_000.0));
+            assert_eq!(
+                (word.as_str(), sampled.as_str(), tip.as_str()),
+                ("Unavailable", message, message)
+            );
+        }
     }
 
     #[test]
