@@ -51,8 +51,8 @@ pub(super) mod recheck;
 /// and the end of each. Central Logins step 3 sign-in health reads it; it never carries a secret.
 pub(crate) fn static_claude_logins(
     root: &std::path::Path,
-) -> std::collections::BTreeMap<(String, String), crate::signins::Delivered> {
-    login_delivery::static_logins(root)
+) -> Option<std::collections::BTreeMap<(String, String), crate::signins::Delivered>> {
+    login_delivery::static_logins(root).ok()
 }
 
 pub(crate) fn login_attention(root: &std::path::Path, at: i64) -> LoginAttention {

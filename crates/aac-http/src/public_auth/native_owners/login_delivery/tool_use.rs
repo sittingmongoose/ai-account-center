@@ -15,12 +15,14 @@ use std::collections::BTreeMap;
 const MAX_TOOLS: usize = 8;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct PinTool {
     pub(crate) tool: String,
     pub(crate) state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) fingerprint: Option<String>,
+    #[serde(flatten)]
+    pub(crate) newer: Map<String, Value>,
 }
 
 #[derive(Deserialize)]
@@ -80,6 +82,7 @@ pub(super) fn parse_tools(value: Option<&Value>) -> Result<Option<Vec<PinTool>>,
             tool: row.tool,
             state: row.state,
             fingerprint: row.fingerprint,
+            newer: Map::new(),
         });
     }
     out.sort_by(|a, b| a.tool.cmp(&b.tool));
@@ -557,6 +560,7 @@ pub(super) async fn apply_tools(
                         tool: tool.word().to_owned(),
                         state: "key".to_owned(),
                         fingerprint: Some(fp.clone()),
+                        newer: Map::new(),
                     },
                 );
                 if value["written"] == "unchanged" {
@@ -583,6 +587,7 @@ fn now_row(tool: Tool, value: &Value) -> Option<PinTool> {
         tool: tool.word().to_owned(),
         state: state.to_owned(),
         fingerprint,
+        newer: Map::new(),
     })
 }
 

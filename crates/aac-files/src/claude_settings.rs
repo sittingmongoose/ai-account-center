@@ -139,6 +139,14 @@ pub fn inspect(root: &Path, dir: &Path) -> Inspection {
     }
 }
 
+fn real_dir(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    if crate::windows_reparse_point(meta) {
+        return false;
+    }
+    meta.is_dir() && !meta.file_type().is_symlink()
+}
+
 fn verify_dir(root: &Path, dir: &Path) -> Result<(), Failure> {
     if !root.is_absolute() || !dir.is_absolute() {
         return Err(unsafe_settings());
@@ -151,12 +159,12 @@ fn verify_dir(root: &Path, dir: &Path) -> Result<(), Failure> {
         };
         current.push(part);
         let meta = fs::symlink_metadata(&current).map_err(|_| unsafe_settings())?;
-        if !meta.is_dir() || meta.file_type().is_symlink() {
+        if !real_dir(&meta) {
             return Err(unsafe_settings());
         }
     }
     let meta = fs::symlink_metadata(dir).map_err(|_| unsafe_settings())?;
-    if !meta.is_dir() || meta.file_type().is_symlink() {
+    if !real_dir(&meta) {
         return Err(unsafe_settings());
     }
     #[cfg(unix)]
@@ -213,6 +221,22 @@ fn atomic_replace_private(
         ));
     }
     verify_dir(root, dir)?;
+    let staged = stage_private(dir, bytes)?;
+    verify_dir(root, dir)?;
+    match read::read(file, &strict_policy(root)) {
+        Read::Absent => {}
+        Read::Bytes(_, _) if single_link(file) => {}
+        _ => return Err(unsafe_settings()),
+    }
+    staged.persist(file)?;
+    sync_directory(dir)
+}
+
+#[cfg(not(windows))]
+struct Staged(tempfile::NamedTempFile);
+
+#[cfg(not(windows))]
+fn stage_private(dir: &Path, bytes: &[u8]) -> Result<Staged, Failure> {
     let mut staged = tempfile::Builder::new()
         .prefix(".settings.json.")
         .suffix(".tmp")
@@ -221,16 +245,63 @@ fn atomic_replace_private(
     staged.as_file_mut().write_all(bytes)?;
     staged.as_file_mut().flush()?;
     staged.as_file().sync_all()?;
-    verify_dir(root, dir)?;
-    match read::read(file, &strict_policy(root)) {
-        Read::Absent => {}
-        Read::Bytes(_, _) if single_link(file) => {}
-        _ => return Err(unsafe_settings()),
+    Ok(Staged(staged))
+}
+
+#[cfg(not(windows))]
+impl Staged {
+    fn persist(self, file: &Path) -> Result<(), Failure> {
+        self.0
+            .persist(file)
+            .map(drop)
+            .map_err(|_| Failure::new(Cause::NotWritable, "atomic replacement failed"))
     }
-    staged
-        .persist(file)
-        .map_err(|_| Failure::new(Cause::NotWritable, "atomic replacement failed"))?;
-    sync_directory(dir)
+}
+
+#[cfg(windows)]
+struct Staged(Option<std::path::PathBuf>);
+
+#[cfg(windows)]
+fn stage_private(dir: &Path, bytes: &[u8]) -> Result<Staged, Failure> {
+    let parent = crate::windows_acl::open_dir(dir).map_err(|_| unsafe_settings())?;
+    let name = format!(
+        ".settings.json.{}.tmp",
+        crate::profile_writes::random_hex_16()?
+    );
+    let mut file =
+        crate::windows_acl::create_owner_only_file_at(&parent, std::ffi::OsStr::new(&name))?;
+    let staged = Staged(Some(dir.join(&name)));
+    file.write_all(bytes)?;
+    file.flush()?;
+    file.sync_all()?;
+    Ok(staged)
+}
+
+#[cfg(windows)]
+impl Staged {
+    fn persist(mut self, file: &Path) -> Result<(), Failure> {
+        if !self
+            .0
+            .as_deref()
+            .is_some_and(|path| fs::rename(path, file).is_ok())
+        {
+            return Err(Failure::new(
+                Cause::NotWritable,
+                "atomic replacement failed",
+            ));
+        }
+        self.0 = None;
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Staged {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = fs::remove_file(path);
+        }
+    }
 }
 
 pub fn write_token(

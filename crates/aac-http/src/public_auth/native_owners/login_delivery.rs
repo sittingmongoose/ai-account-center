@@ -171,8 +171,15 @@ fn refusal(why: Refusal) -> Refuse {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// The fingerprint and expiry registry. No secret field exists. It never claims more than a
+// computer's own answer showed: each holder keeps the fingerprint last seen there, and a login
+// whose computers disagree has no current generation until a delivery settles it.
+
+pub(super) type NewerFields = Map<String, Value>;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct Registry {
     pub(super) version: u32,
     pub(super) checked_at: Option<String>,
@@ -188,20 +195,24 @@ pub(super) struct Registry {
     pub(super) logins: Vec<Entry>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pending_events: Vec<aac_store::logins::Record>,
+    #[serde(flatten)]
+    pub(super) newer: NewerFields,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct Note {
     pub(super) computer: String,
     /// `other-os` or `taken`.
     pub(super) state: String,
     /// For `taken`: the host name of the computer that answered.
     pub(super) host: String,
+    #[serde(flatten)]
+    pub(super) newer: NewerFields,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct Pin {
     pub(super) computer: String,
     pub(super) key: String,
@@ -213,10 +224,12 @@ pub(super) struct Pin {
     pub(super) profiles: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) tools: Option<Vec<tool_use::PinTool>>,
+    #[serde(flatten)]
+    pub(super) newer: NewerFields,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct Entry {
     pub(super) login_id: String,
     pub(super) kind: Kind,
@@ -228,10 +241,12 @@ pub(super) struct Entry {
     pub(super) expires_at: Option<String>,
     pub(super) created_at: String,
     pub(super) holders: Vec<Holder>,
+    #[serde(flatten)]
+    pub(super) newer: NewerFields,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct Holder {
     pub(super) computer: String,
     /// The fingerprint last seen there (none when the file could not be read).
@@ -250,6 +265,8 @@ pub(super) struct Holder {
     pub(super) end_seen: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) applied_tools: BTreeMap<String, String>,
+    #[serde(flatten)]
+    pub(super) newer: NewerFields,
 }
 
 impl Registry {
@@ -326,6 +343,7 @@ impl Registry {
                 computer: computer.to_owned(),
                 state: state.to_owned(),
                 host: host.to_owned(),
+                newer: NewerFields::new(),
             });
         }
     }
@@ -405,6 +423,7 @@ impl Entry {
             applied_tools: previous
                 .map(|h| h.applied_tools.clone())
                 .unwrap_or_default(),
+            newer: previous.map(|h| h.newer.clone()).unwrap_or_default(),
         };
         self.holders.retain(|h| h.computer != computer);
         self.holders.push(holder);
@@ -1239,6 +1258,7 @@ pub(super) async fn deliver(
                 expires_at: None,
                 created_at: now.clone(),
                 holders: vec![],
+                newer: NewerFields::new(),
             };
             (entry, true)
         }
@@ -1539,6 +1559,7 @@ pub(super) async fn check(calls: &dyn Calls, registry: &mut Registry, known: &[T
                     seen: None,
                     profiles: vec![],
                     tools: None,
+                    newer: NewerFields::new(),
                 });
                 registry
                     .computers
@@ -1613,6 +1634,7 @@ pub(super) async fn check(calls: &dyn Calls, registry: &mut Registry, known: &[T
                     expires_at: None,
                     created_at: s.written_at.clone(),
                     holders: vec![],
+                    newer: NewerFields::new(),
                 });
             }
         }
@@ -1716,6 +1738,7 @@ pub(super) async fn trust(
         seen: None,
         profiles: vec![],
         tools: None,
+        newer: NewerFields::new(),
     });
     registry
         .computers
@@ -2345,11 +2368,9 @@ pub(super) fn view_with_signins(
 /// answered is not here, and no secret is either.
 pub(super) fn static_logins(
     root: &std::path::Path,
-) -> BTreeMap<(String, String), crate::signins::Delivered> {
-    let Ok(registry) = load_registry(root) else {
-        return BTreeMap::new();
-    };
-    registry
+) -> Result<BTreeMap<(String, String), crate::signins::Delivered>, Refuse> {
+    let registry = load_registry(root)?;
+    Ok(registry
         .logins
         .iter()
         .filter(|entry| entry.kind == Kind::ClaudeToken && entry.provider == "claude")
@@ -2366,7 +2387,7 @@ pub(super) fn static_logins(
                 ))
             })
         })
-        .collect()
+        .collect())
 }
 
 fn read_registry(native: &NativeOwners) -> Result<(aac_files::OwnedStore, Registry), Refuse> {
@@ -4174,7 +4195,7 @@ mod tests {
         let file = root.join("logins-registry.json");
         std::fs::write(&file, serde_json::to_vec(&store).unwrap()).unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let tokens = static_logins(root);
+        let tokens = static_logins(root).unwrap();
         assert_eq!(
             tokens.len(),
             3,
@@ -4197,7 +4218,11 @@ mod tests {
             !tokens.contains_key(&("mac".to_owned(), key)),
             "an API key is no Claude token"
         );
-        assert!(static_logins(tempfile::tempdir().unwrap().path()).is_empty());
+        assert!(
+            static_logins(tempfile::tempdir().unwrap().path())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[cfg(unix)]
@@ -4410,7 +4435,9 @@ mod tests {
                     expires_at: None,
                     end_seen: true,
                     applied_tools: BTreeMap::new(),
+                    newer: NewerFields::new(),
                 }],
+                newer: NewerFields::new(),
             });
             assert_eq!(
                 copy_with_accounts(
@@ -5563,7 +5590,9 @@ mod tests {
                     expires_at: None,
                     end_seen: true,
                     applied_tools: BTreeMap::new(),
+                    newer: NewerFields::new(),
                 }],
+                newer: NewerFields::new(),
             });
             fake.take_verbs();
             assert_eq!(
@@ -5631,7 +5660,9 @@ mod tests {
                     expires_at: None,
                     end_seen: true,
                     applied_tools: BTreeMap::new(),
+                    newer: NewerFields::new(),
                 }],
+                newer: NewerFields::new(),
             });
             save_registry(&store, &stored_reg).unwrap();
         }
@@ -6838,7 +6869,9 @@ mod tests {
                 expires_at: None,
                 end_seen: true,
                 applied_tools: BTreeMap::from([("mistral-vibe".to_owned(), fp(VIBE_KEY))]),
+                newer: NewerFields::new(),
             }],
+            newer: NewerFields::new(),
         };
         entry.hold(
             "ubuntu",
@@ -6991,7 +7024,8 @@ mod tests {
         first(&fake, &mut reg, &known, &["ubuntu"]).await;
         let mut newer = serde_json::to_value(&reg).unwrap();
         newer["laterRegistry"] = json!({"kept": true});
-        newer["notes"] = json!([{"computer": "far", "state": "taken", "host": "far-host", "laterNote": 1}]);
+        newer["notes"] =
+            json!([{"computer": "far", "state": "taken", "host": "far-host", "laterNote": 1}]);
         newer["computers"][0]["laterComputer"] = json!([1, 2]);
         newer["computers"][0]["tools"] =
             json!([{"tool": "mistral-vibe", "state": "absent", "laterTool": "x"}]);
@@ -7014,7 +7048,13 @@ mod tests {
         );
         let mut held = Registry::parse(&serde_json::to_vec(&rewritten).unwrap()).unwrap();
         let token = fp(TOKEN);
-        held.logins[0].hold("ubuntu", Some(token.as_str()), None, "2026-12-03T00:00:00Z", "seen");
+        held.logins[0].hold(
+            "ubuntu",
+            Some(token.as_str()),
+            None,
+            "2026-12-03T00:00:00Z",
+            "seen",
+        );
         let again = serde_json::to_value(&held).unwrap();
         assert_eq!(
             again["logins"][0]["holders"][0]["laterHolder"],

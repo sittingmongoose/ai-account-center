@@ -30,6 +30,7 @@ pub(crate) struct Delivered {
 }
 
 const END_NOT_READ: &str = "end of the delivered token not read on this computer";
+const REGISTRY_UNREADABLE: &str = "login registry could not be read";
 
 /// What step 3 changes for sign-in health: which computer still renews, and which delivered token
 /// each computer holds.
@@ -40,6 +41,7 @@ pub(crate) struct Static {
     renewal_host: Option<String>,
     /// `(computer, fingerprint)` -> the delivered login.
     logins: BTreeMap<(String, String), Delivered>,
+    registry_unreadable: bool,
 }
 
 impl Static {
@@ -58,10 +60,20 @@ impl Static {
         let Some(renewal_host) = switch.claude_renewal_host else {
             return Self::off();
         };
+        let logins = crate::public_auth::native_owners::static_claude_logins(ccs);
         Self {
             renewal_host: Some(renewal_host),
-            logins: crate::public_auth::native_owners::static_claude_logins(ccs),
+            registry_unreadable: logins.is_none(),
+            logins: logins.unwrap_or_default(),
         }
+    }
+
+    fn registry_unreadable_on(&self, computer: &str) -> bool {
+        self.registry_unreadable
+            && self
+                .renewal_host
+                .as_deref()
+                .is_some_and(|host| host != computer)
     }
 
     /// The delivered login a computer's profile is on, or `None` when this computer renews its own
@@ -92,6 +104,7 @@ impl Static {
                     )
                 })
                 .collect(),
+            registry_unreadable: false,
         }
     }
 }
@@ -124,6 +137,12 @@ pub fn project(rows: Vec<Value>, stat: &Static, now: i64) -> Vec<Value> {
             ) else {
                 return row;
             };
+            if stat.registry_unreadable_on(computer) {
+                let mut row = row;
+                row["state"] = json!("unavailable");
+                row["error"] = json!(REGISTRY_UNREADABLE);
+                return row;
+            }
             let Some(login) = stat.login(computer, fingerprint) else {
                 return row;
             };
@@ -282,5 +301,23 @@ mod tests {
         assert_eq!(at("2027-01-18T08:00:00Z"), "warn");
         assert_eq!(at("2027-02-14T09:00:00Z"), "warn");
         assert_eq!(at("2027-02-15T08:00:00Z"), "ok");
+    }
+
+    #[test]
+    fn deep69_m1_an_unreadable_registry_marks_only_static_computers() {
+        let unreadable = Static {
+            renewal_host: Some("ubuntu".to_owned()),
+            logins: BTreeMap::new(),
+            registry_unreadable: true,
+        };
+        let rows = project(
+            vec![row("ubuntu", "default", "ok"), row("mac", "party", "ok")],
+            &unreadable,
+            AT,
+        );
+        assert_eq!(rows[0]["state"], "ok");
+        assert_eq!(rows[1]["state"], "unavailable");
+        assert_eq!(rows[1]["error"], REGISTRY_UNREADABLE);
+        assert_eq!(rows[1]["staticToken"], TOKEN);
     }
 }

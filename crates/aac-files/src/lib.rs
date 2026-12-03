@@ -1467,7 +1467,7 @@ fn open_folder(path: &Path) -> Result<File, Failure> {
     #[cfg(not(unix))]
     {
         let meta = fs::symlink_metadata(path)?;
-        if !meta.is_dir() || meta.file_type().is_symlink() {
+        if !meta.is_dir() || meta.file_type().is_symlink() || windows_reparse_point(&meta) {
             return Err(Failure::new(Cause::Refused, "not a folder"));
         }
         open_lock(&path.join(".writer.lock"))
@@ -1847,7 +1847,10 @@ mod tests {
             .arg(&target)
             .output()
             .unwrap();
-        assert!(created.status.success(), "create a fixture directory junction");
+        assert!(
+            created.status.success(),
+            "create a fixture directory junction"
+        );
         junction
     }
 
@@ -1865,10 +1868,13 @@ mod tests {
         let fingerprint =
             claude_settings::write_token(&home, &profile, SETTINGS_TOKEN, |_| Ok(())).unwrap();
         let written = File::open(profile.join(claude_settings::FILE_NAME)).unwrap();
-        assert!(
-            windows_acl::admit_owner_only(&written).is_ok(),
-            "the settings file carries an owner-only protected DACL, not an inherited one"
-        );
+        let admitted = match windows_acl::admit_owner_only(&written) {
+            Ok(()) => "owner-only",
+            Err(Read::Foreign) => "another owner",
+            Err(Read::BadMode) => "a grant beyond the owner",
+            Err(_) => "unreadable descriptor",
+        };
+        assert_eq!(admitted, "owner-only");
         drop(written);
         assert_eq!(
             claude_settings::inspect(&home, &profile),
