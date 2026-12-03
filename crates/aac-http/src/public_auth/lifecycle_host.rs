@@ -728,6 +728,53 @@ mod unix {
             jobs.stop().await;
         }
 
+        #[tokio::test]
+        async fn m2_login_delivery_refuses_a_plain_untrusted_or_unstated_hop() {
+            let dir = tempfile::tempdir().unwrap();
+            let (native, jobs) = owner(dir.path()).await;
+            let cases = [
+                (
+                    "never-deliver",
+                    r#"{"account":"claude:me","neverDeliver":false,"confirm":"never-deliver"}"#,
+                ),
+                (
+                    "put",
+                    r#"{"kind":"claude-token","provider":"claude","account":"claude:me","secret":"sk-ant-oat01-TESTONLY-hop-0000","targets":[{"computer":"ubuntu","expect":"absent"}],"confirm":"deliver"}"#,
+                ),
+                (
+                    "remove",
+                    r#"{"loginId":"0a1b2c3d","from":[{"computer":"ubuntu","fingerprint":"sha256:00"}],"confirm":"remove"}"#,
+                ),
+            ];
+            for (action, body) in cases {
+                let target = format!("/api/accounts/logins/delivery/{action}");
+                for (plain, trusted) in [(Some(true), Some(false)), (None, None)] {
+                    let bytes = packet("POST", &target, body, true, plain, trusted);
+                    let reply = receive(&native, &principal(), &bytes, false).await;
+                    let status = reply.status();
+                    let text = String::from_utf8(
+                        to_bytes(reply.into_body(), 8192).await.unwrap().to_vec(),
+                    )
+                    .unwrap();
+                    assert_eq!(status, 403, "{action} {plain:?} {trusted:?}: {text}");
+                    assert!(
+                        text.contains("secure_transport_required"),
+                        "{action} {plain:?} {trusted:?}: {text}"
+                    );
+                }
+                let bytes = packet("POST", &target, body, true, Some(true), Some(true));
+                let reply = receive(&native, &principal(), &bytes, false).await;
+                let text =
+                    String::from_utf8(to_bytes(reply.into_body(), 8192).await.unwrap().to_vec())
+                        .unwrap();
+                assert!(
+                    !text.contains("secure_transport_required"),
+                    "{action}: a trusted LAN hop passes the gate: {text}"
+                );
+            }
+            jobs.stop().await;
+        }
+
         /// B2, adopted owner: the same untrusted plain bytes over the socket the front door uses
         /// to reach a service that is already running in another process.
         #[tokio::test]

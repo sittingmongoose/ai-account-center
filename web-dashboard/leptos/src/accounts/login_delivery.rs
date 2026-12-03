@@ -1329,14 +1329,27 @@ mod tests {
     }
 
     #[test]
-    fn piece8c_the_never_deliver_mark_is_offered_only_when_the_server_sends_one() {
+    fn h1_the_never_deliver_control_is_offered_whenever_delivery_accounts_exist() {
+        let five: Vec<aac_api::login_delivery::DeliveryAccount> =
+            ["platyr", "alpha", "beta", "gamma", "delta"]
+                .iter()
+                .map(|name| aac_api::login_delivery::DeliveryAccount {
+                    id: format!("claude:{name}"),
+                    provider: "claude".into(),
+                    label: format!("{name}@example.test"),
+                    never_deliver: false,
+                })
+                .collect();
+        assert!(five.iter().all(|a| !a.never_deliver));
+        assert!(never_offered(&five));
+        assert!(!never_offered(&[]));
         let mut a = aac_api::login_delivery::DeliveryAccount {
             id: "claude:a".into(),
             provider: "claude".into(),
             label: "a@example.com".into(),
             ..Default::default()
         };
-        assert!(!never_offered(std::slice::from_ref(&a)));
+        assert!(never_offered(std::slice::from_ref(&a)));
         a.never_deliver = true;
         assert!(never_offered(&[a]));
         let body: serde_json::Value =

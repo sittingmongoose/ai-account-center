@@ -4395,8 +4395,8 @@ mod tests {
         let mut reg = enrolled(&fake, &known).await;
         let rows = super::accounts(&[
             json!({"id": "claude:me", "provider": "claude", "email": "me@example.test"}),
-            json!({"id": "claude:playtr", "provider": "claude", "email": "owner-excluded@example.test"}),
-            json!({"id": "claude:acct-9", "provider": "claude", "email": "playtr@example.test"}),
+            json!({"id": "claude:platyr", "provider": "claude", "email": "owner-excluded@example.test"}),
+            json!({"id": "claude:acct-9", "provider": "claude", "email": "platyr@example.test"}),
         ]);
         let v = view(&reg, &known, rows.clone(), AT);
         assert!(
@@ -4409,7 +4409,7 @@ mod tests {
         assert!(
             v.accounts
                 .iter()
-                .find(|a| a.id == "claude:playtr")
+                .find(|a| a.id == "claude:platyr")
                 .unwrap()
                 .never_deliver
         );
@@ -4421,7 +4421,7 @@ mod tests {
                 .never_deliver
         );
 
-        for target_account in ["claude:playtr", "claude:acct-9"] {
+        for target_account in ["claude:platyr", "claude:acct-9"] {
             let mut crafted = put_body(TOKEN, &["ubuntu"]);
             crafted.insert("account".into(), json!(target_account));
             assert_eq!(
@@ -4431,7 +4431,7 @@ mod tests {
             );
         }
         let mut crafted_no_cache = put_body(TOKEN, &["ubuntu"]);
-        crafted_no_cache.insert("account".into(), json!("claude:playtr"));
+        crafted_no_cache.insert("account".into(), json!("claude:platyr"));
         assert_eq!(
             parse_put(&crafted_no_cache, &[], &known).err(),
             Some(Refuse::NeverDeliver)
@@ -4449,7 +4449,7 @@ mod tests {
             login_id: None,
             kind: Kind::ClaudeToken,
             provider: "claude".into(),
-            account: "claude:playtr".into(),
+            account: "claude:platyr".into(),
             secret: TOKEN.into(),
             expires_at: None,
             targets: vec![("ubuntu".into(), "absent".into())],
@@ -4461,52 +4461,55 @@ mod tests {
         );
         assert!(!file_exists(&fake, "ubuntu"));
 
-        reg.logins.push(Entry {
-            login_id: "0a1b2c3d".into(),
-            kind: Kind::ClaudeToken,
-            provider: "claude".into(),
-            account: "claude:acct-9".into(),
-            fingerprint: Some(fp(TOKEN)),
-            expires_at: None,
-            created_at: "2026-11-27T05:00:00Z".into(),
-            holders: vec![Holder {
-                computer: "ubuntu".into(),
+        for (login_id, account) in [("0a1b2c3d", "claude:acct-9"), ("0b1c2d3e", "claude:platyr")] {
+            reg.logins.push(Entry {
+                login_id: login_id.into(),
+                kind: Kind::ClaudeToken,
+                provider: "claude".into(),
+                account: account.into(),
                 fingerprint: Some(fp(TOKEN)),
-                delivered_at: "2026-11-27T05:00:00Z".into(),
-                seen: "seen".into(),
-                profiles: None,
-                applied_fingerprints: BTreeMap::new(),
                 expires_at: None,
-                end_seen: true,
-                applied_tools: BTreeMap::new(),
-            }],
-        });
-        assert_eq!(
-            copy_with_accounts(
-                &fake,
-                &mut reg,
-                &known,
-                &rows,
-                &body(json!({
-                    "loginId": "0a1b2c3d",
-                    "from": {"computer": "ubuntu", "fingerprint": fp(TOKEN)},
-                    "to": targets(&[("nas1", "absent")]),
-                    "confirm": "copy"
-                })),
-                AT,
-            )
-            .await
-            .err(),
-            Some(Refuse::NeverDeliver)
-        );
-        assert!(!file_exists(&fake, "nas1"));
+                created_at: "2026-11-27T05:00:00Z".into(),
+                holders: vec![Holder {
+                    computer: "ubuntu".into(),
+                    fingerprint: Some(fp(TOKEN)),
+                    delivered_at: "2026-11-27T05:00:00Z".into(),
+                    seen: "seen".into(),
+                    profiles: None,
+                    applied_fingerprints: BTreeMap::new(),
+                    expires_at: None,
+                    end_seen: true,
+                    applied_tools: BTreeMap::new(),
+                }],
+            });
+            assert_eq!(
+                copy_with_accounts(
+                    &fake,
+                    &mut reg,
+                    &known,
+                    &rows,
+                    &body(json!({
+                        "loginId": login_id,
+                        "from": {"computer": "ubuntu", "fingerprint": fp(TOKEN)},
+                        "to": targets(&[("nas1", "absent")]),
+                        "confirm": "copy"
+                    })),
+                    AT,
+                )
+                .await
+                .err(),
+                Some(Refuse::NeverDeliver),
+                "{account}"
+            );
+            assert!(!file_exists(&fake, "nas1"), "{account}");
+        }
 
         assert_eq!(
             set_never_deliver(
                 &mut reg,
                 &rows,
                 &body(json!({
-                    "account": "claude:playtr",
+                    "account": "claude:platyr",
                     "neverDeliver": false,
                     "confirm": "never-deliver"
                 })),
@@ -4540,7 +4543,7 @@ mod tests {
         let raw_put = json!({
             "kind": "claude-token",
             "provider": "claude",
-            "account": "claude:playtr",
+            "account": "claude:platyr",
             "secret": TOKEN,
             "expiresOn": null,
             "targets": [{"computer": "ubuntu", "expect": "absent"}],
@@ -4949,6 +4952,125 @@ mod tests {
         assert_eq!(state(seen.clone()), "other-end");
         seen["expiresAt"] = json!("not a date");
         assert!(Registry::parse(&doc(seen)).is_none());
+    }
+
+    #[tokio::test]
+    async fn m2_a_plain_hop_from_a_listed_non_private_range_is_refused_before_the_body() {
+        use crate::public_auth::{DashboardEvents, DashboardPrincipal, HubCache, policy};
+        use axum::body::{Body, Bytes, to_bytes};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        use std::task::Poll;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (native, jobs) = NativeOwners::start(
+            root.clone(),
+            Default::default(),
+            HubCache::default(),
+            DashboardEvents(tokio::sync::broadcast::channel(4).0),
+            Default::default(),
+            Arc::new(crate::agent_transport::Agents::with_default(root, true)),
+        )
+        .unwrap();
+        let network = policy::Network::from_config(
+            &json!({
+                "trust_local_network": true,
+                "trusted_networks": ["100.64.0.0/10", "203.0.113.0/24", "192.168.0.0/16"]
+            }),
+            &Value::Null,
+        );
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("host", "aac.test".parse().unwrap());
+        let access_for = |peer: &str| {
+            let connection = network.connection(&headers, peer.parse().unwrap(), false);
+            assert!(connection.secure, "{peer} is listed, so it reads as secure");
+            DashboardAccess {
+                auth_enabled: true,
+                principal: DashboardPrincipal::Browser {
+                    username: "fixture".into(),
+                },
+                secure_transport: connection.secure,
+                plain_transport: matches!(connection.transport, policy::Transport::Plain),
+                trusted_peer: connection.destructive_trust(),
+                same_origin: true,
+                origin_present: true,
+                local_access: false,
+                session_id: Some("fixture".into()),
+                credential_transport: "http",
+                direct_loopback: false,
+                lan_proxy: false,
+                client_address: None,
+            }
+        };
+
+        for peer in ["100.64.1.10", "203.0.113.10"] {
+            let access = access_for(peer);
+            assert!(!lifecycle::destructive_hop(&access), "{peer}");
+            for action in [
+                Action::NeverDeliver,
+                Action::Put,
+                Action::Remove,
+                Action::Copy,
+                Action::Trust,
+            ] {
+                let polled = Arc::new(AtomicBool::new(false));
+                let flag = polled.clone();
+                let stream = futures_util::stream::poll_fn(move |_| {
+                    flag.store(true, Ordering::SeqCst);
+                    Poll::Ready(None::<Result<Bytes, std::io::Error>>)
+                });
+                let mut request = Request::builder()
+                    .method(Method::POST)
+                    .uri(PATH)
+                    .header("content-type", "application/json")
+                    .header("content-length", "64")
+                    .body(Body::from_stream(stream))
+                    .unwrap();
+                request.extensions_mut().insert(access.clone());
+                let answer = handle(&native, action, request).await;
+                let status = answer.status().as_u16();
+                let bytes = to_bytes(answer.into_body(), 4096).await.unwrap();
+                let text = String::from_utf8_lossy(&bytes);
+                assert_eq!(status, 403, "{peer} {action:?}: {text}");
+                assert!(
+                    text.contains("secure_transport_required"),
+                    "{peer} {action:?}: {text}"
+                );
+                assert!(
+                    !polled.load(Ordering::SeqCst),
+                    "{peer} {action:?}: body was read before refusing the plain hop"
+                );
+            }
+        }
+
+        let lan = access_for("192.168.1.50");
+        assert!(lifecycle::destructive_hop(&lan));
+        let raw = json!({
+            "account": "claude:unknown",
+            "neverDeliver": true,
+            "confirm": "never-deliver"
+        })
+        .to_string();
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri(PATH)
+            .header("content-type", "application/json")
+            .header("content-length", raw.len())
+            .body(Body::from(raw))
+            .unwrap();
+        request.extensions_mut().insert(lan);
+        let answer = handle(&native, Action::NeverDeliver, request).await;
+        let bytes = to_bytes(answer.into_body(), 4096).await.unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(
+            !text.contains("secure_transport_required"),
+            "a trusted LAN peer passes the gate: {text}"
+        );
+
+        jobs.stop().await;
     }
 
     fn write_0600(path: &std::path::Path, bytes: &[u8]) {
@@ -5413,8 +5535,8 @@ mod tests {
 
         let rows = super::accounts(&[
             json!({"id": "claude:me", "provider": "claude", "email": "me@example.test"}),
-            json!({"id": "claude:playtr", "provider": "claude", "email": "owner-excluded@example.test"}),
-            json!({"id": "claude:acct-9", "provider": "claude", "email": "playtr@example.test"}),
+            json!({"id": "claude:platyr", "provider": "claude", "email": "owner-excluded@example.test"}),
+            json!({"id": "claude:acct-9", "provider": "claude", "email": "platyr@example.test"}),
         ]);
         let mut reg = enrolled(&fake, &known).await;
         let entry = first(&fake, &mut reg, &known, &["ubuntu"]).await;
@@ -5492,7 +5614,7 @@ mod tests {
             serde_json::from_slice(&std::fs::read(&work_settings).unwrap()).unwrap();
         assert!(work_after.get("env").is_none());
 
-        for (login_id, account) in [("1a2b3c4d", "claude:playtr"), ("2b3c4d5e", "claude:acct-9")] {
+        for (login_id, account) in [("1a2b3c4d", "claude:platyr"), ("2b3c4d5e", "claude:acct-9")] {
             reg.logins.push(Entry {
                 login_id: login_id.into(),
                 kind: Kind::ClaudeToken,
@@ -5565,7 +5687,7 @@ mod tests {
                 login_id: "3c4d5e6f".into(),
                 kind: Kind::ClaudeToken,
                 provider: "claude".into(),
-                account: "claude:playtr".into(),
+                account: "claude:platyr".into(),
                 fingerprint: Some(fp(TOKEN)),
                 expires_at: None,
                 created_at: "2026-11-27T05:00:00Z".into(),

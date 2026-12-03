@@ -261,7 +261,7 @@ export const tests = {
 			await route.fulfill({ json: { loginId: '0a1b2c3d', fingerprint: 'sha256:0011223344556677', results: [{ computer: 'ubuntu:party', state: 'applied', text: 'Applied' }] } });
 		});
 		const uses = t.page.locator('[data-probe="ld-uses:0a1b2c3d"]');
-		await t.check('with no account marked never deliver, no never-deliver control is shown', await t.page.locator('[data-probe="ld-never"]').count() === 0);
+		await t.check('with no account marked never deliver, the never-deliver control is still shown', await t.page.locator('[data-probe="ld-never"]').count() === 1 && await t.page.locator('[data-probe="ld-never-mark"]').count() === 1);
 		await t.check('only the Claude token with profiles lists them', await t.page.locator('[data-probe^="ld-uses:"]').count() === 1 && await uses.count() === 1);
 		const line = await uses.innerText();
 		await t.check('each profile reads in words', /Mac/.test(line) && /default uses it/.test(line) && /work uses another token/.test(line) && /Ubuntu/.test(line) && /party not using it/.test(line), line);
