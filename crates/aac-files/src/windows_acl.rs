@@ -458,8 +458,75 @@ mod tests {
     use super::*;
     use crate::{claude_profile_settings, credential};
     use std::io::Write as _;
+    use windows_sys::Win32::{
+        Foundation::ERROR_INSUFFICIENT_BUFFER,
+        Security::{SID_AND_ATTRIBUTES, TOKEN_GROUPS, TokenGroups},
+        System::SystemServices::{SE_GROUP_ENABLED, SE_GROUP_OWNER, SE_GROUP_USE_FOR_DENY_ONLY},
+    };
 
     const TEST_TOKEN: &str = "sk-ant-oat01-TESTONLY-canary-w1-token-aaaaaaaaaa";
+    const GROUP_ENABLED: u32 = SE_GROUP_ENABLED.cast_unsigned();
+    const GROUP_OWNER: u32 = SE_GROUP_OWNER.cast_unsigned();
+    const GROUP_DENY_ONLY: u32 = SE_GROUP_USE_FOR_DENY_ONLY.cast_unsigned();
+
+    fn groups_allow_administrators_owner(groups: &[SID_AND_ATTRIBUTES]) -> bool {
+        let required = GROUP_ENABLED | GROUP_OWNER;
+        groups.iter().any(|group| {
+            !group.Sid.is_null()
+                && (group.Attributes & required) == required
+                && (group.Attributes & GROUP_DENY_ONLY) == 0
+                && unsafe { IsWellKnownSid(group.Sid, WinBuiltinAdministratorsSid) != 0 }
+        })
+    }
+
+    fn can_assign_administrators_owner() -> io::Result<bool> {
+        let mut token = null_mut();
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let token = unsafe { OwnedHandle::from_raw_handle(token) };
+        let mut needed = 0u32;
+        if unsafe {
+            GetTokenInformation(
+                token.as_raw_handle(),
+                TokenGroups,
+                null_mut(),
+                0,
+                &mut needed,
+            )
+        } == 0
+        {
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER as i32) {
+                return Err(err);
+            }
+        }
+        if needed == 0 {
+            return Ok(false);
+        }
+        let mut buffer = vec![0usize; (needed as usize).div_ceil(size_of::<usize>())];
+        let byte_len =
+            u32::try_from(buffer.len().saturating_mul(size_of::<usize>())).unwrap_or(u32::MAX);
+        unsafe {
+            if GetTokenInformation(
+                token.as_raw_handle(),
+                TokenGroups,
+                buffer.as_mut_ptr().cast(),
+                byte_len,
+                &mut needed,
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            let groups = buffer.as_ptr().cast::<TOKEN_GROUPS>();
+            let count = (*groups).GroupCount as usize;
+            let entries = std::slice::from_raw_parts(
+                addr_of!((*groups).Groups).cast::<SID_AND_ATTRIBUTES>(),
+                count,
+            );
+            Ok(groups_allow_administrators_owner(entries))
+        }
+    }
 
     fn run_icacls(path: &Path, args: &[&str]) -> io::Result<()> {
         let output = std::process::Command::new("icacls")
@@ -487,9 +554,13 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn canary_w1_administrators_owned_profile_settings_admits_strict_dacl_and_refuses_loose_or_owner_only()
-    -> io::Result<()> {
+    fn run_admin_owned_settings_round_trip(can_assign: bool) -> io::Result<bool> {
+        if !can_assign {
+            eprintln!(
+                "skipping Administrators-owned settings round trip: current Windows token lacks an enabled BUILTIN\\Administrators owner group"
+            );
+            return Ok(false);
+        }
         let dir = tempfile::tempdir()?;
         let home = crate::path::node::absolute(dir.path()).expect("absolute tempdir");
         let profile_everyone = home.join(".claude-t3").join("work-everyone");
@@ -551,7 +622,21 @@ mod tests {
             claude_profile_settings::inspect(&home, &profile_users),
             claude_profile_settings::Inspect::Unreadable
         );
+        eprintln!(
+            "ran Administrators-owned settings round trip with enabled BUILTIN\\Administrators owner group"
+        );
+        Ok(true)
+    }
 
+    #[test]
+    fn canary_w1_administrators_owned_profile_settings_admits_strict_dacl_and_refuses_loose_or_owner_only()
+    -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let home = crate::path::node::absolute(dir.path()).expect("absolute tempdir");
+        let body = serde_json::to_vec(&serde_json::json!({
+            "env": { claude_profile_settings::TOKEN_KEY: TEST_TOKEN }
+        }))
+        .expect("serialize settings");
         let owner_only_path = home.join("owner-only.json");
         {
             let mut file = create_owner_only(&owner_only_path)?;
@@ -567,6 +652,49 @@ mod tests {
             let file = File::open(&owner_only_path)?;
             assert!(matches!(admit_owner_only(&file), Err(Read::BadMode)));
         }
+        let _ = run_admin_owned_settings_round_trip(can_assign_administrators_owner()?)?;
+        Ok(())
+    }
+
+    #[test]
+    fn r73_l3_admin_owned_round_trip_gates_on_administrators_owner_privilege() -> io::Result<()> {
+        let mut admin = well_known_sid(WinBuiltinAdministratorsSid);
+        let mut users = well_known_sid(windows_sys::Win32::Security::WinBuiltinUsersSid);
+        let admin_sid: PSID = admin.as_mut_ptr().cast();
+        let users_sid: PSID = users.as_mut_ptr().cast();
+
+        assert!(!groups_allow_administrators_owner(&[]));
+        assert!(!groups_allow_administrators_owner(&[SID_AND_ATTRIBUTES {
+            Sid: users_sid,
+            Attributes: GROUP_ENABLED | GROUP_OWNER,
+        }]));
+        assert!(!groups_allow_administrators_owner(&[SID_AND_ATTRIBUTES {
+            Sid: admin_sid,
+            Attributes: GROUP_DENY_ONLY,
+        }]));
+        assert!(!groups_allow_administrators_owner(&[SID_AND_ATTRIBUTES {
+            Sid: admin_sid,
+            Attributes: GROUP_ENABLED,
+        }]));
+        assert!(!groups_allow_administrators_owner(&[SID_AND_ATTRIBUTES {
+            Sid: admin_sid,
+            Attributes: GROUP_OWNER,
+        }]));
+        assert!(!groups_allow_administrators_owner(&[SID_AND_ATTRIBUTES {
+            Sid: admin_sid,
+            Attributes: GROUP_ENABLED | GROUP_OWNER | GROUP_DENY_ONLY,
+        }]));
+        assert!(groups_allow_administrators_owner(&[
+            SID_AND_ATTRIBUTES {
+                Sid: users_sid,
+                Attributes: GROUP_ENABLED,
+            },
+            SID_AND_ATTRIBUTES {
+                Sid: admin_sid,
+                Attributes: GROUP_ENABLED | GROUP_OWNER,
+            },
+        ]));
+        assert!(!run_admin_owned_settings_round_trip(false)?);
         Ok(())
     }
 
