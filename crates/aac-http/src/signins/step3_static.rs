@@ -59,13 +59,10 @@ impl Static {
                 .is_some_and(|host| host != computer)
     }
 
-    /// The delivered login a computer's profile is on, or `None` when this computer renews its own
-    /// sign-ins, the switch is off, or the registry does not name that fingerprint there.
+    /// The delivered login a computer's profile is on, or `None` when the switch is off or the
+    /// registry does not name that fingerprint there.
     pub fn login(&self, computer: &str, fingerprint: &str) -> Option<&Delivered> {
-        let host = self.renewal_host.as_ref()?;
-        if host == computer {
-            return None;
-        }
+        self.renewal_host.as_ref()?;
         self.logins
             .get(&(computer.to_string(), fingerprint.to_string()))
     }
