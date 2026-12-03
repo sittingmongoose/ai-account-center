@@ -375,7 +375,7 @@ fn a_claim_from_this_host_with_a_live_pid_is_refused_at_once() {
     private_dir(&auth);
     let (host, boot) = aac_files::process::host_boot().unwrap();
     let claim = serde_json::to_vec(&serde_json::json!({
-        "pid": std::process::id(), "host": host, "boot": boot, "writer": "rust", "token": "live"
+        "pid": std::os::unix::process::parent_id(), "host": host, "boot": boot, "writer": "rust", "token": "live"
     }))
     .unwrap();
     let marker = auth.join("sessions.owner");

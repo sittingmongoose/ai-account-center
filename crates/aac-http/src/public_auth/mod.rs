@@ -2012,7 +2012,7 @@ mod tests {
         let mut old_dashboard = Command::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
         let dead = old_dashboard.id();
         assert!(old_dashboard.wait().unwrap().success());
-        let live = std::process::id();
+        let live = std::os::unix::process::parent_id();
         for (pid, hostname, boot_minute, quiet_for, can_reclaim) in [
             (live, host.as_str(), boot, 600, false),
             (dead, "another-host.invalid", boot, 46, true),
