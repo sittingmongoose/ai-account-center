@@ -189,6 +189,10 @@ pub fn browser_owns_strip(screen_width: f64, screen_height: f64, width: f64, hei
         && screen_short - width >= strip_width
 }
 
+pub fn browser_tab_holds_the_status_bar(standalone: Option<bool>, width: f64, height: f64) -> bool {
+    standalone == Some(false) && width >= 760.0 && width > height
+}
+
 pub fn rail_start(duo: bool, browser_strip: bool, width: f64, height: f64, insets: Insets) -> f64 {
     if duo && !browser_strip {
         rail_reserve(width, height, insets)
@@ -335,6 +339,10 @@ pub fn start(embed: bool) {
         })
         .unwrap_or((0.0, 0.0));
     let duo = is_duo(screen_width, screen_height);
+    let standalone = js_sys::Reflect::get(window().navigator().as_ref(), &"standalone".into())
+        .ok()
+        .and_then(|v| v.as_bool());
+    // The width, chrome and rail side last chosen, so typing can keep them (keep_chrome_while_typing).
     let last: Rc<Cell<ChromeChoice>> = Rc::new(Cell::new(None));
     let seen: std::rc::Rc<std::cell::Cell<Option<(f64, Insets)>>> =
         std::rc::Rc::new(std::cell::Cell::new(None));
@@ -396,8 +404,10 @@ pub fn start(embed: bool) {
             let _ = style.set_property("--safe-right", &px(insets.right));
             let _ = style.set_property("--safe-bottom", &px(insets.bottom));
             let _ = style.set_property("--safe-left", &px(insets.left));
-            let browser_strip =
-                duo && browser_owns_strip(screen_width, screen_height, width, height);
+            // The tall reserve clears the Duo's clock and signal ring; any other device's rail starts near the top.
+            let browser_strip = duo
+                && (browser_tab_holds_the_status_bar(standalone, width, height)
+                    || browser_owns_strip(screen_width, screen_height, width, height));
             let reserve = if chrome == "rail" {
                 rail_start(duo, browser_strip, width, height, insets)
             } else {
@@ -601,6 +611,42 @@ mod tests {
             rail_start(true, false, 951.0, 669.0, Insets::default()),
             216.0
         );
+    }
+
+    #[test]
+    fn safari_open_on_its_side_starts_the_rail_at_the_top() {
+        let (safari_width, safari_height) = (951.0, 585.0);
+        let safari_insets = insets(0.0, 0.0, 34.0, 0.0);
+        let (safari_screen_width, safari_screen_height) = (466.0, 678.0);
+        assert!(is_duo(safari_screen_width, safari_screen_height));
+        assert_eq!(
+            chrome_for(false, true, safari_width, safari_height, safari_insets),
+            "rail"
+        );
+        let browser_strip =
+            browser_tab_holds_the_status_bar(Some(false), safari_width, safari_height);
+        assert!(browser_strip);
+        assert_eq!(
+            rail_start(
+                true,
+                browser_strip,
+                safari_width,
+                safari_height,
+                safari_insets
+            ),
+            12.0
+        );
+        for (width, height) in [(951.0, 587.0), (951.0, 669.0)] {
+            for standalone in [Some(true), None] {
+                assert!(!browser_tab_holds_the_status_bar(standalone, width, height));
+            }
+            assert_eq!(
+                rail_start(true, false, width, height, Insets::default()),
+                216.0
+            );
+        }
+        assert!(!browser_tab_holds_the_status_bar(Some(false), 669.0, 867.0));
+        assert!(!browser_tab_holds_the_status_bar(Some(false), 594.0, 368.0));
     }
 
     #[test]
