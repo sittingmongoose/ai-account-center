@@ -2181,8 +2181,12 @@ mod tests {
         )
         .expect("native Analytics answer")["activity"]
             .clone();
-        assert_eq!(activity["sources"][0]["state"], "cached");
+        assert_eq!(activity["sources"][0]["state"], "ok");
         assert_eq!(activity["sources"][0]["cause"], Value::Null);
+        assert_eq!(
+            activity["sources"][0]["lastScanAt"], activity["history"]["sources"][0]["lastReadAt"],
+            "a source read with unreadable records shows its last read"
+        );
         let detail = activity["sources"][0]["detail"]
             .as_str()
             .expect("partial disclosure");

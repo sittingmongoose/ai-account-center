@@ -980,9 +980,18 @@ pub(crate) fn grid_from_store(history: &Value) -> R<Value> {
         }
         let state_word = text(source.get("state")).unwrap_or("");
         let cause = source.get("cause").filter(|v| !v.is_null());
+        let last_read = source.get("lastReadAt").filter(|v| !v.is_null());
+        let read_with_unreadable_records = state_word == "partial"
+            && cause.is_none()
+            && last_read.is_some()
+            && source
+                .get("unreadableRecords")
+                .and_then(Value::as_u64)
+                .is_some_and(|n| n > 0);
         let state = match state_word {
             _ if cause.and_then(Value::as_str) == Some("agent_missing") => "unavailable",
             "partial" if cause.and_then(Value::as_str) == Some("newer_activity") => "stale",
+            _ if read_with_unreadable_records => "ok",
             "ok" => "ok",
             "no_usage" => "no_usage",
             "partial" | "cached" => "cached",
@@ -993,6 +1002,7 @@ pub(crate) fn grid_from_store(history: &Value) -> R<Value> {
             _ => "unavailable",
         };
         let last_scan = match source.get("lastFullReadAt").filter(|v| !v.is_null()) {
+            _ if read_with_unreadable_records => last_read.cloned().unwrap_or(Value::Null),
             Some(value) => value.clone(),
             None => {
                 if matches!(
@@ -2954,17 +2964,60 @@ mod tests {
     fn a_mixed_reads_detail_is_exactly_the_unreadable_count() {
         let grid = grid_from_store(&json!({"sources": [{
             "host": "ubuntu", "tool": "codex", "state": "partial",
-            "unreadableRecords": 1,
+            "unreadableRecords": 1, "lastReadAt": "2026-12-03T16:40:48.000Z",
         }]}))
         .expect("mixed grid");
         assert_eq!(
             grid,
             json!([{
-                "host": "ubuntu", "tool": "codex", "state": "cached",
-                "detail": "1 record unreadable", "lastScanAt": Value::Null,
+                "host": "ubuntu", "tool": "codex", "state": "ok",
+                "detail": "1 record unreadable", "lastScanAt": "2026-12-03T16:40:48.000Z",
                 "rowCount": 0, "unreadableRecords": 1,
             }])
         );
+    }
+
+    #[test]
+    fn a_source_read_every_minute_with_unreadable_records_shows_its_last_read() {
+        let last_full_read = "2026-11-26T00:00:01.000Z";
+        let last_read = "2026-12-03T16:40:48.000Z";
+        let grid = grid_from_store(&json!({"sources": [{
+            "host": "ubuntu", "tool": "devin", "state": "partial",
+            "unreadableRecords": 3, "lastFullReadAt": last_full_read, "lastReadAt": last_read,
+        }]}))
+        .expect("partial grid");
+        assert_eq!(
+            grid,
+            json!([{
+                "host": "ubuntu", "tool": "devin", "state": "ok",
+                "detail": "3 records unreadable", "lastScanAt": last_read,
+                "rowCount": 0, "unreadableRecords": 3,
+            }])
+        );
+
+        let never_read = grid_from_store(&json!({"sources": [{
+            "host": "ubuntu", "tool": "codex", "state": "partial", "unreadableRecords": 1,
+        }]}))
+        .expect("no read time");
+        assert_eq!(never_read[0]["state"], "cached");
+        assert_eq!(never_read[0]["lastScanAt"], Value::Null);
+        assert_eq!(never_read[0]["detail"], "1 record unreadable");
+
+        let with_cause = grid_from_store(&json!({"sources": [{
+            "host": "ubuntu", "tool": "devin", "state": "partial", "cause": "scan_failed",
+            "unreadableRecords": 3, "lastFullReadAt": last_full_read, "lastReadAt": last_read,
+        }]}))
+        .expect("partial with a cause");
+        assert_eq!(with_cause[0]["state"], "cached");
+        assert_eq!(with_cause[0]["lastScanAt"], last_full_read);
+
+        let all_readable = grid_from_store(&json!({"sources": [{
+            "host": "ubuntu", "tool": "devin", "state": "partial",
+            "lastFullReadAt": last_full_read, "lastReadAt": last_read,
+        }]}))
+        .expect("partial without unreadable records");
+        assert_eq!(all_readable[0]["state"], "cached");
+        assert_eq!(all_readable[0]["lastScanAt"], last_full_read);
     }
 
     #[test]
