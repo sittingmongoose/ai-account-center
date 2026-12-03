@@ -124,6 +124,71 @@ fn release_69_upgrade_preserves_coalesced_complete_activity() {
 }
 
 #[test]
+fn a_delayed_complete_after_a_partial_read_never_lowers_after_a_rebuild() {
+    let dir = temp_dir("act-delayed-after-partial-rebuild");
+    let hour = T0 + 40 * D;
+    let minute = 60_000;
+    {
+        let engine = open(&dir);
+        ingest(
+            &engine,
+            vec![report(
+                "ubuntu",
+                hour + 5 * minute,
+                "ok",
+                true,
+                Some(hour),
+                vec![cell(hour, None, "gpt-6", 200)],
+            )],
+        );
+        ingest(
+            &engine,
+            vec![report(
+                "ubuntu",
+                hour + 45 * minute,
+                "ok",
+                true,
+                Some(hour),
+                vec![cell(hour, None, "gpt-6", 1200)],
+            )],
+        );
+        ingest(
+            &engine,
+            vec![report("ubuntu", hour + 50 * minute, "partial", false, None, vec![])],
+        );
+        assert_eq!(tokens_in(&engine, hour, hour + H), 1200);
+        engine.close().unwrap();
+    }
+    std::fs::remove_file(dir.join("aac.redb")).unwrap();
+    let engine = open(&dir);
+    assert_eq!(tokens_in(&engine, hour, hour + H), 1200);
+    ingest(
+        &engine,
+        vec![report(
+            "ubuntu",
+            hour + 20 * minute,
+            "ok",
+            true,
+            Some(hour),
+            vec![cell(hour, None, "gpt-6", 300)],
+        )],
+    );
+    assert_eq!(tokens_in(&engine, hour, hour + H), 1200);
+    ingest(
+        &engine,
+        vec![report(
+            "ubuntu",
+            hour + 55 * minute,
+            "ok",
+            true,
+            Some(hour),
+            vec![cell(hour, None, "gpt-6", 300)],
+        )],
+    );
+    assert_eq!(tokens_in(&engine, hour, hour + H), 300);
+}
+
+#[test]
 fn the_same_report_twice_writes_nothing() {
     let dir = temp_dir("act-dedupe");
     let engine = open(&dir);

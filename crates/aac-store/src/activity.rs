@@ -1513,6 +1513,8 @@ pub struct IngestResult {
     pub refused: Vec<Json>,
     #[serde(skip)]
     pub skipped_cell_hours: BTreeMap<usize, Vec<u32>>,
+    #[serde(skip)]
+    pub skipped_observed_at_ms: BTreeMap<usize, u64>,
     pub put: usize,
     pub deleted: usize,
     pub sessions: usize,
@@ -1775,6 +1777,7 @@ struct ReportChanges {
     deletions: Vec<DelEv>,
     sessions: Vec<SessEv>,
     skipped_hours: Vec<u32>,
+    skipped_observed_at: u64,
 }
 
 fn decide<'a>(
@@ -1804,6 +1807,24 @@ fn decide<'a>(
         None => None,
     };
     let settle = src.settle_h.max(prior.as_deref().map(CompleteCoverage::settled_hour));
+    let newest_read_at = if cover_from.is_some() {
+        let live_at = get_bytes(txn, ACT_LIVE, live_read_key(&r.computer, &r.tool).as_slice())?
+            .map(|row| db::unpack::<ReadRow>(&row))
+            .transpose()?
+            .map(|row| row.at);
+        [
+            src.last_complete,
+            src.read.as_ref().map(|row| row.at),
+            live_at,
+            prior.as_deref().map(|coverage| coverage.latest_at).filter(|at| *at > 0),
+        ]
+        .into_iter()
+        .flatten()
+        .max()
+    } else {
+        None
+    };
+    let stale = newest_read_at.is_some_and(|at| at > read_at);
     let replace_span = cover_from.map(|from| (from.max(settle.unwrap_or(0)), read_h));
     // Every hour to decide: the report's, and with a complete live report every hour of the
     // replace span (stored cells there that the report no longer has are removed).
@@ -1817,6 +1838,7 @@ fn decide<'a>(
     let mut puts = Vec::new();
     let mut dels = Vec::new();
     let mut skipped_hours = Vec::new();
+    let mut skipped_observed_at = 0u64;
     for day in days {
         let stored = load_day(txn, day, c, t)?;
         let mut by_hour: BTreeMap<u8, Vec<Cell>> = BTreeMap::new();
@@ -1836,11 +1858,12 @@ fn decide<'a>(
             if live && settle.map(|s| h < s).unwrap_or(false) {
                 continue;
             }
-            if prior
+            if let Some(at) = prior
                 .as_ref()
                 .and_then(|coverage| coverage.observed_at_by_hour.get(&h))
-                .is_some_and(|at| *at > read_at)
+                .filter(|at| **at > read_at)
             {
+                skipped_observed_at = skipped_observed_at.max(*at);
                 skipped_hours.push(h);
                 continue;
             }
@@ -1852,12 +1875,17 @@ fn decide<'a>(
                 None => Vec::new(),
             };
             let current = by_hour.remove(&((h % 24) as u8)).unwrap_or_default();
-            let replace = replace_span.map(|(a, b)| h >= a && h <= b).unwrap_or(false);
+            let in_replace_span = replace_span.map(|(a, b)| h >= a && h <= b).unwrap_or(false);
+            let replace = in_replace_span && !stale;
             if !replace {
                 let tokens = |cells: &[Cell]| cells.iter().map(Cell::tokens).sum::<u64>();
                 let tied = |cells: &[Cell]| cells.iter().filter(|x| x.session != NO_SESSION).count();
                 let (a, b) = (tokens(&incoming), tokens(&current));
                 if !(a > b || (a == b && a > 0 && tied(&incoming) > tied(&current))) {
+                    if stale && in_replace_span {
+                        skipped_observed_at = skipped_observed_at.max(newest_read_at.unwrap_or(0));
+                        skipped_hours.push(h);
+                    }
                     continue;
                 }
             }
@@ -1906,6 +1934,7 @@ fn decide<'a>(
         deletions: dels,
         sessions,
         skipped_hours,
+        skipped_observed_at,
     })
 }
 
@@ -2207,6 +2236,8 @@ pub fn ingest(engine: &Engine, reports: &[Report]) -> Result<IngestResult> {
                         .entry(*report_index)
                         .or_default()
                         .extend(changes.skipped_hours);
+                    let observed = result.skipped_observed_at_ms.entry(*report_index).or_default();
+                    *observed = (*observed).max(changes.skipped_observed_at);
                 }
                 put += changes.puts.len();
                 del += changes.deletions.len();
