@@ -67,12 +67,21 @@ requests over the authenticated transport:
    `<ccs>/logins/previous/`), and `login-copy` returns a requested static secret to
    the dashboard process for delivery to other ticked computers (never returned in
    API replies or logs).
+5. The pinned agent's explicit `login-apply`/`login-unapply` verbs (per ticked
+   profile or tool; `crates/aac-agent/src/logins.rs`) write or remove a delivered
+   Claude setup token as `env.CLAUDE_CODE_OAUTH_TOKEN` in that profile's
+   `settings.json` (`crates/aac-files/src/claude_profile_settings.rs`), or a Mistral
+   key as `MISTRAL_API_KEY` in `~/.vibe/.env`
+   (`crates/aac-files/src/tool_key_file.rs`); locks and backups under
+   `<ccs>/logins-settings/` and `<ccs>/logins-tools/`.
 
 No Python or Node helper is installed on these computers. Provider logs and existing
 sign-ins remain read-only sources for the read verbs; scheduled `scan-usage` calls
 may update the three scanner-owned artifacts above, explicit Central Logins checks
-and writes touch `<ccs>/login-computer.json` and `<ccs>/logins/`, and explicit
-Update apps jobs modify installed apps.
+and writes touch `<ccs>/login-computer.json`, `<ccs>/logins/`,
+`<ccs>/logins-settings/`, `<ccs>/logins-tools/`, a ticked Claude profile's
+`settings.json` and `~/.vibe/.env`, and explicit Update apps jobs modify installed
+apps.
 
 A quota reading belongs to a provider account. All providers can recover a
 reading from a matching verified identity on another configured computer;
