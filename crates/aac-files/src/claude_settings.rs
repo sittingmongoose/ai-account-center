@@ -458,6 +458,79 @@ mod tests {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+    use crate::credential;
+    use std::path::PathBuf;
+
+    const TOKEN: &str = "sk-ant-oat01-TESTONLY-r74-windows-settings";
+
+    fn run_icacls(path: &Path, args: &[&str]) -> io::Result<()> {
+        let output = std::process::Command::new("icacls")
+            .arg(path)
+            .args(args)
+            .output()?;
+        assert!(
+            output.status.success(),
+            "icacls {:?} failed: stdout={} stderr={}",
+            args,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        Ok(())
+    }
+
+    fn write_owned_settings(path: &Path, bytes: &[u8], owner: &str) -> io::Result<()> {
+        {
+            let mut file = crate::windows_acl::create_owner_only(path)?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+        }
+        run_icacls(path, &["/grant", "*S-1-5-18:F", "*S-1-5-32-544:F"])?;
+        run_icacls(path, &["/setowner", owner])?;
+        Ok(())
+    }
+
+    fn settings_body() -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "env": { "CLAUDE_CODE_OAUTH_TOKEN": TOKEN }
+        }))
+        .expect("serialize settings")
+    }
+
+    fn profile_with_settings(home: &Path, name: &str, owner: &str) -> io::Result<PathBuf> {
+        let profile = home.join(".claude-t3").join(name);
+        fs::create_dir_all(&profile)?;
+        write_owned_settings(&profile.join(FILE_NAME), &settings_body(), owner)?;
+        Ok(profile)
+    }
+
+    #[test]
+    fn r74_windows_settings_accept_system_and_administrators_but_refuse_loose_or_foreign()
+    -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let home = crate::path::node::absolute(dir.path()).expect("absolute tempdir");
+        let expected = Inspection::Token(credential::fingerprint(TOKEN));
+
+        for (name, owner) in [
+            ("administrators", "*S-1-5-32-544"),
+            ("system", "*S-1-5-18"),
+        ] {
+            let profile = profile_with_settings(&home, name, owner)?;
+            assert_eq!(inspect(&home, &profile), expected);
+        }
+
+        for (name, grant) in [
+            ("users", "*S-1-5-32-545:R"),
+            ("everyone", "*S-1-1-0:R"),
+        ] {
+            let profile = profile_with_settings(&home, name, "*S-1-5-32-544")?;
+            run_icacls(&profile.join(FILE_NAME), &["/grant", grant])?;
+            assert!(matches!(inspect(&home, &profile), Inspection::Unsafe(_)));
+        }
+
+        let foreign = profile_with_settings(&home, "foreign", "*S-1-5-20")?;
+        assert!(matches!(inspect(&home, &foreign), Inspection::Unsafe(_)));
+        Ok(())
+    }
 
     #[test]
     fn r71_l3_a_windows_failed_stage_write_leaves_no_tmp() {

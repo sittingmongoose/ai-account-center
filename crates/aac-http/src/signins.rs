@@ -353,6 +353,86 @@ mod tests {
         assert!(row.get("error").is_none(), "{row}");
     }
 
+    #[cfg(windows)]
+    fn run_icacls(path: &std::path::Path, args: &[&str]) -> std::io::Result<()> {
+        let output = std::process::Command::new("icacls")
+            .arg(path)
+            .args(args)
+            .output()?;
+        assert!(
+            output.status.success(),
+            "icacls {:?} failed: stdout={} stderr={}",
+            args,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn write_admin_owned_settings(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+        use std::io::Write as _;
+        {
+            let mut file = aac_files::windows_acl::create_owner_only(path)?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+        }
+        run_icacls(path, &["/grant", "*S-1-5-18:F", "*S-1-5-32-544:F"])?;
+        run_icacls(path, &["/setowner", "*S-1-5-32-544"])?;
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_settings_token_without_credentials_reads_as_delivered_signin() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let profile = home.path().join(".claude-t3").join("party");
+        std::fs::create_dir_all(&profile).expect("profile dir");
+        let token = "sk-ant-oat01-TESTONLY-r74-windows-http";
+        let body = serde_json::to_vec(&json!({
+            "env": { "CLAUDE_CODE_OAUTH_TOKEN": token }
+        }))
+        .expect("serialize settings");
+        write_admin_owned_settings(&profile.join("settings.json"), &body).expect("write settings");
+        let fingerprint = aac_files::credential::fingerprint(token);
+        let payload = json!({"protocol":1,"verb":"signin-expiry","id":"windows-static","deadlineMs":1000,
+            "args":{"home":home.path(),"nowMs":1800000000123_i64}})
+        .to_string()
+            + "\n";
+        let mut output = Vec::new();
+        let code = aac_agent::run(tokio::io::BufReader::new(payload.as_bytes()), &mut output)
+            .await
+            .expect("agent run");
+        assert_eq!(code, 0);
+        let text = String::from_utf8(output).expect("utf8 event");
+        assert!(!text.contains(token), "{text}");
+        let event: Value = serde_json::from_str(&text).expect("agent event");
+        let rows = profile_rows::profiles(&event["value"], "windows").expect("profiles");
+        let row = rows
+            .iter()
+            .find(|row| row["name"] == "party")
+            .expect("party row")
+            .clone();
+        assert_eq!(row["error"], "credentials file missing or unreadable");
+        assert_eq!(row["staticToken"], fingerprint);
+        assert!(row.get("settingsWarning").is_none(), "{row}");
+        let ends = "2027-11-29T00:00:00Z";
+        let projected = project_static(
+            vec![row],
+            &Static::new(
+                "ubuntu",
+                &[("windows", fingerprint.as_str(), "claude:fixture", Some(ends))],
+            ),
+            AT,
+        );
+        assert_eq!(projected[0]["state"], "ok");
+        assert_eq!(projected[0]["loggedOutAt"], ends);
+        assert_eq!(projected[0]["account"], "fixture");
+        assert_eq!(projected[0]["renewedBy"], "none");
+        assert!(projected[0].get("error").is_none());
+        assert!(projected[0].get("settingsWarning").is_none());
+    }
+
     #[test]
     fn f2_profile_rows_and_merge_keep_unsafe_settings_attention() {
         let raw = json!({
