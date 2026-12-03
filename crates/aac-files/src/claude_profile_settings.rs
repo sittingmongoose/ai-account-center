@@ -254,6 +254,36 @@ fn lock_profile(ccs_root: &Path, key: &str) -> Result<File, Failure> {
     }
 }
 
+#[cfg(windows)]
+struct RemoveOnDrop(Option<PathBuf>);
+
+#[cfg(windows)]
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn stage_private_with(
+    parent: &Path,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> Result<(PathBuf, RemoveOnDrop), Failure> {
+    let mut raw = [0u8; 8];
+    getrandom::fill(&mut raw).map_err(|_| refused("no random source"))?;
+    let suffix: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+    let temp_path = parent.join(format!(".settings.json.{suffix}.tmp"));
+    let mut guard = RemoveOnDrop(None);
+    {
+        let mut file = crate::windows_acl::create_owner_only(&temp_path)?;
+        guard.0 = Some(temp_path.clone());
+        write(&mut file)?;
+    }
+    Ok((temp_path, guard))
+}
+
 pub(crate) fn write_private_atomic(
     allowed_root: &Path,
     target: &Path,
@@ -293,24 +323,11 @@ pub(crate) fn write_private_atomic(
     }
     #[cfg(windows)]
     {
-        struct RemoveOnDrop(Option<PathBuf>);
-        impl Drop for RemoveOnDrop {
-            fn drop(&mut self) {
-                if let Some(path) = &self.0 {
-                    let _ = fs::remove_file(path);
-                }
-            }
-        }
-        let mut raw = [0u8; 8];
-        getrandom::fill(&mut raw).map_err(|_| refused("no random source"))?;
-        let suffix: String = raw.iter().map(|b| format!("{b:02x}")).collect();
-        let temp_path = parent.join(format!(".settings.json.{suffix}.tmp"));
-        let mut file = crate::windows_acl::create_owner_only(&temp_path)?;
-        let mut guard = RemoveOnDrop(Some(temp_path.clone()));
-        file.write_all(bytes)?;
-        file.flush()?;
-        file.sync_all()?;
-        drop(file);
+        let (temp_path, mut guard) = stage_private_with(parent, |file| {
+            file.write_all(bytes)?;
+            file.flush()?;
+            file.sync_all()
+        })?;
         before_rename();
         if let Some(expected) = expected_before {
             let current = read_private_file(allowed_root, target)?;
@@ -1226,5 +1243,23 @@ mod tests {
         assert_eq!(fs::read(&backup2).unwrap(), original);
         let kept = String::from_utf8(fs::read(&backup2).unwrap()).unwrap();
         assert!(!kept.contains("TESTONLY"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn r72_l4_windows_failed_atomic_write_leaves_no_tmp() {
+        let (_dir, _home, _ccs, profile) = fixture();
+        let failed = stage_private_with(&profile, |file| {
+            file.write_all(b"partial")?;
+            Err(io::Error::other("simulated write failure"))
+        });
+        assert!(failed.is_err());
+        let leftovers: Vec<_> = fs::read_dir(&profile)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
     }
 }
