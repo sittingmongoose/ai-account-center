@@ -585,6 +585,7 @@ mod tests {
                 computers: vec![Computer {
                     oldest: Some(1_761_955_200_000.0),
                     gaps: vec![(1_762_063_200_000.0, 1_762_070_400_000.0)],
+                    tool_gaps: Vec::new(),
                     label: "Nas1".into(),
                 }],
             }),
@@ -770,6 +771,7 @@ mod tests {
                 computers: vec![Computer {
                     oldest: Some(1_761_955_200_000.0),
                     gaps: vec![(1_762_063_200_000.0, 1_762_066_800_000.0)],
+                    tool_gaps: Vec::new(),
                     label: "Nas1".into(),
                 }],
             }),

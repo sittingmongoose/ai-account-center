@@ -81,8 +81,15 @@ pub struct Computer {
     pub oldest: Option<f64>,
     /// The spans `[from, to)` it did not read, as the answer reports them.
     pub gaps: Vec<(f64, f64)>,
+    pub(crate) tool_gaps: Vec<ToolGaps>,
     /// The computer's display name, the word a gap is said with.
     pub label: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ToolGaps {
+    pub(crate) label: String,
+    pub(crate) gaps: Vec<(f64, f64)>,
 }
 
 /// The history block's per-computer facts (`activityData`'s `history`).
@@ -318,11 +325,21 @@ fn missing_in(history: Option<&History>, t: f64, t1: f64) -> (bool, Vec<String>)
         .iter()
         .filter(|computer| computer.oldest.is_some_and(|oldest| oldest < t1))
         .collect();
-    let missing: Vec<String> = started
-        .iter()
-        .filter(|computer| computer.gaps.iter().any(|(from, to)| *from < t1 && *to > t))
-        .map(|computer| computer.label.clone())
-        .collect();
+    let overlaps = |(from, to): &(f64, f64)| *from < t1 && *to > t;
+    let mut missing = Vec::new();
+    for computer in &started {
+        let before = missing.len();
+        missing.extend(
+            computer
+                .tool_gaps
+                .iter()
+                .filter(|tool| tool.gaps.iter().any(overlaps))
+                .map(|tool| format!("{} ({})", computer.label, tool.label)),
+        );
+        if missing.len() == before && computer.gaps.iter().any(overlaps) {
+            missing.push(computer.label.clone());
+        }
+    }
     let whole = started
         .iter()
         .filter(|computer| {
@@ -571,11 +588,13 @@ mod tests {
                     Computer {
                         oldest: Some(1_761_955_200_000.0),
                         gaps: vec![(1_762_063_200_000.0, 1_762_070_400_000.0)],
+                        tool_gaps: Vec::new(),
                         label: "Nas1".into(),
                     },
                     Computer {
                         oldest: Some(1_762_056_000_000.0),
                         gaps: Vec::new(),
+                        tool_gaps: Vec::new(),
                         label: "this Mac".into(),
                     },
                 ],
@@ -807,11 +826,13 @@ mod tests {
                 Computer {
                     oldest: Some(1_762_056_000_000.0),
                     gaps: vec![(1_762_063_200_000.0, 1_762_070_400_000.0)],
+                    tool_gaps: Vec::new(),
                     label: "Nas1".into(),
                 },
                 Computer {
                     oldest: Some(1_762_070_400_000.0),
                     gaps: Vec::new(),
+                    tool_gaps: Vec::new(),
                     label: "this Mac".into(),
                 },
             ],

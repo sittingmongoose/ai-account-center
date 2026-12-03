@@ -32,7 +32,7 @@ mod fixed_scanner;
 mod history;
 mod local_inventory;
 #[cfg(all(test, feature = "memory-twin"))]
-mod memory_twin;
+pub(crate) mod memory_twin;
 mod migration;
 mod scan_answer;
 mod scan_print;
@@ -1700,31 +1700,15 @@ pub(crate) async fn analytics_jobs(
         let mut history = history::Job::default();
         let mut migration_retry = aac_store::engine::now_ms() + 120_000;
         while !activity_stop.load(Ordering::Acquire) {
-            if let Some(engine) = activity_store.analytics_engine() {
+            if let Some(engine) = activity_store.analytics_engine()
+                && activity_checkpoint_ready(&mut tails_cleared, || {
+                    scan_state::clear_codex_tail_bytes(&engine)
+                })
+            {
                 let now = aac_store::engine::now_ms();
                 if !migrated && now >= migration_retry {
                     migrated = migrate_files(engine.clone(), &agents, &activity_root).await;
                     migration_retry = now + 120_000;
-                }
-                if !tails_cleared {
-                    tails_cleared = match scan_state::clear_codex_tail_bytes(&engine) {
-                        Ok(keys) => {
-                            if !keys.is_empty() {
-                                tracing::info!(
-                                    keys = keys.len(),
-                                    "Analytics scanner checkpoints: release 67 Codex tail bytes cleared"
-                                );
-                            }
-                            true
-                        }
-                        Err(error) => {
-                            tracing::warn!(
-                                code = error.code,
-                                "Analytics scanner checkpoints: release 67 Codex tail bytes not cleared yet"
-                            );
-                            false
-                        }
-                    };
                 }
                 if crate::analytics_route::capture_cwd(&activity_root) {
                     folders_cleared = false;
@@ -1806,6 +1790,33 @@ pub(crate) async fn analytics_jobs(
     );
 }
 
+fn activity_checkpoint_ready(
+    tails_cleared: &mut bool,
+    clear: impl FnOnce() -> aac_store::error::Result<Vec<String>>,
+) -> bool {
+    if !*tails_cleared {
+        *tails_cleared = match clear() {
+            Ok(keys) => {
+                if !keys.is_empty() {
+                    tracing::info!(
+                        keys = keys.len(),
+                        "Analytics scanner checkpoints: release 67 Codex tail bytes cleared"
+                    );
+                }
+                true
+            }
+            Err(error) => {
+                tracing::warn!(
+                    code = error.code,
+                    "Analytics scanner checkpoints: release 67 Codex tail bytes not cleared yet"
+                );
+                false
+            }
+        };
+    }
+    *tails_cleared
+}
+
 async fn run_writer(name: &'static str, writer: impl Future<Output = ()> + Send + 'static) {
     if let Err(error) = tokio::spawn(writer).await {
         report_writer_failure(name, &error);
@@ -1864,6 +1875,19 @@ mod tests {
         rows.iter()
             .map(|row| serde_json::from_value(row.clone()).expect("scanner row"))
             .collect()
+    }
+
+    #[test]
+    fn the_activity_tick_waits_until_codex_checkpoint_cleanup_succeeds() {
+        let mut cleared = false;
+        assert!(!activity_checkpoint_ready(&mut cleared, || {
+            Err(aac_store::error::Error::new("io", "fixture write failed"))
+        }));
+        assert!(!cleared);
+        assert!(activity_checkpoint_ready(&mut cleared, || Ok(vec![])));
+        assert!(activity_checkpoint_ready(&mut cleared, || panic!(
+            "already cleared"
+        )));
     }
 
     #[test]

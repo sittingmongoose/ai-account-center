@@ -8,7 +8,9 @@
 //! calendar and can never silently clip a long range: the week grows until the chart's 800 buckets cover it.
 
 use crate::analytics_model_rates::{self, model_rates};
-use crate::analytics_stats::{Activity, Blend, Computer, History, HourRow, ModelRow, TINY};
+use crate::analytics_stats::{
+    Activity, Blend, Computer, History, HourRow, ModelRow, TINY, ToolGaps,
+};
 use crate::analytics_time::{self, D, H, WEEK};
 use crate::js::{R, Zone};
 use aac_num::ecma;
@@ -474,6 +476,19 @@ fn parse(value: Option<&Value>) -> Option<i64> {
     ecma::parse_instant(value.and_then(Value::as_str).unwrap_or(""))
 }
 
+fn history_gaps(value: &Value) -> Vec<Value> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|span| {
+            let from = parse(span.get(0))?;
+            let to = parse(span.get(1))?;
+            (to > from).then(|| json!([from, to]))
+        })
+        .collect()
+}
+
 /// `historyOf(raw)`.
 fn history_facts(raw: Option<&Value>) -> Option<HistoryFacts> {
     let raw = raw?.as_object()?;
@@ -499,29 +514,27 @@ fn history_facts(raw: Option<&Value>) -> Option<HistoryFacts> {
         .filter(|c| c.get("host").and_then(Value::as_str).is_some())
         .map(|c| {
             let host = c.get("host").and_then(Value::as_str).unwrap_or("");
-            let gaps: Vec<Value> = c
-                .get("gaps")
-                .and_then(Value::as_array)
-                .map(|gaps| {
-                    gaps.iter()
-                        .filter_map(|g| {
-                            let a = parse(g.get(0));
-                            let b = parse(g.get(1));
-                            match (a, b) {
-                                (Some(a), Some(b)) if b > a => Some(json!([a, b])),
-                                _ => None,
-                            }
-                        })
-                        .collect()
+            let tool_gaps: Vec<Value> = c["toolGaps"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| {
+                    let tool = entry["tool"].as_str()?;
+                    let gaps = history_gaps(&entry["gaps"]);
+                    (!gaps.is_empty()).then(|| json!({"label": tool_label(tool), "gaps": gaps}))
                 })
-                .unwrap_or_default();
-            json!({
+                .collect();
+            let mut row = json!({
                 "host": host,
                 "label": host_label(host),
                 "oldest": parse(c.get("oldestAt")).map_or(Value::Null, |v| json!(v)),
                 "lastRead": parse(c.get("lastReadAt")).map_or(Value::Null, |v| json!(v)),
-                "gaps": gaps,
-            })
+                "gaps": history_gaps(&c["gaps"]),
+            });
+            if !tool_gaps.is_empty() {
+                row["toolGaps"] = json!(tool_gaps);
+            }
+            row
         })
         .collect();
     let historical: Vec<&Value> = raw
@@ -752,20 +765,29 @@ impl ActivityData {
                             .and_then(Value::as_str)
                             .unwrap_or("")
                             .to_owned();
-                        let gaps = c
-                            .get("gaps")
-                            .and_then(Value::as_array)
-                            .map(|list| {
-                                list.iter()
-                                    .filter_map(|g| {
-                                        Some((g.get(0)?.as_f64()?, g.get(1)?.as_f64()?))
-                                    })
-                                    .collect()
+                        let gaps = |value: &Value| {
+                            value
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|g| Some((g.get(0)?.as_f64()?, g.get(1)?.as_f64()?)))
+                                .collect()
+                        };
+                        let tool_gaps = c["toolGaps"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|tool| {
+                                Some(ToolGaps {
+                                    label: tool["label"].as_str()?.to_owned(),
+                                    gaps: gaps(&tool["gaps"]),
+                                })
                             })
-                            .unwrap_or_default();
+                            .collect();
                         Computer {
                             oldest,
-                            gaps,
+                            gaps: gaps(&c["gaps"]),
+                            tool_gaps,
                             label,
                         }
                     })
@@ -1493,6 +1515,39 @@ pub type ByProvider<T> = HashMap<String, T>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chart_bucket_names_the_unread_tool_when_another_tool_has_coverage() {
+        let now = parse(Some(&json!("2026-12-03T00:00:00Z"))).expect("fixture instant");
+        let from = now - H;
+        let payload = json!({"activity": {"history": {"computers": [{
+            "host": "fixture",
+            "oldestAt": "2026-12-02T00:00:00Z",
+            "gaps": [],
+            "toolGaps": [{"tool": "codex", "gaps": [[
+                "2026-12-02T23:00:00Z", "2026-12-03T00:00:00Z"
+            ]]}]
+        }]}}});
+        let data = activity_data(&payload, now).expect("fixture");
+        let zone =
+            intl::Zone::proven(from - D, now + D, &[[from - D, 0]]).expect("fixture UTC zone");
+        let range = crate::analytics_stats::BlockRange {
+            a2: from,
+            b: now,
+            end: now,
+            step: H,
+        };
+        let buckets = crate::analytics_stats::buckets(
+            &zone,
+            &data.activity(),
+            range,
+            crate::analytics_stats::Provider::All,
+        )
+        .expect("range covered");
+        assert_eq!(buckets.len(), 1);
+        assert!(!buckets[0].gap);
+        assert_eq!(buckets[0].missing, ["fixture (Codex)"]);
+    }
 
     #[test]
     fn an_unknown_provider_id_is_not_a_provider() {

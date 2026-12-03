@@ -9,6 +9,8 @@ use std::{
 };
 use tokio::sync::Mutex as AsyncMutex;
 
+mod disk;
+
 const MAX_ENTRIES: usize = 4;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_RAW: usize = 16 * 1024 * 1024;
@@ -32,14 +34,6 @@ type SlotEntry = (u64, String, Arc<Slot>);
 #[derive(Default)]
 pub(crate) struct Saved {
     slots: Mutex<VecDeque<SlotEntry>>,
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct Disk {
-    filter: String,
-    version: String,
-    at: i64,
-    raw: Vec<u8>,
 }
 
 fn body(raw: Vec<u8>) -> CachedBody {
@@ -71,32 +65,13 @@ fn disk_key(filter: &str) -> String {
     format!("answer/analytics/v1/{slot}")
 }
 fn load(engine: &Engine, filter: &str) -> Option<Entry> {
-    use std::io::Read;
     let packed = analytics_cache::get(engine, &disk_key(filter)).ok()??;
-    let decoder = zstd::stream::read::Decoder::new(packed.as_slice()).ok()?;
-    let mut bytes = Vec::new();
-    decoder
-        .take((MAX_RAW + 4096) as u64)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    let saved: Disk = aac_store::msgpack::from_bytes(&bytes).ok()?;
-    if saved.filter != filter || saved.raw.len() > MAX_RAW {
-        return None;
-    }
+    let saved = disk::decompress(&packed, filter)?;
     entry(saved.version, saved.at, saved.raw).ok()
 }
-fn persist(engine: &Engine, filter: String, version: String, at: i64, raw: Vec<u8>) {
-    let key = disk_key(&filter);
-    let saved = Disk {
-        filter,
-        version,
-        at,
-        raw,
-    };
-    if let Ok(bytes) = aac_store::msgpack::to_bytes(&saved)
-        && let Ok(packed) = zstd::stream::encode_all(bytes.as_slice(), 1)
-    {
-        let _ = analytics_cache::put(engine, &key, &packed);
+fn persist(engine: &Engine, filter: &str, version: &str, at: i64, raw: &[u8]) {
+    if let Some(packed) = disk::compress(filter, version, at, raw) {
+        let _ = analytics_cache::put(engine, &disk_key(filter), &packed);
     }
 }
 
@@ -256,7 +231,7 @@ impl Saved {
         }
         let hit = tokio::task::spawn_blocking(move || {
             let hit = entry(version.clone(), now, raw.clone())?;
-            persist(&engine, filter, version, now, raw);
+            persist(&engine, &filter, &version, now, &raw);
             Ok::<_, Decline>(hit)
         })
         .await
@@ -330,6 +305,106 @@ mod tests {
     }
     fn raw() -> Vec<u8> {
         br#"{"updatedAt":"fixed","stale":false,"refreshing":false,"activity":{}}"#.to_vec()
+    }
+
+    #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct LegacyDisk {
+        filter: String,
+        version: String,
+        at: i64,
+        raw: Vec<u8>,
+    }
+
+    #[test]
+    fn streamed_saved_answers_remain_canonical_and_readable_on_rollback() {
+        for (len, at) in [
+            (0, i64::MIN),
+            (15, -33),
+            (16, 127),
+            (256, 128),
+            (65_535, 100),
+            (65_536, i64::MAX),
+        ] {
+            let fixture = LegacyDisk {
+                filter: "filter".repeat(6),
+                version: "v".repeat(256),
+                at,
+                raw: (0..=255).cycle().take(len).collect(),
+            };
+            let canonical = aac_store::msgpack::to_bytes(&fixture).expect("old encoding");
+            let packed = disk::compress(&fixture.filter, &fixture.version, at, &fixture.raw)
+                .expect("new encoding");
+            let unpacked = zstd::stream::decode_all(packed.as_slice()).expect("unpack new answer");
+            assert_eq!(unpacked, canonical);
+            let rollback: LegacyDisk = aac_store::msgpack::from_bytes(&unpacked)
+                .expect("old reader can load the new answer");
+            assert_eq!(rollback, fixture);
+
+            let old_packed = zstd::stream::encode_all(canonical.as_slice(), 1).expect("old answer");
+            let loaded = disk::decompress(&old_packed, &fixture.filter).expect("load old answer");
+            assert_eq!(loaded.at, at);
+            assert_eq!(loaded.version, fixture.version);
+            assert_eq!(loaded.raw, fixture.raw);
+        }
+    }
+
+    #[test]
+    fn streamed_saved_answers_refuse_a_wrong_filter_and_invalid_frames() {
+        let valid = disk::compress("q", "v", 100, &[1]).expect("valid answer");
+        assert!(disk::decompress(&valid, "other").is_none());
+        assert!(disk::decompress(&valid[..valid.len() - 1], "q").is_none());
+
+        let bytes = zstd::stream::decode_all(valid.as_slice()).expect("unpack answer");
+        let array = bytes
+            .windows(6)
+            .position(|part| part == b"\xa3raw\x91\x01")
+            .expect("v1 raw array")
+            + 4;
+        let assert_invalid = |bytes: &[u8]| {
+            let packed = zstd::stream::encode_all(bytes, 1).expect("pack fixture");
+            assert!(disk::decompress(&packed, "q").is_none());
+        };
+        let mut noncanonical = bytes.clone();
+        noncanonical.insert(array + 1, 0xcc);
+        assert_invalid(&noncanonical);
+
+        let mut oversized = bytes.clone();
+        let length = u32::try_from(MAX_RAW + 1).expect("array length");
+        oversized.splice(
+            array..array + 1,
+            [0xdd].into_iter().chain(length.to_be_bytes()),
+        );
+        assert_invalid(&oversized);
+
+        let mut trailing = bytes;
+        trailing.push(0);
+        assert_invalid(&trailing);
+    }
+
+    #[cfg(feature = "memory-twin")]
+    #[test]
+    fn saved_answer_cold_write_and_restart_read_bound_heap_growth() {
+        use crate::analytics_writers::memory_twin::heap_growth;
+
+        const MIB: usize = 1 << 20;
+        let root = tempfile::tempdir().expect("fixture");
+        let store = engine(root.path());
+        let raw = serde_json::to_vec(&serde_json::json!({"padding": "x".repeat(4 * MIB)}))
+            .expect("fixture");
+        let digest = aac_core::sha256_hex(&raw);
+        let save_peak = heap_growth(|| persist(&store, "large", "v", 100, &raw));
+        drop(raw);
+        store.close().expect("close fixture");
+        drop(store);
+
+        let store = engine(root.path());
+        let load_peak = heap_growth(|| {
+            let hit = load(&store, "large").expect("load saved answer after reopen");
+            let (bytes, _) = hit.body.serve(false).expect("serve saved answer");
+            assert_eq!(aac_core::sha256_hex(&bytes), digest);
+        });
+        eprintln!("cold save peak {save_peak} bytes, restart load peak {load_peak} bytes");
+        assert!(save_peak < 16 * MIB && load_peak < 32 * MIB);
     }
     #[tokio::test]
     async fn saved_reuses_exact_bytes_and_survives_memory_eviction() {

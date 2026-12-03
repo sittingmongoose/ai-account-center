@@ -328,13 +328,14 @@ pub fn poll_delay(answer: &Value, waited_ms: f64) -> f64 {
     }
     let act = &facts["activity"];
     let busy_now = act.get("status").and_then(Value::as_str) == Some("loading")
-        || act.get("refreshing") == Some(&Value::Bool(true));
+        || act.get("refreshing") == Some(&Value::Bool(true))
+        || facts.get("refreshing") == Some(&Value::Bool(true));
     let converging = act.get("scanning") == Some(&Value::Bool(true));
     if !busy_now && !converging {
         return 0.0;
     }
     if truthy(act.get("totals")) {
-        return 60_000.0;
+        return if busy_now { 10_000.0 } else { 60_000.0 };
     }
     if !busy_now {
         return 15_000.0;
@@ -984,6 +985,13 @@ mod tests {
                 &a(json!({"activity": {"status": "loading", "totals": {}}})),
                 0.0
             ),
+            10_000.0
+        );
+        assert_eq!(
+            poll_delay(
+                &a(json!({"activity": {"scanning": true, "totals": true}})),
+                0.0
+            ),
             60_000.0
         );
         assert_eq!(
@@ -993,6 +1001,18 @@ mod tests {
         assert_eq!(
             poll_delay(&a(json!({"activity": {"refreshing": true}})), f64::INFINITY),
             10_000.0
+        );
+    }
+
+    #[test]
+    fn a_scan_with_cached_totals_polls_again_within_ten_seconds() {
+        let collecting = json!({"facts": {
+            "activity": {"status": "ok", "refreshing": true, "totals": true}
+        }});
+        let delay = poll_delay(&collecting, f64::INFINITY);
+        assert!(
+            (1_000.0..=10_000.0).contains(&delay),
+            "poll delay {delay} ms"
         );
     }
 
