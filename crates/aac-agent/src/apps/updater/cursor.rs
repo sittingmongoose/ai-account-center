@@ -2155,6 +2155,15 @@ At line:1 char:28
         row
     }
 
+    fn separator_neutral(mut row: Value) -> Value {
+        if let Some(executable) = row.pointer_mut("/diagnostics/owner/executable")
+            && let Some(text) = executable.as_str()
+        {
+            *executable = Value::String(text.replace('\\', "/"));
+        }
+        row
+    }
+
     fn finish(mut row: AppRow, cx: &Context) -> Value {
         if row.diagnostics.is_none() {
             let value = row.to_value();
@@ -2564,6 +2573,7 @@ At line:1 char:28
         .expect("checked-in Cursor rows");
         let mut diffs = Vec::new();
         for (name, got) in rows {
+            let got = separator_neutral(got);
             let Some(want) = oracle.get(&name) else {
                 diffs.push(format!("{name}: missing in oracle"));
                 continue;

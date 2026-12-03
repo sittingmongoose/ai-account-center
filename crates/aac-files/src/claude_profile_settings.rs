@@ -5,7 +5,7 @@ use crate::{ensure_directory, require_absolute, single_link, sync_directory, try
 use aac_core::{Cause, Failure};
 use serde_json::{Map, Value};
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read as _, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -72,7 +72,7 @@ pub fn backup_path(ccs_root: &Path, profile_name: &str) -> Option<PathBuf> {
 
 fn settings_policy(root: &Path) -> ReadPolicy<'_> {
     ReadPolicy::capped(MAX_BYTES as u64)
-        .mode(Mode::OwnerOnly)
+        .mode(Mode::Private)
         .owner(Owner::Mine)
         .ancestors(Ancestors::NoLinkBelow(root))
 }
@@ -127,12 +127,30 @@ pub(crate) fn read_private_file(
     allowed_root: &Path,
     path: &Path,
 ) -> Result<Option<Vec<u8>>, Failure> {
-    match read::read(path, &settings_policy(allowed_root)) {
-        Read::Absent => Ok(None),
-        Read::Bytes(bytes, _) if single_link(path) => Ok(Some(bytes)),
-        Read::Directory | Read::NotRegular | Read::TooLarge => Err(damaged_file()),
-        _ => Err(unsafe_file()),
+    let file = match read::open(path, &settings_policy(allowed_root)) {
+        Ok((file, _)) => file,
+        Err(Read::Absent) => return Ok(None),
+        Err(Read::Directory | Read::NotRegular | Read::TooLarge) => return Err(damaged_file()),
+        Err(_) => return Err(unsafe_file()),
+    };
+    #[cfg(windows)]
+    crate::windows_acl::admit_grantees(
+        &file,
+        crate::windows_acl::Grantees::OwnerSystemAndAdministrators,
+    )
+    .map_err(|_| unsafe_file())?;
+    let mut bytes = Vec::new();
+    (&file)
+        .take(MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| unsafe_file())?;
+    if bytes.len() > MAX_BYTES {
+        return Err(damaged_file());
     }
+    if !single_link(path) {
+        return Err(unsafe_file());
+    }
+    Ok(Some(bytes))
 }
 
 fn parse_settings(bytes: &[u8]) -> Result<(Map<String, Value>, Option<String>), Failure> {
@@ -537,6 +555,19 @@ mod tests {
     }
 
     fn write_0600(path: &Path, content: &[u8]) {
+        #[cfg(windows)]
+        if !path.exists() {
+            let mut file = crate::windows_acl::create_owner_only(path).unwrap();
+            file.write_all(content).unwrap();
+            drop(file);
+            let granted = std::process::Command::new("icacls")
+                .arg(path)
+                .args(["/grant", "*S-1-5-18:F", "*S-1-5-32-544:F"])
+                .output()
+                .unwrap();
+            assert!(granted.status.success(), "grant SYSTEM and Administrators");
+            return;
+        }
         fs::write(path, content).unwrap();
         #[cfg(unix)]
         {
@@ -684,6 +715,37 @@ mod tests {
         let replaced: Value = serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
         assert_eq!(replaced["env"][TOKEN_KEY], TOKEN_A);
         assert_eq!(replaced["keep"], 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_settings_file_other_users_can_read_is_refused_on_windows() {
+        let (_dir, home, ccs, profile) = fixture();
+        let settings = profile.join(FILE_NAME);
+        write_0600(&settings, b"{\"theme\":\"light\"}");
+        assert_eq!(inspect(&home, &profile), Inspect::Absent);
+        for grantee in ["*S-1-5-32-545:R", "*S-1-1-0:R"] {
+            let granted = std::process::Command::new("icacls")
+                .arg(&settings)
+                .args(["/grant", grantee])
+                .output()
+                .unwrap();
+            assert!(granted.status.success(), "grant {grantee}");
+            assert_eq!(inspect(&home, &profile), Inspect::Unreadable);
+            assert_eq!(
+                apply(&ccs, &home, &profile, "work", TOKEN_A, "absent")
+                    .unwrap_err()
+                    .cause,
+                Cause::PermissionDenied
+            );
+            let removed = std::process::Command::new("icacls")
+                .arg(&settings)
+                .args(["/remove:g", &grantee[..grantee.len() - 2]])
+                .output()
+                .unwrap();
+            assert!(removed.status.success(), "remove {grantee}");
+        }
+        assert_eq!(fs::read(&settings).unwrap(), b"{\"theme\":\"light\"}");
     }
 
     #[cfg(unix)]

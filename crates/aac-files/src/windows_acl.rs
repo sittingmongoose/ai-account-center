@@ -30,11 +30,12 @@ use windows_sys::{
             AddAccessAllowedAceEx,
             Authorization::{GetSecurityInfo, SE_FILE_OBJECT},
             CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetLengthSid,
-            GetTokenInformation, InitializeAcl, InitializeSecurityDescriptor, OBJECT_INHERIT_ACE,
+            GetTokenInformation, InitializeAcl, InitializeSecurityDescriptor, IsWellKnownSid,
+            OBJECT_INHERIT_ACE,
             OWNER_SECURITY_INFORMATION, PSID, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES,
             SECURITY_DESCRIPTOR, SECURITY_MAX_SID_SIZE, SetSecurityDescriptorControl,
             SetSecurityDescriptorDacl, SetSecurityDescriptorOwner, TOKEN_QUERY, TOKEN_USER,
-            TokenUser,
+            TokenUser, WinBuiltinAdministratorsSid, WinLocalSystemSid,
         },
         Storage::FileSystem::{
             CREATE_NEW, CreateFileW, DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS,
@@ -86,7 +87,17 @@ fn with_user_sid<T>(use_sid: impl FnOnce(PSID) -> T) -> io::Result<T> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Grantees {
+    OwnerOnly,
+    OwnerSystemAndAdministrators,
+}
+
 pub(crate) fn admit_owner_only(file: &File) -> Result<(), Read> {
+    admit_grantees(file, Grantees::OwnerOnly)
+}
+
+pub(crate) fn admit_grantees(file: &File, grantees: Grantees) -> Result<(), Read> {
     struct Descriptor(windows_sys::Win32::Foundation::HLOCAL);
     impl Drop for Descriptor {
         fn drop(&mut self) {
@@ -131,7 +142,12 @@ pub(crate) fn admit_owner_only(file: &File) -> Result<(), Read> {
                 ACCESS_DENIED_ACE_TYPE => {}
                 ACCESS_ALLOWED_ACE_TYPE => {
                     let ace = entry.cast::<ACCESS_ALLOWED_ACE>();
-                    if EqualSid(addr_of!((*ace).SidStart).cast_mut().cast(), owner) == 0 {
+                    let grantee: PSID = addr_of!((*ace).SidStart).cast_mut().cast();
+                    let admitted = EqualSid(grantee, owner) != 0
+                        || (grantees == Grantees::OwnerSystemAndAdministrators
+                            && (IsWellKnownSid(grantee, WinLocalSystemSid) != 0
+                                || IsWellKnownSid(grantee, WinBuiltinAdministratorsSid) != 0));
+                    if !admitted {
                         return Err(Read::BadMode);
                     }
                 }

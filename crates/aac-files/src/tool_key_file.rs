@@ -602,6 +602,20 @@ mod tests {
     }
 
     fn write_0600(path: &Path, content: &[u8]) {
+        #[cfg(windows)]
+        if !path.exists() {
+            use std::io::Write as _;
+            let mut file = crate::windows_acl::create_owner_only(path).unwrap();
+            file.write_all(content).unwrap();
+            drop(file);
+            let granted = std::process::Command::new("icacls")
+                .arg(path)
+                .args(["/grant", "*S-1-5-18:F", "*S-1-5-32-544:F"])
+                .output()
+                .unwrap();
+            assert!(granted.status.success(), "grant SYSTEM and Administrators");
+            return;
+        }
         fs::write(path, content).unwrap();
         #[cfg(unix)]
         {
