@@ -566,6 +566,7 @@ struct MsgState {
     devin_pending_messages: Option<Box<crate::read::devin::PendingMessages>>,
     devin_next_key: Option<String>,
     devin_cut_overlap_ms: Option<u64>,
+    devin_cut_replay: Option<Box<crate::read::devin::CutReplay>>,
     devin_null_messages: Option<Box<crate::read::devin::NullMessages>>,
     devin_clock_ms: bool,
 }
@@ -584,6 +585,7 @@ impl MsgState {
             devin_pending_messages: print.devin_pending_messages.clone(),
             devin_next_key: print.devin_next_key.clone(),
             devin_cut_overlap_ms: print.devin_cut_overlap_ms,
+            devin_cut_replay: print.devin_cut_replay.clone(),
             devin_null_messages: print.devin_null_messages.clone(),
             devin_clock_ms: print.devin_clock_ms,
         }
@@ -606,6 +608,7 @@ impl MsgState {
             devin_pending_messages: (!pending.is_empty()).then(|| Box::new(pending)),
             devin_next_key: prior.devin_next_key(),
             devin_cut_overlap_ms: prior.devin_cut_overlap_ms(),
+            devin_cut_replay: prior.devin_cut_replay().map(Box::new),
             devin_null_messages: (!nulls.is_empty()).then(|| Box::new(nulls)),
             devin_clock_ms: prior.devin_clock_ms(),
         }
@@ -622,6 +625,7 @@ impl MsgState {
         print.devin_pending_messages = self.devin_pending_messages.clone();
         print.devin_next_key = self.devin_next_key.clone();
         print.devin_cut_overlap_ms = self.devin_cut_overlap_ms;
+        print.devin_cut_replay = self.devin_cut_replay.clone();
         print.devin_null_messages = self.devin_null_messages.clone();
         print.devin_clock_ms = self.devin_clock_ms;
     }
@@ -779,6 +783,7 @@ struct ScanAnswer {
     messages_limit: Option<usize>,
     messages_cut: bool,
     agy_ledger: Option<read::antigravity::AgyLedgerPlan>,
+    devin_cut_plan: Option<read::devin::DevinCutPlan>,
 }
 
 impl Serialize for ScanAnswer {
@@ -844,15 +849,18 @@ fn restore_whole_store_prior(kind: &str, print: &mut Print, prior: Option<&MsgSt
         if widened {
             print.devin_next_key = None;
             print.devin_cut_overlap_ms = None;
+            print.devin_cut_replay = None;
             print.devin_null_messages = None;
         } else if let Some(prior) = prior {
             print.devin_clock_ms = prior.devin_clock_ms;
             print.devin_next_key = prior.devin_next_key.clone();
             print.devin_cut_overlap_ms = prior.devin_cut_overlap_ms;
+            print.devin_cut_replay = prior.devin_cut_replay.clone();
             print.devin_null_messages = prior.devin_null_messages.clone();
         } else {
             print.devin_next_key = None;
             print.devin_cut_overlap_ms = None;
+            print.devin_cut_replay = None;
             print.devin_null_messages = None;
         }
         if let Some(prior_pending) = prior.and_then(|state| state.devin_pending_messages.as_ref()) {
@@ -887,11 +895,51 @@ fn first_devin_forward(messages: &[Message]) -> HashMap<&str, (u64, &str)> {
     first
 }
 
-fn defer_devin_forward(print: &mut Print, ms: u64, key: &str) {
+fn first_devin_overlap(messages: &[Message]) -> HashMap<&str, (u64, &str)> {
+    let mut first = HashMap::new();
+    for message in messages {
+        if let Some(DevinCursor::OverlapReplay(ms, key)) = &message.devin_cursor {
+            first.entry(message.filekey.as_str()).or_insert((*ms, key.as_str()));
+        }
+    }
+    first
+}
+
+fn apply_devin_cut_replay(print: &mut Print, replay: read::devin::CutReplay) {
+    print.msg_through = Some(replay.r72_safe_floor_ms());
     print.msg_head = None;
-    print.msg_through = Some(ms);
-    print.devin_next_key = Some(key.to_owned());
+    print.devin_next_key = None;
+    print.devin_cut_overlap_ms = None;
+    print.devin_cut_replay = Some(Box::new(replay));
     print.devin_clock_ms = true;
+}
+
+fn preserve_devin_cut_on_unkept(
+    print: &mut Print,
+    prior: Option<&MsgState>,
+    plan: Option<&read::devin::DevinCutPlan>,
+    changed: bool,
+) {
+    if plan.is_some_and(|p| p.widened) {
+        return;
+    }
+    let db_changed = plan.map_or(changed, |p| p.changed);
+    if let Some(mut replay) = print.devin_cut_replay.take().map(|r| *r) {
+        if db_changed {
+            replay.note_intervening_change();
+        }
+        apply_devin_cut_replay(print, replay);
+        return;
+    }
+    if let Some(anchor) = print.devin_cut_overlap_ms.take() {
+        let next_ms = prior.and_then(|s| s.msg_through).unwrap_or(0);
+        let next_key = prior.and_then(|s| s.devin_next_key.clone());
+        let mut replay = read::devin::CutReplay::from_r73_cut(anchor, next_ms, next_key);
+        if db_changed {
+            replay.note_intervening_change();
+        }
+        apply_devin_cut_replay(print, replay);
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -1029,10 +1077,12 @@ impl ScanAnswer {
     fn apply_partial_cut(&mut self, saved_fresh: &[HashMap<String, MsgState>], saved_partial: &[bool], keep: usize) {
         self.restore_fresh(saved_fresh, saved_partial);
         let first_devin_omitted_forward = first_devin_forward(&self.messages[keep..]);
+        let first_devin_omitted_overlap = first_devin_overlap(&self.messages[keep..]);
         let mut last_sent: HashMap<(&str, &str), Option<u64>> = HashMap::new();
         let mut last_zcode_rowid: HashMap<&str, Option<i64>> = HashMap::new();
         let mut kept_count: HashMap<(&str, &str), usize> = HashMap::new();
         let mut last_devin_forward_ms: HashMap<&str, u64> = HashMap::new();
+        let mut kept_devin_overlap: HashSet<&str> = HashSet::new();
         for message in &self.messages[..keep] {
             let key = (message.kind.as_str(), message.filekey.as_str());
             last_sent.insert(key, message.offset);
@@ -1040,13 +1090,19 @@ impl ScanAnswer {
             if message.kind == "zcode" {
                 last_zcode_rowid.insert(message.filekey.as_str(), message.zcode_rowid);
             }
-            if message.kind == "devin"
-                && let Some(DevinCursor::Forward(node_ms, _)) = &message.devin_cursor
-            {
-                last_devin_forward_ms
-                    .entry(message.filekey.as_str())
-                    .and_modify(|ms| *ms = (*ms).max(*node_ms))
-                    .or_insert(*node_ms);
+            if message.kind == "devin" {
+                match &message.devin_cursor {
+                    Some(DevinCursor::Forward(node_ms, _)) => {
+                        last_devin_forward_ms
+                            .entry(message.filekey.as_str())
+                            .and_modify(|ms| *ms = (*ms).max(*node_ms))
+                            .or_insert(*node_ms);
+                    }
+                    Some(DevinCursor::OverlapReplay(_, _)) => {
+                        kept_devin_overlap.insert(message.filekey.as_str());
+                    }
+                    _ => {}
+                }
             }
         }
         let mut omitted: HashMap<(&str, &str), Option<u64>> = HashMap::new();
@@ -1056,6 +1112,7 @@ impl ScanAnswer {
                 .or_insert(message.offset);
         }
         let agy_ledger = self.agy_ledger.as_ref();
+        let devin_cut_plan = self.devin_cut_plan.as_ref();
         for (kind, data) in &mut self.kinds {
             for (file, print) in &mut data.fingerprints.fresh {
                 let lookup = (kind.as_str(), file.as_str());
@@ -1064,29 +1121,110 @@ impl ScanAnswer {
                 };
                 let prior = data.prior_msg_state.get(file);
                 if kind == "devin" {
+                    let plan = devin_cut_plan.filter(|plan| plan.filekey == *file);
                     let kept_for_file = kept_count.contains_key(&lookup);
                     if !kept_for_file {
                         restore_whole_store_prior(kind, print, prior, &mut data.partial);
-                    }
-                    if (kept_for_file || print.devin_cut_overlap_ms.is_some())
-                        && let Some(&(ms, key)) = first_devin_omitted_forward.get(file.as_str())
-                    {
-                        let prior_overlap = prior
-                            .filter(|state| {
-                                state.devin_clock_ms
-                                    && print
-                                        .sqlite_min_date_ms
-                                        .zip(state.sqlite_min_date_ms)
-                                        .is_none_or(|(new_min, old_min)| new_min >= old_min)
-                            })
-                            .and_then(|state| {
-                                state
-                                    .devin_cut_overlap_ms
-                                    .or(state.msg_through.filter(|_| state.msg_head.is_some()))
+                        preserve_devin_cut_on_unkept(print, prior, plan, !data.prior_unchanged.contains(file));
+                    } else {
+                        let saved_cut = print.devin_cut_replay.clone();
+                        let prior_high = plan.map_or(0, |p| p.prior_high_ms);
+                        let new_high = prior_high.max(last_devin_forward_ms.get(file.as_str()).copied().unwrap_or(0));
+                        let new_forward = first_devin_omitted_forward
+                            .get(file.as_str())
+                            .map(|&(ms, key)| (ms, key.to_owned()))
+                            .or_else(|| {
+                                saved_cut.as_ref().and_then(|r| {
+                                    r.forward_ms.map(|ms| (ms, r.forward_key.clone().unwrap_or_default()))
+                                })
                             });
-                        print.devin_cut_overlap_ms =
-                            last_devin_forward_ms.get(file.as_str()).copied().max(prior_overlap);
-                        defer_devin_forward(print, ms, key);
+                        let omitted_overlap = first_devin_omitted_overlap
+                            .get(file.as_str())
+                            .map(|&(ms, key)| (ms, key.to_owned()))
+                            .or_else(|| {
+                                saved_cut
+                                    .as_ref()
+                                    .and_then(|r| r.at_ms.map(|ms| (ms, r.at_key.clone().unwrap_or_default())))
+                            });
+                        let kept_overlap = kept_devin_overlap.contains(file.as_str());
+                        let overlap_was_in_progress = plan.is_some_and(|p| p.overlap_was_in_progress);
+                        let overlap_rescan_after = plan.is_some_and(|p| p.overlap_rescan_after);
+                        let overlap_rescan_from = plan.and_then(|p| p.overlap_rescan_from_ms);
+                        let (from_ms, until_ms, until_key, at_ms, at_key, rescan, rescan_from_ms) =
+                            if let Some((o_ms, o_key)) = omitted_overlap {
+                                let from_ms = plan
+                                    .and_then(|p| p.overlap_from_ms)
+                                    .or_else(|| saved_cut.as_ref().and_then(|r| r.from_ms));
+                                let until_ms = plan
+                                    .and_then(|p| p.overlap_until_ms)
+                                    .or_else(|| saved_cut.as_ref().and_then(|r| r.until_ms))
+                                    .unwrap_or_else(|| new_high.saturating_add(1));
+                                let until_key = plan
+                                    .and_then(|p| p.overlap_until_key.clone())
+                                    .or_else(|| saved_cut.as_ref().and_then(|r| r.until_key.clone()));
+                                if kept_overlap || overlap_was_in_progress {
+                                    (
+                                        from_ms,
+                                        Some(until_ms),
+                                        until_key,
+                                        Some(o_ms),
+                                        (!o_key.is_empty()).then_some(o_key),
+                                        overlap_rescan_after,
+                                        overlap_rescan_from,
+                                    )
+                                } else {
+                                    (from_ms, Some(until_ms), until_key, None, None, false, None)
+                                }
+                            } else if overlap_rescan_after {
+                                let from = overlap_rescan_from
+                                    .unwrap_or_else(|| read::devin::overlap_floor_ms(new_high))
+                                    .min(read::devin::overlap_floor_ms(new_high));
+                                let (until_ms, until_key) = match &new_forward {
+                                    Some((ms, key)) => (*ms, (!key.is_empty()).then(|| key.clone())),
+                                    None => (new_high.saturating_add(1), None),
+                                };
+                                (Some(from), Some(until_ms), until_key, None, None, false, None)
+                            } else if let Some(saved) = saved_cut.as_ref().filter(|r| r.from_ms.is_some()) {
+                                (
+                                    saved.from_ms,
+                                    saved.until_ms,
+                                    saved.until_key.clone(),
+                                    saved.at_ms,
+                                    saved.at_key.clone(),
+                                    saved.rescan,
+                                    saved.rescan_from_ms,
+                                )
+                            } else {
+                                (None, None, None, None, None, false, None)
+                            };
+                        if new_forward.is_some() || from_ms.is_some() {
+                            let (forward_ms, forward_key) = match new_forward {
+                                Some((ms, key)) => (Some(ms), (!key.is_empty()).then_some(key)),
+                                None => (None, None),
+                            };
+                            apply_devin_cut_replay(
+                                print,
+                                read::devin::CutReplay {
+                                    forward_ms,
+                                    forward_key,
+                                    high_ms: Some(new_high),
+                                    from_ms,
+                                    until_ms,
+                                    until_key,
+                                    at_ms,
+                                    at_key,
+                                    rescan,
+                                    rescan_from_ms,
+                                },
+                            );
+                        } else {
+                            print.devin_cut_replay = None;
+                            print.devin_cut_overlap_ms = None;
+                            print.devin_next_key = None;
+                            print.devin_clock_ms = true;
+                            print.msg_through = Some(new_high);
+                            print.msg_head = Some("store".to_string());
+                        }
                     }
                 } else if is_whole_store(kind) {
                     if let Some(last) = last_sent.get(&lookup) {
@@ -1145,7 +1283,12 @@ impl ScanAnswer {
             }
         }
         for message in &self.messages[keep..] {
-            if message.kind != "devin" || matches!(message.devin_cursor, Some(DevinCursor::Forward(_, _))) {
+            if message.kind != "devin"
+                || matches!(
+                    message.devin_cursor,
+                    Some(DevinCursor::Forward(_, _) | DevinCursor::OverlapReplay(_, _))
+                )
+            {
                 continue;
             }
             let Some((_, data)) = self.kinds.iter_mut().find(|(kind, _)| kind == "devin") else {
@@ -1178,24 +1321,22 @@ impl ScanAnswer {
 
     fn apply_hours_only_fallback(&mut self, saved_fresh: &[HashMap<String, MsgState>], saved_partial: &[bool]) {
         self.restore_fresh(saved_fresh, saved_partial);
-        let first_devin_omitted_forward = first_devin_forward(&self.messages);
         let mut first_dropped: HashMap<(&str, &str), Option<u64>> = HashMap::new();
         for message in &self.messages {
             first_dropped
                 .entry((message.kind.as_str(), message.filekey.as_str()))
                 .or_insert(message.offset);
         }
+        let devin_cut_plan = self.devin_cut_plan.as_ref();
         for (kind, data) in &mut self.kinds {
             for (file, print) in &mut data.fingerprints.fresh {
                 let prior = data.prior_msg_state.get(file);
                 if let Some(first_offset) = first_dropped.get(&(kind.as_str(), file.as_str())) {
                     if is_whole_store(kind) {
                         restore_whole_store_prior(kind, print, prior, &mut data.partial);
-                        if kind == "devin"
-                            && print.devin_cut_overlap_ms.is_some()
-                            && let Some(&(ms, key)) = first_devin_omitted_forward.get(file.as_str())
-                        {
-                            defer_devin_forward(print, ms, key);
+                        if kind == "devin" {
+                            let plan = devin_cut_plan.filter(|plan| plan.filekey == *file);
+                            preserve_devin_cut_on_unkept(print, prior, plan, !data.prior_unchanged.contains(file));
                         }
                     } else {
                         if prior.is_some_and(|state| state.msg_through.is_some()) {
@@ -1760,9 +1901,7 @@ impl ScanAnswer {
             return;
         }
         match &message.devin_cursor {
-            Some(DevinCursor::Forward(node_ms, key)) => {
-                defer_devin_forward(print, *node_ms, key);
-            }
+            Some(DevinCursor::Forward(_, _) | DevinCursor::OverlapReplay(_, _)) => {}
             Some(DevinCursor::OverflowReplay(node_ms, key)) => {
                 let keys = print.devin_pending_messages.get_or_insert_with(Default::default);
                 keys.rewind_overflow(*node_ms, key.clone());
@@ -2487,6 +2626,7 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
         messages_limit: None,
         messages_cut: collector.messages_cut,
         agy_ledger: collector.agy_ledger.take(),
+        devin_cut_plan: collector.devin_cut_plan.take(),
     }
 }
 
@@ -2909,6 +3049,7 @@ fn r74_page_aggregate_bounds_oversized_answer_with_no_active_kind() {
         messages_limit: None,
         messages_cut: false,
         agy_ledger: None,
+        devin_cut_plan: None,
     };
     let bytes = multi.bounded_bytes(cap);
     assert!(
@@ -2933,6 +3074,7 @@ fn r74_page_aggregate_bounds_oversized_answer_with_no_active_kind() {
         messages_limit: None,
         messages_cut: false,
         agy_ledger: None,
+        devin_cut_plan: None,
     };
     let bytes = single.bounded_bytes(cap);
     assert!(
@@ -3051,6 +3193,7 @@ fn r74_page_aggregate_cursor_over_estimate_strips_meta_without_empty_livelock() 
             messages_limit: None,
             messages_cut: false,
             agy_ledger: None,
+            devin_cut_plan: None,
         }
     };
     let base_with_small_placeholder = serde_json::to_vec(&build(false, Some(srow_aggregate_key(&srow0))))

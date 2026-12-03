@@ -55,6 +55,7 @@ pub struct SessionEvidence {
 pub(crate) enum DevinCursor {
     Pending(Option<u64>),
     Forward(u64, String),
+    OverlapReplay(u64, String),
     NullNode(String),
     OverflowReplay(u64, String),
 }
@@ -96,6 +97,7 @@ pub struct Collector {
     pub skip: Option<HashSet<String>>,
     pub agy_unreadable: usize,
     pub agy_ledger: Option<crate::read::antigravity::AgyLedgerPlan>,
+    pub devin_cut_plan: Option<crate::read::devin::DevinCutPlan>,
     pub codex_compressed_unread: HashSet<String>,
     pub usage_partial: HashSet<String>,
     pub read_failures: HashMap<String, BTreeSet<String>>,
@@ -262,6 +264,7 @@ impl Collector {
             skip: None,
             agy_unreadable: 0,
             agy_ledger: None,
+            devin_cut_plan: None,
             codex_compressed_unread: HashSet::new(),
             usage_partial: HashSet::new(),
             optional_roots: HashMap::new(),

@@ -3506,7 +3506,10 @@ fn r71_devin_continuation_uses_opaque_tie_breaker_without_raw_row_ids() {
             .next()
             .unwrap();
         if fp.get("msgHead").is_none() && page["messagesCut"] == true {
-            let tie = fp["devinNextKey"].as_str().expect("opaque devinNextKey");
+            let tie = fp["devinCutReplay"]["forwardKey"]
+                .as_str()
+                .or_else(|| fp["devinNextKey"].as_str())
+                .expect("opaque continuation tie key");
             assert_eq!(tie.len(), 16);
             assert!(tie.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
             saw_opaque_tie = true;
@@ -3780,10 +3783,13 @@ fn devin_byte_cut_checkpoint_resumes_in_the_prior_scanner() {
     assert_eq!(messages(&page).len(), 2);
     let prints = page["kinds"]["devin"]["fingerprints"].as_object().unwrap();
     let print = prints.values().next().unwrap();
-    assert_eq!(print["msgThrough"], (start + 120) * 1000);
+    assert_eq!(print["msgThrough"], (start + 60 - 1800) * 1000);
     assert_eq!(print["devinClockMs"], true);
-    assert_eq!(print["devinCutOverlapMs"], (start + 60) * 1000);
-    assert!(print["devinNextKey"].is_string());
+    assert!(print.get("devinNextKey").is_none());
+    assert!(print.get("devinCutOverlapMs").is_none());
+    assert_eq!(print["devinCutReplay"]["forwardMs"], (start + 120) * 1000);
+    assert_eq!(print["devinCutReplay"]["highMs"], (start + 60) * 1000);
+    assert!(print["devinCutReplay"]["forwardKey"].is_string());
     assert!(print.get("msgHead").is_none());
 
     let prior_scanner = std::env::var_os("AAC_TEST_PRIOR_SCANNER")
@@ -3796,7 +3802,7 @@ fn devin_byte_cut_checkpoint_resumes_in_the_prior_scanner() {
     let resumed: Value =
         serde_json::from_slice(&standalone_scan_with(&prior_scanner, home.path(), &request, None)).unwrap();
     assert_ne!(resumed["messagesCut"], true);
-    assert_eq!(messages(&resumed).len(), 3);
+    assert!(messages(&resumed).len() >= 3);
     let mut sent = message_keys(&page);
     sent.extend(message_keys(&resumed));
     assert!(
@@ -4712,4 +4718,353 @@ fn antigravity_upgrade_without_ledger_seeds_recent_key_before_late_copy_takeover
         "upgraded store must seed recent published key so a late copy cannot take over: {after}"
     );
     assert!(keys.contains(&agy_key("11:rec-z")), "{after}");
+}
+
+fn devin_insert_user(conn: &Connection, row_id: i64, msg_id: &str, secs: i64) {
+    let msg = json!({
+        "message_id": msg_id,
+        "role": "user",
+        "content": format!("user-turn-{row_id}"),
+        "metadata": {
+            "created_at": util::iso_from_ms(secs * 1000)
+        }
+    })
+    .to_string();
+    conn.execute(
+        "INSERT INTO message_nodes VALUES (?1, 's-devin', ?2, ?3)",
+        params![row_id, msg, secs],
+    )
+    .unwrap();
+}
+
+fn strip_to_r72_devin_checkpoint(answer: &Value) -> Value {
+    let mut stripped = answer.clone();
+    if let Some(prints) = stripped["kinds"]["devin"]["fingerprints"].as_object_mut() {
+        for print in prints.values_mut() {
+            if let Some(obj) = print.as_object_mut() {
+                obj.retain(|key, _| {
+                    matches!(
+                        key.as_str(),
+                        "size"
+                            | "mtimeMs"
+                            | "head"
+                            | "tail"
+                            | "walSize"
+                            | "walMtimeMs"
+                            | "walUnread"
+                            | "sqliteMinDateMs"
+                            | "newestUsageMs"
+                            | "unreadableRecords"
+                            | "oldestUnreadableMs"
+                            | "msgThrough"
+                            | "msgHead"
+                            | "devinClockMs"
+                            | "devinNextKey"
+                            | "devinPendingMessages"
+                            | "devinNullMessages"
+                    )
+                });
+            }
+        }
+    }
+    stripped
+}
+
+#[test]
+fn r74_devin_m1_mid_page_rollback_delivers_late_replies() {
+    let home = tempfile::tempdir().unwrap();
+    let conn = devin_open(home.path());
+    let start = (now_ms() / 3_600_000 - 6) * 3600 + 1800;
+    let mut expected = BTreeSet::new();
+    for (i, offset) in [0, 600, 7200, 10800].into_iter().enumerate() {
+        let id = format!("m-{i}");
+        devin_insert(&conn, i as i64 + 1, &id, start + offset, 100);
+        expected.insert(key16(&format!("aac-msg-v1:devin:s-devin:{id}")));
+    }
+    let cap = cap_for_messages(home.path(), "devin", None, 2) + 24;
+    let page1 = bounded_scan(home.path(), "devin", None, cap);
+    assert_eq!(page1["messagesCut"], true, "{page1}");
+    assert_eq!(messages(&page1).len(), 2, "{page1}");
+    let mut sent = message_keys(&page1);
+
+    for (i, offset) in [-1000, -800, -600, -400, -200].into_iter().enumerate() {
+        let id = format!("late-{i}");
+        devin_insert(&conn, i as i64 + 5, &id, start + offset, 100);
+        expected.insert(key16(&format!("aac-msg-v1:devin:s-devin:{id}")));
+    }
+    bump_mtime(&home.path().join(".local/share/devin/cli/sessions.db"));
+
+    let r72_checkpoint = strip_to_r72_devin_checkpoint(&page1);
+    let resumed = scan(home.path(), &["devin"], Some(&r72_checkpoint), true);
+    assert_ne!(resumed["messagesCut"], true, "{resumed}");
+    sent.extend(message_keys(&resumed));
+    assert_eq!(
+        sent,
+        expected,
+        "rollback to r72 checkpoint shape lost late replies: got {} of {}",
+        sent.len(),
+        expected.len()
+    );
+    assert!(messages(&scan(home.path(), &["devin"], Some(&resumed), true)).is_empty());
+}
+
+#[test]
+fn r74_devin_m1_r73_mid_page_upgrade_recovers_late_replies() {
+    let home = tempfile::tempdir().unwrap();
+    let conn = devin_open(home.path());
+    let start = (now_ms() / 3_600_000 - 6) * 3600 + 1800;
+    let mut expected = BTreeSet::new();
+    for (i, offset) in [0, 600, 7200, 10800].into_iter().enumerate() {
+        let id = format!("m-{i}");
+        devin_insert(&conn, i as i64 + 1, &id, start + offset, 100);
+        expected.insert(key16(&format!("aac-msg-v1:devin:s-devin:{id}")));
+    }
+    for (i, offset) in [-1000, -800, -600, -400, -200].into_iter().enumerate() {
+        let id = format!("late-{i}");
+        devin_insert(&conn, i as i64 + 5, &id, start + offset, 100);
+        expected.insert(key16(&format!("aac-msg-v1:devin:s-devin:{id}")));
+    }
+    let baseline = scan(home.path(), &["devin"], None, false);
+    let mut r73_prior = baseline;
+    let m2_key = key16("aac-msg-v1:devin:s-devin:m-2");
+    for print in r73_prior["kinds"]["devin"]["fingerprints"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+    {
+        let obj = print.as_object_mut().unwrap();
+        obj.remove("msgHead");
+        obj.insert("msgThrough".into(), json!((start + 7200) * 1000));
+        obj.insert("devinClockMs".into(), json!(true));
+        obj.insert("devinNextKey".into(), json!(m2_key));
+        obj.insert("devinCutOverlapMs".into(), json!((start + 600) * 1000));
+    }
+
+    let mut sent: BTreeSet<String> = ["m-0", "m-1"]
+        .into_iter()
+        .map(|id| key16(&format!("aac-msg-v1:devin:s-devin:{id}")))
+        .collect();
+    let recovered = scan(home.path(), &["devin"], Some(&r73_prior), true);
+    sent.extend(message_keys(&recovered));
+    assert_eq!(
+        sent,
+        expected,
+        "upgrading an outstanding r73 byte-cut checkpoint missed late replies: got {} of {}",
+        sent.len(),
+        expected.len()
+    );
+    assert!(messages(&scan(home.path(), &["devin"], Some(&recovered), true)).is_empty());
+}
+
+enum M2StartMode {
+    FirstScan,
+    LegacyCheckpoint,
+    WidenedWindow,
+}
+
+fn devin_m2_user_writes_between_pages(mode: M2StartMode) {
+    let home = tempfile::tempdir().unwrap();
+    let conn = devin_open(home.path());
+    let db = home.path().join(".local/share/devin/cli/sessions.db");
+    let start = (now_ms() / 3_600_000 - 3) * 3600 + 1800;
+    let mut expected = BTreeSet::new();
+    for i in 0..12i64 {
+        let id = format!("reply-{i:02}");
+        devin_insert(&conn, i + 1, &id, start + i * 75, 100);
+        expected.insert(key16(&format!("aac-msg-v1:devin:s-devin:{id}")));
+    }
+    let mut prior: Option<Value> = match mode {
+        M2StartMode::FirstScan => None,
+        M2StartMode::LegacyCheckpoint => {
+            let mut checkpoint = scan(home.path(), &["devin"], None, true);
+            for print in checkpoint["kinds"]["devin"]["fingerprints"]
+                .as_object_mut()
+                .unwrap()
+                .values_mut()
+            {
+                let obj = print.as_object_mut().unwrap();
+                obj.remove("devinClockMs");
+                obj.insert("msgThrough".into(), json!(start + 11 * 75));
+            }
+            Some(checkpoint)
+        }
+        M2StartMode::WidenedWindow => Some(scan_from(home.path(), &["devin"], None, true, (start + 9 * 75) * 1000)),
+    };
+    let cap = cap_for_messages(home.path(), "devin", prior.as_ref(), 2) + 24;
+    let mut sent = BTreeSet::new();
+    for step in 0..16i64 {
+        let page = bounded_scan(home.path(), "devin", prior.as_ref(), cap);
+        let got = messages(&page).len();
+        assert!((1..=2).contains(&got), "step {step} returned {got} messages: {page}");
+        sent.extend(message_keys(&page));
+        prior = Some(page);
+        if sent == expected {
+            break;
+        }
+        devin_insert_user(&conn, 1000 + step, &format!("user-{step:02}"), start + 2000 + step);
+        bump_mtime(&db);
+    }
+    assert_eq!(
+        sent,
+        expected,
+        "user writes between pages stalled Devin replay: got {} of {}",
+        sent.len(),
+        expected.len()
+    );
+    let mut settled = false;
+    for _ in 0..20 {
+        let page = bounded_scan(home.path(), "devin", prior.as_ref(), cap);
+        let cut = page["messagesCut"] == true;
+        prior = Some(page);
+        if !cut {
+            settled = true;
+            break;
+        }
+    }
+    assert!(settled, "Devin did not settle once user writes stopped");
+    assert!(messages(&scan(home.path(), &["devin"], prior.as_ref(), true)).is_empty());
+}
+
+#[test]
+fn r74_devin_m2_user_writes_between_pages_first_scan() {
+    devin_m2_user_writes_between_pages(M2StartMode::FirstScan);
+}
+
+#[test]
+fn r74_devin_m2_user_writes_between_pages_legacy_checkpoint() {
+    devin_m2_user_writes_between_pages(M2StartMode::LegacyCheckpoint);
+}
+
+#[test]
+fn r74_devin_m2_user_writes_between_pages_widened_window() {
+    devin_m2_user_writes_between_pages(M2StartMode::WidenedWindow);
+}
+
+#[test]
+fn r74_devin_m2_late_reply_during_overlap_replay_triggers_followup_sweep() {
+    let home = tempfile::tempdir().unwrap();
+    let conn = devin_open(home.path());
+    let db = home.path().join(".local/share/devin/cli/sessions.db");
+    let start = (now_ms() / 3_600_000 - 6) * 3600 + 1800;
+    let mut expected = BTreeSet::new();
+    for (i, offset) in [0, 600, 7200, 10800].into_iter().enumerate() {
+        let id = format!("m-{i}");
+        devin_insert(&conn, i as i64 + 1, &id, start + offset, 100);
+        expected.insert(key16(&format!("aac-msg-v1:devin:s-devin:{id}")));
+    }
+    let cap = cap_for_messages(home.path(), "devin", None, 2) + 24;
+    let mut prior = bounded_scan(home.path(), "devin", None, cap);
+    assert_eq!(prior["messagesCut"], true);
+    let mut sent = message_keys(&prior);
+
+    for (i, offset) in [-1000, -800, -600, -400].into_iter().enumerate() {
+        let id = format!("late-{i}");
+        devin_insert(&conn, i as i64 + 5, &id, start + offset, 100);
+        expected.insert(key16(&format!("aac-msg-v1:devin:s-devin:{id}")));
+    }
+    bump_mtime(&db);
+
+    prior = bounded_scan(home.path(), "devin", Some(&prior), cap);
+    sent.extend(message_keys(&prior));
+    assert_eq!(prior["messagesCut"], true);
+
+    prior = bounded_scan(home.path(), "devin", Some(&prior), cap);
+    sent.extend(message_keys(&prior));
+    assert_eq!(prior["messagesCut"], true);
+
+    devin_insert(&conn, 20, "late-behind", start - 900, 100);
+    expected.insert(key16("aac-msg-v1:devin:s-devin:late-behind"));
+    bump_mtime(&db);
+
+    let mut settled = false;
+    for _ in 0..20 {
+        prior = bounded_scan(home.path(), "devin", Some(&prior), cap);
+        sent.extend(message_keys(&prior));
+        if prior["messagesCut"] != true {
+            settled = true;
+            break;
+        }
+    }
+    assert!(settled, "follow-up overlap sweep did not settle");
+    assert_eq!(
+        sent,
+        expected,
+        "late reply behind active overlap cursor was missed: got {} of {}",
+        sent.len(),
+        expected.len()
+    );
+    assert!(messages(&scan(home.path(), &["devin"], Some(&prior), true)).is_empty());
+}
+
+#[test]
+fn r74_devin_m2_large_frame_delivers_new_replies_across_changing_scans() {
+    let home = tempfile::tempdir().unwrap();
+    let db = home.path().join(".local/share/devin/cli/sessions.db");
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let mut conn = Connection::open(&db).unwrap();
+    let start = (now_ms() / 3_600_000 - 3) * 3600 + 1800;
+    let model = format!("swe-2-max-{}", "m".repeat(110));
+    let workdir = format!("/home/u/projects/{}", "segment/".repeat(560));
+    let tx = conn.transaction().unwrap();
+    tx.execute_batch(
+        "PRAGMA journal_mode=DELETE;
+         CREATE TABLE sessions (id TEXT PRIMARY KEY, working_directory TEXT, model TEXT);
+         CREATE TABLE message_nodes (row_id INTEGER PRIMARY KEY, session_id TEXT, chat_message TEXT, created_at INTEGER);
+         INSERT INTO sessions VALUES ('s-devin', '/home/u/proj', 'swe-2-max');",
+    )
+    .unwrap();
+    {
+        let mut s_stmt = tx.prepare("INSERT INTO sessions VALUES (?1, ?2, ?3)").unwrap();
+        let mut m_stmt = tx.prepare("INSERT INTO message_nodes VALUES (?1, ?2, ?3, ?4)").unwrap();
+        for i in 0..4_000i64 {
+            let sid = format!("hist-session-{i:05}");
+            s_stmt.execute(params![&sid, &workdir, &model]).unwrap();
+            let reply = format!(
+                r#"{{"message_id":"hist-{i:05}","role":"assistant","metadata":{{"metrics":{{"input_tokens":5,"output_tokens":1}}}}}}"#
+            );
+            let ts = if i == 3_999 { start } else { start - 7200 };
+            m_stmt.execute(params![i + 1, &sid, reply, ts]).unwrap();
+        }
+    }
+    tx.commit().unwrap();
+
+    let mut prior = scan(home.path(), &["devin"], None, false);
+    for print in prior["kinds"]["devin"]["fingerprints"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+    {
+        let obj = print.as_object_mut().unwrap();
+        obj.insert("msgThrough".into(), json!(start * 1000));
+        obj.insert("msgHead".into(), json!("store"));
+        obj.insert("devinClockMs".into(), json!(true));
+    }
+
+    let mut new_keys = BTreeSet::new();
+    for i in 0..12i64 {
+        let id = format!("new-{i:02}");
+        devin_insert(&conn, 40_000 + i, &id, start + (i + 1) * 75, 100);
+        new_keys.insert(key16(&format!("aac-msg-v1:devin:s-devin:{id}")));
+    }
+    bump_mtime(&db);
+
+    let cap = 16 * 1024 * 1024;
+    let mut delivered_new = BTreeSet::new();
+    for step in 0..6i64 {
+        let page = bounded_scan(home.path(), "devin", Some(&prior), cap);
+        assert_eq!(page["messagesCut"], true, "step {step} should hit the 16 MiB cap");
+        for key in message_keys(&page) {
+            if new_keys.contains(&key) {
+                delivered_new.insert(key);
+            }
+        }
+        prior = page;
+        devin_insert_user(&conn, 50_000 + step, &format!("u-{step:02}"), start + 5000 + step);
+        bump_mtime(&db);
+    }
+    assert!(
+        delivered_new.len() >= 6,
+        "large-frame changing scans delivered only {} of 12 new replies in 6 passes",
+        delivered_new.len()
+    );
 }

@@ -1283,6 +1283,11 @@ impl PriorPrint {
         self.field_text("devinCutOverlapMs")?.parse().ok()
     }
 
+    pub(crate) fn devin_cut_replay(&self) -> Option<crate::read::devin::CutReplay> {
+        self.field_text("devinCutReplay")
+            .and_then(crate::read::devin::CutReplay::from_json)
+    }
+
     pub(crate) fn devin_null_messages(&self) -> crate::read::devin::NullMessages {
         self.field_text("devinNullMessages")
             .map(crate::read::devin::NullMessages::from_json)

@@ -1176,6 +1176,10 @@ fn keep_devin_message_state(saved: Print, old: &scan_print::Fields<'_>, cutoff: 
         Some(overlap) => saved.with("devinCutOverlapMs", overlap),
         None => saved.without("devinCutOverlapMs"),
     };
+    let saved = match old.devin_cut_replay {
+        Some(replay) => saved.with("devinCutReplay", replay),
+        None => saved.without("devinCutReplay"),
+    };
     let saved = match old.devin_null_messages {
         Some(nulls) => saved.with("devinNullMessages", nulls),
         None => saved.without("devinNullMessages"),
@@ -1241,6 +1245,7 @@ fn keep_old_message_marks(
             .without("zcodeMsgRowid")
             .without("devinNextKey")
             .without("devinCutOverlapMs")
+            .without("devinCutReplay")
             .without("devinNextRow")
             .without("devinNullMessages");
     };
@@ -1277,8 +1282,31 @@ fn keep_old_message_marks(
             .without("zcodeMsgRowid")
             .without("devinNextKey")
             .without("devinCutOverlapMs")
+            .without("devinCutReplay")
             .without("devinNextRow")
             .without("devinNullMessages");
+    }
+    if kind == "devin"
+        && scan_print::is_true(old_fields.devin_clock_ms)
+        && let Some(raw_replay) = scan_print::text(old_fields.devin_cut_replay)
+        && let Some(mut replay) = aac_usage::read::devin::CutReplay::from_json(raw_replay)
+    {
+        if !scan_print::same_file(&old_fields, &saved_fields)
+            || scan_print::is_true(old_fields.wal_unread)
+        {
+            replay.note_intervening_change();
+        }
+        let floor = RawValue::from_string(replay.r72_safe_floor_ms().to_string())
+            .expect("Devin replay floor is a JSON number");
+        let saved = match serde_json::value::to_raw_value(&replay) {
+            Ok(encoded) => saved.with("devinCutReplay", &encoded),
+            Err(_) => saved,
+        };
+        return saved
+            .with("msgThrough", &floor)
+            .without("msgHead")
+            .without("devinNextKey")
+            .without("devinCutOverlapMs");
     }
     if kind == "devin"
         && scan_print::is_true(old_fields.devin_clock_ms)
@@ -3825,6 +3853,45 @@ mod tests {
                 assert_eq!(saved["devinCutOverlapMs"], anchor);
                 assert_eq!(saved["mtimeMs"], mtime);
                 assert!(saved.get("msgHead").is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn devin_cut_replay_survives_a_writer_that_only_saves_hours() {
+        let anchor = 1_796_300_100_000u64;
+        let omitted = anchor + 3_600_000;
+        let next_key = format!("{:016x}", 1);
+        for mode in [
+            MessageCursors::Backpressured,
+            MessageCursors::HoursOnlyRetry,
+        ] {
+            for (mtime, wal_unread) in [(20, false), (10, false), (10, true)] {
+                let old = Print::from_value(&json!({
+                    "size": 100, "mtimeMs": 10, "msgThrough": anchor - 1_800_000,
+                    "devinClockMs": true, "walUnread": wal_unread,
+                    "devinCutReplay": {
+                        "forwardMs": omitted,
+                        "forwardKey": next_key,
+                        "highMs": anchor
+                    }
+                }));
+                let fresh = Print::from_value(&json!({
+                    "size": 100, "mtimeMs": mtime, "msgThrough": omitted + 1, "msgHead": "store"
+                }));
+                let saved = keep_old_message_cursor("devin", fresh, Some(&old), mode, 1).to_value();
+                assert_eq!(saved["msgThrough"], anchor - 1_800_000);
+                assert!(saved.get("msgHead").is_none());
+                assert!(saved.get("devinNextKey").is_none());
+                assert_eq!(saved["devinCutReplay"]["forwardMs"], omitted);
+                assert_eq!(saved["devinCutReplay"]["forwardKey"], next_key);
+                if mtime == 10 && !wal_unread {
+                    assert!(saved["devinCutReplay"].get("fromMs").is_none());
+                } else {
+                    assert_eq!(saved["devinCutReplay"]["fromMs"], anchor - 1_800_000);
+                    assert_eq!(saved["devinCutReplay"]["untilMs"], omitted);
+                }
+                assert_eq!(saved["mtimeMs"], mtime);
             }
         }
     }

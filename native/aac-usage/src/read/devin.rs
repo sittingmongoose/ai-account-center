@@ -291,6 +291,146 @@ impl NullMessages {
     }
 }
 
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CutReplay {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forward_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forward_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub high_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_key: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rescan: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rescan_from_ms: Option<u64>,
+}
+
+impl CutReplay {
+    pub fn from_json(raw: &str) -> Option<Self> {
+        let source = serde_json::from_str::<Self>(raw).ok()?;
+        let forward_ms = source.forward_ms;
+        let forward_key = forward_ms.and(source.forward_key).filter(|key| valid_hex_key(key));
+        let (from_ms, until_ms, until_key, at_ms, at_key) = match (source.from_ms, source.until_ms) {
+            (Some(from), Some(until)) => {
+                let until_key = source.until_key.filter(|key| valid_hex_key(key));
+                let at_ms = source.at_ms;
+                let at_key = at_ms.and(source.at_key).filter(|key| valid_hex_key(key));
+                (Some(from), Some(until), until_key, at_ms, at_key)
+            }
+            _ => (None, None, None, None, None),
+        };
+        let rescan = source.rescan;
+        let rescan_from_ms = rescan.then_some(source.rescan_from_ms).flatten();
+        let cleaned = Self {
+            forward_ms,
+            forward_key,
+            high_ms: source.high_ms,
+            from_ms,
+            until_ms,
+            until_key,
+            at_ms,
+            at_key,
+            rescan,
+            rescan_from_ms,
+        };
+        (!cleaned.is_empty()).then_some(cleaned)
+    }
+
+    pub fn from_r73_cut(anchor_ms: u64, next_ms: u64, next_key: Option<String>) -> Self {
+        let valid_key = next_key.filter(|key| valid_hex_key(key));
+        Self {
+            forward_ms: Some(next_ms),
+            forward_key: valid_key.clone(),
+            high_ms: Some(anchor_ms),
+            from_ms: Some(overlap_floor_ms(anchor_ms)),
+            until_ms: Some(next_ms),
+            until_key: valid_key,
+            at_ms: None,
+            at_key: None,
+            rescan: false,
+            rescan_from_ms: None,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.forward_ms.is_none() && self.from_ms.is_none() && !self.rescan
+    }
+
+    pub fn r72_safe_floor_ms(&self) -> u64 {
+        let mut floor = overlap_floor_ms(self.high_ms.unwrap_or(0));
+        if let Some(ms) = self.forward_ms {
+            floor = floor.min(ms);
+        }
+        if let Some(ms) = self.from_ms {
+            floor = floor.min(ms);
+        }
+        if let Some(ms) = self.rescan_from_ms {
+            floor = floor.min(ms);
+        }
+        floor
+    }
+
+    pub fn note_intervening_change(&mut self) {
+        let high = self.high_ms.unwrap_or(0);
+        let floor = overlap_floor_ms(high);
+        let ceiling = match self.forward_ms {
+            Some(ms) => (ms, self.forward_key.clone()),
+            None => (high.saturating_add(1), None),
+        };
+        if self.at_ms.is_some() {
+            self.rescan = true;
+            let rescan_floor = self.from_ms.map_or(floor, |from| from.min(floor));
+            self.rescan_from_ms = Some(self.rescan_from_ms.map_or(rescan_floor, |old| old.min(rescan_floor)));
+            return;
+        }
+        let next_from = [Some(floor), self.from_ms, self.rescan_from_ms]
+            .into_iter()
+            .flatten()
+            .min()
+            .unwrap_or(floor);
+        self.from_ms = Some(next_from);
+        let widen_until = match self.until_ms {
+            None => true,
+            Some(old_ms) => {
+                (old_ms, self.until_key.as_deref().unwrap_or("")) < (ceiling.0, ceiling.1.as_deref().unwrap_or(""))
+            }
+        };
+        if widen_until {
+            self.until_ms = Some(ceiling.0);
+            self.until_key = ceiling.1;
+        }
+        self.at_ms = None;
+        self.at_key = None;
+        self.rescan = false;
+        self.rescan_from_ms = None;
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DevinCutPlan {
+    pub filekey: String,
+    pub prior_high_ms: u64,
+    pub overlap_from_ms: Option<u64>,
+    pub overlap_until_ms: Option<u64>,
+    pub overlap_until_key: Option<String>,
+    pub overlap_was_in_progress: bool,
+    pub overlap_rescan_after: bool,
+    pub overlap_rescan_from_ms: Option<u64>,
+    pub changed: bool,
+    pub widened: bool,
+}
+
 fn scan_null_digest(
     connection: &rusqlite::Connection,
     min_date_ms: i64,
@@ -390,6 +530,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     let prior = collector.prior_print("devin", &filekey);
     let prior_next_key = prior.and_then(PriorPrint::devin_next_key);
     let prior_cut_overlap_ms = prior.and_then(PriorPrint::devin_cut_overlap_ms);
+    let prior_cut_replay = prior.and_then(PriorPrint::devin_cut_replay);
     let legacy_clock = !prior.is_some_and(PriorPrint::devin_clock_ms);
     let changed = !sqlite::same_contents(prior, &current);
     let needs_pending_dates = prior.is_some_and(PriorPrint::has_legacy_devin_pending_messages);
@@ -406,22 +547,27 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     let messages_read = collector.messages_wanted && collector.capture.is_none();
     let overflow_rewind = prior_pending.needs_replay() && messages_read;
     let null_rewind = prior_null.needs_replay() && messages_read;
+    let cut_rewind = (prior_cut_replay.is_some() || prior_cut_overlap_ms.is_some()) && messages_read;
     if sqlite::note_db(collector, "devin", &filekey, current)
         && !needs_pending_dates
         && !upgrade_messages
         && !overflow_rewind
         && !null_rewind
+        && !cut_rewind
     {
         sqlite::replay(collector, "devin", &filekey);
         collector.carry_store_messages_sent("devin", &filekey);
         save_message_state(
             collector,
             &filekey,
-            prior_pending,
-            prior_next_key,
-            prior_cut_overlap_ms,
-            prior_null,
-            !legacy_clock,
+            MessageState {
+                pending: prior_pending,
+                next_key: prior_next_key,
+                cut_overlap_ms: prior_cut_overlap_ms,
+                cut_replay: prior_cut_replay,
+                nulls: prior_null,
+                clock_ms: !legacy_clock,
+            },
         );
         collector.confirm_file("devin", &filekey);
         return "ok";
@@ -447,11 +593,14 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             save_message_state(
                 collector,
                 &filekey,
-                prior_pending,
-                prior_next_key,
-                prior_cut_overlap_ms,
-                prior_null,
-                !legacy_clock,
+                MessageState {
+                    pending: prior_pending,
+                    next_key: prior_next_key,
+                    cut_overlap_ms: prior_cut_overlap_ms,
+                    cut_replay: prior_cut_replay,
+                    nulls: prior_null,
+                    clock_ms: !legacy_clock,
+                },
             );
         }
         collector.confirm_file("devin", &filekey);
@@ -486,7 +635,8 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             || !prior_covers_window
             || collector.store_messages_unsent("devin", &filekey)
             || overflow_rewind
-            || null_rewind);
+            || null_rewind
+            || cut_rewind);
     let widened = collector.window_widened("devin", &filekey);
     let null_in_progress = prior_null.next_key.is_some();
     let null_pre_check = emit_messages
@@ -545,23 +695,86 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     } else {
         saved_mark
     };
+    let db_changed = changed || prior_wal_unread;
+    let overlap_was_in_progress =
+        !legacy_clock && !widened && prior_cut_replay.as_ref().is_some_and(|r| r.at_ms.is_some());
+    let effective_replay = if legacy_clock || widened {
+        None
+    } else if let Some(mut replay) = prior_cut_replay.clone() {
+        if db_changed || (replay.from_ms.is_none() && replay.rescan) {
+            replay.note_intervening_change();
+        }
+        Some(replay)
+    } else if let Some(anchor_ms) = prior_cut_overlap_ms {
+        let mut replay = CutReplay::from_r73_cut(anchor_ms, prior_mark, prior_next_key.clone());
+        if db_changed {
+            replay.note_intervening_change();
+        }
+        Some(replay)
+    } else {
+        None
+    };
     let forward_active = emit_messages
         && (changed
             || legacy_clock
             || widened
             || prior_wal_unread
             || !prior_covers_window
-            || collector.store_messages_unsent("devin", &filekey));
-    let saved_floor = (prior_mark, prior_next_key.as_deref().unwrap_or(""));
-    let forward_floor = if legacy_clock || widened {
-        (0, "")
-    } else if lookback {
-        (overlap_floor_ms(prior_mark), "")
-    } else if let Some(ms) = prior_cut_overlap_ms.filter(|_| changed || prior_wal_unread) {
-        saved_floor.min((overlap_floor_ms(ms), ""))
-    } else {
-        saved_floor
-    };
+            || effective_replay.as_ref().is_some_and(|r| r.forward_ms.is_some())
+            || (effective_replay.is_none() && collector.store_messages_unsent("devin", &filekey)));
+    let (prior_high_ms, forward_floor, overlap_window, overlap_rescan_after, overlap_rescan_from_ms) =
+        if legacy_clock || widened {
+            (0, (0, String::new()), None, false, None)
+        } else if let Some(replay) = &effective_replay {
+            let high = replay.high_ms.unwrap_or(prior_mark);
+            let floor = match replay.forward_ms {
+                Some(ms) => (ms, replay.forward_key.clone().unwrap_or_default()),
+                None => (high.saturating_add(1), String::new()),
+            };
+            let window = replay.from_ms.zip(replay.until_ms).map(|(from_ms, until_ms)| {
+                let start = match replay.at_ms {
+                    Some(ms) => (ms, replay.at_key.clone().unwrap_or_default()),
+                    None => (from_ms, String::new()),
+                };
+                (from_ms, start, (until_ms, replay.until_key.clone().unwrap_or_default()))
+            });
+            let rescan_after = replay.rescan || (wal_unread && window.is_some());
+            let rescan_from = replay.rescan_from_ms.or_else(|| {
+                rescan_after.then(|| {
+                    replay
+                        .from_ms
+                        .unwrap_or_else(|| overlap_floor_ms(high))
+                        .min(overlap_floor_ms(high))
+                })
+            });
+            (high, floor, window, rescan_after, rescan_from)
+        } else if lookback {
+            let window = (prior_mark > 0).then(|| {
+                let from_ms = overlap_floor_ms(prior_mark);
+                (
+                    from_ms,
+                    (from_ms, String::new()),
+                    (prior_mark.saturating_add(1), String::new()),
+                )
+            });
+            let rescan_after = wal_unread && window.is_some();
+            let rescan_from = rescan_after.then(|| overlap_floor_ms(prior_mark));
+            (
+                prior_mark,
+                (prior_mark.saturating_add(1), String::new()),
+                window,
+                rescan_after,
+                rescan_from,
+            )
+        } else {
+            (
+                prior_mark,
+                (prior_mark, prior_next_key.clone().unwrap_or_default()),
+                None,
+                false,
+                None,
+            )
+        };
     let overflow_in_progress = prior_pending.overflow_next_ms.is_some();
     let overflow_active = emit_messages
         && prior_pending.overflowed()
@@ -592,8 +805,10 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         remaining_messages
     };
     let mut replay_sent = 0usize;
+    let mut overlap_sent = 0usize;
     let mut last_forward_ms = None;
     let mut forward_first_unsent: Option<(u64, String)> = None;
+    let mut overlap_first_unsent: Option<(u64, String)> = None;
     let mut overflow_first_unsent: Option<(u64, String)> = None;
     let mut null_first_unsent: Option<String> = None;
     let mut cut_forward = false;
@@ -765,7 +980,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             }
             continue;
         }
-        let is_forward = forward_active && (node_ms, key.as_str()) >= forward_floor;
+        let is_forward = forward_active && (node_ms, key.as_str()) >= (forward_floor.0, forward_floor.1.as_str());
         if is_forward {
             let before = collector.messages.len();
             collector.message(
@@ -782,7 +997,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             );
             if let Some(message) = collector.messages.get_mut(before) {
                 message.devin_cursor = Some(DevinCursor::Forward(node_ms, key));
-                last_forward_ms = Some(node_ms);
+                last_forward_ms = Some(last_forward_ms.map_or(node_ms, |prev: u64| prev.max(node_ms)));
                 continue;
             }
             forward_first_unsent.get_or_insert_with(|| (node_ms, key.clone()));
@@ -812,6 +1027,35 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             }
             pending.retain_unsent(&key, at, Some(node_ms));
             cut_pending = true;
+            continue;
+        }
+        let in_overlap = overlap_window.as_ref().is_some_and(|(_, start, until)| {
+            (node_ms, key.as_str()) >= (start.0, start.1.as_str())
+                && (node_ms, key.as_str()) < (until.0, until.1.as_str())
+        });
+        if in_overlap {
+            if replay_sent < replay_budget {
+                let before = collector.messages.len();
+                collector.message(
+                    "devin",
+                    &filekey,
+                    key.clone(),
+                    at,
+                    session_key.as_deref(),
+                    &model,
+                    None,
+                    tokens,
+                    0.0,
+                    Some(node_ms),
+                );
+                if let Some(message) = collector.messages.get_mut(before) {
+                    message.devin_cursor = Some(DevinCursor::OverlapReplay(node_ms, key));
+                    replay_sent += 1;
+                    overlap_sent += 1;
+                    continue;
+                }
+            }
+            overlap_first_unsent.get_or_insert((node_ms, key));
             continue;
         }
         if overflow_active
@@ -852,36 +1096,63 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         save_message_state(
             collector,
             &filekey,
-            prior_pending,
-            prior_next_key,
-            prior_cut_overlap_ms,
-            prior_null,
-            !legacy_clock,
+            MessageState {
+                pending: prior_pending,
+                next_key: prior_next_key,
+                cut_overlap_ms: prior_cut_overlap_ms,
+                cut_replay: prior_cut_replay,
+                nulls: prior_null,
+                clock_ms: !legacy_clock,
+            },
         );
         collector.confirm_file("devin", &filekey);
         return "ok";
     }
     if !messages_read {
-        collector.note_store_message_mark("devin", &filekey, prior_mark, false);
-        let overlap_ms = prior_cut_overlap_ms.filter(|_| !widened);
-        let next_key = if overlap_ms.is_some() && forward_floor < saved_floor {
+        let mut saved_replay = if widened { None } else { prior_cut_replay };
+        if !widened
+            && saved_replay.is_none()
+            && let Some(anchor_ms) = prior_cut_overlap_ms
+        {
+            saved_replay = Some(CutReplay::from_r73_cut(anchor_ms, prior_mark, prior_next_key.clone()));
+        }
+        if let Some(replay) = &mut saved_replay {
+            if db_changed || wal_unread {
+                replay.note_intervening_change();
+            }
+            let floor = replay.r72_safe_floor_ms();
             collector.set_pending("devin", &filekey, |print| {
-                print.msg_through = Some(forward_floor.0);
+                print.msg_through = Some(floor);
                 print.msg_head = None;
             });
-            None
+            save_message_state(
+                collector,
+                &filekey,
+                MessageState {
+                    pending,
+                    next_key: None,
+                    cut_overlap_ms: None,
+                    cut_replay: saved_replay,
+                    nulls: prior_null,
+                    clock_ms: !legacy_clock,
+                },
+            );
         } else {
-            prior_next_key
-        };
-        save_message_state(
-            collector,
-            &filekey,
-            pending,
-            next_key,
-            overlap_ms,
-            prior_null,
-            !legacy_clock,
-        );
+            collector.note_store_message_mark("devin", &filekey, prior_mark, false);
+            let next_key = (!widened).then_some(prior_next_key).flatten();
+            save_message_state(
+                collector,
+                &filekey,
+                MessageState {
+                    pending,
+                    next_key,
+                    cut_overlap_ms: None,
+                    cut_replay: None,
+                    nulls: prior_null,
+                    clock_ms: !legacy_clock,
+                },
+            );
+        }
         collector.confirm_file("devin", &filekey);
         return "ok";
     }
@@ -937,43 +1208,146 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             rescan: false,
         }
     };
-    let (through, next_key, forward_complete) = if let Some((through, key)) = forward_first_unsent {
-        (through, Some(key), false)
-    } else if cut_forward || cut_pending {
-        (prior_mark, prior_next_key, false)
+    let new_high_ms = prior_high_ms.max(last_forward_ms.unwrap_or(0));
+    let forward_next = forward_first_unsent.or_else(|| cut_forward.then(|| (forward_floor.0, forward_floor.1.clone())));
+    let overlap_from_opt = overlap_window.as_ref().map(|(from, _, _)| *from);
+    let overlap_until_opt = overlap_window
+        .as_ref()
+        .map(|(_, _, until)| (until.0, (!until.1.is_empty()).then(|| until.1.clone())));
+    let (next_from_ms, next_until_ms, next_until_key, next_at_ms, next_at_key, next_rescan, next_rescan_from) =
+        if let Some((o_ms, o_key)) = overlap_first_unsent {
+            collector.messages_cut = true;
+            let (until_ms, until_key) = overlap_until_opt
+                .clone()
+                .unwrap_or((new_high_ms.saturating_add(1), None));
+            if overlap_sent > 0 || overlap_was_in_progress {
+                (
+                    overlap_from_opt,
+                    Some(until_ms),
+                    until_key,
+                    Some(o_ms),
+                    Some(o_key),
+                    overlap_rescan_after,
+                    overlap_rescan_from_ms,
+                )
+            } else {
+                (overlap_from_opt, Some(until_ms), until_key, None, None, false, None)
+            }
+        } else if overlap_rescan_after {
+            collector.messages_cut = true;
+            let from = overlap_rescan_from_ms
+                .unwrap_or_else(|| overlap_floor_ms(new_high_ms))
+                .min(overlap_floor_ms(new_high_ms));
+            let (until_ms, until_key) = match &forward_next {
+                Some((ms, key)) => (*ms, (!key.is_empty()).then(|| key.clone())),
+                None => (new_high_ms.saturating_add(1), None),
+            };
+            (Some(from), Some(until_ms), until_key, None, None, false, None)
+        } else {
+            (None, None, None, None, None, false, None)
+        };
+    let next_replay = if forward_next.is_some() || next_from_ms.is_some() {
+        let (forward_ms, forward_key) = match forward_next {
+            Some((ms, key)) => (Some(ms), (!key.is_empty()).then_some(key)),
+            None => (None, None),
+        };
+        Some(CutReplay {
+            forward_ms,
+            forward_key,
+            high_ms: Some(new_high_ms),
+            from_ms: next_from_ms,
+            until_ms: next_until_ms,
+            until_key: next_until_key,
+            at_ms: next_at_ms,
+            at_key: next_at_key,
+            rescan: next_rescan,
+            rescan_from_ms: next_rescan_from,
+        })
     } else {
-        (prior_mark.max(last_forward_ms.unwrap_or(0)), None, true)
+        None
     };
-    collector.note_store_message_mark("devin", &filekey, through, forward_complete);
-    let overlap_ms = prior_cut_overlap_ms
-        .filter(|_| !forward_complete && !widened)
-        .map(|ms| ms.max(last_forward_ms.unwrap_or(ms)));
-    save_message_state(collector, &filekey, pending, next_key, overlap_ms, next_null, true);
+    if let Some(replay) = &next_replay {
+        collector.note_store_message_mark("devin", &filekey, replay.r72_safe_floor_ms(), false);
+        save_message_state(
+            collector,
+            &filekey,
+            MessageState {
+                pending,
+                next_key: None,
+                cut_overlap_ms: None,
+                cut_replay: next_replay,
+                nulls: next_null,
+                clock_ms: true,
+            },
+        );
+    } else if cut_pending {
+        collector.note_store_message_mark("devin", &filekey, new_high_ms, false);
+        save_message_state(
+            collector,
+            &filekey,
+            MessageState {
+                pending,
+                next_key: None,
+                cut_overlap_ms: None,
+                cut_replay: None,
+                nulls: next_null,
+                clock_ms: true,
+            },
+        );
+    } else {
+        collector.note_store_message_mark("devin", &filekey, new_high_ms, true);
+        save_message_state(
+            collector,
+            &filekey,
+            MessageState {
+                pending,
+                next_key: None,
+                cut_overlap_ms: None,
+                cut_replay: None,
+                nulls: next_null,
+                clock_ms: true,
+            },
+        );
+    }
+    collector.devin_cut_plan = Some(DevinCutPlan {
+        filekey: filekey.clone(),
+        prior_high_ms,
+        overlap_from_ms: overlap_from_opt,
+        overlap_until_ms: overlap_until_opt.as_ref().map(|(ms, _)| *ms),
+        overlap_until_key: overlap_until_opt.and_then(|(_, key)| key),
+        overlap_was_in_progress,
+        overlap_rescan_after,
+        overlap_rescan_from_ms,
+        changed: db_changed || wal_unread,
+        widened,
+    });
     collector.confirm_file("devin", &filekey);
     "ok"
 }
 
-fn save_message_state(
-    collector: &mut Collector,
-    filekey: &str,
+struct MessageState {
     pending: PendingMessages,
     next_key: Option<String>,
     cut_overlap_ms: Option<u64>,
+    cut_replay: Option<CutReplay>,
     nulls: NullMessages,
     clock_ms: bool,
-) {
-    if pending.overflowed() {
+}
+
+fn save_message_state(collector: &mut Collector, filekey: &str, state: MessageState) {
+    if state.pending.overflowed() {
         collector.usage_partial.insert("devin".into());
     }
     collector.set_pending("devin", filekey, |print| {
-        print.devin_next_key = next_key;
-        print.devin_cut_overlap_ms = cut_overlap_ms;
-        print.devin_clock_ms = clock_ms;
-        if !pending.is_empty() {
-            print.devin_pending_messages = Some(Box::new(pending));
+        print.devin_next_key = state.next_key;
+        print.devin_cut_overlap_ms = state.cut_overlap_ms;
+        print.devin_cut_replay = state.cut_replay.filter(|replay| !replay.is_empty()).map(Box::new);
+        print.devin_clock_ms = state.clock_ms;
+        if !state.pending.is_empty() {
+            print.devin_pending_messages = Some(Box::new(state.pending));
         }
-        if !nulls.is_empty() {
-            print.devin_null_messages = Some(Box::new(nulls));
+        if !state.nulls.is_empty() {
+            print.devin_null_messages = Some(Box::new(state.nulls));
         }
     });
 }

@@ -76,6 +76,8 @@ pub(super) struct Fields<'a> {
     #[serde(default, borrow, deserialize_with = "present")]
     pub devin_cut_overlap_ms: Option<&'a RawValue>,
     #[serde(default, borrow, deserialize_with = "present")]
+    pub devin_cut_replay: Option<&'a RawValue>,
+    #[serde(default, borrow, deserialize_with = "present")]
     pub devin_null_messages: Option<&'a RawValue>,
     #[serde(default, borrow, deserialize_with = "present")]
     pub devin_clock_ms: Option<&'a RawValue>,

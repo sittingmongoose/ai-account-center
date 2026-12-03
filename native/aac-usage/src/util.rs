@@ -342,6 +342,7 @@ pub struct Print {
     pub devin_pending_messages: Option<Box<crate::read::devin::PendingMessages>>,
     pub devin_next_key: Option<String>,
     pub devin_cut_overlap_ms: Option<u64>,
+    pub devin_cut_replay: Option<Box<crate::read::devin::CutReplay>>,
     pub devin_null_messages: Option<Box<crate::read::devin::NullMessages>>,
     pub devin_clock_ms: bool,
     pub progress: Option<ReadProgress>,
@@ -423,6 +424,7 @@ impl Print {
             devin_pending_messages: None,
             devin_next_key: None,
             devin_cut_overlap_ms: None,
+            devin_cut_replay: None,
             devin_null_messages: None,
             devin_clock_ms: false,
             progress: None,
@@ -530,6 +532,9 @@ impl Print {
         }
         if let Some(ms) = self.devin_cut_overlap_ms {
             map.insert("devinCutOverlapMs".into(), json!(ms));
+        }
+        if let Some(replay) = &self.devin_cut_replay {
+            map.insert("devinCutReplay".into(), json!(replay));
         }
         if let Some(nulls) = &self.devin_null_messages {
             map.insert("devinNullMessages".into(), json!(nulls));
@@ -677,6 +682,9 @@ impl serde::Serialize for Print {
         }
         if let Some(ms) = self.devin_cut_overlap_ms {
             map.serialize_entry("devinCutOverlapMs", &ms)?;
+        }
+        if let Some(replay) = &self.devin_cut_replay {
+            map.serialize_entry("devinCutReplay", replay)?;
         }
         if let Some(nulls) = &self.devin_null_messages {
             map.serialize_entry("devinNullMessages", nulls)?;
