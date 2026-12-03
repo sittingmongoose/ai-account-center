@@ -554,6 +554,23 @@ export const tests = {
 		await t.check('unapply sends the differs holder fingerprint', unapplied.length === 1 && body.loginId === '0a1b2c3d' && body.computer === 'ubuntu' && body.fingerprint === 'sha256:0011223344556677' && JSON.stringify(body.profiles) === '["work"]' && body.confirm === 'unapply', unapplied[0] || 'none');
 	},
 
+	async 'login delivery: a release 70 response without neverDeliverFixed hides Allow'(t) {
+		const LEGACY = {
+			...FIXTURE,
+			accounts: FIXTURE.accounts.map(({ neverDeliverFixed: _drop, ...rest }) => (
+				['claude:ops', 'claude:sam'].includes(rest.id) ? { ...rest, neverDeliver: true } : rest
+			)),
+		};
+		await signedInTransport(t, true);
+		await serveDeliveryView(t, LEGACY);
+		await t.app.stub('/api/accounts/registry', { providers: [], accounts: [], jobs: [], trash: [] });
+		await t.app.noResets();
+		await t.app.open({ page: 'accounts' });
+		await t.until('the static logins are drawn', (n) => document.querySelectorAll(n).length > 0, ROWS, { timeout: 30000, hard: true });
+		await t.until('the never-delivered accounts are shown', () => !!document.querySelector('[data-probe="ld-never:claude:ops"]') && !!document.querySelector('[data-probe="ld-never:claude:sam"]'), null, { timeout: 10000, hard: true });
+		await t.check('missing neverDeliverFixed hides Allow and never claims Always', await t.page.locator('[data-probe="ld-never-allow:claude:ops"]').count() === 0 && await t.page.locator('[data-probe="ld-never-allow:claude:sam"]').count() === 0 && await t.page.locator('[data-probe="ld-never-fixed:claude:ops"]').count() === 0 && await t.page.locator('[data-probe="ld-never-fixed:claude:sam"]').count() === 0);
+	},
+
 	async 'login delivery: the never-delivered line renders before the first static login'(t) {
 		const EMPTY_MARKED = {
 			...FIXTURE,

@@ -53,22 +53,26 @@
   {
    "id": "claude:sam",
    "provider": "claude",
-   "label": "sam@alpha.example"
+   "label": "sam@alpha.example",
+   "neverDeliverFixed": false
   },
   {
    "id": "claude:ops",
    "provider": "claude",
-   "label": "ops.long-account-name@builders-collective.example"
+   "label": "ops.long-account-name@builders-collective.example",
+   "neverDeliverFixed": false
   },
   {
    "id": "zai:1",
    "provider": "zai",
-   "label": "Z.ai main"
+   "label": "Z.ai main",
+   "neverDeliverFixed": false
   },
   {
    "id": "kimi-code:1",
    "provider": "kimi-code",
-   "label": "Kimi work"
+   "label": "Kimi work",
+   "neverDeliverFixed": false
   }
  ],
  "kinds": [

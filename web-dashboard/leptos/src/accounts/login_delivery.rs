@@ -433,6 +433,10 @@ pub(crate) fn never_fixed(account: &DeliveryAccount) -> bool {
     account.never_deliver_fixed
 }
 
+pub(crate) fn never_allow_offered(fixed: bool, fixed_known: bool) -> bool {
+    fixed_known && !fixed
+}
+
 pub(crate) fn use_text(confirm: &str, fp: &str, profile: &str, computer: &str) -> String {
     if confirm == "apply" {
         format!(
@@ -492,12 +496,31 @@ pub(crate) fn refusal(status: u16, text: &str) -> String {
         .unwrap_or_else(|| format!("The server answered {status}."))
 }
 
-pub(crate) fn parse_view(text: &str) -> Result<DeliveryView, FetchError> {
-    let view: DeliveryView = serde_json::from_str(text).map_err(|_| FetchError::Malformed)?;
+fn response_has_fixed_flag(raw: &serde_json::Value) -> bool {
+    raw.get("accounts")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|accounts| {
+            accounts.iter().any(|account| {
+                account
+                    .as_object()
+                    .and_then(|obj| obj.get("neverDeliverFixed"))
+                    .is_some_and(serde_json::Value::is_boolean)
+            })
+        })
+}
+
+pub(crate) fn parse_view_meta(text: &str) -> Result<(DeliveryView, bool), FetchError> {
+    let raw: serde_json::Value = serde_json::from_str(text).map_err(|_| FetchError::Malformed)?;
+    let fixed_known = response_has_fixed_flag(&raw);
+    let view: DeliveryView = serde_json::from_value(raw).map_err(|_| FetchError::Malformed)?;
     if view.version != DELIVERY_VIEW_VERSION {
         return Err(FetchError::Version(view.version));
     }
-    Ok(view)
+    Ok((view, fixed_known))
+}
+
+pub(crate) fn parse_view(text: &str) -> Result<DeliveryView, FetchError> {
+    parse_view_meta(text).map(|(view, _)| view)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -584,7 +607,7 @@ pub(crate) fn transport_lock_note(
     ))
 }
 
-async fn fetch() -> Result<DeliveryView, FetchError> {
+async fn fetch() -> Result<(DeliveryView, bool), FetchError> {
     let (status, text) = send("GET", PATH, None).await?;
     if status == 401 {
         return Err(FetchError::SignedOut);
@@ -592,7 +615,7 @@ async fn fetch() -> Result<DeliveryView, FetchError> {
     if status != 200 {
         return Err(FetchError::Refused(refusal(status, &text)));
     }
-    parse_view(&text)
+    parse_view_meta(&text)
 }
 
 async fn post(action: &str, body: String) -> Result<Option<DeliveryReceipt>, String> {
@@ -623,6 +646,7 @@ enum Pending {
 #[component]
 pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx, changed: RwSignal<u32>) -> impl IntoView {
     let state = RwSignal::new(None::<Result<DeliveryView, FetchError>>);
+    let fixed_known = RwSignal::new(false);
     let transport = RwSignal::new(None::<Result<CredentialTransport, FetchError>>);
     let form = RwSignal::new(Form::default());
     let open = RwSignal::new(false);
@@ -636,8 +660,16 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx, changed: RwSignal<u32>)
             let _ = transport.try_set(Some(result));
         });
         leptos::task::spawn_local(async move {
-            let result = fetch().await;
-            let _ = state.try_set(Some(result));
+            match fetch().await {
+                Ok((view, known)) => {
+                    let _ = fixed_known.try_set(known);
+                    let _ = state.try_set(Some(Ok(view)));
+                }
+                Err(err) => {
+                    let _ = fixed_known.try_set(false);
+                    let _ = state.try_set(Some(Err(err)));
+                }
+            }
         });
     };
     Effect::new(move |_| {
@@ -905,6 +937,7 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx, changed: RwSignal<u32>)
                 None => view! { <p class="ac-note">"Reading static logins…"</p> }.into_any(),
                 Some(Err(e)) => view! { <p class="ac-note crit">{format!("Static logins could not be read. {}", e.sentence())}</p> }.into_any(),
                 Some(Ok(v)) => {
+                    let allow_known = fixed_known.get();
                     let never_list: Vec<DeliveryAccount> = v.accounts.iter().filter(|a| account_never(a)).cloned().collect();
                     let open_list: Vec<(String, String)> = v.accounts.iter().filter(|a| !account_never(a)).map(|a| (a.id.clone(), a.label.clone())).collect();
                     let offered = never_offered(&v.accounts);
@@ -927,7 +960,7 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx, changed: RwSignal<u32>)
                                             {(index == 0).then(|| view! { <span class="ld-never-lead">"Never delivered:"</span>" " })}
                                             {label.clone()}
                                             {fixed.then(|| view! { <span class="ld-never-fixed" data-probe=format!("ld-never-fixed:{id}") title="Always never delivered. This mark cannot be cleared.">"Always"</span> })}
-                                            {(!fixed).then(move || view! { <button type="button" class="btn sm" data-probe=format!("ld-never-allow:{allow_id}") on:click=move |_| pending.set(Some(Pending::Never(body.clone(), text.clone())))>"Allow"</button> })}
+                                            {never_allow_offered(fixed, allow_known).then(move || view! { <button type="button" class="btn sm" data-probe=format!("ld-never-allow:{allow_id}") on:click=move |_| pending.set(Some(Pending::Never(body.clone(), text.clone())))>"Allow"</button> })}
                                         </span>
                                     }
                                 }).collect_view()}
@@ -1709,5 +1742,46 @@ mod tests {
                 "{state}"
             );
         }
+    }
+
+    #[test]
+    fn r72_ui_l5_missing_never_deliver_fixed_key_hides_allow_without_name_match() {
+        let (legacy, legacy_known) = parse_view_meta(
+            r#"{"version":1,"accounts":[
+                {"id":"claude:acct-1","provider":"claude","label":"first@example.test","neverDeliver":true},
+                {"id":"claude:acct-2","provider":"claude","label":"second@example.test","neverDeliver":true}
+            ]}"#,
+        )
+        .expect("legacy release 70 view parses");
+        assert!(!legacy_known);
+        for account in &legacy.accounts {
+            assert!(account_never(account));
+            assert!(!never_fixed(account));
+            assert!(!never_allow_offered(never_fixed(account), legacy_known));
+        }
+
+        let (empty, empty_known) =
+            parse_view_meta(r#"{"version":1,"accounts":[]}"#).expect("empty accounts view parses");
+        assert!(empty.accounts.is_empty());
+        assert!(!empty_known);
+
+        let (current, current_known) = parse_view_meta(
+            r#"{"version":1,"accounts":[
+                {"id":"claude:acct-1","provider":"claude","label":"first@example.test","neverDeliver":true,"neverDeliverFixed":true},
+                {"id":"claude:acct-2","provider":"claude","label":"second@example.test","neverDeliver":true,"neverDeliverFixed":false}
+            ]}"#,
+        )
+        .expect("current view parses");
+        assert!(current_known);
+        assert!(never_fixed(&current.accounts[0]));
+        assert!(!never_allow_offered(
+            never_fixed(&current.accounts[0]),
+            current_known
+        ));
+        assert!(!never_fixed(&current.accounts[1]));
+        assert!(never_allow_offered(
+            never_fixed(&current.accounts[1]),
+            current_known
+        ));
     }
 }
