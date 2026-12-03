@@ -1355,6 +1355,51 @@ private func checkAntigravityPlanDisplay() throws {
 }
 
 
+private func checkAntigravityHasNoPlanDisplay() throws {
+  try expect(TrayFormat.planLabel("Google AI Pro", provider: "antigravity").isEmpty
+    && TrayFormat.planLabel("ultra", provider: "antigravity").isEmpty,
+    "An Antigravity row never shows a plan name")
+  try expect(TrayFormat.planLabel("max", provider: "claude") == "Max"
+    && TrayFormat.planLabel("plus", provider: "codex") == "Plus",
+    "Claude and Codex rows still show their plan")
+  func window(_ key: String, _ label: String, _ values: [String: Any] = [:]) -> [String: Any] {
+    var result: [String: Any] = [
+      "key": key, "label": label, "usedPercent": NSNull(), "remainingPercent": NSNull(), "resetAt": NSNull(),
+      "windowMinutes": NSNull(), "used": NSNull(), "limit": NSNull(), "unit": NSNull(),
+    ]
+    for (name, value) in values { result[name] = value }
+    return result
+  }
+  let original = try JSONSerialization.jsonObject(with: dashboardJSON) as! [String: Any]
+  let prototype = (original["accounts"] as! [[String: Any]])[0]
+  func account(windows: [[String: Any]], plan: Any) throws -> DashboardAccount {
+    var value = prototype
+    value["id"] = "agy-old-server"
+    value["provider"] = "antigravity"
+    value["plan"] = "Google AI Pro"
+    value["windows"] = windows
+    value["status"] = "ok"
+    value["antigravityPlan"] = plan
+    value["googleCloudProject"] = "old-project"
+    return try JSONDecoder().decode(DashboardAccount.self, from: JSONSerialization.data(withJSONObject: value))
+  }
+  let legacyPlan: [String: Any] = ["class": "free", "quotaPolicy": "weekly", "summary": "Weekly quota only.",
+    "models": ["Gemini 3.8 Flash"], "thirdPartyModels": false, "creditsOverage": true]
+  let oldServer = try account(windows: [
+    window("cli-gemini-weekly", "Gemini Models · Weekly", ["usedPercent": 4, "windowMinutes": 10080]),
+    window("google-ai-credits", "Google AI credits", ["used": 0, "limit": 250, "remaining": 250, "unit": "credits", "kind": "balance"]),
+  ], plan: legacyPlan)
+  try expect(oldServer.visibleWindows.map(\.key) == ["cli-gemini-weekly"],
+    "An old server's Google AI credits window is not a visible row")
+  try expect(oldServer.antigravityMissingCell("cli-3p-5h") == .unavailable
+    && oldServer.antigravityMissingCell("cli-gemini-5h") == .unavailable,
+    "Old plan keys never turn a missing pool into a plan message")
+  let malformed = try account(windows: [], plan: 7)
+  try expect(malformed.antigravityMissingCell("cli-gemini-5h") == .unavailable,
+    "A malformed old plan key is ignored, never a decode failure")
+}
+
+
 private final class SignInFixture: @unchecked Sendable {
   private let lock = NSLock()
   private var log: [String] = []
@@ -3518,6 +3563,8 @@ do {
   print("PASS account rows head with the Label and carry the email on their second line")
   try checkAntigravityPlanDisplay()
   print("PASS Antigravity plan decoding, four-column order, muted missing cells, no-quota line, and credits hint")
+  try checkAntigravityHasNoPlanDisplay()
+  print("PASS Antigravity rows show no plan, credits or project line; other providers keep their plan")
   try checkAntigravityCLIOnly()
   print("PASS Antigravity CLI only: T3's pools alone, a failed T3 service and an app-only dashboard read Unavailable, never summed")
   try checkMenuBarSelection()

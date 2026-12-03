@@ -32,7 +32,17 @@ public static partial class Checks
         AntigravityHomeParityChecks(report);
         AntigravityServiceChecks(report);
         report.Checks["cursor_plan_names_are_provider_scoped"] = Formatting.PlanLabel("plus", "cursor") == "X Plus" && Formatting.PlanLabel("plus", "codex") == "Plus";
-        report.Checks["new_and_legacy_cursor_ultra_remain_distinct"] = Formatting.PlanLabel("unified_ultra", "cursor") == "X Ultra" && Formatting.PlanLabel("ultra", "cursor") == "Cursor Ultra" && Formatting.PlanLabel("ultra", "antigravity") == "Ultra";
+        report.Checks["new_and_legacy_cursor_ultra_remain_distinct"] = Formatting.PlanLabel("unified_ultra", "cursor") == "X Ultra" && Formatting.PlanLabel("ultra", "cursor") == "Cursor Ultra";
+        report.Checks["antigravity_rows_show_no_plan_other_providers_keep_theirs"] = Formatting.PlanLabel("Google AI Pro", "antigravity") == "" && Formatting.PlanLabel("ultra", "antigravity") == "" && Formatting.PlanLabel("max", "claude") == "Max" && Formatting.PlanLabel("plus", "codex") == "Plus";
+        var oldServerAccount = JsonSerializer.Deserialize<DashboardAccount>("""
+            {"id":"agy-old-server","provider":"antigravity","providerLabel":"Antigravity","label":"Old server","plan":"Google AI Pro","platform":"windows","source":"Fixture","status":"ok","googleCloudProject":"old-project",
+             "antigravityPlan":{"class":"free","quotaPolicy":"weekly","summary":"Weekly quota only.","models":["Gemini 3.8 Flash"],"thirdPartyModels":false,"creditsOverage":true},
+             "windows":[{"key":"cli-gemini-weekly","label":"Gemini Models · Weekly","usedPercent":4,"windowMinutes":10080},
+                        {"key":"google-ai-credits","label":"Google AI credits","kind":"balance","used":0,"limit":250,"remaining":250,"unit":"credits"}]}
+            """, Formatting.Json)!;
+        report.Checks["antigravity_old_server_plan_and_credits_keys_are_ignored"] = Formatting.VisibleWindows(oldServerAccount).Select(window => window.Key).SequenceEqual(new[] { "cli-gemini-weekly" })
+            && MainWindow.AntigravityMissingLabel(oldServerAccount, "cli-3p-5h") == "Unavailable"
+            && MainWindow.AntigravityMissingLabel(oldServerAccount, "cli-gemini-5h") == "Unavailable";
         report.Checks["cursor_legacy_and_unknown_plans_are_preserved"] = Formatting.PlanLabel("pro_plus", "cursor") == "Pro+" && Formatting.PlanLabel("future-plan", "cursor") == "future-plan" && Formatting.PlanLabel(null, "cursor") == "";
         var interval = JsonSerializer.Deserialize<AccountRefreshSettings>("{\"refreshIntervalSeconds\":120}", Formatting.Json)!;
         report.Checks["saved_usage_refresh_interval_decoded"] = interval.ValidatedInterval == 120;
@@ -287,9 +297,8 @@ public static partial class Checks
                 window.ApplyDashboardSample(fixture);
                 var noQuotaLine = Walk(window.ContentPanel).OfType<System.Windows.Controls.TextBlock>().Any(block => block.Text == "No Antigravity quota on this plan");
                 var cells = Walk(window.ContentPanel).OfType<Meter>().Where(meter => meter.Kind == MeterKind.Compact && meter.Key.StartsWith("r2|", StringComparison.Ordinal)).ToArray();
-                report.Checks[$"r2_no_quota_plan_{status}_read"] = !window.IsStale && (status is "ok" or "cached"
-                    ? noQuotaLine && cells.Length == 0
-                    : !noQuotaLine && cells.Length == 4 && cells.All(meter => meter is { Target: null, DrawnUnavailable: true, ValueShown: "Unavailable" }));
+                report.Checks[$"r2_old_plan_key_{status}_read"] = !window.IsStale && !noQuotaLine && cells.Length == 4
+                    && cells.All(meter => meter is { Target: null, DrawnUnavailable: true, ValueShown: "Unavailable" });
             }
             foreach (var setup in new[] { true, false })
             {
@@ -1060,9 +1069,9 @@ public static partial class Checks
             MainWindow.AntigravityMissingLabel(account, extra.Key) == "Unavailable";
         account.Windows = [new() { Key = "gemini-weekly", UsedPercent = 29 }];
         account.AntigravityPlan = new AntigravityPlan { QuotaPolicy = "weekly", ThirdPartyModels = false };
-        report.Checks["antigravity_plan_explains_missing_canonical_t3_cells"] =
-            MainWindow.AntigravityMissingLabel(account, "cli-3p-5h") == "Not on plan"
-            && MainWindow.AntigravityMissingLabel(account, "cli-gemini-5h") == "Weekly only"
+        report.Checks["antigravity_old_plan_key_never_explains_missing_t3_cells"] =
+            MainWindow.AntigravityMissingLabel(account, "cli-3p-5h") == "Unavailable"
+            && MainWindow.AntigravityMissingLabel(account, "cli-gemini-5h") == "Unavailable"
             && MainWindow.AntigravityMissingLabel(account, "cli-gemini-weekly") == "Unavailable";
         report.Checks["antigravity_app_reading_cannot_explain_missing_extra_pool"] =
             MainWindow.AntigravityMissingLabel(account, extra.Key) == "Unavailable";

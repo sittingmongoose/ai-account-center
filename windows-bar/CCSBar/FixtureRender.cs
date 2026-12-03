@@ -103,16 +103,16 @@ public static class FixtureRender
             await Settle(window);
             SavePng(window, Path.Combine(directory, $"panel-{name}-antigravity-plans.png"));
             var planSection = FindUid(window.ContentPanel, "section:antigravity");
-            report.Checks[$"{name}_antigravity_four_columns_and_plans"] = planSection is not null
+            report.Checks[$"{name}_antigravity_four_columns"] = planSection is not null
                 && FindUid(planSection, "row:antigravity:example-3") is not null && FindUid(planSection, "row:antigravity:example-4") is not null;
             var planMeters = All(window.ContentPanel).OfType<Meter>().Where(meter => meter.IsVisible).ToArray();
-            var weeklyOnly = planMeters.FirstOrDefault(meter => meter.Key == "antigravity:example-3|cli-gemini-5h");
-            var weeklyOnlyThird = planMeters.FirstOrDefault(meter => meter.Key == "antigravity:example-3|cli-3p-5h");
-            report.Checks[$"{name}_antigravity_muted_cells_are_honest"] = weeklyOnly is { DrawnUnavailable: true } && weeklyOnly.ValueShown == "Weekly only"
-                && weeklyOnlyThird is { DrawnUnavailable: true } && weeklyOnlyThird.ValueShown == "Weekly only"
+            var missingFive = planMeters.FirstOrDefault(meter => meter.Key == "antigravity:example-3|cli-gemini-5h");
+            var missingThirdFive = planMeters.FirstOrDefault(meter => meter.Key == "antigravity:example-3|cli-3p-5h");
+            report.Checks[$"{name}_antigravity_muted_cells_are_honest"] = missingFive is { DrawnUnavailable: true } && missingFive.ValueShown == "Unavailable"
+                && missingThirdFive is { DrawnUnavailable: true } && missingThirdFive.ValueShown == "Unavailable"
                 && planMeters.Any(meter => meter.Key == "antigravity:example-3|cli-gemini-weekly" && meter.Target is 22.5);
-            report.Checks[$"{name}_antigravity_no_quota_row_line"] = planSection is not null
-                && All(planSection).OfType<TextBlock>().Any(text => text.Text == "No Antigravity quota on this plan");
+            report.Checks[$"{name}_antigravity_no_plan_row_line"] = planSection is not null
+                && !All(planSection).OfType<TextBlock>().Any(text => text.Text == "No Antigravity quota on this plan");
             var withoutThird = Clone(fixture);
             var free = withoutThird.Accounts.First(account => account.Id == "antigravity:example-3");
             free.AntigravityPlan!.ThirdPartyModels = false;
@@ -122,8 +122,8 @@ public static class FixtureRender
             var notOnPlan = All(window.ContentPanel).OfType<Meter>().FirstOrDefault(meter => meter.IsVisible && meter.Key == "antigravity:example-3|cli-3p-5h");
             var markerRow = FindUid(window.ContentPanel, "row:antigravity:example-3");
             var markerCell = markerRow is null ? null : All(markerRow).FirstOrDefault(element => element is Meter meter && meter.Key == "antigravity:example-3|cli-3p-5h") as FrameworkElement;
-            report.Checks[$"{name}_antigravity_not_on_plan_cell"] = notOnPlan is { DrawnUnavailable: true } && notOnPlan.ValueShown == "Not on plan"
-                && markerCell is { } spanned && System.Windows.Controls.Grid.GetColumnSpan(spanned) == 3;
+            report.Checks[$"{name}_antigravity_missing_third_party_cell_is_unavailable"] = notOnPlan is { DrawnUnavailable: true } && notOnPlan.ValueShown == "Unavailable"
+                && markerCell is { } spanned && System.Windows.Controls.Grid.GetColumnSpan(spanned) == 1;
             window.ToggleDetailsForCheck("antigravity:example-1");
             await Settle(window);
             var planDetails = FindUid(window.ContentPanel, "details");
@@ -132,11 +132,12 @@ public static class FixtureRender
             {
                 "detail:antigravity:example-1|cli-gemini-5h", "detail:antigravity:example-1|cli-gemini-weekly", "detail:antigravity:example-1|cli-3p-5h", "detail:antigravity:example-1|cli-3p-weekly",
             });
-            var planBlocks = All(window.ContentPanel).OfType<TextBlock>().Select(text => text.Text).ToArray();
-            report.Checks[$"{name}_antigravity_details_plan_notes"] = planBlocks.Contains("Refreshes every 5 hours up to a weekly limit.")
-                && planBlocks.Any(text => text.StartsWith("Models: Gemini 3.8 Flash", StringComparison.Ordinal))
-                && planBlocks.Contains("Family members sharing this plan may share one quota pool.")
-                && !planBlocks.Contains("AI credits (overage)");
+            var planBlocks = planDetails is null ? Array.Empty<string>() : All(planDetails).OfType<TextBlock>().Select(text => text.Text).ToArray();
+            report.Checks[$"{name}_antigravity_details_have_no_plan_or_credits_notes"] = planDetails is not null
+                && !planBlocks.Any(text => text.Contains("Refreshes every 5 hours", StringComparison.Ordinal))
+                && !planBlocks.Any(text => text.StartsWith("Models:", StringComparison.Ordinal))
+                && !planBlocks.Any(text => text.Contains("Family members sharing this plan", StringComparison.Ordinal))
+                && !planBlocks.Any(text => text.Contains("credits", StringComparison.OrdinalIgnoreCase));
             report.Checks[$"{name}_antigravity_details_not_truncated"] = planDetails is not null && NoClippedText(planDetails);
             SavePng(window, Path.Combine(directory, $"panel-{name}-antigravity-details.png"));
             window.ToggleDetailsForCheck("antigravity:example-1");

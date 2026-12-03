@@ -40,6 +40,8 @@ enum AntigravityTrayCheck {
     check(panel.contains("In T3"), "the Antigravity section says its quota is T3's")
     let bothDetails = try detailsText(all, "antigravity:t3-both")
     check(bothDetails.contains("29.68%") && noAppNumber(bothDetails), "Details shows T3's pools and no app number")
+    check(!bothDetails.contains("Refreshes every") && !bothDetails.lowercased().contains("credits"),
+      "Details shows no Antigravity plan summary or credits line")
 
     let down = try dashboard { $0.filter { $0["provider"] as? String != "antigravity" || $0["id"] as? String == "antigravity:t3-down" } }
     let downPanel = try panelText(down)
@@ -69,14 +71,10 @@ enum AntigravityTrayCheck {
           }
       }
     }
-    for status in ["ok", "cached"] {
-      let text = try panelText(noQuotaPlan(status))
-      check(text.contains("No Antigravity quota"), "a \(status) read of a no-quota plan shows the no-quota line")
-    }
-    for status in ["error", "unavailable"] {
+    for status in ["ok", "cached", "error", "unavailable"] {
       let text = try panelText(noQuotaPlan(status))
       check(!text.contains("No Antigravity quota") && count(text, "Unavailable") >= 4,
-        "a \(status) read of a no-quota plan reads Unavailable, never the no-quota line (read \(text))")
+        "a \(status) read with an old plan key reads Unavailable, never a plan line (read \(text))")
     }
 
     let none = try dashboard { $0.map { account in var account = account; account["isActive"] = false; return account } }
