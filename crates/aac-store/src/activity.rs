@@ -2065,6 +2065,11 @@ pub fn ingest_scanner_messages(engine: &Engine, report: &Report) -> Result<Vec<u
         } else {
             None
         };
+        let observed = match covered {
+            Some(_) => complete_coverage(batch.txn, c, t, &src, report)?.observed_at_by_hour,
+            None => BTreeMap::new(),
+        };
+        let observed_later = |h: u32| observed.get(&h).is_some_and(|at| *at > checked.read_at_ms);
         let mut days = BTreeMap::new();
         for &at in checked.message_ats.iter().flatten() {
             let day = (at / DAY_MS) as u32;
@@ -2093,7 +2098,7 @@ pub fn ingest_scanner_messages(engine: &Engine, report: &Report) -> Result<Vec<u
                 let unpublishable = !published
                     && (settle_h.is_some_and(|settle| h < settle)
                         || h < live_window_start_h
-                        || covered.is_some_and(|(from, to)| h >= from && h <= to));
+                        || covered.is_some_and(|(from, to)| h >= from && h <= to && !observed_later(h)));
                 (published || unpublishable).then_some(index)
             })
             .collect())

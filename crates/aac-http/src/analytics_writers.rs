@@ -3465,6 +3465,117 @@ mod tests {
     }
 
     #[test]
+    fn live_regression_keeps_a_message_whose_hour_a_newer_empty_read_skipped() {
+        let dir = tempfile::tempdir().expect("fixture home");
+        let engine =
+            aac_store::ops::open_engine(dir.path().to_str().expect("fixture path"), None, None)
+                .expect("open activity store");
+        let at = |text| aac_store::contract::parse_iso(text).expect("fixture time") as i64;
+        let hour = at("2026-11-14T23:00:00.000Z");
+        let first_scan = at("2026-11-14T23:20:00.000Z");
+        let key = "0123456789abcdef";
+        let newer_empty: aac_store::contract::Report = serde_json::from_value(json!({
+            "schema": aac_store::contract::REPORT_SCHEMA,
+            "computer": "ubuntu", "tool": "codex",
+            "readAt": "2026-11-14T23:50:00.000Z",
+            "state": "no_usage", "complete": true,
+            "coverFrom": aac_store::usage::iso(hour - 31 * DAY),
+        }))
+        .expect("newer empty read");
+        assert!(
+            ingest_live_reports(&engine, &[newer_empty])
+                .expect("ingest newer empty read")
+                .refused
+                .is_empty()
+        );
+        let pricing = ResolverPricing::new(dir.path());
+        let scan_at = |now: i64, messages: Value| {
+            let answer = json!({
+                "version": 2, "reader": {"name": "aac-usage-scan"},
+                "kinds": {"codex": {"state": "ok", "fingerprints": {
+                    "file": {"size": 640, "mtimeMs": first_scan, "msgThrough": 640, "msgHead": "head"}
+                }}},
+                "rows": [{"k": "codex", "f": "file", "m": "gpt-6", "h": "2026-11-14 23:00",
+                    "i": 7, "o": 0, "cr": 0, "cw": 0, "c": 0.0, "n": 1}],
+                "srows": [],
+                "messages": messages,
+            });
+            let mut states = Vec::new();
+            let mut checkpoint = scan_state::Checkpoint::load(&engine, "ubuntu").expect("load cp");
+            let (applied, saved) = apply_calls(
+                &mut checkpoint,
+                &engine,
+                "ubuntu",
+                (now, now - 31 * DAY),
+                vec![(
+                    vec!["codex".to_owned()],
+                    Call::Answered {
+                        packed: HashSet::new(),
+                        answer: Ok(scan_answer::Held::plain(
+                            serde_json::to_vec(&answer).expect("encode answer"),
+                        )),
+                    },
+                )],
+                &|_| (false, false),
+                &pricing,
+                &mut states,
+            )
+            .expect("apply calls");
+            saved.expect("saved option").expect("saved checkpoint");
+            (states, applied.remote)
+        };
+        let turn = json!([{"k": "codex", "f": "file", "key": key, "at": hour + 600_000, "m": "gpt-6", "i": 7}]);
+        let scanner_owned: HashSet<String> = HashSet::from(["codex".to_owned()]);
+        let no_local: HashSet<String> = HashSet::new();
+        let mut ingestor = Ingestor::new();
+        for (read_at, messages, sent, stored_tokens, pending, stored_messages) in [
+            ("2026-11-14T23:20:00.000Z", turn, 1, Vec::<u64>::new(), 1, 0),
+            ("2026-11-14T23:25:00.000Z", json!([]), 0, Vec::new(), 1, 0),
+            ("2026-11-14T23:55:00.000Z", json!([]), 1, vec![7], 0, 1),
+        ] {
+            let now = at(read_at);
+            let (states, remote) = scan_at(now, messages);
+            let frame = ReportFrame {
+                window_from_ms: now - 31 * DAY,
+                now,
+                local_complete: &no_local,
+                scanner_owned: &scanner_owned,
+            };
+            let mut shaped = Shaped::default();
+            shaped.keep(
+                &ingestor,
+                Shaped::build(&frame, &states, vec![0], HashMap::new(), remote),
+            );
+            let (typed, remember) = shaped.finish().expect("shaped live report");
+            assert!(typed[0].complete, "{read_at}");
+            assert_eq!(typed[0].cells.len(), sent, "{read_at}");
+            let result = ingest_live_reports(&engine, &typed).expect("ingest live report");
+            assert!(result.refused.is_empty());
+            ingestor.accept(remember, &result);
+            assert_eq!(activity_input_tokens(&engine), stored_tokens, "{read_at}");
+            assert_eq!(
+                scan_state::pending_messages(&engine, "ubuntu", "codex")
+                    .expect("pending")
+                    .len(),
+                pending,
+                "{read_at}"
+            );
+            let messages: Vec<String> = activity::dump_messages(&engine)
+                .expect("dump messages")
+                .into_iter()
+                .map(|(_, _, message)| message.k)
+                .collect();
+            assert_eq!(messages.len(), stored_messages, "{read_at}");
+        }
+        assert_eq!(
+            activity::dump_messages(&engine).expect("dump messages")[0]
+                .2
+                .k,
+            key
+        );
+    }
+
+    #[test]
     fn live_regression_cold_grid_uses_the_latest_complete_observation_without_a_ledger_event() {
         let dir = tempfile::tempdir().expect("fixture home");
         let open = || {
