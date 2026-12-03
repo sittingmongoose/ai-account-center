@@ -54,7 +54,7 @@ pub struct SavedProfile {
     pub identity_key: String,
     /// Expected SHA-256 revision of the credential bytes.
     pub credential_revision: String,
-    #[allow(missing_docs)]
+    /// Last known plan name, if any.
     pub plan: Option<String>,
     /// Immutable private credential.
     pub credential: PrivateCredential,
