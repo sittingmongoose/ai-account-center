@@ -5,8 +5,7 @@ fast it is being used and when it resets. The dashboard writes its own readings 
 folder after every refresh; agents read the files. There is no key, no network route and no client
 library: any agent that can read the network share can read the snapshot.
 
-The publisher is in `crates/aac-snapshot/`, with its compatibility sample
-adapter in `src/web-server/agent-usage/`. The reader and folder guide live in
+The publisher is in `crates/aac-snapshot/`. The reader and folder guide live in
 `scripts/agent-usage/`.
 
 ## Native offline reader
