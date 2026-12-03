@@ -1849,12 +1849,12 @@ mod tests {
         let dead = old_dashboard.id();
         assert!(old_dashboard.wait().unwrap().success());
         let live = std::process::id();
-        for (pid, hostname, boot_minute, can_reclaim) in [
-            (live, host.as_str(), boot, false),
-            (dead, "another-host.invalid", boot, false),
-            (dead, host.as_str(), boot + 3, false),
-            (dead, host.as_str(), boot, true),
-            (live, host.as_str(), boot - 3, true),
+        for (pid, hostname, boot_minute, quiet_for, can_reclaim) in [
+            (live, host.as_str(), boot, 600, false),
+            (dead, "another-host.invalid", boot, 46, true),
+            (dead, host.as_str(), boot + 3, 0, false),
+            (dead, host.as_str(), boot, 0, true),
+            (live, host.as_str(), boot - 3, 0, true),
         ] {
             let mut owner = std::fs::OpenOptions::new()
                 .write(true)
@@ -1865,6 +1865,9 @@ mod tests {
                 .unwrap();
             let claim = json!({"pid": pid, "host": hostname, "boot": boot_minute}).to_string();
             owner.write_all(claim.as_bytes()).unwrap();
+            owner
+                .set_modified(std::time::SystemTime::now() - Duration::from_secs(quiet_for))
+                .unwrap();
             drop(owner);
             let result = open();
             assert_eq!(result.is_ok(), can_reclaim, "claim: {claim}");

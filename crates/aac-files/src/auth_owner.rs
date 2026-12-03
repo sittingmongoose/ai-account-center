@@ -15,12 +15,34 @@ use std::{
         mpsc::{self, RecvTimeoutError},
     },
     thread::{self, JoinHandle},
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 const SESSION_OWNER: &str = "auth/sessions.owner";
 const HEARTBEAT: Duration = Duration::from_secs(15);
 const LEGACY_STALE: Duration = Duration::from_secs(3600);
+const FOREIGN_QUIET: Duration = Duration::from_secs(HEARTBEAT.as_secs() * 3);
+const FOREIGN_RECHECK: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Copy)]
+struct Patience {
+    foreign_quiet: Duration,
+    recheck: Duration,
+}
+
+impl Patience {
+    const LIVE: Self = Self {
+        foreign_quiet: FOREIGN_QUIET,
+        recheck: FOREIGN_RECHECK,
+    };
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Verdict {
+    Dead,
+    ForeignFresh,
+    Held,
+}
 
 /// The shared lifetime auth claim. The public TS listener also takes it before
 /// loading or writing persisted auth state.
@@ -40,7 +62,13 @@ struct Claim {
 impl SessionOwner {
     /// Publish a complete claim atomically, reclaiming a verified dead owner.
     /// The caller has already established the private auth directory.
+    /// A claim from another host is reclaimed once its heartbeat has been quiet for three
+    /// beats; while it is fresh this waits and re-reads for up to that long before refusing.
     pub fn take(root: &Path) -> Result<Self, Failure> {
+        Self::take_with(root, Patience::LIVE)
+    }
+
+    fn take_with(root: &Path, patience: Patience) -> Result<Self, Failure> {
         let path = root.join(SESSION_OWNER);
         let parent = path.parent().ok_or_else(busy)?;
         #[cfg(unix)]
@@ -71,21 +99,25 @@ impl SessionOwner {
         .map_err(|_| busy())?;
         pending.write_all(&claim)?;
         pending.as_file().sync_all()?;
-        let held = match Self::read(root, &path)? {
-            None => {
+        let give_up = Instant::now() + patience.foreign_quiet + patience.recheck;
+        let held = loop {
+            let Some((held, metadata)) = Self::read_claim(root, &path)? else {
                 let file = pending.persist_noclobber(&path).map_err(|_| busy())?;
                 return Self::start(root, path, claim, file);
+            };
+            match Self::verdict(&held, &metadata, &identity, patience) {
+                Verdict::Dead => break held,
+                Verdict::ForeignFresh if Instant::now() < give_up => {
+                    thread::sleep(patience.recheck)
+                }
+                Verdict::ForeignFresh | Verdict::Held => return Err(busy()),
             }
-            Some(held) => held,
         };
-        if !Self::proven_dead(&held, &identity) {
-            return Err(busy());
-        }
         let lease = crate::open_lock(&parent.join("sessions.owner.takeover.lock"))?;
         fs2::FileExt::try_lock_exclusive(&lease).map_err(|_| busy())?;
         let _compatibility_gate = SessionTakeover::take(parent.join("sessions.owner.lock"))?;
-        let again = Self::read(root, &path)?.ok_or_else(busy)?;
-        if again != held || !Self::proven_dead(&again, &identity) {
+        let (again, metadata) = Self::read_claim(root, &path)?.ok_or_else(busy)?;
+        if again != held || Self::verdict(&again, &metadata, &identity, patience) != Verdict::Dead {
             return Err(busy());
         }
         let file = pending.persist(&path).map_err(|_| busy())?;
@@ -122,10 +154,6 @@ impl SessionOwner {
         self.claim.verify()
     }
 
-    fn read(root: &Path, path: &Path) -> Result<Option<Vec<u8>>, Failure> {
-        Ok(Self::read_claim(root, path)?.map(|(bytes, _)| bytes))
-    }
-
     fn read_claim(
         root: &Path,
         path: &Path,
@@ -141,7 +169,12 @@ impl SessionOwner {
         }
     }
 
-    fn proven_dead(held: &[u8], (host, boot): &(String, u64)) -> bool {
+    fn verdict(
+        held: &[u8],
+        metadata: &crate::read::Meta,
+        (host, boot): &(String, u64),
+        patience: Patience,
+    ) -> Verdict {
         #[derive(Deserialize)]
         struct LegacyOwner {
             pid: u32,
@@ -149,17 +182,26 @@ impl SessionOwner {
             boot: u64,
         }
         let Ok(owner) = serde_json::from_slice::<LegacyOwner>(held) else {
-            return false;
+            return Verdict::Held;
         };
-        if owner.host != *host
-            || owner.pid == 0
-            || i32::try_from(owner.pid).is_err()
-            || owner.boot == 0
-        {
-            return false;
+        if owner.pid == 0 || i32::try_from(owner.pid).is_err() || owner.boot == 0 {
+            return Verdict::Held;
         }
-        owner.boot.saturating_add(2) < *boot
-            || (owner.boot.abs_diff(*boot) <= 2 && process::is_dead(owner.pid))
+        if owner.host != *host {
+            let quiet = metadata
+                .modified()
+                .ok()
+                .and_then(|beat| SystemTime::now().duration_since(beat).ok())
+                .is_some_and(|silence| silence >= patience.foreign_quiet);
+            return if quiet {
+                Verdict::Dead
+            } else {
+                Verdict::ForeignFresh
+            };
+        }
+        let dead = owner.boot.saturating_add(2) < *boot
+            || (owner.boot.abs_diff(*boot) <= 2 && process::is_dead(owner.pid));
+        if dead { Verdict::Dead } else { Verdict::Held }
     }
 }
 
@@ -289,6 +331,49 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     static BOOT_READS: AtomicU32 = AtomicU32::new(0);
+    static BOOT_SOURCE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    const BRIEF: Patience = Patience {
+        foreign_quiet: Duration::from_millis(600),
+        recheck: Duration::from_millis(50),
+    };
+
+    fn boot_source() -> std::sync::MutexGuard<'static, ()> {
+        BOOT_SOURCE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn foreign_claim(root: &Path) -> (PathBuf, Vec<u8>) {
+        let marker = root.join(SESSION_OWNER);
+        let claim = serde_json::to_vec(&json!({
+            "pid": 7,
+            "host": "recreated-container.invalid",
+            "boot": 29_000_000,
+            "writer": "rust",
+            "token": "killed",
+        }))
+        .expect("claim json");
+        let mut file = fs::OpenOptions::new();
+        file.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            file.mode(0o600);
+        }
+        file.open(&marker)
+            .and_then(|mut file| file.write_all(&claim))
+            .expect("foreign claim written");
+        (marker, claim)
+    }
+
+    fn beat(marker: &Path, at: SystemTime) {
+        File::options()
+            .write(true)
+            .open(marker)
+            .and_then(|file| file.set_modified(at))
+            .expect("heartbeat");
+    }
 
     fn drifting_boot() -> Option<(String, u64)> {
         let read = BOOT_READS.fetch_add(1, Ordering::SeqCst);
@@ -317,6 +402,7 @@ mod tests {
 
     #[test]
     fn samples_the_boot_identity_once_so_a_later_minute_never_makes_the_owner_stale() {
+        let _source = boot_source();
         let _restore = RestoreSource;
         BOOT_READS.store(0, Ordering::SeqCst);
         process::set_test_boot_source(Some(drifting_boot));
@@ -345,5 +431,51 @@ mod tests {
         assert_eq!(fs::read(&marker).expect("claim intact"), claim);
         drop(owner);
         assert!(!marker.exists(), "the owner removes its own claim");
+    }
+
+    #[test]
+    fn a_fresh_claim_from_another_host_is_waited_for_and_reclaimed_once_its_heartbeat_goes_quiet() {
+        let _source = boot_source();
+        let root = fixture_root();
+        let (marker, claim) = foreign_claim(root.path());
+        let started = Instant::now();
+        let owner = SessionOwner::take_with(root.path(), BRIEF)
+            .expect("a quiet foreign claim is reclaimed after the wait");
+        let waited = started.elapsed();
+        assert!(
+            waited >= BRIEF.foreign_quiet - Duration::from_millis(100),
+            "the fresh claim was not waited for: {waited:?}"
+        );
+        assert!(waited < Duration::from_secs(5), "{waited:?}");
+        assert_ne!(fs::read(&marker).expect("our claim"), claim);
+        owner.verify().expect("the reclaimed claim is ours");
+        drop(owner);
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    fn a_claim_from_another_host_with_a_live_heartbeat_stays_refused() {
+        let _source = boot_source();
+        let root = fixture_root();
+        let (marker, claim) = foreign_claim(root.path());
+        let beating = Arc::new(AtomicBool::new(true));
+        let heart = {
+            let marker = marker.clone();
+            let beating = Arc::clone(&beating);
+            thread::spawn(move || {
+                while beating.load(Ordering::Acquire) {
+                    beat(&marker, SystemTime::now());
+                    thread::sleep(Duration::from_millis(100));
+                }
+            })
+        };
+        let started = Instant::now();
+        let refused = SessionOwner::take_with(root.path(), BRIEF);
+        let waited = started.elapsed();
+        beating.store(false, Ordering::Release);
+        heart.join().expect("heartbeat thread");
+        assert_eq!(refused.err().map(|error| error.cause), Some(Cause::Busy));
+        assert!(waited < Duration::from_secs(5), "{waited:?}");
+        assert_eq!(fs::read(&marker).expect("claim intact"), claim);
     }
 }

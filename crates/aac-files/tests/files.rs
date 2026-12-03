@@ -340,6 +340,59 @@ fn a_crash_released_takeover_gate_is_reclaimed_immediately() {
 }
 
 #[test]
+#[cfg(unix)]
+fn a_quiet_claim_from_a_recreated_container_is_reclaimed_at_once() {
+    let root = tempfile::tempdir().unwrap();
+    let auth = root.path().join("auth");
+    private_dir(&auth);
+    let claim = serde_json::json!({
+        "pid": 7, "host": "killed-container.invalid", "boot": 29_000_000, "writer": "rust", "token": "killed"
+    });
+    let marker = auth.join("sessions.owner");
+    private_file(&marker, &serde_json::to_vec(&claim).unwrap());
+    age(&marker, 46);
+    let started = std::time::Instant::now();
+    let owner = auth_owner::SessionOwner::take(root.path()).expect("a quiet foreign claim");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    owner.verify().unwrap();
+    assert_ne!(
+        std::fs::read(&marker).unwrap(),
+        serde_json::to_vec(&claim).unwrap()
+    );
+    drop(owner);
+    assert!(!marker.exists());
+}
+
+#[test]
+#[cfg(unix)]
+fn a_claim_from_this_host_with_a_live_pid_is_refused_at_once() {
+    let root = tempfile::tempdir().unwrap();
+    let auth = root.path().join("auth");
+    private_dir(&auth);
+    let (host, boot) = aac_files::process::host_boot().unwrap();
+    let claim = serde_json::to_vec(&serde_json::json!({
+        "pid": std::process::id(), "host": host, "boot": boot, "writer": "rust", "token": "live"
+    }))
+    .unwrap();
+    let marker = auth.join("sessions.owner");
+    private_file(&marker, &claim);
+    age(&marker, 600);
+    let started = std::time::Instant::now();
+    let refused = auth_owner::SessionOwner::take(root.path());
+    assert_eq!(refused.err().map(|error| error.cause), Some(Cause::Busy));
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(1),
+        "a same-host live owner is refused without waiting: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(std::fs::read(&marker).unwrap(), claim);
+}
+
+#[test]
 #[cfg(target_os = "linux")]
 fn an_abandoned_empty_legacy_config_marker_is_reclaimed() {
     let dir = tempfile::tempdir().unwrap();
