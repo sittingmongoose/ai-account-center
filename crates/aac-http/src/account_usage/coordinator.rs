@@ -639,6 +639,18 @@ fn has_usage_value(account: &Value) -> bool {
         && account.get("sampledAt").is_some_and(|s| !s.is_null())
 }
 
+fn selector_unread(selector: &str, gaps: &[String]) -> bool {
+    let family = selector
+        .split_once(':')
+        .map(|(family, _)| format!("{family}:*"))
+        .filter(|_| {
+            selector != "claude-profile:default"
+                || !gaps.iter().any(|gap| gap == "claude-code-instances:*")
+        });
+    gaps.iter()
+        .any(|gap| gap == "*" || gap == selector || family.as_ref() == Some(gap))
+}
+
 fn parse_opt(s: Option<&str>) -> f64 {
     s.and_then(contract::parse_ms).unwrap_or(f64::NAN)
 }
@@ -1043,14 +1055,7 @@ impl FailoverCoordinator {
         let mut raw_found: Vec<(UsageIdentity, UsageHost)> = Vec::new();
         let collect_unread = |gaps: &[String], unread: &mut Vec<String>| {
             for selector in bound {
-                let family = selector
-                    .split_once(':')
-                    .map(|(head, _)| format!("{head}:*"));
-                if gaps
-                    .iter()
-                    .any(|gap| gap == selector || Some(gap) == family.as_ref())
-                    && !unread.contains(selector)
-                {
+                if selector_unread(selector, gaps) && !unread.contains(selector) {
                     unread.push(selector.clone());
                 }
             }
@@ -1292,14 +1297,19 @@ impl FailoverCoordinator {
                     .get(&self.inventory_key(target, &host))
                     .cloned()
                     .unwrap_or_default();
-                let family = source
-                    .selector
-                    .find(':')
-                    .map(|i| format!("{}:*", &source.selector[..i]));
-                let host_cleanly_empty = candidates.is_some()
-                    && !unread.iter().any(|u| u == "*")
-                    && !unread.contains(&source.selector)
-                    && !family.as_ref().is_some_and(|f| unread.contains(f));
+                let selected_unread =
+                    candidates.is_some() && selector_unread(&source.selector, &unread);
+                let host_cleanly_empty = candidates.is_some() && !selected_unread;
+                if selected_unread
+                    && target.provider == "claude"
+                    && host.platform == "windows"
+                    && state.saved.as_ref().is_some_and(|saved| {
+                        saved.host == host.host
+                            && saved.candidate.selectors.contains(&source.selector)
+                    })
+                {
+                    state.saved = None;
+                }
                 if !selected.is_empty() && host_cleanly_empty {
                     saw_selected_mismatch = true;
                 }
@@ -2171,6 +2181,18 @@ mod tests {
     use super::*;
     use aac_files::registry;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn unread_claude_instances_leave_default_outside_the_legacy_wildcard() {
+        let mut gaps = vec!["claude-profile:*".to_owned()];
+        assert!(selector_unread("claude-profile:default", &gaps));
+        gaps.push("claude-code-instances:*".to_owned());
+        assert!(!selector_unread("claude-profile:default", &gaps));
+        assert!(selector_unread("claude-profile:work", &gaps));
+        assert!(!selector_unread("claude-desktop-profile:work", &gaps));
+        gaps.push("claude-profile:default".to_owned());
+        assert!(selector_unread("claude-profile:default", &gaps));
+    }
 
     /// T1 fixture effects: the peek must never ask a computer, so every read is a failure.
     struct NoReads;
@@ -3201,12 +3223,8 @@ mod tests {
         assert_eq!(coordinator.reading_identity(&personal_target), None);
     }
 
-    /// R67 M1 partial inventory: when a selector is listed in `incompleteSelectors` alongside a
-    /// healthy Desktop profile sharing `"claude-profile:default"`, the healthy Desktop profile
-    /// keeps live readings and the broken profile keeps its cached usage + `resetAt` instead of
-    /// being wiped as a selected mismatch.
     #[tokio::test]
-    async fn partial_incomplete_selector_preserves_broken_profile_and_keeps_healthy_desktop_live() {
+    async fn partial_incomplete_selector_leaves_unread_windows_profiles_unavailable() {
         #[derive(Default)]
         struct Fixture {
             now: f64,
@@ -3482,12 +3500,8 @@ mod tests {
         assert_eq!(w_row["windows"][0]["resetAt"], work_reset);
 
         let c_row = coordinator.collect(&code_target, &code_tmpl).await;
-        assert_eq!(
-            c_row["status"], "cached",
-            "incomplete selector must not treat another account sharing the selector as a mismatch: {c_row}"
-        );
-        assert_eq!(c_row["windows"][0]["usedPercent"], 55.0, "{c_row}");
-        assert_eq!(c_row["windows"][0]["resetAt"], code_reset, "{c_row}");
+        assert_eq!(c_row["status"], "unavailable", "{c_row}");
+        assert_eq!(c_row["windows"], json!([]));
 
         {
             let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
@@ -3507,10 +3521,9 @@ mod tests {
         let d_row2 = coordinator.collect(&desktop_target, &desktop_tmpl).await;
         assert_eq!(d_row2["status"], "ok", "{d_row2}");
         assert_eq!(d_row2["windows"][0]["usedPercent"], 38.0);
-        let w_cached = coordinator.collect(&work_target, &work_tmpl).await;
-        assert_eq!(w_cached["status"], "cached", "{w_cached}");
-        assert_eq!(w_cached["windows"][0]["usedPercent"], 50.0, "{w_cached}");
-        assert_eq!(w_cached["windows"][0]["resetAt"], work_reset, "{w_cached}");
+        let w_unavailable = coordinator.collect(&work_target, &work_tmpl).await;
+        assert_eq!(w_unavailable["status"], "unavailable", "{w_unavailable}");
+        assert_eq!(w_unavailable["windows"], json!([]));
 
         {
             let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
@@ -3540,5 +3553,38 @@ mod tests {
         );
         assert_eq!(w_peer["windows"][0]["usedPercent"], 52.0);
         assert_eq!(w_peer["windows"][0]["resetAt"], work_reset);
+
+        {
+            let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+            s.now += 600_000.0;
+            let at4 = aac_num::ecma::to_iso_string(s.now as i64).expect("iso");
+            let swapped = cand(
+                "5",
+                &["claude-desktop-profile:default", "claude-profile:default"],
+                "d",
+                "replacement@example.test",
+            );
+            s.windows_inventory = json!({
+                "version": 1,
+                "action": "inventory",
+                "candidates": [swapped, work_cand],
+                "incompleteSelectors": ["claude-desktop-profile:*", "claude-profile:*"]
+            });
+            s.collects.insert(
+                ("windows".into(), "3".repeat(64)),
+                ok_collect(&at4, "work@example.test", 54.0, work_reset),
+            );
+        }
+        let swapped_row = coordinator.collect(&desktop_target, &desktop_tmpl).await;
+        assert_eq!(swapped_row["status"], "unavailable", "{swapped_row}");
+        assert_eq!(swapped_row["windows"], json!([]));
+        assert!(swapped_row["sampledAt"].is_null());
+        assert_eq!(coordinator.reading_identity(&desktop_target), None);
+        let peeked = coordinator.peek(&desktop_target, &desktop_tmpl);
+        assert_eq!(peeked["status"], "unavailable", "{peeked}");
+        assert_eq!(peeked["windows"], json!([]));
+        let healthy = coordinator.collect(&work_target, &work_tmpl).await;
+        assert_eq!(healthy["status"], "ok", "{healthy}");
+        assert_eq!(healthy["windows"][0]["usedPercent"], 54.0);
     }
 }

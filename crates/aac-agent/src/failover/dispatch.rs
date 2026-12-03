@@ -576,6 +576,8 @@ fn unread(raw: &Value, selectors: &Value) -> bool {
         || raw["incompleteSelectors"]
             .as_array()
             .is_some_and(|incomplete| {
+                let instance_listing_only =
+                    incomplete.iter().any(|s| s == "claude-code-instances:*");
                 incomplete.iter().any(|s| {
                     s == "*"
                         || selectors.as_array().is_some_and(|ss| {
@@ -586,6 +588,8 @@ fn unread(raw: &Value, selectors: &Value) -> bool {
                                         .and_then(|s| s.split_once(':'))
                                         .is_some_and(|(family, _)| {
                                             s == &json!(format!("{family}:*"))
+                                                && !(instance_listing_only
+                                                    && selector == "claude-profile:default")
                                         })
                             })
                         })

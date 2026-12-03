@@ -456,6 +456,9 @@ fn inventory_with(c: &Context, include_desktop: bool, decrypt: DesktopDecrypt) -
     let mut rows = desktop.selected_rows;
     rows.extend(code.rows);
     let mut incomplete = desktop.incomplete;
+    if code.instance_listing_unread && !incomplete.iter().any(|s| s == "claude-profile:*") {
+        incomplete.extend(["claude-profile:*".into(), "claude-code-instances:*".into()]);
+    }
     incomplete.extend(code.incomplete);
     match proof::scope_opt(|| mac_keychain(&c.home)) {
         Some(found) => rows.extend(found),
@@ -732,6 +735,65 @@ mod tests {
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0]["email"], "user@example.test");
         assert!(!out.to_string().contains("synthetic-token"));
+    }
+
+    #[test]
+    fn unread_instances_listing_does_not_mask_the_default_claude_code_swap() {
+        let dir = fixture();
+        let home = dir.path();
+        let instances = home.join(".ccs/instances");
+        write_code_instance(
+            &instances.join("work"),
+            "22222222-2222-2222-2222-222222222222",
+            "44444444-4444-4444-4444-444444444444",
+            "work@example.test",
+            "synthetic-work-token",
+        );
+        let request = json!({
+            "version": 1, "action": "inventory", "provider": "claude",
+            "homeDir": home.to_string_lossy(),
+        });
+        let before = run(&request).expect("baseline inventory");
+        let find_candidate = |address: &str| {
+            before["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["email"] == address)
+                .cloned()
+                .expect("baseline candidate")
+        };
+        std::fs::rename(&instances, home.join("instances-backup")).unwrap();
+        std::fs::write(&instances, b"not a directory").unwrap();
+        write(
+            &home.join(".claude.json"),
+            json!({"oauthAccount":{
+                "accountUuid":"55555555-5555-5555-5555-555555555555",
+                "organizationUuid":"33333333-3333-3333-3333-333333333333",
+                "emailAddress":"new@example.test"
+            }}),
+        );
+        let after = run(&request).expect("partial inventory");
+        assert_eq!(after["candidates"][0]["email"], "new@example.test");
+        assert!(
+            after["incompleteSelectors"]
+                .as_array()
+                .is_some_and(|gaps| gaps.contains(&json!("claude-profile:*")))
+        );
+
+        let collect = |address| {
+            let mut request = request.clone();
+            request["action"] = json!("collect");
+            request["candidate"] = find_candidate(address);
+            run(&request).expect("collect")
+        };
+        assert_eq!(collect("work@example.test")["failureCode"], "unavailable");
+        assert_eq!(
+            collect("user@example.test")["failureCode"],
+            "source_changed"
+        );
+        std::fs::write(home.join(".claude.json"), b"invalid JSON").unwrap();
+        assert_eq!(collect("user@example.test")["failureCode"], "unavailable");
     }
 
     /// The Desktop cache's own account decides: another account's live login is

@@ -442,6 +442,7 @@ fn roots(home: &Path, ccs: &Path, provider: &str) -> Vec<(PathBuf, Vec<String>)>
 struct ClaudeCode {
     rows: Vec<Value>,
     incomplete: Vec<String>,
+    instance_listing_unread: bool,
 }
 
 /// Claude Code logins under `~/.claude`, `~/.ccs/instances/*`, and T3 homes, with each root
@@ -451,19 +452,29 @@ fn claude_code_candidates(home: &Path, ccs: &Path) -> ClaudeCode {
     let mut out = ClaudeCode {
         rows: vec![],
         incomplete: vec![],
+        instance_listing_unread: false,
     };
     let mut claude_roots: Vec<(PathBuf, Vec<String>)> = vec![(
         home.join(".claude"),
         vec!["discover".into(), "claude-profile:default".into()],
     )];
-    match proof::scope_opt(|| children(&ccs.join("instances"), true, 1024)) {
+    let instances = ccs.join("instances");
+    match proof::scope_opt(|| children(&instances, true, 1024)) {
         Some(dirs) => {
             for root in dirs {
                 let name = root.file_name().unwrap_or_default().to_string_lossy();
                 claude_roots.push((root.clone(), vec![format!("claude-profile:{name}")]));
             }
         }
-        None => out.incomplete.push("claude-profile:*".into()),
+        None => {
+            out.instance_listing_unread = true;
+            let default_instance = instances.join("default");
+            if proof::scope_opt(|| metadata(&default_instance).is_some_and(|m| m.is_dir()))
+                != Some(false)
+            {
+                out.incomplete.push("claude-profile:default".into());
+            }
+        }
     }
     match proof::scope_opt(|| children(&home.join(".claude-t3"), true, 1024)) {
         Some(dirs) => {
