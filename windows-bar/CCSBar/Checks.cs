@@ -91,12 +91,22 @@ public static partial class Checks
         var claude = new DashboardAccount { Provider = "claude", Plan = "max", Windows = new List<QuotaWindow> { new() { Key = "seven_day_fable", Label = "Weekly Fable usage", Kind = "rate_limit", WindowMinutes = 10080, UsedPercent = 0, ResetAt = "2026-10-08T12:00:00Z" }, new() { Key = "seven_day_opus", Label = "Weekly Opus usage", UsedPercent = 32 } } };
         report.Checks["max_fable_retains_actual_zero_percentage_and_reset"] = Formatting.VisibleWindows(claude).Any(window => window.Key == "seven_day_fable" && window.DisplayPercent == 0 && window.ResetAt == "2026-10-08T12:00:00Z");
         claude.Plan = "pro";
-        // Scoped details now shorten like the dashboard ("Weekly Opus usage" reads "Opus"); the full label
-        // this asserted before is the label-substring era. The intent is unchanged: the opus window is
-        // visible on Pro and is never the Fable meter, which stays hidden there.
-        report.Checks["fable_does_not_invent_pro_placeholder_or_opus_alias"] = Formatting.VisibleWindows(claude).Select(window => window.Key).SequenceEqual(new[] { "seven_day_opus" })
+        report.Checks["pro_keeps_its_reported_fable_reading_and_opus_is_no_alias"] = Formatting.VisibleWindows(claude).Select(window => window.Key).SequenceEqual(new[] { "seven_day_fable", "seven_day_opus" })
             && !Formatting.IsFable(claude.Windows[1]) && Formatting.IsWeeklyScoped(claude.Windows[1])
             && Formatting.WindowLabel(claude, claude.Windows[1]) == "Opus";
+        var proFable = new DashboardAccount { Provider = "claude", Plan = "pro", Status = "ok", Windows = new List<QuotaWindow> { new() { Key = "seven_day_fable", Label = "Weekly Fable usage", Kind = "rate_limit", WindowMinutes = 10080, UsedPercent = 7 } } };
+        var proFailedFable = new DashboardAccount { Provider = "claude", Plan = "pro", Status = "ok", Windows = new List<QuotaWindow> { new() { Key = "seven_day_fable", Label = "Weekly Fable usage", Kind = "rate_limit", WindowMinutes = 10080 } } };
+        var proNoFable = new DashboardAccount { Provider = "claude", Plan = "pro", Status = "ok", Windows = new List<QuotaWindow> { new() { Key = "seven_day", Label = "Weekly usage", Kind = "rate_limit", WindowMinutes = 10080, UsedPercent = 34 } } };
+        var maxNoFable = new DashboardAccount { Provider = "claude", Plan = "max", Status = "ok", Windows = new List<QuotaWindow>() };
+        var failedMaxNoFable = new DashboardAccount { Provider = "claude", Plan = "max", Status = "error", Windows = new List<QuotaWindow>() };
+        bool ShowsFable(params DashboardAccount[] accounts) => MainWindow.Columns("claude", accounts).Any(column => column.Key == "fable");
+        report.Checks["a_reported_fable_window_outranks_the_pro_placeholder"] =
+            MainWindow.FableCellOf(proFable) is (MainWindow.FableCell.Window, { DisplayPercent: 7.0 })
+            && MainWindow.FableCellOf(proFailedFable).Cell == MainWindow.FableCell.Unavailable
+            && MainWindow.FableCellOf(proNoFable).Cell == MainWindow.FableCell.NotOnPlan
+            && MainWindow.FableCellOf(maxNoFable).Cell == MainWindow.FableCell.NotReported
+            && MainWindow.FableCellOf(failedMaxNoFable).Cell == MainWindow.FableCell.Unavailable
+            && ShowsFable(proFable) && ShowsFable(proNoFable, proFable) && ShowsFable(proNoFable, maxNoFable) && !ShowsFable(proNoFable);
         var fiveHour = new QuotaWindow { Key = "five_hour", Label = "Five-hour usage", Kind = "rate_limit", WindowMinutes = 300, UsedPercent = 5 };
         var weekly = new QuotaWindow { Key = "seven_day", Label = "Weekly usage", Kind = "rate_limit", WindowMinutes = 10080, UsedPercent = 18 };
         var surfaceWindow = new QuotaWindow { Key = "seven_day_fable_code", Label = "Weekly Fable (Code) usage", Kind = "rate_limit", WindowMinutes = 10080, UsedPercent = 90 };
