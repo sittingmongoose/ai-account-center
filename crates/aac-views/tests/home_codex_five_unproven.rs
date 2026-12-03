@@ -181,8 +181,8 @@ fn assert_primary_only_weekly(
 }
 
 #[test]
-fn live_primary_only_weekly_is_not_reported() -> Result<(), String> {
-    assert_primary_only_weekly("ok", "Not reported", "Live")
+fn live_primary_only_weekly_is_not_reported_and_not_a_live_value() -> Result<(), String> {
+    assert_primary_only_weekly("ok", "Not reported", "Unavailable")
 }
 
 #[test]

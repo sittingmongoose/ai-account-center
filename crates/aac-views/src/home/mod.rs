@@ -792,7 +792,6 @@ fn codex_section(cx: &Ctx, accounts: &[Acc]) -> R<SectionView> {
             weekly_cell.key = format!("{}|seven_day", text(account.get("id")));
             weekly_cell.value = None;
             weekly_cell.na_text = missing_words(account, "Not reported").into();
-            weekly_cell.source = windows::source_line(cx, account, windows::status_word(account)?)?;
         }
         cells.push(weekly_cell);
         let amounts = codex_amounts(cx, account)?;
