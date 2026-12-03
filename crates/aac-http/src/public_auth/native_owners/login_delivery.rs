@@ -1857,7 +1857,11 @@ pub(super) async fn check(calls: &dyn Calls, registry: &mut Registry, known: &[T
             }
         }
         if entry.fingerprint.is_some()
-            && entry.holders.iter().all(|h| h.seen == "seen")
+            && !ends.is_empty()
+            && entry
+                .holders
+                .iter()
+                .all(|h| matches!(h.seen.as_str(), "seen" | "backup-only"))
             && !ends
                 .iter()
                 .any(|(fp, end)| Some(fp) == entry.fingerprint.as_ref() && end == &entry.expires_at)
@@ -9201,5 +9205,174 @@ mod tests {
         reg.logins.clear();
         check(&fake, &mut reg, &known, AT + 3500).await;
         assert_eq!(reg.entry(&id).unwrap().fingerprint, None);
+    }
+
+    #[tokio::test]
+    async fn r73_m2_check_clears_superseded_reference_and_recomputes_from_live_copies() {
+        let mut fake = Fake::new(&["ubuntu", "nas1", "mac"]);
+        let two = known();
+        let three = vec![
+            two[0].clone(),
+            two[1].clone(),
+            Target {
+                id: "mac".into(),
+                platform: "mac".into(),
+                alias: Some("mac".into()),
+            },
+        ];
+        let mut reg = enrolled(&fake, &two).await;
+
+        let mut may_put = put_body(TOKEN, &["ubuntu", "nas1"]);
+        may_put.insert("expiresOn".into(), json!("2027-05-01"));
+        let delivered = deliver(
+            &fake,
+            &mut reg,
+            &two,
+            parse_put(&may_put, &accounts(), &two).unwrap(),
+            AT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&delivered), ["delivered", "delivered"]);
+        let id = delivered.login_id;
+
+        let mut oct_replace =
+            replace_body(&id, OTHER, &[("ubuntu", &fp(TOKEN)), ("nas1", &fp(TOKEN))]);
+        oct_replace.insert("expiresOn".into(), json!("2026-10-01"));
+        let replaced = deliver(
+            &fake,
+            &mut reg,
+            &two,
+            parse_put(&oct_replace, &accounts(), &two).unwrap(),
+            AT + 1000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&replaced), ["delivered", "delivered"]);
+
+        std::fs::remove_file(fake.file("nas1", &id)).unwrap();
+        reg.logins.clear();
+        check(&fake, &mut reg, &two, AT + 2000).await;
+        assert_eq!(
+            reg.entry(&id).unwrap().fingerprint.as_deref(),
+            Some(fp(OTHER).as_str())
+        );
+        assert_eq!(
+            reg.entry(&id).unwrap().expires_at.as_deref(),
+            Some("2026-10-01T00:00:00Z")
+        );
+
+        let ubuntu_backup = fake
+            .home("ubuntu")
+            .join(format!(".ccs/logins/previous/claude-{id}.json"));
+        std::fs::copy(&ubuntu_backup, fake.file("ubuntu", &id)).unwrap();
+
+        check(&fake, &mut reg, &two, AT + 3000).await;
+        check(&fake, &mut reg, &two, AT + 4000).await;
+        let entry = reg.entry(&id).unwrap().clone();
+        assert_eq!(entry.fingerprint.as_deref(), Some(fp(TOKEN).as_str()));
+        assert_eq!(entry.expires_at.as_deref(), Some("2027-05-01T00:00:00Z"));
+        assert_eq!(entry.state(entry.holder("ubuntu").unwrap()), "ok");
+        assert_eq!(entry.state(entry.holder("nas1").unwrap()), "backup-only");
+
+        let v = view(&reg, &two, accounts(), AT + 4000);
+        let row = &v.logins[0];
+        assert_eq!(row.health, "ok");
+        assert!(!row.ends_text.contains("Ended"), "{}", row.ends_text);
+        assert!(!row.ends_text.contains("2026-10-01"), "{}", row.ends_text);
+        assert!(row.ends_text.contains("2027-05-01"), "{}", row.ends_text);
+        assert_eq!(row.fingerprint, fp(TOKEN));
+        let ubuntu_view = row.holders.iter().find(|h| h.computer == "ubuntu").unwrap();
+        assert_eq!(ubuntu_view.state, "ok");
+        assert_eq!(ubuntu_view.fingerprint, fp(TOKEN));
+
+        let mut copy_reg = reg.clone();
+        let copied = copy(
+            &fake,
+            &mut copy_reg,
+            &two,
+            &body(json!({
+                "loginId": id,
+                "from": {"computer": "ubuntu", "fingerprint": fp(TOKEN)},
+                "to": targets(&[("nas1", &fp(TOKEN))]),
+                "confirm": "copy"
+            })),
+            AT + 4500,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&copied), ["delivered"]);
+        std::fs::remove_file(fake.file("nas1", &id)).unwrap();
+
+        let mut all_backup_reg = reg.clone();
+        let mut ab_entry = all_backup_reg.entry(&id).unwrap().clone();
+        ab_entry.fingerprint = Some(fp(OTHER));
+        ab_entry.expires_at = Some("2026-10-01T00:00:00Z".into());
+        all_backup_reg.put_entry(ab_entry);
+        let saved_ubuntu = std::fs::read(fake.file("ubuntu", &id)).unwrap();
+        std::fs::remove_file(fake.file("ubuntu", &id)).unwrap();
+        check(&fake, &mut all_backup_reg, &two, AT + 5000).await;
+        assert_eq!(
+            all_backup_reg.entry(&id).unwrap().fingerprint.as_deref(),
+            Some(fp(OTHER).as_str())
+        );
+        std::fs::write(fake.file("ubuntu", &id), &saved_ubuntu).unwrap();
+
+        let mut reg3 = enrolled(&fake, &three).await;
+        let mut p3 = put_body(TOKEN, &["ubuntu", "nas1", "mac"]);
+        p3.insert("expiresOn".into(), json!("2027-05-01"));
+        let id3 = deliver(
+            &fake,
+            &mut reg3,
+            &three,
+            parse_put(&p3, &accounts(), &three).unwrap(),
+            AT,
+        )
+        .await
+        .unwrap()
+        .login_id;
+        let mut r3_oct = replace_body(&id3, OTHER, &[("ubuntu", &fp(TOKEN)), ("nas1", &fp(TOKEN))]);
+        r3_oct.insert("expiresOn".into(), json!("2026-10-01"));
+        deliver(
+            &fake,
+            &mut reg3,
+            &three,
+            parse_put(&r3_oct, &accounts(), &three).unwrap(),
+            AT + 1000,
+        )
+        .await
+        .unwrap();
+        std::fs::remove_file(fake.file("nas1", &id3)).unwrap();
+        let mut r3_third = replace_body(&id3, THIRD, &[("mac", &fp(TOKEN))]);
+        r3_third.insert("expiresOn".into(), json!("2027-06-01"));
+        deliver(
+            &fake,
+            &mut reg3,
+            &three,
+            parse_put(&r3_third, &accounts(), &three).unwrap(),
+            AT + 1500,
+        )
+        .await
+        .unwrap();
+        let mut reset_entry = reg3.entry(&id3).unwrap().clone();
+        reset_entry.fingerprint = Some(fp(TOKEN));
+        reset_entry.expires_at = Some("2027-05-01T00:00:00Z".into());
+        reg3.put_entry(reset_entry);
+
+        fake.down.push("mac".into());
+        check(&fake, &mut reg3, &three, AT + 2000).await;
+        assert_eq!(
+            reg3.entry(&id3).unwrap().fingerprint.as_deref(),
+            Some(fp(TOKEN).as_str())
+        );
+        assert_eq!(
+            reg3.entry(&id3).unwrap().expires_at.as_deref(),
+            Some("2027-05-01T00:00:00Z")
+        );
+
+        fake.down.clear();
+        check(&fake, &mut reg3, &three, AT + 2500).await;
+        assert_eq!(reg3.entry(&id3).unwrap().fingerprint, None);
+        assert_eq!(reg3.entry(&id3).unwrap().expires_at, None);
     }
 }
