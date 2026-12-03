@@ -388,7 +388,7 @@ pub(crate) fn use_body(
 }
 
 pub(crate) fn never_offered(accounts: &[DeliveryAccount]) -> bool {
-    accounts.iter().any(|a| a.never_deliver)
+    !accounts.is_empty()
 }
 
 pub(crate) fn marked_never(accounts: &[DeliveryAccount], id: &str) -> bool {
@@ -410,6 +410,18 @@ pub(crate) fn never_text(label: &str, never: bool) -> String {
     } else {
         format!("Allow delivery for {label} again. Nothing is written until you deliver a login.")
     }
+}
+
+const NEVER_FIXED: &str = "platyr";
+
+pub(crate) fn never_fixed(id: &str, label: &str) -> bool {
+    [id, label].iter().any(|value| {
+        value
+            .trim()
+            .to_ascii_lowercase()
+            .split(':')
+            .any(|part| part.split_once('@').map_or(part, |(head, _)| head) == NEVER_FIXED)
+    })
 }
 
 pub(crate) fn use_text(confirm: &str, fp: &str, profile: &str, computer: &str) -> String {
@@ -911,12 +923,15 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx, changed: RwSignal<u32>)
                             <p class="ac-note ld-never" data-probe="ld-never">
                                 <span>"Never delivered:"</span>
                                 {never_list.into_iter().map(|(id, label)| {
+                                    let fixed = never_fixed(&id, &label);
                                     let body = never_body(&id, false);
                                     let text = never_text(&label, false);
+                                    let allow_id = id.clone();
                                     view! {
                                         <span class="ld-never-acct" data-probe=format!("ld-never:{id}")>
                                             {label.clone()}
-                                            <button type="button" class="btn sm" data-probe=format!("ld-never-allow:{id}") on:click=move |_| pending.set(Some(Pending::Never(body.clone(), text.clone())))>"Allow"</button>
+                                            {fixed.then(|| view! { <span class="ld-never-fixed" data-probe=format!("ld-never-fixed:{id}") title="Always never delivered. This mark cannot be cleared.">"Always"</span> })}
+                                            {(!fixed).then(move || view! { <button type="button" class="btn sm" data-probe=format!("ld-never-allow:{allow_id}") on:click=move |_| pending.set(Some(Pending::Never(body.clone(), text.clone())))>"Allow"</button> })}
                                         </span>
                                     }
                                 }).collect_view()}
@@ -1326,6 +1341,14 @@ mod tests {
             receipt_lines(&receipt, &[("ubuntu".to_owned(), "Ubuntu".to_owned())]),
             vec!["Ubuntu · party: Applied".to_owned()]
         );
+    }
+
+    #[test]
+    fn h1_the_protected_account_reads_as_fixed() {
+        assert!(never_fixed("claude:platyr", "owner@example.test"));
+        assert!(never_fixed("claude:acct-9", "platyr@example.test"));
+        assert!(!never_fixed("claude:me", "me@example.test"));
+        assert!(!never_fixed("claude:playtr", "playtr@example.test"));
     }
 
     #[test]

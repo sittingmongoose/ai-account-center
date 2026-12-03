@@ -197,7 +197,7 @@ mod unix {
                 .uri()
                 .path()
                 .starts_with("/api/accounts/logins/delivery/")
-            && !access.secure_transport
+            && !lifecycle::destructive_hop(&access)
         {
             return super::super::error(
                 403,

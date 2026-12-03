@@ -358,7 +358,7 @@ impl Registry {
     }
 }
 
-const CL5_ACCOUNT: &str = "playtr";
+const CL5_ACCOUNT: &str = "platyr";
 
 pub(super) fn is_cl5_account(value: &str) -> bool {
     let lower = value.trim().to_ascii_lowercase();
@@ -2616,7 +2616,7 @@ pub(super) async fn handle(native: &NativeOwners, action: Action, request: Reque
     let secure = request
         .extensions()
         .get::<DashboardAccess>()
-        .is_some_and(|access| access.secure_transport);
+        .is_some_and(lifecycle::destructive_hop);
     if !secure {
         return Refuse::Secure.reply();
     }
