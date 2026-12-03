@@ -157,12 +157,18 @@ async fn run() {
     )
     .await
     {
-        Ok(Ok(n)) if n > 0 && n <= 8192 => aac_http::Boot::from_json(line.as_bytes()).ok(),
-        _ => None,
+        Ok(Ok(0)) => Err("empty boot line".to_owned()),
+        Ok(Ok(n)) if n > 8192 => Err("boot line exceeds 8192 bytes".to_owned()),
+        Ok(Ok(_)) => aac_http::Boot::parse_line(line.as_bytes()),
+        Ok(Err(error)) => Err(format!("failed reading boot line ({:?})", error.kind())),
+        Err(_) => Err("timed out reading boot line".to_owned()),
     };
-    let Some(boot) = boot else {
-        eprintln!("aac-http: invalid boot input");
-        std::process::exit(1);
+    let boot = match boot {
+        Ok(boot) => boot,
+        Err(reason) => {
+            eprintln!("aac-http: invalid boot input: {reason}");
+            std::process::exit(1);
+        }
     };
     line.clear();
     aac_log::install(

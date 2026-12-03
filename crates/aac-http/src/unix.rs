@@ -249,22 +249,109 @@ fn name_of(path: &Path) -> Option<&str> {
     path.file_name()?.to_str()
 }
 
+const BOOT_REQUIRED: &[&str] = &["ccsDir", "socketPath", "secret", "bootId"];
+const BOOT_OPTIONAL: &[&str] = &[
+    "files",
+    "store",
+    "owned",
+    "renewal",
+    "nativeLifecycle",
+    "nativeUsageSnapshot",
+    "embeddedDashboard",
+];
+
+fn bad_boot_field(bytes: &[u8]) -> Option<&'static str> {
+    let map: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(bytes).ok()?;
+    for (field, ok) in [
+        (
+            "ccsDir",
+            map.get("ccsDir")
+                .is_some_and(|v| serde_json::from_value::<PathBuf>(v.clone()).is_ok()),
+        ),
+        (
+            "socketPath",
+            map.get("socketPath")
+                .is_some_and(|v| serde_json::from_value::<PathBuf>(v.clone()).is_ok()),
+        ),
+        (
+            "secret",
+            map.get("secret")
+                .is_some_and(|v| serde_json::from_value::<String>(v.clone()).is_ok()),
+        ),
+        (
+            "bootId",
+            map.get("bootId")
+                .is_some_and(|v| serde_json::from_value::<String>(v.clone()).is_ok()),
+        ),
+        (
+            "files",
+            map.get("files").is_none_or(|v| {
+                serde_json::from_value::<Option<BTreeMap<String, String>>>(v.clone()).is_ok()
+            }),
+        ),
+        (
+            "store",
+            map.get("store").is_none_or(|v| {
+                serde_json::from_value::<Option<crate::store_host::StoreBoot>>(v.clone()).is_ok()
+            }),
+        ),
+        (
+            "owned",
+            map.get("owned")
+                .is_none_or(|v| serde_json::from_value::<Option<OwnedBoot>>(v.clone()).is_ok()),
+        ),
+        (
+            "renewal",
+            map.get("renewal")
+                .is_none_or(|v| serde_json::from_value::<Option<RenewalBoot>>(v.clone()).is_ok()),
+        ),
+        (
+            "nativeLifecycle",
+            map.get("nativeLifecycle")
+                .is_none_or(|v| serde_json::from_value::<bool>(v.clone()).is_ok()),
+        ),
+        (
+            "nativeUsageSnapshot",
+            map.get("nativeUsageSnapshot")
+                .is_none_or(|v| serde_json::from_value::<bool>(v.clone()).is_ok()),
+        ),
+        (
+            "embeddedDashboard",
+            map.get("embeddedDashboard")
+                .is_none_or(|v| serde_json::from_value::<bool>(v.clone()).is_ok()),
+        ),
+    ] {
+        if !ok {
+            return Some(field);
+        }
+    }
+    None
+}
+
 impl Boot {
     /// Parse only the exact object envelope supplied by TS; arrays are never positional fields.
     pub fn from_json(bytes: &[u8]) -> serde_json::Result<Self> {
-        crate::json_object::from_slice_with_optional(
-            bytes,
-            &["ccsDir", "socketPath", "secret", "bootId"],
-            &[
-                "files",
-                "store",
-                "owned",
-                "renewal",
-                "nativeLifecycle",
-                "nativeUsageSnapshot",
-                "embeddedDashboard",
-            ],
-        )
+        crate::json_object::from_slice_with_optional(bytes, BOOT_REQUIRED, BOOT_OPTIONAL)
+    }
+
+    /// Parse the boot line and return a secret-free diagnostic reason when it is refused.
+    pub fn parse_line(bytes: &[u8]) -> Result<Self, String> {
+        use crate::json_object::KeyError;
+        if let Err(error) = crate::json_object::validate_keys(bytes, BOOT_REQUIRED, BOOT_OPTIONAL) {
+            return Err(match error {
+                KeyError::Unexpected(Some(name)) => format!("unexpected boot key `{name}`"),
+                KeyError::Unexpected(None) => "unexpected boot key".to_owned(),
+                KeyError::Duplicate(Some(name)) => format!("duplicate boot key `{name}`"),
+                KeyError::Duplicate(None) => "duplicate boot key".to_owned(),
+                KeyError::Missing(name) => format!("missing boot key `{name}`"),
+                KeyError::NotObject => "boot input must be a JSON object".to_owned(),
+                KeyError::Malformed => "malformed boot JSON".to_owned(),
+            });
+        }
+        serde_json::from_slice(bytes).map_err(|_| match bad_boot_field(bytes) {
+            Some(field) => format!("invalid boot field `{field}`"),
+            None => "invalid boot field shape".to_owned(),
+        })
     }
 
     /// Each registry row's writer for this boot. A map that names another row set, or gives a

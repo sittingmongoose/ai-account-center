@@ -31,7 +31,7 @@ struct Started {
     code: Option<i32>,
 }
 
-fn starts(files: Option<Value>) -> Started {
+fn starts_raw(raw_line: &str) -> Started {
     let dir = support::private_root("aac-http-").unwrap();
     let root = fs::canonicalize(dir.path()).unwrap();
     fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
@@ -39,6 +39,9 @@ fn starts(files: Option<Value>) -> Started {
     private(&root.join("run"));
     private(&boot);
     let socket = boot.join("http.sock");
+    let raw_line = raw_line
+        .replace("__CCS_DIR__", &root.to_string_lossy())
+        .replace("__SOCKET_PATH__", &socket.to_string_lossy());
     let mut child = Command::new(env!("CARGO_BIN_EXE_aac-http"))
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -48,11 +51,11 @@ fn starts(files: Option<Value>) -> Started {
         .env("CCS_HOME", &root)
         .spawn()
         .unwrap();
-    let mut line = json!({"ccsDir":root,"socketPath":socket,"secret":SECRET,"bootId":BOOT_ID});
-    if let Some(files) = files {
-        line["files"] = files;
+    if !raw_line.is_empty() {
+        writeln!(child.stdin.as_mut().unwrap(), "{raw_line}").unwrap();
+    } else {
+        drop(child.stdin.take());
     }
-    writeln!(child.stdin.as_mut().unwrap(), "{line}").unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     let healthy = loop {
         if child.try_wait().unwrap().is_some() {
@@ -77,6 +80,19 @@ fn starts(files: Option<Value>) -> Started {
         stderr,
         code: status.and_then(|status| status.code()),
     }
+}
+
+fn starts(files: Option<Value>) -> Started {
+    let mut line = json!({
+        "ccsDir": "__CCS_DIR__",
+        "socketPath": "__SOCKET_PATH__",
+        "secret": SECRET,
+        "bootId": BOOT_ID,
+    });
+    if let Some(files) = files {
+        line["files"] = files;
+    }
+    starts_raw(&line.to_string())
 }
 
 fn health(socket: &Path) -> bool {
@@ -151,5 +167,95 @@ fn the_service_starts_only_with_the_registrys_owners() {
         shape.stderr.contains("invalid boot input"),
         "{}",
         shape.stderr
+    );
+}
+
+#[test]
+fn a_newer_or_malformed_boot_line_logs_its_refusal_reason() {
+    let newer = starts_raw(
+        &json!({
+            "ccsDir": "__CCS_DIR__",
+            "socketPath": "__SOCKET_PATH__",
+            "secret": SECRET,
+            "bootId": BOOT_ID,
+            "futureBootOption": true,
+        })
+        .to_string(),
+    );
+    assert!(!newer.healthy);
+    assert_eq!(newer.code, Some(1));
+    assert!(
+        newer.stderr.contains("invalid boot input")
+            && newer.stderr.contains("unexpected boot key")
+            && newer.stderr.contains("futureBootOption"),
+        "expected unexpected boot key reason: {}",
+        newer.stderr
+    );
+    assert!(!newer.stderr.contains(SECRET));
+
+    let missing = starts_raw(
+        &json!({
+            "ccsDir": "__CCS_DIR__",
+            "socketPath": "__SOCKET_PATH__",
+            "secret": SECRET,
+        })
+        .to_string(),
+    );
+    assert!(!missing.healthy);
+    assert_eq!(missing.code, Some(1));
+    assert!(
+        missing.stderr.contains("missing boot key") && missing.stderr.contains("bootId"),
+        "expected missing boot key reason: {}",
+        missing.stderr
+    );
+    assert!(!missing.stderr.contains(SECRET));
+
+    let duplicate = starts_raw(&format!(
+        r#"{{"ccsDir":"__CCS_DIR__","socketPath":"__SOCKET_PATH__","secret":"{SECRET}","bootId":"{BOOT_ID}","bootId":"{BOOT_ID}"}}"#
+    ));
+    assert!(!duplicate.healthy);
+    assert_eq!(duplicate.code, Some(1));
+    assert!(
+        duplicate.stderr.contains("duplicate boot key") && duplicate.stderr.contains("bootId"),
+        "expected duplicate boot key reason: {}",
+        duplicate.stderr
+    );
+    assert!(!duplicate.stderr.contains(SECRET));
+
+    let bad_files = starts(Some(json!(["ts"])));
+    assert!(!bad_files.healthy);
+    assert_eq!(bad_files.code, Some(1));
+    assert!(
+        bad_files.stderr.contains("invalid boot field") && bad_files.stderr.contains("files"),
+        "expected invalid boot field reason: {}",
+        bad_files.stderr
+    );
+    assert!(!bad_files.stderr.contains(SECRET));
+
+    let bad_secret = starts_raw(
+        &json!({
+            "ccsDir": "__CCS_DIR__",
+            "socketPath": "__SOCKET_PATH__",
+            "secret": [SECRET],
+            "bootId": BOOT_ID,
+        })
+        .to_string(),
+    );
+    assert!(!bad_secret.healthy);
+    assert_eq!(bad_secret.code, Some(1));
+    assert!(
+        bad_secret.stderr.contains("invalid boot field") && bad_secret.stderr.contains("secret"),
+        "expected invalid boot field reason without secret: {}",
+        bad_secret.stderr
+    );
+    assert!(!bad_secret.stderr.contains(SECRET));
+
+    let empty = starts_raw("");
+    assert!(!empty.healthy);
+    assert_eq!(empty.code, Some(1));
+    assert!(
+        empty.stderr.contains("empty boot line"),
+        "expected empty boot line reason: {}",
+        empty.stderr
     );
 }
