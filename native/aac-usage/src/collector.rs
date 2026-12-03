@@ -668,6 +668,8 @@ impl Collector {
                 .and_then(|m| prior.and_then(|p| m.append_state_json(p)));
         }
         let clock_known = prior.is_some_and(PriorPrint::has_newest_usage_key);
+        let recheck_omp_skipped =
+            kind == "omp" && same && prior.is_some_and(|p| p.usage_skipped() && !p.omp_oversized_checked());
         let resume = if same && resumable(kind) {
             prior.and_then(|prior| {
                 let through = prior.read_through()?;
@@ -679,6 +681,13 @@ impl Collector {
                     return None;
                 }
                 Some((through, state))
+            })
+        } else if recheck_omp_skipped {
+            prior.and_then(|prior| {
+                let through = prior.read_through()?;
+                let state = prior.read_state_json();
+                (state.get("ompLegacyRepair") == Some(&Value::Bool(true)) && through <= current.size)
+                    .then_some((through, state))
             })
         } else {
             None
@@ -715,8 +724,6 @@ impl Collector {
                 current.msg_through = Some(through);
             }
         }
-        let recheck_omp_skipped =
-            kind == "omp" && same && prior.is_some_and(|p| p.usage_skipped() && !p.omp_oversized_checked());
         if let Some(point) = resume {
             self.resume.insert((kind.to_string(), key.clone()), point);
         }
@@ -847,13 +854,69 @@ impl Collector {
         });
     }
 
+    pub fn is_omp_skipped_recheck(&self, key: &str) -> bool {
+        self.omp_skipped_rechecks.contains(key)
+    }
+
+    pub fn cut_omp_legacy_repair(
+        &mut self,
+        key: &str,
+        from: u64,
+        through: u64,
+        found_skipped: bool,
+        recovered_offsets: &[u64],
+        path: &Path,
+    ) {
+        self.drop_file_rows(&HashSet::from([key.to_string()]));
+        self.omp_skipped_rechecks.remove(key);
+        self.unread_usage.remove(&("omp".to_string(), key.to_string()));
+        self.usage_partial.insert("omp".to_string());
+        if through <= from {
+            return;
+        }
+        let Some(mut print) = self.pending.get("omp").and_then(|m| m.get(key)).cloned() else {
+            return;
+        };
+        if let Some(prior) = self.prior_print("omp", key)
+            && util::same_prior_print(Some(prior), &print)
+        {
+            if prior.unread_usage() {
+                print.unread_usage = Some(true);
+            }
+            if prior.estimated_clock() {
+                print.estimated_clock = Some(true);
+            }
+        }
+        print.usage_skipped = Some(true);
+        print.omp_oversized_checked = false;
+        print.progress = Some(ReadProgress {
+            through: Some(through),
+            from: (from > 0).then_some(from),
+            state: Some(serde_json::json!({
+                "ompLegacyRepair": true,
+                "usageSkipped": found_skipped,
+                "recoveredOffsets": recovered_offsets,
+            })),
+            name: Some(util::display_name(path)),
+            decoded: None,
+        });
+        self.fresh
+            .entry("omp".to_string())
+            .or_default()
+            .insert(key.to_string(), print);
+    }
+
     pub fn confirm_file(&mut self, kind: &str, key: &str) {
         let Some(mut pending) = self.pending.get(kind).and_then(|m| m.get(key)).cloned() else {
             return;
         };
         let rechecked_omp_skipped = kind == "omp" && self.omp_skipped_rechecks.remove(key);
+        let verified_append = pending
+            .progress
+            .as_ref()
+            .is_some_and(|progress| progress.from.is_some_and(|from| from > 0) && progress.through.is_none());
         if let Some(prior) = self.prior_print(kind, key)
-            && util::same_prior_print(Some(prior), &pending)
+            && (util::same_prior_print(Some(prior), &pending) || verified_append)
         {
             if !rechecked_omp_skipped && prior.usage_skipped() {
                 pending.usage_skipped = Some(true);

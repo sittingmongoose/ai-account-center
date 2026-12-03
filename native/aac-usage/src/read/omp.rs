@@ -1,12 +1,12 @@
-use super::{LineBox, Outcome, newest_first, read_file_with};
-use crate::collector::{Collector, MAX_FILES};
+use super::{LineBox, Outcome, newest_first, omp_oversized_may_carry_usage, read_file_with};
+use crate::collector::{Collector, MAX_FILES, MAX_LINE_BYTES};
 use crate::discover::{self, Env, T3Instance};
 use crate::fsx::{self, skipped};
 use crate::util::{self, abspath, path_text};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -450,6 +450,558 @@ fn joined_record(line: &str) -> Option<(usize, Value)> {
     None
 }
 
+pub(super) enum OmpOversizedOutcome {
+    CleanNonUsage,
+    RecoveredClean { joined_offset_in_line: u64, record: Value },
+    Partial { recovered: Option<(u64, Value)> },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JsonExpect {
+    RootOpen,
+    ObjKeyOrEnd,
+    ObjKey,
+    ObjColon,
+    Value,
+    AfterValue,
+    ArrayValueOrEnd,
+    Done,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StringEscape {
+    None,
+    Slash,
+    Hex(u8),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NumState {
+    Sign,
+    Zero,
+    Int,
+    Dot,
+    Frac,
+    ExpSign,
+    ExpStart,
+    Exp,
+}
+
+const PREV_TAIL_CAP: usize = 256;
+const ROLLING_TAIL_CAP: usize = 512 * 1024;
+const JSON_MAX_DEPTH: usize = 256;
+
+pub(super) struct OmpOversizedLineScanner {
+    offset: u64,
+    prefix_bytes: Vec<u8>,
+    stack: Vec<u8>,
+    expect: JsonExpect,
+    in_string: bool,
+    string_is_key: bool,
+    escape: StringEscape,
+    key_buf: [u8; 16],
+    key_len: usize,
+    key_exact: bool,
+    seen_top_type: bool,
+    seen_top_message: bool,
+    current_top_key_is_message: bool,
+    in_message_value: bool,
+    seen_message_role: bool,
+    duplicate_key: bool,
+    num_state: Option<NumState>,
+    lit_rem: &'static [u8],
+    last_lbrace_in_string: Option<u64>,
+    string_just_closed_lbrace: Option<u64>,
+    error_at: Option<u64>,
+    recovery_start: Option<u64>,
+    recovery_buf: Vec<u8>,
+    recovery_overflow: bool,
+    prev_tail: Vec<u8>,
+    prev_tail_start: u64,
+    rolling_tail: Vec<u8>,
+    rolling_start: u64,
+}
+
+impl OmpOversizedLineScanner {
+    pub(super) fn new() -> Self {
+        Self {
+            offset: 0,
+            prefix_bytes: Vec::with_capacity(512),
+            stack: Vec::with_capacity(16),
+            expect: JsonExpect::RootOpen,
+            in_string: false,
+            string_is_key: false,
+            escape: StringEscape::None,
+            key_buf: [0; 16],
+            key_len: 0,
+            key_exact: true,
+            seen_top_type: false,
+            seen_top_message: false,
+            current_top_key_is_message: false,
+            in_message_value: false,
+            seen_message_role: false,
+            duplicate_key: false,
+            num_state: None,
+            lit_rem: b"",
+            last_lbrace_in_string: None,
+            string_just_closed_lbrace: None,
+            error_at: None,
+            recovery_start: None,
+            recovery_buf: Vec::new(),
+            recovery_overflow: false,
+            prev_tail: Vec::with_capacity(PREV_TAIL_CAP),
+            prev_tail_start: 0,
+            rolling_tail: Vec::new(),
+            rolling_start: 0,
+        }
+    }
+
+    pub(super) fn feed(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        let chunk_start = self.offset;
+        if self.prefix_bytes.len() < 512 {
+            let need = 512 - self.prefix_bytes.len();
+            self.prefix_bytes.extend_from_slice(&bytes[..bytes.len().min(need)]);
+        }
+        if self.recovery_start.is_some() && !self.recovery_overflow {
+            if self.recovery_buf.len().saturating_add(bytes.len()) > MAX_LINE_BYTES {
+                self.recovery_overflow = true;
+                self.recovery_buf.clear();
+            } else {
+                self.recovery_buf.extend_from_slice(bytes);
+            }
+        }
+        if self.error_at.is_none() {
+            let mut idx = 0usize;
+            if chunk_start == 0 && bytes.starts_with(b"\xef\xbb\xbf") {
+                idx = 3;
+            }
+            while idx < bytes.len() {
+                let pos = chunk_start + idx as u64;
+                if let Err(candidate) = self.step_byte(bytes[idx], pos) {
+                    self.error_at = Some(pos);
+                    if let Some(start) = candidate {
+                        self.recovery_start = Some(start);
+                        if start >= chunk_start {
+                            let slice = &bytes[(start - chunk_start) as usize..];
+                            if slice.len() > MAX_LINE_BYTES {
+                                self.recovery_overflow = true;
+                            } else {
+                                self.recovery_buf.extend_from_slice(slice);
+                            }
+                        } else if start >= self.prev_tail_start {
+                            let prefix = &self.prev_tail[(start - self.prev_tail_start) as usize..];
+                            let total = prefix.len().saturating_add(bytes.len());
+                            if total > MAX_LINE_BYTES {
+                                self.recovery_overflow = true;
+                            } else {
+                                self.recovery_buf.reserve(total);
+                                self.recovery_buf.extend_from_slice(prefix);
+                                self.recovery_buf.extend_from_slice(bytes);
+                            }
+                        } else {
+                            self.recovery_overflow = true;
+                        }
+                    }
+                    break;
+                }
+                idx += 1;
+            }
+        }
+        if bytes.len() >= PREV_TAIL_CAP {
+            let cut = bytes.len() - PREV_TAIL_CAP;
+            self.prev_tail.clear();
+            self.prev_tail.extend_from_slice(&bytes[cut..]);
+            self.prev_tail_start = chunk_start + cut as u64;
+        } else {
+            self.prev_tail.extend_from_slice(bytes);
+            if self.prev_tail.len() > PREV_TAIL_CAP {
+                let drop = self.prev_tail.len() - PREV_TAIL_CAP;
+                self.prev_tail.drain(..drop);
+                self.prev_tail_start += drop as u64;
+            }
+        }
+        if bytes.len() >= ROLLING_TAIL_CAP {
+            let cut = bytes.len() - ROLLING_TAIL_CAP;
+            self.rolling_tail.clear();
+            self.rolling_tail.extend_from_slice(&bytes[cut..]);
+            self.rolling_start = chunk_start + cut as u64;
+        } else {
+            self.rolling_tail.extend_from_slice(bytes);
+            if self.rolling_tail.len() > ROLLING_TAIL_CAP * 2 {
+                let drop = self.rolling_tail.len() - ROLLING_TAIL_CAP;
+                self.rolling_tail.drain(..drop);
+                self.rolling_start += drop as u64;
+            }
+        }
+        self.offset = chunk_start + bytes.len() as u64;
+    }
+
+    fn start_string(&mut self, is_key: bool) {
+        self.in_string = true;
+        self.string_is_key = is_key;
+        self.escape = StringEscape::None;
+        self.last_lbrace_in_string = None;
+        self.string_just_closed_lbrace = None;
+        self.key_len = 0;
+        self.key_exact = true;
+    }
+
+    fn finish_key(&mut self) {
+        let depth = self.stack.len();
+        if depth == 1 {
+            if self.key_exact {
+                match &self.key_buf[..self.key_len] {
+                    b"type" => {
+                        if self.seen_top_type {
+                            self.duplicate_key = true;
+                        }
+                        self.seen_top_type = true;
+                        self.current_top_key_is_message = false;
+                    }
+                    b"message" => {
+                        if self.seen_top_message {
+                            self.duplicate_key = true;
+                        }
+                        self.seen_top_message = true;
+                        self.current_top_key_is_message = true;
+                    }
+                    _ => self.current_top_key_is_message = false,
+                }
+            } else {
+                if self.key_len < self.key_buf.len() {
+                    self.duplicate_key = true;
+                }
+                self.current_top_key_is_message = false;
+            }
+        } else if depth == 2 && self.in_message_value {
+            if self.key_exact && &self.key_buf[..self.key_len] == b"role" {
+                if self.seen_message_role {
+                    self.duplicate_key = true;
+                }
+                self.seen_message_role = true;
+            } else if !self.key_exact && self.key_len < self.key_buf.len() {
+                self.duplicate_key = true;
+            }
+        }
+    }
+
+    fn step_byte(&mut self, byte: u8, pos: u64) -> Result<(), Option<u64>> {
+        if self.in_string {
+            match self.escape {
+                StringEscape::Slash => match byte {
+                    b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => {
+                        self.escape = StringEscape::None;
+                        self.key_exact = false;
+                        return Ok(());
+                    }
+                    b'u' => {
+                        self.escape = StringEscape::Hex(4);
+                        self.key_exact = false;
+                        return Ok(());
+                    }
+                    _ => return Err((byte == b'{').then_some(pos)),
+                },
+                StringEscape::Hex(rem) => {
+                    if !byte.is_ascii_hexdigit() {
+                        return Err((byte == b'{').then_some(pos));
+                    }
+                    self.escape = if rem <= 1 {
+                        StringEscape::None
+                    } else {
+                        StringEscape::Hex(rem - 1)
+                    };
+                    return Ok(());
+                }
+                StringEscape::None => {
+                    if byte == b'\\' {
+                        self.escape = StringEscape::Slash;
+                        return Ok(());
+                    }
+                    if byte == b'"' {
+                        self.in_string = false;
+                        self.string_just_closed_lbrace = self.last_lbrace_in_string.take();
+                        if self.string_is_key {
+                            self.finish_key();
+                            self.expect = JsonExpect::ObjColon;
+                        } else {
+                            self.expect = JsonExpect::AfterValue;
+                        }
+                        return Ok(());
+                    }
+                    if byte < 0x20 {
+                        return Err(None);
+                    }
+                    if byte == b'{' {
+                        self.last_lbrace_in_string = Some(pos);
+                    }
+                    if self.string_is_key && self.key_exact {
+                        if self.key_len < self.key_buf.len() {
+                            self.key_buf[self.key_len] = byte;
+                            self.key_len += 1;
+                        } else {
+                            self.key_exact = false;
+                        }
+                    }
+                    return Ok(());
+                }
+            }
+        }
+        if !self.lit_rem.is_empty() {
+            if byte == self.lit_rem[0] {
+                self.lit_rem = &self.lit_rem[1..];
+                if self.lit_rem.is_empty() {
+                    self.expect = JsonExpect::AfterValue;
+                }
+                return Ok(());
+            }
+            return Err((byte == b'{').then_some(pos));
+        }
+        if let Some(state) = self.num_state {
+            let next = match (state, byte) {
+                (NumState::Sign, b'0') => Some(NumState::Zero),
+                (NumState::Sign, b'1'..=b'9') => Some(NumState::Int),
+                (NumState::Int, b'0'..=b'9') => Some(NumState::Int),
+                (NumState::Zero | NumState::Int, b'.') => Some(NumState::Dot),
+                (NumState::Dot | NumState::Frac, b'0'..=b'9') => Some(NumState::Frac),
+                (NumState::Zero | NumState::Int | NumState::Frac, b'e' | b'E') => Some(NumState::ExpSign),
+                (NumState::ExpSign, b'+' | b'-') => Some(NumState::ExpStart),
+                (NumState::ExpSign | NumState::ExpStart | NumState::Exp, b'0'..=b'9') => Some(NumState::Exp),
+                _ => None,
+            };
+            if let Some(next) = next {
+                self.num_state = Some(next);
+                return Ok(());
+            }
+            if matches!(state, NumState::Zero | NumState::Int | NumState::Frac | NumState::Exp) {
+                self.num_state = None;
+                self.expect = JsonExpect::AfterValue;
+            } else {
+                return Err((byte == b'{').then_some(pos));
+            }
+        }
+        if matches!(byte, b' ' | b'\t' | b'\r') {
+            return Ok(());
+        }
+        match self.expect {
+            JsonExpect::RootOpen => {
+                if byte == b'{' {
+                    self.stack.push(b'{');
+                    self.expect = JsonExpect::ObjKeyOrEnd;
+                    Ok(())
+                } else {
+                    Err(None)
+                }
+            }
+            JsonExpect::ObjKeyOrEnd => match byte {
+                b'}' => {
+                    self.pop_object();
+                    Ok(())
+                }
+                b'"' => {
+                    self.start_string(true);
+                    Ok(())
+                }
+                _ => Err((byte == b'{').then_some(pos)),
+            },
+            JsonExpect::ObjKey => {
+                if byte == b'"' {
+                    self.start_string(true);
+                    Ok(())
+                } else {
+                    Err((byte == b'{').then_some(pos))
+                }
+            }
+            JsonExpect::ObjColon => {
+                if byte == b':' {
+                    self.string_just_closed_lbrace = None;
+                    self.expect = JsonExpect::Value;
+                    Ok(())
+                } else {
+                    Err((byte == b'{').then_some(pos).or(self.string_just_closed_lbrace))
+                }
+            }
+            JsonExpect::ArrayValueOrEnd => {
+                if byte == b']' {
+                    self.stack.pop();
+                    self.expect = JsonExpect::AfterValue;
+                    Ok(())
+                } else {
+                    self.step_value(byte, pos)
+                }
+            }
+            JsonExpect::Value => self.step_value(byte, pos),
+            JsonExpect::AfterValue => match byte {
+                b',' => {
+                    self.string_just_closed_lbrace = None;
+                    match self.stack.last().copied() {
+                        Some(b'{') => {
+                            if self.stack.len() == 1 {
+                                self.current_top_key_is_message = false;
+                            }
+                            self.expect = JsonExpect::ObjKey;
+                            Ok(())
+                        }
+                        Some(b'[') => {
+                            self.expect = JsonExpect::Value;
+                            Ok(())
+                        }
+                        _ => Err(None),
+                    }
+                }
+                b'}' if self.stack.last() == Some(&b'{') => {
+                    self.string_just_closed_lbrace = None;
+                    self.pop_object();
+                    Ok(())
+                }
+                b']' if self.stack.last() == Some(&b'[') => {
+                    self.string_just_closed_lbrace = None;
+                    self.stack.pop();
+                    self.expect = JsonExpect::AfterValue;
+                    Ok(())
+                }
+                _ => Err((byte == b'{').then_some(pos).or(self.string_just_closed_lbrace)),
+            },
+            JsonExpect::Done => Err((byte == b'{').then_some(pos)),
+        }
+    }
+
+    fn pop_object(&mut self) {
+        if self.stack.len() == 2 && self.in_message_value {
+            self.in_message_value = false;
+        }
+        self.stack.pop();
+        if self.stack.len() == 1 {
+            self.current_top_key_is_message = false;
+        }
+        self.expect = if self.stack.is_empty() {
+            JsonExpect::Done
+        } else {
+            JsonExpect::AfterValue
+        };
+    }
+
+    fn step_value(&mut self, byte: u8, pos: u64) -> Result<(), Option<u64>> {
+        match byte {
+            b'{' => {
+                if self.stack.len() >= JSON_MAX_DEPTH {
+                    return Err(Some(pos));
+                }
+                let entering_message = self.stack.len() == 1 && self.current_top_key_is_message;
+                self.stack.push(b'{');
+                if entering_message {
+                    self.in_message_value = true;
+                }
+                self.expect = JsonExpect::ObjKeyOrEnd;
+                Ok(())
+            }
+            b'[' => {
+                if self.stack.len() >= JSON_MAX_DEPTH {
+                    return Err(None);
+                }
+                self.stack.push(b'[');
+                self.expect = JsonExpect::ArrayValueOrEnd;
+                Ok(())
+            }
+            b'"' => {
+                self.start_string(false);
+                Ok(())
+            }
+            b'-' => {
+                self.num_state = Some(NumState::Sign);
+                Ok(())
+            }
+            b'0' => {
+                self.num_state = Some(NumState::Zero);
+                Ok(())
+            }
+            b'1'..=b'9' => {
+                self.num_state = Some(NumState::Int);
+                Ok(())
+            }
+            b't' => {
+                self.lit_rem = b"rue";
+                Ok(())
+            }
+            b'f' => {
+                self.lit_rem = b"alse";
+                Ok(())
+            }
+            b'n' => {
+                self.lit_rem = b"ull";
+                Ok(())
+            }
+            _ => Err(None),
+        }
+    }
+
+    pub(super) fn finish(self) -> OmpOversizedOutcome {
+        let prefix = String::from_utf8_lossy(&self.prefix_bytes);
+        let prefix = prefix.trim_start_matches('\u{feff}');
+        let prefix_may_carry = omp_oversized_may_carry_usage(prefix);
+        let single_valid_json = self.error_at.is_none()
+            && !self.in_string
+            && self.lit_rem.is_empty()
+            && self.num_state.is_none()
+            && self.expect == JsonExpect::Done
+            && !self.duplicate_key;
+        if single_valid_json {
+            return if prefix_may_carry {
+                OmpOversizedOutcome::Partial { recovered: None }
+            } else {
+                OmpOversizedOutcome::CleanNonUsage
+            };
+        }
+        if let Some(candidate_start) = self.recovery_start
+            && !self.recovery_overflow
+            && !self.recovery_buf.is_empty()
+        {
+            let text = String::from_utf8_lossy(&self.recovery_buf);
+            if let Ok(record) = serde_json::from_str::<Value>(&text)
+                && record.is_object()
+                && record.get("type").and_then(Value::as_str).is_some()
+            {
+                return if !prefix_may_carry && !self.duplicate_key {
+                    OmpOversizedOutcome::RecoveredClean {
+                        joined_offset_in_line: candidate_start,
+                        record,
+                    }
+                } else {
+                    OmpOversizedOutcome::Partial {
+                        recovered: Some((candidate_start, record)),
+                    }
+                };
+            }
+            if let Some((rel, record)) = joined_record(&text) {
+                return OmpOversizedOutcome::Partial {
+                    recovered: Some((candidate_start + rel as u64, record)),
+                };
+            }
+        }
+        if !self.rolling_tail.is_empty() {
+            let text = String::from_utf8_lossy(&self.rolling_tail);
+            if let Some((rel, record)) = joined_record(&text) {
+                return OmpOversizedOutcome::Partial {
+                    recovered: Some((self.rolling_start + rel as u64, record)),
+                };
+            }
+        }
+        OmpOversizedOutcome::Partial { recovered: None }
+    }
+}
+
+pub(super) fn parse_recovered_record(
+    record: &Value,
+    collector: &mut Collector,
+    kind: &str,
+    filekey: &str,
+    line_box: &mut LineBox,
+) {
+    parse_record(record, collector, kind, filekey, line_box);
+}
+
 fn parse_record(record: &Value, collector: &mut Collector, kind: &str, filekey: &str, line_box: &mut LineBox) {
     if record.get("type").and_then(Value::as_str) != Some("message") {
         return;
@@ -556,6 +1108,89 @@ fn parse_record(record: &Value, collector: &mut Collector, kind: &str, filekey: 
     }
 }
 
+fn unchanged_legacy_repair_size(collector: &Collector, path: &Path) -> Option<u64> {
+    let key = util::filekey("omp", path);
+    let prior = collector.prior_print("omp", &key)?;
+    if !prior.usage_skipped() || prior.omp_oversized_checked() {
+        return None;
+    }
+    let meta = fs::metadata(path).ok()?;
+    let size = meta.len();
+    (prior.size() == Some(size) && prior.mtime_ms() == Some(util::mtime_ms(&meta))).then_some(size)
+}
+
+fn emit_recovered_offsets(
+    collector: &mut Collector,
+    path: &Path,
+    filekey: &str,
+    offsets: &[u64],
+    line_box: &mut LineBox,
+) -> Option<bool> {
+    let mut file = fsx::open_regular(path).ok()?;
+    if collector.capture_cwd && line_box.cwd.is_none() {
+        let mut head_reader = BufReader::with_capacity(4096, &mut file);
+        let mut first_line = Vec::new();
+        if head_reader
+            .by_ref()
+            .take((MAX_LINE_BYTES + 2) as u64)
+            .read_until(b'\n', &mut first_line)
+            .is_ok()
+            && !first_line.is_empty()
+        {
+            let text = String::from_utf8_lossy(&first_line);
+            let text = text.trim_start_matches('\u{feff}');
+            if text.contains("\"cwd\"")
+                && let Ok(header) = serde_json::from_str::<Value>(text)
+                && let Some(cwd) = header.get("cwd").and_then(Value::as_str)
+            {
+                line_box.cwd = Some(cwd.to_string());
+            }
+        }
+    }
+    let mut any_failed = false;
+    let saved_message_from = line_box.message_from;
+    line_box.message_from = 0;
+    for &joined_offset in offsets {
+        if file.seek(SeekFrom::Start(joined_offset)).is_err() {
+            any_failed = true;
+            continue;
+        }
+        let mut reader = BufReader::with_capacity(8192, &mut file);
+        let mut raw = Vec::new();
+        let read = match reader
+            .by_ref()
+            .take((MAX_LINE_BYTES + 2) as u64)
+            .read_until(b'\n', &mut raw)
+        {
+            Ok(read) => read,
+            Err(_) => {
+                any_failed = true;
+                continue;
+            }
+        };
+        if read == 0 {
+            any_failed = true;
+            continue;
+        }
+        let body = raw.strip_suffix(b"\n").unwrap_or(&raw);
+        if body.len() > MAX_LINE_BYTES {
+            any_failed = true;
+            continue;
+        }
+        let text = String::from_utf8_lossy(body);
+        if let Ok(record) = serde_json::from_str::<Value>(&text)
+            && record.is_object()
+        {
+            line_box.offset = joined_offset;
+            parse_record(&record, collector, "omp", filekey, line_box);
+        } else {
+            any_failed = true;
+        }
+    }
+    line_box.message_from = saved_message_from;
+    Some(any_failed)
+}
+
 pub fn collect(
     collector: &mut Collector,
     home: &Path,
@@ -592,7 +1227,18 @@ pub fn collect(
             break;
         }
     }
-    for path in drop_resume_copies(&newest_first(&paths)) {
+    let ordered = drop_resume_copies(&newest_first(&paths));
+    let mut regular = Vec::with_capacity(ordered.len());
+    let mut repairs: Vec<(u64, PathBuf)> = Vec::new();
+    for path in ordered {
+        if let Some(size) = unchanged_legacy_repair_size(collector, &path) {
+            repairs.push((size, path));
+        } else {
+            regular.push(path);
+        }
+    }
+    repairs.sort_by_key(|(size, _)| *size);
+    for path in regular.into_iter().chain(repairs.into_iter().map(|(_, p)| p)) {
         if collector.expired() {
             collector.truncated = true;
             return "ok";
@@ -604,11 +1250,51 @@ pub fn collect(
             }
             continue;
         };
+        let is_legacy_repair = collector.is_omp_skipped_recheck(&filekey);
+        let (from, repair_state) = if is_legacy_repair {
+            collector.resume_point("omp", &filekey)
+        } else {
+            (0, Value::Null)
+        };
+        let prior_found_skipped = repair_state
+            .get("usageSkipped")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let mut recovered_offsets: Vec<u64> = repair_state
+            .get("recoveredOffsets")
+            .and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(Value::as_u64).collect())
+            .unwrap_or_default();
         let mut line_box = LineBox {
             session: session_id(&path),
+            through: from,
+            omp_legacy_resume: is_legacy_repair && from > 0,
+            omp_track_recovered: is_legacy_repair,
             ..LineBox::default()
         };
         let outcome = read_file_with(collector, "omp", &path, &filekey, parse_line, None, &mut line_box);
+        if is_legacy_repair && outcome == Outcome::Cut {
+            let current_skipped = collector
+                .pending
+                .get("omp")
+                .and_then(|m| m.get(&filekey))
+                .is_some_and(|p| p.usage_skipped == Some(true));
+            let mut found_skipped = prior_found_skipped || current_skipped;
+            recovered_offsets.extend(line_box.omp_recovered_offsets);
+            if recovered_offsets.len() > 256 {
+                recovered_offsets.truncate(256);
+                found_skipped = true;
+            }
+            collector.cut_omp_legacy_repair(
+                &filekey,
+                from,
+                line_box.through,
+                found_skipped,
+                &recovered_offsets,
+                &path,
+            );
+            return "ok";
+        }
         if collector.unread_usage.remove(&("omp".to_string(), filekey.clone())) {
             collector.set_pending("omp", &filekey, |print| print.unread_usage = Some(true));
         }
@@ -620,8 +1306,42 @@ pub fn collect(
                 continue;
             }
             Outcome::Ok => {
-                collector.sent_through("omp", &filekey, &path, Some(line_box.through));
-                collector.confirm_file("omp", &filekey);
+                if is_legacy_repair && from > 0 {
+                    let current_skipped = collector
+                        .pending
+                        .get("omp")
+                        .and_then(|m| m.get(&filekey))
+                        .is_some_and(|p| p.usage_skipped == Some(true));
+                    let mut found_skipped = prior_found_skipped || current_skipped;
+                    recovered_offsets.extend(line_box.omp_recovered_offsets.iter().copied());
+                    if !recovered_offsets.is_empty() {
+                        let Some(any_failed) =
+                            emit_recovered_offsets(collector, &path, &filekey, &recovered_offsets, &mut line_box)
+                        else {
+                            collector.read_failure("omp", filekey.clone());
+                            collector.drop_file_rows(&HashSet::from([filekey]));
+                            continue;
+                        };
+                        found_skipped |= any_failed;
+                    }
+                    collector.set_pending("omp", &filekey, |print| {
+                        if found_skipped {
+                            print.usage_skipped = Some(true);
+                            print.omp_oversized_checked = true;
+                        } else {
+                            print.usage_skipped = None;
+                            print.omp_oversized_checked = false;
+                        }
+                        print.progress = Some(util::ReadProgress {
+                            from: Some(from),
+                            ..Default::default()
+                        });
+                    });
+                    collector.confirm_file("omp", &filekey);
+                } else {
+                    collector.sent_through("omp", &filekey, &path, Some(line_box.through));
+                    collector.confirm_file("omp", &filekey);
+                }
             }
         }
     }

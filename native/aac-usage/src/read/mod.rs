@@ -52,6 +52,9 @@ pub struct LineBox {
     pub claude_checkpoint: Option<String>,
     pub claude_previous: Option<String>,
     pub claude_retry: bool,
+    pub omp_legacy_resume: bool,
+    pub omp_track_recovered: bool,
+    pub omp_recovered_offsets: Vec<u64>,
 }
 
 impl LineBox {
@@ -461,7 +464,15 @@ impl<'a> JsonPrefix<'a> {
     }
 }
 
-fn omp_oversized_may_carry_usage(prefix: &str) -> bool {
+fn mark_omp_oversized_skipped(collector: &mut Collector, filekey: &str) {
+    collector.usage_partial.insert("omp".to_string());
+    collector.set_pending("omp", filekey, |print| {
+        print.usage_skipped = Some(true);
+        print.omp_oversized_checked = true;
+    });
+}
+
+pub(super) fn omp_oversized_may_carry_usage(prefix: &str) -> bool {
     let mut parser = JsonPrefix::new(prefix);
     parser.skip_ws();
     if !parser.take(b'{') {
@@ -667,7 +678,14 @@ pub fn read_lines<R: Read>(
             &chunk[..]
         };
         if body.len() > MAX_LINE_BYTES {
-            note_oversized(collector, kind, filekey, &chunk);
+            let mut omp_scanner = if kind == "omp" {
+                let mut scanner = omp::OmpOversizedLineScanner::new();
+                scanner.feed(body);
+                Some(scanner)
+            } else {
+                note_oversized(collector, kind, filekey, &chunk);
+                None
+            };
             let mut skipped_hash = line_box.codex_prefix.clone();
             let mut skipped_message_prefix = line_box.plain_message_prefix.clone();
             let mut skipped_message_bytes = 0u64;
@@ -692,6 +710,10 @@ pub fn read_lines<R: Read>(
                     Ok(0) => break,
                     Ok(read) => {
                         offset += read as u64;
+                        if let Some(scanner) = omp_scanner.as_mut() {
+                            let part = chunk.strip_suffix(b"\n").unwrap_or(&chunk);
+                            scanner.feed(part);
+                        }
                         if let Some(hasher) = skipped_message_prefix.as_mut() {
                             hasher.update(&chunk);
                             skipped_message_bytes += chunk.len() as u64;
@@ -704,6 +726,35 @@ pub fn read_lines<R: Read>(
                         }
                     }
                     Err(_) => return Outcome::Unreadable,
+                }
+            }
+            if let Some(scanner) = omp_scanner {
+                match scanner.finish() {
+                    omp::OmpOversizedOutcome::CleanNonUsage => {}
+                    omp::OmpOversizedOutcome::RecoveredClean {
+                        joined_offset_in_line,
+                        record,
+                    } => {
+                        if line_box.omp_track_recovered {
+                            line_box.omp_recovered_offsets.push(start + joined_offset_in_line);
+                        }
+                        if !line_box.omp_legacy_resume {
+                            line_box.offset = start;
+                            omp::parse_recovered_record(&record, collector, kind, filekey, line_box);
+                        }
+                    }
+                    omp::OmpOversizedOutcome::Partial { recovered } => {
+                        mark_omp_oversized_skipped(collector, filekey);
+                        if let Some((joined_offset_in_line, record)) = recovered {
+                            if line_box.omp_track_recovered {
+                                line_box.omp_recovered_offsets.push(start + joined_offset_in_line);
+                            }
+                            if !line_box.omp_legacy_resume {
+                                line_box.offset = start;
+                                omp::parse_recovered_record(&record, collector, kind, filekey, line_box);
+                            }
+                        }
+                    }
                 }
             }
             line_box.line_ended = chunk.ends_with(b"\n");
@@ -722,6 +773,17 @@ pub fn read_lines<R: Read>(
             } else {
                 line_box.note_unterminated(offset, skipped_tail);
             }
+            collector.count_line();
+            if collector.row_cap {
+                return Outcome::Cut;
+            }
+            continue;
+        }
+        if line_box.omp_legacy_resume {
+            if line_box.line_ended {
+                line_box.through = offset;
+            }
+            collector.count_line();
             continue;
         }
         let line: Cow<'_, str> = match std::str::from_utf8(&chunk) {
@@ -784,6 +846,9 @@ pub fn read_file_with(
     flush: Option<Flush>,
     line_box: &mut LineBox,
 ) -> Outcome {
+    if line_box.omp_legacy_resume {
+        return read_into(collector, kind, path, filekey, parse, flush, line_box);
+    }
     let from = append_from(collector, kind, path, filekey, line_box);
     let mut outcome = read_into(collector, kind, path, filekey, parse, flush, line_box);
     let mut saved_from = from;
@@ -1123,6 +1188,13 @@ fn read_into_inner(
             line_box.plain_file_stamp = stamp_before;
         }
         return outcome;
+    }
+    if kind == "omp" && line_box.omp_legacy_resume {
+        let size = file.metadata().map(|m| m.len()).unwrap_or(0);
+        if skip > size || file.seek(SeekFrom::Start(skip)).is_err() {
+            return Outcome::Unreadable;
+        }
+        return read_lines(collector, kind, file, filekey, parse, flush, line_box);
     }
     let append = collector.store_incremental && collector.resume_point(kind, filekey).0 != skip;
     if append && kind != "codex" {

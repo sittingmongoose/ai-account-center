@@ -905,3 +905,638 @@ fn unchanged_omp_file_with_old_usage_skipped_rereads_once_then_settles() {
     assert_eq!(a3["kinds"]["omp"]["partial"], true, "{a3}");
     assert_eq!(a3["kinds"]["omp"]["fingerprints"][&asst_key]["usageSkipped"], true);
 }
+
+fn omp_usage_event(at: i64, id: &str, input: u64, output: u64) -> String {
+    json!({
+        "type": "message",
+        "id": id,
+        "timestamp": at,
+        "message": {
+            "role": "assistant",
+            "model": "fixture-model",
+            "provider": "fixture-provider",
+            "usage": {"input": input, "output": output, "cacheRead": 0, "cacheWrite": 0}
+        }
+    })
+    .to_string()
+        + "\n"
+}
+
+fn omp_output_total(answer: &Value) -> u64 {
+    answer["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["k"] == "omp")
+        .map(|r| r["o"].as_u64().unwrap())
+        .sum()
+}
+
+fn omp_file_input_total(answer: &Value, filekey: &str) -> u64 {
+    answer["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["k"] == "omp" && r["f"] == filekey)
+        .map(|r| r["i"].as_u64().unwrap())
+        .sum()
+}
+
+fn apply_store_prints(prior: &mut serde_json::Map<String, Value>, answer: &Value) {
+    if let Some(fresh) = answer["kinds"]["omp"]["fingerprints"].as_object() {
+        for (key, value) in fresh {
+            let mut saved = value.clone();
+            if let Some(obj) = saved.as_object_mut() {
+                obj.remove("readFrom");
+                if obj.get("readThrough").is_none_or(Value::is_null) {
+                    obj.remove("readState");
+                }
+            }
+            prior.insert(key.clone(), saved);
+        }
+    }
+}
+
+#[test]
+fn m3_oversized_torn_omp_tool_result_recovers_or_stays_partial() {
+    let at1 = (now_ms() - 3 * HOUR) / 1000 * 1000;
+    let at2 = (now_ms() - 2 * HOUR) / 1000 * 1000;
+    let appended = omp_usage_event(at2, "a-joined", 700, 70);
+    let torn_prefix = r#"{"type":"message","id":"tr1","parentId":"p1","timestamp":"2026-11-24T00:40:47Z","message":{"role":"toolResult","toolCallId":"call-1","content":""#;
+
+    let small_home = tempfile::tempdir().unwrap();
+    let small_log = small_home
+        .path()
+        .join(".omp/agent/sessions/2026-11-24T00-40-00_torn-4k.jsonl");
+    let mut small_content = omp_usage_event(at1, "a1", 100, 10);
+    small_content.push_str(torn_prefix);
+    small_content.push_str(&"x".repeat(4096));
+    small_content.push_str(&appended);
+    write(&small_log, &small_content);
+    touched(&small_log, at2);
+    let small_ans = scan(small_home.path(), &["omp"], None);
+    assert_eq!(omp_input_total(&small_ans), 800, "{small_ans}");
+    assert_eq!(omp_output_total(&small_ans), 80, "{small_ans}");
+    assert!(small_ans["kinds"]["omp"].get("partial").is_none(), "{small_ans}");
+    assert!(clock(&small_ans, "omp").3, "{small_ans}");
+
+    let big_home = tempfile::tempdir().unwrap();
+    let big_log = big_home
+        .path()
+        .join(".omp/agent/sessions/2026-11-24T00-40-00_torn-big.jsonl");
+    let mut big_content = omp_usage_event(at1, "a1", 100, 10);
+    big_content.push_str(torn_prefix);
+    big_content.push_str(&"x".repeat(aac_usage::collector::MAX_LINE_BYTES + 256));
+    big_content.push_str(&appended);
+    write(&big_log, &big_content);
+    touched(&big_log, at2);
+    let big_key = aac_usage::util::filekey("omp", &big_log);
+
+    let cold = scan(big_home.path(), &["omp"], None);
+    let cold_complete = clock(&cold, "omp").3 && cold["kinds"]["omp"].get("partial").is_none();
+    if cold_complete {
+        assert_eq!(omp_input_total(&cold), 800, "{cold}");
+        assert_eq!(omp_output_total(&cold), 80, "{cold}");
+    } else {
+        assert_eq!(cold["kinds"]["omp"]["partial"], true, "{cold}");
+        assert_eq!(
+            cold["kinds"]["omp"]["fingerprints"][&big_key]["usageSkipped"], true,
+            "{cold}"
+        );
+    }
+    assert_eq!(omp_input_total(&cold), 800, "{cold}");
+    assert_eq!(omp_output_total(&cold), 80, "{cold}");
+
+    let mut legacy_print = aac_usage::util::fingerprint(&big_log).unwrap();
+    legacy_print.path_key = Some(big_key.clone());
+    legacy_print.file_identity = aac_usage::fsx::identity(&big_log).map(|(d, i)| format!("{d:x}:{i:x}"));
+    legacy_print.newest_usage_ms = Some(at1);
+    legacy_print.usage_clock = true;
+    legacy_print.usage_skipped = Some(true);
+    let r72_req = protocol::parse_request(
+        json!({
+            "kinds": ["omp"],
+            "minDateMs": 0,
+            "deadlineMs": 60000,
+            "presence": false,
+            "fingerprints": {
+                "omp": { &big_key: serde_json::to_value(&legacy_print).unwrap() }
+            }
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap();
+    let env = Env::from([
+        ("HOME".into(), big_home.path().to_string_lossy().into_owned()),
+        ("PATH".into(), String::new()),
+    ]);
+    let repaired = protocol::scan(&r72_req, big_home.path(), &env);
+    assert_eq!(omp_input_total(&repaired), 800, "{repaired}");
+    assert_eq!(omp_output_total(&repaired), 80, "{repaired}");
+
+    let ambig_home = tempfile::tempdir().unwrap();
+    let ambig_log = ambig_home
+        .path()
+        .join(".omp/agent/sessions/2026-11-24T00-40-00_torn-ambig.jsonl");
+    let mut ambig_content = omp_usage_event(at1, "a1", 100, 10);
+    ambig_content.push_str(torn_prefix);
+    ambig_content.push_str(&"x".repeat(aac_usage::collector::MAX_LINE_BYTES + 256));
+    ambig_content.push_str(omp_usage_event(at2, "a-mid", 300, 30).trim_end());
+    ambig_content.push_str(&appended);
+    write(&ambig_log, &ambig_content);
+    touched(&ambig_log, at2);
+    let ambig_key = aac_usage::util::filekey("omp", &ambig_log);
+    let ambig = scan(ambig_home.path(), &["omp"], None);
+    assert_eq!(ambig["kinds"]["omp"]["partial"], true, "{ambig}");
+    assert!(!clock(&ambig, "omp").3, "{ambig}");
+    assert_eq!(
+        ambig["kinds"]["omp"]["fingerprints"][&ambig_key]["usageSkipped"], true,
+        "{ambig}"
+    );
+    assert_eq!(
+        ambig["kinds"]["omp"]["fingerprints"][&ambig_key]["ompOversizedChecked"], true,
+        "{ambig}"
+    );
+}
+
+#[test]
+fn m4_slow_legacy_omp_reread_resumes_and_does_not_starve_sibling() {
+    let now = now_ms() / 1000 * 1000;
+    let at_large = now - HOUR;
+    let at_sib1 = now - 2 * HOUR;
+    let at_sib2 = now - 3 * HOUR;
+
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let legacy_log = h.join(".omp/agent/sessions/2026-11-24T00-40-00_legacy-multi.jsonl");
+    let mut legacy_content = omp_usage_event(at_large, "a-legacy", 100, 10);
+    for idx in 0..4 {
+        legacy_content.push_str(&oversized_omp_line(
+            &format!(
+                r#"{{"type":"message","id":"tr-{idx}","timestamp":"2026-11-24T00:40:4{idx}Z","message":{{"role":"toolResult","content":""#
+            ),
+            r#""}}"#,
+        ));
+    }
+    write(&legacy_log, &legacy_content);
+    touched(&legacy_log, at_large);
+
+    let sib1_log = h.join(".omp/agent/sessions/2026-11-24T00-20-00_sibling-1.jsonl");
+    write(&sib1_log, &omp_usage_event(at_sib1, "a-sib1", 700, 70));
+    touched(&sib1_log, at_sib1);
+
+    let legacy_key = aac_usage::util::filekey("omp", &legacy_log);
+    let sib1_key = aac_usage::util::filekey("omp", &sib1_log);
+    let mut legacy_print = aac_usage::util::fingerprint(&legacy_log).unwrap();
+    legacy_print.path_key = Some(legacy_key.clone());
+    legacy_print.file_identity = aac_usage::fsx::identity(&legacy_log).map(|(d, i)| format!("{d:x}:{i:x}"));
+    legacy_print.newest_usage_ms = Some(at_large);
+    legacy_print.usage_clock = true;
+    legacy_print.usage_skipped = Some(true);
+
+    let mut store_prints = serde_json::Map::new();
+    store_prints.insert(legacy_key.clone(), serde_json::to_value(&legacy_print).unwrap());
+
+    let run_budgeted = |prints: &serde_json::Map<String, Value>, line_budget: Option<u64>, deadline_ms: u64| -> Value {
+        let mut req = protocol::parse_request(
+            json!({
+                "kinds": ["omp"],
+                "minDateMs": 0,
+                "deadlineMs": deadline_ms,
+                "presence": false,
+                "fingerprints": {
+                    "_store": {"incremental": true},
+                    "omp": Value::Object(prints.clone()),
+                }
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap();
+        req.line_budget = line_budget;
+        let env = Env::from([
+            ("HOME".into(), h.to_string_lossy().into_owned()),
+            ("PATH".into(), String::new()),
+        ]);
+        protocol::scan(&req, h, &env)
+    };
+
+    let pass1 = run_budgeted(&store_prints, Some(3), 60000);
+    assert_eq!(omp_file_input_total(&pass1, &sib1_key), 700, "{pass1}");
+    assert!(
+        pass1["kinds"]["omp"]["fingerprints"].get(&sib1_key).is_some(),
+        "{pass1}"
+    );
+    assert_eq!(omp_file_input_total(&pass1, &legacy_key), 0, "{pass1}");
+    let through1 = pass1["kinds"]["omp"]["fingerprints"][&legacy_key]["readThrough"]
+        .as_u64()
+        .expect("pass1 should save resumable readThrough for legacy omp file");
+    assert!(through1 > 0 && through1 < legacy_print.size, "{pass1}");
+    assert_eq!(
+        pass1["kinds"]["omp"]["fingerprints"][&legacy_key]["usageSkipped"], true,
+        "{pass1}"
+    );
+    assert_eq!(pass1["kinds"]["omp"]["partial"], true, "{pass1}");
+    apply_store_prints(&mut store_prints, &pass1);
+
+    let sib2_log = h.join(".omp/agent/sessions/2026-11-24T00-10-00_sibling-2.jsonl");
+    write(&sib2_log, &omp_usage_event(at_sib2, "a-sib2", 50, 5));
+    touched(&sib2_log, at_sib2);
+    let sib2_key = aac_usage::util::filekey("omp", &sib2_log);
+
+    let pass2 = run_budgeted(&store_prints, Some(2), 60000);
+    assert_eq!(omp_file_input_total(&pass2, &sib2_key), 50, "{pass2}");
+    assert!(
+        pass2["kinds"]["omp"]["fingerprints"].get(&sib2_key).is_some(),
+        "{pass2}"
+    );
+    assert_eq!(omp_file_input_total(&pass2, &legacy_key), 0, "{pass2}");
+    let through2 = pass2["kinds"]["omp"]["fingerprints"][&legacy_key]["readThrough"]
+        .as_u64()
+        .expect("pass2 should advance resumable readThrough");
+    assert!(through2 > through1 && through2 < legacy_print.size, "{pass2}");
+    assert_eq!(
+        pass2["kinds"]["omp"]["fingerprints"][&legacy_key]["readFrom"].as_u64(),
+        Some(through1),
+        "{pass2}"
+    );
+    apply_store_prints(&mut store_prints, &pass2);
+
+    let pass3 = run_budgeted(&store_prints, None, 60000);
+    assert_eq!(omp_file_input_total(&pass3, &legacy_key), 0, "{pass3}");
+    assert_eq!(
+        pass3["kinds"]["omp"]["fingerprints"][&legacy_key]["readFrom"].as_u64(),
+        Some(through2),
+        "{pass3}"
+    );
+    assert!(
+        pass3["kinds"]["omp"]["fingerprints"][&legacy_key]
+            .get("readThrough")
+            .is_none(),
+        "{pass3}"
+    );
+    assert!(
+        pass3["kinds"]["omp"]["fingerprints"][&legacy_key]
+            .get("usageSkipped")
+            .is_none(),
+        "{pass3}"
+    );
+    assert!(pass3["kinds"]["omp"].get("partial").is_none(), "{pass3}");
+    assert_eq!(clock(&pass3, "omp"), current(at_large), "{pass3}");
+    apply_store_prints(&mut store_prints, &pass3);
+
+    let pass4 = run_budgeted(&store_prints, None, 60000);
+    assert_eq!(omp_input_total(&pass4), 0, "{pass4}");
+    assert!(pass4["kinds"]["omp"].get("partial").is_none(), "{pass4}");
+    assert_eq!(clock(&pass4, "omp"), current(at_large), "{pass4}");
+
+    let huge_home = tempfile::tempdir().unwrap();
+    let hh = huge_home.path();
+    let huge_log = hh.join(".omp/agent/sessions/2026-11-24T00-40-00_legacy-710m.jsonl");
+    fs::create_dir_all(huge_log.parent().unwrap()).unwrap();
+    {
+        use std::io::Write;
+        let mut writer = std::io::BufWriter::new(fs::File::create(&huge_log).unwrap());
+        writer
+            .write_all(omp_usage_event(at_large, "a-huge", 100, 10).as_bytes())
+            .unwrap();
+        let tr_line = oversized_omp_line(
+            r#"{"type":"message","id":"tr-huge","timestamp":"2026-11-24T00:40:47Z","message":{"role":"toolResult","content":""#,
+            r#""}}"#,
+        );
+        for _ in 0..84 {
+            writer.write_all(tr_line.as_bytes()).unwrap();
+        }
+        writer.flush().unwrap();
+    }
+    touched(&huge_log, at_large);
+
+    let huge_sib = hh.join(".omp/agent/sessions/2026-11-24T00-20-00_sibling-huge.jsonl");
+    write(&huge_sib, &omp_usage_event(at_sib1, "a-hsib", 700, 70));
+    touched(&huge_sib, at_sib1);
+
+    let huge_key = aac_usage::util::filekey("omp", &huge_log);
+    let huge_sib_key = aac_usage::util::filekey("omp", &huge_sib);
+    let mut huge_print = aac_usage::util::fingerprint(&huge_log).unwrap();
+    huge_print.path_key = Some(huge_key.clone());
+    huge_print.file_identity = aac_usage::fsx::identity(&huge_log).map(|(d, i)| format!("{d:x}:{i:x}"));
+    huge_print.newest_usage_ms = Some(at_large);
+    huge_print.usage_clock = true;
+    huge_print.usage_skipped = Some(true);
+
+    let huge_req = protocol::parse_request(
+        json!({
+            "kinds": ["omp"],
+            "minDateMs": 0,
+            "deadlineMs": 1000,
+            "presence": false,
+            "fingerprints": {
+                "_store": {"incremental": true},
+                "omp": { &huge_key: serde_json::to_value(&huge_print).unwrap() },
+            }
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap();
+    let huge_env = Env::from([
+        ("HOME".into(), hh.to_string_lossy().into_owned()),
+        ("PATH".into(), String::new()),
+    ]);
+    let huge_pass1 = protocol::scan(&huge_req, hh, &huge_env);
+    assert_eq!(omp_file_input_total(&huge_pass1, &huge_sib_key), 700, "{huge_pass1}");
+    assert!(
+        huge_pass1["kinds"]["omp"]["fingerprints"].get(&huge_sib_key).is_some(),
+        "{huge_pass1}"
+    );
+}
+
+#[test]
+fn l1_hours_only_append_preserves_genuine_omp_usage_skipped() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let at1 = (now_ms() - 3 * HOUR) / 1000 * 1000;
+    let at2 = (now_ms() - 2 * HOUR) / 1000 * 1000;
+    let log = h.join(".omp/agent/sessions/2026-11-24T00-40-00_append-asst.jsonl");
+    let mut content = omp_usage_event(at1, "a1", 100, 10);
+    content.push_str(&oversized_omp_line(
+        r#"{"type":"message","id":"a-big","timestamp":"2026-11-24T00:40:47Z","message":{"role":"assistant","content":""#,
+        r#"","usage":{"input":900,"output":90,"cacheRead":0,"cacheWrite":0}}}"#,
+    ));
+    write(&log, &content);
+    touched(&log, at1);
+    let key = aac_usage::util::filekey("omp", &log);
+    let size1 = fs::metadata(&log).unwrap().len();
+
+    let scan_inc = |prints: serde_json::Map<String, Value>| -> Value {
+        let req = protocol::parse_request(
+            json!({
+                "kinds": ["omp"],
+                "minDateMs": 0,
+                "deadlineMs": 60000,
+                "presence": false,
+                "messages": false,
+                "fingerprints": {
+                    "_store": {"incremental": true},
+                    "omp": Value::Object(prints),
+                }
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap();
+        let env = Env::from([
+            ("HOME".into(), h.to_string_lossy().into_owned()),
+            ("PATH".into(), String::new()),
+        ]);
+        protocol::scan(&req, h, &env)
+    };
+
+    let mut store_prints = serde_json::Map::new();
+    let first = scan_inc(store_prints.clone());
+    assert_eq!(omp_input_total(&first), 100, "{first}");
+    assert_eq!(first["kinds"]["omp"]["partial"], true, "{first}");
+    assert!(!clock(&first, "omp").3, "{first}");
+    assert_eq!(
+        first["kinds"]["omp"]["fingerprints"][&key]["usageSkipped"], true,
+        "{first}"
+    );
+    assert_eq!(
+        first["kinds"]["omp"]["fingerprints"][&key]["ompOversizedChecked"], true,
+        "{first}"
+    );
+    assert!(
+        first["kinds"]["omp"]["fingerprints"][&key].get("appendState").is_some(),
+        "{first}"
+    );
+    apply_store_prints(&mut store_prints, &first);
+
+    {
+        use std::io::Write;
+        let mut file = fs::OpenOptions::new().append(true).open(&log).unwrap();
+        file.write_all(omp_usage_event(at2, "a2", 60, 6).as_bytes()).unwrap();
+    }
+    touched(&log, at2);
+
+    let second = scan_inc(store_prints.clone());
+    assert_eq!(omp_input_total(&second), 60, "{second}");
+    assert_eq!(
+        second["kinds"]["omp"]["fingerprints"][&key]["readFrom"].as_u64(),
+        Some(size1),
+        "{second}"
+    );
+    assert_eq!(second["kinds"]["omp"]["partial"], true, "{second}");
+    assert!(!clock(&second, "omp").3, "{second}");
+    assert_eq!(
+        second["kinds"]["omp"]["fingerprints"][&key]["usageSkipped"], true,
+        "{second}"
+    );
+    assert_eq!(
+        second["kinds"]["omp"]["fingerprints"][&key]["ompOversizedChecked"], true,
+        "{second}"
+    );
+    apply_store_prints(&mut store_prints, &second);
+
+    let third = scan_inc(store_prints.clone());
+    assert_eq!(omp_input_total(&third), 0, "{third}");
+    assert_eq!(third["kinds"]["omp"]["partial"], true, "{third}");
+    assert!(!clock(&third, "omp").3, "{third}");
+    assert_eq!(
+        third["kinds"]["omp"]["fingerprints"][&key]["usageSkipped"], true,
+        "{third}"
+    );
+    assert_eq!(
+        third["kinds"]["omp"]["fingerprints"][&key]["ompOversizedChecked"], true,
+        "{third}"
+    );
+    apply_store_prints(&mut store_prints, &third);
+
+    write(
+        &log,
+        &(omp_usage_event(at1, "a1", 100, 10) + &omp_usage_event(at2, "a2", 60, 6)),
+    );
+    touched(&log, at2 + 1000);
+
+    let fourth = scan_inc(store_prints);
+    assert_eq!(omp_input_total(&fourth), 160, "{fourth}");
+    assert!(
+        fourth["kinds"]["omp"]["fingerprints"][&key].get("readFrom").is_none(),
+        "{fourth}"
+    );
+    assert!(fourth["kinds"]["omp"].get("partial").is_none(), "{fourth}");
+    assert!(clock(&fourth, "omp").3, "{fourth}");
+    assert!(
+        fourth["kinds"]["omp"]["fingerprints"][&key]
+            .get("usageSkipped")
+            .is_none(),
+        "{fourth}"
+    );
+}
+
+#[test]
+fn m4_resumed_legacy_omp_repair_recovers_torn_reply_and_preserves_assistant_warning() {
+    let now = now_ms() / 1000 * 1000;
+    let at1 = now - 3 * HOUR;
+    let at2 = now - 2 * HOUR;
+
+    let torn_home = tempfile::tempdir().unwrap();
+    let th = torn_home.path();
+    let torn_log = th.join(".omp/agent/sessions/2026-11-24T00-40-00_legacy-torn-resume.jsonl");
+    let mut torn_content = omp_usage_event(at1, "a-base", 100, 10);
+    torn_content.push_str(
+        r#"{"type":"message","id":"tr-torn","timestamp":"2026-11-24T00:40:47Z","message":{"role":"toolResult","content":"{prefix "#,
+    );
+    torn_content.push_str(&"x".repeat(aac_usage::collector::MAX_LINE_BYTES + 256));
+    torn_content.push_str(&omp_usage_event(at2, "a-hidden", 700, 70));
+    torn_content.push_str(&oversized_omp_line(
+        r#"{"type":"message","id":"tr-clean","timestamp":"2026-11-24T00:40:48Z","message":{"role":"toolResult","content":""#,
+        r#""}}"#,
+    ));
+    write(&torn_log, &torn_content);
+    touched(&torn_log, at2);
+
+    let torn_key = aac_usage::util::filekey("omp", &torn_log);
+    let mut torn_print = aac_usage::util::fingerprint(&torn_log).unwrap();
+    torn_print.path_key = Some(torn_key.clone());
+    torn_print.file_identity = aac_usage::fsx::identity(&torn_log).map(|(d, i)| format!("{d:x}:{i:x}"));
+    torn_print.newest_usage_ms = Some(at1);
+    torn_print.usage_clock = true;
+    torn_print.usage_skipped = Some(true);
+
+    let run_scan = |home: &Path, prints: &serde_json::Map<String, Value>, line_budget: Option<u64>| -> Value {
+        let mut req = protocol::parse_request(
+            json!({
+                "kinds": ["omp"],
+                "minDateMs": 0,
+                "deadlineMs": 60000,
+                "presence": false,
+                "fingerprints": {
+                    "_store": {"incremental": true},
+                    "omp": Value::Object(prints.clone()),
+                }
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap();
+        req.line_budget = line_budget;
+        let env = Env::from([
+            ("HOME".into(), home.to_string_lossy().into_owned()),
+            ("PATH".into(), String::new()),
+        ]);
+        protocol::scan(&req, home, &env)
+    };
+
+    let mut torn_store = serde_json::Map::new();
+    torn_store.insert(torn_key.clone(), serde_json::to_value(&torn_print).unwrap());
+
+    let t1 = run_scan(th, &torn_store, Some(2));
+    assert_eq!(omp_file_input_total(&t1, &torn_key), 0, "{t1}");
+    let t_through = t1["kinds"]["omp"]["fingerprints"][&torn_key]["readThrough"]
+        .as_u64()
+        .expect("t1 should checkpoint after torn line");
+    assert!(t_through > 0 && t_through < torn_print.size, "{t1}");
+    assert_eq!(
+        t1["kinds"]["omp"]["fingerprints"][&torn_key]["usageSkipped"], true,
+        "{t1}"
+    );
+    apply_store_prints(&mut torn_store, &t1);
+
+    let t2 = run_scan(th, &torn_store, None);
+    assert_eq!(omp_file_input_total(&t2, &torn_key), 700, "{t2}");
+    assert_eq!(
+        t2["kinds"]["omp"]["fingerprints"][&torn_key]["readFrom"].as_u64(),
+        Some(t_through),
+        "{t2}"
+    );
+    assert!(
+        t2["kinds"]["omp"]["fingerprints"][&torn_key]
+            .get("readThrough")
+            .is_none(),
+        "{t2}"
+    );
+    assert!(
+        t2["kinds"]["omp"]["fingerprints"][&torn_key]
+            .get("usageSkipped")
+            .is_none(),
+        "{t2}"
+    );
+    assert!(t2["kinds"]["omp"].get("partial").is_none(), "{t2}");
+    assert_eq!(clock(&t2, "omp"), current(at2), "{t2}");
+
+    let asst_home = tempfile::tempdir().unwrap();
+    let ah = asst_home.path();
+    let asst_log = ah.join(".omp/agent/sessions/2026-11-24T00-40-00_legacy-asst-resume.jsonl");
+    let mut asst_content = omp_usage_event(at1, "a-base", 100, 10);
+    asst_content.push_str(&oversized_omp_line(
+        r#"{"type":"message","id":"a-big","timestamp":"2026-11-24T00:40:47Z","message":{"role":"assistant","content":""#,
+        r#""}}"#,
+    ));
+    asst_content.push_str(&oversized_omp_line(
+        r#"{"type":"message","id":"tr-after","timestamp":"2026-11-24T00:40:48Z","message":{"role":"toolResult","content":""#,
+        r#""}}"#,
+    ));
+    write(&asst_log, &asst_content);
+    touched(&asst_log, at1);
+
+    let asst_key = aac_usage::util::filekey("omp", &asst_log);
+    let mut asst_print = aac_usage::util::fingerprint(&asst_log).unwrap();
+    asst_print.path_key = Some(asst_key.clone());
+    asst_print.file_identity = aac_usage::fsx::identity(&asst_log).map(|(d, i)| format!("{d:x}:{i:x}"));
+    asst_print.newest_usage_ms = Some(at1);
+    asst_print.usage_clock = true;
+    asst_print.usage_skipped = Some(true);
+
+    let mut asst_store = serde_json::Map::new();
+    asst_store.insert(asst_key.clone(), serde_json::to_value(&asst_print).unwrap());
+
+    let a1 = run_scan(ah, &asst_store, Some(2));
+    assert_eq!(omp_file_input_total(&a1, &asst_key), 0, "{a1}");
+    let a_through = a1["kinds"]["omp"]["fingerprints"][&asst_key]["readThrough"]
+        .as_u64()
+        .expect("a1 should checkpoint after oversized assistant line");
+    assert_eq!(
+        a1["kinds"]["omp"]["fingerprints"][&asst_key]["usageSkipped"], true,
+        "{a1}"
+    );
+    assert!(
+        a1["kinds"]["omp"]["fingerprints"][&asst_key]
+            .get("ompOversizedChecked")
+            .is_none(),
+        "{a1}"
+    );
+    apply_store_prints(&mut asst_store, &a1);
+
+    let a2 = run_scan(ah, &asst_store, None);
+    assert_eq!(omp_file_input_total(&a2, &asst_key), 0, "{a2}");
+    assert_eq!(
+        a2["kinds"]["omp"]["fingerprints"][&asst_key]["readFrom"].as_u64(),
+        Some(a_through),
+        "{a2}"
+    );
+    assert!(
+        a2["kinds"]["omp"]["fingerprints"][&asst_key]
+            .get("readThrough")
+            .is_none(),
+        "{a2}"
+    );
+    assert_eq!(
+        a2["kinds"]["omp"]["fingerprints"][&asst_key]["usageSkipped"], true,
+        "{a2}"
+    );
+    assert_eq!(
+        a2["kinds"]["omp"]["fingerprints"][&asst_key]["ompOversizedChecked"], true,
+        "{a2}"
+    );
+    assert_eq!(a2["kinds"]["omp"]["partial"], true, "{a2}");
+    apply_store_prints(&mut asst_store, &a2);
+
+    let a3 = run_scan(ah, &asst_store, None);
+    assert_eq!(omp_input_total(&a3), 0, "{a3}");
+    assert_eq!(a3["kinds"]["omp"]["partial"], true, "{a3}");
+    assert_eq!(
+        a3["kinds"]["omp"]["fingerprints"][&asst_key]["usageSkipped"], true,
+        "{a3}"
+    );
+}
