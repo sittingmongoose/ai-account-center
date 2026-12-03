@@ -586,9 +586,10 @@ fn read_full_attempt(
             };
             let marked = creation.as_deref().and_then(|creation| {
                 let prior = collector.prior_print("cursor", key).filter(|prior| {
-                    prior
-                        .sqlite_min_date_ms()
-                        .is_some_and(|prev| prev <= collector.min_date_ms)
+                    prior.read_state_json().get("aggregatePage") != Some(&Value::Bool(true))
+                        && prior
+                            .sqlite_min_date_ms()
+                            .is_some_and(|prev| prev <= collector.min_date_ms)
                         && !prior.wal_unread()
                         && store.print.wal_unread != Some(true)
                         && store
@@ -601,7 +602,11 @@ fn read_full_attempt(
                         && prior.msg_head().is_none_or(|head| prior.tail_eq(&head.to_hex_string()))
                 })?;
                 let end = i64::try_from(prior.read_through()?).ok()?;
-                Some((end, prior.msg_through()?, sqlite::same_contents(Some(prior), &store.print)))
+                Some((
+                    end,
+                    prior.msg_through()?,
+                    sqlite::same_contents(Some(prior), &store.print),
+                ))
             });
             let same_msgs = allow_msg_resume && collector.messages_wanted && marked.is_some_and(|(_, _, same)| same);
             let mut pending_check = marked.filter(|_| !same_msgs && allow_msg_resume).map(|(end, _, _)| end);

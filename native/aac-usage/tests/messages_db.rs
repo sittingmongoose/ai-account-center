@@ -2952,3 +2952,577 @@ fn r71_completed_devin_reply_omitted_by_pending_limit_is_revisited() {
     assert_eq!(messages(&second).iter().filter(|m| m["key"] == key).count(), 1);
     assert!(messages(&scan(home.path(), &["devin"], Some(&second), true)).is_empty());
 }
+
+fn bump_mtime(path: &Path) {
+    use std::time::{Duration, SystemTime};
+    let current = fs::metadata(path).unwrap().modified().unwrap();
+    let target = current.max(SystemTime::now()) + Duration::from_millis(200);
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(target)
+        .unwrap();
+}
+
+#[test]
+fn r71_late_dated_devin_replies_after_saved_cursor_are_emitted_once() {
+    let home = tempfile::tempdir().unwrap();
+    let db = home.path().join(".local/share/devin/cli/sessions.db");
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let connection = Connection::open(&db).unwrap();
+    let t = 1_789_771_814i64;
+    connection
+        .execute_batch(
+            "PRAGMA journal_mode=DELETE;
+             CREATE TABLE sessions (id TEXT PRIMARY KEY, working_directory TEXT, model TEXT);
+             CREATE TABLE message_nodes (row_id INTEGER PRIMARY KEY, session_id TEXT, chat_message TEXT, created_at INTEGER);
+             INSERT INTO sessions VALUES ('s-late', '/home/u/proj', 'swe-2-max');",
+        )
+        .unwrap();
+    let anchor = json!({"message_id":"anchor","role":"assistant",
+        "metadata":{"metrics":{"input_tokens":1,"output_tokens":1}}});
+    connection
+        .execute(
+            "INSERT INTO message_nodes VALUES (1, 's-late', ?1, ?2)",
+            rusqlite::params![anchor.to_string(), t],
+        )
+        .unwrap();
+    drop(connection);
+    let cutoff = (t - 86_400) * 1000;
+    let first = scan_from(home.path(), &["devin"], None, true, cutoff);
+    assert_eq!(messages(&first).len(), 1);
+    let connection = Connection::open(&db).unwrap();
+    let forward_meta = json!({"message_id":"metadata-forward","role":"assistant",
+        "metadata":{"created_at":util::iso_from_ms((t + 3600) * 1000),
+        "metrics":{"input_tokens":11,"output_tokens":1}}});
+    let delayed_node = json!({"message_id":"delayed-node","role":"assistant",
+        "metadata":{"created_at":util::iso_from_ms((t - 3600) * 1000),
+        "metrics":{"input_tokens":23,"output_tokens":1}}});
+    let delayed_null = json!({"message_id":"delayed-null","role":"assistant",
+        "metadata":{"created_at":util::iso_from_ms((t - 3600) * 1000),
+        "metrics":{"input_tokens":37,"output_tokens":1}}});
+    connection
+        .execute(
+            "INSERT INTO message_nodes VALUES (2, 's-late', ?1, NULL)",
+            [forward_meta.to_string()],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO message_nodes VALUES (3, 's-late', ?1, ?2)",
+            rusqlite::params![delayed_node.to_string(), t + 3600],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO message_nodes VALUES (4, 's-late', ?1, NULL)",
+            [delayed_null.to_string()],
+        )
+        .unwrap();
+    drop(connection);
+    bump_mtime(&db);
+    let follow = scan_from(home.path(), &["devin"], Some(&first), true, cutoff);
+    let sent = messages(&follow);
+    for (name, expected_at) in [
+        ("metadata-forward", (t + 3600) * 1000),
+        ("delayed-node", (t - 3600) * 1000),
+        ("delayed-null", (t - 3600) * 1000),
+    ] {
+        let want = key16(&format!("aac-msg-v1:devin:s-late:{name}"));
+        let hits: Vec<_> = sent.iter().filter(|m| m["key"] == want).collect();
+        assert_eq!(hits.len(), 1, "{name} missing from {sent:?}");
+        assert_eq!(hits[0]["at"], expected_at);
+    }
+    let quiet = scan_from(home.path(), &["devin"], Some(&follow), true, cutoff);
+    assert!(messages(&quiet).is_empty());
+    let connection = Connection::open(&db).unwrap();
+    let delayed_null_2 = json!({"message_id":"delayed-null-2","role":"assistant",
+        "metadata":{"created_at":util::iso_from_ms((t - 7200) * 1000),
+        "metrics":{"input_tokens":41,"output_tokens":1}}});
+    connection
+        .execute(
+            "INSERT INTO message_nodes VALUES (5, 's-late', ?1, NULL)",
+            [delayed_null_2.to_string()],
+        )
+        .unwrap();
+    drop(connection);
+    bump_mtime(&db);
+    let follow2 = scan_from(home.path(), &["devin"], Some(&quiet), true, cutoff);
+    let want2 = key16("aac-msg-v1:devin:s-late:delayed-null-2");
+    assert_eq!(messages(&follow2).iter().filter(|m| m["key"] == want2).count(), 1);
+    let quiet2 = scan_from(home.path(), &["devin"], Some(&follow2), true, cutoff);
+    assert!(messages(&quiet2).is_empty());
+}
+
+#[test]
+fn r71_continuous_devin_writes_advance_new_replies_and_overflow_replay() {
+    let home = tempfile::tempdir().unwrap();
+    let db = home.path().join(".local/share/devin/cli/sessions.db");
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let mut connection = Connection::open(&db).unwrap();
+    let early = 1_789_740_000i64;
+    let tx = connection.transaction().unwrap();
+    tx.execute_batch(
+        "PRAGMA journal_mode=DELETE;
+         CREATE TABLE sessions (id TEXT PRIMARY KEY, working_directory TEXT, model TEXT);
+         CREATE TABLE message_nodes (row_id INTEGER PRIMARY KEY, session_id TEXT, chat_message TEXT, created_at INTEGER);
+         INSERT INTO sessions VALUES ('s-move', '/home/u/proj', 'fixture');",
+    )
+    .unwrap();
+    {
+        let mut insert = tx
+            .prepare("INSERT INTO message_nodes VALUES (?1, 's-move', ?2, ?3)")
+            .unwrap();
+        for i in 0..4_199i64 {
+            let reply = json!({"message_id":format!("still-pending-{i}"),"role":"assistant"});
+            insert
+                .execute(rusqlite::params![i + 1, reply.to_string(), early])
+                .unwrap();
+        }
+        let late_pending = json!({"message_id":"still-pending-4199","role":"assistant"});
+        insert
+            .execute(rusqlite::params![4_200i64, late_pending.to_string(), early + 20_002])
+            .unwrap();
+        for i in 0..20_001i64 {
+            let reply = json!({"message_id":format!("complete-{i}"),"role":"assistant",
+                "metadata":{"metrics":{"input_tokens":1,"output_tokens":1}}});
+            insert
+                .execute(rusqlite::params![10_000 + i, reply.to_string(), early + 1 + i])
+                .unwrap();
+        }
+    }
+    tx.commit().unwrap();
+    drop(connection);
+    let cap = 16 * 1024 * 1024;
+    let mut request = json!({"kinds":["devin"],"minDateMs":(early - 3600) * 1000,"messages":true,"cwd":false});
+    let page0_bytes = standalone_scan(home.path(), &request, Some(cap));
+    assert!(page0_bytes.len() <= cap);
+    let page0: Value = serde_json::from_slice(&page0_bytes).unwrap();
+    assert_eq!(messages(&page0).len(), 20_000);
+    assert_eq!(page0["messagesCut"], true);
+    request["fingerprints"]["devin"] = page0["kinds"]["devin"]["fingerprints"].clone();
+
+    let mut seen: std::collections::HashSet<String> = messages(&page0)
+        .into_iter()
+        .map(|m| m["key"].as_str().unwrap().to_owned())
+        .collect();
+    let target_20000 = key16("aac-msg-v1:devin:s-move:complete-20000");
+    let target_omitted = key16("aac-msg-v1:devin:s-move:still-pending-4199");
+    assert!(!seen.contains(&target_20000));
+
+    for iteration in 1..=3i64 {
+        let connection = Connection::open(&db).unwrap();
+        if iteration == 1 {
+            let finalized = json!({"message_id":"still-pending-4199","role":"assistant",
+                "metadata":{"metrics":{"input_tokens":77,"output_tokens":3}}});
+            connection
+                .execute(
+                    "UPDATE message_nodes SET chat_message = ?1 WHERE row_id = 4200",
+                    [finalized.to_string()],
+                )
+                .unwrap();
+        }
+        let appended = json!({"message_id":format!("new-{iteration}"),"role":"assistant",
+            "metadata":{"metrics":{"input_tokens":5,"output_tokens":1}}});
+        connection
+            .execute(
+                "INSERT INTO message_nodes VALUES (?1, 's-move', ?2, ?3)",
+                rusqlite::params![40_000 + iteration, appended.to_string(), early + 22_000 + iteration],
+            )
+            .unwrap();
+        drop(connection);
+        bump_mtime(&db);
+        let bytes = standalone_scan(home.path(), &request, Some(cap));
+        assert!(bytes.len() <= cap);
+        let page: Value = serde_json::from_slice(&bytes).unwrap();
+        let batch: std::collections::HashSet<String> = messages(&page)
+            .into_iter()
+            .map(|m| m["key"].as_str().unwrap().to_owned())
+            .collect();
+        let new_key = key16(&format!("aac-msg-v1:devin:s-move:new-{iteration}"));
+        assert!(
+            batch.contains(&new_key),
+            "iteration {iteration} stranded new-{iteration}"
+        );
+        if iteration == 1 {
+            assert!(batch.contains(&target_20000), "iteration 1 stranded complete-20000");
+        }
+        seen.extend(batch);
+        request["fingerprints"]["devin"] = page["kinds"]["devin"]["fingerprints"].clone();
+    }
+    let mut quiet = false;
+    for _ in 0..8 {
+        let bytes = standalone_scan(home.path(), &request, Some(cap));
+        assert!(bytes.len() <= cap);
+        let page: Value = serde_json::from_slice(&bytes).unwrap();
+        let batch = messages(&page);
+        for m in &batch {
+            seen.insert(m["key"].as_str().unwrap().to_owned());
+        }
+        request["fingerprints"]["devin"] = page["kinds"]["devin"]["fingerprints"].clone();
+        if batch.is_empty() && page["messagesCut"] != true {
+            quiet = true;
+            break;
+        }
+    }
+    assert!(
+        seen.contains(&target_omitted),
+        "omitted finalized reply was not recovered"
+    );
+    assert!(quiet, "unchanged follow-up never went quiet");
+}
+
+#[test]
+fn r71_last_message_only_page_delivers_aggregate_without_replaying_messages() {
+    let home = tempfile::tempdir().unwrap();
+    let db = home.path().join(".local/share/devin/cli/sessions.db");
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let timestamp = 1_789_771_815i64;
+    let model = format!("fixture-model-{}", "x".repeat(120));
+    let mut connection = Connection::open(&db).unwrap();
+    let tx = connection.transaction().unwrap();
+    tx.execute_batch(
+        "PRAGMA journal_mode=DELETE;
+         CREATE TABLE sessions (id TEXT PRIMARY KEY, working_directory TEXT, model TEXT);
+         CREATE TABLE message_nodes (row_id INTEGER PRIMARY KEY, session_id TEXT, chat_message TEXT, created_at INTEGER);",
+    )
+    .unwrap();
+    tx.execute("INSERT INTO sessions VALUES ('s-near', '/home/u/proj', ?1)", [&model])
+        .unwrap();
+    for i in 0..3i64 {
+        let reply = json!({"message_id":format!("near-{i}"),"role":"assistant",
+            "metadata":{"metrics":{"input_tokens":9,"output_tokens":1}}});
+        tx.execute(
+            "INSERT INTO message_nodes VALUES (?1, 's-near', ?2, ?3)",
+            rusqlite::params![91_293_841 + i, reply.to_string(), timestamp],
+        )
+        .unwrap();
+    }
+    for i in 0..80i64 {
+        let session = format!("bulk-{i}");
+        tx.execute(
+            "INSERT INTO sessions VALUES (?1, '/home/u/proj', ?2)",
+            rusqlite::params![&session, &model],
+        )
+        .unwrap();
+        let reply = json!({"message_id":"aggregate","role":"assistant",
+            "metadata":{"metrics":{"input_tokens":1,"output_tokens":1}}});
+        tx.execute(
+            "INSERT INTO message_nodes VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![i + 1, &session, reply.to_string(), timestamp - 4000],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+    drop(connection);
+
+    let cutoff = (timestamp - 86_400) * 1000;
+    let hours_req = json!({"kinds":["devin"],"minDateMs":cutoff,"messages":false,"cwd":false});
+    let hours_bytes = standalone_scan(home.path(), &hours_req, None);
+    let hours: Value = serde_json::from_slice(&hours_bytes).unwrap();
+    let cap = hours_bytes.len() + 120;
+    let mut prior_prints = hours["kinds"]["devin"]["fingerprints"].clone();
+    let prior_print = prior_prints
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+        .next()
+        .unwrap()
+        .as_object_mut()
+        .unwrap();
+    prior_print.remove("msgHead");
+    prior_print.insert("msgThrough".into(), json!(timestamp * 1000));
+    prior_print.insert("devinClockMs".into(), json!(true));
+
+    let mut request = json!({
+        "kinds":["devin"],"minDateMs":cutoff,"messages":true,"cwd":false,
+        "fingerprints":{"devin":prior_prints}
+    });
+    let mut delivered = std::collections::HashSet::new();
+    let mut pages = 0usize;
+    let mut final_page = Value::Null;
+    for _ in 0..7 {
+        let bytes = standalone_scan(home.path(), &request, Some(cap));
+        assert!(bytes.len() <= cap, "{} exceeded {cap}", bytes.len());
+        let page: Value = serde_json::from_slice(&bytes).unwrap();
+        let sent = messages(&page);
+        for m in &sent {
+            let key = m["key"].as_str().unwrap().to_owned();
+            assert!(delivered.insert(key), "replayed message on page {pages}");
+        }
+        pages += 1;
+        request["fingerprints"]["devin"] = page["kinds"]["devin"]["fingerprints"].clone();
+        if page["messagesCut"] != true {
+            final_page = page;
+            break;
+        }
+    }
+    assert_eq!(delivered.len(), 3);
+    assert_eq!(pages, 4, "expected 3 message-only pages then 1 aggregate page");
+    assert_ne!(final_page["kinds"]["devin"]["messagePageOnly"], true);
+    assert_eq!(final_page["rows"], hours["rows"]);
+    assert_eq!(final_page["srows"].as_array().unwrap().len(), 81);
+    let quiet_bytes = standalone_scan(home.path(), &request, Some(cap));
+    assert!(quiet_bytes.len() <= cap);
+    let quiet: Value = serde_json::from_slice(&quiet_bytes).unwrap();
+    assert!(messages(&quiet).is_empty());
+    assert!(quiet["rows"].as_array().unwrap().is_empty());
+    assert!(quiet["srows"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn r71_bounded_hours_pages_an_oversized_aggregate_within_the_cap() {
+    let home = tempfile::tempdir().unwrap();
+    let db = home.path().join(".local/share/devin/cli/sessions.db");
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let timestamp = 1_789_771_815i64;
+    let model = format!("fixture-model-{}", "x".repeat(120));
+    let mut connection = Connection::open(&db).unwrap();
+    let tx = connection.transaction().unwrap();
+    tx.execute_batch(
+        "PRAGMA journal_mode=DELETE;
+         CREATE TABLE sessions (id TEXT PRIMARY KEY, working_directory TEXT, model TEXT);
+         CREATE TABLE message_nodes (row_id INTEGER PRIMARY KEY, session_id TEXT, chat_message TEXT, created_at INTEGER);",
+    )
+    .unwrap();
+    tx.execute("INSERT INTO sessions VALUES ('s-big', '/home/u/proj', ?1)", [&model])
+        .unwrap();
+    for i in 0..2i64 {
+        let reply = json!({"message_id":format!("big-{i}"),"role":"assistant",
+            "metadata":{"metrics":{"input_tokens":9,"output_tokens":1}}});
+        tx.execute(
+            "INSERT INTO message_nodes VALUES (?1, 's-big', ?2, ?3)",
+            rusqlite::params![50_000 + i, reply.to_string(), timestamp],
+        )
+        .unwrap();
+    }
+    for i in 0..400i64 {
+        let session = format!("bulk-{i}");
+        tx.execute(
+            "INSERT INTO sessions VALUES (?1, '/home/u/proj', ?2)",
+            rusqlite::params![&session, &model],
+        )
+        .unwrap();
+        let reply = json!({"message_id":"aggregate","role":"assistant",
+            "metadata":{"metrics":{"input_tokens":3,"output_tokens":1}}});
+        tx.execute(
+            "INSERT INTO message_nodes VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![i + 1, &session, reply.to_string(), timestamp - 4000],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+    drop(connection);
+
+    let cutoff = (timestamp - 86_400) * 1000;
+    let uncapped_req = json!({"kinds":["devin"],"minDateMs":cutoff,"messages":false,"cwd":false});
+    let uncapped_bytes = standalone_scan(home.path(), &uncapped_req, None);
+    let uncapped: Value = serde_json::from_slice(&uncapped_bytes).unwrap();
+    let cap = uncapped_bytes.len() / 2;
+
+    let mut request = uncapped_req;
+    let mut seen_sessions = std::collections::HashSet::new();
+    let mut row_input = 0u64;
+    let mut pages = 0usize;
+    let mut finished = false;
+    for _ in 0..8 {
+        let bytes = standalone_scan(home.path(), &request, Some(cap));
+        assert!(bytes.len() <= cap, "hours page {pages} was {} > {cap}", bytes.len());
+        let page: Value = serde_json::from_slice(&bytes).unwrap();
+        for row in page["rows"].as_array().unwrap() {
+            row_input += row["i"].as_u64().unwrap();
+        }
+        for srow in page["srows"].as_array().unwrap() {
+            let sid = srow["s"].as_str().unwrap().to_owned();
+            assert!(seen_sessions.insert(sid), "duplicate session across aggregate pages");
+        }
+        pages += 1;
+        request["fingerprints"]["devin"] = page["kinds"]["devin"]["fingerprints"].clone();
+        if page["kinds"]["devin"]["partial"] != true {
+            finished = true;
+            break;
+        }
+    }
+    assert!(finished, "aggregate paging did not complete");
+    assert!(pages >= 2, "expected multiple aggregate pages");
+    let expected_input: u64 = uncapped["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["i"].as_u64().unwrap())
+        .sum();
+    assert_eq!(row_input, expected_input);
+    assert_eq!(seen_sessions.len(), 401);
+
+    let quiet_bytes = standalone_scan(home.path(), &request, Some(cap));
+    assert!(quiet_bytes.len() <= cap);
+    let quiet: Value = serde_json::from_slice(&quiet_bytes).unwrap();
+    assert!(quiet["rows"].as_array().unwrap().is_empty());
+    assert!(quiet["srows"].as_array().unwrap().is_empty());
+
+    let mut prior_prints = uncapped["kinds"]["devin"]["fingerprints"].clone();
+    let prior_print = prior_prints
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+        .next()
+        .unwrap()
+        .as_object_mut()
+        .unwrap();
+    prior_print.remove("msgHead");
+    prior_print.insert("msgThrough".into(), json!(timestamp * 1000));
+    prior_print.insert("devinClockMs".into(), json!(true));
+    let mut msg_request = json!({
+        "kinds":["devin"],"minDateMs":cutoff,"messages":true,"cwd":false,
+        "fingerprints":{"devin":prior_prints}
+    });
+    let mut delivered = std::collections::HashSet::new();
+    let mut msg_sessions = std::collections::HashSet::new();
+    let mut msg_done = false;
+    for step in 0..10 {
+        let bytes = standalone_scan(home.path(), &msg_request, Some(cap));
+        assert!(
+            bytes.len() <= cap,
+            "messages+hours page {step} was {} > {cap}",
+            bytes.len()
+        );
+        let page: Value = serde_json::from_slice(&bytes).unwrap();
+        for m in messages(&page) {
+            delivered.insert(m["key"].as_str().unwrap().to_owned());
+        }
+        for srow in page["srows"].as_array().unwrap() {
+            msg_sessions.insert(srow["s"].as_str().unwrap().to_owned());
+        }
+        msg_request["fingerprints"]["devin"] = page["kinds"]["devin"]["fingerprints"].clone();
+        if page["messagesCut"] != true && page["kinds"]["devin"]["partial"] != true {
+            msg_done = true;
+            break;
+        }
+    }
+    assert!(msg_done, "combined messages and aggregate paging did not finish");
+    assert_eq!(delivered.len(), 2);
+    assert_eq!(msg_sessions.len(), 401);
+}
+
+#[test]
+fn r71_devin_continuation_uses_opaque_tie_breaker_without_raw_row_ids() {
+    let home = tempfile::tempdir().unwrap();
+    let db = home.path().join(".local/share/devin/cli/sessions.db");
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let second = 1_789_771_815i64;
+    let private_session = "synthetic-private-session-8aacd3";
+    let private_path = "/synthetic-private-parent-8aacd3/synthetic-project-8aacd3";
+    let model = format!("fixture-model-{}", "x".repeat(120));
+    let mut connection = Connection::open(&db).unwrap();
+    let tx = connection.transaction().unwrap();
+    tx.execute_batch(
+        "PRAGMA journal_mode=DELETE;
+         CREATE TABLE sessions (id TEXT PRIMARY KEY, working_directory TEXT, model TEXT);
+         CREATE TABLE message_nodes (row_id INTEGER PRIMARY KEY, session_id TEXT, chat_message TEXT, created_at INTEGER);",
+    )
+    .unwrap();
+    tx.execute(
+        "INSERT INTO sessions VALUES (?1, ?2, ?3)",
+        rusqlite::params![private_session, private_path, &model],
+    )
+    .unwrap();
+    for i in 0..4i64 {
+        let reply = json!({
+            "message_id": format!("synthetic-raw-reply-{i}"),
+            "role": "assistant",
+            "content": "synthetic-reply-body-8aacd3",
+            "tool_calls": [{"arguments": "synthetic-prompt-8aacd3"}],
+            "metadata": {"request_id": "synthetic-raw-reply-request", "metrics": {"input_tokens": 9, "output_tokens": 1}}
+        });
+        tx.execute(
+            "INSERT INTO message_nodes VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![71_293_841 + i, private_session, reply.to_string(), second],
+        )
+        .unwrap();
+    }
+    for i in 0..60i64 {
+        let session = format!("small-{i}");
+        tx.execute(
+            "INSERT INTO sessions VALUES (?1, ?2, ?3)",
+            rusqlite::params![&session, private_path, &model],
+        )
+        .unwrap();
+        let reply = json!({"message_id":"aggregate","role":"assistant",
+            "metadata":{"metrics":{"input_tokens":1,"output_tokens":1}}});
+        tx.execute(
+            "INSERT INTO message_nodes VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![i + 1, &session, reply.to_string(), second - 4000],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+    drop(connection);
+
+    let cutoff = (second - 86_400) * 1000;
+    let hours_req = json!({"kinds":["devin"],"minDateMs":cutoff,"messages":false,"cwd":false});
+    let hours_bytes = standalone_scan(home.path(), &hours_req, None);
+    let hours: Value = serde_json::from_slice(&hours_bytes).unwrap();
+    let cap = hours_bytes.len() + 120;
+    let mut prior_prints = hours["kinds"]["devin"]["fingerprints"].clone();
+    let prior_print = prior_prints
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+        .next()
+        .unwrap()
+        .as_object_mut()
+        .unwrap();
+    prior_print.remove("msgHead");
+    prior_print.insert("msgThrough".into(), json!(second * 1000));
+    prior_print.insert("devinClockMs".into(), json!(true));
+
+    let forbidden = [
+        "71293841",
+        "71293842",
+        "71293843",
+        "71293844",
+        "devinNextRow",
+        "synthetic-raw-reply-",
+        private_session,
+        private_path,
+        "synthetic-prompt-8aacd3",
+        "synthetic-reply-body-8aacd3",
+    ];
+    let mut request = json!({
+        "kinds":["devin"],"minDateMs":cutoff,"messages":true,"cwd":false,
+        "fingerprints":{"devin":prior_prints}
+    });
+    let mut delivered = std::collections::HashSet::new();
+    let mut saw_opaque_tie = false;
+    for _ in 0..6 {
+        let bytes = standalone_scan(home.path(), &request, Some(cap));
+        assert!(bytes.len() <= cap);
+        let text = std::str::from_utf8(&bytes).unwrap();
+        for needle in forbidden {
+            assert!(!text.contains(needle), "wire output leaked {needle}");
+        }
+        let page: Value = serde_json::from_slice(&bytes).unwrap();
+        let fp = page["kinds"]["devin"]["fingerprints"]
+            .as_object()
+            .unwrap()
+            .values()
+            .next()
+            .unwrap();
+        if fp.get("msgHead").is_none() && page["messagesCut"] == true {
+            let tie = fp["devinNextKey"].as_str().expect("opaque devinNextKey");
+            assert_eq!(tie.len(), 16);
+            assert!(tie.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+            saw_opaque_tie = true;
+        }
+        for m in messages(&page) {
+            assert!(delivered.insert(m["key"].as_str().unwrap().to_owned()));
+        }
+        request["fingerprints"]["devin"] = page["kinds"]["devin"]["fingerprints"].clone();
+        if page["messagesCut"] != true {
+            break;
+        }
+    }
+    assert!(saw_opaque_tie);
+    assert_eq!(delivered.len(), 4);
+}

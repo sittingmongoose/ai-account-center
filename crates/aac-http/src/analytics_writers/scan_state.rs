@@ -1274,9 +1274,14 @@ fn keep_devin_message_state(saved: Print, old: &scan_print::Fields<'_>, cutoff: 
         Some(clock) => saved.with("devinClockMs", clock),
         None => saved.without("devinClockMs"),
     };
-    let saved = match old.devin_next_row {
-        Some(row) => saved.with("devinNextRow", row),
-        None => saved.without("devinNextRow"),
+    let saved = match old.devin_next_key {
+        Some(key) => saved.with("devinNextKey", key),
+        None => saved.without("devinNextKey"),
+    }
+    .without("devinNextRow");
+    let saved = match old.devin_null_messages {
+        Some(nulls) => saved.with("devinNullMessages", nulls),
+        None => saved.without("devinNullMessages"),
     };
     let Some(old) = scan_print::text(old.devin_pending_messages) else {
         return saved;
@@ -1336,7 +1341,9 @@ fn keep_old_message_marks(
         return saved
             .with("msgThrough", &zero)
             .without("msgHead")
-            .without("devinNextRow");
+            .without("devinNextKey")
+            .without("devinNextRow")
+            .without("devinNullMessages");
     };
     let old_fields = old.fields();
     let saved = if kind == "devin" {
@@ -1359,7 +1366,12 @@ fn keep_old_message_marks(
         .zip(scan_print::as_i64(old_fields.sqlite_min_date_ms))
         .is_some_and(|(new_min, old_min)| new_min < old_min)
     {
-        return saved.with("msgThrough", &zero).without("msgHead");
+        return saved
+            .with("msgThrough", &zero)
+            .without("msgHead")
+            .without("devinNextKey")
+            .without("devinNextRow")
+            .without("devinNullMessages");
     }
     if mode == MessageCursors::HoursOnlyRetry
         && scan_print::same(saved_fields.msg_through, Some(old_through))
@@ -3744,7 +3756,7 @@ mod tests {
         cache.save(&store, "fixture").expect("save hours");
         let page = json!({
             "kinds":{"devin":{"state":"ok","partial":true,"messagePageOnly":true,
-                "fingerprints":{"file":{"size":200,"mtimeMs":2,"msgThrough":50,"devinNextRow":2}}}},
+                "fingerprints":{"file":{"size":200,"mtimeMs":2,"msgThrough":50,"devinNextKey":"0123456789abcdef"}}}},
         });
         let mut checkpoint = Checkpoint::load(&store, "fixture").expect("load checkpoint");
         checkpoint
@@ -3769,13 +3781,116 @@ mod tests {
     }
 
     #[test]
+    fn r71_paged_aggregate_continuation_merges_rows_and_finishes_cleanly() {
+        let home = tempfile::tempdir().expect("fixture home");
+        let store = fixture_store(home.path());
+        let db = home.path().join(".local/share/devin/cli/sessions.db");
+        std::fs::create_dir_all(db.parent().expect("db parent")).expect("db dir");
+        let timestamp = 1_789_771_815i64;
+        let model = format!("fixture-model-{}", "x".repeat(120));
+        let mut conn = rusqlite::Connection::open(&db).expect("devin db");
+        let tx = conn.transaction().expect("tx");
+        tx.execute_batch(
+            "PRAGMA journal_mode=DELETE;
+             CREATE TABLE sessions (id TEXT PRIMARY KEY, working_directory TEXT, model TEXT);
+             CREATE TABLE message_nodes (row_id INTEGER PRIMARY KEY, session_id TEXT, chat_message TEXT, created_at INTEGER);",
+        )
+        .expect("schema");
+        for i in 0..300i64 {
+            let session = format!("bulk-{i}");
+            tx.execute(
+                "INSERT INTO sessions VALUES (?1, '/home/u/proj', ?2)",
+                rusqlite::params![&session, &model],
+            )
+            .expect("session");
+            let reply = json!({"message_id":"aggregate","role":"assistant",
+                "metadata":{"metrics":{"input_tokens":5,"output_tokens":2}}});
+            tx.execute(
+                "INSERT INTO message_nodes VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![i + 1, &session, reply.to_string(), timestamp],
+            )
+            .expect("node");
+        }
+        tx.commit().expect("commit");
+        drop(conn);
+
+        let ccs = home.path().join("ccs");
+        std::fs::create_dir_all(&ccs).expect("ccs");
+        let env = aac_usage::discover::Env::from([
+            ("HOME".into(), home.path().to_string_lossy().into_owned()),
+            ("CCS_HOME".into(), ccs.to_string_lossy().into_owned()),
+            ("PATH".into(), String::new()),
+        ]);
+        let cutoff = (timestamp - 86_400) * 1000;
+        let base_req = json!({"kinds":["devin"],"minDateMs":cutoff,"messages":false,"cwd":false});
+        let uncapped = aac_usage::protocol::scan_persistent_owned_bytes(
+            aac_usage::protocol::parse_request(base_req.to_string().as_bytes()).expect("parse"),
+            home.path(),
+            &env,
+        );
+        let cap = uncapped.len() / 2;
+
+        let mut pages = 0usize;
+        let mut finished = false;
+        for _ in 0..8 {
+            let mut checkpoint = Checkpoint::load(&store, "fixture").expect("load cp");
+            let prior = Cache::load(&store, "fixture").expect("load cache");
+            let mut req_val = base_req.clone();
+            if let Some(prints) = prior.fingerprints.get("devin") {
+                req_val["fingerprints"]["devin"] = prints.to_value();
+            }
+            let req = aac_usage::protocol::parse_request(req_val.to_string().as_bytes())
+                .expect("parse page req");
+            let bytes =
+                aac_usage::protocol::scan_persistent_bounded_bytes(req, home.path(), &env, cap);
+            assert!(
+                bytes.len() <= cap,
+                "page {pages} exceeded cap: {} > {cap}",
+                bytes.len()
+            );
+            let mut answer = Answer::parse(&bytes, &mut Interner::default()).expect("parse answer");
+            let complete = answer.read("devin")["partial"] != true && answer.truncated != true;
+            checkpoint
+                .change(&store, "fixture", 0, None, |change| {
+                    let mut cache = change.tool("devin")?;
+                    change.apply("devin", &mut cache, &mut answer, complete)?;
+                    change.put("devin", cache)?;
+                    Ok(((), true))
+                })
+                .expect("apply page")
+                .saved
+                .expect("saved")
+                .expect("write");
+            pages += 1;
+            if complete {
+                finished = true;
+                break;
+            }
+        }
+        assert!(finished, "aggregate pages did not converge");
+        assert!(pages >= 2, "expected multiple aggregate pages");
+        let saved = Cache::load(&store, "fixture").expect("final cache");
+        assert_eq!(saved.srows.len(), 300);
+        let total_input: u64 = saved.rows.iter().map(|r| r.tokens[0]).sum();
+        assert_eq!(total_input, 1500);
+        let print = saved.fingerprints["devin"]
+            .values()
+            .next()
+            .expect("devin print")
+            .to_value();
+        assert!(print.get("readThrough").is_none());
+        assert!(print.get("readFrom").is_none());
+        assert!(print.get("newestUsageMs").is_some());
+    }
+
+    #[test]
     fn devin_pending_messages_survive_when_the_writer_only_saves_hours() {
         let old = Print::from_value(&json!({
-            "size": 100, "mtimeMs": 10, "msgThrough": 1789771714, "devinNextRow": 2,
+            "size": 100, "mtimeMs": 10, "msgThrough": 1789771714, "devinNextKey": "aaaaaaaaaaaaaaaa",
             "devinPendingMessages": ["0123456789abcdef", "1111111111111111"]
         }));
         let fresh = Print::from_value(&json!({
-            "size": 100, "mtimeMs": 20, "msgThrough": 1789771715, "msgHead": "store", "devinNextRow": 5,
+            "size": 100, "mtimeMs": 20, "msgThrough": 1789771715, "msgHead": "store", "devinNextKey": "bbbbbbbbbbbbbbbb",
             "devinPendingMessages": ["1111111111111111", "2222222222222222"]
         }));
         for mode in [
@@ -3786,7 +3901,7 @@ mod tests {
                 keep_old_message_cursor("devin", fresh.clone(), Some(&old), mode, 1).to_value();
             assert_eq!(saved["msgThrough"], 1789771714);
             assert!(saved["msgHead"].is_null());
-            assert_eq!(saved["devinNextRow"], 2);
+            assert_eq!(saved["devinNextKey"], "aaaaaaaaaaaaaaaa");
             assert_eq!(
                 saved["devinPendingMessages"]["keys"],
                 json!({"0123456789abcdef": null, "1111111111111111": null, "2222222222222222": null})
@@ -3931,8 +4046,14 @@ mod tests {
             "msgHead": "tail-sent",
             "msgFutureAfter": 500
         }));
-        let headed =
-            keep_old_message_cursor("cursor", revised.clone(), Some(&old_headed)).to_value();
+        let headed = keep_old_message_cursor(
+            "cursor",
+            revised.clone(),
+            Some(&old_headed),
+            MessageCursors::Backpressured,
+            0,
+        )
+        .to_value();
         assert_eq!(headed["msgThrough"], json!(4), "{headed}");
         assert_eq!(headed["msgHead"], json!("tail-sent"), "{headed}");
         assert_eq!(
@@ -3949,7 +4070,14 @@ mod tests {
             "readThrough": 3,
             "msgThrough": 3
         }));
-        let headless = keep_old_message_cursor("cursor", revised, Some(&old_headless)).to_value();
+        let headless = keep_old_message_cursor(
+            "cursor",
+            revised,
+            Some(&old_headless),
+            MessageCursors::Backpressured,
+            0,
+        )
+        .to_value();
         assert_eq!(
             headless["msgThrough"],
             json!(0),
@@ -3980,8 +4108,14 @@ mod tests {
             "msgHead": "tail-sent",
             "msgCopies": true
         }));
-        let kept =
-            keep_old_message_cursor("cursor", cursor_saved.clone(), Some(&cursor_old)).to_value();
+        let kept = keep_old_message_cursor(
+            "cursor",
+            cursor_saved.clone(),
+            Some(&cursor_old),
+            MessageCursors::Backpressured,
+            0,
+        )
+        .to_value();
         assert_eq!(
             kept["msgCopies"],
             json!(true),
@@ -3997,8 +4131,14 @@ mod tests {
             "msgThrough": 2,
             "msgCopies": true
         }));
-        let kept =
-            keep_old_message_cursor("cursor", cursor_saved, Some(&cursor_old_headless)).to_value();
+        let kept = keep_old_message_cursor(
+            "cursor",
+            cursor_saved,
+            Some(&cursor_old_headless),
+            MessageCursors::Backpressured,
+            0,
+        )
+        .to_value();
         assert_eq!(kept["msgThrough"], json!(2), "{kept}");
         assert_eq!(kept["msgCopies"], json!(true), "{kept}");
 
@@ -4021,8 +4161,14 @@ mod tests {
             "msgIds": {"sent": {"bbbb": 5000}, "pinned": {}},
             "msgFutureAfter": 9
         }));
-        let kept =
-            keep_old_message_cursor("antigravity", ledger_saved, Some(&ledger_old)).to_value();
+        let kept = keep_old_message_cursor(
+            "antigravity",
+            ledger_saved,
+            Some(&ledger_old),
+            MessageCursors::Backpressured,
+            0,
+        )
+        .to_value();
         assert_eq!(kept["msgThrough"], json!(1000), "{kept}");
         assert_eq!(
             kept["msgIds"],

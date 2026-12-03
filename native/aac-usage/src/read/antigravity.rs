@@ -996,11 +996,14 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     }
     let storekey = util::filekey("antigravity", home);
     let mut current = store_print(&state.files);
-    current.msg_ids = collector
-        .prior_print("antigravity", &storekey)
+    let prior = collector.prior_print("antigravity", &storekey);
+    current.msg_ids = prior
         .and_then(|prior| prior.extra("msgIds"))
         .and_then(|raw| serde_json::from_str(raw.get()).ok());
-    let unchanged = util::same_prior_print(collector.prior_print("antigravity", &storekey), &current)
+    let same_contents = util::same_prior_print(prior, &current);
+    let unchanged = same_contents
+        && prior.is_some_and(crate::prior::PriorPrint::has_newest_usage_key)
+        && !prior.is_some_and(crate::prior::PriorPrint::has_read_through_key)
         && !collector.store_messages_unsent("antigravity", &storekey);
     collector
         .pending
@@ -1243,10 +1246,11 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     } else {
         prior_mark
     };
+    let skip_messages = same_contents && !collector.store_messages_unsent("antigravity", &storekey);
     let mut mark = floor;
     let mut complete = true;
     let mut sent: Vec<AgySent> = Vec::new();
-    if collector.messages_wanted && collector.capture.is_none() && state.unreadable == 0 {
+    if collector.messages_wanted && collector.capture.is_none() && state.unreadable == 0 && !skip_messages {
         for message in pending {
             if message.epoch_ms < floor {
                 continue;
@@ -1282,32 +1286,36 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         return "error";
     }
     if state.unreadable == 0 {
-        let next_mark = if complete { mark.max(prior_mark) } else { mark };
-        if !sent.is_empty() {
-            let prior_raw = collector
-                .pending
-                .get("antigravity")
-                .and_then(|prints| prints.get(&storekey))
-                .and_then(|print| print.msg_ids.clone());
-            let plan = AgyLedgerPlan {
-                storekey: storekey.clone(),
-                prior_raw,
-                prior: ledger,
-                prior_mark,
-                min_date_ms: collector.min_date_ms,
-                sent,
-            };
-            let ids = plan.build(plan.sent.len(), next_mark);
-            if let Some(print) = collector
-                .pending
-                .get_mut("antigravity")
-                .and_then(|prints| prints.get_mut(&storekey))
-            {
-                print.msg_ids = ids;
+        if skip_messages && collector.messages_wanted && collector.capture.is_none() {
+            collector.carry_store_messages_sent("antigravity", &storekey);
+        } else {
+            let next_mark = if complete { mark.max(prior_mark) } else { mark };
+            if !sent.is_empty() {
+                let prior_raw = collector
+                    .pending
+                    .get("antigravity")
+                    .and_then(|prints| prints.get(&storekey))
+                    .and_then(|print| print.msg_ids.clone());
+                let plan = AgyLedgerPlan {
+                    storekey: storekey.clone(),
+                    prior_raw,
+                    prior: ledger,
+                    prior_mark,
+                    min_date_ms: collector.min_date_ms,
+                    sent,
+                };
+                let ids = plan.build(plan.sent.len(), next_mark);
+                if let Some(print) = collector
+                    .pending
+                    .get_mut("antigravity")
+                    .and_then(|prints| prints.get_mut(&storekey))
+                {
+                    print.msg_ids = ids;
+                }
+                collector.agy_ledger = Some(plan);
             }
-            collector.agy_ledger = Some(plan);
+            collector.note_store_message_mark("antigravity", &storekey, next_mark.max(0) as u64, complete);
         }
-        collector.note_store_message_mark("antigravity", &storekey, next_mark.max(0) as u64, complete);
         collector.confirm_file("antigravity", &storekey);
     }
     "ok"

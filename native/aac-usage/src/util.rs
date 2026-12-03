@@ -211,7 +211,8 @@ pub struct Print {
     pub msg_head: Option<String>,
     pub(crate) codex_message_prefix: Option<CodexMessagePrefix>,
     pub devin_pending_messages: Option<Box<crate::read::devin::PendingMessages>>,
-    pub devin_next_row: Option<i64>,
+    pub devin_next_key: Option<String>,
+    pub devin_null_messages: Option<Box<crate::read::devin::NullMessages>>,
     pub devin_clock_ms: bool,
     /// How far a read that the deadline cut got, and where this answer's rows for the file start
     /// (DESIGN 16.1). None for a file read whole in one call.
@@ -290,7 +291,8 @@ impl Print {
             msg_head: None,
             codex_message_prefix: None,
             devin_pending_messages: None,
-            devin_next_row: None,
+            devin_next_key: None,
+            devin_null_messages: None,
             devin_clock_ms: false,
             progress: None,
             unreadable_records: None,
@@ -385,8 +387,11 @@ impl Print {
         if self.devin_clock_ms {
             map.insert("devinClockMs".into(), json!(true));
         }
-        if let Some(row) = self.devin_next_row {
-            map.insert("devinNextRow".into(), json!(row));
+        if let Some(key) = &self.devin_next_key {
+            map.insert("devinNextKey".into(), json!(key));
+        }
+        if let Some(nulls) = &self.devin_null_messages {
+            map.insert("devinNullMessages".into(), json!(nulls));
         }
         if let Some(count) = self.unreadable_records {
             map.insert("unreadableRecords".into(), Value::from(count));
@@ -520,8 +525,11 @@ impl serde::Serialize for Print {
         if self.devin_clock_ms {
             map.serialize_entry("devinClockMs", &true)?;
         }
-        if let Some(row) = self.devin_next_row {
-            map.serialize_entry("devinNextRow", &row)?;
+        if let Some(key) = &self.devin_next_key {
+            map.serialize_entry("devinNextKey", key)?;
+        }
+        if let Some(nulls) = &self.devin_null_messages {
+            map.serialize_entry("devinNullMessages", nulls)?;
         }
         if let Some(count) = self.unreadable_records {
             map.serialize_entry("unreadableRecords", &count)?;

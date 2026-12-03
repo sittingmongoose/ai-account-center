@@ -78,7 +78,9 @@ pub(super) struct Fields<'a> {
     #[serde(default, borrow, deserialize_with = "present")]
     pub devin_pending_messages: Option<&'a RawValue>,
     #[serde(default, borrow, deserialize_with = "present")]
-    pub devin_next_row: Option<&'a RawValue>,
+    pub devin_next_key: Option<&'a RawValue>,
+    #[serde(default, borrow, deserialize_with = "present")]
+    pub devin_null_messages: Option<&'a RawValue>,
     #[serde(default, borrow, deserialize_with = "present")]
     pub devin_clock_ms: Option<&'a RawValue>,
 }

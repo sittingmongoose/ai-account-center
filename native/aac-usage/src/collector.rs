@@ -51,6 +51,15 @@ pub struct SessionEvidence {
     pub t3: Option<(String, String)>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum DevinCursor {
+    Pending(Option<u64>),
+    Forward(u64, String),
+    NullNode(String),
+    OverflowReplay(u64, String),
+}
+
+/// One usage event for `messages[]` (history contract 1.4a).
 #[derive(Clone, Debug)]
 pub struct Message {
     pub kind: String,
@@ -63,7 +72,7 @@ pub struct Message {
     pub tokens: Tokens,
     pub cost: f64,
     pub offset: Option<u64>,
-    pub(crate) offset_tie: Option<i64>,
+    pub(crate) devin_cursor: Option<DevinCursor>,
 }
 
 pub struct Collector {
@@ -656,15 +665,19 @@ impl Collector {
         let resume = if same && resumable(kind) {
             prior.and_then(|prior| {
                 let through = prior.read_through()?;
+                let state = prior.read_state_json();
+                if state.get("aggregatePage") == Some(&Value::Bool(true)) {
+                    return None;
+                }
                 if self.messages_wanted && prior.msg_through().unwrap_or(0) < through {
                     return None;
                 }
-                let state = prior.read_state_json();
                 Some((through, state))
             })
         } else {
             None
         };
+        let aggregate_resume = prior.is_some_and(PriorPrint::has_read_through_key);
         let needs_checkpoint = current.path_key.is_some() && prior.is_some_and(|p| !p.has_path_key());
         let resuming = resume.is_some();
         let compressed = util::path_text(path).ends_with(".zst");
@@ -704,7 +717,7 @@ impl Collector {
             .entry(kind.to_string())
             .or_default()
             .insert(key.clone(), current);
-        if same && clock_known && !unsent && !resuming && !needs_checkpoint {
+        if same && clock_known && !unsent && !resuming && !needs_checkpoint && !aggregate_resume {
             None
         } else {
             Some(key)
@@ -1327,7 +1340,7 @@ impl Collector {
             tokens,
             cost,
             offset,
-            offset_tie: None,
+            devin_cursor: None,
         });
         if let Some(offset) = offset {
             self.msg_cursor.insert((kind.to_string(), filekey.to_string()), offset);

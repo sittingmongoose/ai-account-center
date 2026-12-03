@@ -22,20 +22,31 @@ fn print_of(db: &Path) -> Option<Print> {
     Some(print)
 }
 
-fn same(prior: Option<&crate::prior::PriorPrint>, current: &Print) -> bool {
+fn same_contents(prior: Option<&crate::prior::PriorPrint>, current: &Print) -> bool {
     let Some(prior) = prior else {
         return false;
     };
     prior.size().unwrap_or(0) == current.size
-        && prior.has_newest_usage_key()
-        && prior
-            .sqlite_min_date_ms()
-            .zip(current.sqlite_min_date_ms)
-            .is_some_and(|(previous, cutoff)| previous <= cutoff)
         && prior.wal_unread() == current.wal_unread.unwrap_or(false)
         && prior.mtime_ms().unwrap_or(0) == current.mtime_ms
         && prior.wal_size().unwrap_or(0) == current.wal_size.unwrap_or(0)
         && prior.wal_mtime_ms().unwrap_or(0) == current.wal_mtime_ms.unwrap_or(0)
+}
+
+fn covers_window(prior: Option<&crate::prior::PriorPrint>, current: &Print) -> bool {
+    prior.is_some_and(|prior| {
+        prior
+            .sqlite_min_date_ms()
+            .zip(current.sqlite_min_date_ms)
+            .is_some_and(|(previous, cutoff)| previous <= cutoff)
+    })
+}
+
+fn same(prior: Option<&crate::prior::PriorPrint>, current: &Print) -> bool {
+    same_contents(prior, current)
+        && covers_window(prior, current)
+        && prior.is_some_and(crate::prior::PriorPrint::has_newest_usage_key)
+        && !prior.is_some_and(crate::prior::PriorPrint::has_read_through_key)
 }
 
 fn open(db: &Path, immutable: bool, deadline: Instant) -> rusqlite::Result<Connection> {
@@ -102,8 +113,9 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
         current.wal_unread = Some(true);
     }
     current.sqlite_min_date_ms = Some(collector.min_date_ms);
-    let unchanged =
-        same(collector.prior_print("zcode", &filekey), &current) && !collector.store_messages_unsent("zcode", &filekey);
+    let prior = collector.prior_print("zcode", &filekey);
+    let contents_match = same_contents(prior, &current) && covers_window(prior, &current);
+    let unchanged = same(prior, &current) && !collector.store_messages_unsent("zcode", &filekey);
     collector
         .pending
         .entry("zcode".into())
@@ -250,127 +262,127 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
         }
     }
     if collector.messages_wanted && collector.capture.is_none() {
-        let window = (collector.min_date_ms + 3_599_999).div_euclid(3_600_000) * 3_600_000;
-        let (prior_mark, prior_tie, lookback) = match collector.store_message_mark("zcode", &filekey) {
-            Some((mark, complete)) => {
-                let (started, tie) = mark_split(mark);
-                (started, tie, complete)
-            }
-            None => (i64::MIN, 0, false),
-        };
-        // Completed changed-store resumes look back 30 minutes so slower overlapping turns
-        // stamped before the shared watermark still emit (Store key dedupe absorbs repeats).
-        // Cap-cut resumes stay exact and inclusive at the mark.
-        let floor = if lookback {
-            prior_mark.saturating_sub(Collector::STORE_RESUME_LOOKBACK_MS)
+        if contents_match && !collector.store_messages_unsent("zcode", &filekey) {
+            collector.carry_store_messages_sent("zcode", &filekey);
         } else {
-            prior_mark
-        };
-        let bound = floor.max(window);
-        let mut skip = if !lookback && bound == floor { prior_tie } else { 0 };
-        let chained = skip > 0;
-        let mut mark = (bound, 0u64);
-        // Streamed like Devin's replies: an ungrouped history is never held whole.
-        let sent = (|| -> rusqlite::Result<bool> {
-            let connection = open(db, immutable, collector.deadline())?;
-            let mut statement = connection.prepare(
-                "SELECT session_id, model_id, provider_id, started_at, input_tokens, \
-                 output_tokens, cache_read_input_tokens, cache_creation_input_tokens \
-                 FROM model_usage WHERE started_at >= ? \
-                 ORDER BY started_at, session_id, model_id, provider_id, input_tokens, \
-                 output_tokens, cache_read_input_tokens, cache_creation_input_tokens",
-            )?;
-            let mut rows = statement.query_map([bound], |row| {
-                (0..8)
-                    .map(|i| row.get::<_, Sql>(i))
-                    .collect::<rusqlite::Result<Vec<Sql>>>()
-            })?;
-            let mut seen: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
-            for event in &mut rows {
-                let event = event?;
-                if collector.expired() {
-                    return Ok(false);
+            let window = (collector.min_date_ms + 3_599_999).div_euclid(3_600_000) * 3_600_000;
+            let (prior_mark, prior_tie, lookback) = match collector.store_message_mark("zcode", &filekey) {
+                Some((mark, complete)) => {
+                    let (started, tie) = mark_split(mark);
+                    (started, tie, complete)
                 }
-                let raw = match &event[0] {
-                    Sql::Text(text) => Some(text.clone()),
-                    _ => None,
-                };
-                let Some(model) = text(&event[1]).and_then(|t| util::clean_model(Some(&t))) else {
-                    continue;
-                };
-                let provider = text(&event[2]).and_then(|t| util::clean_provider(Some(&t)));
-                let Some(started) = int(&event[3]) else {
-                    continue;
-                };
-                if util::hour_label(started, collector.now_ms).is_none() {
-                    continue;
-                }
-                let counts: Vec<Option<f64>> = event[4..8].iter().map(number).collect();
-                if counts.iter().any(Option::is_none) {
-                    continue;
-                }
-                let counts: Vec<u64> = counts.into_iter().map(|v| util::int_of(v.unwrap_or(0.0))).collect();
-                let tokens = [counts[0].saturating_sub(counts[2]), counts[1], counts[2], counts[3]];
-                let session = util::session_key("zcode", raw.as_deref());
-                let unit = format!(
-                    "z:{}|{started}|{model}|{}|[{}, {}, {}, {}]",
-                    raw.as_deref().unwrap_or(""),
-                    provider.as_deref().unwrap_or(""),
-                    tokens[0],
-                    tokens[1],
-                    tokens[2],
-                    tokens[3]
-                );
-                let at = if started == mark.0 { mark } else { (started, 0) };
-                let ordinal = seen.entry(unit.clone()).or_default();
-                let nth = *ordinal;
-                *ordinal += 1;
-                if skip > 0 && started == bound {
-                    skip -= 1;
+                None => (i64::MIN, 0, false),
+            };
+            let floor = if lookback {
+                prior_mark.saturating_sub(Collector::STORE_RESUME_LOOKBACK_MS)
+            } else {
+                prior_mark
+            };
+            let bound = floor.max(window);
+            let mut skip = if !lookback && bound == floor { prior_tie } else { 0 };
+            let chained = skip > 0;
+            let mut mark = (bound, 0u64);
+            let sent = (|| -> rusqlite::Result<bool> {
+                let connection = open(db, immutable, collector.deadline())?;
+                let mut statement = connection.prepare(
+                    "SELECT session_id, model_id, provider_id, started_at, input_tokens, \
+                     output_tokens, cache_read_input_tokens, cache_creation_input_tokens \
+                     FROM model_usage WHERE started_at >= ? \
+                     ORDER BY started_at, session_id, model_id, provider_id, input_tokens, \
+                     output_tokens, cache_read_input_tokens, cache_creation_input_tokens",
+                )?;
+                let mut rows = statement.query_map([bound], |row| {
+                    (0..8)
+                        .map(|i| row.get::<_, Sql>(i))
+                        .collect::<rusqlite::Result<Vec<Sql>>>()
+                })?;
+                let mut seen: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+                for event in &mut rows {
+                    let event = event?;
+                    if collector.expired() {
+                        return Ok(false);
+                    }
+                    let raw = match &event[0] {
+                        Sql::Text(text) => Some(text.clone()),
+                        _ => None,
+                    };
+                    let Some(model) = text(&event[1]).and_then(|t| util::clean_model(Some(&t))) else {
+                        continue;
+                    };
+                    let provider = text(&event[2]).and_then(|t| util::clean_provider(Some(&t)));
+                    let Some(started) = int(&event[3]) else {
+                        continue;
+                    };
+                    if util::hour_label(started, collector.now_ms).is_none() {
+                        continue;
+                    }
+                    let counts: Vec<Option<f64>> = event[4..8].iter().map(number).collect();
+                    if counts.iter().any(Option::is_none) {
+                        continue;
+                    }
+                    let counts: Vec<u64> = counts.into_iter().map(|v| util::int_of(v.unwrap_or(0.0))).collect();
+                    let tokens = [counts[0].saturating_sub(counts[2]), counts[1], counts[2], counts[3]];
+                    let session = util::session_key("zcode", raw.as_deref());
+                    let unit = format!(
+                        "z:{}|{started}|{model}|{}|[{}, {}, {}, {}]",
+                        raw.as_deref().unwrap_or(""),
+                        provider.as_deref().unwrap_or(""),
+                        tokens[0],
+                        tokens[1],
+                        tokens[2],
+                        tokens[3]
+                    );
+                    let at = if started == mark.0 { mark } else { (started, 0) };
+                    let ordinal = seen.entry(unit.clone()).or_default();
+                    let nth = *ordinal;
+                    *ordinal += 1;
+                    if skip > 0 && started == bound {
+                        skip -= 1;
+                        mark = (at.0, at.1 + 1);
+                        continue;
+                    }
+                    let key = util::sha256_hex(format!("aac-msg-v1:zcode:{unit}|{nth}").as_bytes())[..16].to_string();
+                    let before = collector.messages.len();
+                    collector.message(
+                        "zcode",
+                        &filekey,
+                        key,
+                        started,
+                        session.as_deref(),
+                        &model,
+                        provider.as_deref(),
+                        tokens,
+                        0.0,
+                        u64::try_from(started).ok(),
+                    );
+                    if collector.messages.len() == before {
+                        return Ok(false);
+                    }
                     mark = (at.0, at.1 + 1);
-                    continue;
                 }
-                let key = util::sha256_hex(format!("aac-msg-v1:zcode:{unit}|{nth}").as_bytes())[..16].to_string();
-                let before = collector.messages.len();
-                collector.message(
-                    "zcode",
-                    &filekey,
-                    key,
-                    started,
-                    session.as_deref(),
-                    &model,
-                    provider.as_deref(),
-                    tokens,
-                    0.0,
-                    u64::try_from(started).ok(),
-                );
-                if collector.messages.len() == before {
-                    return Ok(false);
+                Ok(true)
+            })();
+            match sent {
+                Ok(complete) => {
+                    if collector.expired() {
+                        collector.truncated = true;
+                    }
+                    let one_millisecond_fills_the_page = mark.1 >= MAX_MESSAGES as u64 || (chained && mark.0 == bound);
+                    let next_mark = if complete {
+                        mark_of(mark.0.max(prior_mark), 0)
+                    } else if one_millisecond_fills_the_page {
+                        mark_of(mark.0, mark.1)
+                    } else {
+                        mark_of(mark.0, 0)
+                    };
+                    collector.note_store_message_mark("zcode", &filekey, next_mark, complete);
                 }
-                mark = (at.0, at.1 + 1);
-            }
-            Ok(true)
-        })();
-        match sent {
-            Ok(complete) => {
-                if collector.expired() {
-                    collector.truncated = true;
+                Err(_) => {
+                    if collector.expired() {
+                        collector.truncated = true;
+                    }
+                    return "ok";
                 }
-                let one_millisecond_fills_the_page = mark.1 >= MAX_MESSAGES as u64 || (chained && mark.0 == bound);
-                let next_mark = if complete {
-                    mark_of(mark.0.max(prior_mark), 0)
-                } else if one_millisecond_fills_the_page {
-                    mark_of(mark.0, mark.1)
-                } else {
-                    mark_of(mark.0, 0)
-                };
-                collector.note_store_message_mark("zcode", &filekey, next_mark, complete);
-            }
-            Err(_) => {
-                if collector.expired() {
-                    collector.truncated = true;
-                }
-                return "ok";
             }
         }
     } else if !collector.messages_wanted {

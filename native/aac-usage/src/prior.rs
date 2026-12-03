@@ -1266,8 +1266,15 @@ impl PriorPrint {
         self.field_text("devinClockMs") == Some("true")
     }
 
-    pub(crate) fn devin_next_row(&self) -> Option<i64> {
-        self.field_text("devinNextRow")?.parse().ok()
+    pub(crate) fn devin_next_key(&self) -> Option<String> {
+        let key: String = serde_json::from_str(self.field_text("devinNextKey")?).ok()?;
+        (key.len() == 16 && key.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(key)
+    }
+
+    pub(crate) fn devin_null_messages(&self) -> crate::read::devin::NullMessages {
+        self.field_text("devinNullMessages")
+            .map(crate::read::devin::NullMessages::from_json)
+            .unwrap_or_default()
     }
 
     pub(crate) fn pre_message_settled_slot(&self) -> Option<u64> {
