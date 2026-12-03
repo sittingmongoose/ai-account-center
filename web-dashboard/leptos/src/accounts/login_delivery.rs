@@ -892,12 +892,7 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx, changed: RwSignal<u32>)
             {move || state.with(|s| match s {
                 None => view! { <p class="ac-note">"Reading static logins…"</p> }.into_any(),
                 Some(Err(e)) => view! { <p class="ac-note crit">{format!("Static logins could not be read. {}", e.sentence())}</p> }.into_any(),
-                Some(Ok(v)) if v.logins.is_empty() => view! { <p class="ac-note" data-probe="ld-empty">"No static login has been delivered yet."</p> }.into_any(),
                 Some(Ok(v)) => {
-                    let all: Vec<String> = writable(&v.computers);
-                    let labels_now = labels.get_untracked();
-                    let computers_now = v.computers.clone();
-                    let never_ids: Vec<String> = v.accounts.iter().filter(|a| account_never(a)).map(|a| a.id.clone()).collect();
                     let never_list: Vec<DeliveryAccount> = v.accounts.iter().filter(|a| account_never(a)).cloned().collect();
                     let open_list: Vec<(String, String)> = v.accounts.iter().filter(|a| !account_never(a)).map(|a| (a.id.clone(), a.label.clone())).collect();
                     let offered = never_offered(&v.accounts);
@@ -939,83 +934,94 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx, changed: RwSignal<u32>)
                             </p>
                         }
                     });
-                    view! {
-                        {never_line}
-                        <div class="ld-rows" role="table" aria-label="Static logins">
-                            {v.logins.clone().into_iter().map(|login| {
-                                let fenced = never_ids.contains(&login.account);
-                                let copy = if fenced { None } else { copy_body(&login, &all) };
-                                let missing_n = missing(&login, &all).len();
-                                let holders = holders_line(&login, &labels_now);
-                                let remove = remove_body(&login, &all);
-                                let fp = if login.fingerprint.is_empty() { "Computers disagree".to_owned() } else { login.fingerprint.clone() };
-                                let fp_short = short(&login.fingerprint).to_owned();
-                                let replace_login = login.clone();
-                                let uses: Vec<(String, String, Vec<ProfileUse>)> = computers_now
-                                    .iter()
-                                    .map(|c| (c.id.clone(), c.label.clone(), profile_uses(&login, c)))
-                                    .filter(|(_, _, u)| !u.is_empty())
-                                    .collect();
-                                let use_login = login.clone();
-                                let health = match login.health.as_str() {
-                                    "ended" => "lg-h crit",
-                                    "expiring" => "lg-h warn",
-                                    _ => "lg-h",
-                                };
-                                view! {
-                                    <div class="ld-row" role="row" data-probe=format!("ld-row:{}", login.login_id)>
-                                        <span class="ld-acct" role="cell" title=login.account_label.clone()>{login.account_label.clone()}</span>
-                                        <span class="ld-kind" role="cell">{kind_label(&login.kind)}</span>
-                                        <span class="ld-fp mono" role="cell" title="Fingerprint of the current value (not the secret)">{fp.clone()}</span>
-                                        <span class=health role="cell">{login.ends_text.clone()}</span>
-                                        <span class="ld-where" role="cell" title=holders.clone()>{holders.clone()}</span>
-                                        <span class="ld-row-acts" role="cell">
-                                            {copy.map(|body| {
-                                                let text = format!("Copy the value {fp_short} to {missing_n} more computer{}. A computer holding another value gets this one in its place; anything not shown here is left alone.", if missing_n == 1 { "" } else { "s" });
-                                                view! { <button type="button" class="btn sm" data-probe="ld-copy" on:click=move |_| pending.set(Some(Pending::Copy(body.clone(), text.clone())))>"Copy to the rest"</button> }
-                                            })}
-                                            {(!fenced).then(|| view! { <button type="button" class="btn sm" data-probe="ld-replace" on:click=move |_| start(Some(replace_login.clone()))>"Replace"</button> })}
-                                            {remove.map(|remove| {
-                                                let text = REMOVE_CONFIRM.to_owned();
-                                                view! { <button type="button" class="btn sm danger-text" data-probe="ld-remove" on:click=move |_| pending.set(Some(Pending::Remove(remove.clone(), text.clone())))>"Remove"</button> }
-                                            })}
-                                        </span>
-                                    </div>
-                                    {(!uses.is_empty()).then(|| view! {
-                                        <div class="ld-uses" role="row" data-probe=format!("ld-uses:{}", login.login_id)>
-                                            <span class="ld-uses-cell" role="cell">
-                                                {uses.into_iter().map(|(cid, clabel, list)| {
-                                                    let use_login = use_login.clone();
-                                                    view! {
-                                                        <span class="ld-use-comp" data-probe=format!("ld-use-comp:{cid}")>
-                                                            <span class="ld-use-name">{clabel.clone()}</span>
-                                                            {list.into_iter().map(|u| {
-                                                                let action = use_action(&u.state, fenced).and_then(|confirm| {
-                                                                    use_confirmation(&use_login, &cid, &clabel, &u.name, confirm)
-                                                                        .map(|(body, text)| (confirm, body, text))
-                                                                });
-                                                                let probe = format!("ld-use:{cid}:{}", u.name);
-                                                                let tone = if u.state == "applied" { "ld-use good" } else if u.state == "not-applied" { "ld-use" } else { "ld-use warn" };
-                                                                view! {
-                                                                    <span class=tone data-probe=probe.clone()>
-                                                                        {format!("{} {}", u.name, use_word(&u.state))}
-                                                                        {action.map(|(confirm, body, text)| {
-                                                                            let label = if confirm == "apply" { "Use" } else { "Stop" };
-                                                                            view! { <button type="button" class="btn sm" data-probe=format!("{probe}:{confirm}")
-                                                                                on:click=move |_| pending.set(Some(if confirm == "apply" { Pending::Apply(body.clone(), text.clone()) } else { Pending::Unapply(body.clone(), text.clone()) }))>{label}</button> }
-                                                                        })}
-                                                                    </span>
-                                                                }
-                                                            }).collect_view()}
-                                                        </span>
-                                                    }
-                                                }).collect_view()}
+                    let list = if v.logins.is_empty() {
+                        view! { <p class="ac-note" data-probe="ld-empty">"No static login has been delivered yet."</p> }.into_any()
+                    } else {
+                        let all: Vec<String> = writable(&v.computers);
+                        let labels_now = labels.get_untracked();
+                        let computers_now = v.computers.clone();
+                        let never_ids: Vec<String> = v.accounts.iter().filter(|a| account_never(a)).map(|a| a.id.clone()).collect();
+                        view! {
+                            <div class="ld-rows" role="table" aria-label="Static logins">
+                                {v.logins.clone().into_iter().map(|login| {
+                                    let fenced = never_ids.contains(&login.account);
+                                    let copy = if fenced { None } else { copy_body(&login, &all) };
+                                    let missing_n = missing(&login, &all).len();
+                                    let holders = holders_line(&login, &labels_now);
+                                    let remove = remove_body(&login, &all);
+                                    let fp = if login.fingerprint.is_empty() { "Computers disagree".to_owned() } else { login.fingerprint.clone() };
+                                    let fp_short = short(&login.fingerprint).to_owned();
+                                    let replace_login = login.clone();
+                                    let uses: Vec<(String, String, Vec<ProfileUse>)> = computers_now
+                                        .iter()
+                                        .map(|c| (c.id.clone(), c.label.clone(), profile_uses(&login, c)))
+                                        .filter(|(_, _, u)| !u.is_empty())
+                                        .collect();
+                                    let use_login = login.clone();
+                                    let health = match login.health.as_str() {
+                                        "ended" => "lg-h crit",
+                                        "expiring" => "lg-h warn",
+                                        _ => "lg-h",
+                                    };
+                                    view! {
+                                        <div class="ld-row" role="row" data-probe=format!("ld-row:{}", login.login_id)>
+                                            <span class="ld-acct" role="cell" title=login.account_label.clone()>{login.account_label.clone()}</span>
+                                            <span class="ld-kind" role="cell">{kind_label(&login.kind)}</span>
+                                            <span class="ld-fp mono" role="cell" title="Fingerprint of the current value (not the secret)">{fp.clone()}</span>
+                                            <span class=health role="cell">{login.ends_text.clone()}</span>
+                                            <span class="ld-where" role="cell" title=holders.clone()>{holders.clone()}</span>
+                                            <span class="ld-row-acts" role="cell">
+                                                {copy.map(|body| {
+                                                    let text = format!("Copy the value {fp_short} to {missing_n} more computer{}. A computer holding another value gets this one in its place; anything not shown here is left alone.", if missing_n == 1 { "" } else { "s" });
+                                                    view! { <button type="button" class="btn sm" data-probe="ld-copy" on:click=move |_| pending.set(Some(Pending::Copy(body.clone(), text.clone())))>"Copy to the rest"</button> }
+                                                })}
+                                                {(!fenced).then(|| view! { <button type="button" class="btn sm" data-probe="ld-replace" on:click=move |_| start(Some(replace_login.clone()))>"Replace"</button> })}
+                                                {remove.map(|remove| {
+                                                    let text = REMOVE_CONFIRM.to_owned();
+                                                    view! { <button type="button" class="btn sm danger-text" data-probe="ld-remove" on:click=move |_| pending.set(Some(Pending::Remove(remove.clone(), text.clone())))>"Remove"</button> }
+                                                })}
                                             </span>
                                         </div>
-                                    })}
-                                }
-                            }).collect_view()}
-                        </div>
+                                        {(!uses.is_empty()).then(|| view! {
+                                            <div class="ld-uses" role="row" data-probe=format!("ld-uses:{}", login.login_id)>
+                                                <span class="ld-uses-cell" role="cell">
+                                                    {uses.into_iter().map(|(cid, clabel, list)| {
+                                                        let use_login = use_login.clone();
+                                                        view! {
+                                                            <span class="ld-use-comp" data-probe=format!("ld-use-comp:{cid}")>
+                                                                <span class="ld-use-name">{clabel.clone()}</span>
+                                                                {list.into_iter().map(|u| {
+                                                                    let action = use_action(&u.state, fenced).and_then(|confirm| {
+                                                                        use_confirmation(&use_login, &cid, &clabel, &u.name, confirm)
+                                                                            .map(|(body, text)| (confirm, body, text))
+                                                                    });
+                                                                    let probe = format!("ld-use:{cid}:{}", u.name);
+                                                                    let tone = if u.state == "applied" { "ld-use good" } else if u.state == "not-applied" { "ld-use" } else { "ld-use warn" };
+                                                                    view! {
+                                                                        <span class=tone data-probe=probe.clone()>
+                                                                            {format!("{} {}", u.name, use_word(&u.state))}
+                                                                            {action.map(|(confirm, body, text)| {
+                                                                                let label = if confirm == "apply" { "Use" } else { "Stop" };
+                                                                                view! { <button type="button" class="btn sm" data-probe=format!("{probe}:{confirm}")
+                                                                                    on:click=move |_| pending.set(Some(if confirm == "apply" { Pending::Apply(body.clone(), text.clone()) } else { Pending::Unapply(body.clone(), text.clone()) }))>{label}</button> }
+                                                                            })}
+                                                                        </span>
+                                                                    }
+                                                                }).collect_view()}
+                                                            </span>
+                                                        }
+                                                    }).collect_view()}
+                                                </span>
+                                            </div>
+                                        })}
+                                    }
+                                }).collect_view()}
+                            </div>
+                        }.into_any()
+                    };
+                    view! {
+                        {never_line}
+                        {list}
                     }.into_any()
                 }
             })}

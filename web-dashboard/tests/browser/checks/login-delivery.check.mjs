@@ -495,4 +495,38 @@ export const tests = {
 		const body = JSON.parse(unapplied[0] || '{}');
 		await t.check('unapply sends the differs holder fingerprint', unapplied.length === 1 && body.loginId === '0a1b2c3d' && body.computer === 'ubuntu' && body.fingerprint === 'sha256:0011223344556677' && JSON.stringify(body.profiles) === '["work"]' && body.confirm === 'unapply', unapplied[0] || 'none');
 	},
+
+	async 'login delivery: the never-delivered line renders before the first static login'(t) {
+		const EMPTY_MARKED = {
+			...FIXTURE,
+			accounts: FIXTURE.accounts.map((a) => (a.id === 'claude:ops' ? { ...a, neverDeliver: true, neverDeliverFixed: true } : a)),
+			logins: [],
+		};
+		const EMPTY_BOTH = markNever(EMPTY_MARKED, ['claude:sam']);
+		await signedInTransport(t, true);
+		const view = await serveDeliveryView(t, EMPTY_MARKED);
+		await t.app.stub('/api/accounts/registry', { providers: [], accounts: [], jobs: [], trash: [] });
+		await t.app.noResets();
+		const sent = [];
+		await t.page.route((u) => new URL(u).pathname === '/api/accounts/logins/delivery/never-deliver', async (route) => {
+			sent.push(route.request().postData() || '');
+			view.current = EMPTY_BOTH;
+			await route.fulfill({ json: { ...EMPTY_BOTH, generatedAt: new Date().toISOString() } });
+		});
+		await t.app.open({ page: 'accounts' });
+		await t.until('the empty static-logins message is drawn', () => !!document.querySelector('[data-probe="ld-empty"]'), null, { timeout: 30000, hard: true });
+		await t.check('the never-delivered line renders with zero logins', await t.page.locator('[data-probe="ld-never"]').count() === 1);
+		await t.check('a fixed protected account shows Always with no Allow before any login exists', await t.page.locator('[data-probe="ld-never:claude:ops"]').count() === 1 && await t.page.locator('[data-probe="ld-never-fixed:claude:ops"]').innerText() === 'Always' && await t.page.locator('[data-probe="ld-never-allow:claude:ops"]').count() === 0);
+		await t.check('Add an account and Never deliver are offered before any login exists', await t.page.locator('[data-probe="ld-never-pick"]').count() === 1 && await t.page.locator('[data-probe="ld-never-mark"]').count() === 1);
+		await t.page.locator('[data-probe="ld-never-pick"]').selectOption('claude:sam');
+		await t.page.locator('[data-probe="ld-never-mark"]').click();
+		await t.until('the never-deliver confirmation is shown', () => !!document.querySelector('[data-probe="ld-confirm"]'), null, { hard: true });
+		await t.page.locator('[data-probe="ld-confirm-go"]').click();
+		await t.until('the newly marked account renders while still empty', () => !!document.querySelector('[data-probe="ld-never-allow:claude:sam"]') && !!document.querySelector('[data-probe="ld-empty"]'), null, { timeout: 10000, hard: true });
+		await t.check('one never-deliver request was sent', sent.length === 1);
+		await noSideways(t, 'no sideways scroll at 1360 with zero logins');
+		await t.viewport(390, 844);
+		await t.page.waitForTimeout(600);
+		await noSideways(t, 'no sideways scroll at 390 with zero logins');
+	},
 };
