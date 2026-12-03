@@ -378,3 +378,16 @@ fn an_absent_fable_window_on_a_good_max_read_is_not_reported_yet() -> Result<(),
     assert_eq!(cell["naText"], "Not reported yet", "{cell}");
     Ok(())
 }
+
+#[test]
+fn a_present_fable_window_without_a_reading_says_unavailable_not_missing() -> Result<(), String> {
+    let section = claude_section("view-model#4", |accounts| {
+        let mut window = fable_window(None, None, FAILED_RESET_AT);
+        window["unlimited"] = json!(true);
+        replace_fable(windows_of(accounts, "claude:max-reported"), window);
+    })?;
+    let cell = fable_cell(&section, "claude:max-reported")?;
+    assert_eq!(cell["hasValue"], false, "{cell}");
+    assert_eq!(cell["naText"], "Unavailable", "{cell}");
+    Ok(())
+}

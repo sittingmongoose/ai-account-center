@@ -819,7 +819,8 @@ pub fn meter_view(cx: &Ctx, account: Acc, w: Option<&Win>, opts: MeterOpts) -> R
             None if failed => String::new(),
             None => kept(cx, w, Part::ResetExact, || exact(cx, reset_at, "Resets "))?,
         },
-        reset_soon: reset_ms.is_some_and(|t| t - cx.fmt.now < 7_200_000 && t > cx.fmt.now),
+        reset_soon: !failed
+            && reset_ms.is_some_and(|t| t - cx.fmt.now < 7_200_000 && t > cx.fmt.now),
         na_text: if has_value {
             String::new()
         } else {

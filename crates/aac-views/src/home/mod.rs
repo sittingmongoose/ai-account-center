@@ -514,7 +514,9 @@ fn claude_section(
             .iter()
             .find(|w| w.key() == Some("seven_day"))
             .copied();
-        let fable = meters.iter().find(|w| windows::is_fable(w)).copied();
+        let fable = visible_of(cx, account)?
+            .into_iter()
+            .find(|w| windows::is_fable(w));
         let cap = get(account.get("capabilities"), "claudeProfileId");
         let mut launcher = None;
         for p in profiles {
