@@ -1058,7 +1058,8 @@ Tables `act_dict`, `act_dict_rev`, `act_hour` (one packed value per UTC day, com
 signature, so a range's sessions are counted without reading a row), `act_cover`, `act_source`,
 `act_day_closed`, `act_scan`, `act_backfill`, `act_msg` (one zstd-compressed packed block per UTC
 hour, computer and tool: its per-message records in time order, design 3.3a),
-`act_msg_location` (the hour and whether the record came from a write or a snapshot), and the volatile
+`act_msg_location` (the hour and whether the record came from a write or a snapshot), `act_msg_replay`
+(Readings message events held until message replay applies them), and the volatile
 `act_live` (minute-precision last read, written without a log event). Events `activity.cells`
 (readings, or ledger for a closed day), `activity.messages` (ledger, put-only, written after durable
 hour cells and preserved across day close and readings retirement), `activity.read` (ledger, scan
