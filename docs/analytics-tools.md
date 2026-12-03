@@ -163,3 +163,26 @@ other tool, and a model with no listed rate is "not logged", never zero. A
 session without a readable `meta.json` is left unread rather than attributed to
 a guessed model, and a session that switched models mid-way is attributed to the
 model its `meta.json` names.
+
+## Devin CLI sessions
+
+Devin keeps its sessions in one SQLite file, `<XDG data home>/devin/cli/sessions.db`
+(`$XDG_DATA_HOME`, else `~/.local/share`; on Windows the `devin` folder under the
+data homes discovery reads). Each assistant reply in `message_nodes` carries its
+usage under `metadata.metrics` (`input_tokens`, `output_tokens`,
+`cache_read_tokens`, `cache_creation_tokens`) and its model under
+`metadata.generation_model`. A reply written more than once is counted once. A
+reply whose input count is missing (JSON null) is not counted as zero: it is an
+unreadable record, the source says how many, and its tokens stay out of the
+totals.
+
+Devin is an Analytics tool (`analyticsTools` and `activitySources`), so its hours
+count in the totals, the model list and the day chart on every computer. Its
+rows carry no route and Devin is not a dashboard provider, so `toolProviders`
+has no entry for it and the rows are reported under Other, as any usage no
+provider claims. Its models (`swe-2-1-max`, `swe-2-1-high`) have no listed rate,
+so their cost is "not logged", never zero and never a guessed price; totals that
+include them say partial.
+
+A dashboard from before Devin was an Analytics tool reads the same store: the
+Devin hours stay there and are only left out of its totals again.

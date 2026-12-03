@@ -24,8 +24,8 @@ pub const KINDS: [&str; 9] = [
     "zcode",
     "antigravity",
     "vibe",
-    "cursor",
     "devin",
+    "cursor",
 ];
 const MAX_REQUEST_BYTES: usize = 8 * 1024 * 1024;
 const MAX_SETTLED_BYTES: usize = crate::prior::MAX_SETTLED_BYTES;

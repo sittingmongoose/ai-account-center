@@ -521,6 +521,104 @@ mod tests {
         assert!(resumed.get("refreshError").is_none_or(Value::is_null));
     }
 
+    #[test]
+    fn devin_hours_in_the_store_count_in_the_totals_models_and_days_unpriced() {
+        let root = tempfile::tempdir().expect("fixture root");
+        let store = root.path().join("store");
+        let engine = aac_store::ops::open_engine(store.to_str().expect("store path"), None, None)
+            .expect("open fixture store");
+        let engine = Arc::new(engine);
+        let now: i64 = 1_795_046_400_000;
+        let hour: i64 = 3_600_000;
+        let day: i64 = 24 * hour;
+        let unpriced_cell = |at: i64, model: &str, input: u64, output: u64, fallback: f64| {
+            json!({"hour": aac_store::usage::iso(at), "sessionKey": Value::Null, "route": "",
+                "modelRaw": model, "inputTokens": input, "outputTokens": output,
+                "cacheCreationTokens": 0, "cacheReadTokens": 0,
+                "costUsd": fallback, "fallbackCostUsd": fallback, "events": 2})
+        };
+        let ingested = aac_store::ops::call(
+            &engine,
+            "activityIngest",
+            &json!({"reports": [{
+                "schema": "aac.usage-report.v1", "computer": "ubuntu", "tool": "devin",
+                "readAt": aac_store::usage::iso(now), "state": "ok", "complete": true,
+                "coverFrom": aac_store::usage::iso(now - 30 * day),
+                "cells": [
+                    unpriced_cell(now - 2 * day, "swe-2-1-max", 1_200_000, 30_000, 4.05),
+                    unpriced_cell(now - 2 * day + 5 * hour, "swe-2-1-high", 400_000, 10_000, 1.35),
+                    unpriced_cell(now - day + 3 * hour, "swe-2-1-max", 800_000, 20_000, 2.7),
+                ],
+            }]})
+            .to_string(),
+        )
+        .expect("ingest the Devin report");
+        assert_eq!(ingested["put"], 3, "{ingested}");
+
+        let answer = compose(
+            engine,
+            root.path(),
+            None,
+            &crate::analytics_live::Live::default(),
+            Some("range=7d&tz=UTC"),
+            now,
+        )
+        .expect("compose with Devin hours");
+        let activity = &answer["activity"];
+        assert_eq!(activity["totals"]["inputTokens"], json!(2_400_000));
+        assert_eq!(activity["totals"]["outputTokens"], json!(60_000));
+
+        let providers = activity["providers"].as_array().expect("providers");
+        assert_eq!(providers.len(), 1, "{providers:?}");
+        assert_eq!(providers[0]["provider"], "other");
+        assert_eq!(providers[0]["tools"], json!(["devin"]));
+        assert_eq!(providers[0]["totals"]["inputTokens"], json!(2_400_000));
+
+        let models = activity["models"].as_array().expect("models");
+        let model = |name: &str| {
+            models
+                .iter()
+                .find(|row| row["model"] == name)
+                .unwrap_or_else(|| panic!("{name} listed in {models:?}"))
+        };
+        for (name, input) in [("swe-2-1-max", 2_000_000), ("swe-2-1-high", 400_000)] {
+            let row = model(name);
+            assert_eq!(row["provider"], "other", "{name}");
+            assert_eq!(row["tools"], json!(["devin"]), "{name}");
+            assert_eq!(row["inputTokens"], json!(input), "{name}");
+            let estimate = row["estimatedCostUsd"].as_f64().expect("estimate");
+            assert!(
+                estimate > 0.0,
+                "{name}: an unpriced model is not a zero cost"
+            );
+            assert_eq!(row["fallbackCostUsd"].as_f64(), Some(estimate), "{name}");
+            assert_eq!(
+                aac_views::analytics_usage::not_logged_part(Some(row), Some(estimate)),
+                estimate,
+                "{name}: the page shows the whole cost as not logged"
+            );
+            assert_eq!(
+                aac_views::analytics_usage::listed_rate(row.get("rates")),
+                None,
+                "{name}: no listed rate"
+            );
+        }
+
+        let days: Vec<(&str, u64)> = activity["byDay"]
+            .as_array()
+            .expect("byDay")
+            .iter()
+            .map(|row| {
+                assert_eq!(row["provider"], "other");
+                (
+                    row["date"].as_str().expect("date"),
+                    row["inputTokens"].as_u64().expect("input"),
+                )
+            })
+            .collect();
+        assert_eq!(days, [("2026-11-17", 1_600_000), ("2026-11-18", 800_000)]);
+    }
+
     fn encoded(result: Answer, query: &str) -> Value {
         let (_, bytes) = encode(result, Some(query)).expect("encode");
         serde_json::from_slice(&bytes).expect("json")

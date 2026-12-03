@@ -2751,7 +2751,8 @@ mod tests {
                 "zcode",
                 "jsonl",
                 "antigravity",
-                "vibe"
+                "vibe",
+                "devin"
             ]
         );
         assert_eq!(
@@ -2765,8 +2766,8 @@ mod tests {
                 "jsonl",
                 "antigravity",
                 "vibe",
-                "cursor",
-                "devin"
+                "devin",
+                "cursor"
             ]
         );
         assert!(aac_providers::is_cli_target("droid"));
@@ -2778,6 +2779,10 @@ mod tests {
         assert_eq!(
             usage_provider_for("vibe", None, Some("mistral-large-4-0")),
             "mistral"
+        );
+        assert_eq!(
+            usage_provider_for("devin", None, Some("swe-2-1-max")),
+            "other"
         );
         assert_eq!(usage_provider_for("omp", None, None), "other");
         assert_eq!(leak_provider("qwen".to_owned()), "qwen");

@@ -7,11 +7,11 @@
     "muse": { "label": "Muse Code", "experiment": true, "extraRoots": true },
     "zcode": { "label": "zcode", "experiment": true, "extraRoots": true },
     "antigravity": { "label": "Antigravity", "experiment": false, "extraRoots": false },
-    "vibe": { "label": "Vibe", "experiment": false, "extraRoots": false }
+    "vibe": { "label": "Vibe", "experiment": false, "extraRoots": false },
+    "devin": { "label": "Devin CLI", "experiment": false, "extraRoots": false }
   },
   "scannerOnlyKinds": {
-    "cursor": { "label": "Cursor" },
-    "devin": { "label": "Devin CLI" }
+    "cursor": { "label": "Cursor" }
   },
   "wholeStoreMessageKinds": ["zcode", "devin", "antigravity"],
   "usageLogTools": {
@@ -23,7 +23,7 @@
     "jsonl": { "label": "Generic JSONL" }
   },
   "genericUsageLogTool": "jsonl",
-  "activitySources": ["claude", "codex", "omp", "muse", "zcode", "jsonl", "antigravity", "vibe"],
+  "activitySources": ["claude", "codex", "omp", "muse", "zcode", "jsonl", "antigravity", "vibe", "devin"],
   "cliTargets": [
     "claude",
     "codex",
