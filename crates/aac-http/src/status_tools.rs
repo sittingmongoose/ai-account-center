@@ -442,19 +442,15 @@ pub(crate) fn browser_slots_json(
     json!({"here": local, "rows": rows})
 }
 
-#[allow(clippy::type_complexity)]
-fn local_backend(
-    machine: &Json,
-) -> Result<
-    (
-        std::path::PathBuf,
-        std::path::PathBuf,
-        Option<std::path::PathBuf>,
-        &'static str,
-        Option<&'static str>,
-    ),
-    String,
-> {
+struct LocalBackend {
+    config: std::path::PathBuf,
+    browsers: std::path::PathBuf,
+    records: Option<std::path::PathBuf>,
+    browser_prefix: &'static str,
+    record_prefix: Option<&'static str>,
+}
+
+fn local_backend(machine: &Json) -> Result<LocalBackend, String> {
     use std::path::{Path, PathBuf};
     let home = std::env::home_dir().ok_or("The home directory is unavailable.")?;
     let backend = machine["backend"].as_str().unwrap_or("desktop");
@@ -480,13 +476,13 @@ fn local_backend(
         let user_runtime = || PathBuf::from("/run/user");
         let runtime = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(user_runtime, PathBuf::from);
         let base = runtime.join(format!("{kind}-agent"));
-        return Ok((
+        return Ok(LocalBackend {
             config,
-            base.clone(),
-            Some(base),
-            "browser-",
-            Some("record-"),
-        ));
+            browsers: base.clone(),
+            records: Some(base),
+            browser_prefix: "browser-",
+            record_prefix: Some("record-"),
+        });
     }
     let base = if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map_or_else(
@@ -496,31 +492,55 @@ fn local_backend(
     } else {
         home.join(".agent-browser")
     };
-    Ok((
-        base.join("config.json"),
-        base.join("sessions"),
-        None,
-        "",
-        None,
-    ))
+    Ok(LocalBackend {
+        config: base.join("config.json"),
+        browsers: base.join("sessions"),
+        records: None,
+        browser_prefix: "",
+        record_prefix: None,
+    })
 }
 
 /// Read the dashboard computer's backend state directly.
 pub(crate) async fn read_local_browser_state(machine: &Json) -> Result<BrowserState, String> {
-    let (config, browsers, records, browser_prefix, record_prefix) = local_backend(machine)?;
-    let mem_gb = local_mem_gb().await;
-    let gpu_util = local_gpu_util().await;
-    let display_problem = local_display_problem().await;
-    read_browser_state(
-        &config,
-        &browsers,
-        records.as_deref(),
-        browser_prefix,
-        record_prefix,
-        mem_gb,
-        gpu_util,
-        display_problem,
+    let backend = local_backend(machine)?;
+    read_local_browser_state_with(
+        &backend,
+        local_mem_gb,
+        local_gpu_util,
+        local_display_problem,
     )
+    .await
+}
+
+async fn read_local_browser_state_with<FM, FG, FD, FutM, FutG, FutD>(
+    backend: &LocalBackend,
+    mem_gb: FM,
+    gpu_util: FG,
+    display_problem: FD,
+) -> Result<BrowserState, String>
+where
+    FM: FnOnce() -> FutM,
+    FG: FnOnce() -> FutG,
+    FD: FnOnce() -> FutD,
+    FutM: std::future::Future<Output = Option<f64>>,
+    FutG: std::future::Future<Output = Option<i64>>,
+    FutD: std::future::Future<Output = Option<String>>,
+{
+    let mut state = read_browser_state(
+        &backend.config,
+        &backend.browsers,
+        backend.records.as_deref(),
+        backend.browser_prefix,
+        backend.record_prefix,
+        None,
+        None,
+        None,
+    )?;
+    state.mem_gb = mem_gb().await;
+    state.gpu_util = gpu_util().await;
+    state.display_problem = display_problem().await;
+    Ok(state)
 }
 
 async fn local_mem_gb() -> Option<f64> {
@@ -562,12 +582,18 @@ async fn local_mem_gb() -> Option<f64> {
     Some(rounded(kib / 1024.0 / 1024.0))
 }
 
-async fn local_gpu_util() -> Option<i64> {
+async fn local_gpu_util_with(
+    program: &std::path::Path,
+    device_paths: &[&std::path::Path],
+) -> Option<i64> {
     if cfg!(target_os = "macos") {
         return None;
     }
+    if cfg!(target_os = "linux") && !device_paths.iter().any(|path| path.exists()) {
+        return None;
+    }
     let result = crate::status_run::run(
-        std::path::Path::new("nvidia-smi"),
+        program,
         &[
             "--query-gpu=utilization.gpu".to_owned(),
             "--format=csv,noheader,nounits".to_owned(),
@@ -579,11 +605,27 @@ async fn local_gpu_util() -> Option<i64> {
     result.stdout.lines().next()?.trim().parse().ok()
 }
 
+async fn local_gpu_util() -> Option<i64> {
+    local_gpu_util_with(
+        std::path::Path::new("nvidia-smi"),
+        &[
+            std::path::Path::new("/dev/nvidiactl"),
+            std::path::Path::new("/dev/dxg"),
+        ],
+    )
+    .await
+}
+
 async fn local_display_problem() -> Option<String> {
     if !cfg!(target_os = "linux") {
         return None;
     }
-    let script = "if [ ! -f /etc/p1000-agent.json ] && [ ! -f /etc/intel-agent.json ]; then exit 0; fi; export DISPLAY=:0 XAUTHORITY=\"${XAUTHORITY:-$HOME/.Xauthority}\"; if ! xset q >/dev/null 2>&1; then printf 'cannot open X display :0 using %s\\n' \"$XAUTHORITY\"; exit 0; fi; if ! xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -Eq 'window id # 0x[1-9a-f][0-9a-f]*'; then printf 'no window manager on :0; the X server may be at the lightdm greeter; restore its login session in an idle window\\n'; fi";
+    if !std::path::Path::new("/etc/p1000-agent.json").is_file()
+        && !std::path::Path::new("/etc/intel-agent.json").is_file()
+    {
+        return None;
+    }
+    let script = "export DISPLAY=:0 XAUTHORITY=\"${XAUTHORITY:-$HOME/.Xauthority}\"; if ! xset q >/dev/null 2>&1; then printf 'cannot open X display :0 using %s\\n' \"$XAUTHORITY\"; exit 0; fi; if ! xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -Eq 'window id # 0x[1-9a-f][0-9a-f]*'; then printf 'no window manager on :0; the X server may be at the lightdm greeter; restore its login session in an idle window\\n'; fi";
     let result = crate::status_run::run(
         std::path::Path::new("/bin/sh"),
         &["-c".to_owned(), script.to_owned()],
@@ -1370,5 +1412,112 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err22.contains("did not answer over ssh"), "{err22}");
+    }
+
+    #[tokio::test]
+    async fn local_browser_state_skips_helpers_when_registry_is_missing_and_reads_them_when_present()
+     {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let temp = tempfile::tempdir().unwrap();
+        let cfg = temp.path().join("p1000-agent.json");
+        config(&cfg, &json!({"max_browsers": 10, "max_recordings": 6}));
+        let missing_dir = temp.path().join("missing-agent");
+        let missing_backend = LocalBackend {
+            config: cfg.clone(),
+            browsers: missing_dir.clone(),
+            records: Some(missing_dir),
+            browser_prefix: "browser-",
+            record_prefix: Some("record-"),
+        };
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let c1 = Arc::clone(&calls);
+        let c2 = Arc::clone(&calls);
+        let c3 = Arc::clone(&calls);
+        let missing = read_local_browser_state_with(
+            &missing_backend,
+            move || async move {
+                c1.fetch_add(1, Ordering::SeqCst);
+                Some(12.5)
+            },
+            move || async move {
+                c2.fetch_add(1, Ordering::SeqCst);
+                Some(42)
+            },
+            move || async move {
+                c3.fetch_add(1, Ordering::SeqCst);
+                None
+            },
+        )
+        .await;
+        assert!(missing.is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        let present_dir = temp.path().join("p1000-agent");
+        std::fs::create_dir_all(&present_dir).unwrap();
+        let present_backend = LocalBackend {
+            config: cfg,
+            browsers: present_dir.clone(),
+            records: Some(present_dir),
+            browser_prefix: "browser-",
+            record_prefix: Some("record-"),
+        };
+        let c1 = Arc::clone(&calls);
+        let c2 = Arc::clone(&calls);
+        let c3 = Arc::clone(&calls);
+        let state = read_local_browser_state_with(
+            &present_backend,
+            move || async move {
+                c1.fetch_add(1, Ordering::SeqCst);
+                Some(12.5)
+            },
+            move || async move {
+                c2.fetch_add(1, Ordering::SeqCst);
+                Some(42)
+            },
+            move || async move {
+                c3.fetch_add(1, Ordering::SeqCst);
+                None
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert_eq!(state.mem_gb, Some(12.5));
+        assert_eq!(state.gpu_util, Some(42));
+        assert_eq!(state.display_problem, None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn local_gpu_util_skips_spawn_without_nvidia_device_and_parses_when_present() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let marker = temp.path().join("ran");
+        let fake_smi = temp.path().join("fake-nvidia-smi");
+        std::fs::write(
+            &fake_smi,
+            format!("#!/bin/sh\ntouch '{}'\nprintf '37\\n'\n", marker.display()),
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&fake_smi).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_smi, perms).unwrap();
+
+        let missing_dev = temp.path().join("no-nvidiactl");
+        let absent = local_gpu_util_with(&fake_smi, &[missing_dev.as_path()]).await;
+        assert_eq!(absent, None);
+        assert!(!marker.exists());
+
+        let fake_dev = temp.path().join("nvidiactl");
+        std::fs::write(&fake_dev, "").unwrap();
+        let present = local_gpu_util_with(&fake_smi, &[fake_dev.as_path()]).await;
+        assert_eq!(present, Some(37));
+        assert!(marker.exists());
     }
 }

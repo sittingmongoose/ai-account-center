@@ -529,6 +529,267 @@ impl SpliceGzip {
     }
 }
 
+const STREAM_STAGE_BYTES: usize = 16 * 1024;
+
+fn feed_deflate(compressor: &mut Compress, out: &mut Vec<u8>, input: &[u8]) -> bool {
+    let mut buf = [0u8; STREAM_STAGE_BYTES];
+    let mut in_pos = 0usize;
+    while in_pos < input.len() {
+        let before_in = compressor.total_in();
+        let before_out = compressor.total_out();
+        let Ok(status) = compressor.compress(&input[in_pos..], &mut buf, FlushCompress::None)
+        else {
+            return false;
+        };
+        let consumed = (compressor.total_in() - before_in) as usize;
+        let produced = (compressor.total_out() - before_out) as usize;
+        in_pos += consumed;
+        out.extend_from_slice(&buf[..produced]);
+        if consumed == 0 && produced == 0 && status != FlateStatus::Ok {
+            return false;
+        }
+    }
+    true
+}
+
+fn finish_deflate_sync(compressor: &mut Compress, mut out: Vec<u8>) -> Option<Bytes> {
+    let mut buf = [0u8; STREAM_STAGE_BYTES];
+    loop {
+        let before_out = compressor.total_out();
+        let status = compressor
+            .compress(&[], &mut buf, FlushCompress::Sync)
+            .ok()?;
+        let produced = (compressor.total_out() - before_out) as usize;
+        out.extend_from_slice(&buf[..produced]);
+        match status {
+            FlateStatus::Ok if produced < buf.len() => break,
+            FlateStatus::BufError if produced == 0 => break,
+            FlateStatus::StreamEnd => return None,
+            _ => {}
+        }
+    }
+    if out.len() < 4 || &out[out.len() - 4..] != b"\x00\x00\xff\xff" {
+        return None;
+    }
+    Some(Bytes::from(out))
+}
+
+pub(crate) enum SpliceStreamResult {
+    Splice(SpliceGzip),
+    Raw {
+        bytes: Vec<u8>,
+        age_offset: Option<usize>,
+    },
+}
+
+enum StreamingPrefix {
+    Small(Vec<u8>),
+    Deflating {
+        compressor: Compress,
+        stage: Vec<u8>,
+        out: Vec<u8>,
+        crc: Crc,
+        len: usize,
+        failed: bool,
+    },
+}
+
+enum StreamState {
+    Prefix(StreamingPrefix),
+    Slot {
+        prefix: StreamingPrefix,
+        slot: Vec<u8>,
+    },
+    Suffix {
+        prefix: StreamingPrefix,
+        slot: Vec<u8>,
+        suffix: Vec<u8>,
+    },
+}
+
+pub(crate) struct SpliceStream {
+    state: StreamState,
+}
+
+impl SpliceStream {
+    pub(crate) fn new() -> Self {
+        Self {
+            state: StreamState::Prefix(StreamingPrefix::Small(Vec::with_capacity(
+                MIN_COMPRESS_BYTES,
+            ))),
+        }
+    }
+
+    pub(crate) fn write(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        match &mut self.state {
+            StreamState::Prefix(prefix) => match prefix {
+                StreamingPrefix::Small(buf) => {
+                    buf.extend_from_slice(bytes);
+                    if buf.len() >= MIN_COMPRESS_BYTES {
+                        let mut compressor = Compress::new(GZIP_LEVEL, false);
+                        let mut out = Vec::with_capacity(64 * 1024);
+                        let mut crc = Crc::new();
+                        let failed = !feed_deflate(&mut compressor, &mut out, buf);
+                        crc.update(buf);
+                        let len = buf.len();
+                        *prefix = StreamingPrefix::Deflating {
+                            compressor,
+                            stage: Vec::with_capacity(STREAM_STAGE_BYTES),
+                            out,
+                            crc,
+                            len,
+                            failed,
+                        };
+                    }
+                }
+                StreamingPrefix::Deflating {
+                    compressor,
+                    stage,
+                    out,
+                    crc,
+                    len,
+                    failed,
+                } => {
+                    if *failed {
+                        return;
+                    }
+                    if stage.len() + bytes.len() < STREAM_STAGE_BYTES {
+                        stage.extend_from_slice(bytes);
+                        return;
+                    }
+                    if !stage.is_empty() {
+                        if !feed_deflate(compressor, out, stage) {
+                            *failed = true;
+                            return;
+                        }
+                        crc.update(stage);
+                        *len += stage.len();
+                        stage.clear();
+                    }
+                    if bytes.len() >= STREAM_STAGE_BYTES {
+                        if !feed_deflate(compressor, out, bytes) {
+                            *failed = true;
+                            return;
+                        }
+                        crc.update(bytes);
+                        *len += bytes.len();
+                    } else {
+                        stage.extend_from_slice(bytes);
+                    }
+                }
+            },
+            StreamState::Slot { slot, .. } => slot.extend_from_slice(bytes),
+            StreamState::Suffix { suffix, .. } => suffix.extend_from_slice(bytes),
+        }
+    }
+
+    pub(crate) fn begin_slot(&mut self) {
+        let prev = std::mem::replace(
+            &mut self.state,
+            StreamState::Prefix(StreamingPrefix::Small(Vec::new())),
+        );
+        self.state = match prev {
+            StreamState::Prefix(prefix) => StreamState::Slot {
+                prefix,
+                slot: Vec::with_capacity(1),
+            },
+            other => other,
+        };
+    }
+
+    pub(crate) fn end_slot(&mut self) {
+        let prev = std::mem::replace(
+            &mut self.state,
+            StreamState::Prefix(StreamingPrefix::Small(Vec::new())),
+        );
+        self.state = match prev {
+            StreamState::Slot { prefix, slot } => StreamState::Suffix {
+                prefix,
+                slot,
+                suffix: Vec::with_capacity(32),
+            },
+            other => other,
+        };
+    }
+
+    pub(crate) fn finish(self) -> Option<SpliceStreamResult> {
+        let StreamState::Suffix {
+            prefix,
+            slot,
+            suffix,
+        } = self.state
+        else {
+            return None;
+        };
+        match prefix {
+            StreamingPrefix::Small(mut raw) => {
+                let age_offset = raw.len();
+                raw.extend_from_slice(&slot);
+                raw.extend_from_slice(&suffix);
+                if raw.len() >= MIN_COMPRESS_BYTES
+                    && slot.len() == 1
+                    && let Some(splice) = SpliceGzip::build(&raw, age_offset, age_offset + 1)
+                    && splice.stored_len() < raw.len()
+                {
+                    return Some(SpliceStreamResult::Splice(splice));
+                }
+                Some(SpliceStreamResult::Raw {
+                    bytes: raw,
+                    age_offset: Some(age_offset),
+                })
+            }
+            StreamingPrefix::Deflating {
+                mut compressor,
+                stage,
+                mut out,
+                mut crc,
+                mut len,
+                failed,
+            } => {
+                if failed {
+                    return None;
+                }
+                if !stage.is_empty() {
+                    if !feed_deflate(&mut compressor, &mut out, &stage) {
+                        return None;
+                    }
+                    crc.update(&stage);
+                    len += stage.len();
+                }
+                let prefix_bytes = finish_deflate_sync(&mut compressor, out)?;
+                let suffix_len = suffix.len();
+                let crc_suffix = crc32(&suffix);
+                let suffix_part = if suffix_len >= SPLICE_DEFLATE_MIN {
+                    SuffixPart::DeflateFinal(deflate_suffix_final(&suffix)?)
+                } else {
+                    SuffixPart::Raw(Bytes::from(suffix))
+                };
+                let splice = SpliceGzip {
+                    prefix: PrefixPart::DeflateSync(prefix_bytes),
+                    suffix: suffix_part,
+                    prefix_len: len,
+                    suffix_len,
+                    crc_prefix: crc.sum(),
+                    crc_suffix,
+                };
+                let raw_len = splice.raw_len(slot.len());
+                if slot.len() == 1 && splice.stored_len() < raw_len {
+                    Some(SpliceStreamResult::Splice(splice))
+                } else {
+                    let bytes = splice.render_raw(&slot).ok()?.to_vec();
+                    Some(SpliceStreamResult::Raw {
+                        bytes,
+                        age_offset: Some(len),
+                    })
+                }
+            }
+        }
+    }
+}
+
 struct TagEntry {
     etag: String,
     gzip: Bytes,
@@ -851,5 +1112,65 @@ mod tests {
         cookie.insert(header::VARY, HeaderValue::from_static("Cookie"));
         append_vary(&mut cookie, "Accept-Encoding");
         assert_eq!(cookie[header::VARY], "Cookie, Accept-Encoding");
+    }
+
+    #[test]
+    fn splice_stream_round_trips_small_and_large_chunked_payloads() {
+        let mut small = SpliceStream::new();
+        small.write(br#"{"ok":true,"cacheAgeSeconds":"#);
+        small.begin_slot();
+        small.write(b"0");
+        small.end_slot();
+        small.write(br#","refreshing":false}"#);
+        match small.finish().unwrap() {
+            SpliceStreamResult::Raw { bytes, age_offset } => {
+                let expected = br#"{"ok":true,"cacheAgeSeconds":0,"refreshing":false}"#;
+                assert_eq!(bytes, expected);
+                let pos = age_offset.unwrap();
+                assert_eq!(bytes[pos], b'0');
+            }
+            SpliceStreamResult::Splice(_) => panic!("small payload must stay raw"),
+        }
+
+        let mut large = SpliceStream::new();
+        let mut full = Vec::new();
+        let head = br#"{"version":1,"rows":["#;
+        large.write(head);
+        full.extend_from_slice(head);
+        for i in 0..1500 {
+            let row = format!(
+                r#"{}{{"id":"row-{i:04}","note":"repeated streaming scoreboard text {i}"}}"#,
+                if i > 0 { "," } else { "" }
+            );
+            for chunk in row.as_bytes().chunks(13) {
+                large.write(chunk);
+            }
+            full.extend_from_slice(row.as_bytes());
+        }
+        let mid = br#"],"cacheAgeSeconds":"#;
+        large.write(mid);
+        full.extend_from_slice(mid);
+        let slot_pos = full.len();
+        large.begin_slot();
+        large.write(b"0");
+        full.push(b'0');
+        large.end_slot();
+        let tail = br#","refreshing":false}"#;
+        large.write(tail);
+        full.extend_from_slice(tail);
+
+        let SpliceStreamResult::Splice(splice) = large.finish().unwrap() else {
+            panic!("large payload must compress into splice stream");
+        };
+        assert!(splice.stored_len() < full.len() / 5);
+        for age in ["0", "7.25", "420.5"] {
+            let mut want = Vec::with_capacity(full.len() + age.len());
+            want.extend_from_slice(&full[..slot_pos]);
+            want.extend_from_slice(age.as_bytes());
+            want.extend_from_slice(&full[slot_pos + 1..]);
+            let gz = splice.render_gzip(age.as_bytes());
+            assert_eq!(gzip_decompress(&gz, want.len()).unwrap().as_ref(), want);
+            assert_eq!(splice.render_raw(age.as_bytes()).unwrap().as_ref(), want);
+        }
     }
 }

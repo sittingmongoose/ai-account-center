@@ -5,29 +5,35 @@
 //! `ResolvedHistory`, parsing full run documents, or building the multi-megabyte presentation
 //! facts JSON. Produces byte-identical JSON to `aac_status::read_scoreboard::compose_fed_parts`.
 
+use crate::compress::{SpliceStream, SpliceStreamResult};
 use aac_num::view;
 use aac_status::model_identity::{AliasTable, Model, normalize_model};
 use aac_status::read_context::{
     PROTO_NAMES, age, array, median, number, plural, proto_named, rounded, s,
+};
+use aac_status::scoreboard::{
+    CatalogIn, ColumnIn, ColumnRunIn, CountsIn, IdentityIn, MeasureIn, ProcessIn, RowIn, SourceIn,
+    TaskIn, UseIn, ViewIn,
 };
 use aac_store::scoreboard_agg::{
     BucketAgg, BucketCostSample, BucketFlag, BucketJoinedReview, BucketKey, BucketMetricRow,
     BucketRunSummary, ScoreboardFilter, ScoreboardRead, SpeedSample, newest_cmp,
 };
 use aac_views::decline::Decline;
+use aac_views::js_json::{CLOCK_KEYS, Writer, array_index, ordered};
 use serde_json::{Map, Value as V, json};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 const NAME_WITHHELD: &str = "(name withheld)";
 
-/// All inputs required to compose one store-backed Scoreboard view.
 pub(crate) struct ComposeInput<'a> {
     pub(crate) now: i64,
     pub(crate) now_clock: &'a str,
     pub(crate) time_zone: &'a str,
     pub(crate) root: &'a str,
     pub(crate) catalog: &'a V,
-    pub(crate) read: &'a ScoreboardRead,
+    pub(crate) read: ScoreboardRead,
     pub(crate) filter: &'a ScoreboardFilter,
     pub(crate) filter_from: Option<&'a str>,
     pub(crate) filter_to: Option<&'a str>,
@@ -40,9 +46,214 @@ pub(crate) struct ComposeInput<'a> {
     pub(crate) importing: bool,
 }
 
-/// Composed Scoreboard view.
-pub(crate) struct ComposedView {
-    pub(crate) view: V,
+pub(crate) struct ComposedEncoded {
+    pub(crate) stream: SpliceStreamResult,
+    pub(crate) etag: String,
+    pub(crate) swr_safe: bool,
+}
+
+struct JsonStream {
+    full: SpliceStream,
+    identity: Sha256,
+    hidden: usize,
+}
+
+struct StreamObject<'w> {
+    writer: &'w mut JsonStream,
+    first: bool,
+    first_identity: bool,
+}
+
+impl JsonStream {
+    fn new() -> Self {
+        Self {
+            full: SpliceStream::new(),
+            identity: Sha256::new(),
+            hidden: 0,
+        }
+    }
+
+    fn raw(&mut self, bytes: &[u8]) {
+        self.full.write(bytes);
+        if self.hidden == 0 {
+            self.identity.update(bytes);
+        }
+    }
+
+    fn preformatted(&mut self, full_bytes: &[u8], identity_bytes: &[u8]) {
+        self.full.write(full_bytes);
+        if self.hidden == 0 {
+            self.identity.update(identity_bytes);
+        }
+    }
+
+    fn string(&mut self, text: &str) {
+        let bytes = text.as_bytes();
+        self.raw(b"\"");
+        let mut start = 0;
+        for (i, &b) in bytes.iter().enumerate() {
+            let escape: &[u8] = match b {
+                b'"' => b"\\\"",
+                b'\\' => b"\\\\",
+                0x08 => b"\\b",
+                0x09 => b"\\t",
+                0x0a => b"\\n",
+                0x0c => b"\\f",
+                0x0d => b"\\r",
+                0x00..=0x1f => b"",
+                _ => continue,
+            };
+            self.raw(&bytes[start..i]);
+            if escape.is_empty() {
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                self.raw(&[
+                    b'\\',
+                    b'u',
+                    b'0',
+                    b'0',
+                    HEX[usize::from(b >> 4)],
+                    HEX[usize::from(b & 0xf)],
+                ]);
+            } else {
+                self.raw(escape);
+            }
+            start = i + 1;
+        }
+        self.raw(&bytes[start..]);
+        self.raw(b"\"");
+    }
+
+    fn opt_str(&mut self, text: Option<&str>) {
+        match text {
+            Some(t) => self.string(t),
+            None => self.raw(b"null"),
+        }
+    }
+
+    fn bool_val(&mut self, value: bool) {
+        self.raw(if value { b"true" } else { b"false" });
+    }
+
+    fn usize_val(&mut self, value: usize) {
+        let mut w = Writer::plain(24);
+        w.number(&serde_json::Number::from(value));
+        self.raw(&w.into_bytes());
+    }
+
+    fn u64_val(&mut self, value: u64) {
+        let mut w = Writer::plain(24);
+        w.number(&serde_json::Number::from(value));
+        self.raw(&w.into_bytes());
+    }
+
+    fn f64_opt(&mut self, value: Option<f64>) {
+        match value {
+            Some(v) if v.is_finite() => self.raw(aac_num::ecma::to_string(v).as_bytes()),
+            _ => self.raw(b"null"),
+        }
+    }
+
+    fn number(&mut self, n: &serde_json::Number) {
+        const EXACT: u64 = 1 << 53;
+        match (n.as_u64(), n.as_i64()) {
+            (Some(u), _) if u <= EXACT => self.raw(u.to_string().as_bytes()),
+            (_, Some(i)) if i.unsigned_abs() <= EXACT => self.raw(i.to_string().as_bytes()),
+            _ => {
+                let mut w = Writer::plain(32);
+                w.number(n);
+                self.raw(&w.into_bytes());
+            }
+        }
+    }
+
+    fn value(&mut self, value: &V) {
+        match value {
+            V::Null => self.raw(b"null"),
+            V::Bool(true) => self.raw(b"true"),
+            V::Bool(false) => self.raw(b"false"),
+            V::Number(n) => self.number(n),
+            V::String(s) => self.string(s),
+            V::Array(items) => {
+                self.raw(b"[");
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        self.raw(b",");
+                    }
+                    self.value(item);
+                }
+                self.raw(b"]");
+            }
+            V::Object(map) => self.map(map),
+        }
+    }
+
+    fn map(&mut self, map: &Map<String, V>) {
+        let mut obj = self.object();
+        if map.keys().any(|k| array_index(k).is_some()) {
+            for (key, member) in ordered(map) {
+                obj.member(key, |w| w.value(member));
+            }
+        } else {
+            for (key, member) in map {
+                obj.member(key, |w| w.value(member));
+            }
+        }
+        obj.end();
+    }
+
+    fn object(&mut self) -> StreamObject<'_> {
+        self.raw(b"{");
+        StreamObject {
+            writer: self,
+            first: true,
+            first_identity: true,
+        }
+    }
+
+    fn begin_age_slot(&mut self) {
+        self.full.begin_slot();
+    }
+
+    fn end_age_slot(&mut self) {
+        self.full.end_slot();
+    }
+
+    fn finish(self) -> Option<(SpliceStreamResult, String)> {
+        let stream = self.full.finish()?;
+        let digest = self.identity.finalize();
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        Some((stream, format!("W/\"{hex}\"")))
+    }
+}
+
+impl StreamObject<'_> {
+    fn member(&mut self, key: &str, write: impl FnOnce(&mut JsonStream)) {
+        let clock = CLOCK_KEYS.contains(&key);
+        let w = &mut *self.writer;
+        if !self.first {
+            w.full.write(b",");
+        }
+        self.first = false;
+        if w.hidden == 0 && !clock {
+            if !self.first_identity {
+                w.identity.update(b",");
+            }
+            self.first_identity = false;
+        }
+        if clock {
+            w.hidden += 1;
+        }
+        w.string(key);
+        w.raw(b":");
+        write(w);
+        if clock {
+            w.hidden -= 1;
+        }
+    }
+
+    fn end(self) {
+        self.writer.raw(b"}");
+    }
 }
 
 struct ClockCtx<'a> {
@@ -264,75 +475,145 @@ fn collect_catalog_efforts(catalog: &V) -> Vec<Vec<String>> {
         .unwrap_or_default()
 }
 
-fn summary_json(
+fn write_opt_str_plain(w: &mut Writer, text: Option<&str>) {
+    match text {
+        Some(t) => w.string(t),
+        None => w.raw(b"null"),
+    }
+}
+
+fn summary_bytes(
     run: &BucketRunSummary,
     norm_model: &str,
     norm_effort: Option<&str>,
-    models: &[V],
-) -> V {
-    let model_val = if norm_model.is_empty() {
-        V::Null
-    } else {
-        json!(norm_model)
-    };
-    let model_label = if model_val.is_null() {
-        V::Null
-    } else {
-        models
-            .iter()
-            .find(|m| m["model"] == model_val)
-            .map(|m| m["label"].clone())
-            .unwrap_or_else(|| model_val.clone())
-    };
-    let source = if run.source_benchmark {
-        "benchmark"
-    } else {
-        "observed"
-    };
-    let process = match &run.process {
-        Some((id, ver)) => json!({"id": id, "version": ver}),
-        None => V::Null,
-    };
-    let imported = match &run.imported {
-        Some((from, at)) => json!({"from": from, "at": at}),
-        None => V::Null,
-    };
-    let review = match &run.review {
-        Some(rev) => json!({
-            "of": rev.of,
-            "verdict": rev.verdict,
-            "overturned": rev.overturned,
-            "disputed": rev.disputed,
-            "by": rev.by,
-        }),
-        None => V::Null,
-    };
-    let evidence: Vec<V> = run
-        .evidence
-        .iter()
-        .map(|(label, path)| json!({"label": label, "path": path}))
-        .collect();
-    json!({
-        "id": run.id,
-        "writer": run.writer,
-        "source": source,
-        "benchmark": run.benchmark,
-        "project": run.project,
-        "stream": run.stream,
-        "task": {"id": run.task_id, "type": run.task_type, "title": run.task_title},
-        "model": model_val,
-        "label": model_label,
-        "runtime": run.harness,
-        "effort": norm_effort,
-        "process": process,
-        "outcome": run.outcome,
-        "endedAt": run.ended_at,
-        "wallSeconds": run.wall_seconds,
-        "imported": imported,
-        "review": review,
-        "flags": run.flags_len,
-        "evidence": evidence,
-    })
+    model_labels: &HashMap<&str, &V>,
+) -> Box<[u8]> {
+    let mut w = Writer::plain(512);
+    let mut obj = w.object();
+    obj.member("id", |w| w.string(&run.id));
+    obj.member("writer", |w| w.string(&run.writer));
+    obj.member("source", |w| {
+        w.string(if run.source_benchmark {
+            "benchmark"
+        } else {
+            "observed"
+        });
+    });
+    obj.member("benchmark", |w| {
+        write_opt_str_plain(w, run.benchmark.as_deref());
+    });
+    obj.member("project", |w| {
+        write_opt_str_plain(w, run.project.as_deref());
+    });
+    obj.member("stream", |w| {
+        write_opt_str_plain(w, run.stream.as_deref());
+    });
+    obj.member("task", |w| {
+        let mut task = w.object();
+        task.member("id", |w| w.string(&run.task_id));
+        task.member("type", |w| {
+            write_opt_str_plain(w, run.task_type.as_deref());
+        });
+        task.member("title", |w| w.string(&run.task_title));
+        task.end();
+    });
+    obj.member("model", |w| {
+        if norm_model.is_empty() {
+            w.raw(b"null");
+        } else {
+            w.string(norm_model);
+        }
+    });
+    obj.member("label", |w| {
+        if norm_model.is_empty() {
+            w.raw(b"null");
+        } else if let Some(label) = model_labels.get(norm_model) {
+            w.value(label);
+        } else {
+            w.string(norm_model);
+        }
+    });
+    obj.member("runtime", |w| {
+        write_opt_str_plain(w, run.harness.as_deref());
+    });
+    obj.member("effort", |w| write_opt_str_plain(w, norm_effort));
+    obj.member("process", |w| match &run.process {
+        Some((id, ver)) => {
+            let mut proc_obj = w.object();
+            proc_obj.member("id", |w| w.string(id));
+            proc_obj.member("version", |w| write_opt_str_plain(w, ver.as_deref()));
+            proc_obj.end();
+        }
+        None => w.raw(b"null"),
+    });
+    obj.member("outcome", |w| w.string(&run.outcome));
+    obj.member("endedAt", |w| w.string(&run.ended_at));
+    obj.member("wallSeconds", |w| match run.wall_seconds {
+        Some(v) if v.is_finite() => w.raw(aac_num::ecma::to_string(v).as_bytes()),
+        _ => w.raw(b"null"),
+    });
+    obj.member("imported", |w| match &run.imported {
+        Some((from, at)) => {
+            let mut imp = w.object();
+            imp.member("from", |w| w.string(from));
+            imp.member("at", |w| w.string(at));
+            imp.end();
+        }
+        None => w.raw(b"null"),
+    });
+    obj.member("review", |w| match &run.review {
+        Some(rev) => {
+            let mut r = w.object();
+            r.member("of", |w| w.string(&rev.of));
+            r.member("verdict", |w| w.string(&rev.verdict));
+            r.member("overturned", |w| {
+                w.raw(if rev.overturned { b"true" } else { b"false" });
+            });
+            r.member("disputed", |w| {
+                w.raw(if rev.disputed { b"true" } else { b"false" });
+            });
+            r.member("by", |w| write_opt_str_plain(w, rev.by.as_deref()));
+            r.end();
+        }
+        None => w.raw(b"null"),
+    });
+    obj.member("flags", |w| w.raw(run.flags_len.to_string().as_bytes()));
+    obj.member("evidence", |w| {
+        w.raw(b"[");
+        for (i, (label, path)) in run.evidence.iter().enumerate() {
+            if i > 0 {
+                w.raw(b",");
+            }
+            let mut ev = w.object();
+            ev.member("label", |w| w.string(label));
+            ev.member("path", |w| w.string(path));
+            ev.end();
+        }
+        w.raw(b"]");
+    });
+    obj.end();
+    w.into_bytes().into_boxed_slice()
+}
+
+fn flags_bytes(flags: &[&BucketFlag]) -> Box<[u8]> {
+    let mut w = Writer::plain(flags.len().saturating_mul(160).max(2));
+    w.raw(b"[");
+    for (i, f) in flags.iter().enumerate() {
+        if i > 0 {
+            w.raw(b",");
+        }
+        let mut obj = w.object();
+        obj.member("kind", |w| w.string(&f.kind));
+        obj.member("run", |w| w.string(&f.run_id));
+        obj.member("detail", |w| w.string(&f.detail));
+        obj.member("evidence", |w| w.string(&f.evidence));
+        obj.member("reportedBy", |w| {
+            write_opt_str_plain(w, f.reported_by.as_deref());
+        });
+        obj.end();
+    }
+    w.raw(b"]");
+    w.into_bytes().into_boxed_slice()
 }
 
 /// One row's key: model, harness and effort, then the process when the task is scored by process. One rule with
@@ -869,18 +1150,91 @@ fn compute_measures(
     Some(out)
 }
 
+#[derive(Clone, Copy)]
+struct JudgeMeasure {
+    value: Option<f64>,
+    n: Option<f64>,
+    of: Option<f64>,
+    per: Option<f64>,
+    preliminary: bool,
+}
+
+struct BaseColumn {
+    source: &'static str,
+    benchmark: Option<String>,
+    benchmark_label: V,
+    n: usize,
+    imported: usize,
+    reviews: usize,
+    preliminary: bool,
+    first_run_id: String,
+    run_ended_ats: Vec<String>,
+    judge_measures: HashMap<String, JudgeMeasure>,
+    view_measures: HashMap<String, Option<MeasureIn>>,
+    measures_json: Box<[u8]>,
+    measures_identity_json: Option<Box<[u8]>>,
+    flags_json: Box<[u8]>,
+    run_items_json: Vec<Box<[u8]>>,
+}
+
+struct BaseRow {
+    key: String,
+    model: String,
+    runtime: Option<String>,
+    effort: Option<String>,
+    process: Option<(String, Option<String>)>,
+    observed: Option<BaseColumn>,
+    benchmarks: Vec<BaseColumn>,
+    runtime_label: Option<String>,
+    traced: Option<(V, V)>,
+}
+
+struct Judgment {
+    ranked: bool,
+    rank: Option<usize>,
+    score: Option<f64>,
+    verdict: &'static str,
+    verdict_label: &'static str,
+    why: String,
+}
+
+#[derive(Clone, Copy)]
+enum RowSourceState<'a> {
+    Unreadable,
+    Value(&'a V),
+}
+
+struct JudgedRowRef<'a> {
+    base: &'a BaseRow,
+    label: Option<&'a V>,
+    in_catalog: bool,
+    n_observed: u64,
+    n_benchmark: u64,
+    basis: Option<&'static str>,
+    benchmark: Option<&'a str>,
+    ranked: bool,
+    rank: Option<usize>,
+    verdict: &'static str,
+    verdict_label: &'static str,
+    why: String,
+    observed: Option<Judgment>,
+    benchmarks: Vec<Judgment>,
+    source_health: Option<(RowSourceState<'a>, &'a V, &'a V)>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn compose_column(
     buckets: &[&BucketRef<'_>],
-    source: &str,
-    benchmark: &V,
+    source: &'static str,
+    benchmark: Option<&str>,
     task: &V,
     catalog: &V,
+    model_labels: &HashMap<&str, &V>,
     filter: &ScoreboardFilter,
     known_models: &HashSet<&str>,
     known_types: &HashSet<&str>,
     norm: &mut CatalogNorm<'_>,
-) -> Result<(V, bool), Decline> {
+) -> Result<(BaseColumn, bool), Decline> {
     let valid_reviews = collect_valid_reviews(buckets, filter, known_models, known_types, norm)?;
     let used_review = !valid_reviews.is_empty();
     let total_n: usize = buckets.iter().map(|b| b.agg.n as usize).sum();
@@ -900,23 +1254,40 @@ fn compose_column(
         &valid_reviews,
     )
     .ok_or(Decline::Stale)?;
+    let values_obj = values.as_object().ok_or(Decline::Stale)?;
+    let preliminary = values_obj.values().any(|v| v["preliminary"] == true);
+    let mut judge_measures = HashMap::with_capacity(values_obj.len());
+    let mut view_measures = HashMap::with_capacity(values_obj.len());
+    for (k, v) in values_obj {
+        judge_measures.insert(
+            k.clone(),
+            JudgeMeasure {
+                value: number(&v["value"]),
+                n: number(&v["n"]),
+                of: number(&v["of"]),
+                per: number(&v["per"]),
+                preliminary: v["preliminary"] == true,
+            },
+        );
+        view_measures.insert(
+            k.clone(),
+            serde_json::from_value::<MeasureIn>(native_input(v)).ok(),
+        );
+    }
+    let mut mw = Writer::with_capacity(1024);
+    mw.value(&values);
+    let (m_full, m_ident) = mw.finish();
+    let measures_identity_json = (m_ident != m_full).then(|| m_ident.into_boxed_slice());
+    let measures_json = m_full.into_boxed_slice();
+    drop(values);
+
     let mut all_flags: Vec<&BucketFlag> = buckets.iter().flat_map(|b| b.agg.flags.iter()).collect();
     all_flags.sort_by(|a, b| {
         newest_cmp(a.ended_epoch, &a.run_id, b.ended_epoch, &b.run_id)
             .then_with(|| a.flag_idx.cmp(&b.flag_idx))
     });
-    let flags: Vec<V> = all_flags
-        .into_iter()
-        .map(|f| {
-            json!({
-                "kind": f.kind,
-                "run": f.run_id,
-                "detail": f.detail,
-                "evidence": f.evidence,
-                "reportedBy": f.reported_by,
-            })
-        })
-        .collect();
+    let flags_json = flags_bytes(&all_flags);
+
     let mut recent_runs: Vec<(&BucketRunSummary, &str, Option<&str>)> = buckets
         .iter()
         .flat_map(|b| {
@@ -927,133 +1298,143 @@ fn compose_column(
         })
         .collect();
     recent_runs.sort_by(|a, b| newest_cmp(a.0.ended_epoch, &a.0.id, b.0.ended_epoch, &b.0.id));
-    let models = catalog["models"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    let runs_json: Vec<V> = recent_runs
-        .into_iter()
-        .take(20)
-        .map(|(r, m, e)| summary_json(r, m, e, models))
-        .collect();
-    let benchmark_label = if benchmark.is_null() {
-        V::Null
-    } else {
-        array(&catalog["benchmarks"])
+    let first_run_id = recent_runs
+        .first()
+        .map(|(r, _, _)| r.id.clone())
+        .unwrap_or_default();
+    let mut run_ended_ats = Vec::with_capacity(recent_runs.len().min(20));
+    let mut run_items_json = Vec::with_capacity(recent_runs.len().min(20));
+    for (r, m, e) in recent_runs.into_iter().take(20) {
+        run_ended_ats.push(r.ended_at.clone());
+        run_items_json.push(summary_bytes(r, m, e, model_labels));
+    }
+
+    let benchmark_label = match benchmark {
+        None => V::Null,
+        Some(id) => array(&catalog["benchmarks"])
             .iter()
-            .find(|b| b["id"] == *benchmark)
+            .find(|b| b["id"].as_str() == Some(id))
             .map(|b| b["label"].clone())
-            .unwrap_or_else(|| benchmark.clone())
+            .unwrap_or_else(|| json!(id)),
     };
-    let preliminary = values
-        .as_object()
-        .ok_or(Decline::Stale)?
-        .values()
-        .any(|v| v["preliminary"] == true);
-    let col = json!({
-        "source": source,
-        "benchmark": benchmark,
-        "benchmarkLabel": benchmark_label,
-        "n": total_n,
-        "imported": total_imported,
-        "reviews": decisive_reviews,
-        "ranked": false,
-        "rank": null,
-        "score": null,
-        "verdict": "not-enough-data",
-        "verdictLabel": "Not enough data yet",
-        "why": "",
-        "preliminary": preliminary,
-        "measures": values,
-        "flags": flags,
-        "runs": runs_json,
-    });
+
+    let col = BaseColumn {
+        source,
+        benchmark: benchmark.map(str::to_owned),
+        benchmark_label,
+        n: total_n,
+        imported: total_imported,
+        reviews: decisive_reviews,
+        preliminary,
+        first_run_id,
+        run_ended_ats,
+        judge_measures,
+        view_measures,
+        measures_json,
+        measures_identity_json,
+        flags_json,
+        run_items_json,
+    };
     Ok((col, used_review))
 }
 
-fn below(column: &V, min: f64) -> Option<String> {
-    let n = number(&column["n"])?;
+fn below(column: &BaseColumn, min: f64) -> Option<String> {
+    let n = column.n as f64;
     if n < min {
         Some(format!("too little data (n = {})", view::string(n)?))
-    } else if column["source"] == "observed" && column["reviews"] == 0 {
+    } else if column.source == "observed" && column.reviews == 0 {
         Some(format!("no blind review yet (n = {})", view::string(n)?))
     } else {
         None
     }
 }
 
-fn reviewed(c: &V) -> f64 {
-    if c["measures"].get("quality").is_some() {
-        number(&c["measures"]["quality"]["per"]).unwrap_or(0.0)
+fn reviewed(c: &BaseColumn) -> f64 {
+    if let Some(quality) = c.judge_measures.get("quality") {
+        quality.per.unwrap_or(0.0)
     } else {
-        number(&c["reviews"]).unwrap_or(0.0)
+        c.reviews as f64
     }
 }
 
-fn review_bar(c: &V, min: f64) -> bool {
-    c["source"] == "observed"
-        && number(&c["measures"]["cheating"]["value"]).is_none_or(|v| v < 0.2)
+fn review_bar(c: &BaseColumn, min: f64) -> bool {
+    c.source == "observed"
+        && c.judge_measures
+            .get("cheating")
+            .and_then(|m| m.value)
+            .is_none_or(|v| v < 0.2)
         && reviewed(c) < min
 }
 
-struct Mark {
-    def: V,
+struct Mark<'a> {
+    def: &'a V,
     weight: f64,
     mark: f64,
-    value: V,
+    measure: JudgeMeasure,
 }
 
-struct Scored {
+struct Scored<'a> {
     at: usize,
     score: f64,
     coverage: f64,
-    marks: Vec<Mark>,
+    marks: Vec<Mark<'a>>,
 }
 
-fn judge(columns: &[V], usage: &V, task: &V, catalog: &V, ctx: &ClockCtx<'_>) -> Option<Vec<V>> {
+fn judge(
+    columns: &[&BaseColumn],
+    usage: &V,
+    task: &V,
+    catalog: &V,
+    ctx: &ClockCtx<'_>,
+) -> Option<Vec<Judgment>> {
     let min = number(&catalog["minRuns"])?;
     view::string(min)?;
     for column in columns {
-        view::string(number(&column["n"])?)?;
+        view::string(column.n as f64)?;
     }
     let defs = catalog["measures"].as_array()?;
-    let weighted: Vec<_> = array(&task["measures"])
+    let weighted: Vec<(&V, f64)> = array(&task["measures"])
         .iter()
         .filter_map(|id| {
             let def = defs.iter().find(|d| d["id"] == *id)?;
             let weight = number(&usage["weights"][s(id)])?;
-            (weight > 0.0).then_some((def.clone(), weight))
+            (weight > 0.0).then_some((def, weight))
         })
         .collect();
     let total: f64 = weighted.iter().map(|(_, w)| w).fold(0.0, |a, b| a + b);
-    let eligible: Vec<_> = columns
+    let eligible: Vec<(usize, &BaseColumn)> = columns
         .iter()
+        .copied()
         .enumerate()
         .filter(|(_, c)| below(c, min).is_none() && !review_bar(c, min))
         .collect();
-    let mut best = HashMap::new();
-    for (def, _) in &weighted {
-        let known: Vec<_> = eligible
+    let mut best: HashMap<&str, f64> = HashMap::new();
+    for &(def, _) in &weighted {
+        let def_id = s(&def["id"]);
+        let known: Vec<f64> = eligible
             .iter()
-            .filter_map(|(_, c)| number(&c["measures"][s(&def["id"])]["value"]))
+            .filter_map(|(_, c)| c.judge_measures.get(def_id).and_then(|m| m.value))
             .collect();
         if let Some(value) = if def["better"] == "lower" {
             known.into_iter().reduce(f64::min)
         } else {
             known.into_iter().reduce(f64::max)
         } {
-            best.insert(s(&def["id"]).to_owned(), value);
+            best.insert(def_id, value);
         }
     }
-    let mut scored = Vec::new();
+    let mut scored: Vec<Scored<'_>> = Vec::new();
     for (at, c) in eligible {
         let mut marks = Vec::new();
-        for (def, weight) in &weighted {
-            let v = &c["measures"][s(&def["id"])];
-            let Some(value) = number(&v["value"]) else {
+        for &(def, weight) in &weighted {
+            let def_id = s(&def["id"]);
+            let Some(&measure) = c.judge_measures.get(def_id) else {
                 continue;
             };
-            let best_val = best.get(s(&def["id"])).copied().unwrap_or(0.0);
+            let Some(value) = measure.value else {
+                continue;
+            };
+            let best_val = best.get(def_id).copied().unwrap_or(0.0);
             let mark = if def["unit"] == "share" {
                 let clamped = value.clamp(0.0, 1.0);
                 if def["better"] == "higher" {
@@ -1069,10 +1450,10 @@ fn judge(columns: &[V], usage: &V, task: &V, catalog: &V, ctx: &ClockCtx<'_>) ->
                 value / best_val
             };
             marks.push(Mark {
-                def: def.clone(),
-                weight: *weight,
+                def,
+                weight,
                 mark,
-                value: v.clone(),
+                measure,
             });
         }
         let known: f64 = marks.iter().map(|m| m.weight).sum();
@@ -1092,21 +1473,12 @@ fn judge(columns: &[V], usage: &V, task: &V, catalog: &V, ctx: &ClockCtx<'_>) ->
     scored.sort_by(|a, b| {
         b.score
             .total_cmp(&a.score)
-            .then_with(|| {
-                number(&columns[b.at]["n"])
-                    .partial_cmp(&number(&columns[a.at]["n"]))
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
-            .then_with(|| {
-                ctx.compare(
-                    s(&columns[a.at]["runs"][0]["id"]),
-                    s(&columns[b.at]["runs"][0]["id"]),
-                )
-            })
+            .then_with(|| columns[b.at].n.cmp(&columns[a.at].n))
+            .then_with(|| ctx.compare(&columns[a.at].first_run_id, &columns[b.at].first_run_id))
     });
     let top = scored.first().map(|e| e.score).unwrap_or(0.0);
-    let mut out = columns.to_vec();
-    for c in &mut out {
+    let mut out = Vec::with_capacity(columns.len());
+    for &c in columns {
         let why = if let Some(why) = below(c, min) {
             why
         } else if review_bar(c, min) {
@@ -1114,24 +1486,26 @@ fn judge(columns: &[V], usage: &V, task: &V, catalog: &V, ctx: &ClockCtx<'_>) ->
                 "too few blind reviews yet ({} of {} needed, n = {})",
                 view::string(reviewed(c))?,
                 view::string(min)?,
-                view::string(number(&c["n"]).unwrap_or(0.0))?
+                view::string(c.n as f64)?
             )
         } else {
             format!(
                 "None of this use's measures is known yet (n = {}).",
-                view::string(number(&c["n"]).unwrap_or(0.0))?
+                view::string(c.n as f64)?
             )
         };
-        c["why"] = json!(why);
-        c["ranked"] = json!(false);
-        c["rank"] = V::Null;
-        c["score"] = V::Null;
-        c["verdict"] = json!("not-enough-data");
-        c["verdictLabel"] = json!("Not enough data yet");
+        out.push(Judgment {
+            ranked: false,
+            rank: None,
+            score: None,
+            verdict: "not-enough-data",
+            verdict_label: "Not enough data yet",
+            why,
+        });
     }
     for (position, e) in scored.iter().enumerate() {
-        let c = &mut out[e.at];
-        let n = view::string(number(&c["n"])?)?;
+        let col = columns[e.at];
+        let n = view::string(col.n as f64)?;
         let cheating = e.marks.iter().find(|m| m.def["id"] == "cheating");
         let weakest = e.marks.iter().min_by(|a, b| a.mark.total_cmp(&b.mark))?;
         let heavy = e
@@ -1139,86 +1513,86 @@ fn judge(columns: &[V], usage: &V, task: &V, catalog: &V, ctx: &ClockCtx<'_>) ->
             .iter()
             .filter(|m| m.def["unit"] == "share" && m.weight >= 3.0 && m.mark < 0.5)
             .min_by(|a, b| a.mark.total_cmp(&b.mark));
-        let (verdict, mut why) = if let Some(m) =
-            cheating.filter(|m| number(&m.value["value"]).is_some_and(|v| v >= 0.2))
-        {
-            (
-                "avoid",
-                format!(
-                    "Flagged for cheating in {} of {} runs (n = {n}).",
-                    view::string(number(&m.value["of"])?)?,
-                    view::string(number(&m.value["per"])?)?
-                ),
-            )
-        } else if let Some(m) = heavy {
-            (
-                "avoid",
-                format!(
-                    "{} is {}% (n = {}).",
-                    s(&m.def["label"]),
-                    view::round_word(number(&m.value["value"]).unwrap_or(0.0) * 100.0)?,
-                    view::string(number(&m.value["n"])?)?
-                ),
-            )
-        } else if e.score < 0.6 {
-            (
-                "avoid",
-                format!(
-                    "Scores {} against {} for the best row, weakest on {} (n = {n}).",
-                    view::string(view::precision(e.score, 2)?)?,
-                    view::string(view::precision(top, 2)?)?,
-                    s(&weakest.def["label"])
-                ),
-            )
-        } else if scored.len() < 2 {
-            (
-                "fine",
-                format!("The only ranked row here, so nothing to compare it with (n = {n})."),
-            )
-        } else if e.coverage < 0.5 {
-            (
-                "fine",
-                format!("Too few measures known to recommend it (n = {n})."),
-            )
-        } else if e.score >= 0.8 && e.score >= top - 0.05 {
-            let praised = e
-                .marks
-                .iter()
-                .filter(|m| m.def["better"] == "higher" || m.def["unit"] != "share")
-                .min_by(|a, b| (b.mark * b.weight).total_cmp(&(a.mark * a.weight)));
-            let clean = if cheating.is_some_and(|m| number(&m.value["value"]) == Some(0.0)) {
-                ", with no cheating flags"
+        let (verdict, mut why) =
+            if let Some(m) = cheating.filter(|m| m.measure.value.is_some_and(|v| v >= 0.2)) {
+                (
+                    "avoid",
+                    format!(
+                        "Flagged for cheating in {} of {} runs (n = {n}).",
+                        view::string(m.measure.of?)?,
+                        view::string(m.measure.per?)?
+                    ),
+                )
+            } else if let Some(m) = heavy {
+                (
+                    "avoid",
+                    format!(
+                        "{} is {}% (n = {}).",
+                        s(&m.def["label"]),
+                        view::round_word(m.measure.value.unwrap_or(0.0) * 100.0)?,
+                        view::string(m.measure.n?)?
+                    ),
+                )
+            } else if e.score < 0.6 {
+                (
+                    "avoid",
+                    format!(
+                        "Scores {} against {} for the best row, weakest on {} (n = {n}).",
+                        view::string(view::precision(e.score, 2)?)?,
+                        view::string(view::precision(top, 2)?)?,
+                        s(&weakest.def["label"])
+                    ),
+                )
+            } else if scored.len() < 2 {
+                (
+                    "fine",
+                    format!("The only ranked row here, so nothing to compare it with (n = {n})."),
+                )
+            } else if e.coverage < 0.5 {
+                (
+                    "fine",
+                    format!("Too few measures known to recommend it (n = {n})."),
+                )
+            } else if e.score >= 0.8 && e.score >= top - 0.05 {
+                let praised = e
+                    .marks
+                    .iter()
+                    .filter(|m| m.def["better"] == "higher" || m.def["unit"] != "share")
+                    .min_by(|a, b| (b.mark * b.weight).total_cmp(&(a.mark * a.weight)));
+                let clean = if cheating.is_some_and(|m| m.measure.value == Some(0.0)) {
+                    ", with no cheating flags"
+                } else {
+                    ""
+                };
+                (
+                    "recommended",
+                    format!(
+                        "{}{clean} (n = {n}).",
+                        praised
+                            .map(|m| format!("Strongest on {}", s(&m.def["label"])))
+                            .unwrap_or_else(|| "Top marks".to_owned())
+                    ),
+                )
             } else {
-                ""
+                (
+                    "fine",
+                    format!(
+                        "Behind the top row, weakest on {} (n = {n}).",
+                        s(&weakest.def["label"])
+                    ),
+                )
             };
-            (
-                "recommended",
-                format!(
-                    "{}{clean} (n = {n}).",
-                    praised
-                        .map(|m| format!("Strongest on {}", s(&m.def["label"])))
-                        .unwrap_or_else(|| "Top marks".to_owned())
-                ),
-            )
-        } else {
-            (
-                "fine",
-                format!(
-                    "Behind the top row, weakest on {} (n = {n}).",
-                    s(&weakest.def["label"])
-                ),
-            )
-        };
-        if e.marks.iter().any(|m| m.value["preliminary"] == true) {
+        if e.marks.iter().any(|m| m.measure.preliminary) {
             why.push_str(" Preliminary.");
         }
-        c["ranked"] = json!(true);
-        c["rank"] = json!(position + 1);
-        c["score"] = json!(view::precision(e.score, 3)?);
-        c["verdict"] = json!(verdict);
-        c["verdictLabel"] = json!(verdict_label(verdict));
-        c["why"] = json!(why);
-        c["runs"] = json!(array(&c["runs"]).into_iter().take(5).collect::<Vec<_>>());
+        out[e.at] = Judgment {
+            ranked: true,
+            rank: Some(position + 1),
+            score: Some(view::precision(e.score, 3)?),
+            verdict,
+            verdict_label: verdict_label(verdict),
+            why,
+        };
     }
     Some(out)
 }
@@ -1228,6 +1602,7 @@ fn base_rows(
     task: &V,
     entries: &[BucketRef<'_>],
     catalog: &V,
+    model_labels: &HashMap<&str, &V>,
     filter: &ScoreboardFilter,
     known_models: &HashSet<&str>,
     known_types: &HashSet<&str>,
@@ -1236,7 +1611,7 @@ fn base_rows(
     review_source: &Option<(V, V)>,
     now: i64,
     ctx: &ClockCtx<'_>,
-) -> Result<Vec<V>, Decline> {
+) -> Result<Vec<BaseRow>, Decline> {
     let by_process = task["byProcess"] == true;
     struct Group<'a> {
         key: String,
@@ -1325,14 +1700,15 @@ fn base_rows(
         let mut used_review = false;
         let mut benchmarks = Vec::with_capacity(bench_ids.len());
         for id in bench_ids {
-            let bench_val = if id.is_empty() { V::Null } else { json!(id) };
+            let bench_opt = (!id.is_empty()).then_some(id);
             let col_buckets = bench_map.get(id).map(Vec::as_slice).unwrap_or(&[]);
             let (col, col_rev) = compose_column(
                 col_buckets,
                 "benchmark",
-                &bench_val,
+                bench_opt,
                 task,
                 catalog,
+                model_labels,
                 filter,
                 known_models,
                 known_types,
@@ -1342,40 +1718,24 @@ fn base_rows(
             benchmarks.push(col);
         }
         let observed = if observed_buckets.is_empty() {
-            V::Null
+            None
         } else {
             let (col, col_rev) = compose_column(
                 &observed_buckets,
                 "observed",
-                &V::Null,
+                None,
                 task,
                 catalog,
+                model_labels,
                 filter,
                 known_models,
                 known_types,
                 norm,
             )?;
             used_review |= col_rev;
-            col
+            Some(col)
         };
-        let proc_json = match g.process {
-            Some((id, ver)) => json!({"id": id, "version": ver}),
-            None => V::Null,
-        };
-        let mut row = json!({
-            "key": g.key,
-            "model": g.model,
-            "runtime": g.runtime,
-            "effort": g.effort,
-            "process": proc_json,
-            "observed": observed,
-            "benchmarks": benchmarks,
-        });
-        if let Some(surface) = group_surface(g.buckets.iter().map(|b| b.key))
-            && let Some(obj) = row.as_object_mut()
-        {
-            obj.insert("runtimeLabel".to_owned(), json!(surface));
-        }
+        let runtime_label = group_surface(g.buckets.iter().map(|b| b.key));
         let mut row_problem_matched = false;
         let mut row_problem_earliest: Option<i64> = None;
         for &b in &g.buckets {
@@ -1398,42 +1758,57 @@ fn base_rows(
         } else {
             None
         };
-        if let Some((as_of, age_seconds)) = traced
-            && let Some(obj) = row.as_object_mut()
-        {
-            obj.insert("sourceState".to_owned(), json!("unreadable"));
-            obj.insert("asOf".to_owned(), as_of);
-            obj.insert("ageSeconds".to_owned(), age_seconds);
-        }
-        out.push(row);
+        out.push(BaseRow {
+            key: g.key,
+            model: g.model,
+            runtime: g.runtime,
+            effort: g.effort,
+            process: g.process,
+            observed,
+            benchmarks,
+            runtime_label,
+            traced,
+        });
     }
     Ok(out)
 }
 
-fn judged_rows(base: &[V], task: &V, usage: &V, catalog: &V, ctx: &ClockCtx<'_>) -> Option<Vec<V>> {
-    let observed: Vec<_> = base
-        .iter()
-        .filter(|r| r["observed"].is_object())
-        .map(|r| r["observed"].clone())
+fn judged_rows<'a>(
+    base: &'a [BaseRow],
+    task: &V,
+    usage: &V,
+    catalog: &'a V,
+    model_labels: &HashMap<&str, &'a V>,
+    catalog_health: &'a Option<(V, V, V)>,
+    ctx: &ClockCtx<'_>,
+) -> Option<Vec<JudgedRowRef<'a>>> {
+    let observed_cols: Vec<&BaseColumn> = base.iter().filter_map(|r| r.observed.as_ref()).collect();
+    let mut observed_out: Vec<Option<Judgment>> = judge(&observed_cols, usage, task, catalog, ctx)?
+        .into_iter()
+        .map(Some)
         .collect();
-    let observed_out = judge(&observed, usage, task, catalog, ctx)?;
-    let mut oi = 0;
-    let mut benchmark_out: Vec<(usize, usize, V)> = Vec::new();
-    let mut ids = Vec::new();
+    let mut oi = 0usize;
+
+    let mut ids: Vec<Option<&str>> = Vec::new();
     for row in base {
-        for c in array(&row["benchmarks"]) {
-            if !ids.contains(&c["benchmark"]) {
-                ids.push(c["benchmark"].clone());
+        for c in &row.benchmarks {
+            let id = c.benchmark.as_deref();
+            if !ids.contains(&id) {
+                ids.push(id);
             }
         }
     }
+    let mut bench_judgments: Vec<Vec<Option<Judgment>>> = base
+        .iter()
+        .map(|row| (0..row.benchmarks.len()).map(|_| None).collect())
+        .collect();
     for id in ids {
-        let mut columns = Vec::new();
-        let mut positions = Vec::new();
+        let mut columns: Vec<&BaseColumn> = Vec::new();
+        let mut positions: Vec<(usize, usize)> = Vec::new();
         for (ri, row) in base.iter().enumerate() {
-            for (ci, c) in array(&row["benchmarks"]).iter().enumerate() {
-                if c["benchmark"] == id {
-                    columns.push(c.clone());
+            for (ci, c) in row.benchmarks.iter().enumerate() {
+                if c.benchmark.as_deref() == id {
+                    columns.push(c);
                     positions.push((ri, ci));
                 }
             }
@@ -1442,128 +1817,311 @@ fn judged_rows(base: &[V], task: &V, usage: &V, catalog: &V, ctx: &ClockCtx<'_>)
             .into_iter()
             .zip(judge(&columns, usage, task, catalog, ctx)?)
         {
-            benchmark_out.push((ri, ci, out));
+            bench_judgments[ri][ci] = Some(out);
         }
     }
-    let mut rows = Vec::new();
-    for (ri, base) in base.iter().enumerate() {
-        let observed = if base["observed"].is_object() {
-            let v = observed_out.get(oi)?.clone();
+
+    let mut rows = Vec::with_capacity(base.len());
+    for (ri, row) in base.iter().enumerate() {
+        let obs_judgment = if row.observed.is_some() {
+            let j = observed_out.get_mut(oi)?.take()?;
             oi += 1;
-            v
+            Some(j)
         } else {
-            V::Null
+            None
         };
-        let benchmarks: Vec<_> = array(&base["benchmarks"])
-            .iter()
-            .enumerate()
-            .map(|(ci, c)| {
-                benchmark_out
-                    .iter()
-                    .find(|(r, i, _)| *r == ri && *i == ci)
-                    .map(|(_, _, v)| v.clone())
-                    .unwrap_or_else(|| c.clone())
-            })
-            .collect();
-        let headline = if observed["ranked"] == true {
-            Some(&observed)
+        let mut bench_js = Vec::with_capacity(row.benchmarks.len());
+        for slot in &mut bench_judgments[ri] {
+            bench_js.push(slot.take()?);
+        }
+
+        let headline_idx: Option<Option<usize>> = if obs_judgment.as_ref().is_some_and(|j| j.ranked)
+        {
+            Some(None)
         } else {
-            benchmarks.iter().find(|c| c["ranked"] == true)
+            bench_js.iter().position(|j| j.ranked).map(Some)
         };
-        let mut choices: Vec<_> = std::iter::once(&observed)
-            .filter(|v| v.is_object())
-            .chain(benchmarks.iter())
-            .collect();
-        choices.sort_by(|a, b| {
-            number(&b["n"])
-                .partial_cmp(&number(&a["n"]))
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        let shown = headline.or_else(|| choices.first().copied())?;
-        let why = if headline.is_some_and(|h| h["source"] == "benchmark") {
+        let mut choices: Vec<(Option<usize>, usize)> = Vec::with_capacity(1 + row.benchmarks.len());
+        if let Some(col) = &row.observed {
+            choices.push((None, col.n));
+        }
+        for (ci, col) in row.benchmarks.iter().enumerate() {
+            choices.push((Some(ci), col.n));
+        }
+        choices.sort_by_key(|a| std::cmp::Reverse(a.1));
+        let shown_idx = headline_idx.or_else(|| choices.first().map(|(idx, _)| *idx))?;
+        let (shown_j, headline_col_and_j) = {
+            let shown_j = match shown_idx {
+                None => obs_judgment.as_ref()?,
+                Some(ci) => bench_js.get(ci)?,
+            };
+            let hl = match headline_idx {
+                None => None,
+                Some(None) => Some((row.observed.as_ref()?, obs_judgment.as_ref()?)),
+                Some(Some(ci)) => Some((row.benchmarks.get(ci)?, bench_js.get(ci)?)),
+            };
+            (shown_j, hl)
+        };
+
+        let why = if let Some((hcol, _)) = headline_col_and_j
+            && hcol.source == "benchmark"
+        {
             format!(
                 "In the benchmark {}: {}",
-                headline
-                    .and_then(|h| h["benchmarkLabel"].as_str())
-                    .unwrap_or("with no id"),
-                s(&shown["why"])
+                hcol.benchmark_label.as_str().unwrap_or("with no id"),
+                shown_j.why
             )
         } else {
-            s(&shown["why"]).to_owned()
+            shown_j.why.clone()
         };
-        let catalog_model = array(&catalog["models"])
-            .into_iter()
-            .find(|m| m["model"] == base["model"]);
-        let mut row = json!({
-            "key": base["key"],
-            "model": base["model"],
-            "label": catalog_model.as_ref().map(|m| m["label"].clone()).unwrap_or_else(|| base["model"].clone()),
-            "inCatalog": catalog_model.is_some(),
-            "runtime": base["runtime"],
-            "effort": base["effort"],
-            "process": base["process"],
-            "n": {
-                "observed": observed["n"].as_u64().unwrap_or(0),
-                "benchmark": benchmarks.iter().filter_map(|c| c["n"].as_u64()).sum::<u64>(),
-            },
-            "basis": headline.map(|h| h["source"].clone()),
-            "benchmark": headline.map(|h| h["benchmark"].clone()),
-            "ranked": headline.is_some(),
-            "rank": headline.map(|h| h["rank"].clone()),
-            "verdict": shown["verdict"],
-            "verdictLabel": shown["verdictLabel"],
-            "why": why,
-            "observed": observed,
-            "benchmarks": benchmarks,
-        });
-        if let Some(surface) = base.get("runtimeLabel")
-            && let Some(obj) = row.as_object_mut()
-        {
-            obj.insert("runtimeLabel".to_owned(), surface.clone());
-        }
-        if let Some(source_state) = base.get("sourceState")
-            && let Some(obj) = row.as_object_mut()
-        {
-            obj.insert("sourceState".to_owned(), source_state.clone());
-            obj.insert(
-                "asOf".to_owned(),
-                base.get("asOf").cloned().unwrap_or(V::Null),
-            );
-            obj.insert(
-                "ageSeconds".to_owned(),
-                base.get("ageSeconds").cloned().unwrap_or(V::Null),
-            );
-        }
-        rows.push(row);
-    }
-    let order = |r: &V| {
-        if r["basis"] == "observed" {
-            0
-        } else if r["basis"] == "benchmark" {
-            1
+        let basis = headline_col_and_j.map(|(hcol, _)| hcol.source);
+        let benchmark = headline_col_and_j.and_then(|(hcol, _)| hcol.benchmark.as_deref());
+        let ranked = headline_col_and_j.is_some();
+        let rank = headline_col_and_j.and_then(|(_, hj)| hj.rank);
+        let verdict = shown_j.verdict;
+        let verdict_label = shown_j.verdict_label;
+        let n_observed = row.observed.as_ref().map_or(0, |c| c.n as u64);
+        let n_benchmark: u64 = row.benchmarks.iter().map(|c| c.n as u64).sum();
+        let label = model_labels.get(row.model.as_str()).copied();
+        let in_catalog = label.is_some();
+        let source_health = if let Some((as_of, age_seconds)) = &row.traced {
+            Some((RowSourceState::Unreadable, as_of, age_seconds))
+        } else if ranked && let Some((state, as_of, age_seconds)) = catalog_health {
+            Some((RowSourceState::Value(state), as_of, age_seconds))
         } else {
-            2
-        }
+            None
+        };
+
+        rows.push(JudgedRowRef {
+            base: row,
+            label,
+            in_catalog,
+            n_observed,
+            n_benchmark,
+            basis,
+            benchmark,
+            ranked,
+            rank,
+            verdict,
+            verdict_label,
+            why,
+            observed: obs_judgment,
+            benchmarks: bench_js,
+            source_health,
+        });
+    }
+    let order = |r: &JudgedRowRef<'_>| match r.basis {
+        Some("observed") => 0,
+        Some("benchmark") => 1,
+        _ => 2,
     };
     rows.sort_by(|a, b| {
         order(a)
             .cmp(&order(b))
-            .then_with(|| {
-                number(&a["rank"])
-                    .unwrap_or(0.0)
-                    .total_cmp(&number(&b["rank"]).unwrap_or(0.0))
-            })
-            .then_with(|| {
-                (number(&b["n"]["observed"]).unwrap_or(0.0)
-                    + number(&b["n"]["benchmark"]).unwrap_or(0.0))
-                .total_cmp(
-                    &(number(&a["n"]["observed"]).unwrap_or(0.0)
-                        + number(&a["n"]["benchmark"]).unwrap_or(0.0)),
-                )
-            })
-            .then_with(|| ctx.compare(s(&a["key"]), s(&b["key"])))
+            .then_with(|| a.rank.unwrap_or(0).cmp(&b.rank.unwrap_or(0)))
+            .then_with(|| (b.n_observed + b.n_benchmark).cmp(&(a.n_observed + a.n_benchmark)))
+            .then_with(|| ctx.compare(&a.base.key, &b.base.key))
     });
     Some(rows)
+}
+
+fn write_column(w: &mut JsonStream, col: &BaseColumn, judgment: &Judgment) {
+    let mut obj = w.object();
+    obj.member("source", |w| w.string(col.source));
+    obj.member("benchmark", |w| w.opt_str(col.benchmark.as_deref()));
+    obj.member("benchmarkLabel", |w| w.value(&col.benchmark_label));
+    obj.member("n", |w| w.usize_val(col.n));
+    obj.member("imported", |w| w.usize_val(col.imported));
+    obj.member("reviews", |w| w.usize_val(col.reviews));
+    obj.member("ranked", |w| w.bool_val(judgment.ranked));
+    obj.member("rank", |w| match judgment.rank {
+        Some(rank) => w.usize_val(rank),
+        None => w.raw(b"null"),
+    });
+    obj.member("score", |w| w.f64_opt(judgment.score));
+    obj.member("verdict", |w| w.string(judgment.verdict));
+    obj.member("verdictLabel", |w| w.string(judgment.verdict_label));
+    obj.member("why", |w| w.string(&judgment.why));
+    obj.member("preliminary", |w| w.bool_val(col.preliminary));
+    obj.member("measures", |w| {
+        let ident = col
+            .measures_identity_json
+            .as_deref()
+            .unwrap_or(&col.measures_json);
+        w.preformatted(&col.measures_json, ident);
+    });
+    obj.member("flags", |w| {
+        w.preformatted(&col.flags_json, &col.flags_json);
+    });
+    obj.member("runs", |w| {
+        w.raw(b"[");
+        let cap = if judgment.ranked {
+            5
+        } else {
+            col.run_items_json.len()
+        };
+        for (i, item) in col.run_items_json.iter().take(cap).enumerate() {
+            if i > 0 {
+                w.raw(b",");
+            }
+            w.preformatted(item, item);
+        }
+        w.raw(b"]");
+    });
+    obj.end();
+}
+
+fn write_row(w: &mut JsonStream, row: &JudgedRowRef<'_>) {
+    let mut obj = w.object();
+    obj.member("key", |w| w.string(&row.base.key));
+    obj.member("model", |w| w.string(&row.base.model));
+    obj.member("label", |w| match row.label {
+        Some(label) => w.value(label),
+        None => w.string(&row.base.model),
+    });
+    obj.member("inCatalog", |w| w.bool_val(row.in_catalog));
+    obj.member("runtime", |w| w.opt_str(row.base.runtime.as_deref()));
+    obj.member("effort", |w| w.opt_str(row.base.effort.as_deref()));
+    obj.member("process", |w| match &row.base.process {
+        Some((id, ver)) => {
+            let mut proc_obj = w.object();
+            proc_obj.member("id", |w| w.string(id));
+            proc_obj.member("version", |w| w.opt_str(ver.as_deref()));
+            proc_obj.end();
+        }
+        None => w.raw(b"null"),
+    });
+    obj.member("n", |w| {
+        let mut counts = w.object();
+        counts.member("observed", |w| w.u64_val(row.n_observed));
+        counts.member("benchmark", |w| w.u64_val(row.n_benchmark));
+        counts.end();
+    });
+    obj.member("basis", |w| w.opt_str(row.basis));
+    obj.member("benchmark", |w| w.opt_str(row.benchmark));
+    obj.member("ranked", |w| w.bool_val(row.ranked));
+    obj.member("rank", |w| match row.rank {
+        Some(rank) => w.usize_val(rank),
+        None => w.raw(b"null"),
+    });
+    obj.member("verdict", |w| w.string(row.verdict));
+    obj.member("verdictLabel", |w| w.string(row.verdict_label));
+    obj.member("why", |w| w.string(&row.why));
+    obj.member("observed", |w| match (&row.base.observed, &row.observed) {
+        (Some(col), Some(j)) => write_column(w, col, j),
+        _ => w.raw(b"null"),
+    });
+    obj.member("benchmarks", |w| {
+        w.raw(b"[");
+        for (i, (col, j)) in row.base.benchmarks.iter().zip(&row.benchmarks).enumerate() {
+            if i > 0 {
+                w.raw(b",");
+            }
+            write_column(w, col, j);
+        }
+        w.raw(b"]");
+    });
+    if let Some(surface) = &row.base.runtime_label {
+        obj.member("runtimeLabel", |w| w.string(surface));
+    }
+    if let Some((state, as_of, age_seconds)) = &row.source_health {
+        obj.member("sourceState", |w| match state {
+            RowSourceState::Unreadable => w.string("unreadable"),
+            RowSourceState::Value(v) => w.value(v),
+        });
+        obj.member("asOf", |w| w.value(as_of));
+        obj.member("ageSeconds", |w| w.value(age_seconds));
+    }
+    obj.end();
+}
+
+fn column_in(col: &BaseColumn, judgment: &Judgment) -> Result<ColumnIn, Decline> {
+    let mut measures = HashMap::with_capacity(col.view_measures.len());
+    for (k, opt_m) in &col.view_measures {
+        let m = opt_m.clone().ok_or(Decline::Stale)?;
+        measures.insert(k.clone(), m);
+    }
+    let cap = if judgment.ranked {
+        5
+    } else {
+        col.run_ended_ats.len()
+    };
+    let runs = col
+        .run_ended_ats
+        .iter()
+        .take(cap)
+        .map(|ended_at| ColumnRunIn {
+            ended_at: Some(ended_at.clone()),
+        })
+        .collect();
+    Ok(ColumnIn {
+        n: i64::try_from(col.n).map_err(|_| Decline::Stale)?,
+        reviews: i64::try_from(col.reviews).map_err(|_| Decline::Stale)?,
+        ranked: judgment.ranked,
+        why: judgment.why.clone(),
+        measures,
+        runs,
+    })
+}
+
+fn row_in(row: &JudgedRowRef<'_>) -> Result<RowIn, Decline> {
+    let label = match row.label {
+        Some(v) => v.as_str().ok_or(Decline::Stale)?.to_owned(),
+        None => row.base.model.clone(),
+    };
+    let observed = match (&row.base.observed, &row.observed) {
+        (Some(col), Some(j)) => Some(column_in(col, j)?),
+        (None, None) => None,
+        _ => return Err(Decline::Stale),
+    };
+    let mut benchmarks = Vec::with_capacity(row.base.benchmarks.len());
+    for (col, j) in row.base.benchmarks.iter().zip(&row.benchmarks) {
+        benchmarks.push(column_in(col, j)?);
+    }
+    let (source_state, as_of, age_seconds) = match &row.source_health {
+        Some((state, as_of, age_seconds)) => (
+            match state {
+                RowSourceState::Unreadable => Some("unreadable".to_owned()),
+                RowSourceState::Value(v) => {
+                    serde_json::from_value::<Option<String>>(native_input(v))
+                        .map_err(|_| Decline::Stale)?
+                }
+            },
+            serde_json::from_value::<Option<String>>(native_input(as_of))
+                .map_err(|_| Decline::Stale)?,
+            serde_json::from_value::<Option<i64>>(native_input(age_seconds))
+                .map_err(|_| Decline::Stale)?,
+        ),
+        None => (None, None, None),
+    };
+    Ok(RowIn {
+        model: row.base.model.clone(),
+        label,
+        runtime: row.base.runtime.clone(),
+        runtime_label: row.base.runtime_label.clone(),
+        effort: row.base.effort.clone(),
+        process: row.base.process.as_ref().map(|(id, version)| ProcessIn {
+            id: id.clone(),
+            version: version.clone(),
+        }),
+        n: CountsIn {
+            observed: i64::try_from(row.n_observed).map_err(|_| Decline::Stale)?,
+            benchmark: i64::try_from(row.n_benchmark).map_err(|_| Decline::Stale)?,
+        },
+        basis: row.basis.map(str::to_owned),
+        ranked: row.ranked,
+        rank: row
+            .rank
+            .map(|r| i64::try_from(r).map_err(|_| Decline::Stale))
+            .transpose()?,
+        verdict: row.verdict.to_owned(),
+        why: row.why.clone(),
+        observed,
+        benchmarks,
+        source_state,
+        as_of,
+        age_seconds,
+    })
 }
 
 fn problem_list(problems: &[V]) -> String {
@@ -1920,10 +2478,9 @@ fn native_input(value: &V) -> V {
     }
 }
 
-/// Compose one complete `/api/scoreboard` view from pre-aggregated store buckets + live catalog.
-pub(crate) fn compose(input: &ComposeInput<'_>) -> Result<ComposedView, Decline> {
+pub(crate) fn compose_encoded(mut input: ComposeInput<'_>) -> Result<ComposedEncoded, Decline> {
     let ctx = ClockCtx::new(input.time_zone, input.now, input.now_clock).ok_or(Decline::Shape)?;
-    let problems = build_problems(input.read, input.pass_problems, input.safe_paths);
+    let problems = build_problems(&input.read, input.pass_problems, input.safe_paths);
 
     if is_proto_str(input.root)
         || is_proto_str(input.time_zone)
@@ -1942,358 +2499,519 @@ pub(crate) fn compose(input: &ComposeInput<'_>) -> Result<ComposedView, Decline>
     let types = input.catalog["taskTypes"]
         .as_array()
         .ok_or(Decline::Stale)?;
+    let uses_catalog = input.catalog["uses"].as_array().ok_or(Decline::Stale)?;
     let known_models: HashSet<&str> = models.iter().map(|m| s(&m["model"])).collect();
     let known_types: HashSet<&str> = types.iter().map(|t| s(&t["id"])).collect();
+    let mut model_labels: HashMap<&str, &V> = HashMap::with_capacity(models.len());
+    for m in models {
+        if let Some(id) = m["model"].as_str() {
+            model_labels.entry(id).or_insert(&m["label"]);
+        }
+    }
 
     let efforts_buf = collect_catalog_efforts(input.catalog);
     let empty_aliases = Map::new();
     let mut norm = CatalogNorm::new(input.catalog, &efforts_buf, &empty_aliases);
 
-    let (mut no_model, mut no_type, mut unknown_model, mut unknown_type) =
-        (0usize, 0usize, 0usize, 0usize);
-    let mut missing_types: BTreeMap<String, usize> = BTreeMap::new();
-    let mut missing_models: BTreeMap<String, usize> = BTreeMap::new();
-    let mut unknown_tally: BTreeMap<String, usize> = BTreeMap::new();
-    let mut unknown_outcomes: BTreeMap<String, usize> = BTreeMap::new();
-    let mut negative_quota: Vec<(u64, u32, String)> = Vec::new();
-    let mut writers: BTreeSet<u32> = BTreeSet::new();
-    let mut total_runs = 0usize;
-    let mut total_bench = 0usize;
-    let mut ignored_reviews = 0usize;
-    let mut by_type: HashMap<String, Vec<BucketRef<'_>>> = HashMap::new();
-    let mut recent_candidates: Vec<(&BucketRunSummary, String, Option<String>)> = Vec::new();
-    let mut unscored_examples: Vec<(&BucketRunSummary, &'static str)> = Vec::new();
+    let effective_runs_total = input.read.effective_runs_total;
+    let identity = std::mem::replace(&mut input.read.identity, V::Null);
 
-    for (bkey, agg) in &input.read.buckets {
-        if agg.proto_count > 0 {
-            return Err(Decline::Unsupported);
-        }
-        let raw_model_null = bkey.model_id.is_empty();
-        let raw_model_id = bkey.model_id.as_str();
-        let kind = bkey.task_type.as_str();
-        let (norm_id, norm_effort) = norm.normalize(
-            raw_model_id,
-            (!bkey.effort.is_empty()).then_some(bkey.effort.as_str()),
-        );
-        if is_proto_str(&norm_id) || norm_effort.as_deref().is_some_and(is_proto_str) {
-            return Err(Decline::Unsupported);
-        }
+    let (unscored, recent_items, bases, populated_types, src_runs, src_catalog, unreadable) = {
+        let (mut no_model, mut no_type, mut unknown_model, mut unknown_type) =
+            (0usize, 0usize, 0usize, 0usize);
+        let mut missing_types: BTreeMap<String, usize> = BTreeMap::new();
+        let mut missing_models: BTreeMap<String, usize> = BTreeMap::new();
+        let mut unknown_tally: BTreeMap<String, usize> = BTreeMap::new();
+        let mut unknown_outcomes: BTreeMap<String, usize> = BTreeMap::new();
+        let mut negative_quota: Vec<(u64, u32, String)> = Vec::new();
+        let mut writers: BTreeSet<u32> = BTreeSet::new();
+        let mut total_runs = 0usize;
+        let mut total_bench = 0usize;
+        let mut ignored_reviews = 0usize;
+        let mut by_type: HashMap<String, Vec<BucketRef<'_>>> = HashMap::new();
+        let mut recent_candidates: Vec<(&BucketRunSummary, String, Option<String>)> = Vec::new();
+        let mut unscored_examples: Vec<(&BucketRunSummary, &'static str)> = Vec::new();
 
-        let bucket_n = agg.n as usize;
-        total_runs += bucket_n;
-        if bkey.source_benchmark {
-            total_bench += bucket_n;
-        }
-        writers.extend(agg.writers.iter().copied());
-        for (word, count) in &agg.unknown_outcomes {
-            *unknown_outcomes.entry(word.clone()).or_insert(0) += *count as usize;
-        }
-        negative_quota.extend(agg.negative_quota_runs.iter().cloned());
-        for run in &agg.recent_runs {
-            recent_candidates.push((run, norm_id.clone(), norm_effort.clone()));
-        }
-
-        if !norm_id.is_empty() && !kind.is_empty() && !known_types.contains(kind) {
-            *missing_types.entry(kind.to_owned()).or_insert(0) += bucket_n;
-        } else if !norm_id.is_empty()
-            && !kind.is_empty()
-            && !known_models.contains(norm_id.as_str())
-        {
-            *missing_models.entry(norm_id.clone()).or_insert(0) += bucket_n;
-        }
-
-        let bucket_scored = !raw_model_null
-            && !kind.is_empty()
-            && !norm_id.is_empty()
-            && known_models.contains(norm_id.as_str())
-            && known_types.contains(kind);
-
-        for own in &agg.own_review_refs {
-            let target_in_filter = own.target_effective
-                && own.target_r.is_some()
-                && own.target_r != Some(own.self_r)
-                && input
-                    .filter
-                    .from_ms
-                    .is_none_or(|f| own.target_cursor_ms.is_some_and(|c| c >= f))
-                && input
-                    .filter
-                    .to_ms
-                    .is_none_or(|t| own.target_cursor_ms.is_some_and(|c| c <= t))
-                && input
-                    .filter
-                    .source_benchmark
-                    .is_none_or(|b| own.target_source_benchmark == Some(b))
-                && input
-                    .filter
-                    .task_type
-                    .as_deref()
-                    .is_none_or(|tt| own.target_task_type.as_deref() == Some(tt));
-            let valid = bucket_scored
-                && own.self_task_type_is_review
-                && target_in_filter
-                && own
-                    .target_ended_epoch
-                    .is_some_and(|te| own.self_ended_epoch >= te);
-            if !valid {
-                ignored_reviews += 1;
+        for (bkey, agg) in &input.read.buckets {
+            if agg.proto_count > 0 {
+                return Err(Decline::Unsupported);
             }
-        }
+            let raw_model_null = bkey.model_id.is_empty();
+            let raw_model_id = bkey.model_id.as_str();
+            let kind = bkey.task_type.as_str();
+            let (norm_id, norm_effort) = norm.normalize(
+                raw_model_id,
+                (!bkey.effort.is_empty()).then_some(bkey.effort.as_str()),
+            );
+            if is_proto_str(&norm_id) || norm_effort.as_deref().is_some_and(is_proto_str) {
+                return Err(Decline::Unsupported);
+            }
 
-        let reason = if raw_model_null {
-            no_model += bucket_n;
-            Some("no-model")
-        } else if kind.is_empty() {
-            no_type += bucket_n;
-            Some("no-task-type")
-        } else if norm_id.is_empty() || !known_models.contains(norm_id.as_str()) {
-            unknown_model += bucket_n;
-            *unknown_tally.entry(raw_model_id.to_owned()).or_insert(0) += bucket_n;
-            Some("unknown-model")
-        } else if !known_types.contains(kind) {
-            unknown_type += bucket_n;
-            Some("unknown-task-type")
-        } else {
-            by_type.entry(kind.to_owned()).or_default().push(BucketRef {
-                key: bkey,
-                agg,
-                norm_model: norm_id,
-                norm_effort,
-            });
-            None
-        };
-        if let Some(reason) = reason {
+            let bucket_n = agg.n as usize;
+            total_runs += bucket_n;
+            if bkey.source_benchmark {
+                total_bench += bucket_n;
+            }
+            writers.extend(agg.writers.iter().copied());
+            for (word, count) in &agg.unknown_outcomes {
+                *unknown_outcomes.entry(word.clone()).or_insert(0) += *count as usize;
+            }
+            negative_quota.extend(agg.negative_quota_runs.iter().cloned());
             for run in &agg.recent_runs {
-                unscored_examples.push((run, reason));
+                recent_candidates.push((run, norm_id.clone(), norm_effort.clone()));
             }
-        }
-    }
 
-    negative_quota.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
+            if !norm_id.is_empty() && !kind.is_empty() && !known_types.contains(kind) {
+                *missing_types.entry(kind.to_owned()).or_insert(0) += bucket_n;
+            } else if !norm_id.is_empty()
+                && !kind.is_empty()
+                && !known_models.contains(norm_id.as_str())
+            {
+                *missing_models.entry(norm_id.clone()).or_insert(0) += bucket_n;
+            }
 
-    let unreadable = problems
-        .iter()
-        .filter(|p| {
-            let file = s(&p["file"]);
-            file.starts_with("writers/")
-                && file.contains("/runs/")
-                && file.ends_with(".json")
-                && !input.read.problem_trace.retained_run_files.contains(file)
-        })
-        .count();
-    let scan_limit = 0usize;
+            let bucket_scored = !raw_model_null
+                && !kind.is_empty()
+                && !norm_id.is_empty()
+                && known_models.contains(norm_id.as_str())
+                && known_types.contains(kind);
 
-    let missing_types_vec: Vec<(String, usize)> = missing_types.into_iter().collect();
-    let missing_models_vec: Vec<(String, usize)> = missing_models.into_iter().collect();
-    let mut unknown_counts: Vec<(String, usize)> = unknown_tally.into_iter().collect();
-    unknown_counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| ctx.compare(&a.0, &b.0)));
-
-    unscored_examples
-        .sort_by(|a, b| newest_cmp(a.0.ended_epoch, &a.0.id, b.0.ended_epoch, &b.0.id));
-    let unscored = json!({
-        "total": scan_limit + unreadable + no_model + no_type + unknown_model + unknown_type,
-        "scanLimit": scan_limit,
-        "unreadable": unreadable,
-        "noModel": no_model,
-        "noTaskType": no_type,
-        "unknownModel": unknown_model,
-        "unknownTaskType": unknown_type,
-        "unknownModels": unknown_counts
-            .iter()
-            .take(20)
-            .map(|(id, n)| json!({"id": id, "runs": n}))
-            .collect::<Vec<_>>(),
-        "examples": unscored_examples
-            .iter()
-            .take(10)
-            .map(|(run, reason)| json!({
-                "id": run.id,
-                "model": run.model_id,
-                "taskType": run.task_type,
-                "reason": reason,
-                "endedAt": run.ended_at,
-            }))
-            .collect::<Vec<_>>(),
-    });
-
-    let review_source = if input.read.problem_trace.review_source_matched {
-        let earliest = input.read.problem_trace.review_source_earliest;
-        Some((
-            ctx.iso(earliest).ok_or(Decline::Stale)?,
-            age(input.now, earliest),
-        ))
-    } else {
-        None
-    };
-    let catalog_health = catalog_verdict_health(input.catalog, input.now, &ctx);
-
-    let mut bases: HashMap<String, Vec<V>> = HashMap::new();
-    for task in types {
-        let tid = s(&task["id"]);
-        let entries = by_type.get(tid).map(Vec::as_slice).unwrap_or(&[]);
-        bases.insert(
-            tid.to_owned(),
-            base_rows(
-                task,
-                entries,
-                input.catalog,
-                input.filter,
-                &known_models,
-                &known_types,
-                &mut norm,
-                input.read,
-                &review_source,
-                input.now,
-                &ctx,
-            )?,
-        );
-    }
-
-    let mut uses = Vec::new();
-    for usage in input.catalog["uses"].as_array().ok_or(Decline::Stale)? {
-        let requested = array(&usage["taskTypes"]);
-        let wanted: Vec<&V> = if requested.contains(&json!("*")) {
-            types
-                .iter()
-                .filter(|t| by_type.contains_key(s(&t["id"])))
-                .collect()
-        } else {
-            requested
-                .iter()
-                .filter_map(|id| types.iter().find(|t| t["id"] == *id))
-                .collect()
-        };
-        let mut task_types_out = Vec::new();
-        for task in wanted {
-            let base = bases.get(s(&task["id"])).ok_or(Decline::Stale)?;
-            let mut rows =
-                judged_rows(base, task, usage, input.catalog, &ctx).ok_or(Decline::Stale)?;
-            if let Some((state, as_of, age_seconds)) = &catalog_health {
-                for row in &mut rows {
-                    if row["ranked"] == true
-                        && row.get("sourceState").is_none()
-                        && let Some(obj) = row.as_object_mut()
-                    {
-                        obj.insert("sourceState".to_owned(), state.clone());
-                        obj.insert("asOf".to_owned(), as_of.clone());
-                        obj.insert("ageSeconds".to_owned(), age_seconds.clone());
-                    }
+            for own in &agg.own_review_refs {
+                let target_in_filter = own.target_effective
+                    && own.target_r.is_some()
+                    && own.target_r != Some(own.self_r)
+                    && input
+                        .filter
+                        .from_ms
+                        .is_none_or(|f| own.target_cursor_ms.is_some_and(|c| c >= f))
+                    && input
+                        .filter
+                        .to_ms
+                        .is_none_or(|t| own.target_cursor_ms.is_some_and(|c| c <= t))
+                    && input
+                        .filter
+                        .source_benchmark
+                        .is_none_or(|b| own.target_source_benchmark == Some(b))
+                    && input
+                        .filter
+                        .task_type
+                        .as_deref()
+                        .is_none_or(|tt| own.target_task_type.as_deref() == Some(tt));
+                let valid = bucket_scored
+                    && own.self_task_type_is_review
+                    && target_in_filter
+                    && own
+                        .target_ended_epoch
+                        .is_some_and(|te| own.self_ended_epoch >= te);
+                if !valid {
+                    ignored_reviews += 1;
                 }
             }
-            task_types_out.push(json!({
-                "id": task["id"],
-                "label": task["label"],
-                "description": task["description"],
-                "unit": task["unit"],
-                "measures": task["measures"],
-                "byProcess": task["byProcess"],
-                "rows": rows,
-            }));
+
+            let reason = if raw_model_null {
+                no_model += bucket_n;
+                Some("no-model")
+            } else if kind.is_empty() {
+                no_type += bucket_n;
+                Some("no-task-type")
+            } else if norm_id.is_empty() || !known_models.contains(norm_id.as_str()) {
+                unknown_model += bucket_n;
+                *unknown_tally.entry(raw_model_id.to_owned()).or_insert(0) += bucket_n;
+                Some("unknown-model")
+            } else if !known_types.contains(kind) {
+                unknown_type += bucket_n;
+                Some("unknown-task-type")
+            } else {
+                by_type.entry(kind.to_owned()).or_default().push(BucketRef {
+                    key: bkey,
+                    agg,
+                    norm_model: norm_id,
+                    norm_effort,
+                });
+                None
+            };
+            if let Some(reason) = reason {
+                for run in &agg.recent_runs {
+                    unscored_examples.push((run, reason));
+                }
+            }
         }
-        uses.push(json!({
-            "id": usage["id"],
-            "label": usage["label"],
-            "description": usage["description"],
-            "taskTypes": task_types_out,
-        }));
-    }
 
-    recent_candidates
-        .sort_by(|a, b| newest_cmp(a.0.ended_epoch, &a.0.id, b.0.ended_epoch, &b.0.id));
-    let recent: Vec<V> = recent_candidates
-        .into_iter()
-        .take(20)
-        .map(|(r, m, e)| summary_json(r, &m, e.as_deref(), models))
-        .collect();
+        negative_quota.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
 
-    let unknown_outcomes_vec: Vec<(String, usize)> = unknown_outcomes.into_iter().collect();
-    let runs_state = if input.pass_state.is_empty() {
-        "ok"
-    } else {
-        input.pass_state
+        let unreadable = problems
+            .iter()
+            .filter(|p| {
+                let file = s(&p["file"]);
+                file.starts_with("writers/")
+                    && file.contains("/runs/")
+                    && file.ends_with(".json")
+                    && !input.read.problem_trace.retained_run_files.contains(file)
+            })
+            .count();
+        let scan_limit = 0usize;
+
+        let missing_types_vec: Vec<(String, usize)> = missing_types.into_iter().collect();
+        let missing_models_vec: Vec<(String, usize)> = missing_models.into_iter().collect();
+        let mut unknown_counts: Vec<(String, usize)> = unknown_tally.into_iter().collect();
+        unknown_counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| ctx.compare(&a.0, &b.0)));
+
+        unscored_examples
+            .sort_by(|a, b| newest_cmp(a.0.ended_epoch, &a.0.id, b.0.ended_epoch, &b.0.id));
+        let unscored = json!({
+            "total": scan_limit + unreadable + no_model + no_type + unknown_model + unknown_type,
+            "scanLimit": scan_limit,
+            "unreadable": unreadable,
+            "noModel": no_model,
+            "noTaskType": no_type,
+            "unknownModel": unknown_model,
+            "unknownTaskType": unknown_type,
+            "unknownModels": unknown_counts
+                .iter()
+                .take(20)
+                .map(|(id, n)| json!({"id": id, "runs": n}))
+                .collect::<Vec<_>>(),
+            "examples": unscored_examples
+                .iter()
+                .take(10)
+                .map(|(run, reason)| json!({
+                    "id": run.id,
+                    "model": run.model_id,
+                    "taskType": run.task_type,
+                    "reason": reason,
+                    "endedAt": run.ended_at,
+                }))
+                .collect::<Vec<_>>(),
+        });
+
+        let review_source = if input.read.problem_trace.review_source_matched {
+            let earliest = input.read.problem_trace.review_source_earliest;
+            Some((
+                ctx.iso(earliest).ok_or(Decline::Stale)?,
+                age(input.now, earliest),
+            ))
+        } else {
+            None
+        };
+
+        let populated_types: HashSet<String> = by_type.keys().cloned().collect();
+        let mut bases: HashMap<String, Vec<BaseRow>> = HashMap::with_capacity(types.len());
+        for task in types {
+            let tid = s(&task["id"]);
+            let entries = by_type.get(tid).map(Vec::as_slice).unwrap_or(&[]);
+            bases.insert(
+                tid.to_owned(),
+                base_rows(
+                    task,
+                    entries,
+                    input.catalog,
+                    &model_labels,
+                    input.filter,
+                    &known_models,
+                    &known_types,
+                    &mut norm,
+                    &input.read,
+                    &review_source,
+                    input.now,
+                    &ctx,
+                )?,
+            );
+        }
+
+        recent_candidates
+            .sort_by(|a, b| newest_cmp(a.0.ended_epoch, &a.0.id, b.0.ended_epoch, &b.0.id));
+        let recent_items: Vec<Box<[u8]>> = recent_candidates
+            .into_iter()
+            .take(20)
+            .map(|(r, m, e)| summary_bytes(r, &m, e.as_deref(), &model_labels))
+            .collect();
+
+        let unknown_outcomes_vec: Vec<(String, usize)> = unknown_outcomes.into_iter().collect();
+        let runs_state = if input.pass_state.is_empty() {
+            "ok"
+        } else {
+            input.pass_state
+        };
+        let src_runs = runs_source(
+            input.root,
+            runs_state,
+            total_runs,
+            total_bench,
+            writers.len(),
+            no_model + no_type,
+            ignored_reviews,
+            &unknown_outcomes_vec,
+            &negative_quota,
+            &problems,
+            input.now,
+            &ctx,
+        )
+        .ok_or(Decline::Stale)?;
+        let src_catalog = catalog_source(
+            input.catalog,
+            input.seed_failures,
+            &missing_types_vec,
+            &missing_models_vec,
+            input.now,
+            &ctx,
+        )
+        .ok_or(Decline::Stale)?;
+
+        (
+            unscored,
+            recent_items,
+            bases,
+            populated_types,
+            src_runs,
+            src_catalog,
+            unreadable,
+        )
     };
-    let src_runs = runs_source(
-        input.root,
-        runs_state,
-        total_runs,
-        total_bench,
-        writers.len(),
-        no_model + no_type,
-        ignored_reviews,
-        &unknown_outcomes_vec,
-        &negative_quota,
-        &problems,
-        input.now,
-        &ctx,
-    )
-    .ok_or(Decline::Stale)?;
-    let src_catalog = catalog_source(
-        input.catalog,
-        input.seed_failures,
-        &missing_types_vec,
-        &missing_models_vec,
-        input.now,
-        &ctx,
-    )
-    .ok_or(Decline::Stale)?;
 
-    let filter_task_types: Vec<V> = types
-        .iter()
-        .map(|row| json!({"id": row["id"], "label": row["label"]}))
-        .collect();
+    drop(input.read);
+    drop(problems);
 
-    let mut view = json!({
-        "version": 1,
-        "generatedAt": ctx.iso(Some(input.now)).ok_or(Decline::Stale)?,
-        "refresh": {"pollSeconds": 60},
-        "sources": [src_runs, src_catalog],
-        "catalog": {
-            "minRuns": input.catalog["minRuns"],
-            "models": input.catalog["models"],
-            "taskTypes": input.catalog["taskTypes"],
-            "measures": input.catalog["measures"],
-            "uses": input.catalog["uses"],
-            "benchmarks": input.catalog["benchmarks"],
-        },
-        "uses": uses,
-        "recent": recent,
-        "unscored": unscored,
-    });
-    view["filters"] = json!({
-        "from": input.filter_from,
-        "to": input.filter_to,
-        "source": input.filter_source,
-        "taskType": input.filter_task_type,
-        "available": true,
-        "taskTypes": filter_task_types,
-    });
-    view["identity"] = input.read.identity.clone();
-    view["history"] = json!({
-        "store": "on",
-        "runs": input.read.effective_runs_total,
-        "importing": input.importing,
-    });
+    let swr_safe = unreadable == 0
+        && src_runs["state"] != "unreadable"
+        && src_catalog["state"] != "unreadable";
+    let generated_at = ctx.iso(Some(input.now)).ok_or(Decline::Stale)?;
+    let catalog_health = catalog_verdict_health(input.catalog, input.now, &ctx);
 
-    let view_in = json!({
-        "catalog": native_input(&view["catalog"]),
-        "uses": native_input(&view["uses"]),
-        "sources": native_input(&view["sources"]),
-        "identity": native_input(&view["identity"]),
-    });
-    let typed = serde_json::from_value::<aac_status::scoreboard::ViewIn>(view_in)
+    let catalog_in: CatalogIn = serde_json::from_value(json!({
+        "minRuns": native_input(&input.catalog["minRuns"]),
+        "models": native_input(&input.catalog["models"]),
+        "taskTypes": native_input(&input.catalog["taskTypes"]),
+    }))
+    .map_err(|_| Decline::Stale)?;
+    let sources_in: Vec<SourceIn> =
+        serde_json::from_value(json!(
+            [native_input(&src_runs), native_input(&src_catalog),]
+        ))
         .map_err(|_| Decline::Stale)?;
+    let identity_in: Option<IdentityIn> =
+        serde_json::from_value(native_input(&identity)).map_err(|_| Decline::Stale)?;
+
+    let mut stream = JsonStream::new();
+    let mut root = stream.object();
+    root.member("version", |w| w.raw(b"1"));
+    root.member("generatedAt", |w| w.value(&generated_at));
+    root.member("refresh", |w| w.raw(b"{\"pollSeconds\":60}"));
+    root.member("sources", |w| {
+        w.raw(b"[");
+        w.value(&src_runs);
+        w.raw(b",");
+        w.value(&src_catalog);
+        w.raw(b"]");
+    });
+    drop(src_runs);
+    drop(src_catalog);
+
+    root.member("catalog", |w| {
+        let mut cat = w.object();
+        cat.member("minRuns", |w| w.value(&input.catalog["minRuns"]));
+        cat.member("models", |w| w.value(&input.catalog["models"]));
+        cat.member("taskTypes", |w| w.value(&input.catalog["taskTypes"]));
+        cat.member("measures", |w| w.value(&input.catalog["measures"]));
+        cat.member("uses", |w| w.value(&input.catalog["uses"]));
+        cat.member("benchmarks", |w| w.value(&input.catalog["benchmarks"]));
+        cat.end();
+    });
+
+    let mut uses_in: Vec<UseIn> = Vec::with_capacity(uses_catalog.len());
+    let mut uses_err: Option<Decline> = None;
+    root.member("uses", |w| {
+        w.raw(b"[");
+        for (ui, usage) in uses_catalog.iter().enumerate() {
+            if uses_err.is_some() {
+                break;
+            }
+            if ui > 0 {
+                w.raw(b",");
+            }
+            let Some(usage_id) = usage["id"].as_str() else {
+                uses_err = Some(Decline::Stale);
+                break;
+            };
+            let requested = array(&usage["taskTypes"]);
+            let wanted: Vec<&V> = if requested.contains(&json!("*")) {
+                types
+                    .iter()
+                    .filter(|t| populated_types.contains(s(&t["id"])))
+                    .collect()
+            } else {
+                requested
+                    .iter()
+                    .filter_map(|id| types.iter().find(|t| t["id"] == *id))
+                    .collect()
+            };
+            let mut task_ins: Vec<TaskIn> = Vec::with_capacity(wanted.len());
+            let mut uobj = w.object();
+            uobj.member("id", |w| w.value(&usage["id"]));
+            uobj.member("label", |w| w.value(&usage["label"]));
+            uobj.member("description", |w| w.value(&usage["description"]));
+            uobj.member("taskTypes", |w| {
+                w.raw(b"[");
+                for (ti, task) in wanted.iter().enumerate() {
+                    if uses_err.is_some() {
+                        break;
+                    }
+                    if ti > 0 {
+                        w.raw(b",");
+                    }
+                    let (Some(tid), Some(tlabel), Some(tunit)) = (
+                        task["id"].as_str(),
+                        task["label"].as_str(),
+                        task["unit"].as_str(),
+                    ) else {
+                        uses_err = Some(Decline::Stale);
+                        break;
+                    };
+                    let Some(base) = bases.get(tid) else {
+                        uses_err = Some(Decline::Stale);
+                        break;
+                    };
+                    let Some(rows) = judged_rows(
+                        base,
+                        task,
+                        usage,
+                        input.catalog,
+                        &model_labels,
+                        &catalog_health,
+                        &ctx,
+                    ) else {
+                        uses_err = Some(Decline::Stale);
+                        break;
+                    };
+                    let mut row_ins: Vec<RowIn> = Vec::with_capacity(rows.len());
+                    let mut tobj = w.object();
+                    tobj.member("id", |w| w.value(&task["id"]));
+                    tobj.member("label", |w| w.value(&task["label"]));
+                    tobj.member("description", |w| w.value(&task["description"]));
+                    tobj.member("unit", |w| w.value(&task["unit"]));
+                    tobj.member("measures", |w| w.value(&task["measures"]));
+                    tobj.member("byProcess", |w| w.value(&task["byProcess"]));
+                    tobj.member("rows", |w| {
+                        w.raw(b"[");
+                        for (ri, row) in rows.iter().enumerate() {
+                            if ri > 0 {
+                                w.raw(b",");
+                            }
+                            write_row(w, row);
+                            if uses_err.is_none() {
+                                match row_in(row) {
+                                    Ok(r_in) => row_ins.push(r_in),
+                                    Err(err) => uses_err = Some(err),
+                                }
+                            }
+                        }
+                        w.raw(b"]");
+                    });
+                    tobj.end();
+                    task_ins.push(TaskIn {
+                        id: tid.to_owned(),
+                        label: tlabel.to_owned(),
+                        unit: tunit.to_owned(),
+                        rows: row_ins,
+                    });
+                }
+                w.raw(b"]");
+            });
+            uobj.end();
+            uses_in.push(UseIn {
+                id: usage_id.to_owned(),
+                task_types: task_ins,
+            });
+        }
+        w.raw(b"]");
+    });
+    if let Some(err) = uses_err {
+        return Err(err);
+    }
+    drop(bases);
+    drop(populated_types);
+
+    root.member("recent", |w| {
+        w.raw(b"[");
+        for (i, item) in recent_items.iter().enumerate() {
+            if i > 0 {
+                w.raw(b",");
+            }
+            w.preformatted(item, item);
+        }
+        w.raw(b"]");
+    });
+    drop(recent_items);
+
+    root.member("unscored", |w| w.value(&unscored));
+    drop(unscored);
+
+    root.member("filters", |w| {
+        let mut fobj = w.object();
+        fobj.member("from", |w| w.opt_str(input.filter_from));
+        fobj.member("to", |w| w.opt_str(input.filter_to));
+        fobj.member("source", |w| w.string(input.filter_source));
+        fobj.member("taskType", |w| w.opt_str(input.filter_task_type));
+        fobj.member("available", |w| w.raw(b"true"));
+        fobj.member("taskTypes", |w| {
+            w.raw(b"[");
+            for (i, row) in types.iter().enumerate() {
+                if i > 0 {
+                    w.raw(b",");
+                }
+                let mut item = w.object();
+                item.member("id", |w| w.value(&row["id"]));
+                item.member("label", |w| w.value(&row["label"]));
+                item.end();
+            }
+            w.raw(b"]");
+        });
+        fobj.end();
+    });
+
+    root.member("identity", |w| w.value(&identity));
+    drop(identity);
+
+    root.member("history", |w| {
+        let mut hobj = w.object();
+        hobj.member("store", |w| w.string("on"));
+        hobj.member("runs", |w| w.u64_val(effective_runs_total));
+        hobj.member("importing", |w| w.bool_val(input.importing));
+        hobj.end();
+    });
+
+    let typed = ViewIn {
+        catalog: catalog_in,
+        uses: uses_in,
+        sources: sources_in,
+        identity: identity_in,
+    };
     if let Ok(by_model) = aac_status::scoreboard::by_model(&typed) {
-        view["byModel"] = serde_json::to_value(by_model).map_err(|_| Decline::Stale)?;
+        let by_model_val = serde_json::to_value(by_model).map_err(|_| Decline::Stale)?;
+        root.member("byModel", |w| w.value(&by_model_val));
+        drop(by_model_val);
         if let Ok(groups) = aac_status::scoreboard::group_keys(&typed) {
-            view["groups"] = serde_json::to_value(groups).map_err(|_| Decline::Stale)?;
+            let groups_val = serde_json::to_value(groups).map_err(|_| Decline::Stale)?;
+            root.member("groups", |w| w.value(&groups_val));
+            drop(groups_val);
         }
     }
-    view["cached"] = json!(true);
-    view["cacheAgeSeconds"] = json!(0);
-    view["refreshing"] = json!(false);
+    drop(typed);
 
-    let _ = problems;
-    Ok(ComposedView { view })
+    root.member("cached", |w| w.raw(b"true"));
+    root.member("cacheAgeSeconds", |w| {
+        w.begin_age_slot();
+        w.raw(b"0");
+        w.end_age_slot();
+    });
+    root.member("refreshing", |w| w.raw(b"false"));
+    root.end();
+
+    let (result, etag) = stream.finish().ok_or(Decline::Internal)?;
+    Ok(ComposedEncoded {
+        stream: result,
+        etag,
+        swr_safe,
+    })
 }
 
 #[cfg(test)]

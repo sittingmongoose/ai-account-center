@@ -17,7 +17,7 @@
 use crate::compact_share::catalog::CompactCatalogReader;
 use crate::compact_share::check::{CompactReadersCheckWriter, CompactRunReceipt};
 use crate::compact_share::primitives::CompactSha;
-use crate::compress::{CachedBody, MIN_COMPRESS_BYTES, SpliceGzip};
+use crate::compress::{CachedBody, MIN_COMPRESS_BYTES, SpliceGzip, SpliceStreamResult};
 use crate::feed::Feeds;
 use crate::store_host::StoreHost;
 use crate::view_reply::EncodedView;
@@ -752,14 +752,19 @@ impl CachedScoreboardBody {
         }
     }
 
-    fn render_initial(&self, raw_bytes: Bytes, etag: String, accept_gzip: bool) -> EncodedView {
+    fn render_initial(
+        &self,
+        raw_bytes: Option<Bytes>,
+        etag: String,
+        accept_gzip: bool,
+    ) -> EncodedView {
         if accept_gzip {
             match self {
                 Self::Splice(splice) => {
                     let bytes = splice.render_gzip(b"0");
                     return EncodedView::Payload {
                         bytes,
-                        raw_len: raw_bytes.len(),
+                        raw_len: splice.raw_len(1),
                         gzip: true,
                         etag,
                     };
@@ -768,7 +773,7 @@ impl CachedScoreboardBody {
                     if let Ok((bytes, true)) = whole.serve(true) {
                         return EncodedView::Payload {
                             bytes,
-                            raw_len: raw_bytes.len(),
+                            raw_len: whole.raw_len(),
                             gzip: true,
                             etag,
                         };
@@ -777,9 +782,10 @@ impl CachedScoreboardBody {
                 Self::Whole(_) => {}
             }
         }
-        let raw_len = raw_bytes.len();
+        let bytes = raw_bytes.or_else(|| self.raw_at_zero()).unwrap_or_default();
+        let raw_len = bytes.len();
         EncodedView::Payload {
-            bytes: raw_bytes,
+            bytes,
             raw_len,
             gzip: false,
             etag,
@@ -826,6 +832,36 @@ impl CachedView {
             },
             raw_bytes,
         )
+    }
+
+    fn from_stream(
+        at: u64,
+        generation: u64,
+        seq: u64,
+        stream: SpliceStreamResult,
+        etag: String,
+        swr_safe: bool,
+    ) -> (Self, Option<Bytes>) {
+        match stream {
+            SpliceStreamResult::Splice(splice) => (
+                Self {
+                    swr_safe,
+                    at,
+                    generation,
+                    seq,
+                    body: CachedScoreboardBody::Splice(splice),
+                    age_value_offset: None,
+                    etag,
+                },
+                None,
+            ),
+            SpliceStreamResult::Raw { bytes, age_offset } => {
+                let (mut cached, raw_bytes) =
+                    Self::from_raw(at, generation, seq, bytes, age_offset, etag);
+                cached.swr_safe = swr_safe;
+                (cached, Some(raw_bytes))
+            }
+        }
     }
 
     fn stored_len(&self) -> usize {
@@ -3156,7 +3192,9 @@ impl ScoreboardOwned {
         if crate::compress::not_modified(if_none_match, &etag) {
             return Ok(EncodedView::NotModified { etag });
         }
-        Ok(cached.body.render_initial(raw_bytes, etag, accept_gzip))
+        Ok(cached
+            .body
+            .render_initial(Some(raw_bytes), etag, accept_gzip))
     }
 
     /// Store-backed aggregate answer path. Returns `None` when the store is unavailable
@@ -3519,7 +3557,7 @@ impl ScoreboardOwned {
 
         struct ComposedBytes {
             cached: CachedView,
-            raw_bytes: Bytes,
+            raw_bytes: Option<Bytes>,
         }
         let gen_for_cache = read_gen;
 
@@ -3530,7 +3568,7 @@ impl ScoreboardOwned {
                 time_zone: &feed_tz,
                 root: &root_str,
                 catalog: &catalog,
-                read: &read,
+                read,
                 filter: &filter,
                 filter_from: feed_from.as_deref(),
                 filter_to: feed_to.as_deref(),
@@ -3542,32 +3580,15 @@ impl ScoreboardOwned {
                 seed_failures: &seed_failures,
                 importing: pass_more,
             };
-            let composed = crate::scoreboard_compose::compose(&input)?;
-            let swr_safe = composed.view["unscored"]["unreadable"]
-                .as_u64()
-                .unwrap_or(0)
-                == 0
-                && composed.view["sources"]
-                    .as_array()
-                    .is_some_and(|sources| sources.iter().all(|s| s["state"] != "unreadable"));
-            let mut writer = Writer::with_capacity(64 * 1024);
-            writer.value(&composed.view);
-            drop(composed.view);
-            let (bytes, identity_bytes) = writer.finish();
-            let digest = Sha256::digest(&identity_bytes);
-            drop(identity_bytes);
-            let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-            let etag = format!("W/\"{hex}\"");
-            let age_value_offset = find_age_zero_offset(&bytes);
-            let (mut cached, raw_bytes) = CachedView::from_raw(
+            let composed = crate::scoreboard_compose::compose_encoded(input)?;
+            let (cached, raw_bytes) = CachedView::from_stream(
                 now,
                 gen_for_cache,
                 read_file_rev,
-                bytes,
-                age_value_offset,
-                etag,
+                composed.stream,
+                composed.etag,
+                composed.swr_safe,
             );
-            cached.swr_safe = swr_safe;
             Ok(ComposedBytes { cached, raw_bytes })
         })
         .await;
@@ -9265,5 +9286,146 @@ mod tests {
             assert_eq!(view4["sources"][0]["state"], json!("ok"));
             assert!(bench_row(&view4).get("sourceState").is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn streaming_scoreboard_composer_matches_legacy_for_ranked_unranked_and_gzip() {
+        use super::Json;
+        let now = large_now();
+        let root = tempfile::tempdir().expect("reports");
+        let runs_dir = root.path().join("v1/writers/vm.lead/runs/2026-11-05");
+        let rev_dir = root.path().join("v1/writers/mac.reviews/runs/2026-11-05");
+        std::fs::create_dir_all(&runs_dir).expect("runs dir");
+        std::fs::create_dir_all(&rev_dir).expect("rev dir");
+        std::fs::create_dir_all(root.path().join("v1/catalog")).expect("catalog dir");
+
+        let base: Json = serde_json::from_str(BENCH).expect("base");
+        for i in 0..8u64 {
+            let mut r = base.clone();
+            let id = format!("vm.lead--ranked-{i}");
+            r["id"] = json!(id);
+            r["source"] = json!("observed");
+            r["benchmark"] = Json::Null;
+            r["project"] = json!("aac");
+            r["task"] = json!({"id": format!("rt-{i}"), "type": "build", "title": format!("Ranked build {i}"), "size": {"tasks": 1, "files": 4}});
+            r["model"] = json!({
+                "id": "openai/gpt-6.1-sol",
+                "provider": "openai",
+                "harness": "codex",
+                "effort": "xhigh"
+            });
+            r["endedAt"] = json!(format!("2026-11-05T12:{i:02}:00Z"));
+            r["writtenAt"] = r["endedAt"].clone();
+            r["wallSeconds"] = json!(100 + i * 7);
+            r["outcome"] = json!("done");
+            std::fs::write(runs_dir.join(format!("{id}.json")), r.to_string()).expect("write");
+
+            let mut rev = base.clone();
+            let rev_id = format!("mac.reviews--rev-{i}");
+            rev["id"] = json!(rev_id);
+            rev["writer"] = json!("mac.reviews");
+            rev["source"] = json!("observed");
+            rev["benchmark"] = Json::Null;
+            rev["task"] = json!({"id": format!("rev-t-{i}"), "type": "review", "title": format!("Review {i}")});
+            rev["model"] = json!({"id": "anthropic/claude-opus-5-5", "provider": "anthropic", "harness": "claude-code", "effort": "high"});
+            rev["endedAt"] = json!(format!("2026-11-05T15:{i:02}:00Z"));
+            rev["writtenAt"] = rev["endedAt"].clone();
+            rev["outcome"] = json!("done");
+            rev["review"] = json!({
+                "of": id,
+                "verdict": "pass",
+                "findings": {"high": 0, "medium": 0, "low": 0},
+                "overturned": false,
+                "disputed": false
+            });
+            std::fs::write(rev_dir.join(format!("{rev_id}.json")), rev.to_string()).expect("rev");
+        }
+        for i in 0..7u64 {
+            let mut r = base.clone();
+            let id = format!("vm.lead--unranked-{i}");
+            r["id"] = json!(id);
+            r["source"] = json!("observed");
+            r["benchmark"] = Json::Null;
+            r["project"] = json!("aac");
+            r["task"] = json!({"id": format!("ut-{i}"), "type": "build", "title": format!("Unranked build {i}"), "size": {"tasks": 1, "files": 2}});
+            r["model"] = json!({
+                "id": "anthropic/claude-sonnet-5-5",
+                "provider": "anthropic",
+                "harness": "claude-code",
+                "effort": "high"
+            });
+            r["endedAt"] = json!(format!("2026-11-05T13:{i:02}:00Z"));
+            r["writtenAt"] = r["endedAt"].clone();
+            r["wallSeconds"] = json!(80 + i * 5);
+            r["outcome"] = json!("done");
+            std::fs::write(runs_dir.join(format!("{id}.json")), r.to_string()).expect("unranked");
+        }
+        write_bench(root.path());
+
+        let ccs = tempfile::tempdir().expect("ccs");
+        let store_dir = ccs.path().join("store");
+        std::fs::create_dir_all(&store_dir).expect("store dir");
+        let store = StoreHost::new(boot(store_dir));
+        store.open_at_boot();
+        let own = owner(root.path().to_path_buf(), Some(Arc::clone(&store)));
+        own.seed().await;
+        own.catalog_pass(now);
+        own.ingest_pass_at(true, now).await;
+
+        let feed = feed_text_bare(now, "UTC");
+        let cold_gz = own
+            .answer_encoded(&feed, true, None)
+            .await
+            .expect("cold gzip");
+        let (gz_bytes, gz_raw_len, gz_etag) = match cold_gz {
+            crate::view_reply::EncodedView::Payload {
+                bytes,
+                raw_len,
+                gzip: true,
+                etag,
+            } => (bytes, raw_len, etag),
+            _ => panic!("expected gzip payload"),
+        };
+        let decoded = crate::compress::gzip_decompress(&gz_bytes, gz_raw_len).expect("gunzip");
+        assert_eq!(decoded.len(), gz_raw_len);
+        let (legacy_bytes, legacy_etag) = answer_legacy_for_parity(&own, &feed).await;
+        assert_eq!(
+            String::from_utf8_lossy(&decoded),
+            String::from_utf8_lossy(&legacy_bytes)
+        );
+        assert_eq!(gz_etag, legacy_etag);
+
+        let view: Json = serde_json::from_slice(&decoded).expect("parsed view");
+        let building = view["uses"]
+            .as_array()
+            .expect("uses")
+            .iter()
+            .find(|u| u["id"] == json!("building"))
+            .expect("building");
+        let build_task = building["taskTypes"]
+            .as_array()
+            .expect("taskTypes")
+            .iter()
+            .find(|t| t["id"] == json!("build"))
+            .expect("build");
+        let rows = build_task["rows"].as_array().expect("rows");
+        let ranked_row = rows
+            .iter()
+            .find(|r| r["model"] == json!("openai/gpt-6.1-sol"))
+            .expect("ranked row");
+        assert_eq!(ranked_row["observed"]["ranked"], json!(true));
+        assert_eq!(
+            ranked_row["observed"]["runs"].as_array().map(Vec::len),
+            Some(5)
+        );
+        let unranked_row = rows
+            .iter()
+            .find(|r| r["model"] == json!("anthropic/claude-sonnet-5-5"))
+            .expect("unranked row");
+        assert_eq!(unranked_row["observed"]["ranked"], json!(false));
+        assert_eq!(
+            unranked_row["observed"]["runs"].as_array().map(Vec::len),
+            Some(7)
+        );
     }
 }
