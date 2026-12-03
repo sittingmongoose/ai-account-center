@@ -645,6 +645,12 @@
       ]
     },
     {
+      "file": "crates/aac-files/src/windows_acl.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-files/src/zoneinfo.rs",
       "kind": "internal",
       "evidence": [],
