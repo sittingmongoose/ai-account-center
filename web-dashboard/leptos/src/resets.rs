@@ -1142,7 +1142,7 @@ mod inventory_read_note_tests {
             });
             let (text, bad) = inventory_read_note(&load, "claude").unwrap();
             assert!(bad && text.contains(expected));
-            let (rows, last_reported) = rows_for_load(&load, "claude", "claim", &reading, 0.);
+            let (rows, last_reported) = rows_for_load(&load, "claude", "claim", &reading, 0., true);
             assert!(last_reported);
             assert_eq!(rows.len(), 1);
             assert!(!rows[0].claimable && rows[0].grant_key.is_none());
@@ -1174,39 +1174,147 @@ mod inventory_read_note_tests {
                 ..Default::default()
             })
         };
-        for (provider, mode, load) in [
-            ("claude", "claim", unavailable("stale-inventory")),
-            ("codex", "claim", unavailable("stale-inventory")),
-            ("codex", "claim", Load::Failed("offline".into())),
-            ("codex", "claim", Load::Loading),
-            ("zai", "zai", unavailable("reset-inventory-unavailable")),
-            ("zai", "zai", Load::Failed("offline".into())),
-        ] {
-            let (rows, last_reported) = rows_for_load(&load, provider, mode, &reading, 0.);
-            assert!(last_reported, "{provider} {load:?}");
-            let words: Vec<_> = rows
-                .iter()
-                .map(|row| row_word(row.phase, last_reported))
-                .collect();
-            assert_eq!(words, ["Last reported", "Used"], "{provider} {load:?}");
-            let lead = last_reported_summary(&rows, if mode == "zai" { "zai-local" } else { "" });
-            assert!(!lead.to_lowercase().contains("ready"), "{lead}");
+        for reading_live in [true, false] {
+            for (provider, mode, load) in [
+                ("claude", "claim", unavailable("stale-inventory")),
+                ("codex", "claim", unavailable("stale-inventory")),
+                ("codex", "claim", Load::Failed("offline".into())),
+                ("codex", "claim", Load::Loading),
+                ("zai", "zai", unavailable("reset-inventory-unavailable")),
+                ("zai", "zai", Load::Failed("offline".into())),
+            ] {
+                let (rows, last_reported) =
+                    rows_for_load(&load, provider, mode, &reading, 0., reading_live);
+                assert!(last_reported, "{provider} {load:?}");
+                let words: Vec<_> = rows
+                    .iter()
+                    .map(|row| row_word(row.phase, last_reported))
+                    .collect();
+                assert_eq!(words, ["Last reported", "Used"], "{provider} {load:?}");
+                let lead =
+                    last_reported_summary(&rows, if mode == "zai" { "zai-local" } else { "" });
+                assert!(!lead.to_lowercase().contains("ready"), "{lead}");
+            }
         }
         for (provider, mode, load) in [
             ("zai", "zai", unavailable("provider-read-only")),
             ("qwen", "qwen", unavailable("x")),
             ("cursor", "", Load::Idle),
         ] {
-            let (_, last_reported) = rows_for_load(&load, provider, mode, &reading, 0.);
+            let (_, last_reported) = rows_for_load(&load, provider, mode, &reading, 0., true);
             assert!(!last_reported, "{provider} {load:?}");
         }
         let ok = Load::Ready(Inventory {
             status: "ok".into(),
             ..Default::default()
         });
-        assert!(!rows_for_load(&ok, "codex", "claim", &reading, 0.).1);
-        assert!(!rows_for_load(&ok, "zai", "zai", &reading, 0.).1);
-        assert!(!rows_for_load(&unavailable("stale-inventory"), "codex", "claim", &[], 0.).1);
+        for reading_live in [true, false] {
+            assert!(!rows_for_load(&ok, "codex", "claim", &reading, 0., reading_live).1);
+            assert!(!rows_for_load(&ok, "zai", "zai", &reading, 0., reading_live).1);
+            assert!(
+                !rows_for_load(
+                    &unavailable("stale-inventory"),
+                    "codex",
+                    "claim",
+                    &[],
+                    0.,
+                    reading_live
+                )
+                .1
+            );
+        }
+    }
+
+    #[test]
+    fn remote_zai_cards_follow_the_reading_freshness_and_keep_pointing_to_zai() {
+        let reading = [
+            ReadingRow {
+                key: "zai:one|reset-packs-5h".into(),
+                refills: "5-hour quota".into(),
+                state: "ready".into(),
+                left: 2,
+                count: 2,
+                sampled_at_ms: Some(1.0e12),
+                sampled: "Dec 2, 11:53 AM, 2h ago".into(),
+                ..Default::default()
+            },
+            ReadingRow {
+                key: "zai:one|reset-packs-5h|used".into(),
+                refills: "5-hour quota".into(),
+                state: "used".into(),
+                left: 0,
+                count: 1,
+                sampled_at_ms: Some(1.0e12),
+                sampled: "Dec 2, 11:53 AM, 2h ago".into(),
+                ..Default::default()
+            },
+        ];
+        let read_only = Load::Ready(Inventory {
+            status: "unavailable".into(),
+            reason: "provider-read-only".into(),
+            ..Default::default()
+        });
+        let now = 1.0e12 + 7.2e6;
+        let (live_rows, live_last_reported) =
+            rows_for_load(&read_only, "zai", "zai", &reading, now, true);
+        assert!(!live_last_reported);
+        assert_eq!(summary(&live_rows, "zai", &|_| String::new()).0, "2 reset cards ready.");
+        assert_eq!(row_word(live_rows[0].phase, live_last_reported), "Ready");
+
+        let (rows, last_reported) = rows_for_load(&read_only, "zai", "zai", &reading, now, false);
+        assert!(last_reported);
+        let words: Vec<_> = rows
+            .iter()
+            .map(|row| row_word(row.phase, last_reported))
+            .collect();
+        assert_eq!(words, ["Last reported", "Used"]);
+        assert_eq!(
+            last_reported_head(&rows),
+            "Last reported Dec 2, 11:53 AM, 2h ago"
+        );
+        let lead = last_reported_summary(&rows, "zai");
+        assert_eq!(lead, "2 reset cards left when last reported.");
+        assert_eq!(last_reported_rest(&rows, "zai"), ZAI_CARDS_LAST_REPORTED);
+        assert!(ZAI_CARDS_LAST_REPORTED.contains("Z.ai"));
+        assert!(!format!("{lead} {ZAI_CARDS_LAST_REPORTED}").to_lowercase().contains("ready"));
+        assert_eq!(last_reported_rest(&rows, "claim"), "");
+        let none_left = rows_from_reading(&reading[1..], now);
+        assert_eq!(last_reported_rest(&none_left, "zai"), "");
+    }
+
+    #[test]
+    fn only_a_live_reading_status_counts_as_live() {
+        assert!(reading_is_live("Live"));
+        for state in ["Cached", "Refresh failed", "Sign-in needed", "Unavailable", "", "live"] {
+            assert!(!reading_is_live(state), "{state}");
+        }
+    }
+
+    #[test]
+    fn a_shown_reason_leaves_recovery_guidance_unred_and_claim_warnings_red() {
+        let said = |text: &str| Said {
+            text: text.into(),
+            bad: true,
+            check: true,
+        };
+        for text in [reset_state::EARLIER_RESULTS, reset_state::NEEDS_READ] {
+            assert!(!claim_line_red(&said(text), true), "{text}");
+            assert!(claim_line_red(&said(text), false), "{text}");
+        }
+        for text in [
+            STILL_UNCONFIRMED_LINE,
+            reset_state::TOKENS_OUTSTANDING,
+            reset_state::UNANSWERED_SEND,
+            reset_state::ACCOUNT_CHANGED_UNAVAILABLE,
+        ] {
+            assert!(claim_line_red(&said(text), true), "{text}");
+        }
+        let calm = Said {
+            text: "Reset confirmed.".into(),
+            bad: false,
+            check: false,
+        };
+        assert!(!claim_line_red(&calm, true) && !claim_line_red(&calm, false));
     }
 
     #[test]
@@ -3241,6 +3349,36 @@ mod tests {
                 .unwrap();
             assert_eq!(text.matches("Resets can't be used from here.").count(), 1);
             assert!(!text.contains("Usage is unavailable"));
+        });
+    }
+
+    #[test]
+    fn an_unread_inventory_with_claim_history_has_one_red_reason() {
+        Owner::new().with(|| {
+            let rc = ResetCtx::new();
+            rc.show("claude:one", "claude", false);
+            let unread = inv(
+                &r#"{"status":"unavailable","reason":"reset-inventory-unavailable","grants":[],
+                "canonicalAccountKey":"KEY","bindingRevision":"1",
+                "evidence":{"canonicalAccountKey":"KEY","revision":"2","latestAttempt":{
+                "attemptKey":"ATTEMPT","attemptOrder":"1","pending":false,"providerSuccess":true,
+                "outcome":"claimed","verification":"confirmed","windows":[]},
+                "pendingAttempts":[],"claimTokens":{"untilMs":null,"tokenKeys":[]}}}"#
+                    .replace("KEY", &"7".repeat(64))
+                    .replace("ATTEMPT", &"9".repeat(64)),
+            );
+            rc.take("claude:one", unread, 1.);
+            let lock = rc.unresolved.get_untracked();
+            let said = claim_line(rc.said.get_untracked(), &lock).unwrap();
+            assert_eq!(said.text, reset_state::EARLIER_RESULTS);
+            assert!(said.check);
+            let (reason, reason_red) = rc
+                .load
+                .with_untracked(|l| inventory_read_note(l, "claude"))
+                .unwrap();
+            assert!(reason_red);
+            assert_eq!(reason.matches("Resets can't be used from here.").count(), 1);
+            assert!(!claim_line_red(&said, reason_red));
         });
     }
 
