@@ -3171,6 +3171,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "native/aac-usage/src/protocol.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "native/aac-usage/src/read/antigravity.rs",
       "kind": "internal",
       "evidence": [],
