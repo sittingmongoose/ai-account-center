@@ -823,6 +823,16 @@ pub(crate) async fn run_public_at(
                 }
             })
         });
+    let claim_lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if let Some(claim) = &claim {
+        let shutdown = shutdown.clone();
+        let lost = claim_lost.clone();
+        claim.on_lost(move || {
+            lost.store(true, std::sync::atomic::Ordering::Release);
+            tracing::warn!("dashboard.auth_claim.lost");
+            shutdown.graceful_shutdown(Some(Duration::from_secs(3)));
+        });
+    }
     let signalled = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let signal_task = tokio::spawn({
         let signalled = signalled.clone();
@@ -888,6 +898,7 @@ pub(crate) async fn run_public_at(
             .is_err()
         {
             tracing::warn!("dashboard.stop.owners_late");
+            exit_with_owners_still_stopping(&auth, claim.as_ref());
         }
     } else {
         owners.await;
@@ -895,6 +906,11 @@ pub(crate) async fn run_public_at(
     auth.flush();
     if let Some(claim) = &claim {
         claim.release();
+    }
+    if result.is_ok() && claim_lost.load(std::sync::atomic::Ordering::Acquire) {
+        return Err(std::io::Error::other(
+            "another dashboard took over the sign-in claim",
+        ));
     }
     #[cfg(unix)]
     if result.is_ok() && owner_lost.load(std::sync::atomic::Ordering::Acquire) {
@@ -938,6 +954,21 @@ fn record_public_build(root: &std::path::Path) {
     {
         tracing::warn!("web.deployed_build.unrecorded");
     }
+}
+
+fn exit_with_owners_still_stopping(
+    auth: &DashboardAuth,
+    claim: Option<&aac_files::auth_owner::ClaimRelease>,
+) -> ! {
+    auth.flush();
+    if let Some(claim) = claim {
+        claim.release();
+    }
+    eprintln!(
+        "[!] The dashboard's background work did not stop within {} ms of the stop signal; it released its sign-in claim and exited.",
+        OWNER_STOP_BUDGET.as_millis()
+    );
+    std::process::exit(0);
 }
 
 fn arm_stop_deadline(claim: aac_files::auth_owner::ClaimRelease, deadline: Duration) {

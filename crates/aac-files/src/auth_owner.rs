@@ -6,11 +6,12 @@ use aac_core::{Cause, Failure};
 use serde::Deserialize;
 use serde_json::json;
 use std::{
+    collections::BTreeSet,
     fs::{self, File},
     io::Write,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, RecvTimeoutError},
     },
@@ -19,14 +20,19 @@ use std::{
 };
 
 const SESSION_OWNER: &str = "auth/sessions.owner";
+const TAKEOVER_LOCK: &str = "sessions.owner.takeover.lock";
 const HEARTBEAT: Duration = Duration::from_secs(15);
-const LEGACY_STALE: Duration = Duration::from_secs(3600);
 const FOREIGN_QUIET: Duration = Duration::from_secs(HEARTBEAT.as_secs() * 3);
 const FOREIGN_RECHECK: Duration = Duration::from_secs(1);
-#[cfg(test)]
-const TAKEOVER_LOCK: &str = "sessions.owner.takeover.lock";
-#[cfg(test)]
 const OWN_FRESHNESS: Duration = Duration::from_secs(FOREIGN_QUIET.as_secs() - HEARTBEAT.as_secs());
+
+static LIVE_TOKENS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+fn live_tokens() -> std::sync::MutexGuard<'static, BTreeSet<String>> {
+    LIVE_TOKENS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 #[derive(Clone, Copy)]
 struct Patience {
@@ -48,6 +54,8 @@ enum Verdict {
     Held,
 }
 
+type LostSignal = Box<dyn FnOnce() + Send>;
+
 /// Gives up a live claim from any thread without the auth runtime: the file is removed
 /// while it is still this process's claim, and later verification refuses.
 #[derive(Clone)]
@@ -59,8 +67,11 @@ impl ClaimRelease {
         self.0.release();
     }
 
-    #[cfg(test)]
-    fn on_lost(&self, _signal: impl FnOnce() + Send + 'static) {}
+    /// Run `signal` once when the claim stops being ours: another dashboard replaced or
+    /// removed it, or its heartbeat could not be written. Runs at once if that already happened.
+    pub fn on_lost(&self, signal: impl FnOnce() + Send + 'static) {
+        self.0.on_lost(Box::new(signal));
+    }
 }
 
 /// The shared lifetime auth claim. The public TS listener also takes it before
@@ -74,8 +85,12 @@ pub struct SessionOwner {
 struct Claim {
     root: PathBuf,
     path: PathBuf,
+    takeover_lock: PathBuf,
     bytes: Vec<u8>,
+    token: String,
     lost: AtomicBool,
+    releasing: Mutex<()>,
+    lost_signal: Mutex<Option<LostSignal>>,
 }
 
 impl SessionOwner {
@@ -108,21 +123,35 @@ impl SessionOwner {
             .filter(|(_, boot)| *boot > 0)
             .ok_or_else(busy)?;
         let (host, boot) = &identity;
+        let token = pending
+            .path()
+            .file_name()
+            .ok_or_else(busy)?
+            .to_string_lossy()
+            .into_owned();
         let claim = serde_json::to_vec(&json!({
             "pid": std::process::id(),
             "host": host,
             "boot": boot,
             "writer": "rust",
-            "token": pending.path().file_name().ok_or_else(busy)?.to_string_lossy(),
+            "token": token,
         }))
         .map_err(|_| busy())?;
         pending.write_all(&claim)?;
         pending.as_file().sync_all()?;
+        let published = Published {
+            root,
+            path: &path,
+            takeover_lock: parent.join(TAKEOVER_LOCK),
+            bytes: claim,
+            token,
+        };
         let give_up = Instant::now() + patience.foreign_quiet + patience.recheck;
         let held = loop {
             let Some((held, metadata)) = Self::read_claim(root, &path)? else {
+                pending.as_file().set_modified(SystemTime::now())?;
                 let file = pending.persist_noclobber(&path).map_err(|_| busy())?;
-                return Self::start(root, path, claim, file);
+                return Self::start(published, file);
             };
             match Self::verdict(&held, &metadata, &identity, patience) {
                 Verdict::Dead => break held,
@@ -132,15 +161,16 @@ impl SessionOwner {
                 Verdict::ForeignFresh | Verdict::Held => return Err(busy()),
             }
         };
-        let lease = crate::open_lock(&parent.join("sessions.owner.takeover.lock"))?;
+        let lease = crate::open_lock(&published.takeover_lock)?;
         fs2::FileExt::try_lock_exclusive(&lease).map_err(|_| busy())?;
         let _compatibility_gate = SessionTakeover::take(parent.join("sessions.owner.lock"))?;
         let (again, metadata) = Self::read_claim(root, &path)?.ok_or_else(busy)?;
         if again != held || Self::verdict(&again, &metadata, &identity, patience) != Verdict::Dead {
             return Err(busy());
         }
+        pending.as_file().set_modified(SystemTime::now())?;
         let file = pending.persist(&path).map_err(|_| busy())?;
-        Self::start(root, path, claim, file)
+        Self::start(published, file)
     }
 
     /// A handle that releases this claim from a thread that cannot reach the auth runtime.
@@ -148,12 +178,17 @@ impl SessionOwner {
         ClaimRelease(Arc::clone(&self.claim))
     }
 
-    fn start(root: &Path, path: PathBuf, bytes: Vec<u8>, file: File) -> Result<Self, Failure> {
+    fn start(published: Published<'_>, file: File) -> Result<Self, Failure> {
+        live_tokens().insert(published.token.clone());
         let claim = Arc::new(Claim {
-            root: root.to_owned(),
-            path,
-            bytes,
+            root: published.root.to_owned(),
+            path: published.path.to_owned(),
+            takeover_lock: published.takeover_lock,
+            bytes: published.bytes,
+            token: published.token,
             lost: AtomicBool::new(false),
+            releasing: Mutex::new(()),
+            lost_signal: Mutex::new(None),
         });
         let (stop, stopped) = mpsc::channel();
         let beat = Arc::clone(&claim);
@@ -204,6 +239,8 @@ impl SessionOwner {
             pid: u32,
             host: String,
             boot: u64,
+            #[serde(default)]
+            token: Option<String>,
         }
         let Ok(owner) = serde_json::from_slice::<LegacyOwner>(held) else {
             return Verdict::Held;
@@ -223,10 +260,23 @@ impl SessionOwner {
                 Verdict::ForeignFresh
             };
         }
+        let same_boot = owner.boot.abs_diff(*boot) <= 2;
+        let earlier_run_of_this_pid = owner.pid == std::process::id()
+            && !owner
+                .token
+                .is_some_and(|token| live_tokens().contains(&token));
         let dead = owner.boot.saturating_add(2) < *boot
-            || (owner.boot.abs_diff(*boot) <= 2 && process::is_dead(owner.pid));
+            || (same_boot && (earlier_run_of_this_pid || process::is_dead(owner.pid)));
         if dead { Verdict::Dead } else { Verdict::Held }
     }
+}
+
+struct Published<'a> {
+    root: &'a Path,
+    path: &'a Path,
+    takeover_lock: PathBuf,
+    bytes: Vec<u8>,
+    token: String,
 }
 
 impl Claim {
@@ -234,35 +284,81 @@ impl Claim {
         if self.lost.load(Ordering::Acquire) {
             return Err(busy());
         }
-        let ours = SessionOwner::read_claim(&self.root, &self.path).is_ok_and(|entry| {
-            entry.is_some_and(|(bytes, metadata)| {
-                bytes == self.bytes
-                    && metadata.modified().is_ok_and(|modified| {
-                        SystemTime::now()
-                            .duration_since(modified)
-                            .unwrap_or_default()
-                            < LEGACY_STALE - HEARTBEAT
-                    })
-            })
-        });
-        if !ours {
-            self.lost.store(true, Ordering::Release);
+        let Some(metadata) = self.still_ours() else {
+            self.mark_lost();
             return Err(busy());
+        };
+        let fresh = metadata.modified().is_ok_and(|modified| {
+            SystemTime::now()
+                .duration_since(modified)
+                .unwrap_or_default()
+                < OWN_FRESHNESS
+        });
+        if fresh { Ok(()) } else { Err(busy()) }
+    }
+
+    fn still_ours(&self) -> Option<crate::read::Meta> {
+        SessionOwner::read_claim(&self.root, &self.path)
+            .ok()
+            .flatten()
+            .filter(|(bytes, _)| *bytes == self.bytes)
+            .map(|(_, metadata)| metadata)
+    }
+
+    fn mark_lost(&self) {
+        if self.lost.swap(true, Ordering::AcqRel) {
+            return;
         }
-        Ok(())
+        let signal = self
+            .lost_signal
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(signal) = signal {
+            signal();
+        }
+    }
+
+    fn on_lost(&self, signal: LostSignal) {
+        let mut slot = self
+            .lost_signal
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.lost.load(Ordering::Acquire) {
+            drop(slot);
+            signal();
+        } else {
+            *slot = Some(signal);
+        }
     }
 
     fn release(&self) {
-        if self.verify().is_ok() {
-            self.lost.store(true, Ordering::Release);
+        let _serial = self
+            .releasing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.lost.load(Ordering::Acquire) {
+            return;
+        }
+        let Ok(lease) = crate::open_lock(&self.takeover_lock) else {
+            return;
+        };
+        if fs2::FileExt::lock_exclusive(&lease).is_err() {
+            return;
+        }
+        if self.still_ours().is_some() {
             let _ = fs::remove_file(&self.path);
         }
+        self.lost.store(true, Ordering::Release);
     }
 
     fn refresh(&self, file: &File) -> Result<(), Failure> {
-        self.verify()?;
+        if self.lost.load(Ordering::Acquire) || self.still_ours().is_none() {
+            self.mark_lost();
+            return Err(busy());
+        }
         if file.set_modified(SystemTime::now()).is_err() {
-            self.lost.store(true, Ordering::Release);
+            self.mark_lost();
             return Err(busy());
         }
         self.verify()
@@ -271,9 +367,8 @@ impl Claim {
 
 impl Drop for Claim {
     fn drop(&mut self) {
-        if self.verify().is_ok() {
-            let _ = fs::remove_file(&self.path);
-        }
+        self.release();
+        live_tokens().remove(&self.token);
     }
 }
 
