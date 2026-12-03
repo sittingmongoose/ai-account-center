@@ -2225,26 +2225,29 @@ pub(super) async fn unapply(
             results.push(unapply_result(&label, "absent"));
             continue;
         }
-        if let Some(row) = scanned_row {
-            if row.state == "unreadable" {
+        let recorded = entry
+            .holder(computer)
+            .and_then(|h| h.applied_fingerprints.get(profile))
+            .cloned();
+        let expect = match scanned_row {
+            Some(row) if row.state == "unreadable" => {
                 entry.set_profile_state(computer, profile, "unreadable", None, false);
                 results.push(unapply_result(&label, "unreadable"));
                 continue;
             }
-            if row.state == "token" && row.fingerprint.as_deref() != Some(fp) {
-                let keep_recorded = entry
-                    .holder(computer)
-                    .and_then(|h| h.applied_fingerprints.get(profile))
-                    .map(String::as_str)
-                    == row.fingerprint.as_deref();
-                entry.set_profile_state(computer, profile, "other-token", None, !keep_recorded);
-                results.push(unapply_result(&label, "changed"));
-                continue;
-            }
-        }
+            Some(row) if row.state == "token" => match row.fingerprint.as_deref() {
+                Some(row_fp) if row_fp == fp || recorded.as_deref() == Some(row_fp) => row_fp,
+                _ => {
+                    entry.set_profile_state(computer, profile, "other-token", None, true);
+                    results.push(unapply_result(&label, "changed"));
+                    continue;
+                }
+            },
+            _ => recorded.as_deref().unwrap_or(fp),
+        };
         let mut args = entry.args();
         args["profile"] = json!(profile);
-        args["expect"] = json!(fp);
+        args["expect"] = json!(expect);
         args["computer"] = json!(key);
         match calls.call(target, "login-unapply", args).await {
             LoginReply::Value(value)
@@ -9035,5 +9038,112 @@ mod tests {
             after_deliver["logins"][0]["holders"][0]["profiles"][0]["laterProfile"],
             json!({"v": 3})
         );
+    }
+
+    #[tokio::test]
+    async fn r72_l3_unapply_stops_older_aac_applied_claude_token() {
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let work_dir = fake.home("ubuntu").join(".claude-t3").join("work");
+        std::fs::create_dir_all(&work_dir).unwrap();
+        let work_settings = work_dir.join("settings.json");
+        write_0600(&work_settings, br#"{"theme":"dark"}"#);
+
+        let mut reg = enrolled(&fake, &known).await;
+        let id = first(&fake, &mut reg, &known, &["ubuntu"]).await.login_id;
+        let applied = apply(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "computer": "ubuntu",
+                "fingerprint": fp(TOKEN),
+                "profiles": ["work"],
+                "confirm": "apply"
+            })),
+            AT + 500,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&applied), ["applied"]);
+
+        let pin_key = reg.pin("ubuntu").unwrap().key.clone();
+        aac_agent::login_verb(
+            "login-put",
+            &json!({
+                "loginId": id,
+                "kind": "claude-token",
+                "provider": "claude",
+                "account": "claude:me",
+                "secret": OTHER,
+                "expiresAt": null,
+                "expect": fp(TOKEN),
+                "computer": pin_key,
+                "home": fake.home("ubuntu").to_str().unwrap(),
+                "nowMs": AT + 1000
+            }),
+        )
+        .unwrap();
+
+        check(&fake, &mut reg, &known, AT + 1500).await;
+        let holder = reg.entry(&id).unwrap().holder("ubuntu").unwrap();
+        assert_eq!(holder.fingerprint.as_deref(), Some(fp(OTHER).as_str()));
+        assert_eq!(
+            holder.applied_fingerprints.get("work").map(String::as_str),
+            Some(fp(TOKEN).as_str())
+        );
+
+        let refused = remove(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "targets": targets(&[("ubuntu", &fp(OTHER))]),
+                "confirm": "remove"
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&refused), ["refused"]);
+
+        let stopped = unapply(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "computer": "ubuntu",
+                "fingerprint": fp(OTHER),
+                "profiles": ["work"],
+                "confirm": "unapply"
+            })),
+            AT + 2000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&stopped), ["unapplied"]);
+        assert!(
+            reg.entry(&id)
+                .unwrap()
+                .holder("ubuntu")
+                .unwrap()
+                .applied_fingerprints
+                .is_empty()
+        );
+        let removed = remove(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "targets": targets(&[("ubuntu", &fp(OTHER))]),
+                "confirm": "remove"
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&removed), ["removed"]);
     }
 }
