@@ -475,7 +475,7 @@ fn scan_row(
         ends_at: ends.map(|(iso, _)| iso),
         renewer: "You".into(),
         health: health.into(),
-        health_text: health_text,
+        health_text,
         last_renewal: String::new(),
         ..LoginRow::default()
     })
