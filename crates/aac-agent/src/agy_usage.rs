@@ -1040,14 +1040,7 @@ pub async fn run_verb(args: &Value) -> Result<Value, Failure> {
 }
 
 fn read_token_file(path: &Path, access_token: &str) -> Option<Vec<u8>> {
-    let meta = std::fs::symlink_metadata(path).ok()?;
-    if !meta.is_file()
-        || meta.file_type().is_symlink()
-        || meta.len() > MAX_ACCESS_TOKEN_BYTES as u64
-    {
-        return None;
-    }
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = aac_files::read_bounded(path, MAX_ACCESS_TOKEN_BYTES).ok()?;
     let parsed = parse_credential(&bytes).ok()?;
     (parsed.access_token == access_token).then_some(bytes)
 }
