@@ -939,6 +939,7 @@ fn session_counts(range: &Value) -> R<HashMap<String, f64>> {
 fn scan_failure_text(cause: &str) -> &'static str {
     match cause {
         "agent_missing" => "agent missing",
+        "message_recovery" => "catching up on message history",
         "source_limit" => "some usage log sources exceeded the scan limit",
         "freshness_unverified" => {
             "the independent activity check is incomplete; current usage coverage is unverified"
@@ -3000,6 +3001,31 @@ mod tests {
         assert_eq!(
             has_partial_hour_offset("Asia/Kolkata", 0.0, 1.0, Some(&partial)),
             Ok(true)
+        );
+    }
+
+    #[test]
+    fn message_recovery_paging_names_catching_up_in_source_details() {
+        let last_full_read = "2026-12-03T12:16:56.535Z";
+        let grid = grid_from_store(&json!({"sources": [{
+            "host": "ubuntu",
+            "tool": "claude",
+            "state": "partial",
+            "cause": "message_recovery",
+            "lastFullReadAt": last_full_read,
+        }]}))
+        .expect("message recovery grid");
+        assert_eq!(
+            grid,
+            json!([{
+                "host": "ubuntu",
+                "tool": "claude",
+                "state": "cached",
+                "cause": "message_recovery",
+                "detail": "catching up on message history",
+                "lastScanAt": last_full_read,
+                "rowCount": 0,
+            }])
         );
     }
 }

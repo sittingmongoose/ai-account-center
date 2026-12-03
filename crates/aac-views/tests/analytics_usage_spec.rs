@@ -773,3 +773,49 @@ fn the_page_range_is_the_scripts_own() {
         }
     }
 }
+
+#[test]
+fn a_source_paging_message_recovery_says_catching_up_in_included_usage() {
+    let record: Value = serde_json::from_str(&read("cases.json")).expect("cases.json parses");
+    let facts = facts(&record);
+    let probe: Vec<String> = record["probe"]
+        .as_array()
+        .expect("probe")
+        .iter()
+        .map(|v| v.as_str().expect("a probe word").to_owned())
+        .collect();
+    let style = intl::proven_style(&probe).expect("the recorded probe proves a style");
+    let payload = serde_json::json!({
+        "activity": {
+            "sources": [{
+                "host": "ubuntu",
+                "tool": "claude",
+                "state": "cached",
+                "cause": "message_recovery",
+                "detail": "catching up on message history",
+                "lastScanAt": "2026-12-03T12:16:56.535Z",
+                "rowCount": 120,
+            }],
+            "discovery": {"hosts": {}, "sources": []},
+        }
+    });
+    let included = analytics_usage_included::included_view(&payload, facts.now, &facts.zone, style)
+        .expect("included");
+    assert_eq!(included["label"], "Included usage · 1 catching up");
+    let claude = included["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|row| row["tool"] == "Claude Code")
+        .expect("Claude Code row");
+    let ubuntu = claude["cells"]
+        .as_array()
+        .expect("cells")
+        .iter()
+        .find(|cell| cell["id"] == "ubuntu")
+        .expect("ubuntu cell");
+    assert_eq!(ubuntu["text"], "Catching up");
+    let tip = ubuntu["tip"].as_str().expect("tip");
+    assert!(tip.contains("Catching up on message history."), "{tip}");
+    assert!(!ubuntu["text"].as_str().expect("text").contains("Cached"));
+}

@@ -619,7 +619,9 @@ pub fn included_view(payload: &Value, now: i64, zone: &Zone, style: intl::Style)
             }
             "cached" => json!({
                 "id": id,
-                "text": if cause == "unreadable_folder" && integer(r.get("rowCount")).unwrap_or(0) > 0 {
+                "text": if cause == "message_recovery" {
+                    "Catching up".to_owned()
+                } else if cause == "unreadable_folder" && integer(r.get("rowCount")).unwrap_or(0) > 0 {
                     "Read, partial".to_owned()
                 } else {
                     match t {
@@ -698,9 +700,13 @@ pub fn included_view(payload: &Value, now: i64, zone: &Zone, style: intl::Style)
         .iter()
         .filter(|r| text(r.get("state")) == "scanning")
         .count();
+    let catching_up = list
+        .iter()
+        .filter(|r| text(r.get("state")) == "cached" && text(r.get("cause")) == "message_recovery")
+        .count();
     let cached = list
         .iter()
-        .filter(|r| text(r.get("state")) == "cached")
+        .filter(|r| text(r.get("state")) == "cached" && text(r.get("cause")) != "message_recovery")
         .count();
     let down = list
         .iter()
@@ -716,6 +722,7 @@ pub fn included_view(payload: &Value, now: i64, zone: &Zone, style: intl::Style)
         .count();
     let flags = [
         (scanning > 0).then(|| format!("{scanning} scanning")),
+        (catching_up > 0).then(|| format!("{catching_up} catching up")),
         (cached > 0).then(|| format!("{cached} cached")),
         (failed > 0).then(|| format!("{failed} scan failed")),
         (unreadable > 0).then(|| format!("{unreadable} can't read")),

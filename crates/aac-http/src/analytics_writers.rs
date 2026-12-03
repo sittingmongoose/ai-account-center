@@ -681,7 +681,10 @@ fn scanned_kind_with(
     let applied = apply(cache, answer, complete && compatible && !incomplete)?;
     let (mut state, mut cause) = settle(answer, has_readable_records(answer, cache, kind));
     if (!applied || recovery_deferred) && complete {
-        (state, cause) = ("scanning", None);
+        (state, cause) = (
+            "scanning",
+            (applied && recovery_deferred).then_some("message_recovery"),
+        );
     }
     let holds = |rows: &[aac_store::scan_row::ScanRow]| rows.iter().any(|r| &*r.kind == kind);
     if state == "ok" && !holds(&cache.rows) && !holds(&cache.srows) {
@@ -2675,6 +2678,46 @@ mod tests {
         );
         assert_eq!(source["state"], "scanning");
         assert_eq!(source["counts"]["unreadableRecords"], json!(2));
+    }
+
+    #[test]
+    fn deferred_message_recovery_marks_the_source_cause() {
+        let now = 1_796_300_000_000;
+        let cutoff = now - 31 * 86_400_000;
+        let mut cache = scan_state::Cache::default();
+        let paging = json!({
+            "rows": [{"f": "f1", "k": "claude", "p": "anthropic", "m": "claude-opus-4-6", "h": "2026-12-03 12:00", "i": 100, "o": 20, "n": 1}],
+            "srows": [],
+            "kinds": {"claude": {"state": "ok", "messageRecoveryDeferred": true, "fingerprints": {"f1": {"size": 10, "mtimeMs": now, "head": "h", "tail": "t"}}}},
+            "discovery": {"kinds": {"claude": {}}},
+        });
+        let (source, _, _) = scanned_kind(
+            &paging,
+            "claude",
+            "ubuntu",
+            (now, cutoff),
+            (false, false, false),
+            &mut cache,
+        );
+        assert_eq!(source["state"], "scanning");
+        assert_eq!(source["cause"], "message_recovery");
+
+        let caught_up = json!({
+            "rows": [],
+            "srows": [],
+            "kinds": {"claude": {"state": "ok", "fingerprints": {"f1": {"size": 10, "mtimeMs": now, "head": "h", "tail": "t"}}}},
+            "discovery": {"kinds": {"claude": {}}},
+        });
+        let (done, _, _) = scanned_kind(
+            &caught_up,
+            "claude",
+            "ubuntu",
+            (now + 60_000, cutoff),
+            (false, false, false),
+            &mut cache,
+        );
+        assert_eq!(done["state"], "ok");
+        assert_eq!(done["cause"], Value::Null);
     }
 
     #[test]
