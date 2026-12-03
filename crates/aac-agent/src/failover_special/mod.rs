@@ -709,11 +709,8 @@ pub fn inventory_with(
     }
 }
 
-/// Why an agy-only Antigravity collection could not produce a sample.
 enum AgyCollectError {
-    /// The agy read reports no usable sign-in.
     NeedsSignIn,
-    /// The agy read failed, timed out, or is unsupported here.
     Unavailable,
 }
 

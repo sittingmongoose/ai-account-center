@@ -9,15 +9,10 @@ use std::sync::Arc;
 const NO_AGENT_MESSAGE: &str = "Antigravity limits need agy on a computer with the AAC agent.";
 const UNAVAILABLE_MESSAGE: &str = "Could not read Antigravity limits.";
 
-/// The saved profile fields one agent quota ask is attributed to.
 pub(crate) struct ProfileAsk<'a> {
-    /// Saved profile id.
     pub(crate) profile_id: &'a str,
-    /// Saved account email from the profile record.
     pub(crate) email: &'a str,
-    /// Stable identity key from the profile record.
     pub(crate) identity_key: &'a str,
-    /// Fingerprint of the credential bytes being sent.
     pub(crate) credential_revision: &'a str,
 }
 
@@ -46,7 +41,6 @@ fn base_snapshot(profile: &ProfileAsk<'_>) -> Value {
     })
 }
 
-/// Build the quota snapshot for one agent reply; `None` means no agent could answer.
 pub(crate) fn snapshot(profile: &ProfileAsk<'_>, reply: Option<&Value>, now_ms: i64) -> Value {
     let mut snap = base_snapshot(profile);
     let Some(reply) = reply else {
@@ -136,7 +130,6 @@ async fn ask_agents(
     fallback
 }
 
-/// Ask discovered agents for this profile's windows and build its snapshot.
 pub(crate) fn collect(
     agents: &Arc<Agents>,
     collection: &Arc<Collection>,

@@ -1,5 +1,3 @@
-//! Antigravity desktop usage through the agy CLI alone. Google is never called:
-//! limits come from `agy usage`, and the credential is discovered locally.
 use crate::desktop_usage::{
     AGY_REQUIRED_BUDGET_SECONDS, Credential, DesktopEnv, UsageError, helpers::from_internal_cred,
 };

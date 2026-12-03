@@ -193,7 +193,6 @@ pub struct VerifiedIdentity {
     pub source: &'static str,
 }
 
-/// Decode an id_token's payload claims without contacting anyone.
 fn id_token_claims(id_token: &str) -> Option<Map<String, Value>> {
     let payload = id_token.split('.').nth(1)?;
     let bytes = URL_SAFE_NO_PAD.decode(payload).ok()?;

@@ -176,16 +176,12 @@ struct State {
     jobs: Jobs,
 }
 
-/// One open at the boot's arguments: the engine is open, another holder's lock is the only
-/// obstacle (worth another attempt), or the failure stands.
 enum OpenAttempt {
     Opened,
     Locked(String),
     Failed(String),
 }
 
-/// How long the boot's open waits before its next attempt: short while a stopping dashboard is
-/// still expected to release `store/store.lock`, then every few seconds.
 fn retry_delay(elapsed: Duration) -> Duration {
     if elapsed < BOOT_LOCK_WINDOW {
         BOOT_LOCK_RETRY
@@ -339,10 +335,6 @@ impl StoreHost {
         }
     }
 
-    /// One open at the boot's own arguments. `lock_held` is the one failure worth another
-    /// attempt: a stopping dashboard keeps `store/store.lock` for about a second after it
-    /// releases its owner claim, and a replacement that starts in that window would otherwise
-    /// stay unavailable for the life of the process.
     fn attempt_open_at_boot(&self) -> OpenAttempt {
         if self.engine().is_some() {
             return OpenAttempt::Opened;
@@ -358,8 +350,6 @@ impl StoreHost {
         }
     }
 
-    /// The open's answer for `hostJobs` and `/api/store/status`: no reason once the engine is
-    /// there, the reason the boot kept otherwise.
     fn publish_boot_open(&self, error: Option<String>) {
         let (error_seq, share_seq) = if error.is_none() {
             self.engine()
@@ -386,10 +376,6 @@ impl StoreHost {
         }
     }
 
-    /// Keeps the boot's open alive while another process holds the store lock: every
-    /// [`BOOT_LOCK_RETRY`] for the first [`BOOT_LOCK_WINDOW`], then every [`OPEN_RETRY_EVERY`],
-    /// until an attempt opens the engine or this host goes away. The first open wins; no
-    /// retry starts once an engine is there.
     fn keep_opening_store(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
         let spawned = std::thread::Builder::new()

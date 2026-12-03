@@ -590,17 +590,13 @@ async fn local_gpu_util_with(
     result.stdout.lines().next()?.trim().parse().ok()
 }
 
-/// How long a local GPU reading is reused before another Status pass spawns the helper. Starting
-/// NVML peaks near 21 MiB, above the 16 MiB helper ceiling, so it runs at most once an interval.
 const GPU_READING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// One local GPU reading and when the helper produced it.
 struct GpuReading {
     taken_at: std::time::Instant,
     util: Option<i64>,
 }
 
-/// The reading the local Status passes on this machine share.
 static GPU_READING: tokio::sync::Mutex<Option<GpuReading>> = tokio::sync::Mutex::const_new(None);
 
 async fn local_gpu_util() -> Option<i64> {
