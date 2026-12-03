@@ -422,7 +422,7 @@ fn read_delta(
     let previous_cutoff = prior.sqlite_min_date_ms()?;
     let cutoff = collector.min_date_ms;
     let through = prior.read_through()?;
-    if cutoff < previous_cutoff || prior.wal_unread() {
+    if cutoff < previous_cutoff || prior.wal_unread() || !prior.has_newest_usage_key() {
         return None;
     }
     let mut store = Store::open(db, collector.deadline())?;
@@ -601,7 +601,7 @@ fn read_full_attempt(
                         && prior.msg_head().is_none_or(|head| prior.tail_eq(&head.to_hex_string()))
                 })?;
                 let end = i64::try_from(prior.read_through()?).ok()?;
-                Some((end, prior.msg_through()?, sqlite::same(Some(prior), &store.print)))
+                Some((end, prior.msg_through()?, sqlite::same_contents(Some(prior), &store.print)))
             });
             let same_msgs = allow_msg_resume && collector.messages_wanted && marked.is_some_and(|(_, _, same)| same);
             let mut pending_check = marked.filter(|_| !same_msgs && allow_msg_resume).map(|(end, _, _)| end);

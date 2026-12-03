@@ -1262,6 +1262,10 @@ impl PriorPrint {
             .is_some_and(|raw| raw.trim_start().starts_with('['))
     }
 
+    pub(crate) fn devin_clock_ms(&self) -> bool {
+        self.field_text("devinClockMs") == Some("true")
+    }
+
     pub(crate) fn devin_next_row(&self) -> Option<i64> {
         self.field_text("devinNextRow")?.parse().ok()
     }

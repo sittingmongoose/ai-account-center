@@ -2656,9 +2656,14 @@ fn devin_reply_finalized_behind_cursor(last_metric: &str) {
     assert!(bounded_bytes.len() <= budget);
     let bounded: Value = serde_json::from_slice(&bounded_bytes).unwrap();
     assert_eq!(bounded["messagesCut"], true);
-    assert!(messages(&bounded).is_empty());
+    let bounded_messages = messages(&bounded);
+    assert!(bounded_messages.len() <= 1);
+    if !bounded_messages.is_empty() {
+        assert_eq!(bounded["kinds"]["devin"]["messagePageOnly"], true);
+    }
 
     let mut sent = messages(&first);
+    sent.extend(bounded_messages);
     let mut previous = bounded;
     for _ in 0..2 {
         request["fingerprints"]["devin"] = previous["kinds"]["devin"]["fingerprints"].clone();
@@ -2744,12 +2749,13 @@ fn r70_upgrade_recovers_an_old_hours_only_print_once() {
     request["messages"] = json!(true);
     request["fingerprints"]["omp"] = prior["kinds"]["omp"]["fingerprints"].clone();
     let first: Value = serde_json::from_slice(&standalone_scan(home.path(), &request, None)).unwrap();
-    assert_eq!(first["kinds"]["omp"]["partial"], true);
+    assert_eq!(first["kinds"]["omp"]["messageRecoveryDeferred"], true);
+    assert_ne!(first["kinds"]["omp"]["partial"], true);
     assert_eq!(messages(&first).len(), 128);
     request["fingerprints"]["omp"] = first["kinds"]["omp"]["fingerprints"].clone();
     let rest: Value = serde_json::from_slice(&standalone_scan(home.path(), &request, None)).unwrap();
     assert_eq!(messages(&rest).len(), 3);
-    assert_ne!(rest["kinds"]["omp"]["partial"], true);
+    assert_ne!(rest["kinds"]["omp"]["messageRecoveryDeferred"], true);
 }
 
 #[test]
@@ -2818,4 +2824,131 @@ fn r70_devin_bounds_pending_keys_and_expires_them_when_the_database_is_unchanged
             .is_empty()
     );
     assert_eq!(deleted["kinds"]["devin"]["partial"], true);
+}
+
+#[test]
+fn r71_metadata_dated_devin_reply_after_a_saved_cursor_is_sent() {
+    let home = devin_home();
+    let kinds = ["devin"];
+    let first = scan(home.path(), &kinds, None, true);
+    let late = json!({"message_id":"metadata-only","role":"assistant",
+        "metadata":{"created_at":"2026-09-19T00:00:00.867Z","metrics":{"input_tokens":777,"output_tokens":8}}});
+    let db = home.path().join(".local/share/devin/cli/sessions.db");
+    let connection = Connection::open(&db).unwrap();
+    connection
+        .execute(
+            "INSERT INTO message_nodes (session_id, chat_message, created_at)
+        VALUES ('devin-session-1', ?1, NULL)",
+            [late.to_string()],
+        )
+        .unwrap();
+    drop(connection);
+    let second = scan(home.path(), &kinds, Some(&first), true);
+    let sent = messages(&second);
+    let late_key = key16("aac-msg-v1:devin:devin-session-1:metadata-only");
+    let late_count = sent.iter().filter(|m| m["key"] == late_key).count();
+    assert_eq!(late_count, 1);
+    assert!(messages(&scan(home.path(), &kinds, Some(&second), true)).is_empty());
+    let mut legacy = first;
+    let print = legacy["kinds"]["devin"]["fingerprints"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+        .next()
+        .unwrap();
+    print.as_object_mut().unwrap().remove("devinClockMs");
+    print["msgThrough"] = json!(1789771814u64);
+    let migrated = scan(home.path(), &kinds, Some(&legacy), true);
+    assert_eq!(messages(&migrated).iter().filter(|m| m["key"] == late_key).count(), 1);
+    assert!(messages(&scan(home.path(), &kinds, Some(&migrated), true)).is_empty());
+}
+
+#[test]
+fn r71_missing_logs_do_not_use_recovery_slots() {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let home = tempfile::tempdir().unwrap();
+    let aside = tempfile::tempdir().unwrap();
+    let dir = home.path().join(".omp/agent/sessions");
+    fs::create_dir_all(&dir).unwrap();
+    let at = util::iso_ms("2026-11-24T10:00:00Z").unwrap();
+    let turn = json!({"type":"message","id":"old-turn","timestamp":"2026-11-24T10:00:00Z",
+        "message":{"role":"assistant","model":"fixture-model",
+            "usage":{"input":17,"output":2,"cacheRead":0,"cacheWrite":0}}});
+    let mut paths = std::collections::HashMap::new();
+    for i in 0..132 {
+        let path = dir.join(format!("2026-11-24T10-00-00_present-{i}.jsonl"));
+        fs::write(&path, format!("{turn}\n")).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_millis(at as u64)))
+            .unwrap();
+        paths.insert(util::filekey("omp", &path), path);
+    }
+    let mut request = json!({"kinds":["omp"], "minDateMs":at - 60_000,
+        "fingerprints":{"_store":{"settledBefore":{"omp":at + 86_400_000}}}});
+    let read = |request: &Value| serde_json::from_slice::<Value>(&standalone_scan(home.path(), request, None)).unwrap();
+    let prior = read(&request);
+    request["fingerprints"]["omp"] = prior["kinds"]["omp"]["fingerprints"].clone();
+    request["messages"] = json!(true);
+    let selected = messages(&read(&request));
+    assert_eq!(selected.len(), 128);
+    for message in selected {
+        let path = &paths[message["f"].as_str().unwrap()];
+        fs::rename(path, aside.path().join(path.file_name().unwrap())).unwrap();
+    }
+    let remaining = read(&request);
+    assert_eq!(messages(&remaining).len(), 4);
+    assert_eq!(remaining["kinds"]["omp"]["fingerprints"].as_object().unwrap().len(), 4);
+    assert_ne!(remaining["kinds"]["omp"]["partial"], true);
+}
+
+#[test]
+fn r71_completed_devin_reply_omitted_by_pending_limit_is_revisited() {
+    let home = devin_home();
+    let db = home.path().join(".local/share/devin/cli/sessions.db");
+    let mut connection = Connection::open(&db).unwrap();
+    let tx = connection.transaction().unwrap();
+    let early = 1_789_763_000i64;
+    {
+        let mut insert = tx
+            .prepare(
+                "INSERT INTO message_nodes (session_id, chat_message, created_at)
+            VALUES ('devin-session-1', ?1, ?2)",
+            )
+            .unwrap();
+        for i in 0..4_200 {
+            let reply = json!({"message_id":format!("p-{i}"),"role":"assistant"});
+            insert.execute(rusqlite::params![reply.to_string(), early]).unwrap();
+        }
+    }
+    tx.commit().unwrap();
+    let first = scan(home.path(), &["devin"], None, true);
+    assert_eq!(first["kinds"]["devin"]["partial"], true);
+    let pending = &first["kinds"]["devin"]["fingerprints"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap()["devinPendingMessages"]["keys"];
+    let (i, key) = (0..4_200)
+        .map(|i| (i, key16(&format!("aac-msg-v1:devin:devin-session-1:p-{i}"))))
+        .find(|(_, key)| pending.get(key.as_str()).is_none())
+        .unwrap();
+    let finalized = json!({"message_id":format!("p-{i}"),"role":"assistant",
+        "metadata":{"metrics":{"input_tokens":919,"output_tokens":17}}});
+    connection
+        .execute(
+            "UPDATE message_nodes SET chat_message = ?1 WHERE row_id = ?2",
+            rusqlite::params![finalized.to_string(), i + 2],
+        )
+        .unwrap();
+    drop(connection);
+    let hours = scan(home.path(), &["devin"], Some(&first), false);
+    assert!(messages(&hours).is_empty());
+    let second = scan(home.path(), &["devin"], Some(&hours), true);
+    assert_eq!(messages(&second).iter().filter(|m| m["key"] == key).count(), 1);
+    assert!(messages(&scan(home.path(), &["devin"], Some(&second), true)).is_empty());
 }

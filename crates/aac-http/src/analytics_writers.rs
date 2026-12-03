@@ -759,9 +759,10 @@ fn scanned_kind_with(
     let complete = matches!(state, "ok" | "no_usage");
     let compatible = !packed || answer.read(kind)["settledPacked"] == true;
     let incomplete = answer_incomplete(answer, kind);
+    let recovery_deferred = answer.read(kind)["messageRecoveryDeferred"] == true;
     let applied = apply(cache, answer, complete && compatible && !incomplete)?;
     let (mut state, mut cause) = settle(answer, has_readable_records(answer, cache, kind));
-    if !applied && complete {
+    if (!applied || recovery_deferred) && complete {
         (state, cause) = ("scanning", None);
     }
     let holds = |rows: &[aac_store::scan_row::ScanRow]| rows.iter().any(|r| &*r.kind == kind);

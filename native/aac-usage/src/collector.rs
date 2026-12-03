@@ -122,6 +122,11 @@ pub struct Collector {
     pub optional_roots: HashMap<String, Vec<(PathBuf, PathBuf)>>,
     settled_paths: HashMap<String, SettledPathIndex>,
     settled_slot: u64,
+    recover_messages: bool,
+    message_recoveries: HashMap<String, usize>,
+    pub(crate) message_recovery_deferred: HashSet<String>,
+    /// Keys of settled files this scan confirmed without reading them, per kind, mapped to their
+    /// checked slot. The underlying `PriorPrint` stays in `self.prior` without cloning (R4).
     pub settled: BTreeMap<String, BTreeMap<CompactHash, u64>>,
     settled_hits: HashMap<String, HashMap<PathBuf, CompactHash>>,
     seals: crate::seal::Seals,
@@ -196,7 +201,6 @@ impl Collector {
         let store_incremental = prior.store_incremental;
         let cursor_incremental = prior.cursor_incremental;
         let mut settled_paths: HashMap<String, SettledPathIndex> = HashMap::new();
-        let mut usage_partial = HashSet::new();
         let recover_messages = messages && prior.settled_slot.is_none_or(|slot| slot >= FIRST_MESSAGE_HISTORY_SLOT);
         for (kind, cutoff) in &prior.settled_before {
             let Some(prints) = prior.kinds.get(kind) else {
@@ -206,18 +210,9 @@ impl Collector {
                 sha: CompactShaIndex::with_capacity(prints.len()),
                 other: HashMap::new(),
             };
-            let mut recovery_left = MAX_MESSAGE_RECOVERY_FILES_PER_KIND;
-            let mut recovery_deferred = false;
             for (idx, print) in prints.iter_indexed_prints() {
                 if !print.is_settled(*cutoff) {
                     continue;
-                }
-                if recover_messages && print.needs_message_recovery(min_date_ms) {
-                    if recovery_left > 0 {
-                        recovery_left -= 1;
-                        continue;
-                    }
-                    recovery_deferred = true;
                 }
                 match print.path_key_hash() {
                     Some(CompactHash::Sha256(bytes)) => {
@@ -228,9 +223,6 @@ impl Collector {
                     }
                     None => {}
                 }
-            }
-            if recovery_deferred {
-                usage_partial.insert(kind.clone());
             }
             if !by_path.is_empty() {
                 settled_paths.insert(kind.clone(), by_path);
@@ -263,7 +255,7 @@ impl Collector {
             agy_unreadable: 0,
             agy_ledger: None,
             codex_compressed_unread: HashSet::new(),
-            usage_partial,
+            usage_partial: HashSet::new(),
             optional_roots: HashMap::new(),
             read_failures: HashMap::new(),
             replaced_files: BTreeSet::new(),
@@ -297,6 +289,9 @@ impl Collector {
             store_incremental,
             settled_paths,
             settled_slot,
+            recover_messages,
+            message_recoveries: HashMap::new(),
+            message_recovery_deferred: HashSet::new(),
             settled: BTreeMap::new(),
             settled_hits: HashMap::new(),
             seals: crate::seal::Seals::none(),
@@ -358,7 +353,22 @@ impl Collector {
         let Some((key, print)) = prints.get_index(idx) else {
             return false;
         };
-        if print.settled_checked_slot() != Some(self.settled_slot) && !settled_metadata_matches(path, print) {
+        let recovery = self.recover_messages && print.needs_message_recovery(self.min_date_ms);
+        let unchanged = (!recovery && print.settled_checked_slot() == Some(self.settled_slot))
+            || settled_metadata_matches(path, print);
+        let scheduled = if recovery && unchanged {
+            let count = self.message_recoveries.entry(kind.to_owned()).or_default();
+            if *count < MAX_MESSAGE_RECOVERY_FILES_PER_KIND {
+                *count += 1;
+                true
+            } else {
+                self.message_recovery_deferred.insert(kind.to_owned());
+                false
+            }
+        } else {
+            false
+        };
+        if !unchanged || scheduled {
             if let Some(map) = self.settled_paths.get_mut(kind) {
                 map.remove_str(&lookup, prints);
             }
@@ -393,6 +403,9 @@ impl Collector {
         let prints = self.prior.kinds.get(kind)?;
         let idx = self.settled_paths.get(kind)?.get_str(&lookup, prints)?;
         let (key, print) = prints.get_index(idx)?;
+        if self.recover_messages && print.needs_message_recovery(self.min_date_ms) {
+            return None;
+        }
         Some((key.clone(), print.mtime_ms().unwrap_or(0)))
     }
 

@@ -1270,6 +1270,10 @@ struct Plan {
 fn keep_devin_message_state(saved: Print, old: &scan_print::Fields<'_>, cutoff: i64) -> Print {
     use aac_usage::read::devin::PendingMessages;
 
+    let saved = match old.devin_clock_ms {
+        Some(clock) => saved.with("devinClockMs", clock),
+        None => saved.without("devinClockMs"),
+    };
     let saved = match old.devin_next_row {
         Some(row) => saved.with("devinNextRow", row),
         None => saved.without("devinNextRow"),
@@ -1750,6 +1754,10 @@ impl Change<'_, '_, '_> {
         };
         let metadata = read.meta.clone();
         let state = &metadata;
+        let message_only = state["messagePageOnly"] == true;
+        if message_only {
+            complete = false;
+        }
         let snapshot = CursorSnapshot::of(kind, state);
         let mut replace: HashSet<Arc<str>> = read
             .replaced
@@ -1847,7 +1855,8 @@ impl Change<'_, '_, '_> {
             }
         }
         let retain = |row: &ScanRow| {
-            &*row.kind != kind
+            message_only
+                || &*row.kind != kind
                 || !replace_rows.contains(&row.file) && (!enumerated || kept.contains(&row.file))
         };
         let mut window = Window::new(self.cutoff);
@@ -2414,6 +2423,10 @@ impl Cache {
         };
         let metadata = read.meta.clone();
         let state = &metadata;
+        let message_only = state["messagePageOnly"] == true;
+        if message_only {
+            complete = false;
+        }
         let snapshot = CursorSnapshot::of(kind, state);
         let mut prior = self
             .fingerprints
@@ -2501,7 +2514,8 @@ impl Cache {
             }
         }
         let retain = |row: &ScanRow| {
-            &*row.kind != kind
+            message_only
+                || &*row.kind != kind
                 || !replace.contains(&row.file) && (!enumerated || prints.contains_key(&row.file))
         };
         let mut window = Window::new(cutoff);
@@ -3715,6 +3729,43 @@ mod tests {
             .expect("refused");
         assert_eq!(refused.code, "changed");
         assert_eq!(stored(&store), before);
+    }
+
+    #[test]
+    fn r71_message_only_page_keeps_saved_hours_and_advances_the_cursor() {
+        let home = tempfile::tempdir().expect("fixture home");
+        let store = fixture_store(home.path());
+        let mut cache = Cache::default();
+        let first = json!({
+            "kinds":{"devin":{"state":"ok","fingerprints":{"file":{"size":100,"mtimeMs":1}}}},
+            "rows":[{"k":"devin","f":"file","m":"fixture","h":"2026-11-03 03:00","i":123}],
+        });
+        assert!(cache.apply_value("devin", &first, true, 0));
+        cache.save(&store, "fixture").expect("save hours");
+        let page = json!({
+            "kinds":{"devin":{"state":"ok","partial":true,"messagePageOnly":true,
+                "fingerprints":{"file":{"size":200,"mtimeMs":2,"msgThrough":50,"devinNextRow":2}}}},
+        });
+        let mut checkpoint = Checkpoint::load(&store, "fixture").expect("load checkpoint");
+        checkpoint
+            .change(&store, "fixture", 0, None, |change| {
+                let mut cache = change.tool("devin")?;
+                change.apply("devin", &mut cache, &mut Answer::from_value(&page), false)?;
+                assert!(change.accepted_file("file"));
+                change.put("devin", cache)?;
+                Ok(((), true))
+            })
+            .expect("apply message-only page")
+            .saved
+            .expect("saved")
+            .expect("write checkpoint");
+        let cache = Cache::load(&store, "fixture").expect("read saved checkpoint");
+        assert_eq!(cache.rows.len(), 1);
+        assert_eq!(cache.rows[0].tokens[0], 123);
+        assert_eq!(
+            cache.fingerprints["devin"]["file"].to_value()["msgThrough"],
+            50
+        );
     }
 
     #[test]

@@ -212,6 +212,7 @@ pub struct Print {
     pub(crate) codex_message_prefix: Option<CodexMessagePrefix>,
     pub devin_pending_messages: Option<Box<crate::read::devin::PendingMessages>>,
     pub devin_next_row: Option<i64>,
+    pub devin_clock_ms: bool,
     /// How far a read that the deadline cut got, and where this answer's rows for the file start
     /// (DESIGN 16.1). None for a file read whole in one call.
     pub progress: Option<ReadProgress>,
@@ -290,6 +291,7 @@ impl Print {
             codex_message_prefix: None,
             devin_pending_messages: None,
             devin_next_row: None,
+            devin_clock_ms: false,
             progress: None,
             unreadable_records: None,
             oldest_unreadable_ms: None,
@@ -379,6 +381,9 @@ impl Print {
         }
         if let Some(keys) = &self.devin_pending_messages {
             map.insert("devinPendingMessages".into(), json!(keys));
+        }
+        if self.devin_clock_ms {
+            map.insert("devinClockMs".into(), json!(true));
         }
         if let Some(row) = self.devin_next_row {
             map.insert("devinNextRow".into(), json!(row));
@@ -511,6 +516,9 @@ impl serde::Serialize for Print {
         }
         if let Some(keys) = &self.devin_pending_messages {
             map.serialize_entry("devinPendingMessages", keys)?;
+        }
+        if self.devin_clock_ms {
+            map.serialize_entry("devinClockMs", &true)?;
         }
         if let Some(row) = self.devin_next_row {
             map.serialize_entry("devinNextRow", &row)?;

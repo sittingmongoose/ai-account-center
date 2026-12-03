@@ -19,11 +19,14 @@ pub fn print_of(db: &Path) -> Option<Print> {
 }
 
 pub fn same(prior: Option<&PriorPrint>, current: &Print) -> bool {
+    prior.is_some_and(PriorPrint::has_newest_usage_key) && same_contents(prior, current)
+}
+
+pub(crate) fn same_contents(prior: Option<&PriorPrint>, current: &Print) -> bool {
     let Some(prior) = prior else {
         return false;
     };
     prior.size().unwrap_or(0) == current.size
-        && prior.has_newest_usage_key()
         && prior.mtime_ms().unwrap_or(0) == current.mtime_ms
         && prior.wal_size().unwrap_or(0) == current.wal_size.unwrap_or(0)
         && prior.wal_mtime_ms().unwrap_or(0) == current.wal_mtime_ms.unwrap_or(0)
