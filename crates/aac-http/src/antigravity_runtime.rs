@@ -143,7 +143,6 @@ pub(crate) struct ProfileRecord {
     pub(crate) id: String,
     pub(crate) email: String,
     pub(crate) identity_key: String,
-    pub(crate) plan: Option<String>,
     pub(crate) credential: CredentialRecord,
     pub(crate) label: Option<String>,
 }
@@ -306,7 +305,6 @@ pub(crate) fn validate_state(value: &Value) -> Option<(RegistryState, i64)> {
             id: id.to_owned(),
             email: identity.email.clone(),
             identity_key: identity.identity_key(),
-            plan: identity.plan.clone(),
             credential: CredentialRecord {
                 fingerprint: fingerprint.to_owned(),
                 identity,
@@ -371,7 +369,6 @@ fn list_profiles(state: &RegistryState) -> Vec<Value> {
             json!({
                 "id": profile.id,
                 "email": profile.email,
-                "plan": plan_value(&profile.plan),
                 "identityKey": profile.identity_key,
                 "hosts": [{
                     "hostId": "ubuntu",
@@ -458,7 +455,6 @@ pub(crate) fn map_profiles(ccs: &Path, state: &RegistryState, rows: &Value) -> V
                 return Value::Null;
             };
             let (id, email) = (profile.id.clone(), profile.email.clone());
-            let plan = plan_value(&profile.plan);
             let verified_at = host
                 .and_then(|host| host.get("verifiedAt"))
                 .filter(|value| !value.is_null())
@@ -467,7 +463,6 @@ pub(crate) fn map_profiles(ccs: &Path, state: &RegistryState, rows: &Value) -> V
                 Some(identity) => json!({
                     "id": id,
                     "email": email,
-                    "plan": plan,
                     "identityKey": profile.identity_key,
                     "credentialRevision": profile.credential.fingerprint,
                     "identityVerified": true,
@@ -478,7 +473,6 @@ pub(crate) fn map_profiles(ccs: &Path, state: &RegistryState, rows: &Value) -> V
                 None => json!({
                     "id": id,
                     "email": email,
-                    "plan": plan,
                     "identityKey": profile.identity_key,
                     "credentialRevision": "unavailable",
                     "identityVerified": false,

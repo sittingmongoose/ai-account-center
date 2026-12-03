@@ -1989,7 +1989,11 @@ impl FailoverCoordinator {
         if template.get("email").is_none() || template.get("email") == Some(&Value::Null) {
             result["email"] = json!(reading.email);
         }
-        result["plan"] = json!(reading.plan);
+        if target.provider == "antigravity" {
+            result.as_object_mut().map(|m| m.remove("plan"));
+        } else {
+            result["plan"] = json!(reading.plan);
+        }
         match &reading.plan_class {
             Some(class) => result["planClass"] = json!(class),
             None => {
@@ -1999,12 +2003,7 @@ impl FailoverCoordinator {
         result["sampledAt"] = json!(reading.sampled_at);
         result["fetchedAt"] = json!(reading.fetched_at);
         result["windows"] = Value::Array(reading.windows.clone());
-        match &reading.antigravity_plan {
-            Some(detail) => result["antigravityPlan"] = detail.clone(),
-            None => {
-                result.as_object_mut().map(|m| m.remove("antigravityPlan"));
-            }
-        }
+        result.as_object_mut().map(|m| m.remove("antigravityPlan"));
         result["status"] = json!(if stale { "cached" } else { "ok" });
         result["source"] = json!(format!(
             "Verified {}quota on {}{}",
@@ -2199,7 +2198,6 @@ impl FailoverCoordinator {
                 .unwrap_or_default(),
             optional_extras_context: None,
             optional_extras: None,
-            antigravity_plan: None,
         };
         let projected = contract::project_claude_extras(&reading, self.now());
         account["windows"] = Value::Array(projected.windows);

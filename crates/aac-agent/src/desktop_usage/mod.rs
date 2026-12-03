@@ -1,9 +1,9 @@
 //! Port of `scripts/account-usage/desktop_helpers.py`, `desktop_usage.py`, and `cursor_usage.py`.
 //!
 //! Shares core parsing, SQLite, Cursor, and Muse portal/native logic with `failover_additional`
-//! while providing the complete standalone desktop collector surface (including Antigravity
-//! per-model Gemini derivation, two-service deadline budgets, Windows ACL metadata checks, and
-//! bounded `desktop_helpers.request_json` HTTP safety).
+//! while providing the complete standalone desktop collector surface (including Windows ACL
+//! metadata checks and bounded `desktop_helpers.request_json` HTTP safety). Antigravity limits
+//! come from `agy usage` alone; no Google endpoint is called.
 mod antigravity;
 mod cursor;
 mod helpers;
@@ -29,20 +29,8 @@ pub const MAX_RESPONSE_BYTES: usize = desktop::MAX_RESPONSE_BYTES;
 pub const HTTP_TIMEOUT_SECS: u64 = 8;
 /// Muse native key endpoint (`desktop_usage.MUSE_URL`).
 pub const MUSE_URL: &str = desktop::MUSE_URL;
-/// Antigravity production (app) quota base URL (`desktop_usage.AGY_BASE`).
-pub const AGY_BASE: &str = desktop::AGY_BASE;
-/// Antigravity daily (CLI / T3) quota base URL (`desktop_usage.AGY_CLI_BASE`).
-pub const AGY_CLI_BASE: &str = desktop::AGY_CLI_BASE;
-/// Antigravity CLI key prefix (`desktop_usage.AGY_CLI_KEY_PREFIX`).
-pub const AGY_CLI_KEY_PREFIX: &str = desktop::AGY_CLI_KEY_PREFIX;
-/// Antigravity native client User-Agent (`desktop_usage.AGY_USER_AGENT`).
-pub const AGY_USER_AGENT: &str = desktop::AGY_USER_AGENT;
-/// Required Antigravity summary deadline budget in seconds (`desktop_usage.AGY_REQUIRED_BUDGET_SECONDS`).
+/// Required Antigravity agy read deadline budget in seconds (`desktop_usage.AGY_REQUIRED_BUDGET_SECONDS`).
 pub const AGY_REQUIRED_BUDGET_SECONDS: f64 = 14.0;
-/// Optional Antigravity per-model deadline budget in seconds (`desktop_usage.AGY_OPTIONAL_BUDGET_SECONDS`).
-pub const AGY_OPTIONAL_BUDGET_SECONDS: f64 = 13.0;
-/// Gemini reset cluster threshold in seconds (`desktop_usage.GEMINI_RESET_CLUSTER_SECONDS`).
-pub const GEMINI_RESET_CLUSTER_SECONDS: f64 = 10.0;
 /// Cursor legacy summary URL (`cursor_usage.SUMMARY_URL`).
 pub const CURSOR_SUMMARY_URL: &str = shared_cursor::SUMMARY_URL;
 /// Cursor profile URL (`cursor_usage.PROFILE_URL`).
@@ -123,25 +111,6 @@ pub trait DesktopTransport: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<Value, UsageError>> + Send + 'a>>;
 }
 
-/// Result of one Antigravity quota service read (`desktop_usage.antigravity_services`).
-#[derive(Debug, Clone)]
-pub struct AntigravityServiceResult {
-    /// Service key (`"cli"` or `"app"`).
-    pub service: &'static str,
-    /// Service base URL.
-    pub base: &'static str,
-    /// Service status (`"ok"`, `"unavailable"`, or `"rate_limited"`).
-    pub status: &'static str,
-    /// Raw group objects extracted from summary.
-    pub groups: Vec<Value>,
-    /// Normalized windows (unlabelled by service).
-    pub windows: Vec<Value>,
-    /// Optional retry-after seconds from summary or optional per-model throttle.
-    pub retry_after: Option<u64>,
-    /// Optional service failure.
-    pub error: Option<UsageError>,
-}
-
 /// Optional Windows ACL verification hook for cross-OS tests.
 pub type WindowsAclCheck<'a> = dyn Fn(&Path) -> bool + Send + Sync + 'a;
 
@@ -167,8 +136,6 @@ pub struct DesktopEnv<'a> {
     pub windows_acl: Option<&'a WindowsAclCheck<'a>>,
     /// Override discovered credential (mirrors patching `*_credentials` in Python unit tests).
     pub credential: Option<Credential>,
-    /// Override Antigravity services list (e.g. legacy single-service fixtures).
-    pub agy_services: Option<&'a [(&'static str, &'static str)]>,
     #[allow(missing_docs)]
     pub agy_binary: Option<PathBuf>,
 }
@@ -282,99 +249,12 @@ pub fn normalize_muse(payload: &Value) -> Vec<Value> {
     desktop::normalize_muse(payload)
 }
 
-/// Extract Antigravity quota groups (`desktop_usage.agy_groups`).
-pub fn agy_groups(payload: &Value) -> Vec<Value> {
-    desktop::agy_groups(payload)
-}
-
 /// Normalize Antigravity summary quota windows (`desktop_usage.normalize_antigravity`).
 pub fn normalize_antigravity(payload: &Value) -> Vec<Value> {
     desktop::normalize_antigravity(payload)
 }
 
-/// Build unavailable Antigravity service windows from a sibling service's pools
-/// (`desktop_usage.antigravity_unavailable_windows`).
-pub fn antigravity_unavailable_windows(windows: &[Value]) -> Vec<Value> {
-    desktop::antigravity_unavailable_windows(windows)
-}
-
-/// Prefix and label Antigravity windows by service (`desktop_usage.antigravity_service_label`).
-pub fn antigravity_service_label(windows: Vec<Value>, service: &str) -> Vec<Value> {
-    desktop::antigravity_service_label(windows, service)
-}
-
-/// Load Antigravity account project/plan via `loadCodeAssist` (`desktop_usage.antigravity_load`).
-pub async fn antigravity_load(
-    transport: &dyn DesktopTransport,
-    headers: &[(String, String)],
-) -> Result<Value, UsageError> {
-    antigravity::antigravity_load(transport, headers).await
-}
-
-/// Whether summary windows already report the Gemini Models group (`desktop_usage.antigravity_summary_has_gemini`).
-pub fn antigravity_summary_has_gemini(summary_windows: &[Value]) -> bool {
-    antigravity::antigravity_summary_has_gemini(summary_windows)
-}
-
-/// Derive Gemini Models windows from per-model buckets (`desktop_usage.normalize_antigravity_gemini`).
-pub fn normalize_antigravity_gemini(payload: &Value, summary_windows: &[Value]) -> Vec<Value> {
-    antigravity::normalize_antigravity_gemini(payload, summary_windows)
-}
-
-/// Extract Antigravity reported plan fields (`desktop_usage.antigravity_reported_plan`).
-pub fn antigravity_reported_plan(load: &Value) -> (Option<String>, Option<Value>) {
-    desktop::antigravity_reported_plan(load)
-}
-
-/// Normalize Antigravity optional shared AI credits (`desktop_usage.normalize_antigravity_credits`).
-pub fn normalize_antigravity_credits(load: &Value) -> Vec<Value> {
-    desktop::normalize_antigravity_credits(load)
-}
-
-/// Read installed-app Antigravity OAuth client metadata privately (`desktop_usage.antigravity_oauth_client`).
-pub fn antigravity_oauth_client_with<'a>(
-    home: &Path,
-    windows_acl: Option<&'a WindowsAclCheck<'a>>,
-) -> Result<(String, String), UsageError> {
-    desktop::antigravity_oauth_client_with(home, windows_acl).map_err(helpers::from_internal_err)
-}
-
-/// Read installed-app Antigravity OAuth client metadata privately (`desktop_usage.antigravity_oauth_client`).
-pub fn antigravity_oauth_client(home: &Path) -> Result<(String, String), UsageError> {
-    antigravity_oauth_client_with(home, None)
-}
-
-/// Refresh an Antigravity OAuth access token in memory (`desktop_usage.refresh_antigravity`).
-pub async fn refresh_antigravity<'a>(
-    credential: &Credential,
-    home: &Path,
-    transport: &dyn DesktopTransport,
-    windows_acl: Option<&'a WindowsAclCheck<'a>>,
-) -> Result<Credential, UsageError> {
-    antigravity::refresh_antigravity(credential, home, transport, windows_acl).await
-}
-
-/// Read both Antigravity quota services (`desktop_usage.antigravity_services`).
-pub async fn antigravity_services<'a>(
-    transport: &dyn DesktopTransport,
-    headers: &[(String, String)],
-    project: &str,
-    elapsed: &'a ElapsedClock<'a>,
-    per_model: bool,
-    services_override: Option<&[(&'static str, &'static str)]>,
-) -> Result<Vec<AntigravityServiceResult>, UsageError> {
-    antigravity::antigravity_services(
-        transport,
-        headers,
-        project,
-        elapsed,
-        per_model,
-        services_override,
-    )
-    .await
-}
-
-/// Fetch Antigravity quota with proactive/401 refresh (`desktop_usage.fetch_antigravity`).
+/// Fetch Antigravity quota by running `agy usage` (`desktop_usage.fetch_antigravity`).
 pub async fn fetch_antigravity(
     credential: &Credential,
     result: &mut Value,
@@ -382,15 +262,6 @@ pub async fn fetch_antigravity(
     env: &DesktopEnv<'_>,
 ) -> Result<(), UsageError> {
     antigravity::fetch_antigravity(credential, result, home, env).await
-}
-
-/// Fetch Antigravity quota using the provided access token (`desktop_usage.fetch_antigravity_quota`).
-pub async fn fetch_antigravity_quota(
-    credential: &Credential,
-    result: &mut Value,
-    env: &DesktopEnv<'_>,
-) -> Result<(), UsageError> {
-    antigravity::fetch_antigravity_quota(credential, result, env).await
 }
 
 /// Build Cursor session cookie (`desktop_usage.cursor_cookie`).

@@ -1,20 +1,14 @@
 //! G6: the Antigravity quota read path. The runtime composition's `collect` wrapper (identity
 //! cooldown, request/response identity binding, throttle holds), `usage-service.ts`'s per-profile
 //! cache and fallbacks, and the `cachedAccounts`/`invalidate` seam. The quota worker itself is an
-//! input: the caller supplies `collectQuota(profileId)`, so a fixture can script every sample and
-//! no native program or provider is reached here.
-//!
-//! Parity is against the recorded answers in `tests/parity/g6/quota-cases.json` +
-//! `quota-expected.json`; the TypeScript `quota-oracle.mjs` that recorded them was deleted with
-//! the switching code, so the fixtures and answers are the frozen contract.
+//! input: the caller supplies `collectQuota(profileId)`. Antigravity limits come from agy
+//! through the AAC agent; this path never reaches Google itself.
 
 use crate::antigravity_runtime::{
     LiveIdentity, ProfileRecord, RegistryState, js_date, map_profiles, read_credential,
     read_inventory,
 };
-use aac_views::antigravity::{
-    display_text_value, email_value, plan_at, pool_window_value, public_profile, timestamp_word,
-};
+use aac_views::antigravity::{email_value, pool_window_value, public_profile, timestamp_word};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -28,7 +22,7 @@ const MAX_WINDOWS: usize = 256;
 const MAX_PROFILES: usize = 16;
 const IDENTITY_UNBOUND_MESSAGE: &str =
     "Antigravity usage could not be matched to this saved account.";
-const UNAVAILABLE_MESSAGE: &str = "Antigravity usage is temporarily unavailable.";
+const UNAVAILABLE_MESSAGE: &str = "Antigravity limits come from agy through the AAC agent.";
 const SIGN_IN_MESSAGE: &str = "This Antigravity profile needs to sign in again.";
 const CACHED_MESSAGE: &str = "Showing the last successful Antigravity usage reading.";
 const LAST_SAVED_MESSAGE: &str =
@@ -84,13 +78,11 @@ struct Snapshot {
     identity_key: String,
     credential_revision: String,
     email: Option<String>,
-    plan: Option<String>,
     status: String,
     fetched_at: Option<String>,
     sampled_at: Option<String>,
     windows: Vec<Value>,
     retry_after_seconds: Option<f64>,
-    reported_plan: Option<Value>,
     identity_verified: bool,
     identity_validation: String,
     source: String,
@@ -108,7 +100,6 @@ impl Snapshot {
             identity_key: text(value.get("identityKey")).unwrap_or_default(),
             credential_revision: text(value.get("credentialRevision")).unwrap_or_default(),
             email: text(value.get("email")),
-            plan: text(value.get("plan")),
             status: text(value.get("status")).unwrap_or_default(),
             fetched_at: text(value.get("fetchedAt")),
             sampled_at: text(value.get("sampledAt")),
@@ -121,17 +112,11 @@ impl Snapshot {
                 .get("retryAfterSeconds")
                 .and_then(Value::as_f64)
                 .filter(|n| n.is_finite()),
-            reported_plan: value.get("reportedPlan").cloned(),
             identity_verified: value.get("identityVerified").and_then(Value::as_bool) == Some(true),
             identity_validation: text(value.get("identityValidation")).unwrap_or_default(),
             source: text(value.get("source")).unwrap_or_default(),
-            quota_method: text(value.get("quotaMethod")).filter(|m| {
-                matches!(
-                    m.as_str(),
-                    aac_agent::agy_usage::METHOD_AGY_USAGE
-                        | aac_agent::agy_usage::METHOD_HTTP_FALLBACK
-                )
-            }),
+            quota_method: text(value.get("quotaMethod"))
+                .filter(|m| m.as_str() == aac_agent::agy_usage::METHOD_AGY_USAGE),
         }
     }
 
@@ -152,7 +137,6 @@ fn unavailable(record: &ProfileRecord, status: &str, validation: &str) -> Value 
         "identityKey": record.identity_key,
         "credentialRevision": record.credential.fingerprint,
         "email": record.email,
-        "plan": record.plan,
         "status": status,
         "fetchedAt": Value::Null,
         "sampledAt": Value::Null,
@@ -358,7 +342,6 @@ fn worker_value(snapshot: &Snapshot) -> Value {
         "identityKey": snapshot.identity_key,
         "credentialRevision": snapshot.credential_revision,
         "email": snapshot.email,
-        "plan": snapshot.plan,
         "status": snapshot.status,
         "fetchedAt": snapshot.fetched_at,
         "sampledAt": snapshot.sampled_at,
@@ -369,9 +352,6 @@ fn worker_value(snapshot: &Snapshot) -> Value {
     });
     if let Some(retry) = snapshot.retry_after_seconds {
         out["retryAfterSeconds"] = json!(retry);
-    }
-    if let Some(reported) = &snapshot.reported_plan {
-        out["reportedPlan"] = reported.clone();
     }
     if let Some(method) = &snapshot.quota_method {
         out["quotaMethod"] = json!(method);
@@ -406,36 +386,18 @@ impl Cache {
     }
 }
 
-fn plan_fields(
-    plan: Option<&str>,
-    sampled: Option<&Value>,
-    reported: Option<&Value>,
-    clock: i64,
-) -> (Value, Option<Value>) {
-    plan_at(plan, sampled, reported, clock as f64)
-}
-
-fn fallback(profile: &Profile, clock: i64) -> Value {
+fn fallback(profile: &Profile) -> Value {
     let Some(public) = profile.public_row() else {
         return json!({});
     };
     let email = public["email"].clone();
     let available = public["available"] == json!(true);
-    let verified_at = public["verifiedAt"].clone();
-    let plan = public["plan"].as_str();
-    let (display_plan, plan_detail) = plan_fields(
-        plan,
-        Some(&verified_at).filter(|value| !value.is_null()),
-        None,
-        clock,
-    );
-    let mut out = json!({
+    json!({
         "id": format!("antigravity:profile:{}", profile.id),
         "provider": "antigravity",
         "providerLabel": "Antigravity",
         "label": profile.label.as_ref().map_or(email, |label| json!(label)),
         "email": (profile.public_row().map(|row| row["email"].clone())).unwrap_or(Value::Null),
-        "plan": display_plan,
         "platform": "ubuntu",
         "source": "Antigravity saved login on Ubuntu",
         "status": if available { "unavailable" } else { "needs_sign_in" },
@@ -451,15 +413,11 @@ fn fallback(profile: &Profile, clock: i64) -> Value {
             "antigravityProfileId": profile.id,
             "antigravityHostIds": if available { json!(["ubuntu"]) } else { json!([]) },
         },
-    });
-    if let Some(detail) = plan_detail {
-        out["antigravityPlan"] = detail;
-    }
-    out
+    })
 }
 
 fn apply_sample(profile: &Profile, sample: Option<&Value>, cache: &mut Cache, now: i64) -> Value {
-    let mut result = fallback(profile, now);
+    let mut result = fallback(profile);
     let mut invalidate_last_good = false;
     let mut retry_after = FAILURE_BACKOFF_MS;
     let mut reported_backoff = false;
@@ -503,33 +461,11 @@ fn apply_sample(profile: &Profile, sample: Option<&Value>, cache: &mut Cache, no
             "cached" | "needs_sign_in" | "unavailable" => snapshot.status.as_str(),
             _ => "error",
         };
-        let plan_text = display_text_value(Some(&json!(snapshot.plan)), 80);
-        let plan_text = if status == "ok" {
-            plan_text
-        } else {
-            plan_text.or_else(|| result["plan"].as_str().map(str::to_owned))
-        };
         result["status"] = json!(status);
         result["fetchedAt"] = timestamp_value(snapshot.fetched_at.as_deref());
         result["sampledAt"] = timestamp_value(snapshot.sampled_at.as_deref());
         if let Some(method) = &snapshot.quota_method {
             result["quotaMethod"] = json!(method);
-        }
-        let sampled = result["sampledAt"].clone();
-        let fetched = result["fetchedAt"].clone();
-        let observed = if sampled.is_null() { fetched } else { sampled };
-        let (display_plan, plan_detail) = plan_fields(
-            plan_text.as_deref(),
-            Some(&observed).filter(|value| !value.is_null()),
-            snapshot.reported_plan.as_ref(),
-            now,
-        );
-        result["plan"] = display_plan;
-        result
-            .as_object_mut()
-            .map(|object| object.remove("antigravityPlan"));
-        if let Some(detail) = plan_detail {
-            result["antigravityPlan"] = detail;
         }
         let sampled_ms = result["sampledAt"].as_str().and_then(js_date);
         let fresh_enough = sampled_ms.is_some_and(|at| at <= now + 30_000);
@@ -541,8 +477,7 @@ fn apply_sample(profile: &Profile, sample: Option<&Value>, cache: &mut Cache, no
                     .take(MAX_WINDOWS)
                     .filter_map(pool_window_value)
                     .collect();
-                let policy = result["antigravityPlan"]["quotaPolicy"].as_str();
-                if windows.is_empty() && policy != Some("none") {
+                if windows.is_empty() {
                     result["status"] = json!("error");
                 }
                 result["windows"] = Value::Array(windows);
@@ -690,7 +625,7 @@ impl QuotaService {
                     || !profile.available
                 {
                     self.caches.remove(&profile.id);
-                    let mut row = fallback(profile, read.now);
+                    let mut row = fallback(profile);
                     row["isActive"] = json!(profile.selected);
                     profile.shown(&mut row);
                     return row;
@@ -708,12 +643,11 @@ impl QuotaService {
         reason = "the synchronous tray seam; wired with the runtime cache"
     )]
     fn cached_accounts(&self, read: &Read<'_>) -> Vec<Value> {
-        let now = read.now;
         self.profiles(read)
             .iter()
             .map(|profile| {
                 if !profile.identity_verified || !profile.available {
-                    return fallback(profile, now);
+                    return fallback(profile);
                 }
                 let cache = self.caches.get(&profile.id);
                 let revision = profile.revision_key();
@@ -740,7 +674,7 @@ impl QuotaService {
                         return row;
                     }
                 }
-                fallback(profile, now)
+                fallback(profile)
             })
             .collect()
     }
@@ -799,7 +733,7 @@ impl QuotaService {
         let now = read.now;
         if !profile.identity_verified || !profile.available {
             self.caches.remove(&profile.id);
-            let mut row = fallback(profile, now);
+            let mut row = fallback(profile);
             row["isActive"] = json!(profile.selected);
             profile.shown(&mut row);
             return row;
@@ -840,10 +774,7 @@ impl QuotaService {
                 collect_quota(read.ccs, read.state, &profile.id, cooldowns, worker, now);
             apply_sample(profile, collected.as_ref(), cache, now)
         } else {
-            cache
-                .result
-                .clone()
-                .unwrap_or_else(|| fallback(profile, now))
+            cache.result.clone().unwrap_or_else(|| fallback(profile))
         };
         let mut row = result;
         row["isActive"] = json!(profile.selected);
@@ -856,24 +787,6 @@ pub(crate) fn public_quotas(accounts: &[Value], now: i64, clock: i64) -> Option<
     aac_views::antigravity::quotas_words(accounts, now as f64, clock as f64)
 }
 
-/// One `SavedQuotaRequest`: the immutable saved credential and the identity it was verified as.
-pub struct QuotaRequest<'a> {
-    /// The saved profile id the answer must name.
-    pub profile_id: &'a str,
-    /// The saved account email, compared lower-case.
-    pub email: &'a str,
-    /// The profile's identity key.
-    pub identity_key: &'a str,
-    /// The credential fingerprint the bytes must hash to.
-    pub credential_revision: &'a str,
-    /// The verified identity the credential represents.
-    pub identity: &'a LiveIdentity,
-    /// The saved credential's format (sent to no one).
-    pub credential_format: &'a str,
-    /// The saved credential bytes; they travel on stdin only.
-    pub credential_bytes: &'a [u8],
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -883,7 +796,6 @@ mod tests {
     use serde_json::Value;
 
     const CASES: &str = include_str!("../../../tests/parity/g6/quota-cases.json");
-    const EXPECTED: &str = include_str!("../../../tests/parity/g6/quota-expected.json");
 
     fn private(path: &Path, directory: bool) {
         #[cfg(unix)]
@@ -951,35 +863,6 @@ mod tests {
         (temp, ccs)
     }
 
-    fn snapshot(state: &RegistryState, profile_id: &str, sample: &Value, at: &str) -> Value {
-        let record = state.profile(profile_id).unwrap();
-        let identity_key = match sample.get("identityKey").and_then(Value::as_str) {
-            Some("other") => "f".repeat(64),
-            _ => record.identity_key.clone(),
-        };
-        let mut out = json!({
-            "profileId": profile_id,
-            "identityKey": identity_key,
-            "credentialRevision": record.credential.fingerprint,
-            "email": record.email,
-            "plan": sample.get("plan").and_then(Value::as_str),
-            "status": sample["status"],
-            "fetchedAt": sample.get("sampledAt").and_then(Value::as_str).unwrap_or(at),
-            "sampledAt": sample.get("sampledAt").and_then(Value::as_str).unwrap_or(at),
-            "windows": sample.get("windows").cloned().unwrap_or_else(|| json!([])),
-            "source": sample["source"],
-            "identityVerified": sample["identityVerified"],
-            "identityValidation": sample["identityValidation"],
-        });
-        if let Some(retry) = sample.get("retryAfterSeconds") {
-            out["retryAfterSeconds"] = retry.clone();
-        }
-        if let Some(reported) = sample.get("reportedPlan") {
-            out["reportedPlan"] = reported.clone();
-        }
-        out
-    }
-
     #[test]
     fn a_renamed_profile_shows_its_label_on_every_row_and_follows_a_rename_at_once() {
         let cases: Value = serde_json::from_str(CASES).unwrap();
@@ -1019,62 +902,5 @@ mod tests {
         assert_eq!(row["label"], "Work Gemini");
         assert_eq!(row["email"], email);
         assert_eq!(row["capabilities"]["antigravityProfileId"], json!(first));
-    }
-
-    #[test]
-    fn the_accounts_and_public_quotas_match_the_typescript_oracle_every_step() {
-        let cases: Value = serde_json::from_str(CASES).unwrap();
-        let expected: Value = serde_json::from_str(EXPECTED).unwrap();
-        let clock = expected["clock"].as_i64().unwrap();
-        let expected = expected["cases"].as_array().unwrap();
-        assert_eq!(expected.len(), cases["cases"].as_array().unwrap().len());
-        for (case, oracle) in cases["cases"].as_array().unwrap().iter().zip(expected) {
-            let registry = &cases["registry"];
-            let (_temp, ccs) = materialize(registry);
-            let live = registry
-                .get("live")
-                .filter(|value| !value.is_null())
-                .and_then(LiveIdentity::from_value);
-            let state = read_state(&ccs).unwrap();
-            let mut service = QuotaService::default();
-            let mut cooldowns = Cooldowns::default();
-            let steps = case["steps"].as_array().unwrap();
-            assert_eq!(steps.len(), oracle["steps"].as_array().unwrap().len());
-            for (step, want) in steps.iter().zip(oracle["steps"].as_array().unwrap()) {
-                let now = js_date(step["at"].as_str().unwrap()).unwrap();
-                let samples = step["samples"].as_object().unwrap().clone();
-                let mut worker = |profile_id: &str| {
-                    samples.get(profile_id).map(|sample| {
-                        snapshot(&state, profile_id, sample, step["at"].as_str().unwrap())
-                    })
-                };
-                let read = Read {
-                    ccs: &ccs,
-                    state: &state,
-                    live: live.as_ref(),
-                    now,
-                };
-                let accounts = service.get_accounts(
-                    &read,
-                    &mut worker,
-                    &mut cooldowns,
-                    step["refresh"].as_bool().unwrap_or(false),
-                );
-                assert_eq!(
-                    &json!(accounts),
-                    &want["accounts"],
-                    "{} {}",
-                    case["name"],
-                    step["at"]
-                );
-                assert_eq!(
-                    &public_quotas(&accounts, now, clock).unwrap(),
-                    &want["quotas"],
-                    "{} quotas {}",
-                    case["name"],
-                    step["at"]
-                );
-            }
-        }
     }
 }

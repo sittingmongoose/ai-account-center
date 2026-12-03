@@ -491,8 +491,6 @@ pub struct UsageReading {
     pub optional_extras_context: Option<String>,
     /// The optional-extra availability.
     pub optional_extras: Option<Value>,
-    /// The antigravity plan detail.
-    pub antigravity_plan: Option<Value>,
 }
 
 impl UsageReading {
@@ -513,9 +511,6 @@ impl UsageReading {
         }
         if let Some(extras) = &self.optional_extras {
             out.insert("optionalExtras".into(), extras.clone());
-        }
-        if let Some(detail) = &self.antigravity_plan {
-            out.insert("antigravityPlan".into(), detail.clone());
         }
         Value::Object(out)
     }
@@ -614,7 +609,6 @@ pub fn parse_reading(value: &Value, now: f64) -> Option<UsageReading> {
         windows,
         optional_extras_context: None,
         optional_extras: None,
-        antigravity_plan: None,
     };
     if let Some(ctx) = obj.get("optionalExtrasContext").and_then(Value::as_str)
         && hex_digest(ctx)
@@ -630,26 +624,6 @@ pub fn parse_reading(value: &Value, now: f64) -> Option<UsageReading> {
         {
             reading.optional_extras = Some(json!({"resetCredits": rc, "prepaidBalance": pb}));
         }
-    }
-    let observed = reading
-        .sampled_at
-        .as_deref()
-        .or(reading.fetched_at.as_deref())
-        .and_then(parse_ms);
-    let sampled = observed.map(|ms| json!(ms as i64));
-    if let Some(reported) = obj.get("reportedPlan").filter(|v| v.is_object()) {
-        let (plan, detail) = aac_views::antigravity::plan_at(
-            reading.plan.as_deref(),
-            sampled.as_ref(),
-            Some(reported),
-            now,
-        );
-        reading.plan = plan.as_str().map(str::to_owned);
-        reading.antigravity_plan = detail;
-    } else if obj.get("antigravityPlan").is_some_and(Value::is_object) {
-        let (_plan, detail) =
-            aac_views::antigravity::plan_at(reading.plan.as_deref(), sampled.as_ref(), None, now);
-        reading.antigravity_plan = detail;
     }
     Some(reading)
 }

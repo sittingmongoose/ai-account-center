@@ -3,7 +3,7 @@
 //!
 //! Fixture tests use invented homes; production reads no script and starts no Python worker.
 
-use crate::antigravity_quota::{Cooldowns, QuotaRequest, QuotaService, public_quotas};
+use crate::antigravity_quota::{Cooldowns, QuotaService, public_quotas};
 use crate::antigravity_runtime::{
     LiveIdentity, RegistryRead, empty_inventory, inventory_from_state, read_registry, sha256_hex,
 };
@@ -120,7 +120,17 @@ impl Host {
     }
 
     pub(crate) fn validate_credential(&self, credential: &[u8]) -> Option<LiveIdentity> {
-        crate::antigravity_worker::validate_credential_live(&self.home, credential)
+        let cred =
+            aac_files::antigravity_store::PrivateCredential::new(credential.to_vec()).ok()?;
+        let now_ms = i64::try_from(aac_core::UtcMs::now().ok()?.get()).ok()?;
+        let verified = aac_files::antigravity_store::local_identity(&cred, now_ms).ok()?;
+        LiveIdentity::from_value(&serde_json::json!({
+            "email": verified.email,
+            "subject": verified.subject,
+            "plan": Value::Null,
+            "verifiedAt": verified.verified_at,
+            "source": verified.source,
+        }))
     }
 
     pub(crate) fn install_native_credential(&self, credential: &[u8], expected: &str) -> bool {
@@ -169,21 +179,7 @@ impl Host {
         let live = self.live_identity(now);
         let mut guard = self.state.lock().ok()?;
         let guard = &mut *guard;
-        let registry = &state;
-        let mut collect = |profile_id: &str| -> Option<Value> {
-            let record = registry.profile(profile_id)?;
-            let bytes = read_credential_bytes(&self.ccs, record)?;
-            let request = QuotaRequest {
-                profile_id: &record.id,
-                email: &record.email,
-                identity_key: &record.identity_key,
-                credential_revision: &record.credential.fingerprint,
-                identity: &record.credential.identity,
-                credential_format: "antigravity-consumer-json",
-                credential_bytes: &bytes,
-            };
-            crate::antigravity_worker::collect_quota_live(&self.home, &request)
-        };
+        let mut collect = |_: &str| -> Option<Value> { None };
         let read = crate::antigravity_quota::Read {
             ccs: &self.ccs,
             state: &state,
@@ -196,28 +192,6 @@ impl Host {
                 .get_accounts(&read, &mut collect, &mut guard.cooldowns, refresh),
         )
     }
-}
-
-fn read_credential_bytes(
-    ccs: &Path,
-    record: &crate::antigravity_runtime::ProfileRecord,
-) -> Option<Vec<u8>> {
-    let file = ccs
-        .join("antigravity-instances")
-        .join(&record.id)
-        .join("ubuntu")
-        .join(format!("credential-{}.bin", record.credential.fingerprint));
-    let bytes = match aac_files::read::read(
-        &file,
-        &aac_files::read::ReadPolicy::capped(16_384)
-            .leaf(aac_files::read::Leaf::Refuse)
-            .owner(aac_files::read::Owner::Mine)
-            .mode(aac_files::read::Mode::Private),
-    ) {
-        aac_files::read::Read::Bytes(bytes, _) => bytes,
-        _ => return None,
-    };
-    (sha256_hex(&bytes) == record.credential.fingerprint).then_some(bytes)
 }
 
 fn file_identity(home: &Path) -> Option<String> {

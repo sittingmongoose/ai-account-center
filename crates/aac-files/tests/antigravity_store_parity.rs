@@ -1,15 +1,15 @@
-//! RED/GREEN parity tests for `aac_files::antigravity_store` against the 4 file/platform
-//! Antigravity Python workers (`auth_platforms.py`, `native_credential_worker.py`,
-//! `desktop_usage.py:antigravity_oauth_client`, `runtime_health.py`) plus `masked_credential_state`.
+//! RED/GREEN parity tests for `aac_files::antigravity_store` against the file/platform
+//! Antigravity workers (`auth_platforms.py`, `native_credential_worker.py`,
+//! `runtime_health.py`) plus `masked_credential_state`. Identity is local-only:
+//! Google is never called.
 #![allow(clippy::unwrap_used)]
 #![cfg_attr(not(target_os = "linux"), allow(unused_imports, dead_code))]
 
 use aac_files::antigravity_store::{
-    AuthErrorKind, MaskedCredentialState, PrivateCredential, ProviderCallError, SecureFileStore,
-    UbuntuBackendProbe, UbuntuFileStore, execute_native_bytes, execute_native_packet,
+    AuthErrorKind, MaskedCredentialState, PrivateCredential, SecureFileStore, UbuntuBackendProbe,
+    UbuntuFileStore, execute_native_bytes, execute_native_packet, local_identity,
     masked_credential_state, parse_credential, parse_strict_json_object, probe_ubuntu_backend_at,
-    read_antigravity_oauth_client, read_masked_credential, refresh_in_memory, runtime_health,
-    sha256_hex, verify_identity,
+    read_masked_credential, runtime_health, sha256_hex,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::json;
@@ -17,6 +17,8 @@ use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
+
+const SAMPLE_ID_TOKEN: &str = "eyJhbGciOiJSUzI1NiJ9.eyJlbWFpbCI6IkFsaWNlQEV4YW1wbGUuY29tIiwiZW1haWxfdmVyaWZpZWQiOnRydWUsInN1YiI6Ijk5ODg3NyJ9.sig";
 
 fn sample_cred(access: &str, refresh: &str, expiry: &str) -> Vec<u8> {
     json!({
@@ -26,7 +28,8 @@ fn sample_cred(access: &str, refresh: &str, expiry: &str) -> Vec<u8> {
             "refresh_token": refresh,
             "token_type": "Bearer",
             "expiry": expiry,
-        }
+        },
+        "id_token": SAMPLE_ID_TOKEN,
     })
     .to_string()
     .into_bytes()
@@ -100,53 +103,27 @@ fn parse_credential_validates_schema_and_redacts_debug() {
 }
 
 #[test]
-fn verify_identity_and_refresh_in_memory_match_python_semantics() {
+fn local_identity_reads_the_id_token_claims_without_google() {
     let raw = sample_cred("acc-1", "ref-1", "2026-11-26T22:00:00Z");
     let cred = PrivateCredential::new(raw).unwrap();
     let now_ms = 1_795_728_000_000i64;
-    let id = verify_identity(
-        &cred,
-        |tok| {
-            assert_eq!(tok, "acc-1");
-            Ok(json!({"email":"User@Example.COM","id":"1234567890","verified_email":true}))
-        },
-        now_ms,
-    )
-    .unwrap();
-    assert_eq!(id.email, "user@example.com");
-    assert_eq!(id.subject, "1234567890");
-    assert_eq!(id.source, "provider-userinfo");
-    assert_eq!(id.authority, "Google OAuth2 userinfo");
-    assert!(!format!("{id:?}").contains("1234567890"));
+    let id = local_identity(&cred, now_ms).unwrap();
+    assert_eq!(id.email, "alice@example.com");
+    assert_eq!(id.subject, "998877");
+    assert_eq!(id.source, "native-runtime");
+    assert_eq!(id.authority, "Antigravity token file");
+    assert!(!format!("{id:?}").contains("998877"));
     assert_eq!(
         id.identity_key(),
-        sha256_hex(br#"["antigravity","user@example.com","1234567890"]"#)
+        sha256_hex(br#"["antigravity","alice@example.com","998877"]"#)
     );
 
-    let err = verify_identity(
-        &cred,
-        |_| Ok(json!({"email":"user@example.com","id":"123","verified_email":false})),
-        now_ms,
-    )
-    .unwrap_err();
-    assert_eq!(err.kind, AuthErrorKind::IdentityMismatch);
-
-    let err = verify_identity(&cred, |_| Err(ProviderCallError::NeedsSignIn), now_ms).unwrap_err();
-    assert_eq!(err.kind, AuthErrorKind::NeedsSignIn);
-
-    let renewed = refresh_in_memory(
-        &cred,
-        |rt| {
-            assert_eq!(rt, "ref-1");
-            Ok(json!({"access_token": "acc-2", "expires_in": 3600}))
-        },
-        now_ms,
-    )
-    .unwrap();
-    let parsed = parse_credential(renewed.raw()).unwrap();
-    assert_eq!(parsed.access_token, "acc-2");
-    assert_eq!(parsed.refresh_token, "ref-1");
-    assert!(parsed.expiry.ends_with('Z'));
+    let expired =
+        PrivateCredential::new(sample_cred("acc-1", "ref-1", "2020-01-01T00:00:00Z")).unwrap();
+    assert_eq!(
+        local_identity(&expired, now_ms).unwrap_err().kind,
+        AuthErrorKind::NeedsSignIn
+    );
 }
 
 #[cfg(target_os = "linux")]
@@ -251,13 +228,7 @@ fn native_credential_worker_protocol_round_trip() {
     let store = UbuntuFileStore::with_probe(dir.path(), ok_probe);
     let now_ms = 1_795_728_000_000i64;
 
-    let read = execute_native_packet(
-        &json!({"operation": "read"}),
-        &store,
-        |_| unreachable!(),
-        now_ms,
-    )
-    .unwrap();
+    let read = execute_native_packet(&json!({"operation": "read"}), &store, now_ms).unwrap();
     assert_eq!(read["format"], "antigravity-consumer-json");
     assert_eq!(read["revision"], sha256_hex(&raw_a));
     assert_eq!(
@@ -267,13 +238,8 @@ fn native_credential_worker_protocol_round_trip() {
         raw_a
     );
 
-    let bound = execute_native_packet(
-        &json!({"operation": "bind-current"}),
-        &store,
-        |_| Ok(json!({"email":"Alice@Example.com","id":"998877","verified_email":true})),
-        now_ms,
-    )
-    .unwrap();
+    let bound =
+        execute_native_packet(&json!({"operation": "bind-current"}), &store, now_ms).unwrap();
     assert_eq!(bound["email"], "alice@example.com");
     assert_eq!(bound["subject"], "998877");
     assert_eq!(bound["credentialCurrent"], true);
@@ -283,7 +249,6 @@ fn native_credential_worker_protocol_round_trip() {
         execute_native_bytes(
             br#"{"operation":"read","operation":"read"}"#,
             &store,
-            |_| unreachable!(),
             now_ms
         )
         .is_err()
@@ -295,13 +260,7 @@ fn native_credential_worker_protocol_round_trip() {
         "expectedFingerprint": sha256_hex(&raw_a),
     });
     let installed: serde_json::Value = serde_json::from_slice(
-        &execute_native_bytes(
-            &serde_json::to_vec(&install_req).unwrap(),
-            &store,
-            |_| unreachable!(),
-            now_ms,
-        )
-        .unwrap(),
+        &execute_native_bytes(&serde_json::to_vec(&install_req).unwrap(), &store, now_ms).unwrap(),
     )
     .unwrap();
     assert_eq!(installed["installedFingerprint"], sha256_hex(&raw_b));
@@ -312,49 +271,10 @@ fn native_credential_worker_protocol_round_trip() {
         "receipt": installed["rollbackState"],
         "previousCredentialBase64": STANDARD.encode(&raw_a),
     });
-    let restored = execute_native_packet(&rb_req, &store, |_| unreachable!(), now_ms).unwrap();
+    let restored = execute_native_packet(&rb_req, &store, now_ms).unwrap();
     assert_eq!(restored["restored"], true);
 }
 
-#[cfg(unix)]
-#[test]
-fn oauth_client_metadata_enforces_strict_int_schema_and_mode() {
-    let dir = tempfile::tempdir().unwrap();
-    let folder = dir.path().join(".ccs/account-usage");
-    fs::create_dir_all(&folder).unwrap();
-    set_mode(&folder, 0o700);
-    let file = folder.join("antigravity-oauth-client.json");
-
-    let valid = r#"{"schemaVersion":1,"clientId":"12345-abc.apps.googleusercontent.com","clientSecret":"GOCSPX-abc_123"}"#;
-    fs::write(&file, valid).unwrap();
-    set_mode(&file, 0o600);
-    let client = read_antigravity_oauth_client(dir.path()).unwrap();
-    assert_eq!(client.client_id, "12345-abc.apps.googleusercontent.com");
-    assert_eq!(client.client_secret, "GOCSPX-abc_123");
-    assert!(!format!("{client:?}").contains("GOCSPX-abc_123"));
-
-    fs::write(
-        &file,
-        r#"{"schemaVersion":1.0,"clientId":"12345-abc.apps.googleusercontent.com","clientSecret":"GOCSPX-abc_123"}"#,
-    )
-    .unwrap();
-    set_mode(&file, 0o600);
-    assert!(read_antigravity_oauth_client(dir.path()).is_err());
-
-    fs::write(
-        &file,
-        r#"{"schemaVersion":1,"schemaVersion":1,"clientId":"12345-abc.apps.googleusercontent.com","clientSecret":"GOCSPX-abc_123"}"#,
-    )
-    .unwrap();
-    set_mode(&file, 0o600);
-    assert!(read_antigravity_oauth_client(dir.path()).is_err());
-
-    fs::write(&file, valid).unwrap();
-    set_mode(&file, 0o644);
-    assert!(read_antigravity_oauth_client(dir.path()).is_err());
-}
-
-#[cfg(unix)]
 #[test]
 fn masked_credential_state_and_read_match_driver_and_sandbox() {
     let dir = tempfile::tempdir().unwrap();

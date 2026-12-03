@@ -70,8 +70,8 @@ Notes
   the code back. History and settings are not touched. Sign in again keeps the
   same Google account; when the profile is the live Antigravity login, the live
   login is renewed too. Remove profiles in the dashboard. AI Account Center no
-  longer switches the live login (activate is retired); it reads each profile's
-  usage.
+  longer switches the live login (activate is retired); Antigravity limits are
+  read only through agy usage, never from Google's internal APIs.
 "
 }
 

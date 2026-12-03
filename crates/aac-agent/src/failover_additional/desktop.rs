@@ -1,4 +1,4 @@
-use aac_files::read::{Ancestors, Mode, Owner, Read, ReadPolicy};
+use aac_files::read::{Read, ReadPolicy};
 use base64::{
     Engine,
     alphabet::URL_SAFE,
@@ -21,11 +21,7 @@ use std::{
 };
 
 pub(crate) const MAX_RESPONSE_BYTES: usize = 65_536;
-pub(crate) const AGY_BASE: &str = "https://cloudcode-pa.googleapis.com/v1internal:";
-pub(crate) const AGY_CLI_BASE: &str = "https://daily-cloudcode-pa.googleapis.com/v1internal:";
 pub(crate) const AGY_CLI_KEY_PREFIX: &str = "cli-";
-pub(crate) const AGY_USER_AGENT: &str =
-    "antigravity/hub/2.24.0 (aidev_client; os_type=linux; arch=amd64)";
 pub(crate) const MUSE_URL: &str = "https://api.meta.ai/muse-code/key";
 
 static SECRET_TEXT_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -50,13 +46,6 @@ static SELECTOR_FAMILY_RE: LazyLock<Regex> = LazyLock::new(|| {
 static SELECTOR_EXACT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\A[A-Za-z0-9][A-Za-z0-9:_.@-]{0,159}\z")
         .unwrap_or_else(|_| unreachable!("constant regex"))
-});
-static GOOGLE_CLIENT_ID_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\A[A-Za-z0-9._-]{1,256}\.apps\.googleusercontent\.com\z")
-        .unwrap_or_else(|_| unreachable!("constant regex"))
-});
-static GOOGLE_CLIENT_SECRET_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\A[A-Za-z0-9_-]{1,256}\z").unwrap_or_else(|_| unreachable!("constant regex"))
 });
 
 static FORGIVING_URL_SAFE: LazyLock<GeneralPurpose> = LazyLock::new(|| {
@@ -192,25 +181,6 @@ impl Credential {
             plan,
             google_client,
         })
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct UsageError {
-    pub status: &'static str,
-    pub message: &'static str,
-    pub failure_code: Option<&'static str>,
-    pub retry_after: Option<u64>,
-}
-
-impl UsageError {
-    pub(crate) fn new(status: &'static str, message: &'static str) -> Self {
-        Self {
-            status,
-            message,
-            failure_code: None,
-            retry_after: None,
-        }
     }
 }
 
@@ -905,103 +875,6 @@ pub(crate) fn normalize_antigravity(payload: &Value) -> Vec<Value> {
     windows
 }
 
-pub(crate) fn antigravity_reported_plan(load: &Value) -> (Option<String>, Option<Value>) {
-    let mut reported = Map::new();
-    let plan_type = load
-        .get("planInfo")
-        .and_then(|v| v.get("planType"))
-        .and_then(|v| safe_text(v, 80));
-    if let Some(ref pt) = plan_type {
-        reported.insert("planType".into(), json!(pt));
-    }
-    for key in ["paidTier", "currentTier"] {
-        if let Some(tier) = load.get(key).and_then(Value::as_object) {
-            let mut display = Map::new();
-            for field in ["id", "name"] {
-                if let Some(val) = tier.get(field).and_then(|v| safe_text(v, 80)) {
-                    display.insert(field.into(), json!(val));
-                }
-            }
-            if !display.is_empty() {
-                reported.insert(key.into(), Value::Object(display));
-            }
-        }
-    }
-    let tier = reported
-        .get("paidTier")
-        .or_else(|| reported.get("currentTier"))
-        .and_then(Value::as_object);
-    let plan = plan_type.or_else(|| {
-        tier.and_then(|t| {
-            t.get("name")
-                .or_else(|| t.get("id"))
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
-    });
-    let reported_out = (!reported.is_empty()).then_some(Value::Object(reported));
-    (plan, reported_out)
-}
-
-pub(crate) fn normalize_antigravity_credits(load: &Value) -> Vec<Value> {
-    let Some(credits) = load
-        .get("paidTier")
-        .and_then(|v| v.get("availableCredits"))
-        .and_then(Value::as_array)
-        .filter(|arr| !arr.is_empty() && arr.len() <= 64)
-    else {
-        return Vec::new();
-    };
-    let amounts: Vec<f64> = credits
-        .iter()
-        .filter_map(|item| item.get("creditAmount").and_then(counter))
-        .collect();
-    if amounts.is_empty() {
-        return Vec::new();
-    }
-    let total: f64 = amounts.into_iter().sum();
-    if !total.is_finite() || total < 0.0 {
-        return Vec::new();
-    }
-    vec![quota_window(WindowSpec {
-        key: "google-ai-credits",
-        label: "AI credits (overage)",
-        kind: "balance",
-        remaining: Some(total),
-        unit: Some("credits".to_owned()),
-        ..Default::default()
-    })]
-}
-
-pub(crate) fn antigravity_unavailable_windows(windows: &[Value]) -> Vec<Value> {
-    windows
-        .iter()
-        .filter_map(|w| {
-            let obj = w.as_object()?;
-            let kind = obj
-                .get("kind")
-                .and_then(Value::as_str)
-                .unwrap_or("rate_limit");
-            if kind != "rate_limit" {
-                return None;
-            }
-            Some(json!({
-                "key": obj.get("key").cloned().unwrap_or(Value::Null),
-                "label": obj.get("label").cloned().unwrap_or(Value::Null),
-                "usedPercent": null,
-                "remainingPercent": null,
-                "resetAt": null,
-                "windowMinutes": obj.get("windowMinutes").cloned().unwrap_or(Value::Null),
-                "used": null,
-                "limit": null,
-                "unit": null,
-                "kind": kind,
-                "status": "unavailable"
-            }))
-        })
-        .collect()
-}
-
 pub(crate) fn antigravity_service_label(mut windows: Vec<Value>, service: &str) -> Vec<Value> {
     let where_label = if service == "cli" {
         "In T3 (Antigravity CLI)"
@@ -1101,144 +974,6 @@ impl<'de> Deserialize<'de> for StrictValue {
         }
         deserializer.deserialize_any(StrictVisitor)
     }
-}
-
-#[cfg(windows)]
-pub(crate) fn windows_private_metadata(path: &Path) -> bool {
-    use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
-
-    let literal = path.to_string_lossy().replace('\'', "''");
-    let script = format!(
-        "$ErrorActionPreference='Stop';\
-         $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value;\
-         $acl=Get-Acl -LiteralPath '{literal}';\
-         if(-not $acl.AreAccessRulesProtected){{exit 1}};\
-         $owner=$acl.GetOwner([Security.Principal.SecurityIdentifier]).Value;\
-         if($owner -ne $sid -and $owner -ne 'S-1-5-32-544'){{exit 1}};\
-         $rules=$acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]);\
-         if($rules.Count -gt 16){{exit 1}};\
-         foreach($rule in $rules){{\
-         if($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -ne $sid \
-         -and $rule.IdentityReference.Value -ne 'S-1-5-18'){{exit 1}}}};\
-         [Console]::Write('private')"
-    );
-    let Ok(mut child) = Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return false;
-    };
-    let deadline = Instant::now() + Duration::from_secs(8);
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if !status.success() {
-                    return false;
-                }
-                let mut out = String::new();
-                if let Some(stdout) = child.stdout.take() {
-                    use std::io::Read as _;
-                    let _ = stdout.take(64).read_to_string(&mut out);
-                }
-                return out == "private";
-            }
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return false;
-                }
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return false;
-            }
-        }
-    }
-}
-
-pub(crate) fn antigravity_oauth_client(home: &Path) -> Result<(String, String), UsageError> {
-    antigravity_oauth_client_with(home, None)
-}
-
-pub(crate) fn antigravity_oauth_client_with<'a>(
-    home: &Path,
-    windows_acl: Option<&'a (dyn Fn(&Path) -> bool + Send + Sync + 'a)>,
-) -> Result<(String, String), UsageError> {
-    let failure = || {
-        UsageError::new(
-            "unavailable",
-            "Antigravity's private app OAuth metadata is unavailable on this computer.",
-        )
-    };
-    let path = home.join(".ccs/account-usage/antigravity-oauth-client.json");
-    if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink())
-        || path
-            .parent()
-            .is_some_and(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()))
-    {
-        return Err(failure());
-    }
-    if let Some(check) = windows_acl {
-        if !check(&path) {
-            return Err(failure());
-        }
-    } else {
-        #[cfg(windows)]
-        if !windows_private_metadata(&path) {
-            return Err(failure());
-        }
-    }
-    let policy = ReadPolicy::capped(4096)
-        .ancestors(Ancestors::NoLinkBelow(home))
-        .owner(Owner::Mine)
-        .mode(Mode::Private);
-    let (raw, meta) = match aac_files::read::read(&path, &policy) {
-        Read::Bytes(bytes, meta) => (bytes, meta),
-        _ => return Err(failure()),
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if meta.mode() & 0o777 != 0o600 {
-            return Err(failure());
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = meta;
-
-    let value = decode_strict_json_object(&raw).ok_or_else(failure)?;
-    let obj = value.as_object().ok_or_else(failure)?;
-    if obj.len() != 3 {
-        return Err(failure());
-    }
-    let version = if obj.contains_key("schemaVersion") {
-        obj.get("schemaVersion")
-    } else if obj.contains_key("schema") {
-        obj.get("schema")
-    } else {
-        return Err(failure());
-    };
-    if version.and_then(Value::as_i64) != Some(1) {
-        return Err(failure());
-    }
-    let client_id = obj
-        .get("clientId")
-        .and_then(Value::as_str)
-        .filter(|s| GOOGLE_CLIENT_ID_RE.is_match(s))
-        .ok_or_else(failure)?;
-    let client_secret = obj
-        .get("clientSecret")
-        .and_then(Value::as_str)
-        .filter(|s| GOOGLE_CLIENT_SECRET_RE.is_match(s))
-        .ok_or_else(failure)?;
-    Ok((client_id.to_owned(), client_secret.to_owned()))
 }
 
 pub(crate) fn canonical_ascii_json(value: &Value) -> String {

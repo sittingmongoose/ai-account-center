@@ -31,15 +31,6 @@ pub(crate) fn from_internal_cred(c: desktop::Credential) -> Credential {
     }
 }
 
-pub(crate) fn from_internal_err(e: desktop::UsageError) -> UsageError {
-    UsageError {
-        status: e.status,
-        message: e.message,
-        failure_code: e.failure_code,
-        retry_after: e.retry_after,
-    }
-}
-
 fn encode_form_body(body: &Value) -> Result<String, UsageError> {
     let Some(obj) = body.as_object() else {
         return Err(UsageError::new(

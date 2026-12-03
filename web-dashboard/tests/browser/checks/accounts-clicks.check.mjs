@@ -33,18 +33,16 @@ const FIXTURE = {
 		account('codex-3', 'codex', 'three@example.invalid', 'free', {
 			windows: [quota('seven_day', 'week', 88, 10080)],
 		}),
-		account('antigravity-1', 'antigravity', 'one@example.invalid', 'pro', {
+		account('antigravity-1', 'antigravity', 'one@example.invalid', null, {
 			windows: [
 				quota('gemini-5h', 'Gemini Models · 5-hour', 3, 300), quota('gemini-weekly', 'Gemini Models · Weekly', 12, 10080),
 				quota('3p-5h', 'Claude and GPT models · 5-hour', 66, 300), quota('3p-weekly', 'Claude and GPT models · Weekly', 71, 10080),
 				quota('argon-weekly', 'Gemini 4 Argon · Weekly', 98.8, 10080),
 			].map((w, i) => ({ ...w, poolId: ['gemini', 'gemini', 'claude-gpt', 'claude-gpt', 'argon'][i], poolLabel: ['Gemini Models', 'Gemini Models', 'Claude and GPT models', 'Claude and GPT models', 'Gemini 4 Argon'][i] })),
-			antigravityPlan: { class: 'pro', quotaPolicy: 'five-hour-weekly', models: ['gemini'], thirdPartyModels: true, creditsOverage: true },
 		}),
-		account('antigravity-2', 'antigravity', 'two@example.invalid', 'free', {
+		account('antigravity-2', 'antigravity', 'two@example.invalid', null, {
 			windows: [quota('gemini-weekly', 'Gemini Models · Weekly', 44, 10080), quota('3p-weekly', 'Claude and GPT models · Weekly', 8, 10080)]
 				.map((w, i) => ({ ...w, poolId: ['party-gemini', 'party-3p'][i], poolLabel: ['Gemini Models', 'Claude and GPT models'][i] })),
-			antigravityPlan: { class: 'free', quotaPolicy: 'weekly', models: ['gemini'], thirdPartyModels: false },
 		}),
 		account('cursor-1', 'cursor', 'one@example.invalid', 'premium', {
 			windows: [quota('plan-reported', 'Grok and Composer', 90.34, 43200)],

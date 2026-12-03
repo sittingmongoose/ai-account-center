@@ -302,35 +302,13 @@ pub(super) fn sample(v: &Value, provider: &str, platform: &str, now: i64) -> Opt
             }
         }
     }
-    if provider == "antigravity" && v["reportedPlan"].is_object() {
-        let p = &v["reportedPlan"];
-        let mut report = json!({});
-        if let Some(t) = text(&p["planType"], 80) {
-            report["planType"] = json!(t);
+    if provider == "antigravity" {
+        out.as_object_mut()?.remove("plan");
+        if let Some(method) = v["quotaMethod"].as_str()
+            && method == crate::agy_usage::METHOD_AGY_USAGE
+        {
+            out["quotaMethod"] = json!(method);
         }
-        for tier in ["paidTier", "currentTier"] {
-            let mut obj = json!({});
-            for key in ["id", "name"] {
-                if let Some(t) = text(&p[tier][key], 120) {
-                    obj[key] = json!(t);
-                }
-            }
-            if !obj.as_object()?.is_empty() {
-                report[tier] = obj;
-            }
-        }
-        if !report.as_object()?.is_empty() {
-            out["reportedPlan"] = report;
-        }
-    }
-    if provider == "antigravity"
-        && let Some(method) = v["quotaMethod"].as_str()
-        && matches!(
-            method,
-            crate::agy_usage::METHOD_AGY_USAGE | crate::agy_usage::METHOD_HTTP_FALLBACK
-        )
-    {
-        out["quotaMethod"] = json!(method);
     }
     Some(out)
 }

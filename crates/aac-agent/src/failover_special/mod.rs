@@ -2,27 +2,25 @@
 //! `scripts/account-usage/failover_special.py`.
 //!
 //! Inventory is read-only and makes no provider requests. Its identity hints select a
-//! candidate; collection must prove that identity again with the provider. Fields
-//! prefixed with `_` are private process data, never part of the wire inventory.
+//! candidate; collection proves the sign-in works by reading Antigravity limits through
+//! `agy usage` alone, never through Google. Fields prefixed with `_` are private process
+//! data, never part of the wire inventory.
 pub(crate) mod wallet;
 
 use crate::desktop_usage::AGY_REQUIRED_BUDGET_SECONDS;
 pub use crate::failover_additional::InventoryResult;
 use crate::failover_additional::{
     desktop::{
-        AGY_BASE, AGY_CLI_BASE, AGY_USER_AGENT, Credential, MAX_RESPONSE_BYTES, ReadTracker,
-        account, agy_groups, antigravity_oauth_client, antigravity_reported_plan,
-        antigravity_service_label, antigravity_unavailable_windows, credential_from_omp,
+        Credential, ReadTracker, account, antigravity_service_label, credential_from_omp,
         decode_strict_json_object, email as desktop_email, jwt_claims, normalize_antigravity,
-        normalize_antigravity_credits, now_unix_secs, parse_iso_utc, platform_label, reset_at,
-        safe_text, secret as desktop_secret, utc_now_iso_secs,
+        now_unix_secs, parse_iso_utc, platform_label, reset_at, safe_text,
+        secret as desktop_secret, utc_now_iso_secs,
     },
     sqlite::{self, OmpRawRow},
 };
 use aac_core::sha256_hex;
 use aac_files::read::{Ancestors, Mode, Owner, Read, ReadPolicy};
 use aac_providers::ProviderId;
-use chrono::DateTime;
 use regex::Regex;
 use serde_json::{Value, json};
 use std::{
@@ -33,15 +31,12 @@ use std::{
     path::{Component, Path, PathBuf},
     pin::Pin,
     sync::LazyLock,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 const MAX_BYTES: usize = 1024 * 1024;
 const IDENTITY_KIND: &str = "antigravity-subject";
 const WALLET_KIND: &str = "opencode-workspace";
-const USERINFO_URL: &str = "https://www.googleapis.com/oauth2/v2/userinfo";
-const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
-const HTTP_TIMEOUT_SECS: u64 = 8;
 
 static HASH_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\A[a-f0-9]{64}\z").unwrap_or_else(|_| unreachable!("constant regex"))
@@ -55,33 +50,6 @@ static REGISTRY_RE: LazyLock<Regex> = LazyLock::new(|| {
 static SUBJECT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\A[0-9]{1,128}\z").unwrap_or_else(|_| unreachable!("constant regex"))
 });
-static DIGITS_1_12_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\A[0-9]{1,12}\z").unwrap_or_else(|_| unreachable!("constant regex"))
-});
-
-/// Google HTTP transport error matching `failover_special.HttpClient`.
-#[derive(Debug, Clone, PartialEq)]
-pub enum GoogleHttpError {
-    /// HTTP 429 rate limit with bounded `Retry-After` seconds (`1..=86400`, default `60`).
-    RateLimited(u64),
-    /// HTTP 401/403 or OAuth 400 `invalid_grant`.
-    NeedsSignIn(&'static str),
-    /// Provider or transport failure.
-    Error(&'static str),
-}
-
-/// Injectable HTTP transport for the fixed Google OAuth/Antigravity endpoints.
-pub trait GoogleTransport: Send + Sync {
-    /// Perform a bounded JSON or form-encoded request against an allowed Google URL.
-    fn request_json<'a>(
-        &'a self,
-        url: &'a str,
-        headers: &'a [(String, String)],
-        body: Option<&'a Value>,
-        form: bool,
-    ) -> Pin<Box<dyn Future<Output = Result<Value, GoogleHttpError>> + Send + 'a>>;
-}
-
 /// OpenCode console wallet transport error matching `opencode_console.Unavailable`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WalletError {
@@ -106,8 +74,6 @@ pub trait WalletTransport: Send + Sync {
 pub struct SpecialEnv<'a> {
     /// Override current UTC timestamp in Unix seconds.
     pub now_secs: Option<f64>,
-    /// Override Google OAuth/Antigravity HTTP transport.
-    pub google: Option<&'a dyn GoogleTransport>,
     /// Override OpenCode console HTTP transport.
     pub wallet: Option<&'a dyn WalletTransport>,
     /// Override POSIX wallet support check.
@@ -163,206 +129,6 @@ fn parse_special_provider(provider: &str) -> Option<ProviderId> {
 /// Whether `failover_special` owns this provider id.
 pub fn handles(provider: &str) -> bool {
     parse_special_provider(provider).is_some()
-}
-
-/// Whether `url` is one of the six fixed Google URLs allowed by `failover_special.HttpClient`.
-pub fn allowed_google_url(url: &str) -> bool {
-    url == USERINFO_URL
-        || url == TOKEN_URL
-        || url
-            .strip_prefix(AGY_BASE)
-            .is_some_and(|s| matches!(s, "loadCodeAssist" | "retrieveUserQuotaSummary"))
-        || url
-            .strip_prefix(AGY_CLI_BASE)
-            .is_some_and(|s| matches!(s, "loadCodeAssist" | "retrieveUserQuotaSummary"))
-}
-
-/// Parse `Retry-After` using `failover_special._retry_after` rules (`1..=86400`, default `60`).
-pub fn retry_after_seconds(value: Option<&str>, now_secs: f64) -> u64 {
-    let Some(raw) = value else {
-        return 60;
-    };
-    if raw.len() > 128 {
-        return 60;
-    }
-    let trimmed = raw.trim();
-    if DIGITS_1_12_RE.is_match(trimmed) {
-        return trimmed
-            .parse::<u64>()
-            .map(|n| n.clamp(1, 86_400))
-            .unwrap_or(60);
-    }
-    let Ok(instant) = DateTime::parse_from_rfc2822(trimmed) else {
-        return 60;
-    };
-    let delta = instant.timestamp() as f64 - now_secs;
-    if !delta.is_finite() {
-        return 60;
-    }
-    let secs = delta.ceil();
-    if secs <= 1.0 {
-        1
-    } else if secs >= 86_400.0 {
-        86_400
-    } else {
-        secs as u64
-    }
-}
-
-struct ReqwestGoogleTransport {
-    now_secs: Option<f64>,
-    client: Option<reqwest::Client>,
-}
-
-impl ReqwestGoogleTransport {
-    fn new(now_secs: Option<f64>) -> Self {
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .ok();
-        Self { now_secs, client }
-    }
-}
-
-fn encode_form_body(body: &Value) -> Result<String, GoogleHttpError> {
-    let Some(obj) = body.as_object() else {
-        return Err(GoogleHttpError::Error(
-            "The account usage request could not be completed.",
-        ));
-    };
-    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
-    for (k, v) in obj {
-        let text = match v {
-            Value::String(s) => s.clone(),
-            Value::Number(n) => n.to_string(),
-            Value::Bool(b) => b.to_string(),
-            _ => {
-                return Err(GoogleHttpError::Error(
-                    "The account usage request could not be completed.",
-                ));
-            }
-        };
-        serializer.append_pair(k, &text);
-    }
-    Ok(serializer.finish())
-}
-
-impl GoogleTransport for ReqwestGoogleTransport {
-    fn request_json<'a>(
-        &'a self,
-        url: &'a str,
-        headers: &'a [(String, String)],
-        body: Option<&'a Value>,
-        form: bool,
-    ) -> Pin<Box<dyn Future<Output = Result<Value, GoogleHttpError>> + Send + 'a>> {
-        Box::pin(async move {
-            if !allowed_google_url(url) {
-                return Err(GoogleHttpError::Error(
-                    "The account request is unavailable.",
-                ));
-            }
-            let Some(ref client) = self.client else {
-                return Err(GoogleHttpError::Error(
-                    "The account usage request could not be completed.",
-                ));
-            };
-            let mut has_ua = false;
-            let mut req = if body.is_some() {
-                client.post(url)
-            } else {
-                client.get(url)
-            };
-            req = req.timeout(Duration::from_secs(HTTP_TIMEOUT_SECS));
-            for (k, v) in headers {
-                if k.eq_ignore_ascii_case("user-agent") {
-                    has_ua = true;
-                }
-                req = req.header(k.as_str(), v.as_str());
-            }
-            req = req.header("Accept", "application/json");
-            if !has_ua {
-                req = req.header("User-Agent", "CCS-Account-Usage/1.0");
-            }
-            if let Some(payload) = body {
-                if form {
-                    let encoded = encode_form_body(payload)?;
-                    req = req
-                        .header("Content-Type", "application/x-www-form-urlencoded")
-                        .body(encoded);
-                } else {
-                    let encoded = serde_json::to_string(payload).map_err(|_| {
-                        GoogleHttpError::Error("The account usage request could not be completed.")
-                    })?;
-                    req = req.header("Content-Type", "application/json").body(encoded);
-                }
-            }
-            let mut resp = req.send().await.map_err(|_| {
-                GoogleHttpError::Error("The account usage request could not be completed.")
-            })?;
-            let status = resp.status().as_u16();
-            if status == 429 {
-                let hdr = resp
-                    .headers()
-                    .get("retry-after")
-                    .and_then(|h| h.to_str().ok());
-                return Err(GoogleHttpError::RateLimited(retry_after_seconds(
-                    hdr,
-                    now_unix_secs(self.now_secs),
-                )));
-            }
-            if status == 401 || status == 403 {
-                return Err(GoogleHttpError::NeedsSignIn(
-                    "The saved Antigravity account needs a renewed sign-in.",
-                ));
-            }
-            if status == 400 {
-                let mut err_body = Vec::new();
-                while let Ok(Some(chunk)) = resp.chunk().await {
-                    let remaining = 4096usize.saturating_sub(err_body.len());
-                    if remaining == 0 {
-                        break;
-                    }
-                    let take = chunk.len().min(remaining);
-                    err_body.extend_from_slice(&chunk[..take]);
-                    if err_body.len() >= 4096 {
-                        break;
-                    }
-                }
-                if let Ok(parsed) = serde_json::from_slice::<Value>(&err_body)
-                    && parsed.get("error").and_then(Value::as_str) == Some("invalid_grant")
-                {
-                    return Err(GoogleHttpError::NeedsSignIn(
-                        "The saved Antigravity account needs a renewed sign-in.",
-                    ));
-                }
-                return Err(GoogleHttpError::Error(
-                    "The account usage service is temporarily unavailable.",
-                ));
-            }
-            if !(200..300).contains(&status) {
-                return Err(GoogleHttpError::Error(
-                    "The account usage service is temporarily unavailable.",
-                ));
-            }
-            let mut raw = Vec::new();
-            while let Some(chunk) = resp.chunk().await.map_err(|_| {
-                GoogleHttpError::Error("The account usage request could not be completed.")
-            })? {
-                let take = chunk
-                    .len()
-                    .min((MAX_RESPONSE_BYTES + 1).saturating_sub(raw.len()));
-                raw.extend_from_slice(&chunk[..take]);
-                if raw.len() > MAX_RESPONSE_BYTES {
-                    return Err(GoogleHttpError::Error(
-                        "The account response exceeded its size limit.",
-                    ));
-                }
-            }
-            decode_strict_json_object(&raw).ok_or(GoogleHttpError::Error(
-                "The account usage request could not be completed.",
-            ))
-        })
-    }
 }
 
 enum StrictErr {
@@ -943,334 +709,12 @@ pub fn inventory_with(
     }
 }
 
-async fn verify_google_identity(
-    credential: &Credential,
-    client: &dyn GoogleTransport,
-) -> Result<Option<(String, String)>, GoogleHttpError> {
-    let headers = vec![(
-        "Authorization".to_owned(),
-        format!("Bearer {}", credential.access),
-    )];
-    let user = client
-        .request_json(USERINFO_URL, &headers, None, false)
-        .await?;
-    let verified = user
-        .get("verified_email")
-        .or_else(|| user.get("email_verified"))
-        .and_then(Value::as_bool);
-    if verified != Some(true) {
-        return Ok(None);
-    }
-    let sub = user
-        .get("id")
-        .filter(|v| !v.is_null() && v.as_str().is_none_or(|s| !s.is_empty()))
-        .or_else(|| user.get("sub"));
-    Ok(agy_identity(user.get("email"), sub))
-}
-
-async fn refresh_google_token(
-    credential: &Credential,
-    home: &Path,
-    client: &dyn GoogleTransport,
-) -> Result<Credential, GoogleHttpError> {
-    if credential.refresh.is_empty() {
-        return Err(GoogleHttpError::NeedsSignIn(
-            "The saved Antigravity account needs a renewed sign-in.",
-        ));
-    }
-    let (client_id, client_secret) = antigravity_oauth_client(home).map_err(|_| {
-        GoogleHttpError::Error(
-            "Antigravity's private app OAuth metadata is unavailable on this computer.",
-        )
-    })?;
-    let body = json!({
-        "grant_type": "refresh_token",
-        "refresh_token": credential.refresh,
-        "client_id": client_id,
-        "client_secret": client_secret
-    });
-    let resp = client
-        .request_json(TOKEN_URL, &[], Some(&body), true)
-        .await?;
-    let Some(access) = resp.get("access_token").and_then(desktop_secret) else {
-        return Err(GoogleHttpError::NeedsSignIn(
-            "The saved Antigravity session could not be renewed.",
-        ));
-    };
-    Ok(Credential {
-        access,
-        source: credential.source.clone(),
-        refresh: credential.refresh.clone(),
-        expires: None,
-        email: credential.email.clone(),
-        project: credential.project.clone(),
-        plan: credential.plan.clone(),
-        google_client: credential.google_client.clone(),
-    })
-}
-
-async fn antigravity_load(
-    client: &dyn GoogleTransport,
-    headers: &[(String, String)],
-) -> Result<Value, GoogleHttpError> {
-    let body = json!({
-        "metadata": {
-            "ideType": "ANTIGRAVITY",
-            "platform": "PLATFORM_UNSPECIFIED",
-            "pluginType": "GEMINI"
-        }
-    });
-    match client
-        .request_json(
-            &format!("{AGY_BASE}loadCodeAssist"),
-            headers,
-            Some(&body),
-            false,
-        )
-        .await
-    {
-        Ok(v) => Ok(v),
-        Err(err @ GoogleHttpError::NeedsSignIn(_)) => Err(err),
-        Err(_) => {
-            client
-                .request_json(
-                    &format!("{AGY_CLI_BASE}loadCodeAssist"),
-                    headers,
-                    Some(&body),
-                    false,
-                )
-                .await
-        }
-    }
-}
-
-struct ServiceResult {
-    service: &'static str,
-    status: &'static str,
-    windows: Vec<Value>,
-    error: Option<GoogleHttpError>,
-}
-
-async fn antigravity_services_summary_only(
-    client: &dyn GoogleTransport,
-    headers: &[(String, String)],
-    project: &str,
-) -> Result<Vec<ServiceResult>, GoogleHttpError> {
-    let services: [(&'static str, &'static str); 2] = [("cli", AGY_CLI_BASE), ("app", AGY_BASE)];
-    let body = json!({ "project": project });
-    let mut results: Vec<ServiceResult> = Vec::with_capacity(2);
-    let mut failures: Vec<GoogleHttpError> = Vec::new();
-
-    for (service, base) in services {
-        let url = format!("{base}retrieveUserQuotaSummary");
-        match client.request_json(&url, headers, Some(&body), false).await {
-            Ok(summary) => {
-                let _groups = agy_groups(&summary);
-                let windows = normalize_antigravity(&summary);
-                results.push(ServiceResult {
-                    service,
-                    status: "ok",
-                    windows,
-                    error: None,
-                });
-            }
-            Err(err) => {
-                let is_rate_limited = matches!(err, GoogleHttpError::RateLimited(_));
-                failures.push(err.clone());
-                if is_rate_limited {
-                    if !results.iter().any(|r| r.status == "ok") {
-                        return Err(err);
-                    }
-                    results.push(ServiceResult {
-                        service,
-                        status: "rate_limited",
-                        windows: Vec::new(),
-                        error: Some(err),
-                    });
-                    break;
-                }
-                results.push(ServiceResult {
-                    service,
-                    status: "unavailable",
-                    windows: Vec::new(),
-                    error: Some(err),
-                });
-            }
-        }
-    }
-
-    let first_answered = results.iter().find(|r| r.status == "ok");
-    let Some(answered) = first_answered else {
-        if !failures.is_empty()
-            && failures
-                .iter()
-                .all(|e| matches!(e, GoogleHttpError::NeedsSignIn(_)))
-        {
-            return Err(failures
-                .into_iter()
-                .next()
-                .unwrap_or(GoogleHttpError::NeedsSignIn(
-                    "The saved Antigravity account needs a renewed sign-in.",
-                )));
-        }
-        return Err(failures
-            .into_iter()
-            .last()
-            .unwrap_or(GoogleHttpError::Error(
-                "There was no time left to read Antigravity's quota.",
-            )));
-    };
-    let known = answered.windows.clone();
-    for res in &mut results {
-        if res.status != "ok" {
-            res.windows = antigravity_unavailable_windows(&known);
-        }
-    }
-    Ok(results)
-}
-
-async fn collect_antigravity_app_only(
-    client: &dyn GoogleTransport,
-    headers: &[(String, String)],
-    project: &str,
-    started: Instant,
-    cli_windows: &[Value],
-) -> (Vec<Value>, Option<u64>) {
-    if started.elapsed().as_secs_f64() > AGY_REQUIRED_BUDGET_SECONDS {
-        return (antigravity_unavailable_windows(cli_windows), None);
-    }
-    let url = format!("{AGY_BASE}retrieveUserQuotaSummary");
-    let body = json!({ "project": project });
-    match client.request_json(&url, headers, Some(&body), false).await {
-        Ok(summary) => {
-            let _groups = agy_groups(&summary);
-            (normalize_antigravity(&summary), None)
-        }
-        Err(GoogleHttpError::RateLimited(retry)) => {
-            (antigravity_unavailable_windows(cli_windows), Some(retry))
-        }
-        Err(_) => (antigravity_unavailable_windows(cli_windows), None),
-    }
-}
-
-async fn collect_antigravity_quota(
-    credential: &Credential,
-    sample: &mut Value,
-    client: &dyn GoogleTransport,
-    home: &Path,
-    started: Instant,
-    env: &SpecialEnv<'_>,
-) -> Result<(), GoogleHttpError> {
-    let headers = vec![
-        (
-            "Authorization".to_owned(),
-            format!("Bearer {}", credential.access),
-        ),
-        ("User-Agent".to_owned(), AGY_USER_AGENT.to_owned()),
-    ];
-
-    if env.agy_binary.is_some() || crate::agy_usage::agy_supported_on_this_os() {
-        let home_owned = home.to_path_buf();
-        let bin_owned = env.agy_binary.clone();
-        let access_owned = credential.access.clone();
-        let expiry_ms = credential
-            .expires
-            .filter(|v| v.is_finite())
-            .map(|v| v as i64);
-        let now_ms = (now_unix_secs(env.now_secs) * 1000.0) as i64;
-        let timeout_ms = crate::agy_usage::remaining_timeout_ms(
-            AGY_REQUIRED_BUDGET_SECONDS,
-            started.elapsed().as_secs_f64(),
-        );
-        let outcome = tokio::task::spawn_blocking(move || {
-            crate::agy_usage::run_agy_usage_for_home(
-                &home_owned,
-                bin_owned.as_deref(),
-                &access_owned,
-                expiry_ms,
-                now_ms,
-                timeout_ms,
-            )
-        })
-        .await
-        .unwrap_or(crate::agy_usage::AgyUsageOutcome::Unavailable);
-
-        if let crate::agy_usage::AgyUsageOutcome::Ok { summary } = outcome {
-            let cli_windows = normalize_antigravity(&summary);
-            let mut windows = antigravity_service_label(cli_windows.clone(), "cli");
-            match antigravity_load(client, &headers).await {
-                Ok(load) => {
-                    let (plan, reported) = antigravity_reported_plan(&load);
-                    sample["plan"] = json!(plan);
-                    if let Some(rep) = reported {
-                        sample["reportedPlan"] = rep;
-                    }
-                    let project_raw = match load.get("cloudaicompanionProject") {
-                        Some(Value::Object(obj)) => obj.get("id").or_else(|| obj.get("projectId")),
-                        other => other,
-                    };
-                    if let Some(project) = project_raw
-                        .and_then(|v| safe_text(v, 160))
-                        .or_else(|| credential.project.clone())
-                    {
-                        let (app_windows, retry) = collect_antigravity_app_only(
-                            client,
-                            &headers,
-                            &project,
-                            started,
-                            &cli_windows,
-                        )
-                        .await;
-                        windows.extend(antigravity_service_label(app_windows, "app"));
-                        if let Some(retry) = retry
-                            && sample.get("retryAfterSeconds").is_none()
-                        {
-                            sample["retryAfterSeconds"] = json!(retry);
-                        }
-                    }
-                    windows.extend(normalize_antigravity_credits(&load));
-                }
-                Err(GoogleHttpError::RateLimited(retry)) => {
-                    if sample.get("retryAfterSeconds").is_none() {
-                        sample["retryAfterSeconds"] = json!(retry);
-                    }
-                }
-                Err(_) => {}
-            }
-            sample["windows"] = Value::Array(windows);
-            sample["quotaMethod"] = json!(crate::agy_usage::METHOD_AGY_USAGE);
-            return Ok(());
-        }
-    }
-
-    let load = antigravity_load(client, &headers).await?;
-    let project_raw = match load.get("cloudaicompanionProject") {
-        Some(Value::Object(obj)) => obj.get("id").or_else(|| obj.get("projectId")),
-        other => other,
-    };
-    let project = project_raw
-        .and_then(|v| safe_text(v, 160))
-        .or_else(|| credential.project.clone())
-        .ok_or(GoogleHttpError::Error(
-            "The signed-in account did not return an Antigravity quota project.",
-        ))?;
-    let (plan, reported) = antigravity_reported_plan(&load);
-    sample["plan"] = json!(plan);
-    if let Some(rep) = reported {
-        sample["reportedPlan"] = rep;
-    }
-    let services = antigravity_services_summary_only(client, &headers, &project).await?;
-    let mut windows = Vec::new();
-    for svc in services {
-        if svc.status == "rate_limited" {
-            return Err(svc.error.unwrap_or(GoogleHttpError::RateLimited(60)));
-        }
-        windows.extend(antigravity_service_label(svc.windows, svc.service));
-    }
-    windows.extend(normalize_antigravity_credits(&load));
-    sample["windows"] = Value::Array(windows);
-    sample["quotaMethod"] = json!(crate::agy_usage::METHOD_HTTP_FALLBACK);
-    Ok(())
+/// Why an agy-only Antigravity collection could not produce a sample.
+enum AgyCollectError {
+    /// The agy read reports no usable sign-in.
+    NeedsSignIn,
+    /// The agy read failed, timed out, or is unsupported here.
+    Unavailable,
 }
 
 async fn collect_antigravity(
@@ -1278,56 +722,66 @@ async fn collect_antigravity(
     home: &Path,
     platform: &str,
     env: &SpecialEnv<'_>,
-) -> Result<Value, GoogleHttpError> {
+) -> Result<Value, AgyCollectError> {
     let started = Instant::now();
-    let Some(mut credential) = candidate
+    let Some(credential) = candidate
         .get("_credential")
         .and_then(Credential::from_private_value)
     else {
         return Ok(json!({ "sample": null, "failureCode": "unavailable" }));
     };
-    let default_client;
-    let client: &dyn GoogleTransport = match env.google {
-        Some(c) => c,
-        None => {
-            default_client = ReqwestGoogleTransport::new(env.now_secs);
-            &default_client
-        }
-    };
-    let now_ms = now_unix_secs(env.now_secs) * 1000.0;
-    let mut refreshed = false;
-    if let Some(exp) = credential.expires
-        && exp <= now_ms + 30_000.0
-    {
-        credential = refresh_google_token(&credential, home, client).await?;
-        refreshed = true;
-    }
-    let identity = match verify_google_identity(&credential, client).await {
-        Ok(id) => id,
-        Err(GoogleHttpError::NeedsSignIn(_)) if !refreshed && !credential.refresh.is_empty() => {
-            credential = refresh_google_token(&credential, home, client).await?;
-            verify_google_identity(&credential, client).await?
-        }
-        Err(err) => return Err(err),
-    };
-    let Some((verified_email, verified_key)) = identity else {
+    let Some(email) = candidate.get("email").and_then(desktop_email) else {
         return Ok(json!({ "sample": null, "failureCode": "identity_mismatch" }));
     };
-    let expected_identity = json!({ "kind": IDENTITY_KIND, "key": verified_key });
-    if candidate.get("email").and_then(Value::as_str) != Some(verified_email.as_str())
-        || candidate.get("identity") != Some(&expected_identity)
+    if candidate
+        .get("identity")
+        .and_then(|value| value.get("kind"))
+        .and_then(Value::as_str)
+        != Some(IDENTITY_KIND)
     {
         return Ok(json!({ "sample": null, "failureCode": "identity_mismatch" }));
     }
     let host_label = platform_label(platform).unwrap_or("Ubuntu");
     let mut sample = account("antigravity", platform);
-    sample["email"] = json!(verified_email);
-    sample["label"] = json!(verified_email);
-    sample["plan"] = candidate.get("plan").cloned().unwrap_or(Value::Null);
+    sample["email"] = json!(email);
+    sample["label"] = json!(email);
     sample["status"] = json!("ok");
     sample["message"] = Value::Null;
     sample["source"] = json!(format!("Verified Antigravity account on {host_label}"));
-    collect_antigravity_quota(&credential, &mut sample, client, home, started, env).await?;
+    let home_owned = home.to_path_buf();
+    let bin_owned = env.agy_binary.clone();
+    let access_owned = credential.access.clone();
+    let expiry_ms = credential
+        .expires
+        .filter(|v| v.is_finite())
+        .map(|v| v as i64);
+    let now_ms = (now_unix_secs(env.now_secs) * 1000.0) as i64;
+    let timeout_ms = crate::agy_usage::remaining_timeout_ms(
+        AGY_REQUIRED_BUDGET_SECONDS,
+        started.elapsed().as_secs_f64(),
+    );
+    let outcome = tokio::task::spawn_blocking(move || {
+        crate::agy_usage::run_agy_usage_for_home(
+            &home_owned,
+            bin_owned.as_deref(),
+            &access_owned,
+            expiry_ms,
+            now_ms,
+            timeout_ms,
+        )
+    })
+    .await
+    .unwrap_or(crate::agy_usage::AgyUsageOutcome::Unavailable);
+    use crate::agy_usage::AgyUsageOutcome as Outcome;
+    match outcome {
+        Outcome::Ok { summary } | Outcome::Empty { summary } => {
+            let windows = antigravity_service_label(normalize_antigravity(&summary), "cli");
+            sample["windows"] = json!(windows);
+            sample["quotaMethod"] = json!(crate::agy_usage::METHOD_AGY_USAGE);
+        }
+        Outcome::NotSignedIn => return Err(AgyCollectError::NeedsSignIn),
+        _ => return Err(AgyCollectError::Unavailable),
+    }
     if sample
         .get("windows")
         .and_then(Value::as_array)
@@ -1427,17 +881,10 @@ pub async fn collect_with(
         ProviderId::Antigravity => {
             match collect_antigravity(candidate, home, platform, env).await {
                 Ok(v) => v,
-                Err(GoogleHttpError::RateLimited(retry)) => {
-                    return json!({
-                        "sample": null,
-                        "failureCode": "rate_limited",
-                        "retryAfterSeconds": retry
-                    });
-                }
-                Err(GoogleHttpError::NeedsSignIn(_)) => {
+                Err(AgyCollectError::NeedsSignIn) => {
                     return json!({ "sample": null, "failureCode": "needs_sign_in" });
                 }
-                Err(GoogleHttpError::Error(_)) => {
+                Err(AgyCollectError::Unavailable) => {
                     return json!({ "sample": null, "failureCode": "provider_error" });
                 }
             }

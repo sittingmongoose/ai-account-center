@@ -1,14 +1,17 @@
 //! Antigravity private credential store, Ubuntu D-Bus Secret Service probe,
-//! native credential worker protocol, OAuth client reader, masked credential checks,
-//! and runtime bundle health checks.
+//! native credential worker protocol, masked credential checks,
+//! and runtime bundle health checks. Every identity read stays on this computer:
+//! nothing here calls Google.
 //!
 //! Native Rust port of `scripts/antigravity/auth_platforms.py`,
 //! `scripts/antigravity/native_credential_worker.py`,
-//! `scripts/antigravity/runtime_health.py`,
-//! `scripts/account-usage/desktop_usage.py:antigravity_oauth_client`, and
+//! `scripts/antigravity/runtime_health.py`, and
 //! `src/antigravity/signin-sandbox.ts:maskedCredentialState` / `readMaskedCredential`.
 
-use base64::{Engine as _, engine::general_purpose::STANDARD};
+use base64::{
+    Engine as _,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
 use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Number, Value, json};
 use sha2::{Digest, Sha256};
@@ -29,8 +32,6 @@ pub const MAX_PACKET_BYTES: usize = 65_536;
 pub const CREDENTIAL_FORMAT: &str = "antigravity-consumer-json";
 /// Relative path under `$HOME` for the Ubuntu fallback credential file.
 pub const FALLBACK_RELATIVE: &str = ".gemini/antigravity-cli/antigravity-oauth-token";
-/// Relative path under `$HOME` for the private Antigravity OAuth client metadata.
-pub const OAUTH_CLIENT_RELATIVE: &str = ".ccs/account-usage/antigravity-oauth-client.json";
 /// Secret Service attribute `service` queried by the Ubuntu backend probe.
 pub const SERVICE: &str = "gemini";
 /// Secret Service attribute `username` queried by the Ubuntu backend probe.
@@ -38,7 +39,6 @@ pub const ACCOUNT: &str = "antigravity";
 
 const MAX_JSON_DEPTH: usize = 128;
 const MAX_BASE64_CREDENTIAL_LEN: usize = 22_000;
-const MAX_OAUTH_CLIENT_BYTES: usize = 4_096;
 
 /// Safe classification for Antigravity credential store and identity errors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,6 +193,13 @@ pub struct VerifiedIdentity {
     pub source: &'static str,
 }
 
+/// Decode an id_token's payload claims without contacting anyone.
+fn id_token_claims(id_token: &str) -> Option<Map<String, Value>> {
+    let payload = id_token.split('.').nth(1)?;
+    let bytes = URL_SAFE_NO_PAD.decode(payload).ok()?;
+    parse_strict_json_object(&bytes).ok()
+}
+
 impl fmt::Debug for VerifiedIdentity {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("VerifiedIdentity")
@@ -210,20 +217,6 @@ impl VerifiedIdentity {
         let payload = json!(["antigravity", self.email.to_lowercase(), self.subject]).to_string();
         sha256_hex(payload.as_bytes())
     }
-}
-
-/// Provider HTTP call classification passed into [`verify_identity`] and [`refresh_in_memory`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ProviderCallError {
-    /// HTTP 401/403 or OAuth `invalid_grant`.
-    NeedsSignIn,
-    /// HTTP 429 rate limit with optional clamped retry interval in seconds.
-    RateLimited {
-        /// Suggested retry interval in seconds.
-        retry_after: Option<u64>,
-    },
-    /// Any other transient transport or parse error.
-    Unavailable,
 }
 
 /// Bound snapshot of the Ubuntu fallback credential file inode and bytes.
@@ -275,23 +268,6 @@ pub struct UbuntuBackendProbe {
     pub unlocked_matches: usize,
     /// Count of matching locked keyring items.
     pub locked_matches: usize,
-}
-
-/// Private installed-app OAuth client values; secret is redacted in `Debug`.
-#[derive(Clone, PartialEq, Eq)]
-pub struct OAuthClient {
-    /// Google OAuth client ID ending in `.apps.googleusercontent.com`.
-    pub client_id: String,
-    /// Google OAuth client secret.
-    pub client_secret: String,
-}
-
-impl fmt::Debug for OAuthClient {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("OAuthClient")
-            .field("client_id", &self.client_id)
-            .finish_non_exhaustive()
-    }
 }
 
 /// State of the staged masked OAuth token file during isolated sign-in.
@@ -504,14 +480,6 @@ pub fn parse_iso_datetime_utc_ms(text: &str) -> Option<(i64, i64)> {
     Some((utc_ms, year))
 }
 
-fn format_iso_micros_z(epoch_seconds: f64) -> Option<String> {
-    let (seconds, micros) = aac_num::py::fromtimestamp(epoch_seconds)?;
-    let (y, mo, d, h, mi, s, _) = aac_num::civil::utc_fields(seconds.checked_mul(1000)?);
-    Some(format!(
-        "{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}.{micros:06}Z"
-    ))
-}
-
 fn has_token_control_or_space(text: &str) -> bool {
     text.bytes().any(|b| b <= 0x20 || b == 0x7f)
 }
@@ -631,49 +599,35 @@ pub fn parse_credential(raw: &[u8]) -> Result<ParsedCredential, AuthError> {
     })
 }
 
-/// Verify an Antigravity credential against a userinfo callback (`auth_platforms.py:verify_identity`).
-pub fn verify_identity<F>(
+/// The credential's own identity, from its unexpired local token file alone.
+/// Google is never called; the id_token claims are the only identity source left.
+pub fn local_identity(
     cred: &PrivateCredential,
-    userinfo: F,
     now_ms: i64,
-) -> Result<VerifiedIdentity, AuthError>
-where
-    F: FnOnce(&str) -> Result<Value, ProviderCallError>,
-{
+) -> Result<VerifiedIdentity, AuthError> {
     let parsed = parse_credential(cred.raw())?;
-    let data = userinfo(&parsed.access_token).map_err(|err| match err {
-        ProviderCallError::NeedsSignIn => {
-            AuthError::needs_sign_in("The saved Antigravity account needs a renewed sign-in.")
-        }
-        ProviderCallError::RateLimited { .. } | ProviderCallError::Unavailable => {
-            AuthError::identity_unavailable("The saved Antigravity identity could not be verified.")
-        }
-    })?;
-    let Some(obj) = data.as_object() else {
-        return Err(AuthError::identity_mismatch(
-            "Google did not return a verified Antigravity account identity.",
+    if parsed.expiry_ms <= now_ms {
+        return Err(AuthError::needs_sign_in(
+            "The saved Antigravity account needs a renewed sign-in.",
         ));
+    }
+    let mismatch = || {
+        AuthError::identity_mismatch(
+            "The saved Antigravity login did not carry a verified account identity.",
+        )
     };
-    let verified_flag = obj
-        .get("verified_email")
-        .or_else(|| obj.get("email_verified"));
-    let email = obj.get("email").and_then(Value::as_str);
-    let subject = match obj.get("id") {
-        Some(Value::String(s)) if !s.is_empty() => Some(s.as_str()),
-        _ => obj.get("sub").and_then(Value::as_str),
-    };
+    let id_token = parsed.id_token.as_deref().ok_or_else(mismatch)?;
+    let claims = id_token_claims(id_token).ok_or_else(mismatch)?;
+    let email = claims.get("email").and_then(Value::as_str);
+    let subject = claims.get("sub").and_then(Value::as_str);
     let (Some(email), Some(subject)) = (email, subject) else {
-        return Err(AuthError::identity_mismatch(
-            "Google did not return a verified Antigravity account identity.",
-        ));
+        return Err(mismatch());
     };
-    if verified_flag != Some(&Value::Bool(true))
+    if claims.get("email_verified") != Some(&Value::Bool(true))
         || !valid_email(email)
         || !valid_numeric_subject(subject)
     {
-        return Err(AuthError::identity_mismatch(
-            "Google did not return a verified Antigravity account identity.",
-        ));
+        return Err(mismatch());
     }
     let stamp = aac_num::py::iso_millis(now_ms).ok_or_else(|| {
         AuthError::identity_unavailable("The saved Antigravity identity could not be verified.")
@@ -682,67 +636,9 @@ where
         email: email.to_lowercase(),
         subject: subject.to_owned(),
         verified_at: stamp,
-        authority: "Google OAuth2 userinfo",
-        source: "provider-userinfo",
+        authority: "Antigravity token file",
+        source: "native-runtime",
     })
-}
-
-/// Renew an access token in memory without touching disk (`auth_platforms.py:refresh_in_memory`).
-pub fn refresh_in_memory<F>(
-    cred: &PrivateCredential,
-    refresh: F,
-    now_ms: i64,
-) -> Result<PrivateCredential, AuthError>
-where
-    F: FnOnce(&str) -> Result<Value, ProviderCallError>,
-{
-    let mut parsed = parse_credential(cred.raw())?;
-    let response = refresh(&parsed.refresh_token).map_err(|err| match err {
-        ProviderCallError::NeedsSignIn => {
-            AuthError::needs_sign_in("The saved Antigravity account needs a renewed sign-in.")
-        }
-        ProviderCallError::RateLimited { .. } | ProviderCallError::Unavailable => {
-            AuthError::identity_unavailable(
-                "The saved Antigravity session could not be renewed temporarily.",
-            )
-        }
-    })?;
-    let unusable =
-        || AuthError::needs_sign_in("The saved Antigravity session returned an unusable renewal.");
-    let Some(obj) = response.as_object() else {
-        return Err(unusable());
-    };
-    let Some(access) = obj.get("access_token").and_then(Value::as_str) else {
-        return Err(unusable());
-    };
-    let Some(seconds) = obj
-        .get("expires_in")
-        .and_then(|v| (!v.is_boolean()).then(|| v.as_f64()).flatten())
-    else {
-        return Err(unusable());
-    };
-    if !seconds.is_finite() || !(seconds > 0.0 && seconds <= 86_400.0) {
-        return Err(unusable());
-    }
-    let expiry_iso =
-        format_iso_micros_z((now_ms as f64) / 1000.0 + seconds).ok_or_else(unusable)?;
-    let Some(token_obj) = parsed
-        .raw_object
-        .get_mut("token")
-        .and_then(Value::as_object_mut)
-    else {
-        return Err(unusable());
-    };
-    token_obj.insert("access_token".into(), Value::String(access.to_owned()));
-    token_obj.insert("expiry".into(), Value::String(expiry_iso));
-    if let Some(rt) = obj.get("refresh_token") {
-        token_obj.insert("refresh_token".into(), rt.clone());
-    }
-    if let Some(id_tok) = obj.get("id_token") {
-        parsed.raw_object.insert("id_token".into(), id_tok.clone());
-    }
-    let encoded = serde_json::to_vec(&Value::Object(parsed.raw_object)).map_err(|_| unusable())?;
-    PrivateCredential::new(encoded).map_err(|_| unusable())
 }
 
 /// Ubuntu's verified native fallback file store (`auth_platforms.py:SecureFileStore`).
@@ -1760,15 +1656,13 @@ fn parse_snapshot_dto(value: &Value) -> Result<FileSnapshot, AuthError> {
 }
 
 /// Execute one native credential worker operation (`bind-current`, `read`, `install`, `rollback`).
-pub fn execute_native_packet<P, U>(
+pub fn execute_native_packet<P>(
     packet: &Value,
     store: &UbuntuFileStore<P>,
-    userinfo: U,
     now_ms: i64,
 ) -> Result<Value, AuthError>
 where
     P: Fn() -> UbuntuBackendProbe,
-    U: FnOnce(&str) -> Result<Value, ProviderCallError>,
 {
     let Some(obj) = packet.as_object() else {
         return Err(store_unavailable());
@@ -1778,7 +1672,7 @@ where
     match op {
         Some("bind-current") if keys.len() == 1 => {
             let before = store.read_current()?;
-            let identity = verify_identity(&before.credential, userinfo, now_ms)?;
+            let identity = local_identity(&before.credential, now_ms)?;
             let after = store.read_current()?;
             if (
                 before.device,
@@ -1864,159 +1758,24 @@ where
 }
 
 /// Strict bounded byte-stream entry point for the native credential worker protocol.
-pub fn execute_native_bytes<P, U>(
+pub fn execute_native_bytes<P>(
     raw: &[u8],
     store: &UbuntuFileStore<P>,
-    userinfo: U,
     now_ms: i64,
 ) -> Result<Vec<u8>, AuthError>
 where
     P: Fn() -> UbuntuBackendProbe,
-    U: FnOnce(&str) -> Result<Value, ProviderCallError>,
 {
     if raw.len() > MAX_PACKET_BYTES {
         return Err(store_unavailable());
     }
     let map = parse_strict_json_object(raw).map_err(|_| store_unavailable())?;
-    let result = execute_native_packet(&Value::Object(map), store, userinfo, now_ms)?;
+    let result = execute_native_packet(&Value::Object(map), store, now_ms)?;
     let out = serde_json::to_vec(&result).map_err(|_| store_unavailable())?;
     if out.len() > MAX_PACKET_BYTES {
         return Err(store_unavailable());
     }
     Ok(out)
-}
-
-const OAUTH_UNAVAILABLE: &str =
-    "Antigravity's private app OAuth metadata is unavailable on this computer.";
-
-fn valid_oauth_client_id(value: &str) -> bool {
-    let Some(prefix) = value.strip_suffix(".apps.googleusercontent.com") else {
-        return false;
-    };
-    (1..=256).contains(&prefix.len())
-        && prefix
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-}
-
-fn valid_oauth_client_secret(value: &str) -> bool {
-    (1..=256).contains(&value.len())
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-}
-
-#[cfg(windows)]
-fn windows_private_metadata(path: &Path) -> bool {
-    let literal = path.to_string_lossy().replace('\'', "''");
-    let script = format!(
-        "$ErrorActionPreference='Stop';\
-         $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value;\
-         $acl=Get-Acl -LiteralPath '{literal}';\
-         if(-not $acl.AreAccessRulesProtected){{exit 1}};\
-         $owner=$acl.GetOwner([Security.Principal.SecurityIdentifier]).Value;\
-         if($owner -ne $sid -and $owner -ne 'S-1-5-32-544'){{exit 1}};\
-         $rules=$acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]);\
-         if($rules.Count -gt 16){{exit 1}};\
-         foreach($rule in $rules){{\
-         if($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -ne $sid \
-         -and $rule.IdentityReference.Value -ne 'S-1-5-18'){{exit 1}}}};\
-         [Console]::Write('private')"
-    );
-    std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .output()
-        .is_ok_and(|o| o.status.success() && o.stdout == b"private")
-}
-
-/// Read `<home>/.ccs/account-usage/antigravity-oauth-client.json` with strict permission,
-/// symlink, duplicate-key, and integer `schemaVersion` checks.
-pub fn read_antigravity_oauth_client(home: &Path) -> Result<OAuthClient, AuthError> {
-    let path = home.join(OAUTH_CLIENT_RELATIVE);
-    let fail = || AuthError::auth(OAUTH_UNAVAILABLE);
-    let parent = path.parent().ok_or_else(fail)?;
-    if fs::symlink_metadata(&path)
-        .map_err(|_| fail())?
-        .file_type()
-        .is_symlink()
-        || fs::symlink_metadata(parent)
-            .map_err(|_| fail())?
-            .file_type()
-            .is_symlink()
-    {
-        return Err(fail());
-    }
-    #[cfg(windows)]
-    if !windows_private_metadata(&path) {
-        return Err(fail());
-    }
-    let mut raw = Vec::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-        let mut opts = fs::OpenOptions::new();
-        opts.read(true).custom_flags(libc::O_NOFOLLOW);
-        let mut file = opts.open(&path).map_err(|_| fail())?;
-        let meta = file.metadata().map_err(|_| fail())?;
-        if !meta.is_file()
-            || meta.len() > MAX_OAUTH_CLIENT_BYTES as u64
-            || meta.uid() != crate::path::uid()
-            || (meta.mode() & 0o777) != 0o600
-        {
-            return Err(fail());
-        }
-        (&mut file)
-            .take((MAX_OAUTH_CLIENT_BYTES + 1) as u64)
-            .read_to_end(&mut raw)
-            .map_err(|_| fail())?;
-    }
-    #[cfg(not(unix))]
-    {
-        let mut file = fs::File::open(&path).map_err(|_| fail())?;
-        let meta = file.metadata().map_err(|_| fail())?;
-        if !meta.is_file() || meta.len() > MAX_OAUTH_CLIENT_BYTES as u64 {
-            return Err(fail());
-        }
-        (&mut file)
-            .take((MAX_OAUTH_CLIENT_BYTES + 1) as u64)
-            .read_to_end(&mut raw)
-            .map_err(|_| fail())?;
-    }
-    if raw.len() > MAX_OAUTH_CLIENT_BYTES {
-        return Err(fail());
-    }
-    let map = parse_strict_json_object(&raw).map_err(|_| fail())?;
-    let keys: BTreeSet<&str> = map.keys().map(String::as_str).collect();
-    let schema_val = if keys == BTreeSet::from(["schemaVersion", "clientId", "clientSecret"]) {
-        &map["schemaVersion"]
-    } else if keys == BTreeSet::from(["schema", "clientId", "clientSecret"]) {
-        &map["schema"]
-    } else {
-        return Err(fail());
-    };
-    let is_int_one = match schema_val {
-        Value::Number(n) => {
-            (n.is_u64() && n.as_u64() == Some(1)) || (n.is_i64() && n.as_i64() == Some(1))
-        }
-        _ => false,
-    };
-    if !is_int_one {
-        return Err(fail());
-    }
-    let client_id = map
-        .get("clientId")
-        .and_then(Value::as_str)
-        .filter(|s| valid_oauth_client_id(s))
-        .ok_or_else(fail)?;
-    let client_secret = map
-        .get("clientSecret")
-        .and_then(Value::as_str)
-        .filter(|s| valid_oauth_client_secret(s))
-        .ok_or_else(fail)?;
-    Ok(OAuthClient {
-        client_id: client_id.to_owned(),
-        client_secret: client_secret.to_owned(),
-    })
 }
 
 /// Inspect the staged OAuth token file without following links or leaking its contents.

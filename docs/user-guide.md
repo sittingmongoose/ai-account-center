@@ -420,11 +420,15 @@ dashboard's user needs that alias to be reachable without a prompt.
 ## Antigravity on Ubuntu
 
 `ai-account-center antigravity signin <profile>` adds or signs in again a saved
-profile of the Antigravity CLI (`agy`) on the Linux dashboard computer; the
-dashboard reads every saved profile's usage and renews the live login in place
-when you re-sign that profile. AI Account Center does not switch the live login:
-account switching and the managed Antigravity runtime were removed (see
-[activation (retired)](activate-in-place.md)).
+profile of the Antigravity CLI (`agy`) on the Linux dashboard computer.
+Antigravity limits are read only through `agy usage`, run by the AAC agent on
+the dashboard computer; AI Account Center never calls Google's internal
+Antigravity APIs, and the Antigravity plan text, Google AI credits and project
+fields are no longer shown anywhere. Sign-in health comes from the local token
+file and the `agy usage` result. AI Account Center does not switch the live
+login: when you re-sign a saved profile, the live login is renewed in place if
+it is the same account. Account switching and the managed Antigravity runtime
+were removed (see [activation (retired)](activate-in-place.md)).
 
 ## Platforms
 
@@ -605,6 +609,14 @@ read and collect the same way.
 Preserve `~/.ccs/`, `CCS_HOME`, profile/provider IDs, session aliases, native
 messaging identities and account capsules. Adopting the new visible name does
 not require renaming private directories or copying credentials.
+
+Migration note (release 74): Antigravity limits now come only from `agy usage`
+through the AAC agent. AI Account Center no longer calls Google's internal
+Antigravity APIs (quota summaries, model lists, userinfo) and no longer
+refreshes Antigravity tokens itself. The Antigravity plan text, Google AI
+credits and project fields are no longer shown in the dashboard, the native
+bars or `usage.json`; older agents and stored rows may still carry them, and
+the dashboard accepts and ignores them. Store history is never deleted.
 
 `ccsx`, `ccs-codex`, `ccsd`, `ccs-droid` and `ccsxp` are retained retirement-guidance
 stubs. They no longer launch or route AI runtimes. `codex-auth use/switch` no
