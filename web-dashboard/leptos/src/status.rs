@@ -750,7 +750,7 @@ fn credits_cell(credits: &[SpendCreditCell]) -> impl IntoView + use<> {
     view! {
         <td class="credits">
             {items.into_iter().enumerate().map(|(i, c)| view! {
-                {c.text}" "<small>{c.account_label}</small>
+                <span class="ci">{c.text}" "<small>{c.account_label}</small></span>
                 {(i + 1 < count).then(|| view! { <br/> })}
             }).collect_view()}
         </td>
@@ -881,6 +881,7 @@ fn SpendPanel() -> impl IntoView {
                     let head = kept.iter().map(|&i| { let c = &columns[i]; view! { <th><span class="cap">{whole_words(&c.label)}</span><span class="acct">{c.account_label.clone()}</span></th> } }).collect_view();
                     let credits_col = p.credits.clone();
                     let span = kept.len() + usize::from(p.credits.is_some());
+                    let fold_span = span + 1;
                     let body = p.rows.iter().map(|r| {
                         let hues: Vec<String> = columns.iter().map(|c| c.hue.clone()).collect();
                         let also = folded.iter().filter_map(|&i| {
@@ -895,10 +896,10 @@ fn SpendPanel() -> impl IntoView {
                                 {p.credits.is_some().then(|| credits_cell(&r.credits))}
                             </tr>
                             {(!also.is_empty()).then(|| view! {
-                                <tr class="fold" class:bucket=r.bucket><td></td><td colspan=span.to_string()>
+                                <tr class="fold" class:bucket=r.bucket><td colspan=fold_span.to_string()><div class="fold-note">
                                     <span class="q3">"Also: "</span>
                                     {also.iter().enumerate().map(|(n, a)| view! { {(n > 0).then_some(" · ")}<span class="nw">{a.clone()}</span> }).collect_view()}
-                                </td></tr>
+                                </div></td></tr>
                             })}
                         }
                     }).collect_view();

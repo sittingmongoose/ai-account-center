@@ -342,7 +342,7 @@ fn SignInsGroup(g: SignInGroup) -> impl IntoView {
                                 <tr class:bad=bad>
                                     <td class="w">{r.computer.clone()}{bad.then(|| view! { <small class="w-crit">{r.problem.clone()}</small> })}</td>
                                     <td class="mono">{r.profile.clone()}</td>
-                                    <td class="nw">{r.ends.clone()}</td>
+                                    <td>{end_cell(&r.ends)}</td>
                                     <td class="r nw">{r.renews.clone()}</td>
                                 </tr>
                             }
@@ -362,6 +362,21 @@ fn SignInsGroup(g: SignInGroup) -> impl IntoView {
                 <dl class="fp"><dt>"Browser session"</dt><dd>{g.browser_session.clone()}</dd></dl>
             })}
         </section>
+    }
+}
+
+fn end_lines(ends: &str) -> (String, Option<String>) {
+    match ends.split_once(" at ") {
+        Some((day, clock)) => (day.to_string(), Some(format!("at {clock}"))),
+        None => (ends.to_string(), None),
+    }
+}
+
+fn end_cell(ends: &str) -> impl IntoView + use<> {
+    let (day, clock) = end_lines(ends);
+    view! {
+        <span class="nw">{day}</span>
+        {clock.map(|clock| view! { " "<span class="nw">{clock}</span> })}
     }
 }
 

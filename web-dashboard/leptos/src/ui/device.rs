@@ -210,6 +210,23 @@ pub fn rail_reserve(width: f64, height: f64, _insets: Insets) -> f64 {
     }
 }
 
+pub fn browser_owns_strip(screen_width: f64, screen_height: f64, width: f64, height: f64) -> bool {
+    let folded_short_side = 466.0;
+    let strip_width = 44.0;
+    let screen_short = screen_width.min(screen_height);
+    (screen_short - folded_short_side).abs() <= 2.0
+        && height > width
+        && screen_short - width >= strip_width
+}
+
+pub fn rail_start(duo: bool, browser_strip: bool, width: f64, height: f64, insets: Insets) -> f64 {
+    if duo && !browser_strip {
+        rail_reserve(width, height, insets)
+    } else {
+        12.0
+    }
+}
+
 /// The rail's width. On the Duo the rail sits in the status strip: the strip on its side when iOS reports one, else
 /// the strip's usual 84 px. On a phone on its side the inset is the Dynamic Island's band, not a strip, so the rail's
 /// 84 px sit inside the safe area, after the inset (rail_pad).
@@ -358,15 +375,17 @@ pub fn start(embed: bool) {
         }
         let _ = body.append_child(probe);
     }
-    let screen = window().screen().ok();
-    let duo = screen
+    let (screen_width, screen_height) = window()
+        .screen()
+        .ok()
         .map(|s| {
-            is_duo(
+            (
                 s.width().unwrap_or(0) as f64,
                 s.height().unwrap_or(0) as f64,
             )
         })
-        .unwrap_or(false);
+        .unwrap_or((0.0, 0.0));
+    let duo = is_duo(screen_width, screen_height);
     // The width, chrome and rail side last chosen, so typing can keep them (keep_chrome_while_typing).
     let last: Rc<Cell<ChromeChoice>> = Rc::new(Cell::new(None));
     // The layout width and insets the chrome was last chosen for, so a pinch-zoom can be told from a fold (zoom_only).
@@ -433,16 +452,22 @@ pub fn start(embed: bool) {
             let _ = style.set_property("--safe-bottom", &px(insets.bottom));
             let _ = style.set_property("--safe-left", &px(insets.left));
             // The tall reserve clears the Duo's clock and signal ring; any other device's rail starts near the top.
+            let browser_strip =
+                duo && browser_owns_strip(screen_width, screen_height, width, height);
             let reserve = if chrome == "rail" {
-                if duo {
-                    rail_reserve(width, height, insets)
-                } else {
-                    12.0
-                }
+                rail_start(duo, browser_strip, width, height, insets)
             } else {
                 0.0
             };
             let _ = style.set_property("--rail-reserve", &px(reserve));
+            let _ = style.set_property(
+                "--rail-tools-top",
+                if chrome == "rail" && browser_strip {
+                    "12px"
+                } else {
+                    "auto"
+                },
+            );
             remember(insets, chrome, duo, reserve, width, height, trigger);
             let _ = style.set_property(
                 "--rail-w",

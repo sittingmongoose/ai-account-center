@@ -1119,12 +1119,32 @@ pub(crate) fn list_columns(lines: &[Line]) -> Vec<Option<&'static str>> {
         .collect()
 }
 
+pub(crate) fn effort_twins(rows: &[ModelRow]) -> std::collections::HashSet<String> {
+    rows.iter()
+        .filter(|row| {
+            rows.iter().any(|other| {
+                other.key != row.key
+                    && arr::model_of(&other.key) == arr::model_of(&row.key)
+                    && other.effort_text == row.effort_text
+            })
+        })
+        .map(|row| row.key.clone())
+        .collect()
+}
+
 /// A row's name: "Opus 5.5 · xhigh", or only the effort under its model's own line, with the
 /// row's single source-health tag below the runtime line: desktop renders it once per row, the
 /// phone list in the model row's heading (M4).
-fn row_name_with_tag(m: &ModelRow, sub: bool, chevron: bool, row_tag: Option<AnyView>) -> AnyView {
+fn row_name_with_tag(
+    m: &ModelRow,
+    sub: bool,
+    twin: bool,
+    chevron: bool,
+    row_tag: Option<AnyView>,
+) -> AnyView {
     let eff = m.effort_text.clone();
     let runtime = m.runtime.clone();
+    let runtime_class = if twin { "r twin" } else { "r" };
     // The owner's label rule (card TL-AR196-BOTHNAMES): a run whose provider names its surface reads
     // "<Provider>, <Model>, <effort>" on one line, provider first; the effort is already in those words, so no
     // second effort line and no repeated surface line. A sub row keeps only what its model's heading above lacks.
@@ -1150,6 +1170,7 @@ fn row_name_with_tag(m: &ModelRow, sub: bool, chevron: bool, row_tag: Option<Any
             <div class="mname sub">
                 <div>
                     <div class="t"><span class="eff-w">{eff}</span></div>
+                    {twin.then(|| view! { <div class="r twin">{runtime}</div> })}
                     {row_tag.map(|tag| view! { <div class="mname-src">{tag}</div> })}
                 </div>
                 {chevron.then(|| view! { <Icon name="chev-right" class="chev"/> })}
@@ -1163,7 +1184,7 @@ fn row_name_with_tag(m: &ModelRow, sub: bool, chevron: bool, row_tag: Option<Any
                 <Mark name=m.mark.clone()/>
                 <div>
                     <div class="t">{m.label.clone()}<span class="eff">{format!(" · {eff}")}</span></div>
-                    <div class="r">{runtime}</div>
+                    <div class=runtime_class>{runtime}</div>
                     {row_tag.map(|tag| view! { <div class="mname-src">{tag}</div> })}
                 </div>
                 {chevron.then(|| view! { <Icon name="chev-right" class="chev"/> })}
@@ -1175,7 +1196,7 @@ fn row_name_with_tag(m: &ModelRow, sub: bool, chevron: bool, row_tag: Option<Any
         <div class="mname sub">
             <div>
                 <div class="t"><span class="eff-w">{eff}</span></div>
-                <div class="r">{runtime}</div>
+                <div class=runtime_class>{runtime}</div>
                 {row_tag.map(|tag| view! { <div class="mname-src">{tag}</div> })}
             </div>
             {chevron.then(|| view! { <Icon name="chev-right" class="chev"/> })}
@@ -1312,6 +1333,7 @@ fn ModelsSections(
         models.with_value(|list| list.iter().find(|m| m.key == key).cloned())
     };
     let cols = jobs.len() + 4;
+    let twins = effort_twins(&view.models);
     let table_rows = lines
         .iter()
         .map(|line| match line {
@@ -1360,7 +1382,7 @@ fn ModelsSections(
                 let last = ago(k.as_ref().and_then(|k| k.last_run_at.as_deref()));
                 view! {
                     <tr data-row="1" data-source-state=row_state class:sub=*sub class:sel=move || selected_key.get().as_ref() == Some(&k2) on:click=move |_| on_row.run(key.clone())>
-                        <td>{row_name_with_tag(&m, *sub, false, row_tag)}{cost_base.map(|text| view! { <span class="cost-basis">{text}</span> })}</td>
+                        <td>{row_name_with_tag(&m, *sub, twins.contains(&m.key), false, row_tag)}{cost_base.map(|text| view! { <span class="cost-basis">{text}</span> })}</td>
                         {cells}
                         <td class="num-col">{pass}</td>
                         <td class="num-col last-col">{last}</td>
@@ -1436,7 +1458,7 @@ fn ModelsSections(
                 .join(" · ");
                 view! {
                     <button class="sbm" data-source-state=row_state data-col=col class:sub=*sub class:sel={let k = m.key.clone(); move || selected_key.get().as_ref() == Some(&k)} on:click=move |_| { on_row.run(open.key.clone()); on_sheet.run(open.clone()); }>
-                        <div class="sbm-head">{row_name_with_tag(&m, *sub, false, heading_tag)}<span class="sbm-n">{stats}</span><Icon name="chev-right" class="chev"/></div>
+                        <div class="sbm-head">{row_name_with_tag(&m, *sub, twins.contains(&m.key), false, heading_tag)}<span class="sbm-n">{stats}</span><Icon name="chev-right" class="chev"/></div>
                         {matches!(sort.get(), SortKey::Cost).then(|| arr::cost_text(k.as_ref())).flatten().map(|text| view! { <div class="cost-basis">{text}</div> })}
                         <div class="sbm-jobs">{job_rows}</div>
                     </button>

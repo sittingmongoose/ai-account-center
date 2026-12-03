@@ -63,9 +63,8 @@ fn health_class(health: &str) -> &'static str {
 }
 
 fn inventory_date(label: &str, stamp: &str) -> Option<String> {
-    let date = stamp.get(..10)?;
-    let time = stamp.get(11..16)?;
-    Some(format!("{label} {date} {time} UTC"))
+    let zone = crate::intl::display_time_zone();
+    Some(crate::fmt::label_at(stamp, label, &zone)).filter(|words| !words.is_empty())
 }
 
 fn row_view(row: LoginRow) -> impl IntoView {
@@ -225,19 +224,6 @@ mod tests {
         assert!(rows.iter().any(|row| row["healthText"] == "Last seen"
             && row["readAt"].is_string()
             && row.get("lastChangedAt").is_none()));
-    }
-
-    #[test]
-    fn login_inventory_dates_use_distinct_read_and_change_labels() {
-        let stamp = "2026-12-02T19:15:00.000Z";
-        assert_eq!(
-            inventory_date("Last changed", stamp).as_deref(),
-            Some("Last changed 2026-12-02 19:15 UTC")
-        );
-        assert_eq!(
-            inventory_date("Last read", stamp).as_deref(),
-            Some("Last read 2026-12-02 19:15 UTC")
-        );
     }
 
     #[test]

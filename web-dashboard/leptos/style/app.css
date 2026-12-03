@@ -367,7 +367,7 @@ textarea.note::placeholder { color: var(--ink-4); }
   color: var(--ink-3); font-size: 10px; font-weight: 560; font-variation-settings: 'wght' 560; text-align: center; line-height: 1.1; }
 .rail a .ic { width: 20px; height: 20px; }
 .rail a.on { background: var(--nav-active); color: var(--nav-active-fg); }
-.rail .rail-tools { margin-top: auto; display: flex; flex-direction: column; gap: 8px; align-items: center; }
+.rail .rail-tools { margin-top: var(--rail-tools-top, auto); display: flex; flex-direction: column; gap: 8px; align-items: center; }
 .rail .icon-btn { width: 44px; height: 44px; border-radius: 12px; }
 /* The rail's freshness, the header line's words for layouts without a header: one line just above Refresh (clear of
    the clock cluster at the rail's top and of the screen's corners), in the slack the rail already had above its tools
@@ -708,15 +708,17 @@ textarea.note::placeholder { color: var(--ink-4); }
 .cellnone { color: var(--ink-4); }
 .credits { font-variant-numeric: tabular-nums; line-height: 1.35; white-space: nowrap; }
 .credits small { color: var(--ink-3); }
+.credits .ci { white-space: nowrap; }
 .spend-table tr.bucket td { color: var(--ink-2); }
 @container content (max-width: 1279.98px) {
   .spend-table th, .spend-table td { padding: 8px; }
   .spend-table th:first-child, .spend-table td:first-child { padding-left: 16px; }
   .spend-table th:first-child, .spend-table td.sname { position: sticky; left: 0; z-index: 1; }
   .spend-table td.sname { min-width: 128px; max-width: 168px; background: var(--paper); }
-  .spend-table .sname, .spend-table .acct, .spend-table .credits, .spend-table .fold .nw {
+  .spend-table .sname, .spend-table .fold .nw {
     white-space: normal; overflow-wrap: anywhere;
   }
+  .spend-table .acct { overflow-wrap: normal; }
   .spend-table .cellbar { min-width: 68px; grid-template-columns: minmax(0, 1fr) 38px; gap: 4px; }
 }
 .spend-blocks { border-top: 1px solid var(--rule-2); }
@@ -786,6 +788,7 @@ textarea.note::placeholder { color: var(--ink-4); }
   .sb-matrix th, .sb-matrix td { padding: 9px 8px; }
   .sb-matrix th:first-child, .sb-matrix td:first-child { padding-left: 16px; }
   .sb-matrix th:last-child, .sb-matrix .runs-col, .sb-matrix .mname .r { display: none; }
+  .sb-matrix .mname .r.twin { display: block; }
 }
 .runs-col { text-align: right; font-variant-numeric: tabular-nums; color: var(--ink-2); white-space: nowrap; }
 /* Below desktop (the Duo open on its side, a small laptop window) the table fits its card: fixed columns, the Model
@@ -804,6 +807,7 @@ textarea.note::placeholder { color: var(--ink-4); }
   .sb-matrix table th:last-child > *, .sb-matrix table .runs-col > *, .sb-matrix table .last-col > * { display: none; }
   .sb-matrix th, .sb-matrix td { padding: 8px 6px; overflow-wrap: break-word; }
   .sb-matrix th:first-child, .sb-matrix td:first-child { padding-left: 12px; }
+  .sb-matrix th.num-col:not(.last-col), .sb-matrix td.num-col:not(.last-col) { padding-right: 12px; }
   .sb-matrix th .cap { font-size: 10px; letter-spacing: .03em; }
   .sb-matrix .mname { gap: 6px; }
   .sb-matrix .mname .t { white-space: normal; }
@@ -1417,6 +1421,8 @@ button.ut-row:disabled { cursor: default; opacity: 1; }
 .ft td small { display: block; color: var(--ink-3); font-size: 11px; line-height: 1.35; margin-top: 1px; font-weight: 400; font-variation-settings: 'wght' 400; }
 .ft td small.w-crit { color: var(--crit-text); font-weight: 600; font-variation-settings: 'wght' 600; }
 .ft .w { font-weight: 620; font-variation-settings: 'wght' 620; white-space: nowrap; }
+.ft .w small { white-space: normal; overflow-wrap: break-word; }
+.ft td.mono { overflow-wrap: break-word; }
 .ft tr.spent td, .ft tr.spent .w { color: var(--ink-3); font-weight: 400; font-variation-settings: 'wght' 400; }
 .ft .mono, .fp .mono { font-family: var(--mono); font-size: 11px; }
 .ft .nw { white-space: nowrap; }
@@ -2423,6 +2429,8 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, summary:focus-vis
 @container content (max-width: 1279.98px) { .spend-period, .q-userec, .sb-how-toggle { padding-left: 12px; padding-right: 12px; } }
 /* The table's limits only the untied row used, folded into that row. */
 .spend-table tr.fold td { padding-top: 0; font-size: var(--fs-small); color: var(--ink-2); border-top: 0; }
+.spend-table .fold-note { position: sticky; left: 20px; width: max-content; max-width: calc(100cqi - 48px); }
+@container content (max-width: 1279.98px) { .spend-table .fold-note { left: 16px; } }
 /* Opened on a phone, the head's summary would repeat the lead right under it. */
 .sec-spend.collapsed-open .sec-sum { display: none; }
 /* a link's words stay together ("What was read") */
