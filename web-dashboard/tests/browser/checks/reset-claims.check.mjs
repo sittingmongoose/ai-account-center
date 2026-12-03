@@ -60,10 +60,10 @@ const inventory = (spent = false, pending = null) => ({
 });
 
 /** The reset routes, answered in the page. `claim` picks the claim's answer; every request is recorded. */
-function resetServer({ claim = 'claimed', emptyWeekly = false, confirmMs = 120_000, two = false, checkGate = null, zaiLocal = false, largeCodex = false, readRefusal = null, readEvidence = false, claudeAccount = null, codexRefusal = 'fixture-reading-only', zaiRefusal = null, unsampledCodex = false } = {}) {
+function resetServer({ claim = 'claimed', emptyWeekly = false, confirmMs = 120_000, two = false, checkGate = null, zaiLocal = false, largeCodex = false, readRefusal = null, readEvidence = false, claudeAccount = null, zaiAccount = null, history = false, codexRefusal = 'fixture-reading-only', zaiRefusal = null, unsampledCodex = false } = {}) {
 	const server = fakeServer();
 	const r = { spent: false, pending: null, claim };
-	const accounts = DASHBOARD.accounts.map((a) => a === CLAUDE && claudeAccount ? claudeAccount(structuredClone(a)) : a);
+	const accounts = DASHBOARD.accounts.map((a) => (a === CLAUDE && claudeAccount ? claudeAccount(structuredClone(a)) : a === ZAI && zaiAccount ? zaiAccount(structuredClone(a)) : a));
 	if (two) accounts.push(CLAUDE_TWO);
 	if (largeCodex) accounts.push(unsampledCodex ? { ...BANKED_CODEX, sampledAt: null } : BANKED_CODEX);
 	const dashboard = {
@@ -79,7 +79,10 @@ function resetServer({ claim = 'claimed', emptyWeekly = false, confirmMs = 120_0
 	const confirmationKey = KEY('2');
 	let expiresAtMs = null;
 	let revision = 1;
-	let latestAttempt = null;
+	let latestAttempt = history ? {
+		attemptKey: KEY('9'), attemptOrder: '1', pending: false, providerSuccess: true, outcome: 'claimed', verification: 'confirmed',
+		windows: [{ id: 'seven_day', usedPercent: 3 }, { id: 'five_hour', usedPercent: 0 }],
+	} : null;
 
 	const evidence = () => ({
 		canonicalAccountKey, revision: String(revision), latestAttempt,
@@ -292,6 +295,34 @@ export const tests = {
 		await t.shot('grants-retained-sample', 'Retained Claude grants dated by their own two-hour-old sample under a live quota reading. Synthetic data only.');
 	},
 
+	async 'resets: a retained Claude reading names its available and saved resets together'(t) {
+		const { server } = resetServer({
+			readRefusal: 'stale-inventory',
+			claudeAccount: (a) => ({
+				...a, status: 'ok', message: null, sampledAt: at(-1), fetchedAt: at(-1),
+				windows: [
+					...a.windows.filter((w) => !w.key.startsWith('reset_credit')),
+					grantWindow(1, 'available', 1, 29, ['five_hour', 'seven_day', 'seven_day_overage_included']),
+					{ ...grantWindow(2, 'saved', 2, 34, ['seven_day', 'seven_day_overage_included']), limit: 2, used: 0 },
+					grantWindow(3, 'used', 0, 118, ['seven_day_overage_included']),
+				].map((w) => w.key.startsWith('reset_credit') ? { ...w, status: 'cached', sampledAt: at(-120) } : w),
+			}),
+		});
+		await open(t, server);
+		await openDetails(t, 'claude:one');
+		const section = '.details [data-probe="resets"]';
+		await t.until('the Grants group says resets cannot be used from here',
+			(sel) => document.querySelector(sel)?.innerText.includes("Resets can't be used from here."), section, { timeout: 10000 });
+		await t.text(`${section} .fg-sum b`, '1 rate-limit reset available and 2 saved, not usable yet, when last reported.');
+		const words = await t.page.evaluate(() => [...document.querySelectorAll('.details .resets-table tbody tr td.w')]
+			.map((td) => td.firstChild?.textContent.trim() ?? ''));
+		await t.equal('the rows keep their own states', JSON.stringify(words), JSON.stringify(['Last reported', 'Not yet', 'Used']));
+		const rows = await tableRows(t);
+		await t.check('the saved row carries its two uses', rows[1]?.text.includes('2 left'), JSON.stringify(rows));
+		await t.check('every row stays list-only', rows.every((row) => !row.button), JSON.stringify(rows));
+		await t.shot('grants-retained-available-and-saved', 'A retained reading with one available and two saved resets names both counts. Synthetic data only.');
+	},
+
 	async 'resets: an expiry after the report leaves the reported count as it was'(t) {
 		const { server } = resetServer({
 			readRefusal: 'stale-inventory',
@@ -321,11 +352,17 @@ export const tests = {
 	},
 
 	async 'resets: a live Claude reading with no listed grants says why once and never calls usage unavailable'(t) {
-		for (const c of [{ name: 'desktop', size: {} }, { name: 'phone', size: { width: 390, height: 844, phone: true } }]) {
+		const EARLIER = 'Earlier claim results are in history; check again before using a reset.';
+		for (const c of [
+			{ name: 'desktop', size: {} },
+			{ name: 'phone', size: { width: 390, height: 844, phone: true } },
+			{ name: 'phone with claim history', size: { width: 390, height: 844, phone: true }, history: true },
+		]) {
 			await t.step(c.name, async () => {
 				const { server } = resetServer({
 					readRefusal: 'reset-inventory-unavailable',
 					readEvidence: true,
+					history: !!c.history,
 					claudeAccount: (a) => ({
 						...a, status: 'ok', message: null, sampledAt: at(-1), fetchedAt: at(-1),
 						windows: a.windows.filter((w) => !w.key.startsWith('reset_credit')),
@@ -342,11 +379,19 @@ export const tests = {
 					details: document.querySelector('.details')?.innerText ?? '',
 					lines: [...document.querySelectorAll(`${sel} .fg-sum, ${sel} .fg-line`)].map((el) => el.innerText.replace(/\s+/g, ' ').trim()),
 					red: [...document.querySelectorAll(`${sel} .fg-line.w-crit`)].map((el) => el.innerText.replace(/\s+/g, ' ').trim()),
-					result: !!document.querySelector(`${sel} [data-probe="reset-result"]`),
+					result: document.querySelector(`${sel} [data-probe="reset-result"]`)?.innerText.replace(/\s+/g, ' ').trim() ?? null,
+					resultRed: !!document.querySelector(`${sel} [data-probe="reset-result"].w-crit`),
+					check: !!document.querySelector(`${sel} [data-probe="resets-check"]`),
 					state: document.querySelector('.details .dt-sub')?.innerText ?? '',
 				}), section);
 				await t.check(`${c.name}: the reading is live`, /Live/.test(seen.state), seen.state);
-				await t.check(`${c.name}: no still-unconfirmed claim is invented`, !/still unconfirmed/i.test(seen.details) && !seen.result, JSON.stringify(seen.lines));
+				await t.check(`${c.name}: no still-unconfirmed claim is invented`, !/still unconfirmed/i.test(seen.details), JSON.stringify(seen.lines));
+				if (c.history) {
+					await t.check(`${c.name}: the history line follows as guidance, not as a second red reason`,
+						seen.result?.startsWith(EARLIER) && !seen.resultRed && seen.check, JSON.stringify(seen));
+				} else {
+					await t.check(`${c.name}: no claim line without claim history`, seen.result === null, JSON.stringify(seen.lines));
+				}
 				await t.check(`${c.name}: exactly one red line in the Grants group`, seen.red.length === 1 && seen.red[0] === why, JSON.stringify(seen.red));
 				await t.check(`${c.name}: no "Usage is unavailable" text`, !/usage is unavailable/i.test(seen.details), JSON.stringify(seen.lines));
 				const sentences = seen.lines.join(' ').split(/(?<=\.)\s+/).map((x) => x.trim()).filter(Boolean);
@@ -354,7 +399,7 @@ export const tests = {
 				await t.check(`${c.name}: no sentence is said twice`, repeated.length === 0, JSON.stringify(sentences));
 				await t.check(`${c.name}: the reason is said in one line`, seen.lines.filter((line) => line.includes("Resets can't be used from here.")).length === 1, JSON.stringify(seen.lines));
 				await t.check(`${c.name}: no grant is invented`, seen.lines[0] === 'No rate-limit resets listed.' && (await tableRows(t)).length === 0, JSON.stringify(seen.lines));
-				await t.shot(`grants-live-no-grants-${c.name}`, `${c.name}: a live Claude reading with no listed grants says once why resets cannot be used. Synthetic data only.`);
+				await t.shot(`grants-live-no-grants-${c.name.replace(/\s+/g, '-')}`, `${c.name}: a live Claude reading with no listed grants says once why resets cannot be used. Synthetic data only.`);
 			});
 		}
 	},
@@ -495,14 +540,54 @@ export const tests = {
 		}
 	},
 
-	async 'resets: remote Z.ai cards link to Z.ai and Qwen has no resets'(t) {
+	async 'resets: remote Z.ai cards follow the reading: ready when live, last reported when cached, always linked to Z.ai; Qwen has no resets'(t) {
+		const section = '.details [data-probe="resets"]';
+		const seenZai = () => t.page.evaluate((sel) => ({
+			reading: document.querySelector('.details [data-probe="details-reading"] .fg-cap .end')?.textContent.trim() ?? '',
+			state: document.querySelector('.details .dt-sub')?.innerText ?? '',
+			head: document.querySelector(`${sel} .fg-cap .end`)?.textContent.trim() ?? '',
+			lead: document.querySelector(`${sel} .fg-sum b`)?.textContent.trim() ?? '',
+			sum: document.querySelector(`${sel} .fg-sum`)?.textContent.trim() ?? '',
+			text: document.querySelector(sel)?.innerText ?? '',
+			words: [...document.querySelectorAll(`${sel} .resets-table tbody tr td.w`)].map((td) => td.firstChild?.textContent.trim() ?? ''),
+			red: document.querySelectorAll(`${sel} .w-crit`).length,
+		}), section);
+		await t.step('live', async () => {
+			const { server } = resetServer({ zaiAccount: (a) => ({ ...a, status: 'ok', message: null }) });
+			await open(t, server);
+			await openDetails(t, 'zai:z1');
+			await t.page.waitForSelector(`${section} a[href^="https://z.ai/"]`);
+			const seen = await seenZai();
+			await t.check('live: the reading is live', /Live/.test(seen.state), seen.state);
+			await t.equal('live: the cards are ready', seen.lead, '2 reset cards ready.');
+			await t.equal('live: the head counts them ready', seen.head, '2 ready, 1 used');
+			await t.equal('live: each row\'s state word', JSON.stringify(seen.words), JSON.stringify(['Ready', 'Used']));
+			await t.visible(`${section} a[href^="https://z.ai/"]`, 'Use in Z.ai');
+			await t.check('live: no Use reset for Z.ai', await t.page.evaluate(() => !document.querySelector('.details [data-probe="reset-use"]')));
+		});
+		await t.step('cached', async () => {
+			const { server } = resetServer({ zaiAccount: (a) => ({ ...a, sampledAt: at(-120), fetchedAt: at(-1) }) });
+			await open(t, server);
+			await openDetails(t, 'zai:z1');
+			await t.page.waitForSelector(`${section} a[href^="https://z.ai/"]`);
+			await t.until('cached: the inventory answered', () => /Check them in Z\.ai/.test(document.querySelector('.details [data-probe="resets"] .fg-sum')?.textContent ?? ''), null, { timeout: 10000 });
+			const seen = await seenZai();
+			await t.check('cached: the reading is cached', /Cached/.test(seen.state), seen.state);
+			await t.check('cached: the reading carries its two-hour-old sample', /\d:\d\d.*2h(?: 0m)? ago$/.test(seen.reading), seen.reading);
+			await t.equal('cached: the head dates the cards by the reading', seen.head, `Last reported ${seen.reading}`);
+			await t.equal('cached: the summary counts what was last reported', seen.lead, '2 reset cards left when last reported.');
+			await t.check('cached: the summary still points to Z.ai', seen.sum.endsWith("Check them in Z.ai; AAC lists them but can't use them from here."), seen.sum);
+			await t.check('cached: no head, summary or row calls a cached card ready', !/ready/i.test(seen.head) && !/ready/i.test(seen.lead) && !/\bReady\b/.test(seen.text), JSON.stringify(seen));
+			await t.equal('cached: each row\'s state word', JSON.stringify(seen.words), JSON.stringify(['Last reported', 'Used']));
+			await t.equal('cached: no red line for a provider that only lists its cards', seen.red, 0);
+			await t.visible(`${section} a[href^="https://z.ai/"]`, 'Use in Z.ai');
+			await t.check('cached: no Use reset for Z.ai', await t.page.evaluate(() => !document.querySelector('.details [data-probe="reset-use"]')));
+			await t.shot('zai-remote-cached', 'Remote Z.ai cards from a cached reading: last reported with the reading time, linked to Z.ai. Synthetic data only.');
+		});
 		const { server } = resetServer();
 		await open(t, server);
 		await openDetails(t, 'zai:z1');
-		await t.page.waitForSelector('.details [data-probe="resets"] a[href^="https://z.ai/"]');
-		await t.text('.details [data-probe="resets"] .fg-sum b', '2 reset cards ready.');
-		await t.visible('.details [data-probe="resets"] a[href^="https://z.ai/"]', 'Use in Z.ai');
-		await t.check('no Use reset for Z.ai', await t.page.evaluate(() => !document.querySelector('.details [data-probe="reset-use"]')));
+		await t.page.waitForSelector(`${section} a[href^="https://z.ai/"]`);
 		await t.page.keyboard.press('Escape');
 		await openDetails(t, 'qwen:q1');
 		await t.text('.details [data-probe="resets"] .fg-sum b', 'No resets on this plan.');

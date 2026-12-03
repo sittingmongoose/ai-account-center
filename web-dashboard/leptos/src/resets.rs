@@ -1292,6 +1292,42 @@ mod inventory_read_note_tests {
     }
 
     #[test]
+    fn a_retained_reading_names_available_and_saved_resets_together() {
+        let retained = |key: &str, state: &str, left: u64| ReadingRow {
+            key: key.into(),
+            state: state.into(),
+            left,
+            count: left,
+            sampled_at_ms: Some(1.0e12),
+            sampled: "Dec 2, 11:53 AM, 2h ago".into(),
+            ..Default::default()
+        };
+        let rows = rows_from_reading(
+            &[
+                retained("available", "ready", 1),
+                retained("saved", "saved", 2),
+                retained("used", "used", 0),
+            ],
+            1.0e12 + 7.2e6,
+        );
+        assert_eq!(
+            last_reported_summary(&rows, ""),
+            "1 rate-limit reset available and 2 saved, not usable yet, when last reported."
+        );
+        let both = rows_from_reading(
+            &[
+                retained("available", "ready", 2),
+                retained("saved", "saved", 1),
+            ],
+            1.0e12,
+        );
+        assert_eq!(
+            last_reported_summary(&both, ""),
+            "2 rate-limit resets available and 1 saved, not usable yet, when last reported."
+        );
+    }
+
+    #[test]
     fn last_reported_summaries_count_without_calling_anything_ready() {
         let row = |phase, left| Row {
             key: format!("{phase:?}"),
