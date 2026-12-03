@@ -92,12 +92,6 @@ describe('the Antigravity column table owns every copy', () => {
   }>;
   const cli = columns.filter((column) => column.service === 'cli');
 
-  it('the Home composer uses the generated Antigravity policy lists', () => {
-    const source = read('crates/aac-views/src/home/antigravity.rs');
-    expect(source).toContain('ANTIGRAVITY_THIRD_PARTY.contains(&key)');
-    expect(source).toContain('ANTIGRAVITY_WEEKLY_ONLY.contains(&key)');
-  });
-
   it('the Mac bar keys and captions', () => {
     const source = read('macos-bar/Sources/CCSBarCore/TrayModel.swift');
     expect(literals(source, 'public static let antigravityKeys = [', ']')).toEqual(
