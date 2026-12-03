@@ -1763,6 +1763,12 @@
       ]
     },
     {
+      "file": "crates/aac-http/tests/scoreboard_memory.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-http/tests/socket.rs",
       "kind": "table",
       "evidence": [
@@ -2988,6 +2994,12 @@
         "helper",
         "table"
       ]
+    },
+    {
+      "file": "crates/aac-xtask/src/perf/proc_mem.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
     },
     {
       "file": "crates/aac-xtask/src/pins.rs",
