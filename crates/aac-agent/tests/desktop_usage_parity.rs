@@ -2239,4 +2239,63 @@ async fn agy_usage_desktop_reads_via_cli_and_falls_back_on_failure() {
             .iter()
             .any(|w| w["key"] == "cli-gemini-5h")
     );
+
+    let no_gemini_out = home.join("agy-no-gemini.json");
+    fs::write(
+        &no_gemini_out,
+        fixtures["ok_no_gemini"]["stdout"].to_string(),
+    )
+    .unwrap();
+    fs::write(
+        &agy_bin,
+        format!("#!/bin/sh\ncat \"{}\"\nexit 0\n", no_gemini_out.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&agy_bin, fs::Permissions::from_mode(0o700)).unwrap();
+    let no_gemini_summary = json!({"groups": [cli_summary_pro()["groups"][1]]});
+    let router_no_gemini = RouterDesktopTransport::new(vec![
+        (format!("{AGY_BASE}loadCodeAssist"), Ok(load_pro())),
+        (
+            format!("{AGY_CLI_BASE}retrieveUserQuotaSummary"),
+            Ok(no_gemini_summary),
+        ),
+        (
+            format!("{AGY_CLI_BASE}retrieveUserQuota"),
+            Ok(json!({"buckets": [
+                {"modelId": "gemini-3.8-flash", "remainingFraction": 0.4, "resetTime": "2026-12-09T23:00:00Z"}
+            ]})),
+        ),
+        (
+            format!("{AGY_BASE}retrieveUserQuotaSummary"),
+            Ok(app_summary_pro()),
+        ),
+    ]);
+    let mut sample_no_gemini = du::account("antigravity", "ubuntu");
+    du::fetch_antigravity(
+        &cred,
+        &mut sample_no_gemini,
+        home,
+        &DesktopEnv {
+            desktop_transport: Some(&router_no_gemini),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(sample_no_gemini["quotaMethod"], "http-fallback");
+    assert!(
+        router_no_gemini
+            .call_urls()
+            .contains(&format!("{AGY_CLI_BASE}retrieveUserQuota"))
+    );
+    let cli_gemini = sample_no_gemini["windows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| {
+            w["key"].as_str().is_some_and(|k| k.starts_with("cli-"))
+                && w["label"].as_str().is_some_and(|l| l.contains("Gemini"))
+        })
+        .expect("derived cli gemini window");
+    assert_eq!(cli_gemini["remainingPercent"], 40.0);
 }

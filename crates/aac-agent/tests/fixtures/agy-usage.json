@@ -108,6 +108,52 @@
     },
     "stderr": ""
   },
+  "ok_no_gemini": {
+    "exitCode": 0,
+    "stdout": {
+      "conversation_id": "",
+      "status": "SUCCESS",
+      "response": "Third-Party Models\tWeekly Limit Remaining\t85%\t2026-12-09T23:00:00Z\nThird-Party Models\t5-Hour Limit Remaining\t60%\t2026-12-03T04:00:00Z\n",
+      "duration_seconds": 0,
+      "num_turns": 0,
+      "usage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "thinking_tokens": 0,
+        "cache_read_tokens": 0,
+        "total_tokens": 0
+      },
+      "command": {
+        "name": "usage",
+        "data": {
+          "description": "Within each group, models share a weekly limit. To provide more equitable access, an additional 5-hour limit applies if usage is concentrated within a short period.",
+          "groups": [
+            {
+              "name": "Third-Party Models",
+              "description": "Models within this group: Partner Fixture Model",
+              "buckets": [
+                {
+                  "id": "3p-weekly",
+                  "name": "Weekly Limit Remaining",
+                  "window": "weekly",
+                  "remaining_fraction": 0.85,
+                  "reset_time": "2026-12-09T23:00:00Z"
+                },
+                {
+                  "id": "3p-5h",
+                  "name": "5-Hour Limit Remaining",
+                  "window": "5h",
+                  "remaining_fraction": 0.6,
+                  "reset_time": "2026-12-03T04:00:00Z"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "stderr": ""
+  },
   "not_signed_in": {
     "exitCode": 1,
     "stdout": "",

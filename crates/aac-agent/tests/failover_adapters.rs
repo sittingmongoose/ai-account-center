@@ -3437,6 +3437,79 @@ async fn agy_usage_failover_reads_native_and_saved_profiles_via_cli_and_falls_ba
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
+async fn agy_usage_failover_uses_the_compile_time_linux_rule_not_the_platform_label() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agy-usage.json");
+    let fixtures: Value = serde_json::from_str(&fs::read_to_string(fixture_path).unwrap()).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    let ccs = home.join(".ccs");
+    let token_bytes = agy_native_json(
+        "fixture-private-access",
+        "2099-01-01T00:00:00Z",
+        &fake_jwt(EMAIL, SUBJECT, "sig"),
+    )
+    .to_string();
+    write_private(
+        &home,
+        ".gemini/antigravity-cli/antigravity-oauth-token",
+        token_bytes.as_bytes(),
+    );
+    let bin_dir = home.join(".local/bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    fs::set_permissions(&bin_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let ok_out = home.join("agy-ok.json");
+    fs::write(&ok_out, fixtures["ok"]["stdout"].to_string()).unwrap();
+    let agy_bin = bin_dir.join("agy");
+    fs::write(
+        &agy_bin,
+        format!(
+            "#!/bin/sh\ncase \"${{DBUS_SESSION_BUS_ADDRESS:-}}\" in \"unix:path=$HOME/\"*) ;; *) exit 97 ;; esac\ncat \"{}\"\nexit 0\n",
+            ok_out.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&agy_bin, fs::Permissions::from_mode(0o700)).unwrap();
+
+    for platform_label in ["mac", "windows"] {
+        let candidate = special::inventory("antigravity", &home, platform_label, Some(&ccs))
+            .candidates[0]
+            .clone();
+        let google = MockGoogle::new(vec![
+            Ok(json!({"email": EMAIL, "id": SUBJECT, "verified_email": true})),
+            Ok(json!({"cloudaicompanionProject": "fixture-project"})),
+            Ok(agy_summary(1.0, 0.99)),
+        ]);
+        let res = special::collect_with(
+            &candidate,
+            &home,
+            platform_label,
+            Some(&ccs),
+            &SpecialEnv {
+                google: Some(&google),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert_eq!(res["failureCode"], Value::Null, "{platform_label}");
+        assert_eq!(
+            res["sample"]["quotaMethod"], "agy-usage",
+            "{platform_label}"
+        );
+        assert!(
+            !google
+                .call_urls()
+                .iter()
+                .any(|u| u == &format!("{AGY_CLI_BASE}retrieveUserQuotaSummary")),
+            "{platform_label}"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
 async fn agy_usage_failover_saved_profile_and_omp_read_via_cli() {
     use std::os::unix::fs::PermissionsExt;
 

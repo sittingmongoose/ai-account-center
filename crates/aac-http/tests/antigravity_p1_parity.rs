@@ -792,6 +792,69 @@ mod agy_usage_cli_red_green {
     }
 
     #[test]
+    fn agy_usage_without_gemini_bucket_falls_back_to_http_per_model_read() {
+        let dir = tempfile::tempdir().unwrap();
+        write_fixture_agy(dir.path(), "ok_no_gemini", true);
+
+        let cli_summary_third_party_only = json!({
+            "groups": [{
+                "displayName": "Third-Party Models",
+                "buckets": [{
+                    "bucketId": "3p-weekly",
+                    "window": "weekly",
+                    "remainingFraction": 0.85,
+                    "resetTime": "2026-12-09T23:00:00Z"
+                }]
+            }]
+        });
+        let cli_per_model = json!({"buckets": [
+            {"modelId": "gemini-3.8-flash", "remainingFraction": 0.4, "resetTime": "2026-12-09T23:00:00Z"}
+        ]});
+        let mut map = HashMap::new();
+        map.insert(
+            "https://www.googleapis.com/oauth2/v2/userinfo".into(),
+            Ok(userinfo_ok()),
+        );
+        map.insert(
+            "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist".into(),
+            Ok(load_pro()),
+        );
+        map.insert(
+            "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary".into(),
+            Ok(cli_summary_third_party_only),
+        );
+        map.insert(
+            "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota".into(),
+            Ok(cli_per_model),
+        );
+        map.insert(
+            "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary".into(),
+            Ok(http_app_summary()),
+        );
+        let req = MockReq {
+            responses: Mutex::new(map),
+            calls: Mutex::new(Vec::new()),
+        };
+        let deps = CollectorDeps::new(dir.path(), req, || 1_795_728_000_000);
+        let snap = collect_snapshot(&fixture_profile(), &deps);
+
+        assert_eq!(snap["status"], "fresh");
+        assert_eq!(snap["quotaMethod"], "http-fallback");
+        let windows = snap["windows"].as_array().unwrap();
+        let cli_gemini = windows
+            .iter()
+            .find(|w| {
+                w["key"].as_str().is_some_and(|k| k.starts_with("cli-"))
+                    && w["label"].as_str().is_some_and(|l| l.contains("Gemini"))
+            })
+            .expect("derived cli gemini window");
+        assert_eq!(cli_gemini["remainingPercent"], 40.0);
+        assert!(windows.iter().any(|w| w["key"] == "cli-3p-weekly"));
+        let staged_path = std::fs::read_to_string(dir.path().join("last-staged-home.txt")).unwrap();
+        assert!(!Path::new(&staged_path).exists());
+    }
+
+    #[test]
     fn agy_usage_malformed_json_falls_back_to_http() {
         for case_name in ["malformed_json", "wrong_command_json", "duplicate_key_json"] {
             let dir = tempfile::tempdir().unwrap();
