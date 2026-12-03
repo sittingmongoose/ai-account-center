@@ -3299,7 +3299,7 @@ mod tests {
                 &r#"{"status":"unavailable","reason":"reset-inventory-unavailable","grants":[],
                 "canonicalAccountKey":"KEY","bindingRevision":"1",
                 "evidence":{"canonicalAccountKey":"KEY","revision":"3","latestAttempt":null,
-                "pendingAttempts":[],"claimTokens":{"untilMs":null,"tokenKeys":["TOKEN"]}}}"#
+                "pendingAttempts":[],"claimTokens":{"untilMs":4102444800000,"tokenKeys":["TOKEN"]}}}"#
                     .replace("KEY", &"7".repeat(64))
                     .replace("TOKEN", &"8".repeat(64)),
             );
@@ -3326,9 +3326,15 @@ mod tests {
         };
         let (codex, codex_bad) = unmapped("codex");
         assert!(codex_bad);
-        assert_eq!(codex, format!("{CANT_USE_NOW} Resets can't be used from here."));
+        assert_eq!(
+            codex,
+            format!("{CANT_USE_NOW} Resets can't be used from here.")
+        );
         let (claude, _) = unmapped("claude");
-        assert_eq!(claude, format!("{INVENTORY_UNREAD} Resets can't be used from here."));
+        assert_eq!(
+            claude,
+            format!("{INVENTORY_UNREAD} Resets can't be used from here.")
+        );
     }
 
     #[test]
