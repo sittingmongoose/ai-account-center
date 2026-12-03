@@ -3587,4 +3587,239 @@ mod tests {
         assert_eq!(healthy["status"], "ok", "{healthy}");
         assert_eq!(healthy["windows"][0]["usedPercent"], 54.0);
     }
+
+    struct WindowsClaudeFixture {
+        now: Mutex<f64>,
+        peer: UsageHost,
+        replies: Mutex<HashMap<(String, String), Value>>,
+        collect_calls: Mutex<Vec<String>>,
+    }
+
+    impl FailoverDeps for WindowsClaudeFixture {
+        fn transport<'a>(
+            &'a self,
+            host: &'a UsageHost,
+            request: &'a Value,
+        ) -> Pin<Box<dyn Future<Output = Result<Value, ()>> + Send + 'a>> {
+            Box::pin(async move {
+                let alias = host.ssh_host.as_deref().expect("fixture alias");
+                let action = request["action"].as_str().expect("fixture action");
+                let mut reply = self.replies.lock().expect("replies")
+                    [&(alias.to_owned(), action.to_owned())]
+                    .clone();
+                if action == "collect" {
+                    self.collect_calls
+                        .lock()
+                        .expect("calls")
+                        .push(alias.to_owned());
+                    reply["candidate"] = request["candidate"].clone();
+                }
+                Ok(reply)
+            })
+        }
+
+        fn hosts(&self) -> Pin<Box<dyn Future<Output = Vec<UsageHost>> + Send + '_>> {
+            Box::pin(async { vec![self.peer.clone()] })
+        }
+
+        fn now(&self) -> f64 {
+            *self.now.lock().expect("clock")
+        }
+    }
+
+    impl WindowsClaudeFixture {
+        fn reply(&self, alias: &str, action: &str, value: Value) {
+            self.replies
+                .lock()
+                .expect("replies")
+                .insert((alias.to_owned(), action.to_owned()), value);
+        }
+
+        fn inventory(&self, alias: &str, candidates: &[Value], unread: &[&str]) {
+            self.reply(
+                alias,
+                "inventory",
+                json!({"version":1,"action":"inventory","candidates":candidates,"incompleteSelectors":unread}),
+            );
+        }
+
+        fn sample(&self, alias: &str, percent: u32) {
+            let at = aac_num::ecma::to_iso_string(self.now() as i64).expect("iso");
+            self.reply(alias, "collect", json!({
+                "version":1,"action":"collect","failureCode":null,
+                "sample":{"status":"ok","email":"owner@example.test","sampledAt":at,"fetchedAt":at,
+                    "windows":[{"key":"five_hour","label":"5-hour limit","usedPercent":percent}]}
+            }));
+        }
+
+        fn advance(&self) {
+            *self.now.lock().expect("clock") += 600_000.0;
+        }
+    }
+
+    fn windows_claude_setup(ccs: &Path) -> (Arc<WindowsClaudeFixture>, UsageFailoverTarget, Value) {
+        let host = |alias: &str| UsageHost {
+            host: "windows".into(),
+            platform: "windows".into(),
+            ssh_host: Some(alias.into()),
+        };
+        let fixture = Arc::new(WindowsClaudeFixture {
+            now: Mutex::new(1_796_220_000_000.0),
+            peer: host("jared-windows"),
+            replies: Mutex::new(HashMap::new()),
+            collect_calls: Mutex::new(Vec::new()),
+        });
+        fixture.inventory("jared-windows", &[], &[]);
+        let target = UsageFailoverTarget {
+            account_id: "claude:default".into(),
+            provider: "claude".into(),
+            ccs_dir: ccs.to_owned(),
+            binding: "fixture".into(),
+            primary_sources: vec![PrimarySource {
+                host: host("alexis-windows"),
+                selector: "claude-desktop-profile:default".into(),
+                claude_profile: Some(
+                    json!({"id":"default","email":"owner@example.test","isDefault":true}),
+                ),
+            }],
+            claude_desktop_cadence: true,
+            expected_email: Some("owner@example.test".into()),
+            expected_identity: None,
+        };
+        let template = json!({
+            "id":"claude:default","provider":"claude","platform":"windows",
+            "email":"owner@example.test","status":"unavailable","windows":[]
+        });
+        (fixture, target, template)
+    }
+
+    fn windows_claude_candidate(locator: &str, selectors: &[&str]) -> Value {
+        json!({
+            "locator":locator.repeat(64), "revision":"2".repeat(64), "selectors":selectors,
+            "identity":{"kind":"claude-account-org-v1","key":"a".repeat(64)}, "email":"owner@example.test"
+        })
+    }
+
+    #[tokio::test]
+    async fn unread_windows_launcher_preserves_other_windows_computers_cached_quota() {
+        let dir = tempfile::tempdir().expect("ccs");
+        let (fixture, target, template) = windows_claude_setup(dir.path());
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        let selector = "claude-desktop-profile:default";
+        let desktop = windows_claude_candidate("1", &[selector, "claude-profile:default"]);
+        fixture.inventory("alexis-windows", std::slice::from_ref(&desktop), &[]);
+        fixture.inventory("jared-windows", &[desktop], &[]);
+        fixture.sample("alexis-windows", 30);
+        assert_eq!(
+            coordinator.collect(&target, &template).await["status"],
+            "ok"
+        );
+
+        fixture.advance();
+        fixture.inventory("alexis-windows", &[], &[selector]);
+        fixture.sample("jared-windows", 52);
+        let fallback = coordinator.collect(&target, &template).await;
+        assert_eq!(
+            fallback["source"], "Verified quota on Windows (fallback)",
+            "{fallback}"
+        );
+        assert_eq!(fallback["windows"][0]["usedPercent"], 52.0);
+
+        fixture.advance();
+        fixture.reply(
+            "jared-windows",
+            "collect",
+            json!({
+                "version":1,"action":"collect","sample":null,"failureCode":"unavailable"
+            }),
+        );
+        let restarted = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        let cached = restarted.collect(&target, &template).await;
+        assert_eq!(cached["status"], "cached", "{cached}");
+        assert_eq!(cached["windows"][0]["usedPercent"], 52.0);
+        assert_eq!(
+            *fixture.collect_calls.lock().expect("calls"),
+            ["alexis-windows", "jared-windows", "jared-windows"]
+        );
+    }
+
+    #[tokio::test]
+    async fn unread_windows_claude_code_login_drops_its_cached_fallback_quota() {
+        let dir = tempfile::tempdir().expect("ccs");
+        let (fixture, target, template) = windows_claude_setup(dir.path());
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        let selector = "claude-desktop-profile:default";
+        let code_selector = "claude-profile:default";
+        let desktop = windows_claude_candidate("1", &[selector, code_selector]);
+        let code = windows_claude_candidate("3", &[code_selector, "discover"]);
+        fixture.inventory("alexis-windows", &[desktop], &[]);
+        fixture.sample("alexis-windows", 30);
+        assert_eq!(
+            coordinator.collect(&target, &template).await["status"],
+            "ok"
+        );
+
+        fixture.advance();
+        fixture.inventory("alexis-windows", &[], &[selector]);
+        fixture.inventory("jared-windows", std::slice::from_ref(&code), &[]);
+        fixture.sample("jared-windows", 61);
+        let fallback = coordinator.collect(&target, &template).await;
+        assert_eq!(
+            fallback["source"], "Verified quota on Windows (fallback)",
+            "{fallback}"
+        );
+        assert_eq!(fallback["windows"][0]["usedPercent"], 61.0);
+
+        fixture.advance();
+        fixture.inventory("jared-windows", &[code], &[code_selector]);
+        fixture.reply(
+            "jared-windows",
+            "collect",
+            json!({"version":1,"action":"collect","sample":null,"failureCode":"unavailable"}),
+        );
+        let cached = coordinator.collect(&target, &template).await;
+        assert_eq!(cached["status"], "cached", "{cached}");
+        assert_eq!(cached["windows"][0]["usedPercent"], 61.0);
+
+        fixture.advance();
+        fixture.inventory("jared-windows", &[], &[code_selector]);
+        let restarted = FailoverCoordinator::new(fixture, collection_owners());
+        let unavailable = restarted.collect(&target, &template).await;
+        assert_eq!(unavailable["status"], "unavailable", "{unavailable}");
+        assert_eq!(unavailable["windows"], json!([]));
+        assert_eq!(restarted.reading_identity(&target), None);
+    }
+
+    #[tokio::test]
+    async fn release_69_windows_claude_observation_loads_without_source_host_key() {
+        let dir = tempfile::tempdir().expect("ccs");
+        let (fixture, target, template) = windows_claude_setup(dir.path());
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        let selector = "claude-desktop-profile:default";
+        let desktop = windows_claude_candidate("1", &[selector, "claude-profile:default"]);
+        fixture.inventory("alexis-windows", &[desktop], &[]);
+        fixture.sample("alexis-windows", 30);
+        assert_eq!(
+            coordinator.collect(&target, &template).await["status"],
+            "ok"
+        );
+
+        let file = coordinator.file(&target);
+        let mut observation = contract::read_private_cache(&file);
+        observation["saved"]
+            .as_object_mut()
+            .expect("saved observation")
+            .remove("sourceHostKey");
+        std::fs::write(file, js_json::write(&observation)).expect("release 69 observation");
+
+        let restarted = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        let restored = restarted.peek(&target, &template);
+        assert_eq!(restored["windows"][0]["usedPercent"], 30.0);
+
+        fixture.advance();
+        fixture.inventory("alexis-windows", &[], &[selector]);
+        let unavailable = restarted.collect(&target, &template).await;
+        assert_eq!(unavailable["status"], "unavailable", "{unavailable}");
+        assert_eq!(unavailable["windows"], json!([]));
+    }
 }

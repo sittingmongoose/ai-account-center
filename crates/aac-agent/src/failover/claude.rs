@@ -737,6 +737,7 @@ mod tests {
         assert!(!out.to_string().contains("synthetic-token"));
     }
 
+    #[cfg(windows)]
     #[test]
     fn unread_instances_listing_does_not_mask_the_default_claude_code_swap() {
         let dir = fixture();
@@ -794,6 +795,27 @@ mod tests {
         );
         std::fs::write(home.join(".claude.json"), b"invalid JSON").unwrap();
         assert_eq!(collect("user@example.test")["failureCode"], "unavailable");
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn non_windows_claude_inventory_keeps_the_release_69_instances_wildcard() {
+        let dir = fixture();
+        let ccs = dir.path().join(".ccs");
+        std::fs::create_dir(&ccs).unwrap();
+        std::fs::write(ccs.join("instances"), b"not a directory").unwrap();
+        for platform in ["ubuntu", "mac"] {
+            let context = Context {
+                provider: "claude".into(),
+                platform,
+                home: dir.path().to_owned(),
+                ccs: ccs.clone(),
+                claude_profile: None,
+            };
+            let out = proof::scope(|| inventory(&context));
+            assert_eq!(out["candidates"][0]["email"], "user@example.test");
+            assert_eq!(out["incompleteSelectors"], json!(["claude-profile:*"]));
+        }
     }
 
     /// The Desktop cache's own account decides: another account's live login is
