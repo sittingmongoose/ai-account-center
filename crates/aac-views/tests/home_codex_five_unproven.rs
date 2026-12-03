@@ -151,7 +151,11 @@ fn assert_unavailable_five_cell(
     Ok(())
 }
 
-fn assert_primary_only_weekly(read_status: &str, expected_words: &str) -> Result<(), String> {
+fn assert_primary_only_weekly(
+    read_status: &str,
+    expected_words: &str,
+    read_word: &str,
+) -> Result<(), String> {
     let cell = codex_cell(
         "weekly",
         read_status,
@@ -168,20 +172,25 @@ fn assert_primary_only_weekly(read_status: &str, expected_words: &str) -> Result
     assert_eq!(cell["naText"], expected_words, "{cell}");
     assert_eq!(cell["value"], Value::Null, "{cell}");
     assert_eq!(cell["valueText"], "", "{cell}");
+    assert_eq!(
+        cell["source"],
+        format!("Native quota · Ubuntu · {read_word}"),
+        "the tooltip source names the read, as the cell does: {cell}"
+    );
     Ok(())
 }
 
 #[test]
 fn live_primary_only_weekly_is_not_reported() -> Result<(), String> {
-    assert_primary_only_weekly("ok", "Not reported")
+    assert_primary_only_weekly("ok", "Not reported", "Live")
 }
 
 #[test]
 fn cached_primary_only_weekly_is_not_reported() -> Result<(), String> {
-    assert_primary_only_weekly("cached", "Not reported")
+    assert_primary_only_weekly("cached", "Not reported", "Cached")
 }
 
 #[test]
 fn failed_primary_only_weekly_is_unavailable() -> Result<(), String> {
-    assert_primary_only_weekly("error", "Unavailable")
+    assert_primary_only_weekly("error", "Unavailable", "Refresh failed")
 }

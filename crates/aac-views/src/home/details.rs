@@ -1230,6 +1230,44 @@ mod tests {
     }
 
     #[test]
+    fn read_from_names_the_computer_once() {
+        let read_from = |account: Value| {
+            reading_group(&ctx(), acc(&account), "")
+                .expect("group")
+                .rows
+                .into_iter()
+                .find(|row| row.label == "Read from")
+                .map(|row| row.value)
+                .expect("Read from")
+        };
+        assert_eq!(
+            read_from(json!({"provider": "claude", "status": "ok",
+                "source": "Verified quota on Windows", "platform": "windows"})),
+            "Verified quota on Windows"
+        );
+        assert_eq!(
+            read_from(json!({"provider": "codex", "status": "ok",
+                "source": "Codex T3 login on 1070ti", "platform": "ubuntu", "host": "1070ti"})),
+            "Codex T3 login on 1070ti"
+        );
+        assert_eq!(
+            read_from(json!({"provider": "claude", "status": "ok",
+                "source": "Verified quota on Nas1 (fallback)", "platform": "ubuntu", "host": "nas1"})),
+            "Verified quota on Nas1 (fallback)"
+        );
+        assert_eq!(
+            read_from(json!({"provider": "claude", "status": "ok",
+                "source": "Verified quota on Windows", "platform": "mac"})),
+            "Verified quota on Windows, on Mac"
+        );
+        assert_eq!(
+            read_from(json!({"provider": "claude", "status": "ok",
+                "source": "Account on Nas10", "platform": "ubuntu", "host": "nas1"})),
+            "Account on Nas10, on Nas1"
+        );
+    }
+
+    #[test]
     fn reading_says_when_the_status_and_each_fact_once() {
         let account = json!({
             "provider": "claude", "status": "cached",

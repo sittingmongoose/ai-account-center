@@ -567,6 +567,38 @@ mod tests {
     }
 
     #[test]
+    fn the_missing_fable_note_needs_a_good_read() {
+        let note = |status: &str| {
+            let data = json!({"accounts": [
+                {"id":"claude:max","provider":"claude","plan":"max","status":status,
+                 "sampledAt":"2026-11-11T14:40:00Z",
+                 "capabilities":{"claudeProfileId":"party"},
+                 "windows":[{"key":"seven_day","kind":"rate_limit","usedPercent":10,"windowMinutes":10080}]}
+            ]});
+            details(
+                &cx(),
+                &context(),
+                &data,
+                &json!([]),
+                &Value::Null,
+                "claude:max",
+            )
+            .expect("view")
+            .note
+        };
+        let missing = "Fable usage is not reported yet.";
+        assert!(note("ok").contains(missing), "{}", note("ok"));
+        assert!(note("cached").contains(missing), "{}", note("cached"));
+        for status in ["error", "needs_sign_in", "unavailable"] {
+            assert!(
+                !note(status).contains(missing),
+                "{status}: a failed read never says Fable is not reported: {}",
+                note(status)
+            );
+        }
+    }
+
+    #[test]
     fn an_unknown_account_declines() {
         let data = value(r#"{"accounts":[]}"#);
         assert!(

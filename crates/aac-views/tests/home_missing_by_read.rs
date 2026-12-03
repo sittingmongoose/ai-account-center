@@ -186,3 +186,199 @@ fn a_good_read_under_sign_in_needed_says_not_reported() -> Result<(), String> {
     );
     Ok(())
 }
+
+const FAILED_RESET_AT: &str = "2026-10-01T16:16:00.000Z";
+const FAILED_RESET_MS: i64 = 1_790_871_360_000;
+
+fn fable_window(used_percent: Option<f64>, status: Option<&str>, reset_at: &str) -> Value {
+    let mut window = json!({
+        "key": "seven_day_fable", "label": "Weekly Fable usage", "kind": "rate_limit",
+        "usedPercent": used_percent, "remainingPercent": used_percent.map(|used| 100.0 - used),
+        "resetAt": reset_at, "windowMinutes": 10080, "used": null, "limit": null, "unit": null,
+    });
+    if let Some(status) = status {
+        window["status"] = json!(status);
+    }
+    window
+}
+
+fn claude_section(name: &str, edit: impl FnOnce(&mut Vec<Value>)) -> Result<Value, String> {
+    let case = case(name);
+    let mut dashboard = case["dashboard"].clone();
+    let mut presentation = case["presentation"].clone();
+    presentation["dates"][FAILED_RESET_MS.to_string()] = json!({
+        "iso": FAILED_RESET_AT,
+        "clock": "12:16 PM",
+        "day": "Oct 1",
+    });
+    presentation["epochs"][FAILED_RESET_AT] = json!(FAILED_RESET_MS);
+    edit(
+        dashboard["accounts"]
+            .as_array_mut()
+            .ok_or("dashboard.accounts")?,
+    );
+    let envelope: Envelope = serde_json::from_value(json!({
+        "data": {
+            "ctx": case["ctx"],
+            "dashboard": dashboard,
+            "profiles": case["profiles"],
+            "antigravity": case["antigravity"],
+        },
+        "presentation": presentation,
+    }))
+    .map_err(|error| format!("envelope: {error}"))?;
+    let view = serde_json::to_value(build(envelope).map_err(|decline| decline.0)?)
+        .map_err(|error| error.to_string())?;
+    view["sections"]
+        .as_array()
+        .ok_or("sections")?
+        .iter()
+        .find(|section| section["id"] == "claude")
+        .cloned()
+        .ok_or_else(|| "the claude section".to_string())
+}
+
+fn fable_cell(section: &Value, row_id: &str) -> Result<Value, String> {
+    let at = section["columns"]
+        .as_array()
+        .ok_or("columns")?
+        .iter()
+        .position(|column| column["key"] == "seven_day_fable")
+        .ok_or_else(|| format!("no Fable column: {}", section["columns"]))?;
+    let row = section["rows"]
+        .as_array()
+        .ok_or("rows")?
+        .iter()
+        .find(|row| row["id"] == row_id)
+        .ok_or_else(|| format!("the {row_id} row"))?;
+    Ok(row["cells"].as_array().ok_or("cells")?[at].clone())
+}
+
+fn windows_of<'a>(accounts: &'a mut [Value], id: &str) -> &'a mut Vec<Value> {
+    accounts
+        .iter_mut()
+        .find(|account| account["id"] == id)
+        .and_then(|account| account["windows"].as_array_mut())
+        .unwrap_or_else(|| panic!("{id} windows"))
+}
+
+fn replace_fable(windows: &mut Vec<Value>, window: Value) {
+    windows.retain(|w| w["key"] != "seven_day_fable");
+    windows.push(window);
+}
+
+fn assert_reading(cell: &Value, key: &str, percent: f64) {
+    assert_eq!(cell["key"], key, "{cell}");
+    assert_eq!(
+        cell["hasValue"], true,
+        "a reported Fable window shows: {cell}"
+    );
+    assert_eq!(cell["value"].as_f64(), Some(percent), "{cell}");
+    assert_eq!(
+        cell["naText"], "",
+        "never Not on plan over a reading: {cell}"
+    );
+}
+
+fn assert_unavailable(cell: &Value) {
+    assert_eq!(cell["hasValue"], false, "{cell}");
+    assert_eq!(cell["naText"], "Unavailable", "{cell}");
+    assert!(cell["value"].is_null(), "no value, never a zero: {cell}");
+    assert_eq!(cell["reset"], "", "{cell}");
+    assert_eq!(
+        cell["resetExact"], "",
+        "no reset from a failed window: {cell}"
+    );
+    assert_eq!(cell["resetSoon"], false, "{cell}");
+}
+
+#[test]
+fn a_pro_fable_reading_beside_a_max_row_shows_its_percentage() -> Result<(), String> {
+    let section = claude_section("view-model#4", |accounts| {
+        replace_fable(
+            windows_of(accounts, "claude:pro"),
+            fable_window(Some(7.0), None, "2026-10-02T15:16:00.000Z"),
+        );
+    })?;
+    assert_reading(
+        &fable_cell(&section, "claude:pro")?,
+        "claude:pro|seven_day_fable",
+        7.0,
+    );
+    Ok(())
+}
+
+#[test]
+fn a_pro_fable_reading_alone_adds_the_fable_column() -> Result<(), String> {
+    let section = claude_section("guards#2", |_| {})?;
+    assert_reading(
+        &fable_cell(&section, "claude:scoped")?,
+        "claude:scoped|seven_day_fable",
+        7.0,
+    );
+    Ok(())
+}
+
+#[test]
+fn a_pro_row_without_a_fable_window_says_not_on_plan() -> Result<(), String> {
+    let section = claude_section("view-model#4", |accounts| {
+        windows_of(accounts, "claude:pro").retain(|w| w["key"] != "seven_day_fable");
+    })?;
+    let cell = fable_cell(&section, "claude:pro")?;
+    assert_eq!(cell["key"], "claude:pro|seven_day_fable", "{cell}");
+    assert_eq!(cell["hasValue"], false, "{cell}");
+    assert_eq!(cell["naText"], "Not on plan", "{cell}");
+    Ok(())
+}
+
+#[test]
+fn a_pro_section_without_a_fable_window_has_no_fable_column() -> Result<(), String> {
+    let section = claude_section("guards#2", |accounts| {
+        windows_of(accounts, "claude:scoped").retain(|w| w["key"] != "seven_day_fable");
+    })?;
+    assert!(
+        section["columns"]
+            .as_array()
+            .ok_or("columns")?
+            .iter()
+            .all(|column| column["key"] != "seven_day_fable"),
+        "{}",
+        section["columns"]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_failed_fable_window_on_a_good_max_read_is_unavailable() -> Result<(), String> {
+    let section = claude_section("view-model#4", |accounts| {
+        replace_fable(
+            windows_of(accounts, "claude:max-reported"),
+            fable_window(None, Some("error"), FAILED_RESET_AT),
+        );
+    })?;
+    assert_unavailable(&fable_cell(&section, "claude:max-reported")?);
+    Ok(())
+}
+
+#[test]
+fn a_failed_fable_window_on_a_pro_row_is_unavailable_not_off_plan() -> Result<(), String> {
+    let section = claude_section("view-model#4", |accounts| {
+        replace_fable(
+            windows_of(accounts, "claude:pro"),
+            fable_window(None, Some("error"), FAILED_RESET_AT),
+        );
+    })?;
+    let cell = fable_cell(&section, "claude:pro")?;
+    assert_eq!(cell["key"], "claude:pro|seven_day_fable", "{cell}");
+    assert_unavailable(&cell);
+    Ok(())
+}
+
+#[test]
+fn an_absent_fable_window_on_a_good_max_read_is_not_reported_yet() -> Result<(), String> {
+    let section = claude_section("view-model#4", |_| {})?;
+    let cell = fable_cell(&section, "claude:max-missing")?;
+    assert_eq!(cell["hasValue"], false, "{cell}");
+    assert_eq!(cell["naText"], "Not reported yet", "{cell}");
+    Ok(())
+}

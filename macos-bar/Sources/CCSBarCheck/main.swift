@@ -1048,8 +1048,11 @@ private func checkTrayPresentation() throws {
   maxWithoutFable["status"] = "ok"
   guard case .notReported = try decode(maxWithoutFable).fableCell
   else { throw CheckFailure(description: "A Max account without a Fable window must read Not reported yet, never zero") }
-  guard case .notOnPlan = try decode(account("claude-pro", "claude", plan: "Pro", windows: claudeWindows)).fableCell
-  else { throw CheckFailure(description: "Pro rows read Not on plan when the Fable column is present") }
+  guard case .window(let proFable) = try decode(account("claude-pro", "claude", plan: "Pro", windows: claudeWindows)).fableCell,
+        proFable.meterUsedPercent == 0
+  else { throw CheckFailure(description: "A Pro row shows its reported Fable reading, zero included") }
+  guard case .notOnPlan = try decode(account("claude-pro-none", "claude", plan: "Pro", windows: Array(claudeWindows.prefix(3)))).fableCell
+  else { throw CheckFailure(description: "A Pro row without a Fable window reads Not on plan") }
   let maximal = try decode(account("claude-maxim", "claude", plan: "Maximal", windows: claudeWindows))
   try expect(!maximal.isMaxPlan,
     "Only real Max plan names count as Max")
@@ -3128,11 +3131,26 @@ private func checkDynamicClaudeWindows() throws {
     throw CheckFailure(description: "Exact first still selects exact Fable, not surface")
   }
   let proWithFable = try account("claude-pro-fable", "claude", plan: "Pro", windows: [
-    rawWindow("seven_day_fable", "Weekly Fable usage", ["usedPercent": 5]),
+    rawWindow("seven_day_fable", "Weekly Fable usage", ["usedPercent": 7]),
   ])
-  guard case .notOnPlan = proWithFable.fableCell else {
-    throw CheckFailure(description: "Pro shows Not on plan even if the payload contains a Fable window")
+  guard case .window(let pw) = proWithFable.fableCell, pw.meterUsedPercent == 7 else {
+    throw CheckFailure(description: "A reported Fable window outranks the Pro placeholder")
   }
+  let proFailedFable = try account("claude-pro-failed-fable", "claude", plan: "Pro", windows: [
+    rawWindow("seven_day_fable", "Weekly Fable usage", ["usedPercent": NSNull(), "status": "error"]),
+  ])
+  guard case .window(let failed) = proFailedFable.fableCell, failed.meterUsedPercent == nil else {
+    throw CheckFailure(description: "A failed Fable window on Pro is an unavailable meter, never Not on plan")
+  }
+  let proWithoutFable = try account("claude-pro-none", "claude", plan: "Pro", windows: [
+    rawWindow("seven_day", "Weekly usage", ["usedPercent": 34]),
+  ])
+  guard case .notOnPlan = proWithoutFable.fableCell else {
+    throw CheckFailure(description: "Not on plan only for a Pro row with no Fable window")
+  }
+  try expect(TrayColumns.claudeShowsFable([proWithFable]) && TrayColumns.claudeShowsFable([proWithoutFable, proWithFable])
+    && TrayColumns.claudeShowsFable([proWithoutFable, maxSurfaceOnly]) && !TrayColumns.claudeShowsFable([proWithoutFable]),
+    "The Fable column shows for a Max row or any reported Fable window, with or without a Max row")
 
   let compactScrambled = try account("claude-compact", "claude", plan: "Max", windows: [
     rawWindow("seven_day_opus", "Weekly Opus usage", ["usedPercent": 56, "windowMinutes": 10080]),
