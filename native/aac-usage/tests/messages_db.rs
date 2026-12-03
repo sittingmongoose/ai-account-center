@@ -3607,3 +3607,47 @@ fn devin_bounded_bytes_partial_cut_keeps_30m_lookback_before_cut() {
     let page3 = scan(home.path(), &["devin"], Some(&page2), true);
     assert!(messages(&page3).is_empty(), "{page3}");
 }
+
+#[test]
+fn devin_byte_cut_during_the_first_upgrade_replay_sends_the_rest_of_it() {
+    let home = tempfile::tempdir().unwrap();
+    let conn = devin_open(home.path());
+    let t0 = (now_ms() / 3_600_000 - 10) * 3600;
+    let ids = ["m-1", "m-2", "m-3", "m-4", "m-5"];
+    for (row, id) in ids.iter().enumerate() {
+        devin_insert(&conn, row as i64 + 1, id, t0 + row as i64 * 3600, 100 + row as u64);
+    }
+    let current = scan(home.path(), &["devin"], None, true);
+    assert_eq!(messages(&current).len(), ids.len(), "{current}");
+    let mut release_70 = current;
+    for print in release_70["kinds"]["devin"]["fingerprints"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+    {
+        print.as_object_mut().unwrap().remove("devinClockMs");
+        print["msgThrough"] = json!(t0 + 4 * 3600);
+    }
+    let cap = cap_for_messages(home.path(), "devin", Some(&release_70), 2);
+    let first = bounded_scan(home.path(), "devin", Some(&release_70), cap);
+    assert_eq!(first["messagesCut"], true, "{first}");
+    assert_eq!(messages(&first).len(), 2, "{first}");
+    let mut sent = message_keys(&first);
+    let mut prior = first;
+    for _ in 0..8 {
+        let page = bounded_scan(home.path(), "devin", Some(&prior), cap);
+        sent.extend(message_keys(&page));
+        let cut = page["messagesCut"] == true;
+        prior = page;
+        if !cut {
+            break;
+        }
+    }
+    assert_ne!(prior["messagesCut"], true, "{prior}");
+    let expected: BTreeSet<String> = ids
+        .iter()
+        .map(|id| key16(&format!("aac-msg-v1:devin:s-devin:{id}")))
+        .collect();
+    assert_eq!(sent, expected);
+    assert!(messages(&scan(home.path(), &["devin"], Some(&prior), true)).is_empty());
+}

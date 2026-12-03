@@ -996,19 +996,11 @@ impl ScanAnswer {
                                 .sqlite_min_date_ms
                                 .zip(prior.and_then(|state| state.sqlite_min_date_ms))
                                 .is_some_and(|(new_min, old_min)| new_min < old_min);
-                            let prior_mark = if widened {
+                            let replaying_from_start = widened || prior.is_some_and(|state| !state.devin_clock_ms);
+                            let prior_mark = if replaying_from_start {
                                 0
                             } else {
-                                prior
-                                    .and_then(|state| {
-                                        let mark = state.msg_through?;
-                                        Some(if !state.devin_clock_ms && mark < 1_000_000_000_000 {
-                                            mark.saturating_mul(1000)
-                                        } else {
-                                            mark
-                                        })
-                                    })
-                                    .unwrap_or(0)
+                                prior.and_then(|state| state.msg_through).unwrap_or(0)
                             };
                             let candidate = kept_ms.saturating_add(1);
                             let advanced = candidate > prior_mark;
