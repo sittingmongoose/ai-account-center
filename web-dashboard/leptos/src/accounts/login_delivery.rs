@@ -341,6 +341,14 @@ pub(crate) fn use_word(state: &str) -> &'static str {
     }
 }
 
+pub(crate) fn holder_use_word(holder_state: &str, state: &str) -> &'static str {
+    if state == "not-applied" && holder_state != "ok" {
+        "not using it (replace first)"
+    } else {
+        use_word(state)
+    }
+}
+
 pub(crate) fn use_action(state: &str, never_deliver: bool) -> Option<&'static str> {
     match state {
         "not-applied" if !never_deliver => Some("apply"),
@@ -993,6 +1001,9 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx, changed: RwSignal<u32>)
                                                 <span class="ld-uses-cell" role="cell">
                                                     {uses.into_iter().map(|(cid, clabel, list)| {
                                                         let use_login = use_login.clone();
+                                                        let holder_state = holder_for_use(&use_login, &cid)
+                                                            .map(|h| h.state.clone())
+                                                            .unwrap_or_default();
                                                         view! {
                                                             <span class="ld-use-comp" data-probe=format!("ld-use-comp:{cid}")>
                                                                 <span class="ld-use-name">{clabel.clone()}</span>
@@ -1003,9 +1014,10 @@ pub(crate) fn DeliveryPanel(ctx: crate::frame::FrameCtx, changed: RwSignal<u32>)
                                                                     });
                                                                     let probe = format!("ld-use:{cid}:{}", u.name);
                                                                     let tone = if u.state == "applied" { "ld-use good" } else if u.state == "not-applied" { "ld-use" } else { "ld-use warn" };
+                                                                    let word = holder_use_word(&holder_state, &u.state);
                                                                     view! {
                                                                         <span class=tone data-probe=probe.clone()>
-                                                                            {format!("{} {}", u.name, use_word(&u.state))}
+                                                                            {format!("{} {word}", u.name)}
                                                                             {action.map(|(confirm, body, text)| {
                                                                                 let label = if confirm == "apply" { "Use" } else { "Stop" };
                                                                                 view! { <button type="button" class="btn sm" data-probe=format!("{probe}:{confirm}")
@@ -1674,5 +1686,28 @@ mod tests {
         assert!(stop_text.contains("00112233"));
         assert!(use_body(&l, "ubuntu", "party", "apply").is_none());
         assert!(use_body(&l, "ubuntu", "work", "apply").is_none());
+    }
+
+    #[test]
+    fn r72_ui_l3_non_ok_holder_not_applied_reads_replace_first() {
+        assert_eq!(holder_use_word("ok", "not-applied"), "not using it");
+        for state in ["differs", "other-end", "backup-only"] {
+            assert_eq!(
+                holder_use_word(state, "not-applied"),
+                "not using it (replace first)",
+                "{state}"
+            );
+            assert_eq!(holder_use_word(state, "applied"), "uses it", "{state}");
+            assert_eq!(
+                holder_use_word(state, "other-token"),
+                "uses another token",
+                "{state}"
+            );
+            assert_eq!(
+                holder_use_word(state, "unreadable"),
+                "settings not readable",
+                "{state}"
+            );
+        }
     }
 }

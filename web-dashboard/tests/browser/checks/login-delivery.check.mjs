@@ -498,6 +498,26 @@ export const tests = {
 						},
 					],
 				},
+				{
+					loginId: '4e5f6071',
+					kind: 'claude-token',
+					provider: 'claude',
+					account: 'claude:sam',
+					accountLabel: 'sam@alpha.example',
+					fingerprint: 'sha256:4455667788990011',
+					expiresAt: '2027-11-20T00:00:00Z',
+					endsText: '2027-11-20',
+					health: 'ok',
+					holders: [
+						{
+							computer: 'ubuntu',
+							deliveredAt: '2026-11-20T11:00:00Z',
+							fingerprint: 'sha256:4455667788990011',
+							state: 'backup-only',
+							profiles: [{ name: 'work', state: 'applied' }],
+						},
+					],
+				},
 			],
 		};
 		await signedInTransport(t, true);
@@ -510,14 +530,20 @@ export const tests = {
 			await route.fulfill({ json: { loginId: '0a1b2c3d', fingerprint: 'sha256:8899aabbccddeeff', results: [{ computer: 'ubuntu:work', state: 'unapplied', text: 'Stopped' }] } });
 		});
 		await t.app.open({ page: 'accounts' });
-		await t.until('the partial replace rows are drawn', (n) => document.querySelectorAll(n).length === 2, ROWS, { timeout: 30000, hard: true });
+		await t.until('the partial replace rows are drawn', (n) => document.querySelectorAll(n).length === 3, ROWS, { timeout: 30000, hard: true });
 		const differsUses = t.page.locator('[data-probe="ld-uses:0a1b2c3d"]');
 		await t.check('the refused differs computer keeps its profile list', await differsUses.locator('[data-probe="ld-use-comp:ubuntu"]').count() === 1);
 		await t.check('the applied profile on the differs computer offers Stop', await differsUses.locator('[data-probe="ld-use:ubuntu:work:unapply"]').count() === 1);
-		await t.check('a non-applied profile on the differs computer offers no Use', await differsUses.locator('[data-probe="ld-use:ubuntu:party"] button').count() === 0);
-		await t.check('the ok computer still offers Use', await differsUses.locator('[data-probe="ld-use:nas1:default:apply"]').count() === 1);
+		const differsPartyText = (await differsUses.locator('[data-probe="ld-use:ubuntu:party"]').innerText()).trim();
+		await t.check('a non-applied profile on the differs computer says replace first and offers no Use', differsPartyText === 'party not using it (replace first)' && await differsUses.locator('[data-probe="ld-use:ubuntu:party"] button').count() === 0, differsPartyText);
+		const okDefaultText = (await differsUses.locator('[data-probe="ld-use:nas1:default"]').innerText()).trim();
+		await t.check('the ok computer still says not using it and offers Use', okDefaultText.includes('default not using it') && !okDefaultText.includes('replace first') && await differsUses.locator('[data-probe="ld-use:nas1:default:apply"]').count() === 1, okDefaultText);
 		const otherEndUses = t.page.locator('[data-probe="ld-uses:3d4e5f60"]');
-		await t.check('an other-end holder keeps Stop for applied and offers no Use', await otherEndUses.locator('[data-probe="ld-use:mac:default:unapply"]').count() === 1 && await otherEndUses.locator('[data-probe="ld-use:mac:work"] button').count() === 0);
+		const otherEndWorkText = (await otherEndUses.locator('[data-probe="ld-use:mac:work"]').innerText()).trim();
+		await t.check('an other-end holder keeps Stop for applied, says replace first on non-applied and offers no Use', await otherEndUses.locator('[data-probe="ld-use:mac:default:unapply"]').count() === 1 && otherEndWorkText === 'work not using it (replace first)' && await otherEndUses.locator('[data-probe="ld-use:mac:work"] button').count() === 0, otherEndWorkText);
+		const backupOnlyUses = t.page.locator('[data-probe="ld-uses:4e5f6071"]');
+		const backupOnlyPartyText = (await backupOnlyUses.locator('[data-probe="ld-use:ubuntu:party"]').innerText()).trim();
+		await t.check('a backup-only holder keeps Stop for applied, says replace first on non-applied and offers no Use', await backupOnlyUses.locator('[data-probe="ld-use-comp:ubuntu"]').count() === 1 && await backupOnlyUses.locator('[data-probe="ld-use:ubuntu:work:unapply"]').count() === 1 && backupOnlyPartyText === 'party not using it (replace first)' && await backupOnlyUses.locator('[data-probe="ld-use:ubuntu:party"] button').count() === 0, backupOnlyPartyText);
 		await differsUses.locator('[data-probe="ld-use:ubuntu:work:unapply"]').click();
 		await t.until('the Stop confirmation is shown', () => !!document.querySelector('[data-probe="ld-confirm"]'), null, { hard: true });
 		const confirmText = await t.page.locator('[data-probe="ld-confirm"]').innerText();
