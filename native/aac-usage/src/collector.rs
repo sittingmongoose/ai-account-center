@@ -724,13 +724,14 @@ impl Collector {
         }
     }
 
-    pub(crate) fn restore_plain_codex_messages(&mut self, key: &str, file: &mut std::fs::File) {
-        let Some(prior) = self.prior.get("codex", key) else {
-            return;
-        };
-        if let Some(current) = self.pending.get_mut("codex").and_then(|prints| prints.get_mut(key)) {
-            crate::read::codex::restore_message_cursor(file, prior, current, false, self.deadline);
-        }
+    pub(crate) fn restore_plain_codex_messages(
+        &mut self,
+        key: &str,
+        file: &mut std::fs::File,
+    ) -> Option<crate::read::fast_hash::DualXxh64> {
+        let prior = self.prior.get("codex", key)?;
+        let current = self.pending.get_mut("codex").and_then(|prints| prints.get_mut(key))?;
+        crate::read::codex::restore_message_cursor(file, prior, current, false, self.deadline)
     }
 
     pub(crate) fn save_plain_codex_messages(

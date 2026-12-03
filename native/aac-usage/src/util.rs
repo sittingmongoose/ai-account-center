@@ -148,50 +148,178 @@ pub fn mtime_ns(meta: &fs::Metadata) -> i128 {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
-pub(crate) struct CodexMessagePrefix(pub u64, pub String, #[serde(skip)] pub Option<UnterminatedTail>);
-
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct UnterminatedTail {
     pub len: u64,
     pub digest: String,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CodexMessagePrefix {
+    pub end: u64,
+    pub digest: String,
+    pub midstate: Option<String>,
+    pub bind: Option<String>,
+    pub tail: Option<UnterminatedTail>,
+}
+
+fn is_hex64(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 impl CodexMessagePrefix {
     const SHA256_TAG: &str = "codex-message-prefix-sha256-v1:";
+    const V2_TAG: &str = "codex-message-prefix-v2:";
     const TAIL_TAG: &str = ":unterminated:";
 
+    pub fn v2(
+        end: u64,
+        digest: String,
+        midstate: String,
+        bind: Option<String>,
+        tail: Option<UnterminatedTail>,
+    ) -> Self {
+        Self {
+            end,
+            digest,
+            midstate: Some(midstate),
+            bind,
+            tail,
+        }
+    }
+
     pub fn from_complete(through: u64, head: &str) -> Option<Self> {
-        let rest = head.strip_prefix(Self::SHA256_TAG)?;
-        Some(match rest.split_once(Self::TAIL_TAG) {
-            None => Self(through, rest.to_owned(), None),
-            Some((digest, tail)) => {
-                let (len, tail_digest) = tail.split_once(':')?;
+        let (base, tail) = match head.split_once(Self::TAIL_TAG) {
+            None => (head, None),
+            Some((base, tail_str)) => {
+                let (len, tail_digest) = tail_str.split_once(':')?;
+                if !is_hex64(tail_digest) {
+                    return None;
+                }
                 let tail = UnterminatedTail {
                     len: len.parse().ok()?,
                     digest: tail_digest.to_owned(),
                 };
-                Self(through, digest.to_owned(), Some(tail))
+                (base, Some(tail))
             }
+        };
+        if let Some(rest) = base.strip_prefix(Self::V2_TAG) {
+            let mut parts = rest.split(':');
+            let digest = parts.next().filter(|text| is_hex64(text))?;
+            let midstate = parts
+                .next()
+                .filter(|text| crate::read::fast_hash::DualXxh64::is_midstate(text))?;
+            let bind = match parts.next() {
+                None => None,
+                Some(text) if is_hex64(text) && parts.next().is_none() => Some(text.to_owned()),
+                Some(_) => return None,
+            };
+            return Some(Self {
+                end: through,
+                digest: digest.to_owned(),
+                midstate: Some(midstate.to_owned()),
+                bind,
+                tail,
+            });
+        }
+        let digest = base.strip_prefix(Self::SHA256_TAG).filter(|text| is_hex64(text))?;
+        Some(Self {
+            end: through,
+            digest: digest.to_owned(),
+            midstate: None,
+            bind: None,
+            tail,
         })
     }
 
     pub fn complete_head(&self) -> String {
-        match &self.2 {
-            None => format!("{}{}", Self::SHA256_TAG, self.1),
-            Some(tail) => format!(
-                "{}{}{}{}:{}",
-                Self::SHA256_TAG,
-                self.1,
-                Self::TAIL_TAG,
-                tail.len,
-                tail.digest
-            ),
+        let base = match (&self.midstate, &self.bind) {
+            (Some(midstate), Some(bind)) => format!("{}{}:{midstate}:{bind}", Self::V2_TAG, self.digest),
+            (Some(midstate), None) => format!("{}{}:{midstate}", Self::V2_TAG, self.digest),
+            (None, _) => format!("{}{}", Self::SHA256_TAG, self.digest),
+        };
+        match &self.tail {
+            None => base,
+            Some(tail) => format!("{base}{}{}:{}", Self::TAIL_TAG, tail.len, tail.digest),
         }
     }
 
     pub fn tail_len(&self) -> u64 {
-        self.2.as_ref().map_or(0, |tail| tail.len)
+        self.tail.as_ref().map_or(0, |tail| tail.len)
+    }
+}
+
+impl serde::Serialize for CodexMessagePrefix {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        match (&self.midstate, &self.bind) {
+            (Some(midstate), Some(bind)) => {
+                let mut seq = serializer.serialize_seq(Some(4))?;
+                seq.serialize_element(&self.end)?;
+                seq.serialize_element(&self.digest)?;
+                seq.serialize_element(midstate)?;
+                seq.serialize_element(bind)?;
+                seq.end()
+            }
+            (Some(midstate), None) => {
+                let mut seq = serializer.serialize_seq(Some(3))?;
+                seq.serialize_element(&self.end)?;
+                seq.serialize_element(&self.digest)?;
+                seq.serialize_element(midstate)?;
+                seq.end()
+            }
+            (None, _) => {
+                let mut seq = serializer.serialize_seq(Some(2))?;
+                seq.serialize_element(&self.end)?;
+                seq.serialize_element(&self.digest)?;
+                seq.end()
+            }
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for CodexMessagePrefix {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::{Error, SeqAccess, Visitor};
+        struct PrefixVisitor;
+        impl<'de> Visitor<'de> for PrefixVisitor {
+            type Value = CodexMessagePrefix;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a Codex message prefix array")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let end: u64 = seq.next_element()?.ok_or_else(|| Error::invalid_length(0, &self))?;
+                let digest: String = seq.next_element()?.ok_or_else(|| Error::invalid_length(1, &self))?;
+                if !is_hex64(&digest) {
+                    return Err(Error::custom("invalid prefix digest"));
+                }
+                let midstate: Option<String> = seq.next_element()?;
+                if let Some(state) = midstate.as_deref()
+                    && !crate::read::fast_hash::DualXxh64::is_midstate(state)
+                {
+                    return Err(Error::custom("invalid prefix midstate"));
+                }
+                let bind: Option<String> = if midstate.is_some() { seq.next_element()? } else { None };
+                if let Some(tag) = bind.as_deref()
+                    && !is_hex64(tag)
+                {
+                    return Err(Error::custom("invalid prefix bind"));
+                }
+                if seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                    return Err(Error::custom("unexpected trailing prefix element"));
+                }
+                Ok(CodexMessagePrefix {
+                    end,
+                    digest,
+                    midstate,
+                    bind,
+                    tail: None,
+                })
+            }
+        }
+        deserializer.deserialize_seq(PrefixVisitor)
     }
 }
 

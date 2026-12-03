@@ -537,6 +537,26 @@ pub(crate) fn opened_identity(_file: &fs::File, _metadata: &fs::Metadata) -> Opt
     }
 }
 
+pub(crate) fn opened_change_time_ns(_file: &fs::File, _metadata: &fs::Metadata) -> Option<i128> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(i128::from(_metadata.ctime()) * 1_000_000_000 + i128::from(_metadata.ctime_nsec()))
+    }
+    #[cfg(windows)]
+    {
+        let ticks = windows_change_time(_file)?;
+        if ticks <= 0 {
+            return None;
+        }
+        Some(i128::from(ticks) * 100 - 11_644_473_600_000_000_000)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        None
+    }
+}
+
 #[cfg(windows)]
 fn windows_identity(path: &Path) -> Option<(u64, u64)> {
     use std::os::windows::ffi::OsStrExt;

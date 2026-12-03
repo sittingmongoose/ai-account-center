@@ -1953,24 +1953,22 @@ fn plain_codex_bounded_bytes_partial_cut_keeps_verified_prefix() {
     let full = protocol::scan_persistent_bounded_bytes(request(None), home.path(), &env, 8_389_552);
     let mut lo = 1usize;
     let mut hi = full.len();
-    while lo < hi {
+    let mut pass1 = None;
+    while lo <= hi {
         let mid = lo + (hi - lo) / 2;
         let bytes = protocol::scan_persistent_bounded_bytes(request(None), home.path(), &env, mid);
         let parsed: Value = serde_json::from_slice(&bytes).expect("parse probe");
         let got = parsed["messages"].as_array().map_or(0, Vec::len);
-        if got < 2 {
+        if got == 2 {
+            pass1 = Some(parsed);
+            break;
+        } else if got < 2 {
             lo = mid + 1;
         } else {
-            hi = mid;
+            hi = mid.saturating_sub(1);
         }
     }
-    let pass1: Value = serde_json::from_slice(&protocol::scan_persistent_bounded_bytes(
-        request(None),
-        home.path(),
-        &env,
-        lo,
-    ))
-    .expect("pass1");
+    let pass1 = pass1.expect("pass1");
     assert_eq!(pass1["messagesCut"], true, "{pass1}");
     let m1 = pass1["messages"].as_array().expect("m1");
     assert_eq!(m1.len(), 2, "{pass1}");
@@ -2204,4 +2202,137 @@ fn a_claude_copy_cut_inside_a_line_keeps_its_message_cursor_at_a_line_start() {
         .find(|print| print["size"] == cut as u64)
         .unwrap_or_else(|| panic!("copy print in {prints:?}"));
     assert_eq!(copy_print["msgThrough"], boundary as u64);
+}
+
+#[test]
+fn plain_codex_unchanged_and_grown_logs_avoid_full_prefix_rehash() {
+    let home = tempfile::tempdir().expect("temp home");
+    let path = fixture(home.path());
+    let mut body = format!("{HEADER}\n{MODEL}\n");
+    for n in 1..=800usize {
+        body.push_str(&codex_cursor_event(n, n * 100, n * 5));
+    }
+    let initial_len = body.len() as u64;
+    assert!(initial_len > 100_000);
+    fs::write(&path, &body).expect("write large rollout");
+    std::thread::sleep(Duration::from_millis(75));
+
+    let before_p1 = aac_usage::read::plain_codex_prefix_bytes_hashed();
+    let pass1 = scan_codex_messages(home.path(), None);
+    let p1_hashed = aac_usage::read::plain_codex_prefix_bytes_hashed() - before_p1;
+    assert_eq!(pass1["messages"].as_array().expect("p1 msgs").len(), 800);
+    assert_eq!(p1_hashed, initial_len);
+
+    let before_p2 = aac_usage::read::plain_codex_prefix_bytes_hashed();
+    let pass2 = scan_codex_messages(home.path(), Some(&pass1));
+    let p2_hashed = aac_usage::read::plain_codex_prefix_bytes_hashed() - before_p2;
+    assert_eq!(pass2["messages"], json!([]));
+    assert_eq!(p2_hashed, 0, "unchanged bound log must not re-hash its prefix");
+    let p1_head = print(&pass1)["msgHead"].as_str().expect("v2 bound head");
+    assert!(p1_head.starts_with("codex-message-prefix-v2:"), "{p1_head}");
+    assert_eq!(p1_head.matches(':').count(), 3, "{p1_head}");
+
+    let extra = codex_cursor_event(801, 801 * 100, 801 * 5);
+    append_rollout(&path, &extra);
+    std::thread::sleep(Duration::from_millis(75));
+
+    let before_p3 = aac_usage::read::plain_codex_prefix_bytes_hashed();
+    let pass3 = scan_codex_messages(home.path(), Some(&pass2));
+    let p3_hashed = aac_usage::read::plain_codex_prefix_bytes_hashed() - before_p3;
+    let p3_msgs = pass3["messages"].as_array().expect("p3 msgs");
+    assert_eq!(p3_msgs.len(), 1, "{pass3}");
+    assert_eq!(p3_msgs[0]["i"], json!(100));
+    assert_eq!(print(&pass3)["readFrom"], json!(initial_len));
+    assert!(
+        p3_hashed <= extra.len() as u64 + 32,
+        "grown log must hash only appended bytes plus tail, got {p3_hashed}"
+    );
+
+    let before_p4 = aac_usage::read::plain_codex_prefix_bytes_hashed();
+    let pass4 = scan_codex_messages(home.path(), Some(&pass3));
+    let p4_hashed = aac_usage::read::plain_codex_prefix_bytes_hashed() - before_p4;
+    assert_eq!(pass4["messages"], json!([]));
+    assert_eq!(p4_hashed, 0, "unchanged log after growth must stay bound");
+
+    let mut v1_prior = pass4.clone();
+    let full_bytes = fs::read(&path).expect("read full rollout");
+    let v1_head = format!(
+        "codex-message-prefix-sha256-v1:{}",
+        aac_usage::util::sha256_hex(&full_bytes)
+    );
+    let fp = v1_prior["kinds"]["codex"]["fingerprints"]
+        .as_object_mut()
+        .expect("fps")
+        .values_mut()
+        .next()
+        .expect("fp");
+    fp["msgHead"] = json!(v1_head);
+    let upgraded = scan_codex_messages(home.path(), Some(&v1_prior));
+    assert_eq!(upgraded["messages"], json!([]));
+    let upgraded_head = print(&upgraded)["msgHead"].as_str().expect("upgraded head");
+    assert!(upgraded_head.starts_with("codex-message-prefix-v2:"), "{upgraded_head}");
+    assert_eq!(upgraded_head.matches(':').count(), 3, "{upgraded_head}");
+    let before_p5 = aac_usage::read::plain_codex_prefix_bytes_hashed();
+    let quiet = scan_codex_messages(home.path(), Some(&upgraded));
+    let p5_hashed = aac_usage::read::plain_codex_prefix_bytes_hashed() - before_p5;
+    assert_eq!(quiet["messages"], json!([]));
+    assert_eq!(p5_hashed, 0);
+}
+
+#[test]
+fn plain_codex_bound_log_still_detects_same_size_in_place_rewrite() {
+    let home = tempfile::tempdir().expect("temp home");
+    let path = fixture(home.path());
+    let event = |second: u8, input: u8| {
+        let payload = json!({"type":"token_count","info":{"total_token_usage":{"input_tokens":input}}});
+        format!(r#"{{"timestamp":"2026-11-03T03:38:{second:02}Z","type":"event_msg","payload":{payload}}}"#)
+    };
+    let prefix = format!("{HEADER}\n{}", event(0, 10));
+    let prefix = format!("{prefix:292}\n");
+    let make = |second, third| {
+        let body = format!("{prefix}{}\n{}", event(second, 20), event(third, 30));
+        format!("{body:607}\n")
+    };
+    let original_body = make(3, 4);
+    let rewritten_body = make(5, 4);
+    assert_eq!(original_body.len(), 608);
+    assert_eq!(rewritten_body.len(), 608);
+    assert_eq!(
+        original_body
+            .bytes()
+            .zip(rewritten_body.bytes())
+            .position(|(a, b)| a != b),
+        Some(325)
+    );
+    fs::write(&path, &original_body).expect("write original");
+    std::thread::sleep(Duration::from_millis(75));
+
+    let pass1 = scan_codex_messages(home.path(), None);
+    assert_eq!(pass1["messages"].as_array().expect("p1 msgs").len(), 3);
+    let head1 = print(&pass1)["msgHead"].as_str().expect("bound head");
+    assert_eq!(head1.matches(':').count(), 3, "{head1}");
+
+    let before_p2 = aac_usage::read::plain_codex_prefix_bytes_hashed();
+    let pass2 = scan_codex_messages(home.path(), Some(&pass1));
+    let p2_hashed = aac_usage::read::plain_codex_prefix_bytes_hashed() - before_p2;
+    assert_eq!(pass2["messages"], json!([]));
+    assert_eq!(p2_hashed, 0);
+
+    let mtime = fs::metadata(&path).expect("meta").modified().expect("mtime");
+    let fp = aac_usage::util::fingerprint(&path).expect("fp");
+    fs::write(&path, &rewritten_body).expect("in-place rewrite");
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .expect("open")
+        .set_modified(mtime)
+        .expect("restore mtime");
+    assert_eq!(aac_usage::util::fingerprint(&path).expect("fp2"), fp);
+
+    let pass3 = scan_codex_messages(home.path(), Some(&pass2));
+    let fresh = scan_codex_messages(home.path(), None);
+    assert_eq!(pass3["messages"], fresh["messages"]);
+    assert_eq!(pass3["messages"][0]["key"], pass1["messages"][0]["key"]);
+    assert_ne!(pass3["messages"][1]["key"], pass1["messages"][1]["key"]);
+    assert_eq!(pass3["messages"][2]["key"], pass1["messages"][2]["key"]);
 }

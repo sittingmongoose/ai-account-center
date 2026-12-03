@@ -1,4 +1,5 @@
 use super::LineBox;
+use super::fast_hash::DualXxh64;
 use crate::collector::{Collector, MAX_LINE_BYTES};
 use crate::discover::{self, Env, T3Instance};
 use crate::fsx;
@@ -9,7 +10,7 @@ use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 pub fn conversation_id(name: &str) -> Option<String> {
     let stem = name
@@ -116,9 +117,96 @@ pub(crate) fn is_plain(kind: &str, path: &Path) -> bool {
     kind == "codex" && !path_text(path).ends_with(".zst")
 }
 
-pub(super) fn prefix_hasher(file: &mut File, end: u64, cursor: u64, deadline: Instant) -> Option<(Sha256, u64)> {
+const BIND_SETTLE_NS: i128 = 50_000_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PlainFileStamp {
+    pub dev: u64,
+    pub ino: u64,
+    pub size: u64,
+    pub mtime_ns: i128,
+    pub ctime_ns: i128,
+}
+
+pub(super) fn file_stamp(file: &File) -> Option<PlainFileStamp> {
+    let meta = file.metadata().ok()?;
+    let (dev, ino) = fsx::opened_identity(file, &meta)?;
+    let ctime_ns = fsx::opened_change_time_ns(file, &meta)?;
+    Some(PlainFileStamp {
+        dev,
+        ino,
+        size: meta.len(),
+        mtime_ns: util::mtime_ns(&meta),
+        ctime_ns,
+    })
+}
+
+fn now_unix_ns() -> Option<i128> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|duration| duration.as_nanos() as i128)
+}
+
+pub(super) fn compute_bind(
+    stamp: &PlainFileStamp,
+    head: &str,
+    tail: &str,
+    end: u64,
+    digest: &str,
+    midstate: &str,
+) -> String {
+    util::sha256_hex(
+        format!(
+            "aac-plain-codex-bind-v1:{:x}:{:x}:{}:{}:{}:{head}:{tail}:{end}:{digest}:{midstate}",
+            stamp.dev, stamp.ino, stamp.size, stamp.mtime_ns, stamp.ctime_ns
+        )
+        .as_bytes(),
+    )
+}
+
+pub(super) fn settled_bind(
+    stamp: &PlainFileStamp,
+    head: &str,
+    tail: &str,
+    end: u64,
+    digest: &str,
+    midstate: &str,
+) -> Option<String> {
+    let now_ns = now_unix_ns()?;
+    (now_ns.saturating_sub(stamp.ctime_ns) >= BIND_SETTLE_NS)
+        .then(|| compute_bind(stamp, head, tail, end, digest, midstate))
+}
+
+pub(super) fn line_boundary_ok(file: &mut File, offset: u64) -> bool {
+    if offset == 0 {
+        return true;
+    }
+    if file.seek(SeekFrom::Start(offset - 1)).is_err() {
+        return false;
+    }
+    let mut byte = [0u8; 1];
+    file.read_exact(&mut byte).is_ok() && byte[0] == b'\n'
+}
+
+pub(super) fn resume_plain_midstate(file: &mut File, end: u64, digest: &str, midstate: &str) -> Option<DualXxh64> {
+    let tail_len = DualXxh64::tail_len(end) as u64;
+    let hasher = super::resume_midstate(file, 0, end, midstate)?;
+    super::note_plain_codex_hashed(tail_len);
+    if hasher.finish_hex() != digest || !line_boundary_ok(file, end) {
+        return None;
+    }
+    Some(hasher)
+}
+
+pub(super) fn dual_prefix_hasher(
+    file: &mut File,
+    end: u64,
+    cursor: u64,
+    deadline: Instant,
+) -> Option<(DualXxh64, u64)> {
     file.seek(SeekFrom::Start(0)).ok()?;
-    let mut hasher = Sha256::new();
+    let mut hasher = DualXxh64::new();
     let mut offset = 0;
     let mut boundary = 0;
     let mut buffer = [0; 64 * 1024];
@@ -129,6 +217,7 @@ pub(super) fn prefix_hasher(file: &mut File, end: u64, cursor: u64, deadline: In
         let chunk = (end - offset).min(buffer.len() as u64) as usize;
         file.read_exact(&mut buffer[..chunk]).ok()?;
         hasher.update(&buffer[..chunk]);
+        super::note_plain_codex_hashed(chunk as u64);
         let before_cursor = cursor.saturating_sub(offset).min(chunk as u64) as usize;
         if let Some(index) = buffer[..before_cursor].iter().rposition(|byte| *byte == b'\n') {
             boundary = offset + index as u64 + 1;
@@ -138,7 +227,38 @@ pub(super) fn prefix_hasher(file: &mut File, end: u64, cursor: u64, deadline: In
     Some((hasher, boundary))
 }
 
-fn legacy_message_prefix(file: &mut File, prior: &PriorPrint, through: u64) -> Option<(u64, CodexMessagePrefix)> {
+fn verify_v1_and_upgrade(
+    file: &mut File,
+    end: u64,
+    cursor: u64,
+    expected_sha256: &str,
+    deadline: Instant,
+) -> Option<(DualXxh64, u64)> {
+    file.seek(SeekFrom::Start(0)).ok()?;
+    let mut sha = Sha256::new();
+    let mut dual = DualXxh64::new();
+    let mut offset = 0;
+    let mut boundary = 0;
+    let mut buffer = [0; 64 * 1024];
+    while offset < end {
+        if Instant::now() >= deadline {
+            return None;
+        }
+        let chunk = (end - offset).min(buffer.len() as u64) as usize;
+        file.read_exact(&mut buffer[..chunk]).ok()?;
+        sha.update(&buffer[..chunk]);
+        dual.update(&buffer[..chunk]);
+        super::note_plain_codex_hashed(chunk as u64);
+        let before_cursor = cursor.saturating_sub(offset).min(chunk as u64) as usize;
+        if let Some(index) = buffer[..before_cursor].iter().rposition(|byte| *byte == b'\n') {
+            boundary = offset + index as u64 + 1;
+        }
+        offset += chunk as u64;
+    }
+    (util::digest_hex(&sha.finalize()) == expected_sha256).then_some((dual, boundary))
+}
+
+fn legacy_message_prefix(file: &mut File, prior: &PriorPrint, through: u64) -> Option<(u64, DualXxh64)> {
     let head = prior.msg_head()?;
     let size = if through <= 256 { through } else { prior.size()? };
     if size > 512 || through > size {
@@ -157,10 +277,10 @@ fn legacy_message_prefix(file: &mut File, prior: &PriorPrint, through: u64) -> O
         .iter()
         .rposition(|byte| *byte == b'\n')
         .map_or(0, |index| index + 1);
-    Some((
-        boundary as u64,
-        CodexMessagePrefix(boundary as u64, util::sha256_hex(&bytes[..boundary]), None),
-    ))
+    let mut hasher = DualXxh64::new();
+    hasher.update(&bytes[..boundary]);
+    super::note_plain_codex_hashed(boundary as u64);
+    Some((boundary as u64, hasher))
 }
 
 pub(crate) fn restore_message_cursor(
@@ -169,13 +289,11 @@ pub(crate) fn restore_message_cursor(
     current: &mut util::Print,
     allow_complete: bool,
     deadline: Instant,
-) {
+) -> Option<DualXxh64> {
     current.msg_through = None;
     current.msg_head = None;
     current.codex_message_prefix = None;
-    let Some(through) = prior.msg_through().filter(|through| *through <= current.size) else {
-        return;
-    };
+    let through = prior.msg_through().filter(|through| *through <= current.size)?;
     if prior.has_file_identity()
         && !file
             .metadata()
@@ -183,44 +301,103 @@ pub(crate) fn restore_message_cursor(
             .and_then(|meta| fsx::opened_identity(file, &meta))
             .is_some_and(|(device, inode)| prior.file_identity_eq_pair(device, inode))
     {
-        return;
+        return None;
     }
     let complete = prior.msg_head().is_some();
+    let stamp = file_stamp(file);
     let prefix = prior
         .codex_message_prefix()
         .cloned()
         .or_else(|| CodexMessagePrefix::from_complete(through, &prior.msg_head()?.to_hex_string()));
-    let verified = match prefix {
+    let (boundary, prefix, hasher) = match prefix {
         Some(prefix) => {
-            let CodexMessagePrefix(end, digest, _) = &prefix;
-            if through > *end || *end > current.size {
-                return;
+            if through > prefix.end || prefix.end > current.size {
+                return None;
             }
-            let Some((hasher, boundary)) = prefix_hasher(file, *end, through, deadline) else {
-                return;
-            };
-            if util::digest_hex(&hasher.finalize()) != *digest {
-                return;
+            if let Some(midstate) = prefix.midstate.as_deref() {
+                if let Some(bind) = prefix.bind.as_deref()
+                    && let Some(stamp) = stamp.as_ref()
+                    && stamp.size == current.size
+                    && compute_bind(
+                        stamp,
+                        &current.head,
+                        &current.tail,
+                        prefix.end,
+                        &prefix.digest,
+                        midstate,
+                    ) == bind
+                    && (through == prefix.end || line_boundary_ok(file, through))
+                {
+                    let tail_ok = prefix.end.checked_add(prefix.tail_len()) == Some(current.size)
+                        && prefix.tail.as_ref().is_none_or(|tail| {
+                            tail_digest(file, prefix.end, tail.len, deadline).is_some_and(|seen| seen == tail.digest)
+                        });
+                    let resumed = if allow_complete {
+                        None
+                    } else {
+                        resume_plain_midstate(file, prefix.end, &prefix.digest, midstate)
+                    };
+                    if !allow_complete && resumed.is_none() {
+                        return None;
+                    }
+                    current.set_codex_message_cursor(through, prefix, allow_complete && complete && tail_ok);
+                    return resumed;
+                }
+                let (hasher, boundary) = dual_prefix_hasher(file, prefix.end, through, deadline)?;
+                if hasher.finish_hex() != prefix.digest {
+                    return None;
+                }
+                let bind = stamp
+                    .as_ref()
+                    .filter(|stamp| stamp.size == current.size && prefix.end == current.size && prefix.tail.is_none())
+                    .and_then(|stamp| {
+                        settled_bind(
+                            stamp,
+                            &current.head,
+                            &current.tail,
+                            prefix.end,
+                            &prefix.digest,
+                            midstate,
+                        )
+                    });
+                let refreshed =
+                    CodexMessagePrefix::v2(prefix.end, prefix.digest, midstate.to_owned(), bind, prefix.tail);
+                (boundary, refreshed, Some(hasher))
+            } else {
+                let (hasher, boundary) = verify_v1_and_upgrade(file, prefix.end, through, &prefix.digest, deadline)?;
+                let digest = hasher.finish_hex();
+                let midstate = hasher.encode_midstate();
+                let bind = stamp
+                    .as_ref()
+                    .filter(|stamp| stamp.size == current.size && prefix.end == current.size && prefix.tail.is_none())
+                    .and_then(|stamp| {
+                        settled_bind(stamp, &current.head, &current.tail, prefix.end, &digest, &midstate)
+                    });
+                let upgraded = CodexMessagePrefix::v2(prefix.end, digest, midstate, bind, prefix.tail);
+                (boundary, upgraded, Some(hasher))
             }
-            (boundary, prefix)
         }
         None => {
-            let Some(result) = legacy_message_prefix(file, prior, through) else {
-                return;
-            };
-            result
+            let (boundary, hasher) = legacy_message_prefix(file, prior, through)?;
+            let digest = hasher.finish_hex();
+            let midstate = hasher.encode_midstate();
+            let bind = stamp
+                .as_ref()
+                .filter(|stamp| stamp.size == current.size && boundary == current.size)
+                .and_then(|stamp| settled_bind(stamp, &current.head, &current.tail, boundary, &digest, &midstate));
+            let upgraded = CodexMessagePrefix::v2(boundary, digest, midstate, bind, None);
+            (boundary, upgraded, Some(hasher))
         }
     };
-    let (boundary, prefix) = verified;
     let complete = allow_complete
         && complete
         && boundary == through
-        && prefix.0.checked_add(prefix.tail_len()) == Some(current.size)
-        && prefix
-            .2
-            .as_ref()
-            .is_none_or(|tail| tail_digest(file, prefix.0, tail.len, deadline).is_some_and(|seen| seen == tail.digest));
+        && prefix.end.checked_add(prefix.tail_len()) == Some(current.size)
+        && prefix.tail.as_ref().is_none_or(|tail| {
+            tail_digest(file, prefix.end, tail.len, deadline).is_some_and(|seen| seen == tail.digest)
+        });
     current.set_codex_message_cursor(boundary, prefix, complete);
+    hasher
 }
 
 fn tail_digest(file: &mut File, start: u64, len: u64, deadline: Instant) -> Option<String> {
