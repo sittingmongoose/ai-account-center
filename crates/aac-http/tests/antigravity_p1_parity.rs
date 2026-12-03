@@ -209,6 +209,61 @@ fn gemini_derivation_argon_exclusion_and_credits_match_python() {
     assert_eq!(credits[0]["remaining"], 25000.0);
 }
 
+#[test]
+fn normalize_antigravity_reads_omitted_fraction_with_reset_time_as_zero() {
+    let payload = json!({
+        "groups": [{
+            "displayName": "Gemini Models",
+            "buckets": [
+                {
+                    "bucketId": "gemini-5h",
+                    "window": "5h",
+                    "resetTime": "2026-12-03T04:00:00Z"
+                },
+                {
+                    "bucketId": "amount-only",
+                    "window": "weekly",
+                    "remainingAmount": 25,
+                    "resetTime": "2026-12-09T23:00:00Z"
+                },
+                {
+                    "bucketId": "out-of-range",
+                    "window": "5h",
+                    "remainingFraction": 1.5,
+                    "resetTime": "2026-12-03T04:00:00Z"
+                },
+                {
+                    "bucketId": "unlimited-bucket",
+                    "window": "weekly",
+                    "unlimited": true,
+                    "resetTime": "2026-12-09T23:00:00Z"
+                },
+                {
+                    "bucketId": "empty-bucket",
+                    "window": "5h"
+                }
+            ]
+        }]
+    });
+    let windows = normalize_antigravity(&payload);
+    assert_eq!(windows.len(), 4);
+    assert_eq!(windows[0]["key"], "gemini-5h");
+    assert_eq!(windows[0]["remainingPercent"], 0.0);
+    assert_eq!(windows[0]["usedPercent"], 100.0);
+    assert_eq!(windows[0]["resetAt"], "2026-12-03T04:00:00Z");
+
+    assert_eq!(windows[1]["key"], "amount-only");
+    assert!(windows[1]["remainingPercent"].is_null());
+    assert_eq!(windows[1]["remaining"], 25.0);
+
+    assert_eq!(windows[2]["key"], "out-of-range");
+    assert!(windows[2]["remainingPercent"].is_null());
+
+    assert_eq!(windows[3]["key"], "unlimited-bucket");
+    assert!(windows[3]["remainingPercent"].is_null());
+    assert_eq!(windows[3]["unlimited"], true);
+}
+
 struct MockReq {
     responses: Mutex<HashMap<String, Result<Value, QuotaTransportError>>>,
     calls: Mutex<Vec<String>>,
@@ -604,8 +659,8 @@ mod agy_usage_cli_red_green {
         assert_eq!(pw[0]["remainingPercent"], 50.0);
         assert!(pw[0]["resetAt"].is_null());
         assert_eq!(pw[1]["key"], "cli-gemini-5h");
-        assert!(pw[1]["remainingPercent"].is_null());
-        assert!(pw[1]["usedPercent"].is_null());
+        assert_eq!(pw[1]["remainingPercent"], 0.0);
+        assert_eq!(pw[1]["usedPercent"], 100.0);
         assert_eq!(pw[1]["resetAt"], "2026-12-03T04:00:00Z");
     }
 

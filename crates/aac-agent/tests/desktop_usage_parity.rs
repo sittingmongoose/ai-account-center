@@ -651,6 +651,65 @@ fn antigravity_gemini_derivation_clustering_anchors_proto3_and_argon_exclusion()
 }
 
 #[test]
+fn normalize_antigravity_reads_omitted_fraction_with_reset_time_as_zero() {
+    let payload = json!({
+        "groups": [{
+            "displayName": "Gemini Models",
+            "buckets": [
+                {
+                    "bucketId": "gemini-5h",
+                    "window": "5h",
+                    "resetTime": "2026-12-03T04:00:00Z"
+                },
+                {
+                    "bucketId": "amount-only",
+                    "window": "weekly",
+                    "remainingAmount": 25,
+                    "resetTime": "2026-12-09T23:00:00Z"
+                },
+                {
+                    "bucketId": "out-of-range",
+                    "window": "5h",
+                    "remainingFraction": 1.5,
+                    "resetTime": "2026-12-03T04:00:00Z"
+                },
+                {
+                    "bucketId": "unlimited-bucket",
+                    "window": "weekly",
+                    "unlimited": true,
+                    "resetTime": "2026-12-09T23:00:00Z"
+                },
+                {
+                    "bucketId": "empty-bucket",
+                    "window": "5h"
+                }
+            ]
+        }]
+    });
+    let windows = du::normalize_antigravity(&payload);
+    assert_eq!(windows.len(), 4);
+    assert_eq!(windows[0]["key"], "gemini-5h");
+    assert_eq!(windows[0]["remainingPercent"], 0.0);
+    assert_eq!(windows[0]["usedPercent"], 100.0);
+    assert_eq!(windows[0]["resetAt"], "2026-12-03T04:00:00Z");
+
+    assert_eq!(windows[1]["key"], "amount-only");
+    assert!(windows[1]["remainingPercent"].is_null());
+    assert_eq!(windows[1]["remaining"], 25.0);
+
+    assert_eq!(windows[2]["key"], "out-of-range");
+    assert!(windows[2]["remainingPercent"].is_null());
+
+    assert_eq!(windows[3]["key"], "unlimited-bucket");
+    assert!(windows[3]["remainingPercent"].is_null());
+    assert_eq!(windows[3]["unlimited"], true);
+}
+
+// =========================================================================
+// 3. Standalone credential discovery (Muse, Antigravity, Cursor)
+// =========================================================================
+
+#[test]
 fn standalone_credential_discovery_reads_without_mutation() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();

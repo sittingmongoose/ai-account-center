@@ -606,27 +606,50 @@ pub fn normalize_antigravity(payload: &Value) -> Vec<Value> {
             let Some(bucket_obj) = bucket.as_object() else {
                 continue;
             };
-            let mut fraction = number_val(bucket_obj.get("remainingFraction"));
-            let mut remaining_amount = counter_val(bucket_obj.get("remainingAmount"));
+            let raw_fraction = bucket_obj.get("remainingFraction").filter(|v| !v.is_null());
+            let mut has_fraction = raw_fraction.is_some();
+            let mut fraction = number_val(raw_fraction);
+            let raw_amount = bucket_obj.get("remainingAmount").filter(|v| !v.is_null());
+            let mut has_amount = raw_amount.is_some();
+            let mut remaining_amount = counter_val(raw_amount);
             if fraction.is_none()
                 && let Some(rem) = bucket_obj.get("remaining").and_then(Value::as_object)
             {
-                fraction = number_val(rem.get("remainingFraction"));
-                if fraction.is_none()
-                    && rem.get("case").and_then(Value::as_str) == Some("remainingFraction")
-                {
-                    fraction = number_val(rem.get("value"));
+                let nested_fraction = rem
+                    .get("remainingFraction")
+                    .filter(|v| !v.is_null())
+                    .or_else(|| {
+                        (rem.get("case").and_then(Value::as_str) == Some("remainingFraction"))
+                            .then(|| rem.get("value").filter(|v| !v.is_null()))
+                            .flatten()
+                    });
+                if let Some(val) = nested_fraction {
+                    has_fraction = true;
+                    fraction = number_val(Some(val));
                 }
                 if remaining_amount.is_none() {
-                    remaining_amount = counter_val(rem.get("remainingAmount"));
-                    if remaining_amount.is_none()
-                        && rem.get("case").and_then(Value::as_str) == Some("remainingAmount")
-                    {
-                        remaining_amount = counter_val(rem.get("value"));
+                    let nested_amount = rem
+                        .get("remainingAmount")
+                        .filter(|v| !v.is_null())
+                        .or_else(|| {
+                            (rem.get("case").and_then(Value::as_str) == Some("remainingAmount"))
+                                .then(|| rem.get("value").filter(|v| !v.is_null()))
+                                .flatten()
+                        });
+                    if let Some(val) = nested_amount {
+                        has_amount = true;
+                        remaining_amount = counter_val(Some(val));
                     }
                 }
             }
-            let fraction = fraction.filter(|&f| (0.0..=1.0).contains(&f));
+            let unlimited = bucket_obj.get("unlimited").and_then(Value::as_bool);
+            let fraction = fraction.filter(|&f| (0.0..=1.0).contains(&f)).or_else(|| {
+                (!has_fraction
+                    && !has_amount
+                    && unlimited != Some(true)
+                    && reset_at_val(bucket_obj.get("resetTime")).is_some())
+                .then_some(0.0)
+            });
             let period = bucket_obj.get("window").and_then(Value::as_str);
             let minutes = match period {
                 Some("weekly") => Some(10_080.0),
@@ -657,7 +680,6 @@ pub fn normalize_antigravity(payload: &Value) -> Vec<Value> {
                 .get("disabled")
                 .and_then(Value::as_bool)
                 .map(|d| !d);
-            let unlimited = bucket_obj.get("unlimited").and_then(Value::as_bool);
             let window = quota_window(
                 key.clone(),
                 label,
