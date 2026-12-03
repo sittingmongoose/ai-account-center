@@ -764,6 +764,94 @@ fn spend_block(row: &SpendRowView, columns: &[SpendColumn]) -> impl IntoView + u
     }
 }
 
+fn end_pad(column_starts: &[f64], held_width: f64, table_width: f64, view_width: f64) -> f64 {
+    let hidden = table_width - view_width;
+    if hidden <= 0.5 {
+        return 0.0;
+    }
+    let first_shown = hidden + held_width;
+    column_starts
+        .iter()
+        .copied()
+        .filter(|&start| start >= first_shown - 0.5)
+        .reduce(f64::min)
+        .map_or(0.0, |start| (start - first_shown).max(0.0))
+}
+
+const END_PAD: &str = "--spend-end-pad";
+
+fn end_on_a_column(scroller: &web_sys::Element) {
+    use wasm_bindgen::JsCast;
+    let Some(table) = scroller
+        .query_selector("table")
+        .ok()
+        .flatten()
+        .and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok())
+    else {
+        return;
+    };
+    let heads = scroller
+        .query_selector_all("thead th")
+        .map(|list| {
+            (0..list.length())
+                .filter_map(|i| list.get(i)?.dyn_into::<web_sys::Element>().ok())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let style = table.style();
+    let current = style
+        .get_property_value(END_PAD)
+        .ok()
+        .and_then(|v| v.trim().trim_end_matches("px").parse::<f64>().ok())
+        .unwrap_or(0.0);
+    let held = heads.first().filter(|th| {
+        window()
+            .get_computed_style(th)
+            .ok()
+            .flatten()
+            .and_then(|s| s.get_property_value("position").ok())
+            .is_some_and(|p| p == "sticky")
+    });
+    let pad = held.map_or(0.0, |held| {
+        let table_box = table.get_bounding_client_rect();
+        let starts = heads[1..]
+            .iter()
+            .map(|th| th.get_bounding_client_rect().left() - table_box.left())
+            .collect::<Vec<_>>();
+        end_pad(
+            &starts,
+            held.get_bounding_client_rect().width(),
+            table_box.width() - current,
+            f64::from(scroller.client_width()),
+        )
+    });
+    if (pad - current).abs() > 0.25 {
+        let _ = style.set_property(END_PAD, &format!("{pad:.2}px"));
+    }
+}
+
+fn keep_end_on_a_column(scroller: web_sys::Element) {
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen::prelude::Closure;
+    let watched = scroller.clone();
+    let callback = Closure::<dyn Fn(js_sys::Array)>::new(move |_| end_on_a_column(&watched));
+    let Ok(observer) = web_sys::ResizeObserver::new(callback.as_ref().unchecked_ref()) else {
+        return;
+    };
+    observer.observe(&scroller);
+    for inner in ["table", "thead th"] {
+        if let Ok(Some(el)) = scroller.query_selector(inner) {
+            observer.observe(&el);
+        }
+    }
+    let kept = StoredValue::new_local(Some((observer, callback)));
+    on_cleanup(move || {
+        if let Some(Some((observer, _callback))) = kept.try_update_value(|v| v.take()) {
+            observer.disconnect();
+        }
+    });
+}
+
 fn folded_columns(rows: &[SpendRowView], count: usize) -> Vec<usize> {
     let streams = rows.iter().filter(|r| !r.bucket).collect::<Vec<_>>();
     if streams.is_empty() {
@@ -876,12 +964,18 @@ fn SpendPanel() -> impl IntoView {
                     let rest = p.rows.iter().filter(|r| !top_ids.contains(&r.stream)).cloned().collect::<Vec<_>>();
                     let cols2 = columns.clone();
                     let cols3 = columns.clone();
+                    let spend_scroller = NodeRef::<leptos::html::Div>::new();
+                    Effect::new(move |_| {
+                        if let Some(el) = spend_scroller.get() {
+                            keep_end_on_a_column(el.into());
+                        }
+                    });
                     view! {
                         {(opts.get_untracked().len() > 1).then(|| view! {
                             <div class="spend-period not-wide rows"><Segmented options=opts.get_untracked() selected=current_id on_select=on_select label="Period"/></div>
                         })}
                         <p class="spend-lead rows">{runs_view(p.lead.clone())}</p>
-                        <div class="spend-table rows">
+                        <div class="spend-table rows" node_ref=spend_scroller>
                             <table>
                                 <thead><tr><th><span class="cap">"Stream"</span></th>{head}{credits_col.map(|c| view! { <th><span class="cap">{c.label}</span><span class="acct">{c.account_label}</span></th> })}</tr></thead>
                                 <tbody>{body}</tbody>
@@ -938,6 +1032,17 @@ mod tests {
             crate::api::answer_error(500, "oops"),
             FetchError::Server(500)
         );
+    }
+
+    #[test]
+    fn the_scroll_end_lands_on_a_column_edge_beside_stream() {
+        let starts = [150.0, 250.0, 360.0, 470.0, 580.0];
+        assert_eq!(end_pad(&starts, 150.0, 680.0, 500.0), 30.0);
+        assert_eq!(end_pad(&starts, 150.0, 660.0, 450.0), 0.0);
+        assert_eq!(end_pad(&starts, 150.0, 690.0, 450.0), 80.0);
+        assert_eq!(end_pad(&starts, 150.0, 680.0, 700.0), 0.0);
+        assert_eq!(end_pad(&starts, 150.0, 680.0, 680.3), 0.0);
+        assert_eq!(end_pad(&[150.0], 150.0, 900.0, 400.0), 0.0);
     }
 
     #[test]

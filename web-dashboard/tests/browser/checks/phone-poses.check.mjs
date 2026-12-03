@@ -656,6 +656,80 @@ export const tests = {
 		await t.crop('status-spend-scrolled-n5', '.spend-table', 'Duo open landscape, spend table scrolled to the end: sharedteam whole on one line with its amount; "Also: Claude seven day fable · me 25%" starts at the card left');
 	},
 
+	async 'phone poses: the Streams table scrolled to its end shows no column half under Stream (P2)'(t) {
+		const streamsAtTheEnd = async (scroller) => {
+			scroller.scrollLeft = scroller.scrollWidth;
+			await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+			const opaque = (el) => {
+				const m = getComputedStyle(el).backgroundColor.match(/[\d.]+/g)?.map(Number) ?? [];
+				return m.length === 3 || (m.length === 4 && m[3] === 1);
+			};
+			const rows = [...scroller.querySelectorAll('thead tr, tbody tr:not(.fold)')];
+			const head = scroller.querySelector('thead th');
+			const edge = head.getBoundingClientRect().right;
+			const peeks = [];
+			const misaligned = [];
+			const uncovered = [];
+			const seeThrough = [];
+			for (const row of rows) {
+				const [held, ...rest] = row.children;
+				const h = held.getBoundingClientRect();
+				const name = held.textContent.replace(/\s+/g, ' ').trim();
+				if (getComputedStyle(held).position !== 'sticky') misaligned.push(`${name}: not sticky`);
+				if (Math.abs(h.right - edge) > 0.5) misaligned.push(`${name}: ends at ${h.right.toFixed(1)}, header at ${edge.toFixed(1)}`);
+				if (!opaque(held)) seeThrough.push(name);
+				for (const cell of rest) {
+					const c = cell.getBoundingClientRect();
+					if (c.left < edge - 1 && c.right > edge + 1) peeks.push(`${name}: ${cell.textContent.replace(/\s+/g, ' ').trim()} spans ${c.left.toFixed(1)}..${c.right.toFixed(1)} across ${edge.toFixed(1)}`);
+				}
+				for (const x of [h.left + 2, (h.left + h.right) / 2, h.right - 2]) {
+					const hit = document.elementFromPoint(x, (h.top + h.bottom) / 2);
+					if (hit && !held.contains(hit)) uncovered.push(`${name} at ${Math.round(x)}: ${hit.tagName.toLowerCase()}`);
+				}
+			}
+			return { scrolled: scroller.scrollLeft, overflow: scroller.scrollWidth - scroller.clientWidth, edge, rows: rows.length, peeks, misaligned, uncovered, seeThrough };
+		};
+		for (const p of [POSE.duoOpenLandscape, POSE.duoFoldedSafari]) {
+			for (const extra of [0, 1, 2, 3, 4, 5, 6]) {
+				await t.step(`${p.name} with ${extra} more columns`, async () => {
+					const spend = fixture('spend-by-stream.json');
+					const period = spend.periods[0];
+					spend.defaultPeriod = period.id;
+					const labels = ['personal01', 'gmail', 'party', 'personal02', 'sharedteam', 'Account 6', 'Account 7'];
+					period.columns.unshift({ ...period.columns[0], id: 'claude:party|seven_day_fable', label: 'Claude Day Fable', accountLabel: 'party' });
+					for (const row of period.rows) row.cells.unshift(row.stream === 'P' ? { share: 0.06, text: '6%' } : null);
+					for (let i = 0; i < extra; i++) {
+						period.columns.push({ ...period.columns[1], id: `codex:${i}|seven_day`, label: 'Codex weekly', accountLabel: labels[i] });
+						for (const row of period.rows) row.cells.push({ share: 0.2 + i / 100, text: `${20 + i}%` });
+					}
+					await poseContext(t, p);
+					await openStatus(t, p, spend);
+					const table = t.page.locator('.spend-table');
+					const blocks = t.page.locator('.spend-blocks');
+					await t.until('the Streams card drew', () => !!document.querySelector('.spend-table, .spend-blocks .sblock'), null, { timeout: 15000, hard: true });
+					if (await t.page.locator('.sec-spend.collapsed').count()) {
+						await t.page.locator('.sec-spend .plate-head-tap').tap();
+						await t.until('the Streams card opened', () => !document.querySelector('.sec-spend.collapsed'), null, { timeout: 5000, hard: true });
+					}
+					if (!(await table.isVisible())) {
+						await blocks.scrollIntoViewIfNeeded();
+						await t.check(`${p.name}: no table, so no Stream column to slide under; the stream blocks show instead`, await blocks.isVisible(), '', { hard: true });
+						if (extra === 0) await t.crop(`p2-${p.name}-blocks`, '.spend-blocks', `P2 ${p.name}: the narrow card shows stream blocks, no sideways table`);
+						return;
+					}
+					await table.scrollIntoViewIfNeeded();
+					const seen = await table.evaluate(streamsAtTheEnd);
+					const facts = JSON.stringify(seen);
+					await t.check(`${p.name} +${extra}: every row's Stream cell is sticky and ends at the header's edge`, seen.misaligned.length === 0, facts);
+					await t.check(`${p.name} +${extra}: the Stream cells are opaque`, seen.seeThrough.length === 0, facts);
+					await t.check(`${p.name} +${extra}: nothing paints over a Stream cell`, seen.uncovered.length === 0, facts);
+					await t.check(`${p.name} +${extra}: at the scroll end no column sits half under Stream (no headless "P 6%")`, seen.peeks.length === 0, facts);
+					if (extra === 6) await t.crop(`p2-${p.name}-scrolled-end`, '.spend-table', `P2 ${p.name}: Streams scrolled to the end; the first visible column starts at the Stream column's edge`);
+				});
+			}
+		}
+	},
+
 	async 'phone poses: Duo folded Safari keeps the rail clear of the address bar (N6)'(t) {
 		const safariBarBand = 96;
 		for (const p of [POSE.duoFoldedSafari, POSE.duoFolded]) {
