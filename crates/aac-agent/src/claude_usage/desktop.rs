@@ -208,6 +208,12 @@ fn plain_path(p: PathBuf) -> PathBuf {
 /// `_canonical_profile_directory`: no share, link or reparse point on the way; a missing
 /// directory stays as written (it can still be signed out), anything else unreadable fails.
 pub(crate) fn canonical_profile_directory(value: &Path) -> Result<PathBuf, Unavailable> {
+    canonical_profile_directory_below(value, None)
+}
+pub(crate) fn canonical_profile_directory_below(
+    value: &Path,
+    base: Option<&Path>,
+) -> Result<PathBuf, Unavailable> {
     let text = value.to_string_lossy();
     if text.starts_with("\\\\") || text.starts_with("//") {
         return Err(Unavailable::new("unavailable"));
@@ -216,9 +222,27 @@ pub(crate) fn canonical_profile_directory(value: &Path) -> Result<PathBuf, Unava
         return Ok(value.to_path_buf());
     }
     let root = crate::files::lexical(value);
-    let mut chain: Vec<&Path> = root.ancestors().collect();
-    chain.reverse();
-    for dir in chain {
+    let chain: Vec<PathBuf> = match base.map(crate::files::lexical).and_then(|anchor| {
+        root.strip_prefix(&anchor)
+            .ok()
+            .filter(|rel| rel.components().next().is_some())
+            .map(|rel| (anchor, rel.to_path_buf()))
+    }) {
+        Some((mut cur, rel)) => {
+            let mut steps = Vec::new();
+            for part in rel.components() {
+                cur.push(part);
+                steps.push(cur.clone());
+            }
+            steps
+        }
+        None => {
+            let mut steps: Vec<PathBuf> = root.ancestors().map(Path::to_path_buf).collect();
+            steps.reverse();
+            steps
+        }
+    };
+    for dir in &chain {
         match std::fs::symlink_metadata(dir) {
             Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() && !reparse(&meta) => {}
             Ok(_) => return Err(Unavailable::new("unavailable")),

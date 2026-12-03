@@ -113,12 +113,12 @@ fn path_key(p: &Path) -> String {
         text
     }
 }
-fn checked_profile_root(root: &Path) -> Result<Option<PathBuf>, ()> {
+fn checked_profile_root(root: &Path, base: Option<&Path>) -> Result<Option<PathBuf>, ()> {
     let text = root.to_string_lossy();
     if !root.is_absolute() || text.starts_with("\\\\") || text.starts_with("//") {
         return Err(());
     }
-    let canonical = desktop::canonical_profile_directory(root).map_err(|_| ())?;
+    let canonical = desktop::canonical_profile_directory_below(root, base).map_err(|_| ())?;
     if canonical == root {
         match std::fs::symlink_metadata(root) {
             Ok(_) => {}
@@ -208,7 +208,9 @@ fn desktop_candidates_with(
     ] {
         put(&mut roots, (root, defaults.clone(), None, "default".into()));
     }
-    let roaming = match proof::scope_opt(|| children(&home.join("AppData/Roaming"), true, 1024)) {
+    let roaming = match proof::scope_opt(|| {
+        children_below(home, &home.join("AppData/Roaming"), true, 1024)
+    }) {
         Some(dirs) => dirs,
         None => {
             out.incomplete.extend(families.map(String::from));
@@ -268,12 +270,12 @@ fn desktop_candidates_with(
             if is_default || named_default(&root) {
                 bound.extend(desktop_selectors("default"));
             }
-            match checked_profile_root(&root) {
+            match checked_profile_root(&root, None) {
                 Err(()) => out.incomplete.extend(bound.clone()),
                 Ok(Some(canonical)) => {
                     let moved = desktop::resolve_windows_profile_root(&canonical, home);
                     root = if moved != canonical {
-                        match checked_profile_root(&moved) {
+                        match checked_profile_root(&moved, None) {
                             Ok(Some(current)) => current,
                             Err(()) => {
                                 out.incomplete.extend(bound.clone());
@@ -381,8 +383,9 @@ fn desktop_root(
     if path_key(&desktop::resolve_windows_profile_root(root, home)) != path_key(root) {
         return;
     }
-    let root = match checked_profile_root(root) {
-        Ok(Some(canonical)) if configured.contains(&path_key(root)) => canonical,
+    let is_configured = configured.contains(&path_key(root));
+    let root = match checked_profile_root(root, (!is_configured).then_some(home)) {
+        Ok(Some(canonical)) if is_configured => canonical,
         Ok(Some(_)) => root.to_path_buf(),
         Ok(None) => return,
         Err(()) => {
@@ -1402,6 +1405,123 @@ mod tests {
                 "claude-profile:default",
                 "discover"
             ])
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn desktop_discovery_allows_links_above_or_at_home_and_refuses_links_below_home_or_configured()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let ccs = base.join("ccs");
+
+        let real_users = base.join("real-users");
+        let linked_users = base.join("linked-users");
+        std::fs::create_dir_all(real_users.join("alice/AppData/Roaming/Claude-work")).unwrap();
+        std::fs::create_dir_all(real_users.join("alice/custom-profile")).unwrap();
+        std::os::unix::fs::symlink(&real_users, &linked_users).unwrap();
+        let home_under_link = linked_users.join("alice");
+        discovery_fixture_markers(&home_under_link.join("AppData/Roaming/Claude-work"));
+        discovery_fixture_markers(&home_under_link.join("custom-profile"));
+
+        let above = desktop_candidates_with(&home_under_link, &ccs, None, discovery_fixture_cache);
+        assert_eq!(above.rows.len(), 4);
+        assert!(above.incomplete.is_empty(), "{:?}", above.incomplete);
+
+        let configured_profile = json!({
+            "id": "cfg",
+            "email": "cfg@example.test",
+            "profilePath": home_under_link.join("custom-profile").to_string_lossy()
+        });
+        let configured = desktop_candidates_with(
+            &home_under_link,
+            &ccs,
+            Some(&configured_profile),
+            discovery_fixture_cache,
+        );
+        assert!(configured.selected_rows.is_empty());
+        assert_eq!(configured.rows.len(), 4);
+        let mut cfg_incomplete = configured.incomplete;
+        cfg_incomplete.sort();
+        cfg_incomplete.dedup();
+        assert_eq!(
+            cfg_incomplete,
+            vec!["claude-desktop-profile:cfg", "claude-profile:cfg"]
+        );
+
+        let real_home = base.join("real-home");
+        let linked_home = base.join("linked-home");
+        std::fs::create_dir_all(real_home.join("AppData/Roaming/Claude")).unwrap();
+        std::fs::create_dir_all(real_home.join("AppData/Roaming/Claude-work")).unwrap();
+        std::os::unix::fs::symlink(&real_home, &linked_home).unwrap();
+        discovery_fixture_markers(&linked_home.join("AppData/Roaming/Claude"));
+        discovery_fixture_markers(&linked_home.join("AppData/Roaming/Claude-work"));
+        let at_home = desktop_candidates_with(&linked_home, &ccs, None, discovery_fixture_cache);
+        assert_eq!(at_home.rows.len(), 8);
+        assert!(at_home.incomplete.is_empty(), "{:?}", at_home.incomplete);
+
+        let home_below_store = base.join("home-below-store");
+        let outside_store = base.join("outside-store");
+        discovery_fixture_markers(&outside_store);
+        discovery_fixture_markers(&home_below_store.join("AppData/Roaming/Claude-work"));
+        std::fs::create_dir_all(home_below_store.join("AppData/Local/Claude-Data")).unwrap();
+        std::os::unix::fs::symlink(
+            &outside_store,
+            home_below_store.join("AppData/Local/Claude-Data/claude_pzs8sxrjxfjjc"),
+        )
+        .unwrap();
+        let below_store =
+            desktop_candidates_with(&home_below_store, &ccs, None, discovery_fixture_cache);
+        assert_eq!(below_store.rows.len(), 4);
+        let mut store_incomplete = below_store.incomplete;
+        store_incomplete.sort();
+        store_incomplete.dedup();
+        assert_eq!(
+            store_incomplete,
+            vec![
+                "claude-desktop-profile:default",
+                "claude-profile:default",
+                "discover"
+            ]
+        );
+
+        let home_below = base.join("home-below");
+        let outside = base.join("outside-profile");
+        discovery_fixture_markers(&outside);
+        std::fs::create_dir_all(home_below.join("AppData/Roaming")).unwrap();
+        std::os::unix::fs::symlink(&outside, home_below.join("AppData/Roaming/Claude-linked"))
+            .unwrap();
+        let below_leaf = desktop_candidates_with(&home_below, &ccs, None, discovery_fixture_cache);
+        assert!(below_leaf.rows.is_empty());
+        let mut leaf_incomplete = below_leaf.incomplete;
+        leaf_incomplete.sort();
+        leaf_incomplete.dedup();
+        assert_eq!(
+            leaf_incomplete,
+            vec!["claude-desktop-profile:*", "claude-profile:*"]
+        );
+
+        let home_appdata_link = base.join("home-appdata-link");
+        let outside_appdata = base.join("outside-appdata");
+        discovery_fixture_markers(&outside_appdata.join("Roaming/Claude-work"));
+        std::fs::create_dir_all(&home_appdata_link).unwrap();
+        std::os::unix::fs::symlink(&outside_appdata, home_appdata_link.join("AppData")).unwrap();
+        let below_appdata =
+            desktop_candidates_with(&home_appdata_link, &ccs, None, discovery_fixture_cache);
+        assert!(below_appdata.rows.is_empty());
+        let mut appdata_incomplete = below_appdata.incomplete;
+        appdata_incomplete.sort();
+        appdata_incomplete.dedup();
+        assert_eq!(
+            appdata_incomplete,
+            vec![
+                "claude-desktop-profile:*",
+                "claude-desktop-profile:default",
+                "claude-profile:*",
+                "claude-profile:default",
+                "discover"
+            ]
         );
     }
 

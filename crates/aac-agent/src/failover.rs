@@ -27,7 +27,10 @@ fn missing(e: &std::io::Error) -> bool {
     )
 }
 fn metadata(path: &Path) -> Option<fs::Metadata> {
-    if files::linked_within(root_of(path), path) {
+    metadata_below(root_of(path), path)
+}
+fn metadata_below(base: &Path, path: &Path) -> Option<fs::Metadata> {
+    if files::linked_within(base, path) {
         proof::reject();
         return None;
     }
@@ -163,7 +166,10 @@ fn read_with_policy(path: &Path, cap: usize, bom: bool, private: bool) -> Option
     Some(value)
 }
 fn children(path: &Path, dirs_only: bool, cap: usize) -> Vec<PathBuf> {
-    let Some(info) = metadata(path) else {
+    children_below(root_of(path), path, dirs_only, cap)
+}
+fn children_below(base: &Path, path: &Path, dirs_only: bool, cap: usize) -> Vec<PathBuf> {
+    let Some(info) = metadata_below(base, path) else {
         return vec![];
     };
     if !info.is_dir() {
@@ -193,7 +199,7 @@ fn children(path: &Path, dirs_only: bool, cap: usize) -> Vec<PathBuf> {
     if dirs_only {
         result.retain(|p| {
             let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            files::safe_name(name) && metadata(p).is_some_and(|m| m.is_dir())
+            files::safe_name(name) && metadata_below(base, p).is_some_and(|m| m.is_dir())
         });
         if result.len() > 64 {
             proof::reject();
