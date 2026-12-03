@@ -104,10 +104,20 @@ mod tests {
             let text = format!("{address}: renewing (logged_out)");
             assert_eq!(scrub(&text), "<hidden>: renewing (logged_out)", "{address}");
         }
-        for address in ["first@second@third", "o'neil+tag@mx.a"] {
+        for address in [
+            "o'neil+tag@mx.a",
+            "alice%corp@mx.a",
+            "user@host",
+            "a@b",
+            "first@second@third",
+            "@mx.a",
+            "worker@",
+            "worker@.a",
+        ] {
             let text = format!("{address}: renewing (logged_out)");
             assert_eq!(scrub(&text), "<hidden>: renewing (logged_out)", "{address}");
         }
+        assert_eq!(scrub("meet @ noon"), "meet <hidden> noon");
     }
 
     #[test]
