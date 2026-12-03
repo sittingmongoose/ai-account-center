@@ -1471,4 +1471,16 @@ mod tests {
         );
         assert_eq!(Form::new_login(&computers).blocked.len(), 2);
     }
+
+    #[test]
+    fn a_computer_with_only_the_older_backup_is_named_a_leftover_and_still_removable() {
+        let mut l = login();
+        l.holders[1] = holder("mac", B, "backup-only");
+        let labels = vec![("mac".to_owned(), "Mac".to_owned())];
+        assert!(holders_line(&l, &labels).contains("Mac older backup only"));
+        let all = vec!["ubuntu".to_owned(), "mac".to_owned()];
+        assert!(remove_body(&l, &all).is_some_and(|b| b.contains(r#""computer":"mac""#)));
+        assert_eq!(missing(&l, &all), vec![("mac".to_owned(), B.to_owned())]);
+        assert_eq!(holder_blocked("backup-only"), None);
+    }
 }

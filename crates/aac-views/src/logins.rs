@@ -1664,4 +1664,179 @@ mod tests {
         );
         assert_eq!(with_report.counts.needs_you, 1);
     }
+
+    fn codex_inventory_with(
+        email: &str,
+        hosts: &[&str],
+    ) -> BTreeMap<(String, &'static str), ToolInventory> {
+        let mut inventory = empty_inventory();
+        for host in hosts {
+            inventory
+                .get_mut(&((*host).into(), "codex"))
+                .and_then(|snapshot| snapshot.last_read.as_mut())
+                .expect("fixture inventory")
+                .rows
+                .push(ToolLogin {
+                    account: Some(email.to_lowercase()),
+                    location: Location::CodexHome,
+                    ends_at: None,
+                    changed_at: None,
+                });
+        }
+        inventory
+    }
+
+    #[test]
+    fn one_computers_dashboard_status_stays_on_that_computers_inventory_row() {
+        let email = ["Fixture", "example.invalid"].join("@");
+        let inventory = codex_inventory_with(&email, &["ubuntu", "mac"]);
+        let accounts = [
+            json!({"provider": "codex", "email": email, "host": "ubuntu",
+            "source": "Codex local quota on Ubuntu", "status": "needs_sign_in"}),
+            json!({"provider": "codex", "email": email, "host": "mac",
+            "source": "Codex local quota on Mac", "status": "ok"}),
+        ];
+        let view = compose(&accounts, None, &[], &[], &inventory, NOW);
+        let health_on = |host: &str| {
+            let label = computer_label(host);
+            view.rows
+                .iter()
+                .find(|row| row.computer == label)
+                .map(|row| row.health_text.clone())
+                .expect("a row on that computer")
+        };
+        assert_eq!(view.rows.len(), 2, "{:?}", view.rows);
+        assert_eq!(health_on("ubuntu"), "Sign in again");
+        assert_eq!(health_on("mac"), "Present");
+        let hostless = [json!({"provider": "codex", "email": email,
+            "source": "Codex local quota", "status": "needs_sign_in"})];
+        let view = compose(&hostless, None, &[], &[], &inventory, NOW);
+        assert_eq!(view.rows.len(), 2, "{:?}", view.rows);
+        assert!(
+            view.rows
+                .iter()
+                .all(|row| row.health_text == "Sign in again")
+        );
+    }
+
+    #[test]
+    fn a_dashboard_row_stays_when_its_read_computer_lists_no_matching_login() {
+        let email = ["Fixture", "example.invalid"].join("@");
+        let other = ["Other", "example.invalid"].join("@");
+        let accounts = [
+            json!({"provider": "codex", "email": email, "host": "ubuntu",
+            "source": "Codex local quota on Ubuntu", "status": "needs_sign_in"}),
+        ];
+        let view = compose(
+            &accounts,
+            None,
+            &[],
+            &[],
+            &codex_inventory_with(&other, &["ubuntu"]),
+            NOW,
+        );
+        assert!(
+            view.rows
+                .iter()
+                .any(|row| row.account == email && row.health_text == "Sign in again"),
+            "{:?}",
+            view.rows
+        );
+        let matched = compose(
+            &accounts,
+            None,
+            &[],
+            &[],
+            &codex_inventory_with(&email, &["ubuntu"]),
+            NOW,
+        );
+        assert_eq!(matched.rows.len(), 1, "{:?}", matched.rows);
+        assert!(matched.rows[0].read_at.is_some());
+    }
+
+    #[test]
+    fn a_settings_warning_keeps_the_sign_in_label_it_would_hide() {
+        let ended = iso(NOW - DAY_MS);
+        let soon = iso(NOW + 5 * DAY_MS);
+        for (state, logged_out, expected) in [
+            ("logged_out", None, "Signed out, settings file not private"),
+            (
+                "ok",
+                Some(ended.as_str()),
+                "Ended, settings file not private",
+            ),
+            (
+                "ok",
+                Some(soon.as_str()),
+                "Ends soon, settings file not private",
+            ),
+            ("ok", None, "Settings file not private"),
+        ] {
+            let sign_in = [json!({
+                "name": "work",
+                "provider": "claude",
+                "platform": "mac",
+                "machine": "mac",
+                "state": state,
+                "fixCommand": "",
+                "loggedOutAt": logged_out,
+                "settingsWarning": "settings file is not private"
+            })];
+            let view = compose(&[], None, &sign_in, &[], &empty_inventory(), NOW);
+            assert_eq!(view.rows.len(), 1);
+            assert_eq!(view.rows[0].health, "needs_you");
+            assert_eq!(view.rows[0].health_text, expected);
+        }
+        let report = |state: &str, ends: &str| {
+            json!({
+                "runner": "ubuntu", "generatedAt": iso(NOW), "stale": false, "needsYou": [],
+                "signIns": [{"host": "mac", "profile": "work", "email": "a@example.com",
+                    "state": state, "signInEndsAt": ends, "autoRenew": false}]
+            })
+        };
+        let sign_in = [
+            json!({"name": "work", "provider": "claude", "platform": "mac",
+            "machine": "mac", "state": "unavailable", "fixCommand": "",
+            "error": "credentials file missing or unreadable",
+            "settingsWarning": "settings file is not private"}),
+        ];
+        for (state, ends, expected) in [
+            (
+                "logged_out",
+                soon.as_str(),
+                "Signed out, settings file not private",
+            ),
+            ("ok", ended.as_str(), "Ended, settings file not private"),
+            ("ok", soon.as_str(), "Ends soon, settings file not private"),
+        ] {
+            let view = compose(
+                &[],
+                Some(&report(state, ends)),
+                &sign_in,
+                &[],
+                &empty_inventory(),
+                NOW,
+            );
+            assert_eq!(view.rows.len(), 1);
+            assert_eq!(view.rows[0].health, "needs_you");
+            assert_eq!(view.rows[0].health_text, expected);
+        }
+    }
+
+    #[test]
+    fn a_login_only_in_the_older_backup_reads_as_a_leftover() {
+        let login = DeliveredLogin {
+            login_id: "01234567".into(),
+            kind: "claude-token".into(),
+            provider: "claude".into(),
+            account: "claude:me".into(),
+            fingerprint: "sha256:0000000000000000".into(),
+            health: "ok".into(),
+            ..DeliveredLogin::default()
+        };
+        let row = delivered_row(&login, "ubuntu", "backup-only", "2026-12-02T00:00:00Z", NOW)
+            .expect("a row for the leftover copy");
+        assert_eq!(row.health, "needs_you");
+        assert_eq!(row.health_text, "Only an older backup here");
+    }
 }

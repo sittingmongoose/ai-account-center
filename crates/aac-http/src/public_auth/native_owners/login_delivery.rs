@@ -2766,6 +2766,7 @@ mod tests {
         strip: Vec<String>,
         calls_log: std::sync::Mutex<Vec<(String, &'static str)>>,
         no_tools: Vec<String>,
+        no_profiles: Vec<String>,
     }
 
     impl Fake {
@@ -2780,6 +2781,7 @@ mod tests {
                 down: vec![],
                 strip: vec![],
                 no_tools: vec![],
+                no_profiles: vec![],
                 calls_log: std::sync::Mutex::new(vec![]),
             }
         }
@@ -2831,6 +2833,11 @@ mod tests {
                             && let Some(map) = value.as_object_mut()
                         {
                             map.remove("tools");
+                        }
+                        if self.no_profiles.contains(&target.id)
+                            && let Some(map) = value.as_object_mut()
+                        {
+                            map.remove("profiles");
                         }
                         LoginReply::Value(value)
                     }
@@ -3054,6 +3061,152 @@ mod tests {
         registry.logins[0].expires_at = None;
         assert_eq!(activity::attention(&registry, boundary).ending_soon, 0);
         assert!(activity::expiry_records(&registry, boundary).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_ended_login_still_on_a_computer_keeps_a_warning_of_its_own() {
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let mut registry = enrolled(&fake, &known).await;
+        let mut body = put_body(TOKEN, &["ubuntu"]);
+        body.insert("expiresOn".into(), json!("2026-11-19"));
+        let put = parse_put(&body, &accounts(), &known).unwrap();
+        deliver(&fake, &mut registry, &known, put, AT)
+            .await
+            .unwrap();
+        let end = aac_num::ecma::parse_instant("2026-11-19T00:00:00Z").unwrap();
+        let before = activity::attention(&registry, end - DAY_MS);
+        assert_eq!((before.ending_soon, before.ended), (1, 0));
+        let after = activity::attention(&registry, end + DAY_MS);
+        assert_eq!((after.ending_soon, after.ended), (0, 1));
+        assert!(!after.is_empty());
+        registry.logins[0].holders.clear();
+        assert!(activity::attention(&registry, end + DAY_MS).is_empty());
+    }
+
+    fn pending_record(n: usize) -> aac_store::logins::Record {
+        aac_store::logins::Record {
+            transition: aac_store::logins::Transition::Delivered,
+            observed_at_ms: 1_796_169_600_000 + n as u64,
+            operation: Some(format!("{n:032x}")),
+            fact: aac_store::logins::Fact {
+                login_id: "01234567".into(),
+                kind: aac_store::logins::Kind::ClaudeToken,
+                account: aac_store::logins::account_key("claude:me"),
+                computer: "ubuntu".into(),
+                fingerprint: "sha256:0000000000000000".into(),
+                expires_at: None,
+            },
+        }
+    }
+
+    #[test]
+    fn a_full_activity_queue_never_refuses_remove_and_names_its_own_cause_for_the_rest() {
+        let limit = aac_store::logins::BATCH_LIMIT;
+        let mut full = registry();
+        full.pending_events = (0..limit).map(pending_record).collect();
+        for action in [Action::Put, Action::Copy, Action::Apply, Action::Unapply] {
+            let mut refused = full.clone();
+            assert_eq!(
+                activity_room(&mut refused, action, 2),
+                Err(Refuse::ActivityStore)
+            );
+            assert_eq!(refused.pending_events, full.pending_events);
+        }
+        let mut removal = full.clone();
+        assert_eq!(activity_room(&mut removal, Action::Remove, 2), Ok(()));
+        assert_eq!(removal.pending_events, full.pending_events[2..]);
+        let mut room = registry();
+        room.pending_events = (0..limit - 2).map(pending_record).collect();
+        let kept = room.pending_events.clone();
+        assert_eq!(activity_room(&mut room, Action::Put, 2), Ok(()));
+        assert_eq!(room.pending_events, kept);
+        let reply = Refuse::ActivityStore.reply();
+        assert_eq!(reply.status().as_u16(), 503);
+    }
+
+    #[tokio::test]
+    async fn a_contact_that_did_not_read_profiles_keeps_no_older_profile_reading() {
+        let mut fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let mut registry = enrolled(&fake, &known).await;
+        let entry = first(&fake, &mut registry, &known, &["ubuntu"]).await;
+        let stale = || {
+            Some(vec![ProfileUse {
+                name: "stale".into(),
+                state: "not-applied".into(),
+            }])
+        };
+        registry.logins[0].set_profiles("ubuntu", stale());
+        fake.no_profiles.push("ubuntu".into());
+        check(&fake, &mut registry, &known, AT + 1000).await;
+        assert_eq!(registry.logins[0].holder("ubuntu").unwrap().profiles, None);
+        registry.logins[0].set_profiles("ubuntu", stale());
+        apply(
+            &fake,
+            &mut registry,
+            &known,
+            &body(json!({
+                "loginId": entry.login_id,
+                "computer": "ubuntu",
+                "fingerprint": fp(TOKEN),
+                "profiles": ["work"],
+                "confirm": "apply"
+            })),
+            AT + 2000,
+        )
+        .await
+        .unwrap();
+        let profiles = registry.logins[0]
+            .holder("ubuntu")
+            .unwrap()
+            .profiles
+            .clone();
+        assert!(
+            profiles
+                .iter()
+                .flatten()
+                .all(|profile| profile.name != "stale"),
+            "{profiles:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_computer_with_only_the_older_backup_reads_as_backup_only_not_delivered() {
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let mut reg = enrolled(&fake, &known).await;
+        let entry = first(&fake, &mut reg, &known, &["ubuntu"]).await;
+        let id = entry.login_id.clone();
+        let put = parse_put(
+            &replace_body(&id, OTHER, &[("ubuntu", &fp(TOKEN))]),
+            &accounts(),
+            &known,
+        )
+        .unwrap();
+        deliver(&fake, &mut reg, &known, put, AT + 1000)
+            .await
+            .unwrap();
+        std::fs::remove_file(fake.file("ubuntu", &id)).unwrap();
+        check(&fake, &mut reg, &known, AT + 2000).await;
+        let entry = reg.entry(&id).unwrap().clone();
+        let holder = entry.holder("ubuntu").unwrap();
+        assert_eq!(entry.state(holder), "backup-only");
+        assert_eq!(holder.fingerprint.as_deref(), Some(fp(TOKEN).as_str()));
+        assert_eq!(activity::attention(&reg, AT + 2000).unapplied, 0);
+        let receipt = remove(
+            &fake,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "targets": targets(&[("ubuntu", &fp(TOKEN))]),
+                "confirm": "remove"
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&receipt), ["removed"]);
     }
 
     fn registry() -> Registry {

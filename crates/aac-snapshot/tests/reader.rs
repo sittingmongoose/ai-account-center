@@ -218,3 +218,81 @@ fn python_oracle_text_and_json() {
         }
     }
 }
+
+fn login_attention_folder(attention: serde_json::Value) -> tempfile::TempDir {
+    let folder = tempfile::Builder::new()
+        .prefix("aac-reader-logins-")
+        .tempdir()
+        .expect("valid offline reader fixture");
+    let snapshot = json!({
+        "version": 1, "generatedAt": "2027-01-15T08:00:00.000Z", "refreshSeconds": 60,
+        "staleAfterSeconds": 300, "accounts": [], "signIn": [],
+        "loginAttention": attention
+    });
+    std::fs::write(
+        folder.path().join("usage.json"),
+        serde_json::to_vec(&snapshot).expect("valid offline reader fixture"),
+    )
+    .expect("valid offline reader fixture");
+    folder
+}
+
+const LOGIN_ATTENTION_CASES: [(&str, &str); 3] = [
+    (
+        r#"{"endingSoon": 1, "unapplied": 2}"#,
+        "Login attention. 1 static login ends within 30 days. 2 delivered Claude token copies are unused by any profile on their computers. Open Logins in Accounts & Settings.",
+    ),
+    (
+        r#"{"endingSoon": 0, "unapplied": 0, "ended": 1}"#,
+        "Login attention. 1 static login has ended and is still on a computer. Open Logins in Accounts & Settings.",
+    ),
+    (
+        r#"{"endingSoon": 2, "unapplied": 1, "ended": 3}"#,
+        "Login attention. 3 static logins have ended and are still on computers. 2 static logins end within 30 days. 1 computer holds a delivered Claude token that no profile uses. Open Logins in Accounts & Settings.",
+    ),
+];
+
+#[test]
+fn the_native_reader_prints_the_login_attention_line() {
+    let now = aac_snapshot::js::date_parse_str("2027-01-15T08:00:00Z")
+        .expect("valid offline reader fixture");
+    for (attention, line) in LOGIN_ATTENTION_CASES {
+        let folder = login_attention_folder(
+            serde_json::from_str(attention).expect("valid offline reader fixture"),
+        );
+        let opts = Options::parse(&["--dir".into(), folder.path().display().to_string()])
+            .expect("valid offline reader fixture");
+        let out = aac_snapshot::reader::ascii(
+            &aac_snapshot::reader::run(&opts, now).expect("valid offline reader fixture"),
+        );
+        assert!(out.lines().any(|l| l == line), "{out}");
+    }
+    let folder = login_attention_folder(json!({"endingSoon": 0, "unapplied": 0}));
+    let opts = Options::parse(&["--dir".into(), folder.path().display().to_string()])
+        .expect("valid offline reader fixture");
+    let out = aac_snapshot::reader::run(&opts, now).expect("valid offline reader fixture");
+    assert!(!out.contains("Login attention"), "{out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_portable_reader_prints_the_same_login_attention_line() {
+    let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/agent-usage/aac-usage");
+    for (attention, line) in LOGIN_ATTENTION_CASES {
+        let folder = login_attention_folder(
+            serde_json::from_str(attention).expect("valid offline reader fixture"),
+        );
+        let output = std::process::Command::new("python3")
+            .arg("-I")
+            .arg(&reader)
+            .arg("--dir")
+            .arg(folder.path())
+            .env_remove("AAC_USAGE_DIR")
+            .output()
+            .expect("python3 runs the portable reader");
+        let out = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{out}");
+        assert!(out.lines().any(|l| l == line), "{out}");
+    }
+}

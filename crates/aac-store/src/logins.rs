@@ -248,4 +248,35 @@ mod tests {
         std::fs::remove_dir_all(dir)?;
         Ok(())
     }
+
+    #[test]
+    fn a_login_event_written_by_a_later_release_with_an_added_field_still_replays() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!(
+            "aac-login-events-later-{}-{}",
+            std::process::id(),
+            crate::engine::now_ms()
+        ));
+        let path = dir.to_string_lossy().into_owned();
+        let row = record_for(Transition::Delivered);
+        let key = row.key()?;
+        let mut payload = serde_json::to_value(&row.fact)?;
+        payload["addedLater"] = serde_json::json!("a field a newer release writes");
+        let engine = crate::ops::open_engine(&path, None, None)?;
+        let committed = engine.commit(LogId::Ledger, |batch| {
+            let mut event = Event::new(row.transition.word(), row.observed_at_ms, msgpack::from_json(&payload)?);
+            event.idempotency_key = Some(key.clone());
+            batch.push(event)?;
+            Ok(batch.len())
+        });
+        let deduplicated = committed
+            .as_ref()
+            .ok()
+            .map(|_| record(&engine, std::slice::from_ref(&row)));
+        engine.close()?;
+        drop(engine);
+        std::fs::remove_dir_all(&dir)?;
+        assert_eq!(committed?, 1);
+        assert_eq!(deduplicated.transpose()?, Some(0));
+        Ok(())
+    }
 }

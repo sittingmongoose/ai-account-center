@@ -362,3 +362,64 @@ pub fn remove_token(
     atomic_replace_private(root, dir, &file, &bytes)?;
     Ok(true)
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    const TOKEN: &str = "sk-ant-oat01-TESTONLY-settings-token-cccccccccc";
+
+    fn write_private(path: &Path, value: &Value) {
+        fs::write(path, serde_json::to_vec(value).unwrap()).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    #[test]
+    fn a_token_in_an_oversized_settings_file_is_flagged_and_a_token_free_one_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = crate::path::node::absolute(dir.path()).unwrap();
+        let profile = home.join(".claude-t3/huge");
+        fs::create_dir_all(&profile).unwrap();
+        let pad = "x".repeat(MAX_BYTES + 128);
+        write_private(
+            &profile.join(FILE_NAME),
+            &serde_json::json!({"pad": pad, "env": {"CLAUDE_CODE_OAUTH_TOKEN": TOKEN}}),
+        );
+        assert_eq!(
+            inspect(&home, &profile),
+            Inspection::Unsafe(Problem::Unreadable)
+        );
+        write_private(&profile.join(FILE_NAME), &serde_json::json!({"pad": pad}));
+        assert_eq!(inspect(&home, &profile), Inspection::NoToken);
+    }
+
+    #[test]
+    fn a_home_profile_linked_into_the_other_allowed_root_is_still_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = crate::path::node::absolute(dir.path()).unwrap();
+        let home = base.join("home");
+        let ccs = base.join("ccs");
+        let profile = home.join(".claude-t3/work");
+        let shared = ccs.join("shared");
+        fs::create_dir_all(&profile).unwrap();
+        fs::create_dir_all(&shared).unwrap();
+        write_private(
+            &shared.join(FILE_NAME),
+            &serde_json::json!({"env": {"CLAUDE_CODE_OAUTH_TOKEN": TOKEN}}),
+        );
+        std::os::unix::fs::symlink(shared.join(FILE_NAME), profile.join(FILE_NAME)).unwrap();
+        assert_eq!(inspect(&home, &profile), Inspection::NoToken);
+        assert_eq!(
+            inspect_within(&home, &ccs, &profile),
+            Inspection::Unsafe(Problem::Symlink)
+        );
+        let outside = base.join("elsewhere");
+        fs::create_dir_all(&outside).unwrap();
+        assert_eq!(
+            inspect_within(&home, &outside, &profile),
+            Inspection::NoToken
+        );
+    }
+}

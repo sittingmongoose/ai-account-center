@@ -833,6 +833,48 @@ mod tests {
     }
 
     #[test]
+    fn a_profile_name_that_moves_to_another_folder_does_not_carry_the_created_marker() {
+        let (_dir, home, ccs, first) = fixture();
+        let second = home.join(".claude-other").join("work");
+        fs::create_dir_all(&second).unwrap();
+        assert_eq!(
+            apply(&ccs, &home, &first, "work", TOKEN_A, "absent").unwrap(),
+            Applied::Applied
+        );
+        let moved = second.join(FILE_NAME);
+        write_0600(
+            &moved,
+            &serde_json::to_vec_pretty(&json!({"env": {TOKEN_KEY: TOKEN_A}})).unwrap(),
+        );
+        assert_eq!(
+            unapply(
+                &ccs,
+                &home,
+                &second,
+                "work",
+                &credential::fingerprint(TOKEN_A)
+            )
+            .unwrap(),
+            Unapplied::Removed
+        );
+        assert!(moved.exists());
+        let left: Value = serde_json::from_slice(&fs::read(&moved).unwrap()).unwrap();
+        assert_eq!(left, json!({}));
+        assert_eq!(
+            unapply(
+                &ccs,
+                &home,
+                &first,
+                "work",
+                &credential::fingerprint(TOKEN_A)
+            )
+            .unwrap(),
+            Unapplied::Removed
+        );
+        assert!(!first.join(FILE_NAME).exists());
+    }
+
+    #[test]
     fn unapply_deletes_only_empty_file_that_apply_created() {
         let (_dir, home, ccs, profile) = fixture();
         let settings = profile.join(FILE_NAME);
