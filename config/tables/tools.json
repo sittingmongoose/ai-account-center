@@ -13,6 +13,7 @@
     "cursor": { "label": "Cursor" },
     "devin": { "label": "Devin CLI" }
   },
+  "wholeStoreMessageKinds": ["zcode", "devin", "antigravity"],
   "usageLogTools": {
     "omp": { "label": "OMP" },
     "muse": { "label": "Muse Code" },

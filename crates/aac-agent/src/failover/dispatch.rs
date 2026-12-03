@@ -676,7 +676,11 @@ pub(crate) async fn execute(request: &Value, adapter: &mut impl Adapter, now: i6
     let before_rows = rows(&before, provider);
     if inventory {
         let mut out = json!({"version":1,"action":"inventory","candidates":before_rows.iter().map(|(p,_)|p).collect::<Vec<_>>()});
-        if matches!(provider, "codex" | "antigravity" | "muse" | "cursor") {
+        use aac_providers::ProviderId::{self, Antigravity, Codex, Cursor, Muse};
+        if matches!(
+            ProviderId::parse(provider),
+            Some(Codex | Antigravity | Muse | Cursor)
+        ) {
             out["loginInventory"] = if before["candidates"]
                 .as_array()
                 .is_some_and(|all| all.len() == before_rows.len())

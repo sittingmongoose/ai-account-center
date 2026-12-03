@@ -429,6 +429,13 @@ fn write_tool_views(out: &mut String, table: &Map<String, Value>, providers: &Ma
             "activitySources.{id}: not an analytics or usage-log tool"
         );
     }
+    let whole_store_kinds = word_list(table, "wholeStoreMessageKinds");
+    for id in &whole_store_kinds {
+        assert!(
+            analytics.contains_key(id) || scanner.contains_key(id),
+            "wholeStoreMessageKinds.{id}: not a scanner kind"
+        );
+    }
     let targets = word_list(table, "cliTargets");
     let tool_providers = table["toolProviders"]
         .as_object()
@@ -475,6 +482,8 @@ fn write_tool_views(out: &mut String, table: &Map<String, Value>, providers: &Ma
          pub static GENERIC_USAGE_LOG_TOOL: &str = {generic:?};\n\n\
          /// `activitySources`: the tools the activity answer's range reads, in its order.\n\
          pub static ACTIVITY_SOURCES: [&str; {}] = [{}];\n\n\
+         /// Scanner kinds whose message cursors describe a whole store.\n\
+         pub static WHOLE_STORE_MESSAGE_KINDS: [&str; {}] = [{}];\n\n\
          /// `cliTargets`: the session targets the activity answer accepts, in its order.\n\
          pub static CLI_TARGETS: [&str; {}] = [{}];\n\n\
          /// `toolProviders`: the tools whose logs are one provider's usage by construction.\n\
@@ -486,6 +495,8 @@ fn write_tool_views(out: &mut String, table: &Map<String, Value>, providers: &Ma
          pub static LEGACY_REBUILD_THROUGH: [(&str, u32); {}] = [{}];\n",
         sources.len(),
         strings(&sources),
+        whole_store_kinds.len(),
+        strings(&whole_store_kinds),
         targets.len(),
         strings(&targets),
         tool_providers.len(),

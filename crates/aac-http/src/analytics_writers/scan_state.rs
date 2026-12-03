@@ -1287,7 +1287,7 @@ fn keep_old_message_cursor(kind: &str, saved: Print, old: Option<&Print>) -> Pri
             None => with_through.without("msgHead"),
         };
     }
-    if matches!(kind, "zcode" | "devin" | "antigravity") {
+    if aac_providers::WHOLE_STORE_MESSAGE_KINDS.contains(&kind) {
         let with_through = saved.with("msgThrough", old_through);
         return if old_fields.msg_head.is_some_and(|v| v.get() != "null") {
             let dirty = RawValue::from_string("\"dirty\"".into()).expect("dirty");
