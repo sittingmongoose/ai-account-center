@@ -541,6 +541,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-files/src/claude_settings.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-files/src/codex_identity.rs",
       "kind": "safety",
       "evidence": [
@@ -2060,9 +2066,10 @@
     },
     {
       "file": "crates/aac-snapshot/tests/reader.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
+      "kind": "helper",
+      "evidence": [
+        "helper"
+      ]
     },
     {
       "file": "crates/aac-snapshot/tests/rollup_golden.rs",
