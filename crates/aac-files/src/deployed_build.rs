@@ -223,8 +223,23 @@ pub fn record_running_build(
 fn set_dir_private(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+        use rustix::fs::{Mode, OFlags};
+        use std::os::unix::fs::MetadataExt;
+        let fd = rustix::fs::open(
+            path,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(io::Error::from)?;
+        let dir = fs::File::from(fd);
+        let meta = dir.metadata()?;
+        if !meta.is_dir() || meta.uid() != crate::path::uid() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "deployed build directory refused",
+            ));
+        }
+        rustix::fs::fchmod(&dir, Mode::from_raw_mode(0o700)).map_err(io::Error::from)?;
     }
     #[cfg(not(unix))]
     let _ = path;
@@ -410,5 +425,26 @@ mod tests {
         assert_eq!(mode & 0o777, 0o600);
         let body = fs::read_to_string(scope.path().join(LEDGER)).expect("read");
         assert!(body.contains("\"branch\": null"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn set_dir_private_refuses_symlink_instead_of_chmodding_target() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let scope = tempfile::tempdir().expect("scope");
+        let elsewhere = scope.path().join("elsewhere");
+        fs::create_dir(&elsewhere).expect("create elsewhere");
+        fs::set_permissions(&elsewhere, fs::Permissions::from_mode(0o755)).expect("loosen");
+        let link = scope.path().join("link");
+        symlink(&elsewhere, &link).expect("symlink");
+        assert!(set_dir_private(&link).is_err());
+        assert_eq!(
+            fs::symlink_metadata(&elsewhere)
+                .expect("meta")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755
+        );
     }
 }

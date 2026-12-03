@@ -228,17 +228,31 @@ fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, Failure> {
 }
 
 fn private_folder(path: &Path) -> Result<(), Failure> {
+    private_folder_with(path, &mut || {})
+}
+
+fn private_folder_with(path: &Path, between: &mut dyn FnMut()) -> Result<(), Failure> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let meta = std::fs::symlink_metadata(path)?;
-        if !meta.is_dir() {
+        use rustix::fs::{Mode, OFlags};
+        use std::os::unix::fs::MetadataExt;
+        let fd = rustix::fs::open(
+            path,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|_| refused("quarantine folder is not a folder"))?;
+        let dir = std::fs::File::from(fd);
+        let meta = dir.metadata()?;
+        if !meta.is_dir() || meta.uid() != crate::path::uid() {
             return Err(refused("quarantine folder is not a folder"));
         }
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+        between();
+        rustix::fs::fchmod(&dir, Mode::from_raw_mode(0o700)).map_err(std::io::Error::from)?;
     }
     #[cfg(not(unix))]
     {
+        let _ = between;
         if !std::fs::symlink_metadata(path)?.is_dir() {
             return Err(refused("quarantine folder is not a folder"));
         }
@@ -724,8 +738,23 @@ pub fn restore(places: &Places) -> Result<Restored, Failure> {
 fn owner_only_folder(folder: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))?;
+        use rustix::fs::{Mode, OFlags};
+        use std::os::unix::fs::MetadataExt;
+        let fd = rustix::fs::open(
+            folder,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(std::io::Error::from)?;
+        let dir = std::fs::File::from(fd);
+        let meta = dir.metadata()?;
+        if !meta.is_dir() || meta.uid() != crate::path::uid() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "login folder refused",
+            ));
+        }
+        rustix::fs::fchmod(&dir, Mode::from_raw_mode(0o700)).map_err(std::io::Error::from)?;
     }
     #[cfg(not(unix))]
     let _ = folder;
@@ -1321,6 +1350,53 @@ mod tests {
             )
             .unwrap(),
             PathBuf::from(if cfg!(windows) { "E:/cli" } else { "/cli" })
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_folder_tightens_through_the_open_handle_not_a_swapped_link() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let quarantine = dir.path().join("quarantine");
+        std::fs::create_dir(&quarantine).expect("create quarantine");
+        std::fs::set_permissions(&quarantine, std::fs::Permissions::from_mode(0o755))
+            .expect("loosen quarantine");
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).expect("create elsewhere");
+        std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o755))
+            .expect("loosen elsewhere");
+        let moved = dir.path().join("quarantine-moved");
+        private_folder_with(&quarantine, &mut || {
+            let _ = std::fs::rename(&quarantine, &moved);
+            let _ = symlink(&elsewhere, &quarantine);
+        })
+        .expect("private_folder on real dir");
+        assert_eq!(
+            std::fs::symlink_metadata(&elsewhere).expect("meta").mode() & 0o777,
+            0o755
+        );
+        assert_eq!(
+            std::fs::symlink_metadata(&moved).expect("meta").mode() & 0o777,
+            0o700
+        );
+    }
+
+    #[cfg(all(unix, not(target_os = "linux")))]
+    #[test]
+    fn owner_only_folder_refuses_symlink_instead_of_chmodding_target() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).expect("create elsewhere");
+        std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o755))
+            .expect("loosen elsewhere");
+        let link = dir.path().join("link");
+        symlink(&elsewhere, &link).expect("symlink");
+        assert!(owner_only_folder(&link).is_err());
+        assert_eq!(
+            std::fs::symlink_metadata(&elsewhere).expect("meta").mode() & 0o777,
+            0o755
         );
     }
 }
