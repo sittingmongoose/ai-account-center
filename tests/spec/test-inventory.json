@@ -584,7 +584,19 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-files/src/key_sweep.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-files/src/lib.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-files/src/lifecycle_queue.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
