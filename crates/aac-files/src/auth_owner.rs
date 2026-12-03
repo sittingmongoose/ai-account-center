@@ -23,6 +23,10 @@ const HEARTBEAT: Duration = Duration::from_secs(15);
 const LEGACY_STALE: Duration = Duration::from_secs(3600);
 const FOREIGN_QUIET: Duration = Duration::from_secs(HEARTBEAT.as_secs() * 3);
 const FOREIGN_RECHECK: Duration = Duration::from_secs(1);
+#[cfg(test)]
+const TAKEOVER_LOCK: &str = "sessions.owner.takeover.lock";
+#[cfg(test)]
+const OWN_FRESHNESS: Duration = Duration::from_secs(FOREIGN_QUIET.as_secs() - HEARTBEAT.as_secs());
 
 #[derive(Clone, Copy)]
 struct Patience {
@@ -54,6 +58,9 @@ impl ClaimRelease {
     pub fn release(&self) {
         self.0.release();
     }
+
+    #[cfg(test)]
+    fn on_lost(&self, _signal: impl FnOnce() + Send + 'static) {}
 }
 
 /// The shared lifetime auth claim. The public TS listener also takes it before
@@ -473,6 +480,247 @@ mod tests {
         assert!(waited < Duration::from_secs(5), "{waited:?}");
         assert_ne!(fs::read(&marker).expect("our claim"), claim);
         owner.verify().expect("the reclaimed claim is ours");
+        drop(owner);
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    fn a_claim_published_after_a_long_takeover_wait_starts_with_its_full_stale_interval() {
+        let _source = boot_source();
+        let patience = Patience {
+            foreign_quiet: Duration::from_millis(1200),
+            recheck: Duration::from_millis(50),
+        };
+        let second_dashboard = ("second-dashboard.invalid".to_owned(), 29_000_001);
+        let root = fixture_root();
+        let (marker, _) = foreign_claim(root.path());
+        let owner = SessionOwner::take_with(root.path(), patience)
+            .expect("the quiet foreign claim is reclaimed after the wait");
+        let published = Instant::now();
+        let verdict_for_second_dashboard = || {
+            let (held, metadata) = SessionOwner::read_claim(root.path(), &marker)
+                .expect("claim readable")
+                .expect("claim present");
+            SessionOwner::verdict(&held, &metadata, &second_dashboard, patience)
+        };
+        assert_eq!(
+            verdict_for_second_dashboard(),
+            Verdict::ForeignFresh,
+            "a claim just published after a long wait is not eligible for takeover"
+        );
+        thread::sleep(
+            patience
+                .foreign_quiet
+                .saturating_sub(Duration::from_millis(300)),
+        );
+        assert!(published.elapsed() < patience.foreign_quiet);
+        assert_eq!(
+            verdict_for_second_dashboard(),
+            Verdict::ForeignFresh,
+            "the claim stays fresh until the stale threshold passes"
+        );
+        thread::sleep(
+            patience.foreign_quiet.saturating_sub(published.elapsed()) + Duration::from_millis(200),
+        );
+        assert_eq!(
+            verdict_for_second_dashboard(),
+            Verdict::Dead,
+            "with no heartbeat the claim goes stale once the threshold passes"
+        );
+        owner.verify().expect("the claim is still ours");
+        drop(owner);
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    fn a_claim_published_after_a_full_live_takeover_wait_is_fresh_to_a_third_dashboard() {
+        let _source = boot_source();
+        let third_dashboard = ("third-dashboard.invalid".to_owned(), 29_000_002);
+        let root = fixture_root();
+        let (marker, _) = foreign_claim(root.path());
+        let started = Instant::now();
+        let owner = SessionOwner::take(root.path()).expect("the killed claim is reclaimed");
+        assert!(
+            started.elapsed() >= FOREIGN_QUIET,
+            "{:?}",
+            started.elapsed()
+        );
+        let (held, metadata) = SessionOwner::read_claim(root.path(), &marker)
+            .expect("claim readable")
+            .expect("claim present");
+        let age = metadata
+            .modified()
+            .ok()
+            .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+            .unwrap_or_default();
+        assert!(age < Duration::from_secs(1), "published claim age {age:?}");
+        assert_eq!(
+            SessionOwner::verdict(&held, &metadata, &third_dashboard, Patience::LIVE),
+            Verdict::ForeignFresh
+        );
+        owner.verify().expect("the reclaimed claim is ours");
+    }
+
+    fn other_dashboard_claim(marker: &Path) {
+        let replacement = marker.with_extension("replacement");
+        fs::write(
+            &replacement,
+            br#"{"pid":9,"host":"newcomer.invalid","boot":29000003,"writer":"rust","token":"newcomer"}"#,
+        )
+        .expect("newcomer claim");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&replacement, fs::Permissions::from_mode(0o600))
+                .expect("newcomer mode");
+        }
+        fs::rename(&replacement, marker).expect("newcomer published");
+    }
+
+    #[test]
+    fn a_release_waits_for_a_takeover_in_progress_and_leaves_the_newcomers_claim() {
+        let _source = boot_source();
+        let root = fixture_root();
+        let marker = root.path().join(SESSION_OWNER);
+        let owner = SessionOwner::take(root.path()).expect("claim taken");
+        let lease =
+            crate::open_lock(&root.path().join("auth").join(TAKEOVER_LOCK)).expect("takeover lock");
+        fs2::FileExt::lock_exclusive(&lease).expect("newcomer holds the takeover lock");
+        let release = owner.release_handle();
+        let releasing = thread::spawn(move || release.release());
+        thread::sleep(Duration::from_millis(300));
+        assert!(
+            marker.exists(),
+            "the old owner removed the claim during a takeover"
+        );
+        other_dashboard_claim(&marker);
+        fs2::FileExt::unlock(&lease).expect("takeover finished");
+        releasing.join().expect("release thread");
+        let left = fs::read(&marker).expect("the newcomer's claim survives");
+        assert!(left.windows(8).any(|window| window == b"newcomer"));
+        assert_eq!(
+            owner.verify().err().map(|error| error.cause),
+            Some(Cause::Busy)
+        );
+        drop(owner);
+        assert!(
+            marker.exists(),
+            "dropping the old owner leaves the newcomer"
+        );
+    }
+
+    #[test]
+    fn concurrent_releases_remove_the_claim_once_and_never_a_newcomers() {
+        let _source = boot_source();
+        let root = fixture_root();
+        let marker = root.path().join(SESSION_OWNER);
+        let owner = SessionOwner::take(root.path()).expect("claim taken");
+        let releases: Vec<_> = (0..8)
+            .map(|_| {
+                let release = owner.release_handle();
+                thread::spawn(move || release.release())
+            })
+            .collect();
+        for release in releases {
+            release.join().expect("release thread");
+        }
+        assert!(!marker.exists());
+        other_dashboard_claim(&marker);
+        owner.release_handle().release();
+        drop(owner);
+        assert!(
+            marker.exists(),
+            "a later release never touches the newcomer"
+        );
+    }
+
+    #[test]
+    fn verification_refuses_a_claim_older_than_the_own_freshness_window_until_it_beats_again() {
+        let _source = boot_source();
+        let root = fixture_root();
+        let marker = root.path().join(SESSION_OWNER);
+        let owner = SessionOwner::take(root.path()).expect("claim taken");
+        beat(
+            &marker,
+            SystemTime::now() - OWN_FRESHNESS - Duration::from_secs(1),
+        );
+        assert_eq!(
+            owner.verify().err().map(|error| error.cause),
+            Some(Cause::Busy),
+            "a claim older than {OWN_FRESHNESS:?} is not trusted for a session"
+        );
+        beat(&marker, SystemTime::now());
+        owner
+            .verify()
+            .expect("the same claim is trusted again once it beats");
+    }
+
+    #[test]
+    fn a_claim_replaced_by_another_dashboard_signals_loss_from_the_heartbeat() {
+        let _source = boot_source();
+        let root = fixture_root();
+        let marker = root.path().join(SESSION_OWNER);
+        let owner = SessionOwner::take(root.path()).expect("claim taken");
+        let (lost, signalled) = mpsc::channel();
+        owner.release_handle().on_lost(move || {
+            let _ = lost.send(());
+        });
+        other_dashboard_claim(&marker);
+        signalled
+            .recv_timeout(HEARTBEAT + Duration::from_secs(5))
+            .expect("the heartbeat reports the lost claim");
+        assert_eq!(
+            owner.verify().err().map(|error| error.cause),
+            Some(Cause::Busy)
+        );
+        let (late, late_signal) = mpsc::channel();
+        owner.release_handle().on_lost(move || {
+            let _ = late.send(());
+        });
+        late_signal
+            .try_recv()
+            .expect("a signal registered after the loss runs at once");
+        drop(owner);
+        assert!(
+            marker.exists(),
+            "the displaced owner leaves the newcomer's claim"
+        );
+    }
+
+    fn fixed_boot() -> Option<(String, u64)> {
+        Some(("owner-boot-test".into(), 1000))
+    }
+
+    #[test]
+    fn a_claim_naming_this_pid_that_this_process_did_not_write_is_from_an_earlier_run() {
+        let _source = boot_source();
+        let _restore = RestoreSource;
+        process::set_test_boot_source(Some(fixed_boot));
+        let root = fixture_root();
+        let marker = root.path().join(SESSION_OWNER);
+        let earlier = serde_json::to_vec(&json!({
+            "pid": std::process::id(),
+            "host": "owner-boot-test",
+            "boot": 1000,
+            "writer": "rust",
+            "token": "earlier-run-of-this-container",
+        }))
+        .expect("claim json");
+        fs::write(&marker, &earlier).expect("earlier claim");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).expect("mode");
+        }
+        let owner = SessionOwner::take(root.path()).expect("the earlier run's claim is dead");
+        assert_ne!(fs::read(&marker).expect("our claim"), earlier);
+        assert_eq!(
+            SessionOwner::take(root.path())
+                .err()
+                .map(|error| error.cause),
+            Some(Cause::Busy),
+            "a claim this process holds stays held"
+        );
         drop(owner);
         assert!(!marker.exists());
     }
