@@ -3651,3 +3651,163 @@ fn devin_byte_cut_during_the_first_upgrade_replay_sends_the_rest_of_it() {
     assert_eq!(sent, expected);
     assert!(messages(&scan(home.path(), &["devin"], Some(&prior), true)).is_empty());
 }
+
+#[test]
+fn devin_byte_cut_legacy_replay_finishes_across_timestamp_ties() {
+    devin_byte_cut_replay_delivers_each_reply(true);
+}
+
+#[test]
+fn devin_byte_cut_widened_replay_finishes_across_timestamp_ties() {
+    devin_byte_cut_replay_delivers_each_reply(false);
+}
+
+fn devin_byte_cut_replay_delivers_each_reply(legacy: bool) {
+    let home = tempfile::tempdir().unwrap();
+    let conn = devin_open(home.path());
+    let start = (now_ms() / 3_600_000 - 3) * 3600 + 1800;
+    let offsets = [0, 60, 120, 120, 120, 120, 120, 1900, 2000, 2100, 2200, 2300];
+    let mut expected = BTreeSet::new();
+    for (i, offset) in offsets.into_iter().enumerate() {
+        let id = format!("m-{i:02}");
+        devin_insert(&conn, i as i64 + 1, &id, start + offset, 100);
+        expected.insert(key16(&format!("aac-msg-v1:devin:s-devin:{id}")));
+    }
+    let mut prior = if legacy {
+        let mut prior = scan(home.path(), &["devin"], None, true);
+        let prints = prior["kinds"]["devin"]["fingerprints"].as_object_mut().unwrap();
+        for print in prints.values_mut() {
+            print.as_object_mut().unwrap().remove("devinClockMs");
+            print["msgThrough"] = json!(start + 2300);
+        }
+        prior
+    } else {
+        scan_from(home.path(), &["devin"], None, true, (start + 2100) * 1000)
+    };
+    let cap = cap_for_messages(home.path(), "devin", Some(&prior), 2) + 24;
+    let mut sent = BTreeSet::new();
+    let mut delivered = 0;
+    for _ in 0..offsets.len() {
+        let page = bounded_scan(home.path(), "devin", Some(&prior), cap);
+        let count = messages(&page).len();
+        assert!((1..=2).contains(&count), "expected one or two replies, got {count}");
+        if page["messagesCut"] == true {
+            assert_eq!(count, 2, "the byte limit should fit two replies");
+        }
+        delivered += count;
+        sent.extend(message_keys(&page));
+        prior = page;
+        if prior["messagesCut"] != true {
+            break;
+        }
+    }
+    assert_ne!(prior["messagesCut"], true, "replay did not finish within 12 pages");
+    assert!(
+        sent == expected,
+        "only {} of {} replies arrived",
+        sent.len(),
+        expected.len()
+    );
+    assert_eq!(delivered, expected.len(), "the replay resent a reply");
+    assert!(messages(&scan(home.path(), &["devin"], Some(&prior), true)).is_empty());
+}
+
+#[test]
+fn devin_byte_cut_preserves_replies_written_between_overlap_pages() {
+    devin_cut_overlap_delivers_late_replies(false);
+}
+
+#[test]
+fn devin_byte_cut_preserves_overlap_after_an_intervening_usage_read() {
+    devin_cut_overlap_delivers_late_replies(true);
+}
+
+fn devin_cut_overlap_delivers_late_replies(usage_only_read: bool) {
+    let home = tempfile::tempdir().unwrap();
+    let conn = devin_open(home.path());
+    let start = (now_ms() / 3_600_000 - 6) * 3600 + 1800;
+    let mut expected = BTreeSet::new();
+    for (i, offset) in [0, 600, 7200, 10800].into_iter().enumerate() {
+        let id = format!("m-{i}");
+        devin_insert(&conn, i as i64 + 1, &id, start + offset, 100);
+        expected.insert(key16(&format!("aac-msg-v1:devin:s-devin:{id}")));
+    }
+    let cap = cap_for_messages(home.path(), "devin", None, 2) + 24;
+    let mut prior = bounded_scan(home.path(), "devin", None, cap);
+    assert_eq!(prior["messagesCut"], true);
+    assert_eq!(messages(&prior).len(), 2);
+    let mut sent = message_keys(&prior);
+
+    for (i, offset) in [-1000, -800, -600, -400, -200].into_iter().enumerate() {
+        let id = format!("late-{i}");
+        devin_insert(&conn, i as i64 + 5, &id, start + offset, 100);
+        expected.insert(key16(&format!("aac-msg-v1:devin:s-devin:{id}")));
+    }
+    bump_mtime(&home.path().join(".local/share/devin/cli/sessions.db"));
+    if usage_only_read {
+        prior = scan(home.path(), &["devin"], Some(&prior), false);
+    }
+    for i in 0..expected.len() {
+        prior = bounded_scan(home.path(), "devin", Some(&prior), cap);
+        sent.extend(message_keys(&prior));
+        if i == 0 {
+            assert_eq!(prior["messagesCut"], true, "the overlap should span more than one page");
+        }
+        if prior["messagesCut"] != true {
+            break;
+        }
+    }
+    assert_ne!(prior["messagesCut"], true, "the overlap replay did not finish");
+    assert!(
+        sent == expected,
+        "only {} of {} replies arrived",
+        sent.len(),
+        expected.len()
+    );
+    assert!(messages(&scan(home.path(), &["devin"], Some(&prior), true)).is_empty());
+}
+
+#[test]
+fn devin_byte_cut_checkpoint_resumes_in_the_prior_scanner() {
+    let home = tempfile::tempdir().unwrap();
+    let conn = devin_open(home.path());
+    let start = (now_ms() / 3_600_000 - 3) * 3600 + 1800;
+    let mut expected = BTreeSet::new();
+    for (i, offset) in [0, 60, 120, 120, 180].into_iter().enumerate() {
+        let id = format!("m-{i}");
+        devin_insert(&conn, i as i64 + 1, &id, start + offset, 100);
+        expected.insert(key16(&format!("aac-msg-v1:devin:s-devin:{id}")));
+    }
+    let cap = cap_for_messages(home.path(), "devin", None, 2) + 24;
+    let page = bounded_scan(home.path(), "devin", None, cap);
+    assert_eq!(page["messagesCut"], true);
+    assert_eq!(messages(&page).len(), 2);
+    let prints = page["kinds"]["devin"]["fingerprints"].as_object().unwrap();
+    let print = prints.values().next().unwrap();
+    assert_eq!(print["msgThrough"], (start + 120) * 1000);
+    assert_eq!(print["devinClockMs"], true);
+    assert_eq!(print["devinCutOverlapMs"], (start + 60) * 1000);
+    assert!(print["devinNextKey"].is_string());
+    assert!(print.get("msgHead").is_none());
+
+    let prior_scanner = std::env::var_os("AAC_TEST_PRIOR_SCANNER")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_aac-usage-scan").into());
+    let request = json!({
+        "kinds": ["devin"], "minDateMs": 0, "messages": true, "presence": false,
+        "fingerprints": {"devin": prints},
+    });
+    let resumed: Value =
+        serde_json::from_slice(&standalone_scan_with(&prior_scanner, home.path(), &request, None)).unwrap();
+    assert_ne!(resumed["messagesCut"], true);
+    assert_eq!(messages(&resumed).len(), 3);
+    let mut sent = message_keys(&page);
+    sent.extend(message_keys(&resumed));
+    assert!(
+        sent == expected,
+        "only {} of {} replies arrived",
+        sent.len(),
+        expected.len()
+    );
+    assert!(messages(&scan(home.path(), &["devin"], Some(&resumed), true)).is_empty());
+}

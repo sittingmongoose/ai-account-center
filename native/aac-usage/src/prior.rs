@@ -1275,6 +1275,10 @@ impl PriorPrint {
         (key.len() == 16 && key.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(key)
     }
 
+    pub(crate) fn devin_cut_overlap_ms(&self) -> Option<u64> {
+        self.field_text("devinCutOverlapMs")?.parse().ok()
+    }
+
     pub(crate) fn devin_null_messages(&self) -> crate::read::devin::NullMessages {
         self.field_text("devinNullMessages")
             .map(crate::read::devin::NullMessages::from_json)

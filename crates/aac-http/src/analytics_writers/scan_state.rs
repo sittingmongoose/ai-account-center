@@ -1172,6 +1172,10 @@ fn keep_devin_message_state(saved: Print, old: &scan_print::Fields<'_>, cutoff: 
         None => saved.without("devinNextKey"),
     }
     .without("devinNextRow");
+    let saved = match old.devin_cut_overlap_ms {
+        Some(overlap) => saved.with("devinCutOverlapMs", overlap),
+        None => saved.without("devinCutOverlapMs"),
+    };
     let saved = match old.devin_null_messages {
         Some(nulls) => saved.with("devinNullMessages", nulls),
         None => saved.without("devinNullMessages"),
@@ -1235,6 +1239,7 @@ fn keep_old_message_marks(
             .with("msgThrough", &zero)
             .without("msgHead")
             .without("devinNextKey")
+            .without("devinCutOverlapMs")
             .without("devinNextRow")
             .without("devinNullMessages");
     };
@@ -1263,8 +1268,26 @@ fn keep_old_message_marks(
             .with("msgThrough", &zero)
             .without("msgHead")
             .without("devinNextKey")
+            .without("devinCutOverlapMs")
             .without("devinNextRow")
             .without("devinNullMessages");
+    }
+    if kind == "devin"
+        && scan_print::is_true(old_fields.devin_clock_ms)
+        && let Some(anchor) = scan_print::as_u64(old_fields.devin_cut_overlap_ms)
+        && (!scan_print::same_file(&old_fields, &saved_fields)
+            || scan_print::is_true(old_fields.wal_unread))
+        && let Some(through) = scan_print::as_u64(Some(old_through))
+    {
+        let floor = aac_usage::read::devin::overlap_floor_ms(anchor);
+        if floor <= through {
+            let floor = RawValue::from_string(floor.to_string())
+                .expect("Devin overlap floor is a JSON number");
+            return saved
+                .with("msgThrough", &floor)
+                .without("msgHead")
+                .without("devinNextKey");
+        }
     }
     if mode == MessageCursors::HoursOnlyRetry
         && scan_print::same(saved_fields.msg_through, Some(old_through))
@@ -3753,6 +3776,38 @@ mod tests {
                 saved["devinPendingMessages"]["keys"],
                 json!({"0123456789abcdef": null, "1111111111111111": null, "2222222222222222": null})
             );
+        }
+    }
+
+    #[test]
+    fn devin_byte_cut_overlap_survives_a_writer_that_only_saves_hours() {
+        let anchor = 1_796_300_100_000u64;
+        let omitted = anchor + 3_600_000;
+        let next_key = format!("{:016x}", 1);
+        for mode in [
+            MessageCursors::Backpressured,
+            MessageCursors::HoursOnlyRetry,
+        ] {
+            for (mtime, wal_unread) in [(20, false), (10, false), (10, true)] {
+                let old = Print::from_value(&json!({
+                    "size": 100, "mtimeMs": 10, "msgThrough": omitted, "devinClockMs": true,
+                    "devinNextKey": next_key, "devinCutOverlapMs": anchor, "walUnread": wal_unread
+                }));
+                let fresh = Print::from_value(&json!({
+                    "size": 100, "mtimeMs": mtime, "msgThrough": omitted + 1, "msgHead": "store"
+                }));
+                let saved = keep_old_message_cursor("devin", fresh, Some(&old), mode, 1).to_value();
+                if mtime == 10 && !wal_unread {
+                    assert_eq!(saved["msgThrough"], omitted);
+                    assert!(saved["devinNextKey"] == next_key);
+                } else {
+                    assert_eq!(saved["msgThrough"], anchor - 1_800_000);
+                    assert!(saved.get("devinNextKey").is_none());
+                }
+                assert_eq!(saved["devinCutOverlapMs"], anchor);
+                assert_eq!(saved["mtimeMs"], mtime);
+                assert!(saved.get("msgHead").is_none());
+            }
         }
     }
 

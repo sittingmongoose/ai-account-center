@@ -28,6 +28,8 @@ pub(super) struct Fields<'a> {
     #[serde(default, borrow, deserialize_with = "present")]
     pub wal_mtime_ms: Option<&'a RawValue>,
     #[serde(default, borrow, deserialize_with = "present")]
+    pub wal_unread: Option<&'a RawValue>,
+    #[serde(default, borrow, deserialize_with = "present")]
     pub file_identity: Option<&'a RawValue>,
     #[serde(default, borrow, deserialize_with = "present")]
     pub read_through: Option<&'a RawValue>,
@@ -69,6 +71,8 @@ pub(super) struct Fields<'a> {
     pub devin_pending_messages: Option<&'a RawValue>,
     #[serde(default, borrow, deserialize_with = "present")]
     pub devin_next_key: Option<&'a RawValue>,
+    #[serde(default, borrow, deserialize_with = "present")]
+    pub devin_cut_overlap_ms: Option<&'a RawValue>,
     #[serde(default, borrow, deserialize_with = "present")]
     pub devin_null_messages: Option<&'a RawValue>,
     #[serde(default, borrow, deserialize_with = "present")]

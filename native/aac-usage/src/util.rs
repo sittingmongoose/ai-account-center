@@ -341,6 +341,7 @@ pub struct Print {
     pub(crate) codex_message_prefix: Option<CodexMessagePrefix>,
     pub devin_pending_messages: Option<Box<crate::read::devin::PendingMessages>>,
     pub devin_next_key: Option<String>,
+    pub devin_cut_overlap_ms: Option<u64>,
     pub devin_null_messages: Option<Box<crate::read::devin::NullMessages>>,
     pub devin_clock_ms: bool,
     pub progress: Option<ReadProgress>,
@@ -420,6 +421,7 @@ impl Print {
             codex_message_prefix: None,
             devin_pending_messages: None,
             devin_next_key: None,
+            devin_cut_overlap_ms: None,
             devin_null_messages: None,
             devin_clock_ms: false,
             progress: None,
@@ -520,6 +522,9 @@ impl Print {
         }
         if let Some(key) = &self.devin_next_key {
             map.insert("devinNextKey".into(), json!(key));
+        }
+        if let Some(ms) = self.devin_cut_overlap_ms {
+            map.insert("devinCutOverlapMs".into(), json!(ms));
         }
         if let Some(nulls) = &self.devin_null_messages {
             map.insert("devinNullMessages".into(), json!(nulls));
@@ -661,6 +666,9 @@ impl serde::Serialize for Print {
         }
         if let Some(key) = &self.devin_next_key {
             map.serialize_entry("devinNextKey", key)?;
+        }
+        if let Some(ms) = self.devin_cut_overlap_ms {
+            map.serialize_entry("devinCutOverlapMs", &ms)?;
         }
         if let Some(nulls) = &self.devin_null_messages {
             map.serialize_entry("devinNullMessages", nulls)?;

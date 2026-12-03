@@ -62,6 +62,10 @@ const NULL_REPLIES: &str = "SELECT m.session_id, \
 
 const MAX_PENDING_MESSAGES: usize = 4096;
 
+pub fn overlap_floor_ms(anchor: u64) -> u64 {
+    anchor.saturating_sub(Collector::STORE_RESUME_LOOKBACK_MS as u64)
+}
+
 fn valid_hex_key(key: &str) -> bool {
     key.len() == 16 && key.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
@@ -385,6 +389,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     };
     let prior = collector.prior_print("devin", &filekey);
     let prior_next_key = prior.and_then(PriorPrint::devin_next_key);
+    let prior_cut_overlap_ms = prior.and_then(PriorPrint::devin_cut_overlap_ms);
     let legacy_clock = !prior.is_some_and(PriorPrint::devin_clock_ms);
     let changed = !sqlite::same_contents(prior, &current);
     let needs_pending_dates = prior.is_some_and(PriorPrint::has_legacy_devin_pending_messages);
@@ -414,6 +419,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             &filekey,
             prior_pending,
             prior_next_key,
+            prior_cut_overlap_ms,
             prior_null,
             !legacy_clock,
         );
@@ -443,6 +449,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
                 &filekey,
                 prior_pending,
                 prior_next_key,
+                prior_cut_overlap_ms,
                 prior_null,
                 !legacy_clock,
             );
@@ -545,15 +552,15 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             || prior_wal_unread
             || !prior_covers_window
             || collector.store_messages_unsent("devin", &filekey));
-    let forward_floor: (u64, String) = if legacy_clock || widened {
-        (0, String::new())
+    let saved_floor = (prior_mark, prior_next_key.as_deref().unwrap_or(""));
+    let forward_floor = if legacy_clock || widened {
+        (0, "")
     } else if lookback {
-        (
-            prior_mark.saturating_sub(Collector::STORE_RESUME_LOOKBACK_MS as u64),
-            String::new(),
-        )
+        (overlap_floor_ms(prior_mark), "")
+    } else if let Some(ms) = prior_cut_overlap_ms.filter(|_| changed || prior_wal_unread) {
+        saved_floor.min((overlap_floor_ms(ms), ""))
     } else {
-        (prior_mark, prior_next_key.clone().unwrap_or_default())
+        saved_floor
     };
     let overflow_in_progress = prior_pending.overflow_next_ms.is_some();
     let overflow_active = emit_messages
@@ -585,7 +592,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         remaining_messages
     };
     let mut replay_sent = 0usize;
-    let mut mark = prior_mark;
+    let mut last_forward_ms = None;
     let mut forward_first_unsent: Option<(u64, String)> = None;
     let mut overflow_first_unsent: Option<(u64, String)> = None;
     let mut null_first_unsent: Option<String> = None;
@@ -758,7 +765,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             }
             continue;
         }
-        let is_forward = forward_active && (node_ms, key.as_str()) >= (forward_floor.0, forward_floor.1.as_str());
+        let is_forward = forward_active && (node_ms, key.as_str()) >= forward_floor;
         if is_forward {
             let before = collector.messages.len();
             collector.message(
@@ -775,7 +782,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             );
             if let Some(message) = collector.messages.get_mut(before) {
                 message.devin_cursor = Some(DevinCursor::Forward(node_ms, key));
-                mark = mark.max(node_ms);
+                last_forward_ms = Some(node_ms);
                 continue;
             }
             forward_first_unsent.get_or_insert_with(|| (node_ms, key.clone()));
@@ -847,6 +854,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             &filekey,
             prior_pending,
             prior_next_key,
+            prior_cut_overlap_ms,
             prior_null,
             !legacy_clock,
         );
@@ -855,7 +863,25 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     }
     if !messages_read {
         collector.note_store_message_mark("devin", &filekey, prior_mark, false);
-        save_message_state(collector, &filekey, pending, prior_next_key, prior_null, !legacy_clock);
+        let overlap_ms = prior_cut_overlap_ms.filter(|_| !widened);
+        let next_key = if overlap_ms.is_some() && forward_floor < saved_floor {
+            collector.set_pending("devin", &filekey, |print| {
+                print.msg_through = Some(forward_floor.0);
+                print.msg_head = None;
+            });
+            None
+        } else {
+            prior_next_key
+        };
+        save_message_state(
+            collector,
+            &filekey,
+            pending,
+            next_key,
+            overlap_ms,
+            prior_null,
+            !legacy_clock,
+        );
         collector.confirm_file("devin", &filekey);
         return "ok";
     }
@@ -916,10 +942,13 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
     } else if cut_forward || cut_pending {
         (prior_mark, prior_next_key, false)
     } else {
-        (mark, None, true)
+        (prior_mark.max(last_forward_ms.unwrap_or(0)), None, true)
     };
     collector.note_store_message_mark("devin", &filekey, through, forward_complete);
-    save_message_state(collector, &filekey, pending, next_key, next_null, true);
+    let overlap_ms = prior_cut_overlap_ms
+        .filter(|_| !forward_complete && !widened)
+        .map(|ms| ms.max(last_forward_ms.unwrap_or(ms)));
+    save_message_state(collector, &filekey, pending, next_key, overlap_ms, next_null, true);
     collector.confirm_file("devin", &filekey);
     "ok"
 }
@@ -929,6 +958,7 @@ fn save_message_state(
     filekey: &str,
     pending: PendingMessages,
     next_key: Option<String>,
+    cut_overlap_ms: Option<u64>,
     nulls: NullMessages,
     clock_ms: bool,
 ) {
@@ -937,6 +967,7 @@ fn save_message_state(
     }
     collector.set_pending("devin", filekey, |print| {
         print.devin_next_key = next_key;
+        print.devin_cut_overlap_ms = cut_overlap_ms;
         print.devin_clock_ms = clock_ms;
         if !pending.is_empty() {
             print.devin_pending_messages = Some(Box::new(pending));
