@@ -512,10 +512,7 @@ fn read_delta(
         store.print.msg_head = Some(before);
     } else if let Some(sent) = prior.msg_through() {
         store.print.msg_through = Some(sent);
-        store.print.msg_head = prior
-            .msg_head()
-            .filter(|head| head.eq_str(&store.print.tail) || !head.eq_str(&before))
-            .map(|head| head.to_hex_string());
+        store.print.msg_head = prior.msg_head().map(|head| head.to_hex_string());
     }
     Some(Delta {
         key,
@@ -560,6 +557,12 @@ enum ReadFull {
     RetryFromZero,
 }
 
+#[derive(Clone, Copy)]
+enum CursorPrefixCheck {
+    Tail { end: i64, same: bool },
+    PriorHead { end: i64 },
+}
+
 fn read_full_attempt(
     collector: &mut Collector,
     db: &Path,
@@ -599,19 +602,33 @@ fn read_full_attempt(
                             .is_some_and(|id| prior.file_identity_eq_str(id))
                         && (prior.head_eq(creation)
                             || other_flag_creation.as_deref().is_some_and(|other| prior.head_eq(other)))
-                        && prior.msg_head().is_none_or(|head| prior.tail_eq(&head.to_hex_string()))
                 })?;
-                let end = i64::try_from(prior.read_through()?).ok()?;
-                Some((
-                    end,
-                    prior.msg_through()?,
-                    sqlite::same_contents(Some(prior), &store.print),
-                ))
+                let sent = prior.msg_through()?;
+                if prior.msg_head().is_none_or(|head| prior.tail_eq(&head.to_hex_string())) {
+                    let end = i64::try_from(prior.read_through()?).ok()?;
+                    Some((
+                        sent,
+                        CursorPrefixCheck::Tail {
+                            end,
+                            same: sqlite::same_contents(Some(prior), &store.print),
+                        },
+                    ))
+                } else {
+                    let end = i64::try_from(sent.checked_sub(1)?).ok()?;
+                    Some((sent, CursorPrefixCheck::PriorHead { end }))
+                }
             });
-            let same_msgs = allow_msg_resume && collector.messages_wanted && marked.is_some_and(|(_, _, same)| same);
-            let mut pending_check = marked.filter(|_| !same_msgs && allow_msg_resume).map(|(end, _, _)| end);
+            let same_msgs = allow_msg_resume
+                && collector.messages_wanted
+                && matches!(marked, Some((_, CursorPrefixCheck::Tail { same: true, .. })));
+            let mut pending_check = marked
+                .filter(|_| !same_msgs && allow_msg_resume)
+                .map(|(_, check)| match check {
+                    CursorPrefixCheck::Tail { end, .. } => (end, false),
+                    CursorPrefixCheck::PriorHead { end } => (end, true),
+                });
             let mut msg_from = match marked {
-                Some((_, sent, _)) if same_msgs || (collector.messages_wanted && pending_check.is_some()) => sent,
+                Some((sent, _)) if same_msgs || (collector.messages_wanted && pending_check.is_some()) => sent,
                 _ => 0,
             };
             let mut withheld = pending_check
@@ -639,7 +656,7 @@ fn read_full_attempt(
             let mut aged_out = false;
             store.rows(join, has_rowid, Bound::Unbounded, |rowid, row| {
                 budget.note()?;
-                if pending_check.is_some_and(|end| rowid > end || !seal) {
+                if pending_check.is_some_and(|(end, _)| rowid > end || !seal) {
                     pending_check = None;
                     prefix_held = Some(false);
                     msg_from = 0;
@@ -677,12 +694,18 @@ fn read_full_attempt(
                 if collector.row_cap {
                     return Err(rusqlite::Error::InvalidQuery);
                 }
-                if pending_check == Some(rowid) {
+                if let Some((check_end, prior_head_only)) = pending_check
+                    && check_end == rowid
+                {
                     pending_check = None;
                     let digest = prefix.digest();
                     let held = seal
                         && collector.prior_print("cursor", key).is_some_and(|prior| {
-                            prior.tail_eq(&digest) && prior.msg_head().is_none_or(|head| head.eq_str(&digest))
+                            if prior_head_only {
+                                prior.msg_head().is_some_and(|head| head.eq_str(&digest))
+                            } else {
+                                prior.tail_eq(&digest) && prior.msg_head().is_none_or(|head| head.eq_str(&digest))
+                            }
                         });
                     prefix_held = Some(held);
                     if !held {
@@ -746,14 +769,14 @@ fn read_full_attempt(
                         store.print.msg_through = prior.msg_through();
                         store.print.msg_head = prior
                             .msg_head()
-                            .filter(|head| head.eq_str(&store.print.tail))
+                            .filter(|head| head.eq_str(&store.print.tail) || prefix_held == Some(true))
                             .map(|head| head.to_hex_string());
                     }
                 } else if resumed && let Some(prior) = collector.prior_print("cursor", key) {
                     store.print.msg_through = prior.msg_through();
                     store.print.msg_head = prior
                         .msg_head()
-                        .filter(|head| head.eq_str(&store.print.tail))
+                        .filter(|head| head.eq_str(&store.print.tail) || prefix_held == Some(true))
                         .map(|head| head.to_hex_string());
                 }
             } else if same_msgs {

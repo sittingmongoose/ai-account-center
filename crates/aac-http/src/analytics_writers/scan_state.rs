@@ -1978,11 +1978,9 @@ impl Change<'_, '_, '_> {
                                         plan.message_cursors,
                                         self.cutoff,
                                     );
-                                    let rewind_cursor = kind == "cursor" && {
+                                    let rewind_cursor = kind == "cursor" && plan.dropped_prior && {
                                         let fields = kept.fields();
-                                        (plan.dropped_prior
-                                            || (plan.snapshot == CursorSnapshot::Whole
-                                                && scan_print::is_true(fields.msg_copies)))
+                                        scan_print::is_true(fields.msg_copies)
                                             && scan_print::text(fields.msg_through).is_some()
                                     };
                                     if rewind_cursor {
@@ -5130,5 +5128,112 @@ mod tests {
                 .all(|(_, bytes)| !holds(bytes, &old)),
             "no release 67 tail bytes stored on refused cursor rewind"
         );
+    }
+
+    #[test]
+    fn refused_write_on_unchanged_cursor_copy_store_and_unrelated_store_keeps_cursors() {
+        let home = tempfile::tempdir().expect("fixture home");
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let store = fixture_store(store_dir.path());
+        let now = aac_store::engine::now_ms() as i64;
+        let t0 = now - 2 * 3_600_000;
+        let orig = home
+            .path()
+            .join(".cursor/projects/a-original/sdk-agent-store/s1/index.db");
+        let copy = home
+            .path()
+            .join(".cursor/projects/b-copy/sdk-agent-store/s2/index.db");
+        let indep = home
+            .path()
+            .join(".cursor/projects/c-indep/sdk-agent-store/s3/index.db");
+        write_cursor_fixture_db(&orig, &[("shared-run", t0, 100)]);
+        write_cursor_fixture_db(&copy, &[("shared-run", t0, 160)]);
+        write_cursor_fixture_db(&indep, &[("solo-run", t0, 75)]);
+        let env = aac_usage::discover::Env::from([
+            ("HOME".into(), home.path().to_string_lossy().into_owned()),
+            ("PATH".into(), String::new()),
+        ]);
+        let scan_cursor = || {
+            let prior = checkpoint_prints(&store, "fixture", "cursor");
+            let wire = json!({
+                "kinds": ["cursor"],
+                "minDateMs": 0,
+                "messages": true,
+                "fingerprints": {
+                    "_store": {"cursorIncremental": true},
+                    "cursor": prior,
+                }
+            });
+            let req =
+                aac_usage::protocol::parse_request(wire.to_string().as_bytes()).expect("parse req");
+            aac_usage::protocol::scan(&req, home.path(), &env)
+        };
+
+        let pass1 = scan_cursor();
+        assert_eq!(pass1["messages"].as_array().expect("p1 msgs").len(), 2);
+        assert!(apply_writer_pass(&store, "fixture", "cursor", &pass1, 0));
+
+        let conn = rusqlite::Connection::open(&orig).expect("open orig");
+        let iso = aac_num::ecma::to_iso_string(t0 + 5_000).expect("iso");
+        let usage = json!({
+            "inputTokens": 40,
+            "outputTokens": 5,
+            "cacheReadTokens": 0,
+            "cacheWriteTokens": 0,
+            "totalTokens": 45
+        })
+        .to_string();
+        conn.execute(
+            "INSERT INTO runs VALUES ('extra-run', 'fixture-agent', 'fixture-model', ?1, ?1, ?2)",
+            rusqlite::params![iso, usage],
+        )
+        .expect("append run");
+        drop(conn);
+
+        let full_outbox = serde_json::to_vec(&dummy_staged_messages(MAX_MESSAGES)).expect("full");
+        analytics_cache::put(&store, &messages_key("fixture", "cursor"), &full_outbox)
+            .expect("fill outbox");
+        let pass2 = scan_cursor();
+        assert!(!apply_writer_pass(&store, "fixture", "cursor", &pass2, 0));
+
+        drain_tool_outbox(&store, "fixture", "cursor");
+        let pass3 = scan_cursor();
+        let extra_key =
+            aac_usage::util::sha256_hex(b"aac-msg-v1:cursor:extra-run")[..16].to_string();
+        let p3_msgs = pass3["messages"].as_array().expect("p3 msgs");
+        assert_eq!(p3_msgs.len(), 1, "{pass3}");
+        assert_eq!(p3_msgs[0]["key"], extra_key.as_str(), "{pass3}");
+        assert!(apply_writer_pass(&store, "fixture", "cursor", &pass3, 0));
+
+        std::fs::remove_dir_all(home.path().join(".cursor/projects/a-original"))
+            .expect("delete orig");
+        analytics_cache::put(&store, &messages_key("fixture", "cursor"), &full_outbox)
+            .expect("fill outbox 2");
+        let pass4 = scan_cursor();
+        assert!(!apply_writer_pass(&store, "fixture", "cursor", &pass4, 0));
+
+        let saved4 = checkpoint_prints(&store, "fixture", "cursor");
+        let copy_key = aac_usage::util::filekey("cursor", &copy);
+        let indep_key = aac_usage::util::filekey("cursor", &indep);
+        assert_eq!(
+            saved4[&copy_key]["msgThrough"].as_u64(),
+            Some(0),
+            "{saved4}"
+        );
+        assert!(
+            saved4[&indep_key]["msgThrough"]
+                .as_u64()
+                .is_some_and(|n| n > 0),
+            "{saved4}"
+        );
+
+        drain_tool_outbox(&store, "fixture", "cursor");
+        let pass5 = scan_cursor();
+        let shared_key =
+            aac_usage::util::sha256_hex(b"aac-msg-v1:cursor:shared-run")[..16].to_string();
+        let p5_msgs = pass5["messages"].as_array().expect("p5 msgs");
+        assert_eq!(p5_msgs.len(), 1, "{pass5}");
+        assert_eq!(p5_msgs[0]["key"], shared_key.as_str(), "{pass5}");
+        assert_eq!(p5_msgs[0]["i"].as_u64(), Some(160), "{pass5}");
     }
 }

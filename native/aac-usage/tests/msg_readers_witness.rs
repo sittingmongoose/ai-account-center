@@ -422,23 +422,22 @@ fn rv_cursor_125k_store_after_refused_write_and_drain_completes() {
 
     let drained = scan_from(home.path(), &["cursor"], Some(&refused), true, cutoff);
     assert_eq!(drained["truncated"], false);
-    assert_eq!(messages(&drained).len(), 20_000);
+    let drained_msgs = messages(&drained);
+    assert_eq!(drained_msgs.len(), 1, "{drained}");
+    assert_eq!(
+        drained_msgs[0]["key"],
+        key16("aac-msg-v1:cursor:run-refused-append").as_str()
+    );
     let drained_print = drained["kinds"]["cursor"]["fingerprints"]
         .as_object()
         .unwrap()
         .values()
         .next()
         .unwrap();
-    assert_eq!(drained_print["msgThrough"].as_u64(), Some(20_001));
+    assert_eq!(drained_print["msgThrough"].as_u64(), Some((n + 2) as u64));
+    assert_eq!(drained_print["msgHead"], drained_print["tail"]);
 
     let next = scan_from(home.path(), &["cursor"], Some(&drained), true, cutoff);
     assert_eq!(next["truncated"], false);
-    assert_eq!(messages(&next).len(), 20_000);
-    let next_print = next["kinds"]["cursor"]["fingerprints"]
-        .as_object()
-        .unwrap()
-        .values()
-        .next()
-        .unwrap();
-    assert_eq!(next_print["msgThrough"].as_u64(), Some(40_001));
+    assert!(messages(&next).is_empty(), "{next}");
 }
