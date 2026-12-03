@@ -1,15 +1,10 @@
-//! L1: the one route table (`config/rust-service-routes.json`). TS gates from it and Rust
-//! builds its dispatch from it: each `rust` row names its group, the principal roles it admits,
-//! its budget and its handler. Startup refuses a row without a known handler.
 use aac_api::{PrincipalRole, VerifiedPrincipal};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use std::io;
 
-/// The table, embedded at build time so Rust and TS cannot disagree about it.
 pub(crate) const ROUTES: &str = include_str!("../../../config/rust-service-routes.json");
 
-/// The handlers the service implements. A row names one of these words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Handler {
     Health,
@@ -19,7 +14,6 @@ pub(crate) enum Handler {
     WriteVisibility,
     WritePreferences,
     Home,
-    /// One account's Details view (`GET /api/views/details`), from the fed generation Home used.
     Details,
     Accounts,
     Dashboard,
@@ -30,11 +24,8 @@ pub(crate) enum Handler {
     StoreStatus,
     StatusInputs,
     StatusAnswers,
-    /// GET `/api/status/answers` (the owner's history, the route view).
     StatusAnswersRead,
-    /// POST `/api/status/answers` (one answer set).
     StatusAnswersPost,
-    /// GET `/api/usage/history`, `/api/usage/at` and `/api/usage/burn` (the hosted store).
     UsageHistory,
     UsageAt,
     UsageBurn,
@@ -56,16 +47,12 @@ pub(crate) enum Handler {
     Approvals,
     Lifecycle,
     AppUpdates,
-    /// M5 lane K: the reset claims file (ledger and ticketed source reads).
     ResetClaims,
     SignInHealth,
     SignInPoll,
     Store,
     UsageSample,
-    /// R5/A2: the native Analytics read (store history, activity, pricing, display zone).
     Analytics,
-    /// `GET /api/views/analytics` from a composed envelope (the kit's fixture read): the page's answer and context in,
-    /// the version-7 view out, through the same composer the public route uses.
     AnalyticsView,
     ClaudeOpen,
     ClaudeHistoryCleanup,
@@ -128,7 +115,6 @@ impl Handler {
     }
 }
 
-/// A role word of the table. `admin` is the verified dashboard session (session or bar).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Role {
     Public,
@@ -161,27 +147,20 @@ impl Role {
     }
 }
 
-/// The blocking pool a row's work runs on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Pool {
     Reads,
     Store,
-    /// Fed Status. Not a route-table group: the fed arm chooses it, and the envelope read stays
-    /// on [`Pool::Reads`].
     Status,
-    /// The reset claims file: its own slots, so a seconds-long source read never holds a read
-    /// permit.
     Reset,
 }
 
-/// One `rust` row, checked.
 #[derive(Clone, Debug)]
 pub(crate) struct Row {
     pub method: axum::http::Method,
     pub path: String,
     pub handler: Handler,
     pub pool: Pool,
-    /// 0: no deadline (the event stream lives as long as its connection).
     pub budget_ms: u64,
     roles: Vec<Role>,
 }
@@ -228,8 +207,6 @@ fn word(text: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// The app-update route surface: it stays with the private Unix front door until Windows'
-/// worker routes are retired, so only Unix validates the row.
 #[cfg(unix)]
 fn app_update_route(
     method: &axum::http::Method,
@@ -250,9 +227,6 @@ fn app_update_route(method: &axum::http::Method, path: &str) -> Option<()> {
     (*method == expected).then_some(())
 }
 
-/// Parse and check the table: every `rust` row has all seven keys, a known handler, known
-/// roles, a word group and a budget of at most 10 s; the one `ts-fallback` wildcard row has
-/// exactly its three keys and comes last.
 pub(crate) fn rows(table: &str) -> io::Result<Vec<Row>> {
     let raw: Vec<Box<RawValue>> = serde_json::from_str(table).map_err(|_| failure())?;
     let mut rows = Vec::new();
@@ -508,9 +482,6 @@ pub(crate) fn rows(table: &str) -> io::Result<Vec<Row>> {
 mod tests {
     use super::*;
 
-    /// The Status read keeps the Scoreboard's budget: both answer one large view, so both need
-    /// headroom over a warm compose (the Status row's own note: 70-300 ms for an 889 KB answer)
-    /// for a cold first compose or a slow producer pass. Under the 10 s service-link deadline.
     #[test]
     fn the_status_read_takes_the_scoreboard_budget() -> io::Result<()> {
         let rows = rows(ROUTES)?;

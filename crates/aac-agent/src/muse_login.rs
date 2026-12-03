@@ -23,7 +23,6 @@ fn home_id(args: &Value) -> Result<Option<&str>, Failure> {
     }
 }
 
-/// Read the fixed Muse auth file on the selected Mac. The reply contains only the login email.
 pub(crate) fn run(args: &Value) -> Result<Value, Failure> {
     let slot = home_id(args)?;
     #[cfg(target_os = "macos")]
@@ -113,7 +112,6 @@ mod tests {
         assert_eq!(email(b"broken"), None);
     }
 
-    /// G-02: off Mac the verb is refused, never the dead Python fallback.
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn off_mac_muse_login_is_refused_never_a_python_fallback() {

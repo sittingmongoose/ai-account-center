@@ -1,4 +1,3 @@
-//! Request correlation and the dashboard's persistent completion log.
 use super::{Dashboard, Reply, header, peer, set_header, static_ui::AssetResponse};
 use aac_log::{Extra, Level, Log, RequestLog};
 use axum::{

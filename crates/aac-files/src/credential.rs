@@ -34,9 +34,6 @@ pub const PREVIOUS: &str = "previous";
 pub const MAX_BYTES: usize = 8192;
 /// The most credential files one listing reads.
 pub const MAX_FILES: usize = 256;
-/// The most directory entries one listing traverses while finding those credentials. Lease,
-/// staging and backup names are not credentials and do not spend [`MAX_FILES`]; this separate
-/// budget only bounds the scan itself (16 entries of headroom per credential slot).
 const MAX_SCAN_ENTRIES: usize = MAX_FILES * 16;
 
 /// The kind of a login, by name.
@@ -356,8 +353,6 @@ fn unsafe_file() -> Failure {
     Failure::new(Cause::Refused, "login file is not private")
 }
 
-/// Read one file by the class's rules: absent, or a single-link 0600 file of this user that is
-/// no link and no larger than the cap. Anything else is refused.
 fn read_private(root: &Path, file: &Path) -> Result<Option<Vec<u8>>, Failure> {
     match read::read(file, &policy(root)) {
         Read::Absent => Ok(None),
@@ -467,8 +462,6 @@ impl CredentialFile {
         }
     }
 
-    /// The one-generation copy of what a write replaces: `logins/previous/<name>`, 0600, staged,
-    /// fsynced and renamed under this file's own lease (the same open file description).
     fn backup(&self, bytes: &[u8]) -> Result<(), Failure> {
         let previous_dir = self.backup_dir()?;
         let path = previous_dir.join(&self.name);
@@ -808,9 +801,6 @@ mod tests {
         assert!(list(&root).unwrap()[0].1.is_err());
     }
 
-    /// L2 M2 (agent closure): retained lease files are not credentials. The review's exact layout —
-    /// 64 retired ids, then 128 active ids — is 321 raw entries with the backup folder, over the old
-    /// raw scan cap of 320, yet inventory still lists the 128 credentials and removal still works.
     #[cfg(unix)]
     #[test]
     fn l2_m2_retired_lock_files_do_not_spend_the_credential_inventory() {
@@ -872,7 +862,6 @@ mod tests {
         assert!(folder.join("claude-00000040.json.lock").exists());
     }
 
-    /// Red/green (review M3): repeating an unchanged delivery keeps the previous generation.
     #[cfg(unix)]
     #[test]
     fn an_unchanged_write_keeps_the_file_and_its_backup() {

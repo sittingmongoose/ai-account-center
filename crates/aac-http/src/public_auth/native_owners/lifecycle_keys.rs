@@ -1,4 +1,3 @@
-//! Add and replace credentials through the registry lease and the native host agent.
 use super::{
     NativeOwners,
     lifecycle_label::{
@@ -618,10 +617,6 @@ async fn add(
     Ok(json!({"account":account,"check":checked_status(&reading)}))
 }
 
-/// Build the in-memory target slot a discovered-key replacement will adopt into AAC's own key
-/// store on the dashboard computer (`platform: "ubuntu", ssh_host: None`), without modifying the
-/// registry until the replacement key passes validation and probe. A normal or hidden entry for
-/// the same key slot means the discovered row is stale.
 fn adoption_source(root: &Path, row_id: &str) -> Result<Source, Failure> {
     let parent_id = producer::recheck::discovered_key_id(row_id).ok_or(Failure::InvalidAccount)?;
     let digest = row_id
@@ -672,8 +667,6 @@ fn adoption_source(root: &Path, row_id: &str) -> Result<Source, Failure> {
     })
 }
 
-/// Move any pasted OpenCode wallet session bound to the discovered row id onto the newly adopted
-/// account id so Replace key never drops the owner's wallet balance.
 fn migrate_wallet_session(native: &NativeOwners, from_account: &str, to_account: &str) {
     use aac_files::web_session::{
         Surface, delete_for_account_with_owners, load_for_account, save_with_owners,
@@ -912,9 +905,6 @@ mod tests {
             .count();
         assert_eq!(files, 1);
     }
-    /// Replacing a key discovered in another app's store adopts its digest slot in AAC's own
-    /// registry and key store. The probe writes the trial slot only; publish writes the digest
-    /// slot and turns the metadata-only entry into the ordinary stored-key account.
     #[tokio::test(flavor = "multi_thread")]
     async fn replacing_a_discovered_opencode_key_adopts_its_key_slot_without_echoing_it() {
         let fixture = tempfile::tempdir().unwrap();

@@ -1,29 +1,15 @@
-//! G16c: the read-only command runner the Status collectors use.
-//!
-//! One helper process at a time, without a shell, never rejects, always settles: a child
-//! that ignores the deadline's kill is waited for; output past the cap is a failure, never
-//! a truncated reading. The environment is the dashboard's allowlist (no session or T3
-//! thread variables leak into a probe) with this process's own PATH plus `~/.local/bin`;
-//! ssh gets the isolation options the front door's policy sets (BatchMode, host-key
-//! checking, no forwarding) and the fixed keepalives the collectors ask for.
-
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-/// One command's outcome, as the collectors read it.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Run {
-    /// The exit code, or null when the child did not finish (missing, killed, overflow).
     pub code: Option<i32>,
     pub stdout: String,
     pub timed_out: bool,
-    /// The program was not found.
     pub missing: bool,
 }
 
-/// The allowlist of the environment a child sees; `CLAUDE_*`/`T3*` session variables never
-/// reach it.
 pub(crate) fn child_env() -> Vec<(String, String)> {
     let allowed = [
         "PATH",
@@ -58,10 +44,8 @@ pub(crate) fn child_env() -> Vec<(String, String)> {
     env
 }
 
-/// One Status helper process at a time, across machines, pins and tool state readers.
 static HELPER_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// One synchronous read-only command under the same gate as [`run`].
 pub(crate) fn run_sync(file: &Path, args: &[String], timeout_ms: u64, max_bytes: usize) -> Run {
     let _guard = HELPER_LOCK.blocking_lock();
     let mut command = std::process::Command::new(file);
@@ -127,7 +111,6 @@ pub(crate) fn run_sync(file: &Path, args: &[String], timeout_ms: u64, max_bytes:
     }
 }
 
-/// One read-only command with a deadline and an output cap.
 pub(crate) async fn run(file: &Path, args: &[String], timeout_ms: u64, max_bytes: usize) -> Run {
     let _guard = HELPER_LOCK.lock().await;
     let mut command = tokio::process::Command::new(file);
@@ -174,7 +157,6 @@ pub(crate) async fn run(file: &Path, args: &[String], timeout_ms: u64, max_bytes
     }
 }
 
-/// The single-value SSH policy the front door applies to every read-only probe.
 const SSH_ISOLATION: [&str; 11] = [
     "BatchMode=yes",
     "ConnectTimeout=5",
@@ -189,8 +171,6 @@ const SSH_ISOLATION: [&str; 11] = [
     "ClearAllForwardings=yes",
 ];
 
-/// `sshArgv(host, command, {interval, countMax})`: the isolation options, the keepalives
-/// and the fixed alias and the one remote command.
 #[must_use]
 pub(crate) fn ssh_argv(host: &str, command: &str, keepalive: Option<(u64, u64)>) -> Vec<String> {
     let mut args = vec!["-T".to_owned()];
@@ -259,9 +239,6 @@ mod tests {
         assert_eq!(ok.stdout, "ok");
     }
 
-    /// The same three answers from a Windows child: over the cap is no answer at all, a clean run
-    /// keeps its code and bytes, and a child that outlives its deadline is reported timed out.
-    /// `cmd /c` is the only shell a Windows host is guaranteed to have.
     #[cfg(windows)]
     #[tokio::test]
     async fn a_windows_child_is_capped_and_times_out() {
@@ -294,8 +271,6 @@ mod tests {
         assert!(!slow.missing);
     }
 
-    /// A Windows host that starts helper children without `ProgramData` cannot reach a remote
-    /// computer: Win32-OpenSSH exits 255 before it reads its options (measured, see `child_env`).
     #[cfg(windows)]
     #[test]
     fn the_windows_child_environment_carries_programdata() {

@@ -7,8 +7,6 @@ use crate::js::{self, control_char, date_parse, finite, iso, member, text};
 use serde_json::{Value, json};
 use std::sync::LazyLock;
 
-/// The provider order accounts keep (the TypeScript `PROVIDERS` list): the provider table's
-/// `snapshotOrder`, so the answer and the table cannot drift.
 static PROVIDERS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
     aac_providers::snapshot_providers()
         .map(|row| row.id.as_str())
@@ -24,7 +22,6 @@ const CACHE_REASONS: [&str; 4] = [
     "source_changed",
 ];
 
-/// The package-owned computer registry, in its file's key order (`dashboard-hosts.ts`).
 static COMPUTERS: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../../web-dashboard/public/computers.json"))
         .expect("packaged computer registry")
@@ -234,7 +231,6 @@ impl ProjectedAccount {
     }
 }
 
-/// `MODEL_ID`: an identifier start, then up to 159 identifier characters.
 fn model_id(value: &str) -> bool {
     let bytes = value.as_bytes();
     (1..=160).contains(&bytes.len())
@@ -244,7 +240,6 @@ fn model_id(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"_.:/@-".contains(b))
 }
 
-/// `PROFILE`: profile names are short identifiers; anything else is left out.
 fn profile_name(value: &str) -> bool {
     let bytes = value.as_bytes();
     (1..=64).contains(&bytes.len())
@@ -254,7 +249,6 @@ fn profile_name(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"_.@-".contains(b))
 }
 
-/// `CLEAR_SLUG`: lowercase slugs only.
 fn clear_slug(value: &str) -> bool {
     let bytes = value.as_bytes();
     (1..=40).contains(&bytes.len())
@@ -263,7 +257,6 @@ fn clear_slug(value: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
 }
 
-/// `profileOf`: the first saved profile name that is a short identifier.
 fn profile_of(account: &Value) -> Option<String> {
     let capabilities = member(account, "capabilities");
     for key in ["codexProfile", "claudeProfileId", "antigravityProfileId"] {
@@ -276,8 +269,6 @@ fn profile_of(account: &Value) -> Option<String> {
     None
 }
 
-/// The words after the first case-insensitive `\bon ` in the source, lowercased; `.` stops at
-/// a line terminator exactly as the JavaScript regex does.
 fn on_words(source: &str) -> String {
     let bytes = source.as_bytes();
     let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
@@ -298,8 +289,6 @@ fn on_words(source: &str) -> String {
     String::new()
 }
 
-/// `quotaHost`: the named host, else the computer the source's "on ..." words name (longest
-/// label first), else the OS platform.
 fn quota_host(account: &Value) -> String {
     let host = member(account, "host");
     if let Some(id) = host.as_str()
@@ -325,7 +314,6 @@ fn quota_host(account: &Value) -> String {
         .to_owned()
 }
 
-/// `sourceOf`: the source text without path separators.
 fn source_of(account: &Value) -> Option<String> {
     let value = text(member(account, "source"), 120)?;
     if value.contains('/') || value.contains('\\') {
@@ -334,7 +322,6 @@ fn source_of(account: &Value) -> Option<String> {
     Some(value)
 }
 
-/// `planText`: bounded at 80 code points, without control characters or credential shapes.
 fn plan_text(value: &Value) -> Option<String> {
     let s = value.as_str()?;
     if s.is_empty() || s.chars().count() > 80 || s.chars().any(control_char) {
@@ -346,7 +333,6 @@ fn plan_text(value: &Value) -> Option<String> {
     Some(s.to_owned())
 }
 
-/// The case-insensitive `/(bearer\s|dca:|sk-[A-Za-z0-9]|eyJ[A-Za-z0-9_-]{8})/i` screen.
 fn credential_shaped(s: &str) -> bool {
     let bytes = s.as_bytes();
     let ident = |b: u8| b.is_ascii_alphanumeric();
@@ -375,7 +361,6 @@ fn credential_shaped(s: &str) -> bool {
     false
 }
 
-/// `clearsOf`: at most eight unique slugs, else null.
 fn clears_of(value: &Value) -> Option<Vec<String>> {
     if value.is_null() {
         return None;
@@ -419,7 +404,6 @@ fn reset_passed_at(window: &Value, now: i64, account_sampled_at: Option<&str>) -
     )
 }
 
-/// `windowOf`: one allowlisted window, or null without a key and label.
 fn window_of(
     window: &Value,
     now: i64,
@@ -480,7 +464,6 @@ fn window_of(
     })
 }
 
-/// `accountOf`: one allowlisted account, or null without the identity fields.
 fn account_of(account: &Value, now: i64) -> Option<ProjectedAccount> {
     let id = text(member(account, "id"), 200)?;
     let label = text(member(account, "label"), 120)?;
@@ -615,7 +598,6 @@ pub fn host_name(account: &ProjectedAccount) -> String {
 mod tests {
     use super::*;
 
-    /// The account order the answer publishes is the hand list it replaced, value for value.
     #[test]
     fn account_order_is_the_tables_snapshot_order() {
         assert_eq!(
@@ -646,9 +628,6 @@ mod tests {
         })
     }
 
-    /// REVIEW-r15b M3: an unavailable window carries its own status and no reading time (the
-    /// account's sample time must not make it look fresh), while a healthy sibling keeps its time
-    /// and a healthy window keeps the exact export shape.
     #[test]
     fn an_unavailable_window_carries_its_status_and_no_reading_time() {
         let mut account = row();
@@ -696,8 +675,6 @@ mod tests {
         assert_eq!(answer[0].host, "ubuntu");
     }
 
-    /// The owner's display email reaches the export under its own key, only when the
-    /// provider reports none; an account without one keeps the exact old shape.
     #[test]
     fn the_owners_display_email_is_exported_beside_a_missing_provider_email() {
         let mut key = row();

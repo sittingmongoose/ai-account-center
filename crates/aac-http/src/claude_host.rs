@@ -1,4 +1,3 @@
-//! Claude profile operations run through the authenticated native agent transport.
 use crate::agent_transport::{Agents, MutationReply, Selector};
 use serde_json::Value;
 use std::sync::Arc;

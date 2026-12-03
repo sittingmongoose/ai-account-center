@@ -25,16 +25,12 @@ fn private(path: &Path) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
 }
 
-/// What a start attempt left behind: whether health answered, its stderr, and its exit code.
 struct Started {
     healthy: bool,
     stderr: String,
     code: Option<i32>,
 }
 
-/// Start the service with `files` (or none) and report whether it answered health, plus what it
-/// said on the way out: a refusal that crashes, panics or misses the deadline is not the refusal
-/// this test is about (TEST-AUDIT HD-13).
 fn starts(files: Option<Value>) -> Started {
     let dir = support::private_root("aac-http-").unwrap();
     let root = fs::canonicalize(dir.path()).unwrap();

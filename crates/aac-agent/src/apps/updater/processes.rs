@@ -1,7 +1,3 @@
-//! Exact app-family process inventory, stops and desktop restart contexts
-//! (Python `app_update_processes.py`). Arguments and environments stay in memory.
-//! Only same-user executables of the detected installation qualify; a generic
-//! node/python/process-name match is never a control target.
 use super::{Context, Host, Installed, Platform, UpdateFailure};
 use std::{
     collections::{HashMap, HashSet},
@@ -10,11 +6,9 @@ use std::{
     time::Duration,
 };
 
-/// T3's standalone runtime, `<versions>/<version>/t3` (Ubuntu, Nas1, the Mac).
 pub(crate) const T3_RUNTIME_VERSIONS: &str = ".t3/runtime/versions";
 pub(crate) const T3_MAC_BUNDLE: &str = "/Applications/T3 Code (Nightly).app";
 pub(crate) const T3_WINDOWS_FOLDER: &str = "Programs/t3code";
-/// Windows keeps the whole process table, at most this many entries, for ancestry only.
 #[cfg(windows)]
 pub(crate) const LINEAGE_LIMIT: usize = 16_384;
 
@@ -22,21 +16,16 @@ static TTY_DEVICE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"\A/dev/(?:pts/[0-9]+|tty[A-Za-z0-9]*|console)\z").expect("tty pattern")
 });
 
-/// One scanned process (Python `Process`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Process {
     pub pid: u32,
     pub ppid: u32,
     pub uid: u32,
-    /// The resolved executable path.
     pub exe: String,
-    /// A start-time identity (Linux: /proc stat field 22; Mac: ps lstart; Windows: creation FILETIME).
     pub identity: String,
     pub args: Vec<String>,
-    /// Filled by a context read ([`cli_context`], [`main_contexts`]).
     pub cwd: Option<String>,
     pub env: Vec<(String, String)>,
-    /// Windows session id.
     pub session: Option<u32>,
 }
 
@@ -49,8 +38,6 @@ impl Process {
     }
 }
 
-/// Scanned processes (Python `ProcessTable`). On Windows `lineage` covers every
-/// process (pid -> (parent pid, start FILETIME or `None`)), whatever its name.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ProcessTable {
     pub items: Vec<Process>,
@@ -66,23 +53,17 @@ impl ProcessTable {
     }
 }
 
-/// The user's terminal CLI instances (Python `CliInstances`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CliInstances {
-    /// Main processes to relaunch in a new terminal.
     pub contexts: Vec<Process>,
-    /// Processes to stop.
     pub targets: Vec<Process>,
-    /// Background sessions, never stopped or relaunched.
     pub background: Vec<Process>,
 }
 
-/// Python `scan(platform)` through the context's [`super::System`] (fixtures answer it in tests).
 pub(crate) async fn scan(cx: &Context) -> Result<ProcessTable, UpdateFailure> {
     cx.system.processes(cx.platform).await
 }
 
-/// The native scan behind [`super::common::Native`].
 pub(crate) async fn native_scan(platform: Platform) -> Result<ProcessTable, UpdateFailure> {
     match platform {
         Platform::Ubuntu => tokio::task::spawn_blocking(linux_processes)
@@ -106,7 +87,6 @@ pub(crate) async fn native_scan(platform: Platform) -> Result<ProcessTable, Upda
     }
 }
 
-/// Fields after the `comm` field of `/proc/<pid>/stat`.
 fn stat_fields(pid: u32) -> std::io::Result<Vec<String>> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
     let rest = stat
@@ -128,7 +108,6 @@ fn own_uid() -> u32 {
     }
 }
 
-/// Python `linux_processes`: this user's live processes from /proc.
 pub(crate) fn linux_processes() -> Result<ProcessTable, UpdateFailure> {
     let uid = own_uid();
     let mut values = Vec::new();
@@ -183,7 +162,6 @@ pub(crate) fn linux_processes() -> Result<ProcessTable, UpdateFailure> {
     Ok(ProcessTable::new(values))
 }
 
-/// Python `os.path.normcase(os.path.realpath(path))`.
 pub(crate) fn norm(path: &Path, platform: Platform) -> PathBuf {
     let real = crate::apps::real(path);
     if platform == Platform::Windows {
@@ -193,7 +171,6 @@ pub(crate) fn norm(path: &Path, platform: Platform) -> PathBuf {
     }
 }
 
-/// Python `is_under(exe, root)`.
 pub(crate) fn is_under(exe: &Path, root: &Path, platform: Platform) -> bool {
     norm(exe, platform).starts_with(norm(root, platform))
 }
@@ -205,7 +182,6 @@ fn file_name_lower(path: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Python `family(install, processes)`: the processes running this installation.
 pub(crate) fn family(
     host: &Host,
     install: &Installed,
@@ -304,7 +280,6 @@ pub(crate) fn family(
     values
 }
 
-/// Python `electron_runs_as_node`: an unreadable environ counts as Node mode.
 pub(crate) fn electron_runs_as_node(pid: u32) -> bool {
     let Ok(raw) = std::fs::read(format!("/proc/{pid}/environ")) else {
         return true;
@@ -314,7 +289,6 @@ pub(crate) fn electron_runs_as_node(pid: u32) -> bool {
         .any(|entry| entry.starts_with(name) && entry.len() > name.len())
 }
 
-/// Python `desktop_roots`: the app's main processes; on Ubuntu none in Node mode.
 pub(crate) fn desktop_roots(install: &Installed, processes: &[Process]) -> Vec<Process> {
     let pids: HashSet<u32> = processes.iter().map(|item| item.pid).collect();
     processes
@@ -341,7 +315,6 @@ fn read_environ(pid: u32) -> Result<Vec<(String, String)>, UpdateFailure> {
         .collect())
 }
 
-/// Python `main_contexts`: the family's main processes with what a relaunch needs.
 pub(crate) async fn main_contexts(
     cx: &Context,
     install: &Installed,
@@ -399,7 +372,6 @@ pub(crate) async fn main_contexts(
     Ok(mains)
 }
 
-/// Python `mac_context(pid)`: (arguments, environment) of a Mac process; empty when unreadable.
 pub(crate) async fn mac_context(cx: &Context, pid: u32) -> (Vec<String>, Vec<(String, String)>) {
     let _ = cx;
     #[cfg(target_os = "macos")]
@@ -415,12 +387,10 @@ pub(crate) async fn mac_context(cx: &Context, pid: u32) -> (Vec<String>, Vec<(St
     }
 }
 
-/// Python `mac_arguments(pid)`.
 pub(crate) async fn mac_arguments(cx: &Context, pid: u32) -> Vec<String> {
     mac_context(cx, pid).await.0
 }
 
-/// Python `windows_context(pid)`: (cwd, environment) of this user's Windows process.
 pub(crate) async fn windows_context(
     cx: &Context,
     pid: u32,
@@ -439,7 +409,6 @@ pub(crate) async fn windows_context(
     }
 }
 
-/// This process's Windows desktop session id (`None` elsewhere or when unreadable).
 pub(crate) fn own_session() -> Option<u32> {
     #[cfg(windows)]
     {
@@ -451,7 +420,6 @@ pub(crate) fn own_session() -> Option<u32> {
     }
 }
 
-/// Python `t3_servers`: PIDs running from T3's own server or desktop location.
 pub(crate) fn t3_servers(host: &Host, platform: Platform, table: &ProcessTable) -> HashSet<u32> {
     if platform == Platform::Windows {
         let folder = host.local.join(T3_WINDOWS_FOLDER);
@@ -477,8 +445,6 @@ pub(crate) fn t3_servers(host: &Host, platform: Platform, table: &ProcessTable) 
         .collect()
 }
 
-/// Python `ancestors`: item's ancestors' PIDs, nearest first. A parent that
-/// started after its child, or a PID cycle, ends the chain.
 pub(crate) fn ancestors(table: &ProcessTable, item: &Process) -> Vec<u32> {
     let fallback: HashMap<u32, (u32, Option<u64>)>;
     let lineage = match &table.lineage {
@@ -513,7 +479,6 @@ pub(crate) fn ancestors(table: &ProcessTable, item: &Process) -> Vec<u32> {
     chain
 }
 
-/// Python `t3_owned`: family processes with T3's server or desktop as an ancestor.
 pub(crate) fn t3_owned(host: &Host, install: &Installed, table: &ProcessTable) -> Vec<Process> {
     let selected = family(host, install, table, true);
     if selected.is_empty() {
@@ -533,7 +498,6 @@ pub(crate) fn t3_owned(host: &Host, install: &Installed, table: &ProcessTable) -
         .collect()
 }
 
-/// Python `user_family`: the family without T3-owned processes.
 pub(crate) fn user_family(host: &Host, install: &Installed, table: &ProcessTable) -> Vec<Process> {
     let owned: HashSet<u32> = t3_owned(host, install, table)
         .iter()
@@ -545,7 +509,6 @@ pub(crate) fn user_family(host: &Host, install: &Installed, table: &ProcessTable
         .collect()
 }
 
-/// Python `vanished`: true once item exited or its PID names another process; false when unsure.
 pub(crate) async fn vanished(cx: &Context, item: &Process) -> bool {
     if cx.platform != Platform::Ubuntu {
         return live_contexts(cx, std::slice::from_ref(item))
@@ -561,7 +524,6 @@ pub(crate) async fn vanished(cx: &Context, item: &Process) -> bool {
     }
 }
 
-/// Python `cli_context`: read one main process's cwd and environment (and Mac arguments).
 pub(crate) async fn cli_context(cx: &Context, item: &mut Process) -> Result<(), UpdateFailure> {
     match cx.platform {
         Platform::Ubuntu => {
@@ -603,7 +565,6 @@ pub(crate) async fn cli_context(cx: &Context, item: &mut Process) -> Result<(), 
     Ok(())
 }
 
-/// Python `terminal_attached`: PIDs of items attached to a terminal the user has.
 pub(crate) async fn terminal_attached(cx: &Context, items: &[Process]) -> HashSet<u32> {
     let mut attached = HashSet::new();
     match cx.platform {
@@ -696,7 +657,6 @@ pub(crate) async fn terminal_attached(cx: &Context, items: &[Process]) -> HashSe
     attached
 }
 
-/// Python `descendants(roots, items)`: roots plus everything below them among items.
 pub(crate) fn descendants(roots: &HashSet<u32>, items: &[Process]) -> HashSet<u32> {
     let mut found = roots.clone();
     let mut grown = !found.is_empty();
@@ -712,7 +672,6 @@ pub(crate) fn descendants(roots: &HashSet<u32>, items: &[Process]) -> HashSet<u3
     found
 }
 
-/// Python `cli_instances(install, processes)`.
 pub(crate) async fn cli_instances(
     cx: &Context,
     install: &Installed,
@@ -776,12 +735,10 @@ pub(crate) async fn cli_instances(
     })
 }
 
-/// Python `same_process`.
 pub(crate) fn same_process(left: &Process, right: &Process) -> bool {
     left.pid == right.pid && left.identity == right.identity && left.exe == right.exe
 }
 
-/// Python `live_contexts`: the contexts still running as the same process.
 pub(crate) async fn live_contexts(cx: &Context, contexts: &[Process]) -> Vec<Process> {
     #[cfg(windows)]
     if cx.platform == Platform::Windows {
@@ -800,7 +757,6 @@ pub(crate) async fn live_contexts(cx: &Context, contexts: &[Process]) -> Vec<Pro
         .collect()
 }
 
-/// Python `safe_signal`: signal a process only while it is still the same one.
 pub(crate) async fn safe_signal(cx: &Context, item: &Process, signal: i32) {
     #[cfg(unix)]
     {
@@ -819,7 +775,6 @@ pub(crate) async fn safe_signal(cx: &Context, item: &Process, signal: i32) {
     let _ = (cx, item, signal);
 }
 
-/// Python `terminate_cli`: stop targets gracefully, then the survivors; the survivor count.
 pub(crate) async fn terminate_cli(
     cx: &Context,
     install: &Installed,
@@ -873,7 +828,6 @@ pub(crate) async fn terminate_cli(
     Ok(u32::try_from(survivors.len()).unwrap_or(u32::MAX))
 }
 
-/// Python `desktop_data_folder`: (the `--user-data-dir` value given, relative?).
 pub(crate) fn desktop_data_folder(context: &Process, platform: Platform) -> (Option<String>, bool) {
     let windows = platform == Platform::Windows;
     let prefixes: &[&str] = if windows {
@@ -936,7 +890,6 @@ fn is_absolute(value: &str, platform: Platform) -> bool {
 static WINDOWS_DRIVE_RELATIVE: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"\A[A-Za-z]:([^\\/].*)?\z").expect("drive relative"));
 
-/// Python `desktop_profile`: the relaunch argv and whether a given data folder can be reproduced.
 pub(crate) fn desktop_profile(context: &Process, platform: Platform) -> (Vec<String>, bool) {
     let (value, relative) = desktop_data_folder(context, platform);
     let Some(mut value) = value else {
@@ -970,13 +923,10 @@ pub(crate) fn desktop_profile(context: &Process, platform: Platform) -> (Vec<Str
     (vec![format!("--user-data-dir={value}")], true)
 }
 
-/// Python `desktop_arguments`.
 pub(crate) fn desktop_arguments(context: &Process, platform: Platform) -> Vec<String> {
     desktop_profile(context, platform).0
 }
 
-/// Python `terminate_desktops`: close the app, then stop survivors of its family.
-/// `ready` runs right before the first close request; an error there closes nothing.
 pub(crate) async fn terminate_desktops(
     cx: &Context,
     install: &Installed,
@@ -1038,7 +988,6 @@ pub(crate) async fn terminate_desktops(
     terminate_cli(cx, install, &targets, Duration::from_secs(2), true).await
 }
 
-/// Python `restart_desktops`: reopen each captured desktop; the count restarted.
 pub(crate) async fn restart_desktops(
     cx: &Context,
     install: &Installed,
@@ -1156,7 +1105,6 @@ pub(crate) async fn restart_desktops(
     Err(UpdateFailure::new("restart_failed"))
 }
 
-/// A short unique word for unit and session names (Python `uuid4().hex[:12]`).
 pub(crate) fn unique_suffix() -> String {
     use sha2::Digest as _;
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1173,8 +1121,6 @@ pub(crate) fn unique_suffix() -> String {
         .collect()
 }
 
-/// Stop a timed-out command's owned process tree (Python `_kill_posix_tree` / `_kill_windows_tree`):
-/// only descendants started at or after their parent, pinned by identity.
 pub(crate) async fn kill_tree(pid: u32) {
     #[cfg(target_os = "linux")]
     {
@@ -1216,8 +1162,6 @@ pub(crate) async fn kill_tree(pid: u32) {
 
 #[cfg(all(test, unix))]
 mod tests {
-    //! `terminate_cli` driven end to end (UPD-5): its two 100 ms poll loops, the survivor count and
-    //! the `restart_failed` timeout, over a scripted process table and over real children.
     use super::*;
     use crate::apps::updater::{
         BoxFuture, CommandSpec, Downloaded, Fingerprint, Shared, System,
@@ -1228,7 +1172,6 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
     };
 
-    /// A process table that answers live for its first `live_scans` scans, then empty.
     struct Scripted {
         live: Vec<Process>,
         live_scans: usize,
@@ -1283,8 +1226,6 @@ mod tests {
         }
     }
 
-    /// The real process table, filtered to the pids a test spawned: the Linux scan on Linux, the
-    /// Mac scan on macOS (the signal path under test is the same unix one on both).
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     struct Live(Vec<u32>);
 
@@ -1391,8 +1332,6 @@ mod tests {
         )
     }
 
-    /// A pid no signal can reach: `safe_signal` only converts ids that fit `i32`, so the scripted
-    /// table exercises the loops and counts without touching a real process.
     fn unreachable_target() -> Process {
         Process {
             pid: u32::MAX,
@@ -1491,7 +1430,6 @@ mod tests {
         }
     }
 
-    /// A real child that obeys the signal: SIGTERM stops it, nothing is killed.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn a_graceful_child_stops_on_term() {
@@ -1514,9 +1452,6 @@ mod tests {
         assert_eq!(status.signal(), Some(15), "the graceful stop is SIGTERM");
     }
 
-    /// A child that ignores SIGTERM survives the grace window and is killed; the row counts it
-    /// once. `trap '' TERM; exec` keeps the ignored disposition across the exec, so the process
-    /// the test signals is the one that keeps running.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn a_child_that_ignores_term_is_killed_and_counted_once() {

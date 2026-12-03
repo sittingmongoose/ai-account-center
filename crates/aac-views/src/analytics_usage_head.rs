@@ -19,7 +19,6 @@ use serde_json::{Value, json};
 /// `NOT_LOGGED`: a cost the logs do not carry and no listed rate prices.
 pub const NOT_LOGGED: &str = "Not logged";
 
-/// The tools every computer is scanned for (`PROGRESS_TOOLS`): the Analytics tools.
 fn progress_tools() -> &'static [&'static str] {
     static TOOLS: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
     TOOLS
@@ -73,7 +72,6 @@ pub fn run(text: impl Into<String>, strong: bool, tone: &str) -> Value {
     json!({ "text": text.into(), "strong": strong, "tone": tone })
 }
 
-/// `noLocalLog`: an unavailable source that keeps no local usage log (or was not measured).
 fn no_local_log(r: &Value) -> bool {
     let state = r.get("state").and_then(Value::as_str).unwrap_or("");
     let detail = r
@@ -277,7 +275,6 @@ pub fn rows_in(
         .collect()
 }
 
-/// `money`/`tokC`/`tokX` with the script's "Unavailable" for a value outside the proven layer.
 pub(crate) fn money_text(value: f64) -> String {
     analytics_view::money_any(value).unwrap_or_else(|| "Unavailable".to_owned())
 }
@@ -294,13 +291,10 @@ pub(crate) fn share1(value: f64) -> String {
     analytics_view::share1_any(value).unwrap_or_else(|| "Unavailable".to_owned())
 }
 
-/// `notLogged`: the word a cost that is entirely unlogged says.
 pub(crate) fn not_logged() -> String {
     NOT_LOGGED.to_owned()
 }
 
-/// `share2` over the composer's own computed share.
-/// `intText` over the composer's own count (a file or event count).
 pub(crate) fn int_text_any(value: f64) -> Option<String> {
     aac_num::intl::decimal0_any(aac_num::ecma::math_round(value))
 }
@@ -309,7 +303,6 @@ pub(crate) fn share2(value: f64) -> String {
     analytics_view::share2_any(value).unwrap_or_else(|| "Unavailable".to_owned())
 }
 
-/// One card of the KPI row.
 #[allow(clippy::too_many_arguments)]
 fn card(
     key: &str,

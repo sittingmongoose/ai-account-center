@@ -1,7 +1,3 @@
-//! Compact value primitives shared across the compact share readers and check writer:
-//! binary 32-byte SHA-256 digests, allocation-free stat stamps, compact problems,
-//! transient miss tracking, and prototype/wire-order checks.
-
 use aac_files::read::Stat;
 use aac_status::read_context::PROTO_NAMES;
 use serde::{Deserialize, Serialize};
@@ -10,9 +6,6 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-/// A SHA-256 digest stored inline as 32 bytes when it is canonical 64-char lowercase hex,
-/// falling back to a boxed string for non-hex synthetic test fixtures so round-trips are
-/// 100% lossless.
 #[derive(Deserialize, Serialize, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum CompactSha {
     Hex32([u8; 32]),
@@ -121,8 +114,6 @@ pub(crate) fn encode_lower_hex32(bytes: &[u8; 32]) -> String {
     out
 }
 
-/// Canonicalize an IEEE-754 f64 to match `aac_num::ecma::to_string` equality:
-/// `-0.0` and `+0.0` both format as `"0"`, and any `NaN` formats as `"NaN"`.
 #[inline]
 fn canon_f64_bits(value: f64) -> u64 {
     if value == 0.0 {
@@ -134,8 +125,6 @@ fn canon_f64_bits(value: f64) -> u64 {
     }
 }
 
-/// Allocation-free equivalent of `aac_status::share::stat_key(&stat)`
-/// (`size:mtime_ms:inode:ctime_ms`).
 #[derive(Deserialize, Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct StatStamp {
     size: u64,
@@ -156,7 +145,6 @@ impl StatStamp {
     }
 }
 
-/// Allocation-free equivalent of status_docs' `format!("{}:{}", to_string(mtime_ms), size)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct MtimeSizeStamp {
     mtime_bits: u64,
@@ -173,7 +161,6 @@ impl MtimeSizeStamp {
     }
 }
 
-/// Compact named problem (relative file path + reason + first-seen epoch ms).
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CompactProblem {
     pub(crate) file: Box<str>,
@@ -211,7 +198,6 @@ impl CompactProblem {
     }
 }
 
-/// Compact registry problem (`item`, `reason`, `since`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CompactRegistryProblem {
     pub(crate) item: Box<str>,
@@ -233,7 +219,6 @@ impl CompactRegistryProblem {
     }
 }
 
-/// Consecutive transient miss tracker using compact `Box<str>` keys.
 #[derive(Deserialize, Serialize, Default)]
 pub(crate) struct CompactTransientMisses {
     first: HashMap<Box<str>, u64>,
@@ -263,7 +248,6 @@ impl CompactTransientMisses {
     }
 }
 
-/// Exact `Object.prototype` member name check matching `aac_status::read_context::proto_named`.
 #[inline]
 pub(crate) fn proto_named_str(text: &str) -> bool {
     PROTO_NAMES.contains(&text)
@@ -274,9 +258,6 @@ pub(crate) fn proto_named_opt(text: Option<&str>) -> bool {
     text.is_some_and(proto_named_str)
 }
 
-/// Same key-order proof as `aac_status::read_status_reports::wire_order`:
-/// ECMA-262 array-index keys (0..u32::MAX-1 in canonical spelling) must appear first in
-/// strictly ascending numeric order, before any non-index key.
 pub(crate) fn wire_order(value: &Json) -> bool {
     match value {
         Json::Array(items) => items.iter().all(wire_order),
@@ -307,7 +288,6 @@ pub(crate) fn wire_order_map(map: &Map<String, Json>) -> bool {
     true
 }
 
-/// Write a JSON string escaped identically to `serde_json::to_string`.
 pub(crate) fn write_json_str(out: &mut String, text: &str) {
     let escaped = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned());
     out.push_str(&escaped);

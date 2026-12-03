@@ -1,4 +1,3 @@
-//! Read-only Claude login expiry and profile discovery. Credential values never enter replies.
 use aac_core::{Cause, Failure, UtcMs};
 use serde_json::{Value, json};
 use std::{
@@ -75,9 +74,6 @@ pub(crate) fn epoch(value: &Value) -> Option<i64> {
         .then_some(number)
 }
 
-/// `signin_expiry.iso`: `datetime.fromtimestamp(ms / 1000, utc)` to the millisecond, which divides in binary64 and
-/// rounds to the microsecond first, so some far-future milliseconds print as the one before (8796093022210 is
-/// `.209Z` in Python). `aac_num::py::iso_millis` reproduces that path; `epoch` admits only its proven domain.
 fn iso(ms: Option<i64>) -> Value {
     ms.and_then(aac_num::py::iso_millis)
         .map(Value::String)
@@ -240,10 +236,6 @@ fn read(path: &Path) -> Option<Value> {
         _ => None,
     }
 }
-/// The T3 settings file as Python's `failover_core._read` reads it: through `_local_path`, then
-/// `_read_present` (one ordinary file of at most 1 MiB that this user owns), then one JSON
-/// object. Nothing there is silent; a file that is present but not read marks discovery
-/// incomplete, as Python's `read_failed()` does.
 fn read_settings(home: &Path, complete: &mut bool) -> Option<Value> {
     use aac_files::read::{Ancestors, Owner, Read, ReadPolicy};
     const CAP: usize = 1_048_576;
@@ -482,9 +474,6 @@ fn add(roots: &mut Vec<Root>, root: Root, platform: &str) {
         roots.push(root);
     }
 }
-/// One folder's homes. `sibling` names the scope of `failover_core._children` (the CCS folder
-/// for saved profiles, the home for T3 ones) when this pass stands in for it; `None` is the
-/// collector's own scan, which keeps every folder.
 fn scan(base: &Path, complete: &mut bool, sibling: Option<&Path>) -> Vec<PathBuf> {
     let (exists, failed) = dir_state(base);
     *complete &= !failed;

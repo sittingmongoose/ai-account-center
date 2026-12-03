@@ -1,5 +1,3 @@
-//! The empty account Analytics response used by the fixture dashboard.
-
 use axum::http::StatusCode;
 use axum::response::Response;
 use chrono::{DateTime, Datelike, NaiveDate, Utc};

@@ -1,4 +1,3 @@
-//! Machine probe and executable presence, with unknown readings kept null.
 use aac_core::{Cause, Failure};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
@@ -312,8 +311,6 @@ fn executable(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    /// status-collectors.ts sums with `reduce((sum, v) => sum + v, 0)`, from +0, so a list of `-0` sums to +0 there
-    /// (tests/spec/num/ecma.json `sums`). Rust's `Iterator::sum` starts from -0 and kept the -0 these readings had.
     #[test]
     fn sums_start_from_positive_zero_as_typescript_does() {
         let positive_zero =

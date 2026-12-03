@@ -1,4 +1,3 @@
-//! Resolve the store in the current owner process for the provider cache callbacks.
 use crate::store_host::StoreHost;
 use aac_store::analytics_cache;
 use aac_views::decline::Decline;

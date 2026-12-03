@@ -1,8 +1,3 @@
-//! Cursor's supported native updater, independently of T3's own update
-//! (Python `app_update_cursor.py`): where the installation is and who owns
-//! it, whether another copy comes first on PATH, the Windows launcher with its
-//! execution-policy fallback, the Mac GUI step, and what the updater's own
-//! words mean.
 use super::{
     AppRow, AppUpdater, BoxFuture, CommandOutput, CommandSpec, Context, Detection, FailureCause,
     Installed, Platform, Probe, Status, UpdateFailure, common, shared,
@@ -18,12 +13,9 @@ use std::{
 };
 
 const APP: &str = "cursor-cli";
-/// Python `VERSION_PROBE_TIMEOUT` and `windows_version(timeout=20)`.
 const PROBE: Duration = Duration::from_secs(20);
-/// Python `update_cursor`: the updater's own bound.
 const UPDATE: Duration = Duration::from_secs(180);
 
-/// Python `\s*` for ASCII text (the workspace regex has no `unicode-perl`).
 macro_rules! blanks {
     () => {
         r"[ \t\r\n\x0b\x0c]*"
@@ -117,9 +109,6 @@ fn written(folder: &Path) -> SystemTime {
         .unwrap_or(UNIX_EPOCH)
 }
 
-/// Python `windows_version_dir`: the version folder Cursor's launcher would
-/// run now, read without running it. Same-day folders cannot be ordered the
-/// way PowerShell would (`None`: the launcher decides) unless `newest_on_tie`.
 fn windows_version_dir(root: &Path, newest_on_tie: bool) -> Option<PathBuf> {
     let list = std::fs::read_dir(root.join("versions")).ok()?;
     let mut folders: Vec<(u32, PathBuf)> = list
@@ -148,7 +137,6 @@ fn windows_version_dir(root: &Path, newest_on_tie: bool) -> Option<PathBuf> {
     (newest.join("node.exe").is_file() && newest.join("index.js").is_file()).then(|| newest.clone())
 }
 
-/// Python `windows_command`'s label: `cursor-agent <argument>`.
 fn launcher_label(argument: &str, direct: bool) -> &'static str {
     match (argument, direct) {
         ("--version", false) => "cursor-agent --version",
@@ -163,8 +151,6 @@ fn hushed(mut spec: CommandSpec, quiet: bool) -> CommandSpec {
     spec
 }
 
-/// Python `windows_command`: Cursor's own launcher, the way its
-/// `cursor-agent.cmd` runs it.
 async fn windows_command(
     cx: &Context,
     path: &Path,
@@ -213,8 +199,6 @@ async fn windows_command(
     .map(|stdout| CommandOutput { stdout })
 }
 
-/// Python `windows_direct`: the launcher's last step without PowerShell, for a
-/// policy that refuses every script.
 async fn windows_direct(
     cx: &Context,
     root: &Path,
@@ -258,8 +242,6 @@ async fn windows_direct(
     cx.run(&spec).await
 }
 
-/// Python `windows_version`: `(version, probe word, reason)` for a Windows
-/// install whose folder cannot decide it.
 async fn windows_version(
     cx: &Context,
     path: &Path,
@@ -290,8 +272,6 @@ async fn windows_version(
     }
 }
 
-/// Python `path_copies`: every `cursor-agent` on the effective PATH, in PATH
-/// order, one per folder (a `.cmd` and a `.ps1` side by side are one copy).
 fn path_copies(cx: &Context) -> Vec<PathBuf> {
     let windows = cx.platform == Platform::Windows;
     let names: &[&str] = if windows {
@@ -319,7 +299,6 @@ fn path_copies(cx: &Context) -> Vec<PathBuf> {
     found
 }
 
-/// Python `same_copy`.
 fn same_copy(cx: &Context, left: &Path, right: &Path) -> bool {
     let resolve = |path: &Path| {
         if cx.platform == Platform::Windows {
@@ -333,7 +312,6 @@ fn same_copy(cx: &Context, left: &Path, right: &Path) -> bool {
         .is_some_and(|(left, right)| left == right)
 }
 
-/// Python `owner_for`: which copy detection chose and how.
 fn owner_for(cx: &Context, path: &Path, copies: &[PathBuf]) -> Value {
     let mut value = json!({
         "manager": "native",
@@ -347,7 +325,6 @@ fn owner_for(cx: &Context, path: &Path, copies: &[PathBuf]) -> Value {
     value
 }
 
-/// Python `shadow_of`: the copy that runs instead of the managed one.
 async fn shadow_of(cx: &Context, path: &Path, copies: &[PathBuf]) -> Option<Value> {
     let first = copies.first()?;
     if same_copy(cx, first, path) {
@@ -367,7 +344,6 @@ async fn shadow_of(cx: &Context, path: &Path, copies: &[PathBuf]) -> Option<Valu
     }))
 }
 
-/// Python `probe or (None if version else "failed")` and its reason twin.
 fn probed(
     version: bool,
     probe: Option<&'static str>,
@@ -384,7 +360,6 @@ fn probed(
     (probe, reason)
 }
 
-/// Python `detect_cursor`.
 pub(super) async fn detect(cx: &Context) -> Option<Installed> {
     let platform = cx.platform;
     let path = launcher(cx);
@@ -469,8 +444,6 @@ pub(super) async fn detect(cx: &Context) -> Option<Installed> {
     Some(install)
 }
 
-/// Python `cursor_staged`: the Windows updater left a staged version or
-/// launcher behind.
 fn staged(path: &Path) -> bool {
     let suffix = |entry: &std::fs::DirEntry, end: &str| {
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -485,7 +458,6 @@ fn staged(path: &Path) -> bool {
     any(versions.clone(), ".new") || any(versions.join("pending-launchers"), ".pending")
 }
 
-/// Python `classify`: what the updater's own output means.
 fn classify(cx: &Context, error: &UpdateFailure) -> UpdateFailure {
     if !matches!(error.code, "update_failed" | "policy_blocked") {
         return error.clone();
@@ -527,7 +499,6 @@ fn classify(cx: &Context, error: &UpdateFailure) -> UpdateFailure {
     error.clone()
 }
 
-/// Python `_signin_failure`.
 fn signin(error: &UpdateFailure, words: &str) -> UpdateFailure {
     UpdateFailure {
         output: error.output.clone(),
@@ -542,7 +513,6 @@ fn signin(error: &UpdateFailure, words: &str) -> UpdateFailure {
     }
 }
 
-/// Python `run_update`.
 async fn run_update(
     cx: &Context,
     install: &Installed,
@@ -597,8 +567,6 @@ async fn run_update(
     }
 }
 
-/// Python `run_update`'s last step: the script was refused and its direct step
-/// failed too, still a policy outcome (a sign-in refusal or a timeout is not).
 fn direct_failure(cx: &Context, error: UpdateFailure) -> UpdateFailure {
     let failure = classify(cx, &error);
     if matches!(failure.code, "cursor_signin_needed" | "timeout") {
@@ -617,7 +585,6 @@ fn direct_failure(cx: &Context, error: UpdateFailure) -> UpdateFailure {
     }
 }
 
-/// Python `result(..., attempted)`.
 fn row(
     install: &Installed,
     status: Status,
@@ -634,8 +601,6 @@ fn newer(left: &str, right: &str) -> bool {
     common::version_tuple(left) > common::version_tuple(right)
 }
 
-/// Python `update_cursor`. Always a row: a failure is re-detected and reported
-/// with what is on disk now.
 pub(super) async fn update(cx: &Context, install: &Installed) -> AppRow {
     let before = install.version.clone();
     let mut attempted = false;
@@ -723,7 +688,6 @@ async fn run(
     ))
 }
 
-/// Python `update_cursor`'s failure row.
 async fn failed(
     cx: &Context,
     install: &Installed,
@@ -780,8 +744,6 @@ mod tests {
     };
 
     const OLD: &str = "2026.11.05-old";
-    /// The official `cursor-agent.cmd` runs `powershell.exe -NoProfile
-    /// -ExecutionPolicy Bypass -File cursor-agent.ps1`.
     const OFFICIAL_LAUNCHER: [&str; 6] = [
         "powershell.exe",
         "-NoProfile",
@@ -791,7 +753,6 @@ mod tests {
         "-File",
     ];
     const NEW: &str = "2026.11.11-new";
-    /// tests/unit/app-updates/fixtures/update-all-2026-11-13/cursor-alexis-policy.txt
     const REFUSED: &str = r"& : File C:\Users\<user>\AppData\Local\cursor-agent\cursor-agent.ps1 cannot be loaded because running scripts is disabled on this system. For more information, see about_Execution_Policies at https:/go.microsoft.com/fwlink/?LinkID=135170.
 At line:1 char:28
 + $ErrorActionPreference='Stop'; & 'C:\Users\<user>\AppData\Local\cursor-agent\cursor-agent.ps1 --version; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -799,7 +760,6 @@ At line:1 char:28
     + CategoryInfo          : SecurityError: (:) [], PSSecurityException
     + FullyQualifiedErrorId : UnauthorizedAccess
 ";
-    /// tests/unit/app-updates/fixtures/update-all-2026-11-13/cursor-owner-pc-stderr.txt
     const REFUSED_SIGNIN: &str = r#"{"event":"global.main.promiseCatch","level":"ERROR","data":{"message":"Update failed: [unauthenticated] Error","stack":"Error: Update failed: [unauthenticated] Error\n    at y (C:\\Users\\<user>\\AppData\\Local\\cursor-agent\\versions\\2026.11.11-b912975\\4261.index.js:1:24891)"}}"#;
 
     fn ok(_: &CommandSpec) -> Result<CommandOutput, UpdateFailure> {
@@ -810,7 +770,6 @@ At line:1 char:28
         Err(UpdateFailure::new(code))
     }
 
-    /// A context whose host sees this PATH, under a temporary home.
     fn context(
         root: &Path,
         platform: Platform,
@@ -845,7 +804,6 @@ At line:1 char:28
         }
     }
 
-    /// Python `Fixtures.cursor`: the official release layout.
     #[cfg(unix)]
     fn binary(root: &Path, version: &str) -> PathBuf {
         let path = root
@@ -865,8 +823,6 @@ At line:1 char:28
         link
     }
 
-    /// Python `B13CursorFallback.layout` / `CursorWindowsRegressions.layout`:
-    /// Alexis PC's real `%LOCALAPPDATA%\cursor-agent` layout.
     fn windows_layout(root: &Path, launchers: &[&str], versions: &[&str]) -> PathBuf {
         let root = root.join("home/AppData/Local").join("cursor-agent");
         for name in launchers {
@@ -880,8 +836,6 @@ At line:1 char:28
         root
     }
 
-    /// Python `FakeWindows`: PowerShell refuses a script file unless the
-    /// process runs with `-ExecutionPolicy Bypass`.
     #[derive(Clone, Copy)]
     struct Windows {
         restricted: bool,
@@ -1240,7 +1194,6 @@ At line:1 char:28
         )));
     }
 
-    /// `classify` on a failed run with this output, with the notes it left.
     fn classified(
         output: String,
         code: &'static str,
@@ -1749,8 +1702,6 @@ At line:1 char:28
         assert_eq!(notes(&row), ["first_on_path_older"]);
     }
 
-    /// A managed Ubuntu install whose launcher answers `--version` with the
-    /// shared text, which the update changes from `before` to `after`.
     #[cfg(unix)]
     async fn version_rows(before: &'static str, after: &'static str) -> Value {
         let root = tempfile::tempdir().expect("root");
@@ -1894,8 +1845,6 @@ At line:1 char:28
         assert!(notes(&row).contains(&"signin_undetermined".to_owned()));
     }
 
-    /// Python `B13CursorFallback.group_policy`: Group Policy ignores the
-    /// process-scoped Bypass; the launcher's own node step answers `direct`.
     fn group_policy(
         spec: &CommandSpec,
         direct: Option<Result<CommandOutput, UpdateFailure>>,

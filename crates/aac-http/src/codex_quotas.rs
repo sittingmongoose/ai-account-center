@@ -1,9 +1,3 @@
-//! The Codex profile quota answer, shared by the public route and the private service.
-//!
-//! The saved registry and each login's display-safe validity are read here; the collector rows
-//! are supplied by the caller (the public owner's fresh pass or the adopted service's held
-//! generation), and the existing `aac_views::codex_profiles::quotas` port composes the reply.
-
 use aac_renewal::jwt::{decode_id_token, has_structurally_valid_id_token};
 use aac_renewal::registry::read_codex_profile_registry;
 use serde_json::{Map, Value, json};
@@ -21,7 +15,6 @@ struct AuthIdentity {
     valid: bool,
 }
 
-/// `decodeAccountIdentity` + the structural-token check, over the bounded read.
 fn read_auth(file: &Path) -> AuthIdentity {
     let aac_renewal::family::AuthBytes::Bytes(bytes) = aac_renewal::family::read_auth_bytes(file)
     else {
@@ -47,8 +40,6 @@ fn read_auth(file: &Path) -> AuthIdentity {
     }
 }
 
-/// The latest held Accounts rows that carry a saved Codex profile, one per name. The adopted
-/// private service and the public cache read the same generations.
 pub(crate) fn rows_from_cache(
     cache: &crate::account_usage::AccountUsageCache,
     now: i64,
@@ -77,7 +68,6 @@ fn remember_instant(epochs: &mut Map<String, Value>, text: &str) {
     }
 }
 
-/// The renewal notes for the profiles the dashboard shows, read from the status store only.
 fn renewal_entries(root: &Path, now: i64) -> Vec<Value> {
     let options = aac_renewal::renewal::CodexProfileRenewalOptions {
         env: aac_renewal::planner::CodexRenewalEnvironment {
@@ -112,13 +102,6 @@ fn empty_envelope(data: Value) -> aac_status::read_context::Envelope {
     .expect("empty presentation facts parse")
 }
 
-/// The saved profiles as the quota view reads them: name and login validity.
-/// A missing registry is an empty list; any other read or shape fault is `Err`, the same
-/// distinction the reader and the profile summary make.
-///
-/// Central Logins step 3: with the switch on, a profile is connected when its account is pinned
-/// (the row itself says whether a T3 login answered); a switch that cannot be read leaves the
-/// row's own unavailable state to speak. Saved copies are not looked at then.
 pub(crate) fn saved_profiles(root: &Path) -> Result<Vec<Value>, ()> {
     let (_, records) = read_codex_profile_registry(root)?;
     let switch = aac_files::login_rollback::read_switch(root);
@@ -145,7 +128,6 @@ pub(crate) fn saved_profiles(root: &Path) -> Result<Vec<Value>, ()> {
         .collect())
 }
 
-/// The public quota answer from the saved profiles and the collector rows the caller holds.
 pub(crate) fn answer(root: &Path, dashboard_rows: Vec<Value>, now: i64) -> Option<Value> {
     let profiles = saved_profiles(root).ok()?;
     if profiles.is_empty() {
@@ -267,8 +249,6 @@ mod tests {
             .expect("restore for cleanup");
     }
 
-    /// Step 3: with the saved copies retired, a pinned profile is still connected (its row says
-    /// whether a T3 login answered) and an unpinned one is not; no saved copy is looked at.
     #[test]
     fn the_switch_decides_connected_without_saved_copies() {
         let directory = tempfile::tempdir().expect("temporary root");

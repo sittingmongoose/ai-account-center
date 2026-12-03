@@ -1,5 +1,3 @@
-//! In-memory Status fixture edits and clocks. Answers never leave this server.
-
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Local, NaiveTime, TimeZone, Utc};

@@ -21,16 +21,11 @@ use serde_json::{Value, json};
 pub const PAD: (f64, f64, f64, f64) = (50.0, 18.0, 28.0, 30.0);
 /// Martian Mono's advance at 11 px (`MONO_ADVANCE`): a label's box is its characters times this.
 pub const MONO_ADVANCE: f64 = 7.15;
-/// The three dash patterns, by series index mod 3 (`DASHES`).
 const DASHES: [&[f64]; 3] = [&[], &[9.0, 4.0], &[9.0, 3.0, 2.0, 3.0]];
-/// Two readings whose resets are further apart than this are different reset periods.
 const RESET_APART_MS: i64 = 10 * 60_000;
-/// The vertical pitch between two end labels (`LH`).
 const LH: f64 = 16.0;
-/// How far a placed label keeps the next one off it (`CLEAR`).
 const CLEAR: f64 = 2.5;
 
-/// A box in pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Box2 {
     x0: f64,
@@ -51,7 +46,6 @@ impl Box2 {
     }
 }
 
-/// A candidate label position (`{x, y, a}`, a: left/middle/end).
 #[derive(Clone, Copy, Debug)]
 struct Cand {
     x: f64,
@@ -60,7 +54,6 @@ struct Cand {
     end: bool,
 }
 
-/// One placed label (`labels[]`).
 #[derive(Clone, Debug)]
 struct Label {
     x: f64,
@@ -76,7 +69,6 @@ struct Label {
     ph: f64,
 }
 
-/// One drawn shape (`shapes[]`).
 #[derive(Clone, Debug)]
 struct Shape {
     d: String,
@@ -89,7 +81,6 @@ struct Shape {
     layer: usize,
 }
 
-/// One hover dot (`dots[]`).
 #[derive(Clone, Copy, Debug)]
 struct Dot {
     x: f64,
@@ -99,7 +90,6 @@ struct Dot {
     fill: &'static str,
 }
 
-/// One series the chart draws.
 #[derive(Clone, Debug)]
 struct SeriesRef {
     account: usize,
@@ -111,7 +101,6 @@ struct SeriesRef {
     tag: String,
 }
 
-/// The label-placement state (`placed`, `obst`, `labels`).
 struct Canvas {
     placed: Vec<Box2>,
     obst: Vec<Box2>,
@@ -152,7 +141,6 @@ impl Canvas {
     fn obst_hits(&self, b: &Box2) -> bool {
         self.obst.iter().any(|p| p.hits(b))
     }
-    /// `put`: the first candidate clear of labels and data lines, else one clear of labels only.
     #[allow(clippy::too_many_arguments)]
     fn put(
         &mut self,
@@ -210,12 +198,10 @@ impl Canvas {
     }
 }
 
-/// `s.length * MONO_ADVANCE` (the script counts UTF-16 code units).
 fn label_width(text: &str) -> f64 {
     js::utf16_len(text) as f64 * MONO_ADVANCE
 }
 
-/// `lbox(x, y, w, a)`: the label's own box, 3 px of air on each side.
 fn lbox(x: f64, y: f64, w: f64, middle: bool, end: bool) -> Box2 {
     let x0 = if end {
         x - w
@@ -232,17 +218,14 @@ fn lbox(x: f64, y: f64, w: f64, middle: bool, end: bool) -> Box2 {
     }
 }
 
-/// A coordinate as the paths spell it: to a tenth by `Math.round`, then `String(x)`.
 fn pt(v: f64) -> f64 {
     ecma::math_round(v * 10.0) / 10.0
 }
 
-/// The text of a coordinate.
 fn pt_text(v: f64) -> String {
     ecma::to_string(pt(v))
 }
 
-/// `fullName(provider, w)`.
 fn full_name(provider: &str, w: &QuotaWindow) -> R<String> {
     if provider == "antigravity" {
         return Ok(crate::home::windows::antigravity_window_label(
@@ -278,22 +261,18 @@ fn full_name(provider: &str, w: &QuotaWindow) -> R<String> {
     })
 }
 
-/// `tagOf`: the part of an email before the `@`.
 fn tag_of(email: &str) -> String {
     email.split('@').next().unwrap_or("").to_owned()
 }
 
-/// `Math.max(100, …)`: the readings and the current values the chart's y axis covers.
 fn max_y(values: impl Iterator<Item = f64>) -> f64 {
     values.fold(100.0_f64, f64::max)
 }
 
-/// `Math.round(t / H) * H` for the forecast's hourly stops.
 fn hour_of(t: f64) -> i64 {
     (ecma::math_round(t / H as f64) * H as f64) as i64
 }
 
-/// One line-building state while walking a series' history (`polys`, `poly`, `cx`, `cy`).
 struct Pen {
     polys: Vec<Vec<(f64, f64)>>,
     poly: Vec<(f64, f64)>,
@@ -1373,7 +1352,6 @@ pub fn focus_chart(
     }))
 }
 
-/// The end labels: one column above each line's end, re-planned as a whole when the greedy places swap or drop one.
 #[allow(clippy::too_many_arguments)]
 fn end_labels(
     canvas: &mut Canvas,
@@ -1565,7 +1543,6 @@ fn end_labels(
     Ok(())
 }
 
-/// `String.prototype.slice(0, n)` over UTF-16 code units.
 fn slice_utf16(text: &str, n: usize) -> String {
     let units: Vec<u16> = text.encode_utf16().take(n).collect();
     String::from_utf16_lossy(&units)

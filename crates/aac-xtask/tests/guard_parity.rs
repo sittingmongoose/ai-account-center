@@ -19,7 +19,6 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-/// JS guard verdict: true when `node scripts/personal-detail-guard.js` passes.
 fn js_passes(repo: &Path, root: &Path) -> (bool, String) {
     let out = Command::new("node")
         .arg(repo.join("scripts/personal-detail-guard.js"))

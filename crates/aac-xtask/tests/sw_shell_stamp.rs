@@ -7,14 +7,12 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// The wasm id stamped into sw.js before the shell stamp.
 const WASM_ID: &str = "586cb2ce4411";
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// A public folder holding the worker's loader and one module.
 fn shell_dir(files: &[(&str, &str)]) -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("fixture");
     let seed = [
@@ -27,7 +25,6 @@ fn shell_dir(files: &[(&str, &str)]) -> tempfile::TempDir {
     dir
 }
 
-/// The staged frame page names its runtime by the wasm id (`staged_app_files`).
 fn app_files(wasm_id: &str, css: &str) -> BTreeMap<String, Vec<u8>> {
     BTreeMap::from([
         (
@@ -38,7 +35,6 @@ fn app_files(wasm_id: &str, css: &str) -> BTreeMap<String, Vec<u8>> {
     ])
 }
 
-/// The shell hash and the worker stamped with it.
 fn stamp_with_runtime(dir: &Path, wasm_id: &str, css: &str, runtime: &str) -> (String, String) {
     let mut staged = app_files(wasm_id, css);
     staged.insert(ui::SW_RUNTIME.into(), runtime.as_bytes().to_vec());
@@ -165,8 +161,6 @@ fn the_new_sw_js_differs_from_the_wasm_stamped_bytes_installed_clients_already_r
     assert!(!sw.contains("__AAC_BUILD_ID__"));
 }
 
-/// The repository's sw.js is the loader the runtime expects: the two placeholders exactly once each, then the
-/// runtime, its module and the start call.
 #[test]
 fn the_shipped_sw_js_only_loads_the_rust_worker() {
     let source = fs::read_to_string(repo().join("web-dashboard/public/sw.js")).expect("sw.js");

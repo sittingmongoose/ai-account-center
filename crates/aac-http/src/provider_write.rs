@@ -1,4 +1,3 @@
-//! Credential data arrives on a private pipe. No command echoes input or filesystem errors.
 use aac_files::profile_writes::{LegacyLease, LoginInstallError, MAX_PROFILE_BYTES};
 use std::{
     fs::File,

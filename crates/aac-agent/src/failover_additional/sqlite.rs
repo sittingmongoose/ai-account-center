@@ -1,4 +1,3 @@
-//! Bounded, read-only SQLite queries for OMP `agent.db` and Cursor `state.vscdb`.
 use crate::failover_additional::desktop::ReadTracker;
 use rusqlite::{Connection, OpenFlags, types::ValueRef};
 use serde_json::Value;
@@ -13,7 +12,6 @@ use std::{
 const MAX_OMP_BYTES: usize = 1024 * 1024;
 const MAX_AGY_OMP_BYTES: usize = 65_536;
 
-/// One decoded OMP `auth_credentials` row for `failover_additional`.
 #[derive(Debug, Clone)]
 pub(crate) struct OmpAdditionalRow {
     pub row_id: String,
@@ -21,7 +19,6 @@ pub(crate) struct OmpAdditionalRow {
     pub data: Value,
 }
 
-/// One raw OMP `auth_credentials` row for `failover_special` (Antigravity).
 #[derive(Debug, Clone)]
 pub(crate) enum OmpRawRow {
     Valid { row_id: i64, raw: String },
@@ -73,7 +70,6 @@ fn open_readonly(
     Ok(Some(conn))
 }
 
-/// Read up to `max_rows` enabled OMP rows for `provider` (`failover_additional._omp`).
 pub(crate) fn omp_additional_rows(
     home: &Path,
     provider: &str,
@@ -140,7 +136,6 @@ pub(crate) fn omp_additional_rows(
     out
 }
 
-/// Read up to 16 enabled `google-antigravity` OAuth rows (`failover_special._discover`).
 pub(crate) fn omp_antigravity_rows(database: &Path, tracker: &mut ReadTracker) -> Vec<OmpRawRow> {
     let conn = match open_readonly(database, 2000, 3, true) {
         Ok(Some(c)) => c,
@@ -193,7 +188,6 @@ pub(crate) fn omp_antigravity_rows(database: &Path, tracker: &mut ReadTracker) -
     out
 }
 
-/// Read Cursor's `ItemTable` keys from `state.vscdb` (`failover_additional._desktop_candidates`).
 pub(crate) fn cursor_vscdb_rows(
     database: &Path,
     tracker: &mut ReadTracker,
@@ -254,7 +248,6 @@ pub(crate) fn cursor_vscdb_rows(
     out
 }
 
-/// Read up to 8 enabled OMP OAuth rows for standalone desktop collectors (`desktop_helpers.omp_credentials`).
 pub(crate) fn omp_desktop_oauth_rows(
     home: &Path,
     provider: &str,
@@ -311,7 +304,6 @@ pub(crate) fn omp_desktop_oauth_rows(
     out
 }
 
-/// Read all four Cursor desktop keys from `state.vscdb` (`desktop_usage.cursor_credentials`).
 pub(crate) fn cursor_desktop_vscdb_rows(
     database: &Path,
     tracker: &mut ReadTracker,

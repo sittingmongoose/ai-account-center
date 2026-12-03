@@ -23,7 +23,6 @@ fn case(name: &str) -> Value {
         .unwrap_or_else(|| panic!("case {name}"))
 }
 
-/// The five-hour cell of `codex:a` after `edit` changes its windows.
 fn five_cell(edit: impl FnOnce(&mut Vec<Value>), only_failed_five: bool) -> Result<Value, String> {
     codex_cell(
         "five",

@@ -962,7 +962,6 @@ impl KeyLedger {
     }
 }
 
-/// Python's `_collect_antigravity`.
 pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static str {
     let (dirs, present) = roots(home, env, collector);
     if !present {

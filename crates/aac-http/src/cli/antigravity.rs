@@ -36,7 +36,6 @@ const STOP_GRACE_MS: u64 = 2_000;
 const STALE_LOCK_TIMEOUT_MS: u64 = 10 * 60_000;
 const STALE_MARKER_TIMEOUT_MS: u64 = 30 * 60_000;
 
-/// Leave the alternate screen, show the cursor, reset colours, mouse, paste and keyboard modes.
 const TERMINAL_RESET: &str =
     "\x1b[?1049l\x1b[?25h\x1b[0m\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[<u\r\n";
 

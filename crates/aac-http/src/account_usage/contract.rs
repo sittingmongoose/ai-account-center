@@ -1,8 +1,3 @@
-//! The failover collector contract (`usage-failover-contract.ts`), the Claude optional-extra
-//! rules (`usage-failover-claude-extras.ts`) and the Muse peer links (`muse-usage-peer-bindings.ts`),
-//! ported for the native coordinator. Every screen is the TypeScript one; readings are normalized
-//! through the same `analyticsWindow` allowlist so the persisted observation is byte-equal.
-
 use aac_files::read::{Ancestors, Mode, Owner, Read, ReadPolicy};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -14,7 +9,6 @@ pub fn hex_digest(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// JavaScript `value.length` (UTF-16 code units).
 fn utf16_len(s: &str) -> usize {
     s.chars().map(char::len_utf16).sum()
 }
@@ -24,7 +18,6 @@ fn control_c0(s: &str) -> bool {
         .any(|c| matches!(c, '\u{0000}'..='\u{001f}' | '\u{007f}'))
 }
 
-/// JavaScript `\s`.
 fn js_ws(c: char) -> bool {
     matches!(c,
         '\u{0009}'..='\u{000d}' | '\u{0020}' | '\u{00a0}' | '\u{1680}'
@@ -36,7 +29,6 @@ fn js_trim(s: &str) -> &str {
     s.trim_matches(js_ws)
 }
 
-/// The case-insensitive credential screen shared by `safeUsageText` (no `[{}]`/`client_secret`).
 fn safe_usage_secret(s: &str) -> bool {
     let lower: Vec<char> = s.chars().flat_map(char::to_lowercase).collect();
     let at = |i: usize, word: &str| -> bool {
@@ -129,7 +121,6 @@ pub fn usage_timestamp(value: &Value, now: f64) -> Option<String> {
     }
 }
 
-/// `analyticsTimestamp(value)`: ISO-prefixed, finite, normalized (no range bound).
 fn analytics_timestamp(value: &Value) -> Option<String> {
     let s = value.as_str()?;
     let b = s.as_bytes();
@@ -278,7 +269,6 @@ pub fn parse_candidate(value: &Value) -> Option<UsageCandidate> {
     })
 }
 
-/// `text(value, max)` from the analytics history allowlist (no trim).
 fn history_text(value: &Value, max: usize) -> Option<String> {
     let s = value.as_str()?;
     if control_c0(s) {
@@ -288,7 +278,6 @@ fn history_text(value: &Value, max: usize) -> Option<String> {
     (len > 0 && len <= max).then(|| s.to_owned())
 }
 
-/// `numeric(value, percent)`.
 fn numeric(value: &Value, percent: bool) -> Option<f64> {
     let n = value.as_f64().filter(|n| n.is_finite())?;
     if percent && n < 0.0 { None } else { Some(n) }
@@ -695,7 +684,6 @@ pub fn is_failure_code(code: &str) -> bool {
 
 const MAX_AGE_MS: f64 = 24.0 * 60.0 * 60.0 * 1000.0;
 
-/// The optional-extra group a window key belongs to.
 fn extra_group(key: &str) -> Option<&'static str> {
     if key == "prepaid_balance" {
         return Some("prepaidBalance");

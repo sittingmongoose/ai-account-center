@@ -1,9 +1,3 @@
-//! The dashboard_tls parser for the proxy CLI, ported from
-//! src/web-server/services/dashboard-tls-config.ts and middleware/trusted-networks.ts. The
-//! request-time policy (public_auth/policy.rs) applies the same rules; this module keeps the
-//! CLI's refusal reasons and canonical spellings. Only the fields the CLI reads are ported
-//! (the https_listener block is not used by any proxy subcommand).
-
 use ipnet::IpNet;
 use serde_json::Value;
 use std::net::IpAddr;

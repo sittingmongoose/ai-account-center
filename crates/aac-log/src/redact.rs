@@ -1,11 +1,7 @@
-//! Port of `src/services/logging/log-redaction.ts` and the URL scrub of
-//! `src/web-server/middleware/request-logging-middleware.ts`. The JavaScript `\s` class is
-//! spelled out (ECMAScript WhiteSpace and LineTerminator) so the patterns match exactly.
 use regex::{Captures, Regex};
 use serde_json::{Map, Value};
 use std::sync::LazyLock;
 
-/// ECMAScript `\s`.
 const WS: &str = r"\t\n\x0B\x0C\r \u{A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}";
 
 fn regex(pattern: &str) -> Regex {
@@ -53,7 +49,6 @@ fn sensitive_key(key: &str) -> bool {
     SENSITIVE_KEY.is_match(key) || SENSITIVE_KEY_CONTAINS.is_match(key)
 }
 
-/// `value.slice(0, 2000) + '...[truncated]'` past 2000 UTF-16 code units.
 fn truncate(value: String) -> String {
     if value.encode_utf16().count() <= MAX_STRING_LENGTH {
         return value;
@@ -154,7 +149,6 @@ pub fn redact_argv(argv: &[String]) -> Vec<String> {
     out
 }
 
-/// Percent-decodes ASCII escapes only; never fails on a malformed sequence.
 fn decode_ascii_escapes(value: &str) -> String {
     ASCII_ESCAPE
         .replace_all(value, |found: &Captures<'_>| {

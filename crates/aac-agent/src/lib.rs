@@ -543,9 +543,6 @@ fn safe_id(id: &str) -> String {
     }
 }
 
-/// Run blocking file, Keychain or process work on a worker so the request's deadline and cancel
-/// branches stay live; the whole verb (its proof scope and fixture state are thread-local) runs on
-/// that one worker. Main exits after the terminal event, so a stuck read cannot hold the reply.
 pub(crate) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, Failure> + Send + 'static,
 ) -> Result<T, Failure> {
@@ -623,8 +620,6 @@ mod raw_result_tests {
     use super::*;
     use serde::Serialize;
 
-    /// R4: the three-part write is byte for byte the event the agent serialized before, and the
-    /// event cap still counts the whole line without its newline.
     #[tokio::test]
     async fn a_raw_result_is_written_exactly_as_the_serialized_event() {
         #[derive(Serialize)]

@@ -45,7 +45,6 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static COUNTING: Counting = Counting;
 
-/// The peak bytes above the start while `run` runs on this thread.
 fn peak<T>(run: impl FnOnce() -> T) -> (T, isize) {
     let start = LIVE.with(Cell::get);
     PEAK.with(|peak| peak.set(start));
@@ -61,8 +60,6 @@ fn mib(bytes: isize) -> f64 {
 }
 const NOW: f64 = 1_800_000_000_000.0;
 
-/// A live-shaped models.dev registry (the real cache is about 6.8 MB): 120 providers of 120
-/// models, each with the catalog fields the live registry carries.
 fn registry() -> Map<String, Value> {
     let mut providers = Map::new();
     for p in 0..120 {
@@ -93,7 +90,6 @@ fn registry() -> Map<String, Value> {
     providers
 }
 
-/// The live-shaped registry written as a cache file.
 fn write_cache(dir: &Path, fetched_at: f64) -> usize {
     let bytes = serde_json::to_vec(&json!({
         "version": 1, "fetchedAt": fetched_at, "providers": Value::Object(registry()),
@@ -103,7 +99,6 @@ fn write_cache(dir: &Path, fetched_at: f64) -> usize {
     bytes.len()
 }
 
-/// The live-shaped registry as the models.dev response body.
 fn body() -> Vec<u8> {
     serde_json::to_vec(&Value::Object(registry())).expect("fixture serializes")
 }
@@ -186,12 +181,6 @@ fn the_pass_refresh_keeps_the_refresh_outcomes() {
     );
 }
 
-/// The measured peaks of the steps below over the 7.5 MB live-sized cache (Nas1, 2026-11-30, first
-/// green run of this file): 9.8 MiB for a read of the resident registry, 22.8 MiB for a fetch and
-/// write that also allocates the response body inside the measured step. The ceilings are those
-/// numbers with the headroom a loaded runner needs, and the floor is the text every step must at
-/// least materialize, so a step that measures nothing no longer passes by peaking below a wide
-/// ceiling. One extra copy of the text (7.5 MB) fails the read ceiling and the write one.
 const READ_CEILING: isize = 12 * MIB;
 const WRITE_CEILING: isize = 26 * MIB;
 const FLOOR: isize = 6 * MIB;

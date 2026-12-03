@@ -1,13 +1,3 @@
-//! The Ubuntu Codex update bridge (`scripts/app-updates/app_update_codex.cjs`): one
-//! Codex CLI or Codex Desktop update around the shared Codex process runtime
-//! ([`crate::codex_update`], lane P2). Runtime snapshots and their environments stay
-//! in memory; the only file written is the desktop's pending-restart marker.
-//!
-//! The CLI (owner decision 2026-11-08): each click stands alone. It runs the updater
-//! and, only if the installed version changed, restarts the shared daemon now and
-//! checks it came up; nothing is carried to a later click. Codex Desktop: the
-//! desktops a run closed are owed until AAC's own relaunch of each is seen coming up,
-//! kept in the marker for the next click.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 use crate::apps::updater::{AppRow, Context, Platform, Status, common::write_private_json};
 use serde_json::{Map, Value, json};
@@ -17,21 +7,15 @@ use std::{path::PathBuf, sync::LazyLock, time::Duration};
 use crate::codex_update::{Backend, Launch, Native, Runtime};
 use crate::codex_update::{Identity, RestartPlan, RestartState};
 
-/// Which Codex the bridge updates (`--operation`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BridgeMode {
-    /// `codex-desktop` through apt.
     Desktop,
-    /// `codex-cli` through `codex update`.
     Cli,
 }
 
-/// Shared Codex work is often busy for hours. Waiting longer than this for idle only
-/// stalls Update all; a busy Codex becomes an honest `codex_busy` row instead.
 const IDLE_WAIT_SECONDS: u64 = 60;
 const LOCK_WAIT_SECONDS: u64 = 30;
 const RESTART_SETTLE_MS: u64 = 10_000;
-/// proper-lockfile's `stale` and `update` for `~/.codex/.ccs-activation.lock`.
 const LOCK_STALE: Duration = Duration::from_secs(120);
 const LOCK_UPDATE: Duration = Duration::from_secs(5);
 
@@ -43,17 +27,14 @@ static FULL: LazyLock<regex::Regex> = LazyLock::new(|| {
         .expect("full version")
 });
 
-/// The bridge's `version()`: the numeric part, for marker matching and comparisons.
 pub(super) fn version(text: Option<&str>) -> Option<String> {
     NUMERIC.find(text?).map(|found| found.as_str().to_owned())
 }
 
-/// The bridge's `fullVersion()`: the whole version, a prerelease included.
 pub(super) fn full_version(text: Option<&str>) -> Option<String> {
     FULL.find(text?).map(|found| found.as_str().to_owned())
 }
 
-/// The bridge's `desktopsOwed(marker, legacyDesktop)`.
 pub(super) fn desktops_owed(marker: Option<&Map<String, Value>>, legacy: bool) -> usize {
     let listed = match marker.and_then(|marker| marker.get("desktops")) {
         Some(Value::Array(items)) => items.iter().filter(|item| item.is_string()).count(),
@@ -72,7 +53,6 @@ pub(super) fn desktops_owed(marker: Option<&Map<String, Value>>, legacy: bool) -
     )
 }
 
-/// The bridge's `markerMatches(marker, installed)`.
 pub(super) fn marker_matches(marker: Option<&Map<String, Value>>, installed: Option<&str>) -> bool {
     let Some(want) = version(installed) else {
         return false;
@@ -85,43 +65,29 @@ pub(super) fn marker_matches(marker: Option<&Map<String, Value>>, installed: Opt
     })
 }
 
-/// What a run does to the desktop marker.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum MarkerChange {
-    /// The CLI keeps no marker.
     Keep,
     Clear,
     Write(Value),
 }
 
-/// A runtime failure: `busy` is retried until the idle deadline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum StopError {
     Busy,
     Failed,
 }
 
-/// Everything [`execute`] needs (the bridge's `bridgeDeps` plus its runtime).
-/// The native implementation is [`NativeDeps`]; tests script their own.
 #[allow(async_fn_in_trait)]
 pub(super) trait Deps {
-    /// Milliseconds on a monotonic clock.
     fn now(&self) -> u64;
     async fn sleep(&mut self, millis: u64);
-    /// The installed version's text (dpkg-query or `codex --version`); `Err` when it failed.
     async fn read_version(&mut self) -> Result<String, ()>;
-    /// The fixed installer (apt-get or `codex update`).
     async fn update(&mut self) -> Result<(), ()>;
-    /// The pending-restart marker, when one is readable.
     fn marked(&self) -> Option<Map<String, Value>>;
-    /// Apply a marker change; `false` when the write failed.
     fn change(&mut self, change: &MarkerChange) -> bool;
-    /// CLI only: replace old supervised `app-server proxy` processes; the forced stops.
     async fn restart_proxies(&mut self) -> Result<u32, ()>;
-    /// CLI only: whether an old proxy is still up after the restart (and how many fresh ones came).
     async fn has_old_proxies(&mut self) -> (bool, u32);
-    /// [`crate::codex_update::Runtime::stop`]: `record` names the marker change to apply
-    /// under the runtime's lock, before any signal; a failed write closes nothing.
     async fn stop(
         &mut self,
         record: &(dyn Fn(RestartPlan) -> MarkerChange + Sync),
@@ -132,11 +98,9 @@ pub(super) trait Deps {
     async fn verify_running_daemon(&mut self) -> Result<Option<Identity>, ()>;
     async fn start(&mut self) -> Result<(), ()>;
     async fn dispose(&mut self);
-    /// How many processes the runtime relaunched so far.
     fn launches(&self) -> u32;
 }
 
-/// The bridge's `output`.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Output {
     pub status: Status,
@@ -180,14 +144,12 @@ impl Output {
     }
 }
 
-/// One request (the bridge's flags).
 #[derive(Clone, Debug)]
 pub(super) struct Request {
     pub mode: BridgeMode,
     pub expected: Option<String>,
     pub restart_only: bool,
     pub seconds: u64,
-    /// Seconds to wait for idle; [`IDLE_WAIT_SECONDS`] unless a test shortens it.
     pub idle_seconds: u64,
     pub settle_ms: u64,
 }
@@ -196,9 +158,6 @@ fn counted(plan: RestartPlan) -> (bool, usize) {
     (plan.daemon, plan.desktops)
 }
 
-/// The bridge's `verifiedState`: what runs now, with a daemon that owes readiness held
-/// to the runtime's own bounded check, judged on a scan taken after it. A daemon that
-/// replaced the checked one gets one more check; one that keeps being replaced is not ready.
 async fn verified_daemon(deps: &mut impl Deps, owed_daemon: bool) -> Result<bool, ()> {
     let mut after = deps.restart_state().await?;
     if !owed_daemon || after.daemon.is_none() {
@@ -217,7 +176,6 @@ async fn verified_daemon(deps: &mut impl Deps, owed_daemon: bool) -> Result<bool
     Ok(false)
 }
 
-/// The bridge's `execute(deps)`: one Codex update, always an [`Output`].
 pub(super) async fn execute(deps: &mut impl Deps, request: &Request) -> Output {
     let mut output = Output::default();
     let mut state = Run::default();
@@ -252,7 +210,6 @@ impl Run {
     }
 }
 
-/// The marker a desktop run keeps: desktops owed, or none (the CLI keeps no marker).
 fn record(
     deps: &mut impl Deps,
     request: &Request,
@@ -268,7 +225,6 @@ fn record(
     ))
 }
 
-/// The bridge's `record(desktops, withTarget)` as a change: `{version, desktop, desktops[, target]}`.
 pub(super) fn marker_change(
     request: &Request,
     installed: Option<&str>,
@@ -293,7 +249,6 @@ pub(super) fn marker_change(
     MarkerChange::Write(value)
 }
 
-/// The installed version now, into the output (the bridge's `takeInstalled`).
 async fn take_installed(deps: &mut impl Deps, output: &mut Output, state: &mut Run) -> bool {
     match deps.read_version().await {
         Ok(read) if version(Some(&read)).is_some() => {
@@ -447,7 +402,6 @@ async fn attempt(
     Ok(())
 }
 
-/// The bridge's `catch`: bring back what was stopped and name what is owed.
 async fn recover(deps: &mut impl Deps, request: &Request, output: &mut Output, state: &mut Run) {
     let desktop = request.mode == BridgeMode::Desktop;
     if state.updating {
@@ -513,9 +467,6 @@ async fn recover(deps: &mut impl Deps, request: &Request, output: &mut Output, s
     }
 }
 
-/// The bridge's lock: proper-lockfile's directory lock at `~/.codex/.ccs-activation.lock`
-/// (stale after 120 s, its time refreshed every 5 s while held), so a bridge still
-/// running from an older install never updates Codex at the same time.
 pub(super) struct ActivationLock {
     path: PathBuf,
     refresh: Option<tokio::task::JoinHandle<()>>,
@@ -570,10 +521,6 @@ impl Drop for ActivationLock {
     }
 }
 
-/// One Codex update on this Ubuntu host (the bridge's `main`), as its row. `expected`
-/// is the version the installer must leave (`--expected-version`); `restart_only`
-/// relaunches what an earlier run closed without installing; `seconds` bounds the run.
-/// Takes `~/.codex/.ccs-activation.lock` itself: callers must not hold it.
 pub(crate) async fn codex_bridge(
     cx: &Context,
     mode: BridgeMode,
@@ -619,7 +566,6 @@ async fn native(cx: &Context, request: &Request) -> Output {
     output
 }
 
-/// [`Native`] with a count of its relaunches (the bridge's `restartedProcesses++`).
 #[cfg(target_os = "linux")]
 pub(super) struct Counting {
     inner: Native,
@@ -677,7 +623,6 @@ impl Backend for Counting {
     }
 }
 
-/// The real host behind [`Deps`] (the bridge's `bridgeDeps`).
 #[cfg(target_os = "linux")]
 pub(super) struct NativeDeps<'a> {
     cx: &'a Context,
@@ -978,7 +923,6 @@ impl Deps for NativeDeps<'_> {
     }
 }
 
-/// Apply a marker change to the marker file (the bridge's `writeMarker` / unlink).
 pub(super) fn apply(marker: &std::path::Path, change: &MarkerChange) -> bool {
     match change {
         MarkerChange::Keep => true,

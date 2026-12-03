@@ -1,4 +1,3 @@
-//! One conservative grammar boundary: an unproven input delegates the whole verb.
 use serde_json::{Value, json};
 use std::cell::Cell;
 thread_local! { static UNPROVEN: Cell<bool> = const { Cell::new(false) }; }
@@ -46,10 +45,6 @@ pub(crate) fn json(bytes: &[u8], cap: usize, bom: bool) -> Option<Value> {
         None
     }
 }
-/// Another program's JSON file (Claude Code, Codex, T3 Code, Muse): plain JSON under the byte
-/// cap, floats and non-ASCII text included, because those programs write both and nothing
-/// stands behind a rejection any more (LIVE r34). Callers read and prove only the fields they
-/// use. Bytes that are not JSON still reject: unread, never guessed.
 pub(crate) fn lenient_json(bytes: &[u8], cap: usize, bom: bool) -> Option<Value> {
     let bytes = if bom {
         bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)

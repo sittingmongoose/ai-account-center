@@ -1,5 +1,3 @@
-//! Fresh idle CLI relaunches in real terminal contexts; no prompt replay
-//! (Python `app_update_terminal.py`, `app_update_terminal_child.py`, `app_update_pipe.py`).
 use super::{
     CommandSpec, Context, Installed, Platform, Process, UpdateFailure,
     processes::{scan, user_family},
@@ -12,7 +10,6 @@ static UUID: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"\A[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\z").expect("uuid")
 });
 
-/// Python `resume_arguments`: an explicit, already selected session UUID may be reopened, never a prompt.
 pub(crate) fn resume_arguments(app_id: &str, old_args: &[String]) -> Vec<String> {
     let forms: &[&str] = match app_id {
         "antigravity-cli" => &["--conversation"],
@@ -31,7 +28,6 @@ pub(crate) fn resume_arguments(app_id: &str, old_args: &[String]) -> Vec<String>
     Vec::new()
 }
 
-/// Python `restart_environment`.
 pub(crate) fn restart_environment(context: &Process) -> Env {
     let mut values: Env = if context.env.is_empty() {
         std::env::vars_os()
@@ -58,7 +54,6 @@ pub(crate) fn restart_environment(context: &Process) -> Env {
     shared::strip_dashboard_secrets(values)
 }
 
-/// Python `mac_terminal_environment`: [`restart_environment`] without the SSH session.
 #[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn mac_terminal_environment(context: &Process) -> Env {
     restart_environment(context)
@@ -71,7 +66,6 @@ pub(crate) fn mac_terminal_environment(context: &Process) -> Env {
         .collect()
 }
 
-/// Python `shlex.quote`.
 pub(crate) fn shell_quote(word: &str) -> String {
     if word.is_empty() {
         return "''".into();
@@ -85,7 +79,6 @@ pub(crate) fn shell_quote(word: &str) -> String {
     format!("'{}'", word.replace('\'', "'\"'\"'"))
 }
 
-/// Python `shlex.join`.
 pub(crate) fn shell_join(words: &[String]) -> String {
     words
         .iter()
@@ -94,8 +87,6 @@ pub(crate) fn shell_join(words: &[String]) -> String {
         .join(" ")
 }
 
-/// Python `check_terminal(platform, contexts)`: refuse when a terminal instance
-/// cannot be reopened on this host (`restart_context`).
 pub(crate) async fn check_terminal(
     cx: &Context,
     contexts: &[Process],
@@ -134,8 +125,6 @@ pub(crate) async fn check_terminal(
     }
 }
 
-/// Python `restart_cli(install, contexts)`: reopen each stopped terminal instance
-/// idle in a new terminal, then wait until each one runs. Returns `restartTargets`.
 pub(crate) async fn restart_cli(
     cx: &Context,
     install: &Installed,
@@ -252,7 +241,6 @@ fn nonce() -> String {
     )
 }
 
-/// The relaunch packet the terminal child receives (Python `_broker_terminal`'s packet).
 fn packet(install: &Installed, context: &Process, args: Vec<String>, env: Env) -> Vec<u8> {
     let mut argv = vec![install.path.to_string_lossy().into_owned()];
     argv.extend(args);
@@ -266,8 +254,6 @@ fn packet(install: &Installed, context: &Process, args: Vec<String>, env: Env) -
     bytes
 }
 
-/// Python `_broker_terminal` (Mac): a private socket, a `.command` script that runs
-/// `aac-agent --terminal-child --socket <endpoint>` in Terminal, and the packet handed over.
 #[cfg(unix)]
 async fn broker_mac(
     cx: &Context,
@@ -330,7 +316,6 @@ async fn broker_mac(
     }
 }
 
-/// Removes the broker's socket and script however the broker ends.
 #[cfg(unix)]
 struct Cleanup(std::path::PathBuf, std::path::PathBuf);
 
@@ -347,8 +332,6 @@ fn scopeguard(endpoint: std::path::PathBuf, script: std::path::PathBuf) -> Clean
     Cleanup(endpoint, script)
 }
 
-/// Python `_broker_terminal` (Windows): a pipe only this user can open, and a new
-/// Windows Terminal tab running `aac-agent --terminal-child --pipe <endpoint>`.
 #[cfg(windows)]
 async fn broker_windows(
     cx: &Context,

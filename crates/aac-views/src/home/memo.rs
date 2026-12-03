@@ -88,8 +88,6 @@ enum Entry {
 }
 
 impl Entry {
-    /// The bytes this entry counts against [`BYTES`]: its text, or the window list's own words (a [`WinSpec`]
-    /// names windows by index; it holds no text). A decline keeps no bytes.
     fn bytes(&self) -> usize {
         match self {
             Entry::Text(Ok(text)) => text.len(),
@@ -100,7 +98,6 @@ impl Entry {
     }
 }
 
-/// The entries one memo keeps, and their total bytes.
 #[derive(Debug, Default)]
 struct Kept {
     map: HashMap<Key, Entry>,
@@ -112,9 +109,7 @@ struct Kept {
 pub struct Memo {
     zone: Zone,
     style: Style,
-    /// The address of the generation's dashboard object.
     dashboard: usize,
-    /// Object address -> (account index, window index or `u32::MAX` for the account itself).
     objects: HashMap<usize, (u32, u32)>,
     kept: RwLock<Kept>,
 }
@@ -123,7 +118,6 @@ fn address(map: &Map<String, Value>) -> usize {
     std::ptr::from_ref(map) as usize
 }
 
-/// The account itself in [`Memo`]'s object table.
 const ACCOUNT: u32 = u32::MAX;
 
 impl Memo {
@@ -153,13 +147,11 @@ impl Memo {
         }
     }
 
-    /// Whether `data` is this memo's own dashboard object.
     pub(crate) fn is_for(&self, data: &Value) -> bool {
         data.as_object()
             .is_some_and(|m| self.dashboard != 0 && address(m) == self.dashboard)
     }
 
-    /// The index of an account of this generation; `None` for any other object.
     pub(crate) fn account(&self, account: &Map<String, Value>) -> Option<u32> {
         match self.objects.get(&address(account)) {
             Some((a, ACCOUNT)) => Some(*a),
@@ -167,7 +159,6 @@ impl Memo {
         }
     }
 
-    /// The (account, window) index of a window of this generation; `None` for any other object.
     pub(crate) fn window(&self, window: &Map<String, Value>) -> Option<(u32, u32)> {
         match self.objects.get(&address(window)) {
             Some((_, ACCOUNT)) | None => None,
@@ -191,7 +182,6 @@ impl Memo {
         }
     }
 
-    /// A memoized text: the kept result, or `compute`'s (kept for the next request).
     pub(crate) fn text(&self, key: Key, compute: impl FnOnce() -> R<String>) -> R<String> {
         if let Some(Entry::Text(kept)) = self.get(key) {
             return kept;
@@ -201,7 +191,6 @@ impl Memo {
         result
     }
 
-    /// A memoized window list.
     pub(crate) fn windows(
         &self,
         key: Key,

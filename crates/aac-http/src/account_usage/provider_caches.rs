@@ -7,8 +7,6 @@ use aac_views::decline::Decline;
 use serde_json::{Value, json};
 use std::path::Path;
 
-/// The TS reader's `nlink === 1`, from the file's own metadata on Unix and one handle query
-/// on Windows.
 fn one_link(file: &std::path::Path) -> bool {
     aac_files::link_count(file) == Some(1)
 }
@@ -140,7 +138,6 @@ pub(crate) fn cursor_rows(value: &Value) -> Vec<&Value> {
         .collect()
 }
 
-/// Preserve the billing feed's verified UTC span through the private observation.
 pub(crate) fn cursor_coverage(value: &Value) -> Option<(&str, &str)> {
     let from = value["coverageFrom"].as_str()?;
     let until = value["coverageUntil"].as_str()?;
@@ -148,7 +145,6 @@ pub(crate) fn cursor_coverage(value: &Value) -> Option<(&str, &str)> {
     (parse(from)? < parse(until)?).then_some((from, until))
 }
 
-/// Measured billing events whose model name needed a fallback slug; absent when none.
 pub(crate) fn cursor_unrecognized(value: &Value) -> Option<u64> {
     counter(&value["unrecognizedModels"]).filter(|count| *count > 0)
 }

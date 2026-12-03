@@ -1,12 +1,3 @@
-//! The file rules the Claude Open store shares, split by platform.
-//!
-//! On Unix the rules are the core's POSIX ones: real, private, owned, exact mode, one link,
-//! and a no-follow descriptor. Windows has no POSIX owner or mode bits and Node reports
-//! synthetic ones, so the reference accepts the profile ACL there (see
-//! `private-json-store.ts`'s `isPrivate`/`checkStoreFolder`); the ownership-shaped checks
-//! degrade to "regular file reached through the checked folder" and the marker protocol's
-//! `ownedPrivate` stays false, as the core's does on a non-POSIX host.
-
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::Path;
@@ -14,8 +5,6 @@ use std::path::Path;
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 
-/// The core's `process.getuid()`: read once from `/proc/self/status` (no unsafe call).
-/// Non-Unix hosts have no uid; callers use [`owner_ok`] instead of comparing one.
 fn process_uid() -> u32 {
     #[cfg(unix)]
     {
@@ -39,7 +28,6 @@ fn process_uid() -> u32 {
     }
 }
 
-/// Whether the file belongs to this process's account. Windows enforces this with the ACL.
 pub(super) fn owner_ok(meta: &fs::Metadata) -> bool {
     #[cfg(unix)]
     {
@@ -52,7 +40,6 @@ pub(super) fn owner_ok(meta: &fs::Metadata) -> bool {
     }
 }
 
-/// `mode & 0o077 == 0` on Unix; Windows has no POSIX permission bits.
 pub(super) fn private_mode(meta: &fs::Metadata) -> bool {
     #[cfg(unix)]
     {
@@ -65,8 +52,6 @@ pub(super) fn private_mode(meta: &fs::Metadata) -> bool {
     }
 }
 
-/// The core's `ownedPrivate`: real, private, owned, exact mode (0600 file, 0700 directory),
-/// one link for a file. Non-POSIX hosts answer false, which is the core's own behaviour there.
 pub(super) fn owned_private(meta: &fs::Metadata, directory: bool) -> bool {
     #[cfg(unix)]
     {
@@ -89,9 +74,6 @@ pub(super) fn owned_private(meta: &fs::Metadata, directory: bool) -> bool {
     }
 }
 
-/// The file identity Node's `stat` reports: device and inode on Unix. Windows has no stable
-/// fields in the standard library, so the pair is (0, 0) and [`same_file`] compares the
-/// available facts instead.
 pub(super) fn file_identity(meta: &fs::Metadata) -> (u64, u64) {
     #[cfg(unix)]
     {
@@ -104,8 +86,6 @@ pub(super) fn file_identity(meta: &fs::Metadata) -> (u64, u64) {
     }
 }
 
-/// Whether two descriptors or lstat results name the same file. Unix compares device and
-/// inode; Windows compares length and the last-write time.
 pub(super) fn same_file(left: &fs::Metadata, right: &fs::Metadata) -> bool {
     #[cfg(unix)]
     {
@@ -117,7 +97,6 @@ pub(super) fn same_file(left: &fs::Metadata, right: &fs::Metadata) -> bool {
     }
 }
 
-/// Node's `stat.mtimeMs` float milliseconds.
 pub(super) fn mtime_ms(meta: &fs::Metadata) -> f64 {
     #[cfg(unix)]
     {
@@ -129,8 +108,6 @@ pub(super) fn mtime_ms(meta: &fs::Metadata) -> f64 {
     }
 }
 
-/// Node's `stat.ctimeMs`. Windows has no change time in the standard library; the creation
-/// time (or the last write when that is unavailable) is the closest stable fact.
 pub(super) fn ctime_ms(meta: &fs::Metadata) -> f64 {
     #[cfg(unix)]
     {
@@ -148,7 +125,6 @@ fn epoch_ms(at: Option<std::time::SystemTime>) -> f64 {
         .map_or(0.0, |elapsed| elapsed.as_millis() as f64)
 }
 
-/// The reference's no-follow read descriptor (Unix); a plain read elsewhere.
 pub(super) fn open_read_no_follow(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
@@ -159,7 +135,6 @@ pub(super) fn open_read_no_follow(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
-/// A create-only private file (0600 on Unix).
 pub(super) fn open_create_new(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true).write(true).create_new(true);
@@ -170,7 +145,6 @@ pub(super) fn open_create_new(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
-/// `fsync` a directory inode; a no-op where the platform has no directory descriptor.
 pub(super) fn sync_directory(directory: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -187,7 +161,6 @@ pub(super) fn sync_directory(directory: &Path) -> io::Result<()> {
     }
 }
 
-/// Make a folder private (0700). Windows inherits the profile ACL.
 pub(super) fn set_private_directory(directory: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {

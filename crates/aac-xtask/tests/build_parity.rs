@@ -368,10 +368,6 @@ fn pinned_lock_accepts_current_versions() {
         assert!(build::version(&root(), kind).expect("version").is_string());
     }
 }
-/// The Cursor reader's builder is `aac-xtask`: `scripts/build-cursor-account.js` was deleted with its
-/// port, so the Node-oracle test has no file to load for this kind. The walk that script defined is
-/// pinned here instead - the reader's own sources, its three dependency crates and its manifests all
-/// move the hash, and a crate outside that closure does not.
 #[test]
 fn cursor_reader_hash_tracks_its_own_and_each_dependency_source() {
     let fixture = tempfile::tempdir().expect("fixture");

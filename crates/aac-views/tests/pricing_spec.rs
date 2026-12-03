@@ -110,8 +110,6 @@ fn write_bytes(value: &Value) -> Vec<u8> {
     js_json::write(value)
 }
 
-/// Install a case's fixture as the cache file the way `setCachedModelsDevRegistry` writes it, and
-/// prove the bytes match first.
 fn install_fixture(corpus: &Corpus, root: &Path, fixture: &Option<String>, fetched_at: f64) {
     let Some(name) = fixture else { return };
     let providers = corpus

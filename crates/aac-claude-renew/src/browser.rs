@@ -50,17 +50,11 @@ struct FlowElement {
 enum Page {
     Login,
     Authorize,
-    /// Claude Code's manual redirect page: where the window lands after Authorize, and the
-    /// page that shows the code.
     Code,
     MagicLink,
     Other,
 }
 
-/// Whether this is Claude Code's manual redirect page (`MANUAL_REDIRECT_URL` in the CLI; the
-/// console host is its older name). The match is exact, so a look-alike host never counts.
-/// This only classifies a page the bound window already shows; it never makes a link
-/// [`openable`].
 fn code_page(url: &str) -> bool {
     [
         "https://platform.claude.com",
@@ -368,8 +362,6 @@ if [ {bind} = yes ]; then printf 'AACOPENED %s\n' "$slot"; else echo AACOPENED; 
             .map(|answer| answer.trim().to_owned())
     }
 
-    /// Identify the window displaying this launch's private placeholder before releasing
-    /// the redirect. A restored, pre-existing or concurrently opened tab cannot claim it.
     fn open_flow(&self, email: &str, url: &str) -> Result<FlowWindow, &'static str> {
         let answer = self.launch(email, url, true).ok_or("browser_open_failed")?;
         let slot = answer
@@ -452,7 +444,6 @@ ps -axo pid=,command= | awk -v d="--user-data-dir=$D " 'index($0" ", d) && $0 !~
         (Some(pid), parse_windows(&list, pid))
     }
 
-    /// Elements with this role and exact name in a window.
     fn find(&self, window: &FlowWindow, role: &str, name: Option<&str>) -> Vec<FlowElement> {
         let id = &window.id;
         if !WINDOW_ID.is_match(id) || !role.bytes().all(|b| b.is_ascii_lowercase()) {
@@ -478,7 +469,6 @@ ps -axo pid=,command= | awk -v d="--user-data-dir=$D " 'index($0" ", d) && $0 !~
             .unwrap_or_default()
     }
 
-    /// The window's visible text.
     fn texts(&self, window: &str) -> Vec<String> {
         if !WINDOW_ID.is_match(window) {
             return vec![];
@@ -495,7 +485,6 @@ ps -axo pid=,command= | awk -v d="--user-data-dir=$D " 'index($0" ", d) && $0 !~
         .unwrap_or_default()
     }
 
-    /// Presses an element (AXPress).
     fn press(&self, page: Page, target: &FlowElement) -> bool {
         let reference = &target.element.reference;
         self.page(&target.window) == Some(page)
@@ -509,7 +498,6 @@ ps -axo pid=,command= | awk -v d="--user-data-dir=$D " 'index($0" ", d) && $0 !~
                 .is_some_and(|out| out.contains("\"ok\":true"))
     }
 
-    /// Sets a text field's value (the account email only).
     fn set_email(&self, target: &FlowElement, email: &str) -> bool {
         let reference = &target.element.reference;
         self.page(&target.window) == Some(Page::Login)
@@ -529,8 +517,6 @@ ps -axo pid=,command= | awk -v d="--user-data-dir=$D " 'index($0" ", d) && $0 !~
                 .is_some_and(|out| out.contains("\"ok\":true"))
     }
 
-    /// A unique email-labelled field on the login page. A Chrome toolbar or an
-    /// unknown field is insufficient evidence for sending the address.
     fn email_field(&self, window: &FlowWindow) -> Option<FlowElement> {
         let mut fields = self
             .find(window, "textfield", None)
@@ -540,8 +526,6 @@ ps -axo pid=,command= | awk -v d="--user-data-dir=$D " 'index($0" ", d) && $0 !~
         fields.next().is_none().then_some(field)
     }
 
-    /// The button that offers the email sign-in ("Continue with email" and its variants), pressed
-    /// when the page shows no box yet.
     fn email_button(&self, window: &FlowWindow) -> Option<FlowElement> {
         let mut buttons = self
             .find(window, "button", None)
@@ -743,7 +727,6 @@ sqlite3 "file:$D/Default/Cookies?immutable=1" "select max(expires_utc) from cook
         }
     }
 
-    /// Sign in on the authorize link's own login page, where the email box appears.
     fn sign_in_by_mail_here(
         &self,
         email: &str,
@@ -990,13 +973,11 @@ mod tests {
         assert_eq!(flow_page("https://claude.ai/new"), Some(Page::Other));
     }
 
-    /// A fake browser computer: answers each script by what it asks for.
     struct Fake {
         log: Mutex<Vec<String>>,
         stage: Mutex<u32>,
         page_email: &'static str,
         signed_out: bool,
-        /// Text reads before the account line shows (it renders after the button).
         late_lines: Mutex<u32>,
     }
 
@@ -1130,8 +1111,6 @@ mod tests {
     }
 
     const URL: &str = "https://claude.com/cai/oauth/authorize?code=true&state=s";
-    /// Where the window lands after Authorize: Claude Code's manual redirect page
-    /// (`MANUAL_REDIRECT_URL` in the installed CLI), the page that shows the code.
     const CALLBACK: &str =
         "https://platform.claude.com/oauth/code/callback?code=abcdefghijABCDEFGHIJ1234&state=s";
     const PLACEHOLDER: &str = "file:///fixture/.ccs/claude-renew/run/open.Fix001.html";
@@ -1193,27 +1172,20 @@ mod tests {
         );
     }
 
-    /// A fake computer showing one modelled claude.ai sign-in page: its text fields and buttons by
-    /// accessible name, what pressing a button reveals (a page that asks "Continue with email"
-    /// before it shows the field), and whether the page refuses a value.
     struct Login {
         log: Mutex<Vec<String>>,
         fields: Mutex<Vec<&'static str>>,
         buttons: Mutex<Vec<&'static str>>,
-        /// The press that reveals the field: the button's name and the fields it shows.
         reveal: Option<(&'static str, Vec<&'static str>)>,
         reveal_buttons: Option<Vec<&'static str>>,
         lands_on: Option<&'static str>,
         refuse_set: bool,
-        /// Whether the mailed link signed this profile in (the app answers on the flow page).
         signed_in: Mutex<bool>,
-        /// A flow page that still asks to sign in after the mail link signed the profile in.
         flow_still_login: bool,
         other_login_window: bool,
         pending_url: Mutex<Option<String>>,
         page: Mutex<String>,
         foreign_after_fill: bool,
-        /// The mailed link's window never shows its placeholder, so it cannot be proved.
         fail_link_open: bool,
     }
 
@@ -1246,7 +1218,6 @@ mod tests {
         }
     }
 
-    /// The `--name '<name>' --exact` a `find` asked for, if any.
     fn asked_name(script: &str) -> Option<&str> {
         script
             .split("--name '")
@@ -1254,7 +1225,6 @@ mod tests {
             .and_then(|rest| rest.split('\'').next())
     }
 
-    /// `agent-desktop find`'s answer for the names, in order, each with a ref for pressing.
     fn matches(names: &[&'static str]) -> String {
         let items: Vec<String> = names
             .iter()

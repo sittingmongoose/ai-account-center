@@ -60,8 +60,6 @@ impl SshPolicy {
             .unwrap_or_default()
     }
 
-    /// Capabilities belong to one executable file, not its pathname: a same-path upgrade,
-    /// PATH change or symlink retarget re-probes. Returns the probed file and its identity.
     async fn capabilities(&self) -> Result<(PathBuf, String, Vec<OsString>), Failure> {
         let path = self.search_path();
         for _ in 0..3 {
@@ -78,7 +76,6 @@ impl SshPolicy {
     }
 
     async fn probe(&self, file: &Path, identity: &str) -> Result<Vec<OsString>, Failure> {
-        /// A failed probe is retried after this, so a recovered client is not refused until restart.
         const FAILURE_TTL: Duration = Duration::from_secs(30);
         type Probe = Arc<tokio::sync::OnceCell<(Result<Vec<OsString>, Failure>, Instant)>>;
         static PROBES: OnceLock<Mutex<std::collections::HashMap<PathBuf, (String, Probe)>>> =
@@ -345,7 +342,6 @@ impl SshPolicy {
         Ok(self.invocation(key, scan).await?.argv)
     }
 
-    /// The probed SSH file and the policy argv computed for exactly that file.
     async fn invocation(&self, key: &Path, scan: bool) -> Result<Invocation, Failure> {
         let mut argv = self.base_argv(key, scan)?;
         let (program, identity, capabilities) = self.capabilities().await?;
@@ -366,7 +362,6 @@ impl SshPolicy {
         })
     }
 
-    /// Re-check, just before spawning, that the probed file is still the one SSH resolves to.
     async fn verify(&self, invocation: &Invocation) -> Result<(), Failure> {
         let current = executable_identity(&self.ssh, &self.search_path()).await?;
         if current.0 != invocation.program || current.1 != invocation.identity {
@@ -472,9 +467,6 @@ impl SshPolicy {
     }
 }
 
-/// Resolve SSH as the child's PATH lookup would (that path is what the probe runs), then name
-/// the file by its identity: canonical path, size and modification time, plus device, inode and
-/// change time on Unix (creation time on Windows, whose stable std API has no file index).
 async fn executable_identity(
     program: &Path,
     path: &std::ffi::OsStr,
@@ -546,15 +538,12 @@ async fn executable_identity(
     .map_err(|_| Failure::new(Cause::Bug, "SSH executable identity unavailable"))?
 }
 
-/// One SSH launch: the probed file, its identity and the policy argv bound to them.
 struct Invocation {
     program: PathBuf,
     identity: String,
     argv: Vec<OsString>,
 }
 
-/// Asks one live control master to exit (`ssh -S <sock> -O exit`), bounded to 2 s. Best
-/// effort: a missing `ssh`, a non-master socket or a hung reply only cost that one socket.
 #[cfg(unix)]
 fn ask_master_exit(ssh: &Path, socket: &Path, child_path: Option<&std::ffi::OsStr>) {
     let mut command = std::process::Command::new(ssh);
@@ -589,7 +578,6 @@ fn ask_master_exit(ssh: &Path, socket: &Path, child_path: Option<&std::ffi::OsSt
     }
 }
 
-/// Only connection/authentication environment reaches SSH or SCP; Local verbs keep theirs.
 fn ssh_environment(command: &mut Command) {
     command.env_clear();
     for (name, value) in std::env::vars_os() {
@@ -1520,7 +1508,6 @@ impl Drop for CancelOnDrop {
     }
 }
 
-/// Production `Computer::scp` against an owned loopback sshd (tests/spec/agent/scp_loopback.py).
 #[cfg(all(test, target_os = "linux"))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod scp_loopback {
@@ -1530,7 +1517,6 @@ mod scp_loopback {
     use std::path::PathBuf;
     use std::time::Duration;
 
-    /// Runs only as the fixture script's child, inside its namespace; otherwise a no-op.
     #[tokio::test]
     async fn child() {
         let Some(spec) = std::env::var_os("AAC_SCP_LOOPBACK_CHILD") else {

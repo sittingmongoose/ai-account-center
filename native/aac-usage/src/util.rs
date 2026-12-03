@@ -342,8 +342,6 @@ pub struct Print {
     pub devin_next_key: Option<String>,
     pub devin_null_messages: Option<Box<crate::read::devin::NullMessages>>,
     pub devin_clock_ms: bool,
-    /// How far a read that the deadline cut got, and where this answer's rows for the file start
-    /// (DESIGN 16.1). None for a file read whole in one call.
     pub progress: Option<ReadProgress>,
     pub unreadable_records: Option<u64>,
     pub oldest_unreadable_ms: Option<i64>,

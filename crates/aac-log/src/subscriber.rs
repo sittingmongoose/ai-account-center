@@ -1,6 +1,3 @@
-//! A `tracing` subscriber that writes the service's events as log entries. Spans are not
-//! recorded. The event's `message` field is the entry message, an `event` field names the event
-//! (otherwise the target does), and every other field joins the context.
 use crate::{Extra, Level, Log};
 use serde_json::{Map, Value, json};
 use std::{fmt::Debug, sync::Arc};

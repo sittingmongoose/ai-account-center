@@ -1,7 +1,3 @@
-//! The wire format: today's helper request and response (version 2), with `discovery`, `reader`,
-//! `sessions` (identity evidence) and `messages` added. Rows, session rows and fingerprints are the
-//! Python helper's, so the server's merge, cache and incremental rules are unchanged.
-
 use crate::collector::{Collector, DevinCursor, Message, Row, SessionRow};
 use crate::discover::{self, Env};
 use crate::prior::{CompactHash, PriorPrint, PriorState, RawFingerprints, SettledConfirmed, unpack_settled_into};

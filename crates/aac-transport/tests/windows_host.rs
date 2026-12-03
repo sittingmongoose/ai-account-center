@@ -15,7 +15,6 @@ use aac_transport::SshPolicy;
 use std::path::PathBuf;
 use std::process::Command;
 
-/// The `-o` values in argv order, as `(name, value)` split at the first `=`.
 fn options(argv: &[std::ffi::OsString]) -> Vec<(String, String)> {
     let mut options = Vec::new();
     for pair in argv.windows(2) {
@@ -41,7 +40,6 @@ fn option<'a>(options: &'a [(String, String)], name: &str) -> &'a str {
         .1
 }
 
-/// What OpenSSH's own config parser read back for `key`, after `ssh -G` normalized it.
 fn parsed(argv: &[std::ffi::OsString], key: &str) -> String {
     let mut command = Command::new("ssh");
     command.args(["-G", "-F", "none"]);
@@ -61,7 +59,6 @@ fn parsed(argv: &[std::ffi::OsString], key: &str) -> String {
         .to_owned()
 }
 
-/// A Windows run directory deep past the 24-character shortening point, holding a space.
 fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
     let root = tempfile::Builder::new()
         .prefix("aac ssh policy ")

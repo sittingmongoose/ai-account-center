@@ -1,5 +1,3 @@
-//! Cursor standalone discovery and desktop collection wrapping `failover_additional::cursor`
-//! (`scripts/account-usage/cursor_usage.py` and `desktop_usage.py`).
 use crate::desktop_usage::{
     Credential, DesktopEnv, UsageError,
     helpers::{from_internal_cred, to_internal_cred},

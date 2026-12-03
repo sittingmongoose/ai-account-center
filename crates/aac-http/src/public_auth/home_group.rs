@@ -1,20 +1,3 @@
-//! `GET /api/views/home` on the owner host: the page's one read, from this boot's own owners.
-//!
-//! The TypeScript handler answered one request with three reads — the Accounts dashboard before its per-response
-//! pass, this process's Claude profile manifest and the Antigravity runtime's inventory — then composed the page's
-//! view from them. Every owner now exists here: the Accounts generation is the one this boot publishes (the shared
-//! `AccountUsageCache` the dashboard and tray read), the profile manifest is `profile_reads`' capped read, and the
-//! inventory is the runtime host's own `inventory`. The view is the same code the private service ran
-//! (`home_producer` → `home_fed`), so the bytes are `home@3`'s.
-//!
-//! Admission, guards and encoding are the TS route's, one for one: a signed-in browser session (a device gets
-//! `device_scope`), the platform/refresh query contract, `x-aac-home-context` decoded and validated (an unreadable
-//! context only means the answer has no view), `cache-control: no-store` from the query check onward, and
-//! `{"error":"Account usage could not be read safely."}` when the dashboard has no generation. When the producer or
-//! the fed view declines, the legacy shape answers with `view: null` and the reason's own line in `decline`: the
-//! page draws that refusal (it has no composer of its own). A request with nothing to compose from says no reason,
-//! and the page keeps its preparing state.
-
 use super::lifecycle_host;
 use super::owner_host::OwnerHost;
 use super::{DashboardAccess, DashboardPrincipal, Reply, header, service_error, set_header};
@@ -34,11 +17,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 
 use crate::home_fed::CONTEXT_HEADER;
-/// The one sentence every unreadable dashboard read answers.
 const UNREADABLE: &str = "Account usage could not be read safely.";
 const INVALID_QUERY: &str = "Select a valid desktop platform and refresh value.";
 
-/// This group's state: the boot's owners and the one Home producer over them.
 pub(super) struct Home {
     host: Weak<OwnerHost>,
     root: PathBuf,
@@ -65,8 +46,6 @@ impl Home {
         }
     }
 
-    /// The group's router for the owner host. One path; the handler keeps the method check so an
-    /// unlisted method answers the cut's API 404 rather than a 405 no route of the cut produces.
     pub(super) fn router(self: &Arc<Self>, router: Router) -> Router {
         router
             .route("/api/views/home", axum::routing::any(home_route))
@@ -91,14 +70,12 @@ async fn details_route(Extension(home): Extension<Arc<Home>>, request: Request) 
     home.details(&access, request).await
 }
 
-/// One Details request's query: the platform, the account and the `updatedAt` of the dashboard data the page drew.
 struct DetailsQuery {
     platform: &'static str,
     id: String,
     at: String,
 }
 
-/// `platform`, `id` and `at`, each at most once, and no other member.
 fn details_query(request: &Request) -> Option<DetailsQuery> {
     let mut platform = "mac";
     let mut seen_platform = false;
@@ -138,7 +115,6 @@ fn details_query(request: &Request) -> Option<DetailsQuery> {
     })
 }
 
-/// `mac`/`windows` and `true`/`false`, and no other query member, exactly as the TS route checks.
 fn query(request: &Request) -> Option<(&'static str, bool)> {
     let mut platform = "mac";
     let mut refresh = false;
@@ -170,8 +146,6 @@ fn query(request: &Request) -> Option<(&'static str, bool)> {
     Some((platform, refresh))
 }
 
-/// The read admission both view routes share: main's rules, with open mode readable on the network for GET/HEAD
-/// (owner's F4 = B) and every other request keeping its 401/403.
 fn admit_read(access: &DashboardAccess, method: &Method) -> Option<Reply> {
     match access.principal {
         DashboardPrincipal::Anonymous if access.open_read(method) => None,
@@ -190,8 +164,6 @@ fn admit_read(access: &DashboardAccess, method: &Method) -> Option<Reply> {
 }
 
 impl Home {
-    /// `GET /api/views/details`: one account's Details view from this boot's own owners, for the dashboard data the
-    /// page drew (`at` is that answer's `updatedAt`; a newer generation declines so the page draws its own).
     async fn details(&self, access: &DashboardAccess, request: Request) -> Reply {
         if request.method() == Method::OPTIONS {
             return super::lifecycle::options("GET, HEAD", "9");
@@ -314,8 +286,6 @@ impl Home {
         }
     }
 
-    /// The answer: the producer's three generations, the fed view, or the legacy shape with no view.
-    /// `None` is an unreadable dashboard (the caller answers the 500).
     #[allow(clippy::too_many_arguments)]
     async fn read(
         &self,
@@ -469,7 +439,6 @@ async fn local_dashboard(
     dashboard_of(cache, platform, secure, refresh).await
 }
 
-/// The held dashboard, and whether this read may ask the collector for a refresh (a Details read never does).
 async fn dashboard_of(
     cache: &AccountUsageCache,
     platform: &str,
@@ -512,7 +481,6 @@ async fn dashboard_of(
     Some((dashboard, updated))
 }
 
-/// `withOfferedViews`: the dashboard answer names the views this server builds.
 fn offered_views(mut dashboard: Value) -> Value {
     match dashboard.get_mut("server").and_then(Value::as_object_mut) {
         Some(server) => {
@@ -525,7 +493,6 @@ fn offered_views(mut dashboard: Value) -> Value {
     dashboard
 }
 
-/// The fed request's per-request facts, as `home-feed.ts` writes them.
 fn feed_header(
     platform: &str,
     secure: bool,
@@ -544,9 +511,6 @@ fn feed_header(
     String::from_utf8(aac_views::js_json::write(&Value::Object(feed))).ok()
 }
 
-/// The TS legacy answer's shape from the same reads: the rendered dashboard, the profile rows, the
-/// composed inventory, `view: null`, and — when this request was declined — the reason's own line in
-/// `decline`, which the page draws in place of a view. No reason means nothing was produced to decline.
 fn legacy(
     dashboard: &[u8],
     inputs: &Inputs,

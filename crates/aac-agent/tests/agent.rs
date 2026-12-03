@@ -159,8 +159,6 @@ async fn signin_fixture_is_read_only_and_reports_existing_expiry() {
     );
 }
 
-/// Central Logins step 3: a profile left on a delivered static token reports that token's
-/// fingerprint, never the token, beside the sign-in file that is gone.
 #[tokio::test]
 async fn signin_reports_a_static_token_fingerprint_and_never_the_token() {
     let home = tempfile::tempdir().unwrap();
@@ -400,9 +398,6 @@ async fn f2_signin_refuses_loose_or_linked_settings_json_and_reports_attention()
     }
 }
 
-/// AR5b (LIVE r34): T3 Code's settings name instances in non-ASCII and Claude Code's
-/// credentials may carry floats. signin-expiry has no helper behind it, so neither may
-/// decline the verb.
 #[tokio::test]
 async fn signin_expiry_reads_t3_settings_and_credentials_with_non_ascii_and_floats() {
     let home = tempfile::tempdir().unwrap();
@@ -431,9 +426,6 @@ async fn signin_expiry_reads_t3_settings_and_credentials_with_non_ascii_and_floa
     assert!(!event.to_string().contains("fixture-access"));
 }
 
-/// An unreadable settings.json leaf is Python's `read_failed()`: discovery is incomplete,
-/// the inventory still answers. Only a denied ancestor chain (or a platform without a
-/// search-capable descriptor) may decline the whole verb (qwen lane 2 recheck L1).
 #[cfg(unix)]
 #[tokio::test]
 async fn an_unreadable_settings_leaf_is_incomplete_discovery_not_a_verb_decline() {
@@ -871,9 +863,6 @@ async fn a_failover_frame_that_fails_the_strict_input_check_is_refused_honestly(
     }
 }
 
-/// W6: T3's helper subcommands dispatch before agent framing (`aac-agent --t3-issuer`
-/// with no parent and CLI exits 125, as W5's issuer bootstrap answers; any other
-/// unknown argument would exit 2).
 #[test]
 fn t3_helper_subcommands_run_before_agent_framing() {
     let status = std::process::Command::new(env!("CARGO_BIN_EXE_aac-agent"))
@@ -886,10 +875,6 @@ fn t3_helper_subcommands_run_before_agent_framing() {
     assert_eq!(status.code(), Some(125));
 }
 
-/// The agent exits after its terminal frame even while the parent keeps stdin open, as the
-/// controlled transport does (it holds stdin for cancel frames until the child exits). Release
-/// 31 dropped the runtime before `process::exit`, and the drop waited on the blocking stdin
-/// read, so every controlled call ran to its deadline and failed as a timeout.
 #[test]
 fn the_agent_exits_after_its_terminal_frame_with_stdin_still_open() {
     use std::io::{BufRead, Write};
@@ -1568,11 +1553,6 @@ sys.exit(p.returncode)
     assert!(saved_auth.exists(), "dry run must never move files");
 }
 
-/// Round-1 H1 (agent side) + H2 (agent side):
-/// - Omitted or null `beforeGrants` on `--codex-reset` `send` MUST be refused BEFORE any temp
-///   credential write or Codex launch.
-/// - A rotated credential with valid `beforeGrants` MUST return a distinct pre-consume refusal
-///   (`{"outcome": "not-sent", "reason": "identity-changed"}`) with zero Codex launches.
 #[cfg(target_os = "linux")]
 #[test]
 fn codex_reset_send_preconsume_refusals_and_before_grants_proof() {
@@ -1787,9 +1767,6 @@ for line in sys.stdin:
     assert_eq!(launch_count(), 1, "H1: rotation must never launch codex");
 }
 
-/// Round-1 H3: off-host Claude cut check MUST read the current static login summary on the
-/// identity-pinned renewal host over SSH (no token crosses SSH) and refuse stale or unreadable
-/// delivery even when `logins-registry.json` still marks `seen: "seen"`.
 #[cfg(target_os = "linux")]
 #[test]
 fn logins_quarantine_offhost_claude_cut_refuses_stale_or_unreadable_delivery() {
@@ -2044,9 +2021,6 @@ sys.exit(p.returncode)
     );
 }
 
-/// Round-1 H4 (quarantine): off-host quarantine resolves the T3 computer by stable id through the
-/// effective computer config (`<ccs>/computers.json` + `config.yaml` overrides) and requires an
-/// admitted SSH route off-host, never falling back to a stale packaged endpoint.
 #[cfg(target_os = "linux")]
 #[test]
 fn logins_quarantine_offhost_follows_private_computers_json_and_refuses_stale_endpoint() {
@@ -2255,8 +2229,6 @@ sys.exit(p.returncode)
     assert_eq!(after, before, "no SSH call when SSH route is absent");
 }
 
-/// Round-1 M4: quarantine's SSH probe and inventory MUST use `-F none` on `-G`, strip caller
-/// environment variables to the transport's minimal allowlist, and bound stalling probes.
 #[cfg(target_os = "linux")]
 #[test]
 fn logins_quarantine_offhost_ssh_bounds_probe_and_strips_caller_environment() {
@@ -2429,10 +2401,6 @@ sys.exit(p.returncode)
     );
 }
 
-/// Round-2 Finding 1 (agent side): the exact same transient non-401 JSON-RPC error returned by
-/// `codex app-server` during `send` MUST settle as `not-sent` when it occurs on
-/// `account/rateLimits/read` (before consume) and remain `unavailable` (ambiguous) when it occurs
-/// on `account/rateLimitResetCredit/consume`.
 #[cfg(target_os = "linux")]
 #[test]
 fn codex_reset_send_same_jsonrpc_error_pre_vs_post_consume() {
@@ -2633,9 +2601,6 @@ for line in sys.stdin:
     );
 }
 
-/// Round-2 Findings 2 & 3 (quarantine): off-host quarantine refuses YAML sequence tables,
-/// Hostname/transport overrides, IPv6 routes, and mismatched renewal vs dashboard SSH aliases
-/// with exit 1 before any SSH, while accepting the plain matching alias.
 #[cfg(target_os = "linux")]
 #[test]
 fn logins_quarantine_offhost_refuses_yaml_sequence_hostname_override_ipv6_and_renewal_mismatch() {
@@ -2947,8 +2912,6 @@ sys.exit(p.returncode)
     );
 }
 
-/// Round-2 Finding 4 (quarantine): a PATH-selected `ssh` wrapper whose background descendant
-/// inherits stderr MUST NOT make the probe outlive its bounded deadline after the wrapper is reaped.
 #[cfg(target_os = "linux")]
 #[test]
 fn logins_quarantine_offhost_ssh_probe_bounds_descendant_holding_stderr() {

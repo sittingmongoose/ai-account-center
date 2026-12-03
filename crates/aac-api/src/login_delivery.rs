@@ -80,9 +80,9 @@ pub struct DeliveryAccount {
     /// The account as the Accounts page shows it.
     #[serde(deserialize_with = "nullable")]
     pub label: String,
-    #[allow(missing_docs)]
+    /// Whether the account is marked never to receive delivered logins.
     pub never_deliver: bool,
-    #[allow(missing_docs)]
+    /// Whether that mark is fixed because the account is protected.
     pub never_deliver_fixed: bool,
 }
 

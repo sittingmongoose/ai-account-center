@@ -55,7 +55,6 @@ pub fn can_open_windows(profile: &Profile) -> bool {
             .is_some_and(|windows| windows.ssh_host.is_some())
 }
 
-/// The manifest's `readLauncher`: known fields only, unknown keys ignored.
 fn read_launcher(value: &Value, windows: bool) -> Option<Launcher> {
     let map = value.as_object()?;
     let mut launcher = Launcher {
@@ -91,7 +90,6 @@ fn read_launcher(value: &Value, windows: bool) -> Option<Launcher> {
     Some(launcher)
 }
 
-/// The email shape `/^[^\s@]+@[^\s@]+\.[^\s@]+$/`.
 fn email_shape(email: &str) -> bool {
     if email.chars().any(is_js_space) {
         return false;
@@ -107,7 +105,6 @@ fn email_shape(email: &str) -> bool {
         .any(|(index, c)| c == '.' && index > 0 && index < domain.len() - 1)
 }
 
-/// The manifest's `readProfile`.
 fn read_profile(value: &Value) -> Option<Profile> {
     let map = value.as_object()?;
     let email = read_text(map.get("email")?, 254)?;
@@ -195,7 +192,6 @@ pub struct PendingProfile {
     pub expected_email: Option<String>,
 }
 
-/// The pending registry's `parsePending`.
 pub(crate) fn parse_pending(value: &Value) -> Option<Vec<PendingProfile>> {
     let map = value.as_object()?;
     if map.get("version")? != &serde_json::json!(1) {

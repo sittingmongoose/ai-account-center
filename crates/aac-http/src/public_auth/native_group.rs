@@ -1,18 +1,3 @@
-//! The worker-removal routes the Rust front door answers itself, without the TypeScript
-//! adapters: the Status view, its answer history and answer sets, card media, deliverables,
-//! the store status and the history store's reads.
-//!
-//! The front door owns public admission (session, origin, device scope, JSON, body and query
-//! limits), the guards and the HTTP encoding. The owners stay where they are: every route is
-//! asked of the private service through [`super::owner_host`] with the verified principal, so
-//! the share readers, the answer journal, the store host and its collectors keep one owner and
-//! one writer. A boot without the matching owned group answers the honest decline
-//! ([`super::decline`]), never a second implementation of the owner.
-//!
-//! Encodings follow the TypeScript routes byte for byte: the fixed `{error, code}` sentences,
-//! `cache-control`, `vary`, the feed views' ETag and 304, and the file envelope's validated
-//! headers and lengths.
-
 use super::{DashboardAccess, DashboardPrincipal, Reply, owner_host::ServiceReply, set_header};
 use aac_views::decline::Decline;
 use axum::{
@@ -25,7 +10,6 @@ use serde_json::{Value as Json, json};
 use std::path::Path;
 use tokio::io::AsyncReadExt;
 
-/// This group's admission and encoding, over the one owner host.
 pub(super) struct Routes {
     host: std::sync::Arc<super::owner_host::OwnerHost>,
     cut: bool,
@@ -45,7 +29,6 @@ impl Routes {
         }
     }
 
-    /// The migrated groups use their Rust owners on cut boots.
     pub(super) fn owns(&self, method: &Method, path: &str) -> bool {
         (self.cut || self.legacy_switch) && owns_route(method, path)
     }
@@ -58,7 +41,6 @@ impl Routes {
         self.host.ready().await
     }
 
-    /// The in-process owners on a platform without the private service (Windows).
     async fn local(&self) -> Option<std::sync::Arc<crate::owners::Owners>> {
         self.host.local().await
     }
@@ -77,18 +59,15 @@ impl Routes {
     }
 }
 
-/// The reply's JSON body, when it is one; the service's routes answer JSON.
 fn json_of(reply: &ServiceReply) -> Option<Json> {
     serde_json::from_slice(&reply.body).ok()
 }
 
-/// `true` when the service named a decline (`x-aac-decline`): no owner for this route.
 fn declined(reply: &ServiceReply) -> bool {
     reply.status == StatusCode::SERVICE_UNAVAILABLE.as_u16()
         && reply.headers.contains_key("x-aac-decline")
 }
 
-/// The named reason of a decline (`stale`, `unsupported`, ...).
 fn decline_reason(reply: &ServiceReply) -> Option<&str> {
     reply
         .headers
@@ -96,15 +75,12 @@ fn decline_reason(reply: &ServiceReply) -> Option<&str> {
         .and_then(|value| value.to_str().ok())
 }
 
-/// A named decline: the M0 contract's answer, with the reason in the log (the TypeScript path
-/// answered from the same read; a worker-less boot has nobody else).
 fn decline_because(reason: &'static str) -> Reply {
     tracing::warn!(reason, "native group route declined");
     eprintln!("aac-http: native group route declined ({reason})");
     super::decline()
 }
 
-/// `MAX_STATUS_BODY_BYTES`, the answer set's own limit.
 const ANSWER_BODY_CAP: usize = 64 * 1024;
 const INVALID_BODY: (u16, &str, &str) = (
     400,
@@ -115,11 +91,8 @@ const UNEXPECTED_QUERY_STATUS: &str = "This request does not take a query string
 const ORIGIN_REQUIRED: &str = "This change requires the dashboard origin.";
 const JSON_REQUIRED: &str = "This change requires application/json.";
 const BODY_TOO_LARGE: &str = "The request body is too large.";
-/// How long the cold Status read keeps retrying a declining service, in total: one service link
-/// deadline, so a page waits for at most one slow hop rather than six.
 const STATUS_RETRY_TOTAL: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// `true` for every path this module answers (the caller then never forwards the request).
 fn owns_route(method: &Method, path: &str) -> bool {
     let path = path.strip_suffix('/').unwrap_or(path);
     if path == "/api/status/deliverable" {
@@ -154,7 +127,6 @@ fn store_path(path: &str) -> bool {
     )
 }
 
-/// `(writer, relative path)` of a card-media route, with the reference's path shapes.
 fn media(path: &str) -> Option<(&str, &str)> {
     let rest = path.strip_prefix("/api/status/files/")?;
     let (writer, relative) = rest.split_once('/')?;
@@ -162,7 +134,6 @@ fn media(path: &str) -> Option<(&str, &str)> {
         .then_some((writer, relative))
 }
 
-/// The few request facts the routes read, taken before the request is consumed.
 struct Facts {
     head: bool,
     accept_gzip: bool,
@@ -208,8 +179,6 @@ fn json_reply(status: u16, value: &Json) -> Reply {
     super::json_bytes(status, value.to_string().into_bytes())
 }
 
-/// The Status tab's read routes: a signed-in browser (`requireBrowserSession`), or any peer
-/// when the dashboard has no login at all (owner's F4 = B). Writes keep [`browser_only`].
 fn browser_read(access: &DashboardAccess) -> Option<Reply> {
     match &access.principal {
         DashboardPrincipal::Browser { .. } => None,
@@ -232,8 +201,6 @@ fn browser_read(access: &DashboardAccess) -> Option<Reply> {
     }
 }
 
-/// A write on a Status tab route: a signed-in browser only. Open mode keeps main's rule and
-/// never takes the read exception.
 fn browser_only(access: &DashboardAccess) -> Option<Reply> {
     match &access.principal {
         DashboardPrincipal::Browser { .. } => None,
@@ -255,8 +222,6 @@ fn browser_only(access: &DashboardAccess) -> Option<Reply> {
     }
 }
 
-/// The history store's reads: a session from the dashboard origin, a paired device token, or
-/// any peer in open mode (owner's F4 = B). These routes are read-only.
 fn store_read(access: &DashboardAccess, facts: &Facts) -> Option<Reply> {
     match &access.principal {
         DashboardPrincipal::Anonymous if access.open_mode() => return None,
@@ -329,8 +294,6 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// The history store's answer for one read the front door admitted: the body exactly, or the
-/// route's `store_unavailable` when the service hosts no store.
 async fn store_route(
     routes: &Routes,
     access: &DashboardAccess,
@@ -437,14 +400,10 @@ pub(super) async fn handle(routes: &Routes, access: &DashboardAccess, req: Reque
     }
 }
 
-/// The service declined busy: the store is still opening. That is a retryable failure, never
-/// "unavailable/missing", which would say there is no store.
 fn store_still_opening(reply: &ServiceReply) -> bool {
     declined(reply) && decline_reason(reply) == Some("busy")
 }
 
-/// `GET /api/store/status`: the hosted store's writer status, or the fallback's honest
-/// "unavailable" (never an invented one).
 async fn store_status(routes: &Routes, access: &DashboardAccess) -> Reply {
     let unavailable = || unavailable_status(routes.root());
     if crate::store_host::disabled() {
@@ -490,7 +449,6 @@ async fn store_status(routes: &Routes, access: &DashboardAccess) -> Reply {
     }
 }
 
-/// `GET /api/status/answers`.
 async fn answers_read(routes: &Routes, access: &DashboardAccess, raw: Option<&str>) -> Reply {
     const UNAVAILABLE: &str = "The answer history can't be read right now.";
     if let Some(reply) = browser_read(access) {
@@ -534,9 +492,6 @@ async fn answers_read(routes: &Routes, access: &DashboardAccess, raw: Option<&st
     }
 }
 
-/// The answer write's own admission: a signed-in browser, no query string, the dashboard
-/// origin. Kept apart from the owner so both flags of the origin gate can be measured
-/// without one (TEST-AUDIT X2).
 fn answers_admission(
     access: &DashboardAccess,
     facts: &Facts,
@@ -562,7 +517,6 @@ fn answers_admission(
     Ok(())
 }
 
-/// `POST /api/status/answers`: the route's guards, then the owner's own record path.
 async fn answers_post(
     routes: &Routes,
     access: &DashboardAccess,
@@ -657,15 +611,11 @@ async fn answers_post(
     }
 }
 
-/// The display zone the Status producers format in: the saved preference, else the reference's
-/// default. A zone the database does not hold declines (the reference's `Intl` throw).
 fn status_zone(root: &Path) -> Option<(String, crate::zone_facts::ZoneOffsets)> {
     let now = i64::try_from(now_ms()).ok()?;
     crate::zone_facts::status_zone(root, now)
 }
 
-/// `GET /api/status`: the service's own fed generations, with this request's clock and the
-/// display zone's offsets (the one fact the service cannot reproduce from its files).
 async fn status(
     routes: &Routes,
     access: &DashboardAccess,
@@ -785,7 +735,6 @@ fn query_decode(value: &str) -> Option<String> {
     percent_decode(&value.replace('+', " "))
 }
 
-/// The route's own filter contract (`parseScoreboardQuery`).
 fn scoreboard_query(raw: Option<&str>) -> Result<ScoreboardQuery, (&'static str, &'static str)> {
     let mut pairs: Vec<(String, String)> = Vec::new();
     for part in raw
@@ -845,8 +794,6 @@ fn scoreboard_query(raw: Option<&str>) -> Result<ScoreboardQuery, (&'static str,
     })
 }
 
-/// `GET /api/scoreboard`: the filters, the snapshot the service holds (its facts stay in
-/// the service), and the owned answer (bytes, ETag, view).
 async fn scoreboard(
     routes: &Routes,
     access: &DashboardAccess,
@@ -1042,8 +989,6 @@ fn fed_shared_bytes(
     out
 }
 
-/// One fed view reply: consumes the service's `ServiceReply` directly with zero body copy,
-/// preserving pre-compressed gzip `Bytes`, ETag, `x-aac-view`, and `304 Not Modified`.
 fn fed_view(reply: ServiceReply, if_none_match: Option<&str>) -> Reply {
     let header = |name: &str| {
         reply
@@ -1079,7 +1024,6 @@ fn fed_view(reply: ServiceReply, if_none_match: Option<&str>) -> Reply {
     fed_shared_bytes(reply.body, raw_len, gzip, &etag, &view)
 }
 
-/// A fed view whose bytes and ETag a local owner wrote (e.g. Home with page context).
 pub(super) fn fed_bytes(
     body: Vec<u8>,
     etag: &str,
@@ -1114,7 +1058,6 @@ pub(super) fn fed_bytes(
     fed_shared_bytes(axum::body::Bytes::from(body), raw_len, false, etag, view)
 }
 
-/// The reports root the media route reads (`AgentReportsReader`'s rule).
 fn reports_root() -> String {
     let env = std::env::var("AAC_AGENT_REPORTS_DIR").ok();
     aac_status::share::agent_reports_root(env.as_deref())
@@ -1122,7 +1065,6 @@ fn reports_root() -> String {
         .into_owned()
 }
 
-/// `GET|HEAD /api/status/files/<writer>/<path>`: the admitted card media and its range headers.
 async fn card_media(
     access: &DashboardAccess,
     facts: &Facts,
@@ -1166,7 +1108,6 @@ async fn card_media(
     .await
 }
 
-/// The share route's own headers, on every reply including refusals.
 fn share_headers(mut reply: Reply) -> Reply {
     set_header(&mut reply, "cache-control", "no-store");
     set_header(&mut reply, "x-content-type-options", "nosniff");
@@ -1180,7 +1121,6 @@ fn share_headers(mut reply: Reply) -> Reply {
     reply
 }
 
-/// `GET|HEAD /api/status/deliverable?path=...`: the share route's own refusals, then one file.
 async fn deliverable(
     access: &DashboardAccess,
     req: Request,
@@ -1222,7 +1162,6 @@ async fn deliverable(
     share_headers(read_file("/api/status/deliverable", roots, input).await)
 }
 
-/// The share route's query: exactly `path`, a safe relative path under one allowed base.
 fn deliverable_path(raw: Option<&str>) -> Option<String> {
     let raw = raw?;
     let mut pairs = raw.split('&');
@@ -1276,7 +1215,6 @@ fn percent_decode(value: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// Serve the checked descriptor directly, including ranges larger than the private JSON cap.
 async fn read_file(route: &'static str, roots: crate::read_files::FileRoots, input: Json) -> Reply {
     let body = input.to_string();
     let Ok(Some((prepared, file))) = tokio::task::spawn_blocking(move || {
@@ -1324,8 +1262,6 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
 
-    /// X2: the answer write's origin gate with same-origin assumed and no Origin header.
-    /// The guard is the same one `answers_post` calls before it touches the owner.
     #[tokio::test]
     async fn an_answer_write_without_an_origin_header_is_refused() {
         let request = Request::builder()
@@ -1531,10 +1467,6 @@ mod tests {
             .expect("request")
     }
 
-    /// F4 (owner's B): with dashboard auth off, a LAN peer's reads pass the auth gate and reach
-    /// the owner selection, exactly as the composed front door's open mode serves them. With
-    /// auth on the same reads keep their 401/403, and the one Status write keeps the browser
-    /// gate in open mode too.
     #[tokio::test]
     async fn open_mode_reads_reach_the_owner_selection_and_writes_keep_the_browser_gate() {
         let host = super::super::owner_host::OwnerHost::new(Default::default(), true);

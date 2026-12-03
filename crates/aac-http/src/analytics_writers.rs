@@ -1,13 +1,3 @@
-//! The quota-history sampler and activity scheduler share the host's store Engine.
-//!
-//! The quota sampler coalesces both platforms' fed dashboards, imports the JSON history once, and
-//! records the live readings on the account-refresh cadence. The activity scheduler calls lane E's
-//! `scan-usage` verb per configured computer (local and remote), shapes the rows into reports and
-//! ingests them on the converge cadence, keeping each source's state for the owned read.
-//!
-//! Registered agents discover their own standard and T3 roots. The dashboard computer's
-//! PM-Experiments roots are supplied by the discovery job below. Only the saved
-//! dashboard's additional roots need to travel with the scan request.
 use crate::store_host::StoreHost;
 use aac_store::activity;
 use aac_store::collect::{self, Pricing, PricingResolution, Rates};
@@ -38,27 +28,17 @@ mod scan_answer;
 mod scan_print;
 mod scan_state;
 
-/// The job's tick: the activity background's every-15s cadence; each writer checks its own deadline.
 const TICK_MS: u64 = 15_000;
-/// The first pass waits for the front door to feed its inputs.
 const FIRST_PASS_MS: u64 = 20_000;
 const DAY: i64 = 86_400_000;
-/// The activity converge window and interval (`account-analytics-activity.ts`).
 const CONVERGE_WINDOW_MS: i64 = 10 * 60_000;
 const CONVERGE_INTERVAL_MS: i64 = 60_000;
-/// One scan's budget and response cap (the transport's scan frame cap times two).
 const SCAN_DEADLINE_MS: u64 = 120_000;
-/// The scanner's own budget inside one scan call. The scanner caps it at 120 s and the agent
-/// stops the call at SCAN_DEADLINE_MS; a shorter budget lets a long first scan return its
-/// partial rows and fingerprints (resumed next pass) instead of the agent deadline killing it.
 const SCANNER_BUDGET_MS: u64 = 90_000;
 const SCAN_MAX_BYTES: usize = 16 * 1024 * 1024;
-/// The archive walk's bounds (`usage-backfill.ts`).
 const MAX_ARCHIVE_FILES: usize = 2000;
 const MAX_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
 
-/// The writers' shared state across passes: the once-only backfill flag, the ingest trimmer, the
-/// activity source states and cadence marks, and the last quota sample time.
 #[derive(Default)]
 struct WriterState {
     ingestor: Ingestor,
@@ -76,10 +56,6 @@ struct QuotaState {
     last_quota_ms: i64,
 }
 
-/// The collection aggregation's [`Pricing`] seam over the G15 Rust resolver: the same
-/// `getModelPricingWithSource` lookup the TS collector uses, reading the registry cache the
-/// scheduled `ModelsDevRefresh` keeps fresh. Interior mutability carries the resolver's memo.
-/// One pass's resolutions are remembered: every computer and tool asks for the same few models.
 struct ResolverPricing {
     resolver: Mutex<aac_views::pricing::Resolver>,
     resolved: Mutex<HashMap<(String, Option<String>), PricingResolution>>,
@@ -135,7 +111,6 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// `archiveFiles`: a bounded depth-first walk (depth ≤ 3, ≤ 2000 files), sorted by name.
 fn archive_files(directory: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     if depth > 3 || out.len() >= MAX_ARCHIVE_FILES {
         return;
@@ -160,7 +135,6 @@ fn archive_files(directory: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// `readArchiveFile`: a file's bytes, gunzipped when `.gz`, bounded at 64 MiB.
 fn read_archive_file(root: &Path, file: &Path) -> Option<Vec<u8>> {
     use aac_files::read::{Ancestors, Read, ReadPolicy};
     let policy = ReadPolicy::capped(MAX_ARCHIVE_BYTES).ancestors(Ancestors::NoLinkBelow(root));
@@ -184,7 +158,6 @@ fn read_archive_file(root: &Path, file: &Path) -> Option<Vec<u8>> {
     }
 }
 
-/// The backfill sources the host reads: the archive files plus the main history file.
 fn backfill_sources(
     engine: &aac_store::engine::Engine,
     ccs_dir: &Path,
@@ -261,7 +234,6 @@ fn backfill_sources(
     (sources, unreadable)
 }
 
-/// The quota sampler's pass: import the history once, then record the coalesced fed dashboards.
 fn quota_pass(
     engine: &aac_store::engine::Engine,
     snapshot: Option<&Value>,
@@ -299,13 +271,11 @@ fn quota_pass(
     }
 }
 
-/// The quota cadence: the account-refresh interval clamped to [30s, 1h] (`schedule()`).
 fn quota_interval_ms(refresh_seconds: i64) -> i64 {
     let configured = refresh_seconds.saturating_mul(1000);
     configured.clamp(30_000, 3_600_000)
 }
 
-/// What every report of one pass reads besides its own sources and worker results.
 struct ReportFrame<'a> {
     window_from_ms: i64,
     now: i64,
@@ -313,27 +283,14 @@ struct ReportFrame<'a> {
     scanner_owned: &'a HashSet<String>,
 }
 
-/// One pass's reports, built a group of sources at a time as soon as the group's worker results
-/// are ready, then trimmed against the last accepted pass and typed. The pass holds these
-/// trimmed typed reports (what changed since the last accepted pass) instead of every
-/// computer's worker trees until its end.
-///
-/// The same reports as one `build_activity_reports_owned` call over every source: a report reads
-/// only its own source and the worker results of its tool and computer, and a group always
-/// holds every source of each tool and computer it builds (the caller's grouping guarantees it).
 #[derive(Default)]
 struct Shaped {
-    /// By the source's index in the pass's states, so they are ingested in that order.
     reports: std::collections::BTreeMap<usize, (aac_store::contract::Report, report::Remember)>,
-    /// Every source whose report was built, refused or not.
     built: HashSet<usize>,
-    /// A report the typed contract refused: the pass ingests nothing, as when the one
-    /// `contract_reports` call over every report failed.
     refused: bool,
 }
 
 impl Shaped {
-    /// The reports of `states[indexes]`, reading `local` and `remote` (handed over).
     fn build(
         frame: &ReportFrame<'_>,
         states: &[Value],
@@ -357,7 +314,6 @@ impl Shaped {
         indexes.into_iter().zip(reports).collect()
     }
 
-    /// Trim and type built reports, one at a time: each full report is dropped once trimmed.
     fn keep(&mut self, ingestor: &Ingestor, built: Vec<(usize, Value)>) {
         for (index, built) in built {
             self.built.insert(index);
@@ -374,7 +330,6 @@ impl Shaped {
         }
     }
 
-    /// Take in another group's reports.
     fn merge(&mut self, other: Shaped) {
         self.reports.extend(other.reports);
         self.built.extend(other.built);
@@ -385,10 +340,6 @@ impl Shaped {
         self.built.contains(&index)
     }
 
-    /// One computer's sources of the scanner's tools other than Claude (`states[start..]`, the
-    /// computer's): each reads only its own source and this computer's worker results of its
-    /// tool, and every source of those tools on this computer is here. Claude's wait for the
-    /// mirror owners; sources of other tools may read the local results.
     fn computer_sources(
         states: &[Value],
         start: usize,
@@ -403,7 +354,6 @@ impl Shaped {
             .collect()
     }
 
-    /// Every Claude source of `host` not built yet: they read that computer's Claude worker.
     fn claude_sources(&self, states: &[Value], host: &str) -> Vec<usize> {
         (0..states.len())
             .filter(|&index| {
@@ -414,16 +364,12 @@ impl Shaped {
             .collect()
     }
 
-    /// The sources not built yet: no worker result of the pass names them (failed reads,
-    /// Claude without a part), or they read the local results.
     fn rest_sources(&self, states: &[Value]) -> Vec<usize> {
         (0..states.len())
             .filter(|&index| !self.is_built(index))
             .collect()
     }
 
-    /// The typed reports in source order with the digests to remember, or `None` when one
-    /// report was refused by the contract.
     fn finish(self) -> Option<(Vec<aac_store::contract::Report>, Vec<report::Remember>)> {
         if self.refused {
             return None;
@@ -432,7 +378,6 @@ impl Shaped {
     }
 }
 
-/// A worker result as the report builder reads it, the worker moved in (`json!` would copy it).
 fn worker_entry(tool: &str, host: &str, worker: Value) -> Value {
     let mut entry = Map::new();
     entry.insert("tool".into(), json!(tool));
@@ -441,8 +386,6 @@ fn worker_entry(tool: &str, host: &str, worker: Value) -> Value {
     Value::Object(entry)
 }
 
-/// A computer's Claude part until the pass's Claude end: read back from the checkpoint the pass
-/// saved (nothing held meanwhile), or set aside compressed when the checkpoint was not saved.
 enum ClaudePart<'h> {
     Saved {
         host: &'h str,
@@ -494,13 +437,6 @@ impl<'h> ClaudePart<'h> {
     }
 }
 
-/// The pass's Claude reports, the parts read back one at a time: `prepare_live` (reconcile,
-/// owner choice, remember) taken apart so only one part is decoded at once. Each part is read to
-/// reconcile it and note its names, then the mirror owners are chosen over every part's names,
-/// then, in computer order, each part keeps the rows its computer owns, is remembered, and its
-/// worker and reports are built before the next is read (each report reads only its own
-/// computer's). When the owners cannot be updated, every part's source is unreadable and none of
-/// its reports is kept.
 fn shape_claude(
     engine: &aac_store::engine::Engine,
     parked: Vec<ClaudePart<'_>>,
@@ -561,7 +497,6 @@ fn shape_claude(
     }
 }
 
-/// A pass's start: the scheduler's clock reading and the monotonic instant it was taken.
 struct PassClock {
     started_ms: i64,
     started: std::time::Instant,
@@ -575,16 +510,12 @@ impl PassClock {
         }
     }
 
-    /// Record the pass as fetched when it finished, so the next one waits a full interval
-    /// after this one ends (a 65 s pass with a 60 s interval must not restart 15 s later).
     fn finish(&self, state: &mut WriterState) {
         let elapsed = i64::try_from(self.started.elapsed().as_millis()).unwrap_or(i64::MAX);
         state.fetched_at = self.started_ms.saturating_add(elapsed);
     }
 }
 
-/// Whether the activity collection is due (`startIfDue`): the converge interval while a scan is
-/// converging, else the refresh interval, since the last fetch.
 fn activity_due(state: &WriterState, now: i64, refresh_interval_ms: i64) -> bool {
     let interval = match state.scanning_since {
         Some(since) if now - since < CONVERGE_WINDOW_MS => {
@@ -595,7 +526,6 @@ fn activity_due(state: &WriterState, now: i64, refresh_interval_ms: i64) -> bool
     now - state.fetched_at >= interval
 }
 
-/// Validate the scanner's v2 answer: the reader name and the kinds set the request named.
 fn valid_scan_answer(answer: &Answer, kinds: &[String]) -> bool {
     if answer.version.as_u64() != Some(2) {
         return false;
@@ -653,10 +583,6 @@ fn extra_roots(preferences: Option<&Value>, host: &str) -> (Value, HashSet<&'sta
     (Value::Object(roots), overflow, generic)
 }
 
-/// A scan's source state. `readable` says the kind has readable usage worth keeping: rows in
-/// the answer or rows the cache already holds for it. A few unreadable records beside readable
-/// rows stay partial (the Devin case); only a scan with no readable records, or a read
-/// failure, is unreadable.
 fn scan_state(answer: &Answer, kind: &str, readable: bool) -> (&'static str, Option<&'static str>) {
     let read = answer.read(kind);
     let state = read["state"].as_str();
@@ -685,7 +611,6 @@ fn scan_state(answer: &Answer, kind: &str, readable: bool) -> (&'static str, Opt
     }
 }
 
-/// Whether the kind has readable rows: in the answer or in the cache's hold.
 fn has_readable_records(answer: &Answer, cache: &scan_state::Cache, kind: &str) -> bool {
     answer.had_rows(kind)
         || cache
@@ -695,8 +620,6 @@ fn has_readable_records(answer: &Answer, cache: &scan_state::Cache, kind: &str) 
             .any(|row| &*row.kind == kind)
 }
 
-/// Whether the answer itself is incomplete: record-level read errors or a non-final read
-/// state. Such an answer is applied as incomplete, whatever the cache held before (r1 High).
 fn answer_incomplete(answer: &Answer, kind: &str) -> bool {
     let read = answer.read(kind);
     read["unreadable"] == true
@@ -710,9 +633,6 @@ fn answer_incomplete(answer: &Answer, kind: &str) -> bool {
         )
 }
 
-/// One tool of a valid scanner answer applied to the cache: its source state. The writer reports
-/// the tool's cached rows, read in place from the cache ([`scan_state::of_kind`]).
-/// `flags` are (settled prints packed, source limited, experiment discovery still running).
 #[cfg(test)]
 fn scanned_kind(
     answer: &mut Answer,
@@ -734,8 +654,6 @@ fn scanned_kind(
     applied.expect("an apply in memory does not fail")
 }
 
-/// `scanned_kind` with the apply given: the pass applies a tool's answer to the checkpoint
-/// one bucket at a time ([`scan_state::Change::apply`]); `cache` holds the tool's rows.
 fn scanned_kind_with(
     answer: &mut Answer,
     kind: &str,
@@ -871,8 +789,6 @@ fn scan_request(
     request
 }
 
-/// One scan request. The arguments' text is held once: shared with the transport, and kept
-/// past the agent's call only for the fixed scanner's fallback.
 async fn scan_host(
     agents: &Arc<crate::agent_transport::Agents>,
     host: &crate::agent_transport::UsageHost,
@@ -969,9 +885,6 @@ fn failed_scan_states(host: &str, kinds: &[String], agent_missing: bool) -> Vec<
         .collect()
 }
 
-/// The activity scheduler's pass: scan each configured computer, shape and ingest the reports.
-/// One request of a computer's pass: skipped before its call (its prints could not be carried
-/// within the frame), or the call's answer.
 enum Call {
     Skipped,
     Answered {
@@ -980,15 +893,11 @@ enum Call {
     },
 }
 
-/// A computer's answers applied: its Claude part (set aside) and other tools' worker results.
 struct Applied<'h> {
     claude: Option<ClaudePart<'h>>,
     remote: Vec<Value>,
 }
 
-/// Price and validate this tool's accepted, in-window messages for the outbox.
-/// Invalid messages are logged and skipped individually so they never abort the scan pass or
-/// drop hour cells.
 fn stage_tool_messages(
     source: &mut Value,
     msgs: &[aac_store::scan_row::ScanMessage],
@@ -1086,8 +995,6 @@ fn stage_tool_messages(
     staged
 }
 
-/// Finish both hour commits before any outbox entries can be published. The next successful
-/// scan can rebuild its report from the rows kept in the same checkpoint as the outbox.
 fn ingest_live_reports(
     engine: &aac_store::engine::Engine,
     reports: &[aac_store::contract::Report],
@@ -1139,13 +1046,8 @@ fn ingest_live_reports(
     Ok(result)
 }
 
-/// What [`apply_calls`] gave: the applied answers, and the save (None when not saved).
 type Saved = Option<aac_store::error::Result<(scan_state::Written, Option<[u8; 32]>)>>;
 
-/// Apply a computer's answers in request order, one tool at a time, in one store transaction
-/// ([`scan_state::Checkpoint::change`]): each tool's source state, its worker result (Claude's
-/// rows are kept for the mirror owners), and the checkpoint saved when an answer was valid.
-/// `flags` gives a tool's (source limited, experiment discovery still running).
 #[allow(clippy::too_many_arguments)]
 fn apply_calls<'h>(
     checkpoint: &mut scan_state::Checkpoint,
@@ -1272,7 +1174,6 @@ fn apply_calls<'h>(
         })
 }
 
-/// A computer's Claude rows, set aside compressed until the pass's Claude end.
 fn claude_part<'h>(
     host: &'h str,
     state_index: usize,
@@ -1564,7 +1465,6 @@ async fn activity_pass(
     }
 }
 
-/// The refresh interval the front door's account-refresh settings name (seconds), default 60.
 fn refresh_seconds(ccs_dir: &Path) -> i64 {
     crate::registered::file(ccs_dir, "account-refresh-settings")
         .and_then(|(file, policy)| {
@@ -1640,7 +1540,6 @@ async fn migrate_files(
     .unwrap_or(false)
 }
 
-/// The hosted store's writer jobs consume the existing collection generation and agent pool.
 pub(crate) async fn analytics_jobs(
     store: Arc<StoreHost>,
     dashboard: impl Fn(i64) -> Option<Value> + Send + Sync + 'static,
@@ -1856,7 +1755,6 @@ fn report_writer_failure(name: &'static str, error: &tokio::task::JoinError) {
 mod tests {
     use aac_store::scan_row::ScanRow;
 
-    /// The writer's per-tool step, plus the tool's cached rows as the scanner's objects.
     fn scanned_kind(
         answer: &serde_json::Value,
         kind: &str,
@@ -2201,8 +2099,6 @@ mod tests {
         assert!(detail.contains("no numeric usage"));
     }
 
-    /// A few unreadable records keep the readable usage: the source is partial and the page
-    /// names how many records were unreadable (the Devin case).
     #[test]
     fn unreadable_records_project_to_a_partial_source_with_the_count() {
         let dir = tempfile::tempdir().expect("fixture home");
@@ -2403,9 +2299,6 @@ mod tests {
         assert_eq!(source["state"], "unreadable");
         assert_eq!(source["cause"], "agent_missing");
     }
-    /// FINAL-ASTRA H2: complete empty reads are no_usage with a complete read, and unreadable
-    /// reads stay incomplete, through the scanner, the writer's per-tool pass, Claude's mirror
-    /// selection, the reports and the Store.
     #[cfg(unix)]
     #[test]
     fn analytics_empty_and_unreadable_sources_reach_the_store() {
@@ -2532,12 +2425,10 @@ mod tests {
         }
     }
 
-    /// The activity source states the last pass produced (the owned read's live grid).
     fn source_states(state: &Mutex<WriterState>) -> Vec<Value> {
         state.lock().map(|s| s.states.clone()).unwrap_or_default()
     }
 
-    /// Ingest a pass's reports directly (the owned read / backfill path).
     fn ingest_reports(
         engine: &aac_store::engine::Engine,
         reports: &[Value],
@@ -2547,7 +2438,6 @@ mod tests {
         serde_json::to_value(result).map_err(|e| e.to_string())
     }
 
-    /// The quota cadence clamp.
     fn interval_for(refresh_seconds: i64) -> i64 {
         quota_interval_ms(refresh_seconds)
     }
@@ -2763,8 +2653,6 @@ mod tests {
         );
     }
 
-    /// Some records unreadable beside readable ones: the scan is partial, not a read failure,
-    /// and the source counts carry how many records were unreadable (the Devin case).
     #[test]
     fn unreadable_records_with_readable_rows_is_partial() {
         let answer = json!({
@@ -2789,9 +2677,6 @@ mod tests {
         assert_eq!(source["counts"]["unreadableRecords"], json!(2));
     }
 
-    /// r1 Medium: a file read failure with a readable cell keeps the failure; the
-    /// mixed-record note never appears on cause `read_failed`, even through the Store
-    /// (report `partial` -> grid `cached`) with the count attached.
     #[test]
     fn a_read_failure_never_gains_the_mixed_record_note() {
         let dir = tempfile::tempdir().expect("fixture home");
@@ -2879,9 +2764,6 @@ mod tests {
         );
     }
 
-    /// r2 High: rows dropped after the cache apply (here the worker's future-dated cut-off)
-    /// must still end `unreadable/read_failed` when the published report has zero cells with
-    /// unreadable records. Two real Devin replies on a fixed writer clock.
     #[test]
     fn a_worker_dropped_row_leaves_no_readable_usage_claim() {
         let dir = tempfile::tempdir().expect("fixture home");
@@ -3025,11 +2907,6 @@ mod tests {
         );
     }
 
-    /// A mixed live read whose only readable hour falls before the Store's settle line adds
-    /// no cells, so the source has no usable usage: it is `unreadable/read_failed`, never
-    /// `cached` with a "Cached" badge for a source with no usage. Two real Devin scans on a
-    /// fixed writer clock: a complete no_usage read advances the settle line, then a mixed
-    /// read whose readable hour is older than it.
     #[test]
     fn a_mixed_read_with_no_ingested_cells_is_a_read_failure() {
         let dir = tempfile::tempdir().expect("fixture home");
@@ -3206,7 +3083,6 @@ mod tests {
         assert_eq!(activity["sources"][0]["unreadableRecords"], json!(1));
     }
 
-    /// Every record unreadable and nothing readable: the scan is unreadable.
     #[test]
     fn unreadable_records_without_readable_rows_is_unreadable() {
         let answer = json!({
@@ -3220,7 +3096,6 @@ mod tests {
         );
     }
 
-    /// A file-level read failure stays unreadable even beside readable rows.
     #[test]
     fn a_read_failure_stays_unreadable() {
         let answer = json!({
@@ -3234,10 +3109,6 @@ mod tests {
         );
     }
 
-    /// r1 High: the last readable row must not be evicted into a "Scanning" state. Two real
-    /// Devin scanner answers through the writer and the Store: the second replaces the only
-    /// cached reply with an unreadable one, so the source is unreadable/read_failed with the
-    /// failure detail, never "Scanning" with zero published cells.
     #[test]
     fn a_replaced_last_readable_row_is_a_read_failure_not_scanning() {
         let dir = tempfile::tempdir().expect("fixture home");
@@ -4674,8 +4545,6 @@ mod shaped_tests {
         format!("{:016x}", 0x5eed_0000_u64 + seed as u64)
     }
 
-    /// One tool's worker result on `host`: `files` files, each a session with hour rows over the
-    /// last three days; `bump` raises one file's tokens (a later pass that changed one day).
     fn worker(tool: &str, host: &str, files: usize, bump: u64, dir: &Path) -> Value {
         let mut rows = Vec::new();
         let mut srows = Vec::new();
@@ -4708,8 +4577,6 @@ mod shaped_tests {
         aac_num::ecma::to_iso_string(at).expect("iso")
     }
 
-    /// A pass's sources, computer by computer (as the pass pushes them), with the worker
-    /// results each computer's scans returned, the Claude workers, and the local results.
     struct Pass {
         states: Vec<Value>,
         computers: Vec<(usize, Vec<Value>)>,
@@ -4771,7 +4638,6 @@ mod shaped_tests {
         aac_providers::scanner_kinds().map(str::to_owned).collect()
     }
 
-    /// Before: every worker result held, one report call, one trim, one typed contract.
     fn all_at_once(pass: Pass, ingestor: &Ingestor) -> (Vec<u8>, Vec<report::Remember>) {
         let mut remote: Vec<Value> = pass.computers.into_iter().flat_map(|(_, r)| r).collect();
         for (host, worker) in pass.claude {
@@ -4791,7 +4657,6 @@ mod shaped_tests {
         (serde_json::to_vec(&typed).expect("typed"), remember)
     }
 
-    /// After: each computer's reports as it is read, Claude one computer at a time, the rest.
     fn shaped(pass: Pass, ingestor: &Ingestor) -> (Vec<u8>, Vec<report::Remember>) {
         let owned = scanner_owned();
         let none = HashSet::new();
@@ -4843,7 +4708,6 @@ mod shaped_tests {
         }
     }
 
-    /// A computer's Claude part: `files` files, a session each; every third file a mirror.
     fn claude_part(
         host: &'static str,
         state_index: usize,

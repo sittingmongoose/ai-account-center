@@ -123,7 +123,6 @@ pub fn socket_state(_socket_path: &Path, _timeout_ms: u64) -> SocketState {
     SocketState::Unknown
 }
 
-/// `nativeBinaryProblem(home, uid)`: false when `~/.local/bin/agy` is a safe owned executable.
 fn native_binary_problem(home: &Path, uid: Option<u32>) -> bool {
     let _ = uid;
     let binary = home.join(".local").join("bin").join("agy");
@@ -146,7 +145,6 @@ fn native_binary_problem(home: &Path, uid: Option<u32>) -> bool {
     false
 }
 
-/// Owned-binary check for Antigravity sign-in preflight.
 pub(crate) fn native_binary_problem_public(home: &Path, uid: Option<u32>) -> bool {
     native_binary_problem(home, uid)
 }

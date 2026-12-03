@@ -1,12 +1,8 @@
-//! The native sampler sends writes to the same private generation that serves its reads.
 use super::owner_host::OwnerHost;
 use serde_json::json;
 
-/// The front door's service principal word (`VerifiedPrincipal::valid`).
 const SERVICE: &str = r#"{"kind":"session","id":"front-door","role":"service"}"#;
 
-/// Forward a completed native generation to the existing store owner. The G14
-/// sampler consumes its regular feed and keeps its history import order.
 pub(super) async fn publish_usage(
     host: &OwnerHost,
     cache: &crate::account_usage::AccountUsageCache,
@@ -30,7 +26,6 @@ pub(super) async fn publish_usage(
         )
         .await;
 }
-/// One pushed usage sample: the service's share writer takes it on its own blocking task.
 pub(super) async fn usage_sample(host: &OwnerHost, payload: serde_json::Value) -> bool {
     host.request(
         "POST",

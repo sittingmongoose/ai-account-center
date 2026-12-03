@@ -1,7 +1,3 @@
-//! L1 build check: what this running service is. TS records it in the boot descriptor and an
-//! attaching front door refuses a boot whose identity differs from its own binary's. It travels
-//! only on authenticated replies to `/api/health` as `x-aac-service-build`; the public health
-//! body stays `{"status":"ok"}`.
 use axum::http::HeaderValue;
 use sha2::{Digest, Sha256};
 use std::{fs::File, io, io::Read, path::PathBuf};
@@ -10,16 +6,12 @@ use std::{fs::File, io, io::Read, path::PathBuf};
 /// events); 3: R3 (the store host's internal route and boot store config).
 pub const PROTOCOL: u32 = 3;
 
-/// The header carrying the identity.
 pub(crate) const HEADER: &str = "x-aac-service-build";
 pub(crate) const LIFECYCLE_HEADER: &str = "x-aac-lifecycle-owner";
 
-/// `{commit, sha256, protocol, storeSchema}`, already encoded as the header value.
 #[derive(Clone)]
 pub(crate) struct Identity(HeaderValue);
 
-/// The running image: on Linux `/proc/self/exe` still names the bytes this process runs even
-/// after an in-place upgrade replaced the file.
 fn executable() -> io::Result<PathBuf> {
     let proc_exe = PathBuf::from("/proc/self/exe");
     if proc_exe.exists() {
@@ -28,8 +20,6 @@ fn executable() -> io::Result<PathBuf> {
     std::env::current_exe()
 }
 
-/// The installed binary's location for finding assets next to it. Some Unix
-/// launchers report the path of the package-manager symlink.
 pub(crate) fn executable_path_for_assets() -> io::Result<PathBuf> {
     std::env::current_exe().map(resolve_asset_path)
 }
@@ -59,7 +49,6 @@ fn sha256_hex(path: &PathBuf) -> io::Result<String> {
 }
 
 impl Identity {
-    /// Hash this process's own executable once, at start.
     pub(crate) fn current() -> io::Result<Self> {
         Self::for_binary(&executable()?)
     }

@@ -209,8 +209,6 @@ impl AccountUsageCache {
         Ok(patched)
     }
 
-    /// One selector's patch: a selector without a held generation, or one that does not
-    /// list the id, keeps its generation unchanged, like `replace_row`.
     fn rename_in(
         &self,
         desktop: Desktop,
@@ -386,8 +384,6 @@ pub(crate) fn source(platform: &str, secure: bool) -> String {
     format!("{HOME_DASHBOARD}{platform}-{}", u8::from(secure))
 }
 
-/// The generation's prepared dashboard (D8 option A): warm if it is the variant last read,
-/// otherwise prepared from its compressed payload by the feed.
 pub(crate) fn prepared(
     feeds: &Feeds,
     source: &str,
@@ -396,8 +392,6 @@ pub(crate) fn prepared(
     feeds.dashboard(source, &generation.id)
 }
 
-/// The batch readers' dashboard: prepared when cold, but it does not claim the one warm variant
-/// (the hub and Analytics read Mac and Windows every pass, and must not evict the page's choice).
 pub(crate) fn prepared_batch(
     feeds: &Feeds,
     source: &str,
@@ -481,9 +475,6 @@ mod tests {
         assert_eq!(observation.windows[0].model_ids, Some(vec!["gpt-5".into()]));
     }
 
-    /// A saved name is in the very generation the pages already hold, so Accounts and Home name the
-    /// account as saved without waiting for the next collect. The owner's email shows only where the
-    /// provider reports none, a clear removes it, and a selector without the row keeps its generation.
     #[test]
     fn a_saved_name_patches_the_held_generations_without_a_collect() {
         let cache = AccountUsageCache::default();

@@ -150,7 +150,6 @@ impl Places {
         }
     }
 
-    /// The root a place's folders must not link below.
     fn root(&self, kind: Kind) -> &Path {
         match kind {
             Kind::CodexSaved => &self.ccs,
@@ -313,9 +312,6 @@ fn moved_facts(places: &Places, id: &str) -> Option<(u64, String)> {
     }
 }
 
-/// Undo the moves that succeeded. The recovery record is removed only when every inverse move
-/// succeeded; otherwise it is rewritten to the entries still quarantined, so a failed recovery
-/// never erases the only map back. Returns false when any entry could not be proved restored.
 fn undo_moves(
     places: &Places,
     manifest_store: &crate::OwnedStore,
@@ -325,8 +321,6 @@ fn undo_moves(
     undo_moves_with_probe(places, manifest_store, manifest, done, None)
 }
 
-/// `undo_moves` with a probe run after each destination has been checked absent and before the
-/// file is put back, so a test can write the sign-in that arrives in that window.
 fn undo_moves_with_probe(
     places: &Places,
     manifest_store: &crate::OwnedStore,
@@ -541,9 +535,6 @@ fn reparse_point(meta: &std::fs::Metadata) -> bool {
     }
 }
 
-/// Whether every existing folder in `parent` below `root` is a real folder, never a link or
-/// reparse point. The first missing component ends the check: creation below it is done by the
-/// platform-specific mover, never by following a link that was already there.
 fn destination_parent_clear(root: &Path, parent: &Path) -> bool {
     let Ok(rest) = parent.strip_prefix(root) else {
         return false;
@@ -564,8 +555,6 @@ fn destination_parent_clear(root: &Path, parent: &Path) -> bool {
     true
 }
 
-/// Put one quarantined file back at the place it was taken from, without replacing anything that
-/// is there now. The recovery record keeps the entry when the publication refuses.
 fn publish_back(places: &Places, m: &Moved, from: &Path) -> bool {
     let Some(parent) = from.parent() else {
         return false;
@@ -580,11 +569,6 @@ fn publish_back(places: &Places, m: &Moved, from: &Path) -> bool {
     .is_ok()
 }
 
-/// Move `source` to `dest` without replacement. On Linux the destination parent chain is pinned
-/// below `root` with `openat`/`renameat`, and missing folders are made relative to those pinned
-/// directories when `create` allows it; a link swapped into the chain cannot redirect the move.
-/// Other platforms use the checked path after the same chain refusal (the pre-existing-link case
-/// this restores against). An undo never creates the folder it would put a file back into.
 #[cfg(target_os = "linux")]
 fn move_back_below(
     root: &Path,
@@ -736,7 +720,6 @@ pub fn restore(places: &Places) -> Result<Restored, Failure> {
     Ok(out)
 }
 
-/// A folder restore had to make again: owner-only on Unix (Windows folders inherit their ACL).
 #[cfg(not(target_os = "linux"))]
 fn owner_only_folder(folder: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
@@ -844,9 +827,6 @@ mod tests {
         ]
     }
 
-    /// Every file the record lists left its login place for the 0700 folder under a neutral
-    /// name, the switch is on, and one restore puts each file back byte for byte and turns the
-    /// switch off.
     #[test]
     fn quarantine_moves_never_deletes_and_one_restore_puts_everything_back() {
         let dir = tempfile::tempdir().unwrap();
@@ -945,8 +925,6 @@ mod tests {
         assert_eq!(std::fs::read(&codex).unwrap(), replacement);
     }
 
-    /// A copy rewritten inside the quarantine is refused at restore time: the record's own size and
-    /// digest are checked, so a tampered copy can never be put back over the sign-in place.
     #[test]
     fn a_rewritten_quarantine_copy_is_never_restored() {
         let dir = tempfile::tempdir().unwrap();
@@ -974,8 +952,6 @@ mod tests {
         );
     }
 
-    /// A newer sign-in made after the quarantine is never overwritten: the old copy stays in the
-    /// folder and the record keeps only it.
     #[test]
     fn restore_never_writes_over_a_newer_file() {
         let dir = tempfile::tempdir().unwrap();
@@ -996,7 +972,6 @@ mod tests {
         assert_eq!(read_switch(&p.ccs).unwrap(), None, "the switch goes off");
     }
 
-    /// A link, or a file with a second hard link, is refused and nothing at all is moved.
     #[cfg(unix)]
     #[test]
     fn an_unsafe_file_moves_nothing() {
@@ -1023,7 +998,6 @@ mod tests {
         assert!(codex.exists() && claude.exists());
     }
 
-    /// A tampered record that names another place is never written to.
     #[test]
     fn restore_writes_only_to_login_places() {
         let dir = tempfile::tempdir().unwrap();

@@ -54,7 +54,6 @@ fn facts(record: &Value) -> Facts {
     }
 }
 
-/// Numbers compare as the one JS `number` both sides parse to; objects by key, arrays in order.
 fn first_diff(a: &Value, b: &Value, path: &str) -> Option<String> {
     match (a, b) {
         (Value::Object(x), Value::Object(y)) => {

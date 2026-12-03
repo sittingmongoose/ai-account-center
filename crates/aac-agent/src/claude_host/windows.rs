@@ -1,9 +1,3 @@
-//! The Windows host steps: a byte-for-byte port of `claude-host-transport.ts`'s
-//! `windowsHostScript` (the fixed PowerShell the reference sends over ssh) plus the Open
-//! command from `claude-desktop-transport.ts`. The agent runs the same fixed script locally
-//! behind the same encoded bootstrap, so the COM shortcuts, scheduled tasks and allowlist
-//! keep the reference's exact behavior; `tests/spec/agent/claude-host-table.json` pins the
-//! generated text against the real TS builder for every operation and value shape.
 use super::{HostRequest, Launcher, Op};
 use aac_core::{Cause, Failure};
 use base64::Engine;
@@ -13,12 +7,9 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 
-/// The reference's `WINDOWS_SCRIPT_MAX_BYTES`: the measured safe stdin range.
 pub(crate) const WINDOWS_SCRIPT_MAX_BYTES: usize = 16 * 1024;
-/// `MAX_WINDOWS_COMMAND`: safely under the 8191-character command-line limit.
 const MAX_WINDOWS_COMMAND: usize = 7600;
 const OPEN_COMMAND_PREFIX: &str = "powershell.exe -NoProfile -NonInteractive -EncodedCommand ";
-/// The reference's `maxBuffer` for a host step's reply.
 const MAX_REPLY_BYTES: usize = 64 * 1024;
 
 pub(crate) const BOOTSTRAP_TEXT: &str =
@@ -28,7 +19,6 @@ fn validation() -> Failure {
     Failure::new(Cause::Refused, "Claude host value is not safe.")
 }
 
-/// utf16le + base64, as `Buffer.from(script, 'utf16le').toString('base64')`.
 pub(crate) fn encoded_command(script: &str) -> String {
     let mut bytes = Vec::with_capacity(script.len() * 2);
     for unit in script.encode_utf16() {
@@ -38,7 +28,6 @@ pub(crate) fn encoded_command(script: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
-/// The fixed `WINDOWS_COMMON` prelude, verbatim.
 const WINDOWS_COMMON: [&str; 16] = [
     "$ErrorActionPreference = 'Stop'",
     "$ProgressPreference = 'SilentlyContinue'",
@@ -58,7 +47,6 @@ const WINDOWS_COMMON: [&str; 16] = [
     "function Done($value) { [Console]::Write((ConvertTo-Json -Compress $value)); exit 0 }",
 ];
 
-/// `psValue`: the SAFE_PATH allowlist, then single quotes.
 fn ps_value(value: &str) -> Result<String, Failure> {
     if !super::safe_path(value) {
         return Err(validation());
@@ -66,7 +54,6 @@ fn ps_value(value: &str) -> Result<String, Failure> {
     Ok(format!("'{value}'"))
 }
 
-/// `windowsHostScript`, byte for byte. The per-operation lines are the reference's.
 pub(crate) fn windows_host_script(
     op: Op,
     profile_id: Option<&str>,
@@ -167,8 +154,6 @@ pub(crate) fn windows_host_script(
     Ok(script)
 }
 
-/// `windowsAccountListScript`: the Open's list rewrite, one fixed line. Ids use the desktop
-/// profile pattern (`CLAUDE_PROFILE_ID_PATTERN`), 1..64 unique entries.
 pub(crate) fn windows_account_list_script(ids: &[String]) -> Result<Vec<String>, Failure> {
     if ids.is_empty()
         || ids.len() > 64
@@ -186,8 +171,6 @@ pub(crate) fn windows_account_list_script(ids: &[String]) -> Result<Vec<String>,
     )])
 }
 
-/// `openClaudeWindowsLauncher`'s encoded command: the fixed task checks and start, with the
-/// account-list step when the list carries this profile and fits the command-line limit.
 #[cfg(test)]
 pub(crate) fn windows_open_command(
     profile_id: &str,
@@ -241,8 +224,6 @@ pub(super) struct Worker {
     job: crate::windows_job::Job,
 }
 
-/// The request owns this lease even while the blocking worker still has a reference. Dropping
-/// the request closes the kill-on-close job before the agent writes the terminal event.
 pub(super) struct WorkerLease(pub(super) Arc<Worker>);
 
 impl Drop for WorkerLease {
@@ -262,8 +243,6 @@ impl Worker {
         })
     }
 
-    /// The fixed bootstrap waits for all stdin before running the script. On Windows, assign
-    /// PowerShell to the job before sending it any script bytes.
     fn start_script(
         &self,
         script: &str,
@@ -304,7 +283,6 @@ impl Worker {
         Ok(child)
     }
 
-    /// Read the fixed script's small JSON reply. Fixture roots are isolated from shell folders.
     fn run_script(
         &self,
         script: &str,

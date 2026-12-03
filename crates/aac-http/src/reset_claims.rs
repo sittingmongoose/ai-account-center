@@ -1,4 +1,3 @@
-//! Exclusive writer lease and native ledger dispatch shared by the public and private listeners.
 use aac_files::{OwnedStore, registry::Owners};
 use aac_views::decline::Decline;
 #[cfg(any(unix, test))]
@@ -6,13 +5,10 @@ use serde_json::json;
 use serde_json::{Map, Value};
 use std::{path::Path, sync::Mutex};
 
-/// The registry row this module writes.
 pub(crate) const ROW: &str = "reset-claims";
-/// The largest request: a private snapshot with its grants and windows, or a helper command.
 #[cfg(unix)]
 pub(crate) const BODY_CAP: usize = 1024 * 1024;
 
-/// The public listener owns this row regardless of the remaining worker's feature flags.
 pub(crate) fn public_owners(rows: &[aac_files::registry::Row]) -> Result<Owners, Decline> {
     Owners::from_boot(
         rows,
@@ -31,14 +27,10 @@ pub(crate) fn public_owners(rows: &[aac_files::registry::Row]) -> Result<Owners,
     .map_err(|_| Decline::Internal)
 }
 
-/// The boot's claim on the claims file, taken on first use and held until the service ends.
-/// SQLite serializes this process's connections (each call opens its own, as the native ABI
-/// does); the lease keeps every other process role off the file.
 #[derive(Default)]
 pub(crate) struct ResetClaims(Mutex<Option<OwnedStore>>);
 
 impl ResetClaims {
-    /// The claims file's path, claiming the row's lease if this boot does not hold it yet.
     pub(crate) fn path(&self, root: &Path, owners: &Owners) -> Result<std::path::PathBuf, Decline> {
         let mut held = self.0.lock().map_err(|_| Decline::Internal)?;
         if held.is_none() {
@@ -54,9 +46,6 @@ impl ResetClaims {
             .ok_or(Decline::Internal)
     }
 
-    /// One call. A refusal is `{"ok":false,"code":<fixed word>}` so the front door raises the
-    /// same `<code>: ...` error the native ABI raises; an answer is `{"ok":true,"value":...}`
-    /// with its object keys in the native module's order (sorted).
     #[cfg(any(unix, test))]
     pub(crate) fn apply(
         &self,
@@ -81,7 +70,6 @@ impl ResetClaims {
     }
 }
 
-/// `sourceRead`/`sourceSend` (G11): resolved and sent by the service, not the front door.
 #[cfg(any(unix, test))]
 fn source_op(body: &[u8]) -> bool {
     serde_json::from_slice::<Value>(body).is_ok_and(|v| {
@@ -92,8 +80,6 @@ fn source_op(body: &[u8]) -> bool {
     })
 }
 
-/// The native module builds without `preserve_order`, so its objects serialize with sorted keys;
-/// this service builds with it. Sorting here keeps the answers byte-equal.
 pub(crate) fn sorted(value: Value) -> Value {
     match value {
         Value::Object(map) => {

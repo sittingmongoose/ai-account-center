@@ -104,7 +104,6 @@ pub(crate) enum Operation {
 }
 
 impl Operation {
-    /// The only method/path pairs allowed in the private route table.
     pub(crate) fn from_route(method: &axum::http::Method, path: &str) -> Option<Self> {
         use axum::http::Method;
         match (method, path) {
@@ -131,7 +130,6 @@ fn into_response(reply: AppUpdateReply) -> Option<Response> {
     Some((status, Json(reply.body)).into_response())
 }
 
-/// The same inert app service used when M0 captures the TypeScript routes.
 #[cfg(feature = "parity-fixtures")]
 pub(crate) struct M0Jobs;
 

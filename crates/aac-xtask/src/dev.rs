@@ -1,5 +1,3 @@
-//! HTTP fixture server for developing and photographing the Leptos dashboard.
-
 mod analytics;
 mod status;
 

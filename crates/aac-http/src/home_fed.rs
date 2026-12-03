@@ -1,8 +1,3 @@
-//! R1: `GET /api/views/home` from fed generations. The request carries no body: the front door sends the
-//! generation ids it read and pushed, its clock and the transport facts in `x-aac-feed`, and the page's context
-//! (validated by TS, URI-encoded JSON) in `x-aac-home-context` when the page sent a readable one. The service reads
-//! the desktop manifest itself (part 4's capped read under its boot root) and answers the final bytes; any
-//! generation it does not hold as named is `stale`, and TS answers.
 use crate::feed::{Feeds, Generation, HOME_ANTIGRAVITY, HOME_DASHBOARD, HOME_OPENS, Prepared};
 use aac_api::home::HomeContext;
 use aac_views::decline::Decline;
@@ -15,28 +10,21 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-/// The front door's per-request facts.
 pub(crate) const FEED_HEADER: &str = "x-aac-feed";
-/// The page's context as TS read it.
 pub(crate) const CONTEXT_HEADER: &str = "x-aac-home-context";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Feed {
-    /// `mac` or `windows` (the query TS validated).
     platform: String,
-    /// `isSecureTransport(req)`: the dashboard generation differs by it.
     secure: bool,
-    /// The per-response pass's clock (`markPassedResets`).
     now: i64,
-    /// The answer's `updatedAt`.
     updated_at: String,
     dashboard: String,
     opens: String,
     antigravity: String,
 }
 
-/// `decodeURIComponent` of what `encodeURIComponent` wrote: `%XX` escapes of UTF-8 bytes. Anything else declines.
 pub(crate) fn uri_decode(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -64,9 +52,6 @@ pub(crate) fn context(text: &str, platform: &str) -> Result<HomeContext, Decline
     }
 }
 
-/// R1b: the profiles of the last manifest text and Open generation: the manifest's composition, its rows with each
-/// Open's progress, and their JSON text. Kept by the exact manifest bytes (read on every request, compared whole) and
-/// the Open generation's digest, so a changed file or a new Open is never answered from it.
 struct Profiles {
     manifest: Option<Vec<u8>>,
     opens: [u8; 32],
@@ -75,20 +60,14 @@ struct Profiles {
     digest: [u8; 32],
 }
 
-/// R1b (review L4): this cache is process-global while the boot root is per service, so a hit is correct
-/// only while the composition is a function of the manifest bytes alone: `compose_manifest` reads nothing
-/// under the root. If it ever does, key the entry by the root as well.
 static PROFILES: Mutex<Option<Profiles>> = Mutex::new(None);
 
-/// One request's profiles: the rows, their JSON text and the manifest's digest (for the `ETag`).
 struct Rows {
     profiles: Arc<Value>,
     text: Arc<Vec<u8>>,
     digest: [u8; 32],
 }
 
-/// This request's profiles and their text, from the cache when the manifest bytes and the Open generation are the
-/// last request's.
 fn profiles(
     manifest: Option<Vec<u8>>,
     opens: &Generation,
@@ -134,18 +113,11 @@ fn profiles(
     })
 }
 
-/// One fed Home answer: its rendered JSON bytes and content-derived weak ETag.
 pub(crate) struct Answer {
     pub(crate) bytes: Vec<u8>,
-    /// Content-derived ETag (`W/"<sha256>"`) over build commit, generation digests, manifest digest,
-    /// page context, and the rendered bytes (excluding the per-request millisecond `now` header so
-    /// consecutive identical renders share an ETag and answer `304 Not Modified`, while any
-    /// `resetPassed` flip or input change changes `bytes` and moves the ETag).
     pub(crate) etag: String,
 }
 
-/// The answer of one fed Home request (or one account's Details view, when `details` names it). Runs on the blocking
-/// pool (it reads the manifest).
 pub(crate) fn answer(
     feeds: &Feeds,
     root: &Path,

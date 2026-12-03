@@ -1,14 +1,3 @@
-//! The Cursor billing reader's checkpoint, kept in the store rather than a side file.
-//!
-//! The packaged reader (`aac-cursor-account read`) keeps no file. Its checkpoint and hourly
-//! cells live in the store's `analytics_cache` family under [`KEY`], one document holding each
-//! signed-in account's checkpoint by its one-way hash: `{"version":1,"accounts":{..}}`. The
-//! Cursor [`Reader`](super::cursor::Reader) is the one writer: it holds its read lock from the
-//! load, through the reader child, to the save, so two passes cannot regress the watermark.
-//!
-//! A main-branch install may have left the reader's old `cache/cursor-billing-v1.sqlite`. It is
-//! archived (verified, content-addressed) and imported once; the file is removed only after the
-//! store holds its data or a refill from Cursor. A failed import keeps the file.
 use aac_files::read::{Ancestors, Read, ReadPolicy};
 use aac_store::analytics_cache;
 use aac_store::engine::Engine;
@@ -17,32 +6,22 @@ use serde_json::{Map, Value, json};
 use std::path::Path;
 use std::sync::Arc;
 
-/// The store key of the billing document (beside `live/cursor-account-v1.json`).
 pub(crate) const KEY: &str = "live/cursor-billing-v1.json";
-/// The retired side file of the main-branch reader, under `<ccs>/cache`.
 pub(crate) const LEGACY_FILE: &str = "cursor-billing-v1.sqlite";
 const LEGACY_KEY: &str = "legacy/cache/cursor-billing-v1.sqlite";
-/// A rollback journal the old reader may have left beside its file when it was stopped.
 const LEGACY_JOURNAL: &str = "cursor-billing-v1.sqlite-journal";
 const LEGACY_JOURNAL_KEY: &str = "legacy/cache/cursor-billing-v1.sqlite-journal";
-/// Hashes of the last archived database and journal that could not be imported.
 const REJECTED_KEY: &str = "live/cursor-billing-v1-rejected";
-/// The reader's own cap on one saved checkpoint, and so on the document handed to it.
 const MAX_DOCUMENT: usize = 16 * 1024 * 1024;
 const MAX_LEGACY: u64 = 64 * 1024 * 1024;
 
-/// Where this pass's billing checkpoint comes from and goes to.
 pub(crate) enum BillingStore {
-    /// The store owner's engine and the document it holds now.
     Saved(Arc<Engine>, Value),
-    /// No store in this process (a caller without one): the pass starts fresh, nothing persists.
     None,
-    /// The store exists but cannot be used now: the fixed cause the answer carries.
     Unavailable(&'static str),
 }
 
 impl BillingStore {
-    /// The document handed to the reader child, if there is a store.
     pub(crate) fn document(&self) -> Option<&Value> {
         match self {
             Self::Saved(_, document) => Some(document),
@@ -55,8 +34,6 @@ fn empty() -> Value {
     json!({"version": 1, "accounts": {}})
 }
 
-/// A store error as the reader's fixed causes: a closed store (a restore or a restart in
-/// progress) is a read in progress; anything else is an unsafe store.
 pub(crate) fn cause(error: &Error) -> &'static str {
     if error.code == "closed" {
         "read_in_progress"
@@ -72,13 +49,10 @@ fn account_ok(account: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// A checkpoint the reader wrote: an object with its coverage bounds and hour cells. The reader
-/// checks the rest itself and starts fresh from anything it cannot read.
 fn checkpoint_ok(checkpoint: &Value) -> bool {
     checkpoint["from"].is_i64() && checkpoint["through"].is_i64() && checkpoint["hours"].is_object()
 }
 
-/// The saved document; an unreadable one is replaced by the next save (the reader refills).
 pub(crate) fn load(engine: &Engine) -> Result<Value> {
     let Some(bytes) = analytics_cache::get(engine, KEY)? else {
         return Ok(empty());
@@ -102,7 +76,6 @@ fn accounts(document: &mut Value) -> &mut Map<String, Value> {
     }
 }
 
-/// Write the document, dropping the least recently read other accounts if it outgrew the cap.
 fn put(engine: &Engine, mut document: Value, keep: &str) -> Result<()> {
     loop {
         let bytes = serde_json::to_vec(&document)?;
@@ -124,7 +97,6 @@ fn put(engine: &Engine, mut document: Value, keep: &str) -> Result<()> {
     }
 }
 
-/// Save one pass's checkpoint (`{"account":..,"checkpoint":..}` from the reader child).
 pub(crate) fn save(engine: &Engine, state: &Value) -> Result<()> {
     let account = state["account"].as_str().filter(|a| account_ok(a));
     let checkpoint = &state["checkpoint"];
@@ -143,7 +115,6 @@ pub(crate) fn save(engine: &Engine, state: &Value) -> Result<()> {
     }
 }
 
-/// The checkpoints a legacy SQLite file holds, read from its bytes in memory (never the file).
 fn legacy_checkpoints(bytes: &[u8]) -> rusqlite::Result<Vec<(String, Value)>> {
     let mut db = rusqlite::Connection::open_in_memory()?;
     db.deserialize_read_exact(rusqlite::MAIN_DB, bytes, bytes.len(), true)?;
@@ -182,7 +153,6 @@ fn read_legacy(root: &Path, file: &Path) -> Result<Option<Vec<u8>>> {
     }
 }
 
-/// Archive a retired file's bytes and check the store returns them unchanged.
 fn archive(engine: &Engine, key: &str, bytes: &[u8]) -> Result<()> {
     if analytics_cache::archived(engine, key)
         .is_ok_and(|archived| archived.as_deref() == Some(bytes))
@@ -199,7 +169,6 @@ fn archive(engine: &Engine, key: &str, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Remove a retired file only while it still holds the bytes the store verified.
 fn remove(root: &Path, file: &Path, bytes: &[u8]) -> Result<()> {
     match read_legacy(root, file)? {
         Some(current) if current == bytes => Ok(std::fs::remove_file(file)?),
@@ -211,24 +180,15 @@ fn remove(root: &Path, file: &Path, bytes: &[u8]) -> Result<()> {
     }
 }
 
-/// What [`retire_legacy`] did.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Legacy {
-    /// No legacy file.
     Absent,
-    /// The file's checkpoints are in the store (this many new accounts) and the file is gone.
     Imported(usize),
-    /// The file could not be read as checkpoints, but the store has refilled; the file is gone.
     Refilled,
-    /// The archived file is unimportable and the store has yet to refill; this open
-    /// recorded it, so [`open_with`] warns once.
     Kept,
-    /// The same unimportable bytes were recorded by an earlier store open.
     AlreadyKept,
 }
 
-/// Import the main-branch reader's SQLite file once, then remove it (and a journal it left).
-/// Checkpoints already in the store are newer and win. Both files are archived before removal.
 pub(crate) fn retire_legacy(engine: &Engine, root: &Path) -> Result<Legacy> {
     let cache = root.join("cache");
     let file = cache.join(LEGACY_FILE);
@@ -315,7 +275,6 @@ pub(crate) fn retire_legacy(engine: &Engine, root: &Path) -> Result<Legacy> {
     Ok(outcome)
 }
 
-/// The billing store for one pass, from the store owner attached for this root.
 pub(crate) fn open(root: &Path) -> BillingStore {
     let Some(host) = crate::analytics_storage::host(root) else {
         return BillingStore::None;
@@ -342,8 +301,6 @@ pub(crate) fn open_with(engine: &Arc<Engine>, root: &Path) -> BillingStore {
     }
 }
 
-/// Take the reader child's `billingState` out of its answer and save it. A failed save turns the
-/// answer into the store's fixed cause, so the last saved rows stay what the page shows.
 pub(crate) fn settle(store: &BillingStore, answer: &mut Value) {
     let state = answer
         .as_object_mut()

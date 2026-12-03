@@ -31,15 +31,12 @@ pub fn is_dead(pid: u32) -> bool {
     false
 }
 
-/// Tests only: the identity `host_boot` reports instead of the host's.
 #[cfg(test)]
 pub(crate) type BootSource = fn() -> Option<(String, u64)>;
 
 #[cfg(test)]
 static TEST_BOOT_SOURCE: std::sync::Mutex<Option<BootSource>> = std::sync::Mutex::new(None);
 
-/// Tests only: substitute the boot identity, so a drifting estimate is observable without
-/// moving the clock. `None` restores the host's.
 #[cfg(test)]
 pub(crate) fn set_test_boot_source(source: Option<BootSource>) {
     *TEST_BOOT_SOURCE

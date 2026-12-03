@@ -1,4 +1,3 @@
-//! A Windows process tree whose lifetime is bounded by an owned job handle.
 #![allow(unsafe_code)]
 
 use std::{
@@ -34,7 +33,6 @@ impl Job {
         (configured != 0).then(|| Self(Mutex::new(Some(handle))))
     }
 
-    /// A closed job will not accept a late child. Call before allowing the child to do work.
     pub(crate) fn assign(&self, process: &impl AsRawHandle) -> bool {
         let guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(job) = guard.as_ref() else {

@@ -1,4 +1,3 @@
-//! The public dashboard event contract and the private producer pipe.
 use axum::body::Body;
 use futures_util::TryStreamExt;
 use serde::{Deserialize, Serialize};
@@ -199,7 +198,6 @@ impl DashboardEvents {
             .await
     }
 
-    /// Bridge Status and, for an adopted collector, its lifecycle hints.
     pub(super) async fn read_owner_feed(&self, body: Body, lifecycle: bool) -> io::Result<()> {
         let stream = body.into_data_stream().map_err(io::Error::other);
         self.read_frames(tokio_util::io::StreamReader::new(stream), |frame| {

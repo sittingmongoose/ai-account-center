@@ -17,10 +17,6 @@ use aac_status::produce::sources::{self, Readings};
 use aac_status::produce::usage::UsageInput;
 use serde_json::Value as Json;
 
-/// The corpus is a frozen artifact: its generator (`tests/spec/status-produce-vectors.ts`) was
-/// retired with `src/`, so a red comparison here cannot be settled by re-recording anything. The
-/// file's sha256 is pinned, which makes "edit the vectors until Rust matches" a visible change
-/// instead of the quiet one the audit found (TEST-AUDIT HD-6).
 const VECTORS_SHA256: &str = "e5c466929dd00c923f0b00f67ebf261a7642d4e08a113920dd5383f2f553a835";
 
 fn vectors() -> Json {

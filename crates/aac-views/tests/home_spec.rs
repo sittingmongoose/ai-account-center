@@ -24,9 +24,7 @@ struct Case {
     profiles: serde_json::Value,
     antigravity: serde_json::Value,
     ctx: serde_json::Value,
-    /// `homeReadInput(...).presentation` (src/web-server/views/home-context.ts).
     presentation: serde_json::Value,
-    /// `JSON.stringify` of the JS view, or null when the JS builder throws for this input.
     #[serde(default)]
     expected: Option<String>,
 }
@@ -105,7 +103,6 @@ fn home_fable_names_the_pro_entitlement_in_a_mixed_section() -> Result<(), Strin
     Ok(())
 }
 
-/// The envelope the front door sends for this case.
 fn envelope_of(case: &Case) -> Result<Envelope, String> {
     serde_json::from_value(serde_json::json!({
         "data": {
@@ -119,15 +116,6 @@ fn envelope_of(case: &Case) -> Result<Envelope, String> {
     .map_err(|e| format!("{}: envelope {e}", case.name))
 }
 
-/// R1 (fed): the same case through the fed path: the page's context, the three answers as the held generations
-/// hold them and, as the only engine fact, the ranks TS feeds once per dashboard generation (`homeSortWords`'s
-/// ranks: the envelope's `order`, which `homeReadInput` computes with `rankAll: false`). No clock or day word of the
-/// server engine is read.
-///
-/// The front door admits a request to the fed path only when the page's zone facts are the ones the server engine
-/// computes for that zone and day (TS `homeZoneAgrees`, cached per zone-day): it keeps D7's guard against a page
-/// whose facts disagree with its zone. The table's server words are the envelope's (`presentation.dates`), so a case
-/// whose words the page's zone would write otherwise is declined there (`zone`), as the front door would.
 fn build_fed_case(
     case: &Case,
 ) -> Result<Result<aac_api::home::HomeView, aac_views::js::Decline>, String> {
@@ -223,7 +211,6 @@ fn build_fed_case(
     Ok(plain)
 }
 
-/// The minutes since local midnight of a page-zone clock word ("3:05 PM").
 fn clock_minutes(clock: &str) -> Option<i64> {
     let (hour, rest) = clock.split_once(':')?;
     let (minute, meridiem) = rest.split_once(' ')?;
@@ -237,7 +224,6 @@ fn clock_minutes(clock: &str) -> Option<i64> {
     Some(hour * 60 + minute)
 }
 
-/// Where two texts first differ, with a little of each around it.
 fn first_difference(want: &str, got: &str) -> String {
     let at = want
         .char_indices()
@@ -345,9 +331,6 @@ fn every_home_case_is_equal_or_declined_as_listed() -> Result<(), String> {
     Ok(())
 }
 
-/// R1 exit gate: every case through the fed path is byte-equal to the JS view or declines (any reason; the fed path
-/// reads no server word, so the envelope's `zone`/`fact` declines may build here, and must then be equal). A built
-/// view where the JS throws is a failure. Most of the table must build.
 #[test]
 fn every_home_case_is_equal_or_declined_through_the_fed_path() -> Result<(), String> {
     let text = std::fs::read_to_string(spec_dir().join("cases.json")).map_err(|e| e.to_string())?;
@@ -393,7 +376,6 @@ fn every_home_case_is_equal_or_declined_through_the_fed_path() -> Result<(), Str
     Ok(())
 }
 
-/// The seeded Home fuzz pass needs Node and Bun for its independently recorded oracle.
 #[test]
 #[ignore = "requires Node and Bun to generate the seeded Home inputs"]
 fn fuzzed_cases_are_equal_or_declined() -> Result<(), String> {
@@ -486,9 +468,6 @@ fn fuzzed_cases_are_equal_or_declined() -> Result<(), String> {
     Ok(())
 }
 
-/// The shared provider table reaches Home (DESIGN-M3-COMPLETE 2.4): under
-/// `--features aac-providers/synthetic-table` the synthetic provider gets a registry row and,
-/// being a card provider, a card; in the real build its account is ignored as the JS ignores it.
 #[test]
 fn synthetic_provider_reaches_the_registry_and_cards() -> Result<(), String> {
     let text = std::fs::read_to_string(spec_dir().join("cases.json")).map_err(|e| e.to_string())?;
@@ -535,8 +514,6 @@ fn synthetic_provider_reaches_the_registry_and_cards() -> Result<(), String> {
     Ok(())
 }
 
-/// Owner, 2026-11-21: every OpenCode Go account is its own Home card with its own meters and state, never folded
-/// into one card; an unavailable account keeps its own card and says so.
 #[test]
 fn every_opencode_go_account_is_its_own_card() -> Result<(), String> {
     let text = std::fs::read_to_string(spec_dir().join("cases.json")).map_err(|e| e.to_string())?;
@@ -592,8 +569,6 @@ fn every_opencode_go_account_is_its_own_card() -> Result<(), String> {
     Ok(())
 }
 
-/// Mistral Vibe card: $300 Vibe monthly budget is the headline meter bar (`rate_limit`) and
-/// $30 API monthly budget is the smaller side line (`spend`).
 #[test]
 fn mistral_card_shows_vibe_meter_and_api_spend_side_line() -> Result<(), String> {
     let text = std::fs::read_to_string(spec_dir().join("cases.json")).map_err(|e| e.to_string())?;
@@ -673,8 +648,6 @@ fn mistral_card_shows_vibe_meter_and_api_spend_side_line() -> Result<(), String>
     Ok(())
 }
 
-/// R1b: the memo is used: the first fed build of a case keeps its clock-independent parts, and a second build at
-/// another clock reads them (it adds nothing) and still equals a build without the memo at that clock.
 #[test]
 fn the_memo_keeps_the_clock_independent_parts_once() -> Result<(), String> {
     let text = std::fs::read_to_string(spec_dir().join("cases.json")).map_err(|e| e.to_string())?;

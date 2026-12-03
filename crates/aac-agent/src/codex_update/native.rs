@@ -332,7 +332,6 @@ impl Backend for Native {
 fn prepare_log(path: &Path) -> Result<()> {
     aac_files::kernel::prepare_log(path, 5 * 1024 * 1024).map_err(|_| Error::RestartFailed)
 }
-/// Cap for one `/proc` text file (stat, cgroup, cmdline): far above any real one.
 const PROC_CAP: usize = 8 * 1024 * 1024;
 /// Same-user Linux inventory. Errors on unreadable relevant context; never returns partial success.
 pub fn read_processes() -> Result<Vec<Process>> {

@@ -1,4 +1,3 @@
-//! Read-only app discovery, with the legacy helper payload as the wire contract.
 mod adapters;
 mod cli;
 mod packages;

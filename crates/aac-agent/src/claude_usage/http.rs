@@ -1,11 +1,3 @@
-//! The fixed Anthropic OAuth routes: no redirects, an aggregate deadline, bounded bodies, and
-//! no provider body text past this boundary (`claude_usage.Client`, `failover_core.Client`).
-//!
-//! The claude.ai web extras need no browser session here. Claude Code's own OAuth API serves
-//! both: `at_wall=1` adds the weekly session reset (`juniper_tide`) to the same usage answer,
-//! and the organization's prepaid balance has an OAuth route (Claude Code 2.1.332 reads it
-//! with the sign-in's token and `x-organization-uuid`). claude.ai itself answers any non-Chrome
-//! TLS client with a Cloudflare challenge, so it is never called.
 use super::desktop::MAX_BYTES;
 use serde_json::Value;
 use std::time::{Duration, Instant};
@@ -14,18 +6,15 @@ const ORIGIN: &str = "https://api.anthropic.com";
 pub(crate) const PROFILE: &str = "/api/oauth/profile";
 pub(crate) const USAGE: &str = "/api/oauth/usage?cedar_ember=1&at_wall=1";
 
-/// The organization's prepaid balance route, for a canonical organization UUID only.
 pub(crate) fn prepaid_route(organization: &str) -> Option<String> {
     super::desktop::is_uuid(organization)
         .then(|| format!("/api/oauth/organizations/{organization}/prepaid/credits"))
 }
 
-/// Why a request produced no JSON object: an HTTP status, or none for transport errors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct HttpError {
     pub status: Option<u16>,
     pub retry_after: Option<i64>,
-    /// The body was too large or not one JSON object.
     pub invalid: bool,
 }
 impl HttpError {
@@ -38,7 +27,6 @@ impl HttpError {
     }
 }
 
-/// `retry_after_seconds`: delta seconds or an HTTP date, bounded to a day.
 pub(crate) fn retry_after(value: Option<&str>, now_ms: i64) -> Option<i64> {
     let value = value.filter(|v| v.len() <= 128)?;
     let trimmed = super::normalize::py_strip(value);
@@ -60,7 +48,6 @@ pub(crate) fn retry_after(value: Option<&str>, now_ms: i64) -> Option<i64> {
 
 #[cfg(test)]
 thread_local! {
-    /// Test-only origin for the fixed routes (a local server on this thread).
     pub(crate) static TEST_ORIGIN: std::cell::RefCell<Option<String>> =
         const { std::cell::RefCell::new(None) };
 }
@@ -114,15 +101,12 @@ impl Client {
             bytes.extend_from_slice(&chunk);
         }
     }
-    /// GET one allowed route with the read-only OAuth headers.
     pub(crate) async fn get(&self, route: &str, token: &str) -> Result<Value, HttpError> {
         if !Self::allowed(route) {
             return Err(HttpError::transport());
         }
         self.send(route, token, None).await
     }
-    /// GET the organization's prepaid balance with the same read-only OAuth headers, scoped to
-    /// that organization the way Claude Code scopes it.
     pub(crate) async fn prepaid(
         &self,
         organization: &str,
@@ -179,7 +163,6 @@ impl Client {
             }),
         }
     }
-    /// The one reset claim POST. `Ok((status, body))` for any HTTP answer.
     pub(crate) async fn claim(
         &self,
         organization: &str,

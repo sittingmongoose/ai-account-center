@@ -49,9 +49,6 @@ impl ModelsDevRefresh {
     }
 }
 
-/// The registry address: models.dev, unless `AAC_MODELS_DEV_URL` names a loopback stand-in
-/// (the memory budget's realistic stage serves a live-sized registry that way). Any other
-/// value is ignored, so the override can never send the fetch to another remote host.
 fn registry_url() -> String {
     std::env::var("AAC_MODELS_DEV_URL")
         .ok()
@@ -96,7 +93,6 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
-    /// Serve one HTTP request on a loopback port and answer it with `status` and `body`.
     fn one_shot_server(status: &str, body: &str) -> String {
         let status = status.to_owned();
         let body = body.to_owned();

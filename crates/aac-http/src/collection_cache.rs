@@ -1,4 +1,3 @@
-//! The write boundary for dashboard-scope quota observations and remote snapshots.
 use crate::account_usage::provider_caches::{
     CURSOR_QUOTA, CURSOR_QUOTA_FILE, cursor_quota_matches,
 };

@@ -33,13 +33,9 @@ impl Deps<'_> {
     }
 }
 
-/// How long a computer's scan may take.
 const SCAN_SECS: u64 = 240;
-/// How long the login prompt may take to print its link.
 const LINK_SECS: u64 = 90;
-/// How long the login may take after the code went in.
 const FINISH_SECS: u64 = 150;
-/// How often a browser session's end is read.
 const SESSION_CHECK_MS: i64 = 6 * HOUR_MS;
 
 /// Reads one computer: this Linux computer from its files when they settle every profile
@@ -395,12 +391,6 @@ pub fn tick(
     report
 }
 
-/// A hand sign-in can make an account healthy again without the robot renewing anything, so
-/// the warning an earlier failing run left would otherwise stay until the next due renewal
-/// weeks later. When every known profile of the account was read this run and read ok with
-/// its end outside the renewal window, that warning is stale. "Known" is by sticky owner as
-/// well as by this run's address: a reading with no account (its status printed nothing)
-/// must not drop the profile out of the account's set (R24/R25 M1).
 fn clear_stale_renewal_warnings(
     cfg: &Config,
     st: &mut State,
@@ -452,9 +442,6 @@ fn clear_stale_renewal_warnings(
     }
 }
 
-/// What to do by hand when a sign-in keeps failing: sign in on the browser computer's own
-/// Chrome profile for this account. The renewal's command-line binary is not installed on a
-/// served install (only the dashboard is), so its name is never the hand path.
 fn hand_sign_in(cfg: &Config, key: &str, email: &str, word: &str) -> String {
     format!(
         "Renewing {key} keeps failing ({word}). Sign in to claude.ai as {email} by hand in its Chrome profile on {browser} (`open -na 'Google Chrome' --args --user-data-dir=\"{profiles}/{email}\"` there).",
@@ -463,7 +450,6 @@ fn hand_sign_in(cfg: &Config, key: &str, email: &str, word: &str) -> String {
     )
 }
 
-/// Step 3: the `host/profile` keys of these scans that may be renewed (`None`: every one).
 fn renewal_set(cfg: &Config, scans: &[(Host, Scan)]) -> Option<std::collections::HashSet<String>> {
     crate::step3::renewed(
         &cfg.step3,
@@ -597,18 +583,12 @@ mod tests {
     #[derive(Default)]
     struct World {
         renewed: bool,
-        /// The browser shows no Authorize button, so every renewal fails there.
         fail_browser: bool,
         browser_placeholder: bool,
-        /// A second profile of the same account on the Windows computer.
         twin: bool,
-        /// Authorize was pressed: the window now shows the manual redirect page.
         browser_pressed: bool,
-        /// The twin profile ends inside the renewal window while the other does not.
         twin_due: bool,
-        /// The twin profile's status prints nothing (the scan script's failure row).
         twin_unreadable: bool,
-        /// The browser profile holds no claude.ai session cookie.
         no_session: bool,
         code_seen: Option<String>,
         logins: u32,
@@ -939,8 +919,6 @@ mod tests {
         (report, logins)
     }
 
-    /// Step 3: only the renewal computer's sign-ins are renewed; a due sign-in on another
-    /// computer (now on a static token) gets no login, even when asked for by name.
     #[test]
     fn step3_renews_only_the_renewal_computer() {
         let (report, logins) = run_with(Step3::RenewOnly("mac".into()), false, None);
@@ -959,8 +937,6 @@ mod tests {
         assert_eq!(paused, 0, "an unreadable switch renews nothing");
     }
 
-    /// Step 3: one full sign-in per account on the renewal computer; without the switch, both
-    /// profiles of the account are renewed as before.
     #[test]
     fn step3_renews_one_sign_in_per_account() {
         let (before, logins) = run_with(Step3::Off, true, None);
@@ -1048,8 +1024,6 @@ mod tests {
         assert!(kept.contains(MESSAGE), "{kept}");
     }
 
-    /// Step 3, review low 2: a switch naming a computer these settings do not know renews nothing,
-    /// and the log says so in words (never a bare "0 kept").
     #[test]
     fn step3_says_when_the_renewal_computer_is_not_configured() {
         let world = Arc::new(Mutex::new(World {
@@ -1081,7 +1055,6 @@ mod tests {
         );
     }
 
-    /// One tick over a state already carrying this warning, as an earlier failing run left it.
     fn state_after_tick(world: World, need: &str, only: Option<(&str, &str)>) -> (State, u32) {
         let world = Arc::new(Mutex::new(world));
         let fake = Fake(world.clone());

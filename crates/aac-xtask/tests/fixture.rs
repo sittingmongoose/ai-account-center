@@ -2,8 +2,6 @@
 use std::path::Path;
 use std::process::Command;
 
-/// Every file under `root`, relative to it, with its bytes — the refused run must leave all of them
-/// exactly as the first run wrote them.
 fn snapshot(root: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];

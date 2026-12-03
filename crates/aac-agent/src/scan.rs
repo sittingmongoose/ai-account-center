@@ -1,12 +1,7 @@
-//! Discovery adapter: the standalone scanner remains the sole parser and reader.
 use aac_core::{Cause, Failure};
 use aac_usage::{discover, protocol};
 use serde_json::value::RawValue;
 
-/// Deserialize the scan request directly from the raw stdin frame bytes (borrowing `args`
-/// without allocating a second `Box<RawValue>` copy or expanding a `serde_json::Value` tree),
-/// release the stdin buffer immediately, then execute the scan and return pre-serialized JSON
-/// response bytes (R4).
 pub(crate) async fn run_frame(
     frame_bytes: Vec<u8>,
     body_cap: usize,

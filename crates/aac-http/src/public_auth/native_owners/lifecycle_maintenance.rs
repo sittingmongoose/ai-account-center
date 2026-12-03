@@ -1,4 +1,3 @@
-//! Bind the shared maintenance clock to the lifecycle stores in a worker-free boot.
 use super::lifecycle_trash::Trash;
 use crate::{
     account_usage::sources,

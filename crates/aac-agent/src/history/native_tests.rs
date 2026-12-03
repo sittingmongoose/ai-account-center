@@ -1,5 +1,4 @@
 #![cfg(test)]
-//! Synthetic native history fixtures for collection, append and candidate guards.
 
 use super::*;
 fn fixture(platform: &str) -> Value {

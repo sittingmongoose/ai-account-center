@@ -36,7 +36,6 @@ impl fmt::Display for SilentExit {
 
 impl Error for SilentExit {}
 
-/// Use the kernel hostname on Unix, where shell variables are often absent.
 pub(crate) fn system_hostname() -> OsString {
     #[cfg(unix)]
     {

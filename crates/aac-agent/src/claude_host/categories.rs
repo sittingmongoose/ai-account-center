@@ -1,5 +1,3 @@
-//! Unicode L/M/N category ranges for the SAFE_PATH port, generated from Node (the engine
-//! that defines the TS spec). Regenerate: bun tests/spec/agent/claude-host-table.ts.
 pub(crate) const LETTER: &[(u32, u32)] = &[
     (0x41, 0x5a),
     (0x61, 0x7a),

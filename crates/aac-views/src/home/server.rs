@@ -1,7 +1,3 @@
-//! The server's Home view: the shared read dispatch (`GET /api/views/home`) and the fed
-//! generation builder. Split out of `home/mod.rs` so the word layer above it builds without
-//! `aac-status` (the wasm page reads the same words).
-
 use super::*;
 use crate::spread::{Admit, Refuse};
 use aac_presentation::read_context::{Context, Envelope};
@@ -60,7 +56,6 @@ fn validate(data: &Value) -> R<&[Value]> {
     Ok(accounts)
 }
 
-/// The accounts list [`validate`] admitted (its first check, without the per-account ones).
 fn validate_accounts(data: &Value) -> R<&[Value]> {
     match data.get("accounts") {
         Some(Value::Array(accounts)) => Ok(accounts),
@@ -98,7 +93,6 @@ pub fn compose_named(envelope: Envelope) -> Result<Value, crate::decline::Declin
     serde_json::to_value(view).map_err(|_| crate::decline::Decline::Internal)
 }
 
-/// The envelope's data: the page's context and the three answers, exactly these keys.
 fn inputs(data: &Value) -> R<(HomeContext, &Value, &Value, &Value)> {
     let Some(map) = data.as_object() else {
         return Err(Decline("input"));
@@ -168,7 +162,6 @@ pub fn build_fed(input: FedInput) -> R<HomeView> {
     build_fed_with_numbers(input, false)
 }
 
-/// Build a served view, keeping the page available when one quota field cannot be rendered.
 pub(super) fn build_served(input: FedInput) -> R<HomeView> {
     build_fed_with_numbers(input, true)
 }

@@ -1,4 +1,3 @@
-//! Unproved stores, grammar and IO outcomes return the honest unavailable state, never Python.
 mod claude;
 mod console;
 mod core;
@@ -43,7 +42,6 @@ fn metadata_below(base: &Path, path: &Path) -> Option<fs::Metadata> {
         }
     }
 }
-/// The root this path starts from ("/" on Unix), so a link anywhere on it is seen.
 fn root_of(path: &Path) -> &Path {
     path.ancestors().last().unwrap_or(path)
 }
@@ -83,18 +81,13 @@ fn document(bytes: &[u8], cap: usize, bom: bool) -> Option<Value> {
 pub(crate) fn request_proven(bytes: &[u8]) -> bool {
     bytes.len() <= 64 * 1024 && document(bytes, 64 * 1024, false).is_some()
 }
-/// The reason a request frame that fails the strict input check is refused with.
 const UNPROVEN: &str = "request-not-proven";
-/// What survives of a raw request frame that failed `request_proven`: the marker and the
-/// action, when it is one of the two this verb serves.
 pub(crate) fn unproven_args(args: &Value) -> Value {
     let action = args["action"]
         .as_str()
         .filter(|a| ["inventory", "collect"].contains(a));
     json!({"unprovenRawRequest": true, "action": action})
 }
-/// The honest answer to a frame that failed the strict input check: an unread inventory or an
-/// unavailable collection, with the reason. It never delegates to Python.
 fn unproven(args: &Value) -> Value {
     if args["action"] == "collect" {
         let mut out = dispatch::failure("unavailable", &Value::Null, &Value::Null);
@@ -107,9 +100,6 @@ fn unproven(args: &Value) -> Value {
 fn read(path: &Path, cap: usize, bom: bool) -> Option<Value> {
     read_with_policy(path, cap, bom, false)
 }
-/// Python's `_read_present`: one ordinary file of this user, of at most `cap` bytes, with no
-/// link anywhere on its path; a private record also has no group or other bit. Absent reads as
-/// absent; everything else is outside this subset and rejects.
 fn present(path: &Path, cap: usize, private: bool) -> Option<Vec<u8>> {
     let policy = ReadPolicy::capped(cap as u64)
         .ancestors(Ancestors::NoLinkBelow(root_of(path)))
@@ -124,12 +114,6 @@ fn present(path: &Path, cap: usize, private: bool) -> Option<Vec<u8>> {
         }
     }
 }
-/// Another program's JSON object (Claude Code's `.claude.json`, T3 Code's `settings.json`),
-/// under the same file policy but without the strict document grammar. Those files carry floats,
-/// non-ASCII names and whatever else their owners add, none of which the Claude rows read; the
-/// grammar would reject them and take the whole Claude inventory down, and since U1b nothing
-/// stands behind that rejection. Callers read only the fields they need and prove those. A file
-/// that is not a JSON object still rejects (unread, never guessed).
 fn foreign(path: &Path, cap: usize) -> Option<Value> {
     let bytes = present(path, cap, false)?;
     let value = proof::lenient_json(&bytes, cap, true)?;
@@ -140,8 +124,6 @@ fn foreign(path: &Path, cap: usize) -> Option<Value> {
         None
     }
 }
-/// The `oauthAccount` identity of Claude Code's own state file (`.claude.json`), as
-/// `{"oauthAccount":{..}}` with only the three fields `uuid` and `email` prove.
 fn claude_metadata(path: &Path) -> Value {
     let Some(Value::Object(mut document)) = foreign(path, CORE_CAP) else {
         return Value::Null;
@@ -451,9 +433,6 @@ struct ClaudeCode {
     instance_listing_unread: bool,
 }
 
-/// Claude Code logins under `~/.claude`, `~/.ccs/instances/*`, and T3 homes, with each root
-/// isolated in its own proof scope so one damaged `.claude.json` or `.credentials.json` marks
-/// only that root's selectors incomplete instead of collapsing the whole Claude inventory.
 fn claude_code_candidates(home: &Path, ccs: &Path, windows: bool) -> ClaudeCode {
     let mut out = ClaudeCode {
         rows: vec![],
@@ -851,7 +830,6 @@ fn py_truth(v: &Value) -> bool {
         Value::Object(o) => !o.is_empty(),
     }
 }
-/// Honest unavailable reply for an unsupported or unprovable failover request, never Python.
 pub(super) fn unavailable(args: &Value) -> Value {
     if args["action"] == "collect" {
         dispatch::failure("unavailable", &Value::Null, &Value::Null)
@@ -859,8 +837,6 @@ pub(super) fn unavailable(args: &Value) -> Value {
         json!({"version":1,"action":"inventory","candidates":[],"failed":true})
     }
 }
-/// Integration hook for U1's Claude and U3's provider adapters. Called on the agent's
-/// blocking worker; credentials remain in the adapter's private inventory rows.
 pub(crate) fn run_with_adapter(args: &Value, mut adapter: impl Adapter) -> Value {
     let Ok(clock) = aac_core::UtcMs::now() else {
         return unavailable(args);
@@ -892,8 +868,6 @@ pub(crate) fn run(args: &Value) -> Result<Value, Failure> {
 
 #[cfg(test)]
 mod table_tests {
-    //! Failover's providers are the shared table's rows. A row with no reader here returns
-    //! unavailable: it never falls through to another provider's credentials (DESIGN-M3-COMPLETE 2.4).
     use super::*;
 
     fn inventory(provider: &str, home: &Path) -> Value {
@@ -1007,9 +981,6 @@ mod inventory_parity_tests {
         assert!(presence.iter().all(|row| row["changedAt"] == changed));
     }
 
-    /// Step 3 reset claims: the T3 login with the pinned identity is found (folder and the
-    /// account the same read proved); a saved copy of that account never is, nor another
-    /// account's T3 login; an unprovable listing is an error, never a guess.
     #[test]
     fn the_tool_owned_codex_login_for_a_pinned_identity() {
         let home = tempfile::tempdir().expect("synthetic home");
@@ -1097,8 +1068,6 @@ mod inventory_parity_tests {
         );
     }
 
-    /// AR5b: Codex CLI's auth.json and T3 Code's settings may carry floats and non-ASCII text;
-    /// the native inventory still reads the login instead of declining to a helper.
     #[test]
     fn codex_auth_and_t3_settings_with_floats_and_non_ascii_text_stay_native() {
         let home = tempfile::tempdir().expect("synthetic home");
@@ -1137,8 +1106,6 @@ mod inventory_parity_tests {
         assert!(!native.to_string().contains("private-fixture-access"));
     }
 
-    /// Audit item 4: Codex JWTs carrying float timestamps or non-ASCII display names stay native
-    /// through `proof::lenient_json` instead of rejecting the inventory.
     #[test]
     fn codex_jwt_with_floats_and_non_ascii_claims_stays_native() {
         let home = tempfile::tempdir().expect("synthetic home");
@@ -1207,8 +1174,6 @@ mod inventory_parity_tests {
         assert_eq!(rows[0]["plan"], "plus");
     }
 
-    /// Audit item 4: damaged Codex auth.json or damaged JWT payloads return the honest
-    /// unavailable/failed state on both inventory and collect, never `{"fallback":"python"}`.
     #[test]
     fn damaged_codex_auth_or_jwt_reports_unavailable_never_python_fallback() {
         let candidate = json!({
@@ -1304,8 +1269,6 @@ mod console_port_tests {
         );
         true
     }
-    /// Audit item 4: Qwen session JSON with float/non-ASCII metadata stays native and damaged
-    /// session JSON never falls back to Python or panics.
     #[test]
     fn qwen_session_json_with_floats_non_ascii_and_damaged_input() {
         if isolated(

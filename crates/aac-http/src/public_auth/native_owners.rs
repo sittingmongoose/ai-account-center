@@ -1,4 +1,3 @@
-//! Quota collection and lifecycle share the public service's boot and L5 pool.
 use super::{
     DashboardAccess, DashboardEvent, DashboardEvents, DashboardPrincipal, HubCache, Reply,
 };
@@ -47,8 +46,6 @@ pub(crate) use login_delivery::{
 };
 pub(super) mod recheck;
 
-/// The delivered Claude static tokens under a boot root, by computer and fingerprint: the account
-/// and the end of each. Central Logins step 3 sign-in health reads it; it never carries a secret.
 pub(crate) fn static_claude_logins(
     root: &std::path::Path,
 ) -> Option<std::collections::BTreeMap<(String, String), crate::signins::Delivered>> {
@@ -177,8 +174,6 @@ struct Usage {
     owners: Owners,
     agents: Arc<Agents>,
     signin_cache: Mutex<Option<SignInHealth>>,
-    /// The last published sign-in rows, with step 3's static-token projection: the Logins view reads
-    /// them without touching a computer.
     signin_rows: Mutex<Option<Vec<Value>>>,
 }
 
@@ -365,9 +360,6 @@ fn lifecycle_facts() -> crate::account_usage::dashboard::Lifecycle {
 }
 
 impl NativeOwners {
-    /// The boot's one `Agents` pool, shared with the private service (`unix`) so the
-    /// collection helper and the local scan hold the same `local_work` slot and never
-    /// overlap (MEM6: two instances, 23 overlap samples).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn start(
         root: PathBuf,
@@ -689,10 +681,6 @@ impl NativeOwners {
             || (self.lifecycle_jobs.is_some() && Self::owns_lifecycle(method, path))
     }
 
-    /// A saved name or owner email reaches the Accounts page and Home at once: the rows the
-    /// held generations carry are patched here (`AccountUsageCache::rename`), and the next
-    /// collect still runs for the provider's own values. `None` leaves a field alone and
-    /// `Some(None)` clears it.
     fn renamed(&self, id: &str, label: Option<Option<&str>>, owner_email: Option<Option<&str>>) {
         if let Some(usage) = &self.usage {
             let _ = usage.cache.rename(id, label, owner_email);
@@ -955,9 +943,6 @@ impl Usage {
             )
             .await;
     }
-    /// G18: pass this sample to the boot's share writer. Every sample's readings count, even
-    /// one whose write the service skips, so the reading ring sees the same cadence; the sign-in
-    /// probes and the store facts run only while a folder is set and there are accounts.
     async fn share_sample(
         self: &Arc<Self>,
         cache: &AccountUsageCache,
@@ -992,7 +977,6 @@ impl Usage {
         }))
     }
 
-    /// Cache the host observations. The renewal report is read independently for each sample.
     async fn sign_in_facts(&self, renewal: Option<&Value>) -> Value {
         let now = super::now();
         let cached = self
@@ -1058,11 +1042,6 @@ impl Usage {
     }
 }
 
-/// The computers a sign-in poll reads, in the account collectors' order: the computer this
-/// dashboard runs on, read in place, then every other computer whose packaged alias is set
-/// (`configuredUsageHosts`), the VM included when the dashboard runs elsewhere. The same
-/// packaged registry (`web-dashboard/public/computers.json`) the collectors and the
-/// coordinator read.
 fn configured_signin_hosts() -> Vec<crate::signins::poll::Host> {
     signin_hosts(
         aac_status::computers::registry(),
@@ -1070,8 +1049,6 @@ fn configured_signin_hosts() -> Vec<crate::signins::poll::Host> {
     )
 }
 
-/// [`configured_signin_hosts`] for a given table and dashboard computer (`None`: it runs on no
-/// registered computer, so nothing is read in place).
 fn signin_hosts(table: &Value, here: Option<&str>) -> Vec<crate::signins::poll::Host> {
     let entries = table.as_object().cloned().unwrap_or_default();
     let platform = |id: &str| -> String {

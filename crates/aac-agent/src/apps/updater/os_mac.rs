@@ -1,9 +1,6 @@
-//! macOS process reads (Python `mac_processes`, `mac_context`): `ps` for the
-//! table, libproc for each executable path, `KERN_PROCARGS2` for arguments and environment.
 #![allow(unsafe_code)]
 use super::{Process, ProcessTable, UpdateFailure};
 
-/// (arguments, environment) of one process; empty when it cannot be read.
 pub(super) fn procargs(pid: u32) -> (Vec<String>, Vec<(String, String)>) {
     let Ok(pid) = libc::c_int::try_from(pid) else {
         return (Vec::new(), Vec::new());
@@ -93,7 +90,6 @@ fn pidpath(pid: libc::c_int) -> Option<String> {
     Some(String::from_utf8_lossy(&path).into_owned())
 }
 
-/// Python `mac_processes`.
 pub(super) async fn processes() -> Result<ProcessTable, UpdateFailure> {
     let uid = unsafe { libc::getuid() };
     let output = tokio::time::timeout(
@@ -165,8 +161,6 @@ unsafe extern "C" {
 #[link(name = "AppKit", kind = "framework")]
 unsafe extern "C" {}
 
-/// Python `terminate_desktops`' Mac close: `[NSRunningApplication
-/// runningApplicationWithProcessIdentifier:pid] terminate`. False when it refused.
 pub(super) fn terminate_application(pid: u32) -> bool {
     let Ok(pid) = libc::c_int::try_from(pid) else {
         return false;

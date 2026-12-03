@@ -1,4 +1,3 @@
-//! Browser admission and HTTP presentation for the existing reset ledger and sources.
 use super::{
     DashboardAccess, DashboardEvents, DashboardPrincipal, Method, Next, Reply, Request, State,
     decode_component, empty, header, json_bytes, middleware, now, set_header, storage,
@@ -523,9 +522,6 @@ mod tests {
         }
     }
 
-    /// A trusted LAN peer on plain HTTP: `secure_transport` is true because the network is
-    /// trusted, the transport it recorded is plain, and the peer itself is inside
-    /// `trusted_networks`.
     fn trusted_plain_hop() -> DashboardAccess {
         DashboardAccess {
             plain_transport: true,
@@ -536,8 +532,6 @@ mod tests {
         }
     }
 
-    /// The same plain hop from a peer the trust ranges do not cover: `secure_transport` is false
-    /// and the change must still refuse.
     fn public_plain_hop() -> DashboardAccess {
         DashboardAccess {
             secure_transport: false,
@@ -571,11 +565,6 @@ mod tests {
         })
     }
 
-    /// B1 + the owner's LAN case: a grant (prepare) and a claim spend a real provider reset, so
-    /// both ask the shared destructive predicate. A signed-in request from a private peer the
-    /// install trusts may spend one over plain HTTP (the owner's `trust_local_network` LAN
-    /// dashboard); the same plain hop from a peer the trust ranges do not cover may not. The
-    /// session, origin and body checks still answer first, in their order.
     #[tokio::test]
     async fn a_trusted_plain_hop_prepares_or_claims_a_reset_but_a_public_one_cannot() {
         let root = tempfile::tempdir().unwrap();
@@ -667,9 +656,6 @@ mod tests {
         }
     }
 
-    /// X2: a claim with same-origin assumed and no Origin header must be refused by the
-    /// origin gate, before the body is read. The suite sent only foreign or absent-and-
-    /// cross-site origins, so either half of the guard alone refused them all.
     #[tokio::test]
     async fn a_claim_without_an_origin_header_is_refused_before_the_body() {
         let root = tempfile::tempdir().unwrap();
@@ -721,9 +707,6 @@ mod tests {
         assert_eq!(safe_reason("no-fable-usage"), Some("no-fable-usage"));
     }
 
-    /// L4: the composed replay fixture records this route's real no-backend answer (503 with
-    /// `reset-inventory-unavailable`), not the retired TypeScript reader's 200/provider-read-only
-    /// shape. The fixture is the one `m6-public-contract` replays against the native binary.
     #[tokio::test]
     async fn the_composed_fixture_records_the_native_no_backend_inventory_answer() {
         let reply = unavailable(Route::Inventory);

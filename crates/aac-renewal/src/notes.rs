@@ -10,13 +10,9 @@ use serde_json::{Map, Value};
 use std::sync::LazyLock;
 
 const HOUR_MS: i64 = 60 * 60_000;
-/// A retrying saved login is named on its row once its access token is this
-/// close to expiry.
 const RETRY_NOTE_WINDOW_MS: i64 = 48 * HOUR_MS;
-/// Renewal lead is four days; a login it cannot touch is named from then on.
 const STUCK_NOTE_WINDOW_MS: i64 = 96 * HOUR_MS;
 
-/// Skips that AAC cannot clear by itself, so the row says why.
 fn stuck_reason(reason: CodexRenewalReason) -> bool {
     matches!(
         reason,
@@ -63,7 +59,6 @@ fn iso_time(value: Option<&str>) -> Option<(String, i64)> {
     Some((iso(ms)?, ms))
 }
 
-/// `YYYY-MM-DD HH:MM UTC` for an ISO timestamp.
 fn utc_minute(iso_text: &str) -> String {
     format!("{} {} UTC", &iso_text[0..10], &iso_text[11..16])
 }

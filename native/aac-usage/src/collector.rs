@@ -59,7 +59,6 @@ pub(crate) enum DevinCursor {
     OverflowReplay(u64, String),
 }
 
-/// One usage event for `messages[]` (history contract 1.4a).
 #[derive(Clone, Debug)]
 pub struct Message {
     pub kind: String,
@@ -134,8 +133,6 @@ pub struct Collector {
     recover_messages: bool,
     message_recoveries: HashMap<String, usize>,
     pub(crate) message_recovery_deferred: HashSet<String>,
-    /// Keys of settled files this scan confirmed without reading them, per kind, mapped to their
-    /// checked slot. The underlying `PriorPrint` stays in `self.prior` without cloning (R4).
     pub settled: BTreeMap<String, BTreeMap<CompactHash, u64>>,
     settled_hits: HashMap<String, HashMap<PathBuf, CompactHash>>,
     seals: crate::seal::Seals,
@@ -1398,9 +1395,6 @@ impl Collector {
             .is_some_and(|previous| previous > self.min_date_ms)
     }
 
-    /// Keep an earlier send's mark on an unchanged store's new print, so confirming the store
-    /// as it stands does not forget where its messages got to. Call only on the unchanged
-    /// path: a changed store's new rows have sent nothing yet.
     pub fn carry_store_messages_sent(&mut self, kind: &str, key: &str) {
         let kept = self.prior_print(kind, key).and_then(|prior| {
             prior

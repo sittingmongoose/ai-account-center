@@ -39,8 +39,6 @@ pub struct LineBox {
     plain_message_verify: Option<(u64, String)>,
     plain_message_mismatch: bool,
     plain_append_verified: bool,
-    /// That version as restored with the saved parser state (at `through`), before the
-    /// resumed read revalidates the prefix and takes over the running hash.
     pub codex_prefix_saved: Option<String>,
     pub codex_prefix_state_saved: Option<String>,
     pub codex_archive_fp: Option<String>,
@@ -238,7 +236,6 @@ pub(super) fn note_plain_codex_hashed(bytes: u64) {
     PLAIN_CODEX_PREFIX_BYTES_HASHED.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Feeds discarded decoded bytes into the prefix hash instead of a sink.
 struct HashWriter<'a>(&'a mut DualXxh64);
 
 impl Write for HashWriter<'_> {
@@ -1394,11 +1391,6 @@ fn forget_decoded_copy(collector: &Collector, path: &Path) {
     }
 }
 
-/// Codex reads (RECHECK-BIG-1 M1 and M4): conversations are grouped by the validated
-/// `session_meta` payload id of each log's own header, never by its file name. A log whose head
-/// holds no valid header is named ("partly read: no session id") and never counted, so its copies
-/// can never count separately. Of each conversation only one copy is read: the longest that
-/// actually opens and decodes, trying the next candidate when one fails. True when cut short.
 fn scan_codex_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse, flush: Option<Flush>) -> bool {
     let mut order: Vec<String> = Vec::new();
     let mut groups: HashMap<String, Vec<PathBuf>> = HashMap::new();

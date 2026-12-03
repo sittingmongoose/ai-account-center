@@ -1,11 +1,3 @@
-//! T3 nightly desktop, bundled server and standalone runtime updates (Python
-//! `app_update_t3.py`), and the local-only T3 install client that every app
-//! talking to T3's server uses (Python `app_update_t3_rpc.py`). W5 owns this file.
-//!
-//! Nothing here restarts the server that hosts these agents. On Ubuntu the
-//! runtime is installed and a detached worker (`aac-agent --t3-restart`)
-//! replaces the service once the update job is over. A session issued from T3
-//! lives in memory only and is revoked on every exit path.
 #![allow(unsafe_code)]
 
 mod rpc;
@@ -49,15 +41,12 @@ const COMPONENT_KEYS: [&str; 5] = [
     "prunedRuntimes",
     "daemonReload",
 ];
-/// A verified install gets this long to come back: a restarted server migrates its database
-/// before it listens (a large install's 35 GB state took about 11 minutes for one added index).
 const UBUNTU_READY_SECONDS: u64 = 45 * 60;
 const SERVICE: &str = "t3code.service";
 const HEALTH_URL: &str = "http://127.0.0.1:3773/";
 const PENDING_MARKER: &str = "t3-code-pending-restart.json";
 const COMPONENTS_RECORD: &str = "t3-components.json";
 
-/// `aac-agent --t3-restart ...`: the detached T3 restart worker (Python `app_update_t3.main`).
 pub(super) const RESTART_FLAG: &str = "--t3-restart";
 
 static VERSION: LazyLock<regex::Regex> = LazyLock::new(|| {
@@ -67,8 +56,6 @@ static VERSION: LazyLock<regex::Regex> = LazyLock::new(|| {
 static AGENT_JOB: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"\A[0-9a-f]{32}\z").expect("agent job id"));
 
-/// Python `app_update_t3.exact_version`: a full nightly version (`X.Y.Z-nightly.YYYYMMDD.N`,
-/// at most 64 bytes), else `None`.
 pub(super) fn exact_version(value: &str) -> Option<&str> {
     (value.len() <= 64 && VERSION.is_match(value)).then_some(value)
 }
@@ -77,7 +64,6 @@ fn version_of(value: &Value) -> Option<&str> {
     value.as_str().and_then(exact_version)
 }
 
-/// Python `version_key`: every decimal run in order.
 fn version_key(value: &str) -> Vec<u64> {
     value
         .split(|ch: char| !ch.is_ascii_digit())
@@ -89,14 +75,12 @@ fn newer(left: &str, right: &str) -> bool {
     version_key(left) > version_key(right)
 }
 
-/// Python `max(values, key)`: first of the equal largest.
 fn first_max<T>(items: &[T], key: impl Fn(&T) -> Vec<u64>) -> Option<&T> {
     items
         .iter()
         .reduce(|best, item| if key(item) > key(best) { item } else { best })
 }
 
-/// Python's truth: empty, zero, `false` and `null` are false.
 fn truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,
@@ -108,8 +92,6 @@ fn truthy(value: &Value) -> bool {
     }
 }
 
-/// How a step failed: a named [`UpdateFailure`], or a fault (any other exception in
-/// Python, which `update_t3` reports as `failed` / `update_failed` without a cause).
 #[derive(Debug)]
 struct Fault(UpdateFailure, bool);
 
@@ -135,7 +117,6 @@ impl From<std::io::Error> for Fault {
     }
 }
 
-/// Run blocking file work off the request's thread; desktop bundle trees are large.
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> std::io::Result<T> + Send + 'static,
 ) -> Result<T, Fault> {
@@ -145,7 +126,6 @@ async fn blocking<T: Send + 'static>(
         .map_err(Fault::from)
 }
 
-/// `shutil.copytree` with its defaults: a folder and everything below it, links followed.
 fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::create_dir(to)?;
     for entry in std::fs::read_dir(from)?.flatten() {
@@ -159,7 +139,6 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// `shutil.move` of a folder: rename, or copy+delete across filesystems.
 fn move_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     match std::fs::rename(from, to) {
         Ok(()) => Ok(()),
@@ -187,7 +166,6 @@ fn is_cross_device(error: &std::io::Error) -> bool {
     }
 }
 
-/// `os.kill(pid, 0)`: `Some(alive)`, or `None` on an unexpected OS error.
 fn pid_alive(pid: u32) -> Option<bool> {
     #[cfg(unix)]
     {
@@ -208,12 +186,10 @@ fn pid_alive(pid: u32) -> Option<bool> {
     }
 }
 
-/// Python `_pid_alive`: unexpected errors count as not alive.
 fn pid_exists(pid: u32) -> bool {
     pid_alive(pid).unwrap_or(false)
 }
 
-/// Python `runtime_install`: the standalone runtime binary an update would act on.
 fn runtime_install(home: &Path) -> Option<PathBuf> {
     let versions = home.join(".t3/runtime/versions");
     let launcher = home.join(".local/bin/t3");
@@ -247,8 +223,6 @@ fn runtime_install(home: &Path) -> Option<PathBuf> {
     .cloned()
 }
 
-/// Python `windows_bundle_version`: the nightly the ASAR's root `package.json` names (a PE
-/// ProductVersion loses the nightly suffix). Only the small root file is read; nothing executes.
 fn windows_bundle_version(executable: &Path) -> Option<String> {
     let package = shared::asar_package(
         &executable.parent()?.join("resources/app.asar"),
@@ -264,7 +238,6 @@ fn windows_bundle_version(executable: &Path) -> Option<String> {
         .flatten()
 }
 
-/// Decode standard XML character entities inside a plist string/key element.
 fn xml_unescape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -307,8 +280,6 @@ fn xml_unescape(text: &str) -> String {
     out
 }
 
-/// Extract top-level `<key>...</key><string>...</string>` pairs from an XML property list.
-/// Nested `<dict>` and `<array>` values are skipped so only root keys match.
 fn parse_xml_plist_strings(text: &str) -> Option<std::collections::HashMap<String, String>> {
     let mut map = std::collections::HashMap::new();
     let start = text.find("<dict")?;
@@ -386,8 +357,6 @@ fn parse_xml_plist_strings(text: &str) -> Option<std::collections::HashMap<Strin
     Some(map)
 }
 
-/// Python `mac_bundle_version`: the nightly `Contents/Info.plist` names for this bundle.
-/// Parses XML plists in-process across all OSes, falling back to `plutil` only for binary plists.
 async fn mac_bundle_version(cx: &Context, bundle: &Path) -> Option<String> {
     let plist = bundle.join("Contents/Info.plist");
     let raw = std::fs::read(&plist).ok()?;
@@ -431,8 +400,6 @@ fn probe_version(probe: &shared::Probed) -> Option<String> {
     }
 }
 
-/// Python `cli_probe`'s second result as the contract's probe: a timeout is `Probe::Timeout`;
-/// another failure leaves the version unknown (`Probe::Ok` with `version = None`).
 fn probe_state(probe: &shared::Probed) -> Probe {
     match probe {
         shared::Probed::Timeout => Probe::Timeout,
@@ -440,7 +407,6 @@ fn probe_state(probe: &shared::Probed) -> Probe {
     }
 }
 
-/// Python `detect_t3`: read-only; never installs, stops or writes anything.
 async fn detect_t3(cx: &Context) -> Option<Installed> {
     let runtime = if cx.platform == Platform::Windows {
         None
@@ -512,7 +478,6 @@ async fn detect_t3(cx: &Context) -> Option<Installed> {
     Some(install)
 }
 
-/// Python `latest_release`: the newest full nightly of the first release page that has one.
 async fn latest_release(cx: &Context) -> Result<String, UpdateFailure> {
     let deadline = Instant::now() + Duration::from_secs(30);
     for page in 1..=5 {
@@ -570,7 +535,6 @@ async fn latest_release(cx: &Context) -> Result<String, UpdateFailure> {
     Err(UpdateFailure::failed())
 }
 
-/// Python `verified_download`: the release's manifest pins this exact asset's SHA-512.
 async fn verified_download(
     cx: &Context,
     version: &str,
@@ -623,8 +587,6 @@ async fn verified_download(
     Ok(package)
 }
 
-/// Python `update_runtime`: install beside the running version without `--yes` so the
-/// server hosting these agents is never restarted synchronously.
 async fn update_runtime(cx: &Context, runtime: &Path, version: &str) -> Result<(), Fault> {
     let timeout = Duration::from_secs(shared::budget(cx, 300)?);
     if cx.platform == Platform::Ubuntu {
@@ -649,7 +611,6 @@ async fn update_runtime(cx: &Context, runtime: &Path, version: &str) -> Result<(
     Ok(())
 }
 
-/// Python `verify_mac`: codesign deep/strict, designated requirement, Gatekeeper, and bundle version.
 async fn verify_mac(cx: &Context, bundle: &Path, version: &str) -> Result<(), Fault> {
     shared::verify_mac_signature(cx, bundle, MAC_ID, MAC_TEAM)
         .await
@@ -660,7 +621,6 @@ async fn verify_mac(cx: &Context, bundle: &Path, version: &str) -> Result<(), Fa
     Ok(())
 }
 
-/// Python `verify_windows`: Authenticode Valid and signed by T3 Tools Inc.
 async fn verify_windows(cx: &Context, package: &Path) -> Result<(), Fault> {
     let script = format!(
         "$ErrorActionPreference='Stop'; $s=Get-AuthenticodeSignature -LiteralPath {}; if($s.Status -ne 'Valid' -or -not $s.SignerCertificate -or $s.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName,$false) -ne '{WINDOWS_PUBLISHER}'){{exit 1}}",
@@ -672,7 +632,6 @@ async fn verify_windows(cx: &Context, package: &Path) -> Result<(), Fault> {
     Ok(())
 }
 
-/// One loopback HTTP GET answered 200 (Python `urlopen`). Never uses a proxy.
 async fn http_ok(url: &str, timeout: Duration) -> bool {
     let Ok(client) = reqwest::Client::builder().no_proxy().build() else {
         return false;
@@ -683,7 +642,6 @@ async fn http_ok(url: &str, timeout: Duration) -> bool {
     }
 }
 
-/// Python `service_state`: `(ActiveState, NRestarts)` of one user unit, or `None`.
 async fn service_state(cx: &Context, service: &str) -> Option<(String, Option<u64>)> {
     let spec = CommandSpec::new([
         cx.host.system("/usr/bin/systemctl").into_os_string(),
@@ -713,12 +671,10 @@ async fn service_state(cx: &Context, service: &str) -> Option<(String, Option<u6
     Some((active, restarts))
 }
 
-/// Python `health_budget`: verified installs get a real migration window floored at 30s, capped at 600s.
 fn health_budget(cx: &Context) -> u64 {
     cx.remaining().as_secs().clamp(30, 600)
 }
 
-/// Python `desktop_family_alive`: whether any family process still runs; unknown counts as alive.
 async fn desktop_family_alive(cx: &Context, install: &Installed) -> bool {
     match processes::scan(cx).await {
         Ok(table) => !processes::family(&cx.host, install, &table, true).is_empty(),
@@ -726,8 +682,6 @@ async fn desktop_family_alive(cx: &Context, install: &Installed) -> bool {
     }
 }
 
-/// Core of Python `health_check`: injectable clock/sleep so unit tests exercise 11-minute
-/// migrations and 30-second bounds without wall-clock delays.
 #[expect(clippy::too_many_arguments, reason = "testable clock/probe seam")]
 async fn health_check_core<A, AF, P, PF, S, SF>(
     cx: &Context,
@@ -839,7 +793,6 @@ where
     .await
 }
 
-/// `shutil.rmtree(path, ignore_errors=True)`.
 async fn remove_tree(path: &Path) {
     let path = path.to_path_buf();
     let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(path)).await;
@@ -863,7 +816,6 @@ fn count(contexts: &[Process]) -> u32 {
     u32::try_from(contexts.len()).unwrap_or(u32::MAX)
 }
 
-/// Python `update_mac`: swap beside the installed bundle, reopen captured app, roll back on failure.
 async fn update_mac<P, PF>(
     cx: &Context,
     install: &Installed,
@@ -982,7 +934,6 @@ where
     Err(fault)
 }
 
-/// Python `update_windows`: run verified silent NSIS installer; restore previous bundle on failure.
 async fn update_windows<P, PF>(
     cx: &Context,
     install: &Installed,
@@ -1079,13 +1030,10 @@ async fn windows_rollback(
     Err(fault)
 }
 
-/// The lane's updater. W1's registry names it `t3::T3`.
 pub(super) static T3: T3Updater = T3Updater;
 
-/// `AppUpdater` implementation for `"t3-code"`.
 pub(super) struct T3Updater;
 
-/// Dispatch the two helper subcommands owned by W5 (`--t3-restart`, `--t3-issuer`).
 pub(super) fn subcommand(flag: &str, args: &[OsString]) -> Option<i32> {
     match flag {
         RESTART_FLAG => Some(restart_worker(args)),
@@ -1317,7 +1265,6 @@ where
 }
 
 impl Attempt {
-    /// Python `update_t3`'s two `except` branches.
     fn failure_row(self, install: &Installed, fault: &Fault) -> AppRow {
         let failure = &fault.0;
         let changed = self
@@ -1474,7 +1421,6 @@ fn utc_now() -> String {
         .unwrap_or_default()
 }
 
-/// Python `record_components`: always writes every key in `COMPONENT_KEYS` (missing keys are `null`).
 fn record_components(root: &Path, values: &[(&str, Value)]) -> Option<Value> {
     let path = root.join(COMPONENTS_RECORD);
     let previous = crate::apps::read_json(&path, 64 * 1024)
@@ -1637,8 +1583,6 @@ async fn running_runtime_version_at(cx: &Context, proc: &Path) -> Option<String>
     (servers.len() == 1).then(|| servers.into_iter().next().unwrap_or_default())
 }
 
-/// Python `running_runtime_versions`: `None` when `proc` cannot be scanned (never delete
-/// runtimes when process visibility is lost).
 fn running_runtime_versions(versions: &Path, proc: &Path) -> Option<HashSet<String>> {
     let pids: Vec<String> = std::fs::read_dir(proc)
         .ok()?

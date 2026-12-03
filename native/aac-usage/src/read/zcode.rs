@@ -1,6 +1,3 @@
-//! zcode's SQLite database (`~/.zcode/cli/db/db.sqlite`): `model_usage` grouped by hour and by
-//! session. Model names and integers only. The Python helper's `_scan_zcode_db`.
-
 use crate::collector::{Collector, MAX_MESSAGES, MAX_SROWS};
 use crate::discover::Env;
 use crate::util::{self, Print};

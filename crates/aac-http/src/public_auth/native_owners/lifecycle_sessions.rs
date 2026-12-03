@@ -1,8 +1,3 @@
-//! Write-only HTTP routes for pasted web sessions:
-//! - `GET /api/accounts/web-session` (metadata summaries only; never secrets)
-//! - `PUT /api/accounts/web-session/{surface}` (verify-before-commit; never echoes secret)
-//! - `DELETE /api/accounts/web-session/{surface}` (removes stored session file)
-
 use super::{
     NativeOwners,
     lifecycle_label::{claim_registry, save_registry},
@@ -294,8 +289,6 @@ async fn handle_put(
     ))
 }
 
-/// Whether `id` names an OpenCode Go account row: the same lookup as a re-check (a registry
-/// entry or a stored key's own row) when the producer runs, else the registry entry itself.
 async fn wallet_account_known(native: &NativeOwners, id: &str) -> Result<bool, ()> {
     let found = match &native.usage {
         Some(usage) => usage.producer.lookup_recheck(id).await,
@@ -668,8 +661,6 @@ mod tests {
         }
     }
 
-    /// X2 (TEST-AUDIT): `origin_present` and `same_origin` are separate facts. This fixture
-    /// derived one from the other, so no case could describe a request with no `Origin` header.
     fn originless_access(secure: bool) -> DashboardAccess {
         DashboardAccess {
             origin_present: false,
@@ -677,9 +668,6 @@ mod tests {
         }
     }
 
-    /// A trusted LAN peer on plain HTTP: `secure_transport` is true because the network is
-    /// trusted, the transport it recorded is plain, and the peer itself is inside
-    /// `trusted_networks`.
     fn trusted_plain_access() -> DashboardAccess {
         DashboardAccess {
             plain_transport: true,
@@ -690,7 +678,6 @@ mod tests {
         }
     }
 
-    /// The same plain hop from a peer the trust ranges do not cover: `secure_transport` is false.
     fn public_plain_access() -> DashboardAccess {
         DashboardAccess {
             secure_transport: false,

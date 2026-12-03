@@ -1,4 +1,3 @@
-//! PUT replacements and PATCH deltas for the four visibility lists.
 use crate::account_reads::{id_list, known_providers, store_folder, visibility};
 use crate::preferences_write::retry_busy_lease;
 use aac_core::Cause;
@@ -69,8 +68,6 @@ fn change(key: &str, input: &Value, patch: bool) -> Option<Change> {
     Some(Change::Delta { hide, show })
 }
 
-/// Whether the body is the shape the writer accepts for this method (no file access), so the
-/// public route can answer the TS `invalid_body` sentence before it opens anything.
 pub(crate) fn body_valid(patch: bool, bytes: &[u8]) -> bool {
     let Some(input) = parse(patch, bytes) else {
         return false;

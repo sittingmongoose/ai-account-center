@@ -16,8 +16,6 @@ use aac_transport::{AgentArtifact, AgentClient, CallOptions, Computer, SshPolicy
 use std::path::Path;
 use std::time::Duration;
 
-/// Build the recorder: a real PE image that writes `marker` and exits with a code no handshake
-/// accepts. A Windows host that can build this test binary can build it.
 fn record_launch(marker: &Path, output: &Path) {
     let source = output.with_extension("rs");
     std::fs::write(

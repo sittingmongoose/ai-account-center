@@ -1,4 +1,3 @@
-//! Guarded writes to the shared Antigravity saved-profile registry.
 use super::{
     NativeOwners, lifecycle_codex::RemoveError, lifecycle_maintenance,
     lifecycle_registry::antigravity_preflight, lifecycle_remove,
@@ -338,7 +337,6 @@ thread_local! {
     static TEST_HOME: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
-/// The home whose native Antigravity sign-in `guard` compares with the profile being removed.
 fn signed_in_home() -> Option<PathBuf> {
     #[cfg(test)]
     if let Some(home) = TEST_HOME.with(|pinned| pinned.borrow().clone()) {
@@ -410,8 +408,6 @@ pub(super) fn remove(native: &NativeOwners, name: &str, reviewed: &str) -> Resul
     Ok(())
 }
 
-/// Rename an Antigravity profile's display label. The profile id, its folders and its saved
-/// sign-in never change; clearing the label shows the email again.
 pub(super) fn rename(root: &Path, name: &str, label: Option<String>) -> Result<Value, RemoveError> {
     let holder = lifecycle_maintenance::holder_record().ok_or(RemoveError::Failed)?;
     AntigravityMaintenanceLease::initialize(root).map_err(|_| RemoveError::Failed)?;

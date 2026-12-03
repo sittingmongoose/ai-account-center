@@ -1,12 +1,3 @@
-//! The profile reads on the public listener, without the compatibility worker.
-//!
-//! These are the seven routes the worker used to serve for Claude desktop profiles, Codex saved
-//! profiles and the Antigravity runtime. Every owner already existed for the private read path
-//! (`profile_reads`, `claude_open`, `antigravity_host`); this module adds the public admission
-//! the TypeScript routes owned (session/device scope, origin, content type, query and body
-//! rules), the exact response bytes, and the reads TS used to perform before handing the
-//! composition over (the desktop usage history text and the Codex registry/login facts).
-
 use super::{DashboardAccess, DashboardPrincipal, Reply};
 use crate::agent_transport::{Agents, Selector};
 use crate::claude_open::manifest::list_profiles;
@@ -30,8 +21,6 @@ use std::{
     time::Duration,
 };
 
-/// The read-only accounts answer for the Codex quota rows, supplied by the boot's native
-/// collection where that group runs. Empty when no collection owner exists (Windows).
 pub(super) type RowsSource = Arc<dyn Fn() -> Vec<Value> + Send + Sync>;
 pub(super) type QuotaRows = Arc<
     dyn Fn(i64) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<Value>> + Send>>
@@ -44,14 +33,12 @@ const MISSING_HISTORY: &str = "CCS_DESKTOP_USAGE_MISSING";
 const MAX_HISTORY_BYTES: u64 = 1024 * 1024;
 const SSH_TIMEOUT_MS: u64 = 8_000;
 
-/// The mac history read, byte for byte the reference transport's fixed script.
 const MAC_HISTORY: &str = r#"if [ ! -f "$1" ]; then printf '%s' CCS_DESKTOP_USAGE_MISSING; exit 0; fi
 history_size=$(/usr/bin/stat -f '%z' "$1") || exit 1
 test "$history_size" -le 1048576 || exit 1
 /bin/cat "$1"
 "#;
 
-/// One boot's profile owner.
 #[derive(Clone)]
 pub(super) struct Profiles {
     root: PathBuf,
@@ -61,14 +48,12 @@ pub(super) struct Profiles {
     quota_rows: QuotaRows,
     #[cfg(unix)]
     adopted_quotas: Option<super::service_link::ServiceLink>,
-    /// The one owner host when this boot answers its groups through it.
     #[cfg(unix)]
     host: Option<Arc<super::owner_host::OwnerHost>>,
     #[cfg(all(test, unix))]
     host_requests: Arc<std::sync::atomic::AtomicUsize>,
 }
 
-/// One profile's history read: the reference's three states.
 enum HistoryRead {
     Unconfigured,
     Failed,
@@ -76,7 +61,6 @@ enum HistoryRead {
 }
 
 impl Profiles {
-    /// The owner for one boot root. Construction spawns and reads nothing.
     pub(super) fn start(root: PathBuf, rows: RowsSource, agents: Arc<Agents>) -> Self {
         let package = crate::agent_transport::package_root().unwrap_or_else(|| root.clone());
         let remote = Arc::new(crate::claude_open::remote::AgentRemote::new(
@@ -123,7 +107,6 @@ impl Profiles {
         self
     }
 
-    /// The owner for one boot that answers through the shared host.
     #[cfg(unix)]
     pub(super) fn start_with_host(
         root: PathBuf,
@@ -137,15 +120,12 @@ impl Profiles {
         }
     }
 
-    /// How many times this owner asked the private-service host (tests only).
     #[cfg(all(test, unix))]
     pub(super) fn host_requests(&self) -> usize {
         self.host_requests
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Ask the one owner host; `None` is no owner or an explicit service decline (answer the
-    /// route yourself).
     #[cfg(unix)]
     async fn host_request(
         &self,
@@ -163,7 +143,6 @@ impl Profiles {
         (reply.status != 503 || reply.headers.get("x-aac-decline").is_none()).then_some(reply)
     }
 
-    /// Relay one service JSON reply with the public route's own ETag and cache headers.
     #[cfg(unix)]
     fn relay(reply: super::service_link::ServiceReply, no_store: bool) -> Reply {
         let Ok(value) = serde_json::from_slice::<Value>(&reply.body) else {
@@ -176,8 +155,6 @@ impl Profiles {
         out
     }
 
-    /// Whether this owner answers the request. Dynamic Open ids are decoded later; the shape
-    /// check here is the router's own (one nonempty segment, no slash).
     pub(super) fn owns(method: &Method, path: &str) -> bool {
         let path = path.trim_end_matches('/');
         let get = method == Method::GET || method == Method::HEAD;
@@ -198,7 +175,6 @@ impl Profiles {
             && (path == "/api/claude/history-snapshots/cleanup" || open_id(path).is_some())
     }
 
-    /// Serve one owned request. The caller already checked [`Self::owns`].
     pub(super) async fn handle(&self, request: Request) -> Reply {
         let path = request.uri().path().trim_end_matches('/').to_owned();
         let uri = request.uri().clone();
@@ -574,7 +550,6 @@ fn open_reply(reply: OpenReply, respond_async: bool) -> Reply {
     reply
 }
 
-/// `prefersRespondAsync`: a bounded `Prefer` header naming `respond-async` in any list member.
 fn prefers_respond_async(headers: &HeaderMap) -> bool {
     headers
         .get_all("prefer")
@@ -590,8 +565,6 @@ fn prefers_respond_async(headers: &HeaderMap) -> bool {
         })
 }
 
-/// `requireDashboardSession`: a signed-in browser, a paired device in the route's scope, or
-/// localhost when the dashboard's sign-in is disabled.
 fn session_guard(access: &DashboardAccess) -> Option<Reply> {
     if !access.auth_enabled {
         return (!access.local_access).then(|| {
@@ -647,7 +620,6 @@ async fn object_body(request: Request, limit: usize) -> Option<Map<String, Value
     serde_json::from_slice(&bytes).ok()
 }
 
-/// `/api/claude/desktop-profiles/<id>/open`, one safe segment, undecoded.
 fn open_id(path: &str) -> Option<String> {
     let rest = path
         .strip_prefix("/api/claude/desktop-profiles/")?
@@ -655,7 +627,6 @@ fn open_id(path: &str) -> Option<String> {
     (!rest.is_empty() && !rest.contains('/')).then(|| rest.to_owned())
 }
 
-/// The platform query the TypeScript route reads: one `platform` value, extra keys ignored.
 fn usage_platform(query: Option<&str>) -> Option<&'static str> {
     let pairs: Vec<(String, String)> =
         url::form_urlencoded::parse(query.unwrap_or_default().as_bytes())
@@ -672,7 +643,6 @@ fn usage_platform(query: Option<&str>) -> Option<&'static str> {
     }
 }
 
-/// `refresh=true|false`, no other query key.
 fn refresh_query(query: Option<&str>) -> Option<bool> {
     let mut refresh = None;
     for (key, value) in url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
@@ -721,7 +691,6 @@ fn utf16le(text: &str) -> Vec<u8> {
     text.encode_utf16().flat_map(u16::to_le_bytes).collect()
 }
 
-/// The Codex summary's owner reads. `None` is the fixed failure the route answers as 500.
 fn codex_facts(root: &Path) -> Option<Value> {
     let (default, records) = read_codex_profile_registry(root).ok()?;
     let instances = root.join("codex-instances");
@@ -771,7 +740,6 @@ struct AuthIdentity {
     valid: bool,
 }
 
-/// `decodeAccountIdentity` + the structural-token check, over the bounded read.
 fn read_auth(file: &Path) -> AuthIdentity {
     let empty = AuthIdentity {
         email: None,
@@ -855,11 +823,6 @@ fn path_text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// The quota answer from the native owners: the registry's profiles, the collector rows the
-/// Accounts dashboard already holds, and the renewal status file — composed by the existing
-/// Codex quota view, with the ISO facts that view reads.
-/// The Codex quota rows for one request: the fresh producer pass first, the boot's cached
-/// Accounts rows only when that pass has no owner or no saved profile.
 async fn quota_rows_for(quota: &QuotaRows, cached: RowsSource, now: i64) -> Vec<Value> {
     let fresh = quota(now).await;
     if !fresh.is_empty() {
@@ -895,8 +858,6 @@ mod tests {
         assert_eq!(profiles.host_requests(), 0);
     }
 
-    /// M8: a registered profile whose registry cannot be read answers the route's existing
-    /// quota error, not a 200 saying the user has no profiles.
     #[cfg(unix)]
     #[tokio::test]
     async fn an_unreadable_registry_answers_the_quota_error_not_an_empty_inventory() {

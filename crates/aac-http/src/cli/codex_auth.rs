@@ -1,9 +1,3 @@
-//! `ai-account-center codex-auth ...` after CUT1 = A: create/login/show/list/status/remove are
-//! managed in the dashboard's Accounts page and print a pointer (exit 1); import-default is a
-//! byte-for-byte port of src/codex-auth/commands/import-default-command.ts (non-destructive
-//! migration of the legacy ~/.codex/auth.json, C3 torn-write protection, the same refusals,
-//! exit codes and summary). Help, version and the retired switching words match the TS router.
-
 use serde_json::{Map, Value, json};
 use std::{
     fs,
@@ -57,7 +51,6 @@ fn err(text: &str) {
     eprint!("{text}");
 }
 
-/// exitWithError: `[X] message` on stderr and the typed exit code.
 fn exit_with_error(message: &str, code: i32) -> i32 {
     err(&format!("[X] {message}\n"));
     code
@@ -190,8 +183,6 @@ fn parse_args(args: &[String]) -> ParsedArgs {
     parsed
 }
 
-/// rejectUnsupportedOptions for import-default: --force, --with-history and
-/// --force-while-running are allowed; the other shared flags are not.
 fn reject_unsupported(parsed: &ParsedArgs) -> Option<i32> {
     let mut unsupported: Vec<String> = Vec::new();
     for flag in &parsed.unknown_flags {
@@ -247,7 +238,6 @@ fn json_segment(segment: &str) -> Option<Value> {
     serde_json::from_str(&text).ok()
 }
 
-/// The unverified JWT payload, or None when the token is not a well-formed JWT.
 fn decode_jwt_payload(id_token: &str) -> Option<Value> {
     let parts: Vec<&str> = id_token.split('.').collect();
     if parts.len() != 3 || !parts.iter().all(|part| valid_segment(part)) {
@@ -399,7 +389,6 @@ fn read_registry(file: &Path) -> Result<Value, String> {
     validate_registry(&parsed)
 }
 
-/// proper-lockfile's directory lock: `<dir>.lock` mkdir, stale by mtime after ten seconds.
 struct RegistryLock {
     path: PathBuf,
 }
@@ -487,7 +476,6 @@ fn random_suffix() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Shared random tmp suffix (the bar installer and version pin use the same spelling).
 pub(crate) fn random_suffix_public() -> String {
     random_suffix()
 }
@@ -1067,7 +1055,6 @@ fn import_default(args: &[String], ccs: &Path) -> i32 {
     0
 }
 
-/// registryDisplayPath: the source-labelled spelling the TS error messages use.
 fn registry_display_path(ccs: &Path) -> String {
     if std::env::var_os("CCS_DIR").is_some_and(|v| !v.is_empty()) {
         return "$CCS_DIR/codex-profiles.yaml".into();
@@ -1085,7 +1072,6 @@ fn registry_display_path(ccs: &Path) -> String {
     "codex-profiles.yaml".into()
 }
 
-/// The registry constructor's best-effort orphan tmp cleanup (older than one hour).
 fn clean_orphan_tmp_files(ccs: &Path) {
     let Ok(entries) = fs::read_dir(ccs) else {
         return;

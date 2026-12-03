@@ -1,7 +1,3 @@
-//! Local-only T3 install client and desktop self-updater (Python `app_update_t3_rpc.py`).
-//!
-//! Wire contract: T3 `/ws?orchestrationProtocol=2`, Effect 4 JSON RPC.
-//! No credential or server diagnostic is emitted.
 #![allow(unsafe_code)]
 
 use super::{WINDOWS_NAME, exact_version, runtime_install, truthy};
@@ -29,10 +25,8 @@ use std::{
 };
 use tokio::time::Instant;
 
-/// `aac-agent --t3-issuer ...`: the gated launcher that starts T3's CLI to issue a session.
 pub(in crate::apps::updater) const ISSUER_FLAG: &str = "--t3-issuer";
 
-/// Python `SESSION_TTL`: a session outlives a hard termination by no more than this.
 pub(super) const SESSION_TTL: Duration = Duration::from_secs(900);
 const REVOKE_TIMEOUT: Duration = Duration::from_secs(1);
 const FINAL_REVOKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -46,12 +40,9 @@ const DEFAULT_SCOPES: [&str; 2] = ["providers:manage", "orchestration:read"];
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// A loopback origin: `127.0.0.1`, `localhost` or `::1`, with its explicit port.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::apps::updater) struct Origin {
-    /// Loopback host string without IPv6 brackets (`127.0.0.1`, `localhost`, or `::1`).
     pub host: String,
-    /// Explicit TCP port.
     pub port: u16,
 }
 
@@ -81,15 +72,10 @@ impl Origin {
     }
 }
 
-/// Python `discover`'s answer: the official CLI that talks to one local server, the
-/// `--base-dir` it binds to, and the loopback origin that server published.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::apps::updater) struct Endpoint {
-    /// The T3 CLI: the standalone runtime, the desktop's shim, or the desktop's bundled server.
     pub cli: Vec<OsString>,
-    /// The `~/.t3` base directory passed to `--base-dir`.
     pub base: PathBuf,
-    /// The local server's published loopback origin.
     pub origin: Origin,
 }
 
@@ -99,7 +85,6 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// FIPS 180-4 SHA-1 for RFC 6455 `Sec-WebSocket-Accept` verification (no extra crate).
 pub(super) fn sha1_digest(data: &[u8]) -> [u8; 20] {
     let mut h: [u32; 5] = [
         0x6745_2301,
@@ -157,8 +142,6 @@ pub(super) fn sha1_digest(data: &[u8]) -> [u8; 20] {
     out
 }
 
-/// Cryptographic random bytes from the OS (Unix `/dev/urandom`, fallback / Windows via
-/// stdlib's OS-seeded `RandomState` mixed through SHA-256).
 pub(super) fn random_bytes(count: usize) -> Vec<u8> {
     #[cfg(unix)]
     {
@@ -192,7 +175,6 @@ pub(super) fn random_bytes(count: usize) -> Vec<u8> {
     out
 }
 
-/// `count` random bytes formatted as lowercase hex (Python `uuid4().hex`).
 pub(super) fn random_hex(count: usize) -> String {
     random_bytes(count)
         .iter()
@@ -200,7 +182,6 @@ pub(super) fn random_hex(count: usize) -> String {
         .collect()
 }
 
-/// `str(value)` for classification-only RPC error detail (never written to rows).
 fn python_text(value: &Value) -> String {
     match value {
         Value::Null => "None".into(),
@@ -211,7 +192,6 @@ fn python_text(value: &Value) -> String {
     }
 }
 
-/// Python `remaining(deadline, maximum)`: positive time left, capped at `maximum`.
 pub(super) fn remaining(
     deadline: Instant,
     maximum: Option<Duration>,
@@ -226,7 +206,6 @@ pub(super) fn remaining(
     })
 }
 
-/// Python `ttl_argument(deadline)`: whole seconds up to `SESSION_TTL` (`<N>s`), `< 1s` times out.
 pub(super) fn ttl_argument(deadline: Instant) -> Result<String, UpdateFailure> {
     let seconds = remaining(deadline, Some(SESSION_TTL))?.as_secs();
     if seconds < 1 {
@@ -235,7 +214,6 @@ pub(super) fn ttl_argument(deadline: Instant) -> Result<String, UpdateFailure> {
     Ok(format!("{seconds}s"))
 }
 
-/// The loopback origin a URL string names, when it has an explicit port and loopback host.
 pub(super) fn origin_of(raw: &str) -> Option<Origin> {
     let url = url::Url::parse(raw).ok()?;
     let host = match url.host()? {
@@ -264,7 +242,6 @@ pub(super) fn origin_of(raw: &str) -> Option<Origin> {
     })
 }
 
-/// Python `server_state`: T3's published endpoint record, or `None`. Read only; never guessed.
 pub(super) fn server_state(home: &Path) -> Option<Value> {
     let path = home.join(".t3/userdata/server-runtime.json");
     if std::fs::metadata(&path).ok()?.len() > 65_536 {
@@ -276,7 +253,6 @@ pub(super) fn server_state(home: &Path) -> Option<Value> {
     }
 }
 
-/// Python `t3_installed`: whether the desktop app, its CLI shim, or a standalone runtime exists.
 pub(super) fn t3_installed(cx: &Context) -> bool {
     let home = &cx.host.home;
     let candidates: Vec<PathBuf> = match cx.platform {
@@ -301,7 +277,6 @@ pub(super) fn t3_installed(cx: &Context) -> bool {
     candidates.iter().any(|path| path.exists())
 }
 
-/// Python `shlex.split` (POSIX mode, comments off): `None` on an unterminated quote.
 #[cfg_attr(windows, allow(dead_code))]
 pub(super) fn shell_split(text: &str) -> Option<Vec<String>> {
     let mut words = Vec::new();
@@ -369,8 +344,6 @@ fn protection_failed() -> UpdateFailure {
     UpdateFailure::new("t3_issuer_protection_failed")
 }
 
-/// Python `linux_desktop_cli`: resolve the running AppImage mount without executing its
-/// forking shim. Missing or inaccessible mounts fail closed.
 pub(super) fn linux_desktop_cli(shim: &Path, proc: &Path) -> Result<Vec<OsString>, UpdateFailure> {
     #[cfg(unix)]
     {
@@ -542,7 +515,6 @@ async fn discover_endpoint(
     Ok(Endpoint { cli, base, origin })
 }
 
-/// Testable `discover` with explicit `/proc` path and Linux shim resolver.
 pub(super) async fn discover_with(
     cx: &Context,
     proc: &Path,
@@ -558,8 +530,6 @@ pub(super) async fn discover_with(
     }
 }
 
-/// Python `discover`: the official CLI of the local server's own install. `t3_absent` when
-/// nothing of T3 is installed here, `t3_unreachable` when no server endpoint can be used.
 pub(in crate::apps::updater) async fn discover(cx: &Context) -> Result<Endpoint, UpdateFailure> {
     discover_with(cx, Path::new("/proc"), linux_desktop_cli).await
 }
@@ -609,7 +579,6 @@ async fn ready_attempt(
     }
 }
 
-/// Testable `wait_ready` returning attempt count, with injectable sleeper.
 pub(super) async fn wait_ready_attempts<S, SF>(
     cx: &Context,
     expected: Option<&str>,
@@ -648,9 +617,6 @@ where
     }
 }
 
-/// Python `wait_ready`: wait, bounded, until the local T3 server answers on its published
-/// endpoint. Only safe, repeatable reads happen here (the endpoint record and a TCP connect);
-/// no session is issued until this returns.
 pub(in crate::apps::updater) async fn wait_ready(
     cx: &Context,
     expected: Option<&str>,
@@ -661,8 +627,6 @@ pub(in crate::apps::updater) async fn wait_ready(
         .map(|_| ())
 }
 
-/// Python `_known_sessions`: every session this process may hold, so `terminate` can revoke
-/// them. Memory only.
 static KNOWN: Mutex<Vec<Known>> = Mutex::new(Vec::new());
 
 #[derive(Clone)]
@@ -672,10 +636,8 @@ struct Known {
     base: PathBuf,
 }
 
-/// Python `_issuers`: the launchers of issues that have not answered yet.
 static ISSUERS: Mutex<Vec<Arc<Issuer>>> = Mutex::new(Vec::new());
 
-/// Python `_terminating`: once terminating, no new issuer is released.
 static TERMINATING: AtomicBool = AtomicBool::new(false);
 
 fn known_register(id: &str, cli: &[OsString], base: &Path) {
@@ -692,9 +654,7 @@ fn known_forget(id: &str) {
     lock(&KNOWN).retain(|entry| entry.id != id);
 }
 
-/// A live issue's launcher (Python `Issuer`): what `terminate` stops before it has answered.
 pub(super) struct Issuer {
-    /// Held around `try_wait` reaping and `killpg` so a reaped PID is never signalled.
     reap_lock: Mutex<()>,
     stopped: AtomicBool,
     reaped: AtomicBool,
@@ -733,8 +693,6 @@ impl Issuer {
         let _ = pid;
     }
 
-    /// Python `Issuer.stop`: idempotent, never blocks on a worker holding `reap_lock`,
-    /// never signals a reaped PID.
     pub(super) fn stop(&self) {
         #[cfg(windows)]
         {
@@ -785,7 +743,6 @@ fn auth_environment() -> Vec<(String, String)> {
     shared::environment(&[("ELECTRON_RUN_AS_NODE".to_owned(), "1".to_owned())])
 }
 
-/// `t3 auth session <args> --base-dir <base>`.
 fn auth_command_line(cli: &[OsString], base: &Path, args: &[&str]) -> Vec<OsString> {
     let mut argv = cli.to_vec();
     argv.extend(["auth", "session"].map(OsString::from));
@@ -872,9 +829,6 @@ fn stop_child_group(child: &mut Child, tree: bool) {
     }
 }
 
-/// `aac-agent --t3-issuer <parent pid> <t3 CLI argv...>`: Python's `_ISSUER_BOOTSTRAP`.
-/// Dies with the parent on Linux (`PR_SET_PDEATHSIG`), verifies `getppid() == parent`,
-/// waits for one `b'1'` gate byte on stdin (EOF fails closed with exit 125), then execs T3.
 pub(super) fn issuer_bootstrap(args: &[OsString]) -> i32 {
     let run = || -> Option<i32> {
         let [parent, cli @ ..] = args else {
@@ -1056,7 +1010,6 @@ fn auth_command_blocking(
     outcome
 }
 
-/// Python `auth_command`: one `t3 auth session` run.
 pub(super) async fn auth_command(
     cli: &[OsString],
     base: &Path,
@@ -1072,7 +1025,6 @@ pub(super) async fn auth_command(
         .map_err(|_| UpdateFailure::new("t3_auth_failed"))?
 }
 
-/// Python `revoke_session`: best effort, no diagnostics, no 5s cleanup wait.
 pub(super) fn revoke_session_blocking(
     cli: &[OsString],
     base: &Path,
@@ -1101,7 +1053,6 @@ pub(super) fn revoke_session_blocking(
     }
 }
 
-/// Python `find_issued_session`: best-effort lookup after a lost reply.
 async fn find_issued_session_with<F, Fut>(
     cli: &[OsString],
     base: &Path,
@@ -1138,7 +1089,6 @@ where
     (matches.len() == 1).then(|| matches.swap_remove(0))
 }
 
-/// Python `retire_session`: confirm revocation within one shared 5s budget.
 async fn retire_session_with<R, RFut, S, SFut>(
     cli: &[OsString],
     base: &Path,
@@ -1191,7 +1141,6 @@ fn hard_exit(code: i32) -> ! {
     }
 }
 
-/// Stop every active issuer and revoke every known session within `REVOKE_TIMEOUT`.
 pub(super) fn terminate_cleanup(revoke: impl Fn(&[OsString], &Path, &str, Duration) -> bool) {
     let end = StdInstant::now() + REVOKE_TIMEOUT;
     let issuers: Vec<Arc<Issuer>> = lock(&ISSUERS).clone();
@@ -1208,8 +1157,6 @@ pub(super) fn terminate_cleanup(revoke: impl Fn(&[OsString], &Path, &str, Durati
     }
 }
 
-/// Python `terminate(signum)`: stop issuers, revoke known sessions within 1s, hard-exit
-/// `128 + signum` under a 2s watchdog without unwinding the runtime.
 fn terminate(signum: i32) -> ! {
     let code = 128 + signum;
     if TERMINATING.swap(true, Ordering::SeqCst) {
@@ -1321,9 +1268,6 @@ mod windows_signals {
     }
 }
 
-/// Python `app_update_t3_rpc.session_signals`: install process termination handlers once
-/// so `SIGTERM`/`SIGINT`/`SIGHUP` (Windows: `CTRL_C`/`CTRL_BREAK`/`CTRL_CLOSE`) stop active
-/// T3 issuers, revoke every live T3 session within 1 s, and exit `128 + signum`.
 pub(in crate::apps::updater) async fn session_signals() {
     #[cfg(unix)]
     unix_signals::install();
@@ -1331,7 +1275,6 @@ pub(in crate::apps::updater) async fn session_signals() {
     windows_signals::install();
 }
 
-/// An issued temporary T3 bearer token, retired on `close` or best-effort on `Drop`.
 pub(super) struct Bearer {
     pub(super) session_id: String,
     pub(super) token: String,
@@ -1524,7 +1467,6 @@ impl Bearer {
         retire_session_with(&self.cli, &self.base, &self.session_id, &revoke, &mut sleep).await
     }
 
-    /// Test seam: [`Self::retire`] with injected revoke and sleep.
     #[cfg(test)]
     pub(super) async fn retire_with<R, RFut, S, SFut>(
         mut self,
@@ -1568,7 +1510,6 @@ impl Drop for Bearer {
     }
 }
 
-/// Underlying byte stream for [`Rpc`]: real [`TcpStream`] in production, fake in tests.
 pub(super) trait WsTransport: Send {
     fn set_timeout(&mut self, timeout: Duration) -> std::io::Result<()>;
     fn read_once(&mut self, buf: &mut [u8]) -> std::io::Result<usize>;
@@ -1609,7 +1550,6 @@ impl WsTransport for TcpTransport {
     }
 }
 
-/// Internal RPC error keeping settle timeouts and transport drops distinct.
 #[derive(Debug)]
 pub(super) enum RpcError {
     Failure(UpdateFailure),
@@ -1636,7 +1576,6 @@ impl RpcError {
     }
 }
 
-/// Python `Rpc`: bounded RFC 6455 client for Effect `Request`/`Exit`/`Chunk`/`Ack` messages.
 pub(super) struct Rpc {
     transport: Box<dyn WsTransport>,
     deadline: StdInstant,
@@ -2112,15 +2051,12 @@ impl SessionInner {
     }
 }
 
-/// Python `InstallRpc` + `bearer`: one temporary T3 session; reconnects subscriptions with
-/// the same bearer and never starts `provider.install.start` twice.
 pub(in crate::apps::updater) struct Session<'a> {
     cx: &'a Context,
     inner: SessionInner,
 }
 
 impl<'a> Session<'a> {
-    /// Open a session handle for Antigravity ACP (`providers:manage`, `orchestration:read`).
     pub(in crate::apps::updater) fn new(cx: &'a Context, endpoint: &Endpoint) -> Self {
         Self::with_scopes(cx, endpoint, &DEFAULT_SCOPES, "aac-acp-")
     }
@@ -2146,13 +2082,10 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// Close the current WebSocket connection while keeping the bearer session alive.
     pub(in crate::apps::updater) fn disconnect(&mut self) {
         self.inner.disconnect();
     }
 
-    /// Run one RPC request. Enforces the start-once guard on `provider.install.start` and maps
-    /// any recoverable transport error on it to `t3_install_state_unknown`.
     pub(in crate::apps::updater) async fn call(
         &mut self,
         method: &str,
@@ -2168,7 +2101,6 @@ impl<'a> Session<'a> {
         self.inner.call_raw(method, payload).await
     }
 
-    /// Python `InstallRpc.subscribe`: reconnects on recoverable errors with the same session.
     pub(in crate::apps::updater) async fn subscribe(
         &mut self,
         instance: &str,
@@ -2184,8 +2116,6 @@ impl<'a> Session<'a> {
         })
     }
 
-    /// Python `read_offer`'s bounded subscription on the current connection: a quiet stream past
-    /// `settle` disconnects and yields `Some(Err(t3_install_timeout))` once.
     pub(in crate::apps::updater) async fn watch(
         &mut self,
         instance: &str,
@@ -2227,7 +2157,6 @@ impl<'a> Session<'a> {
         })
     }
 
-    /// Disconnect and confirm revocation of the bearer session (`t3_session_revoke_failed` on failure).
     pub(in crate::apps::updater) async fn close(mut self) -> Result<(), UpdateFailure> {
         self.inner.disconnect();
         if let Some(bearer) = self.inner.bearer.take() {
@@ -2270,8 +2199,6 @@ enum SubscriptionMode {
     Watch,
 }
 
-/// Active subscription stream returned by [`Session::subscribe`] or [`Session::watch`].
-/// Dropping it sends `Interrupt` best-effort when the connection is still live.
 pub(in crate::apps::updater) struct Subscription<'s> {
     session: &'s mut SessionInner,
     instance: String,
@@ -2281,7 +2208,6 @@ pub(in crate::apps::updater) struct Subscription<'s> {
 }
 
 impl Subscription<'_> {
-    /// Yield the next subscription state, or `None` once the `Exit` value was yielded.
     pub(in crate::apps::updater) async fn next(&mut self) -> Option<Result<Value, UpdateFailure>> {
         if self.finished {
             return None;
@@ -2434,8 +2360,6 @@ fn std_deadline_from(deadline: Instant) -> StdInstant {
     StdInstant::now() + deadline.saturating_duration_since(Instant::now())
 }
 
-/// Python `environment_descriptor`: one bounded read-only loopback GET to
-/// `/.well-known/t3/environment`, or `None`.
 pub(super) async fn environment_descriptor(home: &Path, timeout: Duration) -> Option<Value> {
     let state = server_state(home)?;
     let raw_origin = state.get("origin").and_then(Value::as_str)?;
@@ -2463,8 +2387,6 @@ pub(super) async fn environment_descriptor(home: &Path, timeout: Duration) -> Op
     }
 }
 
-/// Python `desktop_updater_offered`: whether the running local T3 desktop offers its own
-/// updater for `installed_version`.
 pub(super) fn desktop_updater_offered(
     installed_version: Option<&str>,
     descriptor: Option<&Value>,
@@ -2480,7 +2402,6 @@ pub(super) fn desktop_updater_offered(
         && value.get("serverVersion").and_then(Value::as_str) == Some(installed)
 }
 
-/// Check the live local T3 server's environment descriptor for desktop self-update support.
 pub(super) async fn desktop_offered(cx: &Context, installed_version: &str) -> bool {
     let descriptor = environment_descriptor(&cx.host.home, Duration::from_secs(5)).await;
     desktop_updater_offered(Some(installed_version), descriptor.as_ref())
@@ -2504,8 +2425,6 @@ fn self_update_reason(code: &str) -> &'static str {
     }
 }
 
-/// Core state machine of Python `desktop_self_update`, generic over transport so tests can
-/// drive every commit, drop, wait-ready and revoke-failure path deterministically.
 pub(super) async fn desktop_self_update_core<C, CFut, W, WFut, R, RFut>(
     cx: &Context,
     target: &str,
@@ -2626,7 +2545,6 @@ where
     }
 }
 
-/// Python `desktop_self_update`: update the running T3 desktop through its own RPC updater.
 pub(super) async fn desktop_self_update(
     cx: &Context,
     target: &str,

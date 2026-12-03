@@ -1,10 +1,3 @@
-//! The scanner's per-file prints (`fingerprints`), typed. A print keeps the JSON text the scanner
-//! wrote, held once, and the writer reads the few fields it compares straight from that text.
-//!
-//! As `serde_json::Value` trees a busy computer's prints (about 45k, most of their bytes in the
-//! readers' `appendState`) cost several times their text, and every pass cloned the whole map
-//! into the scan request. The text is what the scanner reads back, so checkpoints and requests
-//! keep their bytes.
 use indexmap::IndexMap;
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::ser::{SerializeMap, Serializer};
@@ -16,12 +9,9 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-/// One file's print: the scanner's JSON text.
 #[derive(Clone, Debug)]
 pub(super) struct Print(Box<RawValue>);
 
-/// The top-level fields of a print the writer reads, each as its JSON text (None when absent; a
-/// present `null` is kept, because some checks ask whether a field is there at all).
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Fields<'a> {
@@ -89,52 +79,38 @@ fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<&'de Raw
     <&RawValue>::deserialize(deserializer).map(Some)
 }
 
-/// A field's text, None when absent or `null` (as `Value` indexing reads both).
 pub(super) fn text(field: Option<&RawValue>) -> Option<&str> {
     field.map(RawValue::get).filter(|text| *text != "null")
 }
 
-/// `Value::as_u64` of a field.
 pub(super) fn as_u64(field: Option<&RawValue>) -> Option<u64> {
     text(field)?.parse().ok()
 }
 
-/// `Value::as_i64` of a field.
 pub(super) fn as_i64(field: Option<&RawValue>) -> Option<i64> {
     text(field)?.parse().ok()
 }
 
-/// `field == true`.
 pub(super) fn is_true(field: Option<&RawValue>) -> bool {
     text(field) == Some("true")
 }
 
-/// `field.is_string()`.
 pub(super) fn is_string(field: Option<&RawValue>) -> bool {
     text(field).is_some_and(|text| text.starts_with('"'))
 }
 
-/// `left == right`, absent and `null` alike. The scanner writes canonical JSON, so equal values
-/// have equal text; a differently spelled equal value (a legacy cache's) reads as changed, and
-/// the file is read again.
 pub(super) fn same(left: Option<&RawValue>, right: Option<&RawValue>) -> bool {
     text(left) == text(right)
 }
 
-/// The key of a Codex parser state's prefix hasher midstate.
 const PREFIX_STATE: &[u8] = b"\"prefixState\"";
 
-/// Whether `bytes` (JSON text) may hold a `prefixState`: the cheap test before any parse.
 pub(super) fn mentions_prefix_state(bytes: &[u8]) -> bool {
     bytes
         .windows(PREFIX_STATE.len())
         .any(|window| window == PREFIX_STATE)
 }
 
-/// The tail-free hasher midstate the scanner writes from release 68: 72 raw bytes, exactly 96
-/// characters of unpadded base64. A release 67 `prefixState` also carried the hasher's
-/// unprocessed tail, up to 31 raw decoded log bytes (R67 deep review, usage privacy), and is
-/// always longer.
 pub(super) fn is_midstate_text(text: &str) -> bool {
     text.len() == 96
         && text
@@ -142,9 +118,6 @@ pub(super) fn is_midstate_text(text: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'+' || byte == b'/')
 }
 
-/// Drop every `prefixState` in `value` that is not a tail-free midstate, with the `archiveBind`
-/// that binds it (useless without it). Returns how many were dropped. Without them the scanner
-/// verifies the read prefix from its decoded copy instead.
 pub(super) fn drop_tail_bytes(value: &mut Value) -> u64 {
     match value {
         Value::Object(map) => {
@@ -164,9 +137,6 @@ pub(super) fn drop_tail_bytes(value: &mut Value) -> u64 {
     }
 }
 
-/// `text` (JSON) with every release 67 `prefixState` dropped ([`drop_tail_bytes`]), or None when
-/// it holds none. Only members whose text mentions the key are descended into, and only the
-/// parser state that holds one is parsed whole, so a large checkpoint is never one value tree.
 pub(super) fn drop_tail_bytes_text(text: &str) -> Option<String> {
     if !mentions_prefix_state(text.as_bytes()) {
         return None;
@@ -266,9 +236,6 @@ impl Print {
         serde_json::from_str(self.0.get()).unwrap_or(Value::Null)
     }
 
-    /// The print with its top-level entries changed by `change`, in their order (a duplicate key
-    /// read as its last value at its first place, as a JSON object map reads it). Only an object
-    /// changes.
     fn edit<'s>(&'s self, change: impl FnOnce(&mut IndexMap<String, &'s RawValue>)) -> Print {
         let Ok(mut fields) = serde_json::from_str::<Entries<'s>>(self.0.get()) else {
             return self.clone();
@@ -295,7 +262,6 @@ impl Print {
     }
 }
 
-/// An object's entries, in order, their values as text.
 struct Entries<'a>(IndexMap<String, &'a RawValue>);
 
 impl Serialize for Entries<'_> {
@@ -341,7 +307,6 @@ impl<'de> Deserialize<'de> for Print {
     }
 }
 
-/// One tool's prints by file key, in the scanner's order. The keys share the rows' strings.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Prints(pub IndexMap<Arc<str>, Print>);
 
@@ -399,7 +364,6 @@ impl<'de> Deserialize<'de> for Prints {
     }
 }
 
-/// A tool's prints, or None for a value that is not an object (it holds no prints).
 pub(super) struct PrintsVisitor;
 
 impl<'de> Visitor<'de> for PrintsVisitor {
@@ -439,7 +403,6 @@ impl<'de> Visitor<'de> for PrintsVisitor {
     }
 }
 
-/// Every tool's prints, in their order.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Fingerprints(pub IndexMap<String, Prints>);
 
@@ -515,8 +478,6 @@ impl<'de> Deserialize<'de> for Fingerprints {
     }
 }
 
-/// `aac_usage::collector::settled_print` over a typed print: read through its end, older than
-/// the cutoff, no usage skipped or left undecoded.
 pub(super) fn settled(fields: &Fields<'_>, cutoff: i64) -> bool {
     is_string(fields.path_key)
         && as_i64(fields.mtime_ms).is_some_and(|mtime| mtime < cutoff)
@@ -527,7 +488,6 @@ pub(super) fn settled(fields: &Fields<'_>, cutoff: i64) -> bool {
         && !(as_u64(fields.msg_through).is_some() && !is_string(fields.msg_head))
 }
 
-/// The same file as last read: its size, time, head and tail digests and write-ahead log.
 pub(super) fn same_file(old: &Fields<'_>, fresh: &Fields<'_>) -> bool {
     same(old.size, fresh.size)
         && same(old.mtime_ms, fresh.mtime_ms)
@@ -538,7 +498,6 @@ pub(super) fn same_file(old: &Fields<'_>, fresh: &Fields<'_>) -> bool {
         && (text(old.file_identity).is_none() || same(old.file_identity, fresh.file_identity))
 }
 
-/// A Claude print's identity: its conversation name and whether this file is a mirror copy.
 pub(super) fn claude_identity(fields: &Fields<'_>) -> Option<(Arc<str>, bool)> {
     let name = text(fields.claude_name).filter(|text| text.starts_with('"'))?;
     let name: Cow<'_, str> = serde_json::from_str(name).ok()?;
@@ -553,7 +512,6 @@ pub(super) fn claude_identity(fields: &Fields<'_>) -> Option<(Arc<str>, bool)> {
     Some((Arc::from(&*name), mirror))
 }
 
-/// The Claude identities of a computer's prints, by file key: what mirror selection reads.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Identities(HashMap<Arc<str>, (Arc<str>, bool)>);
 

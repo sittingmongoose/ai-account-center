@@ -18,7 +18,6 @@ pub const CODEX_REFRESH_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 pub const CODEX_REFRESH_TIMEOUT_MS: u64 = 20_000;
 const MAX_RESPONSE_CHARS: usize = 256 * 1024;
 
-/// Codex's permanent refresh failures, plus the OAuth form of a rejected grant.
 const DEAD_CODES: [&str; 4] = [
     "refresh_token_expired",
     "refresh_token_reused",
@@ -100,7 +99,6 @@ fn parse_object(text: &str) -> Option<Value> {
     if value.is_object() { Some(value) } else { None }
 }
 
-/// A known permanent code from `error`, `error.code` or `code`; never raw text.
 fn dead_code(body: Option<&Value>) -> Option<&'static str> {
     let body = body?;
     let error = body.get("error");
@@ -120,7 +118,6 @@ fn dead_code(body: Option<&Value>) -> Option<&'static str> {
     None
 }
 
-/// undefined/null -> absent; a non-empty string -> present; anything else -> invalid.
 fn optional_token(value: Option<&Value>) -> Result<Option<String>, ()> {
     match value {
         None | Some(Value::Null) => Ok(None),
@@ -129,7 +126,6 @@ fn optional_token(value: Option<&Value>) -> Result<Option<String>, ()> {
     }
 }
 
-/// JS `text.length`: UTF-16 code units.
 fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
 }

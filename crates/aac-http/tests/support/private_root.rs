@@ -8,11 +8,8 @@
 
 use std::path::{Path, PathBuf};
 
-/// `run/aac-http-<24 hex>/http.sock`: what every fixture appends to its root.
 const CLASSIC_SUFFIX: usize = "run/aac-http-".len() + 24 + "/http.sock".len();
-/// `sun_path` is 108 bytes on Linux and 104 on macOS; leave room for a longer boot folder.
 const LIMIT: usize = 100;
-/// `tempfile`'s own suffix on top of the prefix.
 const RANDOM_SUFFIX: usize = 9;
 
 /// A temp root whose classic socket path fits the platform's address limit.
@@ -28,10 +25,6 @@ pub fn private_root(prefix: &str) -> std::io::Result<tempfile::TempDir> {
     private_root_in(&std::env::temp_dir(), prefix)
 }
 
-/// A fresh root that only the test may enter. The mode is set at creation — `tempfile::Builder::permissions`
-/// reaches `DirBuilderExt::mode` — so the folder is never briefly the ambient mode: on a shared base such as
-/// `/tmp`, a permissive umask would otherwise leave the fixture's data — its store, its status answers — in a
-/// group- or world-writable folder until a later chmod ran.
 fn private_root_in(base: &Path, prefix: &str) -> std::io::Result<tempfile::TempDir> {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::Builder::new()
@@ -44,7 +37,6 @@ fn private_root_in(base: &Path, prefix: &str) -> std::io::Result<tempfile::TempD
     Ok(dir)
 }
 
-/// `0700`: only this user may list the root, enter it or write the fixture's data.
 const OWNER_ONLY: u32 = 0o700;
 
 /// The runtime folder a fixture hands its child, owner-only, inside the fixture root.

@@ -427,7 +427,6 @@ mod tests {
         );
     }
 
-    /// HTTP route groups plus the native owners the registry uses (`public-auth`, `lifecycle`).
     fn owner_groups(route_groups: BTreeSet<&str>) -> BTreeSet<String> {
         let mut groups: BTreeSet<String> = route_groups.into_iter().map(str::to_owned).collect();
         groups.insert("public-auth".to_owned());

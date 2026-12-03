@@ -181,7 +181,6 @@ fn the_current_file_rotates_by_size_and_archives_are_pruned() {
     assert!(archive.join("ccs-big-b.jsonl").exists() && archive.join("ccs-big-c.jsonl").exists());
 }
 
-/// A 10 MiB archive with the given age, so three distinct rotations fit the 32 MiB cap.
 fn archive_file(archive: &Path, name: &str, age: Duration) -> std::path::PathBuf {
     fs::create_dir_all(archive).unwrap();
     let path = archive.join(name);
@@ -195,7 +194,6 @@ fn archive_file(archive: &Path, name: &str, age: Duration) -> std::path::PathBuf
     path
 }
 
-/// Leave `current.jsonl` linked from the archive, as a stop between link and unlink does.
 fn interrupted_rotation(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
     let logs = dir.join("logs");
     let archive = logs.join("archive");

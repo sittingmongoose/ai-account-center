@@ -453,8 +453,6 @@ async fn retry_refuses_when_the_last_job_has_nothing_to_retry() {
     assert_eq!(reply.body["job"]["id"], job.id);
 }
 
-/// Update apps runs on the dashboard's own computer in place and reaches the VM over its
-/// packaged alias when the dashboard runs elsewhere.
 #[test]
 fn update_apps_reaches_the_vm_over_ssh_only_when_the_dashboard_is_elsewhere() {
     let alias = |here: Option<&'static str>, id: &str| {

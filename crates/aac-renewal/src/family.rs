@@ -318,8 +318,6 @@ struct ListEntry {
     is_dir: bool,
 }
 
-/// `readdirSync(...).slice(0, 1000)` with the TS `isDirectory` rule: a symlink
-/// counts only when its target is a directory.
 fn list_directory(directory: &Path) -> Vec<ListEntry> {
     let Ok(entries) = std::fs::read_dir(directory) else {
         return Vec::new();

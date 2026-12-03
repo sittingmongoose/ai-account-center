@@ -26,7 +26,6 @@ const authCheck = (secure, destructive = secure) => ({
 	connection: { peer: '192.0.2.44', trusted: false, proxied: false },
 });
 
-/** A real signed-in session, with GET /api/auth/check afterwards speaking for the fixture's connection. */
 const signedInTransport = async (t, secure, destructive = secure) => {
 	await t.newContext({ viewport: { width: 1360, height: 900 }, deviceScaleFactor: 1, serviceWorkers: 'block' });
 	await t.app.signIn();

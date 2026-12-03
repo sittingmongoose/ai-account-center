@@ -1,4 +1,3 @@
-//! Fixed native app/process guards; fixture values enter only through the feature-gated parent.
 use super::*;
 use std::{
     io::{Read, Write},

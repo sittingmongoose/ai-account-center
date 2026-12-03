@@ -130,7 +130,6 @@ fn env(home: &Path) -> BTreeMap<String, String> {
     map
 }
 
-/// The recorded shape: two budgets plus top-level copies of the API budget. Values are made up.
 fn budget() -> Value {
     json!({
         "usage_percentage": 12.5,

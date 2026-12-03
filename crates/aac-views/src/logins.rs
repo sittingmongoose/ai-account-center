@@ -11,11 +11,9 @@ pub mod tool_inventory;
 
 const DAY_MS: i64 = 86_400_000;
 const HOUR_MS: i64 = 3_600_000;
-/// A sign-in nobody renews by itself counts as ending soon this many days ahead.
 const EXPIRING_DAYS: i64 = 7;
 const DELIVERED_EXPIRING_DAYS: i64 = 30;
 const UNSAFE_SETTINGS_ERROR: &str = "settings file is not private";
-/// The Accounts page's order of providers: the shared table's Analytics order.
 static ORDER: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock::new(|| {
     aac_providers::analytics_provider_table()
         .into_iter()
@@ -27,7 +25,6 @@ fn text(value: Option<&Value>, max: usize) -> Option<String> {
     display_text_value(value, max)
 }
 
-/// A name word: letters, digits and `._ -`, up to 64 (computer and profile names).
 fn name(value: Option<&Value>) -> Option<String> {
     let s = value?.as_str()?.trim();
     ((1..=64).contains(&s.len())
@@ -54,8 +51,6 @@ pub struct StaticToken {
     pub ends_ms: Option<i64>,
 }
 
-/// The static tokens among the published sign-in rows, by computer and profile. Only a row the
-/// sign-in reader projected for Central Logins step 3 names an account this way.
 struct StaticProfile {
     token: StaticToken,
     end_read: bool,
@@ -89,7 +84,6 @@ fn static_tokens(sign_in: &[Value]) -> BTreeMap<(String, String), StaticProfile>
         .collect()
 }
 
-/// The computer's label from the packaged registry (by key, machine id or known name), else its own name.
 fn computer_label(host: &str) -> String {
     let registry = aac_status::computers::registry();
     let by_key = registry.get(host);
@@ -170,7 +164,6 @@ fn days_word(days: i64) -> String {
     }
 }
 
-/// "in 22 days", "in 5 hours", "ended 3 days ago".
 fn relative(at: i64, now: i64) -> String {
     let delta = at - now;
     if delta >= DAY_MS {
@@ -199,7 +192,6 @@ fn ago(at: i64, now: i64) -> String {
     }
 }
 
-/// Kind, kind label, tool and renewer for a provider read from the dashboard's rows.
 fn provider_facts(provider: &str) -> (&'static str, &'static str, &'static str, &'static str) {
     match provider {
         "claude" => ("renewed", "Auto-renewed", "Claude Code", "AAC runner"),
@@ -217,7 +209,6 @@ fn provider_facts(provider: &str) -> (&'static str, &'static str, &'static str, 
     }
 }
 
-/// A dashboard status word as health.
 fn status_health(status: &str) -> (&'static str, &'static str) {
     match status {
         "ok" => ("ok", "Working"),
@@ -274,7 +265,6 @@ fn with_settings_warning(
     }
 }
 
-/// One Claude sign-in from the renewal report.
 fn renewal_row(
     row: &Value,
     needs: &[(String, String)],
@@ -561,7 +551,6 @@ fn delivered_row(
     })
 }
 
-/// One account from the dashboard's rows.
 fn account_row(account: &Value) -> Option<LoginRow> {
     let provider = name(account.get("provider"))?.to_ascii_lowercase();
     let source = account.get("source").and_then(Value::as_str).unwrap_or("");
@@ -1079,8 +1068,6 @@ mod tests {
         );
     }
 
-    /// Central Logins step 3: a profile the switch left on a delivered static token is healthy, says
-    /// which account the token is for, when it ends, and that nothing renews it.
     #[test]
     fn a_profile_on_a_delivered_static_token_reads_as_that_token() {
         let report = json!({"runner": "ubuntu", "generatedAt": iso(NOW), "stale": false, "needsYou": [],
@@ -1160,7 +1147,6 @@ mod tests {
         assert_eq!(view.counts.needs_you, 0);
     }
 
-    /// A profile on a computer that holds no delivered token for it keeps its own, real state.
     #[test]
     fn a_profile_with_no_static_token_keeps_its_reading() {
         let report = json!({"runner": "ubuntu", "generatedAt": iso(NOW), "stale": false, "needsYou": [],
@@ -1177,7 +1163,6 @@ mod tests {
         assert_ne!(view.rows[0].renewer, "None needed");
     }
 
-    /// A token the owner dated in the past is an ended sign-in, never a healthy row.
     #[test]
     fn a_static_token_that_ended_reads_as_ended() {
         let report = json!({"runner": "ubuntu", "generatedAt": iso(NOW), "stale": false, "needsYou": [],

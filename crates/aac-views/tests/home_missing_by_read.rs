@@ -7,7 +7,6 @@ use aac_status::read_context::Envelope;
 use aac_views::home::build;
 use serde_json::{Value, json};
 
-/// A Claude row: its id, its status words and its cells by column key.
 type Row = (String, String, Vec<(String, Value)>);
 
 fn case(name: &str) -> Value {
@@ -32,7 +31,6 @@ fn five_hour() -> Value {
     })
 }
 
-/// A Claude account with only a five-hour reading.
 fn claude(id: &str, plan: &str, status: &str, sign_in: &[&str]) -> Value {
     json!({
         "id": format!("claude:{id}"), "provider": "claude", "providerLabel": "Claude", "label": id,
@@ -45,7 +43,6 @@ fn claude(id: &str, plan: &str, status: &str, sign_in: &[&str]) -> Value {
     })
 }
 
-/// The Claude section's rows, as `(id, status, column key -> cell)`.
 fn claude_rows(extra: Vec<Value>) -> Result<Vec<Row>, String> {
     let case = case("view-model#32");
     let mut dashboard = case["dashboard"].clone();
@@ -111,7 +108,6 @@ fn cell<'r>(row: &'r Row, key: &str) -> Result<&'r Value, String> {
         .ok_or_else(|| format!("{} has no {key} cell: {row:?}", row.0))
 }
 
-/// No meter of a missing window shows a value, an amount, a track or a reset time.
 fn shows_nothing(cell: &Value) {
     assert_eq!(cell["hasValue"], false, "{cell}");
     assert_eq!(cell["valueText"], "", "{cell}");

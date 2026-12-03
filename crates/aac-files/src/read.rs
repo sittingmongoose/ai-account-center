@@ -29,12 +29,6 @@ use std::{
 /// The descriptor's own metadata (`fstat`), never the path's.
 pub type Meta = fs::Metadata;
 
-/// The facts every admission check reads, from an `lstat`, an `fstatat` or an `fstat`.
-///
-/// Owner, mode and identity are Unix facts: Windows has no owner check, no POSIX bits and no
-/// `(dev, ino)` pair to compare, so those checks are not compiled there. Keeping the methods out
-/// of the trait on Windows is what let them stay warning-free under `-D warnings`.
-/// The Windows `OwnerOnly` policy checks the opened file's security descriptor separately.
 trait Facts {
     fn link(&self) -> bool;
     fn regular(&self) -> bool;
@@ -95,7 +89,6 @@ macro_rules! mode_bits {
     }};
 }
 
-/// An `fstatat` result: the leaf's facts before it is opened, relative to the pinned parent.
 #[cfg(unix)]
 struct RawStat(libc::stat);
 
@@ -396,9 +389,6 @@ pub fn opened_path(file: &File) -> Option<PathBuf> {
     }
 }
 
-/// Where the test seam runs: after the ancestor phase, before the leaf's `lstat` (`Walk`), after
-/// every check on the path, before the open (`Open`), and after every check on the descriptor,
-/// before the bytes are read (`Read`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
     Walk,
@@ -458,7 +448,6 @@ fn open_path(
     open_named(path, policy, between)
 }
 
-/// The leaf by its full path: one `lstat`, the path-only admission, then the descriptor checks.
 fn open_named(
     path: &Path,
     policy: &ReadPolicy,
@@ -495,8 +484,6 @@ fn open_named(
     opened_checks(file, &before, policy)
 }
 
-/// Windows reports a child of a regular file as a missing path. Distinguish that
-/// from a genuinely absent name without opening an entry for data.
 #[cfg(windows)]
 fn missing_windows_path(path: &Path) -> Read {
     for ancestor in path
@@ -514,13 +501,6 @@ fn missing_windows_path(path: &Path) -> Read {
     Read::Absent
 }
 
-/// The leaf relative to a pinned chain of the folders below `base` (Wonder L12). Each folder is
-/// opened `O_NOFOLLOW | O_DIRECTORY` as it is checked, so a later swap of any of them cannot
-/// redirect the leaf's `lstat` or open. `base` itself may be a link: the caller admitted it (the
-/// walk never checked it). Search-capable descriptors preserve access through search-only
-/// folders; other platforms retain the read-only open. A chain step's failure (the leaf's
-/// `lstat` included) is `ChainUnreadable`, so callers can decline a denied chain while a
-/// denied leaf itself stays `Unreadable` (qwen lane 2 recheck L1).
 #[cfg(unix)]
 fn open_below(
     base: &Path,
@@ -580,7 +560,6 @@ fn open_below(
     opened_checks(file, &before, policy)
 }
 
-/// Pin the admitted base and resolve one component at a time with an NT directory handle.
 #[cfg(windows)]
 fn open_below(
     base: &Path,
@@ -744,7 +723,6 @@ fn windows_open_data(checked: &File) -> Result<File, Read> {
     Ok(unsafe { File::from_raw_handle(handle) })
 }
 
-/// Pin a directory without requiring listing permission where the platform supports it.
 #[cfg(unix)]
 fn directory_flags() -> libc::c_int {
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -786,7 +764,6 @@ pub const fn search_capable() -> bool {
     ))
 }
 
-/// The descriptor's own admission: type, identity against the earlier stat, then owner/mode/size.
 fn opened_checks<B: Facts>(
     file: File,
     before: &B,
@@ -805,9 +782,6 @@ fn opened_checks<B: Facts>(
     Ok((file, opened))
 }
 
-/// A chain step's error: the leaf was never opened. Missing is absent and a non-folder the
-/// named unreadable; any other failure names the chain, so a caller can tell a denied
-/// ancestor from a denied leaf (qwen lane 2 recheck L1).
 #[cfg(any(unix, windows))]
 fn chain_error(error: io::Error) -> Read {
     match error.kind() {
@@ -817,7 +791,6 @@ fn chain_error(error: io::Error) -> Read {
     }
 }
 
-/// The leaf's `lstat` relative to the pinned parent (`AT_SYMLINK_NOFOLLOW`).
 #[cfg(unix)]
 #[allow(unsafe_code)]
 fn stat_at(dir: &File, name: &std::ffi::OsStr) -> io::Result<RawStat> {
@@ -841,7 +814,6 @@ fn stat_at(dir: &File, name: &std::ffi::OsStr) -> io::Result<RawStat> {
     }
 }
 
-/// One open of the chain: relative to the pinned parent when there is one, `O_CLOEXEC` always.
 #[cfg(unix)]
 #[allow(unsafe_code)]
 fn open_at(dir: Option<&File>, name: &std::ffi::OsStr, flags: libc::c_int) -> io::Result<File> {
@@ -886,7 +858,6 @@ fn non_regular(meta: &impl Facts) -> Read {
     }
 }
 
-/// Not this process's user; Windows has no such check.
 fn foreign_owner<S: Facts>(meta: &S) -> bool {
     #[cfg(unix)]
     {
@@ -911,8 +882,6 @@ fn loose<S: Facts>(meta: &S) -> bool {
     }
 }
 
-/// An open error that means the name changed after its `lstat`: a link (`ELOOP` under
-/// `O_NOFOLLOW`) or nothing (`ENOENT`) where a regular file was.
 fn replaced(error: &io::Error) -> bool {
     #[cfg(unix)]
     if error.raw_os_error() == Some(libc::ELOOP) {
@@ -1064,8 +1033,6 @@ pub fn stat(path: &Path) -> io::Result<Stat> {
 
 #[cfg(test)]
 mod tests {
-    //! One test per rule. Each was also run against a copy of this module with that rule
-    //! removed, and failed there (README-L2-files.md, "Fails before").
     use super::*;
 
     fn plain(cap: u64) -> ReadPolicy<'static> {
@@ -1198,14 +1165,9 @@ mod tests {
         Ok(())
     }
 
-    /// The child marker for [`as_unprivileged`]: set only in the process that has dropped uid.
     #[cfg(unix)]
     const UNPRIVILEGED_CHILD: &str = "AAC_READ_UNPRIVILEGED_CHILD";
 
-    /// Run one permission-sensitive case in a child that has dropped to an unprivileged uid.
-    /// Root bypasses every permission check the fixtures rely on, so on a root runner the case
-    /// runs here instead of returning `Ok(())` unasserted. The child must really run and pass:
-    /// a filter that matches nothing fails here rather than passing silently.
     #[cfg(unix)]
     fn as_unprivileged(name: &str) -> io::Result<()> {
         use std::os::unix::fs::{PermissionsExt, chown};
@@ -1234,8 +1196,6 @@ mod tests {
         Ok(())
     }
 
-    /// qwen lane 2 recheck L1: a denied leaf is the reference's read_failed(), but a denied
-    /// chain cannot prove the named read would fail — the two must be told apart.
     #[cfg(unix)]
     #[test]
     fn a_denied_leaf_is_unreadable_but_a_denied_chain_is_named() -> io::Result<()> {

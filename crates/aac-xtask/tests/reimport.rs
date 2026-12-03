@@ -67,7 +67,6 @@ fn totals(store: &Path, hour: u64) -> (usize, u64, usize) {
     (totals.cells, totals.tokens, totals.messages)
 }
 
-/// The corrected re-read as a scanner answer: the second event was a double count.
 fn answer_file(dir: &Path, hour: u64) -> std::path::PathBuf {
     let label = {
         let text = iso(hour);

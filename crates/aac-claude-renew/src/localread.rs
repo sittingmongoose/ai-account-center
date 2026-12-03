@@ -37,13 +37,9 @@ use serde::de::IgnoredAny;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-/// The earliest sign-in end the CLI accepts (`Date.UTC(2025, 0, 1)`).
 const EARLIEST_END_MS: i64 = 1_735_689_600_000;
-/// The latest the CLI accepts: ten years (of 365 days) from now.
 const LATEST_END_AHEAD_MS: i64 = 315_360_000_000;
-/// An access token ending this long after the sign-in hides the sign-in's end.
 const TOKEN_PAST_END_MS: f64 = 3.0 * 86_400_000.0;
-/// Larger files are not read natively.
 const FILE_CAP: u64 = 16 * 1024 * 1024;
 
 /// What this computer looks like to the native read: its folders and the names of its
@@ -328,10 +324,8 @@ impl LocalRead {
     }
 }
 
-/// The scope a claude.ai token needs.
 const INFERENCE: &str = "user:inference";
 
-/// `refreshTokenExpiresAt` as the CLI reports it (`loginExpiresAt`), or `None`.
 fn login_end(oauth: &Oauth, now: i64) -> Option<i64> {
     let end = oauth.ends_at.as_ref()?.as_f64()?;
     if !end.is_finite()
@@ -351,7 +345,6 @@ fn login_end(oauth: &Oauth, now: i64) -> Option<i64> {
     Some(end.trunc() as i64)
 }
 
-/// A server environment name that changes how the CLI signs in.
 fn server_env_blocks(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     if matches!(
@@ -363,7 +356,6 @@ fn server_env_blocks(name: &str) -> bool {
     upper.starts_with("ANTHROPIC_") || upper.starts_with("CLAUDE_")
 }
 
-/// A settings `env` name that changes how the CLI signs in.
 fn settings_env_blocks(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     upper.starts_with("ANTHROPIC_")
@@ -390,7 +382,6 @@ fn settings_env_blocks(name: &str) -> bool {
         .any(|w| upper.contains(w))
 }
 
-/// A top-level settings key that changes how the CLI signs in.
 fn settings_key_blocks(key: &str) -> bool {
     let lower = key.to_ascii_lowercase();
     [
@@ -414,7 +405,6 @@ fn settings_key_blocks(key: &str) -> bool {
 enum Settings {
     Absent,
     Plain,
-    /// Only `env.CLAUDE_CODE_OAUTH_TOKEN` (non-empty) touches sign-in.
     TokenOnly,
     Blocked(&'static str),
 }
@@ -487,7 +477,6 @@ fn executable(_: &Path) -> bool {
     false
 }
 
-/// The fields of `.claude.json` the status command reads.
 #[derive(Deserialize)]
 struct GlobalConfig {
     #[serde(rename = "oauthAccount", default)]
@@ -502,7 +491,6 @@ struct Account {
     email: Option<serde_json::Value>,
 }
 
-/// The fields of `.credentials.json` the status command reads; tokens only as presence.
 #[derive(Deserialize)]
 struct Credentials {
     #[serde(rename = "claudeAiOauth", default)]
@@ -523,14 +511,12 @@ struct Oauth {
     scopes: Option<serde_json::Value>,
 }
 
-/// Whether a secret field holds something, without keeping it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Presence {
     #[default]
     Absent,
     Empty,
     Set,
-    /// Not a string.
     Other,
 }
 

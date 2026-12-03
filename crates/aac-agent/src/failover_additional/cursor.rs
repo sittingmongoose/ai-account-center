@@ -1,4 +1,3 @@
-//! Exact port of `scripts/account-usage/cursor_usage.py`.
 use crate::failover_additional::{
     CollectionError, PlanHttpBody, PlanTransport,
     desktop::{

@@ -8,8 +8,6 @@ use std::path::{Path, PathBuf};
 
 const ID: &str = "0123456789ab";
 
-/// A checkout shaped like the ones `build ui` packages: the Leptos crate, the public files, and a
-/// `dist/ui` manifest whose source and shell stamps are current.
 fn fixture() -> (tempfile::TempDir, PathBuf) {
     let tmp = tempfile::tempdir().expect("fixture");
     let root = tmp.path().to_path_buf();
@@ -39,7 +37,6 @@ fn fixture() -> (tempfile::TempDir, PathBuf) {
     (tmp, root)
 }
 
-/// Package the fixture and return the manifest the validator must accept.
 fn package(root: &Path) -> Value {
     let source = ui::leptos_fingerprint(root).expect("source stamp");
     let mut staged = ui::staged_app_files(&root.join("web-dashboard/leptos"), ID).expect("app");

@@ -1,9 +1,3 @@
-//! The Analytics route group served by the native front door: the capture setting on both
-//! platforms (its file and admission are platform-free) and the composed analytics answer.
-//! The admission order, the error bodies and the JSON encoding preserve the original route's
-//! (`account-analytics-routes.ts`), so the recorded M0 contracts stay byte-equal: a browser or bar
-//! session only, the dashboard origin for the analytics read and for a capture write, the exact
-//! query keys, and the capture body `{"cwd": <boolean>}`.
 use super::{DashboardAccess, DashboardPrincipal, Reply};
 use aac_core::Cause;
 use axum::{
@@ -18,17 +12,12 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// One request to the owner host (the running private service, or the in-process one a
-/// worker-less boot starts): its [`super::owner_host::ServiceReply`], or `None` when no owner answers.
 pub(super) type Hop = Arc<dyn Fn(String, String, Vec<(String, String)>) -> HopFuture + Send + Sync>;
 
-/// The hop's future: the service reply, shared with the route's own `Send` requirement.
 pub(super) type HopFuture =
     Pin<Box<dyn std::future::Future<Output = Option<super::owner_host::ServiceReply>> + Send>>;
 
-/// The capture setting's file, from the one private-file registry (`analytics-capture`).
 const CAPTURE: &str = "analytics-capture";
-/// The query keys the Analytics read admits, in the route's order.
 const QUERY_KEYS: [&str; 8] = [
     "platform", "range", "provider", "account", "refresh", "tz", "from", "to",
 ];
@@ -42,7 +31,6 @@ use crate::analytics_route::INVALID_RANGE;
 const INVALID_TZ: &str = "Select a valid IANA time zone.";
 const INVALID_PROVIDER: &str = "Select a provider that this server reports.";
 
-/// The paths this owner answers (GET also covers HEAD).
 pub(super) fn owns(method: &Method, path: &str) -> bool {
     if is_view(path) {
         return matches!(*method, Method::GET | Method::HEAD | Method::POST);
@@ -69,7 +57,6 @@ pub(super) fn is_view(path: &str) -> bool {
     path.trim_end_matches('/') == "/api/views/analytics"
 }
 
-/// A read with a JSON body. The front door authenticates it before the view handler reads the body.
 pub(super) fn view_post(method: &Method, path: &str) -> bool {
     *method == Method::POST && is_view(path)
 }
@@ -102,8 +89,6 @@ fn unavailable() -> Reply {
     reply
 }
 
-/// The request's admitted principal, or the reply the TypeScript route gives it. An open-mode
-/// read (auth off, GET/HEAD) is open to the network (owner's F4 = B); a write never is.
 fn session(access: &DashboardAccess, method: &Method) -> Result<(), Reply> {
     match &access.principal {
         DashboardPrincipal::Anonymous if access.open_read(method) => Ok(()),
@@ -119,7 +104,6 @@ fn session(access: &DashboardAccess, method: &Method) -> Result<(), Reply> {
     }
 }
 
-/// `{cwd: <boolean>}` from the file. Missing or unreadable settings keep the default on.
 fn read_capture(root: &Path) -> Value {
     json!({ "cwd": crate::analytics_route::capture_cwd(root) })
 }
@@ -129,8 +113,6 @@ pub(super) static CAPTURE_LEASE_BLOCKED: std::sync::Mutex<
     Option<(PathBuf, tokio::sync::oneshot::Sender<()>)>,
 > = std::sync::Mutex::new(None);
 
-/// Keep the registered writer lease through cache cleanup and receipt construction. Persist
-/// before clearing so a failed cleanup can be retried while capture is disabled.
 fn save_capture(root: &Path, cwd: bool) -> Result<Value, ()> {
     let rows = aac_files::registry::rows().map_err(|_| ())?;
     let owners = super::native_settings::owners();
@@ -175,8 +157,6 @@ fn save_capture(root: &Path, cwd: bool) -> Result<Value, ()> {
     Ok(receipt)
 }
 
-/// `clearAnalyticsRemoteCwds`: every host's remote cache loses its saved working folders, and a
-/// cache the loader would discard is removed. Returns `(folders, caches)`.
 fn clear_remote_cwds(root: &Path) -> Result<(u64, u64), ()> {
     const REMOTE_CACHE_CAP: u64 = 32 * 1024 * 1024;
     let directory = root.join("cache").join("analytics-remote-v1");
@@ -244,7 +224,6 @@ fn clear_remote_cwds(root: &Path) -> Result<(u64, u64), ()> {
     Ok((folders, caches))
 }
 
-/// One query key's single string value; a repeated key is not a string, as Express's array is not.
 fn query_pairs(query: Option<&str>) -> Option<Vec<(String, String)>> {
     let mut pairs: Vec<(String, String)> = Vec::new();
     for (key, value) in url::form_urlencoded::parse(query.unwrap_or("").as_bytes()) {
@@ -264,7 +243,6 @@ fn get<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
         .map(|(_, value)| value.as_str())
 }
 
-/// `isCalendarDate`: a real `YYYY-MM-DD` day, 1970 or later.
 fn calendar_date(value: &str) -> Option<i64> {
     let bytes = value.as_bytes();
     if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
@@ -290,7 +268,6 @@ fn calendar_date(value: &str) -> Option<i64> {
     Some(aac_num::civil::days_from_civil(year, month, day))
 }
 
-/// The route's query guard: `Some(path_and_query)` when admitted, else the 400 reply.
 fn admitted_analytics(raw: Option<&str>, providers: &[&str]) -> Result<Option<String>, Reply> {
     let Some(pairs) = query_pairs(raw) else {
         return Err(refused(400, "invalid_query", INVALID_QUERY));
@@ -344,13 +321,11 @@ fn admitted_analytics(raw: Option<&str>, providers: &[&str]) -> Result<Option<St
     Ok(raw.map(str::to_owned).filter(|query| !query.is_empty()))
 }
 
-/// Whether the path is the capture setting (the rest of the group is the composed read).
 pub(super) fn is_capture(path: &str) -> bool {
     path.trim_end_matches('/')
         .ends_with("/api/accounts/analytics/capture")
 }
 
-/// The capture setting: always answered here, on both platforms.
 pub(super) async fn capture(
     request: Request,
     root: PathBuf,
@@ -432,7 +407,6 @@ pub(super) async fn capture(
     headless(reply, head)
 }
 
-/// The composed read, including the public receipt when the native owner is unavailable.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn analytics(
     access: Option<DashboardAccess>,
@@ -463,8 +437,6 @@ pub(super) async fn analytics(
     )
 }
 
-/// The exact one-field body `{"cwd": <boolean>}`. Like `JSON.parse`, a repeated key keeps the
-/// last value; any other member or a non-object is refused.
 fn exact_cwd(body: &[u8]) -> Option<bool> {
     let map = serde_json::from_slice::<serde_json::Map<String, Value>>(body).ok()?;
     (map.len() == 1)
@@ -590,7 +562,6 @@ async fn composed(
     unavailable()
 }
 
-/// The URI-encoded JSON page-state facts the frame sends with the view request (`x-aac-analytics-context`).
 pub(super) const CONTEXT_HEADER: &str = "x-aac-analytics-context";
 
 #[derive(Deserialize)]
@@ -673,8 +644,6 @@ struct ViewContext {
     dashboard: Option<Value>,
 }
 
-/// The answer's shape, for both the public route and the private fixture read: the version-7 view, the header words
-/// the page draws between refreshes, and the facts the frame decides freshness, coverage and polling from.
 fn envelope(view: Value, head: Value, facts: Value) -> Value {
     json!({ "view": view, "head": head, "facts": facts })
 }
@@ -687,8 +656,6 @@ fn view_unavailable() -> Reply {
     )
 }
 
-/// The version-7 Analytics view. POST carries the context as JSON so account data fits through proxies.
-/// GET and HEAD keep accepting the old context header for already open dashboards.
 pub(super) async fn analytics_view(request: Request, hop: Option<Hop>) -> Reply {
     let Some(access) = request.extensions().get::<DashboardAccess>() else {
         return super::service_error();
@@ -844,7 +811,6 @@ fn parse_view_context(bytes: &[u8]) -> Option<ViewContext> {
     serde_json::from_slice(bytes).ok()
 }
 
-/// The page state the composition runs on.
 fn page_state(context: &ViewContext) -> aac_views::analytics_usage::PageState {
     aac_views::analytics_usage::PageState {
         range: context.page.range.clone(),
@@ -880,8 +846,6 @@ fn sizes(context: &ViewContext) -> aac_views::analytics_usage_view::Sizes {
     }
 }
 
-/// `compose`: the version-7 view (or only the header, for the tick) and the frame's facts, from one answer and the
-/// page's own facts. A locale or zone the layer cannot prove is `None`, never an invented view.
 fn compose(payload: &Value, context: &ViewContext, now: i64) -> Option<Value> {
     let style = aac_num::intl::proven_style(&context.probe)?;
     let zone =
@@ -933,7 +897,6 @@ fn compose(payload: &Value, context: &ViewContext, now: i64) -> Option<Value> {
     Some(envelope(view, head, facts(payload, &data)))
 }
 
-/// The facts the frame decides freshness, coverage, polling and check-in from, in the shape its page rules read.
 fn facts(payload: &Value, data: &aac_views::analytics_usage::ActivityData) -> Value {
     let parse = |text: Option<&Value>| {
         text.and_then(Value::as_str)
@@ -991,9 +954,6 @@ fn facts(payload: &Value, data: &aac_views::analytics_usage::ActivityData) -> Va
     })
 }
 
-/// The private fixture read (the kit's own `aac-http`): `{"payload": <answer>, "context": <the page's context>}`
-/// composes exactly what the public route serves, so a check can draw a view the server under test could not
-/// build from its own empty store. Made-up data only; the service's boot secret and principal admit it.
 pub(crate) fn compose_envelope(bytes: &[u8]) -> Result<Vec<u8>, aac_views::decline::Decline> {
     use aac_views::decline::Decline;
     #[derive(Deserialize)]
@@ -1089,9 +1049,6 @@ mod tests {
         assert_eq!(body["code"], "analytics_context_read_failed");
     }
 
-    /// X2: the capture write's origin gate, with same-origin assumed and no Origin header.
-    /// The fixture used to set origin_present from same_origin, so dropping the
-    /// origin_present half of the guard kept every test green.
     #[tokio::test]
     async fn a_capture_write_without_an_origin_header_is_refused() {
         let dir = tempfile::tempdir().unwrap();
@@ -1239,7 +1196,6 @@ mod tests {
         );
     }
 
-    /// The page's recorded context, in the header's shape.
     fn recorded_context(record: &Value, case: &Value) -> Value {
         let page = &case["page"];
         json!({
@@ -1287,7 +1243,6 @@ mod tests {
         assert_eq!(answer["facts"]["key"], "7d");
     }
 
-    /// Prints the path of the first difference between two JSON documents (a failing comparison's map is unreadable).
     fn first_difference(left: &Value, right: &Value) {
         fn walk(left: &Value, right: &Value, path: &str) -> Option<String> {
             match (left, right) {
@@ -1575,8 +1530,6 @@ mod tests {
         }
     }
 
-    /// F4 (owner's B): the capture read answers a LAN peer in open mode; the same peer's write
-    /// keeps main's 401. REVIEW-r12 B4 was this gate widened before its read/write split.
     #[tokio::test]
     async fn capture_reads_in_open_mode_and_refuses_the_write() {
         let root = tempfile::tempdir().expect("temporary root");

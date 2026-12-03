@@ -1,7 +1,3 @@
-//! One app's run inside the agent (W6), replacing the Python worker and its
-//! supervisor (`app_updates.py` `supervised_app`, `apply_single_app`, the
-//! `agent-worker-<app>.lock` and `worker_stage`). The coordinator in
-//! `apps/update.rs` keeps admission, scheduling, journaling and progress framing.
 use super::{
     AppRow, Context, Shared, Stage, Status, attempt, common::Native, shared::execution_lock,
     updater,
@@ -15,29 +11,21 @@ use std::{
 };
 use tokio::{sync::mpsc::UnboundedSender, time::Instant};
 
-/// Phases the dashboard shows, as `(app, phase)`.
 pub(crate) type Phases = UnboundedSender<(&'static str, &'static str)>;
-/// The job's cancel check (the coordinator's cancel file).
 pub(crate) type Cancelled = Arc<dyn Fn() -> bool + Send + Sync>;
 
-/// After the deadline a step that respects it gets this long to return its own row.
 const GRACE: Duration = Duration::from_secs(2);
 
-/// The inputs of one app run.
 pub(crate) struct Job<'a> {
     pub host: Arc<Host>,
-    /// The host's app-update state folder (`AAC_UPDATE_STATE_DIR` or `~/.ccs/app-updates`).
     pub state: &'a Path,
     pub platform: Platform,
     pub shared: Arc<Shared>,
-    /// When the app must stop starting steps (Python's worker `deadline`).
     pub deadline: Instant,
-    /// The T3 row this job already produced (Antigravity ACP reads it).
     pub t3_row: Option<Value>,
     pub cancelled: Cancelled,
 }
 
-/// The end of one run: a wire row, or the hard deadline passed (`unknown`/`host_timeout`).
 #[derive(Debug, PartialEq)]
 pub(crate) enum Outcome {
     Row(Value),
@@ -72,9 +60,6 @@ impl Job<'_> {
     }
 }
 
-/// Python `supervised_app` + `apply_single_app`: the app's own lock and stage, then
-/// `attempt`. A cancel before the row is known stops the run (`skipped_cancelled`),
-/// and dropping the attempt kills its commands.
 pub(crate) async fn run_app(app: &'static str, job: Job<'_>, phases: Phases) -> Outcome {
     let platform = job.platform;
     super::t3::session_signals().await;
@@ -113,9 +98,6 @@ pub(crate) async fn run_app(app: &'static str, job: Job<'_>, phases: Phases) -> 
     }
 }
 
-/// Python's supervised `--acp-after-t3-restart`: Antigravity ACP against the T3 server
-/// the deferred restart left running. W4 owns the follow-up itself; it polls the cancel
-/// check until its guarded install starts, so a cancel never cuts that install.
 pub(crate) async fn follow_up(job: Job<'_>, expected: Option<&str>) -> Outcome {
     let app = "antigravity-acp";
     let platform = job.platform;
@@ -136,15 +118,10 @@ pub(crate) async fn follow_up(job: Job<'_>, expected: Option<&str>) -> Outcome {
     }
 }
 
-/// W4's port of `follow_up_antigravity_acp` (`antigravity::follow_up`): it waits for
-/// the named T3 server, takes the helper lock itself and always returns a row.
 async fn acp_follow_up(cx: &Context, expected: Option<&str>) -> AppRow {
     super::antigravity::follow_up(cx, expected).await
 }
 
-/// The row fields and diagnostics keys a worker row may carry (U13), with every
-/// free-text diagnostics value scrubbed of token-like strings (defense in depth:
-/// rows carry no command output, only fixed words and home-relative paths).
 pub(crate) fn sanitize(mut row: Value) -> Value {
     if let Some(fields) = row.as_object_mut() {
         fields.retain(|key, _| {
@@ -196,10 +173,6 @@ fn scrub_value(value: &mut Value) {
     }
 }
 
-/// The token patterns of Python `scrub` (`app_update_common._SECRET_PATTERNS`), minimal:
-/// bearer/basic values, credential `key=value` tails, JWTs, well-known key prefixes,
-/// AWS key ids, URL user info and query strings, email addresses, long hex and long
-/// base64-like runs. The workspace regex has no look-around and no Unicode classes.
 static SECRETS: LazyLock<Vec<(regex::Regex, &'static str)>> = LazyLock::new(|| {
     let word = r"(?:token|secret|password|passwd|passphrase|pwd|apikey|api[_-]key|authorization|credential|session[_-]?id|bearer|access[_-]?key|private[_-]?key|client[_-]?secret|cookie)";
     [
@@ -254,7 +227,6 @@ static SECRETS: LazyLock<Vec<(regex::Regex, &'static str)>> = LazyLock::new(|| {
     .collect()
 });
 
-/// Redact token-like strings in one free-text diagnostic value (bounded to 1200 chars).
 pub(crate) fn scrub(text: &str) -> String {
     let mut text: String = text.chars().take(1200).collect();
     for (pattern, replacement) in SECRETS.iter() {

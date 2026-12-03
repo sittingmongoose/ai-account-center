@@ -1,7 +1,3 @@
-//! G13 parity against the checked-in goldens: `tests/spec/agent/claude-open-table.json`
-//! (generated from the real TS core, progress store, policy parse and account-list rule) and
-//! lane F's `claude-host-table.json` Open command vectors. Every comparison is byte-equal on
-//! the canonical JSON text; operation ids are random on both sides and normalize to one token.
 use super::js::{self, sha, stringify};
 use super::manifest::{pending_from_value, profile_from_value, windows_launcher_account_list};
 use super::open::{mac_open_command, windows_account_list_script, windows_open_command};
@@ -54,7 +50,6 @@ fn decoded_rows(rows: &Value) -> Vec<Value> {
         .collect()
 }
 
-/// Replace every random operation id with one token on both sides of a comparison.
 fn normalize_ids(value: Value) -> Value {
     match value {
         Value::String(text) => {

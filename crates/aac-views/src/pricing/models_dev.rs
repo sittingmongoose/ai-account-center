@@ -55,8 +55,6 @@ pub fn normalize_registry_payload(payload: &Value) -> Option<Map<String, Value>>
     (!providers.is_empty()).then_some(providers)
 }
 
-/// The id `normalizeRegistryPayload` files an entry under: its trimmed, non-blank `id`, else
-/// the payload key.
 fn entry_id<'a>(id: Option<&'a Value>, key: &'a str) -> &'a str {
     id.and_then(Value::as_str)
         .filter(|id| !id.trim().is_empty())
@@ -64,9 +62,6 @@ fn entry_id<'a>(id: Option<&'a Value>, key: &'a str) -> &'a str {
         .unwrap_or(key)
 }
 
-/// One provider of `normalizeRegistryPayload`, taking the entry by value: its normalized id and
-/// the provider with `id` set and its malformed models dropped (each kept model gets its `id`),
-/// or `None` when the entry is not an object or keeps no model.
 fn normalize_provider(key: &str, value: Value) -> Option<(String, Map<String, Value>)> {
     let Value::Object(mut provider) = value else {
         return None;
@@ -118,7 +113,6 @@ pub struct CachedRegistry {
     /// `fetchedAt` as parsed.
     pub fetched_at: f64,
     providers: Vec<ProviderEntry>,
-    /// Provider key to its position in `providers`.
     keys: HashMap<Box<str>, usize>,
 }
 
@@ -127,14 +121,12 @@ struct ProviderEntry {
     key: Box<str>,
     id: Box<str>,
     models: Vec<ModelEntry>,
-    /// Normalized candidate id to the model's position in `models`.
     index: HashMap<Box<str>, usize>,
 }
 
 #[derive(Debug, PartialEq)]
 struct ModelEntry {
     id: Option<Box<str>>,
-    /// `toPricing` of the model's `cost`, None when it has no usable input and output rates.
     rates: Option<Rates>,
 }
 
@@ -194,8 +186,6 @@ impl CachedRegistry {
     }
 }
 
-/// The cache file text `JSON.stringify({version: 1, fetchedAt, providers})` writes, with the
-/// providers member written by `providers`; `capacity` presizes the buffer.
 fn cache_text(
     fetched_at: f64,
     capacity: usize,
@@ -216,8 +206,6 @@ fn cache_text(
     writer.into_bytes()
 }
 
-/// The parsed identity of one cache file (size and mtime; the TS key also has the inode, which is
-/// not observable through it).
 type StatKey = (u64, Option<SystemTime>);
 
 fn stat_key(path: &Path) -> Option<StatKey> {
@@ -232,9 +220,6 @@ pub struct RegistryCache {
     memo: Option<(StatKey, Arc<CachedRegistry>)>,
 }
 
-/// One parsed registry per cache file for the whole process: every `RegistryCache` (the route's
-/// shared resolver, the writers' pricing seam, the refresh point) shares the one parse until the
-/// file changes. Bounded: a service reads one cache file; the cap only evicts test fixtures' paths.
 type SharedMap = HashMap<PathBuf, (StatKey, Arc<CachedRegistry>)>;
 static SHARED: Mutex<Option<SharedMap>> = Mutex::new(None);
 const SHARED_PATHS: usize = 16;
@@ -296,7 +281,6 @@ impl RegistryCache {
         self.store(cache_text(fetched_at, 0, |w| w.map(providers)));
     }
 
-    /// Store cache bytes already written (the fetch transcoder's output), then drop the memo.
     fn store(&mut self, bytes: Vec<u8>) {
         if let Some(parent) = self.path.parent() {
             let _ = fs::create_dir_all(parent);
@@ -361,15 +345,10 @@ fn inode(_metadata: &fs::Metadata) -> u64 {
     0
 }
 
-/// The one read of the models.dev cache file (the memo refresh and the full refresh payload share
-/// it, so the file keeps the single read the one-file policy admits).
 fn read_cache_text(path: &Path) -> Option<String> {
     fs::read_to_string(path).ok()
 }
 
-/// The full normalized payload re-read from the cache file: the refresh flow returns it (the
-/// returned registry keeps every extra field), while the resident memo holds only the fields
-/// resolution reads. Transient — the caller drops it.
 fn full_providers(path: &Path) -> Option<Map<String, Value>> {
     let text = read_cache_text(path)?;
     let payload: Value = serde_json::from_str(&text).ok()?;
@@ -433,9 +412,6 @@ pub struct RegistryRefresh {
     cache: Mutex<RegistryCache>,
     pending: Mutex<bool>,
     done: std::sync::Condvar,
-    /// Tests: callers admitted to `start`'s pending batch, counted under the pending lock before they park. A test
-    /// that must know its followers joined waits here: a signal taken in the caller before it calls `start` can be
-    /// observed while the follower has not asked to join yet, and the batch can close in between.
     #[cfg(test)]
     admitted: std::sync::atomic::AtomicUsize,
 }
@@ -568,12 +544,6 @@ impl RegistryRefresh {
     }
 }
 
-/// The cache read and the fetch write without the whole JSON tree. Both walk the document with
-/// serde's visitors on the one `serde_json` deserializer, so syntax, numbers, nesting limits and
-/// trailing text fail exactly as `serde_json::from_str::<Value>` fails; every value they do not
-/// walk is still parsed as a `Value` (one model, one provider at most) and dropped. Duplicate
-/// object keys keep `preserve_order`'s rule (the last value, at the first key's position), at
-/// the payload level first and then per normalized id, like the two maps of the tree path.
 mod stream {
     use std::collections::HashMap;
     use std::fmt;
@@ -586,14 +556,11 @@ mod stream {
         normalize_provider, to_pricing,
     };
 
-    /// What one JSON object turns into while it is read.
     trait ObjectVisit<'de> {
         type Out;
         fn visit<A: MapAccess<'de>>(self, map: A) -> Result<Self::Out, A::Error>;
     }
 
-    /// One JSON value: an object goes to the inner visit; any other value is parsed (a `Value`
-    /// for each array element) and answers `None`.
     struct ObjectOr<V>(V);
 
     impl<'de, V: ObjectVisit<'de>> DeserializeSeed<'de> for ObjectOr<V> {
@@ -635,7 +602,6 @@ mod stream {
         }
     }
 
-    /// An object's members by key with the last value at the first key's position.
     struct Members<T> {
         entries: Vec<(String, T)>,
         at: HashMap<String, usize>,
@@ -659,7 +625,6 @@ mod stream {
         }
     }
 
-    /// Parse `text` as `serde_json::from_str` would, then hand the top-level object to `visit`.
     fn top<'de, V: ObjectVisit<'de>>(text: &'de [u8], visit: V) -> Option<V::Out> {
         let mut de = serde_json::Deserializer::from_slice(text);
         let out = ObjectOr(visit).deserialize(&mut de).ok()?;
@@ -667,8 +632,6 @@ mod stream {
         out
     }
 
-    /// `normalizeCachePayload` of the cache text, indexed as [`CachedRegistry::new`] indexes it,
-    /// keeping per model only its id and rates.
     pub(super) fn read_cache(text: &str) -> Option<CachedRegistry> {
         let (version, fetched_at, providers) = top(text.as_bytes(), CacheFile)?;
         if version.as_ref().and_then(Value::as_f64) != Some(1.0) {
@@ -705,8 +668,6 @@ mod stream {
         }
     }
 
-    /// A provider as read: its last `id` value and its last `models` member (`Some(None)` when
-    /// that is not an object).
     type RawProvider = (Option<Value>, Option<Option<Members<Option<ModelEntry>>>>);
 
     struct Providers;
@@ -793,10 +754,6 @@ mod stream {
         }
     }
 
-    /// The cache text [`super::RegistryCache::write`] would write for
-    /// `normalizeRegistryPayload` of a fetched `body`, built one provider at a time: each
-    /// provider is parsed, normalized and written to its own bytes before the next is read.
-    /// `None` when the body is not a JSON object or no provider survives.
     pub(super) fn cache_bytes(body: &[u8], fetched_at: f64) -> Option<Vec<u8>> {
         let written = top(body, Written)?;
         let mut by_id: Members<Vec<u8>> = Members::new();
@@ -892,7 +849,6 @@ pub fn get_model_candidates(model: &str) -> Vec<String> {
     candidates
 }
 
-/// `toPricing`: input and output must be finite numbers; the cache rates default to 0.
 fn to_pricing(cost: Option<&Value>) -> Option<Rates> {
     let cost = cost?.as_object()?;
     let to_number = |field: &str| {
@@ -908,15 +864,12 @@ fn to_pricing(cost: Option<&Value>) -> Option<Rates> {
     })
 }
 
-/// `findModel` over the index.
 fn find_model(index: &HashMap<Box<str>, usize>, model: &str) -> Option<usize> {
     get_model_candidates(model)
         .iter()
         .find_map(|candidate| index.get(candidate.as_str()).copied())
 }
 
-/// `resolveProviderModel` for a provider already resolved to its map key: the provider's and
-/// model's normalized ids with the resolved rates.
 fn resolve_in_provider(
     cached: &CachedRegistry,
     provider_key: &str,
@@ -992,8 +945,6 @@ mod tests {
         })).expect("fixture normalizes")
     }
 
-    /// `PROVIDER_ALIASES` is the provider table's `pricingAliases`; a word it does not alias is
-    /// its own models.dev id.
     #[test]
     fn provider_aliases_come_from_the_table() {
         for (alias, models_dev) in [
@@ -1187,15 +1138,12 @@ mod tests {
         assert_eq!(returned["openai"]["name"], json!("OpenAI"));
     }
 
-    /// The tree path the streaming read replaced: parse, normalize, index.
     fn tree_read(text: &str) -> Option<CachedRegistry> {
         let payload: Value = serde_json::from_str(text).ok()?;
         let (fetched_at, providers) = normalize_cache_payload(&payload)?;
         Some(CachedRegistry::new(fetched_at, providers))
     }
 
-    /// The tree path the streaming fetch write replaced: parse, normalize, clone into the cache
-    /// object, write.
     fn tree_bytes(body: &[u8], fetched_at: f64) -> Option<Vec<u8>> {
         let payload: Value = serde_json::from_slice(body).ok()?;
         let providers = normalize_registry_payload(&payload)?;
@@ -1211,10 +1159,6 @@ mod tests {
         Some(crate::js_json::write(&Value::Object(cache)))
     }
 
-    /// Registries that exercise every normalization rule: duplicate keys at each level (the last
-    /// value at the first position), ids that move a provider onto another's id, blank and
-    /// non-string ids, non-object providers, models and model entries, array-index keys, escaped
-    /// keys and numbers JavaScript writes differently.
     const REGISTRIES: &[&str] = &[
         r#"{"openai":{"id":"openai","models":{"gpt-5.5":{"id":"gpt-5.5","cost":{"input":5,"output":30}}}}}"#,
         r#"{"a":{"id":"X","models":{"m":{}}},"b":{"id":"Y","models":{"m":{"cost":{"input":1,"output":2}}}},"a":{"id":"Y","models":{"n":{"cost":{"input":3,"output":4}}}}}"#,

@@ -1,4 +1,3 @@
-//! Transcript metadata checks use a fixed POSIX program and the pinned endpoint over SSH.
 use super::*;
 use std::process::{Command, Stdio};
 const PROBE: &str = r#"ok=true

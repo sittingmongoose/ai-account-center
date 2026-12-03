@@ -1,7 +1,3 @@
-//! The five command-line updaters (W6): antigravity-cli, muse-code, omp, codex-cli
-//! and claude-code. Python oracle: `app_updates.py` (`detect_cli`, `_strays`,
-//! `_current_block`, `claude_current`, `check_readiness`, `update_cli`,
-//! `perform_cli_update`, `npm_view_latest` and the Muse helpers).
 use super::{
     AppRow, AppUpdater, BoxFuture, CommandSpec, Context, Detection, Installed, Platform, Probe,
     Status, UpdateFailure,
@@ -19,7 +15,6 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-/// One CLI updater: its fixed app id and command name (Python `CLI_NAMES`).
 pub(super) struct Cli {
     app: &'static str,
     name: &'static str,
@@ -46,7 +41,6 @@ pub(super) static CLAUDE: Cli = Cli {
     name: "claude",
 };
 
-/// The managed release folders (Python `MANAGED_RELEASES`).
 fn managed_release(name: &str) -> Option<&'static str> {
     match name {
         "codex" => Some(".codex/packages/standalone/releases"),
@@ -58,7 +52,6 @@ const MANAGED_AGY: &str = ".local/share/ai-account-center/antigravity-runtime/bi
 const STRAY_LIMIT: usize = 4;
 const CODEX_NPM_PACKAGE: &str = "@openai/codex";
 const PACKAGE_JSON_LIMIT: u64 = 64 * 1024;
-/// Python `CODEX_BRIDGE_SECONDS`.
 const CODEX_BRIDGE_SECONDS: u64 = 420;
 const CLAUDE_RELEASES: &str = "https://downloads.claude.ai/claude-code-releases/";
 const MUSE_QUOTA_MARKER: &str = "subscription quota exhausted";
@@ -160,7 +153,6 @@ fn candidates(host: &Host, name: &str) -> Vec<PathBuf> {
     paths
 }
 
-/// Python `_within`: `path` is `root` or lies inside it (case-folded on Windows only).
 fn within(path: &Path, root: &Path, platform: Platform) -> bool {
     if platform == Platform::Windows {
         let (path, root) = (
@@ -197,7 +189,6 @@ fn codex_package(folder: &Path) -> Option<serde_json::Map<String, Value>> {
         .filter(|info| info.get("name").and_then(Value::as_str) == Some(CODEX_NPM_PACKAGE))
 }
 
-/// Python `_npm_codex_root`: the package folder of a POSIX npm-global Codex CLI.
 fn npm_codex_root(path: &Path, resolved: &Path, platform: Platform) -> Option<PathBuf> {
     let bin = path.parent()?;
     if bin.file_name()? != "bin" {
@@ -210,7 +201,6 @@ fn npm_codex_root(path: &Path, resolved: &Path, platform: Platform) -> Option<Pa
     codex_package(&root).map(|_| root)
 }
 
-/// Python `npm_prefix`.
 fn npm_prefix(install: &Installed) -> PathBuf {
     let folder = install.path.parent().unwrap_or(Path::new(""));
     if install.platform == Platform::Windows {
@@ -238,7 +228,6 @@ fn powershell_file(cx: &Context, script: &Path) -> Vec<OsString> {
     ]
 }
 
-/// Python `detect_cli`. `None` means not installed.
 pub(super) async fn detect_cli(cx: &Context, app: &'static str, name: &str) -> Option<Installed> {
     let host = &cx.host;
     let platform = host.platform;
@@ -364,7 +353,6 @@ pub(super) async fn detect_cli(cx: &Context, app: &'static str, name: &str) -> O
     Some(install)
 }
 
-/// Python `_stray_location`: one fixed word, never the folder.
 fn stray_location(host: &Host, path: &Path, resolved: &Path) -> &'static str {
     if path.starts_with(host.system("/usr/local")) {
         "usr-local"
@@ -381,7 +369,6 @@ fn stray_location(host: &Host, path: &Path, resolved: &Path) -> &'static str {
     }
 }
 
-/// Python `_stray_version`: an npm-script copy reports its package version and is never run.
 async fn stray_version(cx: &Context, path: &Path, resolved: &Path) -> Option<String> {
     if resolved.file_name().is_some_and(|name| name == "codex.js")
         && let Some(bin) = resolved.parent()
@@ -401,7 +388,6 @@ async fn stray_version(cx: &Context, path: &Path, resolved: &Path) -> Option<Str
     }
 }
 
-/// Python `_effective_path_folders`: PATH, plus the Mac system folders, first occurrence wins.
 fn effective_folders(host: &Host) -> Vec<PathBuf> {
     let mut folders: Vec<PathBuf> = host
         .path
@@ -415,7 +401,6 @@ fn effective_folders(host: &Host) -> Vec<PathBuf> {
     unique(folders)
 }
 
-/// Python `_strays`: other copies resolving to a different file, each probed once, side by side.
 async fn strays(cx: &Context, found: &[PathBuf], managed: &Path) -> Vec<Value> {
     let host = &cx.host;
     let mut seen = std::collections::HashSet::from([real(managed)]);
@@ -455,7 +440,6 @@ async fn strays(cx: &Context, found: &[PathBuf], managed: &Path) -> Vec<Value> {
         .collect()
 }
 
-/// Run up to four futures side by side, keeping their order.
 async fn futures_join<F: std::future::Future>(items: impl Iterator<Item = F>) -> Vec<F::Output> {
     let mut handles: Vec<std::pin::Pin<Box<F>>> = items.map(Box::pin).collect();
     let mut outputs: Vec<Option<F::Output>> = handles.iter().map(|_| None).collect();
@@ -479,7 +463,6 @@ async fn futures_join<F: std::future::Future>(items: impl Iterator<Item = F>) ->
     outputs.into_iter().flatten().collect()
 }
 
-/// Python `_current_block`: why this install must not be called current.
 fn current_block(install: &Installed) -> Option<&'static str> {
     for stray in &install.strays {
         if stray["shadows"] != true {
@@ -501,7 +484,6 @@ fn current_block(install: &Installed) -> Option<&'static str> {
     None
 }
 
-/// Python `_blocked_current`.
 fn blocked_current(
     install: &Installed,
     before: Option<&str>,
@@ -533,7 +515,6 @@ async fn claude_pointer(cx: &Context, channel: &str) -> Option<String> {
     CLAUDE_VERSION.is_match(text).then(|| text.to_owned())
 }
 
-/// Python `latest_claude_version`: the newer of `latest` and `stable`; `None` unless both answer.
 async fn latest_claude_version(cx: &Context) -> Option<String> {
     let (latest, stable) = tokio::join!(claude_pointer(cx, "latest"), claude_pointer(cx, "stable"));
     let (latest, stable) = (latest?, stable?);
@@ -544,8 +525,6 @@ async fn latest_claude_version(cx: &Context) -> Option<String> {
     })
 }
 
-/// Python `claude_current`'s checks before it reads the pointers: native Claude Code
-/// with a plain version, no older or unreadable copy running first, no pending restart.
 fn claude_may_be_current(cx: &Context, install: &Installed) -> bool {
     install.app_id == "claude-code"
         && install.manager == "native"
@@ -561,7 +540,6 @@ fn claude_may_be_current(cx: &Context, install: &Installed) -> bool {
             .exists()
 }
 
-/// Python `claude_current`: `current` only when native Claude Code is at least the newest build.
 fn claude_current(cx: &Context, install: &Installed, newest: Option<String>) -> Option<AppRow> {
     if !claude_may_be_current(cx, install) {
         return None;
@@ -612,7 +590,6 @@ fn resolve_muse_shell(host: &Host) -> Result<Option<PathBuf>, UpdateFailure> {
         .ok_or_else(|| UpdateFailure::new("unsupported"))
 }
 
-/// Python `_pid_alive`.
 fn pid_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
@@ -644,7 +621,6 @@ mod windows_alive {
         System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
     };
 
-    /// Python `_pid_alive` on Windows: the process exists and has not exited (STILL_ACTIVE).
     pub(super) fn pid_alive(pid: u32) -> bool {
         let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
         if handle.is_null() {
@@ -657,7 +633,6 @@ mod windows_alive {
     }
 }
 
-/// Python `muse_update_busy`: the launcher's own updater holds its lock with a live PID.
 fn muse_update_busy(directory: &Path) -> bool {
     let path = directory.join(".muse-update-lock/pid");
     let Some(text) = crate::apps::read_text(&path, 64) else {
@@ -671,7 +646,6 @@ fn muse_catalog_dir(host: &Host) -> PathBuf {
     host.home.join(".local/share/muse/model-catalog")
 }
 
-/// Python `muse_catalog_fresh`: a catalog `*.json` written at or after `started`.
 fn muse_catalog_fresh(host: &Host, started: SystemTime) -> bool {
     let Ok(entries) = std::fs::read_dir(muse_catalog_dir(host)) else {
         return false;
@@ -685,7 +659,6 @@ fn muse_catalog_fresh(host: &Host, started: SystemTime) -> bool {
     })
 }
 
-/// Python `muse_quota_reset`: (quota, reset) from a warm failure's own words.
 fn muse_quota_reset(output: &str) -> (bool, Option<String>) {
     if !output.to_lowercase().contains(MUSE_QUOTA_MARKER) {
         return (false, None);
@@ -701,7 +674,6 @@ fn muse_quota_reset(output: &str) -> (bool, Option<String>) {
     }
 }
 
-/// Python `muse_warm_catalog`: one headless session so the new binary refreshes its catalog.
 async fn muse_warm_catalog(
     cx: &Context,
     refreshed: &Installed,
@@ -768,13 +740,10 @@ async fn muse_warm_catalog(
     }
 }
 
-/// The Mac warm runs in the user's GUI session (Python `app_update_macos.gui_command`,
-/// W2's `desktop::mac_gui_command`).
 async fn mac_muse_warm(cx: &Context, timeout: Duration) -> Result<(), UpdateFailure> {
     super::desktop::mac_gui_command(cx, super::desktop::GuiAction::MuseWarm, timeout).await
 }
 
-/// Python `_clamp(seconds, deadline)`: at most the deadline's remaining time, never under 30 s.
 fn clamp30(cx: &Context, seconds: u64) -> Duration {
     Duration::from_secs(seconds.min(cx.remaining().as_secs()).max(30))
 }
@@ -875,7 +844,6 @@ async fn perform_cli_update(cx: &Context, install: &Installed) -> Result<(), Upd
     Ok(())
 }
 
-/// What `update_cli`'s exception handlers need to know about a run that stopped early.
 #[derive(Default)]
 struct Run {
     attempted: bool,
@@ -922,7 +890,6 @@ fn row(
     row
 }
 
-/// Python `outcome(row)`: a forced Windows npm Codex stop names itself.
 fn outcome(run: &Run, mut row: AppRow) -> AppRow {
     if run.forced_background {
         row.message_code = Some(
@@ -938,7 +905,6 @@ fn outcome(run: &Run, mut row: AppRow) -> AppRow {
     row
 }
 
-/// Python `relaunch_after_failed_install`: best effort; the marker stays when it fails.
 async fn relaunch_after_failed_install(
     cx: &Context,
     install: &Installed,
@@ -1311,12 +1277,10 @@ fn count(contexts: &[Process]) -> u32 {
     u32::try_from(contexts.len()).unwrap_or(u32::MAX)
 }
 
-/// Muse's own printed reset time, verbatim (Python `quotaReset`).
 fn set_quota_reset(row: &mut AppRow, reset: Option<String>) {
     row.quota_reset = reset;
 }
 
-/// Linux Codex with its shared app-server daemon (Python `update_cli`'s bridge branch).
 async fn codex_daemon_update(
     cx: &Context,
     install: &Installed,
@@ -1375,8 +1339,6 @@ async fn codex_daemon_update(
     Ok(payload)
 }
 
-/// Ubuntu Codex with its shared daemon: W2's port of `app_update_codex.cjs`
-/// (`desktop::codex_bridge`). It takes `~/.codex/.ccs-activation.lock` itself.
 async fn codex_bridge(
     cx: &Context,
     _install: &Installed,

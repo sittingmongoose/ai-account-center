@@ -13,9 +13,6 @@ pub const CLIENT_FILES: [ClientFile; 1] = [ClientFile {
     crlf: false,
 }];
 
-/// The share keeps the portable Python reader under `aac-usage` (every computer's agents run
-/// `python3 <share>/aac-usage`, and most computers have no native `ai-account-center` on PATH),
-/// and the native launchers beside it as `aac-usage-native` for computers that do.
 fn sync_native_launchers(directory: &Path) -> io::Result<()> {
     use aac_files::read::{self, Read, ReadPolicy};
     let crlf = |text: &str| text.replace("\r\n", "\n").replace('\n', "\r\n");

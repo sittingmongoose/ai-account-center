@@ -1,5 +1,3 @@
-//! Local commit helper. The front door holds the registry lease through its transaction
-//! and inherits it on fd 2. Stdin contains the existing wire bytes, never argv.
 use aac_files::registry;
 use std::{
     fs::File,

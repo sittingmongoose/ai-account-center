@@ -1,4 +1,3 @@
-//! Leptos frame, install assets and immutable build packages.
 use super::request_log::RequestFailure;
 use super::storage::hex;
 use super::{Reply, coded_path, decline, decode_component, header, plain, response, set_header};

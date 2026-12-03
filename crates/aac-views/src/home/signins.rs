@@ -1,4 +1,3 @@
-//! claude-signins.mjs: the Claude rows' sign-in renewal line and the "needs you" count.
 use super::Ctx;
 use crate::js::*;
 use serde_json::Value;
@@ -8,7 +7,6 @@ fn renewal(data: &Value) -> Option<&Value> {
     matches!(get(v, "signIns"), Some(Value::Array(_))).then_some(v?)
 }
 
-/// `email.trim().toLowerCase()`, proven for ASCII only.
 fn address(email: &str) -> R<String> {
     let t = trim(email);
     if !t.is_ascii() {
@@ -141,7 +139,6 @@ pub fn line(cx: &Ctx, data: &Value, email: Option<&Value>) -> R<String> {
     })
 }
 
-/// `HOST_LABELS[host]`: the registry is an object literal, so `Object.prototype` names decline.
 fn lookup_owned<'c>(computers: &'c [(String, String)], key: &str) -> R<Option<&'c str>> {
     lookup(&[], key)?;
     Ok(computers

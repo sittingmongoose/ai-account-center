@@ -1,8 +1,3 @@
-//! Claude Desktop and Claude Code saved logins, read in memory as the signed-in OS user
-//! (`claude_usage.py`: profile paths, `decrypt_cache`, `eligible_entries`, Code logins).
-//! Windows unwraps the profile's os_crypt key with DPAPI (no UI) and opens the AES-GCM token
-//! cache; macOS reads `Claude Safe Storage` from the login Keychain with interaction disabled.
-//! Nothing here refreshes, writes or prints a credential.
 use super::Unavailable;
 use regex::Regex;
 use serde_json::{Map, Value, json};
@@ -37,7 +32,6 @@ pub(crate) fn is_uuid(v: &str) -> bool {
 pub(crate) fn valid_profile_id(v: &Value) -> bool {
     v.as_str().is_some_and(|s| PROFILE_ID.is_match(s))
 }
-/// `resolve_expected_email`: the manifest email this call is bound to.
 pub(crate) fn expected_email(v: &Value) -> Option<String> {
     let candidate = match v {
         Value::Null => std::env::var("CCS_CLAUDE_PROFILE_EMAIL").ok()?,
@@ -50,7 +44,6 @@ pub(crate) fn token_ok(token: &str) -> bool {
     !token.is_empty() && token.chars().count() <= 32768 && !token.chars().any(|c| (c as u32) < 32)
 }
 
-/// `json.dumps(value, sort_keys=..., separators=(",", ":"))` with `ensure_ascii`.
 pub(crate) fn py_dumps(value: &Value, sort: bool) -> String {
     let mut out = String::new();
     dump(value, sort, &mut out);
@@ -115,12 +108,10 @@ fn dump(value: &Value, sort: bool, out: &mut String) {
 pub(crate) fn sha256(text: &str) -> String {
     aac_core::sha256_hex(text.as_bytes())
 }
-/// `reset_login_binding(account, cache)`.
 pub(crate) fn login_binding(account: &Value, cache: &Value) -> String {
     sha256(&py_dumps(&json!([account, cache]), true))
 }
 
-/// `read_json`: one object of at most 1 MiB (UTF-8, optional BOM). Missing is unavailable.
 fn read_capped(path: &Path) -> Result<Option<Vec<u8>>, Unavailable> {
     use std::io::Read;
     let file = std::fs::File::open(path).map_err(|_| Unavailable::new("unavailable"))?;
@@ -162,7 +153,6 @@ fn norm_case(p: &Path) -> String {
 fn windows_legacy(home: &Path) -> PathBuf {
     home.join("AppData/Local/Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude")
 }
-/// `resolve_windows_profile_root`: the Store default's relocation, never another profile.
 pub(crate) fn resolve_windows_profile_root(profile: &Path, home: &Path) -> PathBuf {
     let current = home.join("AppData/Local/Claude-Data/claude_pzs8sxrjxfjjc");
     if norm_case(&crate::files::lexical(profile))
@@ -205,8 +195,6 @@ fn plain_path(p: PathBuf) -> PathBuf {
         _ => p,
     }
 }
-/// `_canonical_profile_directory`: no share, link or reparse point on the way; a missing
-/// directory stays as written (it can still be signed out), anything else unreadable fails.
 pub(crate) fn canonical_profile_directory(value: &Path) -> Result<PathBuf, Unavailable> {
     canonical_profile_directory_below(value, None)
 }
@@ -267,7 +255,6 @@ fn mac_profile_path(id: &str, home: &Path, is_default: bool) -> PathBuf {
 fn profile_dir_ok(dir: &str) -> bool {
     !dir.is_empty() && dir.chars().count() <= 4096 && !dir.contains('\0')
 }
-/// `resolve_profile_path(profile_id, profile_dir, home, is_default)` for this host's platform.
 pub(crate) fn resolve_profile_path(
     id: &Value,
     dir: &Value,
@@ -314,7 +301,6 @@ pub(crate) fn resolve_profile_path(
         .ok_or_else(unavailable)?;
     canonical_profile_directory(&windows_profile_path(id, home, is_default))
 }
-/// `ntpath.isabs`: a drive with a separator, or a rooted share.
 fn windows_absolute(p: &str) -> bool {
     let b = p.as_bytes();
     (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/'))
@@ -323,7 +309,6 @@ fn windows_absolute(p: &str) -> bool {
         || (cfg!(not(windows)) && p.starts_with('/'))
 }
 
-/// AES-256-GCM (`AESGCM(key).decrypt(nonce, ciphertext+tag, None)`).
 pub(crate) fn aes_gcm_open(key: &[u8], nonce: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
     use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
     let key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, key).ok()?);
@@ -332,7 +317,6 @@ pub(crate) fn aes_gcm_open(key: &[u8], nonce: &[u8], sealed: &[u8]) -> Option<Ve
     let plain = key.open_in_place(nonce, Aad::empty(), &mut buffer).ok()?;
     Some(plain.to_vec())
 }
-/// Electron safeStorage on macOS: PBKDF2-HMAC-SHA1(secret, "saltysalt", 1003) to 16 bytes.
 pub(crate) fn safe_storage_key(secret: &[u8]) -> [u8; 16] {
     let mut key = [0u8; 16];
     ring::pbkdf2::derive(
@@ -386,7 +370,6 @@ pub(crate) fn unprotect(_: &[u8], _: Option<usize>) -> Option<Vec<u8>> {
     None
 }
 
-/// `profile_key`: the Local State os_crypt key, unwrapped as the same OS user.
 fn profile_key(root: &Path) -> Result<Vec<u8>, Unavailable> {
     let state = read_json(&root.join("Local State"))?;
     let wrapped = decode_base64(
@@ -402,7 +385,6 @@ fn profile_key(root: &Path) -> Result<Vec<u8>, Unavailable> {
     unprotect(&wrapped[5..], Some(32)).ok_or(Unavailable::new("unavailable"))
 }
 
-/// `decrypt_cache`: the profile's last account and its decrypted OAuth token cache.
 pub(crate) fn decrypt_cache(root: &Path) -> Result<(String, Map<String, Value>), Unavailable> {
     let config = read_json(&root.join("config.json"))?;
     let account = config
@@ -439,14 +421,12 @@ pub(crate) fn decrypt_cache(root: &Path) -> Result<(String, Map<String, Value>),
     }
 }
 
-/// One usable saved OAuth login: expiry (ms), [account, client, organization], token.
 #[derive(Clone)]
 pub(crate) struct Entry {
     pub expires: f64,
     pub identities: [String; 3],
     pub token: String,
 }
-/// `eligible_entries(account, cache, allow_expired, organization)`, newest four first.
 pub(crate) fn eligible_entries(
     account: &str,
     cache: &Map<String, Value>,
@@ -495,11 +475,6 @@ pub(crate) fn eligible_entries(
     found
 }
 
-/// The live saved logins a usage or reset read can use, or the login failure it reports.
-/// `needs_sign_in` means the cache holds a well-formed login for this account and
-/// organization, but every such login is expired. A cache without one is unavailable:
-/// wrong accounts and organizations, missing scopes and malformed keys never read as
-/// signed out.
 pub(crate) fn live_login_entries(
     account: &str,
     cache: &Map<String, Value>,
@@ -527,7 +502,6 @@ pub(crate) fn regular_file_present(path: &Path) -> Result<bool, Unavailable> {
         _ => Err(Unavailable::new("unavailable")),
     }
 }
-/// `_code_login_roots`: ~/.claude, then saved instances, then T3's account folders.
 pub(crate) fn code_login_roots(home: &Path) -> Vec<PathBuf> {
     let mut roots = vec![home.join(".claude")];
     for base in [home.join(".ccs").join("instances"), home.join(".claude-t3")] {
@@ -547,7 +521,6 @@ pub(crate) fn code_login_roots(home: &Path) -> Vec<PathBuf> {
     roots.truncate(MAX_CODE_LOGIN_ROOTS);
     roots
 }
-/// `_mac_code_keychain_service`.
 pub(crate) fn code_keychain_service(root: &Path, home: &Path) -> String {
     use unicode_normalization::UnicodeNormalization;
     if root == home.join(".claude") {
@@ -556,13 +529,8 @@ pub(crate) fn code_keychain_service(root: &Path, home: &Path) -> String {
     let text: String = root.to_string_lossy().nfc().collect();
     format!("Claude Code-credentials-{}", &sha256(&text)[..8])
 }
-/// How the reset lookup reads one Keychain item (`super::keychain::read` in production).
 type KeychainRead = fn(&str, &str, bool) -> Result<Vec<u8>, i32>;
 
-/// A Mac reset login comes from the Keychain only: a missing item is no saved login
-/// (never the root's `.credentials.json`), any access failure (locked, denied, other
-/// error) is `unavailable`, and the `/usr/bin/security` second reader is never used
-/// (`allow_cli` false). Other platforms keep the saved credentials file.
 fn code_login_oauth_with(
     root: &Path,
     home: &Path,
@@ -596,7 +564,6 @@ fn code_login_oauth_with(
     };
     Ok(saved.get("claudeAiOauth").cloned())
 }
-/// One saved Claude Code login for the expected email.
 #[derive(Clone)]
 pub(crate) struct CodeLogin {
     pub account: String,
@@ -604,9 +571,6 @@ pub(crate) struct CodeLogin {
     pub token: String,
     pub binding: String,
 }
-/// `code_reset_logins`: unexpired Code logins whose saved email is the expected one.
-/// A Keychain access failure for that expected account is an error, never an empty
-/// login list, so callers answer unavailable instead of signed out.
 pub(crate) fn code_reset_logins(
     expected: &Value,
     home: &Path,
@@ -707,7 +671,6 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
 
-    /// A saved Code root whose credentials file alone would yield a usable login.
     fn mac_reset_home(email: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join(".claude")).unwrap();
@@ -972,7 +935,6 @@ mod tests {
     }
     const PBKDF2_SECRET: &str = include_str!("../../tests/fixtures/claude-pbkdf2.txt");
 
-    /// A synthetic Windows profile: DPAPI-wrapped os_crypt key, AES-GCM token cache.
     #[cfg(windows)]
     #[allow(unsafe_code)]
     #[test]

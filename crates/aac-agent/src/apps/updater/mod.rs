@@ -1,33 +1,3 @@
-//! The per-app updater contract (`AppUpdater`), frozen by lane W1 on 2026-11-26.
-//!
-//! This replaces the one-app Python worker (`python.rs` driving
-//! `scripts/app-updates/app_updates.py --app <id>`). The coordinator in `update.rs`
-//! keeps admission, scheduling, journaling, cancellation and progress framing; it
-//! asks [`updater`] for the app's [`AppUpdater`] and runs [`attempt`] for one row.
-//!
-//! Ownership (each lane edits only its own files; this file and `common.rs`,
-//! `processes.rs`, `terminal.rs` belong to W1):
-//!
-//! | File | Lane | Apps | Python oracle |
-//! | --- | --- | --- | --- |
-//! | `desktop.rs` | W2 | codex-desktop, claude-desktop | `app_update_desktop.py`, `app_update_confirmed_codex.py`, `app_update_macos.py` |
-//! | `zcode.rs` | W3 | zcode, t3-acp-adapters | `app_update_zcode.py` |
-//! | `antigravity.rs`, `cursor.rs` | W4 | antigravity-acp, cursor-cli | `app_update_antigravity*.py`, `app_update_cursor.py` |
-//! | `t3.rs` | W5 | t3-code (and the T3 RPC client W4 calls) | `app_update_t3.py`, `app_update_t3_rpc.py` |
-//! | `cli.rs` | W6 | antigravity-cli, muse-code, omp, codex-cli, claude-code | `app_updates.py` (detect_cli, update_cli, claude_current, Muse/OMP) |
-//!
-//! W6 wired [`updater`] into `update.rs` through `runner.rs` (one app's lock, stage,
-//! cancel and deadline) and `windows_task.rs` (the interactive task on Windows).
-//!
-//! Rules every implementation follows (they are the Python behavior):
-//! - Rows are the same JSON the Python worker printed: [`AppRow::to_value`] is the wire.
-//! - Never invent a version, a reset or an outcome. A step that could not run is
-//!   `unknown`, a step that ran and said no is `failed` or `action_required`.
-//! - Every external command goes through [`System::run`] so fixtures can answer it
-//!   and so diagnostics record it (tool word and exit code only, never output or argv).
-//! - Respect [`Context::deadline`] and poll [`Context::cancelled`] before any step
-//!   that stops, installs or restarts something.
-//! - Scratch files live only under [`Context::staging`]; the coordinator owns it.
 pub(crate) mod common;
 #[cfg(target_os = "macos")]
 mod os_mac;
@@ -63,26 +33,17 @@ use std::{
 };
 use tokio::time::Instant;
 
-/// A boxed future, so [`AppUpdater`] stays object safe and its futures can run in a `JoinSet`.
 pub(crate) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// One app's updater. Implementations are stateless; per-run state lives in [`Context`].
 pub(crate) trait AppUpdater: Send + Sync {
-    /// The fixed app id, one of `aac_providers::APP_INVENTORY`.
     fn app_id(&self) -> &'static str;
 
-    /// Read-only detection of the installation an update would act on
-    /// (Python `_detect_one`). Never installs, stops or writes anything.
     fn detect<'a>(&'a self, cx: &'a Context) -> BoxFuture<'a, Detection>;
 
-    /// Shared installers this app reserves while it runs (Python `update_resources`).
-    /// The default is the Python rule; override only where Python does.
     fn resources(&self, install: &Installed) -> Resources {
         Resources::for_install(install)
     }
 
-    /// An answer before the readiness gate, or `None` to continue (Python: the
-    /// `claude_current` short cut for claude-code). Errors mean "no answer".
     fn current<'a>(
         &'a self,
         _cx: &'a Context,
@@ -91,10 +52,6 @@ pub(crate) trait AppUpdater: Send + Sync {
         Box::pin(async { None })
     }
 
-    /// Read-only pre-flight (Python `check_readiness`). `Ok(())` when ready,
-    /// `Err((status, code))` to report that row instead of updating.
-    /// The default is the generic rule for apps with their own updater: only
-    /// `manager == "unsupported"` refuses. W6 overrides it for the CLIs.
     fn readiness<'a>(
         &'a self,
         _cx: &'a Context,
@@ -109,14 +66,6 @@ pub(crate) trait AppUpdater: Send + Sync {
         })
     }
 
-    /// The update itself (Python `update_<app>`), after `checking` and `updating`
-    /// phases were reported. Report further phases with [`Context::phase`]
-    /// (`downloading` is the only other one the dashboard shows).
-    ///
-    /// `Err(failure)` becomes a `failed` row with the failure's code, the
-    /// installed version as both versions, and the failure's cause/reason in
-    /// diagnostics. Where Python turns a failure into another status
-    /// (`action_required`, `unknown`, `restart_failed`), return `Ok(row)`.
     fn update<'a>(
         &'a self,
         cx: &'a Context,
@@ -124,13 +73,10 @@ pub(crate) trait AppUpdater: Send + Sync {
     ) -> BoxFuture<'a, Result<AppRow, UpdateFailure>>;
 }
 
-/// `aac-agent --t3-restart ...` / `--t3-issuer ...`: W5's helper subcommands, which run
-/// before normal agent framing. `None` for any other flag.
 pub(crate) fn subcommand(flag: &str, args: &[std::ffi::OsString]) -> Option<i32> {
     t3::subcommand(flag, args)
 }
 
-/// The updater for one app id; `None` for an id outside the inventory.
 pub(crate) fn updater(app: &str) -> Option<&'static dyn AppUpdater> {
     Some(match app {
         "antigravity-cli" => &cli::ANTIGRAVITY_CLI,
@@ -149,7 +95,6 @@ pub(crate) fn updater(app: &str) -> Option<&'static dyn AppUpdater> {
     })
 }
 
-/// A row status. `held` exists only for Antigravity ACP's held versions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Status {
     Updated,
@@ -177,7 +122,6 @@ impl Status {
     }
 }
 
-/// The fixed cause classes of a row's diagnostics (Python `CAUSES`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FailureCause {
     Shadowed,
@@ -215,18 +159,13 @@ impl FailureCause {
     }
 }
 
-/// A failed step (Python `UpdateFailure`). `output` is for in-memory
-/// classification only and is never written to a row or a log.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct UpdateFailure {
-    /// The row's `messageCode` (`update_failed`, `timeout`, `busy`, `in_use`, ...).
     pub code: &'static str,
     pub output: String,
     pub exit_code: Option<i64>,
     pub cause: Option<FailureCause>,
-    /// A fixed reason word (`[a-z0-9][a-z0-9_.:-]{0,63}`).
     pub reason: Option<&'static str>,
-    /// Muse's own printed reset line for a used-up subscription, verbatim and bounded.
     pub quota_reset: Option<String>,
 }
 
@@ -238,7 +177,6 @@ impl UpdateFailure {
         }
     }
 
-    /// Python's bare `UpdateFailure()`.
     pub(crate) fn failed() -> Self {
         Self::new("update_failed")
     }
@@ -250,47 +188,34 @@ impl UpdateFailure {
     }
 }
 
-/// What the updater found (Python's `Install` or `None`).
 #[derive(Clone, Debug)]
 pub(crate) enum Detection {
-    /// A successful absent answer: the row reads `not_installed`.
     Absent,
-    /// An installation; its `probe` may still say the version check failed.
     Found(Box<Installed>),
 }
 
-/// The probe outcome of a detected installation (Python `Install.probe`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Probe {
     Ok,
-    /// `unknown` / `check_timeout`.
     Timeout,
-    /// `unknown` / `readiness_unknown`, or `policy_blocked` with that reason.
     Failed,
 }
 
-/// The installation an update acts on (Python `app_update_common.Install`).
 #[derive(Clone, Debug)]
 pub(crate) struct Installed {
     pub app_id: &'static str,
     pub platform: Platform,
     pub path: PathBuf,
     pub version: Option<String>,
-    /// `native`, `npm`, `apt`, `msix`, `official-download`, `unsupported`, ...
     pub manager: &'static str,
     pub identity: Option<String>,
     pub publisher: Option<String>,
     pub package_root: Option<PathBuf>,
     pub probe: Probe,
-    /// A fixed word naming why the probe failed (`policy_blocked`, `no_version_dir`, ...).
     pub probe_reason: Option<&'static str>,
-    /// Other copies beside a managed Codex or Claude install (row `strays`).
     pub strays: Vec<Value>,
-    /// Which copy detection chose and how (`diagnostics.owner`): fixed words, home-relative paths.
     pub owner: Option<Value>,
-    /// Antigravity ACP only: `harness` (1.3/1.4 pair) or `native` (1.5+ CLI).
     pub runtime_kind: Option<&'static str>,
-    /// Cursor only: another copy first on PATH that runs instead (`{"path","version"}`).
     pub shadow: Option<Value>,
 }
 
@@ -321,7 +246,6 @@ impl Installed {
     }
 }
 
-/// Shared installers and runtimes one app reserves (Python `update_resources`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Resources(pub u8);
 
@@ -355,8 +279,6 @@ impl Resources {
     }
 }
 
-/// One result row (the Python `result()` dict plus the optional fields the
-/// worker whitelist keeps). [`AppRow::to_value`] is the exact wire form.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct AppRow {
     pub app_id: String,
@@ -365,7 +287,6 @@ pub(crate) struct AppRow {
     pub previous_version: Option<String>,
     pub version: Option<String>,
     pub manager: Option<String>,
-    /// `None` means the status word (Python `code or status`).
     pub message_code: Option<String>,
     pub update_attempted: bool,
     pub restarted_processes: u32,
@@ -374,14 +295,11 @@ pub(crate) struct AppRow {
     pub restart_targets: Option<Vec<Value>>,
     pub parts: Option<Value>,
     pub strays: Option<Vec<Value>>,
-    /// Muse's own printed reset time for a used-up quota, verbatim (`quotaReset`).
     pub quota_reset: Option<String>,
-    /// Set by [`attempt`] from the row's [`Diagnostics`] unless the updater set it.
     pub diagnostics: Option<Value>,
 }
 
 impl AppRow {
-    /// Python `result(app_id, platform, status, before, after, manager, code)`.
     pub(crate) fn new(app_id: &str, platform: Platform, status: Status) -> Self {
         Self {
             app_id: app_id.to_owned(),
@@ -403,7 +321,6 @@ impl AppRow {
         }
     }
 
-    /// The common shape `result(app, platform, status, before, after, manager, code)`.
     pub(crate) fn of(
         install: &Installed,
         status: Status,
@@ -461,26 +378,15 @@ impl AppRow {
     }
 }
 
-/// The host services an updater uses. The native implementation is
-/// [`common::Native`]; tests and parity fixtures supply their own answers.
 pub(crate) trait System: Send + Sync {
-    /// Run one fixed command (Python `command()` / `powershell()`): no TTY, empty
-    /// stdin, its own session, killed at `spec.timeout`. A non-zero exit is
-    /// `Err(UpdateFailure { code: "update_failed", exit_code, output })`, a
-    /// timeout `Err(code "timeout")`, a spawn failure `Err(reason "not_started")`.
-    /// Records the run in `diagnostics` unless `spec.quiet`.
     fn run<'a>(
         &'a self,
         spec: &'a CommandSpec,
         diagnostics: &'a Mutex<Diagnostics>,
     ) -> BoxFuture<'a, Result<CommandOutput, UpdateFailure>>;
 
-    /// Scan the processes relevant to app updates (Python `processes.scan`).
     fn processes(&self, platform: Platform) -> BoxFuture<'_, Result<ProcessTable, UpdateFailure>>;
 
-    /// Download one fixed official HTTPS URL to `destination` (Python `download`):
-    /// HTTP 403 or an HTML challenge page is `download_blocked`, over `maximum` is
-    /// `update_failed`, past `timeout` is `timeout`.
     fn download<'a>(
         &'a self,
         url: &'a str,
@@ -489,9 +395,6 @@ pub(crate) trait System: Send + Sync {
         timeout: Duration,
     ) -> BoxFuture<'a, Result<Downloaded, UpdateFailure>>;
 
-    /// A small GET (release feeds, `latest.yml`, version pointers), capped at `maximum`
-    /// bytes, with a hard deadline (Python `read_bounded`): anything but HTTP 200 at a
-    /// final URL starting with `prefix` is `update_failed`; past `timeout` is `timeout`.
     fn fetch<'a>(
         &'a self,
         url: &'a str,
@@ -500,16 +403,12 @@ pub(crate) trait System: Send + Sync {
         timeout: Duration,
     ) -> BoxFuture<'a, Result<Vec<u8>, UpdateFailure>>;
 
-    /// One HEAD request (Python `remote_fingerprint`); `None` when the server is unclear.
     fn fingerprint<'a>(
         &'a self,
         url: &'a str,
         timeout: Duration,
     ) -> BoxFuture<'a, Option<Fingerprint>>;
 
-    /// One HTTP byte-range GET (Python `RangeReader._get`): only a `206` at an https
-    /// URL with a matching `Content-Range` is an answer. Use [`shared::remote_zip_member`].
-    /// Added after the freeze with a default, so existing implementations still build.
     fn range<'a>(
         &'a self,
         url: &'a str,
@@ -521,32 +420,21 @@ pub(crate) trait System: Send + Sync {
     }
 }
 
-/// State shared by every app of one host run (Python module globals).
 #[derive(Default)]
 pub(crate) struct Shared {
-    /// Python `UBUNTU_RUN["unsettled"]`: a timed-out wait for Ubuntu's adapter
-    /// oneshot. While set, npm and T3 work reports `busy` until the unit finished.
     pub adapter_unit_unsettled: AtomicBool,
-    /// The dashboard job this run belongs to (Python `AAC_UPDATE_AGENT_JOB`): T3's
-    /// detached restart waits for this job's host journal to finish.
     pub agent_job: Option<String>,
 }
 
-/// Everything one app's attempt may use. Built by the coordinator per app.
 pub(crate) struct Context {
     pub platform: Platform,
     pub host: Arc<Host>,
     pub system: Arc<dyn System>,
     pub shared: Arc<Shared>,
-    /// The row's recorder (Python `row_diagnostics()`).
     pub diagnostics: Mutex<Diagnostics>,
-    /// When this app must stop starting new steps (Python `deadline`).
     pub deadline: Instant,
-    /// This app's private scratch folder (Python `worker_stage`, `AAC_UPDATE_WORKER_STAGING`).
     pub staging: PathBuf,
-    /// The host's app-update state folder (Python `AAC_UPDATE_STATE_DIR` or `~/.ccs/app-updates`).
     pub state: PathBuf,
-    /// The T3 row this job already produced, for Antigravity ACP (Python `t3_row`).
     pub t3_row: Option<Value>,
     cancel: Box<dyn Fn() -> bool + Send + Sync>,
     phases: Box<dyn Fn(&'static str) + Send + Sync>,
@@ -584,29 +472,23 @@ impl Context {
         }
     }
 
-    /// True once the job was cancelled. Poll before stopping, installing or restarting.
     pub(crate) fn cancelled(&self) -> bool {
         (self.cancel)()
     }
 
-    /// Report a phase (`checking`, `updating`, `downloading`, or any fixed word for
-    /// diagnostics timing only) and time it in the row's diagnostics.
     pub(crate) fn phase(&self, name: &'static str) {
         self.record(|record| record.phase(Some(name)));
         (self.phases)(name);
     }
 
-    /// Time left before [`Context::deadline`].
     pub(crate) fn remaining(&self) -> Duration {
         self.deadline.saturating_duration_since(Instant::now())
     }
 
-    /// Run a command with this row's recorder.
     pub(crate) async fn run(&self, spec: &CommandSpec) -> Result<CommandOutput, UpdateFailure> {
         self.system.run(spec, &self.diagnostics).await
     }
 
-    /// Change the row's recorder (blame, note, owner).
     pub(crate) fn record<T>(&self, change: impl FnOnce(&mut Diagnostics) -> T) -> T {
         let mut record = self
             .diagnostics
@@ -616,9 +498,6 @@ impl Context {
     }
 }
 
-/// One app's whole attempt (Python `update_one_app` + `attempt_one`), always a row.
-/// The coordinator handles `skipped` for a job cancelled before start and the
-/// host deadline before start; this repeats both checks, as Python did.
 pub(crate) async fn attempt(updater: &dyn AppUpdater, cx: &Context) -> AppRow {
     let app = updater.app_id();
     let platform = cx.platform;
@@ -712,8 +591,6 @@ async fn attempt_found(updater: &dyn AppUpdater, cx: &Context, install: &Install
     }
 }
 
-/// The app's private scratch folder (Python `worker_stage`): a folder left by an
-/// earlier worker is removed only when it carries this marker, never through a link.
 pub(crate) struct Stage {
     directory: PathBuf,
 }

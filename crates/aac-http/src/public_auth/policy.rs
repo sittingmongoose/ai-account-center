@@ -1,4 +1,3 @@
-//! Request facts derived from the accepted socket, never from an arbitrary forwarded address.
 use axum::http::{HeaderMap, Method};
 use ipnet::IpNet;
 use serde_json::{Value, json};
@@ -37,13 +36,6 @@ fn normalize(ip: IpAddr) -> IpAddr {
     ip.to_canonical()
 }
 
-/// Whether an address is a private LAN address: IPv4 `10/8`, `172.16/12` and `192.168/16`, IPv6
-/// `fc00::/7` and `fe80::/10`, and their IPv4-mapped forms (canonical here already).
-///
-/// `trusted_networks` is operator input and [`parse_range`] accepts public CIDRs, so range
-/// membership alone says only that the operator listed the range, never that the peer is on the
-/// owner's own network. A destructive change asks this fact too (REVIEW-r15a B1): a listed public
-/// range must not let a signed-in peer delete, purge, spend or save over plain HTTP.
 fn private_lan(ip: IpAddr) -> bool {
     match normalize(ip) {
         IpAddr::V4(ip) => {
@@ -303,7 +295,6 @@ pub(super) struct Connection {
     pub(super) lan_proxy: bool,
     pub(super) via_proxy: bool,
     pub(super) direct_loopback: bool,
-    /// The peer itself is inside `trusted_networks` with `trust_local_network` on.
     pub(super) trusted: bool,
     pub(super) transport: Transport,
     pub(super) secure: bool,
@@ -319,9 +310,6 @@ impl Connection {
         matches!(self.transport, Transport::Plain)
     }
 
-    /// The peer's standing for a destructive change (AU-1): inside `trusted_networks` with
-    /// `trust_local_network` on, and itself a private LAN address. Membership alone is not
-    /// enough, because the operator's range list may name a public CIDR (REVIEW-r15a B1).
     pub(super) fn destructive_trust(&self) -> bool {
         self.trusted && private_lan(self.peer)
     }
@@ -353,12 +341,6 @@ impl Connection {
         }
     }
 
-    /// A credential minted on a strong transport may not travel to a weaker one.
-    ///
-    /// The transport a session was signed in over is a floor, not a note: a session born on
-    /// loopback or over TLS is refused from a plain hop, so a captured cookie is not a bearer
-    /// token for the whole LAN for the session's lifetime (AUTH-AUDIT F1). A session born on a
-    /// plain trusted-LAN hop keeps working there, and from loopback or TLS.
     pub(super) fn credential_allowed(&self, recorded: Option<&str>) -> bool {
         if self.lan_proxy
             && !(self.lan_encrypted && matches!(recorded, Some("encrypted" | "loopback")))
@@ -471,10 +453,6 @@ mod tests {
         }
     }
 
-    /// The device scope's usage set is closed: it names exactly the usage rows the table gives a
-    /// device role, and nothing else under `/api/usage/` or `/api/cost/` (the prefix rule it
-    /// replaced admitted any single lowercase word, so a future route became device-readable the
-    /// day it was mounted).
     #[test]
     fn the_device_usage_scope_is_the_tables_own_device_rows() {
         let table: Vec<Value> = serde_json::from_str(crate::table::ROUTES).unwrap();
@@ -510,11 +488,6 @@ mod tests {
         assert!(!device_scope(&Method::POST, "/api/usage/history"));
     }
 
-    /// REVIEW-r15a B1: the operator's `trusted_networks` accepts public CIDRs, and membership alone
-    /// used to make a peer `trusted` — which the destructive predicate then accepted. The socket
-    /// policy decides: membership *and* a private LAN address, or no destructive trust. Public and
-    /// CGNAT ranges never qualify however they were listed; a private peer outside the ranges does
-    /// not either.
     #[test]
     fn a_listed_public_range_never_confers_destructive_trust() {
         let mut headers = HeaderMap::new();

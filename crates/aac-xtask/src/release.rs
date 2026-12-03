@@ -76,7 +76,6 @@ pub fn verify_artifacts(root: &Path, installed: &Path) -> Result<Vec<String>> {
     }
     Ok(release.iter().map(|t| (*t).to_string()).collect())
 }
-/// Refuse a source whose real path leaves the checkout, a link in any component of it included.
 fn require_inside(checkout: &Path, from: &Path) -> Result<()> {
     if fs::canonicalize(from)?.starts_with(checkout) {
         return Ok(());
@@ -401,7 +400,6 @@ fn value<'a>(args: &'a [String], flag: &str) -> Result<&'a str> {
         .map(String::as_str)
         .ok_or_else(|| format!("Missing {flag}").into())
 }
-/// Rehearse npm installation with all home and provider paths isolated in child processes.
 fn rebuild(root: &Path, args: &[String]) -> Result<()> {
     let expected = value(args, "--commit")?;
     let ledger = Path::new(value(args, "--wave84-ledger")?);
@@ -671,7 +669,6 @@ fn smoke(
 #[cfg(test)]
 mod tests {
     use super::*;
-    /// Copy one listed folder with the scanner gate the staging pass builds.
     fn copy_listed(root: &Path, relative: &str, dest: &Path) -> Result<()> {
         copy(root, Path::new(relative), dest, &build::listed_files(root)?)
     }
@@ -710,7 +707,6 @@ mod tests {
         assert_eq!(dest.join("dist/native/ccs.exe").exists(), cfg!(windows));
         assert_eq!(dest.join("dist/native/ccs").exists(), !cfg!(windows));
     }
-    /// Review round 2: a link inside the checkout must not hand the package a file from outside it.
     #[cfg(unix)]
     #[test]
     fn staging_refuses_a_source_that_resolves_outside_the_checkout() {
@@ -755,7 +751,6 @@ mod tests {
             "fixture"
         );
     }
-    /// A checkout whose candidate dashboard records that it ran, plus where that record lands.
     #[cfg(unix)]
     fn runnable_candidate(script: &Path) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
@@ -771,7 +766,6 @@ mod tests {
         fs::set_permissions(script, fs::Permissions::from_mode(0o755)).expect("fixture");
         executed
     }
-    /// Review round 3, row 2: the candidate ran before the staging directory was refused.
     #[cfg(unix)]
     #[test]
     fn staging_refuses_a_package_directory_inside_the_checkout_before_running_the_candidate() {
@@ -808,7 +802,6 @@ mod tests {
         );
         assert!(error.contains("outside the source checkout"), "{error}");
     }
-    /// Review round 3, row 2: an executable symlinked outside the checkout was executed once.
     #[cfg(unix)]
     #[test]
     fn staging_refuses_a_candidate_outside_the_checkout_before_running_it() {

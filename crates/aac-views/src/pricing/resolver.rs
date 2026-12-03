@@ -81,7 +81,6 @@ pub struct AnalyticsRates {
     pub source: String,
 }
 
-/// A JSON number (`JSON.stringify` writes NaN and Infinity as `null`, as it does).
 fn number(x: f64) -> Value {
     serde_json::Number::from_f64(x)
         .map(Value::Number)
@@ -153,7 +152,6 @@ impl AnalyticsRates {
     }
 }
 
-/// `UNKNOWN_MODEL_PRICING`: $3 / $15 with the standard Anthropic cache multipliers.
 fn unknown_model_pricing() -> Pricing {
     Pricing {
         rates: Rates {
@@ -180,8 +178,6 @@ pub fn normalize_model_name(model: &str) -> String {
     strip_provider_prefix(model).to_lowercase()
 }
 
-/// One JS-style global replace of `-\d{8}` occurrences: `require_thinking` selects the
-/// `(?=-thinking(?:$|:))` lookahead, else `(?=$|:)`.
 fn remove_date_segments(text: &str, require_thinking: bool) -> String {
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
@@ -221,7 +217,6 @@ pub fn strip_claude_date_suffix(model: &str) -> String {
     remove_date_segments(&remove_date_segments(model, true), false)
 }
 
-/// The effort words `stripEffortSuffix` removes, in the regex's alternation order.
 const EFFORT_SUFFIXES: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 /// `stripEffortSuffix`: drop a trailing `-(low|medium|high|xhigh|max)` reasoning-effort segment
@@ -287,13 +282,10 @@ pub fn normalize_id(value: &str) -> String {
     value.trim().to_lowercase()
 }
 
-/// `hasProviderContext`: an explicit provider option (non-empty, as JavaScript truthiness reads
-/// it) or a `provider/…` prefix on the model.
 fn has_provider_context(model: &str, provider: Option<&str>) -> bool {
     provider.is_some_and(|p| !p.is_empty()) || model.trim().find('/').is_some_and(|index| index > 0)
 }
 
-/// `getDirectOrAliasPricing`.
 fn direct_or_alias_pricing(table: &Table, model: &str) -> Option<Pricing> {
     if let Some(direct) = table.direct(model) {
         return Some(direct.clone());
@@ -311,7 +303,6 @@ fn direct_or_alias_pricing(table: &Table, model: &str) -> Option<Pricing> {
     None
 }
 
-/// `getCcsStaticPricing`.
 fn ccs_static_pricing(table: &Table, model: &str) -> Option<Pricing> {
     if let Some(pricing) = direct_or_alias_pricing(table, model) {
         return Some(pricing);
@@ -323,8 +314,6 @@ fn ccs_static_pricing(table: &Table, model: &str) -> Option<Pricing> {
     None
 }
 
-/// `getCcsPolicyOverridePricing`: aliases (and non-exact variants) only, so a CCS policy price
-/// beats a provider route's models.dev rate.
 fn ccs_policy_override_pricing(table: &Table, model: &str) -> Option<Pricing> {
     let providerless = strip_provider_prefix(model);
     let normalized = normalize_model_name(&providerless);
@@ -343,7 +332,6 @@ fn ccs_policy_override_pricing(table: &Table, model: &str) -> Option<Pricing> {
     None
 }
 
-/// `applyServiceTier`.
 fn apply_service_tier(pricing: Pricing, tier: Option<&str>) -> Pricing {
     let Some(tier) = tier.filter(|tier| !tier.is_empty()) else {
         return pricing;
@@ -362,7 +350,6 @@ fn apply_service_tier(pricing: Pricing, tier: Option<&str>) -> Pricing {
     }
 }
 
-/// The resolved provider/model/rates from the models.dev cache.
 struct ModelsDevMatch {
     rates: Rates,
 }
@@ -371,7 +358,6 @@ struct ModelsDevMatch {
 /// file's identity) exactly as `getCachedModelsDevRegistry` does.
 pub struct Resolver {
     cache: RegistryCache,
-    /// `memoiseAccountAnalyticsPricing`'s map, once the memoised entrypoint is used.
     analytics_memo: HashMap<String, Option<AnalyticsRates>>,
 }
 
@@ -398,8 +384,6 @@ impl Resolver {
         self.cache.read(true, 0.0)
     }
 
-    /// `resolveModelsDevPricing` over the bound cache (stale reads allowed, as every TS
-    /// resolution path allows them).
     fn resolve_models_dev(
         &mut self,
         model: &str,
@@ -415,7 +399,6 @@ impl Resolver {
         found.map(|(_, _, rates)| ModelsDevMatch { rates })
     }
 
-    /// `resolveBasePricing`.
     fn resolve_base_pricing(&mut self, model: &str, provider: Option<&str>) -> Resolution {
         let table = Table::get();
         if has_provider_context(model, provider) {

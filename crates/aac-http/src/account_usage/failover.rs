@@ -28,7 +28,6 @@ pub struct Cooldown {
     pub claude_429_streak: Option<u8>,
 }
 
-/// Version 1's on-disk cooldown layout is shared with the TypeScript coordinator.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Record {
@@ -59,7 +58,6 @@ pub fn persisted(root: &Path, key: &str, now: f64) -> Result<Option<Cooldown>, D
     }
 }
 
-/// Save a hold under the native owner's lease, preserving a longer existing hold.
 pub(crate) fn save(owners: &Owners, root: &Path, key: &str, bytes: &[u8]) -> Result<(), Failure> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]

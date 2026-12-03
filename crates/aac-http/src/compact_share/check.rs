@@ -1,10 +1,3 @@
-//! Compact readers-check writer (`agent-reports/reader@1`), replacing retained
-//! `IndexMap<String, IndexMap<String, CheckRow>>` JSON trees with sorted per-writer
-//! compact row vectors, inline `[u8; 32]` SHA-256 digests, numeric timestamps, interned
-//! pins, and dirty-only flushing (zero allocations on quiet flushes).
-//!
-//! Byte-identical output to `aac_status::share::check::ReadersCheckWriter`.
-
 use super::primitives::{CompactProblem, CompactSha, write_json_str};
 use super::reports::CompactAgentReportsState;
 use super::status_docs::CompactStatusDocsState;
@@ -17,7 +10,6 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-/// Compact representation of a writer-relative report filename.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum CheckFile {
     Thread,
@@ -102,14 +94,10 @@ impl CheckFile {
     }
 }
 
-/// Compact representation of the optional `pin` member on a check row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CheckPin {
-    /// No `pin` property written (tasks, cards, runs).
     Absent,
-    /// `"pin": null` written (thread.json / status.json with no matched pin).
     Null,
-    /// `"pin": {"t3Thread": ..., "title": ...}` indexed into `pin_pool`.
     Matched(u32),
 }
 
@@ -125,7 +113,6 @@ struct CompactCheckRow {
 }
 
 struct WriterState {
-    /// Kept sorted by `CheckFile::compare_name` so lookup is O(log n) and flush needs no sort.
     rows: Vec<CompactCheckRow>,
     written: Option<[u8; 32]>,
     dirty: bool,
@@ -159,7 +146,6 @@ impl WriterState {
     }
 }
 
-/// Compact run receipt handed from Scoreboard without forcing String allocations.
 pub(crate) struct CompactRunReceipt<'a> {
     pub(crate) file: &'a str,
     pub(crate) seq: u64,
@@ -171,7 +157,6 @@ fn iso(at: u64) -> String {
     aac_num::ecma::to_iso_string(at as i64).unwrap_or_default()
 }
 
-/// `writers/<writer>/<rest>` -> `(&writer, &rest)`. Zero heap allocations.
 fn writer_and_file(rel: &str) -> Option<(&str, &str)> {
     let rest = rel.strip_prefix("writers/")?;
     let slash = rest.find('/')?;
@@ -180,7 +165,6 @@ fn writer_and_file(rel: &str) -> Option<(&str, &str)> {
     Some((writer, file))
 }
 
-/// Interned pin table so matching rows store a 4-byte index instead of cloning JSON maps.
 #[derive(Default)]
 struct PinPool {
     entries: Vec<(Box<str>, Box<str>)>,
@@ -211,7 +195,6 @@ impl PinPool {
     }
 }
 
-/// Compact replacement for `aac_status::share::check::ReadersCheckWriter`.
 pub(crate) struct CompactReadersCheckWriter {
     root: PathBuf,
     writers: HashMap<Box<str>, WriterState>,
@@ -271,8 +254,6 @@ impl CompactReadersCheckWriter {
         CheckPin::Null
     }
 
-    /// Replaces the status-side rows (thread.json, tasks.json, status.json, cards) directly
-    /// from the compact snapshots without materializing JSON trees.
     #[cfg(test)]
     pub(crate) fn record_status_scan(
         &mut self,
@@ -283,10 +264,6 @@ impl CompactReadersCheckWriter {
         self.record_status_scan_optional(reports, statuses, Some(pins));
     }
 
-    /// Replaces the status-side rows. When `pins` is `None` (no pins collect has landed yet),
-    /// `thread.json` and `status.json` omit `"pin"` (`CheckPin::Absent`) instead of writing
-    /// `"pin": null`, so `agent-report check` never tells writers their thread is unpinned
-    /// before pins have been read.
     pub(crate) fn record_status_scan_optional(
         &mut self,
         reports: &CompactAgentReportsState,
@@ -405,7 +382,6 @@ impl CompactReadersCheckWriter {
         self.put_with_key(writer, row, current, rest);
     }
 
-    /// Replaces the runs rows from one Scoreboard runs scan (`RunRow` slice compatibility).
     pub(crate) fn record_runs(&mut self, runs: &[RunRow], problems: &[Problem]) {
         let iter = runs.iter().map(|run| CompactRunReceipt {
             file: &run.file,
@@ -416,7 +392,6 @@ impl CompactReadersCheckWriter {
         self.record_run_receipts(iter, problems);
     }
 
-    /// Zero-intermediate-Vec runs recording for store-backed Scoreboard receipts.
     pub(crate) fn record_run_receipts<'a>(
         &mut self,
         runs: impl IntoIterator<Item = CompactRunReceipt<'a>>,
@@ -465,11 +440,6 @@ impl CompactReadersCheckWriter {
         }
     }
 
-    /// Writes each changed writer's check file atomically through the registry's leased
-    /// writer. Unchanged writers (`!dirty && written.is_some()`) perform zero allocations
-    /// and zero serialization; dirty writers stream compact JSON into one reused scratch
-    /// buffer to check the exact SHA-256 digest before formatting pretty JSON.
-    /// Returns `true` when every dirty writer flushed cleanly.
     pub(crate) fn flush(&mut self, owners: &Owners, now: u64) -> bool {
         if owners.owner("readers-check") != Some(Role::RustService) {
             return false;
@@ -522,9 +492,6 @@ impl CompactReadersCheckWriter {
     }
 }
 
-/// Claim one writer's readers-check store, retrying briefly on transient `Busy` (for example a
-/// concurrent subprocess `fork`/`exec` transiently sharing the `flock` open file description
-/// before `O_CLOEXEC` closes it).
 fn claim_readers_check(
     owners: &Owners,
     rows: &[registry::Row],
@@ -542,8 +509,6 @@ fn claim_readers_check(
     owners.claim(rows, "readers-check", root, Some(name))
 }
 
-/// Write `files` in exact `serde_json::to_string` compact format so the SHA-256 matches
-/// `aac_status::share::check::ReadersCheckWriter` byte for byte.
 fn write_files_compact(rows: &[CompactCheckRow], pins: &PinPool, out: &mut String) {
     out.push('[');
     let mut name_scratch = String::new();
@@ -604,8 +569,6 @@ fn write_files_compact(rows: &[CompactCheckRow], pins: &PinPool, out: &mut Strin
     out.push(']');
 }
 
-/// Write the check file in exact `serde_json::to_string_pretty` + `\n` format without
-/// allocating `serde_json::Value` trees.
 fn write_check_doc_pretty(
     writer: &str,
     written_at: &str,

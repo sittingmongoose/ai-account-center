@@ -19,9 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::Duration;
 
-/// A write still running after this long is reported once in the dashboard log.
 const STALL_LOG_MS: i64 = 5 * 60_000;
-/// The sign-in fetch waits at most this long inside a publish slot.
 const SIGNIN_FETCH_LIMIT_MS: u64 = 60_000;
 
 type SerialWrite = dyn Fn(&str, &str, &str) -> io::Result<()> + Send + Sync;
@@ -310,8 +308,6 @@ impl SnapshotPublisher {
     }
 }
 
-/// The sign-in fetch under its 60-second limit: a fetch that never returns is released, and a
-/// rejected or timed-out fetch is a collection failure, not an empty result.
 fn fetch_sign_in(
     sign_in: &Arc<dyn Fn() -> Result<Vec<Value>, ()> + Send + Sync>,
 ) -> (Vec<Value>, bool) {
@@ -609,10 +605,6 @@ mod tests {
         );
     }
 
-    /// R2: the rollup build/write callback runs only when the hourly write is due, never on
-    /// the samples between hours. The base built the rollups on every sample (the pre-fetch
-    /// ran before this gate) and discarded them 59/60 times; this pins that the expensive
-    /// callback is invoked exactly once per hour, not once per sample.
     #[test]
     fn the_rollup_callback_runs_only_when_the_hourly_write_is_due() {
         let calls = Arc::new(AtomicUsize::new(0));

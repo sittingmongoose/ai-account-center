@@ -41,7 +41,6 @@ pub struct ModelRates {
     pub source: &'static str,
 }
 
-/// `named(rate, source)`.
 fn named(rate: [f64; 4], source: &'static str) -> ModelRates {
     ModelRates {
         input: rate[0],
@@ -52,7 +51,6 @@ fn named(rate: [f64; 4], source: &'static str) -> ModelRates {
     }
 }
 
-/// `model-rates.mjs` `stripProvider`: the id after the provider prefix, trimmed.
 fn strip_provider(model: &str) -> &str {
     let text = model.trim();
     match text.find('/') {
@@ -61,12 +59,10 @@ fn strip_provider(model: &str) -> &str {
     }
 }
 
-/// `normalise`: the provider-stripped id, lowercased.
 fn normalise(model: &str) -> String {
     strip_provider(model).to_lowercase()
 }
 
-/// `/-\d{8}(?=-thinking(?:$|:))/g` then `/-\d{8}(?=$|:)/g`, for a Claude id.
 fn strip_date(model: &str) -> String {
     if !model.starts_with("claude-") {
         return model.to_owned();
@@ -96,7 +92,6 @@ fn strip_date(model: &str) -> String {
     out
 }
 
-/// `/-(?:low|medium|high|xhigh|max)(?=-thinking(?:$|:)|$|:)/g`, for a Claude id.
 fn strip_effort(model: &str) -> String {
     if !model.starts_with("claude-") {
         return model.to_owned();
@@ -133,7 +128,6 @@ fn strip_effort(model: &str) -> String {
     out
 }
 
-/// `candidates`: the normalised id, its colon base, and each of those without a Claude date/effort suffix.
 fn candidates(model: &str) -> Vec<String> {
     let normalised = normalise(model);
     let base = normalised.split(':').next().unwrap_or("").to_owned();
@@ -151,7 +145,6 @@ fn candidates(model: &str) -> Vec<String> {
     list
 }
 
-/// `direct`: the exact id, then each candidate's normalised id or its alias.
 fn direct(model: &str) -> Option<[f64; 4]> {
     let table = Table::get();
     if let Some(pricing) = table.direct(model) {
@@ -170,7 +163,6 @@ fn direct(model: &str) -> Option<[f64; 4]> {
     None
 }
 
-/// The four rates of a table row, in the page's array order.
 fn rates(rate: &crate::pricing::resolver::Rates) -> [f64; 4] {
     [
         rate.input_per_million,
@@ -262,7 +254,6 @@ pub fn reconcile(row: &Map<String, Value>) -> Reconciled {
 mod tests {
     use super::*;
 
-    /// Node's answers from `model-rates.mjs` at the recorded fixture, and the ids its lookup has to tell apart.
     #[test]
     fn the_rates_are_the_pages_mirror() {
         for (model, rates, source) in [

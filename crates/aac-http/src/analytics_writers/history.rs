@@ -1,4 +1,3 @@
-//! One bounded historical source per turn, with a cursor independent of the live 31-day scan.
 use super::scan_answer::Answer;
 use super::{ResolverPricing, claude_mirrors, experiment_roots, fixed_scanner, scan_state};
 use crate::agent_transport::Agents;
@@ -36,7 +35,6 @@ struct Source<'a> {
     epoch: u64,
 }
 
-/// The scanner's own unreadable-record count for a backfill answer, inside the contract bound.
 pub(super) fn unreadable_records_of(answer: &Answer, tool: &str) -> Option<u64> {
     answer.read(tool)["unreadableRecords"]
         .as_u64()
@@ -428,7 +426,6 @@ impl Job {
     }
 }
 
-/// Commit measured rows within the store report bounds before issuing a recovery receipt.
 pub(super) fn commit_report(store: &Engine, value: Value) -> Result<()> {
     for mut validated in report::contract_reports(&[value])? {
         let sessions = std::mem::take(&mut validated.sessions);
@@ -465,7 +462,6 @@ mod matrix;
 
 #[cfg(test)]
 impl Source<'_> {
-    /// [`Source::accept`] of an answer given as a value.
     fn accept_value(
         &self,
         store: &Engine,
@@ -495,8 +491,6 @@ mod tests {
         muse_copy_keeps_one_store_session(true);
     }
 
-    /// RECHECK-ROUND3 M1: the same with the owner's day still open (nothing settled, no closed
-    /// day): the published owner keeps one Store session in both path orders.
     #[test]
     fn unsettled_muse_copy_keeps_one_store_session_in_both_path_orders() {
         muse_copy_keeps_one_store_session(false);
@@ -1098,10 +1092,6 @@ mod tests {
         assert!(sources["sources"][0]["state"].is_null());
     }
 
-    /// r1 Medium: a mixed backfill beyond the 31-day live window keeps its unreadable-record
-    /// count: the backfill report carries it, an incomplete read is recorded in scan history
-    /// (aac-store gate test), and the backfill never becomes live state. One readable reply
-    /// and two unreadable ones, 40 days ago.
     #[test]
     fn analytics_deep_mixed_backfill_beyond_live_window() {
         let dir = tempfile::tempdir().expect("fixture home");
@@ -1309,11 +1299,6 @@ mod tests {
         assert_eq!(history["unreadableRecords"], 2);
     }
 
-    /// A historical scan split into several session batches (over 20,000 sessions) must publish
-    /// its scan-wide unreadable evidence once: the append-only Ledger keeps one `activity.read`
-    /// per logged ingest, so every part carrying the count would duplicate the scan. The
-    /// production writer (`commit_report`) with 20,001 sessions and `unreadableRecords: 2`
-    /// logs the count on the final batch only; usage and the stored read stay intact.
     #[test]
     fn split_backfill_logs_unreadable_evidence_once() {
         let home = tempfile::tempdir().expect("fixture home");

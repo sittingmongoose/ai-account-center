@@ -1,4 +1,3 @@
-//! Select a Mac-only profile's desktop-owned, read-only usage history.
 use super::Producer;
 use crate::agent_transport::Selector;
 use aac_transport::CallOptions;

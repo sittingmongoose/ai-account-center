@@ -16,7 +16,6 @@ pub const TARGETS: &[&str] = &[
     "x86_64-apple-darwin",
     "x86_64-pc-windows-msvc",
 ];
-/// Production crates whose sources form the agent fingerprint closure.
 pub(crate) const CRATES: &[&str] = &[
     "crates/aac-agent",
     "crates/aac-core",
@@ -28,7 +27,6 @@ pub(crate) const CRATES: &[&str] = &[
     "crates/aac-status",
     "native/aac-usage",
 ];
-/// Shared files embedded into the agent fingerprint closure.
 pub(crate) const EMBEDDED: &[&str] = &[
     "config/private-files.json",
     "config/tables/providers.json",
@@ -662,9 +660,6 @@ pub fn version_of(file: &Path) -> Result<Value> {
         &reader.join().map_err(|_| "Version reader failed")??,
     )?)
 }
-/// The staged local scanner, proved before anything runs it: the manifest names this target's own
-/// file, the file resolves inside the staged folder, and its bytes are the entry's. The version
-/// probe executes the file, so an entry, containment and its bytes come first.
 fn local_scanner(dir: &Path, manifest: &Value, target: &str) -> Result<PathBuf> {
     let relative = format!("{target}/{}", Kind::Usage.binary(target));
     let entry = &manifest["targets"][target];
@@ -689,8 +684,6 @@ fn local_scanner(dir: &Path, manifest: &Value, target: &str) -> Result<PathBuf> 
     }
     Ok(resolved)
 }
-/// Refuse a folder or manifest whose real path leaves `containment`, and answer the real path so the
-/// caller reads exactly the file it proved.
 fn contained_in(containment: &Path, from: &Path, what: &str) -> Result<PathBuf> {
     let resolved = fs::canonicalize(from).map_err(|e| format!("Missing the {what}: {e}"))?;
     if resolved.starts_with(containment) {
@@ -967,11 +960,9 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    /// Every case here is a POSIX shell fixture, so the module's imports are POSIX too.
     #[cfg(unix)]
     use super::*;
 
-    /// A kept temporary directory with this prefix.
     #[cfg(unix)]
     fn scratch(prefix: &str) -> PathBuf {
         tempfile::Builder::new()
@@ -981,7 +972,6 @@ mod tests {
             .keep()
     }
 
-    /// A usage-log manifest whose one target entry names this target's own scanner and its bytes.
     #[cfg(unix)]
     fn manifest_with(bytes: &[u8]) -> Value {
         let target = local_target().expect("target");
@@ -997,7 +987,6 @@ mod tests {
         json!({"name":"aac-usage-scan","targets":targets})
     }
 
-    /// A shell script that records that it ran, plus the record's path.
     #[cfg(unix)]
     fn runnable_scanner(script: &Path) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
@@ -1015,7 +1004,6 @@ mod tests {
         executed
     }
 
-    /// The staged usage-log folder's manifest, and the local scanner's own path inside it.
     #[cfg(unix)]
     fn staged(dir: &Path, manifest: &Value) -> (PathBuf, PathBuf) {
         let target = local_target().expect("target");
@@ -1042,8 +1030,6 @@ mod tests {
         assert!(!executed.exists());
     }
 
-    /// Sol review, Medium 3: the version probe runs the scanner, so the manifest entry, containment
-    /// and the entry's bytes are proved first.
     #[cfg(unix)]
     #[test]
     fn the_local_scanner_is_proved_before_its_version_probe_runs() {
@@ -1088,8 +1074,6 @@ mod tests {
         assert!(error.contains("resolves outside"), "{error}");
     }
 
-    /// Round 7, item 2: a scanner folder that alone resolves outside the checkout is refused before
-    /// its manifest is read, even though the folder's manifest and scanner do match.
     #[cfg(unix)]
     #[test]
     fn the_scanner_folder_outside_the_checkout_is_refused() {
@@ -1123,8 +1107,6 @@ mod tests {
         );
     }
 
-    /// Round 7, item 2: a manifest that alone resolves outside the checkout is refused before it is
-    /// read, even though the scanner beside it is inside and its bytes match.
     #[cfg(unix)]
     #[test]
     fn the_scanner_manifest_outside_the_checkout_is_refused() {
@@ -1154,8 +1136,6 @@ mod tests {
         );
     }
 
-    /// Round 7, item 2: the containment root is explicit, so an installed copy outside the checkout
-    /// proves its scanner against its own package root and still reaches the version probe.
     #[cfg(unix)]
     #[test]
     fn the_installed_copy_is_proved_against_its_own_root() {

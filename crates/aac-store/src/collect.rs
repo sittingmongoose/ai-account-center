@@ -176,8 +176,6 @@ struct Slot {
     unlogged: [f64; 4],
 }
 
-/// `toCompact` then `cellsFromCompact` (keyed): the absolute totals of each UTC hour, session,
-/// route and model, priced with the fed facts.
 fn cells_from_rows(rows: &[&ScanRow], srows: &[&ScanRow], now: i64, pricing: &dyn Pricing) -> (Vec<Value>, u64) {
     let mut legacy_sessions: HashMap<&str, Option<&str>> = HashMap::new();
     for row in srows {

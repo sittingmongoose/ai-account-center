@@ -1,7 +1,5 @@
 #![cfg(test)]
 
-//! G13 marker protocol fixtures: the port of `tests/unit/claude-history/pending-marker.test.cjs`.
-//! Every case runs on a disposable 0700 temp root; no real profile, app or credential is touched.
 use super::markers::{
     MarkerRefused, PendingMarker, open_held, open_held_without_core, pending_marker_state,
 };

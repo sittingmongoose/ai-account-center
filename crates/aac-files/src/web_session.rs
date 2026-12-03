@@ -403,9 +403,6 @@ pub fn valid_wallet_account_id(value: &str) -> bool {
         && !rest.contains("..")
 }
 
-/// Plain filename under `<ccs>/account-usage/sessions/` for one account's OpenCode
-/// wallet session: derived from the account id so no account id ever touches the
-/// filesystem as a path.
 fn wallet_file_name(account_id: &str) -> String {
     format!(
         "opencode-wallet-{}.json",
@@ -413,8 +410,6 @@ fn wallet_file_name(account_id: &str) -> String {
     )
 }
 
-/// The private file a session must be saved to: a new OpenCode wallet session
-/// requires its account binding, and Qwen/Muse sessions accept none.
 fn session_file_name(surface: Surface, session: &StoredSession) -> Result<String, SessionError> {
     match surface {
         Surface::OpencodeWallet => match session.meta.account_id.as_deref() {
@@ -1251,7 +1246,6 @@ pub(crate) mod dpapi {
         unprotect_with(ENTROPY, ciphertext)
     }
 
-    /// DPAPI `CurrentUser` protection under a caller's entropy (the `credential` class uses its own).
     #[allow(unsafe_code)]
     pub(crate) fn protect_with(entropy: &[u8], plain: &[u8]) -> Option<Vec<u8>> {
         let input = CRYPT_INTEGER_BLOB {
@@ -1289,7 +1283,6 @@ pub(crate) mod dpapi {
         Some(bytes)
     }
 
-    /// The inverse of [`protect_with`] under the same entropy.
     #[allow(unsafe_code)]
     pub(crate) fn unprotect_with(entropy: &[u8], ciphertext: &[u8]) -> Option<Vec<u8>> {
         let input = CRYPT_INTEGER_BLOB {
@@ -1501,9 +1494,6 @@ mod tests {
         );
     }
 
-    /// Each OpenCode Go account pastes its own console session: two accounts keep
-    /// independent files, the legacy single file still decodes, and a new save without
-    /// an account binding is refused.
     #[test]
     fn opencode_per_account_sessions_round_trip_and_legacy_keeps_decoding() {
         let dir = tempfile::tempdir().unwrap();

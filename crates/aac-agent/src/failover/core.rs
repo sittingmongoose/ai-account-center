@@ -1,4 +1,3 @@
-//! Core quota collection: fixed endpoints, bounded reads, and no refresh or credential writes.
 use super::{dispatch, *};
 use std::time::{Duration, Instant};
 const CODEX: &str = "https://chatgpt.com/backend-api/wham/usage";
@@ -391,8 +390,6 @@ mod http_tests {
         });
         (format!("http://{addr}/"), worker)
     }
-    /// A listener nothing may reach: it is never accepted on, so a guard that stopped
-    /// working is visible as a connection in the kernel backlog.
     fn sink() -> (String, std::net::TcpListener) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let addr = listener.local_addr().expect("address");

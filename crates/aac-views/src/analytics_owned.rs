@@ -81,8 +81,6 @@ fn ms_u64(value: f64) -> R<u64> {
     Ok(ms as u64)
 }
 
-/// `resolveAccountAnalyticsRange` for every preset, from the proven zone offsets. A custom range
-/// outside retention declines here; the TS computation raises the same query error itself.
 fn resolve_range(
     query: &Object,
     now: f64,
@@ -162,7 +160,6 @@ fn resolve_range(
     })
 }
 
-/// `isCalendarDate`: a real `YYYY-MM-DD` day, 1970 or later.
 fn is_calendar_date(value: &str) -> bool {
     let bytes = value.as_bytes();
     if bytes.len() != 10
@@ -191,8 +188,6 @@ fn is_calendar_date(value: &str) -> bool {
     y == year && m == month && d == day
 }
 
-/// The presentation facts of the owned read: the ISO words and epochs of the store's own strings,
-/// and the CLDR root ranks of the provider table's ids.
 fn presentation(records: &[Value], table: &[Value], instants: &[f64]) -> R<Presentation> {
     let mut epochs: Map<String, Value> = Map::new();
     let mut add_epoch = |text: &str| -> R<()> {
@@ -227,8 +222,6 @@ fn presentation(records: &[Value], table: &[Value], instants: &[f64]) -> R<Prese
     presentation_facts(epochs, table, instants)
 }
 
-/// The presentation facts over typed records: their sample words and the retained windows' own
-/// words, which the store wrote with the same ISO formatter the JSON answer carries.
 fn presentation_typed(
     records: &[analytics::HistoryRecord],
     table: &[Value],
@@ -458,9 +451,6 @@ fn compose_native_mode(
     )
 }
 
-/// The bounds the TS reader read: the oldest stored activity hour or quota sample, never later
-/// than the retained window, and the quota oldest itself. A failed bound read is a null candidate,
-/// as there.
 fn bounds(store: &mut dyn AnalyticsStore, now: f64) -> (f64, Option<u64>) {
     let activity_oldest = store.activity_oldest().unwrap_or(None);
     let quota_oldest = store.quota_oldest().unwrap_or(None);
@@ -476,7 +466,6 @@ fn bounds(store: &mut dyn AnalyticsStore, now: f64) -> (f64, Option<u64>) {
     (oldest, quota_oldest)
 }
 
-/// The validated owned facts, before the activity and quota reads.
 struct Owned {
     query: Object,
     now: f64,
@@ -488,23 +477,16 @@ struct Owned {
     table: Vec<Value>,
     dashboard: Object,
     oldest: f64,
-    /// The oldest stored quota sample (`store.quotaOldest`), for the coverage bound.
     quota_oldest: Option<u64>,
-    /// The guarded selection's coverage the envelope carried; `None` reads it from the store.
     guard_coverage: Option<Value>,
-    /// The request clock, for an activity answer whose store has no read yet (the native read
-    /// is the only reader; the envelope path has none, as it cannot prove the clock equal).
     clock: Option<f64>,
     provisional: Range,
-    /// Which store read supplies the quota history: typed rows, or the JSON reference.
     history_mode: HistoryMode,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HistoryMode {
-    /// The store's typed records: no JSON tree between it and the chart points.
     Typed,
-    /// `historyRecords`' JSON answer, decoded again (the parity reference).
     Json,
 }
 
@@ -513,8 +495,6 @@ enum History {
     Json(Value),
 }
 
-/// The one answer builder both entries share: the activity block, the range, the throttled history
-/// and the part-3 composition of the whole analytics body.
 fn answer(owned: Owned, store: &mut dyn AnalyticsStore) -> R<Value> {
     let Owned {
         query,

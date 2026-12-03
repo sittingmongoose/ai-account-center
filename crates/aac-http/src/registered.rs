@@ -1,14 +1,9 @@
-//! The registry rows the service reads under its boot root (`config/private-files.json`, L2):
-//! each file's name and cap come from the one registry TS also reads, and every read goes
-//! through `aac_files::read`. A registry this build cannot parse leaves the TS reader to answer.
 use aac_files::{
     read::ReadPolicy,
     registry::{self, Root},
 };
 use std::path::{Path, PathBuf};
 
-/// A `ccs` row's file under the canonical boot root, with a policy capped at the row's
-/// `maxBytes` (a final link refused; the caller adds its reference's other rules).
 pub(crate) fn file(root: &Path, id: &str) -> Option<(PathBuf, ReadPolicy<'static>)> {
     let row = registry::row(id).ok()?;
     if row.root != Root::Ccs {

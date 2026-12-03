@@ -1,11 +1,3 @@
-//! W2: the Codex and Claude desktop apps (Python `app_update_desktop.py`), plus two
-//! helpers other lanes call: the Mac GUI LaunchAgent runner [`mac_gui_command`]
-//! (`app_update_macos.py`, for Cursor and Muse) and the confirmed Codex CLI relaunch
-//! [`confirmed_codex_restart`] (`app_update_confirmed_codex.py`).
-//!
-//! Every package is publisher-verified before anything changes. A running Mac app
-//! is never quit (its update waits: `quit_first`); a running Windows app is closed,
-//! updated and reopened as each instance was started; Ubuntu goes through apt.
 use super::{
     AppRow, AppUpdater, BoxFuture, Context, Detection, Installed, Platform, Status, UpdateFailure,
     processes,
@@ -25,15 +17,11 @@ mod tests;
 pub(super) use bridge::{BridgeMode, codex_bridge};
 pub(super) use gui::{GuiAction, MUSE_WARM_PROMPT, mac_gui_command};
 
-/// Desktop packages are hundreds of megabytes (the Codex MSIX is over 900 MB) and
-/// their host links need minutes. Still bounded, still verified.
 pub(super) const DESKTOP_DOWNLOAD_MAXIMUM: u64 = 2 * 1024 * 1024 * 1024;
 pub(super) const DESKTOP_DOWNLOAD_TIMEOUT: u64 = 900;
 const DOWNLOAD_BLOCKED_RETRIES: u32 = 3;
-/// Seconds every desktop step keeps in reserve before the app's deadline.
 const RESERVE: u64 = 90;
 
-/// One desktop app's updater. Stateless: per-run state lives in the [`Context`].
 pub(super) struct Desktop(&'static str);
 
 pub(super) static CODEX_DESKTOP: Desktop = Desktop("codex-desktop");
@@ -62,7 +50,6 @@ impl AppUpdater for Desktop {
     }
 }
 
-/// Python `detect_desktop(app_id, platform)`.
 pub(super) async fn detect_desktop(cx: &Context, app_id: &'static str) -> Option<Installed> {
     match cx.platform {
         Platform::Mac => mac::detect(cx, app_id).await,
@@ -73,7 +60,6 @@ pub(super) async fn detect_desktop(cx: &Context, app_id: &'static str) -> Option
     }
 }
 
-/// Python `update_desktop(install, deadline, phase)`.
 pub(super) async fn update_desktop(cx: &Context, install: &Installed) -> AppRow {
     if install.platform == Platform::Ubuntu {
         return linux::update(cx, install).await;
@@ -85,12 +71,10 @@ pub(super) async fn update_desktop(cx: &Context, install: &Installed) -> AppRow 
     }
 }
 
-/// Python `restart_marker(install)`.
 pub(super) fn restart_marker(cx: &Context, app_id: &str) -> std::path::PathBuf {
     cx.state.join(format!("{app_id}-pending-restart.json"))
 }
 
-/// Python `result(app_id, platform, status, before, after, manager, code, attempted, restarted)`.
 pub(super) fn result(
     install: &Installed,
     status: Status,
@@ -110,7 +94,6 @@ pub(super) fn result(
     row
 }
 
-/// A `failed` row that keeps the installed version (the common failure shape).
 fn failed(install: &Installed, code: &str) -> AppRow {
     let version = install.version.as_deref();
     result(
@@ -124,7 +107,6 @@ fn failed(install: &Installed, code: &str) -> AppRow {
     )
 }
 
-/// Python `quit_first(install, before)`.
 fn quit_first(install: &Installed) -> AppRow {
     let version = install.version.as_deref();
     result(
@@ -143,8 +125,6 @@ fn current(install: &Installed) -> AppRow {
     result(install, Status::Current, version, version, None, false, 0)
 }
 
-/// Python `desktop_budget(deadline, maximum, reserve)`: whole seconds left after the
-/// reserve, at most `maximum`; `timeout` when nothing is left.
 fn desktop_budget(cx: &Context, maximum: u64, reserve: u64) -> Result<u64, UpdateFailure> {
     let remaining = cx.remaining().as_secs();
     if remaining <= reserve {
@@ -153,8 +133,6 @@ fn desktop_budget(cx: &Context, maximum: u64, reserve: u64) -> Result<u64, Updat
     Ok(maximum.min(remaining - reserve))
 }
 
-/// Python `download_desktop`: a package download that tolerates flaky bot-challenge
-/// refusals. Every refused attempt is `download_blocked` (callers say `check_in_app`).
 async fn download_desktop(
     cx: &Context,
     url: &str,
@@ -186,14 +164,11 @@ async fn download_desktop(
     }
 }
 
-/// Python `desktop_running(install)`: true while any process of the app runs.
-/// Read-only: never asks it to quit.
 async fn desktop_running(cx: &Context, install: &Installed) -> Result<bool, UpdateFailure> {
     let table = processes::scan(cx).await?;
     Ok(!processes::family(&cx.host, install, &table, true).is_empty())
 }
 
-/// A small JSON document fetched through [`super::System::download`] into a private folder.
 async fn download_json(
     cx: &Context,
     url: &str,

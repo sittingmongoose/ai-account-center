@@ -114,8 +114,6 @@ impl Decimal {
             .unwrap_or(f64::NAN)
     }
 
-    /// The integer part of `value / 10^unit` as ASCII digits (possibly empty, possibly with trailing zeros), and how
-    /// the remainder compares with half a unit (`None` when the remainder is zero).
     fn split(&self, unit: i32) -> (Vec<u8>, Option<Ordering>) {
         if self.is_zero() {
             return (Vec::new(), None);
@@ -154,7 +152,6 @@ impl Decimal {
     }
 }
 
-/// Adds one to an ASCII digit string (an empty string is zero).
 fn increment(digits: &mut Vec<u8>) {
     for d in digits.iter_mut().rev() {
         if *d == b'9' {
@@ -167,7 +164,6 @@ fn increment(digits: &mut Vec<u8>) {
     digits.insert(0, b'1');
 }
 
-/// Subtracts one from a nonzero ASCII digit string.
 fn decrement(digits: &mut [u8]) {
     for d in digits.iter_mut().rev() {
         if *d == b'0' {

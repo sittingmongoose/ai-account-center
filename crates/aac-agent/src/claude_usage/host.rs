@@ -1,6 +1,3 @@
-//! The private reset host (`reset_host`): capture, read and one confirmed claim, run on the
-//! Claude credential host. Credentials stay on this host. Before the claim POST is reached,
-//! every refusal proves nothing was sent; after it, any failure is ambiguous, never success.
 use super::{
     Unavailable,
     desktop::{self, CodeLogin},
@@ -34,7 +31,6 @@ fn unavailable() -> Unavailable {
     Unavailable::new("unavailable")
 }
 
-/// `claude_usage.Client.get` statuses.
 fn usage_error(e: HttpError) -> Unavailable {
     match e.status {
         Some(429) if !e.invalid => Unavailable {
@@ -50,8 +46,6 @@ fn client() -> Result<Client, Unavailable> {
     Client::new(Duration::from_secs(10), Duration::from_secs(4)).ok_or(Unavailable::new("error"))
 }
 
-/// What a reset read proves before it trusts usage: the Desktop profile is the same folder and
-/// login, and (with Code logins) the saved login choice is unchanged.
 #[derive(Clone)]
 struct DesktopCheck {
     id: Value,
@@ -103,7 +97,6 @@ impl Checks {
     }
 }
 
-/// The private reading one login produced (`private_reset_sink`).
 struct Private {
     account: String,
     organization: String,
@@ -114,7 +107,6 @@ struct Private {
     version_dirs: Option<Vec<PathBuf>>,
     checks: Checks,
 }
-/// What a collect told the host, without any provider text.
 #[derive(Default)]
 struct Outcome {
     status: &'static str,
@@ -122,7 +114,6 @@ struct Outcome {
     rate_limited: bool,
 }
 
-/// `_reset_target_organization`.
 fn target_organization(request: &Value) -> Result<Option<String>, Unavailable> {
     if request["action"] == "claim" {
         return request["write"]["identity"]["organization"]
@@ -132,7 +123,6 @@ fn target_organization(request: &Value) -> Result<Option<String>, Unavailable> {
     }
     Ok(organization_value(&request["expectedSavedOrganization"]))
 }
-/// A non-null, non-string organization pin matches no saved login.
 fn organization_value(v: &Value) -> Option<String> {
     match v {
         Value::Null => None,
@@ -146,7 +136,6 @@ struct DesktopLogin {
     organization: String,
     binding: String,
 }
-/// `_desktop_reset_login`: the Desktop profile's saved login, with no provider call.
 fn desktop_login(request: &Value) -> Result<DesktopLogin, Unavailable> {
     if !cfg!(any(windows, target_os = "macos"))
         || !desktop::valid_profile_id(&request["profile"])
@@ -193,7 +182,6 @@ struct Login {
     code: Option<CodeLogin>,
     code_ambiguous: bool,
 }
-/// `reset_logins`: which saved login a reset goes through, without any provider call.
 fn reset_logins(request: &Value, codes: Vec<CodeLogin>) -> Result<Login, Unavailable> {
     let mut organization = organization_value(&request["expectedSavedOrganization"]);
     let mut account: Option<String> = None;
@@ -268,7 +256,6 @@ fn reset_logins(request: &Value, codes: Vec<CodeLogin>) -> Result<Login, Unavail
     })
 }
 
-/// `capture_reset_login`: saved credentials only, no provider call.
 fn capture(request: &Value) -> Result<Value, Unavailable> {
     let codes = desktop::code_reset_logins(
         &request["expectedEmail"],
@@ -298,7 +285,6 @@ fn capture(request: &Value) -> Result<Value, Unavailable> {
     )
 }
 
-/// `collect(..., private_reset_sink=...)`: the Desktop profile's verified usage, privately.
 async fn collect_desktop(
     request: &Value,
     expected_binding: Option<&str>,
@@ -443,7 +429,6 @@ async fn collect_desktop_inner(
     }))
 }
 
-/// `collect_code_reset`: the live profile must name the same account, organization and email.
 async fn collect_code(
     login: &CodeLogin,
     request: &Value,
@@ -538,7 +523,6 @@ fn read_refusal(result: &Outcome) -> Value {
     json!({"unavailable":true})
 }
 
-/// `claude_version_dirs` + `claude_claim_user_agent`: entry names only, never a binary run.
 fn claim_user_agent(dirs: &[PathBuf]) -> String {
     let mut best = CLI_FLOOR;
     for dir in dirs {
@@ -564,7 +548,6 @@ fn claim_user_agent(dirs: &[PathBuf]) -> String {
     )
 }
 
-/// `reset_host(request)`: claims that never reached the POST answer `not-sent`.
 pub(crate) async fn reset_host(request: &Value) -> Value {
     let mut started = false;
     let result = run(request, &mut started).await;
@@ -591,12 +574,6 @@ fn grant_unavailable() -> Value {
 fn ambiguous() -> Value {
     json!({"unavailable":true,"outcome":"ambiguous"})
 }
-/// The GUI-session bridge was needed (this session cannot see the login Keychain) but
-/// could not run at all — no GUI session, or the bridge failed before its child started.
-/// Nothing was dispatched, so the honest answer is plain unavailable (a claim settles
-/// `not-sent` in `reset_host`); once a claim child may have started it stays ambiguous.
-/// Credentials are never read directly in a session that needed the bridge, and never
-/// through another account.
 fn bridge_unavailable(started: bool) -> Value {
     if started {
         ambiguous()

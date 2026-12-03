@@ -1,4 +1,3 @@
-//! Shared desktop helper primitives ported from `desktop_helpers.py` and `desktop_usage.py`.
 use aac_files::read::{Ancestors, Mode, Owner, Read, ReadPolicy};
 use base64::{
     Engine,
@@ -21,18 +20,12 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-/// Maximum response bytes for desktop/Google HTTP calls (`desktop_helpers.MAX_RESPONSE_BYTES`).
 pub(crate) const MAX_RESPONSE_BYTES: usize = 65_536;
-/// Antigravity app quota base URL (`desktop_usage.AGY_BASE`).
 pub(crate) const AGY_BASE: &str = "https://cloudcode-pa.googleapis.com/v1internal:";
-/// Antigravity CLI (daily) quota base URL (`desktop_usage.AGY_CLI_BASE`).
 pub(crate) const AGY_CLI_BASE: &str = "https://daily-cloudcode-pa.googleapis.com/v1internal:";
-/// Antigravity CLI key prefix (`desktop_usage.AGY_CLI_KEY_PREFIX`).
 pub(crate) const AGY_CLI_KEY_PREFIX: &str = "cli-";
-/// Antigravity client User-Agent (`desktop_usage.AGY_USER_AGENT`).
 pub(crate) const AGY_USER_AGENT: &str =
     "antigravity/hub/2.24.0 (aidev_client; os_type=linux; arch=amd64)";
-/// Muse native key endpoint (`desktop_usage.MUSE_URL`).
 pub(crate) const MUSE_URL: &str = "https://api.meta.ai/muse-code/key";
 
 static SECRET_TEXT_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -75,8 +68,6 @@ static FORGIVING_URL_SAFE: LazyLock<GeneralPurpose> = LazyLock::new(|| {
     )
 });
 
-/// Per-inventory read-failure attribution matching `desktop_helpers.attribute_reads` and
-/// `failover_usage._incomplete_selectors`.
 #[derive(Debug, Default)]
 pub(crate) struct ReadTracker {
     total_failures: usize,
@@ -134,7 +125,6 @@ impl ReadTracker {
     }
 }
 
-/// Private in-memory desktop credential; never serialized to public wire outputs.
 #[derive(Clone, PartialEq)]
 pub(crate) struct Credential {
     pub access: String,
@@ -205,7 +195,6 @@ impl Credential {
     }
 }
 
-/// Safe desktop usage error matching `desktop_helpers.UsageError`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct UsageError {
     pub status: &'static str,
@@ -342,7 +331,6 @@ pub(crate) fn secret(value: &Value) -> Option<String> {
     Some(trimmed.to_owned())
 }
 
-/// Parse an ISO-8601 timestamp with an explicit timezone (`Z` or `±HH:MM`) into UTC `DateTime`.
 pub(crate) fn parse_iso_utc(raw: &str) -> Option<DateTime<Utc>> {
     let trimmed = raw.trim();
     if trimmed.len() > 64 {
@@ -378,8 +366,6 @@ pub(crate) fn parse_iso_utc(raw: &str) -> Option<DateTime<Utc>> {
     None
 }
 
-/// Parse an ISO-8601 timestamp matching Python `datetime.fromisoformat(value.replace("Z", "+00:00"))`
-/// with explicit timezone required and no leading/trailing whitespace or lowercase `'z'`.
 pub(crate) fn parse_iso_utc_strict(raw: &str) -> Option<DateTime<Utc>> {
     if raw.is_empty() || raw.len() > 64 || raw != raw.trim_matches(is_py_whitespace) {
         return None;
@@ -390,7 +376,6 @@ pub(crate) fn parse_iso_utc_strict(raw: &str) -> Option<DateTime<Utc>> {
     parse_iso_utc(raw)
 }
 
-/// `desktop_helpers.reset_at`: years 2000..=2100, seconds precision.
 pub(crate) fn reset_at(value: &Value) -> Option<String> {
     if let Some(mut secs) = number(value) {
         if secs > 100_000_000_000.0 {
@@ -407,7 +392,6 @@ pub(crate) fn reset_at(value: &Value) -> Option<String> {
     Some(dt.to_rfc3339_opts(SecondsFormat::Secs, true))
 }
 
-/// `desktop_helpers.retry_after_seconds`: integer ceiling clamped to `300..=86400`, default `600`.
 pub(crate) fn desktop_retry_after_seconds(value: &Value, now_secs: Option<f64>) -> u64 {
     let now = now_unix_secs(now_secs);
     let mut seconds: Option<f64> = None;
@@ -438,7 +422,6 @@ pub(crate) fn desktop_retry_after_seconds(value: &Value, now_secs: Option<f64>) 
     }
 }
 
-/// `desktop_helpers.is_invalid_grant`: recognize an OAuth 400 `invalid_grant` body (capped at 4 KiB).
 pub(crate) fn is_invalid_grant(raw: &[u8]) -> bool {
     let capped = &raw[..raw.len().min(4096)];
     let Ok(val) = serde_json::from_slice::<Value>(capped) else {
@@ -627,7 +610,6 @@ pub(crate) fn cursor_root(
     }
 }
 
-/// Read a JSON object file up to 64 KiB via `aac_files::read`, counting unreadable present files.
 pub(crate) fn read_json_file(path: &Path, tracker: &mut ReadTracker) -> Option<Value> {
     let policy = ReadPolicy::capped(MAX_RESPONSE_BYTES as u64);
     match aac_files::read::read(path, &policy) {
@@ -1047,7 +1029,6 @@ pub(crate) fn antigravity_service_label(mut windows: Vec<Value>, service: &str) 
     windows
 }
 
-/// Strictly decode JSON rejecting duplicate object keys at every depth and requiring an object root.
 pub(crate) fn decode_strict_json_object(raw: &[u8]) -> Option<Value> {
     let parsed: StrictValue = serde_json::from_slice(raw).ok()?;
     parsed.0.is_object().then_some(parsed.0)
@@ -1122,8 +1103,6 @@ impl<'de> Deserialize<'de> for StrictValue {
     }
 }
 
-/// Windows ACL check matching `desktop_usage.windows_private_metadata`.
-/// Fails closed if `powershell.exe` is unavailable, times out after 8 s, or reports non-private ACLs.
 #[cfg(windows)]
 pub(crate) fn windows_private_metadata(path: &Path) -> bool {
     use std::process::{Command, Stdio};
@@ -1184,12 +1163,10 @@ pub(crate) fn windows_private_metadata(path: &Path) -> bool {
     }
 }
 
-/// Read installed-app Antigravity OAuth client credentials privately (`desktop_usage.antigravity_oauth_client`).
 pub(crate) fn antigravity_oauth_client(home: &Path) -> Result<(String, String), UsageError> {
     antigravity_oauth_client_with(home, None)
 }
 
-/// Read installed-app Antigravity OAuth client credentials privately with optional Windows ACL override.
 pub(crate) fn antigravity_oauth_client_with<'a>(
     home: &Path,
     windows_acl: Option<&'a (dyn Fn(&Path) -> bool + Send + Sync + 'a)>,
@@ -1264,7 +1241,6 @@ pub(crate) fn antigravity_oauth_client_with<'a>(
     Ok((client_id.to_owned(), client_secret.to_owned()))
 }
 
-/// Serialize `Value` identically to Python `json.dumps(v, ensure_ascii=True, sort_keys=True, separators=(",", ":"))`.
 pub(crate) fn canonical_ascii_json(value: &Value) -> String {
     let mut out = String::new();
     write_canonical_ascii(&mut out, value);

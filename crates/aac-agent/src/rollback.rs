@@ -1,28 +1,3 @@
-//! Central Logins step 3 on one computer: `aac-agent --logins-quarantine`, `--logins-restore` and
-//! `--logins-status` (the owner or the lead runs them over ssh; the dashboard never does).
-//!
-//! ```text
-//! aac-agent --logins-quarantine [--codex] [--claude <profile[=account],...>] [--claude-renewal-host <name>] [--data-root <path>] [--dry-run]
-//! aac-agent --logins-restore [--data-root <path>]
-//! aac-agent --logins-status [--data-root <path>]
-//! ```
-//!
-//! - `--codex` moves every AAC saved Codex copy (`<ccs>/codex-instances/<name>/auth.json`) and
-//!   switches the dashboard on this computer to read each Codex account only through a T3
-//!   instance's own login with the identity the saved copy proved (pinned before the move).
-//! - `--claude a,b` moves those Claude sign-in files (`default` is `~/.claude`, others are
-//!   `~/.claude-t3/<profile>`). Each profile is refused unless this computer already holds a
-//!   delivered Claude token for its account that reads cleanly (and, where the static logins
-//!   registry lives, the registry shows it delivered here with one clean read). The account is
-//!   `claude:<profile>`, the Claude account whose email the profile is signed in with, or the one
-//!   named as `profile=<account>`.
-//! - `--claude-renewal-host <name>` (on the dashboard computer) cuts Claude renewal to that
-//!   computer's sign-ins, one per account. The name must be a computer in the Claude renewal
-//!   settings. A second profile of an account there is not renewed: it must already run on a
-//!   static token, or be listed with `--claude` in the same run (only on that computer). Its
-//!   renewed profiles are never moved.
-//!
-//! Nothing is deleted. The quarantine prints the one command that puts everything back.
 use crate::failover;
 use aac_files::login_rollback::{
     self as rollback, CodexPin, Kind, Manifest, Places, Planned, Refused, Switch,
@@ -32,12 +7,10 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-/// The parsed quarantine request.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Request {
     codex: bool,
     claude: Vec<String>,
-    /// `profile=<account>`: the Claude account (`claude:<account>`) whose token that profile uses.
     claude_accounts: BTreeMap<String, String>,
     renewal_host: Option<String>,
     data_root: Option<String>,
@@ -104,8 +77,6 @@ fn parse(args: &[OsString]) -> Result<Request, String> {
     Ok(request)
 }
 
-/// A small JSON file this command only reads: `Ok(None)` when it is not there, `Err` when it is
-/// not a plain file of at most `cap` bytes holding JSON.
 fn small_json(path: &Path, cap: u64) -> Result<Option<Value>, ()> {
     use aac_files::read::{self, Read, ReadPolicy};
     match read::read(path, &ReadPolicy::capped(cap)) {
@@ -115,17 +86,12 @@ fn small_json(path: &Path, cap: u64) -> Result<Option<Value>, ()> {
     }
 }
 
-/// Configured placement of the dashboard store this command is inspecting.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Placement {
-    /// Dashboard runs on this registered computer (`ubuntu` on the VM, `nas1` on Nas1, etc.).
     Local(String),
-    /// `AAC_DASHBOARD_COMPUTER=none` (or unknown): off-host dashboard (e.g. Unraid container).
-    /// No registered computer is local; every registered computer is reached over SSH.
     OffHost,
 }
 
-/// One configured host in `claude-renew/config.json`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RenewalHost {
     name: String,
@@ -133,7 +99,6 @@ struct RenewalHost {
     here: bool,
 }
 
-/// The renewal computers and the profiles left alone.
 type RenewalSettings = (Vec<RenewalHost>, Vec<String>);
 
 fn this_os() -> &'static str {
@@ -146,9 +111,6 @@ fn this_os() -> &'static str {
     }
 }
 
-/// The renewal runner's placement contract: the dashboard's registered computer is local even
-/// when its row carries a packaged ssh alias. `AAC_DASHBOARD_COMPUTER` follows the dashboard's
-/// switch; unset keeps the legacy computer for this OS.
 fn this_computer(explicit: Option<&str>, os: &str) -> Option<String> {
     let rows = aac_status::computers::registry().as_object()?;
     if let Some(value) = explicit.map(str::trim).filter(|value| !value.is_empty()) {
@@ -165,8 +127,6 @@ fn this_computer(explicit: Option<&str>, os: &str) -> Option<String> {
         .find_map(|(id, row)| (row["os"] == os && row["legacy"] == true).then(|| id.clone()))
 }
 
-/// The placement the dashboard's switch names, as a pure answer (`configured_placement` reads the
-/// environment; tests pass a value so an ambient `AAC_DASHBOARD_COMPUTER` cannot skip them).
 fn placement(explicit: Option<&str>, os: &str) -> Placement {
     match this_computer(explicit, os) {
         Some(id) => Placement::Local(id),
@@ -181,8 +141,6 @@ fn configured_placement() -> Placement {
     )
 }
 
-/// The computers in the Claude renewal settings (`<ccs>/claude-renew/config.json`), placed
-/// according to `placement`, plus the profile names the renewal leaves alone.
 fn renewal_settings_at(places: &Places, placement: &Placement) -> Result<RenewalSettings, String> {
     let value = match small_json(
         &places.ccs.join("claude-renew").join("config.json"),
@@ -241,8 +199,6 @@ fn renewal_settings(places: &Places, placement: &Placement) -> Result<LocalRenew
     ))
 }
 
-/// The sign-ins the Claude renewal last read on `host` (`<ccs>/claude-renew/state.json`), by
-/// profile name, each with its account email when one was read.
 fn renewal_signins(
     places: &Places,
     host: &str,
@@ -277,9 +233,6 @@ fn renewal_signins(
     Ok(found)
 }
 
-/// The renewal runner's rule (`aac_claude_renew::step3::renewed`): by profile name, the first
-/// sign-in of each account is renewed (one with no account read yet stays renewed); every later
-/// one is cut, paired with the profile that renews its account.
 fn kept_and_cut(signins: &[(String, Option<String>)]) -> (Vec<String>, Vec<(String, String)>) {
     let mut first: BTreeMap<&str, &str> = BTreeMap::new();
     let (mut kept, mut cut) = (Vec::new(), Vec::new());
@@ -296,7 +249,6 @@ fn kept_and_cut(signins: &[(String, Option<String>)]) -> (Vec<String>, Vec<(Stri
     (kept, cut)
 }
 
-/// The profile's config folder on this computer (`~/.claude` or `~/.claude-t3/<profile>`).
 fn claude_folder(places: &Places, profile: &str) -> PathBuf {
     if profile == "default" {
         places.home.join(".claude")
@@ -305,7 +257,6 @@ fn claude_folder(places: &Places, profile: &str) -> PathBuf {
     }
 }
 
-/// The account email this profile is signed in with here, from Claude Code's own `.claude.json`.
 fn claude_email(places: &Places, profile: &str) -> Option<String> {
     let path = if profile == "default" {
         places.home.join(".claude.json")
@@ -317,7 +268,6 @@ fn claude_email(places: &Places, profile: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The Claude accounts (`claude:<id>`) whose token a profile with `email` may use.
 fn claude_accounts_for_email(
     places: &Places,
     profile: &str,
@@ -360,9 +310,6 @@ fn claude_accounts_for_email(
     accounts
 }
 
-/// The Claude accounts (`claude:<id>`) whose token a profile may use: the one named for it; else
-/// `claude:<profile>` and every account in the Claude profiles list here signed in with the same
-/// email. `claude:<profile>` is left out when that list gives it another email.
 fn claude_accounts(places: &Places, profile: &str, named: Option<&str>) -> Vec<String> {
     if named.is_some() {
         return claude_accounts_for_email(places, profile, None, named);
@@ -371,7 +318,6 @@ fn claude_accounts(places: &Places, profile: &str, named: Option<&str>) -> Vec<S
     claude_accounts_for_email(places, profile, email.as_deref(), None)
 }
 
-/// Verified live static-login inventory returned by the identity-pinned renewal host.
 struct PinnedRemoteLogins {
     logins: Vec<aac_files::credential::Summary>,
     unreadable: Vec<String>,
@@ -385,8 +331,6 @@ fn expected_agent_os(os: &str) -> &'static str {
     }
 }
 
-/// Verify the remote `login-inventory` answer against the pinned computer identity in
-/// `<ccs>/logins-registry.json` (same OS, enrolled key and host, not taken by another target).
 fn verify_pinned_remote_logins(
     registry: &Value,
     host: &str,
@@ -442,10 +386,6 @@ fn verify_pinned_remote_logins(
     Ok(PinnedRemoteLogins { logins, unreadable })
 }
 
-/// Off-host dashboard store (`AAC_DASHBOARD_COMPUTER=none`): match a live static Claude token
-/// summary read from the identity-pinned renewal host (no token crosses SSH) against
-/// `<ccs>/logins-registry.json` (account, login id, and fingerprint). Refuses if the live summary
-/// is absent or unreadable. Never prints emails or secret values.
 fn live_claude_token_on_pinned_host(
     registry: &Value,
     remote: &PinnedRemoteLogins,
@@ -519,8 +459,6 @@ fn live_claude_token_on_pinned_host(
     ))
 }
 
-/// Where the static logins registry lives (the dashboard computer), it must show the login
-/// delivered to this computer with one clean read of the same value.
 fn registry_shows(places: &Places, login_id: &str, fingerprint: &str) -> Result<(), String> {
     let registry = match small_json(&places.ccs.join("logins-registry.json"), 262_144) {
         Ok(Some(registry)) => registry,
@@ -564,7 +502,6 @@ fn registry_shows(places: &Places, login_id: &str, fingerprint: &str) -> Result<
     }
 }
 
-/// The delivered static Claude token this profile runs on here (its login id), or why not.
 fn static_token(places: &Places, profile: &str, named: Option<&str>) -> Result<String, String> {
     let accounts = claude_accounts(places, profile, named);
     let listed = aac_files::credential::list(&places.ccs)
@@ -603,7 +540,6 @@ fn static_token(places: &Places, profile: &str, named: Option<&str>) -> Result<S
     ))
 }
 
-/// The Claude checks of one request: the lines that name what was found, and why it is refused.
 #[cfg(test)]
 fn check_claude(places: &Places, request: &Request) -> (Vec<String>, Result<(), String>) {
     check_claude_at(places, request, &configured_placement())
@@ -828,8 +764,6 @@ fn places(data_root: Option<&str>) -> Result<Places, String> {
     places_from(home, &environment_roots(), data_root)
 }
 
-/// The dashboard's root rules over the given home, `CCS_DIR`/`CCS_HOME` values and
-/// `--data-root` (see `aac_files::login_rollback::selected_ccs_root`).
 fn places_from(
     home: PathBuf,
     environment: &BTreeMap<String, String>,
@@ -847,9 +781,6 @@ fn places_from(
     Ok(Places { home, ccs })
 }
 
-/// The restore command printed for cmd.exe cannot carry a literal `%`: cmd.exe expands
-/// `%NAME%` even inside double quotes, so the command would name another folder. Such an
-/// AAC folder is refused before anything moves.
 fn printable_root(ccs: &Path, windows: bool) -> Result<(), String> {
     if windows && ccs.to_string_lossy().contains('%') {
         return Err(
@@ -872,8 +803,6 @@ fn parse_data_root(args: &[OsString]) -> Result<Option<String>, String> {
     }
 }
 
-/// One argument quoted for the shell the command is printed for: cmd.exe on Windows (the whole
-/// argument in double quotes; a Windows filename cannot hold one), POSIX sh elsewhere.
 fn shell_quote(text: &str, windows: bool) -> String {
     if windows {
         format!("\"{}\"", text.replace('"', ""))
@@ -907,8 +836,6 @@ fn now_stamp() -> Result<String, String> {
         .ok_or_else(|| "no clock".to_owned())
 }
 
-/// Every saved Codex profile name on this computer: the folders under `codex-instances` and the
-/// names in `codex-profiles.yaml` (when it reads).
 fn codex_names(places: &Places) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(places.ccs.join("codex-instances"))
         .into_iter()
@@ -927,10 +854,6 @@ fn codex_names(places: &Places) -> Vec<String> {
     names
 }
 
-/// The identity each saved Codex profile proves, from the same native inventory the dashboard
-/// reads. A saved copy's own candidate wins; `default` without one is pinned to the computer's
-/// own `~/.codex` login (a tool-owned sign-in, not an AAC copy). `None`: the inventory could not
-/// be read natively here, so nothing is pinned and nothing moves.
 pub(crate) fn codex_pins(
     inventory: &Value,
     names: &[String],
@@ -1364,8 +1287,6 @@ fn remote_login_inventory(
     )
 }
 
-/// True when an inventory row is a tool-owned Codex login (`t3` or `discover`, never an AAC saved
-/// copy), matching `aac_http::account_usage::producer::codex_instances::own_login`.
 fn is_tool_owned_codex(row: &Value) -> bool {
     let selectors: Vec<&str> = row["selectors"]
         .as_array()
@@ -1395,8 +1316,6 @@ fn codex_t3_inventory_complete(inventory: &Value) -> bool {
         .any(|s| s == "t3" || s == "discover" || s == "*")
 }
 
-/// Verify that every saved Codex profile was pinned and has a matching tool-owned (`t3`/`discover`)
-/// Codex login on the T3 computer (never printing emails or tokens).
 fn verify_codex_t3_logins(
     pins: &BTreeMap<String, CodexPin>,
     unpinned: &[String],
@@ -1494,7 +1413,6 @@ fn say(out: &mut impl std::io::Write, line: &str) {
     let _ = writeln!(out, "{line}");
 }
 
-/// What one quarantine run will move and switch, ready for [`rollback::quarantine`].
 pub(crate) struct Prepared {
     planned: Vec<Planned>,
     switch: Option<Switch>,
@@ -2093,7 +2011,6 @@ mod tests {
         (dir, places)
     }
 
-    /// Deliver a static Claude token for `account` through the agent's own `login-put`.
     fn deliver_secret(places: &Places, login_id: &str, account: &str, secret: &str) {
         let key = aac_files::credential::computer_key(&places.ccs).unwrap();
         crate::logins::run(
@@ -2127,8 +2044,6 @@ mod tests {
         request
     }
 
-    /// Review low 2: the renewal computer must be a computer in the Claude renewal settings; a
-    /// typo is refused with the configured names (dry run too: the check runs before anything).
     #[test]
     fn the_renewal_computer_must_be_in_the_renewal_settings() {
         let (_dir, places) = fixture();
@@ -2151,11 +2066,6 @@ mod tests {
         assert!(verdict.unwrap_err().contains("cannot be read"));
     }
 
-    /// The fixture's settings give ubuntu (this Linux build's dashboard computer) the packaged
-    /// alias `ubuntu-vm`, as the VM's real settings do; it is still this computer, the others
-    /// stay remote. The placement is passed in, so an ambient `AAC_DASHBOARD_COMPUTER` cannot
-    /// skip the test (UPD-4); the off-host answer proves the argument is what decides. Placement is
-    /// OS-independent (this_computer reads the registry), so this runs on every host.
     #[test]
     fn renewal_settings_place_the_aliased_dashboard_computer_here() {
         let (_dir, places) = fixture();
@@ -2177,10 +2087,6 @@ mod tests {
         );
     }
 
-    /// Review low 1: a second profile of an account on the renewal computer is named in the dry
-    /// run and blocks switch-on until it is on a static token or listed for quarantine; the
-    /// renewed profiles are listed and can never be quarantined there.
-    /// The fixture names ubuntu, the Linux build's dashboard computer, as the renewal computer.
     #[test]
     #[cfg(target_os = "linux")]
     fn a_second_profile_on_the_renewal_computer_is_named_and_refused() {
@@ -2251,9 +2157,6 @@ mod tests {
         );
     }
 
-    /// Review low 3: `--claude <profile>` is refused unless this computer holds a delivered
-    /// Claude token for that profile's account that reads cleanly, and (where the static logins
-    /// registry lives) the registry shows it delivered here with one clean read.
     #[test]
     fn claude_quarantine_needs_a_static_token_in_use_here() {
         let (_dir, places) = fixture();
@@ -2341,8 +2244,6 @@ mod tests {
             "revision":"c".repeat(64),"email":email,"plan":"plus"})
     }
 
-    /// A saved copy pins its own identity; `default` without a saved copy pins the computer's own
-    /// `~/.codex` login; a T3 home never pins a saved profile; an unreadable inventory pins nothing.
     #[test]
     fn pins_come_from_the_saved_copy_identity() {
         let inventory = json!({"version":1,"action":"inventory","candidates":[
@@ -2363,10 +2264,6 @@ mod tests {
         assert!(codex_pins(&incomplete, &names).is_none());
     }
 
-    /// The real flow on fixture homes: the saved Codex copy and two Claude sign-in files leave
-    /// every reader's reach (the native inventories no longer find them), the T3 instance's own
-    /// Codex login stays, the switch pins the saved copy's identity, and one restore brings the
-    /// inventories back to exactly what they were.
     #[cfg(target_os = "linux")]
     #[test]
     fn quarantined_logins_are_out_of_every_readers_reach_until_restored() {

@@ -10,7 +10,6 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 
-/// The packaged-source read cap: the reader and runner helpers are small texts.
 const PACKAGED_CAP: u64 = 8 * 1024 * 1024;
 
 /// Writes `name` by renaming a new exclusive temporary file over it, with the given mode.

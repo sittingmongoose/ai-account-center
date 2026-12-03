@@ -823,10 +823,9 @@
     },
     {
       "file": "crates/aac-http/src/agent_transport.rs",
-      "kind": "helper",
-      "evidence": [
-        "helper"
-      ]
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
     },
     {
       "file": "crates/aac-http/src/allocator.rs",
@@ -1049,10 +1048,9 @@
     },
     {
       "file": "crates/aac-http/src/claude_renew_job.rs",
-      "kind": "helper",
-      "evidence": [
-        "helper"
-      ]
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
     },
     {
       "file": "crates/aac-http/src/cli.rs",

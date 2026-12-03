@@ -1,9 +1,3 @@
-//! `ai-account-center bar ...`: port of src/commands/bar (dispatcher, help, version, launch,
-//! install, uninstall). The macOS paths run behind the same injectable boundaries the TS
-//! commands use, so per-OS fixture tests invent app bundles, runners and process tables on any
-//! build host; the real install/launch stays a lead-run step on the Mac. Non-macOS refusals are
-//! byte-equal with the TS command.
-
 use super::native_app_paths::{
     self as paths, MAC_APP_NAME, MAC_BUNDLE_ID, MAC_EXECUTABLE, NativeResult, PRODUCT_NAME,
 };
@@ -437,7 +431,6 @@ fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// cpSync semantics for one packaged source entry: a file copies as a file.
 fn copy_source_entry(src: &Path, dest: &Path) -> Result<(), String> {
     let stat = fs::symlink_metadata(src).map_err(|e| e.to_string())?;
     if stat.is_dir() {

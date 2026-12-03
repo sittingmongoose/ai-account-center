@@ -14,7 +14,6 @@ fn read(name: &str) -> String {
     std::fs::read_to_string(dir.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"))
 }
 
-/// The `7d-default` payload and dashboard, with the record's instant.
 fn fixture() -> (Value, Value, i64) {
     let record: Value = serde_json::from_str(&read("cases.json")).expect("cases.json parses");
     let now = record["now"].as_i64().expect("now");

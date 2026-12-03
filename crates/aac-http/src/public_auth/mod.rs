@@ -2,7 +2,6 @@
 #![allow(clippy::result_large_err)]
 mod analytics_routes;
 
-/// The Analytics view's composer, for the private fixture read (`Handler::AnalyticsView`).
 pub(crate) use analytics_routes::compose_envelope;
 mod app_updates_owner;
 mod compose;
@@ -89,25 +88,17 @@ pub struct DashboardAccess {
     client_address: Option<String>,
 }
 
-/// The read identity an open-mode (auth disabled) request carries to an owner. It is not a
-/// browser session and can never carry a write: the front door issues it only for GET and HEAD.
 pub(crate) const OPEN_READ_ID: &str = "open-read";
 
 impl DashboardAccess {
-    /// Open mode is a dashboard with no login (`auth_enabled: false`).
     pub(crate) fn open_mode(&self) -> bool {
         !self.auth_enabled
     }
 
-    /// A read in open mode is readable on the network (owner's F4 = B). The method check keeps
-    /// every write outside this exception, even when a handler runs before its read/write split.
     pub(crate) fn open_read(&self, method: &Method) -> bool {
         self.open_mode() && matches!(*method, Method::GET | Method::HEAD)
     }
 
-    /// The principal an open-mode read carries to the private owner or service. Only read
-    /// handlers call this: the id names the open-mode read, never a session, so the owner can
-    /// reconstruct it as anonymous and refuse any write that tries to ride the same principal.
     pub(crate) fn read_principal(&self) -> Option<String> {
         match &self.principal {
             DashboardPrincipal::Anonymous if self.open_mode() => {
@@ -117,7 +108,6 @@ impl DashboardAccess {
         }
     }
 
-    /// The admitted principal this request carries to the private route table.
     pub(crate) fn service_principal(&self) -> Option<String> {
         match &self.principal {
             DashboardPrincipal::Browser { .. } => self
@@ -152,7 +142,6 @@ impl DashboardAccess {
         }
     }
 
-    /// The admitted session's identifier for the private service's principal (never a cookie).
     pub(super) fn session_key(&self) -> String {
         self.session_id
             .as_deref()
@@ -167,8 +156,6 @@ impl DashboardAccess {
             .to_owned()
     }
 
-    /// The verified principal the private service's route table adjudicates. The host hop
-    /// carries this exactly as the TypeScript front door carried its own.
     #[cfg(unix)]
     pub(super) fn host_principal(&self) -> String {
         let (kind, role, id) = match &self.principal {
@@ -1081,7 +1068,6 @@ fn empty(status: u16) -> Reply {
         .into_response()
 }
 
-/// Preserve the conditional GET/HEAD behavior of an Express JSON response.
 fn revalidate_json(mut reply: Reply, headers: &HeaderMap) -> Reply {
     if reply.status().is_success()
         && header(reply.headers(), "etag").is_some_and(|etag| static_ui::fresh(headers, etag, None))
@@ -1764,11 +1750,6 @@ mod tests {
         );
     }
 
-    /// Run the lease-sensitive cases in a child process that runs only this test. A sibling
-    /// test's fork inherits any lease descriptor held at fork time and keeps it until exec, so
-    /// the final open here can see a transient busy lease after the owner dropped it
-    /// (session-owner-second-writer-flake-T1). The child has no sibling forks. It must actually
-    /// run and pass the cases: a filter that matches nothing fails here instead of passing.
     fn isolated_lease_case(name: &str, cases: impl FnOnce()) {
         const CHILD: &str = "AAC_TOOL_BATCH_AUTH_CHILD";
         if std::env::var_os(CHILD).is_some() {
@@ -3011,8 +2992,6 @@ mod tests {
         let _ = handle.await;
     }
 
-    /// The cut's own settings, preferences and visibility routes: the TS admission sentences
-    /// and the files the existing owners write.
     #[tokio::test]
     async fn the_cut_writes_settings_preferences_and_visibility_under_the_ts_guards() {
         let (home, addr, handle) = settings_server().await;

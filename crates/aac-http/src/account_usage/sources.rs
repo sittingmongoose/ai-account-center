@@ -118,22 +118,14 @@ pub(crate) fn is_additional_account_id(id: &str) -> bool {
         && (selector == "usage" || selector.strip_prefix("acct:").is_some_and(hex8))
 }
 
-/// The registry entry that carries only display metadata for one discovered OpenCode Go key.
-/// Marked explicitly with `discoveredKey = "metadata"` so existing AAC-owned key entries with
-/// empty creation fields are never misclassified. Once Replace key adopts the row, `discoveredKey`
-/// is cleared and the entry becomes the normal stored-key account.
 pub(crate) fn discovered_key_metadata(source: &Source) -> Option<&str> {
     discovered_key_state(source, "metadata")
 }
 
-/// The registry entry that durably hides one discovered OpenCode Go key inside AAC (after
-/// Remove) without touching the other app's credential store or `account-visibility.json`.
 pub(crate) fn discovered_key_hidden(source: &Source) -> Option<&str> {
     discovered_key_state(source, "hidden")
 }
 
-/// Whether a registry entry is a metadata-only or hidden record for an externally discovered
-/// key rather than an AAC-owned account row itself.
 pub(crate) fn is_discovered_key_record(source: &Source) -> bool {
     source.discovered_key.is_some()
 }
@@ -156,8 +148,6 @@ pub(crate) fn valid_label(label: &str) -> bool {
         && printable(label)
 }
 
-/// A plain email shape for the owner's display email: `name@domain.tld`, at most 254
-/// characters, no spaces or control characters, one `@`.
 pub(crate) fn valid_owner_email(email: &str) -> bool {
     let Some((local, domain)) = email.split_once('@') else {
         return false;
@@ -176,7 +166,6 @@ pub(crate) fn valid_owner_email(email: &str) -> bool {
         && printable(email)
 }
 
-/// No control, format or line/paragraph separator characters.
 fn printable(text: &str) -> bool {
     use std::sync::LazyLock;
     static UNPRINTABLE: LazyLock<Option<regex::Regex>> =
@@ -298,7 +287,6 @@ pub fn read_registry(root: &Path) -> Result<Sources, Decline> {
     }
 }
 
-/// Legacy providers use the same identifiers and default source as the TS manifest.
 pub(crate) fn legacy(root: Option<&Path>) -> (Vec<Source>, bool) {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -388,8 +376,6 @@ mod tests {
         );
     }
 
-    /// The owner's display email is optional, round-trips, is left out when absent (an
-    /// existing file reads and writes back unchanged), and a bad shape declines the file.
     #[test]
     #[allow(clippy::unwrap_used)]
     fn a_registry_entry_takes_an_optional_owner_email() {

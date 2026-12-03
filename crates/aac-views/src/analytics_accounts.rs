@@ -20,7 +20,6 @@ use aac_num::intl;
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 
-/// Milliseconds in a day, as the agenda's day arithmetic counts them.
 const DAY_MS: f64 = analytics_time::D as f64;
 
 /// One usage window of a quota account, with the shared predicates' answers already decided (`analytics-quota.mjs`
@@ -95,7 +94,6 @@ impl Account {
     }
 }
 
-/// The rule inputs of each window, in the account's order (the shape [`main_window_index`] reads).
 fn window_shapes(windows: &[QuotaWindow]) -> Vec<Window> {
     windows
         .iter()
@@ -122,7 +120,6 @@ pub fn hidden_providers(dashboard: Option<&Value>) -> HashSet<String> {
         .collect()
 }
 
-/// One window of an account as the rule inputs see it, read from the live object the shared words already cover.
 fn window_of(account: &Map<String, Value>, w: &Win, provider: &str, now: i64) -> R<QuotaWindow> {
     let meter = windows::is_meter(w);
     let used = if meter && !is_true(w.get("unlimited")) {
@@ -160,9 +157,6 @@ fn window_of(account: &Map<String, Value>, w: &Win, provider: &str, now: i64) ->
     })
 }
 
-/// The account's live windows as [`Win`]s: `visibleUsageWindows(provider, windows)`, with an Antigravity CLI row
-/// kept visible before its first reading and an app weekly kept when the history still has one (both as stand-ins
-/// whose words are the table's own).
 fn reported_windows<'a>(
     account: &'a Map<String, Value>,
     provider: &str,
@@ -387,7 +381,6 @@ pub fn focus_windows(accounts: &[Account], index: usize) -> Vec<FocusRef> {
         .collect()
 }
 
-/// A run of text in the agenda's "now 27% used" line.
 fn run(text: String, strong: bool, tone: &str) -> Value {
     json!({ "text": text, "strong": strong, "tone": tone })
 }
@@ -409,15 +402,12 @@ pub struct Event {
     pub vals: Vec<(String, f64)>,
 }
 
-/// Whether the window names itself with its own short words (`analytics.shortWindows`): the
-/// reset line then calls it by that word ("5h tokens limit resets"), never a period word.
 fn short_window_provider(provider: &str) -> bool {
     aac_providers::provider(provider)
         .and_then(|row| row.analytics.as_ref())
         .is_some_and(|analytics| analytics.short_windows)
 }
 
-/// `resetName(a, w, first)`.
 fn reset_name(account: &Account, w: &QuotaWindow, first: bool) -> R<String> {
     if w.kind == "spend" {
         return Ok(if first { "Spend" } else { "spend" }.to_owned());
@@ -451,7 +441,6 @@ fn reset_name(account: &Account, w: &QuotaWindow, first: bool) -> R<String> {
     })
 }
 
-/// `resetWhat(a, wins)`.
 fn reset_what(account: &Account, wins: &[usize]) -> R<String> {
     let list = account
         .windows
@@ -490,7 +479,6 @@ fn reset_what(account: &Account, wins: &[usize]) -> R<String> {
     Ok(format!("{} and {} limits reset", rest.join(", "), last))
 }
 
-/// The window object a stand-in reads its words from.
 fn window_object(w: &QuotaWindow) -> &Map<String, Value> {
     w.raw.as_object().expect("a window object")
 }
@@ -619,12 +607,10 @@ pub fn agenda_events(accounts: &[Account], now: i64) -> R<Vec<Event>> {
     Ok(out)
 }
 
-/// `Math.round(at / 60e3)` for a positive instant, without a float detour through a lossy cast.
 fn ecma_round_div(at: i64) -> i64 {
     (at + 30_000) / 60_000
 }
 
-/// `new RegExp(pattern, 'i').test(text)` for the three plain words the agenda names.
 fn regex_contains(text: &str, word: &str, ignore_case: bool) -> bool {
     if ignore_case {
         text.to_lowercase().contains(word)
@@ -633,7 +619,6 @@ fn regex_contains(text: &str, word: &str, ignore_case: bool) -> bool {
     }
 }
 
-/// The "now …" runs of a reset line (`nowRuns`).
 fn now_runs(event: &Event) -> R<Vec<Value>> {
     if event.kind == "exp" {
         return Ok(if event.amt.is_empty() {
@@ -763,7 +748,6 @@ pub fn agenda_view(accounts: &[Account], now: i64, zone: &Zone, style: intl::Sty
     })
 }
 
-/// `Math.round` for a finite value (halves up).
 fn ecma_round(x: f64) -> i64 {
     aac_num::ecma::math_round(x) as i64
 }

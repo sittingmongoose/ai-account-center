@@ -1,20 +1,3 @@
-//! R2b: the clock-independent bytes of a fed Status view, kept per generation identity.
-//!
-//! A generation is immutable and is named by its id (the same id with other bytes is refused). The
-//! key is the six ids the request names, plus the request's clock and day words. A new id is a
-//! different key, so an older generation's bytes are never served as the current ones. Each
-//! generation-set keeps at most [`SLOTS`] filled views (one per clock and day words; the oldest
-//! goes) and the service keeps at most [`GENERATIONS`] sets.
-//!
-//! What is filled per request is `generatedAt` only, and only when [`FedTrace`] says every
-//! now-dependent decision (ages, stale and due thresholds, spans, stored instants) has the same
-//! result. The identity, and so the ETag, does not include `generatedAt`. A different identity is
-//! a different tag: the tag is stored with the bytes it was hashed from and is not reused for
-//! another key.
-//!
-//! Views at or above [`crate::compress::MIN_COMPRESS_BYTES`] are stored as a pre-deflated
-//! [`SpliceGzip`] so gzip clients stitch `generatedAt` with zero recompression and cache memory
-//! stays ~10x smaller.
 use crate::compress::{MIN_COMPRESS_BYTES, SpliceGzip};
 use crate::status_compose::CompactFedTrace;
 use crate::view_reply::EncodedView;
@@ -23,8 +6,6 @@ use axum::body::Bytes;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-/// Unified decision trace for `status_cache`: covers both wire `FedTrace` and owned
-/// `CompactFedTrace` with identical invalidation semantics.
 #[derive(Clone, Debug)]
 pub(crate) enum StatusTrace {
     External(FedTrace),
@@ -59,24 +40,17 @@ impl From<CompactFedTrace> for StatusTrace {
     }
 }
 
-/// Generation-sets kept at once.
 pub(crate) const GENERATIONS: usize = 2;
-/// Filled views (clock and day words) one generation-set keeps.
 pub(crate) const SLOTS: usize = 2;
 
-/// `Date#toISOString` inside the admitted domain.
 pub(crate) const ISO_LEN: usize = 24;
 
-/// A cached Status body stored in pre-compressed splice form when compressible, or plain bytes
-/// when below the compression threshold.
 pub(crate) enum CachedStatusBody {
     Splice(SpliceGzip),
     Plain { bytes: Bytes, at: usize },
 }
 
 impl CachedStatusBody {
-    /// Build a cached Status body from `raw` while also returning the uncompressed `Bytes` for the
-    /// initial cache-miss caller (zero extra copy when storing `Splice`).
     pub(crate) fn from_raw_and_keep(raw: Vec<u8>, at: usize) -> (Self, Bytes) {
         let raw_bytes = Bytes::from(raw);
         if raw_bytes.len() >= MIN_COMPRESS_BYTES
@@ -94,8 +68,6 @@ impl CachedStatusBody {
         )
     }
 
-    /// Render this cached view with `iso` spliced into `generatedAt`, returning pre-compressed
-    /// gzip `Bytes` when `accept_gzip` is true and the view is compressible.
     pub(crate) fn render_encoded(
         &self,
         iso: &str,
@@ -139,7 +111,6 @@ impl CachedStatusBody {
         }
     }
 
-    /// Render the uncompressed JSON bytes with `iso` spliced into `generatedAt`.
     pub(crate) fn render_raw(&self, iso: &str) -> Option<Vec<u8>> {
         if iso.len() != ISO_LEN {
             return None;
@@ -164,7 +135,6 @@ struct Set {
     slots: VecDeque<Slot>,
 }
 
-/// The kept views.
 #[derive(Default)]
 pub(crate) struct Cache {
     sets: VecDeque<Set>,
@@ -174,7 +144,6 @@ static CACHE: std::sync::Mutex<Cache> = std::sync::Mutex::new(Cache {
     sets: VecDeque::new(),
 });
 
-/// The kept view for these generations, or nothing when the lock is poisoned or the decisions differ.
 pub(crate) fn hit(ids: &[String; 6], clock: &str, day: &str, now: i64) -> Option<Hit> {
     CACHE.lock().ok()?.lookup(ids, clock, day, now)
 }
@@ -190,7 +159,6 @@ pub(crate) struct Kept {
     pub(crate) at: usize,
 }
 
-/// Keep a pre-built cached view body. A trace that must not be kept is ignored.
 pub(crate) fn remember_body(
     ids: [String; 6],
     clock: String,
@@ -207,14 +175,12 @@ pub(crate) fn remember_body(
     }
 }
 
-/// A hit: the cached body with `generatedAt` patchable per request, and that view's ETag.
 pub(crate) struct Hit {
     pub body: Arc<CachedStatusBody>,
     pub etag: String,
 }
 
 impl Cache {
-    /// The kept view when `ids`, the clock and day words, and every recorded decision match.
     pub(crate) fn lookup(
         &mut self,
         ids: &[String; 6],
@@ -260,8 +226,6 @@ impl Cache {
         );
     }
 
-    /// Keep `body` for this generation identity and these clock and day words. A trace that must
-    /// not be kept is ignored. The oldest set, and the oldest slot of this set, go at the bounds.
     fn store_body(
         &mut self,
         ids: [String; 6],
@@ -306,7 +270,6 @@ impl Cache {
     }
 }
 
-/// Where `generatedAt`'s ISO text sits, when it is `iso` and 24 bytes with a closing quote.
 pub(crate) fn generated_at(bytes: &[u8], iso: &str) -> Option<usize> {
     if iso.len() != ISO_LEN {
         return None;
@@ -318,7 +281,6 @@ pub(crate) fn generated_at(bytes: &[u8], iso: &str) -> Option<usize> {
         .then_some(at)
 }
 
-/// A copy of `bytes` with the 24-byte `generatedAt` at `at` replaced by `iso`.
 pub(crate) fn fill(bytes: &[u8], at: usize, iso: &str) -> Option<Vec<u8>> {
     if iso.len() != ISO_LEN || at + ISO_LEN > bytes.len() {
         return None;

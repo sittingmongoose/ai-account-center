@@ -11,8 +11,6 @@ use std::{
 };
 
 const SOURCE: &str = include_str!("../../../tests/spec/agent/app-update-transport-fixture.py");
-/// The trace name of a computer: its packaged alias, or `ubuntu` for the VM, which this test's
-/// dashboard (no `AAC_DASHBOARD_COMPUTER`) reads in place even though it has an alias.
 fn host_alias(machine: &str) -> &'static str {
     if machine == "ubuntu" {
         return "ubuntu";
@@ -131,7 +129,6 @@ fn fixture_transport_and_service_api() {
     }
 }
 
-/// The installed package's computer table; app updates need no helper files.
 fn package(root: &Path) -> PathBuf {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let package = root.join("package");
@@ -144,10 +141,6 @@ fn package(root: &Path) -> PathBuf {
     package
 }
 
-/// The child body: `fixture_transport_and_service_api` builds the fixture tree and runs this test
-/// binary again with `AAC_TEST_UPDATE_SERVICE_ROOT` set. It is `#[ignore]`d so a standalone run
-/// reports it filtered instead of passing with zero assertions, and the missing variable is a
-/// failure rather than a quiet return (TEST-AUDIT HD-4).
 #[tokio::test]
 #[ignore = "driven by fixture_transport_and_service_api, which exports AAC_TEST_UPDATE_SERVICE_ROOT; on its own there is no fixture tree"]
 #[cfg_attr(
@@ -379,7 +372,6 @@ async fn service_fixture_child() {
     );
 }
 
-/// Retry runs exactly the last job's failed rows, on their computers only.
 async fn retry_failed_rows(root: &Path, owner: &std::sync::Arc<AppUpdates>) {
     fs::write(root.join("fail-apps"), "zcode\nantigravity-cli\n").expect("fail two apps");
     assert_eq!(owner.start().await.status, 202);
@@ -442,7 +434,6 @@ async fn retry_failed_rows(root: &Path, owner: &std::sync::Arc<AppUpdates>) {
     assert_eq!(nothing.body["error"], "There is nothing to retry.");
 }
 
-/// The deployed agent admits prepare-update and only then refuses the scoped key.
 async fn old_agent_after_admission(root: &Path, owner: &std::sync::Arc<AppUpdates>) {
     fs::write(root.join("fail-apps"), "zcode\nantigravity-cli\n").expect("fail two apps");
     assert_eq!(owner.start().await.status, 202);

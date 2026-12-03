@@ -42,7 +42,6 @@ pub fn safe_path(v: &str) -> bool {
             .split('/')
             .all(|s| !["", ".", ".."].contains(&s))
 }
-/// `C:` and `C:/x/`: a Windows drive, rooted or drive-relative, never names a file in the package.
 fn drive_prefix(v: &str) -> bool {
     let b = v.as_bytes();
     b.len() > 1 && b[0].is_ascii_alphabetic() && b[1] == b':'

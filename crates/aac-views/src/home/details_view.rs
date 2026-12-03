@@ -43,7 +43,6 @@ pub fn build_fed(input: DetailsInput) -> R<DetailsView> {
     build_fed_with_numbers(input, false)
 }
 
-/// Build a served view, keeping the page available when one quota field cannot be rendered.
 pub(super) fn build_served(input: DetailsInput) -> R<DetailsView> {
     build_fed_with_numbers(input, true)
 }
@@ -80,7 +79,6 @@ pub fn compose_named(envelope: Envelope, id: &str) -> Result<Value, Decline> {
     serde_json::to_value(view).map_err(|_| Decline::Internal)
 }
 
-/// The envelope's data, exactly these keys (see `server::inputs`).
 fn inputs(data: &Value) -> R<(HomeContext, &Value, &Value, &Value)> {
     let Some(map) = data.as_object() else {
         return Err(Decline("input"));
@@ -121,7 +119,6 @@ fn build_envelope(envelope: Envelope, id: &str) -> R<DetailsView> {
     }
 }
 
-/// The hidden providers the Home view drops (`data.settings.hiddenProviders`).
 fn hidden_providers(data: &Value) -> Vec<&str> {
     array(get(
         Some(data).and_then(|d| d.get("settings")),
@@ -135,7 +132,6 @@ fn hidden_providers(data: &Value) -> Vec<&str> {
     .collect()
 }
 
-/// The Claude launcher row for this profile, as the Home row reads it.
 fn launcher<'a>(profiles: &'a Value, profile: &str) -> Option<&'a Value> {
     if profile.is_empty() {
         return None;
@@ -145,7 +141,6 @@ fn launcher<'a>(profiles: &'a Value, profile: &str) -> Option<&'a Value> {
         .find(|p| !p.is_null() && is_str(get(Some(p), "id"), profile))
 }
 
-/// The row's profile: the Home row's own (the Antigravity binding can differ), else the account's capability.
 fn row_profile(
     cx: &Ctx,
     account: Acc,
@@ -177,7 +172,6 @@ fn row_profile(
     Ok(profile.unwrap_or_default())
 }
 
-/// view-model.mjs `detailsViewModel`.
 fn details(
     cx: &Ctx,
     ctx: &HomeContext,
@@ -409,10 +403,8 @@ mod tests {
     use crate::js::{Fmt, Ranks, STYLES, Zone};
     use serde_json::json;
 
-    /// 2026-11-11T14:47:00Z, the instant the JS suites pin (reset-rows.test.mjs).
     const NOW: i64 = 1_794_408_420_000;
 
-    /// The page's path: a UTC zone over the whole time domain and the clock injected.
     fn cx() -> Ctx {
         let zone = Zone::proven(0, aac_num::ecma::MAX_TIME, &[[0, 0]])
             .expect("a UTC zone over the whole time domain");

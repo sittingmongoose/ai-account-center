@@ -1,4 +1,3 @@
-//! Trusted host-agent pin verification.
 use crate::build::{self, Kind, Result, read_json};
 use std::path::{Path, PathBuf};
 

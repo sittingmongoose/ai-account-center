@@ -5,7 +5,6 @@
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// Answers each script by its role; `START` plays the task child by writing files.
 struct FakeScheduler {
     root: PathBuf,
     scripts: Mutex<Vec<String>>,

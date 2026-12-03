@@ -59,7 +59,6 @@ impl OpenObserver for NoOpenObserver {
     fn copying(&self, _total_count: u64, _confirmed_count: u64) {}
 }
 
-/// A sync observer over an Open observer.
 struct ObserverSync<'a>(&'a dyn OpenObserver);
 impl SyncObserver for ObserverSync<'_> {
     fn copying(&self, total_count: u64, confirmed_count: u64) {
@@ -125,7 +124,6 @@ impl From<SshError> for OpenErrorKind {
     }
 }
 
-/// `checkHost`: the safe usage SSH alias shape.
 fn check_host(host: Option<&str>) -> Result<&str, OpenErrorKind> {
     let Some(host) = host else {
         return Err(OpenErrorKind::Other);
@@ -143,7 +141,6 @@ fn check_host(host: Option<&str>) -> Result<&str, OpenErrorKind> {
     Ok(host)
 }
 
-/// `checkPath`: bounded, control-free, platform-absolute.
 fn check_path<'a>(value: Option<&'a str>, platform: &str) -> Result<&'a str, OpenErrorKind> {
     let Some(value) = value else {
         return Err(OpenErrorKind::Other);
@@ -169,7 +166,6 @@ fn check_path<'a>(value: Option<&'a str>, platform: &str) -> Result<&'a str, Ope
     Ok(value)
 }
 
-/// The transport's `quoteShell`.
 fn quote_shell(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\"'\"'"))
 }
@@ -210,7 +206,6 @@ pub fn windows_account_list_script(ids: &[String]) -> Result<Vec<String>, OpenEr
     )])
 }
 
-/// UTF-16LE base64, the PowerShell `-EncodedCommand` form.
 fn encode_powershell(script: &str) -> String {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let units: Vec<u8> = script
@@ -299,13 +294,11 @@ fn refusal(kind: OpenErrorKind) -> OpenReply {
     OpenReply { status, body }
 }
 
-/// The resolved Open target: the profile and its platform launcher.
 struct Target {
     profile: Profile,
     launcher: Launcher,
 }
 
-/// The coalescing state: one pending Open per key, plus the recent-success debounce.
 struct Coalesce {
     pending: HashMap<String, watch::Sender<Option<Result<(), OpenErrorKind>>>>,
     recent: Vec<(String, u64)>,
@@ -317,8 +310,6 @@ pub struct ClaudeOpen {
     operations: Operations,
     remote: Arc<dyn Remote>,
     coalesce: Mutex<Coalesce>,
-    /// `readDashboardPreferences().snapshotCleanup.auto !== false`, resolved per copy with the
-    /// TS default-on-error rule.
     snapshot_cleanup_auto: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
@@ -362,8 +353,6 @@ impl ClaudeOpen {
         )
     }
 
-    /// `resolveOpenTarget`: safe-ID shape, membership (manifest then pending), the platform
-    /// launcher and the durable hold. Default-ness plays no part here.
     fn resolve_target(&self, id: &str, platform: &str) -> Result<Target, OpenErrorKind> {
         if !profile_id_pattern(id) {
             return Err(OpenErrorKind::NotFound);
@@ -414,8 +403,6 @@ impl ClaudeOpen {
         })
     }
 
-    /// `claudeOpenUsesManagedHistory`: true only when a verified private policy certainly
-    /// applies; the one refusal raised here is the hold, so a click can join a running Open.
     async fn uses_managed_history(&self, id: &str, platform: &str) -> Result<bool, OpenErrorKind> {
         let target = match self.resolve_target(id, platform) {
             Ok(target) => target,
@@ -432,8 +419,6 @@ impl ClaudeOpen {
         Ok(policy.is_some())
     }
 
-    /// `openClaudeDesktopProfile`: resolve, coalesce repeated clicks, run the optional copy
-    /// inside the same authorized Open, then the launcher.
     async fn open_profile(
         self: &Arc<Self>,
         id: &str,
@@ -491,7 +476,6 @@ impl ClaudeOpen {
         outcome
     }
 
-    /// The opening itself: optional copy, hold recheck, launcher.
     async fn run_open(
         self: &Arc<Self>,
         target: &Target,
@@ -530,8 +514,6 @@ impl ClaudeOpen {
         }
     }
 
-    /// `openClaudeMacLauncher`: the agent opens the wrapper when it proves the step; the fixed
-    /// SSH command is the fallback.
     async fn open_mac(&self, launcher: &Launcher) -> Result<(), OpenErrorKind> {
         let launcher_path = check_path(launcher.launcher_path.as_deref(), "mac")?;
         if !launcher_path.ends_with(".app") {
@@ -569,8 +551,6 @@ impl ClaudeOpen {
         }
     }
 
-    /// `openClaudeWindowsLauncher`: the agent starts the fixed task when it proves the step;
-    /// the fixed SSH command is the fallback.
     async fn open_windows(
         &self,
         launcher: &Launcher,
@@ -760,7 +740,6 @@ pub fn snapshot_cleanup_auto(ccs_dir: &Path) -> bool {
     value["snapshotCleanup"]["auto"] != json!(false)
 }
 
-/// The wall clock in milliseconds.
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

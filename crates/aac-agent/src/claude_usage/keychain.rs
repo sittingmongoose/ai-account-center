@@ -1,13 +1,9 @@
-//! macOS login Keychain reads with user interaction disabled, and CommonCrypto AES-128-CBC
-//! (`_mac_keychain_read_bytes`, `_mac_keychain_unlocked`, `_mac_aes128_cbc_decrypt`).
-//! Other platforms have no Keychain: every item is absent.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 pub(crate) const NOT_FOUND: i32 = -25300;
 #[cfg(target_os = "macos")]
 const ACL_OR_LOCKED: [i32; 2] = [-25293, -25308];
 
-/// `_mac_keychain_account`: $USER, else the OS user name, else Claude Code's own default.
 #[allow(unsafe_code)]
 pub(crate) fn account() -> String {
     let valid = |s: &str| {
@@ -81,7 +77,6 @@ mod ffi {
     }
 }
 
-/// Whether the default login Keychain is unlocked in this security session, without UI.
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 pub(crate) fn unlocked() -> bool {
@@ -103,9 +98,6 @@ fn over_ssh() -> bool {
         || std::env::var_os("SSH_CLIENT").is_some_and(|v| !v.is_empty())
 }
 
-/// One generic password: `Ok(bytes)`, `Err(NOT_FOUND)` when absent, `Err(status)` otherwise.
-/// Only Claude Code items (`allow_cli`) may use `/usr/bin/security`, and only in an unlocked,
-/// non-SSH desktop session after the API refused for ACL or lock reasons.
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 pub(crate) fn read(service: &str, account: &str, allow_cli: bool) -> Result<Vec<u8>, i32> {
@@ -166,7 +158,6 @@ pub(crate) fn read(_: &str, _: &str, _: bool) -> Result<Vec<u8>, i32> {
     Err(NOT_FOUND)
 }
 
-/// Electron safeStorage AES-128-CBC with PKCS#7 padding through CommonCrypto.
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 pub(crate) fn aes128_cbc_decrypt(key: &[u8; 16], iv: &[u8; 16], data: &[u8]) -> Option<Vec<u8>> {
@@ -207,7 +198,6 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
 
-    /// Electron's macOS safeStorage round trip: CommonCrypto encrypt, then this decrypt.
     #[allow(unsafe_code)]
     #[test]
     fn safe_storage_cbc_round_trip() {

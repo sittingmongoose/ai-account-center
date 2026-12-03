@@ -1,7 +1,3 @@
-//! Short-lived, fixed LaunchAgents in the owner's GUI bootstrap session (Python
-//! `app_update_macos.py`). An SSH process, even through `launchctl asuser`, can keep
-//! its SSH security session; launching through `gui/<uid>` gives Keychain clients
-//! the login session. No credential files or Keychain settings are read or changed.
 use super::xml;
 use crate::apps::updater::{
     CommandSpec, Context, UpdateFailure,
@@ -11,10 +7,8 @@ use crate::apps::updater::{
 use serde_json::{Map, Value, json};
 use std::{ffi::OsString, path::Path, time::Duration};
 
-/// The fixed prompt that warms Muse's sign-in in the GUI session.
 pub(crate) const MUSE_WARM_PROMPT: &str = "Reply with the word: ok";
 
-/// The only two package-owned operations a GUI LaunchAgent may run: no supplied argv or path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GuiAction {
     MuseWarm,
@@ -66,9 +60,6 @@ fn uid() -> u32 {
     }
 }
 
-/// Python `_tail(path)`: the last bytes of one of the agent's private output files.
-/// Over the limit the tail is kept from its first whole line: the end holds the app's
-/// own refusal words, and a cut first line could lose a credential line's marker.
 pub(super) fn tail(path: &Path, limit: u64) -> String {
     use std::io::{Read as _, Seek as _, SeekFrom};
     let Ok(mut file) = std::fs::File::open(path) else {
@@ -94,7 +85,6 @@ pub(super) fn tail(path: &Path, limit: u64) -> String {
     String::from_utf8_lossy(&data).into_owned()
 }
 
-/// The first `<prefix><value>` line of `launchctl print`, with leading whitespace allowed.
 fn field<'a>(output: &'a str, prefix: &str) -> Option<&'a str> {
     output.lines().find_map(|line| {
         line.trim_start_matches([' ', '\t', '\x0b', '\x0c', '\r'])
@@ -102,7 +92,6 @@ fn field<'a>(output: &'a str, prefix: &str) -> Option<&'a str> {
     })
 }
 
-/// (`state`, `last exit code`) of a `launchctl print <service>` answer.
 pub(super) fn service_state(output: &str) -> (Option<String>, Option<i64>) {
     let state = field(output, "state = ")
         .filter(|value| !value.is_empty())
@@ -114,7 +103,6 @@ pub(super) fn service_state(output: &str) -> (Option<String>, Option<i64>) {
     (state, exited)
 }
 
-/// The LaunchAgent property list (Python's `plistlib.dumps` dict).
 pub(super) fn agent_plist(label: &str, argv: &[String], folder: &Path) -> String {
     let environment: Map<String, Value> = NO_AUTO_UPDATE
         .iter()
@@ -138,10 +126,6 @@ fn launchctl(args: &[&str]) -> Vec<OsString> {
         .collect()
 }
 
-/// Python `gui_command(action, timeout)`: run one fixed package operation as a
-/// LaunchAgent in this user's GUI session and wait for it. A logged-out GUI is
-/// `mac_gui_unavailable`; a locked Keychain `mac_keychain_locked`; another non-zero
-/// exit `update_failed` with the app's own words kept in memory for classification.
 pub(crate) async fn mac_gui_command(
     cx: &Context,
     action: GuiAction,

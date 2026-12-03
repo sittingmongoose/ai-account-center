@@ -1,4 +1,3 @@
-//! Codex login preparation and identity-checked install under the existing lock order.
 use crate::{public_auth::storage, signin_callbacks};
 use aac_core::signin::ErrorCode;
 use aac_files::{

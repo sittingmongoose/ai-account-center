@@ -12,21 +12,18 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-/// One identity read's cache: the four stored paths' identity tuple keys a two-second reuse.
 struct IdentityCache {
     key: String,
     identity: LiveIdentity,
     expires: i64,
 }
 
-/// The process's mutable Antigravity state.
 struct State {
     identity: Option<IdentityCache>,
     service: QuotaService,
     cooldowns: Cooldowns,
 }
 
-/// The process's one Antigravity host per CCS root (Accounts and Profiles share it).
 fn hosts() -> &'static Mutex<HashMap<PathBuf, Arc<Host>>> {
     static HOSTS: OnceLock<Mutex<HashMap<PathBuf, Arc<Host>>>> = OnceLock::new();
     HOSTS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -110,7 +107,6 @@ impl Host {
         Some(identity)
     }
 
-    /// Read and verify the native credential for a lifecycle operation without cache reuse.
     pub(crate) fn read_native_credential(&self) -> Option<(Vec<u8>, String)> {
         let snap = aac_files::antigravity_store::UbuntuFileStore::new(&self.home)
             .read_current()
@@ -224,7 +220,6 @@ fn read_credential_bytes(
     (sha256_hex(&bytes) == record.credential.fingerprint).then_some(bytes)
 }
 
-/// The four stored paths' identity tuple (`native-credential-transport.ts` `fileIdentity`).
 fn file_identity(home: &Path) -> Option<String> {
     let parts = [
         home.to_path_buf(),

@@ -40,7 +40,6 @@ use tokio::net::UnixListener;
 
 const SECRET_HEADER: &str = "x-aac-boot-secret";
 
-/// G16c: the display zone's facts the front door sends with an owned Status request.
 #[derive(Deserialize)]
 struct ZoneHeader {
     #[serde(rename = "timeZone")]
@@ -60,12 +59,8 @@ impl ZoneHeader {
     }
 }
 const PRINCIPAL_HEADER: &str = "x-aac-principal";
-/// The named reason of a private 503 (L1).
 const DECLINE_HEADER: &str = "x-aac-decline";
-/// Request inputs are capped at 4 MiB.
 const INPUT_CAP: usize = 4 * 1024 * 1024;
-/// The Analytics view's fixture read carries a whole answer: two years of hour rows is several megabytes, and the
-/// composer's own answer can be too (`GET /api/views/analytics`'s page context allows the same order). Still bounded.
 const VIEW_INPUT_CAP: usize = 16 * 1024 * 1024;
 
 /// Per-service-boot configuration, delivered through a private stdin pipe, never argv.
@@ -103,7 +98,6 @@ pub struct Boot {
     /// Legacy boot field retained for compatibility with the previous supervisor.
     #[serde(default)]
     pub native_usage_snapshot: bool,
-    /// The public host started this private service without a worker.
     #[serde(default)]
     embedded_dashboard: bool,
 }
@@ -129,10 +123,8 @@ struct Shared {
     feeds: Feeds,
     approvals: Arc<crate::account_approvals::Approvals>,
     lifecycle: Option<crate::public_auth::native_owners::NativeOwners>,
-    /// M5 lane K: the claims file's writer lease, held from first use to the end of the boot.
     reset_claims: crate::reset_claims::ResetClaims,
     app_update_jobs: Option<BoundJobs>,
-    /// G17: the Home feed producer (the TS producer's work, in process).
     producer: Arc<crate::home_producer::HomeProducer>,
     account_usage: crate::account_usage::AccountUsageCache,
     native_usage: bool,
@@ -140,36 +132,24 @@ struct Shared {
     agents: Arc<crate::agent_transport::Agents>,
     collection: Arc<crate::collection::Collection>,
     cursor: Arc<crate::account_usage::cursor::Reader>,
-    /// R3: the hosted store, when the boot carries its config.
     store: Option<Arc<crate::store_host::StoreHost>>,
-    /// R4: the owned Status readers, when the boot carries their config.
     status_owned: Option<Arc<crate::status_owned::StatusOwned>>,
-    /// R4: the owned Scoreboard, when the boot carries its config.
     scoreboard_owned: Option<Arc<crate::scoreboard_owned::ScoreboardOwned>>,
-    /// G18: the aac-usage share snapshot publisher, fed by the front door's samples.
     usage: Arc<crate::usage_snapshot::UsageSnapshot>,
-    /// G13: the Claude Open job owner, when the boot binds it.
     claude_open: Option<Arc<crate::claude_open::open::ClaudeOpen>>,
-    /// G16b: the answer store's writer, with the owned Status readers.
     answers_owned: Option<Arc<crate::answers_owned::AnswersOwned>>,
-    /// G16c: the Status feed's producers, with the owned Status readers.
     status_produce: Option<Arc<crate::status_produce::Produce>>,
-    /// Singleflight for fed Status composition (`x-aac-feed`).
     status_compose: crate::status_fed::StatusCompose,
-    /// R5/A2: whether the Analytics activity pass is in flight (the read's `refreshing`).
     analytics_live: Arc<crate::analytics_live::Live>,
-    /// Bounded 4-entry generation-keyed Analytics response cache (eliminates per-poll recompute).
     analytics_cache: Arc<crate::analytics_saved::Saved>,
 }
 
-/// Direct in-process handle to an embedded private service router.
 #[derive(Clone)]
 pub(crate) struct LocalService {
     router: Router,
 }
 
 impl LocalService {
-    /// Invoke the private service router directly in process (no Unix socket hop, shared `Bytes`).
     pub(crate) async fn call(&self, request: Request) -> Option<Response> {
         let service = hyper_util::service::TowerToHyperService::new(self.router.clone());
         hyper::service::Service::call(&service, request).await.ok()
@@ -300,10 +280,6 @@ impl Boot {
         }
     }
 
-    /// The socket lives in `aac-http-<bootId>/http.sock` under either `<ccsDir>/run` or a short
-    /// private folder: `aac-<hash12>` (in `$XDG_RUNTIME_DIR` or a configured run folder) or
-    /// `<hash12>` inside a private `aac-<uid>` folder (in `/tmp`). Every folder on the way is a
-    /// real 0700 folder of the root's owner; the hash binds the short folder to this root.
     fn validate(&self) -> io::Result<()> {
         if !self.ccs_dir.is_absolute()
             || fs::canonicalize(&self.ccs_dir)? != self.ccs_dir
@@ -425,7 +401,6 @@ async fn boundary(State(state): State<AppState>, mut req: Request, next: Next) -
     response
 }
 
-/// The private 503 with its named reason. The bodies are the M3 ones.
 fn decline(handler: Handler, reason: Decline) -> Response {
     let error = match handler {
         Handler::Settings => "TypeScript settings fallback required",
@@ -453,8 +428,6 @@ fn decline(handler: Handler, reason: Decline) -> Response {
     response
 }
 
-/// R3: a store call's error reply, the binding's `<code>: <message>` in an `error` field.
-/// Not a decline: TS's store handle turns it back into the rejection the NAPI call gave.
 fn store_error(error: &str) -> Response {
     (
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -463,7 +436,6 @@ fn store_error(error: &str) -> Response {
         .into_response()
 }
 
-/// One row's endpoint: the table's roles, then its handler under its budget.
 async fn endpoint(state: AppState, row: Arc<Row>, req: Request) -> Response {
     let Some(principal) = req.extensions().get::<VerifiedPrincipal>().cloned() else {
         return unauthorized();
@@ -1764,8 +1736,6 @@ fn parse_settings(bytes: &[u8]) -> Result<AccountRefreshSettings, Decline> {
 struct SocketGuard {
     path: PathBuf,
     inode: u64,
-    /// The boot folder, then a short socket folder: removed when empty, after our socket (L1),
-    /// so a front door that died without cleaning up leaves nothing behind once the service ends.
     folders: Vec<PathBuf>,
 }
 impl Drop for SocketGuard {
@@ -1800,9 +1770,6 @@ pub async fn serve(
     .await
 }
 
-/// Start the embedded private service for the public front door and deliver a direct
-/// [`LocalService`] router handle so in-process calls skip the Unix socket hop.
-/// `agents` is the boot's one `Agents` pool, shared with the public owners (MEM7 lane 2).
 pub(crate) async fn serve_embedded(
     boot: Boot,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,

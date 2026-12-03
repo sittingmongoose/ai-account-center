@@ -1,4 +1,3 @@
-//! Exact port of `scripts/account-usage/plan_common.py` and `scripts/account-usage/plan_usage.py`.
 use crate::failover_additional::{
     CollectionError, DpapiUnprotect, PlanHttpBody, PlanTransport,
     desktop::{ReadTracker, now_unix_secs, parse_iso_utc},
@@ -65,7 +64,6 @@ static SAFARI_COOKIE_NAME_RE: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap_or_else(|_| unreachable!("constant regex"))
 });
 
-/// `plan_common.retry_after_seconds` clamped to `aac_providers::PLAN_RETRY_AFTER`.
 pub(crate) fn retry_after_seconds(value: Option<&str>, now_secs: f64) -> f64 {
     let mut seconds: Option<f64> = None;
     if let Some(raw) = value.filter(|s| s.len() <= 128) {
@@ -356,20 +354,9 @@ pub(crate) fn parse_go(payload: &Value) -> Result<(Option<String>, Vec<Value>), 
     Ok((Some("Go".to_owned()), windows))
 }
 
-/// Mistral's monthly budgets for the key's workspace: the read Mistral Vibe's own client makes.
 pub(crate) const MISTRAL_BUDGET_URL: &str = "https://api.mistral.ai/v1/billing/budget";
-/// The plan name for the same key (`plan_name`); optional, a failed read only leaves it out.
 pub(crate) const MISTRAL_SUBSCRIPTION_URL: &str = "https://api.mistral.ai/v1/billing/subscription";
 
-/// `GET /v1/billing/budget`: `vibe_budget` (the $300/month Vibe pool that Mistral's Vibe client /
-/// T3 Vibe provider spends, tracked as the main `rate_limit` pool for headline meters and
-/// burn/pace) and `api_budget` (the $30/month API pool that omp and direct API clients spend,
-/// tracked as a `spend` side line), each `{usage_percentage (0-100), initial_budget, currency,
-/// reset_at, payg_enabled}`; the top-level copies of the API budget are ignored. Both reset on the
-/// 1st of the month. An absent budget, or one without a percent, is left out. The used amount is
-/// Mistral's `usage_amount` when it sends one, else the reported percent of the reported budget;
-/// amounts are shown only with a currency code. There are no hourly or weekly windows in this
-/// answer.
 pub(crate) fn parse_mistral(payload: &Value) -> Result<Vec<Value>, CollectionError> {
     let mut windows = Vec::new();
     for (field, key, label, kind) in [
@@ -419,7 +406,6 @@ pub(crate) fn parse_mistral(payload: &Value) -> Result<Vec<Value>, CollectionErr
     valid_windows(windows)
 }
 
-/// `GET /v1/billing/subscription` `plan_name` (`INDIVIDUAL`, `TEAM`, ...) as a plan label.
 pub(crate) fn mistral_plan(payload: &Value) -> Option<String> {
     let name = payload.get("plan_name").and_then(Value::as_str)?;
     let lower = name.to_ascii_lowercase();
@@ -1609,7 +1595,6 @@ pub(crate) fn key_fingerprint(secret: &str) -> String {
     format!("sha256:{}", &sha256_hex(secret.as_bytes())[..16])
 }
 
-/// Read one AAC-owned key store record (`plan_common.aac_key_credential`).
 pub(crate) fn aac_key_credential(
     provider: &str,
     key_id: &str,
@@ -1707,7 +1692,6 @@ pub(crate) fn aac_key_credential(
     valid
 }
 
-/// Read one Qwen browser console capsule (`plan_common._qwen_console_capsule`).
 pub(crate) fn qwen_console_capsule(
     home: &Path,
     capsule_id: &str,
@@ -2061,7 +2045,6 @@ pub(crate) fn safari_qwen_candidates(
     result
 }
 
-/// Default `reqwest` implementation of [`PlanTransport`] matching `plan_common.HttpClient`.
 pub(crate) struct ReqwestPlanTransport {
     client: reqwest::Client,
     deadline: Instant,
@@ -2229,7 +2212,6 @@ impl PlanTransport for ReqwestPlanTransport {
     }
 }
 
-/// Aliases in `~/.local/share/opencode/auth.json` for plan providers.
 pub(crate) fn opencode_aliases(provider: ProviderId) -> &'static [&'static str] {
     match provider {
         ProviderId::KimiCode => &["kimi-for-coding", "kimi-code"],
@@ -2240,7 +2222,6 @@ pub(crate) fn opencode_aliases(provider: ProviderId) -> &'static [&'static str] 
     }
 }
 
-/// Environment variable names for plan providers.
 pub(crate) fn env_var_names(provider: ProviderId) -> &'static [&'static str] {
     match provider {
         ProviderId::KimiCode => &["KIMI_CODE_API_KEY", "KIMI_API_KEY"],

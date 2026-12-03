@@ -230,9 +230,6 @@ mod tests {
     use crate::account_usage::contract::analytics_window;
     use aac_views::antigravity::pool_window_value;
 
-    /// Row `container-status-gaps` (b): the fleet's machine name for the 1070ti box is
-    /// `gtx1070ti` while its hostname is `1070ti` (`status_tools.rs`'s fleet sample), so an
-    /// observation that kept the fleet name used to fall through `platform()` and lose its platform.
     #[test]
     fn the_1070ti_box_is_ubuntu_under_both_of_its_names() {
         for host in ["1070ti", "gtx1070ti", "ubuntu", "nas1", "odroid"] {

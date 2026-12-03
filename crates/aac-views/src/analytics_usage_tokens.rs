@@ -79,7 +79,6 @@ pub fn tokens_view(
         .collect()
 }
 
-/// The token count of one type (`K[t.k]`).
 fn value_of(totals: &Totals, key: &str) -> f64 {
     match key {
         "in" => totals.input,
@@ -89,7 +88,6 @@ fn value_of(totals: &Totals, key: &str) -> f64 {
     }
 }
 
-/// The cost of one type (`C.cost[t.k]`).
 fn value_of_cost(costs: &TypeCosts, key: &str) -> f64 {
     match key {
         "in" => costs.input,
@@ -99,7 +97,6 @@ fn value_of_cost(costs: &TypeCosts, key: &str) -> f64 {
     }
 }
 
-/// One end of the cache box (`reads`/`writes`).
 fn cache_side(token: f64, cost: f64, available: bool, share: String, note: &str) -> Value {
     json!({
         "tok": if available { tokc(token) } else { "Unavailable".to_owned() },

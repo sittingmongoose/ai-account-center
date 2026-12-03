@@ -1,7 +1,3 @@
-//! `ai-account-center dashboard proxy <command>`: the LAN HTTPS reverse proxy, ported from
-//! src/commands/dashboard-proxy-command.ts. Same messages, exit codes, validation order and
-//! backup behaviour; the config save goes through the product writer (cli/config_write.rs).
-
 use super::{config_write, tls};
 use serde_json::{Value, json};
 use std::path::Path;

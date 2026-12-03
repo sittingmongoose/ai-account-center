@@ -82,7 +82,6 @@ pub fn decode_snapshot(value: Value) -> Result<Snapshot, ()> {
     Ok(Snapshot { fields, records })
 }
 
-/// The service's canonical base64 shape check.
 fn base64_shape(text: &str) -> bool {
     let bytes = text.as_bytes();
     let data = |part: &[u8]| {
@@ -111,12 +110,10 @@ fn base64_shape(text: &str) -> bool {
     }
 }
 
-/// `wireSnapshot` for a record list alone (the verify-transcripts request).
 fn wire_records(records: &[Record]) -> Value {
     json!({"records": records.iter().map(sync::wire_record).collect::<Vec<_>>()})
 }
 
-/// The expected launchers for the policy rebind, from the resolved profile.
 fn expected<'a>(profile: &'a Profile, platform: &str) -> Option<ExpectedLauncher<'a>> {
     let launcher = match platform {
         "mac" => profile.mac.as_ref()?,
@@ -129,14 +126,11 @@ fn expected<'a>(profile: &'a Profile, platform: &str) -> Option<ExpectedLauncher
     })
 }
 
-/// The copy sequence's mutable state: one durable marker per Open, re-armed per batch.
 struct Sequence {
     marker: Option<PendingMarker>,
     stop_reason: Option<String>,
 }
 
-/// The adapters the core calls, built over the fixed helper transport exactly as the TS
-/// service builds its closures.
 struct HelperAdapters<'a> {
     ccs_dir: &'a Path,
     profile: &'a Profile,
@@ -149,7 +143,6 @@ struct HelperAdapters<'a> {
 }
 
 impl HelperAdapters<'_> {
-    /// One helper call with the service's envelope, size cap and canonical-receipt checks.
     async fn call(
         &self,
         target: &str,
@@ -190,7 +183,6 @@ impl HelperAdapters<'_> {
         json!({"status": "refused", "createdCount": 0, "recoveryRequired": false, "ownedFilesRolledBack": true})
     }
 
-    /// The append adapter: policy recheck, marker arm/rearm, progress, append, trusted finish.
     async fn append(&self, payload: AppendPayload<'_>) -> Result<Value, ()> {
         let current = load_policy(
             self.ccs_dir,

@@ -1,4 +1,3 @@
-//! Bounded read-only Status files. The source handle is confined before any bytes are read.
 use aac_files::read::{ReadPolicy, opened_path};
 #[cfg(unix)]
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -10,17 +9,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// The roots the Status file routes may read. The service derives them; the request body's `root` is accepted
-/// for wire compatibility and ignored (auth audit F16).
 #[derive(Clone, Debug)]
 pub(crate) struct FileRoots {
-    /// The agent-reports share: card media under `v1/writers/<writer>/…` and the reports half of deliverables.
     pub reports: PathBuf,
-    /// The mounted Cursor share: deliverable files under `share/…`.
     pub share: PathBuf,
 }
 
-/// The roots this install serves from, from its own environment.
 pub(crate) fn service_roots() -> FileRoots {
     FileRoots {
         reports: aac_status::share::agent_reports_root(
@@ -30,7 +24,6 @@ pub(crate) fn service_roots() -> FileRoots {
     }
 }
 
-/// Resolve a validated deliverable path against its service-owned namespace.
 fn deliverable_location<'a, 'b>(
     roots: &'a FileRoots,
     path: &'b str,
@@ -61,7 +54,6 @@ fn deliverable_location<'a, 'b>(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Input {
-    /// Accepted for wire compatibility; the service's own roots decide (F16).
     #[allow(dead_code)]
     root: PathBuf,
     writer: Option<String>,
@@ -109,16 +101,11 @@ fn confined(root: &Path, base: &str, relative: &str) -> Option<(File, u64)> {
     Some((file, size))
 }
 
-/// The resolved target through the one hardened open: a regular file, never a link, opened
-/// without blocking, the descriptor proved to be the checked inode. The callers apply their own
-/// size rules (a media type's cap is known only after its header is read).
 fn open_resolved(target: &Path) -> Option<(File, u64)> {
     let (file, meta) = aac_files::read::open(target, &ReadPolicy::capped(u64::MAX)).ok()?;
     Some((file, meta.len()))
 }
 
-/// TS `isWriterName`: the machine is one of computers.json's `machineId`s, never a copied list
-/// (big review Wonder L6).
 fn writer_ok(writer: &str) -> bool {
     crate::account_reads::machine_ids().is_some_and(|machines| writer_in(writer, &machines))
 }
@@ -204,7 +191,6 @@ fn legacy(route: &str, roots: &FileRoots, bytes: &[u8]) -> Option<Value> {
 #[serde(deny_unknown_fields)]
 struct FileInput {
     kind: String,
-    /// Accepted for wire compatibility; the service's own roots decide (F16).
     #[allow(dead_code)]
     root: PathBuf,
     writer: Option<String>,
@@ -333,7 +319,6 @@ pub fn answer(route: &str, roots: &FileRoots, bytes: &[u8]) -> Option<Value> {
 
 type FileReply = (Value, Option<(File, u64)>);
 
-/// Prepare a public file reply and, for GET, its verified handle positioned at the range start.
 pub(crate) fn prepare(route: &str, roots: &FileRoots, bytes: &[u8]) -> Option<FileReply> {
     let input: FileInput =
         crate::json_object::from_slice(bytes, &["kind", "root", "writer", "path", "range", "head"])
@@ -536,7 +521,6 @@ fn confined_media(root: &Path, writer: &str, path: &str) -> Option<(File, u64)> 
 mod tests {
     use super::*;
 
-    /// F16: the confinement roots come from the service, never from the request body.
     #[cfg(unix)]
     fn roots_at(dir: &Path) -> FileRoots {
         FileRoots {

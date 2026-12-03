@@ -1,5 +1,3 @@
-//! Locate root entries from YAML events, never by deserializing retired values or expanding
-//! aliases. Source bytes stay intact; only the temporary active input substitutes null values.
 use crate::RETIRED_SECTIONS;
 use aac_core::{Cause, Failure};
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,15 +34,11 @@ struct Root {
     entries: Vec<Entry>,
     end: usize,
     flow: bool,
-    /// Anchor id to the root entry that defines it.
     anchors: BTreeMap<usize, usize>,
-    /// Alias anchor ids used inside each root entry.
     aliases: Vec<(usize, usize)>,
 }
 
 impl Root {
-    /// Whether a retired entry aliases an anchor an active entry defines. Retired bytes are
-    /// copied verbatim while active values are re-rendered, so such an alias would dangle.
     fn retired_alias_from_active(&self) -> bool {
         self.aliases.iter().any(|(entry, id)| {
             self.entries

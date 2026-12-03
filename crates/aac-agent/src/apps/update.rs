@@ -1,5 +1,3 @@
-//! Host update coordinator with durable results. Each app runs through its Rust
-//! `AppUpdater` (`updater::runner`); Windows apps run in the interactive task.
 use super::{
     updater::{
         Shared,
@@ -88,8 +86,6 @@ pub(crate) async fn run(
     }
 }
 
-/// The optional app subset older dashboards never send. It is deliberately a
-/// closed list of known app IDs, never an argument for the installer.
 fn scope(value: &Value) -> Option<Vec<&'static str>> {
     let listed = value.as_array()?;
     if listed.is_empty() || listed.len() > APP_INVENTORY.len() {
@@ -410,8 +406,6 @@ impl Worker {
         }
     }
 
-    /// The job's cancel file as a check the runner polls. An unreadable marker
-    /// counts as cancelled: stopping is the safe answer for an installer.
     fn cancel_check(&self, job: &str) -> Cancelled {
         let worker = self.clone();
         let job = job.to_owned();
@@ -635,8 +629,6 @@ fn ordered(platform: Platform) -> Vec<&'static str> {
     order
 }
 
-/// The requested apps in dispatch order. Without a request scope (older dashboards)
-/// this is the fixed full sweep, exactly as before.
 fn expected(platform: Platform, scope: Option<&[&'static str]>) -> Vec<&'static str> {
     ordered(platform)
         .into_iter()
@@ -693,8 +685,6 @@ struct Journal {
     platform: String,
     results: serde_json::Map<String, Value>,
     running: Vec<String>,
-    /// The requested apps in the platform's dispatch order. A journal saved by an
-    /// older agent (or a full sweep) has none, and that keeps the full sweep.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     apps: Option<Vec<String>>,
 }
@@ -840,9 +830,6 @@ mod tests {
         }
     }
 
-    /// UPD-2: the wire target reaches this through the binary; this drives the
-    /// coordinator itself, so a moved frame or an unsaved journal fails without a
-    /// subprocess being spawned.
     #[cfg(feature = "parity-fixtures")]
     #[tokio::test]
     async fn an_update_run_emits_its_frames_and_saves_the_journal_for_a_one_app_scope() {
@@ -917,9 +904,6 @@ mod tests {
         );
     }
 
-    /// UPD-2: `follow_up` is the entry point no wire test reaches. A cancelled job
-    /// must be recorded as skipped rather than refused, and an installer that cannot
-    /// follow up must refuse instead of inventing a row.
     #[cfg(feature = "parity-fixtures")]
     #[tokio::test]
     async fn a_cancelled_follow_up_saves_the_skipped_row_and_a_fixture_never_follows_up() {
@@ -984,7 +968,6 @@ mod tests {
         assert!(!after.acp_pending());
     }
 
-    /// W6: no helper fallback answer is left: another computer's platform is refused.
     #[tokio::test]
     async fn a_foreign_platform_is_refused_never_a_helper_fallback() {
         let foreign = match Platform::native() {

@@ -24,7 +24,6 @@ pub const CLOCK_KEYS: [&str; 3] = ["generatedAt", "ageSeconds", "cacheAgeSeconds
 pub struct Writer {
     full: Vec<u8>,
     identity: Vec<u8>,
-    /// Inside a clock-only member: the identity text skips everything written.
     hidden: usize,
 }
 

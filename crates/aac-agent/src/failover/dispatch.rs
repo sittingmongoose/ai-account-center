@@ -1,4 +1,3 @@
-//! Public failover boundary. Adapters retain credentials; only reconstructed fields leave it.
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -451,7 +450,6 @@ pub(crate) struct Context {
     pub claude_profile: Option<Value>,
 }
 pub(crate) trait Adapter {
-    /// Private rows may carry underscore fields. Errors mean unverified discovery.
     fn inventory(&mut self, context: &Context) -> Result<Value, ()>;
     async fn collect(&mut self, candidate: &Value, context: &Context) -> Value;
 }

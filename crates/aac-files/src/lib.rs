@@ -201,7 +201,6 @@ pub struct OwnedStore {
     path: PathBuf,
     max_size: usize,
     parents: Parents,
-    /// The declared replacement mode (0644 for share rows, otherwise 0600).
     mode: u32,
     _lock: StoreLock,
 }
@@ -454,7 +453,6 @@ impl OwnedStore {
         }
     }
 
-    /// Make the row's folders under `root` by its rule, then take its lease.
     fn open(
         root: &Path,
         relative: &Path,
@@ -538,7 +536,6 @@ impl OwnedStore {
         })
     }
 
-    /// Accept a lease descriptor from the front door for a registered private file.
     #[cfg(unix)]
     fn inherit(
         root: &Path,
@@ -962,8 +959,6 @@ impl OwnedStore {
         }
     }
 
-    /// [`OwnedStore::write_with`] with a hook after each step (the test seam for a write
-    /// interrupted mid-way).
     fn write_staged(
         &self,
         write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
@@ -1185,7 +1180,6 @@ impl OwnedStore {
     }
 }
 
-/// The steps of one replacement, for the interrupted-write tests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
     Staged,
@@ -1264,9 +1258,6 @@ fn private_cache_metadata(meta: &fs::Metadata, directory: bool, single: bool) ->
         }
 }
 
-/// Windows reports synthetic permission bits; the profile ACL owns privacy there, exactly as
-/// the TS cache reader treats it. Rust's stable metadata exposes no link count there, so the
-/// hard-link refusal is a Linux guarantee (the TS reader sees Node's `nlink` on both).
 #[cfg(not(unix))]
 fn private_cache_metadata(meta: &fs::Metadata, directory: bool, single: bool) -> bool {
     !meta.file_type().is_symlink()
@@ -1306,8 +1297,6 @@ pub fn hard_link_identity(path: &Path) -> Option<(u64, u64)> {
     }
 }
 
-/// Whether a cache file has exactly one name. The TS cache reader refuses a hard link on
-/// every platform; Unix reads the count from `lstat`, Windows from one handle query.
 #[cfg(unix)]
 fn single_link(path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
@@ -1319,7 +1308,6 @@ fn single_link(path: &Path) -> bool {
     windows_links(path).is_some_and(|links| links == 1)
 }
 
-/// `GetFileInformationByHandle`'s `nNumberOfLinks` for one regular file.
 #[cfg(windows)]
 fn windows_links(path: &Path) -> Option<u32> {
     let file = fs::File::open(path).ok()?;
@@ -1349,7 +1337,6 @@ fn windows_handle_links(file: &File) -> Option<u32> {
     (ok != 0).then(|| unsafe { info.assume_init() }.nNumberOfLinks)
 }
 
-/// The folder the writer leased: its own handle on Unix, its recorded identity on Windows.
 #[cfg(unix)]
 fn lease_folder(lock: &File, _parent: &Path) -> Option<fs::Metadata> {
     lock.metadata().ok()
@@ -1360,9 +1347,6 @@ fn lease_folder(_lock: &File, parent: &Path) -> Option<fs::Metadata> {
     fs::symlink_metadata(parent).ok()
 }
 
-/// Two observations of one file: dev/ino on Unix; on Windows Rust's stable metadata exposes
-/// no file id, so the creation stamp, size and last-write stamp together stand in. Any
-/// difference refuses the deletion, which is the fail-safe direction.
 #[cfg(unix)]
 fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
@@ -1422,7 +1406,6 @@ fn open_lock_at(dir: &File, name: &std::ffi::OsStr) -> Result<File, Failure> {
     Ok(file)
 }
 
-/// Open (or create, 0600) a writer's `<name>.lock` file without following a link.
 fn open_lock(path: &Path) -> Result<File, Failure> {
     reject_special(path, true)?;
     let mut options = fs::OpenOptions::new();
@@ -1466,7 +1449,6 @@ pub fn try_lock_file(path: &Path) -> Result<File, Failure> {
     Ok(file)
 }
 
-/// The folder itself as a lease descriptor: a real folder, never a link.
 fn open_folder(path: &Path) -> Result<File, Failure> {
     #[cfg(unix)]
     {
@@ -1622,8 +1604,6 @@ fn sync_directory(path: &Path) -> Result<(), Failure> {
 
 #[cfg(test)]
 mod tests {
-    //! Interrupted replacements: whatever step fails, the committed file stays whole and no
-    //! staging file is left; after the rename, the new file is whole and the folder is synced.
     #![allow(clippy::unwrap_used)]
     use super::*;
 
@@ -1748,7 +1728,6 @@ mod tests {
         assert_eq!(fs::metadata(&elsewhere).unwrap().mode() & 0o777, 0o755);
     }
 
-    /// The TS cache reader refuses a hard link on every platform; so does the cache writer.
     #[test]
     fn a_hard_linked_cache_file_is_refused_and_only_one_name_is_accepted() {
         let dir = tempfile::tempdir().unwrap();

@@ -68,7 +68,6 @@ fn read(path: &std::path::Path) -> Map<String, Value> {
     map
 }
 
-/// The synthetic rows: every flag on, so each consumer meets it.
 fn add_synthetic(providers: &mut Map<String, Value>, tools: &mut Map<String, Value>) {
     let rows = providers["providers"].as_object_mut().expect("providers");
     let order = rows
@@ -103,7 +102,6 @@ fn add_synthetic(providers: &mut Map<String, Value>, tools: &mut Map<String, Val
         );
 }
 
-/// Lowercase words joined by single hyphens: never an integer key, so JS keeps file order.
 fn id_ok(id: &str) -> bool {
     !id.is_empty()
         && id.split('-').all(|word| {
@@ -292,7 +290,6 @@ fn write_providers(out: &mut String, table: &Map<String, Value>) {
     .expect("write");
 }
 
-/// One ordered id list of a table: names rows it lists, never repeats one.
 fn id_list(table: &Map<String, Value>, key: &str, known: &Map<String, Value>) -> Vec<String> {
     let list = table[key]
         .as_array()
@@ -311,7 +308,6 @@ fn id_list(table: &Map<String, Value>, key: &str, known: &Map<String, Value>) ->
     ids
 }
 
-/// `[(&str, &str)]` pairs of a JSON object, in file order.
 fn pair_literals(map: &Map<String, Value>) -> String {
     map.iter()
         .map(|(key, value)| {
@@ -326,7 +322,6 @@ fn pair_literals(map: &Map<String, Value>) -> String {
         .join(", ")
 }
 
-/// `providers.json`'s consumer views: provider id orders and the route and pricing maps.
 fn write_provider_views(out: &mut String, table: &Map<String, Value>) {
     let rows = table["providers"].as_object().expect("providers");
     for (key, name, doc) in [
@@ -403,8 +398,6 @@ fn write_provider_views(out: &mut String, table: &Map<String, Value>) {
     .expect("write");
 }
 
-/// `tools.json`'s consumer views: the activity order, CLI targets, tool providers, the app
-/// inventory and each tool's legacy cache rebuild version.
 fn write_tool_views(out: &mut String, table: &Map<String, Value>, providers: &Map<String, Value>) {
     let rows = providers["providers"].as_object().expect("providers");
     let analytics = table["analyticsTools"].as_object().expect("analyticsTools");
@@ -510,7 +503,6 @@ fn write_tool_views(out: &mut String, table: &Map<String, Value>, providers: &Ma
     .expect("write");
 }
 
-/// A list of lowercase word ids that names no table row of its own (`cliTargets`, `appInventory`).
 fn word_list(table: &Map<String, Value>, key: &str) -> Vec<String> {
     let list = table[key]
         .as_array()

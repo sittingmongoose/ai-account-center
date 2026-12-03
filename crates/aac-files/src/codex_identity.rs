@@ -52,8 +52,6 @@ pub struct Display {
     pub account_id: Option<String>,
 }
 
-/// Node's lenient base64url decode: indifferent padding and non-canonical trailing bits accepted.
-/// Encoding is unpadded, the JWT form.
 fn b64() -> base64::engine::GeneralPurpose {
     use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
     GeneralPurpose::new(
@@ -307,9 +305,6 @@ pub fn read_login(path: &Path, complete: bool) -> Option<(Identity, Vec<u8>)> {
     ))
 }
 
-/// A fresh read for the live-login check: `Ok(Some)` verified, `Ok(None)` absent or unverifiable,
-/// `Err` when the hardened read refuses a path TypeScript might still read (a link, foreign owner
-/// or oversized file), so the caller declines and TypeScript answers.
 fn read_for_live(path: &Path) -> Result<Option<(String, Option<Binding>)>, ()> {
     let bytes = match crate::read_bounded(path, MAX_AUTH_BYTES) {
         Ok(bytes) => bytes,

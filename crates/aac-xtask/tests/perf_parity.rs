@@ -665,11 +665,6 @@ fn compares_unrounded_values_so_4_kib_over_fails_while_exact_passes() {
     }
 }
 
-/// The committed ceilings have to sit within a named headroom of the runs recorded in the same
-/// file (`baselineMeasured` and `stages.*.measured`). Without this every assertion above passes
-/// for any positive number, so widening the budget without a new measurement (95 -> 900 MiB
-/// steady, the TEST-AUDIT U-9 row) stayed green. Ported from
-/// `tests/unit/scripts/memory-budget.test.ts`, deleted with the JavaScript tool.
 #[test]
 fn committed_memory_limits_stay_within_a_step_of_their_measured_runs() {
     const SLACK: f64 = 1.25;
@@ -681,9 +676,6 @@ fn committed_memory_limits_stay_within_a_step_of_their_measured_runs() {
             .unwrap_or_else(|| panic!("missing number at {field}"))
     }
 
-    /// A ceiling is neither below its measurement (it would fail every run it guards) nor more
-    /// than a step above it (it no longer measures anything). `extra` is the absolute slack the
-    /// recorded calibration used for that metric.
     fn tracks_measurement(limit: f64, measured: f64, extra: f64) -> Result<(), String> {
         if measured < 0.0 {
             return Err(format!("measured {measured} MiB is negative"));

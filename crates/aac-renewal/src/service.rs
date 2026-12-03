@@ -430,7 +430,6 @@ mod tests {
         }
     }
 
-    /// A sandboxed root: the status read never touches a real home.
     fn temp_deps() -> (tempfile::TempDir, CodexProfileRenewalServiceDeps) {
         let root = tempfile::tempdir().expect("tempdir");
         let ccs_dir = root.path().join(".ccs");

@@ -1,4 +1,3 @@
-//! History wire admission and guarded create-only writes.
 use super::*;
 use aac_files::history_transaction::{self as storage, Guard, Record};
 use std::collections::HashMap;

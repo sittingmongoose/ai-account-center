@@ -15,7 +15,6 @@ type Object = Map<String, Value>;
 
 const MAX_PROFILES: usize = 1000;
 const MAX_HISTORY_BYTES: usize = 1024 * 1024;
-/// `validTimestamp`: `new Date(t)` is valid up to 8.64e15.
 const MAX_TIME: f64 = 8.64e15;
 const USAGE_FIELDS: [(&str, &str); 5] = [
     ("fh", "fiveHour"),
@@ -25,7 +24,6 @@ const USAGE_FIELDS: [(&str, &str); 5] = [
     ("xu", "extra"),
 ];
 
-/// `readText(value, max)`: a non-blank string of at most `max` UTF-16 units without controls.
 fn text(value: Option<&Value>, max: usize) -> Admit<&str> {
     let text = req(value.and_then(Value::as_str))?;
     if trim(text).is_empty() || utf16_len(text) > max || has_control(text) {
@@ -54,7 +52,6 @@ struct Launcher<'a> {
     ssh: Option<&'a str>,
 }
 
-/// `readLauncher`.
 fn launcher(value: &Value, windows: bool) -> Admit<Launcher<'_>> {
     let object = req(value.as_object())?;
     let ssh = optional(object, "sshHost", 128)?;
@@ -86,7 +83,6 @@ fn launcher(value: &Value, windows: bool) -> Admit<Launcher<'_>> {
     })
 }
 
-/// `publicLauncher`: the launcher without its private SSH alias.
 fn public_launcher(launcher: &Launcher<'_>) -> Object {
     let mut out = Object::new();
     out.insert("launcherName".into(), json!(launcher.name));
@@ -102,7 +98,6 @@ fn public_launcher(launcher: &Launcher<'_>) -> Object {
     out
 }
 
-/// One `readProfile` row as `listClaudeDesktopProfileMetadata` publishes it; also its id.
 fn profile(value: &Value) -> Admit<(Option<&str>, Value)> {
     let object = req(value.as_object())?;
     let email = text(object.get("email"), 254)?;
@@ -190,7 +185,6 @@ fn sample(status: &str, sampled_at: Value, utilization: Object) -> [(&'static st
     ]
 }
 
-/// `readCachedSample(contents)`.
 fn cached_sample(history: Option<&str>) -> Admit<[(&'static str, Value); 3]> {
     let missing = || sample("needs-sign-in", Value::Null, Object::new());
     let unavailable = || sample("unavailable", Value::Null, Object::new());

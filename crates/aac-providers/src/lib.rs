@@ -276,8 +276,6 @@ mod tests {
         }
     }
 
-    /// The consumer views equal the hand lists the crates held before they were derived, value
-    /// for value and, where the consumers read them in order, order for order.
     #[test]
     fn consumer_views_keep_the_old_lists() {
         let providers = |rows: Vec<&'static Provider>| -> Vec<&'static str> {

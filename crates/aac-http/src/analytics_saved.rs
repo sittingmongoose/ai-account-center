@@ -1,4 +1,3 @@
-//! Bounded compressed Analytics answers and per-filter singleflight with stale-while-revalidate.
 use crate::compress::CachedBody;
 use aac_store::{analytics_cache, engine::Engine};
 use aac_views::decline::Decline;
@@ -244,8 +243,6 @@ impl Saved {
     }
 }
 
-/// Scope stale responses to the same account inventory and disclosure preferences. Time and
-/// database generation can change behind a stale answer; identity and capture policy cannot.
 pub(crate) fn keys(
     engine: &Engine,
     root: &std::path::Path,

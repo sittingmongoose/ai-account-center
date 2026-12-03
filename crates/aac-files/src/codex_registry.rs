@@ -573,7 +573,6 @@ enum Node {
     Scalar(String, Style),
 }
 
-/// A parsed scalar's resolved kind: only string and null survive validation for known fields.
 fn scalar_is_string(node: &Node) -> Option<String> {
     match node {
         Node::Scalar(value, Style::Single | Style::Double) => Some(value.clone()),
@@ -601,7 +600,6 @@ impl<'a> Parser<'a> {
         line.len() - line.trim_start_matches(' ').len()
     }
 
-    /// Parse a block mapping whose entries sit at `indent`.
     fn map(&mut self, indent: usize) -> Option<Node> {
         let mut entries: Vec<(String, Node)> = Vec::new();
         while let Some(line) = self.peek() {
@@ -667,7 +665,6 @@ fn unescape_double(s: &str) -> Option<String> {
     Some(out)
 }
 
-/// Split `key: rest` honoring quoted keys; returns the key and the remainder after the colon.
 fn split_key(content: &str) -> Option<(String, &str)> {
     if let Some(rest) = content.strip_prefix('\'') {
         let end = rest.find('\'')?;

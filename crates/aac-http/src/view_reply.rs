@@ -12,7 +12,6 @@ use axum::{
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-/// The clock-only keys the identity leaves out, as `sendRevalidatedView` does.
 const CLOCK_KEYS: [&str; 3] = ["generatedAt", "ageSeconds", "cacheAgeSeconds"];
 
 fn without_clock(value: &Value) -> Value {
@@ -28,7 +27,6 @@ fn without_clock(value: &Value) -> Value {
     }
 }
 
-/// Lowercase hex of a SHA-256 digest: one String, no per-byte allocation (the ETag is written per request).
 pub(crate) fn hex_digest(digest: &[u8; 32]) -> String {
     const HEX: [u8; 16] = *b"0123456789abcdef";
     let mut out = [0u8; 64];
@@ -46,9 +44,6 @@ pub fn etag(view: &Value) -> String {
     format!("W/\"{}\"", hex_digest(&digest))
 }
 
-/// One pre-encoded view answer from a service or local owner: either `304 Not Modified`
-/// (short-circuited before splicing or copying) or a `200 OK` payload carrying shared `Bytes`
-/// (raw or pre-compressed gzip) plus its uncompressed length and `ETag`.
 pub(crate) enum EncodedView {
     NotModified {
         etag: String,
@@ -115,8 +110,6 @@ pub fn respond_tagged(name: &'static str, version: u32, bytes: Vec<u8>, etag: &s
     response
 }
 
-/// Respond from an [`EncodedView`]: `304 Not Modified` with empty body or `200 OK` with shared
-/// `Bytes` (pre-compressed gzip or raw JSON) and its view/ETag headers.
 pub(crate) fn respond_encoded(name: &'static str, version: u32, view: EncodedView) -> Response {
     match view {
         EncodedView::NotModified { etag } => {

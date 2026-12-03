@@ -1,5 +1,3 @@
-//! OpenCode console GET-only workspace wallet reader, ported from
-//! `browser-bridge/opencode-muse/native-host/opencode_console.py`.
 use crate::{
     failover_additional::desktop::{now_unix_secs, parse_iso_utc, utc_now_iso_secs},
     failover_special::{WalletError, WalletTransport},
@@ -78,7 +76,6 @@ impl WalletError {
     }
 }
 
-/// Parse `Retry-After` using `opencode_console.retry_after` (`0..=86400`, ceiling, `None` on bad input).
 pub(crate) fn retry_after(value: Option<&str>, now_secs: f64) -> Option<f64> {
     let raw = value?;
     if raw.len() > 128 {
@@ -97,7 +94,6 @@ pub(crate) fn retry_after(value: Option<&str>, now_secs: f64) -> Option<f64> {
     Some(seconds.ceil().clamp(0.0, 86_400.0))
 }
 
-/// Normalize ISO-8601 UTC timestamp with millisecond precision (`opencode_console.iso`).
 pub(crate) fn iso(value: Option<&Value>) -> Option<String> {
     let raw = value?.as_str()?;
     if raw.len() > 64 {
@@ -121,7 +117,6 @@ fn has_invalid_cookie_char(value: &str) -> bool {
         .any(|c| c == ';' || (c as u32) <= 0x20 || (c as u32) == 0x7f)
 }
 
-/// Validate OpenCode console cookies (`opencode_console.validate_cookies`).
 pub(crate) fn validate_cookies(values: &Value, now_secs: f64) -> Result<Vec<Value>, WalletError> {
     let Some(arr) = values.as_array() else {
         return Err(WalletError::new("no_browser_cookie"));
@@ -217,7 +212,6 @@ pub(crate) fn cookie_header(cookies: &[Value]) -> String {
         .join("; ")
 }
 
-/// Validate capsule bytes already read via `failover_special::strict_read` (never touches disk).
 pub(crate) fn parse_capsule_bytes(
     raw: &[u8],
     now_secs: f64,

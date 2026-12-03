@@ -1,10 +1,3 @@
-//! The product config writer for admin CLI commands: the TS writer's lockfile protocol
-//! (src/config/loader/io-locks.ts), backup naming and atomic 0600 save. The YAML layout is this
-//! writer's canonical block style rather than js-yaml's; the parsed settings are what the
-//! dashboard reads, every section outside the changed one keeps its value, and retired launcher
-//! sections travel as their original raw blocks (appended after the active document). Unlike the
-//! TS save, defaults are not materialized into the file: the dashboard merges them on read.
-
 use serde_json::{Map, Value, json};
 use std::{
     collections::BTreeMap,
@@ -24,7 +17,6 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Up to one second of retries, then the writer reports the lock (TS withConfigWriteLock).
 fn acquire(dir: &Path) -> Option<aac_files::ConfigLock> {
     for _ in 0..LOCK_RETRIES {
         if let Ok(lock) = aac_files::ConfigLock::take(dir) {
@@ -191,7 +183,6 @@ fn atomic_write(file: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// The canonical block-YAML spelling of one value, shared with the codex registry writer.
 pub(crate) fn emit_yaml(value: &Value) -> String {
     emit_document(value)
 }
@@ -283,7 +274,6 @@ fn scalar(value: &Value) -> String {
     }
 }
 
-/// A JSON string literal is a valid YAML double-quoted scalar (same escapes), for both parsers.
 fn quote(text: &str) -> String {
     serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into())
 }

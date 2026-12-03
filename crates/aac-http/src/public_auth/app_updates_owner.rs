@@ -1,10 +1,3 @@
-//! The app-update job routes on the public listener: status, start, retry and cancel.
-//!
-//! Admission is the retired TypeScript route's, in order: a browser session, the dashboard
-//! origin and JSON content type for the three writes, an empty query and empty JSON object, and
-//! `no-store` on every answer. The job owner (Lane H) runs beside the front door on Unix and
-//! Windows; the M0 fixture owner replaces it only in a `parity-fixtures` build.
-
 use super::{DashboardAccess, DashboardEvents, DashboardPrincipal, Reply};
 use crate::app_update_routes::{BoundJobs, LaneHJobs, Operation};
 use crate::app_updates::AppUpdates;
@@ -12,7 +5,6 @@ use axum::{extract::Request, http::Method};
 use serde_json::{Map, Value};
 use std::{path::PathBuf, sync::Arc};
 
-/// One boot's job owner.
 #[derive(Clone)]
 pub(super) struct Owner {
     jobs: Arc<BoundJobs>,
@@ -21,7 +13,6 @@ pub(super) struct Owner {
 }
 
 impl Owner {
-    /// The job owner for this boot. `events` publishes job progress to the dashboard.
     pub(super) fn start(
         root: PathBuf,
         events: DashboardEvents,
@@ -49,7 +40,6 @@ impl Owner {
         }
     }
 
-    /// The owner for one boot that answers through the shared host.
     #[cfg(unix)]
     pub(super) fn start_with_host(
         root: PathBuf,
@@ -63,13 +53,10 @@ impl Owner {
         }
     }
 
-    /// The four exact routes, including the trailing-slash spelling the TypeScript router
-    /// accepts and HEAD over GET for the status read.
     pub(super) fn owns(method: &Method, path: &str) -> bool {
         operation(method, path).is_some()
     }
 
-    /// Serve one owned request. The caller already checked [`Self::owns`].
     pub(super) async fn handle(&self, request: Request) -> Reply {
         let path = request.uri().path().trim_end_matches('/');
         let Some(operation) = operation(request.method(), path) else {
@@ -202,7 +189,6 @@ mod tests {
     use super::*;
     use axum::http::Method;
 
-    /// X2 (TEST-AUDIT): `origin_present` and `same_origin` are separate facts.
     fn access(secure: bool, origin_present: bool) -> DashboardAccess {
         DashboardAccess {
             auth_enabled: true,
@@ -234,8 +220,6 @@ mod tests {
             .unwrap()
     }
 
-    /// F2 (AUTH-AUDIT): starting an app update installs and replaces the app, so it needs a
-    /// secure hop and a present dashboard origin before the job owner is consulted.
     #[tokio::test]
     async fn an_app_update_needs_a_secure_hop_and_a_present_origin() {
         let dir = tempfile::tempdir().unwrap();

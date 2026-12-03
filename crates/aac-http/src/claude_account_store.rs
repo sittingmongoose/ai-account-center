@@ -1,4 +1,3 @@
-//! Shared Claude lifecycle record validation for Open and Accounts.
 use aac_files::{
     read::{self, Read},
     registry,
@@ -6,7 +5,6 @@ use aac_files::{
 use serde_json::{Value, json};
 use std::path::Path;
 
-/// The pending registry's tighter `CLAUDE_PROFILE_ID` (`^[a-z][a-z0-9-]{1,31}$`).
 pub(crate) fn pending_id(id: &str) -> bool {
     let bytes = id.as_bytes();
     (2..=32).contains(&bytes.len())
@@ -16,7 +14,6 @@ pub(crate) fn pending_id(id: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
 }
 
-/// JavaScript `\s` for the email and trim rules.
 pub(crate) fn is_js_space(c: char) -> bool {
     matches!(
         c,
@@ -31,7 +28,6 @@ pub(crate) fn is_js_space(c: char) -> bool {
     )
 }
 
-/// The manifest reader's `readText`: nonempty after JS trim, bounded UTF-16 length, no C0/DEL.
 pub(crate) fn read_text(value: &Value, max: usize) -> Option<&str> {
     let text = value.as_str()?;
     if text.trim_matches(is_js_space).is_empty()
@@ -60,7 +56,6 @@ pub struct Launcher {
     pub ssh_host: Option<String>,
 }
 
-/// The pending registry's `parseLauncher`: exact key allowlist, required name/path/alias.
 pub(crate) fn parse_pending_launcher(value: &Value) -> Option<Launcher> {
     let map = value.as_object()?;
     const ALLOWED: [&str; 5] = [
@@ -103,7 +98,6 @@ pub(crate) fn parse_pending_launcher(value: &Value) -> Option<Launcher> {
     Some(launcher)
 }
 
-/// The pending registry's `TIMESTAMP` shape.
 pub(crate) fn timestamp_shape(value: &str) -> bool {
     let bytes = value.as_bytes();
     let digits = |range: std::ops::Range<usize>| {

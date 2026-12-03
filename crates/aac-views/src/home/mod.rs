@@ -30,10 +30,6 @@ pub(crate) type Acc<'a> = &'a Map<String, Value>;
 
 const COMPUTERS_JSON: &str = include_str!("../../../../web-dashboard/public/computers.json");
 
-/// The page's provider registry (view-model.mjs `PROVIDER_REGISTRY`: id, label, long label,
-/// sign-in, multi) and its card providers (`CARD_PROVIDERS`) are the shared table's dashboard
-/// rows (config/tables/providers.json `page`, `card`); tests/spec/tables.test.ts binds the page's
-/// copies to the same table.
 fn registry() -> impl Iterator<
     Item = (
         &'static aac_providers::Provider,
@@ -55,7 +51,6 @@ pub struct Ctx {
     pub updated_at: Option<String>,
     /// R1b (fed): the held generation's memo for this page zone and style; `None` computes everything.
     pub memo: Option<std::sync::Arc<memo::Memo>>,
-    /// The served pages can omit individual quota readings outside the reading domain.
     pub(crate) partial_quota_numbers: bool,
 }
 
@@ -72,8 +67,6 @@ fn duration(ms: i64) -> String {
 }
 
 impl Ctx {
-    /// A quota reading this build will format: while served, a reading outside `aac_num`'s reading domain is dropped
-    /// alone (its meter keeps an honest unavailable) instead of declining the whole view.
     fn quota_number(&self, number: Option<f64>) -> Option<f64> {
         number.filter(|&n| !self.partial_quota_numbers || aac_num::view::reading_admitted(n))
     }
@@ -156,7 +149,6 @@ impl Ctx {
     }
 }
 
-/// `run(value, strong, tone)`.
 fn run(text: impl Into<String>, strong: bool, tone: &str) -> Run {
     Run {
         text: text.into(),
@@ -168,7 +160,6 @@ fn plain(text: impl Into<String>) -> Run {
     run(text, false, "")
 }
 
-/// view-model.mjs `wordsOf`.
 fn words_of(runs: &[Run]) -> Vec<Run> {
     runs.iter()
         .flat_map(|r| {
@@ -197,7 +188,6 @@ fn plural(n: usize) -> &'static str {
     if n == 1 { "account" } else { "accounts" }
 }
 
-/// view-model.mjs `planLabel` (`provider` only matters for Cursor).
 pub(crate) fn plan_label(plan: &str, provider: Option<&str>) -> R<String> {
     if provider == Some("cursor") {
         let x = [
@@ -231,7 +221,6 @@ pub(crate) fn plan_label(plan: &str, provider: Option<&str>) -> R<String> {
     }
 }
 
-/// cursor-data.mjs `cursorPlanNote`.
 fn cursor_plan_note(account: Acc) -> &'static str {
     let plan = text(account.get("plan"));
     if !is_str(account.get("provider"), "cursor")
@@ -258,7 +247,6 @@ fn cursor_plan_note(account: Acc) -> &'static str {
     }
 }
 
-/// view-model.mjs `isMaxPlan`.
 fn is_max_plan(account: Acc) -> R<bool> {
     if !is_str(account.get("provider"), "claude") {
         return Ok(false);
@@ -310,7 +298,6 @@ fn is_pro_plan(account: Acc) -> R<bool> {
     }
 }
 
-/// view-model.mjs `claudeSignInNeeded`.
 fn claude_sign_in_needed(account: Acc) -> String {
     let list = array(account.get("signInNeeded"));
     let has = |p: &str| list.iter().any(|v| is_str(Some(v), p));
@@ -322,11 +309,6 @@ fn claude_sign_in_needed(account: Acc) -> String {
         .join(" and ")
 }
 
-/// `text(email) || text(label) || fallback`.
-/// view-model.mjs `accountName`: the name the owner gave the account is the heading and its email
-/// the line under it. A label that only repeats the email or the provider's name is no name; then
-/// the heading stays the email, else the label. `ownerEmail` (typed where the provider reports
-/// none) shows only without a provider email. Returns (heading, email line).
 pub(crate) fn account_name(account: Acc, fallback: &str) -> (String, String) {
     let email = match text(account.get("email")) {
         "" => text(account.get("ownerEmail")),
@@ -353,7 +335,6 @@ pub(crate) fn account_name(account: Acc, fallback: &str) -> (String, String) {
     )
 }
 
-/// `account.sampledAt || account.fetchedAt`.
 fn sampled_at(account: Acc<'_>) -> R<Option<&str>> {
     Ok(match str_field(account.get("sampledAt"))? {
         Some(s) if !s.is_empty() => Some(s),
@@ -365,10 +346,6 @@ fn normal(account: Acc) -> bool {
     is_str(account.get("status"), "ok") || is_str(account.get("status"), "cached")
 }
 
-/// A cell for a window the account's reading lacks. Its words follow the read, never the row's display status (a
-/// Claude row says "Sign-in needed on Mac" over a good read): "Not reported" only on a Live or Cached read, where
-/// the provider sent nothing for the window; after a failed, refused or unknown read the window cannot be proven,
-/// so "Unavailable" (phone UI fix round 2, 2026-12-02).
 fn missing_cell(account: Acc) -> MeterView {
     MeterView {
         na_text: missing_words(account, "Not reported").into(),
@@ -376,7 +353,6 @@ fn missing_cell(account: Acc) -> MeterView {
     }
 }
 
-/// `reported` on a Live or Cached read, else "Unavailable".
 fn missing_words(account: Acc, reported: &'static str) -> &'static str {
     if normal(account) {
         reported
@@ -385,9 +361,6 @@ fn missing_words(account: Acc, reported: &'static str) -> &'static str {
     }
 }
 
-/// Each provider section's age-or-status word. A reading that is not normal says why (its status) and, when the
-/// reading itself carries a sample time, how old it is: a ten-minute-old failure and a twelve-hour-old one never
-/// look alike. `fetchedAt` is when we last tried, not when the provider read, so it is never an age here.
 fn age_or_status(cx: &Ctx, account: Acc) -> R<String> {
     if normal(account) {
         return cx.relative(sampled_at(account)?);
@@ -398,7 +371,6 @@ fn age_or_status(cx: &Ctx, account: Acc) -> R<String> {
     ]))
 }
 
-/// R1b: an account part kept in the memo when `account` is an account of the held generation, else computed.
 fn kept_account(
     cx: &Ctx,
     account: Acc,
@@ -415,8 +387,6 @@ fn kept_account(
     }
 }
 
-/// The account's visible windows under its own provider (`visibleWindows(account.provider, account)`), kept in the
-/// memo by position for an account of the held generation.
 fn visible_of<'a>(cx: &Ctx, account: Acc<'a>) -> R<Vec<Win<'a>>> {
     let compute = || windows::visible(str_field(account.get("provider"))?, account);
     let Some((memo, a)) = cx
@@ -440,7 +410,6 @@ fn meters_of<'a>(cx: &Ctx, account: Acc<'a>) -> R<Vec<Win<'a>>> {
         .filter(windows::is_meter)
         .collect())
 }
-/// [`meters_of`] and the remaining visible windows (the amounts), from one `visible` pass.
 fn meters_and_amounts<'a>(cx: &Ctx, account: Acc<'a>) -> R<(Vec<Win<'a>>, Vec<Win<'a>>)> {
     Ok(visible_of(cx, account)?
         .into_iter()
@@ -669,7 +638,6 @@ fn claude_section(
     })
 }
 
-/// view-model.mjs `codexAmountsRuns`.
 fn codex_amounts(cx: &Ctx, account: Acc) -> R<Vec<Run>> {
     let ws = windows::visible(Some("codex"), account)?;
     let credits = ws
@@ -1010,7 +978,6 @@ fn antigravity_section(
     })
 }
 
-/// `text(plan).replace(new RegExp('^' + escaped(label) + '\\s*', 'i'), '')` for the ASCII registry labels.
 fn without_label<'p>(plan: &'p str, label: &str) -> &'p str {
     let c: Vec<char> = plan.chars().collect();
     if !ci_at(&c, 0, label) {
@@ -1274,8 +1241,6 @@ mod page_words_tests {
     use super::*;
     use std::sync::Arc;
 
-    /// The page's path to the words: `Fmt::fed` takes the browser's zone and the clock as injected
-    /// facts, so this runs off the browser and without `aac-status` (`--no-default-features`).
     #[test]
     fn fed_words_read_the_injected_clock_and_zone() {
         let zone = Zone::proven(0, aac_num::ecma::MAX_TIME, &[[0, 0]])

@@ -22,7 +22,6 @@ const RENEWAL_STATES: [&str; 6] = [
     "not_signed_in",
 ];
 
-/// `NAME`: an identifier start, then up to 63 identifier characters.
 fn name(value: &Value) -> Option<String> {
     let s = value.as_str()?;
     let bytes = s.as_bytes();
@@ -38,7 +37,6 @@ fn name(value: &Value) -> Option<String> {
     Some(s.to_owned())
 }
 
-/// `WORD`: a lowercase state word.
 fn word(value: &Value) -> Option<String> {
     let s = value.as_str()?;
     let bytes = s.as_bytes();
@@ -54,7 +52,6 @@ fn word(value: &Value) -> Option<String> {
     Some(s.to_owned())
 }
 
-/// `EMAIL`: local@domain, neither part carrying whitespace, @, / or \.
 fn email(value: &Value) -> Option<String> {
     let s = value.as_str()?.to_lowercase();
     let (local, domain) = s.split_once('@')?;
@@ -72,7 +69,6 @@ fn email(value: &Value) -> Option<String> {
     }
 }
 
-/// `ISO`: the exact published time form, `YYYY-MM-DDTHH:MM:SS(.f..fff)Z`.
 fn time(value: &Value) -> Option<String> {
     let s = value.as_str()?;
     let b = s.as_bytes();
@@ -114,7 +110,6 @@ fn time(value: &Value) -> Option<String> {
     }
 }
 
-/// `SECRETISH`: link shapes, long token runs and the Anthropic key prefix.
 fn secretish(s: &str) -> bool {
     if s.contains("http:") || s.contains("https:") || s.contains("sk-ant") {
         return true;
@@ -138,7 +133,6 @@ fn secretish(s: &str) -> bool {
     false
 }
 
-/// `plain`: bounded text without secrets or control characters.
 fn plain(value: &Value, max: usize) -> Option<String> {
     let s = value.as_str()?;
     let len = utf16_len(s);

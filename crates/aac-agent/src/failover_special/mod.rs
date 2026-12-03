@@ -209,7 +209,6 @@ pub fn retry_after_seconds(value: Option<&str>, now_secs: f64) -> u64 {
     }
 }
 
-/// Production reqwest-backed transport for `failover_special.HttpClient`.
 struct ReqwestGoogleTransport {
     now_secs: Option<f64>,
     client: Option<reqwest::Client>,
@@ -395,7 +394,6 @@ fn make_absolute(path: &Path) -> Result<PathBuf, StrictErr> {
     }
 }
 
-/// Fixed own-host paths only; never follow links, junctions, or a foreign owner (`failover_special._path`).
 fn strict_path(root: &Path, relative: &Path) -> Result<PathBuf, StrictErr> {
     if relative.is_absolute() {
         return Err(StrictErr::Failed);
@@ -447,7 +445,6 @@ fn strict_path(root: &Path, relative: &Path) -> Result<PathBuf, StrictErr> {
     Ok(current)
 }
 
-/// Hardened private file read matching `failover_special._read` through `aac_files::read::read`.
 fn strict_read(root: &Path, relative: &Path, maximum: usize) -> Result<Vec<u8>, StrictErr> {
     let abs_root = make_absolute(root)?;
     let file = strict_path(&abs_root, relative)?;

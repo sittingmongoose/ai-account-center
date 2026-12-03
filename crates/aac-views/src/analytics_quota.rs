@@ -30,9 +30,6 @@ pub fn quota_providers() -> Vec<(&'static str, &'static str)> {
 /// Antigravity's app-side weekly window: a separate quota from the CLI's.
 pub const ANTIGRAVITY_APP_WEEKLY: &str = "gemini-weekly";
 
-/// The canonical weekly window of a provider, if it has one (`MAIN_WINDOW` in the page's script).
-/// The provider table carries no weekly-window field, so the three keys live here; membership is
-/// still the table's answer (`aac_providers::provider`), never a second provider list.
 pub(crate) fn main_window_key(provider: &str) -> Option<&'static str> {
     aac_providers::provider(provider)?;
     match provider {
@@ -42,7 +39,6 @@ pub(crate) fn main_window_key(provider: &str) -> Option<&'static str> {
     }
 }
 
-/// The kinds that are amounts, not meters: never a quota window.
 fn is_amount(kind: &str) -> bool {
     matches!(kind, "balance" | "extra_usage" | "spend")
 }
@@ -107,7 +103,6 @@ pub struct Window {
     pub reset_at: Option<i64>,
 }
 
-/// The windows a quota row may summarise: not an amount, and never a weekly-scoped one.
 fn summarisable(windows: &[Window]) -> Vec<&Window> {
     windows
         .iter()
@@ -339,7 +334,6 @@ pub fn project(
     }
 }
 
-/// `Math.round` of a percentage, as a whole number the sentence says; `None` where the layer cannot write it.
 fn whole(value: f64) -> Option<i64> {
     let rounded = ecma::math_round(value);
     (rounded.abs() < 9e15).then_some(rounded as i64)
@@ -385,7 +379,6 @@ mod tests {
         }
     }
 
-    /// `sev` at every boundary the page colours by, and the order a sort puts them in.
     #[test]
     fn severity_is_the_colour_contract() {
         assert_eq!(sev(None), "na");
@@ -403,7 +396,6 @@ mod tests {
         assert!(sev_rank("crit") < sev_rank("over"));
     }
 
-    /// The canonical window wins; a scoped weekly never does; Antigravity only uses its CLI weekly.
     #[test]
     fn the_row_summarises_the_canonical_window_and_never_a_scoped_one() {
         let mut scoped = window("seven_day_fable", "week", Some(99.0));
@@ -433,8 +425,6 @@ mod tests {
         assert_eq!(main_window("claude", &[balance]), None);
     }
 
-    /// `bindingWeekly` takes the tightest weekly meter, scoped windows included, and ignores a window with no
-    /// reading.
     #[test]
     fn the_binding_weekly_is_the_tightest_reading() {
         let mut scoped = window("seven_day_opus", "week", Some(97.0));
@@ -457,8 +447,6 @@ mod tests {
         );
     }
 
-    /// `historyOf`: two series under one key merge into one; a duplicate keeps the real reading; an unavailable
-    /// sample stays a gap.
     #[test]
     fn one_history_per_window_key() {
         let point = |at: &str, status: &str, used: Option<f64>, reset: &str| Point {
@@ -514,8 +502,6 @@ mod tests {
         assert_eq!(history_of(&series, "weekly").len(), 0);
     }
 
-    /// The projection's branches, each pinned to the sentence the script writes: no reading, at the limit, due,
-    /// no reset, too thin, flat, running out and fine.
     #[test]
     fn the_pace_says_what_it_can_prove() {
         let zone = new_york();

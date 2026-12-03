@@ -1,47 +1,18 @@
-//! The saved Generic JSONL reader under the native Analytics writer.
-//!
-//! Settings still offers a mapped local usage-log source (`tool: "jsonl"` with
-//! `usageLogFieldMapping` dot paths). The cut's writer reported it as `no_reader`; this module is
-//! the bounded reader that replaces `account-activity-collector.ts`'s `jsonl` request: it applies
-//! the saved-source checks (an absolute, `..`-free root on the dashboard's Ubuntu host; the
-//! mapping keys `config/tables/tools.json` names, with `timestamp` and `model` required), walks the
-//! root with the collector's file, depth, entry, line and row bounds, maps each record's tokens
-//! through its dot paths, and prices the rows through the same [`Pricing`] seam every other source
-//! uses. Malformed lines are skipped, never an error; an unsafe root, a bad mapping or a read that
-//! hits a bound is an honest unavailable state, never a measured zero.
-//!
-//! The writer keeps its side of the contract tiny: [`read`] answers the `jsonl` worker results, the
-//! `jsonl` source-state row and whether the read was complete, and the writer puts the first into
-//! `local`, the last into `local_complete`. Shared roots are read once: a source that resolves
-//! inside another saved source's root, or repeats another generic source's root and mapping, is
-//! left to that source (the collector's `claim` rule), and a saved source's root nested inside a
-//! generic root is excluded from this walk.
 use aac_store::collect::{self, Pricing};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
-/// `MAX_FILES`: one source reads at most this many `.jsonl` files.
 const MAX_FILES: usize = 20_000;
-/// `MAX_DEPTH`: the walk never descends past this depth below the saved root.
 const MAX_DEPTH: usize = 64;
-/// `MAX_DIRECTORIES`: one source visits at most this many directories.
 const MAX_DIRECTORIES: usize = 10_000;
-/// `MAX_ENTRIES`: one source looks at at most this many directory entries.
 const MAX_ENTRIES: usize = 100_000;
-/// `MAX_LINE_BYTES`: a longer line is not a usage record and is left out.
 const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
-/// `MAX_FILE_ROWS`: one file contributes at most this many mapped rows.
 const MAX_FILE_ROWS: usize = 10_000;
-/// `MAX_TOTAL_ROWS`: one pass keeps at most this many mapped rows across its sources.
 const MAX_TOTAL_ROWS: usize = 100_000;
-/// The writer's pass budget: the bytes one pass reads across its sources.
 const MAX_PASS_BYTES: u64 = 64 * 1024 * 1024;
-/// The longest path a saved source may hold (`isUsageLogSource`).
 const MAX_PATH_UNITS: usize = 1024;
-/// `usageLogSources` holds at most this many sources (`isDashboardPreferences`).
 const MAX_SOURCES: usize = 64;
 
-/// One saved source's field mapping, checked against `usageLogFieldMapping`.
 #[derive(Clone, PartialEq, Eq)]
 struct Mapping {
     timestamp: String,
@@ -52,7 +23,6 @@ struct Mapping {
 }
 
 impl Mapping {
-    /// The mapping the source saved, or `None` for one the writer must refuse.
     fn parse(value: Option<&Value>) -> Option<Self> {
         let map = value?.as_object()?;
         if map.is_empty() || map.len() > aac_providers::USAGE_LOG_FIELD_MAPPING.len() {
@@ -93,7 +63,6 @@ impl Mapping {
     }
 }
 
-/// `^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*$` (`FIELD_PATH`).
 fn field_path(path: &str) -> bool {
     path.split('.').all(|part| {
         let mut bytes = part.bytes();
@@ -102,7 +71,6 @@ fn field_path(path: &str) -> bool {
     })
 }
 
-/// `mappedField`: one dot-path step at a time; arrays are never traversed.
 fn mapped_field<'a>(record: &'a Map<String, Value>, path: &str) -> Option<&'a Value> {
     let mut parts = path.split('.');
     let mut current = record.get(parts.next()?)?;
@@ -112,7 +80,6 @@ fn mapped_field<'a>(record: &'a Map<String, Value>, path: &str) -> Option<&'a Va
     Some(current)
 }
 
-/// `mappedCount`: a finite, positive number floors to its token count; anything else is 0.
 fn mapped_count(value: Option<&Value>) -> u64 {
     value
         .and_then(Value::as_f64)
@@ -120,7 +87,6 @@ fn mapped_count(value: Option<&Value>) -> u64 {
         .map_or(0, |n| n.floor() as u64)
 }
 
-/// The mapped row a line contributes, or `None` when it is not a usable record.
 fn mapped_row(line: &[u8], mapping: &Mapping, file: &str, cutoff: i64) -> Option<Value> {
     let record: Value = serde_json::from_slice(line).ok()?;
     let record = record.as_object()?;
@@ -189,14 +155,11 @@ fn mapped_row(line: &[u8], mapping: &Mapping, file: &str, cutoff: i64) -> Option
     Some(Value::Object(row))
 }
 
-/// The row budget one pass still has.
 struct Budget {
     bytes: u64,
     rows: usize,
 }
 
-/// The `.jsonl` files under one root, the saved roots to skip inside it, and whether the walk
-/// stayed inside every bound. Names are visited in sorted order so a truncated walk is stable.
 fn candidate_files(
     root: &Path,
     exclude: &[PathBuf],
@@ -263,7 +226,6 @@ fn candidate_files(
     (files, fault)
 }
 
-/// Read one file's mapped rows: `None` rows within its line and row bounds.
 fn file_rows(
     file: &Path,
     mapping: &Mapping,
@@ -322,7 +284,6 @@ fn file_rows(
     (rows, fault)
 }
 
-/// Add one line's tokens, logged cost and events to the row already counted for its hour.
 fn merge_row(into: &mut Value, line: &Value) {
     let Some(into) = into.as_object_mut() else {
         return;
@@ -339,8 +300,6 @@ fn merge_row(into: &mut Value, line: &Value) {
     }
 }
 
-/// `isUsageLogSource`'s path rule for the dashboard's own Ubuntu host: absolute, bounded, and
-/// never an upward escape.
 fn safe_root(path: &str) -> Option<&Path> {
     let units = aac_views::spread::utf16_len(path);
     if units == 0 || units > MAX_PATH_UNITS || path.contains('\0') || path.contains("..") {
@@ -349,7 +308,6 @@ fn safe_root(path: &str) -> Option<&Path> {
     path.starts_with('/').then(|| Path::new(path))
 }
 
-/// A saved non-generic source's resolved root on this host (the collector's `claim` key).
 fn saved_root(source: &Value, host: &str) -> Option<(String, PathBuf)> {
     if source["host"].as_str() != Some(host) {
         return None;
@@ -364,20 +322,13 @@ fn saved_root(source: &Value, host: &str) -> Option<(String, PathBuf)> {
     Some((tool.to_owned(), root))
 }
 
-/// One pass's `jsonl` read: the worker results, the source-state row, and completeness.
 #[derive(Default)]
 pub(crate) struct Read {
-    /// One worker result per source that was read (the writer's `local["jsonl"]`).
     pub(crate) data: Vec<Value>,
-    /// The `jsonl` state row for the writer's states, when a source was configured.
     pub(crate) state: Option<Value>,
-    /// Whether every configured source was read inside its bounds.
     pub(crate) complete: bool,
 }
 
-/// The saved Generic JSONL sources on `host` when this dashboard does not run there (the VM
-/// seen from a dashboard elsewhere): their folders are read in place only, never over SSH, so
-/// each configured source is unreadable rather than read as empty.
 pub(crate) fn not_in_place(preferences: Option<&Value>, host: &str, now: i64) -> Read {
     let configured = host == "ubuntu"
         && preferences
@@ -393,7 +344,6 @@ pub(crate) fn not_in_place(preferences: Option<&Value>, host: &str, now: i64) ->
     }
 }
 
-/// The saved Generic JSONL sources on `host`, read under `cutoff` and priced at `now`.
 pub(crate) fn read(
     preferences: Option<&Value>,
     host: &str,
@@ -512,7 +462,6 @@ pub(crate) fn read(
     read
 }
 
-/// The writer's `states` row for the `jsonl` tool on `host`.
 fn state_row(host: &str, state: &str, cause: Option<&str>, now: i64) -> Value {
     json!({
         "tool": "jsonl",
@@ -541,7 +490,6 @@ mod tests {
         assert!(not_in_place(None, "ubuntu", 0).state.is_none());
     }
 
-    /// A fixed rate table: the writer's pricing seam, without the registry.
     struct FixturePricing;
 
     impl Pricing for FixturePricing {

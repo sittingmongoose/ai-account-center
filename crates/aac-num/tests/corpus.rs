@@ -29,8 +29,6 @@ fn text(v: &Value) -> Option<&str> {
     v.as_str()
 }
 
-/// Refuses a corpus list that shrank below the committed table: a generator that writes fewer rows (or an emptied
-/// list) would otherwise leave the test passing with nothing compared.
 fn floor(name: &str, got: usize, at_least: usize) -> Result {
     if got < at_least {
         return Err(format!(
@@ -40,8 +38,6 @@ fn floor(name: &str, got: usize, at_least: usize) -> Result {
     Ok(())
 }
 
-/// Collects failures and reports the first few with the total. A collector that compared nothing fails in `done`:
-/// a renamed or emptied fixture list used to exit green.
 struct Check {
     name: &'static str,
     failures: Vec<String>,
@@ -205,8 +201,6 @@ fn ecmascript_number_text_and_rounding_match_node() -> Result {
     c.done()
 }
 
-/// The M3 forms Status and Scoreboard were proven on (formerly aac-http `read_numbers.rs`): `toPrecision`,
-/// `toFixed` and seven `Math.round` expressions, with their admitted domain.
 #[test]
 fn the_view_domain_matches_the_m3_reference_forms() -> Result {
     let doc = load("read-numbers.json")?;
@@ -288,10 +282,6 @@ fn intl_number_format_matches_node_on_its_domain() -> Result {
     c.done()
 }
 
-/// The live quota readings (release 60): the classes `FIN-aac-hotfix-views.md`'s production evidence names — token
-/// limits and usage in the trillions, remaining counts in the thousands, whole percentages with float noise — every
-/// Intl word of them as Node writes it. `admitted` in each row is the reading domain (zero, or a magnitude in
-/// `[1e-22, 1e15]`, integer or not); a value outside it is an honest unavailable, not a formatted number.
 #[test]
 fn the_reading_classes_match_node_intl() -> Result {
     let doc = load("num/readings.json")?;
@@ -515,8 +505,6 @@ fn python_round_repr_and_timestamps_match_cpython() -> Result {
     c.done()
 }
 
-/// The copies L3 deleted, reproduced here only to show where each disagreed with its reference runtime while aac-num
-/// gives the reference's answer (the rows above prove aac-num on every row).
 mod deleted {
     /// aac-api `home::js_number_text` before L3: ECMAScript notation over Rust's shortest digits.
     pub fn js_number_text(x: f64) -> String {

@@ -1,11 +1,3 @@
-//! R4 (DESIGN-M3-COMPLETE 1.2): the owned Status readers. The service scans the agent-reports
-//! share itself — reports, the quota report, status documents every 10 s, the pm-mail registry
-//! every 30 s — on the bounded blocking pool, single-flight per pass. Report captures go into
-//! the hosted store in process; the readers-check rows are written through the registry's
-//! leased writer when the R4 groups own that row. The Status producer shares these snapshots,
-//! and `GET /internal/status/inputs` can project their JSON on demand. Scan clocks can
-//! advance without changing the content generation or sending a `status-changed` event.
-
 use crate::compact_share::check::CompactReadersCheckWriter;
 use crate::compact_share::primitives::CompactSha;
 use crate::compact_share::quota::CompactQuotaReader;
@@ -24,7 +16,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// The share scan cadence; the registry rides every third pass (30 s).
 pub(crate) const SCAN_EVERY_MS: u64 = 10_000;
 const REGISTRY_EVERY_PASSES: u64 = 3;
 
@@ -45,8 +36,6 @@ struct OwnedState {
     last_pins_generation: Option<String>,
 }
 
-/// G16c: one pass's snapshots for the producers. The front door's `GET
-/// /internal/status/inputs` still reads the JSON lazily from the held rows; the producers read these.
 #[cfg(test)]
 pub(crate) struct Scan {
     pub reports: CompactAgentReportsState,
@@ -55,7 +44,6 @@ pub(crate) struct Scan {
     pub registry: CompactRegistrySnapshot,
 }
 
-/// One pass's outcome: the shared typed snapshots the check writer rows and producers read.
 struct Outcome {
     changed: bool,
     times: ScanTimes,
@@ -65,8 +53,6 @@ struct Outcome {
     registry: Arc<CompactRegistrySnapshot>,
 }
 
-/// Freshness is independent of a content generation. An old published snapshot keeps
-/// its own clock if a later scan observes new rows.
 #[derive(Clone, Default)]
 pub(crate) struct ScanTimes {
     pub(crate) reports: Arc<AtomicU64>,
@@ -77,8 +63,6 @@ pub(crate) struct StatusOwned {
     readers: Mutex<Readers>,
     check: Arc<Mutex<CompactReadersCheckWriter>>,
     state: Mutex<OwnedState>,
-    /// Accepted report revisions, by compact `kind\0writer[\0cardId]` key -> binary SHA-256
-    /// (the DB deduplicates across restarts; this map only skips store capture calls).
     accepted: Mutex<IndexMap<Box<str>, CompactSha>>,
     store: Option<Arc<StoreHost>>,
     feeds: Feeds,
@@ -146,7 +130,6 @@ impl StatusOwned {
         }
     }
 
-    /// Scan on the blocking pool, replacing each shared snapshot only on content changes.
     fn scan_blocking(&self, now: u64, registry_due: bool) -> Option<Outcome> {
         let fs = NodeFs;
         let mut readers = self.readers.lock().unwrap_or_else(|p| p.into_inner());
@@ -210,8 +193,6 @@ impl StatusOwned {
         })
     }
 
-    /// One full pass: scan, hold shared Arc snapshots and tell the front door. Returns `None`
-    /// on quiet unchanged ticks so neither producers nor capture/check writers churn at idle.
     async fn scan_pass(self: &Arc<Self>, registry_due: bool) -> Option<(Outcome, u64)> {
         let now = now_ms();
         let owner = Arc::clone(self);
@@ -232,7 +213,6 @@ impl StatusOwned {
         Some((outcome, now))
     }
 
-    /// Capture the scan's new revisions into the hosted store and flush the readers-check rows.
     async fn finish_pass(self: &Arc<Self>, outcome: Outcome, now: u64) {
         self.capture(&outcome.reports, &outcome.docs).await;
         let owner = Arc::clone(self);
@@ -241,8 +221,6 @@ impl StatusOwned {
         let _ = tokio::task::spawn_blocking(move || owner.flush_check(&reports, &docs, now)).await;
     }
 
-    /// The snapshots the front door forwards (and its fallback composer reads), materialized
-    /// lazily from the held shared rows only if this legacy endpoint is called.
     pub(crate) fn inputs(&self) -> Json {
         let (generation, reports_rows, quota, registry, docs_rows, times) = {
             let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -278,9 +256,6 @@ impl StatusOwned {
         })
     }
 
-    /// The readers-check rows, when the R4 groups own that row: the status scan's rows with
-    /// the pins last pushed (`owned-pins`), written through the leased writer. When no pins
-    /// generation exists yet, `pin` is omitted instead of written as `null`.
     fn flush_check(
         &self,
         reports: &CompactAgentReportsState,
@@ -322,8 +297,6 @@ impl StatusOwned {
         ok
     }
 
-    /// Cheap check on quiet ticks: whether `owned-pins` advanced since the last readers-check
-    /// flush.
     fn pins_changed(&self) -> bool {
         if self.owners.owner("readers-check") != Some(Role::RustService) {
             return false;
@@ -337,8 +310,6 @@ impl StatusOwned {
             && state.last_pins_generation.as_deref() != Some(latest.id.as_str())
     }
 
-    /// Re-record and flush readers-check files when `owned-pins` advanced on a quiet tick
-    /// (for example after the first boot pins collect lands or when a thread is pinned/unpinned).
     pub(crate) fn flush_if_pins_changed(&self, now: u64) -> bool {
         if !self.pins_changed() {
             return false;
@@ -353,8 +324,6 @@ impl StatusOwned {
         self.flush_check(&reports, &docs, now)
     }
 
-    /// Report captures into the hosted store (`StatusService.captureReportHistory`): check
-    /// `self.accepted` BEFORE materializing any report doc JSON, and send batches of 64.
     async fn capture(&self, reports: &CompactAgentReportsState, docs: &CompactStatusDocsState) {
         let Some(store) = &self.store else {
             return;
@@ -550,7 +519,6 @@ fn acknowledge(
     }
 }
 
-/// A store error's fixed code, as TS's `storeErrorCode` reads it.
 fn error_code(error: &str) -> &str {
     let code = error.split(": ").next().unwrap_or("");
     if !code.is_empty() && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
@@ -560,8 +528,6 @@ fn error_code(error: &str) -> &str {
     }
 }
 
-/// The job loop: a pass every 10 s, the registry every third pass, single-flight (the loop
-/// awaits each pass), until the service ends.
 pub(crate) async fn jobs(
     owner: Arc<StatusOwned>,
     produce: Option<Arc<crate::status_produce::Produce>>,
@@ -606,7 +572,6 @@ pub(crate) async fn jobs(
     }
 }
 
-/// Prepare the existing share's report folders and publish the package's JSON schemas.
 pub(crate) async fn initialize_reports(root: std::path::PathBuf) {
     let _ = tokio::task::spawn_blocking(move || {
         use std::fs;
@@ -685,8 +650,6 @@ pub(crate) async fn initialize_reports(root: std::path::PathBuf) {
 mod tests {
     use super::*;
 
-    /// The registry JSON is one shared copy: a pass that does not rescan the registry hands the
-    /// producers the same Arc the held state keeps, instead of a deep clone per pass.
     #[test]
     fn a_quiet_pass_shares_the_registry_arc() {
         let root = tempfile::tempdir().expect("share");
@@ -727,11 +690,6 @@ mod tests {
         );
     }
 
-    /// Before pins have ever been collected (`owned-pins` absent from Feeds), readers-check
-    /// receipts omit `pin` instead of telling every writer "no pinned T3 thread has this id".
-    /// Once `owned-pins` arrives (even on a quiet tick with no report file changes), the
-    /// affected check file is flushed with the matched pin; a later empty `[]` pin list writes
-    /// `"pin": null`.
     #[test]
     fn uncollected_pins_omit_pin_field_and_collected_pins_re_flush_readers_check() {
         let root = tempfile::tempdir().expect("share");

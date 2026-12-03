@@ -18,17 +18,13 @@ use aac_num::ecma;
 use aac_num::intl;
 use serde_json::{Value, json};
 
-/// The compact table at the bottom of Session stats (`SESS_TOP`).
 const SESS_TOP: usize = 5;
-/// The table's total across both boxes (`SESS_SHOWN`).
 const SESS_SHOWN: usize = 25;
 
-/// `provOK`: a picked provider narrows the rows.
 fn picked(state: &PageState, provider: &str) -> bool {
     state.prov.is_empty() || state.prov == "all" || state.prov == provider
 }
 
-/// `sum(k)`: the column's total, when every row carries it.
 fn column(rows: &[&crate::analytics_usage::SessionRow], key: &str) -> Option<f64> {
     if rows.is_empty() {
         return None;
@@ -47,7 +43,6 @@ fn column(rows: &[&crate::analytics_usage::SessionRow], key: &str) -> Option<f64
     Some(total)
 }
 
-/// `provName`/`wholeNote`'s range words for the block's note.
 fn whole_note(state: &PageState, data: &ActivityData, zone: &Zone, now: i64) -> R<String> {
     let api_matches = if ["24h", "7d", "30d", "90d", "all"].contains(&state.range.as_str()) {
         data.api_preset == state.range

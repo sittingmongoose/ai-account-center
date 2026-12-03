@@ -37,9 +37,6 @@ impl Service {
         Self::start_in(support::private_root("aac-http-")?, None)
     }
 
-    /// `root` is the fixture's own root, which a test may own when it must build a synthetic caller
-    /// runtime beside it. `caller` holds the runtime folders a developer's shell would export: the
-    /// fixture's own folder still wins, so a test can prove the caller's folder is never read.
     fn start_in(root: tempfile::TempDir, caller: Option<&Path>) -> Result<Self> {
         fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
         let run = root.path().join("run");
@@ -343,9 +340,6 @@ fn compositions_answer_valid_inputs_and_refuse_the_rest() -> Result<()> {
     Ok(())
 }
 
-/// Astra review row 4: the fixture gave the child its own socket root but let it inherit the
-/// caller's runtime folder, so startup's reset sweep enumerated the caller's `aac-reset-codex-*`
-/// folder and reclaimed the dead homes in it. The tagged home must survive untouched.
 #[test]
 fn a_caller_runtime_folder_is_never_read() -> Result<()> {
     let root = support::private_root("aac-http-caller-")?;

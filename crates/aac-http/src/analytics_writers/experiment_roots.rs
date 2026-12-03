@@ -1,4 +1,3 @@
-//! The resumable v1 discovery walk for the dashboard computer's PM-Experiments.
 use super::experiment_signatures as signatures;
 use aac_store::{analytics_cache, engine::Engine};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};

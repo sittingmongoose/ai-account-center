@@ -1,4 +1,3 @@
-//! Public quota rows from the native agent and the packaged provider helper.
 use super::{Desktop, sources::Source};
 use aac_views::antigravity::display_text;
 use serde_json::{Value, json};
@@ -29,9 +28,6 @@ pub(super) fn email(value: &Value) -> Option<String> {
     .then_some(text)
 }
 
-/// The email the owner typed for an account whose provider reports none, under its own key
-/// (`ownerEmail`): display only. `email` stays the provider's, so the analytics identity, the
-/// history keys and every match never see it, and a provider email always wins.
 pub(super) fn owner_email(row: &mut Value, source: &Source) {
     if let Some(email) = source.email.as_deref()
         && row.is_object()
@@ -117,8 +113,6 @@ pub(super) fn windows(value: &Value, limit: usize) -> Vec<Value> {
         .collect()
 }
 
-/// The account row's label: the provider table's Analytics label (sentence case, as the old
-/// hand list had it), else the row's own label, else the id.
 fn label(id: &str) -> &str {
     aac_providers::provider(id)
         .map(|row| {
@@ -383,8 +377,6 @@ pub(super) fn pending_claude(profile: &Value, desktop: Desktop) -> Value {
     })
 }
 
-/// The row's own `needsReauth` flag, as the TS projection reads it: a parked
-/// profile, a rejected login (even with no sample), or a sample that reports it.
 pub(super) fn codex(
     name: &str,
     active: bool,
@@ -438,8 +430,6 @@ pub(super) fn codex(
 mod tests {
     use super::*;
 
-    /// Account rows keep the labels the old hand list spelled out (`LABELS`), and every other
-    /// provider keeps its own label.
     #[test]
     fn account_labels_keep_the_old_hand_list() {
         assert_eq!(label("antigravity"), "Antigravity");
@@ -449,8 +439,6 @@ mod tests {
         assert_eq!(label("retired-provider"), "retired-provider");
     }
 
-    /// R1: the Claude row id never follows the display label; an unnamed profile keeps the
-    /// exact id it had before labels were read (`claude:<id>`, else `claude:<email>`).
     #[test]
     #[allow(clippy::unwrap_used)]
     fn a_claude_row_id_stays_the_profile_id_whatever_its_label() {
@@ -477,8 +465,6 @@ mod tests {
         );
     }
 
-    /// The owner's display email rides under its own key, only when the provider reports
-    /// none, and `email` (the analytics identity) never changes.
     #[test]
     #[allow(clippy::unwrap_used)]
     fn an_owner_email_is_shown_beside_a_missing_provider_email_and_never_replaces_it() {

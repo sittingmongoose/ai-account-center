@@ -365,8 +365,6 @@ fn identity(pid: u32) -> Option<String> {
     (!boot.is_empty()).then(|| format!("{boot}:{start}"))
 }
 
-/// The non-Unix boot records no start-time identity. The platform process probe still checks
-/// whether the marker's PID is alive before a replacement.
 #[cfg(not(unix))]
 fn identity(_pid: u32) -> Option<String> {
     None

@@ -171,8 +171,6 @@ mod tests {
     use crate::public_auth::policy::Network;
     use axum::http::{HeaderMap, Method};
 
-    /// A real `AuthRuntime` over a temporary dashboard root (`public_auth`'s own test builder), so
-    /// the budget is exercised through the type the server uses, not a stand-in.
     fn runtime() -> (
         tempfile::TempDir,
         std::sync::Arc<std::sync::Mutex<AuthRuntime>>,
@@ -215,9 +213,6 @@ mod tests {
         }
     }
 
-    /// Auth audit F3: thirty refused logins from thirty different /56s must block the thirty-first
-    /// even though no single client key spent more than one try. On the base a direct peer never
-    /// reached the server window, so its count stayed at zero and nothing ever blocked.
     #[test]
     fn the_server_login_window_covers_direct_clients() {
         let (_home, runtime) = runtime();
@@ -242,8 +237,6 @@ mod tests {
         );
     }
 
-    /// The server window is spent only by a refused credential: successful sign-ins from new clients
-    /// never consume the shared budget.
     #[test]
     fn a_good_sign_in_never_spends_the_server_window() {
         let (_home, runtime) = runtime();

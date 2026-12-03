@@ -1,6 +1,3 @@
-//! Fixture profiles in temporary folders, with fake credential files only. Each native reading
-//! is compared with what `claude auth status --json` prints for the same files.
-
 use super::*;
 use crate::browser::Waits;
 use crate::config::Config;
@@ -52,7 +49,6 @@ impl Home {
         }
     }
 
-    /// A profile under `~/.claude-t3` with this `.claude.json`.
     fn profile(&self, name: &str, config: &str) -> PathBuf {
         self.write(&format!(".claude-t3/{name}/.claude.json"), config);
         self.path().join(".claude-t3").join(name)
@@ -64,14 +60,12 @@ fn set_mode(path: &Path, mode: u32) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod");
 }
 
-/// `.claude.json` with an account, among the unrelated fields the real file carries.
 fn account(email: &str) -> String {
     format!(
         r#"{{"numStartups":7,"projects":{{"/w":{{"allowedTools":[],"history":[1,2]}}}},"oauthAccount":{{"accountUuid":"acct-fake","emailAddress":"{email}","organizationUuid":"org-fake","organizationName":"Fake Org"}}}}"#
     )
 }
 
-/// `.credentials.json` with fake values.
 fn creds(expires_at: i64, ends: Option<i64>, refresh: bool) -> String {
     let ends = ends.map_or("null".to_owned(), |e| e.to_string());
     let refresh = if refresh {
@@ -84,7 +78,6 @@ fn creds(expires_at: i64, ends: Option<i64>, refresh: bool) -> String {
     )
 }
 
-/// What `claude auth status --json` (2.1.x) prints for a claude.ai sign-in.
 fn cli_claude_ai(email: &str, ends: Option<i64>) -> String {
     let ends = ends.map_or("null".to_owned(), |e| format!("\"{}\"", iso(e)));
     format!(
@@ -398,8 +391,6 @@ fn scan_with(
     (out, said)
 }
 
-/// A computer like the dashboard's: claude.ai profiles, a token-only one, a retired one, a
-/// folder that is not a profile, and a signed-in default folder.
 fn dashboard_home() -> Home {
     let home = Home::new();
     home.profile("party", &account("p@x.party"));
@@ -428,7 +419,6 @@ fn dashboard_home() -> Home {
     home
 }
 
-/// What the CLI scan printed for [`dashboard_home`].
 fn dashboard_cli_output(home: &Home) -> String {
     let h = home.text();
     format!(

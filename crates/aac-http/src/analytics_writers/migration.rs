@@ -1,5 +1,3 @@
-//! Move the retired Analytics files only from the active store owner. The content-addressed
-//! archive preserves data the current readers cannot interpret and survives partial cleanup.
 use aac_files::read::{Ancestors, Read, ReadPolicy};
 use aac_store::engine::Engine;
 use aac_store::error::{Error, Result};

@@ -1,4 +1,3 @@
-//! Import independent history per cache. Elect an owner only for proven Claude mirrors.
 use super::super::{claude_contributions, claude_mirrors, scan_state};
 use super::{Failures, Migration};
 use aac_store::error::{Error, Result};
@@ -18,8 +17,6 @@ fn index_digest(index: &[(String, String)]) -> Result<String> {
     Ok(aac_core::sha256_hex(serde_json::to_vec(index)?))
 }
 
-/// Verify the previous group receipt before another source can change the
-/// index. Keep the proven digests across per-file retries and restarts.
 pub(super) fn previous_index(migration: &Migration<'_>) -> Result<BTreeMap<String, String>> {
     let mut sources: BTreeMap<String, String> = migration
         .store
@@ -201,7 +198,6 @@ fn choose_owners(migration: &Migration<'_>, archives: &[Archive<'_>]) -> Result<
     })
 }
 
-/// The Claude identities of a legacy cache's prints.
 fn claude_identities(cache: &scan_state::Cache) -> claude_mirrors::Identities {
     cache
         .fingerprints

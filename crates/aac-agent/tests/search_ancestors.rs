@@ -75,7 +75,6 @@ async fn search_only_ancestors_keep_the_configured_signin_profile() {
     }
 }
 
-/// G-02: a denied chain refuses the whole verb, never a Python fallback.
 #[tokio::test]
 async fn permission_denied_in_the_chain_declines_the_whole_signin_verb() {
     if aac_files::path::uid() == 0 {

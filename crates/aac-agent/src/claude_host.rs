@@ -1,10 +1,3 @@
-//! M4b `claude-host`: the Claude profile host steps (create, undo, state, session, trash,
-//! restore, purge, open) as one agent verb, replacing the ssh bootstraps of
-//! `claude-host-transport.ts` and the Open commands of `claude-desktop-transport.ts`.
-//! The Mac backend is a native port of the fixed Python program (`claude-host-mac-program.ts`);
-//! the Windows backend generates the reference's fixed PowerShell byte for byte and runs it
-//! locally behind the same encoded bootstrap. Guards stay in the front door: `purge` also
-//! needs the TS-issued permit (`permit.rs`), and every unproven input is refused.
 mod categories;
 mod mac;
 mod permit;
@@ -42,8 +35,6 @@ impl Host {
     }
 }
 
-/// The launcher record's path fields, after `parseLauncher`'s shape checks. The name and
-/// ssh alias are validated and dropped: no backend reads them.
 pub(crate) struct Launcher {
     pub launcher_path: Option<String>,
     pub start_menu_path: Option<String>,
@@ -68,7 +59,6 @@ fn refused(message: &str) -> Failure {
     Failure::new(Cause::Refused, message)
 }
 
-/// `CLAUDE_PROFILE_ID`: `^[a-z][a-z0-9-]{1,31}$`.
 pub(crate) fn profile_id_valid(id: &str) -> bool {
     let bytes = id.as_bytes();
     (2..=32).contains(&bytes.len())
@@ -78,7 +68,6 @@ pub(crate) fn profile_id_valid(id: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
 }
 
-/// `TRASH_NAME`: `^[a-z][a-z0-9-]{1,31}-\d{8}T\d{6}Z$` (ASCII digits, as JS `\d`).
 pub(crate) fn trash_name_valid(name: &str) -> bool {
     let Some((prefix, stamp)) = name.rsplit_once('-') else {
         return false;
@@ -96,7 +85,6 @@ pub(crate) fn trash_name_valid(name: &str) -> bool {
             .all(|c| c.is_ascii_digit())
 }
 
-/// `CLAUDE_PROFILE_ID_PATTERN` (the desktop Open and account list): `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`.
 pub(crate) fn desktop_profile_id_valid(id: &str) -> bool {
     let bytes = id.as_bytes();
     (1..=64).contains(&bytes.len())
@@ -106,7 +94,6 @@ pub(crate) fn desktop_profile_id_valid(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-')
 }
 
-/// `SSH_ALIAS`: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`.
 fn ssh_alias_valid(alias: &str) -> bool {
     let bytes = alias.as_bytes();
     (1..=128).contains(&bytes.len())
@@ -130,8 +117,6 @@ fn in_ranges(cp: u32, ranges: &[(u32, u32)]) -> bool {
         .is_ok()
 }
 
-/// `SAFE_PATH`: `^[\p{L}\p{M}\p{N} _.,()[\]{}\\/:+@#&=!%~;-]{1,1024}$` with the categories
-/// the Node engine defines (the generated tables), counted in code points as `/u` does.
 pub(crate) fn safe_path(value: &str) -> bool {
     let mut count = 0usize;
     for c in value.chars() {
@@ -154,7 +139,6 @@ pub(crate) fn safe_path(value: &str) -> bool {
     count >= 1
 }
 
-/// `parseLauncher`'s `text`: non-blank, bounded in UTF-16 units, no C0 controls or DEL.
 fn launcher_text(value: &Value, max: usize) -> Option<String> {
     let text = value.as_str()?;
     let trimmed = text.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
@@ -385,7 +369,6 @@ fn run_inner(args: &Value, worker: &windows::Worker) -> Result<Value, Failure> {
 mod tests {
     use super::*;
 
-    /// G-02: an unproven claude-host request is refused, never delegated.
     #[test]
     fn an_unproven_claude_host_request_is_refused_never_a_python_fallback() {
         let worker = windows::Worker::new().expect("worker");
@@ -465,8 +448,6 @@ mod tests {
         }
     }
 
-    /// The M4b gate: every generated script, Open command, list script and permit the
-    /// real TS builders wrote must equal the port, byte for byte.
     #[test]
     fn claude_host_table_matches_the_reference() {
         let table: Value = serde_json::from_str(include_str!(

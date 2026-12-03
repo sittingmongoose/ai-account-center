@@ -21,8 +21,6 @@ pub(crate) async fn run(args: &Value) -> Result<Value, Failure> {
     ))
 }
 
-/// Same console guard as the dashboard's fixed SSH command. Launching a
-/// process in another login session is never attempted.
 #[cfg(any(target_os = "macos", test))]
 fn console_user(raw: &str) -> Option<&str> {
     let user = raw.trim_end_matches('\n');
@@ -109,7 +107,6 @@ mod tests {
         assert!(!same_uid("\n", "\n"));
     }
 
-    /// G-02: off Mac the verb is refused, never the dead Python fallback.
     #[cfg(not(target_os = "macos"))]
     #[tokio::test]
     async fn off_mac_cursor_open_is_refused_never_a_python_fallback() {

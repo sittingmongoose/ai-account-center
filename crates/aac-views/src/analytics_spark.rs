@@ -22,15 +22,10 @@ use crate::analytics_view::{hour_txt, wd_txt};
 /// Said for an Antigravity CLI weekly window with no T3 Gemini weekly history in the range.
 pub const NO_T3_HISTORY: &str = "No T3 Gemini weekly history in this range";
 
-/// The sparkline's viewbox: the script draws every row 600 wide and 24 tall.
 const BOX_W: f64 = 600.0;
-/// `Hv`.
 const BOX_H: f64 = 24.0;
-/// The viewbox height as the path spells it (`${Hv}` in the fill string).
 const BOX_H_TEXT: &str = "24";
-/// Two readings whose resets are further apart than this are different reset periods.
 const RESET_APART_MS: i64 = 10 * 60_000;
-/// A live reading this far from the last sample steps the line to the right edge.
 const LIVE_STEP: f64 = 0.005;
 
 /// One window's sparkline: four severity lines and their fills, the limit line, and the words a row shows instead
@@ -61,30 +56,22 @@ pub struct SparkRuns {
     pub na: String,
 }
 
-/// A coordinate as the path spells it: to a tenth, `Math.round`'s halves going up, then `String(x)`.
 fn pt(value: f64) -> f64 {
     ecma::math_round(value * 10.0) / 10.0
 }
 
-/// The path text of a coordinate.
 fn pt_text(value: f64) -> String {
     ecma::to_string(pt(value))
 }
 
-/// One step run of a sparkline, before it is spelled.
 #[derive(Clone, Copy, Debug)]
 struct Run {
-    /// Left edge.
     x0: f64,
-    /// The run's own reading.
     v: f64,
-    /// The reading the step rises from, when the run steps up from one.
     from: Option<f64>,
-    /// Right edge; `None` until the next reading closes it.
     x1: Option<f64>,
 }
 
-/// Close the newest run at `x1`, as the script's `close` does (a run already closed keeps its edge).
 fn close(runs: &mut [Run], x1: f64) {
     if let Some(run) = runs.last_mut()
         && run.x1.is_none()
@@ -316,7 +303,6 @@ mod tests {
     use super::*;
     use crate::analytics_quota::{Point, Sample};
 
-    /// 2026-11-18T12:00:00Z, the instant every fixture below is measured from.
     const NOW: i64 = 1_795_003_200_000;
 
     fn utc() -> intl::Zone {
@@ -334,7 +320,6 @@ mod tests {
         ecma::to_iso_string(ms).expect("a real instant")
     }
 
-    /// One series under one key, as the answer writes it.
     fn series(key: &str, rows: &[(i64, Option<f64>, Option<i64>)]) -> Series {
         Series {
             key: key.to_owned(),
@@ -373,8 +358,6 @@ mod tests {
             .collect()
     }
 
-    /// The claude fixture: readings every day, an unavailable sample in the middle (a gap), a reset change on the
-    /// last sample, and a live reading 42.5 the history does not hold yet.
     fn claude() -> Vec<Series> {
         let reset_a = 1_795_078_800_000;
         let reset_b = 1_795_165_200_000;
@@ -396,8 +379,6 @@ mod tests {
         ]
     }
 
-    /// Every string below is node's own answer from `analytics-quota.mjs` (`sparkRuns`/`quotaAxis`) for the same
-    /// input, in the display zone UTC.
     #[test]
     fn the_sparkline_is_the_scripts_own() {
         let history = claude();
@@ -553,7 +534,6 @@ mod tests {
         assert_eq!(quota_axis(Some(NOW - 5 * D), NOW, &short, style()), None);
     }
 
-    /// A sample list is what `history_of` returns; this pins one merge shape `spark_runs` depends on.
     #[test]
     fn a_duplicate_keeps_the_real_reading() {
         let reset_a = 1_795_078_800_000;

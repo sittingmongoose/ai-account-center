@@ -1,4 +1,3 @@
-//! H2: a single bounded collection pass per matching request, on the shared L5 registry.
 use crate::agent_transport::{Agents, Call, FRONT_DOOR_MARGIN_MS, fallback, line, response};
 use crate::signins::tool_inventory;
 use aac_core::{Failure, UtcMs};
@@ -54,8 +53,6 @@ impl Default for Collection {
     }
 }
 
-/// Every failover action is served by the native agent. `failover-collect` keeps its public
-/// request shape but uses the same agent verb as inventory.
 fn agent_verb(verb: &str) -> Option<&'static str> {
     VERBS
         .into_iter()
@@ -93,7 +90,6 @@ impl Collection {
         self.stop.cancel();
     }
 
-    /// The standalone producer uses the same registry, deadline and coalescing as the bridge.
     pub(crate) async fn read_value(
         self: &Arc<Self>,
         agents: Arc<Agents>,

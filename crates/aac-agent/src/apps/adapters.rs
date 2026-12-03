@@ -1,4 +1,3 @@
-//! Resolve the adapter copies T3 actually runs before considering default install roots.
 use super::*;
 use std::cmp::Ordering;
 

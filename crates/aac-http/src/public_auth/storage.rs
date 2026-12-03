@@ -349,10 +349,6 @@ impl Files {
         Ok(secret)
     }
 
-    /// `HMAC(bar secret, nonce)` for a nonce the *caller* chose (auth audit F7): the native bar
-    /// verifies the server, so this is a proof the server made, never an inbound credential. The
-    /// constraint that follows: this secret must never sign a value an attacker can also choose for
-    /// another purpose. An inbound proof for the bar would be a second secret.
     pub(super) fn bar_proof(&self, nonce: &str) -> Result<String, StoreError> {
         let secret = match self.text(BAR, 4096)?.filter(|value| is_hex(value, 64)) {
             Some(secret) => secret,
@@ -738,14 +734,6 @@ impl Sessions {
         Ok((id, session))
     }
 
-    /// Rolls a session's expiry for one more reply, and answers whether the record was still there.
-    ///
-    /// A reply reads its session at the start and rolls it at the end, so the two can straddle
-    /// another request: a password change, Sign out other browsers or Sign out all devices deletes
-    /// this record in between (row 2027669-Sol-L2). Touching an upsert would write the deleted id
-    /// back, and the `Set-Cookie` that follows would land the dead id in the browser over the live
-    /// one the rotation had just given it — the browser then signs itself out on its next write. A
-    /// record that went away stays away; the reply keeps the cookie out of the response instead.
     pub(super) fn touch(
         &mut self,
         files: &Files,
@@ -839,8 +827,6 @@ pub(super) fn root_from_env() -> Option<PathBuf> {
     path.is_absolute().then_some(path)
 }
 
-/// Resolve a configured root before passing it to the owners that reject links
-/// below their root. First-run directory creation stays with the private stores.
 #[cfg(unix)]
 pub(super) fn resolve_public_root(root: PathBuf) -> std::io::Result<PathBuf> {
     use std::io::{Error, ErrorKind};

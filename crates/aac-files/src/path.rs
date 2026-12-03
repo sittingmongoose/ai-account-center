@@ -85,7 +85,6 @@ pub mod node {
         absolute(&path)
     }
 
-    /// `path.resolve` of an absolute path.
     pub(crate) fn absolute(path: &Path) -> Result<PathBuf, Failure> {
         if !path.is_absolute() {
             return Err(Failure::new(Cause::Refused, "store root must be absolute"));
@@ -106,7 +105,6 @@ pub mod node {
     }
 }
 
-/// Not there: Python's `(FileNotFoundError, NotADirectoryError)`.
 pub(crate) fn missing(e: &std::io::Error) -> bool {
     matches!(
         e.kind(),
@@ -114,20 +112,14 @@ pub(crate) fn missing(e: &std::io::Error) -> bool {
     )
 }
 
-/// What a walk from `base` to `path` found on the folders between them.
 pub(crate) enum Walk {
-    /// No link; the walk may have stopped at a missing component.
     Clear,
-    /// A component is a link.
     Link,
-    /// `path` is not below `base`.
     Outside,
-    /// A component could not be checked. The kind is read by the fallback read path.
     #[cfg_attr(any(unix, windows), allow(dead_code))]
     Failed(std::io::ErrorKind),
 }
 
-/// Check each component strictly between `base` and `path` (and `path` itself when `leaf`).
 pub(crate) fn walk(base: &Path, path: &Path, leaf: bool) -> Walk {
     let Ok(rest) = path.strip_prefix(base) else {
         return Walk::Outside;

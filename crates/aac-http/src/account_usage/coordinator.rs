@@ -152,7 +152,6 @@ pub struct FailoverCoordinator {
     slots: tokio::sync::Semaphore,
 }
 
-/// `JSON.stringify` as a String (`js_json::write` yields bytes).
 fn json_text(value: &Value) -> String {
     String::from_utf8(js_json::write(value)).unwrap_or_default()
 }
@@ -228,11 +227,8 @@ fn response_is_rate_limited(response: &Value) -> bool {
                 && response.get("rateLimited") == Some(&json!(true))))
 }
 
-/// Coordinator reads in flight at once.
 const COORDINATOR_SLOTS: usize = 3;
 
-/// The deadline of one coordinator request, the same budget `Collection::read_value` gives the
-/// helper verb (collect 35 s, inventory 15 s), unless the effects override it for a fixture.
 fn request_deadline_ms(deps: &dyn FailoverDeps, action: &str) -> u64 {
     deps.request_deadline_ms(action)
         .filter(|ms| ms.is_finite() && *ms >= 0.0)
@@ -363,7 +359,6 @@ impl FailoverCoordinator {
         state
     }
 
-    /// The persisted cache as state, read-only: it creates and changes nothing (N3).
     fn load(&self, target: &UsageFailoverTarget, key: &str) -> State {
         let mut state = State {
             identity: target.expected_identity.clone(),
@@ -578,8 +573,6 @@ impl FailoverCoordinator {
         merged.until
     }
 
-    /// Keep the in-memory hold in step with what was just persisted. The Claude streak comes
-    /// from the merged (memory + persisted) hold, so it is read before the map is locked.
     fn set_cooldown(&self, ccs_dir: &Path, key: &str, until: f64, streak: Option<u8>) {
         let streak = streak.or_else(|| self.cooldown_state(ccs_dir, key).claude_429_streak);
         self.cooldowns
@@ -673,7 +666,6 @@ fn parse_opt(s: Option<&str>) -> f64 {
     s.and_then(contract::parse_ms).unwrap_or(f64::NAN)
 }
 
-/// `Date.parse(x ?? '') || 0`: an absent/invalid time is 0 in the plan-age comparisons.
 fn parse_zero(s: Option<&str>) -> f64 {
     let v = parse_opt(s);
     if v.is_nan() { 0.0 } else { v }
@@ -1091,12 +1083,6 @@ impl FailoverCoordinator {
             .map(|(discovered, _)| discovered)
     }
 
-    /// Same discovery inventory as [`Self::discovered_identities`], also returning the host where
-    /// each discovered identity lives. When the dashboard runs off the target computer (such as
-    /// Unraid with `AAC_DASHBOARD_COMPUTER=none`), any configured usage host sharing the target's
-    /// computer id (`ubuntu` over SSH `ubuntu-vm`) is inventoried beside the local container store,
-    /// and `bound_hosts` supplies the hosts of AAC-owned key entries so bound keys are deduplicated
-    /// across container and VM stores.
     pub(crate) async fn discovered_identities_with_hosts(
         &self,
         target: &UsageFailoverTarget,
@@ -1289,16 +1275,6 @@ impl FailoverCoordinator {
 }
 
 impl FailoverCoordinator {
-    /// The hosts to inventory for one configured primary source.
-    ///
-    /// Normally that is only `source.host`. When a `"discover"` source has no explicit `ssh_host`
-    /// (a legacy or VM-migrated row such as `zai:usage` or `kimi-code:usage` saved with
-    /// `platform: "ubuntu", sshHost: null`), an off-host dashboard (`AAC_DASHBOARD_COMPUTER=none`
-    /// on Unraid) routes `ssh_host: None` to the container's local `dashboardOnly` entry, which
-    /// holds no external app stores (`~/.omp/agent/agent.db`, `~/.local/share/opencode/auth.json`).
-    /// Including any configured usage host that shares `source.host.host` (such as `ubuntu` over
-    /// SSH `ubuntu-vm`) lets discovery read that computer over SSH while checking container-local
-    /// stores first and leaving explicit-SSH and `aac-key:*` entries untouched.
     async fn primary_hosts(&self, source: &PrimarySource) -> Vec<UsageHost> {
         let mut hosts = vec![source.host.clone()];
         if source.selector == "discover" && source.host.ssh_host.is_none() {
@@ -2261,7 +2237,6 @@ mod tests {
         assert!(selector_unread("claude-profile:default", &gaps));
     }
 
-    /// T1 fixture effects: the peek must never ask a computer, so every read is a failure.
     struct NoReads;
 
     impl FailoverDeps for NoReads {
@@ -2280,7 +2255,6 @@ mod tests {
         }
     }
 
-    /// Effects whose computer never answers; requests carry a short fixture deadline.
     struct Hangs;
 
     impl FailoverDeps for Hangs {
@@ -2302,8 +2276,6 @@ mod tests {
         }
     }
 
-    /// Three coordinator reads run side by side (the pre-R5b width), and a fourth waits for a
-    /// slot only until its own request deadline: a hung computer never stalls the pass.
     #[tokio::test(start_paused = true)]
     async fn coordinator_slots_are_three_and_a_slot_wait_ends_at_the_request_deadline() {
         let coordinator = Arc::new(FailoverCoordinator::new(
@@ -2410,9 +2382,6 @@ mod tests {
         }
     }
 
-    /// T1: the disk peek names the saved identity without creating state, and a reading saved
-    /// for one identity never answers a target pinned to another even when the file sits under
-    /// the pinned target's own key. The state map must stay empty through both peeks.
     #[test]
     fn reading_identity_peek_creates_no_state() {
         let dir = tempfile::tempdir().expect("account root");
@@ -2448,12 +2417,6 @@ mod tests {
         );
     }
 
-    /// Unraid (`AAC_DASHBOARD_COMPUTER=none`): a `discover` source saved with
-    /// `platform: "ubuntu", sshHost: null` (such as `zai:usage`) checks container-local first,
-    /// then reads the matching `ubuntu` SSH usage host (`ubuntu-vm`), treats that VM candidate as
-    /// primary (propagating `needs_sign_in`), preserves cached readings when the VM is unreachable
-    /// or incomplete, clears them when both local and VM are cleanly empty, never redirects
-    /// `aac-key:*` to the VM, and never double-inventories an explicit SSH host.
     #[tokio::test]
     async fn unraid_discover_reads_vm_over_ssh_and_enforces_primary_and_safety_rules() {
         #[derive(Default)]
@@ -2846,9 +2809,6 @@ mod tests {
         );
     }
 
-    /// R67 M1 + L2: `failed: true` inventory replies never wipe cached usage or `resetAt`,
-    /// still consult peer hosts for failover, and never poison the 15 s inventory cache as
-    /// cleanly empty (`Some(vec![])`).
     #[tokio::test]
     async fn failed_inventory_preserves_cached_usage_and_reset_at_and_fails_over_to_peer() {
         type InventoryKey = (String, Option<String>, Option<String>);

@@ -180,8 +180,6 @@ impl Service {
         )
     }
 
-    /// End the service as a front door that went away does: its stdin closes. The fixture
-    /// folder stays (this guard holds it) for the caller's reopen checks.
     fn stop(&mut self) -> Result<()> {
         drop(self.child.stdin.take());
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -195,14 +193,10 @@ impl Service {
     }
 }
 
-/// One exchange's own budget when the caller has no deadline to spend (`Service::call`).
 const EXCHANGE_BUDGET: Duration = Duration::from_secs(16);
-/// The most a connect, read or write may wait inside a longer budget.
 const CONNECT_BUDGET: Duration = Duration::from_secs(2);
 const READ_BUDGET: Duration = Duration::from_secs(15);
 
-/// What is left of an absolute deadline, or `None` once it has passed. Every wait below is capped by
-/// it, so a listener that stalls cannot make one exchange outlive the budget the caller set.
 fn remaining(deadline: Instant) -> Option<Duration> {
     deadline
         .checked_duration_since(Instant::now())
@@ -232,9 +226,6 @@ fn connect_with_retry(
     }
 }
 
-/// One request/response exchange on the fixture socket. A reply that arrives before the
-/// body is written is still read: the service may answer and close early (the wave-56
-/// BrokenPipe), and the contract assertions apply to that reply exactly as to any other.
 fn exchange(
     socket: &Path,
     method: &str,
@@ -252,7 +243,6 @@ fn exchange(
     )
 }
 
-/// The same exchange, spending an absolute deadline the caller owns (the start's, or a test's).
 fn exchange_by(
     socket: &Path,
     method: &str,
@@ -422,9 +412,6 @@ fn a_boot_without_the_store_config_never_opens_it() -> Result<()> {
     Ok(())
 }
 
-/// The wave-56 BrokenPipe shape, deterministic: the service answers and closes before the
-/// request body is written (under load the boundary can reply 401 early). The exchange must
-/// still read that reply; the contract assertions apply to it unchanged.
 #[test]
 fn an_early_reply_is_read_even_when_the_body_write_hits_broken_pipe() -> Result<()> {
     let dir = support::private_root("aac-store-early-")?;
@@ -456,8 +443,6 @@ fn an_early_reply_is_read_even_when_the_body_write_hits_broken_pipe() -> Result<
     Ok(())
 }
 
-/// A socket file whose listener is not accepting yet refuses the first connect; the
-/// exchange retries within its deadline instead of failing the contract test.
 #[test]
 fn the_first_connect_retries_until_the_listener_answers() -> Result<()> {
     let dir = support::private_root("aac-store-late-")?;
@@ -506,10 +491,6 @@ fn the_first_connect_retries_until_the_listener_answers() -> Result<()> {
     Ok(())
 }
 
-/// A listener that accepts and then never answers the health probe must not be called ready past the
-/// caller's deadline, and one stalled exchange must not add a fresh read budget on top of it
-/// (TOOL-ISSUES lows4a-T3). Before the exchange took the start's deadline, this waited out the 15 s
-/// read timeout and accepted the service as ready.
 #[test]
 fn a_silent_listener_is_not_ready_past_the_deadline_and_costs_one_deadline_not_two_budgets()
 -> Result<()> {
@@ -547,10 +528,6 @@ fn a_silent_listener_is_not_ready_past_the_deadline_and_costs_one_deadline_not_t
     Ok(())
 }
 
-/// These fixtures bind their own Unix socket, and `sun_path` is 108 bytes on Linux: a fixture root
-/// from a long private `TMPDIR` pushes that path over the limit and the case fails with "path must be
-/// shorter than SUN_LEN" before it asserts anything (TOOL-ISSUES pair2-astra-T2). `support::
-/// private_root` picks a base where the path fits; a plain temp root follows `TMPDIR`.
 #[test]
 fn a_fixture_that_binds_a_socket_takes_its_root_from_the_short_private_root() -> Result<()> {
     let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");

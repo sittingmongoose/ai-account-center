@@ -79,7 +79,6 @@ enum AntigravityTrayCheck {
         "a \(status) read of a no-quota plan reads Unavailable, never the no-quota line (read \(text))")
     }
 
-    // No switching UI: two Antigravity accounts and one, none reported active; then one active.
     let none = try dashboard { $0.map { account in var account = account; account["isActive"] = false; return account } }
     let noneText = try panelText(none)
     let single = try dashboard { accounts in

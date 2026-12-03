@@ -80,7 +80,6 @@ fn json_caps_invalid_documents_and_safe_errors() {
     );
 }
 
-/// Source trees deleted after the table was generated; their rows are kept as provenance.
 const RETIRED_SOURCE_ROOTS: &[&str] = &[
     "src/",
     "scripts/analytics-remote/",

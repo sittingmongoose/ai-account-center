@@ -16,7 +16,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::mpsc;
 
-/// SIGTERM to the process group, then SIGKILL after this grace (`KILL_GRACE_MS`).
 const KILL_GRACE_MS: u64 = 2_000;
 /// The relay interpreter (`PTY_PYTHON`).
 pub const PTY_PYTHON: &str = "/usr/bin/python3";
@@ -375,7 +374,6 @@ pub fn spawn(_command: &Command) -> Handle {
     }
 }
 
-/// A handle for a spawn that failed before creating a child (used by the Antigravity driver).
 pub(crate) fn unspawned_handle(
     events: mpsc::UnboundedReceiver<ProcessEvent>,
     input: mpsc::UnboundedSender<String>,
@@ -389,7 +387,6 @@ pub(crate) fn unspawned_handle(
     }
 }
 
-/// Construct a spawned handle from a driver-managed child process.
 #[cfg(unix)]
 pub(crate) fn spawned_handle(
     events: mpsc::UnboundedReceiver<ProcessEvent>,
@@ -406,13 +403,11 @@ pub(crate) fn spawned_handle(
     }
 }
 
-/// A handle with no child (spawn already failed).
 struct NoChild;
 impl Killer for NoChild {
     fn kill(&self) {}
 }
 
-/// SIGTERM to the child's process group, then SIGKILL after [`KILL_GRACE_MS`].
 #[cfg(unix)]
 struct GroupKiller {
     pid: Option<u32>,

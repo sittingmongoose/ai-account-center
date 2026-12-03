@@ -11,14 +11,12 @@ use aac_num::civil;
 use aac_num::intl::Zone;
 use std::path::{Path, PathBuf};
 
-/// The IANA database folders, in the order the C library searches them.
 const FOLDERS: [&str; 4] = [
     "/usr/share/zoneinfo",
     "/usr/lib/zoneinfo",
     "/usr/share/lib/zoneinfo",
     "/etc/zoneinfo",
 ];
-/// A zoneinfo file is a few kilobytes; a damaged one is refused, never read whole.
 const MAX_FILE: usize = 256 * 1024;
 const DAY_MS: i64 = 86_400_000;
 
@@ -100,13 +98,11 @@ fn canonical_name_in(root: &Path, name: &str) -> Option<String> {
     Some(canonical.to_owned())
 }
 
-/// A host tzdata link may name another file in this root, but never a file outside it.
 fn zone_path(root: &Path, name: &str) -> Option<PathBuf> {
     let path = root.join(name).canonicalize().ok()?;
     (path.starts_with(root) && path.is_file()).then_some(path)
 }
 
-/// Read a regular tzdata file under the trusted root within the size cap.
 fn read_file(root: &Path, path: &Path) -> Option<Vec<u8>> {
     use crate::read::{Ancestors, Read, ReadPolicy};
 
@@ -117,36 +113,25 @@ fn read_file(root: &Path, path: &Path) -> Option<Vec<u8>> {
     }
 }
 
-/// One POSIX TZ rule.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Rule {
-    /// `Jn`: day 1-365, February 29 never counted.
     Julian(i64),
-    /// `n`: day 0-365, February 29 counted in leap years.
     Day(i64),
-    /// `Mm.w.d`: the `w`-th `d` of month `m` (`w` 5 is the last).
     Month { month: i64, week: i64, day: i64 },
 }
 
-/// The file's POSIX footer: the standard offset and, when the zone observes DST, its rule pair.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Footer {
-    /// Standard offset east of UTC, seconds.
     std_seconds: i64,
-    /// DST offset east of UTC and the `(start, end)` rules with their local times (seconds).
     dst: Option<(i64, Rule, i64, Rule, i64)>,
 }
 
 /// One parsed TZif table.
 #[derive(Debug, PartialEq)]
 pub struct Table {
-    /// Transition instants (ms, UTC), ascending.
     transitions: Vec<i64>,
-    /// The type in effect from each transition (index into `types`).
     indexes: Vec<u8>,
-    /// `(utc offset seconds, isdst)` per type.
     types: Vec<(i32, bool)>,
-    /// The POSIX footer governing instants after the last transition.
     footer: Option<Footer>,
 }
 
@@ -197,7 +182,6 @@ impl Header {
         Some(header)
     }
 
-    /// The block's byte length after the header: times, indexes, types, abbrevs, leaps, standards.
     fn body(&self, time_size: usize) -> Option<usize> {
         Some(
             self.timecnt.checked_mul(time_size + 1)?
@@ -287,7 +271,6 @@ fn number(text: &[u8], at: &mut usize) -> Option<i64> {
         .ok()
 }
 
-/// A POSIX `hh[:mm[:ss]]` duration in seconds, with the sign POSIX uses (west of UTC positive).
 fn duration(text: &[u8], at: &mut usize) -> Option<i64> {
     let west = match text.get(*at) {
         Some(&b'-') => {
@@ -385,7 +368,6 @@ fn rule(text: &[u8], at: &mut usize) -> Option<(Rule, i64)> {
     Some((parsed, time_seconds))
 }
 
-/// Parse the footer text (which the file wraps in newlines) into its offsets and rules.
 fn footer(tail: &[u8]) -> Option<Footer> {
     let start = tail.iter().position(|b| *b == b'\n')? + 1;
     let end = start + tail.get(start..)?.iter().position(|b| *b == b'\n')?;
@@ -426,7 +408,6 @@ fn footer(tail: &[u8]) -> Option<Footer> {
     })
 }
 
-/// The local wall-clock date a rule names in `year`, as a day count from 1970-01-01.
 fn rule_day(year: i64, rule: Rule) -> Option<i64> {
     match rule {
         Rule::Julian(day) => {
@@ -448,13 +429,11 @@ fn rule_day(year: i64, rule: Rule) -> Option<i64> {
     }
 }
 
-/// The UTC instant a rule fires in `year`: its local wall time minus the offset in effect before.
 fn rule_instant(year: i64, rule: Rule, time_seconds: i64, before_seconds: i64) -> Option<i64> {
     Some(rule_day(year, rule)?.checked_mul(DAY_MS)? + time_seconds * 1000 - before_seconds * 1000)
 }
 
 impl Table {
-    /// The type in effect at `ms`: the last transition at or before it, else the first type.
     fn kind_at(&self, ms: i64) -> usize {
         match self.transitions.partition_point(|at| *at <= ms) {
             0 => self.first_standard(),
@@ -462,7 +441,6 @@ impl Table {
         }
     }
 
-    /// TZif's type before the first transition: the first standard type, else the first type.
     fn first_standard(&self) -> usize {
         self.types
             .iter()
@@ -500,7 +478,6 @@ impl Table {
         Some(latest.map_or(footer.std_seconds, |(_, offset)| offset))
     }
 
-    /// The instants where the offset changes inside `(from, to]`.
     fn changes(&self, from: i64, to: i64) -> Option<Vec<i64>> {
         let mut instants: Vec<i64> = self
             .transitions
@@ -567,7 +544,6 @@ pub fn zone_for_window(time_zone: &str, window_from: i64, now: i64) -> Option<Zo
 mod tests {
     use super::*;
 
-    /// A minimal TZif v2 file with a 64-bit block and a POSIX footer.
     fn tzif(times: &[i64], indexes: &[u8], offsets_seconds: &[i32], footer_text: &str) -> Vec<u8> {
         fn header(out: &mut Vec<u8>, timecnt: usize, typecnt: usize) {
             out.extend_from_slice(b"TZif2");
@@ -719,10 +695,6 @@ mod tests {
         assert!(canonical_name_in(&root, "Escape").is_none());
     }
 
-    /// The host-zone path (`TZDIR` → name → file → parse → segments) over a zone this test
-    /// writes, so the window rule is checked on a host whose own tzdata may be missing or
-    /// different. `TZDIR` cannot be set in-process (`std::env::set_var` is unsafe), so the
-    /// assertions run in a child that inherits the fixture folder.
     #[cfg(unix)]
     #[test]
     fn the_host_zone_is_read_for_a_real_window() {

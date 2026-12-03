@@ -1,5 +1,3 @@
-//! Windows process reads and stops (Python `windows_processes`, `windows_owned_pids`,
-//! `windows_context`, `live_contexts`, `terminate_cli`'s Windows branch).
 #![allow(unsafe_code)]
 use super::{Process, ProcessTable, UpdateFailure};
 use std::collections::{HashMap, HashSet};
@@ -20,7 +18,6 @@ use windows_sys::Win32::{
 const LINEAGE_LIMIT: usize = super::processes::LINEAGE_LIMIT;
 const STILL_ACTIVE: u32 = 259;
 
-/// The CIM inventory script (same filter as the Python helper).
 const SCRIPT: &str = r#"$ErrorActionPreference='Stop';
 $npm=[IO.Path]::Combine($env:APPDATA,'npm','node_modules');
 $rows=@(); $lineage=New-Object Text.StringBuilder; foreach($p in Get-CimInstance Win32_Process){
@@ -84,7 +81,6 @@ fn same_user(mine: &[u8], theirs: &[u8]) -> bool {
     }
 }
 
-/// Python `windows_owned_pids`: the pids among these that run under this user's SID.
 fn owned_pids(pids: &[u32]) -> Result<HashSet<u32>, UpdateFailure> {
     let mine = token_user(unsafe { GetCurrentProcess() })
         .ok_or_else(|| UpdateFailure::new("restart_context"))?;
@@ -99,7 +95,6 @@ fn owned_pids(pids: &[u32]) -> Result<HashSet<u32>, UpdateFailure> {
         .collect())
 }
 
-/// The process's creation FILETIME as Python's identity string, or `None`.
 pub(super) fn started(pid: u32) -> Option<String> {
     let process = Handle::open(PROCESS_QUERY_LIMITED_INFORMATION, pid)?;
     creation(&process)
@@ -120,7 +115,6 @@ fn creation(process: &Handle) -> Option<String> {
     )
 }
 
-/// Python `windows_arguments`: CommandLineToArgvW rules, without the call.
 pub(super) fn arguments(value: &str) -> Vec<String> {
     if value.is_empty() || value.len() > 65_536 {
         return Vec::new();
@@ -191,7 +185,6 @@ pub(super) fn arguments(value: &str) -> Vec<String> {
     args
 }
 
-/// Python `windows_processes`.
 pub(super) async fn processes(
     powershell: std::path::PathBuf,
 ) -> Result<ProcessTable, UpdateFailure> {
@@ -281,7 +274,6 @@ pub(super) async fn processes(
     })
 }
 
-/// Python's Windows `live_contexts`: still running, at the same creation time.
 pub(super) fn live(items: &[Process]) -> Vec<Process> {
     items
         .iter()
@@ -298,7 +290,6 @@ pub(super) fn live(items: &[Process]) -> Vec<Process> {
         .collect()
 }
 
-/// Force-stop one process after re-checking its identity (Python `terminate_cli` survivors).
 pub(super) fn terminate(item: &Process) -> Result<(), UpdateFailure> {
     let failed = || UpdateFailure::new("restart_failed");
     let process = Handle::open(
@@ -315,13 +306,11 @@ pub(super) fn terminate(item: &Process) -> Result<(), UpdateFailure> {
     Ok(())
 }
 
-/// This process's desktop session id.
 pub(super) fn own_session() -> Option<u32> {
     let mut session = 0_u32;
     (unsafe { ProcessIdToSessionId(std::process::id(), &mut session) } != 0).then_some(session)
 }
 
-/// Python `windows_context(pid)`: (cwd, environment) read from the process parameters.
 pub(super) fn context(pid: u32) -> Result<(String, Vec<(String, String)>), UpdateFailure> {
     use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
     let failed = || UpdateFailure::new("restart_context");
@@ -407,7 +396,6 @@ fn utf16(bytes: &[u8]) -> String {
     String::from_utf16_lossy(&units)
 }
 
-/// Python `terminate_desktops`' Windows close: WM_CLOSE to every top-level window of these pids.
 pub(super) fn close_windows(pids: &HashSet<u32>) {
     use windows_sys::Win32::{
         Foundation::{HWND, LPARAM},
@@ -427,8 +415,6 @@ pub(super) fn close_windows(pids: &HashSet<u32>) {
 
 static CONSOLE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Python `terminate_cli`'s graceful Windows step: CTRL_BREAK to each selected
-/// process group, through its own console; never console-wide CTRL_C.
 pub(super) fn ctrl_break(pids: &[u32]) {
     use windows_sys::Win32::System::Console::{
         AttachConsole, CTRL_BREAK_EVENT, FreeConsole, GenerateConsoleCtrlEvent,
@@ -449,7 +435,6 @@ pub(super) fn ctrl_break(pids: &[u32]) {
     }
 }
 
-/// Python `PrivatePipe`: a one-shot local named pipe only this user's SID may open.
 pub(super) struct PrivatePipe(HANDLE);
 
 unsafe impl Send for PrivatePipe {}
@@ -523,7 +508,6 @@ impl PrivatePipe {
         (handle != INVALID_HANDLE_VALUE).then_some(Self(handle))
     }
 
-    /// Wait for the child, hand it the packet, and close.
     pub(super) fn send(self, data: &[u8]) -> bool {
         use windows_sys::Win32::{
             Storage::FileSystem::{FlushFileBuffers, WriteFile},
@@ -564,7 +548,6 @@ impl Drop for PrivatePipe {
     }
 }
 
-/// Python `app_update_pipe.receive`: read the packet up to its newline.
 pub(super) fn receive_pipe(endpoint: &str, prefix: &str) -> Option<Vec<u8>> {
     use std::io::Read as _;
     let nonce = endpoint.strip_prefix(prefix)?;
@@ -594,7 +577,6 @@ pub(super) fn receive_pipe(endpoint: &str, prefix: &str) -> Option<Vec<u8>> {
     Some(data)
 }
 
-/// Python `subprocess.list2cmdline`.
 pub(super) fn list2cmdline(argv: &[String]) -> String {
     let mut line = String::new();
     for (index, arg) in argv.iter().enumerate() {
@@ -632,9 +614,6 @@ pub(super) fn list2cmdline(argv: &[String]) -> String {
     line
 }
 
-/// `aac-agent --console-probe pid:start ...` (Python `WINDOWS_CONSOLE_PROBE`): the PIDs,
-/// still at that start, whose console has a window the user sees. Runs in its own short
-/// process: a process attached to another console receives that console's events.
 pub(super) fn console_probe(pairs: &[String]) -> Vec<u32> {
     use windows_sys::Win32::{
         System::Console::{AttachConsole, FreeConsole, GetConsoleWindow, SetConsoleCtrlHandler},

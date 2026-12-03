@@ -1,26 +1,12 @@
-//! The Status tab's answer routes at the service: `GET /api/status/answers` (the owner's
-//! history as the page reads it) and `POST /api/status/answers` (one answer set). The public
-//! front door keeps the HTTP admission (session, origin, JSON, body limit); this module owns
-//! the entry contract and the exact JSON the routes write.
-//!
-//! The read is the owned feed's own answer history (the journal plus the verified share
-//! copies, merged by [`crate::status_produce`]), so the page sees the writer's records. The
-//! write is [`crate::answers_owned::AnswersOwned::submit`], the same record path the
-//! front door's forwarded sends use.
-
 use aac_status::answers_engine::{HistoryEntry, SendRecord, delivery_view};
 use aac_views::decline::Decline;
 use indexmap::IndexMap;
 use serde_json::{Map, Value as Json, json};
 
-/// The route's limit default and bounds (`limit must be a whole number from 1 to 500`).
 pub(crate) const DEFAULT_LIMIT: usize = 50;
 pub(crate) const MAX_LIMIT: usize = 500;
-/// `MAX_ANSWER_ENTRIES`.
 pub(crate) const MAX_ENTRIES: usize = 50;
 
-/// `limit` for the read route: absent is the default, anything else is a four-digit number in
-/// 1..=500. The front door answers `invalid_limit` before this sees a bad one.
 pub(crate) fn limit(raw: Option<&str>) -> Option<usize> {
     match raw {
         None => Some(DEFAULT_LIMIT),
@@ -32,8 +18,6 @@ pub(crate) fn limit(raw: Option<&str>) -> Option<usize> {
     }
 }
 
-/// The read route's query: at most one `limit` key, no other key. The front door answers
-/// `unexpected_query` and `invalid_limit` itself; a service that sees anything else declines.
 pub(crate) fn read_limit(raw: Option<&str>) -> Option<usize> {
     let Some(raw) = raw.filter(|raw| !raw.is_empty()) else {
         return Some(DEFAULT_LIMIT);
@@ -49,7 +33,6 @@ pub(crate) fn read_limit(raw: Option<&str>) -> Option<usize> {
     raw_limit.and_then(|value| limit(Some(value)))
 }
 
-/// `^[0-9a-f]{32}$`
 fn entry_id(text: &str) -> bool {
     text.len() == 32
         && text
@@ -57,7 +40,6 @@ fn entry_id(text: &str) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
-/// The route's `validEntryIds`: every present `entryId` is the page's id and none repeats.
 fn valid_entry_ids(entries: &[Json]) -> bool {
     let mut seen: Vec<&str> = Vec::new();
     for entry in entries {
@@ -75,12 +57,10 @@ fn valid_entry_ids(entries: &[Json]) -> bool {
     true
 }
 
-/// The body's `entryId` check; the route answers `invalid_body` for anything else.
 pub(crate) fn valid_entries(entries: &[Json]) -> bool {
     !entries.is_empty() && entries.len() <= MAX_ENTRIES && valid_entry_ids(entries)
 }
 
-/// `answerDevice`: the device word from the browser's User-Agent.
 pub(crate) fn device_of(user_agent: Option<&str>) -> &'static str {
     let ua = user_agent.unwrap_or("");
     if ua.contains("iPhone") {
@@ -100,7 +80,6 @@ pub(crate) fn device_of(user_agent: Option<&str>) -> &'static str {
     }
 }
 
-/// One history entry as the route's `entryView` writes it.
 pub(crate) fn entry_view(entry: &HistoryEntry, sends: &IndexMap<String, SendRecord>) -> Json {
     let card = &entry.card;
     let answer = &entry.answer;
@@ -144,7 +123,6 @@ pub(crate) fn entry_view(entry: &HistoryEntry, sends: &IndexMap<String, SendReco
     Json::Object(view)
 }
 
-/// The route's answer list: newest first, at most `limit`, in the reference's shape.
 pub(crate) fn history_json(answers: &[HistoryEntry], sends: &[SendRecord], limit: usize) -> Json {
     let index: IndexMap<String, SendRecord> = sends
         .iter()
@@ -159,8 +137,6 @@ pub(crate) fn history_json(answers: &[HistoryEntry], sends: &[SendRecord], limit
     json!({ "answers": rows })
 }
 
-/// The route's own body guard (`hasOnlyKeys`, the entry count, the entry ids, `sendId`): what
-/// the front door answers `invalid_body` for before any owner sees it.
 pub(crate) fn valid_send_body(body: &Json) -> bool {
     let Some(map) = body.as_object() else {
         return false;
@@ -186,8 +162,6 @@ pub(crate) fn valid_send_body(body: &Json) -> bool {
     }
 }
 
-/// The route's body: `{answers, sendId?}` in the shape `AnswersOwned::submit` takes, or the
-/// route's `invalid_body` when the set itself is unusable.
 pub(crate) fn submit_body(body: &Json, device: &str) -> Result<Json, Decline> {
     let map = body.as_object().ok_or(Decline::Shape)?;
     let answers = map

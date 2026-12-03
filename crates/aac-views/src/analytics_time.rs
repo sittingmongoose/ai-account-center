@@ -44,18 +44,15 @@ pub struct Parts {
 }
 
 impl Parts {
-    /// `Date.UTC(year, month - 1, day)`: the UTC midnight of this wall-clock date, in ms.
     fn civil_ms(self) -> i64 {
         civil::days_from_civil(self.year, self.month, self.day) * D
     }
 }
 
-/// `Date.UTC(year, month - 1, day)` for a civil date, in ms.
 fn civil_ms(year: i64, month: i64, day: i64) -> i64 {
     civil::days_from_civil(year, month, day) * D
 }
 
-/// The instant `ms` as the engine writes it, truncated to the second: the wall clock is `ms` plus the offset.
 fn wall_second(zone: &Zone, ms: i64) -> Option<i64> {
     Some((ms + zone.offset_minutes(ms)? * 60_000).div_euclid(1000) * 1000)
 }
@@ -151,7 +148,6 @@ pub fn iso_day(zone: &Zone, ms: i64) -> Option<String> {
     Some(format!("{}-{:02}-{:02}", part.year, part.month, part.day))
 }
 
-/// `WEEK_EPOCH`: the Monday multi-week buckets stay aligned to (`Date.UTC(2001, 0, 1)`).
 fn week_epoch() -> i64 {
     civil_ms(2001, 1, 1)
 }
@@ -219,7 +215,6 @@ pub fn week_monday(zone: &Zone, weeks: i64) -> Option<i64> {
     civil_day_start(zone, year, month, day)
 }
 
-/// `Math.round(step / unit)`, the step sizes the page uses being whole hours: `(step + unit/2) / unit`.
 fn round_step(step: i64, unit: i64) -> i64 {
     (step + unit / 2).div_euclid(unit)
 }
@@ -267,8 +262,6 @@ pub fn week_bucket_count(zone: &Zone, from: i64, to: i64, weeks: i64) -> Option<
 mod tests {
     use super::*;
 
-    /// The proven zone facts of America/New_York from 2025-10-01 through 2027, as the page's own `Intl` reports them
-    /// (`Intl.DateTimeFormat({timeZoneName: 'longOffset'})` in Node 26 on Nas1 printed exactly these four rows).
     fn new_york() -> Zone {
         Zone::proven(
             civil_ms(2025, 10, 1),
@@ -292,9 +285,6 @@ mod tests {
         .expect("Apia at the end of 2011")
     }
 
-    /// Every expected instant below is the script's own answer for the same input (`node`, `analytics-usage.mjs`
-    /// with the display zone set; the six instants cover the fall-back, the skipped spring hour and a plain
-    /// November afternoon).
     #[test]
     fn days_and_buckets_are_the_scripts_own() {
         let zone = new_york();
@@ -377,8 +367,6 @@ mod tests {
         );
     }
 
-    /// `weekIndex` and the Monday resolution: a Monday bucket is a civil date first, an instant second, so a zone
-    /// whose local day starts at 01:00 still puts the bucket on its own Monday.
     #[test]
     fn weeks_land_on_their_civil_monday() {
         let zone = new_york();
@@ -398,8 +386,6 @@ mod tests {
         );
     }
 
-    /// A date the display zone skipped has no first instant: `addDays` steps over it, exactly once, and the
-    /// calendar says the day after the day before.
     #[test]
     fn a_skipped_date_is_stepped_over() {
         let zone = apia_2011();
@@ -426,7 +412,6 @@ mod tests {
         );
     }
 
-    /// An instant outside the proven window has no date: the layer declines instead of guessing an offset.
     #[test]
     fn outside_the_window_there_is_no_date() {
         let zone = new_york();

@@ -22,7 +22,6 @@ type Object = Map<String, Value>;
 
 const HOUR_MS: f64 = 3_600_000.0;
 const DAY_MS: f64 = 86_400_000.0;
-/// Ranges up to this long are answered hourly; longer ones in local days (`HOURLY_RANGE_MS`).
 pub(crate) const HOURLY_RANGE_MS: f64 = 92.0 * DAY_MS;
 
 const MAX_SESSION_SAMPLE: usize = 50;
@@ -53,7 +52,6 @@ const RATE_KEYS: [&str; 5] = [
     "source",
 ];
 
-/// `USAGE_PROVIDER_LABELS`: the dashboard's provider labels.
 fn provider_label(provider: &str) -> String {
     crate::analytics_usage::provider_label(provider).to_owned()
 }
@@ -79,14 +77,12 @@ fn opt_num(value: Option<&Value>) -> R<Option<f64>> {
         Some(_) => Ok(Some(num(value)?)),
     }
 }
-/// The projection's `finite`: a finite number at least zero, else zero.
 fn finite(value: Option<&Value>) -> f64 {
     value
         .and_then(Value::as_f64)
         .filter(|n| n.is_finite() && *n >= 0.0)
         .unwrap_or(0.0)
 }
-/// A JavaScript number as JSON: integral safe values keep the integer spelling.
 fn js_num(x: f64) -> Value {
     if x.fract() == 0.0 && x.abs() <= ecma::MAX_SAFE_INTEGER as f64 {
         #[allow(clippy::cast_possible_truncation)]
@@ -96,11 +92,9 @@ fn js_num(x: f64) -> Value {
         json!(x)
     }
 }
-/// `nanoDollars`: `Math.round(value * 1e9) / 1e9`.
 fn nano_dollars(value: f64) -> f64 {
     ecma::math_round(value * 1e9) / 1e9
 }
-/// An integral JavaScript time value (|t| <= 8.64e15).
 fn time(value: f64) -> R<i64> {
     if value.is_finite() && value.fract() == 0.0 && value.abs() <= 8.64e15 {
         #[allow(clippy::cast_possible_truncation)]
@@ -112,15 +106,9 @@ fn time(value: f64) -> R<i64> {
 fn iso(ms: f64) -> R<String> {
     ecma::to_iso_string(time(ms)?).ok_or(Decline::Date)
 }
-/// `a.localeCompare(b)` for printable ASCII, extended to the one total deterministic order
-/// in `aac_num::intl` ([`intl::collate`]): exactly `intl::ascii_compare` whenever both are
-/// printable ASCII, so ASCII answers and parity goldens are unchanged, and any other
-/// character above every printable-ASCII primary by code point. Non-ASCII labels and the
-/// NUL-separated ranking keys no longer decline the projection sort.
 fn cmp_str(a: &str, b: &str) -> R<Ordering> {
     Ok(intl::collate(a, b))
 }
-/// `hourEpoch`: `YYYY-MM-DD HH:00` as the UTC instant, else NaN (`None`).
 fn hour_epoch(hour: &str) -> Option<f64> {
     let bytes = hour.as_bytes();
     if bytes.len() != 16
@@ -140,11 +128,9 @@ fn hour_epoch(hour: &str) -> Option<f64> {
     #[allow(clippy::cast_precision_loss)]
     ecma::parse_instant(&spelled).map(|ms| ms as f64)
 }
-/// `hourText`: the store's hour label of an instant.
 fn hour_text(ms: f64) -> R<String> {
     Ok(iso(ms)?[..13].replace('T', " ") + ":00")
 }
-/// `validModelName`: at most 160 UTF-16 units, no control character.
 fn valid_model_name(value: Option<&Value>) -> Option<&str> {
     let name = value.and_then(Value::as_str)?;
     if name.encode_utf16().count() > 160 || name.chars().any(|c| c <= '\u{1f}' || c == '\u{7f}') {
@@ -153,7 +139,6 @@ fn valid_model_name(value: Option<&Value>) -> Option<&str> {
     Some(name)
 }
 
-/// JavaScript `Map` with insertion order: `set` keeps an existing key's position.
 struct OrderedMap<T> {
     keys: Vec<String>,
     values: HashMap<String, T>,
@@ -192,7 +177,6 @@ impl<T> OrderedMap<T> {
     }
 }
 
-/// `routeProvider`: the dashboard provider a route names, after trim/lowercase and `builtin:`.
 fn route_provider(route: Option<&str>) -> Option<&'static str> {
     let mut key = route?.trim().to_lowercase();
     if let Some(rest) = key.strip_prefix("builtin:") {
@@ -201,8 +185,6 @@ fn route_provider(route: Option<&str>) -> Option<&'static str> {
     aac_providers::usage_route_provider(&key)
 }
 
-/// True when a usage row is Kimi Code (OMP logs only). Keep in sync with
-/// `aac_store::collect::is_kimi_code_usage` and the OMP scanner retag.
 fn is_kimi_code_usage(model: Option<&str>, route: Option<&str>) -> bool {
     let route = route.unwrap_or("").trim().to_ascii_lowercase();
     let route = route.strip_prefix("builtin:").unwrap_or(&route);
@@ -218,7 +200,6 @@ fn is_kimi_code_usage(model: Option<&str>, route: Option<&str>) -> bool {
         || name.starts_with("kimi-")
 }
 
-/// `usageProviderFor`: the tool's own provider, else Kimi Code, else the route, else the model's prefix, else other.
 fn usage_provider_for(tool: &str, route: Option<&str>, model: Option<&str>) -> &'static str {
     if let Some(own) = aac_providers::tool_provider(tool) {
         return own;
@@ -245,7 +226,6 @@ fn tokens_of(row: &Object) -> f64 {
         .sum()
 }
 
-/// `splitRow`: divide one hourly or session row by the providers its breakdowns count under.
 fn split_row(row: &Object, tool: &str) -> R<Vec<(&'static str, Object)>> {
     let mut groups: OrderedMap<Vec<Object>> = OrderedMap::new();
     for breakdown in row
@@ -359,7 +339,6 @@ fn split_row(row: &Object, tool: &str) -> R<Vec<(&'static str, Object)>> {
     Ok(parts)
 }
 
-/// The providers `usage_provider_for` returns are static table words; keep them `'static`.
 fn leak_provider(provider: String) -> &'static str {
     aac_providers::dashboard_providers()
         .map(|row| row.id.as_str())
@@ -368,20 +347,17 @@ fn leak_provider(provider: String) -> &'static str {
         .unwrap_or("other")
 }
 
-/// One tool's rows for one provider (`AttributedResult`).
 struct AttributedResult {
     tool: String,
     hourly: Vec<Object>,
     session: Vec<(Object, Object, bool)>,
 }
-/// All retained usage one provider served (`AttributedSource`).
 struct AttributedSource {
     provider: String,
     fetched_at: String,
     data: Vec<AttributedResult>,
 }
 
-/// `attributeActivitySources`: regroup the tool snapshots by provider, in the dashboard order.
 fn attribute_activity_sources(sources: &[SourceData]) -> R<Vec<AttributedSource>> {
     let mut by_provider: OrderedMap<AttributedSource> = OrderedMap::new();
     for source in sources {
@@ -514,7 +490,6 @@ fn clone_source(source: &AttributedSource) -> AttributedSource {
     }
 }
 
-/// One resolved rate set the front door's lookup answered (`AccountAnalyticsModelRates`).
 #[derive(Clone, Debug)]
 struct Rates {
     input: f64,
@@ -523,7 +498,6 @@ struct Rates {
     cache_read: f64,
     source: String,
 }
-/// The resolved pricing facts, keyed `model\0route` (empty route is the undefined provider).
 pub(crate) struct Pricing {
     rates: HashMap<String, Option<Rates>>,
 }
@@ -558,7 +532,6 @@ impl Pricing {
         }
         Ok(Self { rates })
     }
-    /// `pricing(model, provider)`: a missing pair is a missing fact, not a fallback rate.
     fn lookup(&self, model: &str, provider: Option<&str>) -> R<Option<Rates>> {
         let key = format!("{model}\0{}", provider.unwrap_or(""));
         self.rates.get(&key).cloned().ok_or(Decline::Unsupported)
@@ -574,7 +547,6 @@ impl Pricing {
     }
 }
 
-/// One tool's merged rows (`SourceData`): hourly and session objects in the worker shape.
 struct SourceData {
     provider: String,
     data: Vec<WorkerResult>,
@@ -585,7 +557,6 @@ struct WorkerResult {
     session: Vec<Object>,
 }
 
-/// `listed`: price a reader's own logged cost at list rates when the store has no estimate.
 fn listed(pricing: &Pricing, route: &str, model: &str, tokens: [f64; 4]) -> R<(f64, f64)> {
     let resolved = pricing
         .lookup(model, if route.is_empty() { None } else { Some(route) })?
@@ -604,7 +575,6 @@ fn listed(pricing: &Pricing, route: &str, model: &str, tokens: [f64; 4]) -> R<(f
     ))
 }
 
-/// `rangeToSources`: the store's bucketed rows as the per-tool sources the projection reads.
 fn range_to_sources(
     range: &Value,
     daily: bool,
@@ -937,7 +907,6 @@ fn range_to_sources(
     Ok(out)
 }
 
-/// `sessionCounts`: per-provider session counts from the store's signatures.
 fn session_counts(range: &Value) -> R<HashMap<String, f64>> {
     let sessions = obj(obj(range)?.get("sessions").ok_or(Decline::Shape)?)?;
     let signatures = arr(Some(sessions.get("signatures").ok_or(Decline::Shape)?))?;
@@ -967,7 +936,6 @@ fn session_counts(range: &Value) -> R<HashMap<String, f64>> {
     Ok(counts)
 }
 
-/// `scanFailureText`: the fixed sentences the grid shows for a read's cause.
 fn scan_failure_text(cause: &str) -> &'static str {
     match cause {
         "agent_missing" => "agent missing",
@@ -999,7 +967,6 @@ fn scan_failure_text(cause: &str) -> &'static str {
     }
 }
 
-/// `gridFromStore`: the "Included usage" grid from the store's last reads.
 pub(crate) fn grid_from_store(history: &Value) -> R<Value> {
     let history = obj(history)?;
     let sources = arr(Some(history.get("sources").ok_or(Decline::Shape)?))?;
@@ -1141,7 +1108,6 @@ pub(crate) fn grid_from_store(history: &Value) -> R<Value> {
     Ok(Value::Array(grid))
 }
 
-/// `coverageOf`: what the store holds per computer and source, for the page.
 fn coverage_of(sources_state: &Value) -> R<Value> {
     let sources_state = obj(sources_state)?;
     let sources = arr(Some(sources_state.get("sources").ok_or(Decline::Shape)?))?;
@@ -1260,7 +1226,6 @@ fn coverage_of(sources_state: &Value) -> R<Value> {
     }))
 }
 
-/// `totals`: the six published amounts of a row, each clamped finite and non-negative.
 fn totals(row: &Object) -> [f64; 6] {
     let cost = match row.get("totalCost") {
         None | Some(Value::Null) => finite(row.get("cost")),
@@ -1276,7 +1241,6 @@ fn totals(row: &Object) -> [f64; 6] {
     ]
 }
 
-/// Totals plus per-type cost parts; parts become unknown once any contribution has no rate.
 #[derive(Clone)]
 struct Accumulator {
     values: [f64; 6],
@@ -1323,7 +1287,6 @@ impl Accumulator {
             None
         });
     }
-    /// `publish`: the totals object, with the cost parts when every contribution had a rate.
     fn publish(&self) -> Value {
         let mut out = json!({
             "inputTokens": js_num(self.values[0]),
@@ -1361,7 +1324,6 @@ impl Accumulator {
     }
 }
 
-/// One priced model breakdown of a row (`PricedBreakdowns.models`).
 struct PricedModel {
     name: Option<String>,
     values: [f64; 6],
@@ -1375,7 +1337,6 @@ struct PricedBreakdowns {
     models: Vec<PricedModel>,
 }
 
-/// `priceBreakdowns`: price each model breakdown of a worker row at its list rates.
 fn price_breakdowns(row: &Object, pricing: &Pricing) -> R<PricedBreakdowns> {
     let row_values = totals(row);
     let mut covered = Accumulator::new();
@@ -1446,7 +1407,6 @@ fn price_breakdowns(row: &Object, pricing: &Pricing) -> R<PricedBreakdowns> {
     })
 }
 
-/// `sessionSpan`: compacted rows keep each hour's last event, so first activity counts from its UTC hour.
 fn session_span(session: &Object) -> R<(f64, f64)> {
     let parse = |value: Option<&Value>| -> f64 {
         value
@@ -1464,7 +1424,6 @@ fn session_span(session: &Object) -> R<(f64, f64)> {
     })
 }
 
-/// The projection's bucket accumulators.
 struct Bucket {
     totals: Accumulator,
     requests: f64,
@@ -1501,7 +1460,6 @@ impl Bucket {
     }
 }
 
-/// One per-day model row before the named-model fold.
 #[derive(Clone)]
 struct DayModelRow {
     date: String,
@@ -1511,8 +1469,6 @@ struct DayModelRow {
     quality: f64,
 }
 
-/// The live collector state and zone facts the projection reads. The store-fed paths never
-/// carry a `cursorAccount` (only the in-memory snapshot path does, which stays in TS).
 struct ProjectionOptions<'a> {
     tz: &'a str,
     zone: Option<&'a intl::Zone>,
@@ -1522,7 +1478,6 @@ struct ProjectionOptions<'a> {
     refreshing_remote: Value,
 }
 
-/// `localDate` as text, from the proven zone offsets (UTC is the ISO prefix).
 pub(crate) fn local_date_text(epoch: f64, tz: &str, zone: Option<&intl::Zone>) -> R<String> {
     if tz == "UTC" {
         return Ok(iso(epoch)?[..10].to_owned());
@@ -1532,7 +1487,6 @@ pub(crate) fn local_date_text(epoch: f64, tz: &str, zone: Option<&intl::Zone>) -
     Ok(format!("{year:04}-{month:02}-{day:02}"))
 }
 
-/// `zoneOffsetMs` in minutes, from the proven offsets.
 fn offset_minutes(epoch: f64, tz: &str, zone: Option<&intl::Zone>) -> R<i64> {
     if tz == "UTC" {
         return Ok(0);
@@ -1556,7 +1510,6 @@ pub(crate) fn day_number(date: &str) -> R<i64> {
     ))
 }
 
-/// `localMidnight`: the first instant of a local calendar day, DST skips included.
 pub(crate) fn local_midnight(date: &str, tz: &str, zone: Option<&intl::Zone>) -> R<f64> {
     if tz == "UTC" {
         #[allow(clippy::cast_precision_loss)]
@@ -1587,7 +1540,6 @@ pub(crate) fn local_midnight(date: &str, tz: &str, zone: Option<&intl::Zone>) ->
     Ok(epoch)
 }
 
-/// `hasPartialHourOffset`: the zone is not a whole number of hours from UTC anywhere in the range.
 fn has_partial_hour_offset(tz: &str, from: f64, to: f64, zone: Option<&intl::Zone>) -> R<bool> {
     if tz == "UTC" {
         return Ok(false);
@@ -1601,7 +1553,6 @@ fn has_partial_hour_offset(tz: &str, from: f64, to: f64, zone: Option<&intl::Zon
     Ok(false)
 }
 
-/// `localDayStarts`: the local midnights from the day of `from` through the one after `to`.
 pub(crate) fn local_day_starts(
     from: f64,
     to: f64,
@@ -1622,7 +1573,6 @@ pub(crate) fn local_day_starts(
     Ok(starts)
 }
 
-/// `detectAccountAnalyticsAnomalies`: the original CCS insights rules on local days.
 fn detect_anomalies(days: &[(String, f64)], models: &[DayModelRow]) -> R<Value> {
     const MAX_ANOMALIES: usize = 100;
     const HIGH_INPUT: f64 = 10_000_000.0;
@@ -1791,7 +1741,6 @@ fn detect_anomalies(days: &[(String, f64)], models: &[DayModelRow]) -> R<Value> 
     }))
 }
 
-/// `projectAccountAnalyticsActivity`: the activity block from the attributed sources.
 fn project(
     sources: &[SourceData],
     query: &Object,
@@ -2547,7 +2496,6 @@ fn same_rates(left: Option<&Rates>, right: Option<&Rates>) -> bool {
         _ => false,
     }
 }
-/// `qualityWords`: the contract's flag words of the quality bits.
 fn quality_words(bits: f64) -> Vec<&'static str> {
     let mut out = Vec::new();
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -2558,7 +2506,6 @@ fn quality_words(bits: f64) -> Vec<&'static str> {
     out
 }
 
-/// The live collector state the front door supplies (`storeActivityAnswer`'s `live`).
 pub(crate) struct LiveState {
     pub(crate) tz: String,
     pub(crate) sources: Value,
@@ -2566,14 +2513,12 @@ pub(crate) struct LiveState {
     pub(crate) refreshing_remote: Value,
 }
 
-/// The store-fed activity answer: the block, the oldest hour and the providers with activity.
 pub(crate) struct StoreAnswer {
     pub(crate) activity: Value,
     pub(crate) oldest_hour_at: Option<f64>,
     pub(crate) providers_with_activity: Vec<String>,
 }
 
-/// `storeActivityAnswer`: the page's activity from the store's own range and sources answers.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn store_activity_answer(
     range: &Value,
@@ -2746,7 +2691,6 @@ pub(crate) fn store_activity_answer(
     })
 }
 
-/// The guarded selection's activity: no store read, the fixed unavailable projection.
 pub(crate) fn guarded_activity(
     query: &Object,
     from: f64,
@@ -2774,7 +2718,6 @@ pub(crate) fn guarded_activity(
     )
 }
 
-/// Whether the selection is one the activity reader answers from the store (the guard's inverse).
 pub(crate) fn activity_selection(query: &Object) -> R<bool> {
     let account = text(query.get("account"))?;
     let provider = text(query.get("provider"))?;
@@ -2790,8 +2733,6 @@ pub(crate) fn activity_selection(query: &Object) -> R<bool> {
 mod tests {
     use super::*;
 
-    /// The port reads the tool table's own lists: the order it publishes tools in, the targets
-    /// it accepts, the tools whose logs are one provider's usage, and the route words.
     #[test]
     fn the_tool_tables_keep_their_old_lists() {
         assert_eq!(

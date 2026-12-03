@@ -18,11 +18,9 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-/// `registry.ts` caps, unchanged.
 const MAX_REGISTRY_BYTES: u64 = 1024 * 1024;
 const MAX_NATIVE_BYTES: u64 = 1024 * 1024;
 const MAX_PROFILES: usize = 64;
-/// `usage-service.ts` `MAX_PROFILES` refuses a wider public inventory.
 const MAX_PUBLIC_PROFILES: usize = 16;
 /// `switch-service.ts` `IDENTITY_MAX_AGE`: a proof older than this is stale.
 pub const IDENTITY_MAX_AGE_MS: i64 = 5 * 60_000;
@@ -63,7 +61,6 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// `canonicalEmail`: at most 254 characters, one `@`, a dot in the host, no whitespace or control.
 fn canonical_email(value: &str) -> Option<String> {
     let (local, host) = value.split_once('@')?;
     if value.len() > 254
@@ -148,7 +145,6 @@ pub(crate) struct ProfileRecord {
     pub(crate) identity_key: String,
     pub(crate) plan: Option<String>,
     pub(crate) credential: CredentialRecord,
-    /// The display name the owner gave the profile (rename), when one is set; the id never changes.
     pub(crate) label: Option<String>,
 }
 
@@ -174,7 +170,6 @@ impl RegistryState {
     }
 }
 
-/// One private file below `base`: the shared hardened read with the owner and mode rules.
 fn read_private(base: &Path, path: &Path, cap: u64) -> Option<Vec<u8>> {
     let policy = ReadPolicy::capped(cap)
         .leaf(Leaf::Refuse)
@@ -187,7 +182,6 @@ fn read_private(base: &Path, path: &Path, cap: u64) -> Option<Vec<u8>> {
     }
 }
 
-/// The validated registry for callers that need a saved profile.
 pub(crate) fn read_state(ccs: &Path) -> Option<RegistryState> {
     read_document(ccs).map(|(_, state, _)| state)
 }
@@ -198,7 +192,6 @@ pub(crate) enum RegistryRead<T> {
     Unreadable,
 }
 
-/// Reads the newest committed registry and preserves the reason a state is unavailable.
 pub(crate) fn read_registry(ccs: &Path) -> RegistryRead<RegistryState> {
     match registry_document(ccs) {
         RegistryRead::Absent => RegistryRead::Absent,
@@ -369,7 +362,6 @@ fn plan_value(plan: &Option<String>) -> Value {
     plan.as_ref().map_or(Value::Null, |plan| json!(plan))
 }
 
-/// `listProfiles()`: one host row per profile, from the stored active record.
 fn list_profiles(state: &RegistryState) -> Vec<Value> {
     state
         .profiles
@@ -393,8 +385,6 @@ fn list_profiles(state: &RegistryState) -> Vec<Value> {
         .collect()
 }
 
-/// `readInventory()`: the live proof's overlay, or every host unselected when the proof is absent,
-/// stale (older than five minutes) or ahead of the clock by more than a minute.
 pub(crate) fn read_inventory(
     state: &RegistryState,
     live: Option<&LiveIdentity>,
@@ -448,8 +438,6 @@ pub(crate) fn read_credential_bytes(ccs: &Path, profile: &ProfileRecord) -> Opti
     Some(bytes)
 }
 
-/// `runtime-composition.ts` `mapProfiles`: the runtime rows the usage service consumes. A saved
-/// credential that is missing, changed or no longer the record's identity makes the row unverified.
 pub(crate) fn map_profiles(ccs: &Path, state: &RegistryState, rows: &Value) -> Vec<Value> {
     let Some(rows) = rows.as_array() else {
         return Vec::new();
@@ -504,8 +492,6 @@ pub(crate) fn map_profiles(ccs: &Path, state: &RegistryState, rows: &Value) -> V
         .collect()
 }
 
-/// `usage-service.ts` `profiles()` admission plus `publicProfile` mapping. `None` is the row TS
-/// would throw on: the route declines and TS answers until the cut.
 fn public_inventory(rows: &[Value]) -> Option<Value> {
     if rows.len() > MAX_PUBLIC_PROFILES {
         return None;
@@ -652,13 +638,10 @@ impl<V> RuntimeCache<V> {
     pub fn stop(&mut self) {}
 }
 
-/// `Date.parse` for a stored word: the same ECMAScript instant parse the views use.
 pub(crate) fn js_date(word: &str) -> Option<i64> {
     aac_views::js::parse_date(word).ok().flatten()
 }
 
-/// Put a freshly signed-in profile row in place of the saved one with the same id, keeping the
-/// owner's display name (rename) the old row carried; a new profile is simply added.
 pub(crate) fn replace_profile_row(rows: &mut Vec<Value>, id: &str, mut fresh: Value) {
     let label = rows
         .iter()
@@ -750,7 +733,6 @@ mod tests {
         private(path, false);
     }
 
-    /// The fixture as `cases.json` describes it: a read-only registry and its credential files.
     fn materialize(case: &Value) -> (tempfile::TempDir, PathBuf) {
         let temp = tempfile::tempdir().unwrap();
         let ccs = temp.path().to_path_buf();
@@ -821,8 +803,6 @@ mod tests {
         })
     }
 
-    /// The parity gate: the same fixture answers exactly what the TypeScript runtime answered
-    /// (the deleted `tests/parity/g6/oracle.mjs` recorded `expected.json`).
     #[test]
     fn the_inventory_matches_the_typescript_oracle_on_every_fixture() {
         let cases: Value = serde_json::from_str(CASES).unwrap();
@@ -835,8 +815,6 @@ mod tests {
         }
     }
 
-    /// The route's own path once TS stops sending the input: the wall-clock answer is the
-    /// registry's public inventory (no live proof, so the same rows the stale fixture recorded).
     #[test]
     fn the_route_answer_reads_the_registry_without_ts_input() {
         let cases: Value = serde_json::from_str(CASES).unwrap();

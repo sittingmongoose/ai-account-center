@@ -9,22 +9,16 @@ use std::sync::LazyLock;
 
 /// The examined-output budget (`MAX_SIGNIN_OUTPUT_BYTES`).
 pub const MAX_SIGNIN_OUTPUT_BYTES: usize = 64 * 1024;
-/// The partial-line cap in UTF-16 code units (`MAX_LINE_CHARS`; JS `.length`).
 const MAX_LINE_CHARS: usize = 8 * 1024;
 
-/// The one-time user code: a whole trimmed line (`USER_CODE_PATTERN`).
 static USER_CODE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Z0-9]{4,6}(?:-[A-Z0-9]{4,6})?$").expect("fixed pattern"));
-/// OSC sequences: `ESC ]` payload, optionally terminated by BEL or `ESC \`.
 static OSC: LazyLock<Regex> =
     LazyLock::new(|| Regex::new("\x1b\\][^\x07\x1b]*(?:\x07|\x1b\\\\)?").expect("fixed pattern"));
-/// CSI sequences: `ESC [` parameters, intermediates, one final byte.
 static CSI: LazyLock<Regex> =
     LazyLock::new(|| Regex::new("\x1b\\[[0-?]*[ -/]*[@-~]").expect("fixed pattern"));
-/// Two-character escapes: `ESC` followed by `@-Z` or `\`-`_`.
 static ESC: LazyLock<Regex> =
     LazyLock::new(|| Regex::new("\x1b[@-Z\\\\-_]").expect("fixed pattern"));
-/// Remaining control characters except HT, LF and CR.
 static CONTROL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new("[\x00-\x08\x0b-\x1f\x7f]").expect("fixed pattern"));
 
@@ -37,7 +31,6 @@ pub fn strip_terminal_controls(text: &str) -> String {
     CONTROL.replace_all(&step, "").into_owned()
 }
 
-/// ECMAScript WhiteSpace and LineTerminator, the set `String.prototype.trim` and `\s` use.
 fn is_ecma_space(c: char) -> bool {
     matches!(
         c,
@@ -52,28 +45,22 @@ fn is_ecma_space(c: char) -> bool {
     )
 }
 
-/// JavaScript `String.prototype.trim` on the parsed line.
 fn trim_js(text: &str) -> &str {
     text.trim_matches(is_ecma_space)
 }
 
-/// ASCII word character: `\w` without the `u` flag.
 fn is_word(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 
-/// The URL stop set: `\s` plus `"`, `'`, `<`, `>` and backtick.
 fn is_url_stop(c: char) -> bool {
     is_ecma_space(c) || matches!(c, '"' | '\'' | '<' | '>' | '`')
 }
 
-/// Trailing punctuation the reference strips from a URL match (`/[.,;:)\]}>]+$/`).
 fn trim_url_tail(text: &str) -> &str {
     text.trim_end_matches(['.', ',', ';', ':', ')', ']', '}', '>'])
 }
 
-/// Every `/\bhttps?:\/\/[^\s"'<>`]+/gi` match, left to right. Without the `u` flag `\b`
-/// is ASCII: the scheme must start the text or follow a non-word character.
 fn url_matches(text: &str) -> Vec<String> {
     let lower = text.to_ascii_lowercase();
     let bytes = lower.as_bytes();
@@ -251,8 +238,6 @@ impl Parser {
         }
     }
 
-    /// `new URL(value)` then the origin allowlist; the kept form is origin + pathname
-    /// (+ search for supervised flows).
     fn allowed_url(&self, value: &str) -> Option<String> {
         let parsed = url::Url::parse(value).ok()?;
         if parsed.scheme() != "https"
@@ -273,7 +258,6 @@ impl Parser {
     }
 }
 
-/// Split on `\r\n`, `\n` or `\r` (`/\r\n|\n|\r/`), keeping the trailing partial.
 fn split_lines(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut start = 0usize;
@@ -302,12 +286,10 @@ fn split_lines(text: &str) -> Vec<String> {
     out
 }
 
-/// UTF-16 code unit count, the unit of JS `.length`.
 fn utf16_len(text: &str) -> usize {
     text.chars().map(char::len_utf16).sum()
 }
 
-/// The first `budget` bytes as UTF-8, a cut code point replaced (`Buffer.toString`).
 fn decode_prefix(bytes: &[u8]) -> String {
     match std::str::from_utf8(bytes) {
         Ok(text) => text.to_string(),

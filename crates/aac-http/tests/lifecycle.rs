@@ -89,8 +89,6 @@ fn parse(raw: &str) -> Result<Reply> {
 }
 
 impl Service {
-    /// Start under `root` (canonical, 0700) with the socket at `socket`, whose folders the test
-    /// made as the front door does. `env` reaches only the child.
     fn start_at(
         root: PathBuf,
         socket: PathBuf,
@@ -177,7 +175,6 @@ impl Service {
         self.call("GET", path, who, None)
     }
 
-    /// End the service as a front door that went away does: its stdin closes.
     fn finish(mut self) -> Result<()> {
         drop(self.child.stdin.take());
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -386,8 +383,6 @@ fn a_stuck_read_declines_at_its_deadline_and_never_runs_more_than_eight_blocking
     Ok(())
 }
 
-/// The short folder the front door makes when `<root>/run/aac-http-<id>/http.sock` would be too
-/// long: `<base>/aac-<hash12>/aac-http-<id>/http.sock`.
 fn short_socket(base: &Path, root: &Path) -> Result<PathBuf> {
     let folder = base.join(format!("aac-{}", aac_http::short_name(root)));
     let boot = folder.join(format!("aac-http-{BOOT_ID}"));
@@ -567,7 +562,6 @@ fn feed(generations: [&str; 3]) -> String {
     .to_string()
 }
 
-/// GET /api/views/home with the fed headers (no body).
 fn fed_home(s: &Service, feed: &str, extra: &str) -> Result<Reply> {
     let mut stream = UnixStream::connect(&s.socket)?;
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
@@ -791,8 +785,6 @@ const STATUS_COLLECTED: &str = r#"{"registry":{"data":[{"name":"mail-worker","ki
 const STATUS_ANSWERS: &str = r#"{"answers":[],"sends":[],"answerHistoryProblem":null}"#;
 const STATUS_CONTEXT: &str = r#"{"timeZone":"UTC","hiddenThreadNames":["aac-doorbell"],"machineIds":["vm","mac"],"machineLabels":{"vm":"VM","mac":"Mac"}}"#;
 
-/// The envelope's facts of these parts, as rustReadInput computes them (a byte-order ranking stands in for
-/// `localeCompare`: both paths read the same facts). `extra` adds the request's own clock.
 fn status_facts(parts: &[&str], extra: Option<i64>) -> Result<Value> {
     fn walk(v: &Value, words: &mut Vec<String>, times: &mut Vec<i64>) {
         match v {
@@ -891,7 +883,6 @@ fn status_feed(ids: [&str; 6], now: i64) -> String {
     .to_string()
 }
 
-/// GET /api/status with the fed header (no body).
 fn fed_status(s: &Service, feed: &str) -> Result<Reply> {
     let mut stream = UnixStream::connect(&s.socket)?;
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
@@ -905,7 +896,6 @@ fn fed_status(s: &Service, feed: &str) -> Result<Reply> {
     parse(&raw)
 }
 
-/// The envelope read of the same members and facts, with now's date: the bytes Node writes for it and its ETag.
 fn status_envelope(s: &Service, now: i64) -> Result<(String, String)> {
     let mut data = serde_json::Map::new();
     data.insert("now".into(), json!(now));
@@ -1057,8 +1047,6 @@ fn a_restarted_service_holds_no_status_feed_until_the_front_door_pushes_again() 
     Ok(())
 }
 
-/// A later generation is a different key. The kept view of the earlier one is not served for it,
-/// and naming the earlier id after it was replaced declines `stale` instead of those bytes.
 #[test]
 fn a_new_status_generation_is_not_served_from_the_previous_view() -> Result<()> {
     let s = Service::start(&[])?;

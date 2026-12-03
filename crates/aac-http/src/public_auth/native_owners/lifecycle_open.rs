@@ -1,4 +1,3 @@
-//! Open a configured Cursor account on its Mac, using the boot's existing agent pool.
 use super::recheck;
 use crate::{
     account_reads::public_account_id,

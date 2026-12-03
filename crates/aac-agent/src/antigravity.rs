@@ -1,6 +1,3 @@
-//! Host-side `"antigravity"` agent verb covering native credential store operations
-//! (`read`, `install`, `rollback`, `bind-current`) and runtime bundle health inspection.
-
 use aac_core::{Cause, Failure, UtcMs};
 use aac_files::antigravity_store::{
     ProviderCallError, UbuntuFileStore, execute_native_packet, parse_strict_json_object,

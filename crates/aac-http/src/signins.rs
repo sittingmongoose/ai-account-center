@@ -1,4 +1,3 @@
-//! Cross-host sign-in expiry and Claude renewal projection.
 pub mod poll;
 mod profile_rows;
 pub(crate) mod step3_static;
@@ -100,8 +99,6 @@ fn copy_renewal(row: &mut Map<String, Value>, renewal: &Value) -> Result<(), Dec
     Ok(())
 }
 
-/// One report row as a machine row, with what this computer's own scan found for the same profile
-/// (`collector`): the reason its sign-in was not readable, and the token it runs on instead.
 fn renewed(row: &Value, host: &str, now: i64, collector: Option<&Value>) -> Result<Value, Decline> {
     let end = time(&row["logoutAt"])?;
     let state = match row["state"].as_str() {
@@ -309,9 +306,6 @@ mod tests {
         assert_eq!(answer, json!({"machines": {"mac": []}}));
     }
 
-    /// Central Logins step 3: the runner can only say a quarantined profile is not signed in, while
-    /// this computer's own scan saw the missing sign-in file and the token the profile runs on. The
-    /// merged row keeps both, so it never reads as an unknown reason and the projection can see it.
     #[test]
     fn the_merge_keeps_the_reason_the_scan_found_and_the_token_it_saw() {
         let input = json!({
@@ -336,7 +330,6 @@ mod tests {
         assert_eq!(row["staticToken"], "sha256:b5d781900a1859d1");
     }
 
-    /// A profile the scan could read keeps no stale reason from an earlier pass.
     #[test]
     fn a_live_report_row_keeps_no_reason_from_the_scan() {
         let input = json!({

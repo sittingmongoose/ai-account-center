@@ -85,8 +85,6 @@ async fn control_path_changes_with_pin_identity_and_stays_short_on_long_roots() 
 const OLD_CLIENT: &str = "#!/usr/bin/python3\nimport sys\nfrom pathlib import Path\nwith Path(__file__).with_name('calls').open('a') as f: f.write('old\\n')\nif 'KnownHostsCommand=none' in sys.argv:\n print('command-line: Bad configuration option: knownhostscommand', file=sys.stderr); sys.exit(255)\n";
 const MODERN_CLIENT: &str = "#!/usr/bin/python3\nfrom pathlib import Path\nwith Path(__file__).with_name('calls').open('a') as f: f.write('modern\\n')\n";
 
-/// Install an executable through a `cp` child: a write descriptor held by this process could
-/// leak into another test thread's fork and make exec fail with ETXTBSY.
 fn install(source: &std::path::Path, path: &std::path::Path) {
     let status = std::process::Command::new("cp")
         .arg(source)
@@ -255,7 +253,6 @@ async fn a_failed_probe_is_retried_after_its_ttl() {
     assert_eq!(calls(), 3);
 }
 
-/// Max pair 2 M4: command-line pin policy overrides DNS trust inherited from a config.
 #[tokio::test]
 async fn effective_policy_disables_dns_trust_on_every_client() {
     let root = tempfile::tempdir().unwrap();

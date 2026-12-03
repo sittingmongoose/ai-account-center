@@ -343,7 +343,6 @@ fn scan_null_digest(
     Ok((count > 0).then(|| digest16(hasher)))
 }
 
-/// A reply's time: its own ISO stamp, else the node's epoch seconds (or milliseconds).
 fn epoch_ms(stamp: &Sql, node: &Sql) -> Option<i64> {
     if let Some(text) = sqlite::text(stamp)
         && let Some(ms) = util::iso_ms(&text)

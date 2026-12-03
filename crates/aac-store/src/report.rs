@@ -760,7 +760,6 @@ impl Ingestor {
         (trimmed, remember)
     }
 
-    /// Remember a pass's digests as accepted (a refused report's key is dropped instead).
     pub fn accept(&mut self, remember: Vec<Remember>, result: &crate::activity::IngestResult) {
         let refused = result.refused_indices();
         for (index, mut item) in remember.into_iter().enumerate() {

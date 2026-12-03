@@ -54,7 +54,6 @@ pub mod lifecycle_signin;
 mod limits;
 /// Cross-platform: the models.dev fetch job G14's scheduling will run from the service.
 pub mod models_dev;
-/// The public owners one boot runs: the private service and the public host share them.
 mod owners;
 mod preferences_write;
 #[cfg(all(unix, test))]

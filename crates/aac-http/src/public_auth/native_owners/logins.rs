@@ -1,5 +1,3 @@
-//! GET /api/accounts/logins (Central Logins step 1): every account x computer x tool with its kind, end, renewer and
-//! health, read-only.
 use super::NativeOwners;
 use crate::public_auth::{Method, Reply, Request, error, json_bytes, lifecycle, now, storage};
 use aac_renewal::claude::ClaudeSignInRenewalReader;
@@ -13,9 +11,6 @@ pub(super) fn route(method: &Method, path: &str) -> bool {
     matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) && path == PATH
 }
 
-/// The view's bytes from the account rows, the renewal report (`ClaudeSignInRenewal::to_json`) and
-/// the sign-in rows the share writer last published (Central Logins step 3 names the delivered static
-/// tokens there).
 pub(super) fn render(
     accounts: &[Value],
     renewal: Option<&Value>,
@@ -133,7 +128,6 @@ mod tests {
         }));
     }
 
-    /// The bytes the route answers with carry no secret any input held: only the allowlisted row fields.
     #[test]
     fn the_reply_never_carries_a_secret_field() {
         let token = "sk-ant-oat01-ROUTESECRET";

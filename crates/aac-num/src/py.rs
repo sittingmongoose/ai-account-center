@@ -81,7 +81,6 @@ pub fn json_dumps(x: f64) -> String {
     }
 }
 
-/// C `round()`: halfway cases away from zero (exact: never adds 0.5).
 fn c_round(x: f64) -> f64 {
     let t = crate::trunc(x);
     let rest = x - t;
@@ -132,8 +131,6 @@ pub fn fromtimestamp(t: f64) -> Option<(i64, u32)> {
     Some((seconds, micros as u32))
 }
 
-/// `.isoformat(timespec=...)` of a UTC `datetime` with `+00:00` written `Z`: `YYYY-MM-DDTHH:MM:SS`, then `.mmm`
-/// (the microseconds truncated) when `millis` is set.
 fn utc_iso(seconds: i64, micros: u32, millis: bool) -> String {
     let (y, mo, d, h, mi, s, _) = civil::utc_fields(seconds * 1000);
     let mut out = format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}");

@@ -15,7 +15,6 @@ use serde_json::{Map, Value, json};
 
 type Object = Map<String, Value>;
 
-/// `getCodexProfileNameError(name) === null` for the names the composer joins.
 fn profile_name(name: &str) -> bool {
     ascii_word(
         name,
@@ -25,8 +24,6 @@ fn profile_name(name: &str) -> bool {
     )
 }
 
-/// `path.join(dir, name)` for a normalized absolute POSIX `dir` and a profile name; any other
-/// folder spelling refuses rather than reimplementing `path.normalize`.
 fn join(dir: &str, name: &str) -> Admit<String> {
     let normalized = dir.strip_prefix('/').is_some_and(|rest| {
         rest.split('/')
@@ -46,7 +43,6 @@ fn env_text<'a>(env: &'a Object, key: &str) -> Admit<&'a str> {
     }
 }
 
-/// `resolveActive`.
 fn active(dir: &str, env: &Object, names: &[&str], default: Option<&str>) -> Admit<Value> {
     let home = env_text(env, "codexHome")?;
     if !home.is_empty() {
@@ -103,7 +99,6 @@ pub fn summary(input: &Value) -> Admit<Value> {
     }))
 }
 
-/// `readingPredatesReset(resetAt, sampledAt, now)`.
 fn predates_reset(
     ctx: &Context,
     reset_at: Option<&Value>,
@@ -127,7 +122,6 @@ fn predates_reset(
     Ok(crate::js::reading_predates_reset(Some(reset), sampled, now))
 }
 
-/// `a ?? b` over JSON members: a defined, non-null `a` is kept.
 fn coalesce<'a>(a: Option<&'a Value>, b: Option<&'a Value>) -> Option<&'a Value> {
     a.filter(|value| !value.is_null()).or(b)
 }
@@ -138,7 +132,6 @@ fn insert(out: &mut Object, key: &str, value: Option<&Value>) {
     }
 }
 
-/// `buildQuota(profile, now, row, renewal)`.
 fn quota(
     ctx: &Context,
     profile: &Object,

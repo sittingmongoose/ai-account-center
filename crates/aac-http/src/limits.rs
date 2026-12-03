@@ -1,12 +1,3 @@
-//! L1: bounded blocking work. Every route's blocking work (file reads, compositions, the store)
-//! runs on a semaphore-bounded pool: 8 permits for reads, 4 for the store, 4 for fed Status and
-//! 4 for the reset claims file (which waits [`RESET_WAIT`] for a slot).
-//! A full read or store pool is a `busy` decline at once, never a queue. Fed Status waits a few
-//! milliseconds for its own slot, and declines `busy` if none frees; the request's deadline still
-//! cancels that wait. The permit travels into the blocking task, so a task that outlives its
-//! route's deadline still counts until it ends: at most 8, 4 and 4 blocking tasks ever exist,
-//! however many requests time out. A request whose future is dropped (its deadline, or the front
-//! door closing the connection) cancels its task if it has not started.
 use crate::table::Pool;
 use aac_views::decline::Decline;
 use std::sync::{
@@ -16,23 +7,13 @@ use std::sync::{
 use std::time::Duration;
 use tokio::sync::Semaphore;
 
-/// Blocking permits for read routes.
 pub(crate) const READ_PERMITS: usize = 8;
-/// Blocking permits for the store (R3 moves the store host here; today its status read).
 pub(crate) const STORE_PERMITS: usize = 4;
-/// Blocking permits for fed Status. Its own set, so a full read pool does not turn a cheap Status
-/// read into `busy`.
 pub(crate) const STATUS_PERMITS: usize = 4;
-/// Blocking permits for the reset claims file (the native module ran on libuv's 4 threads).
 pub(crate) const RESET_PERMITS: usize = 4;
-/// How long a reset claims call waits for a slot. The native module queued; a short wait keeps
-/// that, and the front door's deadline still bounds it.
 pub(crate) const RESET_WAIT: Duration = Duration::from_secs(5);
-/// How long a fed Status read waits for one of its slots. A few milliseconds, and never past the
-/// request's own deadline: that deadline drops this future, and the wait is inside it.
 pub(crate) const STATUS_WAIT: Duration = Duration::from_millis(8);
 
-/// The service's blocking pools.
 #[derive(Clone)]
 pub(crate) struct Limits {
     reads: Arc<Semaphore>,
@@ -41,7 +22,6 @@ pub(crate) struct Limits {
     reset: Arc<Semaphore>,
 }
 
-/// Marks the task cancelled when the request's future is dropped before it ends.
 struct CancelOnDrop(Arc<AtomicBool>);
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
@@ -59,7 +39,6 @@ impl Limits {
         }
     }
 
-    /// Run `work` on the blocking pool, or decline `busy` when every permit is taken.
     pub(crate) async fn blocking<T, F>(&self, pool: Pool, work: F) -> Result<T, Decline>
     where
         T: Send + 'static,
@@ -68,7 +47,6 @@ impl Limits {
         self.blocking_for(pool, Duration::ZERO, work).await
     }
 
-    /// A fed Status read: its own slots, waiting [`STATUS_WAIT`] for one.
     pub(crate) async fn blocking_status<T, F>(&self, work: F) -> Result<T, Decline>
     where
         T: Send + 'static,
@@ -77,9 +55,6 @@ impl Limits {
         self.blocking_for(Pool::Status, STATUS_WAIT, work).await
     }
 
-    /// Run `work` on `pool`. `wait` of zero declines `busy` at once; a longer wait declines `busy`
-    /// when no permit arrives in time. Dropping this future (the request's deadline) cancels the
-    /// wait and, if the task has not started, the work.
     pub(crate) async fn blocking_for<T, F>(
         &self,
         pool: Pool,

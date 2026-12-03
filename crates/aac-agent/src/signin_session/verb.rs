@@ -73,7 +73,6 @@ fn refused(reason: &'static str) -> Failure {
     Failure::new(Cause::Refused, reason)
 }
 
-/// ASCII printable text, the verbs' shared boundary before semantic parsing.
 fn ascii_text(value: &Value, max: usize) -> Option<String> {
     let text = value.as_str()?;
     if text.is_empty() || text.len() > max {
@@ -90,8 +89,6 @@ fn word(value: &Value, allowed: &[&str]) -> Option<String> {
     allowed.contains(&text.as_str()).then_some(text)
 }
 
-/// The providers the session vocabulary admits (the TS runner's plus Claude's terminal flow):
-/// the provider table's `signInSessions`.
 fn sign_in_provider(value: &Value) -> Option<String> {
     let text = ascii_text(value, 80)?;
     aac_providers::sign_in_session_providers()
@@ -391,7 +388,6 @@ pub fn parse(args: &Value) -> Result<Action, Failure> {
     }
 }
 
-/// A fresh job id: `job_` plus 16 lowercase hex characters (`randomBytes(8)`).
 fn new_job_id() -> String {
     use std::collections::hash_map::RandomState;
     use std::hash::{BuildHasher, Hasher};
@@ -443,7 +439,6 @@ pub fn one_shot(action: Action) -> Result<Value, Failure> {
     }
 }
 
-/// The second call's cancel: flag the journal, kill the CLI's group, verify it is gone.
 fn cancel(journal: &Journal, job_id: &str) -> Result<Value, Failure> {
     let Some(entry) = journal.request_cancel(job_id)? else {
         return Ok(json!({"cancelled": false, "job": Value::Null}));
@@ -458,7 +453,6 @@ fn cancel(journal: &Journal, job_id: &str) -> Result<Value, Failure> {
     Ok(json!({"cancelled": true, "job": entry.job}))
 }
 
-/// SIGTERM to the relay group, SIGKILL after the relay's own grace, then verify the CLI.
 #[cfg(unix)]
 fn kill_and_verify(journal: &Journal, entry: &Entry) {
     use crate::signin_session::process::{group_alive, process_alive, signal_group};
@@ -505,7 +499,6 @@ fn kill_and_verify(journal: &Journal, entry: &Entry) {
     }
 }
 
-/// The relay's child pids on Linux (`/proc/<pid>/task/<pid>/children`), best effort.
 #[cfg(target_os = "linux")]
 fn linux_children(pid: u32) -> Vec<u32> {
     let path = format!("/proc/{pid}/task/{pid}/children");
@@ -517,7 +510,6 @@ fn linux_children(pid: u32) -> Vec<u32> {
         .collect()
 }
 
-/// No child listing on this platform; the relay's group kill still covers the CLI.
 #[cfg(not(target_os = "linux"))]
 fn linux_children(_pid: u32) -> Vec<u32> {
     Vec::new()
@@ -702,7 +694,6 @@ pub async fn run_session(
     }
 }
 
-/// Write one NDJSON event with the protocol's cap.
 async fn write_event(
     writer: &mut (impl AsyncWrite + Unpin),
     event: &Event,

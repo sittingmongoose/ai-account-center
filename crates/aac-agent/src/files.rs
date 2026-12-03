@@ -1,16 +1,8 @@
-//! The agent's view of the one file policy (L2): `aac-files` opens and admits every path, and
-//! this module only maps its outcomes to what the agent's references mean and records a decline
-//! where a shared rule refuses a spelling. signin-expiry, failover-inventory, quota-read and
-//! claude-history all read through here, so each still decides what an outcome means for its
-//! own reference (absent, unseen or a fallback).
 use aac_files::read::{self, Read, ReadPolicy};
 use std::{fs, path::Path};
 
 pub(crate) use aac_files::path::{Hop, hop, linked_within, python::normpath as lexical, safe_name};
 
-/// [`aac_files::path::python::double_root`], recording the decline: a spelling that starts
-/// with "//" is unproved wherever it comes from (a request scope, a settings home, an
-/// environment selector or the default home).
 pub(crate) fn double_root(raw: &str) -> bool {
     let unproved = aac_files::path::python::double_root(raw);
     if unproved {
@@ -19,7 +11,6 @@ pub(crate) fn double_root(raw: &str) -> bool {
     unproved
 }
 
-/// [`aac_files::path::python::canonical_home`], recording the decline for any other spelling.
 pub(crate) fn canonical_home(raw: &str) -> bool {
     let canonical = aac_files::path::python::canonical_home(raw);
     if !canonical {
@@ -28,22 +19,13 @@ pub(crate) fn canonical_home(raw: &str) -> bool {
     canonical
 }
 
-/// What one bounded read of one ordinary file found, as the agent's references group it.
 pub(crate) enum Regular {
-    /// Nothing is there (or a folder on the way is not a folder).
     Missing,
-    /// Present, but a link, folder, FIFO, socket or device: never opened for reading.
     Unusual,
-    /// Larger than the cap, by its metadata or by the bytes read.
     TooLarge,
-    /// A metadata, open or read error, or the file was replaced between its check and its open.
     Failed,
-    /// Refused by the owner rule of the reader's policy.
     Foreign,
-    /// Refused by the mode rule of the reader's policy.
     Loose,
-    /// The bytes and descriptor metadata remain one policy outcome. Some consumers need only
-    /// the bytes; other provider lanes can still inspect the admitted descriptor metadata.
     Read(Vec<u8>, #[allow(dead_code)] fs::Metadata),
 }
 
@@ -61,19 +43,14 @@ impl From<Read> for Regular {
     }
 }
 
-/// Read one file under `policy` and group the outcome.
 pub(crate) fn read_with(path: &Path, policy: &ReadPolicy) -> Regular {
     read::read(path, policy).into()
 }
 
-/// One ordinary file of at most `cap` bytes; a final link is never followed.
 pub(crate) fn read_regular(path: &Path, cap: usize) -> Regular {
     read_with(path, &ReadPolicy::capped(cap as u64))
 }
 
-/// Open one ordinary file for a reader that needs only a header (an app archive); the
-/// descriptor's metadata comes back with it. Every refusal is `None` to this reader.
-/// Only the Unix readers (the Claude history archive) need a descriptor and its metadata.
 #[cfg(unix)]
 pub(crate) fn open_regular(path: &Path, cap: u64) -> Option<(fs::File, fs::Metadata)> {
     read::open(path, &ReadPolicy::capped(cap)).ok()

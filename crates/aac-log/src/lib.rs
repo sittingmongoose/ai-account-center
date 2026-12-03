@@ -32,8 +32,6 @@ const ONE_DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const PRUNE_INTERVAL: Duration = Duration::from_secs(60);
 const CONFIG_RECHECK: Duration = Duration::from_secs(1);
 
-/// The config recheck window in milliseconds: `CONFIG_RECHECK` unless a test shortens it, so a
-/// config change is visible at once instead of after a 1.1 s nap (TEST-AUDIT SMALL-4).
 static RECHECK_MS: AtomicU64 = AtomicU64::new(CONFIG_RECHECK.as_millis() as u64);
 
 /// For tests: shorten (or restore) the config recheck window. A zero window re-reads the config on
@@ -165,7 +163,6 @@ fn truthy(value: &Value) -> bool {
     }
 }
 
-/// JavaScript numeric coercion for the two numeric settings.
 fn number(value: &Value) -> f64 {
     match value {
         Value::Number(n) => n.as_f64().unwrap_or(f64::NAN),
@@ -175,7 +172,6 @@ fn number(value: &Value) -> f64 {
     }
 }
 
-/// A number as `JSON.stringify` writes it: integral values without a fraction.
 fn js_number(value: f64) -> Value {
     if value.fract() == 0.0 && value.abs() < 9_007_199_254_740_992.0 {
         json!(value as i64)
@@ -518,10 +514,6 @@ impl Log {
         self.prune_locked(config);
     }
 
-    /// A rotation publishes `current.jsonl` under an archive name and then unlinks the
-    /// original as a separate call. If the process stopped between them, one inode is still
-    /// visible under both names and pruning would charge its bytes twice. The caller holds
-    /// the writer lease, so unlink the original: the archive already keeps the data.
     fn finish_interrupted_rotation(&self) {
         let current = self.current();
         let Some(identity) = aac_files::hard_link_identity(&current) else {

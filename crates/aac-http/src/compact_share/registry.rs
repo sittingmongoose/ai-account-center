@@ -1,10 +1,3 @@
-//! Compact pm-mail registry reader and shared snapshot.
-//!
-//! Replaces retained `serde_json::Value` `IndexMap` trees (both in `PmMailRegistryReader`
-//! and in `StatusOwned.state.registry` / `Produce.state.registry` / `CollectedView.registry`)
-//! with one shared `Arc<CompactRegistryThread>` per registry entry (~0.8 MiB vs ~18-20 MiB
-//! for 5,182 entries).
-
 use super::primitives::{
     CompactRegistryProblem, CompactTransientMisses, StatStamp, proto_named_opt, proto_named_str,
 };
@@ -20,14 +13,12 @@ use std::sync::Arc;
 
 const REGISTRY_FILE_CAP: usize = 64 * 1024;
 
-/// One parsed pm-mail registry entry in compact typed form (~96 bytes + short strings).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CompactRegistryThread {
     pub(crate) name: Box<str>,
     pub(crate) kind: Option<Box<str>>,
     pub(crate) machine: Option<Cow<'static, str>>,
     pub(crate) about: Option<Box<str>>,
-    /// Parsed epoch ms for `lastSeen` (already canonicalized via `to_iso_string`).
     pub(crate) last_seen_ms: Option<i64>,
     pub(crate) proto_unsafe: bool,
 }
@@ -80,8 +71,6 @@ impl CompactRegistryThread {
     }
 }
 
-/// Map a machine id string back to a static slice (matching `computers::registry()` and the
-/// heuristics in `aac_status::share::registry::registry_machine`).
 fn static_machine(value: &str) -> Option<&'static str> {
     if let Some(id) = aac_status::computers::exact_computer(value) {
         return Some(id);
@@ -97,7 +86,6 @@ fn static_machine(value: &str) -> Option<&'static str> {
     }
 }
 
-/// One row in a `CompactRegistrySnapshot`: shares the reader's `Arc<CompactRegistryThread>`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CompactRegistryRow {
     pub(crate) thread: Arc<CompactRegistryThread>,
@@ -172,8 +160,6 @@ impl CompactRegistryError {
     }
 }
 
-/// Complete collected wrapper for the pm-mail registry (`{data, asOf, error, missing?, problems?}`),
-/// shared across `StatusOwned`, `Produce`, and `status_fed::CollectedView` with zero JSON tree retention.
 #[derive(Clone, Debug)]
 pub(crate) struct CompactRegistrySnapshot {
     pub(crate) data: Option<Box<[CompactRegistryRow]>>,
@@ -220,8 +206,6 @@ impl CompactRegistrySnapshot {
         out
     }
 
-    /// Equivalent to `status_owned::failed_registry`: keeps last good rows and problems,
-    /// updates `asOf` when `last_good_as_of != 0`, sets `error` and `missing`.
     pub(crate) fn failed(&self, reason: &str, now: u64, last_good_as_of: u64) -> Self {
         let missing = reason.contains("missing");
         let since = self
@@ -252,7 +236,6 @@ impl CompactRegistrySnapshot {
         out
     }
 
-    /// Build a compact snapshot from a raw JSON collected wrapper (used by test fixtures).
     #[cfg(test)]
     pub(crate) fn from_json(value: &Json) -> Self {
         let data = value.get("data").and_then(Json::as_array).map(|rows| {
@@ -336,7 +319,6 @@ impl CompactRegistrySnapshot {
         self.error.is_some()
     }
 
-    /// Materialize the exact JSON wrapper (only for legacy `/internal/status/inputs` or tests).
     pub(crate) fn to_json(&self, as_of_override: Option<u64>) -> Json {
         let mut out = Map::new();
         out.insert(
@@ -641,7 +623,6 @@ impl CompactRegistryReader {
         Ok(changed)
     }
 
-    /// Snapshot sharing `Arc<CompactRegistryThread>` with the reader (zero string copies).
     pub(crate) fn snapshot(&self, now: u64) -> CompactRegistrySnapshot {
         let rows: Vec<CompactRegistryRow> = self
             .files

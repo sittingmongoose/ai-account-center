@@ -1,29 +1,3 @@
-//! L1: the front door's feeds and the service's event stream (the "fed" level of the M3 design).
-//! `PUT /internal/feed/<source>` takes a source's latest generation `{generation, data, facts}`;
-//! `GET /internal/feed/<source>` reports which generation is held; `GET /internal/events` streams
-//! NDJSON events to the front door. Only the reserved front-door principal reaches these routes
-//! (the table's `service` role, plus the boot secret).
-//!
-//! R1: each source holds its latest generation's immutable bounded payload and facts (the request
-//! body is capped at 4 MiB, and at most 16 sources are held). A prepared Home dashboard holds its
-//! parsed value and its byte template (the fixed parts once, each flippable window twice), about
-//! eight times the text for a string-heavy dashboard (measured; R1b: the template keeps no second
-//! identity copy), plus its view memos (bounded per generation, `aac_views::home::memo`). D8 (option
-//! A): the store keeps **one** dashboard prepared — the variant last read, or the first one
-//! published (the front door's Mac/plain default) — and every other variant's payload is held
-//! compressed (zstd) until a request needs it, then prepared from those bytes and the previous
-//! variant goes cold. Four 3.69 MiB fixture dashboards retained 70.0 MiB of private memory when all
-//! four were prepared (Nas1, MEASURE-d8.md); one prepared beside the others' compressed payloads
-//! keeps the steady cost at one prepared dashboard. Home's sources are `home-dashboard-<platform>-<0|1>` (the
-//! dashboard answer per platform and secure transport), `home-opens` (the Claude Open progress) and
-//! `home-antigravity` (the composed Antigravity inventory). A source that names a numeric
-//! generation only moves forward: an older one arriving late (two pushes racing) is not taken, and
-//! the reply names the generation held, so the front door knows. A generation is immutable: the
-//! same id with other bytes is refused. A request names the generations its front door read; any
-//! other held generation, or none, is `stale`, and TS answers.
-//!
-//! R2: Status's six sources (`status-*`, crate::status_fed) are parsed once when they arrive, like Home's, and
-//! need numeric generations too.
 use aac_store::scoreboard_inputs::Scratch;
 use aac_views::decline::Decline;
 use aac_views::home::fed;
@@ -36,54 +10,31 @@ use std::{
 };
 use tokio::sync::broadcast;
 
-/// At most this many sources are held.
 const SOURCES: usize = 16;
 const SCOREBOARD_FACTS: &str = "scoreboard-facts";
-/// The dashboard sources' prefix; the rest of the name is `<platform>-<0|1>`.
 pub(crate) const HOME_DASHBOARD: &str = "home-dashboard-";
 pub(crate) const HOME_OPENS: &str = "home-opens";
 pub(crate) const HOME_ANTIGRAVITY: &str = "home-antigravity";
 
-/// What a generation was prepared into when it arrived. Every request for it reads this.
 #[derive(Debug)]
 pub(crate) enum Prepared {
-    /// A source no composer reads yet: held as sent.
     Held,
-    /// A dashboard generation (D8 option A): `Some(reason)` is its preparation decline; `None`
-    /// means its prepared dashboard lives in the feed's one warm slot ([`Feeds::dashboard`]) or is
-    /// rebuilt from the compressed payload on its first read (a cold publication is validated then,
-    /// not when it arrives).
     Dashboard(Option<Decline>),
     Opens(Result<fed::Opens, Decline>),
     Antigravity(Result<serde_json::Value, Decline>),
-    /// R2: a Status source's data object (and, for `status-facts`, its presentation facts).
     Status(Result<crate::status_fed::Part, Decline>),
 }
 
-/// One held generation: immutable. A Status generation whose `prepare` succeeded
-/// retains no raw text (MEM5 Lane C): the composer reads only `prepared`, so the raw
-/// `data`/`facts` bytes are a second live copy of the same JSON. Identity is kept as
-/// `data_len`/`has_facts` plus `data_hash`/`facts_hash`/`digest`, which decide the
-/// immutable-generation checks without storing the bytes.
 #[derive(Debug)]
 pub(crate) struct Generation {
     pub(crate) id: String,
-    /// The payload's bytes when no composer reads them yet (`Held`) or `prepare`
-    /// declined; `None` once a Status generation prepared successfully.
     pub(crate) data: Option<Box<RawValue>>,
     pub(crate) facts: Option<Box<RawValue>>,
     pub(crate) prepared: Prepared,
-    /// A dashboard generation's bytes, compressed while it is cold (D8 option A). `None` for every
-    /// other source (and for a dashboard whose payload was not retained).
     pub(crate) cold: Option<Cold>,
-    /// R1b: SHA-256 of the generation's data and facts, once: what an answer built from it names in its
-    /// `ETag` (Home's tag digests its inputs, not its 200 KB of bytes).
     pub(crate) digest: [u8; 32],
-    /// The data bytes' length: what `/internal/feed` reports as `bytes`, without retaining them.
     pub(crate) data_len: usize,
     pub(crate) facts_present: bool,
-    /// SHA-256 of the data and facts bytes, for the immutable-generation check and the
-    /// producer's text digest pairing when the raw text is no longer retained.
     pub(crate) data_hash: [u8; 32],
     pub(crate) facts_hash: [u8; 32],
 }
@@ -93,7 +44,6 @@ impl Generation {
         self.facts_present
     }
 
-    /// The payload's bytes when they are still retained (`Held`/declined), else `None`.
     pub(crate) fn data_text(&self) -> Option<&str> {
         self.data.as_ref().map(|raw| raw.get())
     }
@@ -102,8 +52,6 @@ impl Generation {
         self.facts.as_ref().map(|raw| raw.get())
     }
 
-    /// A dashboard's payload, decompressed from its cold copy when it is not held raw. Its bytes
-    /// are the ones the generation arrived with, so a prepare from them is the same prepare.
     pub(crate) fn payload_text(&self) -> Option<std::borrow::Cow<'_, str>> {
         if let Some(raw) = &self.data {
             return Some(std::borrow::Cow::Borrowed(raw.get()));
@@ -123,9 +71,6 @@ impl Generation {
     }
 }
 
-/// A cold dashboard generation's payload: the exact bytes it arrived with, zstd-compressed
-/// (D8 option A). A 3.69 MiB fixture dashboard compresses to kilobytes; a real one to a few
-/// hundred, so the three variants that are not warm cost a fraction of their text.
 #[derive(Debug)]
 pub(crate) struct Cold {
     data: Vec<u8>,
@@ -134,8 +79,6 @@ pub(crate) struct Cold {
     facts_len: usize,
 }
 
-/// The one prepared dashboard this feed keeps warm (D8 option A): the variant last read, or the
-/// first one published when nothing has been read yet (the front door's Mac/plain default).
 #[derive(Debug)]
 struct Warm {
     source: String,
@@ -146,7 +89,6 @@ struct Warm {
 #[derive(Default)]
 struct WarmState {
     warm: Option<Warm>,
-    /// D8: every cold-to-warm preparation, so a test can prove concurrent first reads prepare once.
     #[cfg(test)]
     preparations: usize,
 }
@@ -173,13 +115,10 @@ fn digest(data: &RawValue, facts: &RawValue) -> [u8; 32] {
     )
 }
 
-/// Whether this generation keeps its raw bytes: a successfully prepared Status
-/// generation drops them (the composer reads only the prepared share).
 fn retain_raw(prepared: &Prepared) -> bool {
     !matches!(prepared, Prepared::Status(Ok(_)))
 }
 
-/// Sources whose generations never carry facts: no `facts-needed` for them (review L3).
 fn without_facts(source: &str) -> bool {
     source == HOME_OPENS || source == HOME_ANTIGRAVITY
 }
@@ -192,12 +131,10 @@ struct Put {
     facts: Box<RawValue>,
 }
 
-/// The held feeds and the event channel.
 #[derive(Clone)]
 pub(crate) struct Feeds {
     held: Arc<Mutex<HashMap<String, Arc<Generation>>>>,
     scoreboard: Arc<OnceLock<Scratch>>,
-    /// D8 option A: the one prepared dashboard this feed keeps, and its variant.
     warm: Arc<Mutex<WarmState>>,
     events: broadcast::Sender<Bytes>,
 }
@@ -216,14 +153,12 @@ fn generation_word(generation: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
 }
 
-/// A numeric generation (digits, no leading zero), which orders.
 fn number(generation: &str) -> Option<u64> {
     (generation == "0" || !generation.starts_with('0'))
         .then(|| generation.parse().ok())
         .flatten()
 }
 
-/// Home's sources need a numeric generation, so a late push never replaces a newer one.
 fn home_source(source: &str) -> bool {
     source == HOME_OPENS
         || source == HOME_ANTIGRAVITY
@@ -266,8 +201,6 @@ impl Feeds {
         Ok(self.scoreboard.get_or_init(|| scratch))
     }
 
-    /// Resolve the pushed generation and read its facts under the same lock used
-    /// by publication, so an older generation cannot read a newer one's bytes.
     pub(crate) fn scoreboard_facts(&self, generation: &str) -> Result<Vec<u8>, Decline> {
         let held = self.held.lock().map_err(|_| Decline::Internal)?;
         if held
@@ -288,10 +221,6 @@ impl Feeds {
         let _ = self.events.send(Bytes::from(line));
     }
 
-    /// Whether generation `id` (with these bytes) may replace what is held for a source:
-    /// `Ok(true)` to take it, `Ok(false)` when it or a newer one is held (the reply names it), an
-    /// error when the same id comes with other bytes (a generation is immutable). Identity is
-    /// the bytes' SHA-256, so a held generation that dropped its raw text still proves it.
     fn newer(
         held: Option<&Arc<Generation>>,
         id: &str,
@@ -314,8 +243,6 @@ impl Feeds {
         })
     }
 
-    /// Store a generation. A generation without facts asks the front door for them
-    /// (`facts-needed`): composers serve only generations whose facts are present.
     pub(crate) fn put(&self, source: &str, body: &[u8]) -> Result<serde_json::Value, Decline> {
         if !source_word(source) {
             return Err(Decline::Unsupported);
@@ -476,7 +403,6 @@ impl Feeds {
         Ok(reply)
     }
 
-    /// Validate and prepare one generation outside `self.held`, with the same rules `put` uses.
     #[cfg(test)]
     pub(crate) fn prepare_generation(
         &self,
@@ -534,8 +460,6 @@ impl Feeds {
         }))
     }
 
-    /// Compact owned `status-reports` generation (MEM7 Lane 4a): hashes the typed snapshot
-    /// directly without building a multi-MB wire JSON string or `ReportView` cache.
     pub(crate) fn prepare_owned_reports_compact(
         id: String,
         data_hash: [u8; 32],
@@ -565,9 +489,6 @@ impl Feeds {
         }))
     }
 
-    /// Compact owned `status-collected` generation (MEM7 Lane 4a): shares the typed
-    /// `CompactRegistrySnapshot` and small collected panels directly without serializing
-    /// thousands of registry entries to JSON.
     pub(crate) fn prepare_collected_owned_compact(
         id: String,
         data_hash: [u8; 32],
@@ -597,8 +518,6 @@ impl Feeds {
         }))
     }
 
-    /// Compact owned `status-facts` generation (MEM7 Lane 4a): holds the display `Zone`
-    /// directly (~200 bytes) instead of building and retaining a multi-MB `Presentation` map.
     pub(crate) fn prepare_owned_facts(
         id: String,
         data_text: &str,
@@ -629,8 +548,6 @@ impl Feeds {
         }))
     }
 
-    /// Commit prepared generations atomically under one `self.held` lock, returning the
-    /// generation held for each source (a newer existing generation stays, as in `put`).
     pub(crate) fn commit_generations(
         &self,
         entries: &[(&str, Arc<Generation>)],
@@ -691,7 +608,6 @@ impl Feeds {
             .ok_or(Decline::Stale)
     }
 
-    /// The generation held for a source, if it is the one named.
     pub(crate) fn current(
         &self,
         source: &str,
@@ -704,11 +620,6 @@ impl Feeds {
         }
     }
 
-    /// The prepared dashboard of the generation a request names (D8 option A). The one prepared
-    /// variant is served from the warm slot; any other variant is prepared here from its compressed
-    /// payload, replacing the warm one, so concurrent first reads prepare it once and every answer
-    /// is its own variant's bytes. A declined generation answers its reason; a payload that no longer
-    /// prepares declines too: never another variant's prepared dashboard.
     pub(crate) fn dashboard(
         &self,
         source: &str,
@@ -717,9 +628,6 @@ impl Feeds {
         self.dashboard_with(source, generation, true)
     }
 
-    /// A batch reader's dashboard (the hub's Mac-then-Windows pair, Analytics' labels): prepared
-    /// from its payload when cold, but it does not become the warm variant, so the page's last
-    /// choice survives a producer pass. A warm variant is still served from the slot.
     pub(crate) fn dashboard_batch(
         &self,
         source: &str,
@@ -765,8 +673,6 @@ impl Feeds {
         Ok(dashboard)
     }
 
-    /// Whether a publication of `source` would keep its prepared dashboard: nothing is warm yet
-    /// (this becomes the default) or the same variant is warm (its next generation replaces it).
     fn warm_wants(&self, source: &str) -> bool {
         self.warm
             .lock()
@@ -774,10 +680,6 @@ impl Feeds {
             .unwrap_or(false)
     }
 
-    /// Keep a newly published prepared dashboard warm when its variant is the warm one (its next
-    /// generation replaces the previous), when nothing is warm yet (the first publication is the
-    /// front door's default variant), or when the publication is the request that asked (`replace`).
-    /// Another variant's dashboard is dropped, so only one is retained.
     fn warm_dashboard(
         &self,
         source: &str,
@@ -803,7 +705,6 @@ impl Feeds {
         });
     }
 
-    /// Which variant is warm, for the D8 retention tests.
     #[cfg(test)]
     pub(crate) fn warm_variant(&self) -> Option<(String, String)> {
         let state = self.warm.lock().ok()?;
@@ -821,7 +722,6 @@ impl Feeds {
             .unwrap_or(0)
     }
 
-    /// The generation held for a source, or `stale` when none is.
     #[cfg(any(unix, test))]
     pub(crate) fn status(&self, source: &str) -> Result<serde_json::Value, Decline> {
         let held = self.held.lock().map_err(|_| Decline::Internal)?;
@@ -842,12 +742,10 @@ impl Feeds {
         }))
     }
 
-    /// Publish one event on the front door's stream (R4: `status-changed`, `scoreboard-changed`).
     pub(crate) fn publish_event(&self, event: serde_json::Value) {
         self.publish(event);
     }
 
-    /// An NDJSON body that streams every event published after it opened.
     pub(crate) fn stream(&self) -> Body {
         let receiver = self.events.subscribe();
         let stream = futures_util::stream::unfold(receiver, |mut receiver| async move {
@@ -1049,10 +947,6 @@ mod tests {
         );
     }
 
-    /// A failed multi-source commit changes nothing: an entry that would have committed
-    /// first stays at its old generation when a later entry is refused (flicker-T1's
-    /// commit_generations rollback coverage). A commit that inserted entries before
-    /// checking every one of them fails this test.
     #[test]
     #[allow(clippy::unwrap_used)]
     fn a_failed_commit_leaves_every_source_unchanged() {
@@ -1106,8 +1000,6 @@ mod tests {
         assert_eq!(held_quota.data_len, r#"{"quota":{}}"#.len());
     }
 
-    /// A commit that would pass the source cap refuses as a whole: neither a brand-new
-    /// source nor a newer generation of an existing one slips in (flicker-T1).
     #[test]
     #[allow(clippy::unwrap_used)]
     fn a_commit_over_the_source_cap_refuses_without_partial_inserts() {
@@ -1138,7 +1030,6 @@ mod tests {
         assert_eq!(feeds.status("extra-a").err(), Some(Decline::Stale));
     }
 
-    /// One D8 dashboard variant: its push body, and the exact data/facts bytes it carries.
     fn home_dashboard(generation: &str, account: &str) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
         let data = json!({
             "schemaVersion": 1,
@@ -1172,9 +1063,6 @@ mod tests {
         held
     }
 
-    /// D8 option A: publishing every variant keeps exactly one prepared dashboard. The first
-    /// published variant (the front door's Mac/plain default) is warm; the rest hold their bytes
-    /// compressed and no prepared dashboard.
     #[test]
     fn only_one_dashboard_variant_is_prepared() {
         let feeds = Feeds::new();
@@ -1198,8 +1086,6 @@ mod tests {
         }
     }
 
-    /// A switch prepares the requested variant from its bytes and answers that variant's own
-    /// answer: the previous warm variant goes cold and never answers for another one.
     #[test]
     fn a_switch_prepares_and_answers_the_right_bytes() {
         let feeds = Feeds::new();
@@ -1227,8 +1113,6 @@ mod tests {
         assert_eq!(feeds.preparations(), 2);
     }
 
-    /// A cold dashboard keeps only its compressed bytes: the buffer is shrunk to the packed
-    /// length, so a large dashboard does not retain a `compress_bound`-sized capacity.
     #[test]
     fn a_cold_dashboard_keeps_only_its_compressed_bytes() {
         let feeds = Feeds::new();
@@ -1262,8 +1146,6 @@ mod tests {
         );
     }
 
-    /// A cold dashboard is validated on its first read: one that cannot prepare answers its own
-    /// reason and never another variant's prepared body. The warm variant is left alone.
     #[test]
     fn a_cold_dashboard_that_cannot_prepare_declines_with_its_reason() {
         let feeds = Feeds::new();
@@ -1300,7 +1182,6 @@ mod tests {
         assert!(feeds.dashboard("home-dashboard-mac-0", "1").is_ok());
     }
 
-    /// Concurrent first reads of one cold variant prepare it once; every answer is its bytes.
     #[test]
     fn concurrent_first_requests_prepare_once() {
         use std::sync::Barrier;

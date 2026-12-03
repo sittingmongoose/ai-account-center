@@ -18,8 +18,6 @@ fn mode(path: &std::path::Path) -> u32 {
         & 0o777
 }
 
-/// Review round 5, group 4: both branches used to create the root at the ambient mode and chmod it afterwards,
-/// so a permissive umask left the fixture's data in a world-writable folder until the chmod ran.
 #[allow(unsafe_code)]
 #[test]
 fn the_private_root_is_created_owner_only_under_a_permissive_umask() -> Result<()> {

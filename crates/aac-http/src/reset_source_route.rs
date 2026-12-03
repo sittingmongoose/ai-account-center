@@ -1,18 +1,3 @@
-//! M5 lane K, gap G11: the reset source in the private service. It replaces the TS
-//! `reset-source-adapter.ts`: account resolution (the saved Codex profile, the Claude launcher
-//! inventory), the ticketed reads and the one provider send. Every rule is ported from the TS
-//! adapter and its helpers (`codex-auth-dashboard-service.ts`, `claude-desktop-profile-service.ts`,
-//! `usage-failover-transport.ts`, `ssh-policy.ts`, `dashboard-hosts.ts`) and the transactions and
-//! host programs are the existing native ones (`aac_status::reset_source`, `reset_claude_source`).
-//!
-//! Send rules, exactly as the adapter: a saved-copy Codex failure is an error (the route records
-//! the attempt ambiguous). Any step-3 Codex failure proven strictly before `consume` (local
-//! source/registry/switch lookup failure before SSH or Codex start, expired or stale lookup,
-//! identity/grant mismatch, pre-consume app-server/read RPC error, or remote hash-pinned agent
-//! refusal before exec) proves nothing was sent and answers `not-sent`; once `consume` may have
-//! gone out, every failure is an error (ambiguous). A Claude failure before the host command is
-//! dispatched proves nothing was sent and answers `not-sent`; after that point every failure is
-//! an error, never a retry.
 use aac_status::reset_claude_source::HelperCommand;
 use serde_json::{Map, Value, json};
 use std::{
@@ -26,8 +11,6 @@ mod zai;
 
 type Res<T> = Result<T, &'static str>;
 
-/// One private or package file through the shared hardened read (L2): never a link leaf, at
-/// most `cap` bytes. `Ok(None)` is a missing file; any other refusal is an error.
 fn read_file(path: &Path, cap: u64) -> Result<Option<Vec<u8>>, ()> {
     use aac_files::read::{Read, ReadPolicy, read};
     let mut outcome = Read::Unproved;
@@ -44,33 +27,18 @@ fn read_file(path: &Path, cap: u64) -> Result<Option<Vec<u8>>, ()> {
     }
 }
 
-/// `usageHelperProcessTimeoutMs('inventory')`: the claim runs under the inventory request.
 const CLAIM_TIMEOUT: Duration = Duration::from_secs(12);
 
-/// What the source reads from its process; tests build it directly.
 pub(crate) struct SourceContext {
-    /// The canonical private root the service owns.
     pub ccs: PathBuf,
-    /// The package root (`AAC_AGENT_PACKAGE_ROOT`), for the pinned agent catalog.
     pub package: Option<PathBuf>,
-    /// `CCS_HOME ?? HOME`, the default known-hosts pin's home.
     pub home: OsString,
-    /// `AAC_AGENT_IDENTITY_FILE`.
     pub identity_file: Option<String>,
-    /// `AAC_AGENT_KNOWN_HOSTS_FILE`.
     pub known_hosts_file: Option<String>,
-    /// `os.hostname()`.
     pub hostname: String,
-    /// The PATH the SSH client is found on and runs with.
     pub path: OsString,
-    /// `HOME`: where the quota inventory finds the tool-owned Codex logins (the agent's rule),
-    /// which step 3 reset claims use.
     pub user_home: Option<PathBuf>,
-    /// `XDG_RUNTIME_DIR`: owner-private runtime directory for step-3 ephemeral `CODEX_HOME`
-    /// snapshots, falling back to `<ccs>/run/reset-codex` when absent or not owner-private.
     pub runtime_dir: Option<PathBuf>,
-    /// The registered computer this dashboard runs on (`None` when `AAC_DASHBOARD_COMPUTER=none`,
-    /// e.g. the Unraid container).
     pub dashboard_computer: Option<&'static str>,
     log: Option<Arc<aac_log::Log>>,
 }
@@ -108,7 +76,6 @@ impl SourceContext {
     }
 }
 
-/// Which Claude credential host platform a target routes to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ClaudePlatform {
     Windows,
@@ -135,27 +102,18 @@ fn claude_host_id(platform: ClaudePlatform, ssh_host: Option<&str>) -> String {
     format!("{}:{}", platform.as_str(), ssh_host.unwrap_or("local"))
 }
 
-/// How a resolved Codex reset target supplies credentials to the short-lived app-server.
 pub(crate) enum CodexSource {
-    /// Switch off: the registered saved copy (`$CCS/codex-instances/<name>`).
     SavedHome(String),
-    /// Step 3 on-host: one read-once verified snapshot of the pinned tool-owned login, with its
-    /// refresh token stripped. Codex runs only in a fresh private temp `CODEX_HOME`, never in
-    /// T3's live home.
     Step3Snapshot {
         login: aac_agent::ToolCodexLogin,
         pinned_email: String,
     },
-    /// Step 3 off-host (`AAC_DASHBOARD_COMPUTER=none`): read and send execute ON the T3 computer
-    /// over SSH through the hash-pinned `aac-agent --codex-reset`, so tokens and `codex` stay on
-    /// the T3 host and never cross the wire.
     Step3Remote {
         route: aac_status::computers::EffectiveSshRoute,
         pin: aac_files::login_rollback::CodexPin,
     },
 }
 
-/// A resolved reset account.
 pub(crate) enum Target {
     Zai {
         key_id: String,
@@ -177,8 +135,6 @@ pub(crate) enum Target {
     },
 }
 
-/// Resolution failure carrying whether a step-3 Codex local lookup failed strictly before any
-/// SSH or Codex process could start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ResolveError {
     Step3PreSend(&'static str),
@@ -215,10 +171,6 @@ fn resolve_detailed(ctx: &SourceContext, account: &str) -> Result<Target, Resolv
     claude_profile(&ctx.ccs, account).map_err(ResolveError::Legacy)
 }
 
-/// `codex-profiles.yaml` and the profile's `auth.json`, as `getCodexAuthProfilesSummary` reads
-/// them for the adapter: a registered profile with a decodable `chatgpt_account_id`. With
-/// Central Logins step 3 on, the saved copy is retired and the login is one verified in-memory
-/// snapshot of the tool-owned login (`step3_codex_login`), never T3's live home.
 fn codex_profile_detailed(
     ctx: &SourceContext,
     name: &str,
@@ -288,9 +240,6 @@ fn now_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
-/// Resolve the single accepted plain SSH route for the remote T3 Codex host when the dashboard
-/// runs off-host (`AAC_DASHBOARD_COMPUTER=none`), refusing overrides, IPv6, damaged tables, and
-/// Claude renewal alias mismatches before any SSH.
 fn step3_remote_codex_route(ctx: &SourceContext) -> Res<aac_status::computers::EffectiveSshRoute> {
     aac_status::computers::resolve_ssh_route(
         &ctx.ccs,
@@ -299,10 +248,6 @@ fn step3_remote_codex_route(ctx: &SourceContext) -> Res<aac_status::computers::E
     .map_err(|_| STEP3_NO_LOGIN)
 }
 
-/// Step 3 on-host: capture the pinned tool-owned Codex login ONCE into memory (through the
-/// agent's hardened inventory read), then verify both the pinned email and the freshness guard
-/// against that exact in-memory snapshot. Never re-reads T3's file or hands T3's live home to
-/// Codex.
 fn step3_codex_login(
     ctx: &SourceContext,
     name: &str,
@@ -332,7 +277,6 @@ fn step3_codex_login(
     ))
 }
 
-/// Convenience wrapper for service startup using the process's `XDG_RUNTIME_DIR`.
 pub(crate) fn reclaim_orphaned_codex_homes_from_env(ccs: &Path) {
     let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
@@ -340,7 +284,6 @@ pub(crate) fn reclaim_orphaned_codex_homes_from_env(ccs: &Path) {
     reclaim_orphaned_codex_homes(ccs, runtime_dir.as_deref());
 }
 
-/// `validateCodexProfileRegistryData`: the profiles map of a valid registry, or None.
 fn codex_registry_profiles(bytes: &[u8]) -> Option<Map<String, Value>> {
     if bytes.len() > 4 * 1024 * 1024 {
         return None;
@@ -376,7 +319,6 @@ fn codex_registry_profiles(bytes: &[u8]) -> Option<Map<String, Value>> {
     Some(profiles.clone())
 }
 
-/// `isValidCodexProfileName`.
 fn valid_codex_name(name: &str) -> bool {
     let bytes = name.as_bytes();
     !name.is_empty()
@@ -403,7 +345,6 @@ fn codex_account_id(auth: &Path) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The unverified payload of a well-formed JWT (three base64url segments, an object header).
 fn jwt_payload(token: &str) -> Option<Value> {
     let parts: Vec<&str> = token.split('.').collect();
     let segment = |part: &str| {
@@ -455,17 +396,11 @@ fn claude_target_from_launcher(
     })
 }
 
-/// A runnable Claude credential-host target and its configured role in the profile.
 struct ClaudeHostTarget {
     target: Target,
-    /// The profile configures a primary (Windows) launcher ahead of this host. Decided from the
-    /// profile, before runnable-target filtering, so a primary that this computer cannot reach
-    /// (a local-only Windows launcher seen from Linux) never promotes the fallback to primary.
     fallback: bool,
 }
 
-/// `listClaudeDesktopProfiles` + the adapter's lookup: runnable Claude credential-host targets for
-/// `claude:<id ?? email>`, preferring Windows first and falling back to Mac Keychain hosts.
 fn claude_targets(ccs: &Path, account: &str) -> Res<Vec<ClaudeHostTarget>> {
     let invalid = "inventory-invalid";
     let unavailable = "credential-host-unavailable";
@@ -542,7 +477,6 @@ fn claude_profile(ccs: &Path, account: &str) -> Res<Target> {
         .ok_or("credential-host-unavailable")
 }
 
-/// Pin a confirmed Claude write to the exact `identity.host` committed in the ledger.
 fn resolve_claude_for_write(ccs: &Path, account: &str, write: &Value) -> Res<Target> {
     let targets = claude_targets(ccs, account)?;
     if let Some(expected_host) = write
@@ -580,15 +514,12 @@ struct Launcher {
     ssh_host: Option<String>,
 }
 
-/// JavaScript `string.length`: UTF-16 code units.
 fn js_length(text: &str) -> usize {
     text.encode_utf16().count()
 }
-/// JavaScript `\s`: Unicode white space plus the BOM.
 fn js_space(c: char) -> bool {
     c.is_whitespace() || c == '\u{feff}'
 }
-/// `readText`.
 fn read_text(value: Option<&Value>, max: usize) -> Option<String> {
     let text = value?.as_str()?;
     (text.trim_matches(js_space).chars().next().is_some()
@@ -673,7 +604,6 @@ fn read_profile(value: &Value) -> Option<ClaudeProfile> {
         windows,
     })
 }
-/// `/^[^\s@]+@[^\s@]+\.[^\s@]+$/`.
 fn email_shape(email: &str) -> bool {
     if email.chars().any(js_space) {
         return false;
@@ -689,7 +619,6 @@ fn email_shape(email: &str) -> bool {
             .enumerate()
             .any(|(i, c)| *c == '.' && i >= 1 && i + 1 < chars.len())
 }
-/// `isDefaultClaudeDataFolder`.
 fn default_claude_data_folder(path: &str) -> bool {
     path.trim_end_matches(['\\', '/'])
         .rsplit(['\\', '/'])
@@ -697,7 +626,6 @@ fn default_claude_data_folder(path: &str) -> bool {
         .is_some_and(|last| last.to_lowercase() == "claude")
 }
 
-/// `localComputer()`: the computer table's id for this host name on this OS.
 pub(crate) fn local_computer(hostname: &str) -> String {
     let kind = if cfg!(windows) {
         "windows"
@@ -760,19 +688,16 @@ fn log_ssh_downgrade(ctx: &SourceContext, option: &str) {
     }
 }
 
-/// `capabilities()`: the PATH candidate and the capability options probed for its current file.
 fn capabilities(ctx: &SourceContext) -> Res<(PathBuf, Vec<String>)> {
     aac_status::ssh_policy::capabilities(&ctx.path, None, |opt| log_ssh_downgrade(ctx, opt))
 }
 
-/// `sshLaunch('ssh', args)`: the probed file, refused when the argv was built for another one.
 fn ssh_launch(ctx: &SourceContext, args: &[String]) -> Res<PathBuf> {
     aac_status::ssh_policy::verify_launch(&ctx.path, args, None, |opt| {
         log_ssh_downgrade(ctx, opt);
     })
 }
 
-/// `path.join(home, rest)` on POSIX: joined, then normalized.
 fn posix_join(home: &OsStr, rest: &str) -> PathBuf {
     let joined = Path::new(home).join(rest);
     let mut out = PathBuf::new();
@@ -808,8 +733,6 @@ fn option_path_str(ctx: &SourceContext, file: &str) -> Res<String> {
     Ok(expanded)
 }
 
-/// Build SSH connection options for one plain `EffectiveSshRoute` resolved by
-/// `aac_status::computers::resolve_ssh_route` (no `Hostname`, `User`, or `Port` overrides).
 fn connection_options_for_route(
     ctx: &SourceContext,
     route: &aac_status::computers::EffectiveSshRoute,
@@ -841,7 +764,6 @@ fn connection_options_for_route(
     Ok(args)
 }
 
-/// `sshArgv` for one plain `EffectiveSshRoute`.
 fn ssh_argv_for_route(
     ctx: &SourceContext,
     route: &aac_status::computers::EffectiveSshRoute,
@@ -868,7 +790,6 @@ fn ssh_argv_for_route(
     Ok(argv)
 }
 
-/// `sshConnectionOptions(alias)`.
 fn connection_options(ctx: &SourceContext, alias: &str) -> Res<Vec<String>> {
     let refused = "ssh-policy-refused";
     let b = alias.as_bytes();
@@ -989,7 +910,6 @@ fn connection_options(ctx: &SourceContext, alias: &str) -> Res<Vec<String>> {
     Ok(args)
 }
 
-/// JavaScript truthiness of a JSON value.
 fn truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,
@@ -1000,14 +920,12 @@ fn truthy(value: &Value) -> bool {
     }
 }
 
-/// `loadUnifiedConfig()`: the raw YAML document, or null when absent or unreadable.
 fn raw_config(ccs: &Path) -> Option<Value> {
     let bytes = read_file(&ccs.join("config.yaml"), 4 * 1024 * 1024).ok()??;
     let yaml: serde_yaml::Value = serde_yaml::from_slice(&bytes).ok()?;
     serde_json::to_value(yaml).ok().filter(Value::is_object)
 }
 
-/// `sshArgv(alias, command, {interval: 5, countMax: 3})`.
 fn ssh_argv(
     ctx: &SourceContext,
     alias: &str,
@@ -1034,14 +952,12 @@ fn ssh_argv(
     Ok(argv)
 }
 
-/// The pinned agent artifact a Claude credential host runs (`config/agent-artifacts.json`).
 #[derive(Clone, Debug)]
 pub(crate) struct ClaudeAgent {
     sha256: String,
     file: PathBuf,
 }
 
-/// The catalog entry matching `matches_target`, as the agent transport picks it.
 fn pinned_agent(ctx: &SourceContext, matches_target: impl Fn(&str) -> bool) -> Res<ClaudeAgent> {
     let package = ctx
         .package
@@ -1078,7 +994,6 @@ fn pinned_agent(ctx: &SourceContext, matches_target: impl Fn(&str) -> bool) -> R
         .ok_or("credential-host-unavailable")
 }
 
-/// The catalog entry for `platform`, as the agent transport picks it.
 fn claude_agent(ctx: &SourceContext, platform: ClaudePlatform) -> Res<ClaudeAgent> {
     pinned_agent(ctx, |target| match platform {
         ClaudePlatform::Windows => target == "x86_64-pc-windows-msvc",
@@ -1086,7 +1001,6 @@ fn claude_agent(ctx: &SourceContext, platform: ClaudePlatform) -> Res<ClaudeAgen
     })
 }
 
-/// The Linux agent catalog entry for remote step-3 Codex reset calls on the T3 host.
 fn linux_agent(ctx: &SourceContext) -> Res<ClaudeAgent> {
     pinned_agent(ctx, |target| {
         matches!(
@@ -1096,15 +1010,12 @@ fn linux_agent(ctx: &SourceContext) -> Res<ClaudeAgent> {
     })
 }
 
-/// Remote Linux command (any POSIX login shell): the shipped agent at its pinned hash, in step-3
-/// Codex reset-host mode.
 pub(crate) fn linux_codex_reset_command(sha256: &str) -> String {
     format!(
         r#"f="$HOME/.cache/ai-account-center/bin/aac-agent"; [ -f "$f" ] && [ ! -L "$f" ] && [ "$(sha256sum "$f" | cut -d ' ' -f 1)" = '{sha256}' ] || exit 87; exec "$f" --codex-reset"#
     )
 }
 
-/// Remote Windows command: the shipped agent, only at its pinned hash, in reset-host mode.
 pub(crate) fn windows_agent_command(sha256: &str) -> String {
     use base64::Engine;
     let script = [
@@ -1123,7 +1034,6 @@ pub(crate) fn windows_agent_command(sha256: &str) -> String {
     )
 }
 
-/// Remote macOS command (any POSIX login shell): the shipped agent at its pinned hash.
 pub(crate) fn mac_agent_command(sha256: &str) -> String {
     format!(
         r#"f="$HOME/.cache/ai-account-center/bin/aac-agent"; [ -f "$f" ] && [ ! -L "$f" ] && [ "$(/usr/bin/shasum -a 256 "$f" | cut -d ' ' -f 1)" = '{sha256}' ] || exit 87; exec "$f" --claude-reset"#
@@ -1153,8 +1063,6 @@ fn claude_input(target: &Target, write: Option<&Value>) -> Value {
     })
 }
 
-/// `privateUsageInvocation` + `sshLaunch`: the exact command the reset transaction spawns.
-/// The payload carries only the non-secret request; the host agent reads it on stdin.
 fn claude_command(
     ctx: &SourceContext,
     platform: ClaudePlatform,
@@ -1190,7 +1098,6 @@ fn claude_command(
     })
 }
 
-/// `sourceRead` and `sourceSend` on the claims file at `db`.
 #[cfg(any(unix, test))]
 pub(crate) fn call(ctx: &SourceContext, db: &Path, body: &[u8]) -> Res<Value> {
     let input: Map<String, Value> = serde_json::from_slice(body).map_err(|_| "shape")?;
@@ -1317,8 +1224,6 @@ fn valid_hex64(value: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// Typed send result separating proven pre-consume refusals (nothing could have gone out) from
-/// dispatched sends (whose failures must remain ambiguous/pending).
 #[derive(Debug, PartialEq)]
 pub(crate) enum SendOutcome {
     PreConsumeNotSent { reason: Option<&'static str> },
@@ -1816,7 +1721,6 @@ fn send_codex_target(
     }
 }
 
-/// A ticketed read through the native capture transactions on the claims file.
 pub(crate) fn read(ctx: &SourceContext, db: &Path, account: &str) -> Res<Value> {
     if account.starts_with("claude:") {
         let targets = claude_targets(&ctx.ccs, account)?;
@@ -1849,8 +1753,6 @@ pub(crate) fn read(ctx: &SourceContext, db: &Path, account: &str) -> Res<Value> 
     }
 }
 
-/// The one provider send for an attempt the ledger began, preserving the typed boundary between
-/// proven pre-consume refusals (`PreConsumeNotSent`) and dispatched sends (`Dispatched`).
 pub(crate) fn send_claim(ctx: &SourceContext, db: &Path, write: &Value) -> Res<SendOutcome> {
     let account = write
         .get("routeAccount")
@@ -1899,7 +1801,6 @@ pub(crate) fn send_claim(ctx: &SourceContext, db: &Path, write: &Value) -> Res<S
     send_codex_target(ctx, db, account, &target, write, None)
 }
 
-/// The one provider send for an attempt the ledger began. Never retried here.
 pub(crate) fn send(ctx: &SourceContext, db: &Path, write: &Value) -> Res<Value> {
     match send_claim(ctx, db, write)? {
         SendOutcome::PreConsumeNotSent {
@@ -2494,8 +2395,6 @@ if action == 'read':
             std::fs::write(&self.state_file, state.to_string()).unwrap();
         }
 
-        /// Rewrite the `dual` profile: `windows` is `None` (Mac-only), `Some(false)` (a
-        /// local-only Windows launcher with no `sshHost`) or `Some(true)` (Windows over SSH).
         fn set_profile(&self, windows: Option<bool>) {
             let mut profile = json!({
                 "id": "dual",
@@ -2891,11 +2790,6 @@ if action == 'read':
         })
     }
 
-    /// Release 66 deep review, finding 1: a dual-host profile bound on Windows whose Windows
-    /// launcher then loses its `sshHost`. Linux cannot run that local-only Windows target, so
-    /// the Mac is the only runnable host, but it keeps its configured fallback role: a Mac on
-    /// another organization, or another account under the same email, never replaces the bound
-    /// canonical key and never runs a provider read.
     #[cfg(unix)]
     #[test]
     fn local_only_windows_launcher_keeps_the_mac_a_fallback_for_a_bound_route() {
@@ -2940,8 +2834,6 @@ if action == 'read':
         }
     }
 
-    /// The success control for the local-only Windows launcher: a Mac on the bound account and
-    /// organization still serves the route as its fallback.
     #[cfg(unix)]
     #[test]
     fn local_only_windows_launcher_still_falls_back_to_a_matching_mac() {
@@ -2980,9 +2872,6 @@ if action == 'read':
         assert_eq!(inv["grants"][0]["resetsLeft"], 3);
     }
 
-    /// A Mac-only profile has no primary ahead of it, so the Mac stays primary: it binds the
-    /// route on its first read and a later capture on another organization rebinds it the way
-    /// any primary host does.
     #[cfg(unix)]
     #[test]
     fn mac_only_profile_keeps_the_mac_primary() {
@@ -3022,8 +2911,6 @@ if action == 'read':
         );
     }
 
-    /// A synthetic Codex `auth.json`: an id_token naming `account` and `email`, an access token
-    /// expiring at `expires_s` and the `last_refresh` stamp (omitted when `None`).
     fn codex_auth(account: &str, email: &str, expires_s: i64, renewed: Option<&str>) -> String {
         use base64::Engine;
         let encode = |value: Value| {
@@ -3043,7 +2930,6 @@ if action == 'read':
         auth.to_string()
     }
 
-    /// The agent inventory's identity key for a login with only an account and an email.
     fn identity_key(account: &str, email: &str) -> String {
         aac_core::sha256_hex(
             serde_json::to_vec(&json!(["codex", [account, null, null, null, email]])).unwrap(),
@@ -3060,8 +2946,6 @@ if action == 'read':
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     const OTHER: (&str, &str) = ("acct-other", "other@example.test");
 
-    /// A fixture home with the registered `work` profile. With `pins`, its saved copy (signed in
-    /// to WORK) is quarantined by the real step 3 command and the switch names those pins.
     struct Step3 {
         root: tempfile::TempDir,
     }
@@ -3136,7 +3020,6 @@ if action == 'read':
             self.root.path().join(".ccs")
         }
 
-        /// A T3 instance's own Codex login, `~/.codex-t3/<name>`.
         fn t3_login(
             &self,
             name: &str,
@@ -3159,7 +3042,6 @@ if action == 'read':
             folder
         }
 
-        /// The source as the service builds it, with the fixture as HOME (never the real one).
         fn ctx(&self) -> SourceContext {
             let mut ctx = SourceContext::from_env(&self.ccs(), None);
             ctx.user_home = Some(self.root.path().to_path_buf());
@@ -3195,8 +3077,6 @@ if action == 'read':
 
     const DAY_MS: i64 = 86_400_000;
 
-    /// Switch on and a T3 instance signed in to the pinned account: reset reads and sends use
-    /// that T3 login (folder, account and pinned email), never the retired saved copy.
     #[cfg(target_os = "linux")]
     #[test]
     fn step3_reset_claims_use_the_pinned_t3_login() {
@@ -3214,7 +3094,6 @@ if action == 'read':
         );
     }
 
-    /// Another account's T3 login is never used for a pinned profile, even with the same email.
     #[cfg(target_os = "linux")]
     #[test]
     fn step3_reset_claims_refuse_another_accounts_t3_login() {
@@ -3235,8 +3114,6 @@ if action == 'read':
         );
     }
 
-    /// No pin for the profile, or no T3 login at all: the honest step 3 refusal, and the saved
-    /// copy is never a fallback.
     #[test]
     fn step3_reset_claims_without_a_pinned_t3_login_are_refused() {
         let unpinned = Step3::new(Some(vec![("gmail", WORK)]));
@@ -3247,8 +3124,6 @@ if action == 'read':
         assert_eq!(no_login.resolved(), Err("step3-reset-unavailable"));
     }
 
-    /// AAC never starts Codex on a T3 login Codex would renew: an access token close to expiry,
-    /// an old or missing last renewal.
     #[cfg(target_os = "linux")]
     #[test]
     fn step3_reset_claims_never_run_codex_on_a_login_due_for_renewal() {
@@ -3274,7 +3149,6 @@ if action == 'read':
         }
     }
 
-    /// Switch off: the saved copy, exactly as before step 3, even when a T3 login is there.
     #[test]
     fn without_the_switch_reset_claims_use_the_saved_copy() {
         let fixture = Step3::new(None);
@@ -3287,7 +3161,6 @@ if action == 'read':
         );
     }
 
-    /// A damaged switch reads nothing.
     #[test]
     fn a_damaged_switch_refuses_reset_claims() {
         let fixture = Step3::new(None);
@@ -3301,9 +3174,6 @@ if action == 'read':
         assert_eq!(fixture.resolved(), Err("credential-host-unavailable"));
     }
 
-    /// M1: T3 switches `~/.codex-t3/work/auth.json` to account B between lookup and launch, or
-    /// rotates account A's tokens between `begin` and `send`. Codex must NEVER start on account B,
-    /// NEVER run in T3's live home, NEVER start on a stale binding, and always delete its temp home.
     #[cfg(target_os = "linux")]
     #[test]
     fn step3_m1_t3_swap_between_lookup_and_launch_never_starts_codex_on_account_b() {
@@ -3566,9 +3436,6 @@ for line in sys.stdin:
         assert!(!cmd.contains("python"), "{cmd}");
     }
 
-    /// Blocker 2 unit coverage: off-host (`dashboard_computer: None`) resolves step 3 to
-    /// `Step3Remote` (and refuses unpinned without SSH), while switch-off still resolves
-    /// `SavedHome` locally (byte-identical).
     #[test]
     fn offhost_step3_codex_resolves_remote_while_switch_off_stays_saved_home() {
         let off_switch_on = Step3::new(Some(vec![("work", WORK)]));
@@ -3615,8 +3482,6 @@ for line in sys.stdin:
         }
     }
 
-    /// Round-1 H2 (dashboard side): both off-host and on-host step-3 sends MUST require the
-    /// reserved attempt row and its immutable grant list BEFORE spawning SSH or launching Codex.
     #[cfg(target_os = "linux")]
     #[test]
     fn step3_send_requires_reserved_attempt_and_grants_before_ssh_or_codex() {
@@ -3800,8 +3665,6 @@ print('{{"result": {{"outcome": "reset"}}}}')
         );
     }
 
-    /// Round-1 H4 (reset): off-host reset resolves the T3 computer through private
-    /// `<ccs>/computers.json` + `config.yaml` overrides and requires an admitted SSH route.
     #[test]
     fn step3_offhost_reset_follows_private_computers_json_and_requires_ssh_route() {
         let fixture = Step3::new(Some(vec![("work", WORK)]));
@@ -3846,8 +3709,6 @@ print('{{"result": {{"outcome": "reset"}}}}')
         );
     }
 
-    /// Round-1 M2: native dashboard startup cleanup (`reclaim_orphaned_codex_homes`) MUST NOT
-    /// remove a live SSH reset home sharing `<ccs>/run/reset-codex`, while still reclaiming dead-PID orphans.
     #[cfg(unix)]
     #[test]
     fn startup_reclamation_preserves_live_ssh_reset_home_while_reclaiming_dead_orphans() {
@@ -3880,9 +3741,6 @@ print('{{"result": {{"outcome": "reset"}}}}')
         );
     }
 
-    /// Round-2 Findings 2 & 3 (reset): off-host step-3 reset refuses YAML sequence tables,
-    /// Hostname/transport overrides, IPv6 routes, and renewal-alias != dashboard-alias BEFORE any
-    /// SSH (unavailable on read, not-sent on send_claim); plain matching alias resolves cleanly.
     #[cfg(unix)]
     #[test]
     fn step3_offhost_reset_refuses_overrides_ipv6_and_renewal_mismatch_before_ssh() {
@@ -4003,10 +3861,6 @@ print('{{"result": {{"outcome": "reset"}}}}')
         );
     }
 
-    /// Astra Max Finding 1 (unit): every local step-3 source lookup failure during `send_claim`
-    /// (damaged/unreadable/absent `codex-profiles.yaml`, missing profile, damaged switch) occurs
-    /// before SSH or Codex start and must settle `PreConsumeNotSent` (not-sent), never `Err`
-    /// (ambiguous), while `read()` keeps its existing error codes and switch-off keeps `Err`.
     #[cfg(unix)]
     #[test]
     fn step3_local_source_lookup_failures_settle_not_sent_while_switch_off_keeps_err() {

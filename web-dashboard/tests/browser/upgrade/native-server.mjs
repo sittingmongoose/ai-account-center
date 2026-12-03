@@ -445,7 +445,6 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // Real auth, real APIs and /ws always go to the primary native Rust dashboard server.
   if (isApiPath(pathname)) {
     forwardHttp(req, res, mainPort);
     return;

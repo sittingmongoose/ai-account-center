@@ -1,5 +1,3 @@
-//! Connect the U3 Muse/OpenCode parsers to U2's public boundary and race checks.
-//! Private candidates stay inside these adapters; `dispatch` reconstructs every public reply.
 use super::{Adapter, Context};
 use crate::{failover_additional::AdditionalAdapter, failover_special::SpecialAdapter};
 use serde_json::Value;

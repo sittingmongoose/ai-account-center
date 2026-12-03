@@ -13,9 +13,6 @@ pub fn sha(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// One parsed JSON number as JavaScript keeps it: every number is an f64, and stringify prints
-/// integer-valued magnitudes below 1e21 without a fraction or exponent. Larger magnitudes keep
-/// serde's shortest round-trip form, which no guarded field reaches (counts, ports, timestamps).
 fn js_number(value: &Value) -> Value {
     let Some(number) = value.as_number() else {
         return value.clone();

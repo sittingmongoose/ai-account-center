@@ -238,12 +238,6 @@ pub(crate) fn create_file_at(
     create_file_at_with(parent, name, mode, |file| file.write_all(content))
 }
 
-/// True when the canonical spelling of `dir` still names `dir` itself, so a link or junction that
-/// leads elsewhere cannot pass as the folder. Windows' `fs::canonicalize` answers in the verbatim
-/// form — `\\?\C:\…`, or `\\?\UNC\server\share\…` for a share — which never equals the plain
-/// spelling a caller writes, so that one alternative spelling is accepted and any third spelling is
-/// still refused. Measured on Windows 11: `canonicalize("C:\\…\\Temp\\.tmpX")` returns
-/// `"\\\\?\\C:\\…\\Temp\\.tmpX"`.
 fn is_this_directory(dir: &Path) -> io::Result<bool> {
     let canonical = fs::canonicalize(dir)?;
     if canonical == dir {
@@ -268,7 +262,6 @@ fn is_this_directory(dir: &Path) -> io::Result<bool> {
     Ok(false)
 }
 
-/// Open only the named leaf, including a directory on Windows.
 pub(crate) fn open_leaf(path: &Path, directory: bool) -> io::Result<File> {
     open_leaf_for_use(path, directory, false)
 }
@@ -315,7 +308,6 @@ fn open_leaf_for_use(path: &Path, directory: bool, heartbeat: bool) -> io::Resul
     Ok(file)
 }
 
-/// The volume, file identifier and link count of an open handle.
 #[cfg_attr(windows, allow(unsafe_code))]
 pub(crate) fn file_key(file: &File) -> io::Result<(u64, u64, u64)> {
     #[cfg(unix)]
@@ -499,11 +491,7 @@ fn watch_lock(
 /// A short maintenance transaction using the provider's existing directory lock.
 pub struct AntigravityMaintenanceLease {
     marker: PathBuf,
-    /// `None` only while the lease is being released: Windows refuses to delete a folder that
-    /// still has an open handle.
     lease: Option<LegacyLease>,
-    /// `None` only while the lease is being released: on Windows a file with an open handle is
-    /// delete-pending, and the folder keeps it as an entry until the handle closes.
     holder: Option<File>,
 }
 

@@ -31,7 +31,6 @@ struct EntryBytes {
     capped: bool,
 }
 
-/// Apparent size of one entry, stopping at MAX_FILES; a symlink is never followed.
 fn entry_bytes(target: &Path) -> EntryBytes {
     fn walk(file: &Path, seen: &mut EntryBytes) {
         if seen.files >= MAX_FILES {
@@ -147,7 +146,6 @@ fn report(dir: &Path, free: f64, entries: &[ScratchEntry], require_gb: f64, ok: 
     }
 }
 
-/// The three flags, each with the value that follows it; anything else is a usage error.
 fn parse(args: &[String]) -> Option<(PathBuf, f64, usize)> {
     let mut dir: PathBuf = std::env::var_os("TMPDIR")
         .filter(|v| !v.is_empty())

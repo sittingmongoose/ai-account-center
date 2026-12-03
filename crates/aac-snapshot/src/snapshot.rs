@@ -52,8 +52,6 @@ pub fn stale_after_seconds(refresh_seconds: f64) -> f64 {
     (refresh_seconds * 3.0).max(300.0)
 }
 
-/// Whether a reading is current: the account read ok or cached, and the window's sample is
-/// within the stale limit of now.
 fn current(account: &ProjectedAccount, window: &ProjectedWindow, now: i64, fresh_ms: f64) -> bool {
     if account.status != "ok" && account.status != "cached" {
         return false;
@@ -64,7 +62,6 @@ fn current(account: &ProjectedAccount, window: &ProjectedWindow, now: i64, fresh
     }
 }
 
-/// `measured`, `watched` or `unknown`, as the store's own word.
 fn state_word(state: &str) -> &'static str {
     match state {
         "measured" => "measured",
@@ -73,7 +70,6 @@ fn state_word(state: &str) -> &'static str {
     }
 }
 
-/// The store's long burn for one projected window, merged into a current pace.
 fn long_for(event: &SampleEvent, account_id: &str, window: &ProjectedWindow) -> Option<LongBurn> {
     let long_burn = event.long_burn.as_ref()?;
     let row = event

@@ -11,12 +11,10 @@ fn boolean(object: &Object, key: &str) -> Admit<bool> {
     req(object.get(key).and_then(Value::as_bool))
 }
 
-/// `value === null`; an absent member is undefined, not null.
 fn is_null(object: &Object, key: &str) -> bool {
     matches!(object.get(key), Some(Value::Null))
 }
 
-/// A defined, non-null member: the left side of `??` that is kept.
 fn present<'a>(object: Option<&'a Object>, key: &str) -> Option<&'a Value> {
     object
         .and_then(|o| o.get(key))
@@ -43,7 +41,6 @@ fn actions(
     })
 }
 
-/// `accountView(row, credential, actions, removeRefusal)`; an absent row member stays absent.
 fn account_view(
     row: &Spread,
     credential: Value,
@@ -86,7 +83,6 @@ fn account_view(
     view
 }
 
-/// `providers.find((entry) => entry.id === provider)?.capabilities.replaceKey === true`.
 fn can_replace(providers: &[Value], provider: Option<&Value>) -> Admit<bool> {
     for entry in providers {
         let id = match entry {
@@ -369,8 +365,6 @@ mod tests {
         );
     }
 
-    /// The email the owner typed for an account whose provider reports none shows beside it as
-    /// `ownerEmail`: on a key row, and on a registry entry, but never over a provider's own email.
     #[test]
     fn an_owner_email_rides_the_row_but_never_replaces_a_provider_email() {
         let key = |email: Value, owner: Value| {

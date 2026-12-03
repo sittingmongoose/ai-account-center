@@ -1,9 +1,6 @@
 #![cfg(test)]
 #![allow(clippy::unwrap_used)]
 
-//! Byte-for-byte parity and performance verification for MEM7 Lane 4a compact share readers,
-//! `CompactReadersCheckWriter`, and direct compact Status composition (`status_compose`).
-
 use super::catalog::CompactCatalogReader;
 use super::check::CompactReadersCheckWriter;
 use super::quota::CompactQuotaReader;
@@ -217,8 +214,6 @@ fn same(step: &str, member: &str, want: &str, got: String) {
     }
 }
 
-/// Replays every step of `tests/spec/share/cases.json` against all five compact share readers,
-/// proving byte-for-byte parity with the TypeScript corpus and `aac_status::share::*`.
 #[test]
 fn compact_readers_match_typescript_corpus_step_for_step() {
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/spec/share/cases.json");
@@ -384,8 +379,6 @@ fn read_check_files(root: &Path) -> BTreeMap<String, String> {
     got
 }
 
-/// Replays `tests/spec/readers-check-vectors.json` against `CompactReadersCheckWriter`,
-/// proving byte-identical files and dirty-only flushing.
 #[test]
 fn compact_readers_check_files_match_ts_vectors_and_dirty_flush() {
     let v: Json = serde_json::from_str(include_str!(
@@ -615,9 +608,6 @@ fn render_view(view: &Json) -> (Vec<u8>, Vec<u8>) {
     writer.finish()
 }
 
-/// Proves byte-for-byte identical `/api/status` JSON and ETag identity between `compose_compact`
-/// (with `OwnedZone` and with `Wire` `Presentation`) and the legacy `aac_status::read_status`
-/// oracle on `tests/spec/status-produce-vectors.json`.
 #[test]
 fn compact_status_compose_matches_legacy_oracle_byte_for_byte_on_produce_vectors() {
     let vectors: Json = serde_json::from_str(include_str!(
@@ -804,9 +794,6 @@ fn compact_status_compose_matches_legacy_oracle_byte_for_byte_on_produce_vectors
     assert_eq!(compact_id_wire, legacy_identity);
 }
 
-/// Live-shaped scale parity + timing test: 1,000 kept writers, 200 task boards (10 items each),
-/// 400 cards (10 open, 390 withdrawn), 5,000 pm-mail registry rows, 1,000 status docs, 2,000 runs.
-/// Verifies byte-for-byte identical Status JSON + check files AND cold compose within timing budget.
 #[test]
 fn live_scale_compact_status_and_check_are_byte_identical_and_fast() {
     let now: i64 = 1_795_000_000_000;
@@ -1667,8 +1654,6 @@ fn quota_bad_unattributed_row_is_skipped_and_counted_without_rejecting_report() 
     assert_eq!(refused["good"]["doc"]["seq"], 42);
 }
 
-/// REVIEW-r3 row 10: a stale tasks stream keeps its place, its label and its last-known numbers, and none of them
-/// reaches a headline count, the completion or the wording. Both composers must say the same fresh-only totals.
 #[test]
 fn a_stale_tasks_stream_stays_listed_and_out_of_every_headline_count() {
     let now: i64 = 1_795_985_000_000;

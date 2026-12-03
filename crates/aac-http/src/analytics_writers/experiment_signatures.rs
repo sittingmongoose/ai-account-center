@@ -1,4 +1,3 @@
-//! Bounded content probes for the PM-Experiments discovery walk.
 use super::experiment_roots::Kind;
 use aac_files::read::{self, Ancestors, ReadPolicy};
 use regex::Regex;
@@ -227,7 +226,6 @@ fn child_page(bytes: &[u8], offset: usize) -> Option<u32> {
     (number > 0).then_some(number)
 }
 
-/// Match the zcode schema from at most 64 SQLite pages. Discovery never opens the DB with SQLite.
 pub(super) fn is_zcode(base: &Path, path: &Path) -> Option<bool> {
     let mut file = open(base, path)?;
     let header = read_at(&mut file, 0, 100).ok()?;

@@ -1,4 +1,3 @@
-//! Registry label edits using the shared source reader, lease and registry view.
 use super::{NativeOwners, recheck};
 use crate::{
     account_reads::public_account_id,
@@ -28,13 +27,10 @@ pub(super) fn route(method: &axum::http::Method, path: &str) -> Option<String> {
     (*method == Method::PATCH || account_segment(&id)).then_some(id)
 }
 
-/// Every renameable account id has a provider prefix. The retired console wallet rows
-/// (`plan-opencode-go-console-*`) are no longer produced, so they are not accepted here.
 fn account_segment(id: &str) -> bool {
     id.contains(':')
 }
 
-/// Additional registry entries and the synthetic rows one OpenCode Go discover entry expands to.
 fn additional_routed_id(id: &str) -> bool {
     sources::is_additional_account_id(id) || producer::recheck::discovered_key_id(id).is_some()
 }
@@ -209,10 +205,6 @@ pub(super) async fn handle(
     }
 }
 
-/// The name as every kind stores it: trimmed like the Accounts field, then the shared label
-/// rule. A name the Codex registry cannot carry exactly (a non-breaking space, U+FFFE/U+FFFF)
-/// is refused for every kind, before anything is written, so one name never renames some
-/// kinds and fails on others.
 fn route_label(label: &str) -> Result<String, Reply> {
     let label = label.trim_matches(crate::claude_account_store::is_js_space);
     if !sources::valid_label(label) {
@@ -228,8 +220,6 @@ fn route_label(label: &str) -> Result<String, Reply> {
     Ok(label.to_owned())
 }
 
-/// What one PATCH changes: `label` and/or `email`, each `None` when the body leaves it out
-/// and `Some(None)` when it clears it.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct Change {
     label: Option<Option<String>>,
@@ -256,7 +246,6 @@ fn route_change(body: &serde_json::Map<String, Value>) -> Result<Change, Reply> 
     Ok(change)
 }
 
-/// The owner's display email, trimmed like the Accounts field; empty clears it.
 fn route_email(email: &str) -> Result<Option<String>, Reply> {
     let email = email.trim_matches(crate::claude_account_store::is_js_space);
     if email.is_empty() {
@@ -282,11 +271,6 @@ pub(super) enum SaveError {
     Write,
 }
 
-/// Persist one discovered OpenCode Go key's display-only metadata. The row id stays the
-/// synthetic `<discover entry>:<identity digest>` id; the registry entry is keyed by the
-/// provider and first eight identity digits (`<provider>:acct:<digest>`), the same key slot
-/// Replace key later adopts. `discoveredKey = "metadata"` marks it as display-only until then,
-/// and clearing both fields removes the metadata-only record cleanly.
 fn commit_discovered(
     root: &Path,
     owners: &Owners,
@@ -400,9 +384,6 @@ fn commit(
     Ok(source)
 }
 
-/// One Claude profile document edit for the label route: the pending store and the
-/// inventory share the `label` key (the pending row already surfaces it; the live row
-/// prefers it too), and the profile id never changes.
 fn claude_document(root: &Path, store: &str) -> Result<Value, SaveError> {
     let row = registry::row(store).map_err(|_| SaveError::Write)?;
     let file = root.join(row.file(None).map_err(|_| SaveError::Write)?);
@@ -442,7 +423,6 @@ fn claude_save(
         .map_err(|_| SaveError::Write)
 }
 
-/// Rename a Claude profile's display label in whichever store carries it.
 fn commit_claude(
     root: &Path,
     owners: &Owners,
@@ -492,8 +472,6 @@ fn commit_claude(
     Ok(json!({"id": format!("claude:{profile}"), "provider": "claude", "label": shown}))
 }
 
-/// Rename a Codex profile's display label in its registry metadata; the profile
-/// name (the account id) never changes.
 fn commit_codex(root: &Path, name: &str, label: Option<String>) -> Result<Value, SaveError> {
     let lease = CodexLease::registry(root).map_err(|_| SaveError::Write)?;
     let mut current =
@@ -947,7 +925,6 @@ mod tests {
         reply_json(handle(native, id, patch(id, body, browser, true)).await).await
     }
 
-    /// The Accounts page's registry read (`GET /api/accounts/registry`), as a signed-in browser gets it.
     async fn registry_view(
         native: &NativeOwners,
         jobs: &super::super::lifecycle_jobs::Jobs,
@@ -1211,9 +1188,6 @@ mod tests {
         );
     }
 
-    /// The owner's display email: stored beside the label for registry accounts only (a
-    /// provider that reports the email never takes one), checked for a plain email shape,
-    /// cleared by null or an empty field, and never touching the label or the account id.
     #[tokio::test(flavor = "multi_thread")]
     async fn the_route_keeps_an_owner_email_for_registry_accounts_only() {
         use crate::public_auth::{DashboardEvents, HubCache};
@@ -1376,9 +1350,6 @@ mod tests {
         assert!(stored("zai:usage").get("email").is_none());
     }
 
-    /// A saved name or display email is on the page the moment the route answers: the rows the
-    /// held dashboard generations carry are patched in the same request, so the Accounts page and
-    /// Home name the account as saved instead of showing the old name until the next collect.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_saved_name_and_email_reach_the_held_dashboards_at_once() {
         use crate::account_usage::{Desktop, dashboard, producer::Producer};
@@ -1526,9 +1497,6 @@ mod tests {
         );
     }
 
-    /// An OpenCode Go key row is a registry account whose provider reports no email, so the answer to
-    /// its save and the registry view the Accounts page reads both carry the saved display email at
-    /// once (release 50 answered with it empty until the next collect).
     #[tokio::test(flavor = "multi_thread")]
     async fn an_opencode_go_key_row_answers_with_its_saved_email() {
         use crate::account_usage::{Desktop, dashboard, producer::Producer};
@@ -1661,9 +1629,6 @@ mod tests {
         jobs.stop().await;
     }
 
-    /// The display metadata of one discovered key is keyed by provider and key-id digest in
-    /// the account registry. The synthetic row id does not change, the parent discover entry
-    /// keeps its own email, and the metadata entry stays metadata-only until Replace key adopts it.
     #[test]
     fn discovered_key_metadata_round_trips_in_the_account_registry() {
         let temp = tempfile::tempdir().unwrap();
@@ -1735,9 +1700,6 @@ mod tests {
         );
     }
 
-    /// End-to-end HTTP route test for PATCH /api/accounts/opencode-go:usage:<digest>:
-    /// renames and stores owner email on a live discovered key, rejects bad emails,
-    /// honors origin/auth guards, and returns 404 for unknown or hidden digests.
     #[tokio::test(flavor = "multi_thread")]
     async fn patch_route_renames_and_sets_owner_email_for_discovered_opencode_go_key() {
         use crate::account_usage::coordinator::{FailoverCoordinator, FailoverDeps, UsageHost};

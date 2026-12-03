@@ -1,13 +1,3 @@
-//! Shared, bounded one-shot account approvals for this service boot.
-//!
-//! Two facts a reader must know (auth audit F12, F13):
-//!
-//! - **Per boot.** The queue lives in this process, so a restart forgets every pending approval and
-//!   the client's next consume answers `confirmation_stale` — the dialog's two minutes do not
-//!   survive a deploy.
-//! - **A capability store, not an authorizer.** `Input.session_key` is a digest handed in by the
-//!   caller; this module trusts it as the binding. Whoever can mint a digest can mint an approval,
-//!   so the caller's own guard is what authorization means here.
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -165,10 +155,6 @@ mod tests {
         }
     }
 
-    /// Auth audit F11: with the queue full of live approvals, a new request is refused instead of
-    /// spending the oldest one. `MAX_PENDING` confirmations from `MAX_PENDING` different sessions
-    /// (so the per-session cap never fires), then a 33rd session asks for its own: nothing has
-    /// expired, so the answer is a refusal and every earlier token still works.
     #[test]
     fn a_full_queue_refuses_instead_of_spending_a_live_approval() {
         let approvals = Approvals::default();

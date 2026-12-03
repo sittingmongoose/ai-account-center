@@ -24,7 +24,6 @@ pub struct AgentRemote {
 }
 
 impl AgentRemote {
-    /// A boundary for one boot; the package root is the trusted front door's, never a request's.
     pub(crate) fn new(agents: Arc<Agents>, _package_root: PathBuf) -> Self {
         Self { agents }
     }
@@ -93,7 +92,6 @@ impl HelperCall for AgentRemote {
     }
 }
 
-/// `runHistoryAgent`'s reply DTO checks, mode by mode.
 fn history_reply_valid(mode: &str, profile_id: &str, platform: &str, value: &Value) -> bool {
     let Some(map) = value.as_object() else {
         return false;

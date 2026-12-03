@@ -11,7 +11,6 @@ const DAY: f64 = 86_400_000.0;
 thread_local! {
     static DISPLAY_ZONE: RefCell<String> = RefCell::new(DEFAULT_DISPLAY_TIME_ZONE.to_string());
     static DISPLAY_ZONE_CHANGES: leptos::prelude::ArcTrigger = leptos::prelude::ArcTrigger::new();
-    /// The display zone's parts formatter (`zonedParts`), rebuilt when the zone changes.
     static PARTS: RefCell<Option<(String, JsValue)>> = const { RefCell::new(None) };
     static ZONE_NAME: RefCell<Option<(String, JsValue)>> = const { RefCell::new(None) };
     static PROBES: RefCell<HashMap<String, Value>> = RefCell::new(HashMap::new());
@@ -150,9 +149,6 @@ pub fn track_display_time_zone() {
     DISPLAY_ZONE_CHANGES.with(leptos::prelude::Track::track);
 }
 
-// ---------------------------------------------------------------- the wall clock and its arithmetic
-
-/// A display-zone wall clock (`zonedParts`): JavaScript numbers, NaN where the formatter wrote something else.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Parts {
     pub year: f64,

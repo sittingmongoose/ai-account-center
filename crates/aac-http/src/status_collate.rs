@@ -1,14 +1,6 @@
-//! The Scoreboard facts' word ranks: the compared words the service extracts per row,
-//! ranked once with the one total collation in `aac_num::intl` (`collation_key` /
-//! `collate`, shared with the Analytics projection): exactly `ascii_compare` for printable
-//! ASCII, and any other character above every printable-ASCII primary by code point. The
-//! Status facts need no completing pass here: `aac_status::produce::facts::ranks` ranks
-//! every word with the same collation at the producer.
 use aac_num::intl;
 use serde_json::{Map, Value};
 
-/// Rank a deduplicated word set into a JSON `{word: rank}` object using
-/// `intl::collation_key` (each word weighed once, then sorted by its key).
 pub(crate) fn rank_words<'a>(words: impl IntoIterator<Item = &'a String>) -> Map<String, Value> {
     let mut keyed: Vec<(intl::CollationKey, &String)> = words
         .into_iter()
@@ -36,9 +28,6 @@ mod tests {
         Context::shared(Arc::new(presentation), None)
     }
 
-    /// Live Nov 23: usage window labels with a middle dot had no rank, so the usage panel's
-    /// sort marked a fact missing and every Status read declined `date`. The producer now
-    /// ranks every word itself; `rank_words` (the Scoreboard facts' ranking) agrees with it.
     #[test]
     fn the_producer_ranks_every_word_and_rank_words_agrees() {
         let collected = json!({"usage": {"accounts": [{"windows": [

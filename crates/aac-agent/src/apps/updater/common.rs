@@ -1,5 +1,3 @@
-//! Shared bounded operations (Python `app_update_common.py`): the command runner,
-//! the row diagnostics recorder, downloads and the private-folder helpers.
 use super::{BoxFuture, FailureCause, Platform, ProcessTable, System, UpdateFailure};
 use serde_json::{Map, Value, json};
 use std::{
@@ -11,7 +9,6 @@ use std::{
 };
 use tokio::{io::AsyncReadExt, time::Instant};
 
-/// Python `NO_AUTO_UPDATE`: every child runs with the apps' own auto-updaters off.
 pub(crate) const NO_AUTO_UPDATE: [(&str, &str); 5] = [
     ("MUSE_NO_AUTO_UPDATE", "1"),
     ("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
@@ -20,59 +17,41 @@ pub(crate) const NO_AUTO_UPDATE: [(&str, &str); 5] = [
     ("CODEX_NON_INTERACTIVE", "1"),
 ];
 
-/// Python `TOOLS`: the only words a row's `diagnostics.tool` can hold. These are executable
-/// names (one space-separated vocabulary), not a provider table.
 pub(crate) const TOOLS: &str = "agy antigravity apt apt-cache apt-get bun claude codesign codex cursor cursor-agent \
      ditto dpkg dpkg-query hdiutil launchctl lsof msiexec muse node npm npx omp open pnpm \
      powershell ps pwsh python spctl sudo systemctl systemd-run t3 winget wt zcode";
 
-/// Python `REASON`: a fixed reason or note word.
 pub(crate) static REASON: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"\A[a-z0-9][a-z0-9_.:-]{0,63}\z").expect("reason word"));
 
-/// How a child's environment is built.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum EnvMode {
-    /// Python `environment(extra)`: this process's environment, the no-auto-update
-    /// switches, then `extra`, without the dashboard's secrets.
     #[default]
     Inherit,
-    /// Python `preserve_env=True`: exactly `extra` (minus the dashboard's secrets).
     Exact,
 }
 
-/// One fixed command (Python `command()` keyword arguments).
 #[derive(Clone, Debug)]
 pub(crate) struct CommandSpec {
     pub argv: Vec<OsString>,
     pub timeout: Duration,
     pub env: Vec<(OsString, OsString)>,
-    /// Variables to remove after `env` is built (Python callers that `pop` a key).
     pub env_remove: Vec<OsString>,
     pub env_mode: EnvMode,
-    /// Return stdout (`capture=True`); otherwise stdout goes to the null device.
     pub capture: bool,
     pub capture_limit: usize,
-    /// Windows: give the child a console window.
     #[cfg(windows)]
     pub visible: bool,
-    /// Python `errors=True`: stderr merged into stdout, kept in the failure's output.
     pub merge_errors: bool,
     pub cwd: Option<PathBuf>,
-    /// Stop the child's owned process tree at the timeout, not only its group.
     pub kill_tree: bool,
-    /// The diagnostics tool word's source (its first word), instead of argv[0].
     pub label: Option<&'static str>,
-    /// Keep stderr's last 64 KiB in memory for classification (Python `stderr_tail`).
     pub stderr_tail: bool,
-    /// Leave this run out of the row's record (read-only probes).
     pub quiet: bool,
-    /// Decode as UTF-8, else the console's OEM code page (Python `console=True`).
     pub console: bool,
 }
 
 impl CommandSpec {
-    /// Python `command(argv)` defaults: 30 s, inherited environment, stderr tail kept.
     pub(crate) fn new<I, S>(argv: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -98,7 +77,6 @@ impl CommandSpec {
         }
     }
 
-    /// Python `powershell(script)`: `-EncodedCommand` with UTF-8 output, captured.
     pub(crate) fn powershell(powershell: impl Into<OsString>, script: &str) -> Self {
         let mut argv = vec![powershell.into()];
         argv.extend(crate::apps::ps_command(script.to_owned()));
@@ -162,21 +140,17 @@ impl CommandSpec {
     }
 }
 
-/// A command that exited 0. `stdout` is empty unless the spec captured it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CommandOutput {
     pub stdout: String,
 }
 
-/// A finished download (Python returns nothing; the size is for callers that check it).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Downloaded {
     pub bytes: u64,
-    /// The final URL after redirects; always https.
     pub url: String,
 }
 
-/// Python `remote_fingerprint`: the final URL, size and validator of a remote file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Fingerprint {
     pub url: String,
@@ -184,7 +158,6 @@ pub(crate) struct Fingerprint {
     pub validator: String,
 }
 
-/// One recorded run: its tool word, exit code and whether it failed. Never output or argv.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Run {
     pub tool: &'static str,
@@ -192,7 +165,6 @@ pub(crate) struct Run {
     pub failed: bool,
 }
 
-/// One row's record (Python `Diagnostics`, owner decision U13).
 #[derive(Debug, Default)]
 pub(crate) struct Diagnostics {
     phases: Vec<(&'static str, u64)>,
@@ -202,14 +174,12 @@ pub(crate) struct Diagnostics {
     cause: Option<FailureCause>,
     reason: Option<String>,
     notes: Vec<String>,
-    /// The deciding lines of a failed installer's output, scrubbed and bounded.
     output: Option<String>,
 }
 
 impl Diagnostics {
     const RUNS: usize = 16;
 
-    /// Start timing `name`, or stop timing with `None`.
     pub(crate) fn phase(&mut self, name: Option<&'static str>) {
         let now = Instant::now();
         if let Some((previous, since)) = self.current.take() {
@@ -222,7 +192,6 @@ impl Diagnostics {
         self.current = name.map(|name| (name, now));
     }
 
-    /// Record one run (Python `ran`). `failed` defaults to a non-zero exit code.
     pub(crate) fn ran(
         &mut self,
         argv: &[OsString],
@@ -241,7 +210,6 @@ impl Diagnostics {
         }
     }
 
-    /// The run that decided a row: the last success for a clean row, else the last failure.
     pub(crate) fn deciding(&self, success: bool) -> Option<&Run> {
         self.runs
             .iter()
@@ -250,7 +218,6 @@ impl Diagnostics {
             .or_else(|| if success { None } else { self.runs.last() })
     }
 
-    /// Name the row's cause and, optionally, a fixed reason word.
     pub(crate) fn blame(&mut self, cause: FailureCause, reason: Option<&str>) {
         self.cause = Some(cause);
         if let Some(reason) = reason {
@@ -262,7 +229,6 @@ impl Diagnostics {
         }
     }
 
-    /// Add a fixed note word (at most six, no repeats).
     pub(crate) fn note(&mut self, word: &str) {
         if REASON.is_match(word)
             && !self.notes.iter().any(|note| note == word)
@@ -272,9 +238,6 @@ impl Diagnostics {
         }
     }
 
-    /// Keep the lines of a failed installer's output that say why: its error lines (npm's
-    /// `npm error ...`, `ERR!`), else its last line; token-like text scrubbed, at most 300
-    /// characters, and a line holding anything token-like is dropped. Never the whole output.
     pub(crate) fn installer_output(&mut self, output: &str) {
         let lines: Vec<&str> = output
             .lines()
@@ -302,7 +265,6 @@ impl Diagnostics {
         self.output = Some(text.chars().take(300).collect());
     }
 
-    /// The row's `diagnostics` object (Python `export`).
     pub(crate) fn export(&mut self, row: &Value) -> Value {
         self.phase(None);
         let failure = self.deciding(false).cloned();
@@ -354,7 +316,6 @@ impl Diagnostics {
     }
 }
 
-/// Python `_CODE_CAUSES` and `cause_for`: the cause of a row whose updater named none.
 pub(crate) fn cause_for(row: &Value, exit_code: Option<i64>) -> (&'static str, Option<String>) {
     let status = row["status"].as_str().unwrap_or_default();
     let code = row["messageCode"].as_str();
@@ -401,7 +362,6 @@ fn code_cause(code: &str) -> Option<&'static str> {
     })
 }
 
-/// Python `tool_id`: which tool a run used, one word from [`TOOLS`] or `unlisted`.
 pub(crate) fn tool_id(argv: &[OsString], label: Option<&str>) -> &'static str {
     static SUFFIX: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r"(?i)\.(?:exe|cmd|bat|ps1|app)$").expect("tool suffix")
@@ -429,12 +389,10 @@ pub(crate) fn tool_id(argv: &[OsString], label: Option<&str>) -> &'static str {
         .unwrap_or("unlisted")
 }
 
-/// Python `version_text`: the first version-looking run in a probe's output.
 pub(crate) fn version_text(text: &str) -> Option<String> {
     crate::apps::version(Some(text))
 }
 
-/// Python `version_tuple`: the numeric parts of a version, for ordering.
 pub(crate) fn version_tuple(value: &str) -> Vec<u64> {
     static NUMBERS: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"[0-9]+").expect("version numbers"));
@@ -445,7 +403,6 @@ pub(crate) fn version_tuple(value: &str) -> Vec<u64> {
         .collect()
 }
 
-/// True for a Windows junction (a reparse point that is a mount point).
 pub(crate) fn is_junction(info: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
     {
@@ -460,7 +417,6 @@ pub(crate) fn is_junction(info: &std::fs::Metadata) -> bool {
     }
 }
 
-/// Create a folder (and parents) readable only by this user.
 pub(crate) fn private_dir(path: &Path) -> std::io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
@@ -472,7 +428,6 @@ pub(crate) fn private_dir(path: &Path) -> std::io::Result<()> {
     builder.create(path)
 }
 
-/// Python `write_private_json`: an atomic 0600 JSON write.
 pub(crate) fn write_private_json(path: &Path, value: &Value) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         private_dir(parent)?;
@@ -502,7 +457,6 @@ pub(crate) fn write_private_json(path: &Path, value: &Value) -> std::io::Result<
     result
 }
 
-/// The native host services: real processes, real network.
 pub(crate) struct Native;
 
 const USER_AGENT: &str = "CCS-Installed-App-Updater/1.0";
@@ -732,8 +686,6 @@ async fn run_bounded(spec: &CommandSpec) -> Bounded {
     }
 }
 
-/// Python `_stop_group`: kill a timed-out child's group (POSIX) or the child
-/// itself (Windows, where `kill_on_drop` stops the root when the future drops).
 async fn stop_group(pid: Option<u32>, tree: bool) {
     #[cfg(unix)]
     if let Some(pid) = pid {
@@ -773,8 +725,6 @@ fn exit_code(status: &std::process::ExitStatus) -> i64 {
     -1
 }
 
-/// Read a stream to its end, keeping at most `cap` bytes: the head, or with
-/// `tail` the last bytes from their first whole line (Python's stderr sink).
 async fn read_tail(
     mut stream: impl tokio::io::AsyncRead + Unpin,
     cap: usize,
@@ -811,8 +761,6 @@ async fn read_tail(
     kept
 }
 
-/// Python `decode_console` / UTF-8 with replacement. Windows' OEM fallback is
-/// approximated as Latin-1, which keeps every byte as a character.
 pub(crate) fn decode(bytes: &[u8], console: bool) -> String {
     match std::str::from_utf8(bytes) {
         Ok(text) => text.to_owned(),
@@ -844,7 +792,6 @@ fn challenge_page(head: &[u8]) -> bool {
     lead.starts_with(b"<!doctype html") || lead.starts_with(b"<html")
 }
 
-/// Python `download`.
 pub(crate) async fn download(
     url: &str,
     destination: &Path,
@@ -929,7 +876,6 @@ pub(crate) async fn download(
     })
 }
 
-/// A small capped GET from a fixed publisher (Python `read_bounded`).
 pub(crate) async fn fetch(
     url: &str,
     prefix: &str,
@@ -965,7 +911,6 @@ pub(crate) async fn fetch(
     }
 }
 
-/// Python `remote_fingerprint`.
 pub(crate) async fn fingerprint(url: &str, timeout: Duration) -> Option<Fingerprint> {
     let response = tokio::time::timeout(timeout, client(timeout).ok()?.head(url).send())
         .await
@@ -998,7 +943,6 @@ pub(crate) async fn fingerprint(url: &str, timeout: Duration) -> Option<Fingerpr
     })
 }
 
-/// Python `RangeReader._get`.
 pub(crate) async fn range_get(
     url: &str,
     range: &str,

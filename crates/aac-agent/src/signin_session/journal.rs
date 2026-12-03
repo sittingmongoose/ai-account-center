@@ -14,9 +14,7 @@ use std::path::{Path, PathBuf};
 
 /// Finished jobs stay readable this long (`finishedRetentionMs`).
 pub const RETENTION_MS: i64 = 10 * 60_000;
-/// The issued-id ledger bound (`MAX_ISSUED_IDS`).
 const MAX_ISSUED_IDS: usize = 512;
-/// The journal's listing bound: the ledger plus room for running and retained jobs.
 const LIST_CAP: usize = 2048;
 
 /// One journaled job and the process facts recovery needs.
@@ -169,7 +167,6 @@ impl Journal {
         out
     }
 
-    /// The issued-id ledger: ids this journal has started, newest last, bounded.
     fn issued(&self) -> Vec<String> {
         let Ok(store) = self.store("issued") else {
             return Vec::new();
@@ -348,7 +345,6 @@ impl Journal {
     }
 }
 
-/// Kill a recovered entry's stray processes: the relay group, then the CLI's own session.
 fn kill_stray(entry: &Entry) {
     #[cfg(unix)]
     {
@@ -375,12 +371,6 @@ fn kill_stray(entry: &Entry) {
 mod tests {
     use super::*;
 
-    /// Run one lease-sensitive case in a child process that runs only that test. A sibling
-    /// test's fork inherits any lease descriptor held at fork time and keeps it until exec;
-    /// the journal's read, prune and ledger paths treat a busy claim as absent, so that
-    /// transient lock fails an assertion (agent-journal-race). The child has no sibling forks,
-    /// so its leases are never inherited. The child must actually run and pass the case: a
-    /// filter that matches nothing fails here instead of passing silently.
     fn isolated(name: &str, cases: fn()) {
         const CHILD: &str = "AAC_TOOL_BATCH_JOURNAL_CHILD";
         if std::env::var_os(CHILD).is_some() {

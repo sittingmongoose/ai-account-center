@@ -261,7 +261,6 @@ pub fn host_platform() -> &'static str {
     }
 }
 
-/// Agent verb `web-session`: put/delete/status/collect pasted web sessions on a host.
 pub(crate) async fn run_verb(args: &Value) -> Result<Value, Failure> {
     let refused = |msg: &'static str| Failure::new(Cause::Refused, msg);
     let action = args["action"]

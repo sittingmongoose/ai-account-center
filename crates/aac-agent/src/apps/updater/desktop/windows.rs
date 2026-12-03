@@ -1,7 +1,3 @@
-//! Windows MSIX desktop packages (Python `windows_package`, `update_windows`,
-//! `windows_capture`, `windows_replace` and helpers). A running app is closed,
-//! updated and reopened as each instance was started; one that cannot be reopened
-//! exactly is never closed (`quit_first`).
 use super::{
     RESERVE, current, desktop_budget, download_desktop, download_json, failed, quit_first, result,
     version_tuple, xml,
@@ -15,25 +11,17 @@ use crate::apps::updater::{
 use serde_json::{Value, json};
 use std::{collections::HashMap, path::Path, path::PathBuf, time::Duration};
 
-/// The Store feed the Codex app itself reads to learn that a newer Store build exists.
 pub(super) const CODEX_STORE_FEED: &str =
     "https://persistent.oaistatic.com/codex-app-prod/windows-store-update.json";
 pub(super) const CODEX_STORE_ID: &str = "9PLM9XGG6VKS";
-/// OpenAI's release feed names each version's own Store-signed MSIX per architecture
-/// (winget cannot install it: its msstore source never matches the installed package).
 pub(super) const CODEX_RELEASE_FEED: &str =
     "https://persistent.oaistatic.com/codex-app-prod/windows-release.json";
 pub(super) const CODEX_RELEASE_PREFIX: &str =
     "https://persistent.oaistatic.com/codex-app-prod/releases/";
-/// Closing a running app needs this much time left for the close (15 s), the install
-/// (about four minutes for the 976 MB Codex MSIX) and the reopen (45 s).
 const WINDOWS_REPLACE_SECONDS: u64 = 300;
-/// A relaunched MSIX instance cold-starts slower than T3; still bounded.
 const WINDOWS_REOPEN_SECONDS: u64 = 45;
-/// Reading only an MSIX's manifest over HTTP ranges takes well under a second.
 const REMOTE_MANIFEST_SECONDS: u64 = 20;
 
-/// Python `WINDOWS`: (package identity, executable, AppId of its Application element).
 pub(super) fn package_names(app_id: &str) -> (&'static str, &'static str, &'static str) {
     if app_id == "codex-desktop" {
         ("OpenAI.Codex", "app/ChatGPT.exe", "App")
@@ -48,7 +36,6 @@ fn unknown_package(cx: &Context, app_id: &'static str, path: PathBuf, probe: Pro
     install
 }
 
-/// Only the exact `<Name>_<13-character publisher id>` may become an AUMID.
 pub(super) fn exact_family(identity: &str, family: Option<&str>) -> Option<String> {
     let rest = family?.strip_prefix(identity)?.strip_prefix('_')?;
     (rest.len() == 13
@@ -58,8 +45,6 @@ pub(super) fn exact_family(identity: &str, family: Option<&str>) -> Option<Strin
     .then(|| family.unwrap_or_default().to_owned())
 }
 
-/// Python `windows_package(app_id)`: the registered package and its family name
-/// (`None` family when it was not exactly that shape). `None` when not installed.
 pub(super) async fn package(
     cx: &Context,
     app_id: &'static str,
@@ -127,8 +112,6 @@ pub(super) async fn package(
     Some((install, family))
 }
 
-/// One member of a local ZIP (ZIP64 included), at most `cap` bytes; `Ok(None)` when
-/// absent. Stand-in until W1's `shared::zip_member` (same contract) lands.
 pub(super) fn local_zip_member(
     path: &Path,
     member: &str,
@@ -251,8 +234,6 @@ pub(super) fn local_zip_member(
     Ok(None)
 }
 
-/// The manifest `Identity` of an MSIX's bytes (Python `msix_info`); `signature_failed`
-/// when it is missing, oversized or malformed.
 pub(super) fn manifest_identity(
     manifest: Option<&[u8]>,
 ) -> Result<HashMap<String, String>, UpdateFailure> {
@@ -265,16 +246,12 @@ pub(super) fn manifest_identity(
     xml::appx_identity(text).ok_or_else(refused)
 }
 
-/// Python `msix_info(path)` for a downloaded package.
 fn msix_info(package: &Path) -> Result<HashMap<String, String>, UpdateFailure> {
     let manifest = local_zip_member(package, "AppxManifest.xml", 1024 * 1024)
         .map_err(|_| UpdateFailure::new("signature_failed"))?;
     manifest_identity(manifest.as_deref())
 }
 
-/// Python `remote_msix_identity`: the published package's Identity from its manifest
-/// alone (HTTP ranges); `None` when unavailable. It only decides whether a newer
-/// version exists: installing still verifies the whole package.
 async fn remote_msix_identity(
     cx: &Context,
     url: &str,
@@ -286,9 +263,6 @@ async fn remote_msix_identity(
     manifest_identity(manifest.as_deref()).ok()
 }
 
-/// Python `add_appx_package`: install the verified MSIX. The wrapper always exits 0
-/// and reports on stdout, which stays private: a rejection for running apps is
-/// `quit_first`, any other deployment failure `update_failed`.
 async fn add_appx_package(cx: &Context, package: &Path, timeout: u64) -> Result<(), UpdateFailure> {
     let script = format!(
         "$ErrorActionPreference='Stop'; try {{ Add-AppxPackage -ForceTargetApplicationShutdown -Path {}; Write-Output 'CCS_ADDAPPX_OK' }} catch {{ Write-Output ('CCS_ADDAPPX_FAILED: ' + $_.Exception.ToString()) }}",
@@ -307,8 +281,6 @@ async fn add_appx_package(cx: &Context, package: &Path, timeout: u64) -> Result<
     Err(UpdateFailure::failed())
 }
 
-/// Python `codex_store_version`: the Store build the Codex app itself offers, or `None`
-/// when the feed is unreadable or names another package.
 pub(super) async fn codex_store_version(cx: &Context, install: &Installed) -> Option<String> {
     let value = download_json(
         cx,
@@ -339,8 +311,6 @@ fn four_part(version: &str) -> bool {
             .all(|part| (1..=9).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// Python `codex_release_package(architecture)`: (version, package URL) from OpenAI's
-/// release feed, or `None`. Only a URL directly in that version's own release folder counts.
 pub(super) fn release_package(value: &Value, architecture: &str) -> Option<(String, String)> {
     let schema = value.get("schemaVersion")?;
     if schema.as_f64() != Some(1.0) {
@@ -381,9 +351,6 @@ async fn codex_release_package(cx: &Context, architecture: &str) -> Option<(Stri
     release_package(&value, architecture)
 }
 
-/// Python `process_package(item)`: the package full name of a running process, or
-/// `None` when it has no package identity (read per instance: a WindowsApps executable
-/// started by path can be packaged too).
 #[cfg(windows)]
 #[allow(unsafe_code, reason = "GetPackageFullName is a plain Win32 call")]
 fn process_package(item: &Process) -> Result<Option<String>, UpdateFailure> {
@@ -432,21 +399,14 @@ fn windows_explorer() -> PathBuf {
         .join("explorer.exe")
 }
 
-/// How one closed instance reopens (Python's plan tuple).
 #[derive(Clone, Debug)]
 pub(super) struct Plan {
     item: Process,
-    /// `<PackageFamilyName>!<AppId>`: the Start menu's reopen of a packaged instance.
     aumid: Option<String>,
     arguments: Vec<String>,
-    /// The live environment to filter before a direct reopen.
     launch: Option<Env>,
 }
 
-/// Python `windows_capture`: the running main instances and how to reopen each
-/// with its profile. Read-only. An instance in another session, of another
-/// package, one whose AUMID cannot be built and one it cannot inspect are
-/// `quit_first`: nothing may close for it.
 async fn capture(
     cx: &Context,
     install: &Installed,
@@ -541,8 +501,6 @@ fn spawn_detached(mut command: std::process::Command) -> Result<(), UpdateFailur
         .map_err(|_| UpdateFailure::new("restart_failed"))
 }
 
-/// Python `reopen_windows`: start each planned instance from this install, then wait
-/// for its main processes to show.
 async fn reopen(cx: &Context, install: &Installed, plans: &[Plan]) -> Result<u32, UpdateFailure> {
     for plan in plans {
         if let Some(aumid) = &plan.aumid {
@@ -586,8 +544,6 @@ async fn reopen(cx: &Context, install: &Installed, plans: &[Plan]) -> Result<u32
     }
 }
 
-/// Python `require_replace_time`: never close an app the remaining time cannot
-/// install and reopen.
 fn require_replace_time(cx: &Context) -> Result<(), UpdateFailure> {
     if cx.remaining() < Duration::from_secs(RESERVE + WINDOWS_REPLACE_SECONDS) {
         return Err(UpdateFailure::new("timeout"));
@@ -595,11 +551,6 @@ fn require_replace_time(cx: &Context) -> Result<(), UpdateFailure> {
     Ok(())
 }
 
-/// Python `windows_replace`: install a newer package; a running app is closed first
-/// and reopened as each instance was started. Instances are captured right before
-/// closing and every reopen is planned before anything closes. A failed close or
-/// install reopens what was closed from the package registered now; a failed reopen
-/// after a good install is `restart_failed`.
 async fn replace(cx: &Context, install: &Installed, package_file: &Path, after: &str) -> AppRow {
     let before = install.version.as_deref();
     let (contexts, plans) = match capture(cx, install).await {
@@ -690,7 +641,6 @@ async fn replace(cx: &Context, install: &Installed, package_file: &Path, after: 
     row
 }
 
-/// The package architecture this computer installs (Python reads `PROCESSOR_ARCHITECTURE`).
 fn architecture() -> &'static str {
     if std::env::var("PROCESSOR_ARCHITECTURE")
         .is_ok_and(|value| value.eq_ignore_ascii_case("ARM64"))
@@ -701,11 +651,6 @@ fn architecture() -> &'static str {
     }
 }
 
-/// Python `update_windows`: the published manifest alone (HTTP ranges) says whether a
-/// newer version exists, so a current app reports current, and a running app that
-/// could not be reopened reports `quit_first`, before any download. The download and
-/// its verification finish while the app keeps running; [`replace`] then closes,
-/// installs and reopens.
 pub(super) async fn update(cx: &Context, install: &Installed) -> AppRow {
     let before = install.version.as_deref();
     let architecture = architecture();

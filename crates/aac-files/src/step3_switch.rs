@@ -1,6 +1,3 @@
-//! The Central Logins step 3 switch schema, shared as source with the Claude renewal
-//! runner (the no-new-dependency rule keeps it out of Cargo manifests; both crates compile
-//! this same file). No secret is part of the switch.
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

@@ -1,14 +1,8 @@
-//! macOS over SSH: the login Keychain belongs to the user's GUI security session, so one
-//! bounded reset call runs this same agent inside launchd `gui/<uid>`
-//! (`_mac_run_in_gui_session`). Only the non-secret request and reply pass through a private
-//! 0700 folder; credentials never touch disk. The job is booted out and the folder removed.
 use serde_json::Value;
 #[cfg(target_os = "macos")]
 use serde_json::json;
 
-/// Set in the GUI child so it never bridges again.
 pub(crate) const GUI_ENV: &str = "AAC_MAC_GUI_HELPER";
-/// The child's argument: `--claude-reset-gui <reply path>`, request on stdin.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) const GUI_ARG: &str = "--claude-reset-gui";
 
@@ -180,7 +174,6 @@ pub(crate) fn run(request: &Value, started: &mut bool) -> Option<Value> {
     Some(result)
 }
 
-/// The GUI child: read the request, answer into `path` atomically (0600).
 pub(crate) async fn child(path: &std::path::Path) -> i32 {
     use tokio::io::AsyncReadExt;
     let mut bytes = vec![];

@@ -140,10 +140,6 @@ mod tests {
 mod golden_tests {
     use super::*;
 
-    /// The TS route's one-account reply (`tests/spec/recheck-reply-parity.ts`): the
-    /// collected row is stored without a lifecycle, the reply adds the ready one, and
-    /// an account the registry no longer names publishes nothing. The route's 10 s
-    /// admission stays with the route and is recorded in the fixture only.
     #[tokio::test]
     async fn recheck_replies_match_the_ts_fixture() {
         let fixture: Value =

@@ -18,7 +18,6 @@ fn level(word: &str) -> Level {
     }
 }
 
-/// The generator's `normalized`: ids, clocks, pids and run ids replaced.
 fn normalized(mut entry: Value) -> String {
     entry["id"] = "<id>".into();
     entry["timestamp"] = "<time>".into();

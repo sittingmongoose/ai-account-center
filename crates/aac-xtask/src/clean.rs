@@ -1,4 +1,3 @@
-//! Build-output cleaning tasks.
 use crate::build::Result;
 use std::{fs, path::Path};
 

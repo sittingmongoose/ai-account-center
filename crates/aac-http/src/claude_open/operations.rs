@@ -136,7 +136,6 @@ impl Default for Options {
 }
 
 struct Inner {
-    /// Insertion order, as the TS Map keeps it.
     entries: Vec<(String, Entry)>,
 }
 
@@ -150,7 +149,6 @@ fn key(scope: &str, profile_id: &str, platform: &str) -> String {
     json!([scope, profile_id, platform]).to_string()
 }
 
-/// 12 random bytes as lowercase hex for the operation id.
 fn operation_id() -> String {
     let mut bytes = [0u8; 12];
     if getrandom::fill(&mut bytes).is_err() {

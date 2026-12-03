@@ -1,4 +1,3 @@
-//! Review and remove additional accounts using the shared one-shot approval store.
 use super::{
     NativeOwners, lifecycle_antigravity as antigravity,
     lifecycle_codex::{self as codex, RemoveError},
@@ -59,9 +58,6 @@ impl Refusal {
     }
 }
 
-/// What removing this entry actually does (the review's effects). A named key's removal deletes
-/// that one stored key; the OpenCode Go discover entry deletes no key, it stops reading every
-/// stored key no account names (N2). Other entries keep the generic review.
 fn remove_effects(source: &Source, computer: &str) -> Vec<String> {
     if key_id(source).is_some() {
         let mut effects = vec![format!("The stored key is deleted from {computer}.")];
@@ -497,8 +493,6 @@ async fn remove(native: &NativeOwners, source: &Source) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Delete one removed account's pasted wallet session. The account is already gone, so a
-/// failed delete does not turn the removal into a failure; it is logged plainly.
 fn forget_wallet_session(native: &NativeOwners, account: &str) {
     use aac_files::web_session::{Surface, delete_for_account_with_owners};
     if delete_for_account_with_owners(
@@ -589,8 +583,6 @@ mod tests {
             .is_some()
     }
 
-    /// X2 (TEST-AUDIT): `origin_present` and `same_origin` are separate facts, so a case can
-    /// describe a browser that sends no `Origin` header at all.
     fn access(secure: bool, origin_present: bool) -> DashboardAccess {
         DashboardAccess {
             auth_enabled: true,
@@ -622,8 +614,6 @@ mod tests {
             .unwrap()
     }
 
-    /// F2 (AUTH-AUDIT): a removal deletes a saved login or stored key, so it needs a secure
-    /// hop and a present dashboard origin before the account is even read.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_removal_needs_a_secure_hop_and_a_present_origin() {
         let temp = tempfile::tempdir().unwrap();
@@ -662,10 +652,6 @@ mod tests {
         jobs.stop().await;
     }
 
-    /// The owner's LAN case: a removal from a signed-in private-LAN peer over plain HTTP, where
-    /// the install trusts its local network, passes the destructive admission — it answers
-    /// exactly what the loopback hop answers (the account is absent here, so that is
-    /// `unknown_account`), never the transport refusal.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_trusted_plain_hop_removes_as_the_loopback_hop_does() {
         let temp = tempfile::tempdir().unwrap();
@@ -700,9 +686,6 @@ mod tests {
         }
     }
 
-    /// W1: a removal that does not commit (the key delete fails and the registry is put back,
-    /// or the entry changed since the review) keeps the account's wallet session; a removal
-    /// that commits deletes it.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_failed_removal_keeps_the_wallet_session_and_a_committed_one_deletes_it() {
         let temp = tempfile::tempdir().unwrap();
@@ -797,9 +780,6 @@ mod tests {
             ]
         );
     }
-    /// A discovered per-key removal hides only that synthetic row in AAC via a `"hidden"`
-    /// registry record (leaving `account-visibility.json` untouched for Show on Dashboard),
-    /// touches no external app store, and deletes its account-scoped wallet session.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_discovered_key_removal_hides_its_row_and_deletes_only_its_wallet_session() {
         let temp = tempfile::tempdir().unwrap();

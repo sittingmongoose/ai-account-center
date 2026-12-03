@@ -19,7 +19,6 @@ use tokio::sync::mpsc;
 
 /// The first-output budget (`firstOutputTimeoutMs` default).
 pub const FIRST_OUTPUT_TIMEOUT_MS: u64 = 30_000;
-/// How often the session checks the front door's external stop request.
 const STOP_POLL_MS: u64 = 200;
 
 /// The flow kind (`SignInJobKind`).
@@ -147,7 +146,6 @@ impl SessionHandle {
     }
 }
 
-/// The job DTO under construction; field order is the reference's literal order.
 struct Job {
     id: String,
     provider: String,
@@ -437,7 +435,6 @@ fn reached_verification(
     let _ = events.send(SessionEvent::Job(job.value()));
 }
 
-/// `new Date(ms).toISOString()` on the proven domain; the clock stays in 1970..=9999.
 pub(crate) fn iso(ms: i64) -> String {
     aac_num::ecma::to_iso_string(ms).unwrap_or_else(|| "1970-01-01T00:00:00.000Z".to_string())
 }

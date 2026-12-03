@@ -1,4 +1,3 @@
-//! Raw object-envelope gate shared by every object DTO parsed by the service.
 use serde::{
     Deserializer,
     de::{self, DeserializeOwned, IgnoredAny, MapAccess, Visitor},
@@ -31,8 +30,6 @@ impl<'de> Visitor<'de> for ObjectKeys<'_> {
     }
 }
 
-/// Check the original bytes for map shape/exact unique keys before parsing a DTO.
-/// Never normalize through Value: that would collapse duplicates and numeric spelling.
 pub(crate) fn from_slice<T: DeserializeOwned>(
     bytes: &[u8],
     keys: &[&str],
@@ -40,7 +37,6 @@ pub(crate) fn from_slice<T: DeserializeOwned>(
     from_slice_with_optional(bytes, keys, &[])
 }
 
-/// Admit explicitly optional keys while preserving the same object and duplicate checks.
 pub(crate) fn from_slice_with_optional<T: DeserializeOwned>(
     bytes: &[u8],
     required: &[&str],

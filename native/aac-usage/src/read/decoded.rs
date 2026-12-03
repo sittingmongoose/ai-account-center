@@ -139,13 +139,6 @@ impl Cache {
         }
     }
 
-    /// Cache work is bounded by both clocks: validating a saved copy and preparing a new
-    /// one both hash compressed bytes, so each pass stops at the earlier of the per-scan
-    /// allowance and half the scan time left before `scan_deadline`, and its elapsed time
-    /// is charged to the allowance (never added back to the scan deadline). Past that
-    /// cap the caller streams with the rest of its budget. A private marker skips repeated
-    /// attempts for the same archive identity until it expires. A larger budget can retry a
-    /// timeout sooner. The returned reader is positioned at the first decoded byte.
     pub(crate) fn open(
         &mut self,
         source: &mut File,
@@ -463,7 +456,6 @@ impl Read for HashReader<'_> {
     }
 }
 
-/// The parts of an archive's identity a fingerprint binds, beside its content hash.
 #[derive(Debug, PartialEq, Eq)]
 struct SourceParts {
     dev: u64,

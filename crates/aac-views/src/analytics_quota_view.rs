@@ -51,7 +51,6 @@ pub fn window_shape(w: &QuotaWindow) -> Window {
     }
 }
 
-/// `most frequent short window label` among one provider's rows (`wins.slice().sort(...)[0]`), first on a tie.
 fn common_short(rows: &[Option<&QuotaWindow>]) -> String {
     let wins: Vec<&str> = rows
         .iter()
@@ -69,7 +68,6 @@ fn common_short(rows: &[Option<&QuotaWindow>]) -> String {
     best.to_owned()
 }
 
-/// One row of the quota history block (`quotaView`'s row object).
 #[allow(clippy::too_many_arguments)]
 fn row_json(
     account: &Account,

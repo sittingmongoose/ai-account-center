@@ -148,8 +148,6 @@ pub fn saved_copies_retired(ccs_dir: &std::path::Path) -> bool {
 mod step3_tests {
     use super::*;
 
-    /// The switch with Codex pins, or one that cannot be read, turns renewal off; without it,
-    /// the environment decides as before.
     #[test]
     fn the_step3_switch_retires_saved_copy_renewal() {
         let dir = tempfile::tempdir().expect("dir");

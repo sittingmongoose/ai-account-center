@@ -17,8 +17,6 @@ use crate::analytics_time;
 /// A reading the view has none of: never a zero.
 pub const UNAVAILABLE: &str = "Unavailable";
 
-/// `finite(value)`: a number the page may write words for. `Intl` writes `NaN` and `∞` for these, which no view
-/// says; a missing reading and a non-finite one both read [`UNAVAILABLE`].
 fn finite(value: f64) -> Option<f64> {
     value.is_finite().then_some(value)
 }
@@ -251,22 +249,18 @@ pub fn day_pair(zone: &intl::Zone, a: i64, b: i64, now: i64) -> Option<String> {
     Some(format!("{} to {}", word(a)?, word(b)?))
 }
 
-/// The hour a 12-hour clock writes: midnight and noon are 12, not 0.
 fn clock_hour(hour: i64) -> i64 {
     if hour % 12 == 0 { 12 } else { hour % 12 }
 }
 
-/// `AM` before noon, `PM` from noon on.
 fn am_pm(hour: i64) -> &'static str {
     if hour < 12 { "AM" } else { "PM" }
 }
 
-/// "Nov 5": the engine's short month and the day of the month, unpunctuated.
 fn month_day(month: i64, day: i64) -> String {
     format!("{} {day}", civil::MONTHS[(month - 1) as usize])
 }
 
-/// "Wed": the engine's short weekday name.
 fn weekday_name(zone: &intl::Zone, at: i64) -> Option<String> {
     Some(civil::WEEKDAYS[analytics_time::weekday_sun0(zone, at)?].to_owned())
 }
@@ -288,8 +282,6 @@ pub fn until_txt(at: f64, now: f64) -> String {
 mod tests {
     use super::*;
 
-    /// Every word here is the one `Intl.NumberFormat` writes in en-US, digit for digit (analytics-usage.mjs
-    /// `tokC`/`tokX`/`money`/`moneyAxis`/`intText`).
     #[test]
     fn the_numbers_are_intls_own() {
         assert_eq!(tok_compact(999.0).as_deref(), Some("999"));
@@ -307,8 +299,6 @@ mod tests {
         assert_eq!(int_text(-0.4).as_deref(), Some("-0"));
     }
 
-    /// A share never rounds a real reading into a lie: a sliver reads "<0.1", near-certainty ">99.9", and 100
-    /// itself still says "100.0" (both clamps in the script are strict).
     #[test]
     fn shares_clamp_instead_of_rounding_away() {
         assert_eq!(share1(0.04).as_deref(), Some("<0.1"));
@@ -323,7 +313,6 @@ mod tests {
         assert_eq!(share2(100.0).as_deref(), Some("100"));
     }
 
-    /// The spans and clocks, pinned against the script's own answers (node, analytics-usage.mjs).
     #[test]
     fn spans_and_clocks_say_what_the_script_says() {
         assert_eq!(duration(0.0), "1s");
@@ -342,8 +331,6 @@ mod tests {
         assert_eq!(until_txt(f64::NAN, 5.0), "");
     }
 
-    /// The page's own zone facts for New York from 2025-10-01 through 2027 (`Intl.DateTimeFormat` with
-    /// `timeZoneName: 'longOffset'`, printed by Node 26 on Nas1), and the style its probe proves there.
     fn new_york() -> intl::Zone {
         intl::Zone::proven(
             1_759_276_800_000,
@@ -365,9 +352,6 @@ mod tests {
         }
     }
 
-    /// Every word below is the script's own: `analytics-usage.mjs`'s `hourTxt`, `clockTxt`, `mdTxt`, `wmdTxt`,
-    /// `wmdyTxt`, `wdTxt` and `timeTxt` run by node in the display zone `America/New_York`, at six instants that
-    /// cover the fall back, the skipped spring hour and a plain November afternoon.
     #[test]
     fn the_clock_and_day_words_are_the_scripts_own() {
         let zone = new_york();
@@ -418,7 +402,6 @@ mod tests {
         assert_eq!(wmdy_txt(&zone, at).as_deref(), Some("Sun, Nov 1, 2026"));
     }
 
-    /// `needsYear` and `dayPair`, the same way: node's answers for three date pairs, one of them across a year.
     #[test]
     fn a_range_says_its_year_only_when_it_needs_one() {
         let zone = new_york();
@@ -439,7 +422,6 @@ mod tests {
         );
     }
 
-    /// An instant the zone facts do not cover says nothing: the page's own formatter answers, not a guessed hour.
     #[test]
     fn a_word_outside_the_zone_says_nothing() {
         let zone = new_york();
@@ -451,8 +433,6 @@ mod tests {
         );
     }
 
-    /// A value outside the reading domain says nothing rather than a guessed word; the caller writes
-    /// [`UNAVAILABLE`] only when the reading itself is missing.
     #[test]
     fn readings_outside_the_proven_layer_say_nothing() {
         assert_eq!(tok_compact(1e13).as_deref(), Some("10T"));

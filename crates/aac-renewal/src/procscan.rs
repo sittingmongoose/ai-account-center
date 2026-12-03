@@ -110,7 +110,6 @@ fn electron_runs_as_node(process: &CodexProcessSnapshot) -> bool {
         .is_some_and(|v| !v.is_empty())
 }
 
-/// Electron and its zygotes can rewrite a cmdline into one space-joined string.
 fn rewritten_cmdline(process: &CodexProcessSnapshot) -> bool {
     static RE: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"\s--").expect("static pattern"));
@@ -121,9 +120,6 @@ fn trim_whitespace_ascii(text: &str) -> &str {
     text.trim_matches(['\t', '\n', '\u{0b}', '\u{0c}', '\r', ' '])
 }
 
-/// The argv a desktop process really carries: a rewritten zygote cmdline is
-/// split back before each `--` word, flags join their value, and a bare `--`
-/// terminates the switches.
 fn process_argv(process: &CodexProcessSnapshot) -> Vec<String> {
     if !rewritten_cmdline(process) {
         return process
@@ -197,9 +193,6 @@ fn process_argv(process: &CodexProcessSnapshot) -> Vec<String> {
     out
 }
 
-/// Chromium's switch parse (base::CommandLine): after argv[0], ASCII-trimmed
-/// words; parsing stops at a bare `--`; a switch is `-`/`--` with a name up to
-/// the first `=` and the rest as value; later duplicates replace earlier ones.
 fn chromium_switches(argv: &[String]) -> HashMap<String, String> {
     let mut switches = HashMap::new();
     let mut parse = true;

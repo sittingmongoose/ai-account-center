@@ -586,7 +586,6 @@ fn last_line_end(path: &Path, end: u64, deadline: Instant) -> u64 {
     0
 }
 
-/// Python's `_collect_claude`: "not_installed" when no root exists, else "ok".
 pub fn collect(
     collector: &mut Collector,
     home: &Path,

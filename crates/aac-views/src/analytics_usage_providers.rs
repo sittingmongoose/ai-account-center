@@ -29,7 +29,6 @@ pub fn mark_of(provider: &str) -> &str {
     if provider == "other" { "" } else { provider }
 }
 
-/// `itemWidth`: one item's rough text width.
 fn item_width(item: &Value) -> f64 {
     let mark = item["mark"].as_str().unwrap_or("");
     let label = item["label"].as_str().unwrap_or("");
@@ -40,7 +39,6 @@ fn item_width(item: &Value) -> f64 {
         + js::utf16_len(value) as f64 * LINE_DIGIT
 }
 
-/// The empty summary (`providersView`'s `none`).
 fn none() -> Value {
     json!({ "shown": false, "label": "", "note": "", "items": [], "lines": [] })
 }

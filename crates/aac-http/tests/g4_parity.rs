@@ -151,10 +151,6 @@ fn target(value: &Value, ccs_dir: PathBuf) -> UsageFailoverTarget {
     }
 }
 
-/// The corpus is a frozen artifact: its generator (`g4-fixtures.ts`) was retired with `src/`, so a
-/// red byte comparison here cannot be settled by re-recording anything. The file's sha256 is
-/// pinned, which makes "edit the corpus until Rust matches" a visible change instead of the quiet
-/// one the audit found (TEST-AUDIT HD-6).
 #[cfg(unix)]
 const G4_CORPUS_SHA256: &str = "8699e4e75b3a0ac7bb12667af523835f6e449984f2eaa46715b40e2a3bda5774";
 
@@ -265,7 +261,6 @@ fn read_dir_json(dir: &PathBuf) -> (HashMap<String, Value>, Option<(String, Valu
     (cooldowns, cache)
 }
 
-/// Compare as JSON.stringify bytes; a mismatch is recorded so one run reports every diff.
 #[cfg(unix)]
 fn check_json(diffs: &mut Vec<String>, label: &str, expected: &Value, actual: &Value) {
     let expected_bytes = js_json::write(expected);
@@ -471,8 +466,6 @@ async fn g4_corpus_matches_the_typescript_coordinator() {
     );
 }
 
-/// Card OCG1: the discover entry lists every stored key's identity once, marking those another
-/// entry already names, from the inventory alone (no collect request).
 #[tokio::test]
 async fn discovered_identities_list_each_stored_key_once() {
     let dir = tempfile::tempdir().expect("account root");
@@ -550,8 +543,6 @@ async fn discovered_identities_list_each_stored_key_once() {
     );
 }
 
-/// The duplicate-row guard reads which credential identity a row's reading came from. The
-/// accessor names the verified reading's identity and never starts a read.
 #[tokio::test]
 async fn reading_identity_names_the_shown_reading_without_a_read() {
     let dir = tempfile::tempdir().expect("account root");
@@ -644,10 +635,6 @@ fn opencode_reading_fixture() -> (
     (dir, target, template, state)
 }
 
-/// N3: the first sample after a restart holds no state in memory, but the saved reading on
-/// disk still names the identity. The peek reads it without a provider call, without creating
-/// state and without writing anything, so an unreadable named key file never hides the
-/// unnamed key's row for that sample.
 #[cfg(unix)]
 #[tokio::test]
 async fn reading_identity_after_restart_peeks_the_saved_reading_without_a_read() {

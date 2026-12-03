@@ -1,19 +1,3 @@
-//! R4 (DESIGN-M3-COMPLETE 1.4): the owned Scoreboard. The service scans the catalog every
-//! 30 s, ingests the share's runs into the hosted store (a pass every two minutes, every
-//! second while a backfill has more, a full pass every fifteen minutes), and answers
-//! `GET /api/scoreboard` from the store in process: the paged snapshot read with its restart
-//! budget, the catalog it holds, the display model resolution, and the existing composer
-//! (`read_scoreboard::compose`, by-model and groups in process). The view cache keeps the
-//! composed view per (filters, generation) for 60 s, as the TypeScript service does; a hit
-//! fills only `cacheAgeSeconds` (a stale serve also marks itself refreshing and ages
-//! its sources). The front door forwards only the filters and the clock: the snapshot
-//! and its presentation facts stay here, computed once per snapshot. Anything unproven
-//! declines and today's handler answers.
-//!
-//! When the store is off or a store read is declined (the lock held), the owner still answers
-//! from a bounded, validated share scan: history filters stay off, and the runs state names
-//! that share read.
-
 use crate::compact_share::catalog::CompactCatalogReader;
 use crate::compact_share::check::{CompactReadersCheckWriter, CompactRunReceipt};
 use crate::compact_share::primitives::CompactSha;
@@ -41,34 +25,23 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// A read within this long of the last view gets that view (the TS service's cache time).
 const CACHE_MS: u64 = 60_000;
-/// Filtered views kept at once.
 const CACHE_ENTRIES: usize = 4;
-/// Bytes one view-cache map keeps at once: the entry cap bounds the filter count, this bounds
-/// the memory when the views themselves grow (a bigger run set writes a bigger body). The two
-/// maps share each view's `Arc`, so the resident bytes are at most this cap, not twice it.
 const CACHE_BYTES: usize = 16 << 20;
-/// A pass every two minutes; again within a second while a backfill has more.
 pub(crate) const PASS_MS: u64 = 120_000;
 pub(crate) const MORE_MS: u64 = 1_000;
-/// A full pass (every folder listed, whatever its mtime) at least this often.
 const FULL_MS: u64 = 15 * 60_000;
-/// Remembered safe paths kept for naming refused files: bounded, oldest out first.
 const SAFE_PATHS_CAP: usize = 4_096;
 const RUN_CAP: usize = 32 * 1024;
 const THREAD_CAP: usize = 16 * 1024;
 const CATALOG_CAP: usize = 256 * 1024;
-/// Share-only reads use the TypeScript `RunsReader` caps (newest days kept).
 const SHARE_WRITER_CAP: usize = 20_000;
 const SHARE_RUN_CAP: usize = 50_000;
 const SHARE_BYTE_CAP: u64 = 256 * 1024 * 1024;
 
-/// The fixed reason for a file whose name looks like a credential (the store's words too).
 const SECRET_NAME_REASON: &str = "refused: its file name looks like a credential";
 const NAME_WITHHELD: &str = "(name withheld)";
 
-/// A path's hash, as the store keys files and names refusals (`path_key` in runs.rs).
 fn path_hash(path: &str) -> String {
     let digest = Sha256::digest(format!("aac-run-path-v1:{path}").as_bytes());
     digest.iter().take(16).map(|b| format!("{b:02x}")).collect()
@@ -82,8 +55,6 @@ fn shown(path: &str) -> String {
     }
 }
 
-/// The catalog's content fingerprint without its scan stamp (a pass changes both
-/// together; the stamp alone proves nothing about content).
 fn catalog_fingerprint(catalog: &Json) -> String {
     let mut catalog = catalog.clone();
     if let Some(object) = catalog.as_object_mut() {
@@ -92,9 +63,6 @@ fn catalog_fingerprint(catalog: &Json) -> String {
     sha256_text(&catalog.to_string())
 }
 
-/// The kept facts text plus the one date fact a new catalog scan stamp needs (its ISO
-/// text and zone words), inserted into the `dates` object the completed text opens
-/// with. `None` when the zone cannot write that instant (the caller recomputes).
 fn patch_scanned_at_fact(facts_text: &str, scanned_ms: u64, feed: &Feed) -> Option<String> {
     let offsets = crate::zone_facts::server_zone_facts(&feed.time_zone, feed.now)?;
     let ms = i64::try_from(scanned_ms).ok()?;
@@ -133,7 +101,6 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// One ingest pass's state (`PassState`).
 #[derive(Clone, Default, Deserialize, Serialize)]
 struct PassState {
     state: String,
@@ -149,7 +116,6 @@ struct FullScan {
     incarnation: u64,
 }
 
-/// One share-fallback (or test) run kept compactly when the store is unavailable.
 #[derive(Clone, Deserialize, Serialize)]
 struct ShareRunEntry {
     at: u64,
@@ -168,12 +134,9 @@ struct ShareRunEntry {
     has_void: bool,
 }
 
-/// Why an on-demand run document load failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DocLoadError {
-    /// The store engine closed or was reopened under a new incarnation.
     StaleEngine,
-    /// A payload block, slot, or document could not be loaded or parsed on the live engine.
     MissingDoc,
 }
 
@@ -188,9 +151,6 @@ fn classify_doc_error(err: &str) -> DocLoadError {
     }
 }
 
-/// One run entry in `HeldRuns`: store-backed rows share the store's typed `Arc<RunFact>`
-/// directly (bound to the `Engine` incarnation that produced them; full docs read on demand
-/// from redb `RUN_PAYLOAD`). Share-only fallback rows retain compact UTF-8 text.
 enum RunEntry {
     Store {
         store: Arc<StoreHost>,
@@ -211,7 +171,6 @@ impl std::fmt::Debug for RunEntry {
 }
 
 impl RunEntry {
-    /// The entry for one projected share doc and its row facts.
     fn from_doc(at: u64, file: String, first_seen_at: u64, sha256: String, doc: &Json) -> Self {
         Self::Share(Box::new(ShareRunEntry {
             at,
@@ -231,7 +190,6 @@ impl RunEntry {
         }))
     }
 
-    /// Zero-copy reference to one typed `Arc<RunFact>` from the store's `ResolvedHistory`.
     fn from_store_fact(
         store: &Arc<StoreHost>,
         incarnation: u64,
@@ -244,7 +202,6 @@ impl RunEntry {
         }
     }
 
-    /// The entry for one runs-state row (`file`, `doc`, `firstSeenAt`, `sha256`).
     fn from_row(at: u64, row: &Json) -> Self {
         Self::from_doc(
             at,
@@ -353,8 +310,6 @@ impl RunEntry {
         }
     }
 
-    /// The projected doc, parsed from share text or loaded on demand from redb `RUN_PAYLOAD`.
-    /// Never substitutes `Json::Null` on closed/swapped engine or missing payload.
     fn try_doc(&self) -> Result<Json, DocLoadError> {
         match self {
             Self::Share(s) => {
@@ -370,7 +325,6 @@ impl RunEntry {
         }
     }
 
-    /// This entry as the runs state carries it (`file`, `doc`, `firstSeenAt`, `sha256`).
     fn state_row_with_doc(&self, doc: Json) -> Json {
         json!({
             "file": self.file(),
@@ -385,9 +339,6 @@ impl RunEntry {
     }
 }
 
-/// Stream projected `run@1` documents one at a time in entry index order. Store entries from the
-/// same `(store, incarnation)` share one MVCC read transaction and bounded 16-block cache, with at
-/// most one parsed `Json` document live at a time. Never silently substitutes `Json::Null`.
 fn for_each_entry_doc<F>(entries: &[&RunEntry], mut f: F) -> Result<(), DocLoadError>
 where
     F: FnMut(usize, Json) -> Result<(), DocLoadError>,
@@ -432,8 +383,6 @@ where
     Ok(())
 }
 
-/// Load projected `run@1` documents for a slice of `RunEntry`s, failing explicitly if any entry's
-/// engine closed/swapped or document is missing (never returning `Json::Null` placeholders).
 fn load_entry_docs(entries: &[&RunEntry]) -> Result<Vec<Json>, DocLoadError> {
     let mut out = Vec::with_capacity(entries.len());
     for_each_entry_doc(entries, |_index, doc| {
@@ -443,26 +392,15 @@ fn load_entry_docs(entries: &[&RunEntry]) -> Result<Vec<Json>, DocLoadError> {
     Ok(out)
 }
 
-/// Per held snapshot and catalog: what the composer derives from every row before it
-/// composes, made once instead of per request — compactly (a model patch and typed
-/// facts per row, never a second parsed copy of every doc).
 struct PreparedDocs {
-    /// Each row's display model resolution (`normalize_model`): applying it to the raw
-    /// doc gives the composer's doc. `None` keeps the doc as written (no model id).
     patches: Vec<Option<aac_status::model_identity::Resolved>>,
-    /// Whether the row or its normalized doc holds an exact prototype name
-    /// (`read_context::proto_named`): a filter that picks one declines.
     proto: Vec<bool>,
-    /// What compose reads of each row (`read_scoreboard::row_facts`).
     facts: Vec<aac_status::read_scoreboard::RowFacts>,
-    /// Each doc's position in the newest order, per facts generation id (None: not provable).
     order: Mutex<Option<PositionsByFacts>>,
 }
 
 type PositionsByFacts = (String, Option<Arc<Vec<usize>>>);
 
-/// One row's composer doc: its raw doc with the model patch applied (the envelope
-/// path's `effective` step; the doc's review already travels with the raw doc).
 fn normalized_doc(raw: Json, patch: &Option<aac_status::model_identity::Resolved>) -> Json {
     let mut doc = raw;
     if let Some(patch) = patch {
@@ -477,9 +415,6 @@ fn normalized_doc(raw: Json, patch: &Option<aac_status::model_identity::Resolved
 }
 
 impl PreparedDocs {
-    /// The newest positions under this facts generation, made once per id using compact 2-field
-    /// `(id, endedAt)` stubs (`newest_positions` reads only those two fields; store rows read zero
-    /// payloads and share rows stream one doc at a time).
     fn positions(
         &self,
         rows: &[Arc<RunEntry>],
@@ -518,15 +453,12 @@ impl PreparedDocs {
     }
 }
 
-/// The store's own facts the runs state and the view carry, which change only when the runs
-/// tables are written (`runsRecord`).
 struct StoreFacts {
     refused: Vec<Json>,
     identity: Json,
     status_runs: Json,
 }
 
-/// What a share-only read reports instead of store history (`RunsReader.snapshot`).
 #[derive(Deserialize, Serialize)]
 struct ShareRead {
     state: String,
@@ -536,20 +468,12 @@ struct ShareRead {
 
 struct HeldRuns {
     key: (u64, String),
-    /// The owner's snapshot sequence (`ScoreboardOwned::held_seq`) this snapshot was published
-    /// under. Carried on the snapshot itself, so an answer composes and stamps over the one
-    /// snapshot it actually holds instead of a sequence read after the fact.
     seq: u64,
-    /// Each row compactly (see [`RunEntry`]), shared with the share scan cache.
     rows: Vec<Arc<RunEntry>>,
     problems: Vec<Json>,
     accepted: Option<Vec<Json>>,
-    /// Each row's composer preparation over the catalog with this hash (made on first use).
     docs: Mutex<Option<(String, Arc<PreparedDocs>)>>,
-    /// Present when this snapshot came from the share, not the store.
     share: Option<ShareRead>,
-    /// The store snapshot these rows reference, when they came from it: held so its
-    /// accepted receipts stay readable without a copy.
     store_history: Option<Arc<aac_store::runs::ResolvedHistory>>,
 }
 
@@ -586,7 +510,6 @@ impl HeldRuns {
         }
     }
 
-    /// The sequence the owner published this snapshot under (see [`HeldRuns::seq`]).
     fn with_seq(mut self, seq: u64) -> Self {
         self.seq = seq;
         self
@@ -601,7 +524,6 @@ impl HeldRuns {
         self.store_history.is_some() || self.accepted.is_some()
     }
 
-    /// Accepted receipts as JSON (only materialized if legacy `state_rows(..., receipts=true)` asks).
     fn accepted_json(&self) -> Option<Vec<Json>> {
         if let Some(history) = &self.store_history {
             Some(
@@ -628,7 +550,6 @@ impl HeldRuns {
         self
     }
 
-    /// The rows `runsQuery` answers this query with, in its order (indices into `rows`).
     fn pick(&self, query: &Json) -> Vec<usize> {
         let from = query["fromMs"].as_u64();
         let to = query["toMs"].as_u64();
@@ -650,12 +571,10 @@ impl HeldRuns {
     }
 }
 
-/// The request's filters and clock, as the front door parsed and read them.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Feed {
     now: i64,
-    /// The request's own clock words (its `now` date fact; the facts generation is shared).
     clock: String,
     day: String,
     time_zone: String,
@@ -665,19 +584,14 @@ struct Feed {
     task_type: Option<String>,
     from_ms: Option<i64>,
     to_ms: Option<i64>,
-    /// The snapshot the caller read, when it names one: a moved generation is `stale`.
-    /// Unnamed (the front door today), the answer is for the snapshot held here, so the
-    /// inputs body never has to cross to the caller just to name it.
     #[serde(default)]
     generation: Option<u64>,
     #[serde(default)]
     catalog_hash: Option<String>,
-    /// The facts generation the caller pushed, when it pushed one.
     #[serde(default)]
     facts: Option<String>,
 }
 
-/// Removes its key from the composing set however the compose ends.
 struct Composing<'a> {
     set: &'a Mutex<std::collections::HashSet<String>>,
     key: String,
@@ -692,12 +606,8 @@ impl Drop for Composing<'_> {
     }
 }
 
-/// How long a cold share caller waits for the detached scan before declining honestly.
 const SHARE_COLD_WAIT_MS: u64 = 120_000;
 
-/// Ends one detached share scan however it exits — success, failure, or unwind: an
-/// uncompleted scan counts failed, the running flag clears first, and waiters are
-/// notified last, so no cold caller can park on a scan that already ended.
 struct ScanRunning<'a> {
     owner: &'a ScoreboardOwned,
     completed: bool,
@@ -794,18 +704,11 @@ impl CachedScoreboardBody {
 }
 
 struct CachedView {
-    /// Eligible for immediate stale serving when starting an aggregate refresh.
     swr_safe: bool,
     at: u64,
-    /// The snapshot generation these final bytes belong to.
     generation: u64,
-    /// The held-snapshot sequence this view was composed from: a newer snapshot makes
-    /// the view stale however young it is.
     seq: u64,
-    /// Pre-compressed view bytes (with `"cacheAgeSeconds":0`), shared by `Arc` between
-    /// `views` and `last_good` — ~250 KiB compressed instead of ~3 MiB raw or 25 MiB JSON trees.
     body: CachedScoreboardBody,
-    /// Start byte offset of the `0` value in `"cacheAgeSeconds":0` (fast splice on fresh hits).
     age_value_offset: Option<usize>,
     etag: String,
 }
@@ -905,9 +808,6 @@ fn find_age_zero_offset(bytes: &[u8]) -> Option<usize> {
     None
 }
 
-/// A served view at `now`: short-circuits to `304 Not Modified` before splicing when `If-None-Match`
-/// matches on a fresh hit, otherwise splices `cacheAgeSeconds` into pre-compressed gzip (zero
-/// recompression of the static body) or raw bytes. Rare stale serves patch `refreshing`/`sources`.
 fn render_cached_view(
     cached: &CachedView,
     now: u64,
@@ -1036,7 +936,6 @@ fn cached_bytes(cached: &CachedView, now: u64, stale: bool) -> (Vec<u8>, String)
     }
 }
 
-/// Unique bytes held by both cache maps; an `Arc` present in each map counts once.
 fn view_cache_bytes(
     views: &IndexMap<String, Arc<CachedView>>,
     good: &IndexMap<String, Arc<CachedView>>,
@@ -1049,8 +948,6 @@ fn view_cache_bytes(
     sizes.values().sum()
 }
 
-/// Trim both view-cache maps to their shared entry and byte bounds. The oldest go first;
-/// the newest view always survives, even when it alone is over the byte cap.
 fn trim_view_caches(
     views: &mut IndexMap<String, Arc<CachedView>>,
     good: &mut IndexMap<String, Arc<CachedView>>,
@@ -1073,8 +970,6 @@ fn trim_view_caches(
 }
 
 impl ScoreboardOwned {
-    /// Keep one composed view under its cache key and its filter's last-good key. A new
-    /// generation drops both maps before insertion; the shared byte cap counts each `Arc` once.
     fn keep_view(&self, cache_key: String, filter_key: String, cached: Arc<CachedView>) {
         let mut views = self.views.lock().unwrap_or_else(|p| p.into_inner());
         let mut good = self.last_good.lock().unwrap_or_else(|p| p.into_inner());
@@ -1094,11 +989,6 @@ impl ScoreboardOwned {
     }
 }
 
-/// What one computed presentation was made over: the held snapshot (by sequence, rows and
-/// its generation key), the catalog snapshot it saw (by content fingerprint and scan
-/// stamp), the runs problems, the seed failures and one display zone. Any move recomputes —
-/// except a catalog scan-stamp-only move, whose one new date fact is patched into the kept
-/// facts text.
 #[derive(Clone, PartialEq, Eq)]
 struct FactsKey {
     held_seq: u64,
@@ -1113,9 +1003,6 @@ struct FactsKey {
 }
 
 impl FactsKey {
-    /// The newest-order memo's key: the facts generation without its catalog scan stamp. A
-    /// 30 s catalog tick moves only the stamp and the one patched date fact, and the order
-    /// ranks read neither, so the memo must survive the tick instead of reordering every row.
     fn order_id(&self) -> String {
         let short: String = self.catalog_hash.chars().take(12).collect();
         let probs: String = self.runs_problems_hash.chars().take(8).collect();
@@ -1126,7 +1013,6 @@ impl FactsKey {
         )
     }
 
-    /// Only the catalog scan stamp moved (the 30 s tick): the kept facts patch forward.
     fn same_but_scanned(&self, other: &FactsKey) -> bool {
         self.held_seq == other.held_seq
             && self.rows == other.rows
@@ -1139,8 +1025,6 @@ impl FactsKey {
     }
 }
 
-/// One share run file's scan outcome, reused while its stat print (size, mtime, inode,
-/// ctime) holds: the parsed row (with its first-seen stamp) or the refusal reason.
 #[derive(Deserialize, Serialize)]
 enum CachedOutcome {
     Row { row: Box<ShareRunEntry> },
@@ -1153,8 +1037,6 @@ struct CachedRun {
     outcome: CachedOutcome,
 }
 
-/// The completed share scan's MVCC view. The cache keeps only a weak reference to
-/// decoded rows: overlapping callers can share a decode, and the last caller frees it.
 struct ShareSnapshot {
     key: (u64, String),
     seq: u64,
@@ -1195,8 +1077,6 @@ impl ShareSnapshot {
     }
 }
 
-/// Stamp for the compatibility read. A weak pointer shares an in-flight decode
-/// between overlapping readers without keeping any history resident.
 struct StoreSnapshot {
     key: (u64, String),
     incarnation: u64,
@@ -1215,7 +1095,6 @@ fn open_scratch(dir: &Path) -> StoreResult<Scratch> {
     Scratch::open(tempfile::tempfile_in(dir)?)
 }
 
-/// The session's published row lives in the open Store or the scratch database.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum InputLocation {
     Store(u64),
@@ -1273,49 +1152,29 @@ pub(crate) struct ScoreboardOwned {
     store_snapshot_load: tokio::sync::Mutex<()>,
     #[cfg(test)]
     held_runs: Mutex<Option<Arc<HeldRuns>>>,
-    /// The newest `(generation, file_rev)` whose readers-check rows were recorded.
     recorded: Arc<Mutex<(u64, u64)>>,
-    /// Serializes async `record_check_store` tasks without consuming blocking threads or stalling
-    /// HTTP request workers, and deduplicates identical `(generation, file_rev, problems_hash)` flushes.
     check_gate: Arc<tokio::sync::Semaphore>,
     recorded_store: Arc<Mutex<Option<(u64, u64, String)>>>,
     views: Mutex<IndexMap<String, Arc<CachedView>>>,
-    /// The last good view per filter, across generations: served while its refresh runs.
     last_good: Mutex<IndexMap<String, Arc<CachedView>>>,
-    /// The key of the base facts text in scratch. A quiet catalog tick patches its date
-    /// in the response and leaves the base text in the database.
     computed_facts: Mutex<Option<FactsKey>>,
-    /// One facts computation at a time (the computation itself runs on the blocking pool).
     facts_compute: tokio::sync::Mutex<()>,
-    /// This owner itself, for the background view refresh (set once by `new`).
     me: std::sync::OnceLock<std::sync::Weak<Self>>,
-    /// Bumped every time a new runs snapshot is held (the caches above key on it).
     held_seq: AtomicU64,
-    /// A separate scratch Store keeps a share scan's SMB reads off the catalog/ingest writer.
     share_disk: std::sync::OnceLock<Arc<Scratch>>,
     share_snapshot: Mutex<Option<Arc<ShareSnapshot>>>,
-    /// A share scan is running in its detached task: warm callers take the held snapshot.
     share_scan_running: AtomicBool,
-    /// The last detached share scan failed (its blocking task died): cold callers decline.
     share_scan_failed: AtomicBool,
-    /// Cold callers wait here for the detached scan to land its snapshot.
     share_scan_done: tokio::sync::Notify,
-    /// The view-cache keys being composed now: one compose per key at a time.
     composing: Mutex<std::collections::HashSet<String>>,
-    /// Set when the last completed snapshot was the share fallback, not a store page.
     share_fallback: AtomicBool,
-    /// When the share snapshot in `held_runs` was taken (the 60 s reuse window).
     share_held_at: AtomicU64,
-    /// The readers-check rows this owner shares with the Status owner (one file per writer).
     check: Arc<Mutex<CompactReadersCheckWriter>>,
     owners: Owners,
     flushing: Arc<AtomicBool>,
-    /// Number of store-backed aggregate composes run by this owner (no timer recomputes).
     compose_count: AtomicU64,
-    /// Test-only count of full Scoreboard encodes; warm hits must not advance it.
     #[cfg(test)]
     encode_count: AtomicU64,
-    /// Test-only one-shot barrier paused right after admission and before `store.scoreboard_read`.
     #[cfg(test)]
     before_store_read: Mutex<
         Option<(
@@ -1501,12 +1360,6 @@ impl ScoreboardOwned {
         .await;
     }
 
-    /// The check file's runs rows (`ScoreboardService.recordCheck`): the accepted revisions
-    /// this view read, and the named refusals. Fire and forget behind one in-flight guard,
-    /// as the TS writer does; a hung share never stalls the answer.
-    /// The answer's readers-check record, off the request path: the held receipts' rows and
-    /// the runs state's problems, recorded on the blocking pool; a snapshot older than one
-    /// already recorded is dropped, so the newest generation always wins.
     fn record_check_held(&self, held: &Arc<HeldRuns>, picked: &[usize], runs: &Json) {
         if self.owners.owner("readers-check") != Some(Role::RustService) {
             return;
@@ -1566,10 +1419,6 @@ impl ScoreboardOwned {
         });
     }
 
-    /// Record accepted run receipts and problems into the readers-check file from the store's
-    /// current `RUN_FILE` + `RUN_SB_FACT` + `RUN_SB_CORRECTION_REFUSED` read (off the request
-    /// path, zero `run_payload` reads, zero `ResolvedHistory`). Scheduled before view composition
-    /// so declined views (e.g. exact prototype name) still publish accepted receipts.
     fn record_check_store(
         &self,
         store: Arc<StoreHost>,
@@ -1643,8 +1492,6 @@ impl ScoreboardOwned {
         });
     }
 
-    /// Project the validated catalog to the Store. Scanner state is session-local
-    /// so the first pass after startup always re-reads the share.
     pub(crate) fn catalog_pass(&self, now: u64) {
         let _scan = self.catalog_scan.lock().unwrap_or_else(|p| p.into_inner());
         self.promote_seed();
@@ -1740,14 +1587,10 @@ impl ScoreboardOwned {
             .unwrap_or_default()
     }
 
-    /// One ingest pass (`RunsStore.pass`): the store scans the share, this side applies the
-    /// one secret policy between scan and record exactly as the TypeScript shuttle does,
-    /// and the store records what passes.
     pub(crate) async fn ingest_pass(&self, force_full: bool) {
         self.ingest_pass_at(force_full, now_ms()).await;
     }
 
-    /// [`Self::ingest_pass`] at a stated clock (tests drive the age of a continuing problem).
     pub(crate) async fn ingest_pass_at(&self, force_full: bool, now: u64) {
         let Some(store) = &self.store else {
             return;
@@ -1853,15 +1696,6 @@ impl ScoreboardOwned {
         }
     }
 
-    /// One snapshot per read (`RunsStore.read`): every page names its generation and catalog
-    /// hash; a commit between pages restarts the read, bounded; past the budget, the last
-    /// complete read for this filter with a disclosed moving store, or an explicit failure.
-    ///
-    /// `clock` stamps the read (`at`, the runs state's `scannedAt`). On the answer path it is
-    /// the request's clock: TS reads the store inside the request, at the instant its view
-    /// builder formats, and the forwarded presentation facts hold exactly that instant; a
-    /// service-clock stamp a few ms later has no date fact and the compose declines.
-    /// Scan the catalog when this owner has none yet, so a store-off answer is not `stale`.
     fn ensure_catalog(&self, now: u64) {
         let current = self
             .store
@@ -1892,7 +1726,6 @@ impl ScoreboardOwned {
         }
     }
 
-    /// Read a compatibility snapshot. The aggregate answer path never calls this.
     async fn held(&self, clock: Option<u64>) -> Result<Arc<HeldRuns>, Decline> {
         let now = clock.unwrap_or_else(now_ms);
         self.ensure_catalog(now);
@@ -1984,13 +1817,6 @@ impl ScoreboardOwned {
         Some(held)
     }
 
-    /// Bounded, validated share runs when history is off or the store will not answer.
-    /// The scan runs in one detached task (singleflight, cancellation-safe: dropping this
-    /// caller — a route budget timeout — neither stops it nor loses its cache), and it
-    /// rereads only the files whose stat print changed (see [`CachedRun`]). A warm caller
-    /// takes the held snapshot while the scan refreshes it; a cold caller waits for the
-    /// one scan to land, bounded: a failed scan declines at once, a scan that never lands
-    /// declines `deadline` at the bound instead of wedging the caller forever.
     fn current_share(&self) -> Option<Arc<ShareSnapshot>> {
         self.share_snapshot
             .lock()
@@ -2044,8 +1870,6 @@ impl ScoreboardOwned {
         }
     }
 
-    /// Wait until no share scan is running (bounded like a cold caller). Used by a
-    /// background refresh so it composes over the rescanned snapshot, not the old one.
     async fn wait_share_scan_done(&self) {
         let deadline =
             tokio::time::Instant::now() + std::time::Duration::from_millis(SHARE_COLD_WAIT_MS);
@@ -2067,9 +1891,6 @@ impl ScoreboardOwned {
         }
     }
 
-    /// Start the detached share scan if none is running. The running flag, the failure
-    /// flag and the wake-up all live in that task's `ScanRunning` guard, so no caller's
-    /// drop can clear the flag early, skip the wake-up, or lose the cache.
     fn kick_share_scan(&self, now: u64) {
         if self.share_scan_running.swap(true, Ordering::SeqCst) {
             return;
@@ -2097,9 +1918,6 @@ impl ScoreboardOwned {
         Ok(Arc::clone(self.share_disk.get_or_init(|| disk)))
     }
 
-    /// Publish the per-file outcomes and new snapshot in one commit. A cancelled
-    /// request leaves this detached scan running, and a failed write preserves the
-    /// last completed snapshot.
     async fn run_share_scan(&self, now: u64) -> bool {
         let root = self.root.clone();
         let Ok(disk) = self.share_database() else {
@@ -2142,8 +1960,6 @@ impl ScoreboardOwned {
         true
     }
 
-    /// The runs state (`RunsStore.state`) of the held snapshot's `picked` rows: the receipts,
-    /// the problems (refused files, the pass's, the snapshot's) and the rows, at `clock`.
     #[cfg(test)]
     async fn state_of(
         &self,
@@ -2154,7 +1970,6 @@ impl ScoreboardOwned {
         self.state_with(held, picked, clock, true).await
     }
 
-    /// Read the legacy input routes' metadata from the Store when a caller asks.
     async fn store_facts(&self) -> StoreFacts {
         let call = |method: &'static str| async move {
             self.store
@@ -2180,8 +1995,6 @@ impl ScoreboardOwned {
         }
     }
 
-    /// [`Self::state_of`]; without `receipts` the state leaves out `accepted` (the composer
-    /// never reads it; the readers-check rows take the held receipts directly).
     #[cfg(test)]
     async fn state_with(
         &self,
@@ -2193,8 +2006,6 @@ impl ScoreboardOwned {
         self.state_rows(held, picked, clock, receipts, true).await
     }
 
-    /// [`Self::state_with`]; without `rows` the state's `runs` is empty (the composer takes the
-    /// held rows by reference).
     async fn state_rows(
         &self,
         held: &HeldRuns,
@@ -2311,10 +2122,6 @@ impl ScoreboardOwned {
         Ok(Json::Object(out))
     }
 
-    /// The held snapshot's per-row preparation over this catalog, made once per catalog
-    /// hash: each row's model patch, prototype flag and composer facts. Docs are streamed
-    /// one at a time and dropped immediately (peak 1 live parsed doc); any load error fails
-    /// explicitly without caching corrupt results.
     fn held_docs(
         &self,
         held: &HeldRuns,
@@ -2445,14 +2252,6 @@ impl ScoreboardOwned {
         Some(Arc::new(presentation))
     }
 
-    /// The presentation for one answer, and the newest-order memo's key: a generation the
-    /// caller pushed into the feed wins; otherwise use the facts computed here
-    /// over the held snapshot and this answer's one catalog snapshot — the same values the
-    /// front door computed over `inputs`, without shipping the whole run set to it and back,
-    /// and without the feed body's transport cap. Computed once per [`FactsKey`], singleflight,
-    /// on the blocking pool; a catalog scan-stamp-only move patches the one new date fact into
-    /// the stored base text instead of recomputing. The base text stays associated with
-    /// its own snapshot key and only the current compose holds a parsed presentation.
     async fn presentation(
         &self,
         feed: &Feed,
@@ -2719,9 +2518,6 @@ impl ScoreboardOwned {
         Ok((presentation, order))
     }
 
-    /// Refresh one stale view behind the answer that served it. The composing slot is taken
-    /// here, so a second spawn while the refresh runs does nothing (singleflight), and a
-    /// request that finds the slot taken serves the last good view instead.
     fn spawn_refresh(&self, feed_text: &str, cache_key: &str) {
         let Some(owner) = self.me.get().and_then(std::sync::Weak::upgrade) else {
             return;
@@ -2750,7 +2546,6 @@ impl ScoreboardOwned {
         });
     }
 
-    /// The owned answer with pre-compressed gzip and `304 Not Modified` short-circuiting.
     pub(crate) async fn answer_encoded(
         &self,
         feed: &str,
@@ -2761,7 +2556,6 @@ impl ScoreboardOwned {
             .await
     }
 
-    /// The owned answer: the final bytes and ETag, or a named decline.
     #[cfg(test)]
     pub(crate) async fn answer(&self, feed: &str) -> Result<(Vec<u8>, String), Decline> {
         match self.answer_encoded(feed, false, None).await? {
@@ -2770,7 +2564,6 @@ impl ScoreboardOwned {
         }
     }
 
-    /// Composer parity checks explicitly wait for fresh data instead of exercising SWR.
     #[cfg(test)]
     async fn answer_fresh(&self, feed: &str) -> Result<(Vec<u8>, String), Decline> {
         match self.answer_inner(feed, true, false, None).await? {
@@ -2779,7 +2572,6 @@ impl ScoreboardOwned {
         }
     }
 
-    /// [`Self::answer_encoded`]; a refresh composes instead of serving the stale view it replaces.
     async fn answer_inner(
         &self,
         feed_text: &str,
@@ -3197,8 +2989,6 @@ impl ScoreboardOwned {
             .render_initial(Some(raw_bytes), etag, accept_gzip))
     }
 
-    /// Store-backed aggregate answer path. Returns `None` when the store is unavailable
-    /// (falling back to the bounded share scan), or `Some(Result)` once handled.
     #[allow(clippy::too_many_arguments)]
     async fn answer_store_aggregate(
         &self,
@@ -3610,11 +3400,6 @@ impl ScoreboardOwned {
         Some(Ok(cached.body.render_initial(raw_bytes, etag, accept_gzip)))
     }
 
-    /// The service's unfiltered input (a superset of every filter's rows), the catalog,
-    /// the normalized docs and the finish parts, at the current generation: what the
-    /// facts are computed over here, kept for the readers that still ask. Built per call
-    /// and dropped with it — the front door no longer reads it, and holding a built copy
-    /// pinned a full run set in memory for good.
     pub(crate) async fn inputs(&self) -> Result<Json, Decline> {
         for attempt in 0..2 {
             let (generation, catalog_hash) = self.generation();
@@ -3729,11 +3514,6 @@ fn list_or_problem(
     }
 }
 
-/// One run file's read at `now`: its row, or its refusal reason; each says whether it may
-/// be cached under the file's pre-read stat print. Only the size-cap refusal (a fact of
-/// the print's own size) and a row whose file still stats identically after the read
-/// qualify: a half-written file's UTF-8/JSON/schema refusal is a fact of the moment, and
-/// rechecking the handful of bad files on a rescan is cheap.
 enum ShareFile {
     Row(Arc<RunEntry>, bool),
     Problem(String, bool),
@@ -3786,8 +3566,6 @@ fn read_share_run(
     }
 }
 
-/// Bounded, validated share run reads (`RunsReader`): writer/run/byte caps, the run@1
-/// projection, the secret filter, and the newest copy of each run id.
 #[cfg(test)]
 fn scan_share_runs(root: &Path, now: u64) -> ShareScan {
     open_scratch(root)
@@ -3796,9 +3574,6 @@ fn scan_share_runs(root: &Path, now: u64) -> ShareScan {
         .expect("scan")
 }
 
-/// [`scan_share_runs`], reusing `cache`: a file whose stat print (size, mtime, inode,
-/// ctime) still holds contributes its last outcome without a read, so a rescan of a large
-/// share stats files instead of rereading them. Files no longer listed leave the cache.
 #[allow(clippy::too_many_lines)]
 fn scan_share_runs_cached(
     root: &Path,
@@ -4087,8 +3862,6 @@ fn scan_share_runs_cached(
     })
 }
 
-/// Remembered non-secret paths by hash, for naming a refused file: a bounded FIFO
-/// (a path seen again is refreshed to newest; the oldest leaves past the cap).
 pub(crate) type SafePaths = IndexMap<String, String>;
 
 fn remember_safe_path(safe_paths: &mut SafePaths, path: &str) {
@@ -4100,16 +3873,9 @@ fn remember_safe_path(safe_paths: &mut SafePaths, path: &str) {
     }
 }
 
-/// G16b: the ingest's decision step between `runsScan` and `runsRecord` (`RunsStore.runPass`):
-/// every path and writer folder through the secret filter, every text through
-/// `share_json_from_bytes`, the refusals with their fixed reasons, and the pass problems. A pure
-/// function of the scan and the clock, so the runs-ingest gate replays the TS ingest on it.
 pub(crate) struct IngestRequest {
-    /// The `runsRecord` arguments.
     pub(crate) record: Json,
-    /// The pass's problems.
     pub(crate) problems: Vec<Json>,
-    /// Whether the backfill has more to read.
     pub(crate) more: bool,
 }
 
@@ -4215,8 +3981,6 @@ pub(crate) fn ingest_request(scan: &Json, now: u64, safe_paths: &mut SafePaths) 
     }
 }
 
-/// The ingest loop: a pass now, again within a second while a backfill has more, then every
-/// two minutes; single-flight (the loop awaits each pass), until the service ends.
 pub(crate) async fn ingest_jobs(
     owner: Arc<ScoreboardOwned>,
     stop: Arc<std::sync::atomic::AtomicBool>,
@@ -4243,7 +4007,6 @@ pub(crate) async fn ingest_jobs(
     }
 }
 
-/// The catalog loop: a scan now and every 30 s, until the service ends.
 pub(crate) async fn catalog_jobs(
     owner: Arc<ScoreboardOwned>,
     stop: Arc<std::sync::atomic::AtomicBool>,
@@ -4261,7 +4024,6 @@ pub(crate) async fn catalog_jobs(
     }
 }
 
-/// The readers-check rows of runs-state rows (`file`, `doc.seq`, `sha256`, `firstSeenAt`).
 fn check_rows(rows: &[Json]) -> Vec<RunRow> {
     check_rows_of(&rows.iter().collect::<Vec<_>>())
 }
@@ -4277,10 +4039,6 @@ fn check_rows_of(rows: &[&Json]) -> Vec<RunRow> {
         .collect()
 }
 
-/// This pass's problems, with a continuing problem keeping the time it was first observed: the
-/// scanner names the failing folder every pass and the owner stamps it, so the age must come from
-/// the first pass that saw it. A problem that stopped is dropped with the pass that no longer
-/// reports it (M3).
 fn merge_pass_problems(previous: &[Json], fresh: Vec<Json>) -> Vec<Json> {
     if previous.is_empty() {
         return fresh;
@@ -4303,7 +4061,6 @@ fn merge_pass_problems(previous: &[Json], fresh: Vec<Json>) -> Vec<Json> {
         .collect()
 }
 
-/// The readers-check problems of a runs state.
 fn check_problems(runs: &Json) -> Vec<Problem> {
     runs["problems"]
         .as_array()
@@ -4319,10 +4076,6 @@ fn check_problems(runs: &Json) -> Vec<Problem> {
         .unwrap_or_default()
 }
 
-/// The few fields `read_measures::Index`, `quality`, and `overclaim` read from a joined review
-/// run outside the filtered row set. Unused prose (`task.title`, `outcome`, `flags`) stays out of
-/// `data["joinReviews"]`, so prose never grows the input the composer gates with
-/// `proto_named(data)` (an exact prototype name as a whole prose field would still decline).
 fn join_review_doc(raw: &Json) -> Json {
     let evidence = raw["evidence"]
         .as_array()
@@ -4349,7 +4102,6 @@ fn join_review_doc(raw: &Json) -> Json {
     })
 }
 
-/// Normalized unknown-outcome label matching `read_scoreboard::runs_source_of`.
 fn normalized_unknown_outcome(doc: &Json) -> String {
     doc["outcome"]
         .as_str()
@@ -4361,8 +4113,6 @@ fn normalized_unknown_outcome(doc: &Json) -> String {
         .to_lowercase()
 }
 
-/// Name why `compose_fed_parts` declined (`None`), for one journal line. Called only on the
-/// decline path so the happy path pays nothing; returns only a fixed reason tag, never run text.
 #[allow(clippy::too_many_arguments)]
 fn compose_decline_reason(
     data: &Json,
@@ -4531,8 +4281,6 @@ mod tests {
 
     const REVIEW: &str = r#"{"schema":"agent-reports/run@1","id":"mac.reviews--R1","writer":"mac.reviews","seq":1,"writtenAt":"2026-11-04T16:45:00Z","source":"observed","project":"proj","stream":null,"task":{"id":"review-bench","type":"review","title":"Review bench","size":{"tasks":1}},"model":{"provider":"anthropic","id":"claude-opus-5-5","harness":"claude-code","effort":"high"},"startedAt":null,"endedAt":"2026-11-04T16:45:00Z","wallSeconds":60,"outcome":"done","benchmark":null,"review":{"of":"vm.lead--bench","verdict":"pass","findings":{"high":0,"medium":0,"low":0},"overturned":false,"disputed":false,"by":null}}"#;
 
-    /// The bench run's blind review by `mac.reviews`, which the WorkNode build filter joins from
-    /// outside it.
     fn write_review(root: &Path) {
         let dir = root.join("v1/writers/mac.reviews/runs/2026-11-04");
         std::fs::create_dir_all(&dir).expect("review folder");
@@ -4569,8 +4317,6 @@ mod tests {
         held.rows.iter().any(|entry| entry.id() == "vm.lead--bench")
     }
 
-    /// Restores a folder or file's permissions when the test ends, so a failed assertion cannot
-    /// leave an unreadable path behind in `TMPDIR`.
     #[cfg(unix)]
     struct RestoreOnDrop {
         path: PathBuf,
@@ -4594,8 +4340,6 @@ mod tests {
         }
     }
 
-    /// A failing assertion between the `chmod 0o000` and the restore must not leave an unreadable
-    /// folder in `TMPDIR`: the guard restores it on the panic path.
     #[cfg(unix)]
     #[test]
     fn the_permission_guard_restores_a_folder_after_a_failed_assertion() {
@@ -4718,8 +4462,6 @@ mod tests {
         );
     }
 
-    /// Live Nov 23: run notes such as "C8-B1 constructor, cuts" made every Scoreboard filter
-    /// that picked the run decline. Prose answers; an exact prototype name still declines.
     #[tokio::test]
     async fn a_run_whose_prose_holds_a_prototype_word_is_answered() {
         let root = tempfile::tempdir().expect("reports");
@@ -4797,8 +4539,6 @@ mod tests {
         u64::try_from(aac_store::run_schema::iso_ms(LARGE_NOW).expect("now")).expect("now ms")
     }
 
-    /// `count` held rows with per-run unique words and instants (the live set is 8,915 run
-    /// files): enough distinct strings and dates that the presentation facts pass 4 MiB.
     fn large_rows(count: usize, now: u64) -> Vec<(u64, serde_json::Value)> {
         let base: serde_json::Value = serde_json::from_str(BENCH).expect("bench doc");
         (0..count)
@@ -4846,8 +4586,6 @@ mod tests {
         owner
     }
 
-    /// The front door's facts body over the owner's inputs, byte for byte as
-    /// `native_group::scoreboard_facts` builds it.
     async fn front_door_facts(owner: &ScoreboardOwned, now: u64, facts_id: &str) -> String {
         let input = owner.inputs().await.expect("inputs");
         let catalog = input["catalog"].clone();
@@ -4903,7 +4641,6 @@ mod tests {
         )
     }
 
-    /// A feed in one zone naming generation 0 and (optionally) a facts generation.
     fn feed_text_zone(now: u64, facts_id: Option<&str>, zone: &str) -> String {
         let offsets = crate::zone_facts::server_zone_facts(zone, i64::try_from(now).expect("now"))
             .expect("zone");
@@ -4931,7 +4668,6 @@ mod tests {
         feed.to_string()
     }
 
-    /// A feed naming no snapshot at all: the service answers for the snapshot it holds.
     fn feed_text_bare(now: u64, zone: &str) -> String {
         let offsets = crate::zone_facts::server_zone_facts(zone, i64::try_from(now).expect("now"))
             .expect("zone");
@@ -4954,7 +4690,6 @@ mod tests {
         .to_string()
     }
 
-    /// The held snapshot once the share scan kicked at `at` has landed.
     async fn held_after_scan(owner: &ScoreboardOwned, at: u64) -> Arc<HeldRuns> {
         for _ in 0..1_000 {
             let held = owner.held(Some(at)).await.expect("held");
@@ -5023,8 +4758,6 @@ mod tests {
         .to_string()
     }
 
-    /// Live Nov 23: the facts over a real-size run set pass the 4 MiB publish cap, so every
-    /// Scoreboard request declined. The owner must take the facts its own inputs produce.
     #[tokio::test]
     async fn facts_over_a_large_run_set_are_published_and_answered() {
         let now = large_now();
@@ -5058,8 +4791,6 @@ mod tests {
         );
     }
 
-    /// The service keeps the facts itself: an answer whose facts generation was never pushed
-    /// is composed from facts the owner computes over its held snapshot, not declined.
     #[tokio::test]
     async fn an_answer_without_pushed_facts_is_composed_in_the_service() {
         let now = large_now();
@@ -5081,8 +4812,6 @@ mod tests {
         );
     }
 
-    /// A share rescan rereads only what changed: an unchanged file keeps its first-seen
-    /// stamp (its parsed row is reused), a rewritten file is read again.
     #[tokio::test]
     async fn a_share_rescan_rereads_only_changed_files() {
         let root = tempfile::tempdir().expect("reports");
@@ -5172,7 +4901,6 @@ mod tests {
         let _ = release.send(());
     }
 
-    /// While a compose runs, the last good view answers instead of a `busy` decline.
     #[tokio::test]
     async fn a_stale_view_answers_while_its_refresh_runs() {
         let now = large_now();
@@ -5215,9 +4943,6 @@ mod tests {
         assert_eq!(view["cacheAgeSeconds"].as_f64(), Some(120.0));
     }
 
-    /// H2: the 30 s catalog pass advances the catalog's scan stamp; the next compose must
-    /// recompute facts over that catalog (not serve the old scan's presentation into a
-    /// `Stale`), and a pushed facts generation wins over anything computed here.
     #[tokio::test]
     async fn a_catalog_rescan_recomputes_facts_and_pushed_generations_win() {
         let now = large_now();
@@ -5264,9 +4989,6 @@ mod tests {
             .expect("pushed generation answer");
     }
 
-    /// H3: after the 60 s share rescan picks up a new run, the background refresh
-    /// recomputes facts for the new snapshot instead of reusing the boot snapshot's
-    /// presentation under the old facts id (which declined `Stale` forever).
     #[tokio::test]
     async fn a_share_refresh_after_rescan_recomputes_facts() {
         let now = large_now();
@@ -5311,8 +5033,6 @@ mod tests {
         );
     }
 
-    /// H4: a refresh that returns before composing (a fresh view, a moved generation)
-    /// still releases the compose slot `spawn_refresh` took for it.
     #[tokio::test]
     async fn a_refresh_early_return_releases_its_compose_slot() {
         let now = large_now();
@@ -5341,7 +5061,6 @@ mod tests {
         wait_composing_empty(&owner).await;
     }
 
-    /// M1: a view served stale says so: refreshing, advanced source ages, stale state.
     #[tokio::test]
     async fn a_stale_view_says_it_is_stale_and_refreshing() {
         let now = large_now();
@@ -5375,7 +5094,6 @@ mod tests {
         assert_eq!(runs["state"], json!("stale"), "runs source: {runs}");
     }
 
-    /// M2: after a zone change, the same facts id must not serve the old zone's words.
     #[tokio::test]
     async fn a_zone_change_formats_in_the_new_zone() {
         let now = large_now();
@@ -5418,8 +5136,6 @@ mod tests {
         );
     }
 
-    /// H5: dropping a `share_held` call mid-scan (the route's budget timeout) must not
-    /// wipe the per-file cache: the scan runs detached and still lands its snapshot.
     #[tokio::test]
     async fn dropping_a_share_held_call_keeps_the_cache_and_scan() {
         let now = large_now();
@@ -5450,7 +5166,6 @@ mod tests {
         assert!(has_bench(&held), "the detached scan landed");
     }
 
-    /// H5: two cold-boot share reads at once share one scan and one snapshot.
     #[tokio::test]
     async fn concurrent_cold_share_reads_share_one_scan() {
         let now = large_now();
@@ -5500,8 +5215,6 @@ mod tests {
         );
     }
 
-    /// M3: a half-written run file is refused for this scan but not cached as refused,
-    /// and removing `v1/writers` empties the per-file cache with it.
     #[test]
     fn half_written_runs_are_not_cached_and_removed_writers_leave_the_cache() {
         let root = tempfile::tempdir().expect("reports");
@@ -5545,10 +5258,6 @@ mod tests {
         );
     }
 
-    /// H1 at real size: 9,000 run files whose inputs body passes the front door's 16 MiB
-    /// reply cap. The answer names no snapshot (the service resolves its own), so the
-    /// page answers without the inputs body ever crossing to the front door.
-    /// One real-size run file's text (the size and memory fixtures share it).
     fn real_size_run(base: &serde_json::Value, i: usize) -> String {
         let mut doc = base.clone();
         let ended = format!(
@@ -5566,7 +5275,6 @@ mod tests {
         doc.to_string()
     }
 
-    /// 9,000 real run files (inputs past the 16 MiB reply cap); returns their folder.
     fn write_real_size_share(root: &Path) -> PathBuf {
         let dir = root.join("v1/writers/vm.lead/runs/2026-11-04");
         std::fs::create_dir_all(&dir).expect("run folder");
@@ -5614,8 +5322,6 @@ mod tests {
         );
     }
 
-    /// One compatibility request shares the Store projection's typed facts by `Arc`.
-    /// A new request can resolve the same rows without leaving a resident Store copy.
     #[tokio::test]
     async fn a_store_snapshot_is_shared_not_reparsed() {
         let now = large_now();
@@ -5699,9 +5405,6 @@ mod tests {
         assert!(has_bench(&again));
     }
 
-    /// M1 (round 3): a cold share waiter whose scan never lands (failed or panicked
-    /// detached task) ends in an honest decline inside the bound instead of waiting
-    /// forever. The paused clock makes the bound fire without real waiting.
     #[tokio::test(start_paused = true)]
     async fn a_cold_share_wait_ends_instead_of_wedging() {
         let now = large_now();
@@ -5724,8 +5427,6 @@ mod tests {
         }
     }
 
-    /// M2 (round 3): after the 60 s rescan lands a new run, the next request (no manual
-    /// view clearing) serves the new snapshot's view — never the pre-rescan view as fresh.
     #[tokio::test]
     async fn a_rescan_landing_replaces_the_view_without_a_clear() {
         let now = large_now();
@@ -5768,8 +5469,6 @@ mod tests {
         );
     }
 
-    /// L2 (round 3): a source whose age is null (no scan yet) keeps its null when a
-    /// stale serve advances source ages — no fabricated age.
     #[test]
     fn a_stale_serve_keeps_a_null_source_age_null() {
         let view = json!({
@@ -5795,7 +5494,6 @@ mod tests {
         assert_eq!(served["sources"][1]["state"], json!("stale"));
     }
 
-    /// L4 (round 3): an explicit null snapshot name is a shape error, not "unnamed".
     #[tokio::test]
     async fn an_explicit_null_generation_is_a_shape_decline() {
         let now = large_now();
@@ -5812,8 +5510,6 @@ mod tests {
         );
     }
 
-    /// Memory-plan item 5: remembered safe paths are a bounded FIFO, not a map that
-    /// grows with every distinct path ever ingested.
     #[test]
     fn safe_paths_are_capped_fifo() {
         let files: Vec<serde_json::Value> = (0..5_000)
@@ -5851,7 +5547,6 @@ mod tests {
         );
     }
 
-    /// VmRSS/VmHWM in MiB from /proc/self/status (0 off Linux).
     fn rss_mib() -> (f64, f64) {
         let text = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
         let field = |name: &str| {
@@ -5865,21 +5560,9 @@ mod tests {
         (field("VmRSS:"), field("VmHWM:"))
     }
 
-    /// Twenty warm answers over the 9,000-file fixture may not grow RSS beyond this (measured: 0.4
-    /// MiB in a debug run).
     const WARM_GROWTH_CEILING_MIB: f64 = 16.0;
-    /// The fixture's steady state, cold answer and warm hits included (measured: 445.6 MiB in a debug
-    /// run, less in release). A doubled steady state trips this.
     const STEADY_RSS_CEILING_MIB: f64 = 768.0;
 
-    /// M3 measurement with one regression gate: RSS over cold answer, 20 warm hits, 5 rescans and
-    /// one inputs() call on the 9,000-file fixture. Run in release, one test:
-    /// `cargo test --release -p aac-http --lib memory_over_time -- --ignored --nocapture`.
-    ///
-    /// The readings used to reach `eprintln!` only, so a warmer pass that kept every answer, or a
-    /// steady state twice its size, printed a bigger number and passed. The two ceilings below are
-    /// taken from what the test already measures: a debug run reads about 445 MiB after the cold
-    /// answer, 0.4 MiB more after twenty warm hits, and 454 MiB after the five rescans.
     #[tokio::test]
     #[ignore = "memory measurement: run explicitly in release"]
     async fn memory_over_time_9000_files() {
@@ -5975,10 +5658,6 @@ mod tests {
         assert_eq!(held.rows.len(), 9_000);
     }
 
-    /// Live Nov 24: `judged_rows` breaks ties on `(basis, rank, n)` by comparing synthesized
-    /// row keys (`model|harness|effort`, and `...|process.id|process.version` when `byProcess`
-    /// is true). Those keys must be ranked in the owner-computed presentation facts, or every
-    /// real multi-model read declines `stale`.
     #[tokio::test]
     async fn tied_multi_model_and_by_process_rows_answer_without_stale_decline() {
         let now = large_now();
@@ -6057,9 +5736,6 @@ mod tests {
         );
     }
 
-    /// Live Nov 24: `runs_source_of` counts runs whose outcome is neither done nor a known
-    /// failure word after collapsing whitespace and lowercasing, then sorts those words via
-    /// `ctx.compare`. Owner-computed facts must rank the normalized unknown-outcome strings.
     #[tokio::test]
     async fn capitalized_unknown_outcomes_answer_without_stale_decline() {
         let now = large_now();
@@ -6103,11 +5779,6 @@ mod tests {
         );
     }
 
-    /// Sol review, Medium 1: a run's surface is not part of its model id. Two uncatalogued models —
-    /// one written `mistral/fixture-a` by a `mistral-vibe` ACP surface — must still compose a view,
-    /// and the catalog's missing-model warning must name both ids as the runs wrote them. The
-    /// provider used to qualify an unresolved id (`mistral-vibe/mistral/fixture-a`), a word the
-    /// owner never ranks, so the warning's sort marked a fact missing and the share answer declined.
     #[tokio::test]
     async fn two_uncatalogued_models_compose_and_read_their_own_ids() {
         let now = large_now();
@@ -6167,9 +5838,6 @@ mod tests {
         );
     }
 
-    /// A new runs-state problem arriving without a generation change introduces a new `since`
-    /// timestamp that `runs_source_of` formats with `ctx.clock`; `FactsKey` must invalidate so
-    /// cached facts do not miss that timestamp and decline `stale`.
     #[tokio::test]
     async fn new_runs_problem_since_invalidates_cached_facts() {
         let now = large_now();
@@ -6207,9 +5875,6 @@ mod tests {
             .expect("answer after new runs problem must recompute facts and succeed");
     }
 
-    /// The newest-order memo's key for the facts an answer composes with (the second value
-    /// [`ScoreboardOwned::presentation`] hands the compose; it opens with the generation and
-    /// the held snapshot's own sequence).
     async fn facts_for(
         owner: &ScoreboardOwned,
         held: &Arc<HeldRuns>,
@@ -6250,10 +5915,6 @@ mod tests {
         order
     }
 
-    /// r3 L1: the facts an answer composes are keyed by the sequence of the snapshot it
-    /// actually holds. A rescan that lands after `held` returned must not stamp those facts
-    /// with the newer snapshot's sequence (which loses the cache entry and mixes two
-    /// snapshots' stamps on one answer).
     #[tokio::test]
     async fn facts_are_keyed_by_the_sequence_of_the_snapshot_they_compose() {
         let now = large_now();
@@ -6273,9 +5934,6 @@ mod tests {
         );
     }
 
-    /// r3 L2: a store-held snapshot carries the store's own catalog hash, not the hash the
-    /// owner's last pass named. A catalog-only store transition moves that hash without
-    /// moving the generation, and the facts and view caches key on it.
     #[tokio::test]
     async fn a_store_snapshot_is_held_under_its_own_catalog_hash() {
         let now = large_now();
@@ -6306,10 +5964,6 @@ mod tests {
         );
     }
 
-    /// r3 L3a: a 30 s catalog tick patches its one date fact into the base facts text. Each
-    /// tick must patch from the text as computed, never from the previous tick's patched copy
-    /// (which piles a superseded stamp into the kept text on every tick), so the kept text
-    /// stays the computed one and holds no tick's stamp.
     #[tokio::test]
     async fn a_catalog_tick_patches_the_scan_stamp_from_the_base_facts_text() {
         let now = large_now();
@@ -6345,9 +5999,6 @@ mod tests {
         );
     }
 
-    /// r3 L3b: the newest-order memo keys on the facts generation without its catalog scan
-    /// stamp, which the ranks read nowhere. A scan-stamp-only tick must not re-derive the
-    /// order over every row.
     #[tokio::test]
     async fn a_catalog_tick_keeps_the_newest_order_memo() {
         let now = large_now();
@@ -6367,9 +6018,6 @@ mod tests {
         );
     }
 
-    /// Live Nov 24: filtered reads carry `joinReviews` inside `data`, which `compose_fed_parts`
-    /// checks with `proto_named`. A review run whose unused prose (`task.title`) contains a
-    /// prototype word (such as `"constructor"`) must not cause filtered reads to decline `stale`.
     #[tokio::test]
     async fn filtered_read_with_review_prose_prototype_word_answers() {
         let now = large_now();
@@ -6554,7 +6202,6 @@ mod tests {
         );
     }
 
-    /// The runs state of the owner's held snapshot at `clock`, as the page reads it.
     async fn held_state(owner: &ScoreboardOwned, clock: u64) -> (serde_json::Value, bool) {
         let held = owner.held(Some(clock)).await.expect("held runs");
         let picked: Vec<usize> = (0..held.rows.len()).collect();
@@ -6566,9 +6213,6 @@ mod tests {
         (state, run_kept)
     }
 
-    /// M2 (2026-11-22): a refusal names the retained run's path again when the owner restarts
-    /// (its in-memory path map starts empty while the store's refusal persists), and an
-    /// exact-byte repair ends the refusal instead of leaving Cached on a healthy file.
     #[tokio::test]
     async fn a_refused_run_is_named_after_an_owner_restart_and_cleared_by_an_exact_repair() {
         let root = tempfile::tempdir().expect("reports");
@@ -6642,8 +6286,6 @@ mod tests {
         );
     }
 
-    /// M3 (2026-11-22): a folder problem that continues keeps the time it was first observed;
-    /// a successful listing clears it.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_continuing_folder_problem_keeps_its_first_time_across_ingest_passes() {
@@ -6710,8 +6352,6 @@ mod tests {
         );
     }
 
-    /// The view cache drops older generations and bounds the unique bytes shared by `views`
-    /// and `last_good`; the newest oversized view still survives.
     #[test]
     fn the_view_cache_drops_old_generations_and_bounds_unique_bytes() {
         let root = tempfile::tempdir().expect("reports");
@@ -6782,9 +6422,6 @@ mod tests {
         assert!(views.contains_key("solo"));
     }
 
-    /// SB3 (2026-11-23 A): a writer's `runs` folder that cannot be listed is named in the runs
-    /// state, its retained review stays, and a continuing failure keeps its first time. The
-    /// composer matches the ancestor path, so the verdict that used the review says so.
     #[cfg(unix)]
     #[tokio::test]
     async fn an_unreadable_writer_runs_folder_is_named_with_its_first_time_and_clears_on_a_good_listing()
@@ -6861,8 +6498,6 @@ mod tests {
         );
     }
 
-    /// Helper: run the exact legacy `compose_fed_parts` pipeline on a store-backed owner for
-    /// byte-for-byte parity comparison against the new aggregate-backed path.
     async fn answer_legacy_for_parity(
         owner: &ScoreboardOwned,
         feed_text: &str,
@@ -7015,8 +6650,6 @@ mod tests {
         (bytes, format!("W/\"{hex}\""))
     }
 
-    /// Phase 4 Step 2: the store-backed aggregate composer must emit the exact same bytes and
-    /// ETag as the legacy `compose_fed_parts` composer across every filter the page uses.
     #[tokio::test]
     async fn store_aggregate_composer_matches_legacy_composer_byte_for_byte_across_filters() {
         use super::Json;
@@ -7287,8 +6920,6 @@ mod tests {
         }
     }
 
-    /// A share catalog with the surfaces a parity test names: `models` as `(id, label)` and `aliases` as
-    /// `(written id, catalog id)`. Both answers read this one folder, so both resolve the runs the same way.
     fn write_surface_catalog(root: &Path, models: &[(&str, &str)], aliases: &[(&str, &str)]) {
         let dir = root.join("v1/catalog");
         std::fs::create_dir_all(&dir).expect("catalog folder");
@@ -7327,12 +6958,10 @@ mod tests {
         .expect("aliases");
     }
 
-    /// One observed ACP run, written as the surface `provider` records it.
     fn write_surface_run(root: &Path, id: &str, model: &str, provider: &str, ended: &str) {
         write_surface_run_on(root, id, model, provider, "acp", "high", ended);
     }
 
-    /// One observed run on the harness and effort the surface records (Devin writes its own id as harness).
     fn write_surface_run_on(
         root: &Path,
         id: &str,
@@ -7364,8 +6993,6 @@ mod tests {
         std::fs::write(dir.join(format!("{id}.json")), doc.to_string()).expect("run file");
     }
 
-    /// Six observed runs of one surface, enough for its job to clear the catalog's five-run bar and reach the
-    /// by-model view.
     fn write_surface_runs(
         root: &Path,
         id_base: &str,
@@ -7387,8 +7014,6 @@ mod tests {
         }
     }
 
-    /// Both answers to one unfiltered feed over the same share: the Store aggregate composer's view (an owner with a
-    /// store), and the share fallback's (an owner with none, which reads the run files themselves).
     async fn both_answers(root: &Path, now: u64) -> (serde_json::Value, serde_json::Value) {
         let ccs = tempfile::tempdir().expect("ccs");
         let store_dir = ccs.path().join("store");
@@ -7410,8 +7035,6 @@ mod tests {
         )
     }
 
-    /// One view's `build` rows under the `building` use as `(key, model, runtime, runtimeLabel, rank)`, in the
-    /// board's own order.
     fn build_rows(
         view: &serde_json::Value,
     ) -> Vec<(String, String, String, String, serde_json::Value)> {
@@ -7444,9 +7067,6 @@ mod tests {
             .collect()
     }
 
-    /// r3 REVIEW row 9 (a): one collation rule. The share owner's ranked words must be the grouping rule's keys, so
-    /// the Store answer and the share fallback answer the same Vibe rows, and a row tie — which compares two rows by
-    /// those keys with the presented collation — never marks the composition invalid.
     #[tokio::test]
     async fn a_vibe_row_tie_answers_the_same_rows_from_the_store_and_the_share_fallback() {
         let now = large_now();
@@ -7505,9 +7125,6 @@ mod tests {
         );
     }
 
-    /// The owner's label rule (card TL-AR196-BOTHNAMES) through both answers: a Devin run (provider and harness
-    /// `devin`, as agent-report 1.9.6 writes it) reads "Devin, SWE-2.1 Max, max" on the row, and the by-model row
-    /// carries that same one string.
     #[tokio::test]
     async fn a_devin_run_reads_provider_then_model_then_effort_from_both_answers() {
         let now = large_now();
@@ -7536,9 +7153,6 @@ mod tests {
         }
     }
 
-    /// r3 REVIEW row 9 (b): a resolved catalog id is canonical. The recorded surface stays on the doc for the row's
-    /// words, but the share fallback never prefixes it onto the resolved id a second time, so a vendor-differing alias
-    /// reads the alias's own model row — the same one the Store answer reads.
     #[tokio::test]
     async fn a_resolved_alias_keeps_its_catalog_id_on_the_share_fallback() {
         let now = large_now();
@@ -7577,9 +7191,6 @@ mod tests {
         );
     }
 
-    /// Phase 4 Step 2: store-backed Scoreboard does not recompose on a 60 s timer when the
-    /// store generation, catalog content/health, and pass problems have not changed; a new run
-    /// landing bumps generation and triggers exactly one recompose.
     #[tokio::test]
     async fn store_backed_scoreboard_does_not_recompose_after_60s_when_unchanged() {
         use super::Json;
@@ -7682,8 +7293,6 @@ mod tests {
         );
     }
 
-    /// Regression for H3: out-of-order ingestion (A, C, B) and cross-bucket column merges must
-    /// sum cost rates in exact end-time order so rounding boundaries match the legacy composer.
     #[tokio::test]
     async fn h3_out_of_order_and_cross_bucket_cost_rate_matches_legacy_at_rounding_boundary() {
         use super::Json;
@@ -7882,9 +7491,6 @@ mod tests {
         );
     }
 
-    /// Regression for H4: a refused file that previously held two retained effective runs with
-    /// different IDs (e.g. a build run A and a test run B) must trace BOTH runs so filtering to
-    /// `taskType=build` warns on A and keeps `unscored.unreadable == 0` (warm and after restart).
     #[tokio::test]
     async fn h4_refused_file_with_two_retained_runs_traces_filtered_view_without_false_unscored() {
         use super::Json;
@@ -7993,9 +7599,6 @@ mod tests {
         assert_eq!(rview["unscored"]["unreadable"], json!(0));
     }
 
-    /// Regression for M5: when a write commits after feed admission and before `store.scoreboard_read`
-    /// runs, a named request must decline `Stale` (caching nothing under G), while an unnamed request
-    /// must serve the moved snapshot and cache it under the returned generation G+1 (never under G).
     #[tokio::test]
     async fn m5_moved_snapshot_before_store_read_declines_named_and_caches_unnamed_under_returned_gen()
      {
@@ -8168,9 +7771,6 @@ mod tests {
         )
     }
 
-    /// Deep review Priority 1 (Sol #6 / Astra H5): closing the store engine after warming
-    /// `/internal/scoreboard/inputs` (or losing a payload block while the engine is open) must
-    /// NEVER answer 200 with `doc: null` or `shareOnly: false` for a closed store.
     #[tokio::test]
     async fn deep_h1_closed_engine_never_answers_200_with_null_run_docs() {
         let now = large_now();
@@ -8226,8 +7826,6 @@ mod tests {
         }
     }
 
-    /// Deep review Priority 2 (Sol #2 / Astra H1): ledger-only restore and different ingest orders
-    /// of identical run files must produce identical build quality and cursors (closes 0/1 vs 1/1).
     #[tokio::test]
     async fn deep_h2_ledger_only_replay_preserves_cursors_and_tied_review_quality() {
         use super::Json;
@@ -8436,9 +8034,6 @@ mod tests {
         );
     }
 
-    /// Deep review Priority 3a (Sol #3 / Astra H2): reusing a path (A1 -> B1 -> A2) must publish
-    /// the current accepted file's receipt (A2, seq=2, sha=A2) — not B1 — both warm and after reopen,
-    /// and a refused overwrite at that path must publish refused (then accepted again after repair).
     #[tokio::test]
     async fn deep_h3_reused_path_publishes_current_accepted_receipt_and_refusal_rule() {
         use super::{Digest, Json, Sha256};
@@ -8546,8 +8141,6 @@ mod tests {
         assert_eq!(repaired_row["seq"], json!(2));
     }
 
-    /// Deep review Priority 3b (Sol #4): a declined Scoreboard view (exact prototype name
-    /// `constructor` in `task.title`) must STILL publish readers-check receipts for accepted runs.
     #[tokio::test]
     async fn deep_h4_declined_exact_proto_view_still_publishes_accepted_receipts() {
         use super::{Decline, Digest, Json, Sha256};
@@ -8604,8 +8197,6 @@ mod tests {
         assert_eq!(row["sha256"], json!(exact_sha));
     }
 
-    /// Deep review Priority 4 (Sol #5 / Astra H4): catalog-defined summed measures (`facts-kept`)
-    /// must sum in `(endedMs, run id)` order across out-of-order ingest, bucket merges, and rebuilds.
     #[tokio::test]
     async fn deep_h5_custom_metric_facts_kept_is_order_independent_and_matches_legacy() {
         use super::Json;
@@ -8706,9 +8297,6 @@ mod tests {
         assert_eq!(find_facts_kept(&rebuilt_view), 0.1001);
     }
 
-    /// Deep review Priority 5 (Sol #1 / Astra H6): an exact-byte repair completing while a cold
-    /// Scoreboard read is paused immediately after `db.begin_read()` must NEVER leave the old
-    /// refusal cached under the repaired store's key.
     #[tokio::test]
     async fn deep_h7_concurrent_exact_byte_repair_never_caches_unreadable_view() {
         use super::Json;
@@ -8789,9 +8377,6 @@ mod tests {
             "post-repair scoreboard-runs must be ok, not unreadable: {runs_src}"
         );
     }
-    /// Deep review Priority 1b (Sol #6 / Astra H5): when a live store loses a `RUN_PAYLOAD` block,
-    /// `inputs()` must decline with `Decline::Stale` (which `unix::decline` maps to HTTP 503 +
-    /// `Retry-After: 1`) instead of returning HTTP 200 with `doc: null`.
     #[tokio::test]
     async fn deep_h1b_missing_payload_block_declines_instead_of_null_docs() {
         use super::Decline;
@@ -8826,8 +8411,6 @@ mod tests {
         );
     }
 
-    /// Deep review Astra M2: `held_docs` must stream documents one at a time (peak 1 live parsed
-    /// doc, never N) and `PreparedDocs::positions` must succeed from compact `(id, endedAt)` stubs.
     #[tokio::test]
     async fn deep_m2_held_docs_streams_with_bounded_peak_one_live_doc() {
         use super::{HELD_DOC_LIVE, HELD_DOC_PEAK, Json};
@@ -8873,9 +8456,6 @@ mod tests {
         assert_eq!(HELD_DOC_LIVE.with(|c| c.get()), 0);
     }
 
-    /// Deep review Astra M3: colliding `|`-joined process keys (`("alpha|beta", "gamma")` earlier
-    /// and `("alpha", "beta|gamma")` later) must pick display metadata from the earliest run by
-    /// `(endedAt, run id)` and match the legacy composer byte-for-byte.
     #[tokio::test]
     async fn deep_m3_colliding_pipe_process_keys_pick_earliest_run_metadata() {
         use super::Json;
@@ -8959,9 +8539,6 @@ mod tests {
         );
     }
 
-    /// Deep review Priority 4b (Sol #5 / Astra H4): merging two distinct `RUN_SB_BUCKET`s into
-    /// one displayed column (even when ingested in chronological order) must still sum custom
-    /// metrics in `(endedMs, run id)` order across the merged buckets.
     #[tokio::test]
     async fn deep_h5b_custom_metric_bucket_merge_is_order_independent() {
         use super::Json;
@@ -9063,11 +8640,6 @@ mod tests {
         assert_eq!(agg_etag, legacy_etag);
     }
 
-    /// Regression (scoreboard-stale): overwriting an already-ingested run file in place leaves
-    /// its parent date folder's mtime unchanged on POSIX. A regular 2-minute ingest pass
-    /// (`force_full = false`) must still re-check file health, record the refusal, invalidate
-    /// the cached view, and trace `sourceState: "unreadable"` to the affected row; repairing
-    /// the exact bytes must clear it on the next regular pass.
     #[tokio::test]
     async fn in_place_unreadable_run_invalidates_cached_view_on_regular_ingest_pass() {
         use super::{Json, PASS_MS};
@@ -9180,9 +8752,6 @@ mod tests {
         );
     }
 
-    /// Regression (scoreboard-stale): permission-only unreadability (`chmod 0o000`) on an
-    /// already-ingested run file or its date folder leaves mtime/size unchanged; a regular
-    /// ingest pass (`force_full = false`) must still mark and clear source health honestly.
     #[cfg(unix)]
     #[tokio::test]
     async fn chmod_unreadable_run_and_folder_detected_on_regular_ingest_pass() {

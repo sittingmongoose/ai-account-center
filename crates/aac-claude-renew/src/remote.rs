@@ -380,10 +380,6 @@ mod tests {
         assert_eq!(tty.last().map(String::as_str), Some("dir"));
     }
 
-    /// MEM5 helpers (b): renew never multiplexes. One master per remote host already belongs to
-    /// the dashboard transport; a second set of renew masters doubled that (6 extra, 22.9 MiB
-    /// RSS peak in MEM4). The pins are explicit, like the reset route's, so an operator's
-    /// `~/.ssh/config` cannot resurrect one either.
     #[test]
     fn ssh_argv_never_multiplexes() {
         let remote = SshRemote::plain();

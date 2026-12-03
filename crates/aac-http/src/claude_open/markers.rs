@@ -41,7 +41,6 @@ fn marker_directory(directory: &Path) -> PathBuf {
     directory.join(MARKER_DIRECTORY)
 }
 
-/// The core's `MARKER_NAME`: profile, platform and a 32-hex nonce.
 fn marker_name(name: &str) -> Option<(&str, &str, &str)> {
     let (profile, rest) = name.split_once('-')?;
     if !PROFILES.contains(&profile) {
@@ -59,7 +58,6 @@ fn marker_name(name: &str) -> Option<(&str, &str, &str)> {
     .then_some((profile, platform, nonce))
 }
 
-/// The core's `rootIsPrivate`: the CCS root itself is private and canonically spelled.
 fn root_is_private(directory: &Path) -> bool {
     let Ok(meta) = fs::symlink_metadata(directory) else {
         return false;
@@ -73,14 +71,12 @@ fn root_is_private(directory: &Path) -> bool {
     }
 }
 
-/// One read marker: its parsed record, exact bytes and opened inode identity.
 struct ReadMarker {
     record: Value,
     bytes: Vec<u8>,
     identity: (u64, u64),
 }
 
-/// The core's `readMarker`: every check fails closed as `history_append_pending`.
 fn read_marker(filename: &Path) -> Checked<ReadMarker> {
     let pending = || MarkerRefused::AppendPending;
     let before = fs::symlink_metadata(filename).map_err(|_| pending())?;
@@ -169,9 +165,6 @@ fn read_marker(filename: &Path) -> Checked<ReadMarker> {
     })
 }
 
-/// Node's `stat.mtimeMs` as the comparison uses it: float milliseconds.
-/// `Number.isFinite(Date.parse(value))` for the ISO forms the marker protocol writes and the
-/// fixtures pin: date-time with optional fraction and `Z`/offset, or a plain date.
 fn iso_date(value: &str) -> bool {
     let bytes = value.as_bytes();
     if bytes.len() < 10 {
@@ -302,7 +295,6 @@ pub fn pending_marker_state(
     }
 }
 
-/// The core's catch rule: an absent marker folder is the one non-holding error.
 fn classify(error: io::Error, root: &Path) -> MarkerRefused {
     if error.kind() == io::ErrorKind::NotFound && !root.exists() {
         return MarkerRefused::AbsentFolder;
@@ -352,7 +344,6 @@ pub fn open_held_without_core(directory: &Path, profile_id: &str, platform: &str
     false
 }
 
-/// The current time as `new Date().toISOString()`.
 fn iso_now() -> String {
     let ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -375,7 +366,6 @@ pub fn iso_from_ms(ms: u64) -> String {
     )
 }
 
-/// Howard Hinnant's civil-from-days algorithm (the inverse of `Date.toISOString`'s calendar).
 fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -389,7 +379,6 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (if month <= 2 { year + 1 } else { year }, month, day)
 }
 
-/// 16 random bytes as lowercase hex, from the OS entropy source (never a guessable source).
 fn nonce() -> io::Result<String> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(io::Error::other)?;

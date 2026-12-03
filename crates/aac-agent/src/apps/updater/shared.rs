@@ -1,6 +1,3 @@
-//! Helpers more than one lane uses (W1 owns this file). Python homes:
-//! `app_update_common.py`, and the pieces `app_update_zcode.py` imports from
-//! `app_update_t3.py` (so W3 never waits on W5).
 use super::{CommandSpec, Context, Host, Platform, UpdateFailure};
 use base64::Engine as _;
 use serde_json::Value;
@@ -11,12 +8,9 @@ use std::{
     time::Duration,
 };
 
-/// An ordered environment, names as the process had them.
 pub(crate) type Env = Vec<(String, String)>;
 
-/// Python `ACP_UNIT`: Ubuntu's adapter/ZCode oneshot.
 pub(crate) const ACP_UNIT: &str = "t3-acp-update.service";
-/// Python `SSH_SESSION_ENV`.
 pub(crate) const SSH_SESSION_ENV: [&str; 5] = [
     "SSH_CONNECTION",
     "SSH_CLIENT",
@@ -24,7 +18,6 @@ pub(crate) const SSH_SESSION_ENV: [&str; 5] = [
     "SSH_AUTH_SOCK",
     "SSH_ORIGINAL_COMMAND",
 ];
-/// Python `VERSION_PROBE_TIMEOUT`.
 pub(crate) const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 
 fn dashboard_secret(name: &str) -> bool {
@@ -34,7 +27,6 @@ fn dashboard_secret(name: &str) -> bool {
         || name.ends_with("_PASSWORD_HASH")
 }
 
-/// Python `strip_dashboard_secrets`.
 pub(crate) fn strip_dashboard_secrets(values: Env) -> Env {
     values
         .into_iter()
@@ -49,7 +41,6 @@ fn set(values: &mut Env, key: &str, value: &str) {
     }
 }
 
-/// Python `environment(extra)`: this process's environment, the no-auto-update switches, then `extra`.
 pub(crate) fn environment(extra: &[(String, String)]) -> Env {
     let mut values: Env = std::env::vars_os()
         .map(|(key, value)| {
@@ -68,7 +59,6 @@ pub(crate) fn environment(extra: &[(String, String)]) -> Env {
     strip_dashboard_secrets(values)
 }
 
-/// Filter the Windows desktop's live environment for a fresh launch.
 pub(crate) fn captured_launch_environment(captured: &[(String, String)]) -> Env {
     const RUNTIME_KEYS: [&str; 3] = [
         "ELECTRON_RUN_AS_NODE",
@@ -130,7 +120,6 @@ fn windows_desktop_relaunch_drops_electron_runtime_keys() {
     assert_eq!(status.code(), Some(0));
 }
 
-/// Python `gui_launch_environment`: [`environment`] without the SSH session.
 pub(crate) fn gui_launch_environment(extra: &[(String, String)]) -> Env {
     environment(extra)
         .into_iter()
@@ -142,7 +131,6 @@ pub(crate) fn gui_launch_environment(extra: &[(String, String)]) -> Env {
         .collect()
 }
 
-/// Python `sanitize_unit_fragment`.
 pub(crate) fn sanitize_unit_fragment(value: &str) -> String {
     static RUNS: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"[^a-z0-9]+").expect("unit runs"));
@@ -157,7 +145,6 @@ pub(crate) fn sanitize_unit_fragment(value: &str) -> String {
     }
 }
 
-/// Python `systemd_can_carry`.
 pub(crate) fn systemd_can_carry(key: &str) -> bool {
     static NAME: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"\A[A-Za-z_][A-Za-z0-9_]*\z").expect("env name"));
@@ -192,7 +179,6 @@ fn unit_environment(env: &[(String, String)]) -> Env {
         .collect()
 }
 
-/// Python `systemd_run_environment`.
 pub(crate) fn systemd_run_environment(env: &[(String, String)]) -> Env {
     let mut values = unit_environment(env);
     if let Ok(runtime) = std::env::var("XDG_RUNTIME_DIR")
@@ -203,7 +189,6 @@ pub(crate) fn systemd_run_environment(env: &[(String, String)]) -> Env {
     values
 }
 
-/// Python `systemd_user_service_argv`: wrap argv in a transient user service outside our cgroup.
 pub(crate) fn systemd_user_service_argv(
     host: &Host,
     unit: &str,
@@ -249,7 +234,6 @@ pub(crate) fn systemd_user_service_argv(
     Ok(wrapped)
 }
 
-/// Python `in_service_cgroup`.
 pub(crate) fn in_service_cgroup() -> bool {
     static SERVICE: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r"/user@[0-9]+\.service/(?:.*/)?[^/]+\.service(?:/|$)").expect("cgroup")
@@ -265,7 +249,6 @@ fn numeric_version(value: &str) -> Option<&str> {
     NUMERIC.find(value).map(|found| found.as_str())
 }
 
-/// Python `marker_names_version`.
 pub(crate) fn marker_names_version(
     marker_version: Option<&Value>,
     installed: Option<&str>,
@@ -276,7 +259,6 @@ pub(crate) fn marker_names_version(
     marker.is_some() && marker == installed.and_then(numeric_version)
 }
 
-/// Python `pending_marker`: a marker's fields, or an empty object.
 pub(crate) fn pending_marker(path: &Path) -> serde_json::Map<String, Value> {
     match crate::apps::read_json(path, 64 * 1024) {
         Some(Value::Object(fields)) => fields,
@@ -284,13 +266,11 @@ pub(crate) fn pending_marker(path: &Path) -> serde_json::Map<String, Value> {
     }
 }
 
-/// Python `marker_owes_restart`.
 pub(crate) fn marker_owes_restart(marker: &serde_json::Map<String, Value>) -> bool {
     marker.get("desktop") == Some(&Value::Bool(true))
         || marker.get("daemon") == Some(&Value::Bool(true))
 }
 
-/// Python `marker_applies_to`.
 pub(crate) fn marker_applies_to(
     marker: &serde_json::Map<String, Value>,
     installed: Option<&str>,
@@ -300,8 +280,6 @@ pub(crate) fn marker_applies_to(
         .any(|key| marker_names_version(marker.get(*key), installed))
 }
 
-/// Python `npm_version_key`: a semver ordering key, `version_unknown` when it is not one.
-/// Python `npm_version_key`'s tuple: (major, minor, patch, released, prerelease identifiers).
 pub(crate) type NpmKey = (u64, u64, u64, bool, Vec<(u8, u64, String)>);
 
 pub(crate) fn npm_version_key(value: &str) -> Result<NpmKey, UpdateFailure> {
@@ -334,7 +312,6 @@ pub(crate) fn npm_version_key(value: &str) -> Result<NpmKey, UpdateFailure> {
     ))
 }
 
-/// Python `process_identity`: Linux boot id and start ticks.
 pub(crate) fn process_identity(pid: u32) -> Option<String> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let start = stat
@@ -346,7 +323,6 @@ pub(crate) fn process_identity(pid: u32) -> Option<String> {
     Some(format!("{}:{start}", boot.trim()))
 }
 
-/// Python `asar_package`: the root package.json of an Electron `app.asar`, bounded reads only.
 pub(crate) fn asar_package(
     path: &Path,
     header_limit: u64,
@@ -393,7 +369,6 @@ pub(crate) fn asar_package(
     }
 }
 
-/// Python `resolve_npm(prefix)`: (node, npm-cli.js) so npm runs without a shell.
 pub(crate) fn resolve_npm(host: &Host, prefix: &Path) -> Option<(PathBuf, PathBuf)> {
     if host.platform != Platform::Windows {
         return posix_npm(host, prefix);
@@ -447,7 +422,6 @@ fn posix_npm(host: &Host, prefix: &Path) -> Option<(PathBuf, PathBuf)> {
         .then(|| (crate::apps::real(&node), cli))
 }
 
-/// The outcome of a read-only version probe (Python `cli_probe`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Probed {
     Version(Option<String>),
@@ -455,7 +429,6 @@ pub(crate) enum Probed {
     Failed,
 }
 
-/// Python `cli_probe(path, args)`: a quiet 20 s probe.
 pub(crate) async fn cli_probe(cx: &Context, path: &Path, args: &[&str]) -> Probed {
     let mut argv = vec![path.as_os_str().to_owned()];
     argv.extend(args.iter().map(Into::into));
@@ -471,7 +444,6 @@ pub(crate) async fn cli_probe(cx: &Context, path: &Path, args: &[&str]) -> Probe
     }
 }
 
-/// Python `budget(deadline, maximum)`: seconds left, at most `maximum`; `timeout` when none.
 pub(crate) fn budget(cx: &Context, maximum: u64) -> Result<u64, UpdateFailure> {
     let remaining = cx.remaining().as_secs();
     if remaining < 1 {
@@ -480,7 +452,6 @@ pub(crate) fn budget(cx: &Context, maximum: u64) -> Result<u64, UpdateFailure> {
     Ok(maximum.min(remaining))
 }
 
-/// Python `acp_unit_present`.
 pub(crate) fn acp_unit_present(host: &Host) -> bool {
     host.home
         .join(".config/systemd/user")
@@ -488,8 +459,6 @@ pub(crate) fn acp_unit_present(host: &Host) -> bool {
         .exists()
 }
 
-/// Python `manifest_asset`: (sha512 digest, size) of one asset in an electron-builder
-/// `latest.yml`, bound to this exact version; `signature_failed` otherwise.
 pub(crate) fn manifest_asset(
     text: &str,
     version: &str,
@@ -540,9 +509,6 @@ pub(crate) fn manifest_asset(
     Ok((digest, found[0].1))
 }
 
-/// Python `verify_mac` (signature part): codesign deep/strict, the designated
-/// requirement for `identity` and `team`, and Gatekeeper. Callers compare the
-/// bundle version themselves. Any failure is `signature_failed`.
 pub(crate) async fn verify_mac_signature(
     cx: &Context,
     bundle: &Path,
@@ -593,7 +559,6 @@ pub(crate) async fn verify_mac_signature(
     Ok(())
 }
 
-/// The Windows PowerShell executable (Python runs `powershell.exe` from PATH).
 pub(crate) fn powershell_path(host: &Host) -> PathBuf {
     host.powershell
         .clone()
@@ -601,7 +566,6 @@ pub(crate) fn powershell_path(host: &Host) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("powershell.exe"))
 }
 
-/// Python `powershell(script)`: run, capture, and drop a leading byte-order mark.
 pub(crate) async fn powershell(
     cx: &Context,
     script: &str,
@@ -619,13 +583,10 @@ pub(crate) async fn powershell(
         .unwrap_or(output))
 }
 
-/// Python `ps_quote`.
 pub(crate) fn ps_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
-/// Python `nsis_silent(package, seconds)`: a verified NSIS installer with `/S`;
-/// its exit code decides, a timeout kills its whole tree and is `timeout`.
 pub(crate) async fn nsis_silent(
     cx: &Context,
     package: &Path,
@@ -643,7 +604,6 @@ pub(crate) async fn nsis_silent(
     Ok(())
 }
 
-/// Python `private_temporary()`: a private `stage-*` folder under the app's staging folder.
 pub(crate) fn private_temporary(cx: &Context) -> Result<tempfile::TempDir, UpdateFailure> {
     super::common::private_dir(&cx.staging).map_err(|_| UpdateFailure::failed())?;
     tempfile::Builder::new()
@@ -652,7 +612,6 @@ pub(crate) fn private_temporary(cx: &Context) -> Result<tempfile::TempDir, Updat
         .map_err(|_| UpdateFailure::failed())
 }
 
-/// One ZIP central-directory entry.
 struct ZipEntry {
     name: String,
     raw_name: Vec<u8>,
@@ -679,13 +638,11 @@ fn le64(data: &[u8], at: usize) -> Option<u64> {
     Some(u64::from_le_bytes(data.get(at..at + 8)?.try_into().ok()?))
 }
 
-/// Why a ZIP read stopped: a byte range it still needs (remote reads), or a bad archive.
 enum Need {
     Missing(u64, u64),
     Bad,
 }
 
-/// Random access to a ZIP's bytes.
 trait At {
     fn size(&self) -> u64;
     fn at(&mut self, offset: u64, len: u64) -> Result<Vec<u8>, Need>;
@@ -705,7 +662,6 @@ impl At for std::fs::File {
     }
 }
 
-/// Fetched byte ranges of one remote file (Python `RangeReader`'s spans).
 struct Spans {
     size: u64,
     spans: Vec<(u64, Vec<u8>)>,
@@ -736,7 +692,6 @@ fn bad<T>(value: Option<T>) -> Result<T, Need> {
     value.ok_or(Need::Bad)
 }
 
-/// The central directory of a ZIP (ZIP64 included).
 fn zip_entries(source: &mut impl At) -> Result<Vec<ZipEntry>, Need> {
     let length = source.size();
     let tail_size = length.min(65_536 + 22);
@@ -818,7 +773,6 @@ fn parse_directory(directory: &[u8], count: u64) -> Option<Vec<ZipEntry>> {
     Some(entries)
 }
 
-/// One entry's contents (stored or deflated), at most `cap` bytes either way.
 fn zip_read(source: &mut impl At, entry: &ZipEntry, cap: u64) -> Result<Vec<u8>, Need> {
     use std::io::Read as _;
     if entry.compressed > cap || entry.size > cap {
@@ -844,9 +798,6 @@ fn zip_read(source: &mut impl At, entry: &ZipEntry, cap: u64) -> Result<Vec<u8>,
     }
 }
 
-/// Python `RangeReader` + `zipfile` reading one member: the contents of `member` in the
-/// remote ZIP at `url`, read through HTTP byte ranges without downloading the package.
-/// Fixed limits: `timeout` in total, 12 requests, 8 MiB. `Ok(None)` when the member is absent.
 pub(crate) async fn remote_zip_member(
     cx: &Context,
     url: &str,
@@ -905,31 +856,25 @@ pub(crate) async fn remote_zip_member(
     }
 }
 
-/// One `206 Partial Content` answer (see [`super::System::range`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RangeReply {
     pub start: u64,
     pub data: Vec<u8>,
     pub total: u64,
-    /// The final https URL behind any redirect.
     pub url: String,
 }
 
-/// Python `PurePosixPath(name).parts`.
 fn posix_parts(name: &str) -> Vec<&str> {
     name.split('/')
         .filter(|part| !part.is_empty() && *part != ".")
         .collect()
 }
 
-/// Python `check_mac_archive`'s `key`: default macOS volumes fold case and Unicode form.
 fn archive_key(parts: &[&str]) -> String {
     use unicode_normalization::UnicodeNormalization as _;
     parts.join("/").nfd().collect::<String>().to_lowercase()
 }
 
-/// Python `check_mac_archive(package)`: refuse (`signature_failed`) a ZIP whose entries
-/// could write outside its folder or through a link. An unreadable ZIP is `update_failed`.
 pub(crate) fn check_mac_archive(package: &Path) -> Result<(), UpdateFailure> {
     let refused = || UpdateFailure::new("signature_failed");
     let mut file = std::fs::File::open(package).map_err(|_| UpdateFailure::failed())?;
@@ -1033,7 +978,6 @@ static SHORT_PASSWORD: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r#"-p(?:[ \t\r\n\x0b\x0c]*=|[ \t\r\n\x0b\x0c]*["'])"#).expect("short flag")
 });
 
-/// Python `CREDENTIAL_REST`.
 pub(crate) const CREDENTIAL_REST: &str = "<rest of output removed: may contain a credential>";
 
 fn flag_in(view: &str) -> bool {
@@ -1049,7 +993,6 @@ fn flag_in(view: &str) -> bool {
     })
 }
 
-/// Python `_credential_flag`: complete text holds a recognised credential flag.
 pub(crate) fn credential_flag(text: &str) -> bool {
     flag_in(text) || flag_in(&ANSI.replace_all(text, ""))
 }
@@ -1067,7 +1010,6 @@ fn home_forms(home: &str) -> Vec<String> {
     forms
 }
 
-/// Python `_scrub_paths`: home as `~`, any other user's folder as `<user>`.
 pub(crate) fn scrub_paths(host: &Host, text: &str) -> String {
     static WINDOWS_USER: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(
@@ -1112,8 +1054,6 @@ fn last_chars(text: &str, count: usize) -> &str {
     }
 }
 
-/// Python `display_path`: a path with home as `~` and other users as `<user>`, bounded;
-/// a path holding a credential flag shows only [`CREDENTIAL_REST`].
 pub(crate) fn display_path(host: &Host, path: &Path) -> String {
     let text = path.to_string_lossy();
     if credential_flag(&text.replace(['\r', '\n'], " ")) {
@@ -1123,11 +1063,8 @@ pub(crate) fn display_path(host: &Host, path: &Path) -> String {
     last_chars(&scrubbed, 160).to_owned()
 }
 
-/// A held Python `execution_lock`: released when dropped.
 pub(crate) struct ExecutionLock(#[allow(dead_code)] std::fs::File);
 
-/// Python `execution_lock(name, root)`: a non-blocking exclusive lock file; `busy` when held.
-/// Read+write like Python's `a+b`: Windows cannot lock an append-only handle.
 pub(crate) fn execution_lock(root: &Path, name: &str) -> Result<ExecutionLock, UpdateFailure> {
     super::common::private_dir(root).map_err(|_| UpdateFailure::new("busy"))?;
     let file = std::fs::OpenOptions::new()

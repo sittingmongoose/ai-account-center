@@ -1,11 +1,3 @@
-//! A Claude mirror owner map (log name -> owning computer), held compactly.
-//!
-//! The activity pass keeps three of these maps resident (live owners, historical owners and
-//! published mirrors), each with an entry for every Claude log ever seen. Log names are
-//! SHA-256 hex digests: as `BTreeMap<String, String>` an entry cost about 150 bytes (two heap
-//! strings plus the tree slot). Here a digest name is its 32 bytes and the computer is an index
-//! into the map's short host list, about 40 bytes an entry. Any other name spelling keeps its
-//! text. The JSON form (`{"<name>": "<host>"}`, sorted by name) is unchanged.
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 use serde::ser::{Serialize, SerializeMap, Serializer};
 use std::borrow::Cow;
@@ -31,7 +23,6 @@ fn nibble(byte: u8) -> Option<u8> {
     }
 }
 
-/// A lowercase 64-hex name as its 32 bytes.
 fn digest_of(name: &str) -> Option<[u8; 32]> {
     let bytes = name.as_bytes();
     if bytes.len() != 64 {
@@ -44,7 +35,6 @@ fn digest_of(name: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
-/// A digest's name, written into `buffer`.
 fn spell<'a>(digest: &[u8; 32], buffer: &'a mut [u8; 64]) -> &'a str {
     for (pair, byte) in buffer.as_chunks_mut::<2>().0.iter_mut().zip(digest) {
         pair[0] = HEX[usize::from(byte >> 4)];
@@ -86,7 +76,6 @@ impl Owners {
         self.get(name).is_some()
     }
 
-    /// Set the name's owner.
     pub(crate) fn insert(&mut self, name: &str, host: &str) {
         let id = self.host_id(host);
         match digest_of(name) {
@@ -99,7 +88,6 @@ impl Owners {
         }
     }
 
-    /// Set the name's owner unless it has one. Returns whether it set it.
     pub(crate) fn insert_absent(&mut self, name: &str, host: &str) -> bool {
         if self.contains_key(name) {
             return false;
@@ -108,7 +96,6 @@ impl Owners {
         true
     }
 
-    /// Every (name, owner), digest names first.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (Cow<'_, str>, &str)> {
         let digests = self.digests.iter().map(|(digest, id)| {
             let mut buffer = [0u8; 64];
@@ -141,7 +128,6 @@ impl Owners {
             .retain(|name, id| keep(name, &hosts[usize::from(*id)]));
     }
 
-    /// Set every owner `other` names (its owner wins).
     pub(crate) fn extend_from(&mut self, other: &Owners) {
         let ids: Vec<HostId> = other.hosts.iter().map(|host| self.host_id(host)).collect();
         for (digest, id) in &other.digests {

@@ -1,4 +1,3 @@
-//! T3 management facade backed only by published dashboard-cache rows.
 mod projection;
 
 use super::{
@@ -458,9 +457,6 @@ fn internal() -> Reply {
 mod tests {
     use super::*;
 
-    /// F17: the hub and the dashboard's auth guard never see each other's paths. `/v0/management` is the hub's
-    /// whole surface, and every one of those paths is outside the guard's `/api` tree, so a hub request is
-    /// authorized only by the hub's own key check and a dashboard request only by the guard.
     #[test]
     fn the_hub_and_the_guard_own_disjoint_paths() {
         for path in [
@@ -550,9 +546,6 @@ mod tests {
         assert_eq!(error["code"], "usage_hub_key_unreadable");
     }
 
-    /// F17: the key file is read as a private store file, so a group- or world-readable key is refused by the
-    /// read policy (crates/aac-files/src/read.rs `loose`); the hub answers `unreadable` rather than serving it.
-    /// The policy itself is covered by aac-files' own mode test.
     #[test]
     fn the_hub_key_is_read_as_a_private_file() {
         let root = tempfile::tempdir().expect("root");

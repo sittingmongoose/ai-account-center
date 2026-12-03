@@ -1,24 +1,8 @@
-//! The computer this dashboard runs on (`thisComputer`). That computer is read in place, as a
-//! local child with the dashboard's own `~/.ccs`; every other registered computer is reached
-//! over its packaged SSH alias through the pinned agent.
-//!
-//! One rule for every reader (usage collection, sign-ins and renewal, Analytics, Status, Update
-//! apps), from one switch, `AAC_DASHBOARD_COMPUTER`:
-//! - unset or empty: this OS's legacy computer, today's placement (the VM on Linux);
-//! - a registry id or machine id of this OS: that computer (a dashboard on Nas1 says `nas1`);
-//! - `none`, or any value the registry does not know: no registered computer. The dashboard
-//!   still reads its own `~/.ccs` in place, and reaches all seven computers, the VM included
-//!   (`ubuntu-vm`), through the agent. The container image sets it (the Unraid dashboard).
-//!
-//! The host name is never consulted: build and test hosts named like a computer (`1070ti`)
-//! keep the same placement as every other host.
 use serde_json::Value;
 use std::sync::LazyLock;
 
-/// The switch.
 pub(crate) const ENV: &str = "AAC_DASHBOARD_COMPUTER";
 
-/// This build's computer-table OS.
 pub(crate) fn this_os() -> &'static str {
     if cfg!(windows) {
         "windows"
@@ -29,7 +13,6 @@ pub(crate) fn this_os() -> &'static str {
     }
 }
 
-/// The registry id of the computer this dashboard runs on, once per process.
 pub(crate) fn this_computer() -> Option<&'static str> {
     static HERE: LazyLock<Option<&'static str>> =
         LazyLock::new(|| resolve(std::env::var(ENV).ok().as_deref(), this_os()));
@@ -44,7 +27,6 @@ fn rows() -> impl Iterator<Item = (&'static str, &'static Value)> {
         .map(|(id, row)| (id.as_str(), row))
 }
 
-/// The rule above, with its inputs given.
 pub(crate) fn resolve(explicit: Option<&str>, os: &str) -> Option<&'static str> {
     if let Some(value) = explicit.map(str::trim).filter(|value| !value.is_empty()) {
         return rows()
@@ -62,7 +44,6 @@ pub(crate) fn resolve(explicit: Option<&str>, os: &str) -> Option<&'static str> 
         .map(|(id, _)| id)
 }
 
-/// Whether `alias` (a packaged SSH alias, registry id or machine id) names `here`.
 pub(crate) fn names(here: Option<&str>, alias: &str) -> bool {
     let Some(here) = here else {
         return false;
@@ -75,8 +56,6 @@ pub(crate) fn names(here: Option<&str>, alias: &str) -> bool {
     })
 }
 
-/// The SSH alias a reader uses for registry computer `id`: none for the computer this
-/// dashboard runs on (it is read in place), else its packaged alias.
 pub(crate) fn route_from<'a>(
     here: Option<&str>,
     id: &str,
@@ -85,11 +64,6 @@ pub(crate) fn route_from<'a>(
     if here == Some(id) { None } else { alias }
 }
 
-/// The `(platform, computer_id)` that holds T3 Codex logins for Central Logins step 3.
-/// When the dashboard runs on a registered computer (`here.is_some()`), keep the local
-/// read (`alias: None`, unchanged). When running off-host (`AAC_DASHBOARD_COMPUTER=none`,
-/// `here.is_none()`), select the legacy Linux computer by its stable computer id (`"ubuntu"`)
-/// so the effective computer configuration (`computers.json` + `config.yaml`) resolves its route.
 pub(crate) fn codex_t3_target(
     here: Option<&str>,
     os: &str,

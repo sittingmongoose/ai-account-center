@@ -14,7 +14,6 @@ static TRUE: Value = Value::Bool(true);
 pub struct Win<'a> {
     m: &'a Map<String, Value>,
     expires: Option<&'a Value>,
-    /// The window whose `expiresAt` is `expires` (R1b: so a kept window list can be rebuilt).
     expires_idx: Option<usize>,
     plan_expiry: bool,
     /// Position in the account's `windows`: the window's identity.
@@ -102,7 +101,6 @@ pub fn stand_in(m: &Map<String, Value>) -> Win<'_> {
     }
 }
 
-/// `${key} ${label}` with absent parts empty.
 fn description(w: &Win) -> String {
     format!("{} {}", w.text("key"), w.text("label"))
 }
@@ -111,7 +109,6 @@ fn chars(s: &str) -> Vec<char> {
     s.chars().collect()
 }
 
-/// `/(?:^|[\s_-])(?:plan[\s_-]*)?subscription(?:$|[\s_-])/i`.
 fn subscription(w: &Win) -> bool {
     let d = chars(&description(w));
     let sep = |c: char| js_whitespace(c) || c == '_' || c == '-';
@@ -140,7 +137,6 @@ fn subscription(w: &Win) -> bool {
     })
 }
 
-/// `/chat[\s_-]*pass/i`.
 fn chat_pass(desc: &str) -> bool {
     let d = chars(desc);
     (0..d.len()).any(|i| {
@@ -155,7 +151,6 @@ fn chat_pass(desc: &str) -> bool {
     })
 }
 
-/// `/packs?|reset[\s_-]*(?:cards?|credits?)/i`.
 fn zai_pack_like(desc: &str) -> bool {
     let d = chars(desc);
     (0..d.len()).any(|i| {
@@ -263,7 +258,6 @@ pub fn is_weekly_scoped(w: &Win) -> bool {
     w.key().and_then(weekly_scoped_key).is_some() || is_fable(w)
 }
 
-/// visible-usage.mjs `wordsOf`: `_`/`-` runs become spaces, then whitespace splits.
 fn slug_words(value: &str) -> Vec<String> {
     let mut s = String::new();
     let mut in_run = false;
@@ -289,7 +283,6 @@ fn title_words(value: &str) -> R<String> {
         .join(" "))
 }
 
-/// The group of `/^weekly\s+(.+?)\s+usage$/i` on a trimmed label (see the module tests for the backtracking cases).
 fn weekly_usage_group(label: &str) -> Option<String> {
     let c = chars(label);
     if c.len() < 14 || !ci_at(&c, 0, "weekly") || !ci_at(&c, c.len() - 5, "usage") {
@@ -348,7 +341,6 @@ fn clear_word(name: &str) -> R<String> {
     })
 }
 
-/// visible-usage.mjs `clearsText`.
 pub(crate) fn clears_text(w: &Win) -> R<String> {
     let mut words = Vec::new();
     for target in array(w.get("clears")) {
@@ -412,7 +404,6 @@ pub fn used_percent(w: &Win) -> Option<f64> {
     used_percent_map(w.object())
 }
 
-/// `/five.?hour|5.?hour|\b5h\b|5 hours|rolling/i` and the weekly and monthly words, on the window's words.
 fn has_with_gap(d: &[char], a: &str, b: &str) -> bool {
     let n = a.chars().count();
     (0..d.len()).any(|i| {
@@ -619,7 +610,6 @@ pub fn pending_reset(cx: &Ctx, account: Acc, w: Option<&Win>) -> R<bool> {
     }
 }
 
-/// view-model.mjs `resetClock`.
 fn reset_clock(cx: &Ctx, at: i64) -> R<String> {
     if cx.fmt.same_day(at, cx.fmt.now)? {
         cx.fmt.clock(at)
@@ -690,7 +680,6 @@ fn sampled_text(cx: &Ctx, account: Acc, w: Option<&Win>) -> R<String> {
     })
 }
 
-/// R1b: a window part kept in the memo when `w` is a window of the held generation, else computed.
 fn kept(cx: &Ctx, w: Option<&Win>, part: Part, compute: impl FnOnce() -> R<String>) -> R<String> {
     match (&cx.memo, w) {
         (Some(memo), Some(w)) => match memo.window(w.object()) {
@@ -958,7 +947,6 @@ fn joined(parts: &[String]) -> String {
         .join(" · ")
 }
 
-/// `w.remaining > 1` with JavaScript's comparison of a JSON value.
 fn more_than_one(v: Option<&Value>) -> R<bool> {
     match v {
         None | Some(Value::Null) | Some(Value::Bool(_)) => Ok(false),
@@ -1183,7 +1171,6 @@ mod tests {
         assert_eq!(weekly_usage_group("Weeklyopus usage"), None);
     }
 
-    /// A test clock: 2026-10-01T15:16:00Z (the pending-reset golden's `now`), UTC zone.
     fn meter_ctx() -> (Ctx, serde_json::Map<String, Value>) {
         let zone = Zone::proven(0, aac_num::ecma::MAX_TIME, &[[0, 0]])
             .expect("a UTC zone over the whole time domain");

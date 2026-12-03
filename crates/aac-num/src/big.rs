@@ -1,7 +1,5 @@
-//! Unsigned integers of any size, only as much as the exact decimal value of a binary64 needs.
 use alloc::vec::Vec;
 
-/// Little-endian base-2^32 limbs with no high zero limb (zero is empty).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Big(Vec<u32>);
 
@@ -38,7 +36,6 @@ impl Big {
         }
     }
 
-    /// Multiplies by 5^n.
     pub(crate) fn mul_pow5(&mut self, mut n: u32) {
         const FIVE_13: u32 = 1_220_703_125;
         while n >= 13 {
@@ -48,7 +45,6 @@ impl Big {
         self.mul_small(5u32.pow(n));
     }
 
-    /// Multiplies by 2^bits.
     pub(crate) fn shl(&mut self, bits: u32) {
         if self.is_zero() {
             return;
@@ -71,7 +67,6 @@ impl Big {
         }
     }
 
-    /// Divides by `d` in place and answers the remainder.
     fn div_small(&mut self, d: u32) -> u32 {
         let mut rem = 0u64;
         for limb in self.0.iter_mut().rev() {
@@ -83,7 +78,6 @@ impl Big {
         rem as u32
     }
 
-    /// The decimal digits as ASCII, most significant first, without leading zeros (zero is empty).
     pub(crate) fn decimal(mut self) -> Vec<u8> {
         let mut chunks = Vec::new();
         while !self.is_zero() {

@@ -20,7 +20,6 @@ const HASHES: &str = "tests/spec/wire-source-hashes.json";
 const CAUSES: &str = "tests/spec/wire-causes.json";
 const RESET_ROUTE: &str = "crates/aac-http/src/public_auth/reset_routes.rs";
 
-/// One committed wire word, in the table's field order.
 #[derive(Serialize)]
 struct Row {
     word: String,
@@ -68,8 +67,6 @@ fn cause_rules() -> &'static [(Regex, &'static str)] {
     &RULES
 }
 
-/// The committed overrides win; the pattern chain answers the rest, and feature success,
-/// progress and absence states stay `null` rather than becoming fabricated failures.
 fn cause(word: &str, overrides: &Value) -> Value {
     if let Some(value) = overrides.get(word) {
         return value.clone();
@@ -82,8 +79,6 @@ fn cause(word: &str, overrides: &Value) -> Value {
     Value::Null
 }
 
-/// `en` collation over the wire alphabet ranks `_` before `-`, then digits, then letters.
-/// Rust's byte order puts `-` (0x2D) first, so the table uses this order explicitly.
 fn rank(c: char) -> u8 {
     match c {
         '_' => 0,
@@ -133,8 +128,6 @@ fn collect_python(dir: &Path, out: &mut Vec<String>) -> Result<()> {
     Ok(())
 }
 
-/// The browser-bridge Python ASTs are read by the Python parser itself; no script remains, so
-/// this step runs only if a Python file exists under `scripts/`.
 const PYTHON_AST_SCAN: &str = r#"
 import ast,json,pathlib,re,sys
 root=pathlib.Path(sys.argv[1]); out=[]

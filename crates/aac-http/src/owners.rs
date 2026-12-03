@@ -1,10 +1,3 @@
-//! The public owners one boot runs: the store host, the owned Status/Scoreboard readers and
-//! producers, the answers store and the shared readers-check writer.
-//!
-//! One construction for both boots that host them: the private service (`unix::serve_inner`)
-//! and the public listener's owner host when no private service exists (Windows). The owners
-//! themselves are platform-neutral; only their transport differs.
-
 use crate::{
     answers_owned::AnswersOwned,
     feed::Feeds,
@@ -37,22 +30,15 @@ pub struct OwnedBoot {
     pub scoreboard: bool,
 }
 
-/// The boot's inputs for the owner stack.
 #[derive(Clone)]
 pub(crate) struct Config {
-    /// The canonical private root.
     pub ccs_dir: PathBuf,
-    /// The store host's config; absent keeps the store in the caller.
     pub store: Option<StoreBoot>,
-    /// The owned readers' config; absent keeps the share readers in the caller.
     pub owned: Option<OwnedBoot>,
-    /// Each registry row's writer, when the caller resolved it (the service's boot does).
     pub files: Option<BTreeMap<String, String>>,
-    /// The boot's shared agent pool for read-only remote collectors (such as `t3-pins`).
     pub agents: Option<Arc<crate::agent_transport::Agents>>,
 }
 
-/// The owners, built once.
 pub(crate) struct Owners {
     #[cfg(not(unix))]
     pub(crate) feeds: Feeds,

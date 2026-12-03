@@ -1,14 +1,3 @@
-//! Direct compact Status composer over typed share snapshots (`CompactAgentReportsState`,
-//! `CompactRegistrySnapshot`, and `Zone`-backed presentation facts).
-//!
-//! Eliminates:
-//! - `aac_status::read_status::ReportView` + its `serialized` JSON string cache (~10+ MiB)
-//! - `aac_status::produce::facts::Facts` + `Presentation` retained in `status-facts` (~8-10 MiB)
-//! - Retained `serde_json::Value` DOM copies of reports and pm-mail registry rows (~35+ MiB)
-//!
-//! Produces byte-for-byte identical Status JSON, ETag, and `status_cache` invalidation decisions
-//! as `aac_status::read_status::compose_with_reports`.
-
 use crate::compact_share::registry::{CompactRegistryRow, CompactRegistrySnapshot};
 use crate::compact_share::reports::{
     CardState, CompactAgentReportsState, CompactBlockedOn, CompactProgress, CompactSeenReport,
@@ -28,9 +17,6 @@ use std::sync::Arc;
 
 static NULL: V = V::Null;
 
-/// Compact owned replacement for `aac_status::read_status::ReportView`.
-/// Holds only the shared `Arc<CompactAgentReportsState>` and the cleared-blocker writer set
-/// (no `metadata: Value`, no `serialized: HashMap`).
 #[derive(Debug)]
 pub(crate) struct OwnedReportsView {
     pub(crate) state: Arc<CompactAgentReportsState>,
@@ -51,8 +37,6 @@ impl OwnedReportsView {
     }
 }
 
-/// Registry input in `status_fed::CollectedView`: either compact typed rows (owned path)
-/// or wire JSON (external PUT path).
 #[derive(Debug, Clone)]
 pub(crate) enum RegistrySource {
     Wire(Arc<V>),
@@ -68,8 +52,6 @@ impl RegistrySource {
     }
 }
 
-/// Presentation facts source in `status_fed::Part`: either wire `Presentation` (external PUT or
-/// test override) or the display `Zone` directly (owned path, ~200 bytes instead of ~8-10 MiB).
 #[derive(Clone)]
 pub(crate) enum FactsSource {
     Wire(Arc<Presentation>),
@@ -127,7 +109,6 @@ fn char_weight(c: char) -> (u32, u32) {
     }
 }
 
-/// Zero-allocation collation strictly identical to `aac_num::intl::collate`.
 pub(crate) fn collate_fast(a: &str, b: &str) -> Ordering {
     if a == b {
         return Ordering::Equal;
@@ -304,7 +285,6 @@ impl TraceRecorder {
     }
 }
 
-/// Compact composer decision trace (same invalidation rules as `aac_status::read_status::FedTrace`).
 #[derive(Clone, Debug)]
 pub(crate) struct CompactFedTrace {
     probes: Vec<Probe>,
@@ -3097,8 +3077,6 @@ fn spend_compose(i: &Inputs) -> Option<V> {
     Some(out)
 }
 
-/// Direct `spendByStream` panel computation for `Produce::publish` with zero `Facts::build`
-/// and zero intermediate `Presentation`.
 pub(crate) fn spend_by_stream_compact(
     quota: &V,
     tasks: &[Arc<CompactSeenReport>],
@@ -3546,7 +3524,6 @@ mod tests {
     use super::*;
     use aac_status::produce::facts::ZoneFacts;
 
-    /// The compact composer over one raw usage sample, with a UTC zone that proves the words.
     fn usage_with(now: i64, usage: &V) -> V {
         let zone = ZoneFacts {
             from: now - 2 * 86_400_000,
@@ -3577,9 +3554,6 @@ mod tests {
         usage(i, &json!({"state": "ok"})).expect("usage composes")
     }
 
-    /// REVIEW-r15b M3: a partial provider failure leaves an unavailable window beside a fresh
-    /// sibling under the same fresh account. The failed window has no reading time, so it shows no
-    /// age and is never fresh; the pass's own time never stands in for it.
     #[test]
     fn an_unavailable_window_shows_no_freshness_beside_a_fresh_sibling() {
         const NOW: i64 = 1_700_000_000_000;

@@ -17,10 +17,8 @@
 use std::collections::BTreeMap;
 use std::process::Command;
 
-/// Whether this build selects jemalloc (Linux with the default `linux-jemalloc` feature).
 const JEMALLOC: bool = cfg!(all(target_os = "linux", feature = "linux-jemalloc"));
 
-/// mimalloc's own start line (`_mi_verbose_message("process init: ...")`).
 const STARTED: &str = "mimalloc: process init: 0x";
 
 const BINARIES: [(&str, &str, &str); 3] = [
@@ -58,8 +56,6 @@ fn run_verbose(path: &str, flag: &str, home: &std::path::Path) -> Result<String,
     Ok(stderr)
 }
 
-/// Parse mimalloc's `option '<name>': <value>` lines, keeping the last value reported
-/// for each option (the post-`tune_mimalloc()` `mi_options_print()` output).
 fn parse_final_options(stderr: &str) -> BTreeMap<String, i64> {
     let mut options = BTreeMap::new();
     for line in stderr.lines() {
@@ -79,7 +75,6 @@ fn parse_final_options(stderr: &str) -> BTreeMap<String, i64> {
     options
 }
 
-/// The `key=value` fields of the binary's `aac-allocator: <name> ...` report line.
 fn parse_report(stderr: &str) -> Option<(String, BTreeMap<String, String>)> {
     let line = stderr
         .lines()
@@ -197,10 +192,6 @@ fn service_binaries_apply_tuned_mimalloc_options_at_runtime()
     Ok(())
 }
 
-/// On Linux glibc, `zstd-sys` allocates 1.3-2.5 MiB `ZSTD_CCtx` buffers through C `malloc`,
-/// bypassing Rust's global allocator (jemalloc's symbols are prefixed, so C stays on glibc).
-/// Without `mallopt(M_MMAP_THRESHOLD, 128 KiB)`, freeing the first 2 MiB buffer raises glibc's dynamic mmap threshold so the second 2 MiB
-/// allocation lands in a 64 MiB glibc heap arena instead of `mmap`.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 #[test]
 #[allow(unsafe_code)]

@@ -1,7 +1,3 @@
-//! U1's Claude adapter on U2's failover dispatcher (`failover_core.py` Claude rows): Claude
-//! Code logins on every platform, the default Keychain login on macOS, and the Claude Desktop
-//! profiles on Windows. Collection verifies the live profile names the saved account and
-//! organization before usage is read, and never publishes a token or a provider body.
 use super::{Adapter, Context, *};
 use crate::claude_usage::{
     desktop,
@@ -41,7 +37,6 @@ fn number_value(n: f64) -> Value {
     }
 }
 
-/// Python's `_candidate("claude", ...)`.
 #[allow(clippy::too_many_arguments)]
 fn candidate(
     storage: &Path,
@@ -61,7 +56,6 @@ fn candidate(
     item
 }
 
-/// The default Claude Code login in the macOS Keychain (`_mac_default_keychain`).
 fn mac_keychain(home: &Path) -> Vec<Value> {
     if !cfg!(target_os = "macos") {
         return vec![];
@@ -149,7 +143,6 @@ fn named_default(root: &Path) -> bool {
 type DesktopDecrypt =
     fn(&Path) -> Result<(String, serde_json::Map<String, Value>), crate::claude_usage::Unavailable>;
 
-/// `_claude_desktop_candidates`: Windows Desktop profiles from discovery and the manifest.
 fn desktop_candidates_with(
     home: &Path,
     ccs: &Path,
@@ -350,9 +343,6 @@ fn desktop_candidates_with(
     }
     out
 }
-/// Which state a readable Desktop cache is in for the account it names, matching
-/// capture's `live_login_entries`: a live login, only expired logins (sign-in needed),
-/// or none at all (unavailable: another account's entries, never signed out).
 #[derive(PartialEq, Eq, Debug)]
 enum DesktopCacheState {
     Live,
@@ -526,7 +516,6 @@ fn inventory_with(c: &Context, include_desktop: bool, decrypt: DesktopDecrypt) -
     out
 }
 
-/// `failover_core.Client` statuses for Claude.
 fn failure_code(e: HttpError) -> (&'static str, Option<i64>) {
     match e.status {
         _ if e.invalid => ("invalid_response", None),
@@ -692,8 +681,6 @@ async fn collect_inner(
     ));
     Ok(Collected { sample, hold })
 }
-/// `optional_web_windows`' balance half over OAuth: `Some` windows once the balance was read
-/// (possibly none, as Python), and the provider's hold when it answered 429.
 async fn prepaid_windows(
     client: &Client,
     organization: &str,
@@ -714,7 +701,6 @@ async fn prepaid_windows(
         Err(_) => (None, None),
     }
 }
-/// A verified sample, plus the provider's hold when an optional read was rate limited.
 struct Collected {
     sample: Value,
     hold: Option<Option<i64>>,
@@ -839,8 +825,6 @@ mod tests {
         }
     }
 
-    /// The Desktop cache's own account decides: another account's live login is
-    /// unavailable (never "sign in"), while an expired login of this account is.
     #[test]
     fn desktop_cache_state_separates_expired_from_another_accounts_login() {
         let a = "11111111-1111-1111-1111-111111111111";
@@ -875,8 +859,6 @@ mod tests {
         );
     }
 
-    /// LIVE r34: Claude Code's own `.claude.json` carries floats, non-ASCII text and a
-    /// non-ASCII account name. None of it is read, so none of it may fail the inventory.
     #[test]
     fn claude_codes_own_state_file_content_never_fails_the_inventory() {
         let dir = fixture();
@@ -893,8 +875,6 @@ mod tests {
         assert!(!out.to_string().contains("Jos"));
     }
 
-    /// LIVE r34: T3 Code's settings name its instances in non-ASCII ("Claude \u{b7} me"); the
-    /// Claude rows read only each instance's driver and home, so the names never fail them.
     #[test]
     fn t3_settings_with_non_ascii_names_still_find_the_t3_claude_home() {
         let dir = fixture();
@@ -931,8 +911,6 @@ mod tests {
         assert!(emails.contains(&"user@example.test".to_owned()), "{out}");
     }
 
-    /// AR5b: Claude Code may add floats and non-ASCII text to `.credentials.json` too; only
-    /// the token and plan are read, so the inventory still finds the login.
     #[test]
     fn claude_credentials_with_floats_and_non_ascii_text_still_give_the_login() {
         let dir = fixture();
@@ -949,8 +927,6 @@ mod tests {
         assert_eq!(out["candidates"].as_array().map(Vec::len), Some(1), "{out}");
     }
 
-    /// A state file that is not JSON stays unread for its own Code selectors instead of
-    /// collapsing the whole Claude inventory (including Desktop profiles and sibling instances).
     #[test]
     fn an_unparsable_claude_state_file_is_an_unread_inventory() {
         let dir = fixture();
@@ -986,8 +962,6 @@ mod tests {
         );
     }
 
-    /// A local server answering each request in order with its status line
-    /// (`429 Too Many Requests\r\nRetry-After: 7`); returns its origin and the requests.
     fn server_with(
         responses: Vec<(&'static str, String)>,
     ) -> (String, std::thread::JoinHandle<Vec<String>>) {
@@ -1037,7 +1011,6 @@ mod tests {
         let prepaid = json!({"amount":2500,"currency":"USD","next_expires_at":null});
         collect_with(home, profile, ("200 OK", prepaid.to_string()))
     }
-    /// One collect: profile, usage (with the weekly session reset), then the prepaid answer.
     fn collect_with(
         home: &Path,
         profile: Value,
@@ -1196,8 +1169,6 @@ mod tests {
         );
     }
 
-    /// R67 M1: a corrupt default `.credentials.json` must mark only its own Code selectors
-    /// incomplete, never failing the whole host inventory or hiding intact sibling profiles.
     #[test]
     fn corrupt_claude_credentials_keeps_sibling_profile_and_marks_only_its_selector_incomplete() {
         let dir = fixture();
@@ -1265,8 +1236,6 @@ mod tests {
         assert_eq!(collect["failureCode"], "unavailable", "{collect}");
     }
 
-    /// R67 M1: a corrupt default `.claude.json` must mark only its own Code selectors
-    /// incomplete, never failing the whole host inventory or hiding intact sibling profiles.
     #[test]
     fn corrupt_claude_json_keeps_sibling_profile_and_marks_only_its_selector_incomplete() {
         let dir = fixture();
@@ -1302,7 +1271,6 @@ mod tests {
         assert!(!out.to_string().contains("synthetic-work-token"));
     }
 
-    /// R67 M1: corrupt T3 settings mark only `t3` incomplete without dropping other logins.
     #[test]
     fn corrupt_t3_settings_marks_only_t3_incomplete() {
         let dir = fixture();
@@ -1685,11 +1653,6 @@ mod tests {
         );
     }
 
-    /// R67 M1 (cross-platform Desktop path): with two Desktop profiles (`default` and `work`),
-    /// corrupt `.credentials.json` or corrupt `.claude.json` leaves both Desktop profiles intact
-    /// and marks only the Code selectors incomplete; corrupting one Desktop profile's
-    /// `config.json` marks only that profile incomplete while the healthy Desktop profile stays
-    /// present.
     #[test]
     fn two_desktop_profiles_survive_corrupt_credentials_and_claude_json() {
         fn test_decrypt(
@@ -1961,9 +1924,6 @@ mod tests {
         assert!(expired.get("incompleteSelectors").is_none(), "{expired}");
     }
 
-    /// R67 M1 on real Windows DPAPI: two Windows Desktop profiles survive a corrupt
-    /// `~/.claude/.credentials.json` and a corrupt `~/.claude.json`, and corrupting one Desktop
-    /// profile's `config.json` marks only that profile incomplete.
     #[cfg(windows)]
     #[allow(unsafe_code)]
     #[test]

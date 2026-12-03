@@ -1,9 +1,6 @@
 import Foundation
 
 extension DashboardAccount {
-  /// The compact Claude row: core exact windows first, then scoped/other meters in reported order,
-  /// Fable (exact `seven_day_fable`, on any plan that reports it) in its existing slot. Surface windows `seven_day_fable_*`
-  /// are ordinary scoped meters. Compact sizes stay documented: up to 3 for Claude, 2 exact for Codex.
   public var compactWindows: [AccountQuotaWindow] {
     if provider == "codex" {
       return ["five_hour", "seven_day"].compactMap { key in

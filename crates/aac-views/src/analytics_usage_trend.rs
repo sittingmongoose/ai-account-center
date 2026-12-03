@@ -23,22 +23,18 @@ use serde_json::{Value, json};
 /// `NOT_READ`: a value for time no computer's logs cover.
 pub const NOT_READ: &str = "Not read";
 
-/// `pt`: a coordinate to a tenth.
 fn pt(v: f64) -> f64 {
     ecma::math_round(v * 10.0) / 10.0
 }
 
-/// `pt` as the paths spell it.
 fn pt_text(v: f64) -> String {
     ecma::to_string(pt(v))
 }
 
-/// `clamp`.
 fn clamp(v: f64, low: f64, high: f64) -> f64 {
     v.max(low).min(high)
 }
 
-/// `hatch`: the 6 px diagonal band inside an unread region.
 fn hatch(x0: f64, y0: f64, x1: f64, y1: f64) -> String {
     let mut d = String::new();
     let gap = 6.0 * std::f64::consts::SQRT_2;
@@ -62,7 +58,6 @@ fn hatch(x0: f64, y0: f64, x1: f64, y1: f64) -> String {
     d
 }
 
-/// `nfAxis`: the left axis' whole-ish numbers (`notation:'compact', maximumFractionDigits:1`).
 fn nf_axis(value: f64) -> String {
     if value == 0.0 {
         "0".to_owned()
@@ -476,7 +471,6 @@ pub fn trend_view(
     }))
 }
 
-/// The activity with only the rows the range and the provider keep.
 fn filtered_activity(data: &ActivityData, range: &PageRange, provider: &str) -> Activity {
     let mut activity = data.activity();
     activity.hours = rows_in(data, range, provider);
@@ -517,8 +511,6 @@ pub fn trend_paths_for(
 mod tests {
     use super::hatch;
 
-    /// `analytics-usage.mjs`'s own `hatch`, recorded from the script (it is not exported, so the numbers below are
-    /// node's answer for the same boxes; `node -e` with the function's text and its `clamp`/`pt` helpers).
     #[test]
     fn the_hatch_band_is_the_scripts_own_lines() {
         let cases: &[(f64, f64, f64, f64, &str)] = &[

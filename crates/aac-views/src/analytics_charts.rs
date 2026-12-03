@@ -7,17 +7,13 @@
 use crate::analytics_time;
 use crate::analytics_view;
 
-/// How many round steps an axis may divide into: 1, 1.5, 2, 2.5, 3, 4, 5, 6, 8 or 10 times a power of ten.
 const STEPS: [f64; 10] = [1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0];
 
-/// An axis label's width in px: 11 px mono at 87.5% stretch (`.ax-t`), a pixel to spare per character. The chart's
-/// labels are ASCII, so a character is a code unit.
 #[allow(clippy::cast_precision_loss)]
 fn label_width(label: &str) -> f64 {
     label.chars().count() as f64 * 6.2
 }
 
-/// Clear space between two neighbouring axis labels, px.
 const LABEL_GAP: f64 = 12.0;
 
 /// A chart axis: `k` equal divisions of `step`, so the trend chart's two axes line up their gridlines.
@@ -47,8 +43,6 @@ pub fn nice_step(raw: f64) -> f64 {
     k * p
 }
 
-/// `Math.pow(10, n)`: `powi` multiplies exact powers of ten, and every power up to `10^22` (the largest an axis
-/// of this page reaches) is exactly representable, so the product is the engine's own value.
 fn pow10(n: i32) -> f64 {
     10f64.powi(n)
 }
@@ -82,18 +76,14 @@ pub fn axis_labels_fit(list: &[(f64, &str)]) -> bool {
     })
 }
 
-/// A coordinate as the path writes it (the trend's cost path builds its own, so the rounding rule is shared).
 pub(crate) fn point(value: f64) -> String {
     pt(value)
 }
 
-/// A coordinate as the path writes it: to a tenth, `Math.round`'s halves going up, then `String(x)`.
 fn pt(value: f64) -> String {
     aac_num::ecma::to_string(aac_num::ecma::math_round(value * 10.0) / 10.0)
 }
 
-/// The x of index `i` of `n` points evenly spaced from `x0` to `x1`, computed the way the script computes it
-/// (`x0 + (x1 - x0) * i / Math.max(1, n - 1)`), so rounding lands on the same tenth.
 #[allow(clippy::cast_precision_loss)]
 fn x_at(x0: f64, x1: f64, i: usize, n: usize) -> f64 {
     x0 + (x1 - x0) * i as f64 / (n.max(2) - 1) as f64
@@ -369,10 +359,8 @@ pub struct Tick {
     pub label: String,
 }
 
-/// The nearest edge of the plot a label may still sit on.
 const PLOT_EDGE: f64 = 18.0;
 
-/// The candidate steps, in the order the script tries them: hours, days, weeks, then whole months.
 #[derive(Clone, Copy)]
 enum Candidate {
     Ms(i64),
@@ -458,7 +446,6 @@ pub fn x_ticks(
     Some(best)
 }
 
-/// The ticks of one candidate step, in ascending time, with only the labels that sit inside the plot's edges.
 #[allow(clippy::too_many_arguments)]
 fn ticks_for(
     zone: &aac_num::intl::Zone,
@@ -552,7 +539,6 @@ fn ticks_for(
     Some(out)
 }
 
-/// `monthsIn`: the local month starts in the range, each with its year and month, found once for every month step.
 fn month_starts(zone: &aac_num::intl::Zone, range: TickRange) -> Option<Vec<(i64, i64, i64)>> {
     let mut starts = Vec::new();
     let mut t = analytics_time::month_start(zone, range.a2)?;
@@ -579,9 +565,6 @@ fn month_starts(zone: &aac_num::intl::Zone, range: TickRange) -> Option<Vec<(i64
 mod tests {
     use super::*;
 
-    /// The page's zone facts from 2024 through 2027: the seven instants `Intl.DateTimeFormat` with
-    /// `timeZoneName: 'longOffset'` reports for New York in that window (Node 26 on Nas1), day boundaries and
-    /// daylight-saving transitions alike.
     fn new_york() -> aac_num::intl::Zone {
         aac_num::intl::Zone::proven(
             1_704_067_200_000,
@@ -614,9 +597,6 @@ mod tests {
         ticks.iter().map(|t| t.label.as_str()).collect()
     }
 
-    /// The axis the script draws, pinned against `xTicks` itself (node, display zone `America/New_York`): two days
-    /// of four-hour buckets on a 700 px plot has no hourly label that fits, so the day step wins and every label
-    /// sits on a midnight.
     #[test]
     fn the_axis_falls_back_to_the_finest_step_whose_labels_fit() {
         let zone = new_york();
@@ -658,8 +638,6 @@ mod tests {
         assert_eq!(labels(&narrow), vec!["Nov 2", "Nov 3"]);
     }
 
-    /// A week of day buckets labels every day; a quarter labels one a week; three years label the months that a
-    /// 320 px plot can hold, with the year on each January.
     #[test]
     fn days_weeks_and_months_label_the_axis_as_the_script_labels_it() {
         let zone = new_york();
@@ -701,7 +679,6 @@ mod tests {
         assert_eq!(labels(&years), vec!["Jul", "2025", "Jul", "2026", "Jul"]);
     }
 
-    /// A range the zone facts do not cover has no proven labels, so the axis declines instead of guessing hours.
     #[test]
     fn an_axis_outside_the_zone_says_nothing() {
         let zone = new_york();
@@ -767,7 +744,6 @@ mod tests {
         assert!(axis_labels_fit(&[(0.0, "Sep")]));
     }
 
-    /// The path strings are the script's own, coordinate for coordinate.
     #[test]
     fn paths_are_written_as_the_script_writes_them() {
         let some = |ys: &[f64]| ys.iter().copied().map(Some).collect::<Vec<_>>();
@@ -818,7 +794,6 @@ mod tests {
         assert_eq!(dash_line(5.0, 5.0, 5.0, 5.0, 10.0, 5.0), "");
     }
 
-    /// The trend's curve, pinned against the script's own samples (node, `monoFn` in analytics-usage.mjs).
     #[test]
     fn the_monotone_curve_is_the_scripts_own() {
         let f = MonoFn::new(&[0.0, 1.0, 2.0, 3.0], &[0.0, 10.0, 10.0, 0.0]).expect("four nodes");
@@ -861,7 +836,6 @@ mod tests {
         assert!(MonoFn::new(&[0.0, 1.0], &[1.0]).is_none());
     }
 
-    /// The dashed paths, pinned against the script's own strings (node, `dashPolyline`/`dashedRect`).
     #[test]
     fn dashed_paths_are_the_scripts_own() {
         assert_eq!(
@@ -888,7 +862,6 @@ mod tests {
         assert!(small.ends_with("L0.5 2.5L0.7 1.7L1.1 1.1L1.1 1"), "{small}");
     }
 
-    /// Rounded to a tenth by `Math.round`: halves go up, and a negative half goes to zero, never down.
     #[test]
     fn coordinates_round_by_javascripts_rule() {
         assert_eq!(pt(0.0), "0");

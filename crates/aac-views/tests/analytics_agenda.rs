@@ -17,7 +17,6 @@ fn read(name: &str) -> String {
     std::fs::read_to_string(spec_dir().join(name)).unwrap_or_else(|e| panic!("{name}: {e}"))
 }
 
-/// The recorded facts every case shares: the instant, the proven style and the proven zone.
 struct Facts {
     now: i64,
     style: intl::Style,
@@ -65,8 +64,6 @@ fn accounts_of(case: &Value, now: i64) -> Vec<analytics_accounts::Account> {
         .unwrap_or_else(|e| panic!("{}: compose declined ({e:?})", case["name"]))
 }
 
-/// The first place two JSON values differ, as a path and both values (for a readable failure). Numbers compare as
-/// the one JS `number` both sides parse to, so a double's integral spelling (`93.0` vs `93`) is not a difference.
 fn first_diff(a: &Value, b: &Value, path: &str) -> Option<String> {
     match (a, b) {
         (Value::Object(x), Value::Object(y)) => {
@@ -99,12 +96,10 @@ fn first_diff(a: &Value, b: &Value, path: &str) -> Option<String> {
     }
 }
 
-/// The same JSON as the page parses it (objects by key, arrays in order, numbers as doubles).
 fn same(a: &Value, b: &Value) -> bool {
     first_diff(a, b, "").is_none()
 }
 
-/// `agendaView`: the recorded rows, byte for byte, for every case.
 #[test]
 fn the_agenda_is_the_scripts_own() {
     let record: Value = serde_json::from_str(&read("cases.json")).expect("cases.json parses");
@@ -126,7 +121,6 @@ fn the_agenda_is_the_scripts_own() {
     }
 }
 
-/// `quotaView`: the recorded rows, axis and open rows' focus charts, byte for byte, for every case.
 #[test]
 fn the_quota_block_is_the_scripts_own() {
     let record: Value = serde_json::from_str(&read("cases.json")).expect("cases.json parses");
@@ -187,9 +181,6 @@ fn the_quota_block_is_the_scripts_own() {
     }
 }
 
-/// The account rows the agenda stands on: the visible set (hidden providers and ids removed, amounts kept), which
-/// the quota block's rows and the agenda both enumerate. Compared as a set: the block re-sorts each provider's rows
-/// by email, and the group order is the provider table's own.
 #[test]
 fn the_account_rows_are_the_scripts_own() {
     let record: Value = serde_json::from_str(&read("cases.json")).expect("cases.json parses");

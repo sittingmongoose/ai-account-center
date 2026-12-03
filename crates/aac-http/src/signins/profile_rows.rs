@@ -1,4 +1,3 @@
-//! Sign-in publication rules shared by the native host fanout.
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 

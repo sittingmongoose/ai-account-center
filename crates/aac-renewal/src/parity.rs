@@ -112,8 +112,6 @@ pub enum Login {
     Spec(LoginSpec),
 }
 
-/// Deserialize a field that distinguishes absent (None) from explicit null
-/// (Some(None)): the fixture specs omit markers with null, not by absence.
 fn double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,

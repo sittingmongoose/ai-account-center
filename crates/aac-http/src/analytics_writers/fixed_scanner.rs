@@ -1,4 +1,3 @@
-//! The packaged standalone reader, run locally or through the registered, pinned SSH transport.
 use crate::agent_transport::{self, Agents, ArgsText, Selector, UsageHost};
 use aac_core::Cause;
 use serde_json::Value;
@@ -93,7 +92,6 @@ pub(super) async fn scan(
         OsString::from("--max-output-bytes"),
         max_bytes.to_string().into(),
     ]);
-    // The arguments' text is written as it is held, then its line end.
     let input = aac_transport::Stdin::default()
         .part(args)
         .part(Arc::new(b"\n"));

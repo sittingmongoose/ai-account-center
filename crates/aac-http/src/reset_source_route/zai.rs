@@ -1,4 +1,3 @@
-//! Z.ai dashboard-key reads and the single guarded send.
 use super::{Res, SourceContext, Target, local_computer};
 use crate::account_usage::sources::{Credential, Sources, read_registry};
 use aac_files::read::{self, Ancestors, Mode, Owner, Read, ReadPolicy};

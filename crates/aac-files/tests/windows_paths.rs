@@ -9,7 +9,6 @@
 #![cfg(windows)]
 use aac_files::profile_staging;
 
-/// A directory spelled the ordinary way must be accepted, and then really be used.
 #[test]
 fn a_plain_windows_directory_is_prepared_as_a_staging_root() {
     let root = tempfile::tempdir().expect("create the fixture root");
@@ -25,7 +24,6 @@ fn a_plain_windows_directory_is_prepared_as_a_staging_root() {
     );
 }
 
-/// The rule the check exists for: a folder reached through a junction is some *other* folder.
 #[test]
 fn a_directory_reached_through_a_junction_is_refused() {
     let outside = tempfile::tempdir().expect("create the outside fixture root");

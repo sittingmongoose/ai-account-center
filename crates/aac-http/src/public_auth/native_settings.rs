@@ -1,10 +1,3 @@
-//! The cut's public settings, preferences and visibility routes.
-//!
-//! Admission is the TS route's, one for one: a signed-in browser session, no query string,
-//! the dashboard origin and `application/json` for every write, the same byte and shape caps,
-//! and the same fixed sentences. The owners behind them are the existing ones — the registered
-//! settings leaf, the preferences writer and the visibility writer — so a save keeps the
-//! registry lease, the transaction intent and the atomic replacement.
 use super::{
     DashboardAccess, DashboardEvent, DashboardEvents, DashboardPrincipal, Reply, set_header,
 };
@@ -29,7 +22,6 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 const SETTINGS_CAP: usize = 4096;
 const VISIBILITY_CAP: usize = 8 * 1024;
 
-/// The three route families this module owns, with the exact methods the cut answers.
 pub(super) fn route(method: &Method, path: &str) -> Option<Family> {
     let method = if *method == Method::HEAD {
         &Method::GET
@@ -92,9 +84,6 @@ impl Settings {
         self.limits.clone()
     }
 
-    /// The group's own router for the owner host: the six routes, their admission and the
-    /// exact encoding, registered instead of copying an owner. The host merges it before the
-    /// dashboard guard, so the handler sees the verified `DashboardAccess`.
     pub(super) fn router(&self, router: axum::Router) -> axum::Router {
         let settings = Arc::new(self.clone());
         router
@@ -325,7 +314,6 @@ impl Settings {
         no_store(reply)
     }
 
-    /// The write admission shared by all three families, in the route's own order.
     async fn write(&self, request: Request, family: Family, cap: usize) -> Result<Bytes, Reply> {
         let origin = request
             .headers()
@@ -431,7 +419,6 @@ fn body_refusal(family: Family) -> Reply {
     }
 }
 
-/// The writes group's writers: every row that moves with it belongs to the Rust service.
 pub(super) fn owners() -> Owners {
     let Ok(rows) = registry::rows() else {
         return Owners::defaults(&[]);
@@ -450,13 +437,10 @@ pub(super) fn owners() -> Owners {
     Owners::from_boot(rows, &files).unwrap_or_else(|_| Owners::defaults(&[]))
 }
 
-/// `readAccountRefreshSettings`: the documented default answers an absent, linked, special,
-/// oversized or unparsable file; only a valid stored interval is published.
 fn settings_read(root: &Path) -> Value {
     json!({"refreshIntervalSeconds": refresh_interval_seconds(root)})
 }
 
-/// Read the interval with the same admission and default as the Settings endpoint.
 pub(crate) fn refresh_interval_seconds(root: &Path) -> u64 {
     fn read(root: &Path) -> Option<u64> {
         let (file, policy) = registered::file(root, "account-refresh-settings")?;
@@ -512,7 +496,6 @@ fn json_content(request: &Request) -> bool {
         .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json"))
 }
 
-/// One bounded body read; a declared length over the cap refuses before reading.
 async fn body(request: Request, cap: usize) -> Option<Bytes> {
     let declared = request
         .headers()
@@ -537,8 +520,6 @@ fn no_store(mut reply: Reply) -> Reply {
     reply
 }
 
-/// One request the host routed to this group. The method filter is the group's own; anything
-/// else answers the cut's API 404 the way the unregistered path did.
 async fn owner_route(
     axum::extract::Extension(settings): axum::extract::Extension<Arc<Settings>>,
     request: Request,
@@ -572,10 +553,6 @@ mod tests {
         request
     }
 
-    /// F2 (AUTH-AUDIT) and the owner's LAN case: a settings, preferences or visibility save is a
-    /// change. A signed-in private-LAN peer over plain HTTP saves it when the install trusts its
-    /// local network (the owner's deployment); the same plain hop from a peer the trust ranges do
-    /// not cover is still refused, and loopback still saves.
     #[tokio::test]
     async fn a_trusted_plain_hop_saves_and_an_untrusted_one_cannot() {
         let dir = tempfile::tempdir().unwrap();
@@ -635,9 +612,6 @@ mod tests {
             .expect("request")
     }
 
-    /// F4 (owner's B): an open-mode read reaches the settings owner, and an open-mode write
-    /// keeps main's 401. The read is the case the cut's widened gate missed; the write is the
-    /// case REVIEW-r12 B4 caught when it was widened too far.
     #[tokio::test]
     async fn open_mode_reads_the_settings_and_refuses_a_write() {
         let (_root, settings) = settings();

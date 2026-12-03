@@ -61,7 +61,6 @@ pub(crate) enum Edit {
         id: String,
         label: Option<String>,
     },
-    /// The owner's display email; `None` removes it.
     Email {
         id: String,
         email: Option<String>,

@@ -559,10 +559,6 @@ pub enum RawTerminal {
     Failure(Failure),
 }
 
-/// The envelope of an encoded request, checked as [`Request::validate`] checks a parsed one,
-/// without a value tree of its arguments (only their `action`, which a deadline cap may read).
-/// A large request's arguments, checked as a JSON object without a value tree: only its
-/// `action` (which bounds the deadline) is read.
 fn raw_args(args: &[u8]) -> Result<serde_json::Value, Failure> {
     use serde_json::value::RawValue;
     use std::collections::BTreeMap;
@@ -582,7 +578,6 @@ fn raw_args(args: &[u8]) -> Result<serde_json::Value, Failure> {
     Ok(serde_json::Value::Object(reduced))
 }
 
-/// One output line's type, protocol and id, its other fields left as text.
 struct RawEvent<'a> {
     kind: String,
     protocol: u32,
@@ -620,8 +615,6 @@ impl<'a> RawEvent<'a> {
     }
 }
 
-/// [`AgentClient::events`] for a raw call: the same ordering, size, correlation and exit checks,
-/// with the result value carved out of the output.
 fn raw_terminal(request: &Request, output: ProcessOutput) -> Result<RawTerminal, Failure> {
     let cap = frame_cap(&request.verb);
     let mismatch = |detail: &'static str| Failure::new(Cause::AgentMismatch, detail);

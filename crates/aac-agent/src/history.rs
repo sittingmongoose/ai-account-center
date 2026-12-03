@@ -1,4 +1,3 @@
-//! Native Claude history reads and guarded metadata transactions. No source-code fallback.
 use aac_core::Failure;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -39,7 +38,6 @@ fn object(bytes: &[u8]) -> Checked<Value> {
 fn text(v: &Value) -> Checked<&str> {
     v.as_str().ok_or(())
 }
-/// Python's `clean_text`: nonempty, at most `limit` characters, no C0 control or DEL.
 fn clean_text(v: &Value, limit: usize) -> Checked<&str> {
     let s = text(v)?;
     if s.is_empty() || s.chars().count() > limit || s.chars().any(|c| c < ' ' || c == '\u{7f}') {

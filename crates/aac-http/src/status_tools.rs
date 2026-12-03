@@ -1,14 +1,6 @@
-//! Direct, read-only Status readers for browser-check and Simlock state.
-//!
-//! browser-check keeps fleet metadata and session summaries on the Cursor share; each
-//! agent-browser backend keeps its own JSON session registry. Simlock keeps a worker's
-//! devices and leases in `state.db` and its limits in `config.json`. The gateway's live
-//! aggregate is not persisted, so the fleet reader uses its loopback HTTP status route.
-
 use serde_json::{Map, Value as Json, json};
 use std::collections::{BTreeMap, HashSet};
 
-/// The browser state files needed for one host.
 #[derive(Debug, Clone)]
 pub(crate) struct BrowserState {
     pub caps: Json,
@@ -21,7 +13,6 @@ pub(crate) struct BrowserState {
     pub intel: bool,
 }
 
-/// Read one backend's state files without starting agent-browser or browser-check.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn read_browser_state(
     config_path: &std::path::Path,
@@ -205,7 +196,6 @@ fn weight(row: &Json) -> i64 {
         .unwrap_or(1)
 }
 
-/// Resolve one fleet entry (`name` plus `hostnames`) to its canonical computer registry id.
 pub(crate) fn fleet_computer(machine: &Json) -> Option<&'static str> {
     let names = machine["hostnames"].as_array().into_iter().flatten();
     std::iter::once(&machine["name"])
@@ -372,7 +362,6 @@ fn browser_state_json(state: &BrowserState, now: f64, phones: Option<&Json>) -> 
     Json::Object(out)
 }
 
-/// The browser-check fleet file, honoring the tool's environment overrides.
 pub(crate) fn browser_fleet_path() -> std::path::PathBuf {
     if let Some(path) = std::env::var_os("T3SP_OPS_FLEET") {
         return std::path::PathBuf::from(path);
@@ -391,12 +380,10 @@ pub(crate) fn browser_fleet_path() -> std::path::PathBuf {
     );
     share.join("Tools/t3sp-ops-fleet.json")
 }
-/// Read browser-check's fleet metadata without starting the tool.
 pub(crate) fn read_browser_fleet() -> Result<Json, String> {
     read_json(&browser_fleet_path(), "browser-check fleet")
 }
 
-/// Registry-only fallback so a missing fleet file still yields one unavailable row per host.
 pub(crate) fn fallback_browser_fleet() -> Json {
     let machines: Vec<Json> = aac_status::computers::machine_ids()
         .into_iter()
@@ -412,7 +399,6 @@ pub(crate) fn fallback_browser_fleet() -> Json {
     json!({"machines": machines})
 }
 
-/// Build the same `{rows:[...]}` shape browser-check slots writes, from direct state reads.
 pub(crate) fn browser_slots_json(
     fleet: &Json,
     local: &str,
@@ -501,7 +487,6 @@ fn local_backend(machine: &Json) -> Result<LocalBackend, String> {
     })
 }
 
-/// Read the dashboard computer's backend state directly.
 pub(crate) async fn read_local_browser_state(machine: &Json) -> Result<BrowserState, String> {
     let backend = local_backend(machine)?;
     read_local_browser_state_with(
@@ -636,7 +621,6 @@ async fn local_display_problem() -> Option<String> {
     (!result.stdout.trim().is_empty()).then(|| result.stdout.trim().to_owned())
 }
 
-/// Read a remote backend's JSON state files over one read-only SSH command.
 pub(crate) async fn read_remote_browser_state(
     host: aac_status::produce::machines::HostOs,
     alias: &str,
@@ -696,7 +680,6 @@ jq -nc --argjson caps "$caps" --argjson browsers "$browsers" --argjson records "
 "#.to_owned()
 }
 
-/// Read one Simlock worker's devices and leases from its SQLite state file.
 pub(crate) fn read_simlock_worker(
     state_path: &std::path::Path,
     config_path: &std::path::Path,
@@ -844,7 +827,6 @@ fn worker_capacity(config: &Json, devices: &[Json]) -> Json {
     json!({"ios": entry(Some("ios")), "android": entry(Some("android")), "global": entry(None)})
 }
 
-/// Read the gateway's live aggregate without starting the Simlock CLI.
 pub(crate) fn read_simlock_gateway(
     config_path: &std::path::Path,
     token_path: &std::path::Path,
@@ -943,9 +925,6 @@ fn agent_token_path(
     Ok(direct)
 }
 
-/// Read-only remote shell snippet that queries the Simlock gateway's loopback `/v1/status`
-/// directly on its host without copying any credential to the caller or placing the token in
-/// process argv (`curl -K -` reads the Authorization header from stdin).
 pub(crate) fn remote_simlock_command(machine: &str) -> Result<String, String> {
     if machine.is_empty()
         || !machine
@@ -972,7 +951,6 @@ printf 'header = "Authorization: Bearer %s"\n' "$tok" | curl -sS --fail --max-ti
     ))
 }
 
-/// Read the Simlock gateway's live `/v1/status` JSON over one read-only SSH command.
 pub(crate) async fn read_remote_simlock_gateway(
     alias: &str,
     machine: &str,

@@ -1,7 +1,3 @@
-//! Mac desktop packages (Python `detect_desktop` mac, `update_mac` and helpers).
-//! A running app is never quit, closed, restarted or killed: its update waits
-//! until the user quits it, and that is reported (`quit_first`) before any
-//! download whenever the newer version is already known.
 use super::{
     RESERVE, current, desktop_budget, desktop_running, download_desktop, download_json, failed,
     quit_first, result, version_tuple, xml,
@@ -17,14 +13,11 @@ use std::{
     time::Duration,
 };
 
-/// Claude's darwin packages live on the publisher's plain-CDN release feed; the old
-/// claude.ai redirect answers 403 to every non-browser client.
 pub(super) const CLAUDE_DARWIN_FEED: &str =
     "https://downloads.claude.ai/releases/darwin/universal/RELEASES.json";
 pub(super) const CLAUDE_DARWIN_PREFIX: &str = "https://downloads.claude.ai/releases/darwin/";
 pub(super) const CODEX_DMG: &str = "https://persistent.oaistatic.com/codex-app-prod/ChatGPT.dmg";
 
-/// Python `MAC`: (bundle name, bundle identifier, team).
 pub(super) fn bundle(app_id: &str) -> (&'static str, &'static str, &'static str) {
     if app_id == "codex-desktop" {
         ("ChatGPT.app", "com.openai.codex", "2DC432GLL2")
@@ -33,8 +26,6 @@ pub(super) fn bundle(app_id: &str) -> (&'static str, &'static str, &'static str)
     }
 }
 
-/// Python `bundle_info(path)`: the bundle's `Info.plist`, or an empty map.
-/// XML lists are read here; a binary list goes through the system reader.
 pub(super) async fn bundle_info(cx: &Context, path: &Path) -> Map<String, Value> {
     let plist = path.join("Contents/Info.plist");
     let aac_files::read::Read::Bytes(bytes, _) = aac_files::read::read(
@@ -77,7 +68,6 @@ fn short_version(info: &Map<String, Value>) -> Option<String> {
     text(info, "CFBundleShortVersionString").and_then(version_text)
 }
 
-/// Python `detect_desktop` on the Mac.
 pub(super) async fn detect(cx: &Context, app_id: &'static str) -> Option<Installed> {
     let (name, identity, _) = bundle(app_id);
     for path in [
@@ -108,8 +98,6 @@ pub(super) async fn detect(cx: &Context, app_id: &'static str) -> Option<Install
     None
 }
 
-/// Python `verify_mac(app, app_id)`: the bundle's identity and version, a deep strict
-/// code signature, and the publisher's team. Any failure is `signature_failed`.
 pub(super) async fn verify(
     cx: &Context,
     app: &Path,
@@ -157,7 +145,6 @@ pub(super) async fn verify(
     Ok(info)
 }
 
-/// The `*.app` bundles in `folder` whose identifier is `identity`.
 async fn apps_in(cx: &Context, folder: &Path, identity: Option<&str>) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let Ok(entries) = std::fs::read_dir(folder) else {
@@ -179,7 +166,6 @@ async fn apps_in(cx: &Context, folder: &Path, identity: Option<&str>) -> Vec<Pat
     found
 }
 
-/// Python `dmg_candidates`: mount the fixed publisher DMG; (matching apps, device to detach).
 async fn dmg_candidates(
     cx: &Context,
     install: &Installed,
@@ -234,10 +220,6 @@ async fn dmg_candidates(
     Ok((candidates, attached))
 }
 
-/// Python `claude_release_url`: Claude's own release feed names the newer package,
-/// or `None` when the installed app is current. Checking the small feed first keeps
-/// a current app from downloading hundreds of megabytes and lets a running app
-/// report `quit_first` before any download.
 async fn claude_release_url(
     cx: &Context,
     install: &Installed,
@@ -276,8 +258,6 @@ async fn claude_release_url(
     Err(UpdateFailure::failed())
 }
 
-/// Python `claude_zip_candidates`: the package, expanded with ditto (it keeps
-/// symlinks, resources and the code signature intact).
 async fn claude_zip_candidates(
     cx: &Context,
     install: &Installed,
@@ -303,15 +283,10 @@ async fn claude_zip_candidates(
     Ok(apps_in(cx, &extracted, install.identity.as_deref()).await)
 }
 
-/// Python `package_memory(install)`: the version of the last verified Mac DMG, keyed
-/// by its HEAD fingerprint.
 pub(super) fn package_memory(cx: &Context, app_id: &str) -> PathBuf {
     cx.state.join(format!("{app_id}-mac-package.json"))
 }
 
-/// Python `remembered_dmg_version`: the verified version of this exact published DMG,
-/// or `None` when it was never verified here. The Codex DMG has no version feed;
-/// without this every check of a running Codex would download 750 MB.
 pub(super) fn remembered_dmg_version(
     cx: &Context,
     install: &Installed,
@@ -348,14 +323,12 @@ fn remember_dmg_version(
     }
 }
 
-/// What one Mac update left behind for its cleanup (Python's `finally`).
 #[derive(Default)]
 struct Swap {
     attached: Option<String>,
     stage: Option<PathBuf>,
     backup: Option<PathBuf>,
     installed: bool,
-    /// The version now installed (Python `install.version` after the swap).
     version: Option<String>,
 }
 
@@ -378,7 +351,6 @@ fn writable(path: &Path) -> bool {
     }
 }
 
-/// Python `shutil.copytree(source, target, symlinks=True)`.
 fn copy_tree(source: &Path, target: &Path) -> std::io::Result<()> {
     std::fs::create_dir(target)?;
     for entry in std::fs::read_dir(source)? {
@@ -399,11 +371,6 @@ fn copy_tree(source: &Path, target: &Path) -> std::io::Result<()> {
     std::fs::set_permissions(target, std::fs::metadata(source)?.permissions())
 }
 
-/// Python `update_mac`: update only while the app is not running; never quit it.
-/// A running app with a newer version reports `quit_first` within seconds: Claude
-/// knows the newer version from its small release feed, Codex from the remembered
-/// fingerprint of its last verified DMG. Only when the version is unknown does a
-/// running Codex wait for the download (shown live) before it can say so.
 pub(super) async fn update(cx: &Context, install: &Installed) -> AppRow {
     let running = match desktop_running(cx, install).await {
         Ok(running) => running,

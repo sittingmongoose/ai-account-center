@@ -1,4 +1,3 @@
-//! Sign in again and provider preparation for Lane G's existing interactive session.
 use super::{
     NativeOwners, lifecycle_antigravity as antigravity, lifecycle_codex as codex,
     lifecycle_jobs::Jobs,

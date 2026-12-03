@@ -10,7 +10,6 @@ use std::path::Path;
 
 const INPUT_MAX: u64 = 256 * 1024;
 
-/// The Codex environment keys the CLI may see, in `codex-account-lifecycle.ts` PASSED_ENV order.
 const CODEX_PASSED_ENV: [&str; 15] = [
     "PATH",
     "HOME",
@@ -37,7 +36,6 @@ const CODEX_PASSED_ENV: [&str; 15] = [
     deny_unknown_fields
 )]
 enum Request {
-    /// Build the Codex device-auth command after creating its private staging folder.
     CodexPrepare {
         root: String,
         staging: String,
@@ -45,22 +43,27 @@ enum Request {
         cli: String,
         env: Value,
     },
-    /// Decode a local Codex login file's identity and digest its bytes.
-    CodexLogin { path: String, complete: bool },
-    /// Whether a saved profile holds the live native login.
-    CodexSavedLive { native: String, profile: String },
-    /// Whether a fresh login is a saved profile's own account and person.
+    CodexLogin {
+        path: String,
+        complete: bool,
+    },
+    CodexSavedLive {
+        native: String,
+        profile: String,
+    },
     CodexSameIdentity {
         saved: Option<IdentityInput>,
         meta_email: Option<String>,
         meta_account: Option<String>,
         fresh: IdentityInput,
     },
-    /// The fixed Muse remote login command for a config home.
-    MuseCommands { home_id: Option<String> },
-    /// Validate the Muse login email and map it to the job result.
-    MuseValidateEmail { account_id: String, email: String },
-    /// The Antigravity bubblewrap argv and allowlisted environment for a staging folder.
+    MuseCommands {
+        home_id: Option<String>,
+    },
+    MuseValidateEmail {
+        account_id: String,
+        email: String,
+    },
     AntigravitySandbox {
         bus_config: String,
         mask: String,
@@ -284,7 +287,6 @@ fn muse_home_id(home_id: Option<&str>) -> Option<&str> {
     }
 }
 
-/// The fixed Muse remote login command. Identity reads use the native agent verb.
 pub(crate) fn muse_commands(home_id: Option<&str>) -> Option<Value> {
     let id = muse_home_id(home_id)?;
     let prefix = if id.is_empty() {
@@ -296,8 +298,6 @@ pub(crate) fn muse_commands(home_id: Option<&str>) -> Option<Value> {
     Some(json!({"status": "ok", "remoteLogin": remote_login}))
 }
 
-/// The Muse login email rule: one `@`, non-empty whitespace-free local and domain, a dot inside
-/// the domain, at most 254 characters (`complete`'s regex and length cap).
 pub(crate) fn muse_email_valid(email: &str) -> bool {
     if email.chars().count() > 254 {
         return false;
@@ -318,7 +318,6 @@ pub(crate) fn muse_email_valid(email: &str) -> bool {
         .any(|(i, c)| *c == '.' && i > 0 && i < chars.len() - 1)
 }
 
-/// The Antigravity CLI environment allowlist (`signin-sandbox.ts` PASSED_ENV), in order.
 const AGY_PASSED_ENV: [&str; 19] = [
     "USER",
     "LOGNAME",
@@ -343,8 +342,6 @@ const AGY_PASSED_ENV: [&str; 19] = [
 const AGY_WORKDIR: &str = "AAC-signin";
 const AGY_DBUS_RUN_SESSION: &str = "/usr/bin/dbus-run-session";
 
-/// The exact bubblewrap argv and allowlisted environment (`sandboxArgs`/`sandboxEnvironment`).
-/// Declines when the real home is not absolute, so TypeScript answers.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn antigravity_sandbox(
     bus_config: &str,
@@ -433,7 +430,6 @@ pub(crate) fn antigravity_sandbox(
     Some(json!({"status": "ok", "sandboxArgs": args, "env": Value::Object(command_env)}))
 }
 
-/// One registry mutation under the caller-held directory lease.
 #[cfg(unix)]
 #[derive(Deserialize)]
 #[serde(
@@ -443,27 +439,22 @@ pub(crate) fn antigravity_sandbox(
     deny_unknown_fields
 )]
 enum RegistryEdit {
-    /// Insert a profile (`createProfile`); `meta` is spread over the base in order.
     Create {
         name: String,
         created: String,
         meta: Vec<(String, FieldValue)>,
     },
-    /// Merge a partial update (`updateProfile`).
     Update {
         name: String,
         partial: Vec<(String, FieldValue)>,
     },
 }
 
-/// A metadata field value: a string or null.
 #[cfg(unix)]
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum FieldValue {
-    /// A string scalar.
     Str(String),
-    /// A null scalar.
     Null,
 }
 

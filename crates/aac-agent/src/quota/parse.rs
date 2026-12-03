@@ -40,8 +40,6 @@ fn api_number(v: &Value) -> Option<f64> {
         _ => None,
     }
 }
-/// `plan_common.reset_at`: numeric seconds/milliseconds or a datetime string normalized by
-/// `datetime.fromisoformat(...replace("Z", "+00:00"))`, then years 2000 to 2200 only.
 fn reset(v: &Value) -> Value {
     if v.is_null() || v.is_boolean() {
         return Value::Null;
@@ -451,7 +449,6 @@ fn kimi(p: &Value) -> Value {
     let plan = plan.map(str::to_owned).or_else(|| kimi_new_level(level));
     valid(json!(plan), windows)
 }
-/// `re.fullmatch(r"LEVEL_[A-Z]{1,16}(?:_[A-Z]{1,16}){0,2}", level)`, then each word capitalized.
 fn kimi_new_level(level: &str) -> Option<String> {
     let rest = level.strip_prefix("LEVEL_")?;
     let words: Vec<&str> = rest.split('_').collect();
@@ -655,7 +652,6 @@ fn plan_label(v: &Value) -> Value {
             .map_or(Value::Null, |name| json!(name))
     }
 }
-/// Python `value.replace("_", " ")`, then `len <= 32`, `PLAN_NAME.fullmatch` and no `[0-9]{4}`.
 fn plan_name(value: &str) -> Option<String> {
     let name = value.replace('_', " ");
     if name.chars().count() > 32 || !name.is_ascii() {
@@ -1128,11 +1124,6 @@ mod zai_feature_code_tests {
 #[cfg(test)]
 mod rounding_tests {
     #![allow(clippy::excessive_precision)]
-    /// CPython's own answers (recorded when the Python collector still ran; the generator harness is retired) through
-    /// the window the collector builds: every sampled exact tie at eight places, both neighbouring doubles of each,
-    /// the review's Kimi witnesses and random values. Scaling by 1e8 and rounding half away from zero missed 136 of
-    /// these rows. The rounding itself is `aac_num::py::round` (crates/aac-num/tests/corpus.rs holds the wider
-    /// CPython corpus).
     #[test]
     fn remaining_percent_rounds_exactly_as_python_round() {
         let table: serde_json::Value = serde_json::from_str(include_str!(
@@ -1162,8 +1153,6 @@ mod rounding_tests {
         assert_eq!(w["remainingPercent"], serde_json::json!(99.85351562));
     }
 
-    /// `plan_common.reset_at` on a fractional timestamp: Python rounds to the microsecond first, so a time within half
-    /// a microsecond of the next second is that second (the old floor wrote the second before).
     #[test]
     fn reset_seconds_round_like_fromtimestamp() {
         let at = |v: serde_json::Value| super::reset(&v);
@@ -1197,7 +1186,6 @@ mod rounding_tests {
 
 #[cfg(test)]
 mod packs_clock_tests {
-    //! Wonder L13: an out-of-domain clock declines the whole verb instead of comparing against "".
     use super::*;
 
     fn payload() -> Value {

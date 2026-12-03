@@ -1,4 +1,3 @@
-//! G2: the Accounts and tray response from the dashboard generation shared with Home.
 use crate::account_usage::AccountUsageCache;
 use crate::account_usage::{prepared, source};
 use crate::feed::Feeds;
@@ -95,7 +94,6 @@ pub(crate) fn latest(
     latest_with(cache, uri, headers, secure, false, false)
 }
 
-/// Serve the same generation to a caller whose transport was already authenticated.
 pub(crate) fn latest_for_access(
     cache: &AccountUsageCache,
     uri: &Uri,

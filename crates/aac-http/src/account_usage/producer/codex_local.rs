@@ -1,4 +1,3 @@
-//! The bare Codex profile may recover quota from its local desktop rollout.
 use aac_files::read::{self, Ancestors, ReadPolicy};
 use serde_json::{Value, json};
 use std::{

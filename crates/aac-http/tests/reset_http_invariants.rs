@@ -732,9 +732,6 @@ async fn reset_live_codex_any_usage_prepare_wrong_caller_and_claim_over_http() {
     );
 }
 
-/// A T3 instance's own Codex login for `account` (a ChatGPT user id, so its identity does not
-/// carry the email), fresh enough that Codex has no reason to renew it. Returns the folder and
-/// the inventory identity key a pin records.
 #[cfg(target_os = "linux")]
 fn seed_t3_login(home: &Path, name: &str, account: &str, user: &str) -> (PathBuf, String) {
     let folder = home.join(".codex-t3").join(name);
@@ -773,11 +770,6 @@ fn seed_t3_login(home: &Path, name: &str, account: &str, user: &str) -> (PathBuf
     (folder, identity)
 }
 
-/// Central Logins step 3 on: the saved copies are retired, and each pinned profile is read and
-/// claimed through a sanitized private temp `CODEX_HOME` built from its T3 instance's login,
-/// never running Codex in T3's live home. A profile with no pin is refused with the step 3 reason;
-/// a T3 login whose email mismatches the pin is refused as another account before Codex starts;
-/// switching T3 to account B before claim never starts Codex on account B.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn step3_reset_claims_read_and_claim_through_the_pinned_t3_login() {
@@ -997,10 +989,6 @@ for line in sys.stdin:
     );
 }
 
-/// H1: a fresh T3 access token (1 hour left, last_refresh 1 day ago) rejected by workspace
-/// discovery with HTTP 401 must NEVER trigger an OAuth token refresh or modify T3's auth.json,
-/// on either a reset read or an approved send; the read must fail honestly with
-/// `step3-reset-renewal-due`, and the private temp CODEX_HOME must be deleted on every exit path.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn step3_reset_claims_401_workspace_discovery_never_refreshes_or_modifies_t3_login() {
@@ -1439,9 +1427,6 @@ for line in sys.stdin:
     }
 }
 
-/// Recheck M2: the step-3 Codex child receives an explicit minimal environment so inherited
-/// workload identity / ambient auth env vars cannot override the captured pin, while the
-/// saved-copy (switch off) child keeps its existing inherited environment.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn step3_codex_child_uses_minimal_env_blocking_workload_identity_while_saved_copy_keeps_env()
@@ -1703,10 +1688,6 @@ for line in sys.stdin:
     );
 }
 
-/// Recheck L1: when a dashboard is SIGKILLed mid-read after creating a sanitized CODEX_HOME,
-/// the orphaned directory lives inside the reset service's owner-only runtime location and is
-/// securely reclaimed when the dashboard restarts, without touching non-prefix entries or
-/// following symlinks.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn step3_killed_dashboard_orphaned_codex_home_is_reclaimed_on_restart() {
@@ -2060,11 +2041,6 @@ fn reset_url_scrubbing_matches_security_contract() {
     );
 }
 
-/// Blocker 2 (off-host Unraid container): with `AAC_DASHBOARD_COMPUTER=none`, zero local T3
-/// Codex homes, and NO `codex` binary in the container's PATH, step-3 Codex reset reads and
-/// claims execute ON the T3 computer (`ubuntu-vm`) via the hash-pinned `aac-agent --codex-reset`
-/// over SSH with zero tokens on the wire, preserving pre-consume 401 -> `not-sent` with
-/// `step3-reset-renewal-due`, post-consume error -> ambiguous, and switch-off byte-identical.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn step3_offhost_codex_reset_claims_run_over_ssh_through_pinned_agent() {
@@ -2448,14 +2424,6 @@ elif action == 'send':
     }
 }
 
-/// Round-1 H1 (HTTP end-to-end):
-/// - Pre-consume refusals on send (identity-changed from rotated T3 login before launch, AND
-///   remote launcher exit 87 refusing changed agent hash before exec) MUST settle as `not-sent`,
-///   clear the pending hold (`pending: false`), and allow a subsequent `prepare` without
-///   `check-again-required`.
-/// - Lost reply (SSH exit 255 / disconnect) and post-consume error MUST keep `claimed-unconfirmed`
-///   with `pending: true`.
-/// - Also verifies on-host T3 login rotation between the claim's fresh read and send through HTTP.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn step3_offhost_preconsume_refusals_settle_not_sent_while_postconsume_stays_pending() {
@@ -3008,13 +2976,6 @@ for line in sys.stdin:
     assert_eq!(next_prep.status(), StatusCode::OK);
 }
 
-/// Round-2 Finding 1 (HTTP end-to-end, both on-host and off-host):
-/// Drive the EXACT SAME transient non-401 JSON-RPC error through the shared Codex executor at
-/// both phases:
-/// 1. On `account/rateLimits/read` during `send` (strictly before `consume`) -> settles as
-///    `not-sent` with `pending: false`, 0 consume calls, and subsequent `prepare` succeeds (200).
-/// 2. On `account/rateLimitResetCredit/consume` -> stays `claimed-unconfirmed` with `pending: true`,
-///    1 consume call, and subsequent `prepare` is refused with 409 `check-again-required`.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn step3_same_jsonrpc_error_preconsume_not_sent_postconsume_ambiguous_onhost_and_offhost() {
@@ -3538,14 +3499,6 @@ sys.stdout.buffer.write(b''.join(chunks))
     }
 }
 
-/// Astra Max Finding 1 (HTTP end-to-end, off-host):
-/// Prepare and the claim's fresh read succeed over SSH; just before the claim's successful
-/// fresh-read reply returns, a hook damages, makes unreadable, removes, or drops the selected
-/// profile from `<ccs>/codex-profiles.yaml` (or damages `<ccs>/logins-step3.json`).
-/// `send_claim`'s local lookup fails strictly before SSH or Codex start, so the claim must
-/// settle as `not-sent` with `pending: false`, zero SSH `send` requests, zero `consume` calls,
-/// and `prepare` succeeds right after restoring the metadata. Post-dispatch errors still remain
-/// ambiguous (`claimed-unconfirmed`, `pending: true`), and switch-off keeps legacy behavior.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn step3_offhost_local_registry_lookup_failure_settles_not_sent_without_ssh_send() {

@@ -1,10 +1,3 @@
-//! Compact agent-reports reader (`v1/writers/<writer>/{thread.json,tasks.json,cards/*.json}`).
-//!
-//! Replaces retained `serde_json::Value` DOM trees (`Arc<Json>` in `SeenReport`) with typed
-//! compact projections (`CompactThreadDoc`, `CompactTasksDoc`, `CompactCardDoc`), inline
-//! `[u8; 32]` SHA-256 digests, numeric `StatStamp`, and pre-computed wire validity + content
-//! hashes. Byte-for-byte parity with `aac_status::share::reports::AgentReportsReader`.
-
 use super::primitives::{
     CompactProblem, CompactSha, CompactTransientMisses, StatStamp, proto_named_str, wire_order,
 };
@@ -311,19 +304,15 @@ pub(crate) struct CompactLink {
     pub(crate) path: Box<str>,
 }
 
-/// Compact typed projection of `agent-reports/thread@1`.
 #[derive(Clone, Debug)]
 pub(crate) struct CompactThreadDoc {
     pub(crate) writer: Box<str>,
     pub(crate) seq: u64,
     pub(crate) written_at: Box<str>,
-    /// Compact JSON object of additive v2/v3 keys in original order (`None` when none present).
     pub(crate) v2_v3_json: Option<Box<[u8]>>,
-    /// True when `v2` inserted `"progress"` so `to_json()` preserves its v2 key position.
     pub(crate) has_v2_progress: bool,
     pub(crate) ttl_seconds: Option<u64>,
     pub(crate) agent: CompactAgent,
-    /// True only for synthetic test fixtures that omitted `"agent"` entirely.
     pub(crate) agent_absent: bool,
     pub(crate) project: Option<Box<str>>,
     pub(crate) stream: Option<Box<str>>,
@@ -332,7 +321,6 @@ pub(crate) struct CompactThreadDoc {
     pub(crate) blocked_on: Option<Box<CompactBlockedOn>>,
     pub(crate) progress: Option<Box<CompactProgress>>,
     pub(crate) links: Box<[CompactLink]>,
-    /// Compact JSON of any non-standard keys present only in synthetic unit-test fixtures.
     pub(crate) extra_raw_json: Option<Box<[u8]>>,
 }
 
@@ -539,11 +527,8 @@ pub(crate) struct CompactLanded {
     pub(crate) at: Option<Box<str>>,
 }
 
-/// Optional rarely-present task item fields boxed behind one pointer so the common
-/// task item pays only 8 bytes instead of 160+.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CompactTaskItemExtras {
-    /// Each `Option<Option<Box<str>>>`: `None` = key omitted, `Some(None)` = `null`, `Some(Some(s))` = string.
     pub(crate) due: Option<Option<Box<str>>>,
     pub(crate) due_day: Option<Option<Box<str>>>,
     pub(crate) due_note: Option<Option<Box<str>>>,
@@ -742,13 +727,11 @@ impl CompactTaskItem {
     }
 }
 
-/// Compact typed projection of `agent-reports/tasks@1`.
 #[derive(Clone, Debug)]
 pub(crate) struct CompactTasksDoc {
     pub(crate) writer: Box<str>,
     pub(crate) seq: u64,
     pub(crate) written_at: Box<str>,
-    /// Compact JSON object of additive v2 keys (`None` when absent).
     pub(crate) v2_json: Option<Box<[u8]>>,
     pub(crate) project: Box<str>,
     pub(crate) project_label: Option<Box<str>>,
@@ -864,8 +847,6 @@ impl CompactTasksDoc {
     }
 }
 
-/// Compact projection of `agent-reports/card@1`: hot typed fields for filtering/check/answers
-/// plus compact `js_text` UTF-8 bytes (never a retained `serde_json::Value` tree).
 #[derive(Clone, Debug)]
 pub(crate) struct CompactCardDoc {
     pub(crate) id: Box<str>,
@@ -873,7 +854,6 @@ pub(crate) struct CompactCardDoc {
     pub(crate) seq: u64,
     pub(crate) state: CardState,
     pub(crate) kind: Box<str>,
-    /// Compact `js_text` UTF-8 bytes of the projected card document.
     pub(crate) doc_json: Box<[u8]>,
 }
 
@@ -899,8 +879,6 @@ impl CompactCardDoc {
     }
 }
 
-/// Compact equivalent of `aac_status::produce::answered::ResolvedWaits` over `CompactSeenReport`
-/// cards without deserializing closed card documents.
 pub(crate) struct CompactResolvedWaits {
     writers: HashMap<Box<str>, HashMap<Box<str>, bool>>,
 }
@@ -924,7 +902,6 @@ impl CompactResolvedWaits {
     }
 }
 
-/// Mirrors `aac_status::produce::answered::resolved_card_waits` directly on compact cards.
 pub(crate) fn compact_resolved_card_waits(
     cards: &[Arc<CompactSeenReport>],
     closed: &HashSet<String>,
@@ -958,8 +935,6 @@ pub(crate) fn compact_resolved_card_waits(
     CompactResolvedWaits { writers }
 }
 
-/// True when a thread's `blockedOn` is an owner wait explained by a resolved card
-/// (matches `aac_status::read_status_reports::ReportView::new` cleared-writer computation).
 pub(crate) fn compact_cleared_writers(
     threads: &[Arc<CompactSeenReport>],
     cards: &[Arc<CompactSeenReport>],
@@ -1007,7 +982,6 @@ impl CompactReportDoc {
     }
 }
 
-/// One accepted report revision in compact typed form, shared (`Arc`) between reader and snapshot.
 #[derive(Clone, Debug)]
 pub(crate) struct CompactSeenReport {
     pub(crate) file: Box<str>,
@@ -1017,9 +991,7 @@ pub(crate) struct CompactSeenReport {
     pub(crate) first_seen_at: u64,
     pub(crate) written_at_ms: i64,
     pub(crate) problem: Option<Box<CompactProblem>>,
-    /// Pre-checked once at parse time: `wire_order(&doc) && !proto_named(&doc)` and safe metadata.
     pub(crate) doc_valid_wire: bool,
-    /// SHA-256 of the projected doc's canonical `js_text` bytes (avoids serializing all docs on publish).
     pub(crate) doc_hash: [u8; 32],
 }
 
@@ -1136,7 +1108,6 @@ impl CompactSeenReport {
     }
 }
 
-/// Compact snapshot of `AgentReportsReader`.
 #[derive(Clone, Debug)]
 pub(crate) struct CompactAgentReportsState {
     pub(crate) root: Box<str>,
@@ -1147,7 +1118,6 @@ pub(crate) struct CompactAgentReportsState {
     pub(crate) tasks: Box<[Arc<CompactSeenReport>]>,
     pub(crate) cards: Box<[Arc<CompactSeenReport>]>,
     pub(crate) problems: Box<[CompactProblem]>,
-    /// Board paths in exact scan order (`(given_path, mtime_ms)`).
     pub(crate) boards: Box<[(Box<str>, Option<f64>)]>,
 }
 
@@ -1252,8 +1222,6 @@ impl CompactAgentReportsState {
             && self.cards.iter().all(|r| r.is_valid_wire())
     }
 
-    /// Fast deterministic content hash (matches every observable field, including cleared blockers)
-    /// so `Produce::publish` can detect unchanged report generations without serializing multi-MB JSON.
     pub(crate) fn content_hash(&self, cleared: &HashSet<Box<str>>) -> [u8; 32] {
         let mut h = Sha256::new();
         h.update(b"compact-reports-v1:");
@@ -1322,7 +1290,6 @@ impl CompactAgentReportsState {
         h.finalize().into()
     }
 
-    /// Materialize the exact JSON snapshot for legacy `/internal/status/inputs` or parity tests.
     pub(crate) fn state_json(&self, scanned_at_override: Option<u64>) -> Json {
         let mut out = Map::new();
         out.insert("root".to_owned(), Json::from(self.root.as_ref()));
@@ -1357,7 +1324,6 @@ impl CompactAgentReportsState {
         Json::Object(out)
     }
 
-    /// Materialize transient `AgentReportsState` ONLY when `pinned_panel` runs (never retained).
     pub(crate) fn to_agent_reports_state(&self) -> AgentReportsState {
         let mut boards = Map::new();
         for (k, v) in &self.boards {
@@ -2158,10 +2124,6 @@ fn valid_report_label_id(
     Ok(parsed)
 }
 
-/// Parse an agent-report document, matching the published `agent-reports/{thread,tasks,card}@1`
-/// JSON schemas where `project` and `stream` are plain strings (without requiring slug syntax).
-/// All secret scanning, size caps, control-character checks, and every other field rule stay
-/// identical to `aac_status::share::report::parse_report_file`.
 fn parse_report_for_compact(
     kind: ReportKind,
     bytes: &[u8],

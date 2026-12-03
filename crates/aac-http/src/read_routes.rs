@@ -1,7 +1,3 @@
-//! Read-route candidates. Inputs come only from guarded TS handlers over the existing source
-//! owners. Supported raw inputs compose here; anything else is a named decline (L1), which the
-//! bridge logs per route and reason before the TS handler answers. Routing is by the table's
-//! handler, then one typed parse of the input (no `Value` probe first).
 use crate::table::Handler;
 use aac_views::decline::Decline;
 use serde::Deserialize;
@@ -18,8 +14,6 @@ fn snapshot(bytes: &[u8]) -> Result<Snapshot, Decline> {
     crate::json_object::from_slice(bytes, &["snapshot"]).map_err(|_| Decline::Shape)
 }
 
-/// `root` is the service's own canonical boot root (never a path from the TS input). Runs on the
-/// blocking pool.
 pub(crate) fn answer(
     handler: Handler,
     path: &str,
@@ -84,8 +78,6 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
 
-    /// A media body whose root does not exist: the file itself is a 404, which is an answer, so the
-    /// only thing that can turn this call into a decline is the query.
     const FILES: &str = r#"{"kind":"media","root":"/nonexistent-root","writer":"vm.x","path":"a.png","range":null,"head":false}"#;
 
     #[test]

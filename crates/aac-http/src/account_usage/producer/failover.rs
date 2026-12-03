@@ -1,5 +1,3 @@
-//! The producer's failover effects and targets: the same agent transport, dashboard hosts and
-//! clock the TS coordinator used, so one `FailoverCoordinator` serves every provider.
 use super::claude::manifest_profile;
 use super::{Producer, source_host};
 use crate::account_usage::coordinator::{
@@ -15,7 +13,6 @@ use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 
-/// The coordinator's transport, host list and clock, all borrowed from the producer's boot.
 struct Effects {
     agents: Arc<Agents>,
     collection: Arc<Collection>,
@@ -68,7 +65,6 @@ impl FailoverDeps for Effects {
 }
 
 impl Producer {
-    /// The producer's one coordinator over its own transport, hosts and file owners.
     pub(crate) fn failover(&self) -> Arc<FailoverCoordinator> {
         self.failover.clone()
     }
@@ -85,8 +81,6 @@ pub(super) fn coordinator(
     ))
 }
 
-/// The TS `claudeTarget`: the Windows launcher is the quota source, and the profile's own
-/// manifest entry is the binding that a Re-check revalidates.
 pub(super) fn claude_target(root: &Path, profile: &Value) -> Option<UsageFailoverTarget> {
     let email = profile["email"].as_str()?.to_owned();
     let id = profile["id"].as_str();
@@ -141,7 +135,6 @@ pub(super) fn claude_target(root: &Path, profile: &Value) -> Option<UsageFailove
     })
 }
 
-/// The TS `failoverTarget` of an additional registry source.
 pub(super) fn additional_target(
     root: &Path,
     source: &crate::account_usage::sources::Source,

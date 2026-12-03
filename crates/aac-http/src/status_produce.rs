@@ -1,29 +1,3 @@
-//! G16c: the Status feed's producers in the service, under the owned Status group.
-//!
-//! The TypeScript `StatusService` used to build every fed generation itself: its collectors
-//! (machines, browser-check, Simlock, pinned threads, the usage sample), its answer history and
-//! its `Intl` facts. This module runs them here, at the same cadence and under the same rules:
-//!
-//! - the 10 s report scan is [`crate::status_owned`]'s; after each pass the six sources are
-//!   rebuilt from its snapshots (the answers' shared copies fed into the answer store first);
-//! - the 60 s collect ([`Produce::maybe_collect`], and at once after a quiet spell) reads this
-//!   computer and the other machines over ssh, browser-check's fleet/backend state files and
-//!   Simlock's gateway status; a read that fails keeps the last good reading and names the part;
-//! - the pinned threads are re-read with every collect and composed over the reports;
-//! - the answer history is read from the store (G16b's engine) and merged with verified share
-//!   copies, as `readAnswerHistory` did;
-//! - the facts are built here ([`aac_status::produce::facts`]) from the display zone's offsets,
-//!   which the front door supplies with each request (its `Intl` is the one engine fact a
-//!   server cannot reproduce); every word is written from them.
-//!
-//! A source whose data text did not change keeps its generation, so a request is not disturbed
-//! by a producer pass that found the same readings. Any change publishes `status-changed` (at
-//! most one every 5 s), which the front door rebroadcasts to `/ws`.
-//!
-//! Anything this side cannot prove declines: a request with no zone facts, an answer store it
-//! cannot read, a pinned composition whose documents fail their projection. The front door then
-//! answers with its own producers, which it restarts on the first decline.
-
 use crate::answers_owned::AnswersOwned;
 use crate::compact_share::registry::CompactRegistrySnapshot;
 use crate::compact_share::reports::CompactAgentReportsState;
@@ -49,7 +23,6 @@ pub(crate) use aac_status::produce::usage::UsageInput;
 use aac_status::share::js_text;
 use sha2::Digest;
 
-/// The Status usage input uses the same snapshot projection as the share publisher.
 #[derive(Default)]
 pub(crate) struct UsageSamples(aac_snapshot::history::RecentReadings);
 
@@ -90,11 +63,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// The collect cadence (`COLLECT_EVERY_MS`).
 const COLLECT_EVERY_MS: u64 = 60_000;
-/// A page read within this window keeps the process-starting collectors running.
 const DEMAND_WINDOW_MS: u64 = 15 * 60_000;
-/// The hint throttle (`HINT_GAP_MS`): one `status-changed` per window.
 const HINT_GAP_MS: u64 = 5_000;
 
 const REPORTS: &str = "status-reports";
@@ -116,7 +86,6 @@ fn clamp_i64(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 
-/// One machine's pin state across collects (`PinnedThreadsCollector`'s `MachineState`).
 #[derive(Clone, Default)]
 struct PinMachine {
     last_good: Option<aac_status::pins::PinsRead>,
@@ -125,7 +94,6 @@ struct PinMachine {
     problem: Option<(String, u64)>,
 }
 
-/// Every machine's pins, the merged list and the panel's notes.
 #[derive(Default)]
 struct Pins {
     machines: BTreeMap<String, PinMachine>,
@@ -134,18 +102,13 @@ struct Pins {
     collected: bool,
 }
 
-/// The display zone a request (or boot preference) named, kept between requests.
 #[derive(Clone)]
 struct RequestZone {
     name: String,
     zone: Zone,
-    /// Fallback instant inside `zone`'s proved window when a caller/test sends a synthetic
-    /// historical clock whose window does not contain wall-clock `now_ms()`.
     sample_now: u64,
 }
 
-/// One immutable, atomically swapped generation set of all six fed Status sources.
-/// Readers clone this `Arc` in nanoseconds and never wait on a producer pass.
 #[derive(Clone)]
 struct Published {
     zone_name: String,
@@ -156,7 +119,6 @@ struct Published {
 #[derive(Clone)]
 enum PublishedState {
     Ready(Arc<Published>),
-    /// A finished producer pass whose inputs could not be proved: decline honestly by name.
     Declined {
         zone_name: String,
         zone: Zone,
@@ -179,8 +141,6 @@ impl PublishedState {
     }
 }
 
-/// Mutable producer inputs, held under `Produce::state` ONLY for quick Arc clones/swaps.
-/// Never held across I/O, answers refresh, pinned composition, source building, or feed puts.
 struct State {
     quota: Arc<Json>,
     registry: Arc<CompactRegistrySnapshot>,
@@ -207,8 +167,6 @@ struct State {
     hinted_at: u64,
 }
 
-/// Cheap snapshot taken from `State` under a microsecond lock so `publish_once` can compute
-/// completely outside `Produce::state` and `Produce::published`.
 struct PublishSnapshot {
     quota: Arc<Json>,
     registry: Arc<CompactRegistrySnapshot>,
@@ -235,8 +193,6 @@ struct PublishSnapshot {
 type HeldSource = ([u8; 32], [u8; 32], Arc<Generation>);
 type ChangedSource = (usize, &'static str, [u8; 32], [u8; 32], Arc<Generation>);
 
-/// Owned exclusively by the serialized publisher (`Produce::publisher`); readers never touch it.
-/// Stores SHA-256 digests of the last published sources instead of raw multi-MB Strings or ReportView.
 #[derive(Default)]
 struct PublisherCache {
     held: HashMap<&'static str, HeldSource>,
@@ -250,9 +206,6 @@ impl Drop for CollectingGuard<'_> {
     }
 }
 
-/// Clears `publish_running` when the publish loop exits, including on panic/unwind, so a
-/// panicked publish cannot wedge every later `trigger_publish` (review L1). Mirrors
-/// `CollectingGuard`.
 struct PublishRunningGuard<'a>(&'a AtomicBool);
 impl Drop for PublishRunningGuard<'_> {
     fn drop(&mut self) {
@@ -399,13 +352,8 @@ pub(crate) struct Produce {
     jobs_now_override: Arc<AtomicU64>,
     #[cfg(test)]
     zone_walk_threads: Arc<Mutex<Vec<std::thread::ThreadId>>>,
-    /// One increment per `jobs` tick, so a test can count the ticks it needs instead of sleeping
-    /// past a fixed window in the hope that three of them fired (TEST-AUDIT HD-7).
     #[cfg(test)]
     jobs_ticks: Arc<std::sync::atomic::AtomicU64>,
-    /// The `jobs` tick period in milliseconds (0 keeps the five seconds) and the per-tick counter
-    /// beside it, so a test can count three real ticks without sleeping 11.5 s hoping they fired
-    /// (TEST-AUDIT HD-7).
     #[cfg(test)]
     jobs_tick_ms: Arc<std::sync::atomic::AtomicU64>,
     #[cfg(test)]
@@ -496,13 +444,10 @@ impl Produce {
         }
     }
 
-    /// A page read: demand for the process-starting collectors (lock-free).
     pub(crate) fn touch(&self) {
         self.last_demand.store(now_ms(), Ordering::Relaxed);
     }
 
-    /// A new usage sample (`recordUsage`'s built input) or none. Stages the sample and schedules
-    /// a background publish so the next Status read never pays `push_sources` inline.
     pub(crate) fn set_usage(self: &Arc<Self>, usage: Option<UsageInput>) {
         {
             let mut state = self.state();
@@ -513,8 +458,6 @@ impl Produce {
         self.trigger_publish();
     }
 
-    /// The answer store recorded something (a forwarded send): stage dirty flags and schedule a
-    /// background publish outside the request path.
     pub(crate) fn mark_answers(self: &Arc<Self>) {
         {
             let mut state = self.state();
@@ -537,7 +480,6 @@ impl Produce {
         self.trigger_publish();
     }
 
-    /// Schedule one coalesced background publish pass on the blocking pool.
     fn trigger_publish(self: &Arc<Self>) {
         self.publish_requested.store(true, Ordering::SeqCst);
         if self
@@ -567,9 +509,6 @@ impl Produce {
         }
     }
 
-    /// One producer pass every 5 s: collect when a page has been read recently and the minute
-    /// is up (the TypeScript 60 s timer's rule), and keep the display zone window rolled across
-    /// UTC midnight.
     pub(crate) async fn jobs(self: Arc<Self>, stop: Arc<std::sync::atomic::AtomicBool>) {
         loop {
             if stop.load(Ordering::Acquire) {
@@ -658,7 +597,6 @@ impl Produce {
         }
     }
 
-    /// Start a collect now when the page has been read recently and nothing is running (lock-free).
     fn maybe_collect(self: &Arc<Self>) {
         let now = now_ms();
         let demand = self.last_demand.load(Ordering::Relaxed);
@@ -682,7 +620,6 @@ impl Produce {
         }
     }
 
-    /// One collect pass; overlapping calls share the running one.
     pub(crate) async fn collect(self: &Arc<Self>) {
         if self
             .collecting
@@ -695,8 +632,6 @@ impl Produce {
         self.collect_running().await;
     }
 
-    /// Read pinned threads across every computer without requiring an active Status page view
-    /// (at boot and every 60 s while idle), so `owned-pins` and `agent-report check` stay current.
     async fn collect_pins(self: &Arc<Self>) {
         if self
             .collecting_pins
@@ -858,8 +793,6 @@ impl Produce {
         let _ = tokio::task::spawn_blocking(move || owner.publish_once_and_hint(true)).await;
     }
 
-    /// The 10 s report scan's snapshots: shared answers into the store outside the state lock,
-    /// then an atomic swap and publish (without cloning report docs or keeping redundant JSON).
     #[cfg(test)]
     pub(crate) async fn after_scan(self: &Arc<Self>, scan: Scan) {
         self.after_scan_shared(
@@ -905,9 +838,6 @@ impl Produce {
         .await;
     }
 
-    /// The pins the readers-check writer matches reports against (`owned-pins`).
-    /// Deduplicated by serialized bytes so unchanged pin lists never churn `owned-pins`
-    /// generations or wake quiet `StatusOwned` check flushes.
     fn push_owned_pins(&self, pins: &Pins, now: u64) {
         let rows: Vec<Json> = pins
             .merged
@@ -947,10 +877,6 @@ impl Produce {
         });
     }
 
-    /// A pass whose inputs could not be proved or committed. The zone keeps its last good
-    /// generation set, so readers answer from it (its own scan times say how old it is) while the
-    /// next pass tries again, instead of every read declining until one succeeds. Only a zone
-    /// with no good answer yet records the reason, and its cold reads decline by name.
     fn decline_published(&self, zone: &RequestZone, reason: Decline) {
         if matches!(
             self.current_published(),
@@ -971,9 +897,6 @@ impl Produce {
         });
     }
 
-    /// Rebuild every source from a snapshot of the state completely outside `self.state` and
-    /// `self.published`, then commit to `Feeds` and swap `self.published` atomically.
-    /// Readers keep answering from the last good generation throughout this pass.
     fn publish(&self, zone_override: Option<(&str, &Zone, u64)>, prewarm_compose: bool) -> bool {
         let mut cache = self.publisher.lock().unwrap_or_else(|p| p.into_inner());
         #[cfg(test)]
@@ -1408,7 +1331,6 @@ impl Produce {
         }
     }
 
-    /// One owned Status request (async, singleflight) returning pre-compressed gzip or `304`.
     pub(crate) async fn view_async_encoded(
         self: &Arc<Self>,
         limits: Option<&Limits>,
@@ -1438,8 +1360,6 @@ impl Produce {
             .await
     }
 
-    /// One owned Status request (async, singleflight): reads from the last good generation while
-    /// producers recompute outside the lock, and shares one compose across concurrent reads.
     #[cfg(test)]
     pub(crate) async fn view_async(
         self: &Arc<Self>,
@@ -1459,8 +1379,6 @@ impl Produce {
         }
     }
 
-    /// Synchronous owned Status read: answers from the last good generation without waiting on
-    /// an in-flight producer pass; builds synchronously only when cold or on a zone mismatch.
     #[cfg(test)]
     pub(crate) fn view(
         self: &Arc<Self>,
@@ -1500,8 +1418,6 @@ impl Produce {
         crate::status_fed::answer_generations(&published.generations, now_i64, clock, day)
     }
 
-    /// `GET /api/status/answers`: the page's answer history from the owned feed (newest first,
-    /// at most `limit`). Refreshes outside the state lock when dirty.
     pub(crate) fn answers_view(&self, limit: usize) -> Json {
         let (answers, dirty_inputs) = {
             let state = self.state();
@@ -1516,7 +1432,6 @@ impl Produce {
         crate::status_answers_route::history_json(&answers.answers, &answers.sends, limit)
     }
 
-    /// The producers' hint: one `status-changed` per window, once anything changed.
     fn hint(&self) {
         let now = now_ms();
         let send = {
@@ -1538,7 +1453,6 @@ impl Produce {
     }
 }
 
-/// The registry's computers in shipped order: `(machineId, os, sshAlias)`.
 fn computers_rows() -> Vec<(String, String, Option<String>)> {
     aac_status::computers::machine_rows()
         .into_iter()
@@ -1546,8 +1460,6 @@ fn computers_rows() -> Vec<(String, String, Option<String>)> {
         .collect()
 }
 
-/// The machine id Status reads in place: the computer this dashboard runs on, or none (an
-/// empty id) for a dashboard on no registered computer, whose every machine is read over ssh.
 fn local_machine() -> String {
     local_machine_at(crate::dashboard_host::this_computer())
 }
@@ -1562,8 +1474,6 @@ fn read_file(path: &str) -> Option<String> {
     std::fs::read_to_string(path).ok()
 }
 
-/// `statfs(home)`: `(free bytes, total bytes)` as Node's `bavail*bsize` and `blocks*bsize`,
-/// from `df -Pk <home>` (the same 1 KiB blocks and the same filesystem the probe reads).
 #[cfg(not(windows))]
 fn statfs_at(path: &str) -> Option<(f64, f64)> {
     let result = run_sync(
@@ -1582,7 +1492,6 @@ fn statfs_at(path: &str) -> Option<(f64, f64)> {
     Some((available * 1024.0, total * 1024.0))
 }
 
-/// `os.homedir()`.
 #[cfg(not(windows))]
 fn home_dir() -> Option<String> {
     std::env::home_dir().map(|home| home.to_string_lossy().into_owned())
@@ -1628,7 +1537,6 @@ fn linux_total_memory() -> (Option<f64>, Option<f64>) {
     )
 }
 
-/// A synchronous Mac probe with the same 5 s deadline the reference gives it.
 #[cfg(not(windows))]
 fn mac_probe(command: &str, timeout: Duration) -> Option<String> {
     let result = run_sync(
@@ -1640,7 +1548,6 @@ fn mac_probe(command: &str, timeout: Duration) -> Option<String> {
     (result.code == Some(0)).then_some(result.stdout)
 }
 
-/// `readLocalMachine`: this computer, from the host facts the way Node read them.
 fn local_sample() -> Result<Sample, String> {
     #[cfg(windows)]
     {
@@ -1688,7 +1595,6 @@ fn windows_sample() -> Sample {
     })
 }
 
-/// `os.homedir()`.
 #[cfg(windows)]
 fn home_dir() -> Option<String> {
     std::env::home_dir().map(|home| home.to_string_lossy().into_owned())
@@ -1741,7 +1647,6 @@ fn unix_sample() -> Result<Sample, String> {
     ))
 }
 
-/// `commandFailure`: the fixed words for a failed read.
 fn command_failure(tool: &str, result: &crate::status_run::Run) -> String {
     if result.missing {
         return format!("{tool} is not installed here.");
@@ -1752,7 +1657,6 @@ fn command_failure(tool: &str, result: &crate::status_run::Run) -> String {
     format!("{tool} failed.")
 }
 
-/// One remote machine over the dashboard's ssh alias.
 async fn read_remote(host: HostOs, alias: &str) -> Result<Sample, String> {
     let args = ssh_argv(alias, &machines_produce::probe_command(host), Some((5, 2)));
     let result = run(Path::new("ssh"), &args, 20_000, 64 * 1024).await;
@@ -1763,8 +1667,6 @@ async fn read_remote(host: HostOs, alias: &str) -> Result<Sample, String> {
         .ok_or_else(|| "The machine answered without a reading.".to_owned())
 }
 
-/// `collectMachines`' per-machine step: the sample with its read times, a failed part named and
-/// its earlier reading kept.
 fn apply_machine(
     before: Collected<Sample>,
     result: Result<Sample, String>,
@@ -2092,7 +1994,6 @@ mod simlock_tests {
     }
 }
 
-/// The machines in panel order, with the local database read here and the others over ssh.
 async fn read_pins(
     rows: &[(String, String, Option<String>)],
     local: String,
@@ -2267,10 +2168,6 @@ async fn remote_pins(
     .await
 }
 
-/// One remote pins read: tries the pinned `aac-agent` (`t3-pins` verb, embedded read-only
-/// SQLite) first over the transport's SSH mux socket, and falls back to the read-only `ssh`
-/// `sqlite3 -json` command when the agent is unavailable or delegates (e.g. Unicode titles or
-/// past the agent row budget).
 async fn remote_pins_with<FA, AFut, FS, SFut>(
     machine: &str,
     host: HostOs,
@@ -2299,10 +2196,8 @@ where
     aac_status::pins::parse_remote_pins(machine, &stdout).map_err(|_| "shape".to_owned())
 }
 
-/// `PINNED_THREADS_QUERY`, the same predicate and order the local reader uses.
 const PINNED_THREADS_QUERY: &str = "SELECT thread_id, title, json_extract(payload_json, '$.pinnedAt') AS pinnedAt, json_type(payload_json, '$.pinnedAt') AS pinnedType, json_extract(payload_json, '$.pinOrderKey') AS pinOrderKey, json_type(payload_json, '$.pinOrderKey') AS orderType, json_type(payload_json) AS rootType, json_type(payload_json, '$.lineage') AS lineageType, json_type(payload_json, '$.lineage.parentThreadId') AS parentType, json_extract(payload_json, '$.createdAt') AS createdAt, json_type(payload_json, '$.createdAt') AS createdType FROM orchestration_v2_projection_threads WHERE archived_at IS NULL AND deleted_at IS NULL AND json_extract(payload_json, '$.pinnedAt') IS NOT NULL AND (json_type(payload_json, '$.lineage') IS NOT 'object' OR json_type(payload_json, '$.lineage.parentThreadId') IS NOT 'text' OR (json_type(payload_json, '$.pinnedAt') = 'text' AND json_type(payload_json, '$.createdAt') = 'text' AND (julianday(json_extract(payload_json, '$.pinnedAt')) - julianday(json_extract(payload_json, '$.createdAt'))) * 86400.0 > 59.999)) ORDER BY (json_extract(payload_json, '$.pinOrderKey') IS NULL) ASC, json_extract(payload_json, '$.pinOrderKey') ASC, json_extract(payload_json, '$.pinnedAt') ASC, thread_id ASC";
 
-/// The one read-only pins command a host runs (the reference's fixed sqlite3 paths).
 fn remote_pins_command(host: HostOs) -> String {
     if host == HostOs::Windows {
         let script = format!(
@@ -2321,7 +2216,6 @@ fn remote_pins_command(host: HostOs) -> String {
     )
 }
 
-/// The `machines` member: one collected wrapper per registered machine, in registry order.
 fn machines_json(machines: &BTreeMap<String, Collected<Sample>>) -> Json {
     let mut out = Map::new();
     for machine in aac_status::computers::machine_ids() {
@@ -2358,9 +2252,6 @@ fn machines_json(machines: &BTreeMap<String, Collected<Sample>>) -> Json {
     Json::Object(out)
 }
 
-/// The pinned panel for these readings, or `None` when the projection refuses a document.
-/// Materializes transient `AgentReportsState` / `StatusDocsState` ONLY when `pins.collected`
-/// is true and drops them immediately on return (zero retained DOM trees).
 fn pinned_panel(
     reports_rows: &CompactAgentReportsState,
     docs_rows: &CompactStatusDocsState,
@@ -2405,8 +2296,6 @@ mod flicker_tests {
     use crate::compact_share::reports::{CompactSeenReport, ReportKind};
     use crate::limits::Limits;
 
-    /// Wait for a real event (a counter, a flag) with a deadline guard. The condition is the
-    /// barrier; no fixed sleep assumes how long the event takes under load.
     async fn wait_until(mut cond: impl FnMut() -> bool) {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         while !cond() {
@@ -2475,8 +2364,6 @@ mod flicker_tests {
         )
     }
 
-    /// Reproduces the live 503 flicker: a slow producer pass (`publish`) must not block
-    /// Status reads past the 400 ms route budget or fill the status pool.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn status_read_does_not_decline_during_a_slow_producer_pass() {
         let scratch = tempfile::tempdir().unwrap();
@@ -2544,8 +2431,6 @@ mod flicker_tests {
         let _ = publisher.await;
     }
 
-    /// Reads answer from the last good generation while `after_scan` recomputes sources outside
-    /// the lock, then see the swapped generation once the producer pass completes.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn status_read_answers_from_last_good_generation_during_slow_source_build_then_swaps() {
         let scratch = tempfile::tempdir().unwrap();
@@ -2614,8 +2499,6 @@ mod flicker_tests {
         );
     }
 
-    /// Concurrent Status reads beyond `STATUS_PERMITS` (4) share one singleflight compose instead
-    /// of filling the pool and declining `busy`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_status_reads_share_one_compose_singleflight() {
         let scratch = tempfile::tempdir().unwrap();
@@ -2677,9 +2560,6 @@ mod flicker_tests {
         );
     }
 
-    /// A producer is safe to read from the moment it is constructed: the first poll gets the
-    /// honest "waiting for the first scan" view, never a route deadline while a slow first
-    /// publish runs. Startup must not depend on a separate warm-up call staying in place.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_new_producer_answers_the_first_poll_with_a_starting_state() {
         let scratch = tempfile::tempdir().unwrap();
@@ -2714,9 +2594,6 @@ mod flicker_tests {
         );
     }
 
-    /// A pass that cannot prove or commit its inputs must not leave readers with nothing: the
-    /// generation set that pass published last keeps answering (its scan times say how old it
-    /// is) until a pass commits again, instead of every read declining in between.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_pass_that_cannot_publish_keeps_the_last_good_answer() {
         let scratch = tempfile::tempdir().unwrap();
@@ -2762,8 +2639,6 @@ mod flicker_tests {
         );
     }
 
-    /// A zone that never published a good answer still declines by name: an unprovable first
-    /// pass is reported, never replaced by an invented empty answer.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_zone_with_no_good_answer_still_declines_by_name() {
         let scratch = tempfile::tempdir().unwrap();
@@ -2818,9 +2693,6 @@ mod flicker_tests {
         );
     }
 
-    /// Cold start: a request for a zone whose first pass has not committed yet waits for that
-    /// pass inside the `/api/status` row's own budget, instead of the route cutting it off as
-    /// `deadline` while the first compose runs.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_cold_read_waits_for_the_first_pass_within_the_status_route_budget() {
         let scratch = tempfile::tempdir().unwrap();
@@ -2861,7 +2733,6 @@ mod flicker_tests {
         produce.publish_delay_ms.store(0, Ordering::SeqCst);
     }
 
-    /// Real failures are never hidden: invalid zones and unprovable inputs still decline by name.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn real_failures_still_decline_by_name() {
         let scratch = tempfile::tempdir().unwrap();
@@ -3048,8 +2919,6 @@ mod low_tests {
         );
     }
 
-    /// L1: a panic inside a coalesced publish pass must not wedge `publish_running`. The RAII
-    /// guard clears it on unwind, so the next `trigger_publish` still runs a real pass.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn publish_running_is_cleared_when_a_publish_panics() {
         let (_scratch, ccs, reports) = scratch();
@@ -3078,9 +2947,6 @@ mod low_tests {
         wait_for(|| !produce.publish_running.load(Ordering::SeqCst)).await;
     }
 
-    /// L2: the 5 s producer job must not run the synchronous `default_request_zone` (preferences
-    /// read + 520-day zone walk) on a Tokio worker every tick; it re-walks only when the UTC day
-    /// advances, on the blocking pool.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn jobs_zone_walk_only_once_per_utc_day_off_the_workers() {
         let (_scratch, ccs, reports) = scratch();
@@ -3134,8 +3000,6 @@ mod low_tests {
         );
     }
 
-    /// L4: an external PUT that outruns Produce's commit must not leave `PublisherCache::held`
-    /// pairing Produce's text with the external generation. The text and generation stay paired.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn publisher_cache_pairs_text_with_the_committed_generation() {
         let (_scratch, ccs, reports) = scratch();
@@ -3181,9 +3045,6 @@ mod low_tests {
         );
     }
 
-    /// L3: the owned singleflight window must be one-sided. A follower whose `x-aac-now` is in
-    /// the leader's past may not reuse the leader's bytes: their `generatedAt` would be in the
-    /// follower's future.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_past_follower_never_receives_a_future_generated_at() {
         let (_scratch, ccs, reports) = scratch();
@@ -3241,8 +3102,6 @@ mod low_tests {
         );
     }
 
-    /// The producer holds the one shared copy of each scan input: the very Arcs the scan handed
-    /// it, not a second wrapped or parsed copy of the same quota/registry JSON.
     #[tokio::test]
     async fn after_scan_shared_holds_the_one_shared_copy() {
         let (_scratch, ccs, reports) = scratch();
@@ -3315,11 +3174,6 @@ mod low_tests {
         assert!(Arc::ptr_eq(&published, &current));
     }
 
-    /// A failed compose propagates its named decline to every follower sharing the flight,
-    /// and the failed flight is cleared: the same inputs compose again, and a healthy
-    /// generation set recovers at once. Blind-check coverage for StatusCompose failure
-    /// propagation (flicker-T1): a leader that served bytes despite a failed compose, or a
-    /// flight that stayed in the map after failing, fails this test.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_failed_compose_propagates_to_every_follower_and_clears() {
         let (_scratch, ccs, reports) = scratch();
@@ -3405,7 +3259,6 @@ mod low_tests {
 
 #[cfg(test)]
 mod dashboard_host_tests {
-    /// Status reads the dashboard's own machine in place and the VM over ssh elsewhere.
     #[test]
     fn status_reads_the_vm_in_place_only_on_the_vm() {
         assert_eq!(super::local_machine_at(Some("ubuntu")), "vm");

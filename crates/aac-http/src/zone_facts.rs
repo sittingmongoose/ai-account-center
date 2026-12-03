@@ -1,21 +1,11 @@
-//! The display zone's UTC offsets over a window of days (`serverZoneFacts`,
-//! `src/web-server/views/home-zone.ts` and `view-model.mjs` `homeZoneFacts`): what the TypeScript
-//! front door read from `Intl` and sent with each owned Status request.
-//!
-//! The algorithm is the reference's: an offset for the window's first instant, then a six-hour
-//! walk; where the offset changes, a one-second bisection finds the transition. The offsets are
-//! the zone's own IANA rules (chrono-tz), which are the rules `Intl` applies.
-
 use aac_num::intl::Zone;
 use chrono::Offset;
 
 const ZONE_DAY: i64 = 86_400_000;
 const ZONE_STEP: i64 = 6 * 3_600_000;
-/// `HOME_ZONE_DAYS` in `view-model.mjs` (the page's zone facts; pinned by tables.test.ts).
 const PAST_DAYS: i64 = 120;
 const FUTURE_DAYS: i64 = 400;
 
-/// One zone's offsets over the reference's window.
 pub(crate) struct ZoneOffsets {
     pub from: i64,
     pub to: i64,
@@ -23,8 +13,6 @@ pub(crate) struct ZoneOffsets {
     pub zone: Zone,
 }
 
-/// The offsets of `time_zone` from `from` to `to`, as `[start, minutes west of UTC]` rows.
-/// `None` for a name the zone database does not hold (the reference's `Intl` throw).
 pub(crate) fn server_zone_facts(time_zone: &str, now: i64) -> Option<ZoneOffsets> {
     let day = now.div_euclid(ZONE_DAY) * ZONE_DAY;
     let from = day - PAST_DAYS * ZONE_DAY;
@@ -32,8 +20,6 @@ pub(crate) fn server_zone_facts(time_zone: &str, now: i64) -> Option<ZoneOffsets
     window_facts(time_zone, from, to)
 }
 
-/// The display zone the Status producers format in: the saved preference, else the reference's
-/// default (`America/New_York`). A zone the database does not hold declines (`None`).
 pub(crate) fn status_zone(root: &std::path::Path, now: i64) -> Option<(String, ZoneOffsets)> {
     let name = crate::account_reads::preferences(root)
         .and_then(|preferences| {
@@ -57,7 +43,6 @@ pub(crate) fn canonical_name(name: &str) -> String {
     })
 }
 
-/// Use the bundled IANA rules when the host has no TZif database.
 pub(crate) fn analytics_zone(time_zone: &str, from: i64, now: i64) -> Option<Zone> {
     let from = from.div_euclid(ZONE_DAY) * ZONE_DAY - ZONE_DAY;
     let to = now.div_euclid(ZONE_DAY) * ZONE_DAY + 2 * ZONE_DAY;
@@ -103,7 +88,6 @@ fn window_facts(time_zone: &str, from: i64, to: i64) -> Option<ZoneOffsets> {
     })
 }
 
-/// `isCalendarDate`: a real `YYYY-MM-DD` day, 1970 or later.
 pub(crate) fn is_calendar_date(value: &str) -> bool {
     let bytes = value.as_bytes();
     if bytes.len() != 10
@@ -126,7 +110,6 @@ pub(crate) fn is_calendar_date(value: &str) -> bool {
     year >= 1970 && chrono::NaiveDate::from_ymd_opt(year, month, day).is_some()
 }
 
-/// The next calendar day's text (`addCalendarDays(date, 1)`).
 pub(crate) fn next_day(date: &str) -> Option<String> {
     let year = date.get(0..4)?.parse::<i32>().ok()?;
     let month = date.get(5..7)?.parse::<u32>().ok()?;
@@ -135,9 +118,6 @@ pub(crate) fn next_day(date: &str) -> Option<String> {
     Some(next.format("%Y-%m-%d").to_string())
 }
 
-/// `localMidnight(date, zone)`: the first instant of a local calendar day, DST skips
-/// included. The instant is found on the zone's own rules, for any date (the Signboard's
-/// filters are not bounded by the page's offset window).
 pub(crate) fn local_midnight(date: &str, time_zone: &str) -> Option<i64> {
     let zone: chrono_tz::Tz = time_zone.parse().ok()?;
     let year = date.get(0..4)?.parse::<i32>().ok()?;
@@ -173,7 +153,6 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
 
-    /// A winter and a summer instant in a zone with daylight saving and one without.
     #[test]
     fn the_offsets_are_the_zones_own_rules() {
         let winter = 1_767_225_600_000;
@@ -205,7 +184,6 @@ mod tests {
         assert!(!is_calendar_date("1969-12-31"));
     }
 
-    /// The documented window: the past 120 days and the next 400, day-aligned.
     #[test]
     fn the_window_is_the_references() {
         let now = 1_767_225_600_000 + 3_600_000;

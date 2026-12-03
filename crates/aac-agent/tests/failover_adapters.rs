@@ -84,8 +84,6 @@ fn write_private(root: &Path, relative: &str, bytes: &[u8]) -> PathBuf {
     file
 }
 
-/// Windows: the owner-only, protected ACL the product's private readers require (the Unix mode
-/// bits above have no effect there).
 #[cfg(windows)]
 fn private_acl(path: &Path) {
     let user = std::env::var("USERNAME").expect("USERNAME");

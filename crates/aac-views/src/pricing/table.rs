@@ -1,16 +1,9 @@
-//! The CCS static price table (`model-pricing-data.ts`): rates in USD per million tokens plus the
-//! alias ids, loaded once from the generated `data.json`. Two lookup orders matter for parity:
-//! the registry keeps its file order (the direct lookup and the suffix-match scan iterate it), and
-//! the normalized index reproduces JavaScript object assignment — a later key that normalizes onto
-//! an earlier one replaces the value but keeps the earlier position.
 use std::sync::OnceLock;
 
 use serde_json::{Map, Value};
 
 use super::resolver::{Pricing, Rates, normalize_model_name};
 
-/// `data.json`: `{registry: {model: rates[, serviceTiers]}}, {aliases: {id: canonical}}`,
-/// generated from the TS table so the doubles are identical by construction.
 const DATA: &str = include_str!("data.json");
 
 fn rate_of(row: &Value, field: &str) -> Option<f64> {
@@ -29,11 +22,8 @@ fn rates_of(row: &Value) -> Option<Rates> {
 /// The parsed table. Entry parse failures (impossible for the generated file) are skipped the way
 /// a TS reader would skip a malformed row, and the parity corpus catches any real drift.
 pub struct Table {
-    /// Registry entries in file order.
     entries: Vec<(String, Pricing)>,
-    /// `NORMALIZED_PRICING_REGISTRY`: normalized id → rates, JavaScript assignment order.
     normalized: Vec<(String, Pricing)>,
-    /// `MODEL_PRICING_ALIASES` (lookup only; order is never observable).
     aliases: Map<String, Value>,
 }
 
@@ -54,8 +44,6 @@ fn parse_pricing(value: &Value) -> Option<Pricing> {
     })
 }
 
-/// Set a Vec-backed ordered map the way JavaScript assigns an object member: a new key appends, an
-/// existing key keeps its position and takes the new value.
 fn js_assign<V>(map: &mut Vec<(String, V)>, key: String, value: V) {
     match map.iter_mut().find(|(k, _)| *k == key) {
         Some(slot) => slot.1 = value,

@@ -1,9 +1,3 @@
-//! Compact quota-report reader (`v1/quota/report.json`, `quota-report@1`).
-//!
-//! Stores the projected quota document as compact `js_text` UTF-8 bytes plus `[u8; 32]`
-//! digest and numeric `StatStamp` instead of retaining a `serde_json::Value` DOM tree
-//! inside the reader.
-
 use super::primitives::{CompactSha, CompactTransientMisses, StatStamp};
 use aac_status::share::quota::QUOTA_REPORT_CAP;
 use aac_status::share::{
@@ -45,8 +39,6 @@ fn estimate(value: Option<&Json>) -> bool {
     value != Some(&Json::Bool(false))
 }
 
-/// Validate a row array container strictly (type + max length), but skip and count individual
-/// malformed rows rather than rejecting the whole report.
 fn list_resilient<T>(
     value: Option<&Json>,
     field: &str,

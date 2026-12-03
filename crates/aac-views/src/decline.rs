@@ -105,10 +105,6 @@ impl Decline {
 }
 
 impl From<js::Decline> for Decline {
-    /// The composers' detail words. `fact` is a missing engine (Intl) fact; `case-map` is a
-    /// case mapping the collation ranks do not cover; `type`, `coercion`, `input` and
-    /// `proto-key` are shapes; `open-progress` is a Claude Open the view does not draw yet;
-    /// `registry` is the service's own embedded table failing to load.
     fn from(detail: js::Decline) -> Self {
         match detail.0 {
             "number" => Decline::Number,

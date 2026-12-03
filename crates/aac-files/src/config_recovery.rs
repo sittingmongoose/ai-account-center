@@ -1,5 +1,3 @@
-//! Recovery for the old writer's exclusive-open-before-write crash window.
-
 use aac_core::{Cause, Failure};
 use std::{
     fs::{self, File, Metadata},

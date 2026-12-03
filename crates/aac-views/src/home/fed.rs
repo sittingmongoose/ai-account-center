@@ -30,36 +30,25 @@ pub const VIEW: &str = "home";
 /// Its version: the view model's.
 pub const VERSION: u32 = HOME_VIEW_VERSION;
 
-/// One window's `markPassedResets` facts, fixed for the generation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Mark {
-    /// `Date.parse(window.resetAt)` when `resetAt` is a string with a finite epoch.
     reset: Option<i64>,
-    /// `Date.parse(window.sampledAt ?? account.sampledAt)` when that is a string with a finite epoch.
     sampled: Option<i64>,
-    /// `window.resetPassed === true` as held.
     held: bool,
-    /// The window has a `resetPassed` member (its position is kept when it changes).
     member: bool,
 }
 
 impl Mark {
-    /// `readingPredatesReset(resetAt, sampledAt, now)`.
     fn passed(self, now: i64) -> bool {
         #[allow(clippy::cast_precision_loss)]
         crate::js::reading_predates_reset(self.reset, self.sampled, now as f64)
     }
 }
 
-/// One piece of a dashboard generation's answer, written once when the generation arrived: everything but the
-/// per-response parts is fixed bytes, so a request copies them instead of writing the answer again.
 #[derive(Debug)]
 enum Part {
-    /// Fixed text.
     Text(Vec<u8>),
-    /// This response's `updatedAt`.
     UpdatedAt,
-    /// A window whose reset can pass: its text as held, and with `resetPassed` flipped (`markPassedResets`).
     Window {
         mark: Mark,
         held: Vec<u8>,
@@ -73,7 +62,6 @@ pub struct Dashboard {
     value: Value,
     ranks: Arc<Ranks>,
     parts: Vec<Part>,
-    /// R1b: the view builder's clock-independent results for this generation, per page zone and style.
     memos: Memos,
 }
 
@@ -84,7 +72,6 @@ struct DashboardFacts {
     epochs: HashMap<String, Option<i64>>,
 }
 
-/// A `resetAt`/`sampledAt` value's epoch: a string must have its fact (`null` is NaN); anything else is NaN.
 fn epoch(
     value: Option<&Value>,
     epochs: &HashMap<String, Option<i64>>,
@@ -238,8 +225,6 @@ pub fn profiles_with_opens(manifest: &Value, opens: &Opens) -> Result<Value, Dec
     Ok(Value::Array(out))
 }
 
-/// A window as `markPassedResets` leaves it: `passed` differs from what is held, so `resetPassed` is set in place
-/// or appended (`{ ...window, resetPassed: true }`), or removed.
 fn write_flipped(w: &mut Writer, members: &Map<String, Value>, passed: bool, member: bool) {
     let mut object = w.object();
     for (key, value) in ordered(members) {
@@ -257,8 +242,6 @@ fn write_flipped(w: &mut Writer, members: &Map<String, Value>, passed: bool, mem
     object.end();
 }
 
-/// The generation's answer as parts: fixed text, with holes for `updatedAt` and for each window whose reset can
-/// pass (both of its texts written now).
 fn template(value: &Value, marks: &[Vec<Mark>]) -> Vec<Part> {
     let mut parts = Vec::new();
     let mut w = Writer::plain(64 * 1024);
@@ -332,8 +315,6 @@ fn template(value: &Value, marks: &[Vec<Mark>]) -> Vec<Part> {
     parts
 }
 
-/// The dashboard answer of this response: the generation's parts with this response's `updatedAt` and its passed
-/// resets.
 fn write_dashboard(w: &mut Writer, dashboard: &Dashboard, updated_at: &str, now: i64) {
     for part in &dashboard.parts {
         match part {
@@ -411,7 +392,6 @@ impl Dashboard {
         writer.into_bytes()
     }
 
-    /// The template's size, for the answer's buffer.
     fn parts_len(&self) -> usize {
         self.parts
             .iter()
@@ -513,9 +493,6 @@ mod tests {
         assert_eq!(prepare_antigravity(b"null").err(), Some(Decline::Shape));
     }
 
-    /// Release 60: the live readings the formatter used to refuse are shown (a token budget in the trillions, a
-    /// percentage with float noise, a fractional credit balance), while one value outside the reading domain keeps
-    /// its own honest unavailable and never blanks the page.
     #[test]
     fn home_and_details_show_live_readings_and_only_an_unprovable_one_is_unavailable() {
         let original = json!({

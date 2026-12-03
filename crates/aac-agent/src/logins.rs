@@ -1,16 +1,3 @@
-//! Central Logins step 2: the agent verbs that deliver static logins on this computer.
-//!
-//! - `login-inventory` lists what this computer holds: id, kind, provider, account, fingerprint,
-//!   end and when it arrived. Never a secret.
-//! - `login-put` writes one static login, compare before replace (`expect` is `absent` or the
-//!   fingerprint the dashboard showed when the owner confirmed).
-//! - `login-remove` removes one, only when its identity and fingerprint are the confirmed ones.
-//! - `login-copy` hands one static login to the dashboard so it can deliver it to another
-//!   computer; it answers only for the exact identity and fingerprint asked for.
-//!
-//! Every verb refuses a rotating sign-in **by its type** (`aac_files::credential::Kind`): a Claude
-//! or Codex sign-in, an Antigravity, Muse or Cursor sign-in, a pasted web session. Only the
-//! `copy` answer carries a secret, and only to the dashboard process, which never returns it.
 use crate::proof;
 use aac_core::{Cause, Failure};
 use aac_files::claude_profile_settings::{self, Applied, Inspect, Unapplied};
@@ -36,7 +23,6 @@ fn refusal(why: Refusal) -> Failure {
     }
 }
 
-/// Only these keys, each a string (or `expiresAt` null, `nowMs` a number).
 fn keys(args: &Value, allowed: &[&str], required: &[&str]) -> Result<(), Failure> {
     let object = args
         .as_object()
@@ -69,8 +55,6 @@ fn environment_roots() -> BTreeMap<String, String> {
         .collect()
 }
 
-/// The computer's AAC private folder: `home/.ccs` (tests), else the dashboard's root rule
-/// (`CCS_DIR`, legacy `CCS_HOME` plus `.ccs`, then the home's `.ccs`).
 fn roots(args: &Value) -> Result<(PathBuf, PathBuf), Failure> {
     if let Some(home) = args.get("home") {
         let home = PathBuf::from(home.as_str().ok_or_else(|| refused("invalid home"))?);
@@ -97,8 +81,6 @@ fn root(args: &Value) -> Result<PathBuf, Failure> {
     Ok(roots(args)?.1)
 }
 
-/// The kind, refused by type when it rotates, and its provider rule: a Claude token is Claude's,
-/// an API key belongs to a provider whose keys AAC stores.
 fn kind_and_provider(args: &Value) -> Result<(Kind, String), Failure> {
     let kind = Kind::admit(text(args, "kind")?).map_err(refusal)?;
     let provider = text(args, "provider")?;
@@ -112,7 +94,6 @@ fn kind_and_provider(args: &Value) -> Result<(Kind, String), Failure> {
     Ok((kind, provider.to_owned()))
 }
 
-/// The identity a request names: id, kind, provider and account.
 fn identity(args: &Value) -> Result<(String, Kind, String, String), Failure> {
     let (kind, provider) = kind_and_provider(args)?;
     let login_id = text(args, "loginId")?;
@@ -140,8 +121,6 @@ fn now_stamp(args: &Value) -> Result<String, Failure> {
         .ok_or_else(|| refused("invalid clock"))
 }
 
-/// The login file's lease, waiting up to two seconds while another writer (or a child process that
-/// briefly inherited the lease between fork and exec) holds it. Any other failure is immediate.
 fn claim(
     root: &std::path::Path,
     provider: &str,
@@ -179,7 +158,6 @@ pub(crate) fn run(verb: &str, args: &Value) -> Result<Value, Failure> {
     }
 }
 
-/// This computer's host name, or `unnamed` when it has none in the admitted shape.
 fn host() -> String {
     #[cfg(unix)]
     let name = {
@@ -195,7 +173,6 @@ fn host() -> String {
         .unwrap_or_else(|| "unnamed".into())
 }
 
-/// This computer's identity: its key (made once) and host name.
 fn computer_at(ccs: &Path) -> Result<credential::ComputerId, Failure> {
     Ok(credential::ComputerId {
         key: credential::computer_key(ccs)?,
@@ -207,8 +184,6 @@ fn computer(args: &Value) -> Result<credential::ComputerId, Failure> {
     computer_at(&root(args)?)
 }
 
-/// A write or copy names the computer the dashboard pinned; another computer refuses it before
-/// any login file is opened.
 fn same_computer(args: &Value) -> Result<(), Failure> {
     let wanted = text(args, "computer")?;
     if !credential::valid_computer_key(wanted) || computer(args)?.key != wanted {
@@ -805,7 +780,6 @@ mod tests {
         }
     }
 
-    /// Red/green: every rotating kind is refused by its type, before any file is touched.
     #[test]
     fn every_verb_refuses_rotating_sign_ins_by_type() {
         let home = home();
@@ -846,7 +820,6 @@ mod tests {
         assert!(!home.path().join(".ccs/logins").exists());
     }
 
-    /// Red/green: no answer except the dashboard-only `login-copy` ever carries the secret.
     #[test]
     fn no_answer_but_copy_carries_the_secret() {
         let home = home();
@@ -923,8 +896,6 @@ mod tests {
         assert!(!text.contains("TESTONLY"), "{text}");
     }
 
-    /// Red/green (review M1, both reviewers): a request routed to another computer of the same
-    /// operating system is refused before any login file is touched, for every writing verb.
     #[test]
     fn another_computer_refuses_before_touching_a_file() {
         let intended = home();
@@ -968,7 +939,6 @@ mod tests {
         assert_ne!(inventory["computer"]["key"], key(&intended));
     }
 
-    /// Red/green (review Astra M2): an unsafe file is listed as unreadable by its login id.
     #[cfg(unix)]
     #[test]
     fn an_unreadable_file_is_named_not_hidden() {
@@ -986,7 +956,6 @@ mod tests {
         assert_eq!(inventory["unreadable"], json!(["0a1b2c3d"]));
     }
 
-    /// Red/green (review Astra M3): repeating an unchanged delivery keeps the previous generation.
     #[test]
     fn a_repeat_delivery_keeps_the_previous_generation() {
         let home = home();
@@ -1005,7 +974,6 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
-    /// From the Astra review: two confirmed writes racing for one file have one winner.
     #[test]
     fn competing_writes_have_one_winner() {
         use std::sync::{Arc, Barrier};
@@ -1042,8 +1010,6 @@ mod tests {
         );
     }
 
-    /// Recheck M5 (agent side): a stale `absent` retry of the same value with another end is
-    /// refused; the end on disk and the previous generation stay.
     #[test]
     fn a_stale_absent_retry_with_another_end_is_refused() {
         let home = home();

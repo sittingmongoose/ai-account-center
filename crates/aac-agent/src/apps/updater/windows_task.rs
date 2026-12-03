@@ -1,14 +1,3 @@
-//! Windows Update apps through the fixed InteractiveToken task (W6). Python oracle:
-//! `app_updates.py` `windows_interactive_apply`, `task_child_progress`,
-//! `read_task_request` and the `--task-child` path.
-//!
-//! The agent reaches Windows over ssh, outside the user's desktop session, so GUI
-//! and terminal restarts run in the pre-registered `CCS App Updates` task. That task
-//! now starts this agent (`aac-agent --app-update-task`, under a headless console
-//! host so no window opens) instead of `pythonw app_updates.py --task-child`; the
-//! coordinator re-registers it when its action names anything else. The task starts
-//! with fixed arguments, so the app and its budget travel in a nonce-bound request
-//! file; progress, cancel and the result use nonce-bound files beside it.
 use super::{
     AppRow, BoxFuture, Shared, Status, System, UpdateFailure,
     common::{CommandSpec, Diagnostics, Native, write_private_json},
@@ -29,16 +18,12 @@ const REQUEST: &str = "windows-task-request.json";
 const RESULT: &str = "windows-task-result.json";
 const PROGRESS: &str = "windows-task-progress.json";
 const CANCEL: &str = "windows-task-cancel.json";
-/// Python `HOST_DEADLINE_SECONDS`: a task worker's budget never exceeds it.
 const HOST_DEADLINE: u64 = 30 * 60;
 
-/// The task-scheduler calls, so tests can stand in for PowerShell.
 pub(crate) trait Scheduler: Send + Sync {
-    /// Run one fixed PowerShell script: its stdout, or the failure (exit code kept).
     fn run<'a>(&'a self, script: &'a str) -> BoxFuture<'a, Result<String, UpdateFailure>>;
 }
 
-/// The real scheduler: Windows PowerShell with a 15 s bound (Python `task_command`).
 pub(crate) struct PowerShell(pub PathBuf);
 
 impl Scheduler for PowerShell {
@@ -59,8 +44,6 @@ fn root(host: &Host) -> PathBuf {
     host.home.join(".ccs/app-updates")
 }
 
-/// A PowerShell single-quoted literal. Windows PowerShell also ends a literal at the
-/// typographic single quotes, so those are doubled too (a profile may contain U+2019).
 pub(crate) fn literal(value: &str) -> String {
     let mut quoted = String::with_capacity(value.len() + 2);
     quoted.push('\'');
@@ -77,8 +60,6 @@ pub(crate) fn literal(value: &str) -> String {
     quoted
 }
 
-/// The check-and-register script: exit 3 while the task runs; otherwise make the task's
-/// single action this agent under a headless console host, then print its last run ticks.
 pub(crate) fn prepare_script(agent: &Path) -> String {
     format!(
         "$ErrorActionPreference='Stop'; $n='{TASK}'; $exe={exe}; \
@@ -104,7 +85,6 @@ fn finished_script(previous: u64) -> String {
     )
 }
 
-/// Python `task_command`: exit 3 means the task already runs (`busy`).
 async fn task_command(scheduler: &dyn Scheduler, script: &str) -> Result<String, UpdateFailure> {
     scheduler.run(script).await.map_err(|failure| {
         if failure.exit_code == Some(3) {
@@ -115,7 +95,6 @@ async fn task_command(scheduler: &dyn Scheduler, script: &str) -> Result<String,
     })
 }
 
-/// A fresh request nonce: 32 lowercase hex characters (Python `uuid4().hex`).
 fn nonce() -> String {
     use sha2::Digest as _;
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -157,7 +136,6 @@ fn row_for(app: &str, status: Status, code: &str) -> Value {
     )
 }
 
-/// Python `windows_interactive_apply(app=...)` for one app.
 pub(crate) async fn coordinate(
     host: &Host,
     agent: &Path,
@@ -258,7 +236,6 @@ async fn coordinate_locked(
     })
 }
 
-/// Python `relay_progress`: forward new events of this nonce; remember a result row.
 fn relay(
     root: &Path,
     nonce: &str,
@@ -294,7 +271,6 @@ fn relay(
     relayed.max(events.len())
 }
 
-/// Python `final_result`: the task's row for this nonce and app, or `None`.
 fn final_row(root: &Path, nonce: &str, app: &str) -> Option<Value> {
     let result = read_json(&root.join(RESULT), 1024 * 1024)?;
     if result["nonce"] != nonce {
@@ -306,7 +282,6 @@ fn final_row(root: &Path, nonce: &str, app: &str) -> Option<Value> {
         .then(|| runner::sanitize(row.clone()))
 }
 
-/// One validated task request (Python `read_task_request` plus the app and budget checks).
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Request {
     pub nonce: String,
@@ -334,8 +309,6 @@ pub(crate) fn read_request(root: &Path) -> Option<Request> {
     })
 }
 
-/// `aac-agent --app-update-task`: the task child. It runs one requested app in the
-/// user's desktop session, writing nonce-bound progress and the final row.
 pub(crate) async fn child() -> i32 {
     let Some(host) = Host::native(Platform::Windows).filter(|_| cfg!(windows)) else {
         return 2;

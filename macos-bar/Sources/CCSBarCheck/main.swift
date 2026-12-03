@@ -1317,7 +1317,6 @@ private func checkAntigravityPlanDisplay() throws {
     && AntigravityMissingCell.unavailable.text == "Unavailable",
     "The muted cell texts are the spec's exact strings")
 
-  // The no-quota row line: quotaPolicy none with nothing reported, and only then.
   let workspace = try account("agy-ws3", windows: [], plan: plan("workspace", "none"), status: "ok")
   try expect(workspace.antigravityNoQuota, "A no-quota plan with no windows shows the one-line row")
   let workspaceReporting = try account("agy-ws4", windows: [window("cli-gemini-weekly", "Gemini Models · Weekly", ["usedPercent": 3])],

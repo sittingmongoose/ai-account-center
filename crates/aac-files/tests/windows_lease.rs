@@ -9,7 +9,6 @@
 use aac_files::OwnedStore;
 use aac_files::profile_writes::AntigravityMaintenanceLease;
 
-/// A claim is taken, and its release leaves no marker for the next claim to refuse.
 #[test]
 fn a_released_maintenance_lease_leaves_no_transaction_lock() {
     let root = tempfile::tempdir().expect("create the fixture root");
@@ -37,7 +36,6 @@ fn a_released_maintenance_lease_leaves_no_transaction_lock() {
         .expect("a released lease must not block the next claim");
 }
 
-/// The private-store writer takes the canonical root `fs::canonicalize` answers on Windows.
 #[test]
 fn a_canonical_windows_root_takes_a_private_store_claim() {
     let root = tempfile::tempdir().expect("create the fixture root");

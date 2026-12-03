@@ -1,4 +1,3 @@
-//! Carry admitted dashboard requests to the private lifecycle and collection owner.
 use super::{Reply, Request, lifecycle, native_owners::NativeOwners, owner_host::OwnerHost};
 use axum::{Router, routing::any};
 use std::sync::{Arc, Weak};
@@ -115,8 +114,6 @@ mod unix {
     const INPUT_CAP: usize = 100 * 1024;
     pub(crate) const PACKET_CAP: usize = (INPUT_CAP / 3 + 1) * 4 + 16 * 1024;
 
-    /// An older peer omits the hop's own transport. Assuming the plain hop refuses a destructive
-    /// change it may have carried, which is the only safe direction to guess in.
     fn unstated_hop_is_plain() -> bool {
         true
     }
@@ -131,14 +128,8 @@ mod unix {
         transfer_encoding: bool,
         body: String,
         secure: bool,
-        /// The hop itself is plain (no TLS, no loopback socket) even when the front door trusts
-        /// the network, so a destructive change replayed here meets the same AU-1 refusal. An
-        /// older front door does not send it: the absence means plain, the only safe guess.
         #[serde(default = "unstated_hop_is_plain")]
         plain: bool,
-        /// The request's own peer sits in the install's trusted networks. A plain hop may only
-        /// carry a destructive change when this is true; an older front door does not send it,
-        /// and an absent fact must guess the refusing way.
         #[serde(default)]
         trusted: bool,
         local: bool,
@@ -496,8 +487,6 @@ mod unix {
             }
         }
 
-        /// F4 (owner's B): the open-mode read identity crosses the private hop as an anonymous
-        /// open-mode read, never as a browser session, and a write cannot ride it.
         #[test]
         fn the_open_read_identity_stays_a_read_across_the_private_hop() {
             let request = decode(
@@ -525,8 +514,6 @@ mod unix {
             );
         }
 
-        /// The bytes the front door sends for one request. `plain` is the hop's own transport and
-        /// `trusted` the peer's own standing, which an older front door does not send at all.
         fn packet(
             method: &str,
             target: &str,
@@ -578,11 +565,6 @@ mod unix {
             .unwrap()
         }
 
-        /// B2: the front door sends the hop's own transport and the peer's own trust, and the
-        /// private side reads them back instead of assuming a secure hop. Both the in-process
-        /// link and the adopted socket deliver these bytes to `receive`, so one packet pins the
-        /// facts on both. A trusted plain hop (the owner's LAN case) may carry the change; the
-        /// same plain hop from an untrusted peer may not.
         #[test]
         fn the_private_hop_carries_the_hop_and_the_peers_trust() {
             let plain = Packet {
@@ -651,9 +633,6 @@ mod unix {
             assert!(lifecycle::destructive_hop(access));
         }
 
-        /// B2, in-process owner: the same plain hop is refused for deleting the stored session
-        /// when the peer is outside the trusted networks, and the refusal carries the destructive
-        /// routes' code.
         #[tokio::test]
         async fn an_in_process_owner_refuses_a_plain_deletion_from_an_untrusted_peer() {
             let dir = tempfile::tempdir().unwrap();
@@ -674,8 +653,6 @@ mod unix {
             jobs.stop().await;
         }
 
-        /// B2, in-process owner, the owner's LAN case: a signed-in peer the install trusts passes
-        /// the destructive gate over the plain hop, so the deletion runs.
         #[tokio::test]
         async fn an_in_process_owner_deletes_for_a_plain_request_from_a_trusted_peer() {
             let dir = tempfile::tempdir().unwrap();
@@ -701,8 +678,6 @@ mod unix {
             jobs.stop().await;
         }
 
-        /// B2, an older front door: no `plain` field at all. The hop reads as plain and the peer
-        /// as untrusted, so the deletion is refused, while a read still answers on the same shape.
         #[tokio::test]
         async fn an_older_front_doors_packet_is_read_as_a_plain_hop() {
             let dir = tempfile::tempdir().unwrap();
@@ -770,8 +745,6 @@ mod unix {
             jobs.stop().await;
         }
 
-        /// B2, adopted owner: the same untrusted plain bytes over the socket the front door uses
-        /// to reach a service that is already running in another process.
         #[tokio::test]
         async fn an_adopted_owner_refuses_a_plain_deletion_from_an_untrusted_peer() {
             let dir = tempfile::tempdir().unwrap();

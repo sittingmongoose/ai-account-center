@@ -15,15 +15,12 @@ use serde_json::{Value, json};
 const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
-/// 2026-11-20T12:00:00.000Z.
 const NOW: i64 = 1_795_176_000_000;
 
 fn iso(ms: i64) -> String {
     aac_num::ecma::to_iso_string(ms).expect("iso")
 }
 
-/// The dashboard rows of one sample at `at`: a rising 5-hour window that resets, a weekly
-/// window, a pooled window, an amount window and an account that turns cached.
 fn rows(at: i64) -> Vec<Value> {
     let step = (at - (NOW - 8 * DAY)) / MINUTE;
     let five_reset = (at / (5 * HOUR) + 1) * 5 * HOUR;
@@ -93,7 +90,6 @@ fn query(now: i64) -> HistoryQuery {
     }
 }
 
-/// The JSON answer the snapshot used to read, as the value it used to keep.
 fn json_history(engine: &Engine, now: i64) -> Value {
     let records = ops::call(
         engine,

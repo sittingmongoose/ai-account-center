@@ -34,7 +34,6 @@ fn nullable_num(object: &Object, key: &str) -> Admit<Option<f64>> {
     }
 }
 
-/// `Math.max` / `Math.min` for non-NaN doubles, including the signed-zero rules.
 pub(crate) fn js_max(a: f64, b: f64) -> f64 {
     if a == b {
         if a.is_sign_positive() { a } else { b }
@@ -54,7 +53,6 @@ pub(crate) fn js_min(a: f64, b: f64) -> f64 {
     }
 }
 
-/// An integral JavaScript time value (|t| <= 8.64e15, exact in i64).
 fn time(value: f64) -> Admit<i64> {
     if value.is_finite() && value.fract() == 0.0 && value.abs() <= 8.64e15 {
         #[allow(clippy::cast_possible_truncation)]
@@ -64,14 +62,10 @@ fn time(value: f64) -> Admit<i64> {
     }
 }
 
-/// `new Date(t).toISOString()` from the presentation facts (missing marks the context invalid).
 fn iso(ctx: &Context, value: f64) -> Admit<Value> {
     Ok(ctx.iso(Some(time(value)?)))
 }
 
-/// A string `Date.parse`; `None` is NaN. The facts hold every finite parse of a string shaped
-/// `YYYY-MM-DDT…`, so such a string without one is NaN; the empty string is NaN; any other
-/// spelling is refused (engines differ on non-standard forms).
 fn parse_time(ctx: &Context, value: Option<&Value>) -> Admit<Option<f64>> {
     let Some(Value::String(text)) = value else {
         return Err(Refuse);
@@ -95,7 +89,6 @@ pub(crate) fn bucket_minutes(span: f64) -> i64 {
     }
 }
 
-/// One resolved range: `ResolvedAccountAnalyticsRange`.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Range {
     pub(crate) preset: String,
@@ -118,8 +111,6 @@ impl Range {
     }
 }
 
-/// `accountAnalyticsIdentity` (`aac_core::AccountKey`). Only ASCII addresses are admitted, so
-/// JavaScript and Rust lowercase them identically.
 fn account_identity(account: &Account) -> Admit<Cow<'_, str>> {
     if let Some(identity) = &account.stored_identity {
         return Ok(Cow::Borrowed(identity));
@@ -138,8 +129,6 @@ fn account_identity(account: &Account) -> Admit<Cow<'_, str>> {
         .map_err(|_| Refuse)
 }
 
-/// `analyticsWindowIdentity`: `[key, kind ?? null, unit]` plus a truthy pool id. Only equality
-/// of identities is used, so any injective encoding of those text-or-null parts is exact.
 fn window_identity(window: &Spread) -> Admit<String> {
     let part = |key: &str| -> Admit<Value> {
         match window.get(key) {
@@ -158,7 +147,6 @@ fn window_identity(window: &Spread) -> Admit<String> {
     Ok(Value::Array(parts).to_string())
 }
 
-/// A dashboard account (entries) and its windows (each entries).
 struct Account {
     value: Spread,
     stored_identity: Option<String>,
@@ -180,7 +168,6 @@ fn decode_account(value: &Value) -> Admit<Account> {
     })
 }
 
-/// One retained quota observation, with its windows decoded.
 pub(crate) struct Record {
     value: Object,
     identity: String,
@@ -236,8 +223,6 @@ pub(crate) fn native_records(value: Value) -> Admit<Vec<Record>> {
         .collect()
 }
 
-/// The historical account's identity was already resolved when the reading was stored.
-/// Desktop Claude rows are selected per platform. Other quota accounts are shared.
 fn historical_inventory(records: &[Record], registry: &Registry) -> Vec<Account> {
     let mut seen = std::collections::HashSet::new();
     let mut accounts = Vec::new();
@@ -279,9 +264,7 @@ fn historical_inventory(records: &[Record], registry: &Registry) -> Vec<Account>
     accounts
 }
 
-/// `dashboardRegistryFacts`.
 struct Registry {
-    /// Sorted rows: id, label, order.
     table: Vec<(String, Value, Value)>,
     visible: HashMap<String, bool>,
     hidden_providers: Vec<String>,
@@ -381,7 +364,6 @@ const AMOUNTS: [&str; 7] = [
     "expiresAt",
 ];
 
-/// `point(record, window)`.
 fn point(record: &Record, window: Option<&Spread>) -> Spread {
     let cached = window.and_then(|w| w.get("status")).and_then(Value::as_str) == Some("cached");
     let window_value = |key: &str| {
@@ -431,7 +413,6 @@ fn point(record: &Record, window: Option<&Spread>) -> Spread {
     point
 }
 
-/// JavaScript `Map` with insertion order: `set` keeps an existing key's position.
 struct OrderedMap<T> {
     keys: Vec<String>,
     values: HashMap<String, T>,
@@ -1024,7 +1005,6 @@ impl HistoryWindow {
         self.cached_sampled_at.is_some()
     }
 
-    /// `analyticsWindowIdentity`: `[key, kind ?? null, unit]` plus a truthy pool id.
     fn identity(&self) -> WindowKey<'_> {
         WindowKey {
             key: Some(self.key.as_str()),
@@ -1034,7 +1014,6 @@ impl HistoryWindow {
         }
     }
 
-    /// The window object the answer writes (`windowJson`), in its field order.
     fn to_spread(&self) -> Spread {
         let mut out = Spread::default();
         out.set("key", Some(json!(self.key)));
@@ -1105,7 +1084,6 @@ pub struct HistoryRecord {
     pub windows: Vec<HistoryWindow>,
 }
 
-/// `analyticsWindowIdentity`'s parts. Only equality is used, so the parts themselves are the key.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct WindowKey<'a> {
     key: Option<&'a str>,
@@ -1136,8 +1114,6 @@ fn live_window_key(window: &Spread) -> Admit<WindowKey<'_>> {
     })
 }
 
-/// The window an account's series emits and buckets by: the live dashboard's own Spread, or a
-/// stored window.
 #[derive(Clone, Copy)]
 enum WindowRef<'a> {
     Live(&'a Spread),
@@ -1174,7 +1150,6 @@ fn set_window<'a>(
     }
 }
 
-/// `point(record, window)` over typed fields.
 fn typed_point(record: &HistoryRecord, window: Option<&HistoryWindow>) -> Spread {
     let cached = window.is_some_and(HistoryWindow::cached);
     let mut point = Spread::default();
@@ -1220,8 +1195,6 @@ fn typed_point(record: &HistoryRecord, window: Option<&HistoryWindow>) -> Spread
     point
 }
 
-/// `accountAnalyticsSeries` over typed records: one pass per window, grouping by identity in a
-/// hash key instead of a JSON string, and a point only for the record that wins each bucket.
 fn typed_account_series(
     account: &Account,
     identity_records: &[&HistoryRecord],
@@ -1351,7 +1324,6 @@ fn typed_account_series(
     })
 }
 
-/// The account inventory for a store read whose live inventory is unavailable, from typed records.
 fn typed_inventory(records: &[HistoryRecord], registry: &Registry) -> Vec<Account> {
     let mut seen = std::collections::HashSet::new();
     let mut accounts = Vec::new();
@@ -1389,8 +1361,6 @@ fn typed_inventory(records: &[HistoryRecord], registry: &Registry) -> Vec<Accoun
     accounts
 }
 
-/// The answer without `activity` from typed records: the JSON composer's own bytes, with the
-/// store's window objects built only where the answer writes them.
 pub(crate) fn compose_with_history(
     ctx: &Context,
     input: &Object,

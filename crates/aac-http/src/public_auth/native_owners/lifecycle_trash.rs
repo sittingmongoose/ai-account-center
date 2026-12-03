@@ -1,4 +1,3 @@
-//! Claude trash approvals and host receipts for the worker-free boot.
 use super::NativeOwners;
 use crate::{
     account_approvals::Approvals,
@@ -1319,8 +1318,6 @@ mod tests {
         );
     }
 
-    /// X2 (TEST-AUDIT): `origin_present` and `same_origin` are separate facts, so a case can
-    /// describe a browser that sends no `Origin` header at all.
     fn access(secure: bool, origin_present: bool) -> DashboardAccess {
         DashboardAccess {
             auth_enabled: true,
@@ -1352,8 +1349,6 @@ mod tests {
             .unwrap()
     }
 
-    /// F2 (AUTH-AUDIT): a purge deletes Claude data on every computer it was copied to, so it
-    /// needs a secure hop and a present dashboard origin before the trash is even read.
     #[tokio::test]
     async fn a_purge_needs_a_secure_hop_and_a_present_origin() {
         let (_dir, owner, entry) = fixture();

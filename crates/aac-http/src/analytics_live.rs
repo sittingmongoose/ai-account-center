@@ -1,11 +1,6 @@
-//! The Analytics collector's live state: whether a scan pass is in flight right now. The writers'
-//! job raises it around each activity pass; the read reports it as the answer's `refreshing`,
-//! exactly the flag TS read from its activity service's pending pass. The source grid itself comes
-//! from the store's own reads (never a second copy of the collector's table).
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-/// The two flags the writers' job and the read share.
 #[derive(Default)]
 pub(crate) struct Live {
     scanning: AtomicBool,
@@ -15,12 +10,10 @@ pub(crate) struct Live {
 }
 
 impl Live {
-    /// A pass is running (the answer is a cached projection while it finishes).
     pub(crate) fn scanning(&self) -> bool {
         self.scanning.load(Ordering::Acquire)
     }
 
-    /// Queued Refresh or a pass that has not finished: later tabs keep polling.
     pub(crate) fn refreshing(&self) -> bool {
         self.scanning() || self.pending_refresh()
     }
@@ -29,12 +22,10 @@ impl Live {
         self.refresh_gen.load(Ordering::Acquire) > self.answered_gen.load(Ordering::Acquire)
     }
 
-    /// `refresh=true`: the next tick collects activity at once (the page's Refresh).
     pub(crate) fn request_refresh(&self) {
         self.refresh_gen.fetch_add(1, Ordering::AcqRel);
     }
 
-    /// A pending refresh request; the job answers it on its next tick without hiding it.
     pub(crate) fn take_refresh(&self) -> bool {
         self.pending_refresh()
     }
@@ -47,7 +38,6 @@ impl Live {
         self.collection_stopped.store(stopped, Ordering::Release);
     }
 
-    /// Mark a pass running for the guard's lifetime. Dropping it completes a queued Refresh.
     pub(crate) fn pass(self: &Arc<Self>) -> Pass {
         self.scanning.store(true, Ordering::Release);
         Pass {
@@ -57,7 +47,6 @@ impl Live {
     }
 }
 
-/// One activity pass's live bit.
 pub(crate) struct Pass {
     live: Arc<Live>,
     answered: u64,

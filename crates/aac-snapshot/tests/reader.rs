@@ -43,9 +43,6 @@ fn reading_at_reset_keeps_pace_and_unknown_time_removes_it() {
     );
     assert!(out["accounts"][0]["windows"][0]["burn"].is_null());
 }
-/// Central Logins step 3: a profile left on a delivered static token is healthy in the share text —
-/// with its account, its end and no renewer — while a profile the switch left with neither keeps
-/// saying what really stopped it.
 #[test]
 fn a_static_token_profile_reads_as_healthy_and_an_unreadable_one_keeps_its_reason() {
     let folder = tempfile::Builder::new()

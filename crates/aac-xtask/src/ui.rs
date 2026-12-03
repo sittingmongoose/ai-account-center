@@ -261,7 +261,6 @@ pub fn sw_runtime(glue: &str, wasm: &[u8]) -> String {
     )
 }
 
-/// Render the runtime from the worker build before stamping the shell.
 fn read_sw_runtime(root: &Path) -> Result<Vec<u8>> {
     let pkg = root.join(SW_CRATE).join("pkg");
     let glue = fs::read_to_string(pkg.join("aac_sw.js"))?;
@@ -944,7 +943,6 @@ mod tests {
     use super::*;
     use base64::Engine as _;
 
-    /// A module with a name section, as wasm-pack leaves it.
     const NAMED_WASM: [u8; 19] = [
         0, 97, 115, 109, 1, 0, 0, 0, 0, 5, 4, b'n', b'a', b'm', b'e', 0, 2, 1, b'x',
     ];
@@ -960,7 +958,6 @@ mod tests {
             .expect("base64")
     }
 
-    /// sw.js runs the glue (importScripts), then `aacSwModule()` for the bytes `initSync` compiles.
     #[test]
     fn the_worker_runtime_is_its_glue_then_the_inlined_module() {
         let runtime = sw_runtime("let wasm_bindgen = 1;\n\n", &NAMED_WASM);
@@ -975,7 +972,6 @@ mod tests {
         assert!(runtime.is_ascii(), "the runtime is plain ASCII");
     }
 
-    /// The packaged runtime comes from the worker's wasm-pack output, with the name section stripped.
     #[test]
     fn the_worker_runtime_is_rendered_from_the_worker_build() {
         let root = tempfile::tempdir().expect("fixture");
@@ -1132,7 +1128,6 @@ mod tests {
         "config/words/claude-open.json",
     ];
 
-    /// A scratch checkout holding the tables and words the runtime embeds, and nothing else.
     fn tables_checkout() -> PathBuf {
         let root = tempfile::Builder::new()
             .prefix("aac-ui-tables-")
@@ -1148,8 +1143,6 @@ mod tests {
         root
     }
 
-    /// B5: `page_tables.rs` and `transport.rs` compile these files into the runtime, so
-    /// each one alone must roll the source stamp a release staging check compares.
     #[test]
     fn every_embedded_table_alone_rolls_the_source_stamp() {
         let root = tables_checkout();
@@ -1211,9 +1204,6 @@ mod tests {
         }
     }
 
-    /// `web-dashboard/leptos/src/transport.rs` compiles `config/words/transport.json` into the runtime (the sign-in
-    /// network notes and the Settings connection labels), so an edit to those words alone must roll the source
-    /// stamp: otherwise ui:validate certifies a package that still shows the old wording.
     #[test]
     fn the_transport_words_alone_roll_the_source_stamp() {
         let root = tables_checkout();
@@ -1234,10 +1224,6 @@ mod tests {
         fs::remove_dir_all(&root).expect("fixture");
     }
 
-    /// Every file the runtime compiles in from outside its own crate (`include_str!` / `include_bytes!` in
-    /// `web-dashboard/leptos/src`) is a build input, so no embedded file can change without rolling the stamp.
-    /// Files inside the crate (its sources and fixtures) are the crate's own inputs, and test code (a `*tests.rs`
-    /// file, or anything after a file's first `#[cfg(test)]`) never reaches the package.
     #[test]
     fn every_file_the_runtime_compiles_in_is_a_build_input() {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR"))

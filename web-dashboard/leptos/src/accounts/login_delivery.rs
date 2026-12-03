@@ -1147,7 +1147,6 @@ mod tests {
         assert!(!bad_null.secure);
     }
 
-    /// L2 M1: the confirmation belongs to the reviewed form, not a later edit.
     #[test]
     fn l2_m1_the_reviewed_delivery_is_an_immutable_snapshot() {
         let labels = vec![

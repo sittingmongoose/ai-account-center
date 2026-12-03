@@ -15,21 +15,15 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 const HOUR_MS: i64 = 3_600_000;
-/// A larger fall than this between two readings is a reset, not noise.
 const RESET_DROP_POINTS: f64 = 1.0;
-/// Readings whose reset times differ by more than this belong to different periods.
 const RESET_SHIFT_MS: i64 = 10 * 60_000;
-/// Below this pace (percentage points per hour) a window is treated as not rising.
 const MIN_PACE: f64 = 0.05;
-/// A span under an hour sets the pace only when use moved at least this much.
 const PACE_MIN_POINTS: f64 = 2.0;
-/// Fractional percentages subtract inexactly: 32.3 - 30.3 is 1.9999999999999964.
 const POINT_TOLERANCE: f64 = 1e-9;
 /// How long the one-minute readings are kept in memory.
 pub const RECENT_READINGS_MS: i64 = 65 * 60_000;
 const MAX_RECENT_READINGS: usize = 180;
 
-/// The five pace spans, in the order the pace picks them.
 const HORIZONS: [(&str, f64, i64); 5] = [
     ("last5Minutes", 5.0 / 60.0, 2 * 60_000),
     ("last15Minutes", 15.0 / 60.0, 5 * 60_000),
@@ -244,7 +238,6 @@ impl HistorySeries {
     }
 }
 
-/// `js::opt_str` as text.
 fn write_opt_str(writer: &mut Writer, value: Option<&str>) {
     match value {
         Some(text) => writer.string(text),
@@ -252,7 +245,6 @@ fn write_opt_str(writer: &mut Writer, value: Option<&str>) {
     }
 }
 
-/// `js::opt_number` as text: a non-finite number is null, as `js::number` screens it.
 fn write_opt_number(writer: &mut Writer, value: Option<f64>) {
     match value.and_then(serde_json::Number::from_f64) {
         Some(number) => writer.number(&number),
@@ -341,7 +333,6 @@ impl WindowInfo {
 #[derive(Clone, Debug, PartialEq)]
 pub struct StoredWindow {
     info: Arc<WindowInfo>,
-    /// `observedAt`: a retained optional window keeps its own sample time.
     observed_at: Option<i64>,
     used: Option<f64>,
     remaining: Option<f64>,
@@ -459,13 +450,11 @@ impl QuotaHistory {
         Ok(QuotaHistory { by_identity })
     }
 
-    /// One account's records, oldest first.
     fn records(&self, identity: &str) -> &[StoredRecord] {
         self.by_identity.get(identity).map_or(&[], Vec::as_slice)
     }
 }
 
-/// The window fields `historyRecords` writes for a series, read as `WindowInfo::of` reads them.
 fn stored_window_info(
     window: &aac_store::usage::WindowMeta,
     series: &aac_store::usage::SeriesMeta,
@@ -486,11 +475,8 @@ fn stored_window_info(
     WindowInfo::of(&Value::Object(fields))
 }
 
-/// The last instant the store's ISO text writes with a four-digit year.
 const STORE_ISO_MAX_MS: i64 = 253_402_300_799_999;
 
-/// `Date.parse` of the store's ISO text for `ms`: the instant itself across the four-digit years
-/// after 1970 (the text and the parser round-trip there), else through the text.
 fn store_instant(ms: i64) -> Option<i64> {
     if (0..=STORE_ISO_MAX_MS).contains(&ms) {
         Some(ms)
@@ -499,7 +485,6 @@ fn store_instant(ms: i64) -> Option<i64> {
     }
 }
 
-/// `observedAt`: a retained optional window keeps its own original sample time.
 fn observed_at(window: &Value, record_time: &Value) -> Option<i64> {
     let cached = member(window, "status").as_str() == Some("cached");
     let sampled = member(window, "sampledAt");
@@ -511,8 +496,6 @@ fn observed_at(window: &Value, record_time: &Value) -> Option<i64> {
     date_parse(source)
 }
 
-/// `windowReadings`: the window's readings, oldest first, one per observation time. `identity`
-/// is the window's `analyticsWindowIdentity`.
 fn window_readings(records: &[StoredRecord], identity: &str, since: i64) -> Vec<Reading> {
     let mut readings: Vec<Reading> = Vec::new();
     for record in records {
@@ -580,8 +563,6 @@ pub fn row_reading(row: &Value, window: &Value) -> Option<Reading> {
     })
 }
 
-/// `storedBoundaries`: every reset time the stored history reports for this window, whatever
-/// unit each reading had. `boundary` is the window's `boundaryIdentity`.
 fn stored_boundaries(records: &[StoredRecord], boundary: &str, since: i64) -> Vec<i64> {
     let mut found: Vec<i64> = Vec::new();
     for record in records {
@@ -672,7 +653,6 @@ impl RecentReadings {
             .unwrap_or_default()
     }
 
-    /// `get` by the account's history identity and the window's identity (`longBurnKey`'s parts).
     fn get_identity(&self, account: &str, window: &str) -> Vec<Reading> {
         self.series
             .get(&js::stringify(&json!([account, window])))
@@ -681,12 +661,10 @@ impl RecentReadings {
     }
 }
 
-/// The reading names a reset still ahead of it.
 fn upcoming(reading: &Reading) -> bool {
     reading.reset_at.is_some_and(|reset| reset > reading.at)
 }
 
-/// `currentPeriod`: the readings since the last reset.
 fn current_period(readings: &[Reading], extra_boundaries: &[i64]) -> Vec<Reading> {
     let mut boundaries: Vec<i64> = Vec::new();
     let mut previous_reset: Option<(i64, i64)> = None;
@@ -747,7 +725,6 @@ fn current_period(readings: &[Reading], extra_boundaries: &[i64]) -> Vec<Reading
     usable[start..].iter().map(|reading| **reading).collect()
 }
 
-/// `round`: Math.round to two fraction digits.
 fn round(value: f64) -> f64 {
     ecma::math_round(value * 100.0) / 100.0
 }
@@ -821,7 +798,6 @@ pub fn burn_rate(
     rates
 }
 
-/// A window `usageHistory` publishes: the current reading's own, or the newest stored one's.
 enum HistoryWindow<'a> {
     Live(&'a Value),
     Stored(&'a WindowInfo),
@@ -1367,8 +1343,6 @@ mod tests {
 mod watched_state_tests {
     use super::*;
 
-    /// D3 = C: the long burn says "watched" where it has no number, and says nothing extra where it is
-    /// unknown or measured, so a file written against an older store keeps its members.
     #[test]
     fn a_watched_long_span_names_itself_in_the_burn_object() {
         let rates = BurnRate {

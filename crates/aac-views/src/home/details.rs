@@ -13,7 +13,6 @@ use std::collections::BTreeSet;
 
 use aac_api::details::{Fact, FactGroup, ResetRow, SignInGroup, SignInRow};
 
-/// The services Google keeps separate limits for; a failed read names its own.
 const SERVICE_NAMES: [(&str, &str); 2] = [
     ("cli", "T3 (Antigravity CLI)"),
     ("app", "The Antigravity app"),
@@ -47,7 +46,6 @@ pub fn antigravity_service_facts(account: Acc) -> Vec<Fact> {
     facts
 }
 
-/// `^Claude (?:Sonnet|Opus) (\d+\.\d+)$`: the captured version.
 fn claude_version(model: &str) -> Option<&str> {
     let rest = model.strip_prefix("Claude ")?;
     let rest = rest
@@ -61,7 +59,6 @@ fn claude_version(model: &str) -> Option<&str> {
     .then_some(rest)
 }
 
-/// `/^Orchestrator \(.+\)$/`.
 fn orchestrator(model: &str) -> bool {
     model
         .strip_prefix("Orchestrator (")
@@ -190,7 +187,6 @@ pub fn antigravity_plan_note(account: Acc) -> String {
     lines.join("\n")
 }
 
-/// `^reset_credit_(used|expired|available|saved)_grant_\d+$`, as the row's state word.
 fn claude_grant(key: &str) -> Option<&'static str> {
     let rest = key.strip_prefix("reset_credit_")?;
     let (state, number) = rest.split_once("_grant_")?;
@@ -204,7 +200,6 @@ fn claude_grant(key: &str) -> Option<&'static str> {
     (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())).then_some(state)
 }
 
-/// `/^banked[_-]?resets/i`.
 fn codex_banked(key: &str) -> bool {
     let chars: Vec<char> = key.chars().collect();
     ci_at(&chars, 0, "banked")
@@ -213,7 +208,6 @@ fn codex_banked(key: &str) -> bool {
                 && ci_at(&chars, 7, "resets")))
 }
 
-/// `^reset-packs-(5h|weekly)$`, as the pack's kind.
 fn zai_pack(key: &str) -> Option<&str> {
     match key {
         "reset-packs-5h" => Some("5h"),
@@ -243,14 +237,12 @@ pub fn is_reset_window(account: Acc, w: &Win) -> bool {
     }
 }
 
-/// Admit whole, nonnegative counts that are exact across the numeric wire.
 fn count(v: Option<&Value>) -> Option<u64> {
     let n = finite(v)?;
     (n >= 0.0 && n <= aac_num::ecma::MAX_SAFE_INTEGER as f64 && n.fract() == 0.0)
         .then_some(n as u64)
 }
 
-/// `typeof value === 'string' ? Date.parse(value) : NaN`, as a time when it is one.
 fn millis(v: Option<&Value>) -> R<Option<i64>> {
     match v {
         Some(Value::String(s)) => parse_date(s),
@@ -258,12 +250,10 @@ fn millis(v: Option<&Value>) -> R<Option<i64>> {
     }
 }
 
-/// reset-rows.mjs `ms(...)` as the row's `expiresAtMs`: a parsed time, else `None`.
 fn expires(v: Option<&Value>) -> R<Option<f64>> {
     Ok(millis(v)?.map(|t| t as f64))
 }
 
-/// reset-rows.mjs `refillWords`: a grant's `clears`, as one capitalised phrase.
 fn refill_words(w: &Win) -> R<String> {
     let words = clears_text(w)?;
     let words = words.strip_prefix("refills ").unwrap_or(&words);
@@ -368,7 +358,6 @@ pub fn reset_rows_of(account: Acc, windows: &[Win]) -> R<Vec<ResetRow>> {
     Ok(rows)
 }
 
-/// One sentence per reading status, when the reading carries no message of its own.
 const READING_WORDS: [(&str, &str); 5] = [
     ("Live", "Read from the provider at the last refresh."),
     ("Cached", "This is the last successful reading."),
@@ -453,13 +442,11 @@ pub fn reading_group(cx: &Ctx, account: Acc, profile: &str) -> R<FactGroup> {
     })
 }
 
-/// The renewal DTO (`data.claudeSignIns`) when it carries a sign-in list.
 fn renewal(data: &Value) -> Option<&Map<String, Value>> {
     let value = obj(data.get("claudeSignIns"))?;
     matches!(value.get("signIns"), Some(Value::Array(_))).then_some(value)
 }
 
-/// `String(email || '').trim().toLowerCase()`, proven for ASCII only.
 fn address(email: Option<&str>) -> R<String> {
     let t = trim(email.unwrap_or(""));
     if !t.is_ascii() {
@@ -468,7 +455,6 @@ fn address(email: Option<&str>) -> R<String> {
     Ok(t.to_ascii_lowercase())
 }
 
-/// The `needsYou` list filtered to one account (or every account when `email` is absent).
 fn needs_for<'a>(data: &'a Value, email: Option<&str>) -> R<Vec<&'a Value>> {
     let Some(r) = renewal(data) else {
         return Ok(Vec::new());
@@ -563,7 +549,6 @@ pub fn sign_ins_for<'a>(cx: &Ctx, data: &'a Value, email: Option<&str>) -> R<Vec
     Ok(keyed.into_iter().map(|(_, _, row)| row).collect())
 }
 
-/// `HOST_LABELS[host] || host`.
 fn host_word(cx: &Ctx, host: &str) -> R<String> {
     lookup(&[], host)?;
     Ok(cx
@@ -574,13 +559,11 @@ fn host_word(cx: &Ctx, host: &str) -> R<String> {
         .unwrap_or_else(|| host.to_string()))
 }
 
-/// A host field's word, `String(undefined)` when it is absent.
 fn host_of(cx: &Ctx, value: Option<&Value>) -> R<String> {
     let host = string_of(value)?;
     host_word(cx, &host)
 }
 
-/// `row.host`'s word.
 fn row_host(cx: &Ctx, row: &Value) -> R<String> {
     host_of(cx, get(Some(row), "host"))
 }
@@ -597,7 +580,6 @@ const RESULT_WORDS: [(&str, &str); 9] = [
     ("", ""),
 ];
 
-/// `RESULT_WORDS[value] || value.replace(/_/g, ' ')` for a string, "" otherwise.
 fn result_word(value: Option<&Value>) -> R<String> {
     let Some(Value::String(value)) = value else {
         return Ok(String::new());
@@ -622,7 +604,6 @@ const NEED_WORDS: [(&str, &str); 5] = [
     ("renewal_failing", "Renewal keeps failing"),
 ];
 
-/// `NEED_WORDS[reason] || resultWord(reason)`.
 fn need_word(reason: Option<&Value>) -> R<String> {
     let Some(Value::String(r)) = reason else {
         return Ok(String::new());
@@ -633,7 +614,6 @@ fn need_word(reason: Option<&Value>) -> R<String> {
     })
 }
 
-/// What is wrong with one sign-in, in two or three words; "" when nothing is.
 fn row_problem(row: &Value, now: i64) -> R<String> {
     let state = get(Some(row), "state");
     if is_str(state, "logged_out") || is_str(state, "no_refresh_token") {
@@ -660,7 +640,6 @@ fn row_problem(row: &Value, now: i64) -> R<String> {
     }
 }
 
-/// One row's state in a few words (`rowWords`).
 fn row_words(cx: &Ctx, row: &Value, now: i64) -> R<String> {
     let state = get(Some(row), "state");
     if is_str(state, "logged_out") || is_str(state, "no_refresh_token") {
@@ -701,7 +680,6 @@ fn row_words(cx: &Ctx, row: &Value, now: i64) -> R<String> {
     Ok(parts.join(" · "))
 }
 
-/// The browser session that approves this account's renewals, or "".
 fn browser_session(cx: &Ctx, r: &Map<String, Value>, email: Option<&str>) -> R<String> {
     let Some(email) = email else {
         return Ok(String::new());
@@ -927,11 +905,8 @@ mod tests {
     use serde_json::json;
     use std::sync::Arc;
 
-    /// 2026-11-11T14:47:00Z, the instant the JS suites pin (reset-rows.test.mjs).
     const NOW: i64 = 1_794_408_420_000;
 
-    /// The page's path to the words: a UTC zone over the whole time domain and the clock injected, so every
-    /// group is testable off the browser.
     fn ctx() -> Ctx {
         let zone = Zone::proven(0, aac_num::ecma::MAX_TIME, &[[0, 0]])
             .expect("a UTC zone over the whole time domain");

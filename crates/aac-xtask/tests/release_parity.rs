@@ -31,7 +31,6 @@ fn node(code: &str, args: &[&str]) -> Value {
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     serde_json::from_slice(&o.stdout).expect("fixture")
 }
-/// Run a Node module and parse the JSON it prints.
 fn node_module(code: &str) -> Value {
     let o = Command::new("node")
         .current_dir(root())
@@ -424,7 +423,6 @@ fn bundle_accepts_the_manifest_directory_entries() {
         "the packaged manifest must keep listing folders with a trailing slash"
     );
 }
-/// Set 0755 on every folder and 0644 on every file below `dir`, as the packaged dashboard ships.
 fn modes(dir: &Path) {
     aac_xtask::build::mode(dir, 0o755).expect("fixture");
     for e in fs::read_dir(dir).expect("fixture") {
@@ -436,7 +434,6 @@ fn modes(dir: &Path) {
         }
     }
 }
-/// A complete packaged dashboard the release verifier accepts, written under `dir`.
 fn ui_fixture(dir: &Path, id: &str, shell: &str) -> Value {
     let assets=[("bridge.js",fs::read(root().join("web-dashboard/public/bridge.js")).expect("fixture")),("app/index.html",format!("<html>/pkg/{id}/aac_web.js /pkg/{id}/aac_web_bg.wasm</html>").into_bytes()),("app/app.css",b"body{}".to_vec()),("app/MartianMono.ttf",b"font".to_vec()),("app/OFL-MartianMono.txt",b"license".to_vec()),("sw-runtime.js",b"route".to_vec()),("status-bar.css",b"body{}".to_vec()),("icon.png",b"png".to_vec()),("manifest.webmanifest",json!({"name":"AI Account Center","short_name":"AAC","start_url":"/","display":"standalone","icons":[{"src":"/icon.png","sizes":"192x192"}]}).to_string().into_bytes())];
     for (f, b) in assets {
@@ -465,8 +462,6 @@ fn ui_fixture(dir: &Path, id: &str, shell: &str) -> Value {
     m
 }
 
-/// The checkout side of a staged dashboard: the Leptos crate's rendered inputs, the shell's own
-/// files and one shared source the source stamp covers.
 fn ui_source_fixture(checkout: &Path) {
     let leptos = checkout.join("web-dashboard/leptos");
     let public = checkout.join("web-dashboard/public");
@@ -504,8 +499,6 @@ fn ui_source_fixture(checkout: &Path) {
     fs::write(&pricing, "{\"registry\":{},\"aliases\":{}}").expect("fixture");
 }
 
-/// A complete, internally valid dashboard in `dir` whose source and shell stamps are `root`'s own,
-/// as a build of that checkout leaves them.
 fn stamped_dashboard(root: &Path, dir: &Path) -> Value {
     let id = sha(&[0, 97, 115, 109, 1, 0, 0, 0]);
     let id = &id[..12];
@@ -814,9 +807,6 @@ fn the_repository_carries_no_blocked_personal_detail() {
         Vec::<Value>::new()
     );
 }
-/// The docs guard's JS oracle (`tests/docs/documentation-freshness.js`) was
-/// retired after parity was proven; `guards::docs` is the source of truth and
-/// the repository itself must satisfy it.
 #[test]
 fn repository_docs_guard_accepts_this_tree() {
     assert_eq!(
@@ -824,7 +814,6 @@ fn repository_docs_guard_accepts_this_tree() {
         Vec::<String>::new()
     );
 }
-/// A view of the real tree with only `src/` planted, so the retirement rule can be seen alone.
 #[cfg(unix)]
 #[test]
 fn docs_rejects_a_returning_typescript_tree() {
@@ -886,8 +875,6 @@ fn installed_dashboard_accepts_a_complete_package_and_names_each_gap() {
         "Dashboard command metadata is invalid for this platform: ai-account-center"
     );
 }
-/// A scanner an earlier build left at another target's path has no manifest entry, so staging skips
-/// it; a listed scanner whose bytes changed stops the copy by name.
 #[test]
 fn staging_copies_only_the_scanner_files_their_manifests_list() {
     let dir = scratch();
@@ -939,9 +926,6 @@ fn staging_copies_only_the_scanner_files_their_manifests_list() {
         "dist/native/aac-usage/x86_64-unknown-linux-gnu/aac-usage-scan does not match its manifest."
     );
 }
-/// Astra review row 1: the stager copied whatever `dist/ui` held, and a file under the
-/// precompression floor had no hash to compare, so a one-label drift shipped. The staging boundary
-/// now verifies the packaged dashboard before it copies anything, and names what is wrong.
 #[test]
 fn staging_verifies_the_packaged_dashboard() {
     let dir = scratch();
@@ -991,9 +975,6 @@ fn staging_verifies_the_packaged_dashboard() {
         "{error}"
     );
 }
-/// B6: `bundle::verify` accepts a complete dashboard from an older source tree, so a schema-3
-/// payload built before a source or shell edit could ship beside current native bits. Staging
-/// compares both stamps with the checkout it is staging from.
 #[test]
 fn staging_refuses_a_complete_dashboard_from_an_older_source_tree() {
     let dir = scratch();
@@ -1048,7 +1029,6 @@ fn staging_refuses_a_complete_dashboard_from_an_older_source_tree() {
         "Dashboard source changed after the build. Run cargo run -p aac-xtask -- build ui."
     );
 }
-/// The documented installer stages through that stager, not through a copy loop that follows links.
 #[test]
 fn the_documented_installer_stages_through_the_rust_stager() {
     let script = fs::read_to_string(root().join("scripts/dev-install.sh")).expect("fixture");
@@ -1062,8 +1042,6 @@ fn the_documented_installer_stages_through_the_rust_stager() {
         "the retired Node stager must not come back"
     );
 }
-/// Astra review row 3: one build-output link selected a source outside the checkout. The stager the
-/// installer now runs refuses it before anything is copied.
 #[cfg(unix)]
 #[test]
 fn staging_refuses_a_build_output_link_that_resolves_outside_the_checkout() {
@@ -1261,7 +1239,6 @@ fn source_dirty_follows_only_package_inputs() {
     fs::write(dir.join("scripts/b.js"), "x").expect("fixture");
     assert_eq!(dirty(), json!(true));
 }
-/// The Rust policy is the retained oracle's own allowlist and receipt.
 #[test]
 fn file_policy_data_matches_retained_script() {
     let policy: Value =
@@ -1278,8 +1255,6 @@ fn file_policy_data_matches_retained_script() {
     assert_eq!(policy["receipt"], receipt);
 }
 
-/// `check wire-words --check` reproduces the committed table and its live-source fingerprints
-/// byte for byte; the table ships (agent pin) so a silent reordering is a product change.
 #[test]
 fn wire_words_match_committed_table() {
     aac_xtask::wire_words::run(&root(), &["--check".to_owned()])

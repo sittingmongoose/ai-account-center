@@ -1,10 +1,3 @@
-//! Aggregate-backed Scoreboard view composer.
-//!
-//! Composes `/api/scoreboard` directly from the pre-aggregated `run_sb_*` buckets and bounded
-//! recent windows in [`aac_store::scoreboard_agg::ScoreboardRead`], without materializing
-//! `ResolvedHistory`, parsing full run documents, or building the multi-megabyte presentation
-//! facts JSON. Produces byte-identical JSON to `aac_status::read_scoreboard::compose_fed_parts`.
-
 use crate::compress::{SpliceStream, SpliceStreamResult};
 use aac_num::view;
 use aac_status::model_identity::{AliasTable, Model, normalize_model};
@@ -286,8 +279,6 @@ impl<'a> ClockCtx<'a> {
         self.zone.words(ms).map(|(clock, _)| clock)
     }
 
-    /// Match `read_context::Context::epoch`: `Ok(Some(ms))` = parsed instant, `Ok(None)` = null
-    /// or ISO-prefixed NaN, `Err(())` = invalid (declines view).
     fn epoch(&self, value: &V) -> Result<Option<i64>, ()> {
         if value.is_null() {
             return Ok(None);
@@ -351,8 +342,6 @@ fn verdict_label(verdict: &str) -> &'static str {
     }
 }
 
-/// Build the store-backed `runs.problems` array in the exact order of `ScoreboardOwned::state_rows`:
-/// refused files (by pathHash), pass problems, then correction refusal problems (by cursor).
 pub(crate) fn build_problems(
     read: &ScoreboardRead,
     pass_problems: &[V],
@@ -390,7 +379,6 @@ pub(crate) fn build_problems(
     problems
 }
 
-/// Live-catalog model normalizer (same logic as `ScoreboardOwned::held_docs`).
 struct CatalogNorm<'a> {
     models: Vec<Model<'a>>,
     aliases: &'a Map<String, V>,
@@ -616,8 +604,6 @@ fn flags_bytes(flags: &[&BucketFlag]) -> Box<[u8]> {
     w.into_bytes().into_boxed_slice()
 }
 
-/// One row's key: model, harness and effort, then the process when the task is scored by process. One rule with
-/// `read_scoreboard::row_key`, which builds the same key from a run document.
 fn row_key(
     model: &str,
     harness: &str,
@@ -634,8 +620,6 @@ fn row_key(
     )
 }
 
-/// The surface words one row may carry: the buckets' answer when every bucket of the row gives the same one, else
-/// `None`. Two surfaces that share a harness id would otherwise be captioned by whichever of them ran first.
 fn group_surface<'a>(buckets: impl Iterator<Item = &'a BucketKey>) -> Option<String> {
     let mut labels = buckets
         .map(|key| aac_status::scoreboard::surface_label(Some(&key.provider), Some(&key.harness)));
@@ -3019,8 +3003,6 @@ mod tests {
     use super::{group_surface, row_key};
     use aac_status::scoreboard::surface_label;
 
-    /// scoreboard-acp-word: the Store composer names a row's surface from the run's provider through the same rule the
-    /// share reader uses (`aac_status::scoreboard::surface_word`), so both answers carry the same words and rows.
     #[test]
     fn a_row_names_the_surface_its_harness_id_cannot() {
         assert_eq!(

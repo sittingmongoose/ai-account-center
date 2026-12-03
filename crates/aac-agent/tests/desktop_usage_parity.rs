@@ -382,8 +382,6 @@ fn write_oauth_metadata(home: &Path, payload: &Value, mode: u32) -> PathBuf {
     path
 }
 
-/// Windows: the owner-only, protected ACL the product's private readers require (the Unix mode
-/// bits above have no effect there).
 #[cfg(windows)]
 fn private_acl(path: &Path) {
     let user = std::env::var("USERNAME").expect("USERNAME");
@@ -704,10 +702,6 @@ fn normalize_antigravity_reads_omitted_fraction_with_reset_time_as_zero() {
     assert!(windows[3]["remainingPercent"].is_null());
     assert_eq!(windows[3]["unlimited"], true);
 }
-
-// =========================================================================
-// 3. Standalone credential discovery (Muse, Antigravity, Cursor)
-// =========================================================================
 
 #[test]
 fn standalone_credential_discovery_reads_without_mutation() {

@@ -1,17 +1,3 @@
-//! The public front door's authenticated hop to the private service.
-//!
-//! The front door owns public admission and HTTP encoding; the private service owns the
-//! readers, the producers, the store and the answer journal. When the private service is
-//! embedded in this process, requests cross directly in process via [`crate::unix::LocalService`]
-//! sharing `Bytes` without a loopback Unix socket or a second body copy. When adopting an
-//! external private service process, requests cross its loopback Unix socket with the boot
-//! secret and verified principal so there is still one owner of every collector and one writer
-//! of every file.
-//!
-//! The endpoint is the service's own `run/aac-http.json` (written at boot): its boot id, its
-//! 32 random bytes, and a socket in a private folder. All of them are checked here; a missing
-//! or moved endpoint is no answer (the caller decides the route's own 503).
-
 pub(super) use super::owner_host::ServiceReply;
 use super::storage;
 use crate::identity;
@@ -30,7 +16,6 @@ use std::{
 use tokio::net::UnixStream;
 
 const ENDPOINT_HEADER: &str = "x-aac-service-boot";
-/// The private transport's reply cap: the largest route answer (a media chunk or a view).
 const REPLY_CAP: usize = 16 * 1024 * 1024;
 const DEADLINE: Duration = Duration::from_secs(10);
 const HEALTH_PRINCIPAL: &str = r#"{"kind":"session","id":"public-health","role":"public"}"#;
@@ -55,8 +40,6 @@ pub(super) struct ServiceLink {
     boot_id: String,
     native_lifecycle: bool,
     store: Option<crate::store_host::StoreBoot>,
-    /// Present when the private service runs in this process: bypasses the Unix socket hop and
-    /// hands reply `Bytes` across directly.
     in_process: Option<crate::unix::LocalService>,
 }
 
@@ -100,9 +83,6 @@ impl ServiceLink {
             .is_some_and(|reply| reply.status == 200)
     }
 
-    /// `run/aac-http.json` under the boot root, checked exactly as the store publisher does:
-    /// the file is private, the socket is the named boot folder's own socket with the private
-    /// owner and mode, and the tokens are the shapes the service writes.
     pub(super) fn load(root: &Path) -> Option<Self> {
         let root = root.canonicalize().ok()?;
         let policy = ReadPolicy::capped(8192)
@@ -140,8 +120,6 @@ impl ServiceLink {
             })
     }
 
-    /// Select a ready, compatible boot once. A live incompatible listener may still own
-    /// collection, including a pre-lease build. Its supervisor must stop it before startup.
     pub(super) async fn acquire_lifecycle(root: &Path) -> io::Result<Option<Self>> {
         let Some(link) = Self::load(root) else {
             return Ok(None);
@@ -183,8 +161,6 @@ impl ServiceLink {
         }
     }
 
-    /// Refresh the hub projection from the adopted collector's cached dashboard.
-    /// Keep the previous publication if neither transport-neutral generation is ready.
     pub(super) async fn publish_hub(&self, hub: &super::HubCache) {
         let read = |path| async move {
             let principal = r#"{"kind":"session","id":"front-door","role":"admin"}"#;
@@ -205,8 +181,6 @@ impl ServiceLink {
         }
     }
 
-    /// One request the front door has already admitted. `principal` is the verified identity
-    /// the service's table adjudicates; the service strips both headers before dispatch.
     pub(super) async fn request(
         &self,
         method: &str,

@@ -1,4 +1,3 @@
-//! The authenticated, loopback-only hop to the retained TypeScript route adapters.
 use super::{DashboardAccess, DashboardPrincipal, Reply, error, request_log::RequestId};
 use axum::{
     body::Body,

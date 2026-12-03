@@ -1,4 +1,3 @@
-//! Select the installed quota, API key and console readers for each configured source.
 use super::{Producer, source_host};
 use crate::account_usage::coordinator::{Discovered, UsageHost, UsageIdentity};
 use crate::account_usage::{
@@ -8,19 +7,13 @@ use crate::account_usage::{
 };
 use serde_json::{Value, json};
 
-/// One extra account's row with what tells two registry entries of one account apart.
 struct Keyed {
     provider: String,
-    /// The entry discovers its credential instead of naming its own.
     discovered: bool,
-    /// The credential identity its shown reading came from, when known.
     identity: Option<UsageIdentity>,
     row: Value,
 }
 
-/// The `aac-key:<id>` selectors other AAC-owned entries of the provider already name.
-/// Cross-host entries are included so an Unraid container's saved keys deduplicate against
-/// discoveries read from the Ubuntu VM over SSH.
 fn bound_selectors(sources: &[Source], source: &Source) -> Vec<String> {
     sources
         .iter()
@@ -34,7 +27,6 @@ fn bound_selectors(sources: &[Source], source: &Source) -> Vec<String> {
         .collect()
 }
 
-/// The distinct hosts that hold AAC-owned key entries of the same provider.
 fn bound_hosts(sources: &[Source], source: &Source) -> Vec<UsageHost> {
     let mut hosts: Vec<UsageHost> = Vec::new();
     for other in sources {
@@ -58,9 +50,6 @@ fn bound_hosts(sources: &[Source], source: &Source) -> Vec<UsageHost> {
     hosts
 }
 
-/// The stored identities once the named entries whose key files could not be read are settled:
-/// each such entry's last known identity counts as named. None when one has no known identity,
-/// so the discover entry waits (no row, no read) rather than show one account twice.
 fn settle_unread(
     discovered: Discovered,
     known: impl Fn(&str) -> Option<UsageIdentity>,
@@ -77,13 +66,6 @@ fn settle_unread(
     Some(found)
 }
 
-/// A discover entry's rows from the stored identities: one per identity no other entry names,
-/// with the id `<entry id>:<digest>` and the label `Key <digest>` (the identity's digest, never
-/// the key). A `"metadata"` registry entry of the same key id lends its owner label and email
-/// without becoming a row itself; a `"hidden"` entry suppresses the discovered row in AAC without
-/// touching the other app; once adopted by Replace key, it is a normal account and the discovered
-/// identity adds no second row. None (unreadable) or an empty store keeps the entry as it was;
-/// only named identities means no row.
 fn pinned_sources(
     source: &Source,
     found: Option<Vec<(UsageIdentity, bool)>>,
@@ -133,10 +115,6 @@ fn pinned_sources(
         })
         .collect()
 }
-/// Two registry entries whose readings came from the same credential identity are one account:
-/// show it once (never two rows of the same account). The row bound to its own credential stays
-/// over a `discover` row, then the first in list order. Rows without a known identity are never
-/// merged and nothing is rebound (the TS `oneRowPerIdentity`).
 fn one_row_per_identity(rows: Vec<Keyed>) -> Vec<Value> {
     let mut dropped = vec![false; rows.len()];
     for index in 0..rows.len() {
@@ -241,11 +219,6 @@ impl Producer {
         self.pinned_row(source, None, legacy, now, force).await
     }
 
-    /// Owner, 2026-11-21 (card OCG1): every OpenCode Go key stored on the computer is read,
-    /// once (the TS `expandDiscovery`). A `discover` entry stands for each stored key no other
-    /// entry of the provider already names (`aac-key:<id>`): one row per such key, pinned to
-    /// that key's identity. When every stored key is already named, the entry adds no row and
-    /// no read; an unreadable store keeps the entry as it was.
     pub(super) async fn expand_discovery(
         &self,
         sources: Vec<Source>,
@@ -300,8 +273,6 @@ impl Producer {
         out
     }
 
-    /// One source's row, its read pinned to one stored key's identity when it has one, with
-    /// the owner's display email when the provider reports none.
     pub(super) async fn pinned_row(
         &self,
         source: &Source,
@@ -748,10 +719,6 @@ mod tests {
         assert_eq!(pinned[0].0.id, "opencode-go:usage:bbbbbbbb");
     }
 
-    /// Unraid (`AAC_DASHBOARD_COMPUTER=none`): the container's local store holds AAC-owned keys
-    /// (`sshHost: null`), while the Ubuntu VM reached over SSH (`ubuntu-vm`) holds omp's
-    /// discovered key. Discovery finds the VM key over SSH, pins its row to `ubuntu-vm`,
-    /// deduplicates container-owned keys even if mirrored on the VM, and collects over SSH.
     #[tokio::test]
     async fn unraid_discovers_and_reads_vm_ssh_opencode_go_key_beside_local_keys() {
         use super::{Producer, UsageHost};
@@ -898,11 +865,6 @@ mod tests {
         }
     }
 
-    /// Unraid (`AAC_DASHBOARD_COMPUTER=none`): non-`opencode-go` `discover` rows routed through
-    /// `FailoverCoordinator` with `platform: "ubuntu", sshHost: null` (`zai`, `kimi-code`, and
-    /// fallback `antigravity`) discover and collect from the Ubuntu VM over SSH through
-    /// `Producer::additional` and `Producer::recheck`, and deduplicate cleanly against a
-    /// container-local `aac-key` holding the same identity.
     #[tokio::test]
     async fn unraid_discovers_and_collects_vm_ssh_zai_kimi_and_deduplicates_aac_key() {
         use super::{Producer, UsageHost};

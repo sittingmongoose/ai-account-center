@@ -1,9 +1,3 @@
-//! The public front door's one owner host.
-//!
-//! Unix pins a compatible private service for the lifetime of the dashboard or starts the
-//! same service in its own runtime. Windows runs the shared owners and store in-process.
-//! Route groups keep public admission and encoding and use the host for owner operations.
-
 #[cfg(unix)]
 use super::service_link::ServiceLink;
 use super::{HubCache, native_owners};
@@ -21,10 +15,8 @@ use std::{
     sync::Mutex,
 };
 
-/// Set to `on` to let this boot answer its groups itself (the cutover switch).
 pub(super) const SWITCH: &str = "AAC_RUST_CUT_NATIVE_ROUTES";
 
-/// One service reply, as it crossed the socket (or an in-process owner's answer).
 pub(super) struct ServiceReply {
     pub status: u16,
     pub headers: HeaderMap,
@@ -33,8 +25,6 @@ pub(super) struct ServiceReply {
 
 pub(super) struct OwnerHost {
     root: PathBuf,
-    /// The cut pins its private generation. The legacy composition fixture follows its
-    /// reference supervisor's descriptor.
     #[cfg(unix)]
     embed: bool,
     #[cfg(unix)]
@@ -43,13 +33,9 @@ pub(super) struct OwnerHost {
     descriptor_lookups: std::sync::atomic::AtomicUsize,
     #[cfg(unix)]
     embedded: tokio::sync::Mutex<Option<Embedded>>,
-    /// The in-process public owners this boot started (Accounts collection, Re-check,
-    /// App Updates, settings/writes). One set, whichever platform; the groups ask it directly.
     public: Mutex<Option<PublicOwners>>,
     usage_samples: Mutex<crate::status_produce::UsageSamples>,
-    /// Route groups registered on this host, mounted on the public API router before the guard.
     routes: Mutex<Vec<(&'static str, axum::Router)>>,
-    /// The in-process owners for a platform without the private service (Windows).
     #[cfg(not(unix))]
     local: tokio::sync::Mutex<Option<std::sync::Arc<crate::owners::Owners>>>,
     #[cfg(not(unix))]
@@ -80,7 +66,6 @@ struct Embedded {
     link: ServiceLink,
 }
 
-/// Whether this boot answers its groups itself.
 pub(super) fn enabled() -> bool {
     std::env::var(SWITCH).as_deref() == Ok("on")
 }
@@ -130,8 +115,6 @@ impl OwnerHost {
         &self.root
     }
 
-    /// `agents` is the boot's one `Agents` pool, shared with the embedded private
-    /// service so the local-work gate is not split (MEM7 lane 2).
     #[cfg(unix)]
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn start_cut(
@@ -153,8 +136,6 @@ impl OwnerHost {
         Ok(())
     }
 
-    /// An adopted owner keeps its own process and lease. Losing it shuts down the public
-    /// listener so the next boot can reselect both the store and collection generations.
     #[cfg(unix)]
     pub(super) async fn watch_cut(&self, hub: &HubCache) {
         if self.embedded.lock().await.is_some() {
@@ -186,10 +167,6 @@ impl OwnerHost {
         }
     }
 
-    /// Register one named in-process route group. Its router is merged into the public API
-    /// router before the dashboard guard, so its handlers see `Extension<DashboardAccess>`
-    /// (the verified principal and the origin/transport facts) exactly as `edges` does; the
-    /// group keeps its own admission sentences and encoding.
     pub(super) fn register(&self, name: &'static str, routes: axum::Router) {
         let mut held = self.routes.lock().unwrap_or_else(|p| p.into_inner());
         if !held.iter().any(|(held, _)| *held == name) {
@@ -197,7 +174,6 @@ impl OwnerHost {
         }
     }
 
-    /// The registered groups, merged onto the API router.
     pub(super) fn mount(&self, router: axum::Router) -> axum::Router {
         let held = self.routes.lock().unwrap_or_else(|p| p.into_inner());
         let mut router = router;
@@ -207,9 +183,6 @@ impl OwnerHost {
         router
     }
 
-    /// The in-process owners this platform runs instead of a private service. Windows has no
-    /// private service: its Status/Scoreboard/store/answers owners run here, once, with their
-    /// jobs. Unix answers through the service (or its in-process start), so this is `None`.
     pub(super) async fn local(&self) -> Option<std::sync::Arc<crate::owners::Owners>> {
         #[cfg(unix)]
         {
@@ -290,9 +263,6 @@ impl OwnerHost {
         }
     }
 
-    /// Start the platform's public owners (the same `NativeOwners` the direct call site used).
-    /// The host is then the one place that owns them and their jobs. `agents` is the boot's
-    /// one `Agents` pool, shared with the private service (MEM7 lane 2).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn start_public(
         self: &std::sync::Arc<Self>,
@@ -382,7 +352,6 @@ impl OwnerHost {
         }
     }
 
-    /// The public owners this boot started, for the routes that answer from them.
     pub(super) fn public_owners(&self) -> Option<native_owners::NativeOwners> {
         self.public
             .lock()
@@ -391,7 +360,6 @@ impl OwnerHost {
             .map(|owners| owners.native.clone())
     }
 
-    /// Stop the public owners' jobs (their collectors) at shutdown.
     pub(super) async fn stop_public(&self) {
         let owners = self.public.lock().unwrap_or_else(|p| p.into_inner()).take();
         if let Some(owners) = owners {
@@ -422,8 +390,6 @@ impl OwnerHost {
         }
     }
 
-    /// The cut selects its owner before starting the listener. The reference can still be
-    /// waiting on its own supervisor.
     #[cfg(unix)]
     async fn link(&self) -> Option<ServiceLink> {
         if let Some(link) = self.published_link() {
@@ -441,7 +407,6 @@ impl OwnerHost {
         None
     }
 
-    /// Whether a private service (running or started here) answers this boot.
     pub(super) async fn ready(&self) -> bool {
         #[cfg(unix)]
         {
@@ -458,9 +423,6 @@ impl OwnerHost {
         self.cursor.clone()
     }
 
-    /// One request a group already admitted: the service's reply, or `None` when no owner is
-    /// reachable (the group answers its own decline). A failed hop drops the cached endpoint so
-    /// the next request picks up a restarted service's descriptor.
     pub(super) async fn request(
         &self,
         method: &str,
@@ -704,7 +666,6 @@ impl OwnerHost {
         }
     }
 
-    /// Forward the Status producer's hints without another producer or a worker subscriber.
     pub(super) async fn status_events(&self, events: DashboardEvents) {
         #[cfg(unix)]
         {
@@ -748,7 +709,6 @@ impl OwnerHost {
         ));
     }
 
-    /// Stop the service this boot started, if any (a running one belongs to its own supervisor).
     pub(super) async fn stop(&self) {
         #[cfg(unix)]
         let embedded = self.embedded.lock().await.take();
@@ -772,7 +732,6 @@ impl OwnerHost {
         }
     }
 
-    /// The private boot combines the store settings and share readers under one owner.
     #[cfg(unix)]
     fn boot_config(&self) -> Option<Json> {
         let reports = std::env::var("AAC_AGENT_REPORTS_DIR").ok();
@@ -780,8 +739,6 @@ impl OwnerHost {
         self.boot_config_from(reports.as_deref(), registry.as_deref())
     }
 
-    /// M7: the store opens from its own configuration. Two optional share-directory overrides
-    /// never decide whether a private local root has a store; each reader takes its default.
     #[cfg(unix)]
     fn boot_config_from(&self, reports: Option<&str>, registry: Option<&str>) -> Option<Json> {
         let (reports_root, registry_dir) = share_roots(reports, registry);
@@ -936,7 +893,6 @@ pub(super) fn renewal_home() -> Option<PathBuf> {
     })
 }
 
-/// The supervisor's socket layout, including a private short path on deeply nested homes.
 #[cfg(unix)]
 #[allow(unsafe_code)]
 fn socket_layout(
@@ -968,7 +924,6 @@ fn socket_layout(
         .join("http.sock")
 }
 
-/// Check every directory controlled by the service and create its boot leaf exclusively.
 #[cfg(unix)]
 #[allow(unsafe_code)]
 fn prepare_run_dir(ccs: &Path, socket: &Path) -> std::io::Result<()> {
@@ -1022,15 +977,12 @@ fn prepare_run_dir(ccs: &Path, socket: &Path) -> std::io::Result<()> {
     std::fs::DirBuilder::new().mode(0o700).create(leaf)
 }
 
-/// A directory this user owns at exactly `0700`. Other modes are refused, never changed.
 #[cfg(unix)]
 fn owned_0700(meta: &std::fs::Metadata, euid: u32) -> bool {
     use std::os::unix::fs::MetadataExt;
     meta.is_dir() && meta.uid() == euid && meta.mode() & 0o777 == 0o700
 }
 
-/// The readers' roots for a boot that names none: each resolves the worker's default (the
-/// shared folders) rather than keeping the store from opening (M7).
 fn share_roots(reports: Option<&str>, registry: Option<&str>) -> (PathBuf, PathBuf) {
     (
         aac_status::share::agent_reports_root(reports),
@@ -1038,8 +990,6 @@ fn share_roots(reports: Option<&str>, registry: Option<&str>) -> (PathBuf, PathB
     )
 }
 
-/// The supervisor's descriptor (`run/aac-http.json`), written the way the front door reads it:
-/// private 0600, replaced atomically, holding the boot's own id and secret.
 #[cfg(unix)]
 fn write_descriptor(
     descriptor: &aac_files::OwnedStore,
@@ -1129,7 +1079,6 @@ mod tests {
     }
     use serde_json::Value;
 
-    /// The descriptor round-trips through the same checks the link applies.
     #[test]
     fn the_written_descriptor_is_the_one_the_link_reads() {
         let scratch = tempfile::tempdir().unwrap();
@@ -1176,8 +1125,6 @@ mod tests {
         assert!(aac_files::OwnedStore::claim_dashboard_service(&ccs).is_ok());
     }
 
-    /// M7: an empty private local root with neither share override opens the store. The share
-    /// directories are optional readers' roots; each resolves the worker's default.
     #[tokio::test]
     async fn an_empty_private_root_opens_its_store_without_share_overrides() {
         let scratch = tempfile::tempdir().unwrap();
@@ -1241,8 +1188,6 @@ mod tests {
         assert!(status.get("openedAt").is_some(), "{status}");
     }
 
-    /// M1: a fresh boot makes its run folder and leaf 0700; a leaf that already exists is
-    /// never reused (it belongs to another boot).
     #[test]
     fn a_fresh_boot_makes_its_own_run_folder_and_leaf() {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -1268,7 +1213,6 @@ mod tests {
         );
     }
 
-    /// M1: a `run` symlink is refused before anything is created or changed at its target.
     #[test]
     fn a_run_symlink_is_refused_and_its_target_is_untouched() {
         use std::os::unix::fs::PermissionsExt;
@@ -1299,7 +1243,6 @@ mod tests {
         );
     }
 
-    /// M1: a `run` regular file is refused and left exactly as it was.
     #[test]
     fn a_run_file_is_refused_and_kept() {
         let scratch = tempfile::tempdir().unwrap();
@@ -1317,7 +1260,6 @@ mod tests {
         assert_eq!(std::fs::read(ccs.join("run")).unwrap(), b"not a folder");
     }
 
-    /// M1: an existing run folder this boot did not make 0700 is refused, never chmodded.
     #[test]
     fn an_existing_run_folder_is_never_chmodded() {
         use std::os::unix::fs::PermissionsExt;
@@ -1339,7 +1281,6 @@ mod tests {
         assert!(!socket.parent().unwrap().exists());
     }
 
-    /// M1: the owner rule is exact: our uid at 0700, nothing else.
     #[test]
     fn only_this_users_own_0700_folder_is_usable() {
         use std::os::unix::fs::PermissionsExt;
@@ -1356,8 +1297,6 @@ mod tests {
         assert!(!owned_0700(&meta, euid));
     }
 
-    /// M1, through the boot itself: a `run` symlink refuses to serve and its target is
-    /// untouched (the pre-fix boot created a leaf there and changed the target to 0700).
     #[tokio::test]
     async fn the_embedded_boot_refuses_a_run_symlink_without_touching_its_target() {
         use std::os::unix::fs::PermissionsExt;
@@ -1454,7 +1393,6 @@ mod tests {
     }
 }
 
-/// M2: the local owner honours the explicit store switch, as the Unix boot does.
 #[cfg(all(test, not(unix)))]
 mod windows_tests {
     #![allow(clippy::unwrap_used)]

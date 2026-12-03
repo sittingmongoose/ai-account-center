@@ -1,6 +1,3 @@
-//! Claude quota normalization, ported from `claude_usage.py` (normalize_windows, the
-//! limits[] reader, reset grants, the weekly session reset, prepaid balance, plan names and
-//! the private reset buckets). Provider bodies never leave as text: only these bounded windows.
 use regex::Regex;
 use serde_json::{Map, Number, Value, json};
 use std::sync::LazyLock;
@@ -46,7 +43,6 @@ re!(PLAN_PRO, r"(?i)(?:^|[\s/_-])pro(?:$|[\s/_-])");
 re!(TIER_SPLIT, r"[^a-z0-9]+");
 re!(SLUG, r"[^a-z0-9]+");
 
-/// Python's `str.isspace` for `strip()`.
 pub(crate) fn py_space(c: char) -> bool {
     c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)
 }
@@ -54,7 +50,6 @@ pub(crate) fn py_strip(s: &str) -> &str {
     s.trim_matches(py_space)
 }
 
-/// `number`: a finite, nonnegative JSON number (never a bool), its int/float kind kept.
 pub(crate) fn number(v: &Value) -> Option<&Number> {
     match v {
         Value::Number(n) if n.as_f64().is_some_and(|f| f.is_finite() && f >= 0.0) => Some(n),
@@ -72,7 +67,6 @@ fn is_int(n: &Number) -> bool {
 fn f(n: &Number) -> f64 {
     n.as_f64().unwrap_or(0.0)
 }
-/// Python's `max(0, 100 - used)`: an int stays an int; a nonpositive result is the int 0.
 fn remaining(used: &Number) -> Value {
     if is_int(used) {
         let v = 100i128 - int(used).unwrap_or(i128::MAX);
@@ -82,7 +76,6 @@ fn remaining(used: &Number) -> Value {
         if v <= 0.0 { json!(0) } else { json!(v) }
     }
 }
-/// Python equality on JSON values: `1 == 1.0`.
 pub(crate) fn py_eq(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Number(x), Value::Number(y)) => {
@@ -102,7 +95,6 @@ pub(crate) fn py_eq(a: &Value, b: &Value) -> bool {
     }
 }
 
-/// `datetime.fromisoformat(value.replace("Z", "+00:00"))` as UTC microseconds, aware values only.
 pub(crate) fn iso_micros(value: &str) -> Option<i64> {
     let text = value.replace('Z', "+00:00");
     let b = text.as_bytes();
@@ -221,7 +213,6 @@ pub(crate) fn iso_micros(value: &str) -> Option<i64> {
     Some((days * 86_400 + hour * 3600 + minute * 60 + second) * 1_000_000 + micro - offset)
 }
 
-/// `reset_at`: an aware ISO timestamp from 2000 to 2200, as UTC with milliseconds.
 pub(crate) fn reset_at(v: &Value) -> Value {
     let Some(s) = v.as_str().filter(|s| s.chars().count() <= 64) else {
         return Value::Null;
@@ -238,7 +229,6 @@ pub(crate) fn reset_at(v: &Value) -> Value {
     }
     Value::String(iso_ms(micros.div_euclid(1000)))
 }
-/// Epoch milliseconds as `YYYY-MM-DDTHH:MM:SS.mmmZ`.
 pub(crate) fn iso_ms(ms: i64) -> String {
     let seconds = ms.div_euclid(1000);
     let days = seconds.div_euclid(86_400);
@@ -287,7 +277,6 @@ fn group_minutes(group: &Value) -> Value {
         _ => Value::Null,
     }
 }
-/// `_plan_name`: bounded plain text, never a control or credential-shaped string.
 pub(crate) fn plan_name(v: &Value) -> Option<String> {
     let name = py_strip(v.as_str()?);
     let len = name.chars().count();
@@ -493,7 +482,6 @@ fn normalize_limits(usage: &Map<String, Value>) -> Vec<Value> {
     windows.into_iter().filter_map(|(_, w)| w).collect()
 }
 
-/// `normalize_windows`: legacy windows, future `seven_day_*` keys, limits[], extra usage.
 pub(crate) fn normalize_windows(usage: &Value) -> Vec<Value> {
     let Some(usage) = usage.as_object() else {
         return vec![];
@@ -592,7 +580,6 @@ pub(crate) fn normalize_windows(usage: &Value) -> Vec<Value> {
         })
         .collect()
 }
-/// Python's `max(0, a - b)` on two numbers, int kept when both are ints.
 fn sub_floor0(a: &Value, b: &Value) -> Value {
     match (a, b) {
         (Value::Number(x), Value::Number(y)) if is_int(x) && is_int(y) => {
@@ -625,7 +612,6 @@ fn small_int(v: &Value, max: i64) -> Option<i64> {
     }
 }
 
-/// `normalize_reset_credits(value, now)`: `now` in seconds. Malformed inventory is no inventory.
 pub(crate) fn normalize_reset_credits(value: &Value, now: f64) -> Vec<Value> {
     let Some(obj) = value.as_object() else {
         return vec![];
@@ -735,7 +721,6 @@ pub(crate) fn normalize_reset_credits(value: &Value, now: f64) -> Vec<Value> {
     out
 }
 
-/// `normalize_session_reset_allowance` (juniper_tide).
 pub(crate) fn normalize_session_reset_allowance(value: &Value) -> Vec<Value> {
     let Some(obj) = value.as_object() else {
         return vec![];
@@ -767,7 +752,6 @@ pub(crate) fn normalize_session_reset_allowance(value: &Value) -> Vec<Value> {
     vec![window]
 }
 
-/// `normalize_prepaid`: the organization's prepaid balance (OAuth `prepaid/credits`).
 pub(crate) fn normalize_prepaid(value: &Value) -> Vec<Value> {
     let Some(obj) = value.as_object() else {
         return vec![];
@@ -799,7 +783,6 @@ pub(crate) fn normalize_prepaid(value: &Value) -> Vec<Value> {
     )]
 }
 
-/// `claude_plan(account, organization, fallback)`.
 pub(crate) fn claude_plan(
     account: &Value,
     organization: &Value,
@@ -855,7 +838,6 @@ pub(crate) fn claude_plan(
     plan_name(fallback)
 }
 
-/// `claude_plan_class(account, organization, name)`.
 pub(crate) fn claude_plan_class(
     account: &Value,
     organization: &Value,
@@ -914,7 +896,6 @@ fn reset_limit_key(entry: &Map<String, Value>) -> Option<&'static str> {
     .then_some("seven_day_overage_included")
 }
 
-/// `reset_windows`: the private refill buckets, provenance kept until bucket selection.
 pub(crate) fn reset_windows(usage: &Value) -> Map<String, Value> {
     let mut windows = Map::new();
     let null = Value::Null;
@@ -973,7 +954,6 @@ pub(crate) fn reset_windows(usage: &Value) -> Map<String, Value> {
     windows
 }
 
-/// `claim_outcome`: anything unrecognized stays ambiguous, never success.
 pub(crate) fn claim_outcome(answer: &Value) -> &'static str {
     let result = answer.get("result").and_then(Value::as_str);
     if result == Some("ineligible") {
@@ -998,7 +978,6 @@ pub(crate) fn claim_outcome(answer: &Value) -> &'static str {
     }
 }
 
-/// True when a normalized window list already carries reset grants.
 pub(crate) fn has_reset_grants(windows: &[Value]) -> bool {
     windows.iter().any(|w| {
         w["key"]
@@ -1012,8 +991,6 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
 
-    /// `cl-claude-scope-L1L2` (weekly_all half): a surface- or model-scoped `weekly_all` entry is
-    /// not the account's global week. Only an unscoped entry may supply `seven_day`.
     #[test]
     fn a_scoped_weekly_all_is_not_the_global_week() {
         let unscoped =
@@ -1069,7 +1046,6 @@ mod tests {
         }
     }
 
-    /// 100 synthetic cases regenerated by `tests/fixtures/claude-usage.py` from claude_usage.py.
     #[test]
     fn python_claude_usage_oracle() {
         let cases: Vec<Value> =

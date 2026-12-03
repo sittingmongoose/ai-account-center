@@ -1,5 +1,3 @@
-//! API JSON gzip compression, tag-keyed compressed caching, and zero-recompression
-//! spliceable gzip streams for views whose cached body patches one clock field.
 use axum::{
     body::{Body, Bytes, to_bytes},
     http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
@@ -20,40 +18,28 @@ use std::{
     sync::Mutex,
 };
 
-/// JSON responses smaller than this are left uncompressed (matches `api-compression.ts`).
 pub(crate) const MIN_COMPRESS_BYTES: usize = 1024;
-/// Upper bound on bodies buffered by the fallback compression layer.
 pub(crate) const MAX_COMPRESS_BYTES: usize = 16 * 1024 * 1024;
-/// Balanced gzip level (near-default ratio with `zlib-rs` at roughly half the encode cost).
 pub(crate) const GZIP_LEVEL: Compression = Compression::new(4);
 
-/// Internal private-hop request header: `"1"` when the public client accepts gzip and wants a body.
 pub(crate) const ACCEPT_GZIP_HEADER: &str = "x-aac-accept-gzip";
-/// Internal private-hop response header carrying the uncompressed length of a pre-gzipped body
-/// so `HEAD` can advertise identity length without decompressing. Always stripped before sending.
 pub(crate) const RAW_LENGTH_HEADER: &str = "x-aac-raw-length";
 
-/// Standard 10-byte RFC 1952 gzip header (DEFLATE, no extra fields, unknown OS).
 const GZIP_HEADER: [u8; 10] = [0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff];
-/// Minimum prefix or suffix byte length worth pre-deflating in [`SpliceGzip`].
 const SPLICE_DEFLATE_MIN: usize = 256;
-/// Maximum payload bytes per RFC 1951 stored DEFLATE block.
 const MAX_STORED_BLOCK: usize = 65_535;
 
-/// Bounded tag-keyed compressed body cache for tagged API JSON replies.
 const TAG_CACHE_ENTRIES: usize = 32;
 const TAG_CACHE_BYTES: usize = 4 << 20;
 
 #[cfg(test)]
 static TAG_CACHE_COMPRESSIONS: AtomicUsize = AtomicUsize::new(0);
 
-/// Express-compatible weak ETag `W/"<hex-len>-<sha1-b64>"` for uncompressed JSON bytes.
 pub(crate) fn weak_etag_sha1(bytes: &[u8]) -> String {
     let digest = STANDARD_NO_PAD.encode(Sha1::digest(bytes));
     format!(r#"W/"{:x}-{digest}""#, bytes.len())
 }
 
-/// RFC 9110 weak `If-None-Match` comparison against an `ETag`.
 pub(crate) fn not_modified(if_none_match: Option<&str>, etag: &str) -> bool {
     let Some(validators) = if_none_match else {
         return false;
@@ -69,7 +55,6 @@ pub(crate) fn not_modified(if_none_match: Option<&str>, etag: &str) -> bool {
     })
 }
 
-/// `true` when any `Cache-Control` header contains the `no-cache` directive.
 pub(crate) fn has_no_cache(headers: &HeaderMap) -> bool {
     headers.get_all(header::CACHE_CONTROL).iter().any(|value| {
         value.to_str().is_ok_and(|text| {
@@ -104,7 +89,6 @@ fn parse_quality(parameters: impl Iterator<Item = impl AsRef<str>>) -> u16 {
     quality
 }
 
-/// `true` when `Accept-Encoding` negotiates `gzip` (including `x-gzip` or `*`) with `q > 0`.
 pub(crate) fn accepts_gzip(headers: &HeaderMap) -> bool {
     let mut combined = String::new();
     for value in headers.get_all(header::ACCEPT_ENCODING) {
@@ -125,7 +109,6 @@ pub(crate) fn accepts_gzip(headers: &HeaderMap) -> bool {
     accepts_gzip_value(&combined)
 }
 
-/// Parse one combined `Accept-Encoding` header string.
 pub(crate) fn accepts_gzip_value(raw: &str) -> bool {
     if raw.is_empty() || raw.len() > 2048 {
         return false;
@@ -153,7 +136,6 @@ pub(crate) fn accepts_gzip_value(raw: &str) -> bool {
     score > 0
 }
 
-/// Add `token` to `Vary` without duplicating existing tokens or overriding `Vary: *`.
 pub(crate) fn append_vary(headers: &mut HeaderMap, token: &str) {
     let mut existing = Vec::new();
     for value in headers.get_all(header::VARY) {
@@ -178,7 +160,6 @@ pub(crate) fn append_vary(headers: &mut HeaderMap, token: &str) {
     }
 }
 
-/// Compress `raw` into a single-member RFC 1952 gzip stream.
 pub(crate) fn gzip_compress(raw: &[u8]) -> Option<Bytes> {
     let mut encoder = GzEncoder::new(Vec::with_capacity((raw.len() / 4).max(128)), GZIP_LEVEL);
     encoder.write_all(raw).ok()?;
@@ -186,7 +167,6 @@ pub(crate) fn gzip_compress(raw: &[u8]) -> Option<Bytes> {
     Some(Bytes::from(out))
 }
 
-/// Decompress a gzip stream, using `hint_len` as initial capacity.
 pub(crate) fn gzip_decompress(gz: &[u8], hint_len: usize) -> io::Result<Bytes> {
     let mut decoder = GzDecoder::new(gz);
     let mut out = Vec::with_capacity(hint_len);
@@ -194,7 +174,6 @@ pub(crate) fn gzip_decompress(gz: &[u8], hint_len: usize) -> io::Result<Bytes> {
     Ok(Bytes::from(out))
 }
 
-/// IEEE CRC-32 matching RFC 1952 gzip trailers.
 pub(crate) fn crc32(bytes: &[u8]) -> u32 {
     let mut crc = Crc::new();
     crc.update(bytes);
@@ -220,7 +199,6 @@ fn gf2_matrix_square(square: &mut [u32; 32], mat: &[u32; 32]) {
     }
 }
 
-/// Standard zlib `crc32_combine`: returns `crc32(a || b)` from `crc32(a)`, `crc32(b)`, and `b.len()`.
 pub(crate) fn crc32_combine(mut crc1: u32, crc2: u32, mut len2: usize) -> u32 {
     if len2 == 0 {
         return crc1;
@@ -257,7 +235,6 @@ pub(crate) fn crc32_combine(mut crc1: u32, crc2: u32, mut len2: usize) -> u32 {
     crc1 ^ crc2
 }
 
-/// One cached JSON response stored in compressed form (when compressible) alongside its ETag.
 #[derive(Clone)]
 pub(crate) struct CachedBody {
     data: Bytes,
@@ -267,8 +244,6 @@ pub(crate) struct CachedBody {
 }
 
 impl CachedBody {
-    /// Build from `raw` while also returning the uncompressed `Bytes` when the caller needs
-    /// identity bytes on a cache miss (avoiding a redundant gunzip on the miss).
     pub(crate) fn from_raw_with_identity(raw: Vec<u8>, etag: String) -> (Self, Bytes) {
         let raw_bytes = Bytes::from(raw);
         let raw_len = raw_bytes.len();
@@ -293,8 +268,6 @@ impl CachedBody {
         (cached, raw_bytes)
     }
 
-    /// Return `(bytes, is_gzip)`: O(1) shared `Bytes::clone()` when serving the stored encoding,
-    /// or decompressed `Bytes` when an identity client reads a gzipped cache entry.
     pub(crate) fn serve(&self, accept_gzip: bool) -> io::Result<(Bytes, bool)> {
         if !self.gzipped {
             return Ok((self.data.clone(), false));
@@ -332,23 +305,15 @@ impl CachedBody {
 #[derive(Clone)]
 enum PrefixPart {
     Raw(Bytes),
-    /// Byte-aligned raw DEFLATE stream terminated by `Z_SYNC_FLUSH` (`BFINAL = 0`).
     DeflateSync(Bytes),
 }
 
 #[derive(Clone)]
 enum SuffixPart {
     Raw(Bytes),
-    /// Standalone complete raw DEFLATE stream (`BFINAL = 1`, no back-references before byte 0).
     DeflateFinal(Bytes),
 }
 
-/// Pre-compressed spliceable single-member gzip stream for cached views that patch one small
-/// clock field per request (`generatedAt` on Status, `cacheAgeSeconds` on Scoreboard).
-///
-/// The large static prefix and/or suffix are deflated once at cache insertion time; each warm hit
-/// stitches the pre-deflated bytes with a tiny RFC 1951 stored block for the patched field and
-/// combines the cached CRC-32 values in O(log N) (~50 ns) with zero recompression.
 #[derive(Clone)]
 pub(crate) struct SpliceGzip {
     prefix: PrefixPart,
@@ -430,7 +395,6 @@ fn write_stored_blocks(out: &mut Vec<u8>, data: &[u8], is_final: bool) {
 }
 
 impl SpliceGzip {
-    /// Pre-compress `raw` split around the patchable byte range `start..end`.
     pub(crate) fn build(raw: &[u8], start: usize, end: usize) -> Option<Self> {
         if start > end || end > raw.len() {
             return None;
@@ -474,8 +438,6 @@ impl SpliceGzip {
         p + s
     }
 
-    /// Assemble a single-member RFC 1952 gzip stream with `replacement` spliced in, without
-    /// recompressing the static prefix or suffix.
     pub(crate) fn render_gzip(&self, replacement: &[u8]) -> Bytes {
         let mut out = Vec::with_capacity(self.stored_len() + replacement.len() + 48);
         out.extend_from_slice(&GZIP_HEADER);
@@ -515,7 +477,6 @@ impl SpliceGzip {
         Bytes::from(out)
     }
 
-    /// Assemble the uncompressed bytes with `replacement` spliced in.
     pub(crate) fn render_raw(&self, replacement: &[u8]) -> io::Result<Bytes> {
         if let (PrefixPart::Raw(prefix), SuffixPart::Raw(suffix)) = (&self.prefix, &self.suffix) {
             let mut out = Vec::with_capacity(prefix.len() + replacement.len() + suffix.len());
@@ -836,7 +797,6 @@ static TAG_CACHE: Mutex<TagCache> = Mutex::new(TagCache {
     total_bytes: 0,
 });
 
-/// Compress `raw` once per `etag` (sharing cached `Bytes` across warm hits) when gzip shrinks it.
 pub(crate) fn compress_for_tag(etag: Option<&str>, raw: &[u8]) -> Option<Bytes> {
     if raw.len() < MIN_COMPRESS_BYTES {
         return None;
@@ -869,8 +829,6 @@ fn is_json_content_type(headers: &HeaderMap) -> bool {
         .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json"))
 }
 
-/// Apply gzip compression to eligible `/api/*` JSON responses that were not already pre-compressed
-/// by their route owner, caching compressed bytes by `ETag`. Always strips internal hop headers.
 pub(crate) async fn maybe_compress_api_json(
     mut reply: Response,
     accept_gzip: bool,

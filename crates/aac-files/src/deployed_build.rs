@@ -32,7 +32,6 @@ fn is_commit(value: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// `safeBranch`: an identifier start, then up to 127 branch characters.
 fn safe_branch(value: &Value) -> Option<String> {
     let s = value.as_str()?;
     let bytes = s.as_bytes();
@@ -79,8 +78,6 @@ pub fn read_packaged_build(package_root: &Path) -> Option<PackagedBuild> {
     })
 }
 
-/// `path.resolve` against the process working directory, as the TypeScript single-argument
-/// form reads it.
 fn resolved(path: &Path) -> Option<PathBuf> {
     let cwd = std::env::current_dir().ok()?;
     crate::path::node::resolve(&cwd, path).ok()
@@ -176,7 +173,6 @@ pub fn record_deployed_build(
     Ok(true)
 }
 
-/// `JSON.stringify` of one string value (serde_json's escaping is the JSON escape set).
 fn json_string(value: &str) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_owned())
 }

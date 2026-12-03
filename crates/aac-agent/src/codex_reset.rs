@@ -21,16 +21,11 @@ pub const STEP3_NO_LOGIN: &str = "step3-reset-unavailable";
 /// access token was rejected by the provider without refresh.
 pub const STEP3_RENEWAL_DUE: &str = "step3-reset-renewal-due";
 
-/// Codex renews a login it runs on when the access token is close to expiry or the last renewal
-/// is old (eight days in current Codex). A T3 login is T3's to renew, so a reset read runs on one
-/// only while Codex has no reason to renew it.
 const RENEWAL_MARGIN_MS: i64 = 15 * 60 * 1000;
 const RENEWAL_AGE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 const SANITIZED_HOME_PREFIX: &str = "aac-codex-reset-";
 const MAX_STDIN_BYTES: usize = 2 * 1024 * 1024;
-/// Fallback age bound for PID-tagged temp homes (in case a dead PID was recycled long later).
 const STALE_PID_FALLBACK_AGE: Duration = Duration::from_secs(3600);
-/// Age bound for legacy untagged `aac-codex-reset-*` dirs during concurrent-safe reclamation.
 const STALE_UNTAGGED_AGE: Duration = Duration::from_secs(120);
 
 type Res<T> = Result<T, &'static str>;
@@ -41,7 +36,6 @@ fn now_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
-/// The unverified payload of a well-formed JWT (three base64url segments, an object header).
 fn jwt_payload(token: &str) -> Option<Value> {
     let parts: Vec<&str> = token.split('.').collect();
     let segment = |part: &str| {
@@ -114,8 +108,6 @@ fn current_uid() -> u32 {
     }
 }
 
-/// True when `path` is an existing real directory (never a symlink) owned by the current user
-/// with no group/world permission bits (`mode & 0o077 == 0`).
 fn is_owner_private_dir(path: &Path) -> bool {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return false;
@@ -134,8 +126,6 @@ fn is_owner_private_dir(path: &Path) -> bool {
     }
 }
 
-/// True when `path` is an existing real directory (never a symlink) owned by the current user,
-/// regardless of group/other read bits (used only for creating an owner-private child directory).
 fn is_owned_real_dir(path: &Path) -> bool {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return false;
@@ -214,11 +204,6 @@ fn ensure_owned_dir(path: &Path) -> Res<()> {
     Ok(())
 }
 
-/// Owner-only runtime parent directory for step-3 ephemeral `CODEX_HOME` dirs:
-/// prefers `$XDG_RUNTIME_DIR/aac-reset-codex-<root_tag>` when `$XDG_RUNTIME_DIR` is an existing
-/// owner-private (`0700`) directory, falls back to `<ccs>/run/reset-codex`, and (when `home` is
-/// supplied on a remote T3 host whose `<ccs>/run` may not be `0700`) falls back to
-/// `<home>/.cache/ai-account-center/reset-codex-<root_tag>`.
 fn sanitized_codex_parent(
     ccs: &Path,
     home: Option<&Path>,
@@ -260,7 +245,6 @@ fn sanitized_codex_parent(
     Err("unsafe-profile")
 }
 
-/// Recursively remove an AAC-owned directory tree without ever following symlinks.
 fn remove_owned_tree_no_follow(path: &Path, depth: u8) {
     if depth > 8 {
         return;
@@ -473,9 +457,6 @@ fn is_executable_file(candidate: &Path) -> bool {
     }
 }
 
-/// Locate the `codex` CLI binary on the T3 host. Non-interactive SSH sessions on Ubuntu often omit
-/// `~/.local/bin` and `~/.bun/bin` from `PATH`, so search `PATH` first and then the standard
-/// standalone install locations.
 fn resolve_codex_binary(home: &Path, path_env: Option<&OsStr>) -> PathBuf {
     let exe = if cfg!(windows) { "codex.exe" } else { "codex" };
     if let Some(paths) = path_env {

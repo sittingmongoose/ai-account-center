@@ -14,18 +14,15 @@ use crate::digits::shortest;
 use alloc::{format, string::String, vec::Vec};
 use core::cmp::Ordering;
 
-/// A non-negative decimal split at the point: `int` digits ("0" for none) and `frac` digits.
 struct Split {
     int: String,
     frac: String,
 }
 
-/// The shortest digits of `|x|` split at the point, or `None` outside the reading domain.
 fn split(x: f64) -> Option<Split> {
     crate::view::reading_admitted(crate::abs(x)).then(|| split_any(x))
 }
 
-/// [`split`] without the domain: only the corpus test uses it, to show the formatting is exact beyond the domain.
 fn split_any(x: f64) -> Split {
     let d = shortest(x);
     if d.is_zero() {
@@ -55,7 +52,6 @@ fn split_any(x: f64) -> Split {
     }
 }
 
-/// Moves the point left by `places` (divides by 10^places).
 fn shift_left(d: &Split, places: usize) -> Split {
     let mut int = d.int.clone();
     if int.len() <= places {
@@ -74,7 +70,6 @@ fn shift_left(d: &Split, places: usize) -> Split {
     }
 }
 
-/// Rounds half away from zero (`halfExpand`) to `places` fraction digits.
 fn round(d: &Split, places: usize) -> Split {
     if d.frac.len() <= places {
         return Split {
@@ -113,7 +108,6 @@ fn round(d: &Split, places: usize) -> Split {
     }
 }
 
-/// Thousands separators once the integer has at least `3 + min_grouping` digits.
 fn grouped(int: &str, min_grouping: usize) -> String {
     if int.len() < 3 + min_grouping {
         return int.into();
@@ -218,7 +212,6 @@ fn decimal1_with(x: f64, split: fn(f64) -> Option<Split>) -> Option<String> {
     ))
 }
 
-/// `NaN` and `∞` as `Intl` writes them, `prefix` first with the sign in front of it.
 fn non_finite(x: f64, prefix: &str) -> Option<String> {
     Some(if x.is_nan() {
         format!("{prefix}NaN")
@@ -296,7 +289,6 @@ pub fn compact1_any(x: f64) -> Option<String> {
     compact_rounded(x, |x| Some(split_any(x)), |d| round(d, 1))
 }
 
-/// The shared body of the compact words: `place` rounds the scaled significand.
 fn compact_rounded(
     x: f64,
     split: fn(f64) -> Option<Split>,
@@ -324,7 +316,6 @@ fn compact_rounded(
     Some(format!("{}{}{unit}", sign(x), written(&r, 0, 2)))
 }
 
-/// The decimal magnitude (power of ten) of the leading digit of `d`.
 fn magnitude(d: &Split) -> i64 {
     if d.int != "0" {
         d.int.len() as i64 - 1
@@ -336,7 +327,6 @@ fn magnitude(d: &Split) -> i64 {
     }
 }
 
-/// The power of ten a compact word divides by: none below 1,000, then K, M, B and T.
 fn multiplier_of(m: i64) -> usize {
     match m {
         ..=2 => 0,
@@ -361,8 +351,6 @@ fn zero_split(d: &Split) -> bool {
     d.int == "0" && d.frac.bytes().all(|c| c == b'0')
 }
 
-/// `d` rounded to `sig` significant digits (half away from zero): 62.5 keeps all three, 12.345678 writes 12.3, and
-/// 9007.2 writes 9010 — three digits also round inside the integer part, which a fraction-digit count cannot say.
 fn round_sig(d: &Split, sig: usize) -> Split {
     if d.int == "0" {
         let lead = d
@@ -379,7 +367,6 @@ fn round_sig(d: &Split, sig: usize) -> Split {
     shift_right(&round(&shift_left(d, drop), 0), drop)
 }
 
-/// Moves the point right by `places` (multiplies by `10^places`), padding the fraction with zeros first.
 fn shift_right(d: &Split, places: usize) -> Split {
     let mut frac = d.frac.clone();
     while frac.len() < places {
@@ -457,7 +444,6 @@ pub fn proven_style(probe_words: &[String]) -> Option<Style> {
 pub struct Zone {
     from: i64,
     to: i64,
-    /// `(start ms, offset minutes)`, starts strictly increasing, the first at `from`.
     offsets: Vec<(i64, i64)>,
 }
 
@@ -489,7 +475,6 @@ impl Zone {
         })
     }
 
-    /// Whole local minutes since 1970 at `ms` (Intl truncates to the minute), or `None` outside the window.
     fn local_minutes(&self, ms: i64) -> Option<i64> {
         if ms < self.from || ms > self.to {
             return None;
@@ -545,9 +530,6 @@ impl Zone {
 /// uppercase and shares its primary weight; every other character has a primary weight of its own.
 pub const ASCII_ORDER: &str = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$0123456789aAbBcCdDeEfFgGhHiIjJkKlLmMnNoOpPqQrRsStTuUvVwWxXyYzZ";
 
-/// Precomputed `(primary, tertiary)` weights of every printable ASCII byte, from
-/// [`ASCII_ORDER`]: one primary per letter pair (lowercase first), else its rank in the order.
-/// Resolved once here so no comparison scans the order per character.
 const ASCII_WEIGHTS: [Option<(u32, u32)>; 128] = {
     let order = ASCII_ORDER.as_bytes();
     let mut digits_end = 0u32;
@@ -579,7 +561,6 @@ const ASCII_WEIGHTS: [Option<(u32, u32)>; 128] = {
     table
 };
 
-/// `(primary, tertiary)` weights of a printable ASCII byte, from [`ASCII_ORDER`].
 fn weights(c: u8) -> Option<(u8, u8)> {
     let (primary, tertiary) = ASCII_WEIGHTS.get(usize::from(c)).copied().flatten()?;
     Some((primary as u8, tertiary as u8))
@@ -594,9 +575,6 @@ pub fn ascii_compare(a: &str, b: &str) -> Option<Ordering> {
     Some(primary.then_with(|| ka.iter().map(|k| k.1).cmp(kb.iter().map(|k| k.1))))
 }
 
-/// Primary weight base for characters outside printable ASCII: above every printable-ASCII
-/// primary (each below [`ASCII_ORDER`]'s length), so any such character sorts after every
-/// printable ASCII character at the primary level, ordered by its Unicode code point.
 const NON_ASCII_PRIMARY: u32 = 256;
 
 /// One word's collation key: its primary weights, then its tertiary (case) weights.
@@ -639,8 +617,6 @@ pub fn collate(a: &str, b: &str) -> Ordering {
 mod tests {
     use super::*;
 
-    /// `decimal2_any`: the composer's own computed doubles, formatted as Node's `Intl` writes them (the shortest
-    /// round-trip decimal's two-digit rounding, not the proven readings' admitted domain).
     #[test]
     fn a_computed_double_is_written_as_node_writes_it() {
         for (x, want) in [
@@ -691,7 +667,6 @@ mod tests {
         assert_eq!(decimal2(2251799813685247.2), None);
     }
 
-    /// The page's Analytics words: whole tokens, one-decimal shares and whole-dollar axes.
     #[test]
     fn the_analytics_guards_round_as_icu_does() {
         for (x, want) in [
@@ -742,7 +717,6 @@ mod tests {
         assert_eq!(compact_sig3(1e16), None);
     }
 
-    /// The formatting itself is exact on every value of the Node corpus, admitted or not; only the domain declines.
     #[test]
     fn the_formatting_is_exact_beyond_the_admitted_domain() {
         let path = concat!(
@@ -795,9 +769,6 @@ mod tests {
         assert_eq!(ASCII_ORDER.len(), 95);
     }
 
-    /// The total collation is `ascii_compare` on printable ASCII (every pair of a mixed word
-    /// list, singles included) and one deterministic order past it: this pins the deduped
-    /// copy in aac-num to the two orders aac-http and aac-views held before.
     #[test]
     fn collate_extends_ascii_compare_to_a_total_order() {
         let words = [

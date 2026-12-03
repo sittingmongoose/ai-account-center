@@ -379,7 +379,6 @@ pub fn current_options() -> TunedOptions {
 mod tests {
     use super::*;
 
-    /// The compiled-in jemalloc options are the ones the running allocator reports.
     #[cfg(all(target_os = "linux", feature = "linux-jemalloc"))]
     #[test]
     fn jemalloc_runs_with_the_tuned_options() {
@@ -427,7 +426,6 @@ mod tests {
         );
     }
 
-    /// The process runs without transparent huge pages after tuning (Linux).
     #[cfg(target_os = "linux")]
     #[test]
     #[allow(unsafe_code)]

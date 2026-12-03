@@ -1,11 +1,3 @@
-//! The admin families CUT1 first dropped and G19's Settings pointer no longer covers:
-//! `usage-hub` (T3 management key), `usage-snapshot` (agent usage folder) and `cursor-key`
-//! (AAC's Cursor account key). Ported from src/commands/usage-hub-command.ts,
-//! usage-snapshot-command.ts and cursor-key-command.ts; stdout/stderr and exit codes match.
-//!
-//! The Cursor key itself is stored by the packaged `aac-cursor-account` reader (a Rust binary),
-//! exactly as the TS command hands stdin to it; this module only resolves and runs it.
-
 use base64::Engine;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Map, Value, json};
@@ -60,7 +52,6 @@ fn iso_parseable(text: &str) -> bool {
     DateTime::parse_from_rfc3339(text).is_ok()
 }
 
-/// Node's `path.isAbsolute` on this platform (win32 also accepts a rooted `/x` or `\\x`).
 fn absolute(value: &str) -> bool {
     let bytes = value.as_bytes();
     if cfg!(windows) {
@@ -75,7 +66,6 @@ fn absolute(value: &str) -> bool {
     }
 }
 
-/// `path.resolve` for the CLI's accepted absolute paths: lexically normalized, no `..`.
 fn resolved(value: &str) -> String {
     let path = Path::new(value);
     let mut result = PathBuf::new();
@@ -99,7 +89,6 @@ fn plain_text(text: &str, max: usize) -> bool {
     !text.is_empty() && text.len() <= max && text.trim() == text && no_control(text)
 }
 
-/// The private JSON reader: a regular, non-symlink file under the size cap.
 fn read_private(file: &Path, max: u64) -> Option<Value> {
     let meta = fs::symlink_metadata(file).ok()?;
     if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > max {
@@ -112,7 +101,6 @@ fn read_private(file: &Path, max: u64) -> Option<Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
-/// Atomic private replacement: random temporary name created exclusively, fsync, rename.
 fn write_private(file: &Path, value: &Value, owner_only: bool) -> Result<(), ()> {
     let directory = file.parent().ok_or(())?;
     let mut builder = fs::DirBuilder::new();
@@ -274,7 +262,6 @@ fn remove_hub_key(ccs: &Path) -> Result<bool, ()> {
     }
 }
 
-/// `dashboard_network` from config.yaml, best effort: unreadable or invalid means off.
 fn network_settings(ccs: &Path) -> (bool, Vec<String>) {
     let defaults = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"];
     let Ok(text) = fs::read_to_string(ccs.join("config.yaml")) else {
@@ -312,8 +299,6 @@ fn network_settings(ccs: &Path) -> (bool, Vec<String>) {
     (trust, entries)
 }
 
-/// A trusted range as the product accepts it: not wider than /8 (IPv4) or /48 (IPv6), the
-/// unique-local fc00::/7 family excepted, never loopback-only; host bits cleared.
 fn canonical_network(text: &str) -> Option<String> {
     let network = text.trim().parse::<ipnet::IpNet>().ok()?;
     let prefix = network.prefix_len();
@@ -854,7 +839,6 @@ fn reader_target() -> &'static str {
     }
 }
 
-/// The packaged reader next to the native bin (`dist/native/aac-cursor-account`), digest-checked.
 fn cursor_reader() -> Option<PathBuf> {
     let exe = crate::identity::executable_path_for_assets().ok()?;
     let directory = exe.parent()?.join("../native/aac-cursor-account");
@@ -926,7 +910,6 @@ fn read_stdin_piped() -> Result<String, ()> {
     }
 }
 
-/// A terminal hides the key: echo off on Windows, raw-ish termios on Unix; restored on exit.
 #[allow(unsafe_code)]
 fn read_stdin_hidden() -> Result<String, ()> {
     let mut line = String::new();

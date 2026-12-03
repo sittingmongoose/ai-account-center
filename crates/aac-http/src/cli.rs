@@ -201,8 +201,6 @@ fn dispatch(raw: &[String]) -> Result<i32, String> {
     Ok(0)
 }
 
-/// The package install gate: npm and bun run it as `postinstall`. Every decision is
-/// [`aac_files::install_gate`]; this function only finds the package this binary ships in.
 fn postinstall() -> i32 {
     use aac_files::install_gate;
     let suffix = if cfg!(windows) { ".exe" } else { "" };
@@ -260,8 +258,6 @@ fn postinstall() -> i32 {
     }
 }
 
-/// CUT1 = A (2026-11-19): these admin families are managed in the dashboard's Settings
-/// page; the CLI points there instead of duplicating the writers.
 fn settings_covered(family: &str) -> i32 {
     let (section, what) = match family {
         "auth" => ("Sign-in & connection", "dashboard sign-in"),
@@ -299,10 +295,6 @@ fn version_text(bin: PathBuf, root: &Path) -> String {
 mod tests {
     use super::{DASHBOARD_HELP, ROOT_HELP, version_text};
 
-    /// The docs audit found the root help advertising `codex-auth show` and `codex-auth login`, which
-    /// answer a dashboard pointer and exit 1, and `--port` claiming to auto-detect a port it picks
-    /// from a fixed list. Both texts are pinned in `tests/spec/contract/m6-edge.json`, so they are
-    /// worth a test on their own rather than only a spec run.
     #[test]
     fn the_help_names_only_commands_that_do_something() {
         let words: Vec<&str> = ROOT_HELP

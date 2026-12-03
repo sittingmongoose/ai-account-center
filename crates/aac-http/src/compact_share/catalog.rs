@@ -1,10 +1,3 @@
-//! Compact Scoreboard catalog reader (`v1/catalog/*.json`).
-//!
-//! Replaces retained `serde_json::Value` DOM trees in `CatalogReader` with compact JSON
-//! byte buffers, inline `[u8; 32]` SHA-256 digests, numeric `StatStamp`, and change tracking
-//! so `ScoreboardOwned::catalog_pass` only rebuilds `catalog_state` when the catalog changes
-//! (instead of rebuilding every 30 s tick).
-
 use super::primitives::{CompactProblem, CompactSha, CompactTransientMisses, StatStamp};
 use aac_status::share::catalog::{
     CATALOG_CAP_BYTES, CATALOG_FILES, DEFAULT_MIN_RUNS, parse_catalog_file,
@@ -21,7 +14,6 @@ use std::path::PathBuf;
 #[derive(Deserialize, Serialize)]
 struct CompactCatalogEntry {
     stamp: Option<StatStamp>,
-    /// Compact `js_text` UTF-8 bytes of the projected catalog file + digest.
     good: Option<(Box<str>, u64, CompactSha)>,
     problem: Option<CompactProblem>,
     missing_since: Option<u64>,
@@ -213,7 +205,6 @@ impl CompactCatalogReader {
         changed
     }
 
-    /// One rescan. Returns whether content/state/problems changed (beyond `scanned_at`).
     pub(crate) fn scan(&mut self, fs: &dyn ShareFs, now: u64) -> bool {
         let dir = self.root.join("v1").join("catalog");
         let mut seen: HashSet<Box<str>> = HashSet::new();
@@ -278,7 +269,6 @@ impl CompactCatalogReader {
         self.scanned_at
     }
 
-    /// Materialize the exact `aac_status::share::catalog::state_json` output.
     pub(crate) fn snapshot_json(&self) -> Json {
         let parsed = |name: &str, kind: &str| -> Option<Json> {
             let (bytes, _, _) = self

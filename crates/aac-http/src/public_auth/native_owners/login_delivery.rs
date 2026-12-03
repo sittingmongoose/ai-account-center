@@ -1,28 +1,3 @@
-//! Central Logins step 2: deliver static logins (a Claude `setup-token` token, a provider API key)
-//! to the computers the owner ticks, through each computer's agent (`login-*` verbs).
-//!
-//! - `GET /api/accounts/logins/delivery`: the fingerprint and expiry registry as a view
-//!   (`aac_api::login_delivery`), the computers, the accounts and the static kinds. No agent call.
-//! - `POST .../check`: ask every computer what it holds and record what was found.
-//! - `POST .../put`: write one static login to the ticked computers (new, or a confirmed replace).
-//! - `POST .../copy`: copy a delivered login from one computer to others, through this process.
-//! - `POST .../remove`: remove it from the ticked computers.
-//! - `POST .../trust`: pin the computer now answering for a target (rebuilt or renamed).
-//!
-//! **Computer identity.** Each agent keeps a random key (`login-computer.json`) and reports it
-//! with its host name. "Check computers" pins every computer seen for the first time; every
-//! later call compares the answer with the pin, and every write names the pinned key so the
-//! agent itself refuses a request meant for another computer before touching a file.
-//!
-//! **Write-only.** A secret arrives in one request body, goes to the agents and is dropped; no
-//! reply, registry row, log line or failure carries it. The registry (`logins-registry.json`)
-//! keeps the id, kind, provider, account, fingerprint, end and holders only.
-//!
-//! **Every write** needs the browser session, the dashboard origin and JSON
-//! (`lifecycle::mutation_body`), the secure dashboard address, and an explicit `confirm` that
-//! names the action and the fingerprint the page showed. A rotating sign-in is refused by its
-//! type, and any identity mismatch (another account or kind under the id, another computer
-//! answering, a login that changed since it was confirmed) refuses that computer's write.
 use super::{LoginEventSink, NativeOwners};
 use crate::{
     account_reads::public_account_id,
@@ -177,11 +152,6 @@ fn refusal(why: Refusal) -> Refuse {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// The fingerprint and expiry registry. No secret field exists. It never claims more than a
-// computer's own answer showed: each holder keeps the fingerprint last seen there, and a login
-// whose computers disagree has no current generation until a delivery settles it.
-
 pub(super) type NewerFields = Map<String, Value>;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,11 +159,8 @@ pub(super) type NewerFields = Map<String, Value>;
 pub(super) struct Registry {
     pub(super) version: u32,
     pub(super) checked_at: Option<String>,
-    /// Each computer's pinned identity (enrolled when the owner checks the computers).
     #[serde(default)]
     pub(super) computers: Vec<Pin>,
-    /// Targets refused at the last contact with a reason that has no trust step: another
-    /// operating system answered, or a computer already pinned to another target answered.
     #[serde(default)]
     pub(super) notes: Vec<Note>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -209,9 +176,7 @@ pub(super) struct Registry {
 #[serde(rename_all = "camelCase")]
 pub(super) struct Note {
     pub(super) computer: String,
-    /// `other-os` or `taken`.
     pub(super) state: String,
-    /// For `taken`: the host name of the computer that answered.
     pub(super) host: String,
     #[serde(flatten)]
     pub(super) newer: NewerFields,
@@ -276,7 +241,6 @@ pub(super) struct Pin {
     pub(super) key: String,
     pub(super) host: String,
     pub(super) enrolled_at: String,
-    /// Another computer that answered for this one at the last contact, if any.
     pub(super) seen: Option<SeenComputer>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) profiles: Vec<String>,
@@ -293,9 +257,7 @@ pub(super) struct Entry {
     pub(super) kind: Kind,
     pub(super) provider: String,
     pub(super) account: String,
-    /// The current generation, when it is known (a delivery set it, or every holder agrees).
     pub(super) fingerprint: Option<String>,
-    /// The current generation's end, as the owner gave it; unknown stays unknown.
     pub(super) expires_at: Option<String>,
     pub(super) created_at: String,
     pub(super) holders: Vec<Holder>,
@@ -307,11 +269,8 @@ pub(super) struct Entry {
 #[serde(rename_all = "camelCase")]
 pub(super) struct Holder {
     pub(super) computer: String,
-    /// The fingerprint last seen there (none when the file could not be read).
     pub(super) fingerprint: Option<String>,
     pub(super) delivered_at: String,
-    /// What the last contact found: `seen`, `unreadable`, `unchecked`, `other-account` or
-    /// `wrong-computer`.
     pub(super) seen: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) profiles: Option<Vec<StoredProfileUse>>,
@@ -397,7 +356,6 @@ impl Registry {
         self.computers.iter().find(|p| p.computer == computer)
     }
 
-    /// Say (or stop saying) why a target was refused without a trust step.
     fn note(&mut self, computer: &str, state: Option<(&str, &str)>) {
         self.notes.retain(|n| n.computer != computer);
         if let Some((state, host)) = state {
@@ -410,7 +368,6 @@ impl Registry {
         }
     }
 
-    /// Another target already owns this key.
     fn taken(&self, computer: &str, key: &str) -> bool {
         self.computers
             .iter()
@@ -481,7 +438,6 @@ impl Entry {
         self.holders.iter().find(|h| h.computer == computer)
     }
 
-    /// Record what a computer holds now (a delivery, or a check that read it).
     fn hold(
         &mut self,
         computer: &str,
@@ -617,7 +573,6 @@ impl Entry {
         names.into_iter().collect()
     }
 
-    /// Mark a computer's holder with what the last contact found, keeping what it last read.
     fn mark(&mut self, computer: &str, seen: &str) {
         if let Some(h) = self.holders.iter_mut().find(|h| h.computer == computer) {
             h.seen = seen.to_owned();
@@ -628,7 +583,6 @@ impl Entry {
         json!({"loginId":self.login_id,"kind":self.kind,"provider":self.provider,"account":self.account})
     }
 
-    /// The state a holder shows.
     fn state(&self, holder: &Holder) -> &'static str {
         match holder.seen.as_str() {
             "seen" if holder.fingerprint.is_some() && holder.fingerprint == self.fingerprint => {
@@ -648,7 +602,6 @@ impl Entry {
     }
 }
 
-/// One computer a login can be delivered to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Target {
     pub(super) id: String,
@@ -657,7 +610,6 @@ pub(super) struct Target {
 }
 
 impl Target {
-    /// The agent's `std::env::consts::OS` this computer must answer with.
     fn os(&self) -> &'static str {
         match self.platform.as_str() {
             "mac" => "macos",
@@ -813,10 +765,8 @@ async fn inventory(calls: &dyn Calls, registry: &Registry, target: &Target) -> I
     }
 }
 
-/// What one pinned computer holds under one login id.
 enum Held {
     Absent,
-    /// Its fingerprint and end.
     Has(String, Option<String>),
     OtherAccount,
     Unreadable,
@@ -1029,8 +979,6 @@ async fn probe(
     }
 }
 
-/// Record that the wrong computer answered for a target: every login there says so. Only a
-/// same-OS computer with a key no other target owns may be trusted later (`pin.seen`).
 fn answered_wrong(registry: &mut Registry, computer: &str, answer: Inventory) {
     match answer {
         Inventory::Other(id) => {
@@ -1068,8 +1016,6 @@ enum PutOutcome {
     InUseTools(Vec<String>),
 }
 
-/// Write one login to one computer. `expect` is what the page showed for that computer
-/// (`absent` or a fingerprint); the computer must hold exactly that, or already the new value.
 async fn put_one(
     calls: &dyn Calls,
     registry: &mut Registry,
@@ -1174,7 +1120,6 @@ fn expect_word(value: &str) -> bool {
     value == "absent" || credential::valid_fingerprint(value)
 }
 
-/// `[{"computer":..,"expect":..}]`, each a known computer, once.
 fn target_list(
     body: &Map<String, Value>,
     key: &str,
@@ -1207,13 +1152,9 @@ fn target_list(
     Ok(out)
 }
 
-/// The page's view of a computer must be the registry's: the holder's recorded fingerprint, or
-/// `absent` when the registry knows of no copy there.
 fn agrees(entry: Option<&Entry>, computer: &str, expect: &str) -> bool {
     match entry.and_then(|e| e.holder(computer)) {
         None => expect == "absent",
-        // Only a value the last contact actually read there can be confirmed: an unchecked,
-        // unreadable or wrong-computer holder needs a check first.
         Some(h) => {
             matches!(h.seen.as_str(), "seen" | "backup-only")
                 && h.fingerprint.as_deref() == Some(expect)
@@ -1221,7 +1162,6 @@ fn agrees(entry: Option<&Entry>, computer: &str, expect: &str) -> bool {
     }
 }
 
-/// `YYYY-MM-DD` from the page's date field, as midnight UTC.
 fn end_date(value: Option<&Value>) -> Result<Option<String>, Refuse> {
     match value {
         None | Some(Value::Null) => Ok(None),
@@ -1235,7 +1175,6 @@ fn end_date(value: Option<&Value>) -> Result<Option<String>, Refuse> {
     }
 }
 
-/// The kind (refused by type when it rotates) and its provider rule.
 fn static_kind(kind: &str, provider: &str) -> Result<Kind, Refuse> {
     let kind = Kind::admit(kind).map_err(refusal)?;
     let fits = match kind {
@@ -1323,11 +1262,6 @@ fn stamp(at: i64) -> Result<String, Refuse> {
         .ok_or(Refuse::Registry)
 }
 
-/// Write one value to the targets and record exactly what each computer answered. The entry's
-/// current generation (fingerprint and end together) moves to the new value only when at least
-/// one computer now holds it; otherwise nothing about the old value changes.
-/// One value to write: its secret, its end, the targets with what the page showed on each, the
-/// time, and whether the login is new.
 struct Delivery<'a> {
     secret: &'a str,
     expires_at: Option<String>,
@@ -1402,7 +1336,6 @@ async fn write_targets(
                     "wrong-computer" => entry.mark(id, "wrong-computer"),
                     "unreadable" => entry.hold(id, None, None, now, "unreadable"),
                     "mismatch" if entry.holder(id).is_some() => entry.mark(id, "other-account"),
-                    // `changed`, `unreachable`, `refused`, `unenrolled`: the holder keeps what it last read.
                     _ => {}
                 }
                 results.push(result(id, state));
@@ -1429,8 +1362,6 @@ async fn write_targets(
     }
 }
 
-/// Deliver a new login (`confirm` = `deliver`, every target `absent`) or replace one (`confirm`
-/// = `replace`, each target naming what the page showed for it).
 pub(super) async fn deliver(
     calls: &dyn Calls,
     registry: &mut Registry,
@@ -1495,9 +1426,6 @@ pub(super) async fn deliver(
     .await)
 }
 
-/// Copy a login from one computer to others (`confirm` = `copy`; `from` names the computer and
-/// the fingerprint the page showed for it; each destination names what it showed there). The
-/// secret passes through this process only, from one agent's answer to the others' requests.
 #[cfg(test)]
 pub(super) async fn copy(
     calls: &dyn Calls,
@@ -1613,10 +1541,6 @@ pub(super) async fn copy_with_accounts(
     Ok(write_targets(calls, registry, known, entry, delivery).await)
 }
 
-/// Remove a login from the targets (`confirm` = `remove`, each target naming the fingerprint the
-/// page showed for it). A computer holding anything else, or a file it cannot read, is left
-/// alone and stays listed. The registry forgets a computer only when it answered that the login
-/// is gone, and forgets the login only when no computer is left.
 pub(super) async fn remove(
     calls: &dyn Calls,
     registry: &mut Registry,
@@ -1921,8 +1845,6 @@ fn mark_all(registry: &mut Registry, computer: &str, seen: &str) {
     }
 }
 
-/// Trust the computer now answering for a target (it was rebuilt or renamed): `key` must be the
-/// key the page showed for it, and that computer must still be the one answering.
 pub(super) async fn trust(
     calls: &dyn Calls,
     registry: &mut Registry,
@@ -2352,8 +2274,6 @@ fn computer_label(id: &str) -> String {
         .map_or_else(|| id.to_owned(), str::to_owned)
 }
 
-/// The accounts a static login may belong to: Claude's (tokens) and those of providers whose
-/// keys AAC stores, as the Accounts page names them. Hidden accounts are left out.
 pub(super) fn accounts(rows: &[Value]) -> Vec<DeliveryAccount> {
     let mut out: Vec<DeliveryAccount> = rows
         .iter()
@@ -2624,9 +2544,6 @@ pub(super) fn view_with_signins(
     }
 }
 
-/// The delivered Claude static tokens under a boot root, by computer and fingerprint, for sign-in
-/// health: the account each was delivered for and the end the owner gave. A computer that never
-/// answered is not here, and no secret is either.
 pub(super) fn static_logins(
     root: &std::path::Path,
 ) -> Result<BTreeMap<(String, String), crate::signins::Delivered>, Refuse> {
@@ -2668,8 +2585,6 @@ fn read_registry(native: &NativeOwners) -> Result<(aac_files::OwnedStore, Regist
     Ok((store, registry))
 }
 
-/// The registry without its writer lease, for the view: a read during a write sees the last saved
-/// document. Absent is empty; a file that is a link, loose, foreign or damaged is refused.
 pub(super) fn delivered_logins(
     root: &std::path::Path,
     rows: &[Value],
@@ -3029,9 +2944,6 @@ mod tests {
     const THIRD: &str = "sk-ant-oat01-TESTONLY-delivery-token-22222222222";
     const AT: i64 = 1_795_000_000_000;
 
-    /// Real agent homes, one per computer, driven through the agent's own verbs. `os` overrides
-    /// what a computer says it runs; `routes` sends a target's calls to another computer's home
-    /// (a swapped alias); `down` makes a computer unreachable.
     struct Fake {
         homes: BTreeMap<String, tempfile::TempDir>,
         os: BTreeMap<String, String>,
@@ -3156,7 +3068,6 @@ mod tests {
         )
     }
 
-    /// A new delivery: every target `absent`.
     fn put_body(secret: &str, computers: &[&str]) -> Map<String, Value> {
         let list: Vec<(&str, &str)> = computers.iter().map(|c| (*c, "absent")).collect();
         body(
@@ -3165,7 +3076,6 @@ mod tests {
         )
     }
 
-    /// A replace of `id`, each target naming what the page showed for it.
     fn replace_body(id: &str, secret: &str, list: &[(&str, &str)]) -> Map<String, Value> {
         body(
             json!({"loginId":id,"kind":"claude-token","provider":"claude","account":"claude:me",
@@ -3493,7 +3403,6 @@ mod tests {
         }
     }
 
-    /// A registry after the owner checked the computers once (both enrolled).
     async fn enrolled(fake: &Fake, known: &[Target]) -> Registry {
         let mut reg = registry();
         check(fake, &mut reg, known, AT).await;
@@ -3538,8 +3447,6 @@ mod tests {
         assert_eq!(at(&Method::POST, "/x"), None);
     }
 
-    /// Red/green: a rotating sign-in is refused by its type before anything is sent; so is a
-    /// rotating shape pasted as a static kind, and a kind on the wrong provider.
     #[test]
     fn rotating_sign_ins_are_refused_by_type() {
         let known = known();
@@ -3588,7 +3495,6 @@ mod tests {
         );
     }
 
-    /// Red/green: no reply, registry or view ever carries the secret; only fingerprints.
     #[tokio::test]
     async fn deliver_copy_check_remove_never_echo_the_secret() {
         let fake = Fake::new(&["ubuntu", "nas1"]);
@@ -3645,9 +3551,6 @@ mod tests {
         }
     }
 
-    /// Red/green (review M1, both): a computer that was never checked receives nothing, and once
-    /// enrolled, another computer of the same operating system answering for it is refused
-    /// before any file is written there; the intended computer is not recorded as delivered.
     #[tokio::test]
     async fn another_computer_answering_is_refused_before_writing() {
         let mut fake = Fake::new(&["ubuntu", "nas1", "other"]);
@@ -3702,8 +3605,6 @@ mod tests {
         assert_eq!(states(&receipt), ["delivered"]);
     }
 
-    /// Red/green (review Sol M2, Astra M1): a replace that reached only some computers can be
-    /// finished by a copy and the stale copy removed, each confirming what that computer holds.
     #[tokio::test]
     async fn a_partial_replace_can_be_finished_or_removed() {
         let mut fake = Fake::new(&["ubuntu", "nas1"]);
@@ -3797,8 +3698,6 @@ mod tests {
         assert_eq!(states(&copied), ["delivered"]);
     }
 
-    /// Red/green (review Astra M1): the agent wrote, then the dashboard stopped before saving its
-    /// registry. A check records what each computer really holds and the copy can follow it.
     #[tokio::test]
     async fn a_check_recovers_a_write_the_registry_never_saved() {
         let fake = Fake::new(&["ubuntu", "nas1"]);
@@ -3841,8 +3740,6 @@ mod tests {
         );
     }
 
-    /// Red/green (review Sol M3): a rebuilt registry lists every computer that holds the login,
-    /// each with its own value, and picks no current generation when they disagree.
     #[tokio::test]
     async fn a_rebuild_lists_every_holder_and_chooses_nothing() {
         let fake = Fake::new(&["ubuntu", "nas1"]);
@@ -3886,7 +3783,6 @@ mod tests {
         assert_eq!(Registry::parse(&bytes), Some(lost));
     }
 
-    /// Red/green (review Sol M4): no end is invented; the view says it is not known.
     #[tokio::test]
     async fn a_pasted_token_does_not_get_an_invented_expiry() {
         let fake = Fake::new(&["ubuntu", "nas1"]);
@@ -3907,8 +3803,6 @@ mod tests {
         assert_eq!(on_disk["logins"][0]["expiresAt"], Value::Null);
     }
 
-    /// Red/green (review Astra M2): a file that cannot be read safely is never taken for absent:
-    /// removal leaves it and its registry entry, and a check marks it unreadable.
     #[cfg(unix)]
     #[tokio::test]
     async fn an_unreadable_file_is_not_forgotten() {
@@ -3938,8 +3832,6 @@ mod tests {
         assert_eq!(v.logins[0].holders[0].state, "unreadable");
     }
 
-    /// Red/green (review Astra M4): a replacement that reached no computer changes nothing about
-    /// the old value, its end included.
     #[tokio::test]
     async fn a_failed_replace_keeps_the_old_value_and_its_end() {
         let mut fake = Fake::new(&["ubuntu", "nas1"]);
@@ -4011,8 +3903,6 @@ mod tests {
         );
     }
 
-    /// From the Sol review: every write route refuses a missing session, a device token, another
-    /// origin and plain HTTP, and never echoes the posted secret.
     #[tokio::test]
     async fn every_write_route_refuses_without_session_origin_or_secure_address() {
         use crate::public_auth::{DashboardEvents, DashboardPrincipal, HubCache};
@@ -4114,7 +4004,6 @@ mod tests {
         jobs.stop().await;
     }
 
-    /// From both reviews: the private agent front door refuses every login verb.
     #[tokio::test]
     async fn the_private_front_door_refuses_every_login_verb() {
         use crate::agent_transport::{Agents, Call, internal_only};
@@ -4165,9 +4054,6 @@ mod tests {
         fake.home(home).join(".ccs/logins").exists()
     }
 
-    /// Recheck H1: one computer's key can never be pinned to two targets. A target that answers
-    /// with a key pinned to another target is refused at check and at trust, and nothing meant for
-    /// it is written on the other computer; a registry holding a duplicate is refused.
     #[tokio::test]
     async fn fix2_h1_a_key_pinned_to_one_target_is_never_pinned_to_another() {
         let mut fake = Fake::new(&["ubuntu", "nas1"]);
@@ -4212,8 +4098,6 @@ mod tests {
         assert_eq!(Registry::parse(&serde_json::to_vec(&dup).unwrap()), None);
     }
 
-    /// Recheck M1: a computer answering with another operating system is never trusted and never
-    /// changes a pin; an answer without `computer` never clears what was seen.
     #[tokio::test]
     async fn fix2_m1_a_wrong_os_answer_is_never_trusted() {
         let mut fake = Fake::new(&["ubuntu", "nas1"]);
@@ -4253,8 +4137,6 @@ mod tests {
         );
     }
 
-    /// Recheck M2: when no computer holds the recorded value, a check drops it and its end and
-    /// adopts what every computer read agrees on, so Copy is offered again.
     #[tokio::test]
     async fn fix2_m2_a_check_drops_a_value_no_computer_holds() {
         let mut fake = Fake::new(&["ubuntu", "nas1"]);
@@ -4289,8 +4171,6 @@ mod tests {
         assert_ne!(v.logins[0].health, "ok");
     }
 
-    /// Recheck M3: a holder not read at the last check (or unreadable) cannot be confirmed: the
-    /// server refuses a target naming its stale value, so the page must ask for a check first.
     #[tokio::test]
     async fn fix2_m3_an_unchecked_holder_needs_a_check_first() {
         let mut fake = Fake::new(&["ubuntu", "nas1"]);
@@ -4312,7 +4192,6 @@ mod tests {
         );
     }
 
-    /// Recheck M4: when another computer answers for a target, every login on that target says so.
     #[tokio::test]
     async fn fix2_m4_a_wrong_computer_marks_every_login_there() {
         let mut fake = Fake::new(&["ubuntu", "nas1", "other"]);
@@ -4341,8 +4220,6 @@ mod tests {
         }
     }
 
-    /// Recheck M5: a stale request never rewrites the confirmed value: when a computer already
-    /// holds the new value with another end, the request is refused and its end and backup stay.
     #[tokio::test]
     async fn fix2_m5_a_stale_retry_keeps_the_end_and_the_backup() {
         let fake = Fake::new(&["ubuntu", "nas1"]);
@@ -4377,7 +4254,6 @@ mod tests {
         assert_eq!(disk["logins"][0]["expiresAt"], "2028-11-19T00:00:00Z");
     }
 
-    /// Recheck L1: under a day says hours; one day is singular.
     #[test]
     fn fix2_l1_ends_read_right_under_a_day() {
         let at = |ms: i64| storage::iso(AT + ms).unwrap();
@@ -4410,8 +4286,6 @@ mod tests {
         b
     }
 
-    /// Recheck 2 M3: when every read computer holds the recorded value but none with the recorded
-    /// end, a check takes the end they hold (or keeps none when they disagree).
     #[tokio::test]
     async fn fix3_m3_a_check_takes_the_end_the_computers_hold() {
         let mut fake = Fake::new(&["ubuntu", "nas1"]);
@@ -4504,8 +4378,6 @@ mod tests {
         );
     }
 
-    /// Recheck 2 M4: a copy whose source turns out unreadable records that, so the view never
-    /// shows that computer "ok" with Copy offered again.
     #[cfg(unix)]
     #[tokio::test]
     async fn fix3_m4_a_copy_records_an_unreadable_source() {
@@ -4535,7 +4407,6 @@ mod tests {
         assert_eq!(v.logins[0].holders[0].state, "unreadable");
     }
 
-    /// Recheck 2 L2: a computer answering as itself again clears an old refusal note.
     #[tokio::test]
     async fn fix3_l2_a_recovered_computer_clears_its_note() {
         let mut fake = Fake::new(&["ubuntu", "nas1"]);
@@ -4589,9 +4460,6 @@ mod tests {
         assert_eq!(states(&receipt), ["delivered", "delivered"]);
     }
 
-    /// Central Logins step 3 sign-in health reads the delivered Claude tokens straight off the
-    /// registry: the account and the end for each computer and fingerprint, never a key of another
-    /// kind, and nothing when the registry is absent.
     #[cfg(unix)]
     #[test]
     fn the_delivered_claude_tokens_read_by_computer_and_fingerprint() {

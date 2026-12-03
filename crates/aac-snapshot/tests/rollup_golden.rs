@@ -17,7 +17,6 @@ const HOUR_MS: i64 = 3_600_000;
 const DAY_MS: i64 = 86_400_000;
 const NOW: i64 = 1_792_065_600_000;
 
-/// A committed golden, verbatim: the export must write these bytes.
 fn golden(file: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -27,7 +26,6 @@ fn golden(file: &str) -> String {
         .unwrap_or_else(|error| panic!("the golden is missing ({}): {error}", path.display()))
 }
 
-/// One account row the projection and the export both read.
 fn row(id: &str, provider: &str, email: Option<&str>, label: &str) -> Value {
     json!({
         "id": id, "provider": provider, "providerLabel": provider,
@@ -40,7 +38,6 @@ fn row(id: &str, provider: &str, email: Option<&str>, label: &str) -> Value {
     })
 }
 
-/// Seed quota observations so the store holds hourly and daily rollups for each identity.
 fn seed(engine: &Engine, identity: &str, provider: &str, account_id: &str, points: &[(i64, f64)]) {
     let observations: Vec<Value> = points
         .iter()
@@ -68,10 +65,6 @@ fn seed(engine: &Engine, identity: &str, provider: &str, account_id: &str, point
     .expect("record");
 }
 
-/// The base export file value, reconstructed from the store's series reads: `series_list`
-/// metas in order, each series' points paged through `series_points` (the same paging the
-/// export uses), joined to the projection by analytics identity, the first point element
-/// turned into its ISO string. This is the `complete` + `to_file` value the base serialized.
 fn reference_file(
     engine: &Engine,
     resolution: &str,

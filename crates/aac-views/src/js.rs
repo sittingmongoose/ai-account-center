@@ -269,13 +269,8 @@ pub fn valid_date(v: Option<&Value>) -> R<Option<i64>> {
 /// `localeCompare` ranks of the words a view sorts by (equal words share a rank), computed by the server engine.
 pub type Ranks = HashMap<String, usize>;
 
-/// Where the formatters' engine facts come from.
 enum Facts {
-    /// D7: the M3 presentation envelope, built per request: the server engine's clock and day words of every
-    /// instant, each checked against the page's [`Zone`], and the ranks.
     Envelope(Context),
-    /// R1 (fed): clock and day words come from the page's own zone offsets and probed style, so the server's `Intl`
-    /// drops out; the only engine fact is the ranks, fed once per dashboard generation.
     Fed {
         ranks: Arc<Ranks>,
         missing: Cell<bool>,
@@ -568,10 +563,6 @@ mod tests {
         }
     }
 
-    /// The reading domain (release 60): every count a provider reports — the trillions of a token budget included —
-    /// formats exactly as Node writes it, integer or not; only a value above the reading bound (or below the low one)
-    /// declines, keeping an honest unavailable. `String(x)` keeps its own narrower proof: there a long fraction is a
-    /// word the view does not mean to print.
     #[test]
     fn readings_through_the_reading_bound_format_and_the_rest_decline() {
         let ok = |s: &str| Ok(s.to_string());
@@ -617,8 +608,6 @@ mod tests {
         assert_eq!(string_of(Some(&json!(1e12))), ok("1000000000000"));
     }
 
-    /// The meter's `value` is written by aac-api's serializer (`aac_num::ecma::to_string`, all of binary64); Home only
-    /// sets it beside a `valueText` `nf2` admitted, and there it is the view domain's `String(x)`.
     #[test]
     fn the_view_serializer_agrees_with_the_proved_writer_on_its_domain() {
         for x in [
@@ -715,7 +704,6 @@ mod tests {
         assert_eq!(Fmt::proven_style(&other), Err(Decline("locale")));
     }
 
-    /// A context over envelope facts as `rustReadInput` writes them (America/New_York).
     fn facts(dates: Value, order: Value) -> Context {
         let presentation = serde_json::from_value(serde_json::json!({
             "dates": dates, "epochs": {}, "order": order
@@ -723,7 +711,6 @@ mod tests {
         Context::new(presentation.unwrap_or_else(|e| panic!("{e}")))
     }
 
-    /// The page's zone facts as view-model.mjs `homeZoneFacts` sends them.
     fn zone(from: i64, to: i64, offsets: &[[i64; 2]]) -> Zone {
         Fmt::proven_zone(&aac_api::home::HomeZone {
             from,
@@ -733,7 +720,6 @@ mod tests {
         .unwrap_or_else(|e| panic!("{e:?}"))
     }
 
-    /// New York's facts from Nov 8, 2026 (EST) to Feb 1, 2027.
     fn new_york() -> Zone {
         zone(
             1_794_096_000_000,
@@ -791,9 +777,6 @@ mod tests {
         assert_eq!(f(STYLES[0]).day(2), Err(Decline("fact")));
     }
 
-    /// Big review (Fable M2): the server's words for Africa/Casablanca come from its own tzdata. On 2026-10-01T15:16Z
-    /// Bun writes "4:16 PM" (+01:00 still), Node with tzdata 2026e "3:16 PM" (+00:00 from 2026-09-20). The page's
-    /// offsets decide: a different word, or an instant outside the facts' window, declines.
     #[test]
     fn every_clock_and_day_word_is_the_one_the_page_zone_gives() {
         let at = 1_790_867_760_000;

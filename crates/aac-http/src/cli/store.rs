@@ -1,9 +1,3 @@
-//! `ai-account-center dashboard store <command>`: the history store, ported from
-//! src/commands/store-command.ts. The answers come from the same aac-store dispatch the Node
-//! binding calls, so the JSON is the store's own; messages and exit codes match the TS command.
-//! The Rust binary always carries the store, so the TS "not available on this computer" branch
-//! has no counterpart here.
-
 use aac_store::ops::{self, Slot};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -72,8 +66,6 @@ fn call(slot: &Slot, method: &str, payload: Value) -> Result<Value, aac_store::e
         .map_err(|error| aac_store::error::Error::new("invalid", error.to_string()))
 }
 
-/// The running dashboard holds the store: read its read-only status route when the environment
-/// names it, otherwise say how to read it. Nothing secret is printed.
 fn via_api() -> Result<i32, aac_store::error::Error> {
     let url = std::env::var("AAC_DASHBOARD_URL").unwrap_or_default();
     let token = std::env::var("AAC_DEVICE_TOKEN").unwrap_or_default();

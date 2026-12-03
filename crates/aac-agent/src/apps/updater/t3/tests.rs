@@ -1,5 +1,4 @@
 #![cfg(test)]
-//! Unit, integration and red/green tests for lane W5 (`t3.rs` + `t3/rpc.rs`).
 #[cfg_attr(not(unix), allow(unused_imports))]
 use super::rpc::{Endpoint, Origin};
 use super::*;
@@ -2067,11 +2066,6 @@ fn ws_server_frame(payload: &[u8], opcode: u8, fin: bool) -> Vec<u8> {
     out
 }
 
-/// Every client frame in one read. A TCP read can carry two frames: under load the ack for a chunk
-/// and the Interrupt sent when the subscription drops arrive together, and `decode_client_frame`
-/// (which reads the first frame only) then waits out the read timeout and calls the drop a miss.
-/// TOOL-ISSUES `tools-t3-session-flake`: that is the 1-in-N failure of the session test at load
-/// average ~13, not a budget the client needs.
 fn client_frames(raw: &[u8]) -> Vec<(u8, Vec<u8>)> {
     let mut frames = Vec::new();
     let mut rest = raw;
@@ -2272,9 +2266,6 @@ fn ws_effect_chunks_acks_ping_fragmentation_and_error_classification() {
     }
 }
 
-/// Real loopback RFC 6455 WebSocket server proving `Session::call` (start-once),
-/// `Session::subscribe` (reconnect with same bearer + Interrupt), `Session::watch` (settle timeout),
-/// and `Session::close` over real TCP sockets!
 #[cfg(unix)]
 #[tokio::test]
 async fn session_over_real_local_ws_handles_start_once_reconnect_and_watch_settle() {

@@ -1,16 +1,8 @@
-//! The Claude desktop rows: one coordinator target per profile, one template per desktop.
-//!
-//! The TS dashboard built the template with `claudeAccount(profile, platform, history)` and let
-//! the failover service read the Windows launcher, so the row here is the same pair of calls:
-//! `rows::claude` with no reading is the template (platform, launcher capabilities, history
-//! wording), and G4's coordinator does the arbitration, cadence and display projection.
 use super::Producer;
 use crate::account_usage::{Desktop, rows};
 use futures_util::{StreamExt, stream};
 use serde_json::{Map, Value};
 
-/// The failover binding of a profile. The display `label` is not part of it: a rename must
-/// not move the profile's observation key (its cached reading and cooldowns).
 pub(super) fn manifest_profile(profile: &Value) -> Value {
     let mut result = Map::new();
     for field in ["email", "id"] {
@@ -44,7 +36,6 @@ pub(super) fn manifest_profile(profile: &Value) -> Value {
 }
 
 impl Producer {
-    /// The Mac then Windows row for every profile, in profile order.
     pub(super) async fn claude_rows(
         &self,
         profiles: &[Value],
@@ -101,8 +92,6 @@ impl Producer {
     }
 }
 
-/// The display projection publishes no `label`; the private manifest row (same profile,
-/// checked at the join) carries the name the rename route and the add flow store.
 fn with_label(display: &Value, private: &Value) -> Value {
     let mut display = display.clone();
     if let (Some(label), Some(fields)) = (private["label"].as_str(), display.as_object_mut()) {
@@ -111,7 +100,6 @@ fn with_label(display: &Value, private: &Value) -> Value {
     display
 }
 
-/// Read pending lifecycle rows from the same private store as the route owner.
 pub(super) fn pending(root: &std::path::Path) -> Option<Vec<Value>> {
     use crate::account_usage::{provider_caches, rows};
     let value = provider_caches::load(root, "claude-pending", None, true).ok()??;
@@ -189,8 +177,6 @@ mod tests {
             .unwrap();
     }
 
-    /// Start at the manifest and use an observation already keyed to its private launchers.
-    /// A fake Mac probe also verifies that the same profile supplies the private SSH alias.
     #[tokio::test]
     async fn the_claude_manifest_collects_the_saved_windows_quota_and_mac_sign_in() {
         assert_saved_windows_quota_and_mac_sign_in(false, None).await;
@@ -201,8 +187,6 @@ mod tests {
         assert_saved_windows_quota_and_mac_sign_in(true, None).await;
     }
 
-    /// R1: a renamed signed-in profile shows its new name on both desktop rows, and its
-    /// account id (and failover key) stay the profile id's.
     #[tokio::test]
     async fn a_renamed_signed_in_profile_shows_its_name_and_keeps_its_id() {
         assert_saved_windows_quota_and_mac_sign_in(false, Some("Work Claude")).await;

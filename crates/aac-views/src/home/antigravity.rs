@@ -1,5 +1,3 @@
-//! antigravity-data.mjs: the saved Ubuntu profiles bound to their dashboard rows, the runtime's warnings and the
-//! plan-dependent words of the Antigravity section.
 use super::Acc;
 use super::windows::{Win, antigravity_canonical, antigravity_service, visible};
 use crate::js::*;
@@ -38,7 +36,6 @@ fn profile_id(v: Option<&Value>) -> Option<&str> {
     .then_some(s)
 }
 
-/// The dashboard's `timeLabel(value, 'Sampled')` (`accounts-data.mjs`, retired; now `fmt::label_at` in the page).
 fn sampled_label(cx: &super::Ctx, v: Option<&Value>) -> R<String> {
     let Some(Value::String(s)) = v else {
         return Ok(String::new());
@@ -162,11 +159,6 @@ pub fn missing_window(account: Acc, key: &str) -> R<&'static str> {
     Ok("Unavailable")
 }
 
-/// A live (not cached) reading of the same quota service (T3's CLI or the app).
-///
-/// The Mac tray's isMeter rule, as `antigravity-data.mjs` `antigravityHasLiveReading` states it:
-/// amounts (balance, spend, extra_usage) are not meters, and a reading whose reset has passed
-/// no longer describes the window. Neither proves Google reported no such quota.
 fn has_live_reading(account: Acc, service: &str) -> R<bool> {
     if !is_str(account.get("status"), "ok") {
         return Ok(false);

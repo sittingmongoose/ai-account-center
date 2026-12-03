@@ -1,4 +1,3 @@
-//! The same Claude roots and walk as the scanner, without opening transcripts.
 use aac_usage::{collector::Collector, discover, fsx, read::claude, util};
 use serde_json::Map;
 use std::collections::BTreeSet;

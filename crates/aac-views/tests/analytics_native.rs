@@ -130,9 +130,6 @@ fn a_non_utc_zone_without_proven_offsets_declines() {
 const OLD_BUCKET: u64 = NOW - 40 * DAY;
 const RECENT_BUCKET: u64 = NOW - 2 * DAY;
 
-/// A store with one activity bucket holding a row per model. `costs` sets each row's logged cost in
-/// nano-dollars: equal costs force the projection's ranking tie-breaks onto the name/key collation,
-/// unequal costs leave the ranking on cost alone. The bucket's age selects which ranges see it.
 struct ActivityStore {
     bucket: u64,
     models: Vec<&'static str>,
@@ -399,7 +396,6 @@ fn quota_pipeline_sha256_parity() {
 
 use aac_views::analytics::{HistoryRecord, HistoryWindow};
 
-/// One stored window in `windowJson`'s field order, and its typed twin.
 #[allow(clippy::too_many_arguments)]
 fn stored_window(
     key: &str,

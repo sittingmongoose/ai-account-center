@@ -47,9 +47,6 @@ pub fn write_rollup_exports(
     Ok(())
 }
 
-/// One rollup file's `JSON.stringify` text, streamed series by series. Each series' points
-/// are read page by page and written immediately, so only one page of points is held at a
-/// time; the file's envelope and each series' metadata are written around them.
 fn complete_text(
     engine: &Engine,
     resolution: &str,
@@ -208,8 +205,6 @@ fn page(
     Ok(())
 }
 
-/// The projected account per history identity, exactly as the base `to_file` built it: a row
-/// joins the projection by its dashboard id, keyed by the row's analytics identity.
 fn identity_map<'a>(
     rows: &[Value],
     projected: &'a [ProjectedAccount],
@@ -224,9 +219,6 @@ fn identity_map<'a>(
     by_identity
 }
 
-/// One series' fixed members and the opening of its `points` array. The point values follow
-/// through [`write_points`]; the caller closes the array and the object. Field order and
-/// values are the base `to_file`'s, so the bytes are identical.
 fn write_series_head(
     w: &mut aac_views::js_json::Writer,
     meta: &Value,
@@ -264,8 +256,6 @@ fn write_series_head(
     series.member("points", |w| w.raw(b"["));
 }
 
-/// A page of points, each written as `[isoStart, ...rest]` — the base `to_file`'s point
-/// transform (the first element becomes its ISO string; the rest are copied verbatim).
 fn write_points(w: &mut aac_views::js_json::Writer, points: &[Value]) {
     for (index, point) in points.iter().enumerate() {
         if index > 0 {

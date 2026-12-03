@@ -6,13 +6,11 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
-/// `hostLabel(account)` in the page: the computer the account was read on, by its own label.
 pub fn host_label(account: &Value) -> String {
     let configured = text(account, "hostLabel").trim();
     if !configured.is_empty() {
         return configured.to_string();
     }
-    // The page spreads `account?.host ?? account?.platform`: a host that is there wins even when it is empty.
     match account.get("host").and_then(Value::as_str) {
         Some(host) => words::platform_label(host),
         None => words::platform_label(text(account, "platform")),

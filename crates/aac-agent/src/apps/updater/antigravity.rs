@@ -1,13 +1,3 @@
-//! T3's managed Antigravity ACP runtime (Python `app_update_antigravity.py`
-//! and `app_update_antigravity_release.py`): read-only discovery of the
-//! runtime T3 activated, and one guarded install through the local T3 server.
-//!
-//! AAC never opens, replaces or repairs `active.json`. T3's running server
-//! owns release selection, validation, publication and activation through
-//! `provider.install.start`; this follows the target T3 offers and the
-//! operation T3 returns. Nothing here pins a release: T3 installs Google's
-//! newest native CLI, and AAC reads the same channel only to know what is
-//! newest when T3 gave no usable offer.
 use super::{
     AppRow, AppUpdater, BoxFuture, Context, Detection, FailureCause, Host, Installed, Platform,
     Probe, Status, UpdateFailure, common, shared,
@@ -26,38 +16,22 @@ use tokio::time::Instant;
 const APP: &str = "antigravity-acp";
 const MANAGER: &str = "official-download";
 const RECORD: &str = ".install-complete.json";
-/// Python `app_update_antigravity_release.CLI_MANIFEST_BASE`.
 const CLI_MANIFEST_BASE: &str =
     "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/";
-/// Python `NATIVE_FROM`: T3 refuses anything older; the CLI channel starts at 1.5.0.
 const NATIVE_FROM: [u64; 3] = [1, 5, 0];
-/// Python `SIGNIN_CARRIES_TO_NATIVE`: hosts where moving from the 1.3/1.4
-/// runtime pair to the native CLI is known to keep the sign-in.
 const SIGNIN_CARRIES_TO_NATIVE: [Platform; 1] = [Platform::Windows];
-/// How long a subscription may stay quiet while T3's background release check runs.
 const OFFER_SETTLE: Duration = Duration::from_secs(15);
 const MANIFEST_SECONDS: Duration = Duration::from_secs(10);
 const MANIFEST_LIMIT: u64 = 16 * 1024;
-/// A T3 server this run did not replace gets one short readiness window.
 const QUIET_READY_SECONDS: Duration = Duration::from_secs(15);
-/// Python `t3_rpc.READY_SECONDS`: a server replaced in this run gets time to come up.
 const READY_SECONDS: Duration = Duration::from_secs(180);
-/// T3 reports success once its operation ends; its pointer is re-read a few times.
 const VERIFY_ATTEMPTS: u32 = 3;
 const VERIFY_PAUSE: Duration = Duration::from_millis(500);
-/// After a successful install T3 itself re-checks every enabled Antigravity instance
-/// without a custom executable, one at a time (T3
-/// `ProviderInstallation.checkManagedRuntimeInstances`). AAC follows that pass instead
-/// of refreshing at the same moment: two runtimes renewing the one Google sign-in both
-/// Mac instances share in the login keychain signed the second one out on 2026-11-28.
-/// T3 bounds one instance's model refresh at 90 seconds; a longer pass is not awaited.
 const T3_PASS: Duration = Duration::from_secs(90);
 const T3_PASS_POLL: Duration = Duration::from_secs(1);
-/// Python `update_antigravity_acp`: the install's own bound.
 const INSTALL_SECONDS: u64 = 900;
 const SETTINGS_LIMIT: u64 = 4 * 1024 * 1024;
 const RECORD_LIMIT: u64 = 8192;
-/// Python `follow_up_antigravity_acp`'s bounds.
 const FOLLOW_UP_SECONDS: Duration = Duration::from_secs(20 * 60);
 const FOLLOW_UP_POLL: Duration = Duration::from_secs(10);
 const FOLLOW_UP_LOCK: Duration = Duration::from_secs(2);
@@ -66,7 +40,6 @@ static RELEASE_ID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\A[a-f0-9]{64}\z").expect("release id"));
 static SEMVER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\A[0-9]+\.[0-9]+\.[0-9]+\z").expect("semver"));
-/// T3 accepts older non-semver records (`agy_acp_server_1.1.1`): bounded plain words only.
 static STATE_VERSION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\A[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\z").expect("state version"));
 static SIGNIN_WORDS: LazyLock<Regex> = LazyLock::new(|| {
@@ -114,7 +87,6 @@ impl AppUpdater for Acp {
     }
 }
 
-/// Python `result(..., attempted)`.
 fn row(
     install: &Installed,
     status: Status,
@@ -131,7 +103,6 @@ fn newer(left: &str, right: &str) -> bool {
     common::version_tuple(left) > common::version_tuple(right)
 }
 
-/// Python `version_tuple(version) >= NATIVE_FROM`.
 fn native(version: &str) -> bool {
     common::version_tuple(version) >= NATIVE_FROM.to_vec()
 }
@@ -145,7 +116,6 @@ fn unavailable(reason: &'static str) -> UpdateFailure {
         .with_cause(FailureCause::Unknown, Some(reason))
 }
 
-/// Python `platform_key`: the folder T3 keeps this computer's managed runtime in.
 fn platform_key(platform: Platform, arch: &str) -> Option<String> {
     let arch = match arch {
         "arm64" | "aarch64" => "arm64",
@@ -168,7 +138,6 @@ fn managed_root(host: &Host, platform: Platform) -> Option<PathBuf> {
     )
 }
 
-/// Python `cli_target`: the CLI channel's manifest name for this computer.
 fn cli_target(host: &Host, platform: Platform) -> Option<String> {
     let arch = match host.arch {
         "arm64" | "aarch64" => "arm64",
@@ -189,7 +158,6 @@ fn cli_target(host: &Host, platform: Platform) -> Option<String> {
     ))
 }
 
-/// Python `read_json`: a small regular file that is not a link, holding an object.
 fn read_object(path: &Path, limit: u64) -> Option<serde_json::Map<String, Value>> {
     match aac_files::read::read(path, &ReadPolicy::capped(limit)) {
         Read::Bytes(bytes, _) => match serde_json::from_slice::<Value>(&bytes) {
@@ -200,10 +168,6 @@ fn read_object(path: &Path, limit: u64) -> Option<serde_json::Map<String, Value>
     }
 }
 
-/// Python `custom_executable_instances`: the instance ids whose T3 settings name a
-/// custom Antigravity executable. T3 refuses to install its managed runtime through
-/// such an instance. Only ids are read, never other settings; an unreadable file
-/// names none (T3's own refusal then decides).
 fn custom_executable_instances(host: &Host) -> HashSet<String> {
     let mut custom = HashSet::new();
     let path = host.home.join(".t3/userdata/settings.json");
@@ -227,7 +191,6 @@ fn linked(path: &Path) -> bool {
         .is_ok_and(|info| info.file_type().is_symlink() || common::is_junction(&info))
 }
 
-/// Python `_artifact`: the record names `name`, and that file is an executable of the recorded size.
 fn artifact(directory: &Path, item: &Value, name: &str, windows: bool) -> bool {
     if item["name"] != name {
         return false;
@@ -248,10 +211,6 @@ fn artifact(directory: &Path, item: &Value, name: &str, windows: bool) -> bool {
         && (windows || crate::apps::executable(&path))
 }
 
-/// Python `completed`: a finished T3 install record, in either shape T3 writes:
-/// the 1.3/1.4 runtime pair, or the native 1.5+ CLI with `"harness": null`
-/// (T3 up to 0.1.11) or no harness key at all (T3 0.1.12). A record with no
-/// harness must name the native CLI; only a harness object makes it the old pair.
 fn completed(platform: Platform, root: &Path, release_id: &str) -> Option<(String, &'static str)> {
     if !RELEASE_ID.is_match(release_id) {
         return None;
@@ -290,7 +249,6 @@ fn completed(platform: Platform, root: &Path, release_id: &str) -> Option<(Strin
     Some((version.as_str()?.to_owned(), kind))
 }
 
-/// Python `detect_antigravity_acp`.
 fn find(host: &Host, platform: Platform) -> Option<Installed> {
     let root = managed_root(host, platform)?;
     let mut install = Installed::new(APP, platform, root.clone(), None, MANAGER);
@@ -320,8 +278,6 @@ fn find(host: &Host, platform: Platform) -> Option<Installed> {
     Some(install)
 }
 
-/// Python `newest_cli_version`: the CLI channel's newest version for this computer,
-/// or `None` when it could not be read.
 async fn newest_cli_version(cx: &Context, deadline: Instant) -> Option<String> {
     let target = cli_target(&cx.host, cx.platform)?;
     let end = deadline.min(Instant::now() + MANIFEST_SECONDS);
@@ -347,8 +303,6 @@ async fn newest_cli_version(cx: &Context, deadline: Instant) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Python `checked_state`: one ProviderInstallState. `version` is T3's offer and
-/// may be null until its release check ends.
 fn checked_state(value: &Value) -> Result<&Value, UpdateFailure> {
     let Some(fields) = value.as_object() else {
         return Err(protocol());
@@ -376,28 +330,19 @@ fn checked_state(value: &Value) -> Result<&Value, UpdateFailure> {
     Ok(value)
 }
 
-/// What the updater does through T3's local install client (Python
-/// `InstallRpc` in `app_update_t3_rpc.py`; lane W5 ports it in `t3.rs`).
 pub(super) trait T3Session: Send {
-    /// Python `InstallRpc.call`: one request on this session.
     fn call<'a>(
         &'a mut self,
         method: &'a str,
         payload: Value,
     ) -> BoxFuture<'a, Result<Value, UpdateFailure>>;
 
-    /// Python `InstallRpc.subscribe`: every state of `instance`'s subscription
-    /// until the stream ends, or until `take` says stop (the subscription is then
-    /// interrupted). `take`'s own error ends the read with it.
     fn states<'a>(
         &'a mut self,
         instance: &'a str,
         take: &'a mut (dyn FnMut(Value) -> Result<bool, UpdateFailure> + Send),
     ) -> BoxFuture<'a, Result<(), UpdateFailure>>;
 
-    /// Python `read_offer`'s read: a subscription on the current connection that
-    /// gives up once it stays quiet for `settle` (the connection is then dropped)
-    /// or once `take` says stop (it is then interrupted).
     fn offer<'a>(
         &'a mut self,
         instance: &'a str,
@@ -405,16 +350,12 @@ pub(super) trait T3Session: Send {
         take: &'a mut (dyn FnMut(Value) -> Result<bool, UpdateFailure> + Send),
     ) -> BoxFuture<'a, Result<(), UpdateFailure>>;
 
-    /// Python `InstallRpc.close`: end the session (its bearer is revoked).
     fn close<'a>(self: Box<Self>) -> BoxFuture<'a, Result<(), UpdateFailure>>
     where
         Self: 'a;
 }
 
-/// How the updater reaches the local T3 server (Python `wait_ready`, `discover`
-/// and `InstallRpc` in `app_update_t3_rpc.py`; lane W5's `t3.rs` is [`Local`]'s backing).
 pub(super) trait T3Server: Send + Sync {
-    /// Python `t3_rpc.wait_ready`.
     fn ready<'a>(
         &'a self,
         cx: &'a Context,
@@ -422,16 +363,12 @@ pub(super) trait T3Server: Send + Sync {
         seconds: Duration,
     ) -> BoxFuture<'a, Result<(), UpdateFailure>>;
 
-    /// Python `t3_rpc.discover` and one `InstallRpc` session.
     fn open<'a>(
         &'a self,
         cx: &'a Context,
     ) -> BoxFuture<'a, Result<Box<dyn T3Session + 'a>, UpdateFailure>>;
 }
 
-/// Python `read_offer`: T3's current offer, the latest subscription state,
-/// waiting a bounded while for a non-null version. Subscribing starts T3's
-/// background release check, so the first state can precede it.
 async fn read_offer(
     client: &mut dyn T3Session,
     instance: &str,
@@ -456,11 +393,6 @@ async fn read_offer(
     Ok(latest)
 }
 
-/// Python `refresh_models`: ask T3 to rebuild every enabled Antigravity
-/// instance's model list after an install. A refusal whose words (its error tag
-/// and detail, never the instance name) mention sign-in, or an instance that now
-/// reads unauthenticated, means the new runtime cannot use the stored sign-in.
-/// Returns the worst of all instances: (`signin` | `failed` | `ok`, word).
 async fn refresh_models(
     client: &mut dyn T3Session,
     instances: &[String],
@@ -506,7 +438,6 @@ async fn refresh_models(
     }
 }
 
-/// Unix milliseconds now (the moment T3's operation is seen to succeed).
 fn now_millis() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -515,17 +446,11 @@ fn now_millis() -> i64 {
         })
 }
 
-/// Whether T3's `checkedAt` (RFC 3339) is at or after `since` (Unix milliseconds);
-/// `None` when it is missing or unreadable, so this T3 cannot be followed.
 fn checked_after(value: &Value, since: i64) -> Option<bool> {
     let moment = chrono::DateTime::parse_from_rfc3339(value.as_str()?.trim()).ok()?;
     Some(moment.timestamp_millis() >= since)
 }
 
-/// T3's provider snapshots for the `instances` its own post-install pass re-checked
-/// after `since`. Polls `server.getConfig` (read only) until every one is re-checked or
-/// the bounded wait ends. A snapshot without a readable `checkedAt` (a T3 without the
-/// pass), or an unreadable answer, ends the wait at once.
 async fn follow_t3_pass(
     client: &mut dyn T3Session,
     instances: &[String],
@@ -565,9 +490,6 @@ async fn follow_t3_pass(
     seen
 }
 
-/// After a successful install: read T3's own pass for the enabled instances it covers
-/// (`covered`), then refresh, one at a time and only after the pass, the enabled
-/// instances it did not re-check. The same answer as `refresh_models`.
 async fn settle_models(
     client: &mut dyn T3Session,
     enabled: &[String],
@@ -596,8 +518,6 @@ async fn settle_models(
     (outcome, reason)
 }
 
-/// Python `restart_pending`: whether T3 changed in this run without its new
-/// server running yet (the Linux deferred restart).
 fn restart_pending(t3_row: Option<&Value>) -> bool {
     let Some(row) = t3_row else {
         return false;
@@ -615,8 +535,6 @@ fn restart_pending(t3_row: Option<&Value>) -> bool {
     row["platform"] == "ubuntu" && row["updateAttempted"] == true
 }
 
-/// Python `replaced_version`: the server version T3's own row put in place in
-/// this run (Mac and Windows reopen it at once).
 fn replaced_version(t3_row: Option<&Value>) -> Option<&str> {
     let row = t3_row?;
     let desktop = row["restartTargets"].as_array().is_some_and(|targets| {
@@ -629,9 +547,6 @@ fn replaced_version(t3_row: Option<&Value>) -> Option<&str> {
         .flatten()
 }
 
-/// Python `verified_release`: the runtime T3 activated, read from its own
-/// pointer and record on disk (never T3's provider snapshot): at least `target`
-/// and never below `floor`. Re-read a bounded few times; `None` if not.
 async fn verified_release(cx: &Context, target: &str, floor: &str) -> Option<Installed> {
     for attempt in 1..=VERIFY_ATTEMPTS {
         let found = find(&cx.host, cx.platform);
@@ -651,9 +566,6 @@ async fn verified_release(cx: &Context, target: &str, floor: &str) -> Option<Ins
     None
 }
 
-/// Python `update_antigravity_acp`: one guarded install through T3. `expected`
-/// names the server version that must answer (the follow-up after a Linux
-/// computer's deferred T3 restart); otherwise the T3 row decides.
 async fn update_with(
     cx: &Context,
     install: &Installed,
@@ -1049,15 +961,6 @@ async fn offer_and_install(
     }
 }
 
-/// Python `follow_up_antigravity_acp`: Antigravity ACP against the T3 server this
-/// run installed, after a Linux computer's deferred restart. The coordinator
-/// runs it once the computer's part is done. `expected` names the T3 version
-/// that must answer (`None`: whichever T3 answers). It waits, bounded, for that
-/// server, then takes the helper lock and runs the same guarded install a run
-/// does. AAC never restarts T3 or stops a T3-owned process here.
-///
-/// The context's deadline must leave room for the wait and the install: the
-/// 36-minute follow-up worker budget does.
 pub(super) async fn follow_up(cx: &Context, expected: Option<&str>) -> AppRow {
     follow_up_with(cx, expected, &Local).await
 }
@@ -1199,7 +1102,6 @@ impl T3Server for Local {
     }
 }
 
-/// One `InstallRpc` session on W5's client.
 struct LocalSession<'c>(super::t3::Session<'c>);
 
 impl T3Session for LocalSession<'_> {
@@ -1274,7 +1176,6 @@ mod tests {
     const TOKEN: &str = "private-fixture-bearer-never-output";
     const SIGNIN: &str = "Antigravity model refresh timed out. Try again or check Google sign-in.";
 
-    /// `FakeSystem` plus the one manifest `newest_cli_version` reads.
     struct Fixture {
         system: Arc<FakeSystem>,
         manifest: Mutex<Option<Vec<u8>>>,
@@ -1368,7 +1269,6 @@ mod tests {
     #[cfg(not(unix))]
     fn mode(_: &Path, _: u32) {}
 
-    /// Puts a T3 0.1.12 release folder back before its temporary root goes away.
     #[cfg_attr(not(unix), allow(dead_code))]
     struct Writable(PathBuf);
 
@@ -1395,8 +1295,6 @@ mod tests {
             .join(key(platform))
     }
 
-    /// Python `AcpTests.install_record`; `shape` `Some("0.1.12")` writes T3
-    /// 0.1.12's layout (a read-only release folder, a 0400 record, 0555 executables).
     fn install_record(
         root: &Path,
         platform: Platform,
@@ -1445,7 +1343,6 @@ mod tests {
         directory
     }
 
-    /// Python `AcpTests.runtime`: the runtime T3 has active.
     fn runtime(
         root: &Path,
         platform: Platform,
@@ -1489,14 +1386,11 @@ mod tests {
         ])
     }
 
-    /// What the fake T3 answers (Python `AcpTests.fake_t3`).
     #[derive(Clone)]
     struct Script {
         providers: Value,
         install_on: &'static str,
-        /// The offer: the idle state's version (`None` until T3's release check ends).
         offer: Option<&'static str>,
-        /// What the fake T3 activates.
         installed: &'static str,
         phase: &'static str,
         failure: Option<&'static str>,
@@ -1507,7 +1401,6 @@ mod tests {
         operation: &'static str,
         ready: Option<UpdateFailure>,
         revoke_fails: bool,
-        /// The version T3's start reply names (it re-reads the release at start).
         start_version: Option<&'static str>,
     }
 
@@ -1577,7 +1470,6 @@ mod tests {
             self.0.calls.lock().expect("calls").clone()
         }
 
-        /// The instances each method was asked about, in order.
         fn asked(&self, method: &str) -> Vec<String> {
             self.calls()
                 .iter()
@@ -1599,7 +1491,6 @@ mod tests {
             self.0.ready.lock().expect("ready").clone()
         }
 
-        /// What T3 does when its operation succeeds: activate `installed`.
         fn activate(&self) {
             let script = &self.0.script;
             let release = "b".repeat(64);
@@ -1782,7 +1673,6 @@ mod tests {
         }
     }
 
-    /// A T3 server that never answers: each poll waits its window, then says so.
     struct Never;
 
     impl T3Server for Never {
@@ -1815,12 +1705,10 @@ mod tests {
         row.to_value()
     }
 
-    /// The follow-up's row.
     async fn follow(cx: &Context, expected: Option<&str>, t3: &dyn T3Server) -> Value {
         follow_up_with(cx, expected, t3).await.to_value()
     }
 
-    /// One row, the way `attempt` runs it: owner, phases and diagnostics.
     async fn run(cx: &Context, t3: &T3) -> Value {
         let install = find(&cx.host, cx.platform).expect("found");
         cx.record(|record| record.owner = install.owner.clone());
@@ -1832,7 +1720,6 @@ mod tests {
         )
     }
 
-    /// `(status, messageCode, previousVersion, version, updateAttempted)`.
     fn outcome(row: &Value) -> (Option<&str>, Option<&str>, Option<&str>, Option<&str>, bool) {
         (
             row["status"].as_str(),
@@ -1902,8 +1789,6 @@ mod tests {
         }
     }
 
-    /// Captured read-only from the Mac on 2026-11-20 after T3 0.1.12
-    /// (0.1.12-nightly.20261120.4994) installed 1.5.13.
     #[test]
     fn detects_t3_0112s_native_record_that_has_no_harness_key() {
         for (platform, name) in [
@@ -2488,7 +2373,6 @@ mod tests {
     const FRESH: &str = "2099-01-01T00:00:00.000Z";
     const STALE: &str = "2000-01-01T00:00:00.000Z";
 
-    /// T3's provider snapshots: every instance re-checked at `checked`, `signed_out` unauthenticated.
     fn snapshots(checked: &str, signed_out: Option<&str>) -> Value {
         let mut providers = json!([
             {"driver": "antigravity", "instanceId": "antigravity", "enabled": false, "setup": {"canInstall": true}},
@@ -2604,8 +2488,6 @@ mod tests {
         assert!(last_read < refresh);
     }
 
-    /// A T3 session that answers `server.getConfig` from `answers` in turn (the last one
-    /// repeats) and every model refresh with an empty provider list.
     struct Pass {
         answers: Vec<Value>,
         calls: Vec<(String, Option<String>)>,

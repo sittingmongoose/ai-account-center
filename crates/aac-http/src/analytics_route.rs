@@ -1,21 +1,13 @@
-//! R5/A2 live: the native Analytics read. The public front door forwards the admitted query; the
-//! service builds the whole owned envelope itself — the platform's dashboard from the same
-//! generation Accounts and Home render, the activity collector's live flag, the display zone's
-//! offsets from the host zoneinfo, the pricing facts over the store dictionary and the provider
-//! table — then composes through [`aac_views::analytics_owned::compose_native`]. Every input is an
-//! existing owner's answer. `analytics_saved` caches final response bytes around this composition.
 use aac_store::engine::Engine;
 use aac_views::decline::Decline;
 use serde_json::{Map, Value, json};
 use std::path::Path;
 use std::sync::Arc;
 
-/// The display zone's default when no preference is saved (`DEFAULT_DASHBOARD_TIME_ZONE`).
 const DEFAULT_ZONE: &str = "America/New_York";
 const DAY_MS: f64 = 86_400_000.0;
 const RETAINED_MS: f64 = 31.0 * DAY_MS;
 
-/// The free answer: the whole body, or a named decline.
 pub(crate) type Answer = Result<Value, Decline>;
 
 pub(crate) const INVALID_RANGE: &str = "Select whole days from the oldest stored day through today, with the start date on or before the end date.";
@@ -69,7 +61,6 @@ pub(crate) fn capture_cwd(root: &Path) -> bool {
         .unwrap_or(true)
 }
 
-/// One parsed route query with the service defaults, in the route's own object order.
 fn query_object(raw: Option<&str>) -> Result<Map<String, Value>, Decline> {
     let mut pairs: Vec<(String, String)> = Vec::new();
     for (key, value) in url::form_urlencoded::parse(raw.unwrap_or("").as_bytes()) {
@@ -110,9 +101,6 @@ fn query_object(raw: Option<&str>) -> Result<Map<String, Value>, Decline> {
     Ok(query)
 }
 
-/// The saved display zone (`readDashboardPreferences(scope).timeZone`), default America/New_York.
-/// Read through the registry row, the one dashboard-preferences file; a pending transaction
-/// leaves the last committed value in force, as the TS reader's refusal does.
 fn saved_zone(root: &Path) -> String {
     let file = aac_files::registry::row("dashboard-preferences")
         .ok()
@@ -135,7 +123,6 @@ fn saved_zone(root: &Path) -> String {
     .unwrap_or_else(|| DEFAULT_ZONE.to_owned())
 }
 
-/// `rustAnalyticsOwnedDashboard`: the dashboard's accounts as ordered entry lists.
 fn dashboard_entries(dashboard: &Value) -> Result<Map<String, Value>, Decline> {
     let mut out = Map::new();
     let accounts = dashboard
@@ -187,12 +174,10 @@ fn dashboard_entries(dashboard: &Value) -> Result<Map<String, Value>, Decline> {
     Ok(out)
 }
 
-/// The platform a fed dashboard entry names, when it carries the newer labeled form.
 fn platform_label(entry: &Value) -> Option<&str> {
     entry.get("platform").and_then(Value::as_str)
 }
 
-/// The platform's dashboard from the fed document (`analytics-dashboard`), when the host has one.
 fn dashboard_of<'a>(snapshot: Option<&'a Value>, platform: &str) -> Option<&'a Value> {
     let list = snapshot?.get("dashboards")?.as_array()?;
     if list.iter().any(|entry| platform_label(entry).is_some()) {
@@ -209,7 +194,6 @@ fn dashboard_of<'a>(snapshot: Option<&'a Value>, platform: &str) -> Option<&'a V
     .filter(|dashboard| !dashboard.is_null())
 }
 
-/// IANA admission and case normalization use the same table as dashboard preferences.
 pub(crate) fn approved_time_zone(value: &str) -> Option<&'static str> {
     if !aac_files::zoneinfo::valid_name(value) {
         return None;
@@ -226,7 +210,6 @@ pub(crate) fn approved_time_zone(value: &str) -> Option<&'static str> {
         .map(chrono_tz::Tz::name)
 }
 
-/// The native Analytics answer for one admitted query.
 #[allow(clippy::cast_precision_loss)]
 pub(crate) fn compose(
     engine: Arc<Engine>,
@@ -239,8 +222,6 @@ pub(crate) fn compose(
     compose_mode(engine, root, snapshot, live, raw_query, now, false)
 }
 
-/// The parity reference: the same answer read through the store's JSON history. Used by the
-/// typed pipeline's byte-parity test and nowhere on a route.
 #[cfg(test)]
 pub(crate) fn compose_json(
     engine: Arc<Engine>,
@@ -378,7 +359,6 @@ fn compose_mode(
 const COLLECTION_STOPPED: &str =
     "AAC's history store can't be written, so Analytics collection has stopped.";
 
-/// The hosted Engine as the owned composition's store reads: the one writer's own method contract.
 pub(crate) struct EngineStore {
     engine: std::sync::Arc<aac_store::engine::Engine>,
 }
@@ -418,8 +398,6 @@ impl aac_views::analytics_owned::AnalyticsStore for EngineStore {
         aac_store::usage::history_records_with_provider(&self.engine, &query)
             .map_err(|_| aac_views::decline::Decline::Internal)
     }
-    /// The same records as typed rows: the store's visitor builds them in `windowJson`'s shape
-    /// without a JSON tree, and they are ordered by sample time exactly as `historyRecords` sorts.
     fn history_typed(
         &mut self,
         query: Value,
@@ -604,10 +582,6 @@ mod tests {
     }
 }
 
-/// The measured seven-day read on a synthetic store shaped like the live one (18 accounts,
-/// ~90 windows, a week of hourly-changing samples): quota records, the route's composition and
-/// the encoded bytes. Ignored by default; run on a build machine with
-/// `cargo test --release -p aac-http --lib measured_seven_day -- --ignored --nocapture`.
 #[cfg(test)]
 mod measured {
     use super::*;
@@ -616,15 +590,12 @@ mod measured {
     const MINUTE: i64 = 60_000;
     const HOUR: i64 = 60 * MINUTE;
     const DAY: i64 = 24 * HOUR;
-    /// 2026-11-20T12:00:00Z.
     const NOW: i64 = 1_795_176_000_000;
 
     fn iso(ms: i64) -> String {
         aac_num::ecma::to_iso_string(ms).expect("iso")
     }
 
-    /// One window, changing once an hour and resetting at its period's next boundary. A cached
-    /// window keeps a seven-minute-old sample time, as a stalled provider row does.
     #[allow(clippy::too_many_arguments)]
     fn window(
         key: &str,
@@ -678,8 +649,6 @@ mod measured {
         })
     }
 
-    /// The inventory at `at`: claude (two shared limits plus two pooled weekly ones), codex,
-    /// antigravity (five windows) and opencode-go — 18 accounts, 56 windows.
     fn accounts_at(at: i64) -> Vec<Value> {
         let cached = at.div_euclid(HOUR) % 3 == 0;
         let mut out = Vec::new();
@@ -904,7 +873,6 @@ mod measured {
         })
     }
 
-    /// The typed pipeline against the JSON composer on a real fixture store, byte for byte.
     #[test]
     fn typed_and_json_store_reads_answer_the_same_bytes() {
         let (root, engine) = filled("analytics-parity", 3, 10 * MINUTE);

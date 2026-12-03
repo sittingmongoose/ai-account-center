@@ -44,7 +44,6 @@ pub const NO_READER_TOOLS: [&str; 13] = [
     "pi",
     "fx",
 ];
-/// Where discovery found a tool's logs (`ORIGIN_WORDS`).
 fn origin_word(origin: &str) -> Option<&'static str> {
     Some(match origin {
         "default" => "default folder",
@@ -71,7 +70,6 @@ fn integer(value: Option<&Value>) -> Option<i64> {
     value.and_then(Value::as_i64)
 }
 
-/// `noLocalLog`: an unavailable source that keeps no local usage log.
 fn no_local_log(r: &Value) -> bool {
     let detail = text(r.get("detail")).to_lowercase();
     text(r.get("state")) == "unavailable"
@@ -79,14 +77,12 @@ fn no_local_log(r: &Value) -> bool {
             || detail.contains("not measured on this computer"))
 }
 
-/// `notMeasured`: an unavailable source on a computer the usage scanner did not read.
 fn not_measured(r: &Value) -> bool {
     text(r.get("detail"))
         .to_lowercase()
         .contains("not measured on this computer")
 }
 
-/// `capFirst`: the first character uppercased.
 fn cap_first(value: &str) -> String {
     let mut chars = value.chars();
     match chars.next() {
@@ -95,7 +91,6 @@ fn cap_first(value: &str) -> String {
     }
 }
 
-/// `utc`: an instant as "YYYY-MM-DD HH:MM" in UTC.
 fn utc(ms: i64) -> String {
     let iso = ecma::to_iso_string(ms).unwrap_or_default();
     let head: String = iso.chars().take(16).collect();

@@ -1,7 +1,3 @@
-//! The two small XML readers the desktop updater needs, without an XML crate:
-//! property lists (Python `plistlib` for `Info.plist` and `hdiutil -plist`) and
-//! the `Identity` element of an MSIX `AppxManifest.xml` (Python `ElementTree`).
-//! Anything malformed is `None`: callers treat it as unreadable, never as an answer.
 use serde_json::{Map, Number, Value};
 use std::collections::HashMap;
 
@@ -16,7 +12,6 @@ enum Token<'a> {
     Text(String),
 }
 
-/// Character and the five predefined entity references.
 fn decode(text: &str) -> Option<String> {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -90,7 +85,6 @@ fn tokens(text: &str) -> Option<Vec<Token<'_>>> {
     Some(out)
 }
 
-/// One start tag after its `<`: the token and the text after its `>`.
 fn open_tag(body: &str) -> Option<(Token<'_>, &str)> {
     let name_end = body.find(|ch: char| is_space(ch) || ch == '/' || ch == '>')?;
     let name = &body[..name_end];
@@ -142,9 +136,6 @@ fn local(name: &str) -> &str {
     name.rsplit(':').next().unwrap_or(name)
 }
 
-/// Python `ElementTree.fromstring(manifest)`: the attributes of the root's first
-/// direct child named `Identity` (any namespace prefix). `None` when the document is
-/// malformed or has no such element.
 pub(super) fn appx_identity(text: &str) -> Option<HashMap<String, String>> {
     let tokens = tokens(text)?;
     let mut stack: Vec<&str> = Vec::new();
@@ -189,7 +180,6 @@ pub(super) fn appx_identity(text: &str) -> Option<HashMap<String, String>> {
     found
 }
 
-/// Python `plistlib.loads` for an XML property list, as JSON. `None` when malformed.
 pub(super) fn plist(text: &str) -> Option<Value> {
     let tokens = tokens(text)?;
     let mut items = tokens
@@ -285,8 +275,6 @@ fn plist_value<'a>(
     })
 }
 
-/// Python `plistlib.dumps` for the LaunchAgent property list: a dict of strings,
-/// booleans, integers, string arrays and string dicts.
 pub(super) fn plist_xml(value: &Value) -> String {
     fn escape(text: &str) -> String {
         text.replace('&', "&amp;")

@@ -755,7 +755,6 @@ public partial class MainWindow : Window
         return (account.Status is ("ok" or "cached") ? FableCell.NotReported : FableCell.Unavailable, null);
     }
 
-    /// <summary>Use Home's plan reasons and require a live T3 reading before calling an extra pool unreported.</summary>
     internal static string AntigravityMissingLabel(DashboardAccount account, string key)
     {
         if (account.AntigravityPlan is { } plan)

@@ -121,7 +121,6 @@ pub struct TrendPlot {
     pub cost_scale: Scale,
 }
 
-/// One bucket's count for level `j` (`TYPES`' order: in, out, cache write, cache read).
 fn count(bucket: &Bucket, j: usize) -> f64 {
     match j {
         0 => bucket.input,
@@ -534,7 +533,6 @@ mod tests {
         .expect("New York from 2024 through 2027")
     }
 
-    /// The four hours the readout tests use, with Nas1's gap over the repeated hour.
     fn activity() -> Activity {
         let second = HourRow {
             t: 1_762_059_600_000,
@@ -594,7 +592,6 @@ mod tests {
         }
     }
 
-    /// FNV-1a over the string's UTF-16 code units, the digest the oracle printed for each path.
     fn fnv(text: &str) -> String {
         let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
         for unit in text.encode_utf16() {
@@ -604,9 +601,6 @@ mod tests {
         format!("{hash:016x}")
     }
 
-    /// The whole chain the renderer sees, pinned against `trendView`/`trendPaths` themselves (node, display zone
-    /// America/New_York, four hours of buckets over 24 h at 700x300): the plot box, the two x ends, the two sampled
-    /// levels and the eleven path strings by digest and length.
     #[test]
     fn the_trend_geometry_and_its_paths_are_the_scripts_own() {
         let zone = new_york();
@@ -666,7 +660,6 @@ mod tests {
         }
     }
 
-    /// An empty chart is empty, not a flat line at zero: no bucket means no geometry and no path.
     #[test]
     fn an_empty_chart_says_so() {
         let plot = trend_geometry(&TrendInput {
@@ -691,7 +684,6 @@ mod tests {
         assert!(paths.total_line.is_empty());
     }
 
-    /// One bucket with every field the trend reads; `gap` is what the page learned from the computers' history.
     #[allow(clippy::cast_precision_loss)]
     fn bucket(lo: i64, hi: i64, gap: bool) -> Bucket {
         Bucket {
@@ -716,7 +708,6 @@ mod tests {
         }
     }
 
-    /// The gap's band in the plot's pixels, as `trend_geometry` cuts it (a tenth of a pixel).
     fn band(lo: i64, hi: i64, range: BlockRange, pw: f64) -> (f64, f64) {
         let span = (range.b - range.a2) as f64;
         let x = |t: i64| -> f64 {
@@ -729,7 +720,6 @@ mod tests {
         (round(x(lo)), round(x(hi)))
     }
 
-    /// A gap breaks the line and the band: nothing is drawn through the time no computer read.
     #[test]
     fn a_gap_breaks_the_curve() {
         let zone = new_york();
@@ -834,8 +824,6 @@ mod tests {
         }
     }
 
-    /// A band narrower than the sample spacing holds no sample: the pen lifts before the first sample past it and
-    /// every measured sample stays — the only sample near a narrow band can be a real spike.
     #[test]
     fn a_band_with_no_sample_breaks_between_samples() {
         const W: i64 = 604_800_000;
@@ -885,8 +873,6 @@ mod tests {
         assert_eq!(paths.cost.matches('M').count(), 2);
     }
 
-    /// A readable bucket between two gaps is narrower than the sample spacing: it draws flat across its own
-    /// bucket, so the break never erases the one reading there.
     #[test]
     fn a_narrow_run_between_gaps_draws_flat() {
         const W: i64 = 604_800_000;
@@ -940,9 +926,6 @@ mod tests {
         }
     }
 
-    /// REVIEW-r15a B2: a band can hold the only sample between the knots either side of it, so the first
-    /// readable bucket after it keeps no sample of its own and every surviving sample sits at the baseline.
-    /// The measured week (5,000 tokens, $50.00) must still be drawn from its own knot, in both paths.
     #[test]
     fn a_band_keeps_the_measured_week_after_it() {
         const W: i64 = 604_800_000;
@@ -1017,7 +1000,6 @@ mod tests {
         );
     }
 
-    /// An all-gap range has no curve at all: no line at zero, and no band reaching into the unread tail.
     #[test]
     fn an_all_gap_range_draws_no_line() {
         const W: i64 = 604_800_000;

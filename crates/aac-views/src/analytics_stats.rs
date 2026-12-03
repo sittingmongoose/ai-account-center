@@ -116,7 +116,6 @@ pub struct Activity {
 }
 
 impl Activity {
-    /// A provider's blended rates, when the answer carries them.
     fn blend_of(&self, provider: &str) -> Blend {
         self.blend
             .iter()
@@ -172,7 +171,6 @@ pub fn sum_rows(rows: &[HourRow]) -> Totals {
     totals
 }
 
-/// `bump`: `map[key] = (map[key] || 0) + value`, keeping the script's insertion order.
 fn bump(map: &mut Vec<(String, f64)>, key: &str, value: f64) {
     match map.iter_mut().find(|(id, _)| id == key) {
         Some((_, current)) => *current += value,
@@ -314,8 +312,6 @@ pub struct Bucket {
     pub missing: Vec<String>,
 }
 
-/// `missingIn`: which computers had read by the bucket's end, and which of them have a gap across it. A bucket no
-/// computer was read for is a gap.
 fn missing_in(history: Option<&History>, t: f64, t1: f64) -> (bool, Vec<String>) {
     let Some(history) = history else {
         return (false, Vec::new());
@@ -468,13 +464,11 @@ pub fn buckets(
     Some(list)
 }
 
-/// A millisecond count as the double the script's arithmetic uses.
 #[allow(clippy::cast_precision_loss)]
 fn as_f64(ms: i64) -> f64 {
     ms as f64
 }
 
-/// `shortClock`: the clock word a range's own title uses — the minute only when the range's start has one.
 fn short_clock(zone: &aac_num::intl::Zone, style: aac_num::intl::Style, at: i64) -> Option<String> {
     let part = analytics_time::parts(zone, at)?;
     if part.minute != 0 {
@@ -554,9 +548,6 @@ mod tests {
         }
     }
 
-    /// The answer the four tests below read: two Claude hours across the 2025 fall back (one with cost that is not
-    /// logged), a Codex hour in the repeated 1 AM and a Muse hour in the 2 AM that follows it, with a history whose
-    /// Nas1 computer has a gap over the repeated hour.
     fn activity() -> Activity {
         let mut second = hour(1_762_059_600_000, "claude", 5.0, 6.0, 7.0, 8.0, 0.125);
         second.unk = true;
@@ -624,8 +615,6 @@ mod tests {
         }
     }
 
-    /// `sumRows` and `typeCosts`, pinned against the script itself (node, `sumRows`/`typeCosts` on the same four
-    /// rows). The parts add up to the logged cost, and `exact` is false because one row's cost is not logged.
     #[test]
     fn the_totals_and_the_type_split_are_the_scripts_own() {
         let activity = activity();
@@ -670,9 +659,6 @@ mod tests {
         assert_eq!(claude.cache_read, 0.010_671_759_155_246_012);
     }
 
-    /// `buckets` over the fall back, hour by hour: four buckets at their own instants (the repeated 1 AM is two
-    /// buckets, not one), the unlogged cost marked on its bucket, the third provider marked `others`, and the gap
-    /// on the computer that did not read the repeated hour — reported, but not a gap, because usage proves a read.
     #[test]
     fn the_hourly_buckets_are_the_scripts_own() {
         let zone = new_york();
@@ -711,8 +697,6 @@ mod tests {
         assert_eq!(codex[2].input, 1.0);
     }
 
-    /// Day and week buckets start on the calendar, not on the range: the first day bucket of a range that starts at
-    /// midnight UTC is the local day before it, cut by the range's own start.
     #[test]
     fn day_and_week_buckets_land_on_the_calendar() {
         let zone = new_york();
@@ -774,8 +758,6 @@ mod tests {
         assert_eq!(weeks[1].hi, 1_762_646_400_000);
     }
 
-    /// `dateLabel`: one day says its date and the hours it covers, a longer range its two dates, and the year
-    /// whenever the range needs one.
     #[test]
     fn a_range_says_its_day_and_its_hours() {
         let zone = new_york();
@@ -815,8 +797,6 @@ mod tests {
         );
     }
 
-    /// Usage in a bucket is proof some computer was read for it: the history's gap over that hour is reported,
-    /// and the bucket is not a gap because a row landed in it.
     #[test]
     fn usage_clears_a_gap_the_history_reports() {
         let zone = new_york();
@@ -858,7 +838,6 @@ mod tests {
         assert_eq!(gaps[2].missing, vec!["Nas1".to_owned()]);
     }
 
-    /// An instant the zone facts do not cover has no bucket and no title: the page answers, not a guessed day.
     #[test]
     fn outside_the_zone_there_is_no_bucket() {
         let zone = new_york();

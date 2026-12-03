@@ -1,7 +1,3 @@
-//! Port of src/commands/bar/native-app-paths.ts: the owned macOS app resolution, the
-//! non-expanding XML plist reader and the bounded native command runner. Fixture tests invent
-//! app bundles and fake runners; nothing here launches a real app or reads a real credential.
-
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 

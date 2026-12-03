@@ -25,7 +25,6 @@ pub fn req<T>(value: Option<T>) -> Admit<T> {
 pub struct Spread(Vec<(String, Option<Value>)>);
 
 impl Spread {
-    /// Consume a native window object without copying its values; entry lists remain supported.
     pub(crate) fn from_owned(value: Value) -> Admit<Self> {
         if let Value::Object(map) = value {
             if map.contains_key("__proto__") {
@@ -41,8 +40,6 @@ impl Spread {
         }
     }
 
-    /// Decode a plain JSON object (native path, zero `[[k, v]]` round-trip) or fall back to
-    /// `Spread::decode` for TS entry lists.
     pub(crate) fn decode_or_object(value: &Value) -> Admit<Self> {
         if let Some(map) = value.as_object() {
             let mut object = Self(Vec::with_capacity(map.len()));

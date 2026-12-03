@@ -1,20 +1,8 @@
-//! Central Logins step 3: a profile left on a delivered static Claude token is healthy, not read as
-//! "not readable on this machine".
-//!
-//! The switch (`<CCS dir>/logins-step3.json`) cuts Claude renewal to one computer. Every other
-//! computer keeps running on the `setup-token` delivered into each profile's `settings.json`, and its
-//! OAuth sign-in files were moved into `~/.ccs/disabled-rollback`. The sign-in scan there can only
-//! report that the sign-in file is gone, so it reports the token's fingerprint beside that row and
-//! [`Static`] answers which delivered login that fingerprint is: the account the owner delivered it
-//! for and the end they gave, both read from the delivery registry. No token is read here, and a row
-//! with no token the registry names is left exactly as the scan reported it.
 use aac_views::logins::StaticToken;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// The delivered login a profile's token fingerprint names: the account it was delivered for and the
-/// end the owner gave, both as the delivery registry keeps them.
 pub(crate) fn token(account: &str, ends_at: Option<&str>) -> StaticToken {
     StaticToken {
         account: account.to_owned(),
@@ -32,14 +20,9 @@ pub(crate) struct Delivered {
 const END_NOT_READ: &str = "end of the delivered token not read on this computer";
 const REGISTRY_UNREADABLE: &str = "login registry could not be read";
 
-/// What step 3 changes for sign-in health: which computer still renews, and which delivered token
-/// each computer holds.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Static {
-    /// The computer the switch keeps renewing. `None`: every computer renews, or the switch cannot
-    /// be read here, so no row is ever read as a static token.
     renewal_host: Option<String>,
-    /// `(computer, fingerprint)` -> the delivered login.
     logins: BTreeMap<(String, String), Delivered>,
     registry_unreadable: bool,
 }
@@ -109,8 +92,6 @@ impl Static {
     }
 }
 
-/// The delivered account without the provider prefix the registry keys it by (`claude:me` -> `me`),
-/// because every surface already says which provider the row is.
 fn account_word<'a>(row: &Value, account: &'a str) -> &'a str {
     let prefix = format!("{}:", row["provider"].as_str().unwrap_or(""));
     account.strip_prefix(&prefix).unwrap_or(account)

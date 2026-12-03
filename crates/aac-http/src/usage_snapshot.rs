@@ -1,7 +1,3 @@
-//! The native usage share publisher used by the active collection owner.
-//! The blocking task keeps slow share writes outside the request and collection pools.
-//! The hosted store supplies history, burn and rollups when it is available.
-
 use crate::registered::snapshot_settings as read_settings;
 use aac_snapshot::client::{client_source_folder, computer_registry_file, sync_snapshot_client};
 use aac_snapshot::publisher::{Deps, SnapshotPublisher};
@@ -15,35 +11,24 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(unix)]
-/// The sample payload cap: the quota history alone is bounded at 32 MiB, plus accounts and facts.
 pub(crate) const USAGE_SAMPLE_CAP: usize = 40 * 1024 * 1024;
 
-/// The pre-fetched sign-in facts one sample carries, read by the publisher's injectable deps.
-/// The rollups are not pre-fetched: R2 builds and writes them only when the hourly write is
-/// due, through the publisher's `rollup_write` callback (the per-pass rollup slot below).
 struct Facts {
     sign_in_rows: Vec<Value>,
     sign_in_failed: bool,
     renewal: Option<Value>,
 }
 
-/// One sample's rollup source, set only while its publish pass runs: the hosted store for an
-/// active native sample, the payload's own rollup values for a pushed sample, or neither.
 enum RollupSource {
     Store(Arc<crate::store_host::StoreHost>),
     Pushed(Value, Value),
 }
 
-/// The service's snapshot publisher and the per-pass facts slot.
 pub(crate) struct UsageSnapshot {
     publisher: Arc<SnapshotPublisher>,
     facts: Arc<Mutex<Option<Facts>>>,
-    /// The per-pass rollup source, read by the publisher's `rollup_write` callback when the
-    /// hourly write is due (R2). Set only while a publish pass runs.
     rollup_slot: Arc<Mutex<Option<RollupSource>>>,
-    /// The boot root, for the saved snapshot setting (the active-sample guard).
     ccs_dir: PathBuf,
-    /// The hosted store, whose own reads answer the history, long burn and rollups.
     store: OnceLock<Arc<crate::store_host::StoreHost>>,
 }
 
@@ -69,7 +54,6 @@ fn span(value: &Value) -> LongBurnSpan {
 }
 
 impl UsageSnapshot {
-    /// Build the publisher with the service's real file effects under the boot root.
     pub(crate) fn new(ccs_dir: PathBuf, store: Option<Arc<crate::store_host::StoreHost>>) -> Self {
         let boot_root = ccs_dir.clone();
         let facts: Arc<Mutex<Option<Facts>>> = Arc::new(Mutex::new(None));
@@ -182,22 +166,17 @@ impl UsageSnapshot {
         }
     }
 
-    /// Bind the Windows publisher to the boot's existing store when publication first needs it.
     #[cfg(windows)]
     pub(crate) fn attach_store(&self, store: Arc<crate::store_host::StoreHost>) {
         let _ = self.store.set(store);
     }
 
-    /// Accept one pushed sample onto its own blocking task: parse, note its readings, then
-    /// publish. Returns at once; neither the parse nor the share write holds the socket or a
-    /// read permit, so a stalled share holds one write and never the dashboard.
     #[cfg(unix)]
     pub(crate) fn accept(&self, bytes: axum::body::Bytes) -> Result<Value, Decline> {
         self.queue(move || serde_json::from_slice::<Value>(&bytes).map_err(|_| ()));
         Ok(json!({ "accepted": true }))
     }
 
-    /// Publish a completed generation assembled by the collector in this process.
     pub(crate) fn accept_native(&self, payload: Value) {
         self.queue(move || Ok(payload));
     }
@@ -306,18 +285,12 @@ fn parse_rollups(value: &Value) -> Result<Option<(Value, Value)>, ()> {
     Ok(Some((value["hourly"].clone(), value["daily"].clone())))
 }
 
-/// Whether a sample would publish: a folder is set and there are accounts. The sign-in probes and
-/// the store reads run only then, exactly the publisher's own guards.
 pub(crate) fn sample_active(root: &Path, accounts: usize) -> bool {
     accounts > 0 && read_settings(root).is_some()
 }
 
-/// The 7-day rolling history the snapshot publishes (`SNAPSHOT_HISTORY_MS`).
 const SNAPSHOT_HISTORY_MS: i64 = 7 * 86_400_000;
 
-/// The facts the front door used to pre-fetch, from the one hosted store: the 7-day history and
-/// the long burn for every live window. The store owner answers both; a failure retries next
-/// sample, exactly as the TypeScript publisher's deps did.
 fn enrich(store: Option<&crate::store_host::StoreHost>, event: &mut SampleEvent) {
     let Some(engine) = store.and_then(|host| host.analytics_engine()) else {
         return;
@@ -342,7 +315,6 @@ fn enrich(store: Option<&crate::store_host::StoreHost>, event: &mut SampleEvent)
     }
 }
 
-/// The dashboard refresh interval, defaulting to 60 seconds as the TS reader does.
 fn read_refresh_seconds(root: &Path) -> f64 {
     crate::public_auth::native_settings::refresh_interval_seconds(root) as f64
 }

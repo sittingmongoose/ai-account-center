@@ -67,12 +67,10 @@ pub struct PageModel {
     pub none: bool,
 }
 
-/// `provOK` for the page state.
 fn kept(state: &PageState, provider: &str) -> bool {
     state.prov.is_empty() || state.prov == "all" || state.prov == provider
 }
 
-/// `/^muse-spark([-_]|$)/i`.
 fn muse_spark(model: &str) -> bool {
     let lower = model.to_lowercase();
     lower
@@ -188,7 +186,6 @@ pub fn page_models(data: &ActivityData, state: &PageState) -> Vec<PageModel> {
         .collect()
 }
 
-/// `active`: a model with usage, logged cost or a gap note.
 fn active(m: &PageModel) -> bool {
     m.total > 0.0 || m.logged > 0.0 || m.unk
 }
@@ -225,7 +222,6 @@ pub fn hidden_models(data: &ActivityData, state: &PageState) -> Vec<PageModel> {
         .collect()
 }
 
-/// `modelCost`.
 fn model_cost(m: &PageModel) -> String {
     if m.none {
         if m.unk {
@@ -289,7 +285,6 @@ fn shade_of(shades: &[(String, f64)], key: &str) -> f64 {
         .unwrap_or(1.0)
 }
 
-/// `ioStatus`.
 fn io_status(r: f64) -> &'static str {
     if r >= 200.0 {
         "Extended thinking or large context loading. Expected for reasoning models."
@@ -302,7 +297,6 @@ fn io_status(r: f64) -> &'static str {
     }
 }
 
-/// `ioTxt`: a whole number at ten and above, else two decimals (the composer's own ratio).
 fn io_txt(v: f64) -> String {
     if v >= 10.0 {
         analytics_view::int_text(v).unwrap_or_else(|| "Unavailable".to_owned())
@@ -311,7 +305,6 @@ fn io_txt(v: f64) -> String {
     }
 }
 
-/// `RATE_SOURCE`.
 fn rate_source(source: &str) -> &'static str {
     match source {
         "builtin" => "CCS pricing table",
@@ -323,7 +316,6 @@ fn rate_source(source: &str) -> &'static str {
     }
 }
 
-/// `rateText`.
 fn rate_text(m: &PageModel) -> String {
     if is_free_rate(m.rate.as_ref()) {
         return "Free: this model has no per-token charge at its listed rate, so its cost is $0. It is a known price, never unknown.".to_owned();
@@ -355,7 +347,6 @@ fn rate_text(m: &PageModel) -> String {
     "CCS lists no rate for this model; the cost was logged with the usage. The split shows token shares.".to_owned()
 }
 
-/// `toolNames`: "OMP and zcode"-style tool words.
 fn tool_names(tools: &[String]) -> String {
     let words: Vec<String> = crate::analytics_usage::tools()
         .iter()

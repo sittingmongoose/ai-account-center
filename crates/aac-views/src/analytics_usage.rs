@@ -34,8 +34,6 @@ pub fn provider_order() -> &'static [&'static str] {
         .as_slice()
 }
 
-/// A tool's word from the shared tables (`analyticsTools`, then `scannerOnlyKinds`, then
-/// `usageLogTools`).
 fn tool_word(id: &'static str) -> &'static str {
     aac_providers::ANALYTICS_TOOLS
         .iter()
@@ -75,14 +73,12 @@ pub fn tools() -> &'static [(&'static str, &'static str)] {
 /// The source tools a computer reports (`SOURCE_TOOLS`), in the grid's order: the desktop clients
 /// Analytics has no reader for, then every scanner tool, then the remaining no-reader CLI tools.
 pub fn source_tools() -> &'static [(&'static str, &'static str)] {
-    /// The desktop clients Analytics has no reader for (`NO_READER_TOOLS`, the first group).
     const NO_READER_DESKTOP: [(&str, &str); 4] = [
         ("claude-desktop", "Claude desktop"),
         ("codex-app", "Codex app"),
         ("cursor-ide", "Cursor IDE"),
         ("windsurf", "Windsurf"),
     ];
-    /// The remaining CLI tools Analytics has no reader for (`NO_READER_TOOLS`, the last group).
     const NO_READER_CLI: [(&str, &str); 8] = [
         ("gemini-cli", "Gemini CLI"),
         ("opencode", "OpenCode"),
@@ -113,7 +109,6 @@ pub const TYPES: [(&str, &str, &str, &str); 4] = [
     ("cr", "cacheReadTokens", "Cache read", "Cache read"),
 ];
 
-/// The computers' ids and labels (`computers.json`, in file order).
 const COMPUTERS_JSON: &str = include_str!("../../../web-dashboard/public/computers.json");
 
 /// `HOST_PAIRS`.
@@ -145,7 +140,6 @@ pub fn valid_provider(p: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
 }
 
-/// `providerRank`: the provider table's position, unknown ids before "other".
 fn provider_rank(p: &str) -> usize {
     let order = provider_order();
     order
@@ -280,7 +274,6 @@ impl Tok {
     pub fn total(&self) -> f64 {
         self.input + self.output + self.cache_write + self.cache_read
     }
-    /// One type's count.
     fn get(&self, key: &str) -> f64 {
         match key {
             "in" => self.input,
@@ -471,7 +464,6 @@ pub struct HistoryFacts {
     pub quality: Vec<Value>,
 }
 
-/// `Date.parse` of a JSON field, when it is a string the engine reads.
 fn parse(value: Option<&Value>) -> Option<i64> {
     ecma::parse_instant(value.and_then(Value::as_str).unwrap_or(""))
 }
@@ -489,7 +481,6 @@ fn history_gaps(value: &Value) -> Vec<Value> {
         .collect()
 }
 
-/// `historyOf(raw)`.
 fn history_facts(raw: Option<&Value>) -> Option<HistoryFacts> {
     let raw = raw?.as_object()?;
     let computers_raw = raw.get("computers")?.as_array()?;
@@ -710,7 +701,6 @@ pub struct ActivityData {
     pub win1: i64,
 }
 
-/// One model row's JSON (`buildActivityRows`'s model object).
 fn model_json(m: &Model) -> Value {
     json!({
         "model": m.model, "provider": m.provider, "tools": m.tools, "tok": m.tok.to_json(),
@@ -851,7 +841,6 @@ fn history_json(h: &HistoryFacts) -> Value {
     })
 }
 
-/// `toolList(v)`: the tool table's ids the value names, in table order.
 fn tool_list(value: Option<&Value>) -> Vec<String> {
     let list = value.and_then(Value::as_array);
     tools()
@@ -1268,7 +1257,6 @@ pub fn activity_data(payload: &Value, now: i64) -> R<ActivityData> {
     })
 }
 
-/// `^\d{4}-\d{2}-\d{2}T\d{2}:00(?::00)?Z$`.
 fn is_iso_hour(value: &str) -> bool {
     let bytes = value.as_bytes();
     if !(bytes.len() == 17 || bytes.len() == 20) {
@@ -1341,7 +1329,6 @@ pub struct PageRange {
     pub unread: i64,
 }
 
-/// `weekBucketCount`: the calendar weeks `[a, e)` is cut into.
 fn week_bucket_count(zone: &Zone, a: i64, e: i64, w: i64) -> Option<i64> {
     if e <= a {
         return Some(0);
@@ -1498,7 +1485,6 @@ pub fn api_query_for(key: &str) -> Vec<(String, String)> {
     vec![("range".into(), key.into())]
 }
 
-/// `^\d{4}-\d{2}-\d{2}$`.
 fn is_iso_day(value: &str) -> bool {
     let bytes = value.as_bytes();
     bytes.len() == 10

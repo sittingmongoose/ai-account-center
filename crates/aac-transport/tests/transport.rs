@@ -15,7 +15,6 @@ use std::time::Duration;
 struct Fixture {
     root: tempfile::TempDir,
     computer: Computer,
-    /// The socket directory the policy computed (TRANS-17): removed in `Drop`, never recomputed.
     control: std::path::PathBuf,
 }
 impl Drop for Fixture {
@@ -1515,7 +1514,6 @@ async fn a_client_replaced_while_a_call_waits_for_a_channel_is_refused_not_launc
     assert!(!fixture.root.path().join("replacement-ran").exists());
 }
 
-/// S3 R5a: scan and non-scan must hash to one ControlPath per host (was two).
 #[tokio::test]
 async fn s3_scan_and_short_share_one_mux_per_host() {
     let policy = SshPolicy::new("/fixture/kh".into(), "/fixture/run".into());
@@ -1550,7 +1548,6 @@ async fn s3_scan_and_short_share_one_mux_per_host() {
     }
 }
 
-/// Backdate the directory entry itself. Unix sockets cannot be opened for File::set_times.
 fn age_control_socket(path: &Path) {
     let status = Command::new("touch")
         .args(["-m", "-t", "200001010000"])
@@ -1560,7 +1557,6 @@ fn age_control_socket(path: &Path) {
     assert!(status.success(), "could not backdate {}", path.display());
 }
 
-/// S3 ssh-mux-orphans: stale cm-* removed, live kept, non-cm* untouched.
 #[tokio::test]
 async fn s3_stale_cm_sockets_are_purged_and_live_kept() {
     let dir = tempfile::tempdir().unwrap();
@@ -1600,10 +1596,6 @@ async fn s3_stale_cm_sockets_are_purged_and_live_kept() {
     assert!(other.exists());
 }
 
-/// MEM5 helpers (c): a live master from an older instance (still accepting connects, so S3's
-/// stale purge must keep it) is asked to exit at startup; a dead one's file is purged; fresh
-/// (mid-creation) files, non-sockets and non-`cm-*` files are untouched. The exit for each live
-/// master is `ssh -S <sock> -O exit` (no other ssh flags).
 #[tokio::test]
 async fn close_foreign_masters_exits_live_and_purges_dead() {
     let dir = tempfile::tempdir().unwrap();
@@ -1655,8 +1647,6 @@ async fn close_foreign_masters_exits_live_and_purges_dead() {
     );
 }
 
-/// The sweep never fails the boot: no directory, no ssh binary, no masters — still returns,
-/// and never removes an entry it does not own.
 #[test]
 fn close_foreign_masters_is_best_effort() {
     let dir = tempfile::tempdir().unwrap();

@@ -1,9 +1,3 @@
-//! Compact status-documents reader (`writers/<writer>/status.json`, `agent-reports/status@1`).
-//!
-//! Replaces the two full copies of `serde_json::Value` DOM trees (`StatusDocsReader.entries` +
-//! `StatusDocsState.docs`) with a single shared `Arc<CompactStatusEntry>` per writer holding
-//! compact typed fields (`Box<str>`, `Box<[]>`, `[u8; 32]` SHA-256, numeric `MtimeSizeStamp`).
-
 use super::primitives::{CompactProblem, CompactSha, CompactTransientMisses, MtimeSizeStamp};
 use aac_status::share::report::report_v2;
 use aac_status::share::status_docs::{Limits, StatusDocsState};
@@ -30,7 +24,6 @@ pub(crate) struct CompactStatusItem {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CompactStatusBlocker {
-    /// Raw compact JSON object of `additions` when non-empty (`None` for the common empty case).
     pub(crate) additions_json: Option<Box<[u8]>>,
     pub(crate) text: Box<str>,
     pub(crate) waiting_on: Box<str>,
@@ -42,10 +35,8 @@ pub(crate) struct CompactStatusLooping {
     pub(crate) text: Option<Box<str>>,
 }
 
-/// Compact typed projection of `agent-reports/status@1`.
 #[derive(Clone, Debug)]
 pub(crate) struct CompactStatusDoc {
-    /// Raw compact JSON object of `additions` (v2/v3 fields) only when non-empty.
     pub(crate) additions_json: Option<Box<[u8]>>,
     pub(crate) writer: Box<str>,
     pub(crate) seq: u64,
@@ -123,7 +114,6 @@ impl CompactStatusDoc {
         }
     }
 
-    /// Materialize the exact `serde_json::to_value(&StatusDoc)` shape (in `StatusDoc` key order).
     pub(crate) fn to_json(&self) -> Json {
         let mut out = Map::new();
         if let Some(bytes) = &self.additions_json
@@ -206,7 +196,6 @@ pub(crate) struct CompactDocProblem {
     pub(crate) since: u64,
 }
 
-/// One accepted status document revision, shared (`Arc`) between the reader and snapshot.
 #[derive(Clone, Debug)]
 pub(crate) struct CompactStatusEntry {
     pub(crate) writer: Box<str>,
@@ -260,7 +249,6 @@ impl ReaderEntry {
     }
 }
 
-/// Compact snapshot of `StatusDocsReader`, holding shared `Arc<CompactStatusEntry>` rows.
 #[derive(Clone, Debug)]
 pub(crate) struct CompactStatusDocsState {
     pub(crate) state: &'static str,
@@ -288,8 +276,6 @@ impl CompactStatusDocsState {
         })
     }
 
-    /// Materialize transient `aac_status::share::status_docs::StatusDocsState` for `pinned_input::compose_input`
-    /// only when pinned composition runs (never retained).
     pub(crate) fn to_status_docs_state(&self) -> StatusDocsState {
         StatusDocsState {
             state: self.state,

@@ -1,32 +1,4 @@
 #![cfg(test)]
-//! A live-sized twin of one busy computer's Analytics activity pass, with a counting allocator:
-//! the heap of each step of the local scan (checkpoint load, scan request, agent call, answer,
-//! apply and aggregation, checkpoint save) in exact bytes. Built only with the `memory-twin`
-//! feature; run alone, single-threaded:
-//!
-//! `cargo test -p aac-http --features memory-twin --lib memory_twin -- --ignored --nocapture --test-threads=1`
-//!
-//! The checkpoint is synthetic but shaped like the live `ubuntu` one (about 40 MB: tens of
-//! thousands of per-file prints, most of them settled, each with a reader `appendState`, and
-//! about 100k hour and session rows); the agent's answer is what a steady pass returns: every
-//! unsettled print, a confirmation per settled one, and the rows of the files that changed.
-//!
-//! The soak (MEM7) runs whole passes over seven live-shaped computers for `AAC_TWIN_MINUTES`
-//! (default 20), each scan a real local child process through the transport that waits
-//! `AAC_TWIN_WAIT_MS` (default 3000) before it answers, and samples the exact heap and RSS
-//! (tuned mimalloc underneath, as the service runs) every 50 ms:
-//!
-//! `cargo test -p aac-http --release --features memory-twin --lib memory_twin_soak -- --ignored --nocapture --test-threads=1`
-//!
-//! The whole pass (spike 7, spike 8) runs one pass over the seven computers without the
-//! transport, then the pass's end (Claude mirror owners, reports, trim, typed contract, ingest),
-//! both the way the pass runs now (each checkpoint one tool at a time, each Claude part read back
-//! one at a time) and the way it ran before spike 7 (the whole checkpoint held while it is
-//! applied, every worker result and Claude part held to the end), and checks they ingest the
-//! same typed reports and leave the same source states, checkpoints and mirror owner maps. The Linux default allocator feature is left out, so the counter
-//! sits on mimalloc as the other twins expect:
-//!
-//! `cargo test -p aac-http --no-default-features --features memory-twin --lib memory_twin_whole_pass -- --ignored --nocapture --test-threads=1`
 use super::scan_answer::{Answer, Held};
 use super::scan_state::{self, Cache, Checkpoint};
 use super::{Call, apply_calls};
@@ -39,7 +11,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct Counting;
 
-/// The service binaries' allocator.
 static UNDER: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 static CURRENT: AtomicUsize = AtomicUsize::new(0);
@@ -92,7 +63,6 @@ fn mib(bytes: usize) -> f64 {
     bytes as f64 / MIB
 }
 
-/// Peak heap above the level when it started, and the level left when it ended.
 struct Step {
     name: &'static str,
     peak: usize,
@@ -114,8 +84,6 @@ impl Meter {
         }
     }
 
-    /// Run one step; its peak counts from the pass's starting level (what the process holds
-    /// above its idle heap at that moment).
     fn step<T>(&mut self, name: &'static str, run: impl FnOnce() -> T) -> T {
         let start = CURRENT.load(Ordering::Relaxed);
         PEAK.store(start, Ordering::Relaxed);
@@ -147,7 +115,6 @@ impl Meter {
     }
 }
 
-/// Deterministic pseudo-random hex.
 fn hex(seed: u64, len: usize) -> String {
     let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
     let mut out = String::with_capacity(len);
@@ -161,8 +128,6 @@ fn hex(seed: u64, len: usize) -> String {
     out
 }
 
-/// The twin's tools: the shared table's first four analytics tools, with each one's fixture
-/// shape in that table order (prints, settled share in percent, hour rows per used file).
 fn tools() -> [(&'static str, usize, usize, usize); 4] {
     let mut ids = aac_providers::ANALYTICS_TOOLS.iter().map(|tool| tool.id);
     [
@@ -172,16 +137,13 @@ fn tools() -> [(&'static str, usize, usize, usize); 4] {
         (ids.next().expect("fourth analytics tool"), 800, 85, 3),
     ]
 }
-/// Files changed since the last pass (re-read whole), per tool.
 const CHANGED: usize = 40;
 
 struct Twin {
-    /// The pass being run (its changed files differ from the last pass's).
     pass: std::cell::Cell<u64>,
     now: i64,
     slot: u64,
     settled_before: HashMap<String, u64>,
-    /// This computer's size against the busy one's.
     scale: f64,
 }
 
@@ -273,7 +235,6 @@ impl Twin {
             "i": 1000 + index as u64 + generation, "o": 200, "cr": 5000, "cw": 300, "c": 0, "n": 3})
     }
 
-    /// The stored checkpoint (as one revision 1 document).
     fn checkpoint(&self) -> Value {
         let mut fingerprints = Map::new();
         let mut rows = Vec::new();
@@ -299,8 +260,6 @@ impl Twin {
             "states":states})
     }
 
-    /// The agent's answer for `kinds`: every unsettled print (the first CHANGED of them re-read
-    /// with new rows), a confirmation per settled print, and identity evidence.
     fn answer(&self, kinds: &[String], pass: u64) -> Value {
         let mut out_kinds = Map::new();
         let mut rows = Vec::new();
@@ -356,7 +315,6 @@ impl Twin {
     }
 }
 
-/// The agent's terminal line for `value`.
 fn result_line(id: &str, value: &Value) -> Vec<u8> {
     let mut line = format!(
         r#"{{"type":"result","protocol":1,"id":{},"value":"#,
@@ -373,9 +331,6 @@ fn store(dir: &std::path::Path) -> aac_store::engine::Engine {
         .expect("twin store")
 }
 
-/// One activity pass of the busy computer, as `activity_pass` runs it: the checkpoint read one
-/// tool at a time, every request built and answered, then the answers applied and the checkpoint
-/// saved in one transaction.
 fn pass(
     engine: &aac_store::engine::Engine,
     twin: &Twin,
@@ -524,8 +479,6 @@ fn memory_twin_busy_computer_pass() {
     );
 }
 
-/// The soak's computers: (name, size against the busy one), shaped like live's seven
-/// checkpoints (31.6, 11.2, 8.0, 6.3, 8.6, 7.2 and 4.3 MiB).
 const SOAK_HOSTS: [(&str, f64); 7] = [
     ("ubuntu", 1.0),
     ("nas1", 0.354),
@@ -535,7 +488,6 @@ const SOAK_HOSTS: [(&str, f64); 7] = [
     ("windows", 0.227),
     ("alexis", 0.136),
 ];
-/// Answers prepared per computer: the soak cycles through them.
 const SOAK_ANSWERS: u64 = 3;
 
 static IN_CALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -567,8 +519,6 @@ fn local_computer(dir: &std::path::Path) -> aac_transport::Computer {
     aac_transport::Computer::new(config, policy).expect("local computer")
 }
 
-/// One scan call as the dashboard makes it: the frame on a child's stdin through the transport,
-/// the child's wait, and the answer's text carved out of its output.
 async fn soak_call(
     computer: &aac_transport::Computer,
     args: std::sync::Arc<crate::agent_transport::ArgsText>,
@@ -616,9 +566,6 @@ async fn soak_call(
     stdout
 }
 
-/// One pass over every soak computer, as `activity_pass` runs it: each computer's requests one
-/// at a time (its checkpoint read one tool at a time), its answers applied once every call is
-/// back (the workers and Claude parts are held to the pass's end).
 async fn soak_pass(
     engine: &aac_store::engine::Engine,
     computer: &aac_transport::Computer,
@@ -841,11 +788,6 @@ fn memory_twin_soak() {
     println!("5-minute troughs heap/rss MiB: {}", troughs.join("  "));
 }
 
-/// One whole pass over the seven soak computers without the transport, then the pass's end as
-/// `activity_pass` runs it: Claude mirror owners, the Claude workers, the reports, the trim, the
-/// typed contract and the ingest. `shaped` builds each computer's reports as soon as it is read
-/// (the pass since spike 7); otherwise every worker result is held to the end, as before.
-/// Returns the pass peak above its start and a digest of the typed reports it ingested.
 fn whole_pass(
     engine: &aac_store::engine::Engine,
     twins: &[(&str, Twin)],
@@ -1079,7 +1021,6 @@ fn whole_pass(
     (meter.report(title), digest, evidence)
 }
 
-/// A computer's saved checkpoint: its header and parts, by key.
 fn scanner_bytes(engine: &aac_store::engine::Engine, host: &str) -> Vec<(String, Vec<u8>)> {
     let header_key = format!("live/scanner2/{host}");
     let Some(header) = aac_store::analytics_cache::get(engine, &header_key).expect("header") else {
@@ -1101,14 +1042,12 @@ fn scanner_bytes(engine: &aac_store::engine::Engine, host: &str) -> Vec<(String,
     out
 }
 
-/// A seeded store, its computers, and every answer of every round by `host:round:batch`.
 type WholePassSetup = (
     aac_store::engine::Engine,
     Vec<(&'static str, Twin)>,
     HashMap<String, Vec<u8>>,
 );
 
-/// The seven live-shaped computers seeded into a fresh store, and every answer of four rounds.
 fn whole_pass_setup(dir: &std::path::Path) -> WholePassSetup {
     let engine = store(dir);
     let kinds: Vec<String> = tools().into_iter().map(|(k, ..)| k.to_owned()).collect();
@@ -1148,16 +1087,8 @@ fn whole_pass_setup(dir: &std::path::Path) -> WholePassSetup {
 }
 
 const WHOLE_PASS_ROUNDS: u64 = 4;
-/// The steady pass's ceiling above its start (live-shaped seven computers). Holding every
-/// worker result to the pass's end peaked at about 94 MiB (before spike 7); holding the busy
-/// computer's whole checkpoint while its answers were applied, and every Claude part back at
-/// once for the mirror owners, about 62 MiB (spike 7); one tool's rows and one Claude part at a
-/// time, about 28 MiB (spike 8).
 const WHOLE_PASS_CEILING_MIB: f64 = 30.0;
 
-/// The whole pass both ways, over two stores seeded alike: the same typed reports are ingested
-/// each round, and the per-computer shaping's peak stays low. The first round sends every cell
-/// (a fresh ingestor, as after a restart); the later rounds are the steady passes live repeats.
 #[test]
 #[ignore = "memory twin: run alone with --features memory-twin --ignored --test-threads=1"]
 fn memory_twin_whole_pass() {

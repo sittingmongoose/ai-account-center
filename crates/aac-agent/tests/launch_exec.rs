@@ -34,8 +34,6 @@ fn result_value(event: &Value) -> Value {
     event["value"].clone()
 }
 
-/// Compile a tiny recorder that writes its argv and environment as JSON to a fixed path
-/// and exits with a fixed code: the fake systemd-run for the fixture seam.
 #[cfg(any(not(target_os = "linux"), feature = "parity-fixtures"))]
 fn compile_recorder(
     dir: &std::path::Path,
@@ -157,7 +155,6 @@ fn direct_route_reports_a_spawn_failure() {
     assert_eq!(event["failure"]["cause"], "refused");
 }
 
-/// G-02: the TS launcher is deleted, so unknown arguments are refused, never delegated.
 #[test]
 fn unknown_arguments_are_refused_never_a_python_fallback() {
     let (code, event) = call(

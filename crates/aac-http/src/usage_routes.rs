@@ -1,11 +1,3 @@
-//! The history store's public reads at the service: `GET /api/usage/history`, `/api/usage/at`
-//! and `/api/usage/burn`. The guard and the HTTP
-//! encoding stay the public front door's; this module owns the query contract, the store calls
-//! and the exact JSON the route writes.
-//!
-//! The store methods are the binding's own (`seriesPoints`, `seriesList`, `burnLong`, `periods`,
-//! `usageAt`), so the values are the ones the TypeScript route read from the same Engine.
-
 use crate::store_host::StoreHost;
 use aac_num::ecma;
 use aac_views::decline::Decline;
@@ -14,7 +6,6 @@ use serde_json::{Map, Value as Json, json};
 const HOUR: u64 = 3_600_000;
 const DAY: u64 = 86_400_000;
 const MAX_RANGE_MS: u64 = 3650 * DAY;
-/// The burn route's spans, in the reference's own order (its `Object.keys(SPANS)`).
 pub(crate) const SPANS: [(&str, u64); 6] = [
     ("1h", HOUR),
     ("6h", 6 * HOUR),
@@ -23,10 +14,8 @@ pub(crate) const SPANS: [(&str, u64); 6] = [
     ("30d", 30 * DAY),
     ("90d", 90 * DAY),
 ];
-/// The route's own rule text, sent with every burn answer.
 pub(crate) const RULE: &str = "Points used per hour across resets, from hourly rollups. A rate under 50% coverage is shown with its coverage only. A span the readings watched with no change says watched, never zero.";
 
-/// One parsed query: the service rejects anything else before it reads the store.
 struct Query(Vec<(String, String)>);
 
 fn unescape(value: &str) -> Option<String> {
@@ -54,8 +43,6 @@ fn unescape(value: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// `req.query` for these routes: plain string values, at most 200 characters, no repeated key
-/// and no key outside `keys`. Anything else is the route's fixed 400.
 fn parse(raw: Option<&str>, keys: &[&str]) -> Option<Query> {
     let mut out: Vec<(String, String)> = Vec::new();
     for part in raw.unwrap_or_default().split('&') {
@@ -85,7 +72,6 @@ impl Query {
     }
 }
 
-/// `^[a-zA-Z0-9][a-zA-Z0-9:@._+-]{0,159}$`
 fn account(text: &str) -> bool {
     let bytes = text.as_bytes();
     bytes.len() <= 160
@@ -95,7 +81,6 @@ fn account(text: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"@:._+-".contains(b))
 }
 
-/// `^[A-Za-z0-9_.:-]{1,64}$`
 fn window(text: &str) -> bool {
     (1..=64).contains(&text.len())
         && text
@@ -103,7 +88,6 @@ fn window(text: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
 }
 
-/// `^[a-z][a-z0-9-]{0,31}$`
 fn provider(text: &str) -> bool {
     (1..=32).contains(&text.len())
         && text.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
@@ -208,12 +192,10 @@ fn history_query(raw: Option<&str>, now: u64) -> Option<History> {
     })
 }
 
-/// The front door's own 400 guard: the same query contract the service re-checks.
 pub(crate) fn valid_history(raw: Option<&str>, now: u64) -> bool {
     history_query(raw, now).is_some()
 }
 
-/// `GET /api/usage/history`.
 pub(crate) async fn history(
     host: &StoreHost,
     raw: Option<&str>,
@@ -248,12 +230,10 @@ fn at_query(raw: Option<&str>, now: u64) -> Option<u64> {
     }
 }
 
-/// The front door's own 400 guard.
 pub(crate) fn valid_at(raw: Option<&str>) -> bool {
     at_query(raw, u64::MAX / 2).is_some()
 }
 
-/// `GET /api/usage/at`.
 pub(crate) async fn at(host: &StoreHost, raw: Option<&str>, now: u64) -> Result<Json, Decline> {
     let t = at_query(raw, now).ok_or(Decline::Shape)?;
     ask(host, "usageAt", json!({ "t": t })).await
@@ -288,13 +268,10 @@ fn burn_query(raw: Option<&str>) -> Option<Burn> {
     })
 }
 
-/// The front door's own 400 guard.
 pub(crate) fn valid_burn(raw: Option<&str>) -> bool {
     burn_query(raw).is_some()
 }
 
-/// `GET /api/usage/burn`: the series seen in the longest span (from metadata, never a capped
-/// point query), then the consumed/rate/coverage of every requested span and its reset periods.
 pub(crate) async fn burn(host: &StoreHost, raw: Option<&str>, now: u64) -> Result<Json, Decline> {
     let Burn {
         filter,

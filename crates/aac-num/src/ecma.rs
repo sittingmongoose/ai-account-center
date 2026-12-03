@@ -86,7 +86,6 @@ pub fn sum(values: impl IntoIterator<Item = f64>) -> f64 {
     values.into_iter().fold(0.0, |total, v| total + v)
 }
 
-/// The integer `n` of `value` written with `places` fraction digits, as ASCII (at least `places + 1` digits).
 fn with_point(n: &Decimal, places: u32) -> String {
     let mut digits: Vec<u8> = n.text().bytes().collect();
     if !n.is_zero() {

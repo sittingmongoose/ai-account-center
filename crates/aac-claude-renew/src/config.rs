@@ -312,8 +312,6 @@ mod tests {
         assert_eq!(cfg.host("windows").map(|h| h.os), Some(Os::Windows));
     }
 
-    /// One settings file for both: the VM renews itself in place on the VM, and a dashboard
-    /// elsewhere reaches the VM over `ubuntu-vm`.
     #[test]
     fn renewal_reaches_the_vm_over_ssh_when_the_dashboard_runs_elsewhere() {
         const VM: &str = r#"{"hosts":[{"name":"mac","os":"mac","ssh":"test-mac"},

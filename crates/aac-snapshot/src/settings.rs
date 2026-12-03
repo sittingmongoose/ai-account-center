@@ -67,7 +67,6 @@ fn is_absolute(s: &str) -> bool {
         && (bytes.len() == 2 || bytes[2] == b'\\' || bytes[2] == b'/')
 }
 
-/// `plainText`: trimmed, non-empty, bounded, without the settings control characters.
 fn plain_text(value: &Value, max: usize) -> Option<String> {
     let s = value.as_str()?;
     if s.trim() != s {
@@ -80,7 +79,6 @@ fn plain_text(value: &Value, max: usize) -> Option<String> {
     Some(s.to_owned())
 }
 
-/// `isSnapshotLocation`: a named place and a path without control characters.
 fn is_snapshot_location(value: &Value) -> Option<SnapshotLocation> {
     if !value.is_object() {
         return None;
@@ -91,7 +89,6 @@ fn is_snapshot_location(value: &Value) -> Option<SnapshotLocation> {
     })
 }
 
-/// `isSnapshotLocationList`: at most eight valid locations.
 fn location_list(value: &Value) -> Option<Vec<SnapshotLocation>> {
     let items = value.as_array()?;
     if items.len() > MAX_LOCATIONS {

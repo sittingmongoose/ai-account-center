@@ -1,10 +1,3 @@
-//! The Mac host steps, a native port of `claude-host-mac-program.ts`'s fixed Python program
-//! (create, undo, state, session, trash, restore, purge). Data folders are direct children of
-//! `~/Library/Application Support` named `Claude*`, launchers direct children of
-//! `~/Applications` named `Claude (...).app`, trash folders live only in `~/.ccs/trash/claude`.
-//! The parity harness runs the reference program and this port on the same fixture homes and
-//! compares the answers and the resulting trees byte for byte (the launch script and the
-//! Info.plist included). Exit 1 of the reference is `Refused`, exit 3 `InUse`.
 use super::HostRequest;
 use aac_core::{Cause, Failure};
 use serde_json::{Value, json};
@@ -19,8 +12,6 @@ fn exists_conflict() -> Failure {
     Failure::new(Cause::InUse, "The Claude profile already exists.")
 }
 
-/// `pathlib.Path(value)`'s lexical normalization: '.' and duplicate separators collapse,
-/// '..' stays, the root/drive is kept. Rust's components do exactly this on both platforms.
 pub(crate) fn py_path(raw: &str) -> PathBuf {
     let path = Path::new(raw);
     let mut out = PathBuf::new();
@@ -33,7 +24,6 @@ pub(crate) fn py_path(raw: &str) -> PathBuf {
     out
 }
 
-/// `Path.__eq__`: exact on POSIX, case-insensitive on Windows (WindowsPath casefolds).
 fn path_eq(a: &Path, b: &Path) -> bool {
     if cfg!(windows) {
         a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
@@ -64,8 +54,6 @@ fn is_file(path: &Path) -> bool {
     fs::metadata(path).map(|m| m.is_file()).unwrap_or(false)
 }
 
-/// `shutil.rmtree`: never follows a link, removes the tree depth-first. `ignore_errors`
-/// swallows every failure as the reference's calls do; otherwise the first error surfaces.
 fn remove_tree(path: &Path, ignore_errors: bool) -> Result<(), ()> {
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
@@ -105,8 +93,6 @@ fn remove_tree(path: &Path, ignore_errors: bool) -> Result<(), ()> {
     }
 }
 
-/// `shlex.quote` (POSIX): the safe set is ASCII alphanumerics and `_@%+=:,./-`; anything
-/// else (or the empty word) is single-quoted with `'` spelled `'"'"'`.
 pub(crate) fn shlex_quote(word: &str) -> String {
     let safe = !word.is_empty()
         && word
@@ -119,7 +105,6 @@ pub(crate) fn shlex_quote(word: &str) -> String {
     }
 }
 
-/// The reference's `quoteShell` (the Mac Open command): always single-quoted.
 pub(crate) fn quote_shell(word: &str) -> String {
     format!("'{}'", word.replace('\'', "'\"'\"'"))
 }
@@ -131,7 +116,6 @@ fn profile_id(req: &HostRequest) -> Result<String, Failure> {
     }
 }
 
-/// `profile_dir`: absolute, a direct child of Application Support named `Claude*`, no link.
 fn profile_dir(value: Option<&str>, support: &Path) -> Result<PathBuf, Failure> {
     let p = py_path(value.ok_or_else(refused)?);
     let name = p.file_name().and_then(|n| n.to_str()).ok_or_else(refused)?;
@@ -145,7 +129,6 @@ fn profile_dir(value: Option<&str>, support: &Path) -> Result<PathBuf, Failure> 
     Ok(p)
 }
 
-/// `launcher_app`: absolute, a direct child of ~/Applications named `Claude (...).app`.
 fn launcher_app(value: Option<&str>, apps: &Path) -> Result<PathBuf, Failure> {
     let p = py_path(value.ok_or_else(refused)?);
     let name = p.file_name().and_then(|n| n.to_str()).ok_or_else(refused)?;
@@ -160,7 +143,6 @@ fn launcher_app(value: Option<&str>, apps: &Path) -> Result<PathBuf, Failure> {
     Ok(p)
 }
 
-/// `trash_dir`: the validated trash name, bound to the profile id when one is given.
 fn trash_dir(req: &HostRequest, pid: Option<&str>, trash_root: &Path) -> Result<PathBuf, Failure> {
     let name = req.trash_name.as_deref().ok_or_else(refused)?;
     if !super::trash_name_valid(name)
@@ -183,9 +165,6 @@ fn mkdir_mode(path: &Path, mode: u32) -> Result<(), Failure> {
     Ok(())
 }
 
-/// `plistlib.dump`'s XML form: the doctype, tab-indented dict, keys in sorted order,
-/// `& < >` escaped, booleans as `<true/>`. The reference's plists hold only strings and
-/// the two `True` flags.
 pub(crate) fn plist_xml(entries: &[(String, Value)]) -> String {
     let mut sorted: Vec<&(String, Value)> = entries.iter().collect();
     sorted.sort_by(|a, b| a.0.cmp(&b.0));
@@ -215,7 +194,6 @@ fn xml_escape(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
-/// `Path(icon).suffix`: the last dot of the final component, a leading dot not counting.
 fn icon_suffix(icon: &str) -> bool {
     let name = icon.rsplit(['/', '\\']).next().unwrap_or(icon);
     match name.rfind('.') {
@@ -225,10 +203,6 @@ fn icon_suffix(icon: &str) -> bool {
     }
 }
 
-/// The icon step: read the installed Claude.app's `CFBundleIconFile` and copy the icon.
-/// The reference reads it with plistlib (XML or binary); this port asks plutil, which reads
-/// both forms, and skips on any failure exactly as `except (OSError, ValueError)` does.
-/// Only macOS has the installed app and plutil; elsewhere the reference's read fails too.
 fn copy_icon(resources: &Path, plist: &mut Vec<(String, Value)>) {
     if !cfg!(target_os = "macos") {
         return;
@@ -273,7 +247,6 @@ fn copy_icon(resources: &Path, plist: &mut Vec<(String, Value)>) {
     plist.push(("CFBundleIconFile".into(), json!(icon)));
 }
 
-/// `build`: the launcher bundle's sh script, Info.plist and optional icon.
 fn build(launcher: &Path, profile: &Path, pid: &str) -> Result<(), Failure> {
     let executable = launcher.join("Contents").join("MacOS").join("launch");
     let parent = executable.parent().ok_or_else(refused)?;
@@ -348,7 +321,6 @@ fn build(launcher: &Path, profile: &Path, pid: &str) -> Result<(), Failure> {
     Ok(())
 }
 
-/// The `state` needle rule, pure so a captured `ps` listing proves it on any platform.
 pub(crate) fn ps_running(listing: &str, needle: &str) -> bool {
     let spaced = format!("{needle} ");
     listing
@@ -373,8 +345,6 @@ fn uuid_valid(value: &str) -> bool {
     chars.next().is_none()
 }
 
-/// Python's json.load admits NaN/Infinity; serde_json does not. When a parse failure is
-/// only those tokens, the verb cannot prove the reference's answer and delegates.
 fn python_only_number(raw: &str) -> bool {
     let mut in_string = false;
     let mut escaped = false;
@@ -408,8 +378,6 @@ fn python_only_number(raw: &str) -> bool {
     false
 }
 
-/// The session marker read: the account uuid plus the presence of an encrypted token
-/// cache. Tokens are never decrypted or printed.
 fn session(profile: &Path) -> Result<Value, Failure> {
     let config_path = profile.join("config.json");
     if is_symlink(&config_path) {
@@ -442,9 +410,6 @@ fn session(profile: &Path) -> Result<Value, Failure> {
     Ok(json!({"signedIn": signed_in}))
 }
 
-/// The volume identity the reference compares (`os.stat().st_dev`): the device number on
-/// Unix; on Windows the serial's stable std API is not available yet, and the decision only
-/// needs equality, so the volume root keys it (profile and trash roots are plain paths).
 fn volume_key(path: &Path) -> Result<String, Failure> {
     #[cfg(unix)]
     {
@@ -605,8 +570,6 @@ pub(crate) fn run(req: &HostRequest, home: &Path) -> Result<Value, Failure> {
     }
 }
 
-/// The fixed Mac Open command text (`macOpenCommand`), byte for byte. The path checks are
-/// `checkPath`'s posix rules: UTF-16 length, C0+DEL only, leading '/', `.app` suffix.
 pub(crate) fn mac_open_command(launcher_path: &str) -> Result<String, Failure> {
     let units: usize = launcher_path.chars().map(|c| c.len_utf16()).sum();
     if launcher_path.is_empty()
@@ -633,8 +596,6 @@ pub(crate) fn mac_open_command(launcher_path: &str) -> Result<String, Failure> {
     .join("\n"))
 }
 
-/// The Mac Open: the console user must be this user, and the wrapper must exist.
-/// `/bin/sh` runs the reference command locally instead of over ssh.
 pub(crate) fn open_mac_launcher(launcher_path: &str) -> Result<Value, Failure> {
     let command = mac_open_command(launcher_path)?;
     let status = std::process::Command::new("/bin/sh")

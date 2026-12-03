@@ -1,4 +1,3 @@
-//! Project the account registry from the shared native collection generation.
 use super::{NativeOwners, lifecycle_jobs::Jobs, lifecycle_label::local_key_info};
 use crate::{
     account_usage::{AccountUsageCache, Desktop, sources},
@@ -348,10 +347,6 @@ mod tests {
         })
     }
 
-    /// Astra Medium 2: the native registry response gives the unnamed OpenCode Go digest row
-    /// an explicit stored-key descriptor with per-key Re-check (Replace and Remove disabled),
-    /// with no bare discover parent row, and the real Accounts view enables Re-check on it
-    /// with no destructive action enabled.
     #[test]
     fn native_registry_gives_unnamed_stored_key_recheck() {
         let dir = tempfile::tempdir().expect("fixture root");

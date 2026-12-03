@@ -35,7 +35,6 @@ const LAST_SAVED_MESSAGE: &str =
     "Live Antigravity usage is temporarily unavailable; showing the last saved sample.";
 const OLDER_SAMPLE_MESSAGE: &str = "The latest read returned an older sample; showing the last successful Antigravity usage reading.";
 
-/// `usage-service.ts`'s runtime profile, the row `mapProfiles` produced.
 #[derive(Clone, Debug)]
 struct Profile {
     row: Value,
@@ -46,7 +45,6 @@ struct Profile {
     identity_verified: bool,
     available: bool,
     selected: bool,
-    /// The owner's display name for the profile (rename), applied to every row it shows.
     label: Option<String>,
 }
 
@@ -65,7 +63,6 @@ impl Profile {
         })
     }
 
-    /// The name a row shows: the owner's label, else the email (a cached row follows a rename at once).
     fn shown(&self, row: &mut Value) {
         if let Some(label) = &self.label {
             row["label"] = json!(label);
@@ -76,13 +73,11 @@ impl Profile {
         json!([self.identity_key, self.credential_revision]).to_string()
     }
 
-    /// `publicProfile(profile)`.
     fn public_row(&self) -> Option<Value> {
         public_profile(&self.row)
     }
 }
 
-/// One `SavedQuotaSnapshot` from the worker.
 #[derive(Clone, Debug, Default)]
 struct Snapshot {
     profile_id: String,
@@ -151,7 +146,6 @@ impl Snapshot {
     }
 }
 
-/// `unavailableQuota(request)`.
 fn unavailable(record: &ProfileRecord, status: &str, validation: &str) -> Value {
     json!({
         "profileId": record.id,
@@ -169,7 +163,6 @@ fn unavailable(record: &ProfileRecord, status: &str, validation: &str) -> Value 
     })
 }
 
-/// The process's own cooldown records, beside the persisted file (`inProcessCooldowns`).
 #[derive(Default)]
 pub(crate) struct Cooldowns {
     entries: HashMap<String, i64>,
@@ -202,7 +195,6 @@ fn key_word(key: &str) -> bool {
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
-/// `readPersistedUsageCooldown`: a bounded, owner-held, version-1 record for this key only.
 fn read_persisted(ccs: &Path, key: &str, now: i64) -> Option<i64> {
     let path = cooldown_file(ccs, key);
     let policy = aac_files::read::ReadPolicy::capped(1024)
@@ -289,8 +281,6 @@ impl Cooldowns {
     }
 }
 
-/// `runtime-composition.ts` `collect(profileId)`: the worker snapshot bound to the immutable saved
-/// credential, the identity cooldown and the throttle hold. `None` is the TS throw.
 fn collect_quota(
     ccs: &Path,
     state: &RegistryState,
@@ -362,7 +352,6 @@ fn ceil_div(value: i64, by: i64) -> i64 {
     (value + by - 1) / by
 }
 
-/// The worker's snapshot back as JSON, with every field the usage service reads.
 fn worker_value(snapshot: &Snapshot) -> Value {
     let mut out = json!({
         "profileId": snapshot.profile_id,
@@ -426,7 +415,6 @@ fn plan_fields(
     plan_at(plan, sampled, reported, clock as f64)
 }
 
-/// `fallback(profile)`.
 fn fallback(profile: &Profile, clock: i64) -> Value {
     let Some(public) = profile.public_row() else {
         return json!({});
@@ -470,7 +458,6 @@ fn fallback(profile: &Profile, clock: i64) -> Value {
     out
 }
 
-/// The usage answer with one profile's sample applied to its fallback.
 fn apply_sample(profile: &Profile, sample: Option<&Value>, cache: &mut Cache, now: i64) -> Value {
     let mut result = fallback(profile, now);
     let mut invalidate_last_good = false;
@@ -586,7 +573,6 @@ fn apply_sample(profile: &Profile, sample: Option<&Value>, cache: &mut Cache, no
     )
 }
 
-/// The cache update every collect path shares: last-good carry, retry timing and the failed flag.
 fn settle_cache(
     profile: &Profile,
     result: Value,
@@ -660,13 +646,11 @@ fn timestamp_value(word: Option<&str>) -> Value {
         .map_or(Value::Null, Value::String)
 }
 
-/// The per-profile cache seam (`getProfile`).
 #[derive(Default)]
 pub(crate) struct QuotaService {
     caches: HashMap<String, Cache>,
 }
 
-/// One read's fixed inputs: the scope, its registry state, the live proof and the clock.
 pub(crate) struct Read<'a> {
     pub(crate) ccs: &'a Path,
     pub(crate) state: &'a RegistryState,
@@ -675,9 +659,6 @@ pub(crate) struct Read<'a> {
 }
 
 impl QuotaService {
-    /// `getAccounts({refresh})` for the registry's profiles. `worker` receives the profile id and
-    /// returns the worker snapshot (or `None`, the TS throw). The second registry read rechecks
-    /// identity and revision before a sample is published, exactly as TS does.
     pub(crate) fn get_accounts(
         &mut self,
         read: &Read<'_>,
@@ -722,7 +703,6 @@ impl QuotaService {
             .collect()
     }
 
-    /// `cachedAccounts(profiles)`: bounded, synchronous, never starts a read.
     #[allow(
         dead_code,
         reason = "the synchronous tray seam; wired with the runtime cache"
@@ -773,7 +753,6 @@ impl QuotaService {
         self.caches.clear();
     }
 
-    /// `profiles()`: the mapped rows, parsed and admitted (16 at most, unique ids and identities).
     fn profiles(&self, read: &Read<'_>) -> Vec<Profile> {
         let overlay = read_inventory(read.state, read.live, read.now);
         let rows = map_profiles(read.ccs, read.state, &overlay);
@@ -873,8 +852,6 @@ impl QuotaService {
     }
 }
 
-/// The route's `/quotas` answer: the runtime's own accounts through the already-ported
-/// `publicQuotas` (`public-reads.ts`).
 pub(crate) fn public_quotas(accounts: &[Value], now: i64, clock: i64) -> Option<Value> {
     aac_views::antigravity::quotas_words(accounts, now as f64, clock as f64)
 }
@@ -927,7 +904,6 @@ mod tests {
         private(path, false);
     }
 
-    /// The registry fixture as `quota-cases.json` describes it.
     fn materialize(registry: &Value) -> (tempfile::TempDir, std::path::PathBuf) {
         let temp = tempfile::tempdir().unwrap();
         let ccs = temp.path().to_path_buf();
@@ -975,7 +951,6 @@ mod tests {
         (temp, ccs)
     }
 
-    /// The worker snapshot the oracle's `snapshotFor` produced for one step and profile.
     fn snapshot(state: &RegistryState, profile_id: &str, sample: &Value, at: &str) -> Value {
         let record = state.profile(profile_id).unwrap();
         let identity_key = match sample.get("identityKey").and_then(Value::as_str) {

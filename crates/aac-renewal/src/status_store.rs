@@ -199,9 +199,6 @@ pub fn read_codex_renewal_records(file: &Path) -> CodexRenewalRecords {
     records
 }
 
-/// One global queue serializes read-modify-write passes. TS serializes per
-/// file; the service writes one history file per root, and a cross-root pass
-/// waiting its turn changes no outcome (the history is advisory).
 static UPDATE_QUEUE: Mutex<()> = Mutex::new(());
 
 /// `updateCodexRenewalRecords`: read-modify-write under the queue, pruning

@@ -1,5 +1,3 @@
-//! Ubuntu desktop packages through apt (Python `detect_desktop` ubuntu,
-//! `apt_package_sources`, `update_linux`).
 use super::{failed, result, version_tuple};
 use crate::apps::updater::{
     AppRow, CommandSpec, Context, Installed, Probe, Process, Status, UpdateFailure,
@@ -9,7 +7,6 @@ use crate::apps::updater::{
 };
 use std::time::Duration;
 
-/// (apt package, executable) of each desktop app.
 fn package(app_id: &str) -> (&'static str, &'static str) {
     if app_id == "codex-desktop" {
         ("chatgpt", "/usr/lib/chatgpt/ChatGPT")
@@ -18,10 +15,8 @@ fn package(app_id: &str) -> (&'static str, &'static str) {
     }
 }
 
-/// The only origin a Codex Desktop candidate may come from.
 const CODEX_APT_ORIGIN: &str = "https://persistent.oaistatic.com/codex-app-prod/linux/deb ";
 
-/// Python `detect_desktop` on Ubuntu.
 pub(super) async fn detect(cx: &Context, app_id: &'static str) -> Option<Installed> {
     let (name, executable) = package(app_id);
     let path = cx.host.system(executable);
@@ -55,8 +50,6 @@ pub(super) async fn detect(cx: &Context, app_id: &'static str) -> Option<Install
     Some(install)
 }
 
-/// Python `apt_package_sources(policy)`: the package sources in `apt-cache policy`'s
-/// version table, minus the installed status file.
 pub(super) fn apt_package_sources(policy: &str) -> Vec<String> {
     policy
         .lines()
@@ -71,7 +64,6 @@ pub(super) fn apt_package_sources(policy: &str) -> Vec<String> {
         .collect()
 }
 
-/// The `Candidate:` version of `apt-cache policy`.
 fn candidate(policy: &str) -> Option<String> {
     policy
         .lines()
@@ -80,7 +72,6 @@ fn candidate(policy: &str) -> Option<String> {
         .and_then(|(_, rest)| version_text(rest))
 }
 
-/// Python's trusted-origin check over `apt-cache madison chatgpt`.
 pub(super) fn trusted_codex_candidate(madison: &str, candidate: &str) -> bool {
     madison.lines().any(|line| {
         let parts: Vec<&str> = line.split('|').map(str::trim).collect();
@@ -96,8 +87,6 @@ fn sudo(args: &[&str]) -> CommandSpec {
     CommandSpec::new(argv)
 }
 
-/// Python `update_linux`: refresh package metadata, then upgrade this one already
-/// installed, signed-repository package; never a full system upgrade.
 pub(super) async fn update(cx: &Context, install: &Installed) -> AppRow {
     let mut contexts = Vec::new();
     match flow(cx, install, &mut contexts).await {

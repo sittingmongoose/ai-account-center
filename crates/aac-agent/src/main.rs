@@ -56,7 +56,6 @@ fn main() {
     std::process::exit(code);
 }
 
-/// One bounded runtime per process (two workers, eight blocking threads); exit 1 if it can't start.
 fn block_on(future: impl std::future::Future<Output = i32>) -> i32 {
     match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)

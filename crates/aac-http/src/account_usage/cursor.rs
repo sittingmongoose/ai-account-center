@@ -1,4 +1,3 @@
-//! Local Cursor account reader and its ten-minute saved observation.
 use super::provider_caches::{CURSOR_ACCOUNT_FILE, cursor_account};
 use aac_config::{ComputerConfig, OperatingSystem, TransportConfig};
 use aac_core::{ComputerId, UtcMs, sha256_hex};
@@ -64,8 +63,6 @@ impl Command {
             .map_err(|_| Decline::Shape)
     }
 
-    /// The credential stays with the packaged reader. Only the fixed status and quota
-    /// subcommands are exposed to the private service.
     async fn answer(self, root: PathBuf) -> Result<Value, Decline> {
         let (binary, os, billing) = tokio::task::spawn_blocking(local_reader)
             .await
@@ -121,10 +118,6 @@ fn executable(package: &Path, target: &str) -> Option<PathBuf> {
     (bytes.len() == size as usize && entry["sha256"] == sha256_hex(bytes)).then_some(path)
 }
 
-/// `cursorBillingEnabled()` in cursor-account-reader.ts, for the native dashboard that runs
-/// without Node: an explicit `0` or `1` wins, any other value or `NODE_ENV=test` is off, and
-/// otherwise only an installed package (`read_packaged_build`) reads Cursor's billing items.
-/// Tests, browser kits and source checkouts therefore never call Cursor.
 fn billing_enabled(explicit: Option<&OsStr>, node_env: Option<&OsStr>, package: &Path) -> bool {
     if let Some(value) = explicit {
         return value == "1";
@@ -201,7 +194,6 @@ async fn execute(
 }
 
 impl Reader {
-    /// Answer the private Cursor route on either owner host.
     pub(crate) async fn answer(
         self: &Arc<Self>,
         root: PathBuf,
@@ -227,7 +219,6 @@ impl Reader {
             .map_err(|_| Decline::Internal)?
     }
 
-    /// Keep Analytics responsive while a signed-in account walk is still running.
     pub(crate) async fn analytics(
         self: Arc<Self>,
         root: PathBuf,
@@ -370,10 +361,6 @@ impl Reader {
     }
 }
 
-/// One reader pass with the store's billing checkpoint: the child gets the saved document and
-/// its new checkpoint is saved before the answer is projected. A store that cannot be used now
-/// answers its fixed cause (`read_in_progress`, `store_unsafe`) without calling Cursor; the
-/// API-key path needs no store and still runs when billing is off.
 async fn read_billing(
     root: &Path,
     binary: Option<PathBuf>,

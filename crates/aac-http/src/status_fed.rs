@@ -1,23 +1,3 @@
-//! R2: `GET /api/status` from fed generations (DESIGN-M3-COMPLETE 1.2). StatusService's sources are pushed by
-//! generation, each a JSON object of some of the composer's top-level input members:
-//!
-//! | Source | Members |
-//! |---|---|
-//! | `status-reports` | `reports` |
-//! | `status-quota` | `quota`, `spendByStream` |
-//! | `status-pinned` | `pinned` |
-//! | `status-collected` | `registry`, `machines`, `browsers`, `simlock`, `usage` |
-//! | `status-answers` | `answers`, `sends`, `answerHistoryProblem` |
-//! | `status-facts` | `timeZone`, `hiddenThreadNames`, `machineIds`, `machineLabels`, and the facts |
-//!
-//! `status-facts` carries the presentation facts the TS envelope gives (`dates`, `epochs`, `order`: the clock and
-//! day words of every time value, the `Date.parse` epochs, the `localeCompare` ranks), computed once by TS over the
-//! whole set its id belongs to; the other sources carry `{}` facts. Each generation is parsed once, when it
-//! arrives, and its round trip through `JSON.stringify`'s rules is proved then (the composer copies parts of it
-//! into the view). The request carries no body: `x-aac-feed` names the six ids, the clock (`now`) and now's clock
-//! and day words. The view is the existing composer (`aac_status::read_status`) over the borrowed generations,
-//! written by `aac_views::js_json` as Node writes it, with the revalidated-view ETag. Anything unproven declines
-//! with a named reason, and TS answers.
 use crate::feed::{Feeds, Generation, Prepared};
 use crate::status_cache::{CachedStatusBody, StatusTrace};
 use crate::status_compose::{
@@ -36,7 +16,6 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// The view's name and version (`x-aac-view: status@1`).
 pub(crate) const VIEW: &str = "status";
 pub(crate) const VERSION: u32 = 1;
 const REPORTS: &str = "status-reports";
@@ -47,7 +26,6 @@ const ANSWERS: &str = "status-answers";
 const FACTS: &str = "status-facts";
 const SOURCES: [&str; 6] = [REPORTS, QUOTA, PINNED, COLLECTED, ANSWERS, FACTS];
 
-/// Each source's members, in the order TS writes them. A generation with any other member set declines (`shape`).
 fn members(source: &str) -> &'static [&'static str] {
     match source {
         REPORTS => &["reports"],
@@ -65,18 +43,12 @@ fn members(source: &str) -> &'static [&'static str] {
     }
 }
 
-/// True for a Status source name.
 pub(crate) fn source(name: &str) -> bool {
     SOURCES.contains(&name)
 }
 
-/// One prepared generation: its data object, and for `status-facts` the presentation facts.
 pub(crate) type ScanClock = (Arc<AtomicU64>, aac_num::intl::Zone);
 
-/// The `status-collected` members as a typed shared view (MEM5 Lane C / MEM7 Lane 4a):
-/// `registry` holds either the compact typed snapshot (owned path) or a wire JSON `Value`.
-/// `None` is a member TS did not write (`JSON.stringify` drops `undefined`); a present `null`
-/// stays `Some`.
 #[derive(Debug)]
 pub(crate) struct CollectedView {
     pub(crate) registry: Option<RegistrySource>,
@@ -103,9 +75,6 @@ impl std::fmt::Debug for Part {
     }
 }
 
-/// Parse one generation when it arrives. The data is an object of exactly the source's members (absent members
-/// are members TS did not write, as `JSON.stringify` drops `undefined`), passes the envelope's prototype-name gate,
-/// and re-writes to the very text TS sent (so every part the composer copies is written as Node wrote it).
 pub(crate) fn prepare(source: &str, data: &RawValue, facts: &RawValue) -> Result<Part, Decline> {
     let text = data.get();
     let value: Value = serde_json::from_str(text).map_err(|_| Decline::Shape)?;
@@ -192,8 +161,6 @@ pub(crate) fn prepared_facts(data: Value, zone: aac_num::intl::Zone) -> Part {
     }
 }
 
-/// Whether an owned `status-collected` view proves: no key or string in any member is
-/// exactly an `Object.prototype` member name (`fed_part`'s one exact-name rule).
 pub(crate) fn collected_proven(view: &CollectedView) -> bool {
     if view
         .registry
@@ -211,17 +178,10 @@ pub(crate) fn collected_proven(view: &CollectedView) -> bool {
         })
 }
 
-/// `read_status::fed_part`: the data is an object and no key or string in it is exactly an
-/// `Object.prototype` member name (`read_context::proto_named`, the one exact-name rule).
-/// Prose that merely holds such a name as a word ("constructor refusals" in a card)
-/// answers; a plain object lookup `{...}[name]` reads an inherited member only for the
-/// exact name, so an exact name still declines.
 pub(crate) fn fed_part(data: &Value) -> Option<()> {
     (data.is_object() && !aac_status::read_context::proto_named(data)).then_some(())
 }
 
-/// The front door's per-request facts: the clock, now's two words (formatted by TS in the facts' time zone) and
-/// the generation it read for each source.
 #[cfg(unix)]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -237,8 +197,6 @@ struct Feed {
     facts: String,
 }
 
-/// The last ETag, keyed by the generations and the second of `now`; verified by SHA-256 digest
-/// instead of retaining a full copy of the 450 KB identity bytes.
 type Tagged = (String, [u8; 32], String);
 static ETAG: Mutex<Option<Tagged>> = Mutex::new(None);
 
@@ -258,8 +216,6 @@ fn etag(key: String, identity: &[u8]) -> String {
     tag
 }
 
-/// Answer one Status request from six already-resolved immutable generations. Used by
-/// synchronous test reads directly from an atomic published snapshot.
 #[cfg(test)]
 pub(crate) fn answer_generations(
     held: &[Arc<Generation>; 6],
@@ -392,8 +348,6 @@ fn validate_prepared(held: &[Arc<Generation>; 6]) -> Result<(), Decline> {
     Ok(())
 }
 
-/// Best-effort cache pre-warm for a newly prepared generation set on a background producer pass.
-/// Populates `status_cache` on success; errors are left for the request path to report by name.
 pub(crate) fn prewarm_generations(
     held: &[Arc<Generation>; 6],
     now_ms: i64,
@@ -641,10 +595,6 @@ impl Drop for FlightGuard {
     }
 }
 
-/// Async singleflight for Status view composition. Concurrent reads for the same six generations
-/// and `(clock, day)` share one compose (one `Pool::Status` permit) instead of filling the pool;
-/// the compose runs in its own task so a caller timeout still completes and fills `status_cache`
-/// for the immediate retry.
 #[derive(Clone, Default)]
 pub(crate) struct StatusCompose {
     inflight: Arc<Mutex<HashMap<ComposeKey, Flight>>>,
@@ -666,7 +616,6 @@ impl StatusCompose {
         self.compose_delay_ms.store(ms, Ordering::SeqCst);
     }
 
-    /// Singleflight `x-aac-feed` Status read returning pre-compressed gzip or `304 Not Modified`.
     #[cfg(unix)]
     pub(crate) async fn answer_fed_encoded(
         &self,
@@ -690,7 +639,6 @@ impl StatusCompose {
         .await
     }
 
-    /// Singleflight Status compose over six resolved generations (uncompressed compatibility wrapper).
     #[cfg(test)]
     pub(crate) async fn answer_generations_async(
         &self,
@@ -719,9 +667,6 @@ impl StatusCompose {
         }
     }
 
-    /// Singleflight Status compose over six resolved generations. Short-circuits to `304` on
-    /// matching `If-None-Match` before splicing or rendering, and serves pre-compressed gzip
-    /// `Bytes` when `accept_gzip` is true. Waiters hold zero pool permits.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn answer_generations_encoded(
         &self,
@@ -956,9 +901,6 @@ mod tests {
         assert!(facts.facts.is_some());
     }
 
-    /// Live Nov 23: a withdrawn card's prose ("original_scope constructor refusals") declined
-    /// every Status read (`shape`). Prose that holds a prototype name as a word answers; the
-    /// other checks still hold for it.
     #[test]
     fn prose_holding_a_prototype_name_as_a_word_is_prepared() {
         let card = r#"{"reports":{"threads":[],"tasks":[],"cards":[{"id":"vm.lead--E5-1","state":"withdrawn","title":"Entailment proof","blocks":"recipe_tuple / original_scope constructor refusals reach it first","notes":["C8-B1 constructor, cuts","a toString() call","valueOf.x and hasOwnProperty-check"]}],"problems":[]}}"#;

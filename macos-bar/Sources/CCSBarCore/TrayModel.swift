@@ -211,9 +211,6 @@ public enum TrayColumns {
     accounts.contains { $0.isMaxPlan || $0.reportedFableWindow != nil }
   }
 
-  /// Google keeps two Antigravity quota services. The dashboard sends the one the Antigravity CLI in T3 spends as
-  /// `cli-<bucket>` ("... · In T3 (Antigravity CLI)") and the Antigravity app's under the old keys. The tray shows
-  /// T3's only (owner decision, 2026-11-20); the app's numbers are in the dashboard's Details.
   public static let antigravityCLIPrefix = "cli-"
 
   public static func isAntigravityCLI(_ key: String) -> Bool { key.hasPrefix(antigravityCLIPrefix) }
@@ -365,9 +362,6 @@ extension DashboardAccount {
     return nil
   }
 
-  /// The no-quota row line (ANTIGRAVITY-SPEC): `quotaPolicy == "none"` and nothing reported by either service (the
-  /// dashboard's own rule, on the raw windows) on a live or cached read, shown as one line instead of meters, like the
-  /// needs-sign-in line.
   public var antigravityNoQuota: Bool {
     antigravityNoQuotaUnreported && ["ok", "cached"].contains(status)
   }

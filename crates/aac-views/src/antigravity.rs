@@ -14,17 +14,12 @@ use serde_json::{Map, Value, json};
 
 type Object = Map<String, Value>;
 
-/// 2000-01-01T00:00:00Z and 2201-01-01T00:00:00Z: `timestamp` keeps UTC years 2000..=2200.
 const YEAR_2000: i64 = 946_684_800_000;
 const YEAR_2201: i64 = 7_289_654_400_000;
-/// `Date.parse('2026-12-01T00:00:00Z')`, plan.ts `MODEL_REMOVAL_AT`.
 const MODEL_REMOVAL_AT: f64 = 1_796_083_200_000.0;
 const MAX_WINDOWS: usize = 256;
 const MAX_MODEL_IDS: usize = 64;
 
-/// `displayText`'s secret pattern, `/(?:bearer\s|dca:|sk[-_]|eyJ[A-Za-z0-9_-]{8}|https?:\/\/|
-/// [{}]|access_token|refresh_token|client_secret)/i`. Without the `u` flag, case folding maps
-/// no non-ASCII character onto an ASCII letter, so ASCII lowercasing decides it exactly.
 fn secret(text: &str) -> bool {
     let lower: Vec<char> = text.chars().map(|c| c.to_ascii_lowercase()).collect();
     let at = |index: usize, word: &str| {
@@ -69,12 +64,10 @@ fn text_or_null(text: Option<String>) -> Value {
     text.map_or(Value::Null, Value::String)
 }
 
-/// `email(value)`.
 fn email(value: Option<&Value>) -> Option<String> {
     display_text(value, 254).filter(|candidate| email_shape(candidate))
 }
 
-/// `safeId`.
 fn safe_id(value: Option<&Value>) -> Option<&str> {
     value?.as_str().filter(|id| {
         ascii_word(
@@ -86,7 +79,6 @@ fn safe_id(value: Option<&Value>) -> Option<&str> {
     })
 }
 
-/// `safeProviderId` (`max` 160, extra `_.:/@-`) and `safePoolId` (`max` 128, extra `._:@/-`).
 fn safe_key(value: Option<&Value>, max: usize) -> Option<&str> {
     let text = value?.as_str()?;
     let shaped = ascii_word(
@@ -98,7 +90,6 @@ fn safe_key(value: Option<&Value>, max: usize) -> Option<&str> {
     (shaped && display_text(value, max).is_some()).then_some(text)
 }
 
-/// `/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/`.
 fn timestamp_shape(text: &str) -> bool {
     let b = text.as_bytes();
     let digits = |range: std::ops::Range<usize>| {
@@ -143,11 +134,8 @@ fn timestamp_shape(text: &str) -> bool {
     }
 }
 
-/// `timestamp(value)`: the `toISOString` word and its epoch, `None` for its null.
-/// One instant reader: the envelope's facts, or the pure ISO parse for runtime words.
 type TimeSource<'a> = &'a dyn Fn(Option<&Value>) -> Admit<Option<(String, i64)>>;
 
-/// `timestamp(value)` from the envelope: an ISO word and the epoch fact its presentation carries.
 fn timestamp_fact(ctx: &Context, value: Option<&Value>) -> Admit<Option<(String, i64)>> {
     let Some(text) = value.and_then(Value::as_str) else {
         return Ok(None);
@@ -168,7 +156,6 @@ fn timestamp_fact(ctx: &Context, value: Option<&Value>) -> Admit<Option<(String,
     Ok(Some((req(word.as_str())?.to_owned(), ms)))
 }
 
-/// `timestamp(value)` for a caller whose words are already canonical ISO: a pure `Date` parse.
 fn timestamp_pure(value: Option<&Value>) -> Admit<Option<(String, i64)>> {
     Ok(canonical_timestamp(value).and_then(|word| {
         crate::js::parse_date(&word)
@@ -182,7 +169,6 @@ fn time_value(time: Option<&(String, i64)>) -> Value {
     time.map_or(Value::Null, |(word, _)| json!(word))
 }
 
-/// `nonnegative(value)`: the number itself (its JSON spelling is kept).
 fn nonnegative(value: Option<&Value>) -> Option<&Value> {
     value.filter(|v| v.as_f64().is_some_and(|n| n.is_finite() && n >= 0.0))
 }
@@ -195,7 +181,6 @@ fn or_null(value: Option<&Value>) -> Value {
     value.cloned().unwrap_or(Value::Null)
 }
 
-/// `100 - percent`, or null.
 fn complement(value: Option<&Value>) -> Value {
     value.and_then(Value::as_f64).map_or(Value::Null, |n| {
         let rest = 100.0 - n;
@@ -207,7 +192,6 @@ fn complement(value: Option<&Value>) -> Value {
     })
 }
 
-/// `poolWindow(value)` with its reset epoch; `None` is a window it drops.
 fn pool_window_inner(value: &Value, time: TimeSource<'_>) -> Admit<Option<(Object, Option<i64>)>> {
     let Some(window) = value.as_object() else {
         return Ok(None);
@@ -342,14 +326,12 @@ struct Plan {
     credits: bool,
 }
 
-/// Google keeps separate Antigravity limits for the CLI that T3 runs and for the Antigravity app (2026-11-19).
 const STARTER: &str = "Weekly quota only; no 5-hour refresh. T3 (the Antigravity CLI) and the Antigravity app have separate limits.";
 const NO_QUOTA: &str = "This plan does not include Antigravity coding quota.";
 const CLI_QUOTA: &str = "This plan includes separate Gemini CLI quota that AAC does not read; no Antigravity coding quota.";
 const POOLED: &str =
     "Gemini models use pooled edition seat credits; Claude models need administrator opt-in.";
 const FLASH_MODELS: [&str; 1] = ["Gemini 3.8 Flash"];
-/// Paid Google AI Pro (not a trial): docs/models, 2026-11-19.
 const PRO_GEMINI_MODELS: [&str; 6] = [
     "Gemini 4 Neon",
     "Gemini 4 Argon",
@@ -381,8 +363,6 @@ const ENTERPRISE_GEMINI_MODELS: [&str; 8] = [
 const RETIRING_MODELS: [&str; 3] = ["Claude Sonnet 4.6", "Claude Opus 4.6", "GPT-OSS-120B"];
 const PAID_CLAUDE_MODELS: [&str; 2] = ["Claude Sonnet 5.5", "Claude Opus 5.5"];
 
-/// plan.ts `PLANS`, in its key order. `tests/spec/profile-read-parity.ts` compares every label
-/// and alias (and respellings) with the running TS `antigravityPlanDisplay`.
 const PLANS: &[Plan] = &[
     Plan {
         class: "free",
@@ -534,9 +514,6 @@ const PLANS: &[Plan] = &[
     },
 ];
 
-/// plan.ts `key(value)`: `toLowerCase`, `[()_-]` to a space, whitespace runs to one space, trim.
-/// Of all non-ASCII characters only U+212A KELVIN SIGN lowercases to ASCII ('k'); any other one
-/// stays non-ASCII and so can never equal an (ASCII) alias key.
 fn plan_key(value: &str) -> String {
     let mut out = String::new();
     let mut space = false;
@@ -560,7 +537,6 @@ fn plan_key(value: &str) -> String {
     out
 }
 
-/// plan.ts `known(value)`: the alias map is filled in `PLANS` order, so a later entry wins.
 fn known(value: &str) -> Option<&'static Plan> {
     let key = plan_key(value);
     let mut found = None;
@@ -575,8 +551,6 @@ fn known(value: &str) -> Option<&'static Plan> {
     found
 }
 
-/// `antigravityPlanDisplay(plan, sampledAt)` without a reported plan: the `plan` member and the
-/// optional `antigravityPlan`. `clock` is TS's `Date.now()` for a reading without a time.
 fn plan_display(plan: Option<String>, sampled: Option<i64>, clock: f64) -> (Value, Option<Value>) {
     match plan.as_deref().and_then(known) {
         None => (text_or_null(plan), None),
@@ -584,7 +558,6 @@ fn plan_display(plan: Option<String>, sampled: Option<i64>, clock: f64) -> (Valu
     }
 }
 
-/// The `plan` and optional `antigravityPlan` for one known plan definition.
 fn display_for(
     definition: &'static Plan,
     sampled: Option<i64>,
@@ -638,7 +611,6 @@ pub fn public_plan(plan: Option<&Value>) -> Value {
     plan_display(display_text(plan, 80), None, 0.0).0
 }
 
-/// `timestamp(profile.verifiedAt)` for a stored ISO word: canonical `toISOString`, or null.
 fn canonical_timestamp(value: Option<&Value>) -> Option<String> {
     let text = value?.as_str()?;
     if utf16_len(text) > 40 || !timestamp_shape(text) {
@@ -741,7 +713,6 @@ pub fn plan_at(
     display_for(definition, sampled, clock)
 }
 
-/// `publicDashboardAccount(value)` then `markPassedResets(account, now)`.
 fn account(value: &Value, now: f64, clock: f64, time: TimeSource<'_>) -> Admit<Value> {
     let value = req(value.as_object())?;
     let capabilities = value.get("capabilities").and_then(Value::as_object);
@@ -997,7 +968,6 @@ mod tests {
         );
     }
 
-    /// plan.test.ts: the 2026-11-19 model table per tier, and the end-of-Nov-30 removal.
     #[test]
     fn tiers_follow_the_2026_11_19_model_table() {
         let models = |plan: &str, at: i64| {
@@ -1071,7 +1041,6 @@ mod fact_tests {
     use super::*;
     use aac_status::read_context::Presentation;
 
-    /// The envelope path still requires every ISO word's ISO fact (`profile_reads`' case).
     #[test]
     fn an_iso_word_without_its_fact_is_refused_by_the_inventory() {
         let data = json!({"schemaVersion":1,"hostId":"ubuntu","profiles":[{

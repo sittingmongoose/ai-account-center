@@ -1,9 +1,3 @@
-//! The cached `claude-host` session probe and the TS `withClaudeSignIn` projection.
-//!
-//! The dashboard said "Sign-in needed on Mac" from a five-minute cached `session` step on the
-//! profile's Mac launcher, then filtered the needed platforms to the row's own launchers. The
-//! coordinator cannot know that host state, so the producer asks it here and applies the same
-//! post-projection the TS dashboard applied after the failover service returned.
 use super::Producer;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -21,15 +15,12 @@ pub(super) struct Answer {
     signed_out: bool,
 }
 
-/// The producer's per-profile cache of the Mac launcher's session state.
 pub(super) type SignInCache = Arc<Mutex<Vec<(String, Answer)>>>;
 
 #[cfg(test)]
 pub(super) type SessionFixture = fn(&str, &Value) -> Value;
 
 impl Producer {
-    /// The TS `getClaudeMacSignInState`: `Some(true)` signed out, `Some(false)` signed in,
-    /// `None` unknown. A failed check is unknown and never a sign-out.
     pub(super) async fn mac_signed_out(&self, profile: &Value, force: bool) -> Option<bool> {
         let id = profile["id"].as_str()?;
         let mac = &profile["mac"];
@@ -97,7 +88,6 @@ fn value_for_signed_in(value: &Value) -> Option<bool> {
     value.get("signedIn")?.as_bool().map(|signed_in| !signed_in)
 }
 
-/// Apply the launcher-specific note after the coordinator has projected the verified login.
 pub(super) fn with_mac_sign_in(mut row: Value, mac_signed_out: bool, covered: bool) -> Value {
     if row.get("provider").and_then(Value::as_str) != Some("claude") {
         return row;

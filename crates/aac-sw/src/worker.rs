@@ -1,12 +1,3 @@
-//! The browser half: the worker's install, activate, message and fetch handlers, run against fetch and CacheStorage.
-//!
-//! Step for step the retired `sw.js` (DESIGN-MOBILE.md 6.5): installing downloads the whole replacement first and
-//! fails if any part fails, so the worker in charge keeps its complete copy; the new worker activates on the next
-//! launch, or sooner only when the frame's "New version - Reload" asks it to (frame.rs `hand_over`); only once active,
-//! with its own copy complete, does it drop the previous build's caches. Every decision is `policy.rs`.
-//!
-//! The JavaScript objects are reached with unchecked casts (no `instanceof`), so the node tests' fakes for fetch,
-//! caches and events drive this same code.
 #![allow(unsafe_code)]
 
 use crate::policy::{self, Lookup, RequestFacts, ResponseFacts, Route};
@@ -22,13 +13,11 @@ use web_sys::{
     ServiceWorkerGlobalScope, Url,
 };
 
-/// One worker generation: its cache, its precache list and the installed copy that list names.
 struct Worker {
     cache: String,
     precache: Vec<String>,
     runtime: Option<String>,
     stylesheet: Option<String>,
-    /// The cache this launch reads, chosen once (`launch_cache`).
     selected: RefCell<Option<Promise>>,
 }
 
@@ -55,13 +44,10 @@ async fn wait(promise: Promise) -> JsResult<JsValue> {
     JsFuture::from(promise).await
 }
 
-/// A promise that never rejects (its rejection becomes `undefined`).
 fn settled(promise: Promise) -> Promise {
     future_to_promise(async move { Ok(wait(promise).await.unwrap_or(JsValue::UNDEFINED)) })
 }
 
-/// Another handle to the same JavaScript object (`Request` and `Response` have their own `clone`, which copies the
-/// body; this never does).
 fn handle<T: Clone>(value: &T) -> T {
     value.clone()
 }
@@ -74,7 +60,6 @@ fn array<'a>(items: impl IntoIterator<Item = &'a JsValue>) -> Array {
     out
 }
 
-/// `event.waitUntil(promise)`, ignoring an event that already finished: the promise still runs while the worker lives.
 fn keep_alive(event: &ExtendableEvent, promise: &Promise) {
     let _ = event.wait_until(promise);
 }
@@ -83,8 +68,6 @@ fn truthy(value: &JsValue) -> bool {
     value.is_truthy()
 }
 
-/// The `Content-Type` header of a response; `None` when the response, its headers or the header is missing, or the
-/// headers refuse to be read.
 fn content_type(response: &JsValue) -> Option<String> {
     if !truthy(response) {
         return None;
@@ -118,8 +101,6 @@ fn kind(kind: ResponseType) -> &'static str {
     }
 }
 
-/// Whether a fetched response may be stored (`policy::cacheable`). Headers that refuse to be read never are; headers
-/// without `has`/`get` (a synthetic response) read as having neither header.
 fn cacheable(response: &JsValue) -> bool {
     if !truthy(response) {
         return false;
@@ -183,12 +164,10 @@ fn navigates(request: &Request) -> bool {
     request.mode() == RequestMode::Navigate
 }
 
-/// An absolute address on this request's origin.
 fn on_origin(pathname: &str, url: &Url) -> JsResult<String> {
     Ok(Url::new_with_base(pathname, &url.origin())?.href())
 }
 
-/// What a cache lookup is keyed by.
 enum Key<'a> {
     Request(&'a Request),
     Address(&'a str),
@@ -212,7 +191,6 @@ impl Worker {
         Ok(wait(caches()?.open(name)).await?.unchecked_into())
     }
 
-    /// Whether this build's cache holds every address of the precache list (an older build's cache may go only then).
     async fn copy_complete(&self) -> bool {
         if self.precache.is_empty() {
             return true;
@@ -230,7 +208,6 @@ impl Worker {
         found.await.unwrap_or(false)
     }
 
-    /// A retained older generation with its whole entry page and runtime, for a launch whose own copy is incomplete.
     async fn retained_copy(&self) -> JsResult<JsValue> {
         let names: Array = wait(caches()?.keys()).await?.unchecked_into();
         let names: Vec<String> = names.iter().filter_map(|n| n.as_string()).collect();
@@ -254,8 +231,6 @@ impl Worker {
         Ok(JsValue::UNDEFINED)
     }
 
-    /// The cache this launch reads. Never a waiting or partial generation: if storage lost part of this copy before
-    /// activation, one retained generation answers every request, its entry page and runtime included.
     fn launch_cache(self: &Shared) -> Promise {
         if self.precache.is_empty() {
             return match caches() {
@@ -289,7 +264,6 @@ impl Worker {
         match_in(cache.unchecked_ref(), key, ignore_search).await
     }
 
-    /// Any cached navigation shell: the first same-origin cached entry outside `/app` holding an HTML document.
     async fn any_cached_shell(self: &Shared) -> JsValue {
         let found = async {
             let cache = wait(self.launch_cache()).await?;
@@ -339,8 +313,6 @@ impl Worker {
         }
     }
 
-    /// A navigation's cached answer: its own entry, then the fallback lookups in order. Undefined when the cache has
-    /// no shell at all.
     async fn cached_navigation(self: &Shared, request: &Request, url: &Url) -> JsValue {
         let method = request.method();
         let pathname = url.pathname();
@@ -361,7 +333,6 @@ impl Worker {
         cached
     }
 
-    /// A navigation the network could not answer: a cached shell, and only then the bare offline page.
     async fn offline_navigation(self: &Shared, request: &Request, url: &Url) -> JsResult<JsValue> {
         let cached = self.cached_navigation(request, url).await;
         if truthy(&cached) {
@@ -379,7 +350,6 @@ impl Worker {
         Ok(Response::new_with_opt_str_and_init(Some(policy::OFFLINE_PAGE), &init)?.into())
     }
 
-    /// What the cache holds for a shell request: the entry itself, or for a navigation any cached shell.
     async fn cached_shell(self: &Shared, request: &Request) -> JsResult<JsValue> {
         if navigates(request) {
             let url = Url::new(&request.url())?;
@@ -391,8 +361,6 @@ impl Worker {
             .unwrap_or(JsValue::UNDEFINED))
     }
 
-    /// Stores a copy of a fetched response. The copies are cloned right away, before the original goes back to the
-    /// page and its body is read (cloning later, after the cache opened, failed silently and left the cache empty).
     fn store(&self, request: &Request, response: &Response) -> JsResult<Promise> {
         let value: &JsValue = response.as_ref();
         if !(self.precache.is_empty() && !no_store(request) && cacheable(value)) {
@@ -423,7 +391,6 @@ impl Worker {
         Ok(settled(stored))
     }
 
-    /// Stores a copy and keeps the worker alive until it is stored.
     fn store_for(
         &self,
         event: &ExtendableEvent,
@@ -435,8 +402,6 @@ impl Worker {
         Ok(())
     }
 
-    /// The network answer, never aborted. A packaged worker keeps its installed generation intact; only a complete
-    /// install may replace it. An unstamped development worker can still warm resources as they are read.
     fn from_network(self: &Shared, event: &ExtendableEvent, request: &Request) -> Promise {
         let fetched = scope().fetch_with_request(request);
         let (worker, event_copy, request) = (self.clone(), handle(event), handle(request));
@@ -451,7 +416,6 @@ impl Worker {
         network
     }
 
-    /// Rejects after `ms`, so a slow network can give way to the cached shell.
     fn give_up_after(ms: u32) -> Promise {
         Promise::new(&mut |_resolve, reject| {
             let fire = Closure::once_into_js(move || {
@@ -464,9 +428,6 @@ impl Worker {
         })
     }
 
-    /// The shell, network first so it stays in step with the server, then the cache. A navigation gives up on a
-    /// slow network only when a cached shell can answer instead; with nothing cached it waits, since the bare offline
-    /// page would be worse than a slow start. A server error is answered from the cache when the cache has the shell.
     async fn network_first(
         self: &Shared,
         event: &ExtendableEvent,
@@ -528,7 +489,6 @@ impl Worker {
         }
     }
 
-    /// The content-addressed runtime: immutable, so the cache answers first.
     async fn cache_first(
         self: &Shared,
         event: &ExtendableEvent,
@@ -600,8 +560,6 @@ impl Worker {
         wait(cache.put_with_str(&address, &typed)).await
     }
 
-    /// Install: the whole replacement, or nothing. One failure rejects the install, and the worker in charge keeps
-    /// serving its own complete copy; the browser tries again on a later visit.
     async fn precache(self: &Shared) -> JsResult<JsValue> {
         if self.precache.is_empty() {
             return Ok(JsValue::UNDEFINED);
@@ -631,8 +589,6 @@ impl Worker {
         }
     }
 
-    /// A page stored where a module belongs (an old cache can hold HTML under /bridge.js): importing it never
-    /// resolves, so one online launch drops it from every shell cache, whatever this build's copy does.
     async fn drop_pages_where_modules_belong(&self) -> JsResult<()> {
         let names: Array = wait(caches()?.keys()).await?.unchecked_into();
         for name in names.iter().filter_map(|n| n.as_string()) {
@@ -658,8 +614,6 @@ impl Worker {
         Ok(())
     }
 
-    /// Activate: the older builds' caches go only once this build's copy is complete; should the browser have dropped
-    /// part of it since the install, they stay, still answering, until a later complete copy replaces them.
     async fn activate(self: &Shared) -> JsResult<JsValue> {
         let _ = self.drop_pages_where_modules_belong().await;
         if self.copy_complete().await {
@@ -675,8 +629,6 @@ impl Worker {
         wait(scope().clients().claim()).await
     }
 
-    /// The frame's Reload: a waiting worker whose whole copy is still cached activates now; a worker already in
-    /// charge ignores the message (skipWaiting changes nothing for it).
     fn on_message(self: &Shared, event: ExtendableMessageEvent) {
         let data = event.data();
         if !data.is_object() {

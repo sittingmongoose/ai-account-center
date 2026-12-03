@@ -1,10 +1,3 @@
-//! Per-host incremental scanner state. A scan that was cut short retains unvisited files.
-//!
-//! A computer's live checkpoint is saved in parts (revision 2): a small header with the tools'
-//! read states, and one part per tool and file bucket holding those files' prints and rows. A
-//! pass rewrites only the parts that changed, where the single document (revision 1, 38-70 MB
-//! on a busy computer) was rewritten whole every pass. Revision 1 stays readable, and the
-//! migration leaves its document in place for a rolled-back build (see [`Cache::load`]).
 use super::scan_answer::Answer;
 use super::scan_print::{self, Fingerprints, Identities, Print, Prints};
 use crate::agent_transport::ArgsText;
@@ -25,11 +18,9 @@ use std::sync::{Arc, Mutex};
 const REQUEST_BYTES: usize = 8 * 1024 * 1024;
 const CACHE_BYTES: usize = 64 * 1024 * 1024;
 const CACHE_ROWS: usize = 100_000;
-/// File buckets per tool in a saved checkpoint.
 const BUCKETS: u32 = 64;
 pub(super) const REMOTE_ARCHIVE: &str = "legacy/cache/analytics-remote-v1/";
 
-/// A legacy remote cache, read once by the migration and as a first live scan's seed.
 pub(super) struct LegacyCache {
     version: Option<u64>,
     pub scan: Cache,
@@ -58,9 +49,6 @@ impl LegacyCache {
     }
 }
 
-/// A checkpoint as one document (`_nativeRevision` 1, the historical scans' form) or as a
-/// legacy cache wrote it, read straight into typed rows and prints: no whole-document tree, and
-/// each repeated string held once.
 #[derive(Deserialize)]
 struct Stored {
     #[serde(rename = "_nativeRevision")]
@@ -100,26 +88,18 @@ impl Stored {
     }
 }
 
-/// The header of a checkpoint saved in parts (`_nativeRevision` 2).
 #[derive(Serialize, Deserialize)]
 struct Header {
     #[serde(rename = "_nativeRevision")]
     revision: u8,
-    /// The tools with prints, in their order (a tool may have none).
     #[serde(default)]
     kinds: Vec<String>,
-    /// (tool, file bucket) of each part, in order.
     parts: Vec<(String, u32)>,
     states: Map<String, Value>,
-    /// The digest of the revision 1 document this checkpoint was migrated from (left in place
-    /// for a rolled-back build). A revision 1 document with another digest was written by such a
-    /// build after the migration, and is migrated again.
     #[serde(rename = "migratedFrom")]
     migrated_from: Option<String>,
 }
 
-/// One part: the prints and rows of one tool's files in one bucket (read whole by the tests'
-/// oracle; the pass reads a part's prints and rows apart).
 #[cfg(test)]
 #[derive(Deserialize)]
 struct Part {
@@ -138,8 +118,6 @@ struct PartRef<'a> {
     srows: &'a [&'a ScanRow],
 }
 
-/// Borrowed prints by file key, written in their order (a part sorts them by key first, so an
-/// unchanged part keeps its bytes).
 struct PrintRefs<'a>(Vec<(&'a Arc<str>, &'a Print)>);
 
 impl Serialize for PrintRefs<'_> {
@@ -152,21 +130,17 @@ impl Serialize for PrintRefs<'_> {
     }
 }
 
-/// What one save wrote: keys written or removed, and the bytes written.
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct Written {
     pub keys: usize,
     pub bytes: usize,
 }
 
-/// What the store holds of this cache, by digest.
 #[derive(Default)]
 struct Saved {
     header: Option<[u8; 32]>,
     parts: HashMap<String, [u8; 32]>,
-    /// (tool, file bucket) of each stored part, in order.
     listed: Vec<(String, u32)>,
-    /// The revision 1 document's digest, carried into the header.
     migrated_from: Option<String>,
 }
 
@@ -182,7 +156,6 @@ fn part_key(host: &str, kind: &str, bucket: u32) -> String {
     format!("live/scanner2/{host}/{kind}/{bucket:02x}")
 }
 
-/// Once a tool's message outbox reaches `MAX_MESSAGES`, staging pauses until it drains below this mark.
 const MESSAGES_LOW_WATER: usize = MAX_MESSAGES / 2;
 
 fn messages_key(host: &str, tool: &str) -> String {
@@ -193,7 +166,6 @@ fn messages_paused_key(host: &str, tool: &str) -> String {
     format!("live/scanner-messages-paused/{host}/{tool}")
 }
 
-/// Count elements in a JSON array without allocating or decoding any element.
 fn json_array_len(bytes: &[u8]) -> serde_json::Result<usize> {
     struct SeqLen;
     impl<'de> serde::de::Visitor<'de> for SeqLen {
@@ -218,8 +190,6 @@ fn json_array_len(bytes: &[u8]) -> serde_json::Result<usize> {
     Ok(len)
 }
 
-/// True when `(host, tool)`'s message outbox is under back-pressure (at cap, or paused and still
-/// at or above `MESSAGES_LOW_WATER`).
 pub(super) fn messages_backpressured(store: &Engine, host: &str, tool: &str) -> Result<bool> {
     let paused_key = messages_paused_key(host, tool);
     let outbox_key = messages_key(host, tool);
@@ -237,7 +207,6 @@ pub(super) fn messages_backpressured(store: &Engine, host: &str, tool: &str) -> 
     Ok(count >= MAX_MESSAGES || (paused && count >= MESSAGES_LOW_WATER))
 }
 
-/// One outbox message, keeping its Claude mirror identity until mirror ownership is resolved.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct StagedMessage {
     #[serde(flatten)]
@@ -250,7 +219,6 @@ pub(super) struct StagedMessage {
     pub claude_mirror: Option<String>,
 }
 
-/// Pending messages for the next accepted hour report from this source.
 pub(super) fn pending_messages(store: &Engine, host: &str, tool: &str) -> Result<Vec<Message>> {
     Ok(analytics_cache::get(store, &messages_key(host, tool))?
         .map(|bytes| serde_json::from_slice::<Vec<StagedMessage>>(&bytes))
@@ -261,7 +229,6 @@ pub(super) fn pending_messages(store: &Engine, host: &str, tool: &str) -> Result
         .collect())
 }
 
-/// Drop pending Claude mirror messages owned by another computer before the live ingest runs.
 pub(super) fn prune_claude_mirror_messages(
     store: &Engine,
     host: &str,
@@ -305,7 +272,6 @@ pub(super) fn prune_claude_mirror_messages(
     saved
 }
 
-/// Remove the published entries. The activity generation lock serializes this with staging.
 pub(super) fn acknowledge_messages(
     store: &Engine,
     host: &str,
@@ -344,7 +310,6 @@ pub(super) fn acknowledge_messages(
     saved
 }
 
-/// A file's bucket: FNV-1a of its key.
 fn bucket(file: &str) -> u32 {
     let mut hash: u32 = 0x811c_9dc5;
     for byte in file.bytes() {
@@ -353,10 +318,6 @@ fn bucket(file: &str) -> u32 {
     hash % BUCKETS
 }
 
-/// The header (by digest) of each computer whose revision 1 document this process already
-/// compared with it, by (store instance, host): the document is read once per process (a
-/// rolled-back build only writes it while this one is stopped), not every pass. A header this
-/// process did not read or write, such as a restored store's, is compared again.
 type Checked = HashMap<(String, String), [u8; 32]>;
 static CHECKED: Mutex<Option<Checked>> = Mutex::new(None);
 
@@ -379,13 +340,11 @@ fn mark_checked(store: &Engine, host: &str, header: [u8; 32]) {
         .insert((store.instance_id.clone(), host.to_owned()), header);
 }
 
-/// A restarted process: every revision 1 document is compared again.
 #[cfg(test)]
 fn forget_checked() {
     *checked_lock() = None;
 }
 
-/// The serialized length of `value`, counted without building its text.
 fn json_len<T: Serialize + ?Sized>(value: &T) -> usize {
     struct Count(usize);
     impl std::io::Write for Count {
@@ -410,8 +369,6 @@ fn hex(bytes: &[u8; 32]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// One scan request's arguments: the frame text (held once, shared with the transport), and the
-/// tools whose settled prints it packed.
 pub(super) struct ScanArgs {
     pub text: Arc<ArgsText>,
     pub packed: HashSet<String>,
@@ -437,11 +394,8 @@ impl std::fmt::Display for ScanArgs {
     }
 }
 
-/// The `fingerprints` argument, written from the borrowed prints.
 enum PrintsArg<'a> {
-    /// Every tool's prints, then the store settings.
     All(&'a Fingerprints, &'a Value),
-    /// The store settings, then the selected prints of one tool (none yet while sizing).
     One(&'a Value, &'a str, Option<&'a [(&'a Arc<str>, &'a Print)]>),
 }
 
@@ -466,7 +420,6 @@ impl Serialize for PrintsArg<'_> {
     }
 }
 
-/// The request arguments with `fingerprints` last, as the scanner reads them.
 struct Frame<'a> {
     args: &'a Map<String, Value>,
     prints: PrintsArg<'a>,
@@ -488,9 +441,6 @@ fn frame_text(frame: &Frame<'_>) -> Option<Arc<ArgsText>> {
     Some(Arc::new(ArgsText::new(text)))
 }
 
-/// Retain the full checkpoint of settled files (`settledPacked`): their prints as one JSON
-/// object, zstd-compressed and base64-encoded as `aac_usage::protocol::pack_settled` writes it,
-/// streamed from the borrowed prints.
 fn pack_settled(settled: &[(&Arc<str>, &Print)]) -> Option<String> {
     use base64::Engine as _;
     let prints = PrintRefs(settled.to_vec());
@@ -506,10 +456,6 @@ fn pack_settled(settled: &[(&Arc<str>, &Print)]) -> Option<String> {
     Some(base64::engine::general_purpose::STANDARD_NO_PAD.encode(compressed))
 }
 
-/// A computer's scan requests for one pass: one request for every tool when the whole frame
-/// fits, else one per tool. Each request's text is built only when [`Requests::args`] asks for
-/// it, just before its call, from the prints as the pass found them (a tool's prints change only
-/// when its own answer is applied).
 pub(super) struct Requests {
     args: Map<String, Value>,
     settings: Value,
@@ -520,7 +466,6 @@ pub(super) struct Requests {
 }
 
 impl Requests {
-    /// The request arguments without prints, and the store settings sent with them.
     fn frame(args: Value, settled: &HashMap<String, u64>, now: i64) -> (Map<String, Value>, Value) {
         let slot = now.max(0) as u64 / aac_usage::collector::SETTLED_CHECK_MS;
         let mut settings = json!({ "settledBefore": settled, "settledSlot": slot });
@@ -644,7 +589,6 @@ impl Requests {
     }
 }
 
-/// Every request of a pass, built at once.
 pub(super) fn requests(
     args: Value,
     kinds: &[String],
@@ -660,30 +604,22 @@ pub(super) fn requests(
         .collect()
 }
 
-/// One computer's scanner state: per-file prints, the cached hour and session rows (typed, their
-/// strings shared), and the read state of each tool.
 #[derive(Default)]
 pub(super) struct Cache {
     pub fingerprints: Fingerprints,
     pub rows: Vec<ScanRow>,
     pub srows: Vec<ScanRow>,
     states: Map<String, Value>,
-    /// One copy of each row string, for rows this cache reads and gains.
     pub strings: Interner,
     saved: Saved,
-    /// Whether an apply ran the 31-day window over the rows.
     windowed: bool,
 }
 
-/// How the store holds a computer's live checkpoint: in parts (the header read, the parts not),
-/// or as a document or legacy seed read whole (migrated to parts on the next save).
 enum Opened {
     Parts(Header, [u8; 32]),
     Whole(Cache),
 }
 
-/// The computer's live checkpoint as the store holds it: its parts, or a revision 1 document
-/// (migrated on the next save), seeded from a legacy remote cache when it has no current one.
 fn open(store: &Engine, host: &str) -> Result<Opened> {
     let header = analytics_cache::get(store, &header_key(host))?
         .map(|bytes| -> Result<_> {
@@ -715,22 +651,12 @@ fn open(store: &Engine, host: &str) -> Result<Opened> {
     Ok(Opened::Whole(cache))
 }
 
-/// One part's prints, its rows skipped unread.
 #[derive(Deserialize)]
 struct PartPrints {
     #[serde(default)]
     fingerprints: Prints,
 }
 
-/// R67 deep review (usage privacy): a release 67 scanner's Codex `readState.prefixState` held up
-/// to 31 raw decoded log bytes, and this writer kept them. Drop every such `prefixState` (with the
-/// `archiveBind` that binds it) from each stored scanner checkpoint: the live parts, the
-/// revision 1 document left for a rollback, and the historical scans' checkpoints. A header that
-/// records the revision 1 document's digest is moved to the scrubbed document's digest in the same
-/// transaction, so the document is not taken for a rolled-back build's newer state. Every build
-/// reads a print without these fields (the scanner then verifies the read prefix from its own
-/// copy), so a rolled-back build loads the result. A tail-free midstate is kept. Idempotent: run
-/// once per process, it finds nothing once clean. Returns the rewritten store keys.
 pub(super) fn clear_codex_tail_bytes(store: &Engine) -> Result<Vec<String>> {
     let mut legacy: HashMap<String, (String, String)> = HashMap::new();
     analytics_cache::rewrite_prefixed(
@@ -773,22 +699,12 @@ fn changed() -> aac_store::error::Error {
     aac_store::error::Error::new("changed", "Analytics scanner state changed during a scan")
 }
 
-/// A computer's live checkpoint for one pass, read one tool at a time: the header, then a tool's
-/// prints only while its request is built, and a tool's prints and rows only while its answer
-/// is applied ([`Checkpoint::change`]). The pass never holds the whole checkpoint (tens of
-/// megabytes on a busy computer), only its largest tool. A checkpoint the store does not hold
-/// in parts yet is held whole until that save.
 pub(super) struct Checkpoint {
-    /// The tools of the prints, in the order a whole load holds them.
     kinds: Vec<String>,
     states: Map<String, Value>,
     saved: Saved,
-    /// A checkpoint the store does not hold in parts: a revision 1 document or a legacy seed.
     whole: Option<Box<Cache>>,
-    /// Every tool's prints while the sizing found they fit one request.
     held: Option<Fingerprints>,
-    /// The digest of each part when this pass first read it: a part changed by another writer
-    /// before the answers are applied is refused (`changed`).
     seen: HashMap<String, [u8; 32]>,
     strings: Interner,
 }
@@ -839,7 +755,6 @@ impl Checkpoint {
             .collect()
     }
 
-    /// Note a part's digest as read now: the first read of this pass, or the same bytes again.
     fn note(seen: &mut HashMap<String, [u8; 32]>, key: &str, bytes: &[u8]) -> Result<[u8; 32]> {
         let sum = digest(bytes);
         match seen.get(key) {
@@ -852,7 +767,6 @@ impl Checkpoint {
         }
     }
 
-    /// One tool's prints as the store holds them (their rows are not read).
     fn prints(&mut self, store: &Engine, host: &str, kind: &str) -> Result<Prints> {
         if let Some(whole) = &self.whole {
             return Ok(whole.fingerprints.get(kind).cloned().unwrap_or_default());
@@ -1019,26 +933,19 @@ impl Checkpoint {
     }
 }
 
-/// What [`Checkpoint::change`] gave: `run`'s result, the save (None when not saved; the header
-/// digest when it wrote one), and the kept tool's rows.
 pub(super) struct Changed<T> {
     pub out: T,
     pub saved: Option<Result<(Written, Option<[u8; 32]>)>>,
     pub kept: Option<(Vec<ScanRow>, Vec<ScanRow>, Identities)>,
-    /// The kept tool's parts once the store holds them as this pass saved them: [`read_kept`]
-    /// reads its rows back.
     pub kept_parts: Option<KeptParts>,
 }
 
-/// A tool's saved parts (key, digest), and its row and session row counts.
 pub(super) struct KeptParts {
     pub parts: Vec<(String, [u8; 32])>,
     pub rows: usize,
     pub srows: usize,
 }
 
-/// A tool's rows, session rows and identities read back from the parts a pass saved: what
-/// [`Changed::kept`] held. A part that is not what the pass saved is refused (`changed`).
 pub(super) fn read_kept(
     store: &Engine,
     kept: &KeptParts,
@@ -1078,9 +985,7 @@ pub(super) fn read_kept(
     Ok((rows, srows, identities))
 }
 
-/// One tool's parts as the transaction now holds them.
 struct ToolParts {
-    /// (bucket, digest), by bucket.
     parts: Vec<(u32, [u8; 32])>,
     rows: usize,
     srows: usize,
@@ -1088,7 +993,6 @@ struct ToolParts {
     bytes: usize,
 }
 
-/// One part read back for its tool's identities and rows: its prints read in place, uncopied.
 #[derive(Deserialize)]
 struct PartKept<'a> {
     #[serde(borrow, default)]
@@ -1099,7 +1003,6 @@ struct PartKept<'a> {
     srows: Vec<ScanRow>,
 }
 
-/// One part's rows, its prints skipped unread.
 #[derive(Deserialize)]
 struct PartRows {
     #[serde(default)]
@@ -1108,17 +1011,12 @@ struct PartRows {
     srows: Vec<ScanRow>,
 }
 
-/// What [`Cache::apply`]'s loop does with one fresh print, given the tool's saved print of that
-/// file (the same decision, taken twice: once for the whole answer, once per bucket).
 enum Outcome {
-    /// A settled print confirmed: the saved one kept (`edit`: with the new check slot).
-    Settled { edit: bool },
-    /// A settled confirmation without a saved print: the read is not complete.
+    Settled {
+        edit: bool,
+    },
     Unsaved,
-    /// A continued read that does not continue the saved one.
     Rejected,
-    /// Accepted: `cursor` (a continued read) leaves the file's rows; `changed` (another file)
-    /// and `whole` (read from its start) replace them.
     Accepted {
         cursor: bool,
         changed: bool,
@@ -1251,16 +1149,11 @@ enum MessageCursors {
     HoursOnlyRetry,
 }
 
-/// An applied answer's prints, kept until the tool is written back one bucket at a time.
 struct Plan {
-    /// The answer's prints, by bucket, in the answer's order.
     fresh: BTreeMap<u32, Vec<(Arc<str>, Print)>>,
-    /// The files whose rows were accepted by the apply loop.
     accepted: HashSet<Arc<str>>,
-    /// The files whose rows the loop replaced (before the files read whole are added).
     replace: HashSet<Arc<str>>,
     rejected: HashSet<Arc<str>>,
-    /// Whether only the answer's prints are kept (otherwise the saved ones it left stay).
     enumerated: bool,
     snapshot: CursorSnapshot,
     message_cursors: MessageCursors,
@@ -1424,36 +1317,20 @@ fn keep_old_message_marks(
     }
 }
 
-/// The pass's change to one computer's checkpoint, inside one store transaction: each tool is
-/// read ([`Change::tool`]: its rows), applied by the caller ([`Change::apply`]), then written back
-/// ([`Change::put`]) one file bucket at a time: each bucket's saved prints are read, the answer's
-/// applied to them, and the part written when its bytes changed. A tool's prints are never held
-/// whole. The save ([`Change::finish`]) reads and writes back every tool this pass did not
-/// apply, then the header, so the store holds what one save of the whole checkpoint writes.
-///
-/// One apply runs the 31-day window over every row the checkpoint held then (see
-/// [`Cache::apply`]): a tool read after a windowed apply is windowed as it is read, and one read
-/// before it is read again and windowed by the save.
 pub(super) struct Change<'c, 'r, 't> {
     checkpoint: &'c mut Checkpoint,
     txn: &'r mut analytics_cache::Rewrite<'t>,
     host: &'c str,
     cutoff: i64,
-    /// Whether an applied answer has run the window over the checkpoint.
     windowed: bool,
-    /// The tools written back, in order, and whether their rows have been through the window.
     done: Vec<(String, bool)>,
     tools: BTreeMap<String, ToolParts>,
-    /// The digest of each part as the transaction holds it.
     current: HashMap<String, [u8; 32]>,
-    /// The parts read once in this transaction (their digest checked against the pass's reads).
     verified: HashSet<String>,
     written: Written,
     keep: Option<&'c str>,
     kept: Option<(Vec<ScanRow>, Vec<ScanRow>, Identities)>,
-    /// A tool is read and not yet written back; whether it was windowed as it was read.
     loaded: bool,
-    /// The read tool's prints by bucket, when the checkpoint is held whole.
     loose: Option<BTreeMap<u32, Prints>>,
     plan: Option<Plan>,
 }
@@ -1612,7 +1489,6 @@ impl Change<'_, '_, '_> {
         self.kept.take()
     }
 
-    /// The buckets of the tool's parts as the transaction holds them.
     fn buckets(&self, kind: &str) -> Vec<u32> {
         match self.tools.get(kind) {
             Some(tool) => tool.parts.iter().map(|(bucket, _)| *bucket).collect(),
@@ -1627,8 +1503,6 @@ impl Change<'_, '_, '_> {
         }
     }
 
-    /// One part's bytes handed to `read`: the first read of a part in this transaction must find
-    /// the bytes this pass read before (`changed` otherwise).
     fn part<T>(&mut self, key: &str, read: impl FnOnce(&[u8]) -> Result<T>) -> Result<T> {
         let first = !self.verified.contains(key);
         let seen = &mut self.checkpoint.seen;
@@ -1654,7 +1528,6 @@ impl Change<'_, '_, '_> {
         Ok(out)
     }
 
-    /// The tool's saved prints of one bucket.
     fn prior(&mut self, kind: &str, bucket: u32, held: bool) -> Result<Prints> {
         if let Some(loose) = &mut self.loose {
             return Ok(loose.get(&bucket).cloned().unwrap_or_default());
@@ -2053,10 +1926,6 @@ impl Change<'_, '_, '_> {
         Ok(())
     }
 
-    /// The save: every tool not windowed yet is windowed when an apply ran the window, every
-    /// tool this pass did not apply is written back as it is, then the limits are checked, the
-    /// emptied parts removed and the header written. Returns what it wrote and the header's
-    /// digest when it wrote one; a `source_limit` error leaves the transaction to be dropped.
     fn finish(&mut self) -> Result<(Written, Option<[u8; 32]>)> {
         if self.windowed {
             let behind: Vec<String> = self
@@ -2133,7 +2002,6 @@ impl Change<'_, '_, '_> {
     }
 }
 
-/// The rows of one tool, borrowed.
 pub(super) fn of_kind<'a>(rows: &'a [ScanRow], kind: &str) -> Vec<&'a ScanRow> {
     rows.iter().filter(|row| &*row.kind == kind).collect()
 }
@@ -2210,7 +2078,6 @@ impl Cache {
         Ok(cache)
     }
 
-    /// A revision 1 document, or the legacy remote cache's seed.
     fn read_legacy(store: &Engine, host: &str, bytes: Option<&[u8]>) -> Result<Self> {
         let saved = bytes
             .map(|bytes| Stored::read(bytes, Interner::default()))
@@ -2388,16 +2255,12 @@ impl Cache {
         (rows, srows, Identities::of(&prints))
     }
 
-    /// Hold the rows in the order a saved checkpoint reads them back (by tool and file bucket,
-    /// each bucket's rows in their order), so the per-cell sums keep their order across passes.
     fn order_rows(&mut self) {
         for rows in [&mut self.rows, &mut self.srows] {
             rows.sort_by_cached_key(|row| (Arc::clone(&row.kind), bucket(&row.file)));
         }
     }
 
-    /// What an apply of another tool does to these rows: the 31-day window, then the merge and
-    /// order of every apply.
     fn window(&mut self, cutoff: i64) {
         let mut window = Window::new(cutoff);
         self.rows.retain(|row| window.keeps(row, false));
@@ -2556,8 +2419,6 @@ impl Cache {
     }
 }
 
-/// The 31-day window: a session row by its last activity, an hour row by its hour (each distinct
-/// hour parsed once).
 struct Window {
     cutoff: i64,
     hours: HashMap<Arc<str>, bool>,
@@ -3007,7 +2868,6 @@ mod tests {
             .expect("open fixture store")
     }
 
-    /// Two files of one tool in different parts, read whole (the second one only when given).
     fn files(first: u64, second: Option<u64>) -> Value {
         let (one, two) = two_buckets();
         let mut prints = Map::new();
@@ -3029,7 +2889,6 @@ mod tests {
         files(first, Some(second))
     }
 
-    /// The cache's content, print order aside.
     fn content(cache: &Cache) -> Value {
         json!({
             "fingerprints": cache.fingerprints.to_value(),
@@ -3415,9 +3274,6 @@ mod tests {
         assert_eq!(report["cells"], full_report["cells"]);
     }
 
-    /// One tool's read: `files` files over many buckets, each with two hour rows and a session,
-    /// their sizes and counts set by `generation`; an `appendState` cursor and a Claude identity
-    /// on each print, so the prints carry what live ones do.
     fn tool_read(kind: &str, files: usize, generation: u64) -> Value {
         let mut prints = Map::new();
         let mut rows = Vec::new();
@@ -3450,7 +3306,6 @@ mod tests {
 
     const PARK_KINDS: [&str; 3] = ["codex", "omp", "claude"];
 
-    /// A stored checkpoint of three tools, saved the same way to `stores`.
     fn seed_parts(stores: &[&Engine]) {
         for store in stores {
             let mut cache = Cache::default();
@@ -3477,7 +3332,6 @@ mod tests {
         out
     }
 
-    /// The kept tool's rows and identities, comparable.
     fn kept_value(kept: &(Vec<ScanRow>, Vec<ScanRow>, Identities)) -> Value {
         let mut identities: Vec<(String, String, bool)> = kept
             .2
@@ -3492,10 +3346,6 @@ mod tests {
         })
     }
 
-    /// One pass's reads applied both ways: the whole cache (the flow before spike 8) to
-    /// `whole`, the checkpoint one tool at a time to `parts`. Each tool's rows before its apply
-    /// (what its source state reads) and each apply's answer must agree, and both stores must
-    /// then hold the same bytes and the same Claude part.
     fn both_ways(whole: &Engine, parts: &Engine, reads: &[(&str, Value)], cutoff: i64) {
         let mut cache = Cache::load(whole, "fixture").expect("whole load");
         let mut expected = Vec::new();
@@ -3535,7 +3385,6 @@ mod tests {
         assert_eq!(kept_value(&read), kept_value(&whole_kept));
     }
 
-    /// The two stores' checkpoints, compared key by key (the first difference shown as text).
     fn same_store(left: &[(String, Vec<u8>)], right: &[(String, Vec<u8>)]) {
         let keys = |held: &[(String, Vec<u8>)]| {
             held.iter().map(|(key, _)| key.clone()).collect::<Vec<_>>()
@@ -3922,7 +3771,6 @@ mod tests {
             "msgHead": "mh-a"
         }));
 
-        // Brand-new file under back-pressure: must get msgThrough=0, no msgHead, and not settle.
         let new_file = keep_old_message_cursor(
             "codex",
             saved.clone(),
@@ -4234,8 +4082,6 @@ mod tests {
         assert!(messages_backpressured(&store, "fixture", "codex").expect("at cap"));
     }
 
-    /// A release 67 scanner's `prefixState`: the 73-byte state plus the hasher's unprocessed
-    /// tail, here a synthetic marker standing in for the end of a log line.
     fn r67_state() -> String {
         use base64::Engine as _;
         let mut raw = vec![7u8; 72];
@@ -4244,7 +4090,6 @@ mod tests {
         base64::engine::general_purpose::STANDARD_NO_PAD.encode(raw)
     }
 
-    /// A release 68 tail-free midstate: 72 raw bytes, 96 characters.
     fn midstate() -> String {
         use base64::Engine as _;
         base64::engine::general_purpose::STANDARD_NO_PAD.encode([9u8; 72])
@@ -4262,7 +4107,6 @@ mod tests {
             "rows":[json!({"k":"codex","f":"leaky","m":"model","h":"2026-11-03 03:00","i":5,"n":1,"c":0})]})
     }
 
-    /// Every value the store holds under the scanner checkpoint prefixes, by key.
     fn scanner_values(store: &Engine) -> Vec<(String, Vec<u8>)> {
         let mut out = Vec::new();
         analytics_cache::rewrite_prefixed(

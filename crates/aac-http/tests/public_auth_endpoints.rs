@@ -105,9 +105,6 @@ fn configured_auth_doc(extra: Option<Value>) -> Value {
     doc
 }
 
-/// Test middleware mounted OUTSIDE `auth.protect` so tests can exercise arbitrary
-/// remote LAN, public, IPv6-mapped, proxy, and TLS peer metadata against the real
-/// Axum/TCP public front door.
 async fn inject_test_peer(mut req: Request, next: Next) -> Response {
     let peer_hdr = req
         .headers_mut()
@@ -2011,8 +2008,6 @@ async fn auth_origin_trusted_networks_and_lan_https_proxy() {
     );
 }
 
-/// F3 (AUTH-AUDIT): the server-wide login window bounds direct clients too. Each distinct IPv6
-/// /56 is its own client key, so before the fix a host with a /48 could keep guessing forever.
 #[tokio::test]
 async fn auth_login_server_window_bounds_direct_clients_too() {
     let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;
@@ -2044,9 +2039,6 @@ async fn auth_login_server_window_bounds_direct_clients_too() {
     assert!(body["retryAfterSeconds"].as_i64().unwrap() > 0);
 }
 
-/// F1 (AUTH-AUDIT): a session minted on loopback is not a bearer credential another host on
-/// the network may replay over plain HTTP, while a session minted on the plain LAN keeps
-/// working there. A refresh over TLS carries `Secure` even for a loopback-born session.
 #[tokio::test]
 async fn auth_loopback_session_cookie_is_not_portable_to_a_plain_lan_peer() {
     let srv = InProcessServer::start_with_doc(configured_auth_doc(None)).await;

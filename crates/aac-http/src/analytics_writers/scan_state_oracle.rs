@@ -6,8 +6,6 @@ use aac_store::scan_row::{Interner, ScanRow};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 
-/// One scanner kind from the shared table. The parity case chooses its representative kinds by
-/// name, but the string the scanner compares is the table's own id.
 fn scanner_kind(id: &str) -> String {
     aac_providers::scanner_kinds()
         .find(|kind| *kind == id)
@@ -384,7 +382,6 @@ mod parity {
         rows
     }
 
-    /// A request's arguments with `settledPacked` unpacked, for comparing content.
     fn unpacked(mut args: Value) -> Value {
         if let Some(packed) = args["fingerprints"]["_store"]["settledPacked"].as_object_mut() {
             for value in packed.values_mut() {

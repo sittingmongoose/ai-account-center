@@ -49,8 +49,6 @@ fn hosts() -> impl Iterator<Item = Host> {
     hosts_at(crate::dashboard_host::this_computer())
 }
 
-/// Every computer in table order; the one this dashboard runs on (`here`) is updated in place,
-/// every other one over its packaged alias (the VM's `ubuntu-vm` when the dashboard is elsewhere).
 fn hosts_at(here: Option<&'static str>) -> impl Iterator<Item = Host> {
     TABLE
         .as_object()
@@ -73,8 +71,6 @@ fn expected_results() -> usize {
     hosts().count() * rows::app_ids().count()
 }
 
-/// The failed and unknown rows of one finished job, per computer and app. This is
-/// the retry job's whole scope, so no other row is asked to run again.
 fn retry_scope(job: &Job) -> Option<Map<String, Value>> {
     let mut scope = Map::new();
     for host in hosts() {
@@ -109,7 +105,6 @@ struct Job {
     cancel_requested: bool,
     results: Vec<Value>,
     expected_results: Option<usize>,
-    /// A retry job's apps per computer; absent means the fixed full sweep.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     scope: Option<Map<String, Value>>,
 }
@@ -159,8 +154,6 @@ impl Job {
         }
     }
 
-    /// The apps this job runs on one computer, in the contract's order. A full job
-    /// has every app; a retry has only the rows it was asked to rerun.
     fn apps(&self, host: Host) -> Vec<&'static str> {
         rows::app_ids().filter(|app| self.owns(host, app)).collect()
     }
@@ -424,8 +417,6 @@ fn reply(status: u16, body: Value) -> AppUpdateReply {
 
 struct HostCall {
     admitted: bool,
-    /// This call asked the agent for a scoped subset (`apps`). An older agent
-    /// admits `prepare-update` first and only then refuses the fourth key.
     scoped: bool,
     terminal: Result<Vec<Event>, aac_core::Failure>,
     until: Instant,

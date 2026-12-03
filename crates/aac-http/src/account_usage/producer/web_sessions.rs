@@ -1,7 +1,3 @@
-//! Local in-process collection for pasted web sessions (Qwen Token Plan, OpenCode Zen wallet,
-//! and Muse Code portal quota), with per-surface caching, 429 cooldowns, and honest expiry
-//! (`needs_sign_in` retaining the last cached windows).
-
 use crate::account_usage::{rows, sources::Source};
 use aac_agent::web_session::{
     ReqwestTransport, host_platform, iso_seconds,
@@ -21,9 +17,6 @@ struct SurfaceCache {
     last_good: Option<Value>,
 }
 
-/// Shared per-surface cache, refresh budget, and 429 cooldown state held by [`super::Producer`].
-/// One OpenCode wallet session per account, so wallet entries are keyed by
-/// `(surface, account)`; Qwen and Muse keep one global entry each.
 #[derive(Default)]
 pub(crate) struct WebSessionState {
     entries: Mutex<HashMap<(Surface, Option<String>), SurfaceCache>>,
@@ -33,8 +26,6 @@ pub(crate) struct WebSessionState {
 type CacheKey = (Surface, Option<String>);
 
 impl WebSessionState {
-    /// Clear cached state and cooldown for one surface (called after PUT or DELETE).
-    /// `account` is `Some` for one OpenCode Go account's wallet, `None` otherwise.
     pub(crate) fn clear(&self, surface: Surface, account: Option<&str>) {
         let mut guard = self
             .entries
@@ -43,7 +34,6 @@ impl WebSessionState {
         guard.remove(&(surface, account.map(str::to_owned)));
     }
 
-    /// Override the upstream HTTPS target with a loopback fixture URL (tests only).
     #[cfg(test)]
     pub(crate) fn set_endpoint(&self, endpoint: Option<String>) {
         let mut guard = self
@@ -141,8 +131,6 @@ fn apply_source_identity(mut row: Value, source: &Source) -> Value {
     row
 }
 
-/// Collect Qwen Token Plan usage in-process from the pasted web session in `root`.
-/// Missing or unreadable sessions report `needs_sign_in`; no legacy bridge is consulted.
 pub(super) async fn collect_qwen(
     root: &Path,
     state: &WebSessionState,
@@ -290,14 +278,6 @@ fn qwen_error_row(
     })
 }
 
-/// Collect one OpenCode Go account's Zen prepaid wallet balance window, or `None`.
-///
-/// There is no standalone wallet row: the window rides inside the account's own
-/// card as a `balance` line. An account without a pasted console session gets no
-/// line (never an invented `$0`); a stale or failed read with a cached balance
-/// shows the cached window, a failed read with none shows an unavailable line
-/// (no number), and a session whose workspace cannot be matched to the account
-/// shows nothing and logs a plain reason.
 #[cfg(test)]
 pub(super) async fn collect_wallet_window(
     root: &Path,
@@ -311,10 +291,6 @@ pub(super) async fn collect_wallet_window(
         .flatten()
 }
 
-/// The account's wallet: `None` when no console session is stored for it, else
-/// `Some(line)`, where `line` is [`collect_wallet_window`]'s answer. A stored
-/// session whose card shows no line (another workspace, not prepaid) is still
-/// `Some(None)`, so the Accounts page can offer to remove it.
 pub(super) async fn collect_wallet(
     root: &Path,
     state: &WebSessionState,
@@ -336,13 +312,6 @@ pub(super) async fn collect_wallet(
     Some(read_wallet(stored, state, account, now_ms, force).await)
 }
 
-/// Mark the row of an account whose wallet session is stored, and add its line when the wallet
-/// holds credit.
-///
-/// The owner's answer to S1 (row 94): the wallet shows only once the account has a saved session
-/// **and** nonzero credit. The capability below is set for every stored session, because the page
-/// needs it to offer Remove; the balance line itself is skipped for a measured zero, an unavailable
-/// read and a cached zero, so four empty wallets do not draw four "$0.00" rows.
 pub(super) fn attach_wallet(row: &mut Value, wallet: Option<Option<Value>>) {
     let Some(window) = wallet else {
         return;
@@ -458,8 +427,6 @@ async fn read_wallet(
     }
 }
 
-/// The `Wallet` line of a card whose pasted session could not be read and has no
-/// cached balance: the reading contract's unavailable window, every number null.
 fn unavailable_wallet_window() -> Value {
     json!({
         "key": "zen-balance",
@@ -477,9 +444,6 @@ fn unavailable_wallet_window() -> Value {
     })
 }
 
-/// One normalized `Wallet` balance window for an OpenCode Go account card.
-/// A stale replay keeps its measured balance with the cached state and its
-/// original sample stamp.
 fn wallet_window(window: Value, stale: bool) -> Option<Value> {
     let mut window = window;
     if stale {
@@ -488,8 +452,6 @@ fn wallet_window(window: Value, stale: bool) -> Option<Value> {
     rows::windows(&json!([window]), 1).pop()
 }
 
-/// Collect Muse Code portal quota in-process from the pasted web session in `root`.
-/// Missing or unreadable sessions report `needs_sign_in`; no legacy bridge is consulted.
 pub(super) async fn collect_muse(
     root: &Path,
     home: Option<&Path>,
@@ -1028,9 +990,6 @@ mod tests {
         server.abort();
     }
 
-    /// An account with a pasted session whose read fails before any balance was read keeps the
-    /// session (so the page can remove it) but draws no Wallet line: the owner's S1 answer (row 94)
-    /// shows a wallet only with nonzero credit, so unavailable and zero are silent.
     #[tokio::test]
     async fn opencode_wallet_failed_read_without_cache_draws_no_line_but_keeps_the_session() {
         let dir = tempfile::tempdir().unwrap();

@@ -1,5 +1,3 @@
-//! Evidence for raise-only mirror cells. Store the exact priced projection before
-//! publishing so a later original can remove only the copy from a settled hour.
 use super::claude_mirrors::{self, Part};
 use aac_store::{
     activity, analytics_cache, collect, contract, engine::Engine, error::Result, report,
@@ -148,8 +146,6 @@ fn covered(mirror: &Value, original: &Value) -> bool {
         })
 }
 
-/// Mirror cells an original reading now covers, removed from their published snapshots: one
-/// part at a time, in the pass's computer order, with the owner maps read once at the start.
 pub(super) struct Reconcile {
     mirrors: Arc<claude_mirrors::Owners>,
     history: Arc<claude_mirrors::Owners>,
@@ -264,8 +260,6 @@ pub(super) fn reconcile(
     reconcile.finish(store)
 }
 
-/// Reconcile, choose and remember over every part at once (the pass's Claude end before spike 8:
-/// the tests' oracle for `shape_claude`).
 #[cfg(test)]
 pub(super) fn prepare_live(
     store: &Engine,

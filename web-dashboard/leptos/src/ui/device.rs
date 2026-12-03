@@ -345,7 +345,6 @@ pub fn start(embed: bool) {
     let standalone = js_sys::Reflect::get(window().navigator().as_ref(), &"standalone".into())
         .ok()
         .and_then(|v| v.as_bool());
-    // The width, chrome and rail side last chosen, so typing can keep them (keep_chrome_while_typing).
     let last: Rc<Cell<ChromeChoice>> = Rc::new(Cell::new(None));
     let seen: std::rc::Rc<std::cell::Cell<Option<(f64, Insets)>>> =
         std::rc::Rc::new(std::cell::Cell::new(None));
@@ -407,7 +406,6 @@ pub fn start(embed: bool) {
             let _ = style.set_property("--safe-right", &px(insets.right));
             let _ = style.set_property("--safe-bottom", &px(insets.bottom));
             let _ = style.set_property("--safe-left", &px(insets.left));
-            // The tall reserve clears the Duo's clock and signal ring; any other device's rail starts near the top.
             let (screen_width, screen_height) = screen_size();
             let browser_strip = duo
                 && (browser_tab_holds_the_status_bar(standalone, width, height)

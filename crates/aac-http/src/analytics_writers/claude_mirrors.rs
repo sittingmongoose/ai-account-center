@@ -1,5 +1,3 @@
-//! Select Claude SSH mirrors across computers before the file keys are aggregated away.
-
 use aac_store::{
     analytics_cache, collect,
     engine::Engine,
@@ -24,13 +22,10 @@ pub(super) struct Part<'a> {
     pub(super) state_index: usize,
     pub(super) rows: Vec<ScanRow>,
     pub(super) sessions: Vec<ScanRow>,
-    /// The Claude identities of the computer's prints, by file key.
     pub(super) identities: Identities,
 }
 
 impl Part<'_> {
-    /// The part's worker for its live report built with the same `now`: its sessions already in
-    /// the report's form ([`collect::worker_for_report`]).
     pub(super) fn report_worker(&self, now: i64, pricing: &dyn collect::Pricing) -> Value {
         collect::worker_for_report(
             &self.rows.iter().collect::<Vec<_>>(),
@@ -41,7 +36,6 @@ impl Part<'_> {
         )
     }
 
-    /// The part's priced cells and sessions (the flow before spike 8: the tests' oracle).
     #[cfg(test)]
     pub(super) fn worker(&self, now: i64, pricing: &dyn collect::Pricing) -> Value {
         collect::worker_from_rows(
@@ -54,11 +48,7 @@ impl Part<'_> {
     }
 }
 
-/// A computer's Claude part set aside while the pass reads the other computers: its rows,
-/// sessions and identities, written in the checkpoint's row format and compressed. Rows and
-/// sessions come back in their order, every field as it was.
 pub(super) enum Parked<'a> {
-    /// Kept as it is (it could not be written).
     Held(Part<'a>),
     Aside {
         host: &'a str,
@@ -82,7 +72,6 @@ struct PartOwned {
 }
 
 impl<'a> Part<'a> {
-    /// Set the part aside, compressed (a part that cannot be written is kept as it is).
     pub(super) fn park(self) -> Parked<'a> {
         let bytes = (|| {
             let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 1).ok()?;
@@ -109,7 +98,6 @@ impl<'a> Part<'a> {
 }
 
 impl<'a> Parked<'a> {
-    /// The index of the part's source in the pass's states.
     pub(super) fn state_index(&self) -> usize {
         match self {
             Parked::Held(part) => part.state_index,
@@ -117,7 +105,6 @@ impl<'a> Parked<'a> {
         }
     }
 
-    /// The part as it was set aside.
     pub(super) fn restore(self) -> Result<Part<'a>> {
         match self {
             Parked::Held(part) => Ok(part),
@@ -125,7 +112,6 @@ impl<'a> Parked<'a> {
         }
     }
 
-    /// A copy of the part as it was set aside; it stays set aside.
     pub(super) fn read(&self) -> Result<Part<'a>> {
         let (host, state_index, bytes) = match self {
             Parked::Held(part) => return Ok(part.clone()),
@@ -154,16 +140,8 @@ impl<'a> Parked<'a> {
     }
 }
 
-/// One parsed owner map per (store instance, key) for the whole process: the activity pass
-/// re-reads these maps every minute, and the redb read plus JSON parse of the published-mirror
-/// map was about 100 MB of transient work per pass. `save` refreshes the entry; a new store
-/// instance (a fresh database, a rebuilt one) starts cold. Bounded: a service holds one store's
-/// three maps; the cap only evicts test fixtures' entries.
 type MemoMap = HashMap<(String, String), Arc<Owners>>;
 static MEMO: Mutex<Option<MemoMap>> = Mutex::new(None);
-/// One store holds three maps (`LIVE`/`HISTORY`/`HISTORY_MIRRORS`); the memo never
-/// retains a fourth (MEM5 Lane C bounded eviction, was 32): overflow evicts one
-/// entry instead of keeping test fixtures' maps resident beside the service's.
 const MEMO_ENTRIES: usize = 3;
 
 fn memo_lock() -> std::sync::MutexGuard<'static, Option<MemoMap>> {
@@ -219,8 +197,6 @@ pub(super) fn row_identity<'a>(
     identities.get(&row.file)
 }
 
-/// A confirmed original always wins. Otherwise retain a prior owner across failures
-/// and partial reads. An authoritative read without the log lets the next holder win.
 #[cfg(test)]
 pub(super) fn select_live(
     store: &Engine,
@@ -246,7 +222,6 @@ pub(super) fn select(
     (owners != *previous).then_some(owners)
 }
 
-/// Store original readings while evidence from other computers is pending.
 pub(super) fn keep_historical_originals(store: &Engine, part: &mut Part<'_>) -> Result<()> {
     let mut owners = load(store, HISTORY)?;
     let mut changed = false;
@@ -285,13 +260,9 @@ pub(super) fn choose(
     owners
 }
 
-/// [`choose`] read one part at a time: every part is observed (in registry order), then the
-/// owners are chosen, then each part keeps only the mirror rows its computer owns. It holds the
-/// parts' names, not their rows.
 pub(super) struct Choice {
     configured: HashSet<String>,
     complete: HashSet<String>,
-    /// The names each computer holds (an original or a mirror row).
     present: HashMap<String, HashSet<Box<str>>>,
     originals: Owners,
     owners: Owners,
@@ -313,7 +284,6 @@ impl Choice {
         }
     }
 
-    /// One part, in registry order (independent of any future scan concurrency).
     pub(super) fn observe(&mut self, part: &Part<'_>, states: &[Value]) {
         let host = part.host;
         if matches!(
@@ -341,7 +311,6 @@ impl Choice {
         }
     }
 
-    /// The owners, once every part was observed.
     pub(super) fn owners(&mut self, previous: &Owners, committed: &Owners) -> Owners {
         let mut owners = std::mem::take(&mut self.owners);
         for (name, host) in previous.iter() {
@@ -360,13 +329,10 @@ impl Choice {
         owners
     }
 
-    /// Whether `host` owns a Claude mirror with identity `name` in this pass.
     pub(super) fn keeps_mirror(&self, owners: &Owners, host: &str, name: &str) -> bool {
         !self.originals.contains_key(name) && owners.get(name).is_some_and(|owner| owner == host)
     }
 
-    /// The part's rows without the mirrors another computer owns; a read left empty holds no
-    /// usage.
     pub(super) fn keep(&self, owners: &Owners, part: &mut Part<'_>, states: &mut [Value]) {
         let keep = |row: &ScanRow| match row_identity(row, &part.identities) {
             Some((name, true)) => self.keeps_mirror(owners, part.host, name),

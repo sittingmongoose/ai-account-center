@@ -22,7 +22,6 @@ fn source(relative: &str) -> String {
     fs::read_to_string(root().join(relative)).unwrap_or_else(|e| panic!("{relative}: {e}"))
 }
 
-/// The string literals between `start` (which must occur once) and the next `end`.
 fn literals(text: &str, start: &str, end: &str, at: &str) -> Vec<String> {
     assert_eq!(
         text.matches(start).count(),
@@ -38,7 +37,6 @@ fn literals(text: &str, start: &str, end: &str, at: &str) -> Vec<String> {
         .collect()
 }
 
-/// [`literals`] of the first `start` after `anchor` (which must occur once).
 fn literals_after(text: &str, anchor: &str, start: &str, end: &str, at: &str) -> Vec<String> {
     assert_eq!(
         text.matches(anchor).count(),
@@ -205,8 +203,6 @@ fn legacy_storage_hosts_are_computers() {
     }
 }
 
-/// Words a list literal of providers or tools would hold. Two-element dispatch arrays (the
-/// failover core pair) are reader code, not a copy of the table, so the bar is three.
 fn table_words() -> Vec<&'static str> {
     let mut words: Vec<&str> = PROVIDERS.iter().map(|p| p.id.as_str()).collect();
     words.extend(scanner_kinds());
@@ -227,8 +223,6 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Every `[...]` array literal and `matches!(...)` pattern in `text` that names three or more
-/// table words.
 fn list_literals(text: &str, words: &[&str]) -> Vec<String> {
     let mut found = Vec::new();
     let bytes = text.as_bytes();
@@ -261,8 +255,6 @@ fn list_literals(text: &str, words: &[&str]) -> Vec<String> {
     found
 }
 
-/// Whether a `cfg(...)` predicate requires `test` (e.g. `test`, `all(test, unix)`,
-/// `all(unix, test)`), excluding `not(test)` and `any(test, ...)` which can compile in production.
 fn is_test_only_cfg(predicate: &str) -> bool {
     let trimmed = predicate.trim();
     if trimmed == "test" {
@@ -307,7 +299,6 @@ fn is_test_only_cfg(predicate: &str) -> bool {
     is_test_only_cfg(&inner[start..])
 }
 
-/// Whether a full `#[...]` or `#![...]` attribute is a test-only `cfg(...)`.
 fn cfg_attr_is_test_only(attr: &str) -> bool {
     let inner = attr
         .strip_prefix("#![")
@@ -328,7 +319,6 @@ fn cfg_attr_is_test_only(attr: &str) -> bool {
     is_test_only_cfg(predicate)
 }
 
-/// Parse a `#[path = "..."]` attribute, returning the string literal value.
 fn parse_path_attr(attr: &str) -> Option<String> {
     let inner = attr.strip_prefix("#[")?.strip_suffix(']')?.trim();
     let rest = inner.strip_prefix("path")?.trim_start();
@@ -340,7 +330,6 @@ fn parse_path_attr(attr: &str) -> Option<String> {
     Some(quoted.to_owned())
 }
 
-/// Index just past a nested Rust block comment (`/* ... */`) starting at `at`.
 fn block_comment_end(text: &str, at: usize) -> usize {
     let bytes = text.as_bytes();
     let mut i = at;
@@ -362,8 +351,6 @@ fn block_comment_end(text: &str, at: usize) -> usize {
     bytes.len()
 }
 
-/// Whether `text` begins with a file-level `#![cfg(test)]` (or `#![cfg(all(..., test, ...))]`)
-/// inner attribute (after optional leading whitespace, comments, and other inner attributes).
 fn has_inner_cfg_test(text: &str) -> bool {
     let bytes = text.as_bytes();
     let mut i = 0usize;
@@ -394,10 +381,6 @@ fn has_inner_cfg_test(text: &str) -> bool {
     false
 }
 
-/// `text` without its `#[cfg(test)]` / `#[cfg(all(..., test, ...))]` items (or empty if the whole
-/// file starts with `#![cfg(test)]`). A test fixture may name table words: the guard holds
-/// production code to the tables, and a fixture that spells a provider out is data, not a copy of
-/// a table a consumer reads. Comments and string literals are never mistaken for `#[cfg(test)]`.
 fn production_source(text: &str) -> String {
     if has_inner_cfg_test(text) {
         return String::new();
@@ -471,8 +454,6 @@ fn production_source(text: &str) -> String {
     out
 }
 
-/// `text` after its leading whitespace, comments and `#[...]` attributes: the item a
-/// `#[cfg(test)]` decorates.
 fn skip_decorations(mut text: &str) -> &str {
     loop {
         let rest = text.trim_start();
@@ -491,7 +472,6 @@ fn skip_decorations(mut text: &str) -> &str {
     }
 }
 
-/// The index just past the `]` that closes the `#[` or `#![` at the start of `attribute`.
 fn attribute_end(attribute: &str) -> Option<usize> {
     let bytes = attribute.as_bytes();
     let mut depth = 0usize;
@@ -518,9 +498,6 @@ fn attribute_end(attribute: &str) -> Option<usize> {
     None
 }
 
-/// Where the item that starts at `text` ends: `(index, true)` for its own `{` block, or
-/// `(index, false)` for the first `,`, `;` or `}` outside parentheses and brackets (a field, a
-/// struct-literal field or a statement). Signature commas (`fn f(a, b)`) do not end an item.
 fn item_end(text: &str) -> Option<(usize, bool)> {
     let bytes = text.as_bytes();
     let mut depth = 0usize;
@@ -554,7 +531,6 @@ fn item_end(text: &str) -> Option<(usize, bool)> {
     None
 }
 
-/// The index just past the `}` that closes the `{` at `open`, skipping strings and comments.
 fn block_end(text: &str, open: usize) -> Option<usize> {
     let bytes = text.as_bytes();
     let mut depth = 0usize;
@@ -601,7 +577,6 @@ fn block_end(text: &str, open: usize) -> Option<usize> {
     None
 }
 
-/// The index just past the string literal that opens at `at`.
 fn string_end(text: &str, at: usize) -> usize {
     let bytes = text.as_bytes();
     let mut i = at + 1;
@@ -615,8 +590,6 @@ fn string_end(text: &str, at: usize) -> usize {
     bytes.len()
 }
 
-/// The index just past a raw string (`r".."`, `r#".."#`, `br#".."#`) at `at`, when one starts
-/// there; `None` for any other `r` or `b`.
 fn raw_string_end(text: &str, at: usize) -> Option<usize> {
     let bytes = text.as_bytes();
     if at > 0 && (bytes[at - 1].is_ascii_alphanumeric() || bytes[at - 1] == b'_') {
@@ -654,7 +627,6 @@ fn raw_string_end(text: &str, at: usize) -> Option<usize> {
     Some(bytes.len())
 }
 
-/// The index just past a char literal at `at`; a lifetime (`'a`) skips nothing.
 fn char_or_lifetime_end(text: &str, at: usize) -> usize {
     let bytes = text.as_bytes();
     if bytes.get(at + 1) == Some(&b'\\') {
@@ -672,7 +644,6 @@ fn char_or_lifetime_end(text: &str, at: usize) -> usize {
     at + 1
 }
 
-/// Normalize a relative path inside a crate's `src/` directory without touching the filesystem.
 fn clean_rel(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {
@@ -688,8 +659,6 @@ fn clean_rel(path: &Path) -> PathBuf {
     out
 }
 
-/// Whether `rel` (relative to `src/`) is a crate root or `mod.rs`, where child modules resolve as
-/// siblings in the same directory rather than inside a `<stem>/` subdirectory.
 fn is_root_like_module(rel: &Path) -> bool {
     let name = rel.file_name().and_then(|n| n.to_str()).unwrap_or("");
     if matches!(name, "lib.rs" | "main.rs" | "mod.rs") {
@@ -704,8 +673,6 @@ struct InlineModScope {
     brace_depth: usize,
 }
 
-/// Resolve every out-of-line `mod <name>;` declaration in `rel` (with optional `#[path = "..."]`
-/// and `#[cfg(test)]` / `#[cfg(all(..., test, ...))]`), returning `(resolved_rel, is_test_only)`.
 fn extract_mod_decls(
     rel: &Path,
     text: &str,
@@ -918,8 +885,6 @@ fn extract_mod_decls(
     decls
 }
 
-/// Files under one crate's `src/` that exist only under `#[cfg(test)]` (or `#[cfg(all(..., test, ...))]`)
-/// or `#![cfg(test)]` or `*_tests.rs`, and are NOT also declared from any non-test production root.
 fn test_only_files(sources: &BTreeMap<PathBuf, String>) -> BTreeSet<PathBuf> {
     let known: BTreeSet<PathBuf> = sources.keys().cloned().collect();
     let mut intrinsic_test = BTreeSet::new();
@@ -990,7 +955,6 @@ fn test_only_files(sources: &BTreeMap<PathBuf, String>) -> BTreeSet<PathBuf> {
     test_only
 }
 
-/// Scan one crate's `src/` file map, skipping test-only module files and `#[cfg(test)]` items.
 fn scan_crate_sources(
     crate_label: &str,
     sources: &BTreeMap<PathBuf, String>,
@@ -1059,8 +1023,6 @@ fn workspace_crates_hold_no_table_list_literals() {
     );
 }
 
-/// The guard's own scope: a test fixture may spell a provider list out, production code may not
-/// (and nothing else is exempt).
 #[test]
 fn the_scan_skips_test_fixtures_and_still_catches_production_literals() {
     let words = table_words();

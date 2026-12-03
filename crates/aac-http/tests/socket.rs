@@ -35,8 +35,6 @@ impl Service {
         Self::start_with_settings_owner_and_reports(owns_settings, None)
     }
 
-    /// F16: the Status file routes derive their roots from the service's own environment, so a case
-    /// that serves a file hands the child its reports root instead of naming one in the request.
     fn start_with_settings_owner_and_reports(
         owns_settings: bool,
         reports: Option<&std::path::Path>,
@@ -95,9 +93,6 @@ impl Service {
     ) -> Result<String> {
         self.request_input(path, secret, principal, method, None)
     }
-    /// The socket path exists from `bind()` on, but the listener answers only after `listen()`:
-    /// a parallel run can meet a refused connect between the two, so probe until it answers.
-    /// `deadline` is the caller's startup deadline: retrying costs the start no extra budget.
     fn await_answer(&self, path: &str, principal: &str, deadline: Instant) -> Result<String> {
         loop {
             match self.request(path, Some(&"b".repeat(64)), Some(principal), "GET") {
@@ -487,9 +482,6 @@ fn read_routes_use_the_existing_writer_snapshot_without_opening_another_writer()
     Ok(())
 }
 
-/// F16 (auth audit): the Status file routes read the service's own roots, never the body's `root`.
-/// The reports root comes from the service's environment, so the served file lives there while every
-/// request names a planted tree that holds the same relative path.
 #[test]
 fn status_file_reads_are_confined_to_the_services_own_roots() -> Result<()> {
     let fixture = tempfile::tempdir()?;
@@ -549,7 +541,6 @@ fn status_file_reads_are_confined_to_the_services_own_roots() -> Result<()> {
     Ok(())
 }
 
-/// D7: the front door's envelope for one case of tests/spec/views/home/cases.json, and its JS view.
 fn home_case(name: &str) -> Result<(Value, Value)> {
     let table: Value =
         serde_json::from_str(include_str!("../../../tests/spec/views/home/cases.json"))?;
@@ -692,9 +683,6 @@ fn home_view_is_the_js_view_or_the_shared_read_fallback() -> Result<()> {
     Ok(())
 }
 
-/// W-status-home: the service routes the worker-removal group now owns. Without the store or
-/// the owned Status group each answers the named decline; with the owned group the answer
-/// history reads the owner's store.
 #[test]
 fn worker_removal_routes_answer_or_decline_honestly() -> Result<()> {
     let service = Service::start()?;
@@ -734,8 +722,6 @@ fn worker_removal_routes_answer_or_decline_honestly() -> Result<()> {
     Ok(())
 }
 
-/// The owned Status group's answer history: an empty journal answers the route's shape, and a
-/// post with no open card is recorded as a per-entry refusal, never a 500.
 #[test]
 fn owned_status_answers_reads_and_writes_through_the_service() -> Result<()> {
     let root = support::private_root("aac-http-")?;
@@ -810,8 +796,6 @@ fn owned_status_answers_reads_and_writes_through_the_service() -> Result<()> {
     Ok(())
 }
 
-/// Review round 3, row 5: the connect retries must spend the start's own deadline, not a second five
-/// seconds on top of it.
 #[test]
 fn the_connect_retries_stop_at_the_startup_deadline() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -854,8 +838,6 @@ fn root_mode(path: &std::path::Path) -> u32 {
         & 0o777
 }
 
-/// Review round 3, row 6: the shared helper leaves the root to the ambient umask, which on this
-/// fixture's base is group writable.
 #[test]
 fn the_private_root_is_owner_only() -> Result<()> {
     let root = support::private_root("aac-root-mode-")?;
@@ -863,7 +845,6 @@ fn the_private_root_is_owner_only() -> Result<()> {
     Ok(())
 }
 
-/// The same root when no short base fits and the helper falls back to the ambient temp folder.
 #[test]
 fn the_fallback_root_is_owner_only() -> Result<()> {
     let root = support::private_root(&"a".repeat(120))?;

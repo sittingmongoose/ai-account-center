@@ -1,4 +1,3 @@
-//! Read-only T3 adapter. The status library remains the sole SQLite reader.
 use aac_core::{Cause, Failure, scrub};
 use aac_status::pins::{read_remote_rows, resolve_db_path};
 use serde_json::Value;

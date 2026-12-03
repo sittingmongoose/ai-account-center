@@ -1,8 +1,4 @@
 #![cfg(test)]
-//! W2 desktop updater tests. Each ports a case of the Python oracle
-//! (`tests/unit/app-updates/app_updates_test.py`) or of the bridge's TypeScript tests
-//! (`tests/unit/app-updates/app-update-codex.test.ts`). Every path is under a
-//! temporary root; nothing touches the real home, network or processes.
 use super::bridge::{self, BridgeMode, Deps, MarkerChange, Request, StopError};
 use super::*;
 use crate::apps::updater::{
@@ -23,7 +19,6 @@ use tokio::time::Instant;
 
 type Answer = Box<dyn Fn(&[String]) -> Result<String, UpdateFailure> + Send + Sync>;
 
-/// A scripted host: command answers, downloads by URL, process scans in order.
 struct Fake {
     runs: Mutex<Vec<Vec<String>>>,
     answer: Answer,
@@ -74,8 +69,6 @@ impl Fake {
             .any(|argv| argv.iter().any(|arg| arg.contains(word)))
     }
 
-    /// Whether a PowerShell run's *decoded* script contains `word`: every run is
-    /// `-EncodedCommand <base64>`, so `ran` can never match a cmdlet name (TEST-AUDIT UPD-3).
     fn ran_script(&self, word: &str) -> bool {
         self.runs
             .lock()
@@ -218,7 +211,6 @@ impl System for Fake {
     }
 }
 
-/// A context with half an hour left (a Windows replace needs 390 s).
 fn context(root: &Path, platform: Platform, system: Arc<Fake>) -> Context {
     context_with(root, platform, system, Duration::from_secs(1800))
 }
@@ -247,7 +239,6 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// The long phases a flow reported (only `downloading` and `updating` matter here).
 fn phases() -> Vec<&'static str> {
     PHASES.with(|cell| {
         cell.borrow()
@@ -292,7 +283,6 @@ fn expect(value: &AppRow, status: &str, code: &str, version: Option<&str>, attem
     );
 }
 
-/// A ZIP with stored entries (what `zipfile.writestr` makes for these tests).
 fn zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut directory = Vec::new();
@@ -352,7 +342,6 @@ fn msix(name: &str, publisher: &str, version: &str) -> Vec<u8> {
     ])
 }
 
-/// A Mac bundle whose `Info.plist` names `identity` and `version`.
 fn mac_bundle(folder: &Path, name: &str, identity: &str, version: &str) -> PathBuf {
     let bundle = folder.join(name);
     std::fs::create_dir_all(bundle.join("Contents/MacOS")).expect("fixture");
@@ -388,7 +377,6 @@ fn mac_install(app_id: &'static str, bundle: &Path, version: &str) -> Installed 
     install
 }
 
-/// codesign answers for a bundle signed by `team`; every other command succeeds silently.
 fn signed(team: &'static str) -> impl Fn(&[String]) -> Result<String, UpdateFailure> {
     move |argv| {
         if argv[0] == "/usr/bin/codesign" && argv[1] == "-dv" {
@@ -670,7 +658,6 @@ async fn codex_store_feed_is_read_only_for_its_own_package() {
     }
 }
 
-/// A Windows Codex whose two feeds answer as given; package reads and downloads fail loudly.
 fn codex_feeds(store: Option<&str>, release: Option<&str>) -> Arc<Fake> {
     let fake = Fake::new(|argv| {
         assert!(
@@ -794,8 +781,6 @@ async fn windows_unreopenable_running_app_reports_quit_first_before_any_download
     assert!(fake.fetched().is_empty());
 }
 
-/// A Claude MSIX update with nothing running: the package downloads, then Add-AppxPackage
-/// answers `deploy` and the re-query names `refreshed`.
 fn claude_msix(root: &Path, deploy: &'static str, refreshed: &'static str) -> Arc<Fake> {
     let location = root.join("WindowsApps/Claude_2");
     std::fs::create_dir_all(location.join("app")).expect("fixture");
@@ -820,7 +805,6 @@ fn claude_msix(root: &Path, deploy: &'static str, refreshed: &'static str) -> Ar
     fake
 }
 
-/// The script of a `powershell -EncodedCommand <base64 UTF-16LE>` run.
 fn decode_powershell(argv: &[String]) -> String {
     use base64::Engine as _;
     let Some(at) = argv
@@ -1098,7 +1082,6 @@ async fn mac_codex_remembered_current_dmg_skips_download() {
     assert!(fake.fetched().is_empty());
 }
 
-/// hdiutil's answer for a DMG mounted at `volume`.
 fn mounted(volume: &Path) -> String {
     format!(
         "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>system-entities</key><array><dict><key>dev-entry</key><string>/dev/disk9</string><key>mount-point</key><string>{}</string></dict></array></dict></plist>",
@@ -1666,7 +1649,6 @@ fn output_tail_keeps_whole_lines_from_the_end() {
     assert_eq!(gui::tail(&root.path().join("missing"), 30), "");
 }
 
-/// launchctl answers: the domain exists, bootstrap works, the service prints `printed`.
 fn launchd(printed: &'static str, domain: bool, bootout: bool) -> Arc<Fake> {
     Fake::new(move |argv| match argv.get(1).map(String::as_str) {
         Some("print") if argv[2].matches('/').count() == 1 => {
@@ -1792,8 +1774,6 @@ async fn gui_command_names_a_failed_exit_a_lost_session_and_a_failed_cleanup() {
     );
 }
 
-/// The bridge's TypeScript `fixture()`: a CLI at 1.0.0 whose update installs 2.0.0, and a
-/// runtime that is busy twice before it stops.
 struct Bridge {
     clock: u64,
     version: String,
@@ -1805,7 +1785,6 @@ struct Bridge {
     stop_fails: bool,
     start_fails: bool,
     old_proxies: bool,
-    /// What stop() closes and how many of the desktops come back after start().
     planned: RestartPlan,
     back: usize,
     daemon_up: bool,

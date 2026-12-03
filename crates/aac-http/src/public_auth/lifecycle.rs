@@ -1,4 +1,3 @@
-//! Public lifecycle routes on the authenticated Rust dashboard.
 use super::{DashboardAccess, DashboardPrincipal, Reply, error, response};
 use axum::{extract::Request, http::Method, response::IntoResponse};
 use serde_json::json;
@@ -44,8 +43,6 @@ pub(super) async fn mutation_body(
     mutation_body_class(request, BODY_CAP, Class::Ordinary).await
 }
 
-/// The admission for a change that deletes accounts, purges data, spends a provider reset or
-/// installs software. Identical to [`mutation_body`] plus the secure-hop gate (AUTH-AUDIT F2).
 pub(super) async fn destructive_body(
     request: Request,
 ) -> Result<serde_json::Map<String, serde_json::Value>, Reply> {
@@ -82,7 +79,6 @@ async fn mutation_body_class(
 const BODY_CAP: usize = 8 * 1024;
 pub(super) const WEB_SESSION_BODY_CAP: usize = 48 * 1024;
 
-/// What a lifecycle change may leave behind, and so how strong its hop must be.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Class {
     Ordinary,
@@ -133,16 +129,6 @@ fn admission(request: &Request, cap: usize, class: Class) -> Result<(), Reply> {
     Ok(())
 }
 
-/// The origin header defends a browser; any other client chooses both `Origin` and `Host`, so
-/// the hop itself must be secure before a change deletes, purges, spends or installs. Direct
-/// loopback is secure by construction (`policy.rs`), so the dashboard computer keeps working.
-///
-/// A trusted local network is not a hop: `Connection::secure` counts `trusted` for the credential
-/// rules, so with `trust_local_network: true` a plain LAN peer reads as secure — and a session
-/// minted on that hop can be replayed from a peer the trust ranges do not cover, where the
-/// transport it recorded is `plain` (AU-1). So the peer's own standing decides: a plain hop from a
-/// peer inside `trusted_networks` carries the change (the owner's signed-in LAN dashboard), and a
-/// plain hop from any other peer never does.
 pub(super) fn secure_hop(access: &DashboardAccess) -> Result<(), Reply> {
     if destructive_hop(access) {
         return Ok(());
@@ -154,13 +140,6 @@ pub(super) fn secure_hop(access: &DashboardAccess) -> Result<(), Reply> {
     ))
 }
 
-/// Whether this hop may carry a destructive change (AU-1): secure and not a plain network hop, or
-/// a plain hop whose own peer is inside the install's `trusted_networks`.
-///
-/// Every destructive route asks this one question, so none can answer it differently: the
-/// lifecycle bodies through [`secure_hop`], the reset grant and claim in `reset_routes`, the saved
-/// web-session deletion in `native_owners::lifecycle_sessions`, and the settings, preferences and
-/// visibility saves in `native_settings`.
 pub(super) fn destructive_hop(access: &DashboardAccess) -> bool {
     super::policy::destructive_transport(
         access.secure_transport,
@@ -298,13 +277,6 @@ mod tests {
         );
     }
 
-    /// AU-1 and the owner's LAN deployment: `Connection::secure` counts a trusted local network,
-    /// so with `trust_local_network` on a plain LAN peer is "secure" for the credential rules. A
-    /// signed-in peer that is itself inside `trusted_networks` may therefore carry a destructive
-    /// change over plain HTTP (the owner's dashboard at `http://<server IP>:port`). A plain hop
-    /// from any other peer may not: a session minted on the trusted hop and replayed from outside
-    /// the ranges records a plain transport, and that is where AU-1 refused it. Loopback and TLS
-    /// always may.
     #[tokio::test]
     async fn only_a_trusted_peer_may_carry_a_destructive_change_over_a_plain_hop() {
         assert!(
@@ -348,9 +320,6 @@ mod tests {
         );
     }
 
-    /// X2: the mutation admission's origin half was unmeasurable — every fixture set
-    /// origin_present with same_origin, and a request with no Origin header is refused by
-    /// either half alone. Same-origin assumed with no Origin header must be refused.
     #[tokio::test]
     async fn an_absent_origin_is_refused_even_when_the_request_looks_same_origin() {
         let mut request = Request::builder()

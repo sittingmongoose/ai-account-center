@@ -1,4 +1,3 @@
-//! Bounded HTTP transport and conversions matching `scripts/account-usage/desktop_helpers.py`.
 use crate::desktop_usage::{
     Credential, DesktopTransport, HTTP_TIMEOUT_SECS, MAX_RESPONSE_BYTES, UsageError,
 };

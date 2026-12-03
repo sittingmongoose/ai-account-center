@@ -141,7 +141,6 @@ pub fn cache_name(build_id: &str) -> Result<String, &'static str> {
     }
 }
 
-/// Whether `path` is `prefix` or starts with `prefix/`.
 fn is_segment(path: &str, prefix: &str) -> bool {
     path.strip_prefix(prefix)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
@@ -161,7 +160,6 @@ pub fn is_app_page(pathname: &str) -> bool {
         && (bytes.len() == 4 || bytes[4] == b'/')
 }
 
-/// Whether this pathname is under a content-addressed runtime folder, `/pkg/<12 hex>/`.
 fn is_versioned_pkg(pathname: &str) -> bool {
     pathname.strip_prefix("/pkg/").is_some_and(|rest| {
         let bytes = rest.as_bytes();
@@ -194,7 +192,6 @@ pub fn navigation_timeout_ms(is_navigation: bool) -> u32 {
     }
 }
 
-/// ECMAScript's `\s`: the whitespace the retired table's `no-store` pattern skipped.
 fn is_js_space(c: char) -> bool {
     matches!(
         c,
@@ -233,7 +230,6 @@ pub fn is_html(content_type: Option<&str>) -> bool {
     content_type.is_some_and(|t| t.to_lowercase().contains("text/html"))
 }
 
-/// Whether a `/app/<tab>/` address is one of the server's single trailing-slash aliases (case as written).
 fn is_canonical_alias(pathname: &str) -> bool {
     pathname
         .strip_prefix("/app/")
@@ -363,7 +359,6 @@ pub(crate) fn precacheable(
     is_page_address(address) == is_html(content_type)
 }
 
-/// The `/pkg/<12 hex>` folder at the start of `text`, when `text` is `/pkg/<12 hex>/aac_web.js` and then `rest`.
 fn runtime_prefix(text: &str, rest: impl Fn(&str) -> bool) -> Option<&str> {
     let tail = text.strip_prefix("/pkg/")?;
     let id = tail.get(..12)?;
@@ -390,7 +385,6 @@ pub fn installed_runtime<S: AsRef<str>>(precache: &[S]) -> Option<String> {
         .map(str::to_string)
 }
 
-/// `/app/app.css?v=<12 hex>` at the start of `text`, followed by `rest`.
 fn stylesheet_prefix(text: &str, rest: impl Fn(&str) -> bool) -> Option<&str> {
     let tail = text.strip_prefix("/app/app.css?v=")?;
     let id = tail.get(..12)?;

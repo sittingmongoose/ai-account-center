@@ -1,23 +1,3 @@
-//! G17: Home's feed producer. It prepares dashboard sort and reset facts, the Antigravity
-//! inventory envelope, and the Open progress from the dashboard's native owners. The
-//! private `PUT /internal/home-inputs` entry still serves the parity fixtures.
-//!
-//! Every output is the very text the TS producer writes (`JSON.stringify`), or a named decline:
-//! - sort words: printable ASCII only (`aac_num::intl::ascii_compare`, proven against Node's `localeCompare`);
-//!   another word declines `collation` (TS's `localeRanks` answers there until the cut);
-//! - instants: the ES Date Time String Format with an explicit zone (`aac_num::ecma::parse_instant`); a string
-//!   `Date.parse` reads outside that domain declines `date` (the empty string is its proven NaN);
-//! - `toISOString`: years 1970-9999 (`aac_num::ecma::to_iso_string`);
-//! - the envelope's times: safe-integer milliseconds in `readFacts`'s window;
-//! - `String(profile)` of the sign-in rows: absent/null/boolean/string/number only; an object or array declines
-//!   `unsupported` (its coercion is not a proved domain);
-//! - `jsonExact`'s gate: depth at most 64 and no `__proto__` key (a parsed JSON value is otherwise exact).
-//!
-//! The generation rules are `ensure`'s: a source keeps its latest key; a changed key builds once, takes the
-//! next generation (the clock in ms x 1000, only forward, moving past a newer held one), and a push that finds
-//! a newer generation held declines `stale` for this request. A body over the transport's 4 MiB cap is refused
-//! once per key (`unsupported` here; the bridge's own word for the same refusal is `cap`).
-
 use crate::feed::{Feeds, HOME_ANTIGRAVITY, HOME_DASHBOARD, HOME_OPENS};
 use aac_num::ecma::{iso_prefixed, parse_instant, to_iso_string};
 use aac_num::intl::ascii_compare;
@@ -30,18 +10,12 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// `requestRust`'s request cap (`home-feed.ts` `RUST_FEED_CAP`): a generation above it is never sent.
 const FEED_CAP: usize = 4 * 1024 * 1024;
-/// `jsonExact`'s depth cap (`rust-profile-input.ts`).
 const EXACT_DEPTH: usize = 64;
-/// `readFacts`'s safe-integer millisecond window (`rust-read-input.ts`).
 const TIME_MIN: f64 = 100_000_000_000.0;
 const TIME_MAX: f64 = 8_640_000_000_000_000.0;
-/// `Number.isSafeInteger`'s bound.
 const SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
-/// One producer request: the raw Home inputs, as the TS front door reads them (the dashboard with its
-/// `updatedAt` and `server.views`, this process's Open progress, the runtime's inventory).
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Inputs {
@@ -52,8 +26,6 @@ pub(crate) struct Inputs {
     pub(crate) antigravity: Value,
 }
 
-/// `jsonExact` for a parsed JSON value: the depth cap and the `__proto__` refusal. Numbers, strings, booleans,
-/// null, arrays and plain objects are exact by construction (a non-finite number never parses).
 fn json_exact(value: &Value, depth: usize) -> bool {
     if depth > EXACT_DEPTH {
         return false;
@@ -67,7 +39,6 @@ fn json_exact(value: &Value, depth: usize) -> bool {
     }
 }
 
-/// `homeSortWords`: the account ids (a non-string id is `''`) and `String(profile)` of the Claude sign-in rows.
 fn sort_words(dashboard: &Value) -> Result<Vec<String>, Decline> {
     let mut words = Vec::new();
     if let Some(accounts) = dashboard.get("accounts").and_then(Value::as_array) {
@@ -90,7 +61,6 @@ fn sort_words(dashboard: &Value) -> Result<Vec<String>, Decline> {
     Ok(words)
 }
 
-/// `String(value)` for the sign-in profile: the proved coercions only.
 fn string_coercion(value: Option<&Value>) -> Result<String, Decline> {
     match value {
         None => Ok("undefined".into()),
@@ -104,8 +74,6 @@ fn string_coercion(value: Option<&Value>) -> Result<String, Decline> {
     }
 }
 
-/// `localeRanks`: the words deduplicated in first-seen order, sorted by `localeCompare`, equal words sharing a
-/// rank. Outside the printable-ASCII domain the engine's order is not proved, so the producer declines.
 fn ranks(words: &[String]) -> Result<Map<String, Value>, Decline> {
     let mut seen = HashSet::new();
     let mut unique: Vec<&String> = words.iter().filter(|w| seen.insert(w.as_str())).collect();
@@ -126,9 +94,6 @@ fn ranks(words: &[String]) -> Result<Map<String, Value>, Decline> {
     Ok(order)
 }
 
-/// `resetEpochs`: every string `markPassedResets` hands to `Date.parse` (the account's `sampledAt`, each
-/// window's `resetAt` and `sampledAt`), first-seen order, the finite epoch or null. A string the engine reads
-/// outside the proved instant domain declines the generation (TS writes its `Date.parse` answer there).
 fn reset_epochs(dashboard: &Value) -> Result<Map<String, Value>, Decline> {
     let accounts = dashboard
         .get("accounts")
@@ -173,8 +138,6 @@ fn reset_epochs(dashboard: &Value) -> Result<Map<String, Value>, Decline> {
     Ok(epochs)
 }
 
-/// The dashboard generation's facts: `{"order": localeRanks(homeSortWords(dashboard)), "epochs":
-/// resetEpochs(dashboard)}`, the text `home-feed.ts` writes.
 pub(crate) fn dashboard_facts(dashboard: &Value) -> Result<Vec<u8>, Decline> {
     let mut facts = Map::new();
     facts.insert(
@@ -185,17 +148,12 @@ pub(crate) fn dashboard_facts(dashboard: &Value) -> Result<Vec<u8>, Decline> {
     Ok(js_json::write(&Value::Object(facts)))
 }
 
-/// The dashboard's change key: `JSON.stringify({...dashboard, updatedAt: ''})` — `updatedAt` blanked in its
-/// own position (appended when absent, as the spread does).
 pub(crate) fn dashboard_text(dashboard: &Value) -> Result<Vec<u8>, Decline> {
     let mut top = dashboard.as_object().ok_or(Decline::Shape)?.clone();
     top.insert("updatedAt".into(), Value::String(String::new()));
     Ok(js_json::write(&Value::Object(top)))
 }
 
-/// `readFacts` over the inventory (ISO epochs and safe-integer times, first-seen order), then the ISO-only
-/// presentation envelope `rustAntigravityInventoryInput` writes: `{data, presentation: {dates, epochs, order}}`
-/// with `order` empty (`rankAll: false`, no extras) and ISO words only (`clockAndDay: false`, UTC).
 pub(crate) fn antigravity_envelope(inventory: &Value) -> Result<Vec<u8>, Decline> {
     if !json_exact(inventory, 0) {
         return Err(Decline::Shape);
@@ -264,7 +222,6 @@ pub(crate) fn antigravity_envelope(inventory: &Value) -> Result<Vec<u8>, Decline
     Ok(js_json::write(&Value::Object(envelope)))
 }
 
-/// What one source holds: its SHA-256 change digest and the generation the service holds (or refusal).
 struct Held {
     key: [u8; 32],
     generation: Option<String>,
@@ -278,12 +235,10 @@ fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
 
 #[derive(Default)]
 struct State {
-    /// The last generation number this producer issued (the clock in ms x 1000, only forward).
     last: u64,
     sources: HashMap<String, Held>,
 }
 
-/// The Home feed producer of one boot: the per-source change keys and generations, in process.
 #[derive(Default)]
 pub(crate) struct HomeProducer {
     state: Mutex<State>,
@@ -295,13 +250,11 @@ fn now_ms() -> u64 {
         .map_or(0, |elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(0))
 }
 
-/// `nextGeneration`: only forward, from the clock (ms x 1000).
 fn next_generation(last: &mut u64) -> String {
     *last = (*last + 1).max(now_ms() * 1000);
     last.to_string()
 }
 
-/// `seen`: a newer held generation moves the counter past it.
 fn seen(last: &mut u64, held: &str) {
     if let Ok(number) = held.parse::<u64>()
         && number > *last
@@ -311,9 +264,6 @@ fn seen(last: &mut u64, held: &str) {
 }
 
 impl HomeProducer {
-    /// Produce the three Home generations for one request's raw inputs, pushing only what changed, and name
-    /// the generations the service holds. A decline leaves the sources it did not record as they were; the
-    /// next request produces again (as `ensure` does).
     pub(crate) fn produce(&self, feeds: &Feeds, inputs: &Inputs) -> Result<Value, Decline> {
         if inputs.platform != "mac" && inputs.platform != "windows" {
             return Err(Decline::Shape);
@@ -352,8 +302,6 @@ impl HomeProducer {
     }
 }
 
-/// `ensure` for one source, in process: the held key answers at once; a changed key builds, takes the next
-/// generation and puts it; a newer held generation declines `stale`; an over-cap body is refused once per key.
 fn ensure_source(
     state: &mut State,
     feeds: &Feeds,
@@ -558,9 +506,6 @@ mod tests {
             .expect("the held dashboard prepares");
     }
 
-    /// The TS producer's own outputs (the Home corpus and the large fixture, generated by
-    /// `tests/spec` from the dist modules): every proved input's texts are byte-equal; an input outside the
-    /// proved domains declines. The push gates (`prepare_*`) are the fed path's own, shared with the TS push.
     #[test]
     fn the_producer_texts_are_the_ts_producer_texts() {
         let goldens: Value = serde_json::from_str(include_str!(

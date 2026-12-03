@@ -19,8 +19,6 @@ pub struct Resolved {
     pub pin: Option<UsageIdentity>,
 }
 
-/// A per-key OpenCode Go row id (`<discover entry id>:<identity digest>`, card OCG1): the
-/// entry id it expands from, or None for any other id.
 pub(crate) fn discovered_key_id(id: &str) -> Option<&str> {
     let (base, digest) = id.rsplit_once(':')?;
     (base.starts_with("opencode-go:")
@@ -32,12 +30,8 @@ pub(crate) fn discovered_key_id(id: &str) -> Option<&str> {
     .then_some(base)
 }
 
-/// The TS per-source forced-refresh debounce (`REFRESH_DEBOUNCE_MS`).
 const REFRESH_DEBOUNCE_MS: i64 = 5_000;
 
-/// The TS `force = refresh && now - cache.refreshedAt >= REFRESH_DEBOUNCE_MS`:
-/// the first Re-check and one after the window force a read; a second inside it
-/// keeps the collector's ordinary cache. The stamp moves only when it forces.
 fn forced_refresh(forced: &mut HashMap<String, i64>, id: &str, now: i64) -> bool {
     let last = forced.get(id).copied().unwrap_or(i64::MIN);
     let force = now.saturating_sub(last) >= REFRESH_DEBOUNCE_MS;
@@ -47,8 +41,6 @@ fn forced_refresh(forced: &mut HashMap<String, i64>, id: &str, now: i64) -> bool
     force
 }
 
-/// The publication guard compares the same fields as the TS Re-check binding:
-/// provider, platform, SSH alias and credential selector, never the label.
 fn same_binding(current: &Source, expected: &Source) -> bool {
     current.provider == expected.provider
         && current.platform == expected.platform
@@ -163,7 +155,6 @@ impl Producer {
         .await
     }
 
-    /// Probe a tentative key through the same provider collector as a dashboard re-check.
     pub(crate) async fn probe_key(&self, source: &Source, now: i64) -> Value {
         self.additional_row(source, false, now, true).await
     }
@@ -369,8 +360,6 @@ mod tests {
         }
     }
 
-    /// The version 1 manifest keeps its existing policy: a valid one supplies
-    /// the default source, an invalid one names nothing, and no account is 404.
     #[tokio::test]
     async fn a_legacy_manifest_resolves_only_its_valid_defaults() {
         let dir = tempfile::tempdir().expect("fixture root");
@@ -402,9 +391,6 @@ mod tests {
         assert!(producer.resolve_recheck("cursor:usage").await.is_none());
     }
 
-    /// Lane J's PublishIfCurrent over the shared cache: one row is replaced in
-    /// every held selector, unrelated rows of the latest concurrent generation
-    /// stay, and a host or credential change publishes nothing.
     #[tokio::test]
     async fn a_recheck_replaces_one_row_only_while_its_binding_holds() {
         let dir = tempfile::tempdir().expect("fixture root");
@@ -541,8 +527,6 @@ mod tests {
         assert_eq!(held(&cache, "mac", false).0, before);
     }
 
-    /// Fixture helper transport: OpenCode Go stores on Ubuntu with three keys (a, b, c), two of
-    /// them also held by the registry's key slots; a collect answers the asked key's own reading.
     struct StoredKeys {
         collected: std::sync::Mutex<Vec<String>>,
     }
@@ -610,8 +594,6 @@ mod tests {
         }
     }
 
-    /// Card OCG1 follow-up: Re-check finds each per-key OpenCode Go row and reads that one key,
-    /// with the same pinning and no-duplicate rules as sampling; an unknown id stays unknown.
     #[tokio::test]
     async fn a_recheck_reads_each_stored_opencode_go_key_of_its_own_row() {
         let dir = tempfile::tempdir().expect("fixture root");
@@ -740,7 +722,6 @@ mod tests {
         }
     }
 
-    /// Three-key inventory without named registry entries: each key returns its own reading.
     struct ThreeStoredKeys {
         now: std::sync::atomic::AtomicI64,
         unreadable: std::sync::atomic::AtomicBool,
@@ -820,8 +801,6 @@ mod tests {
         }
     }
 
-    /// Astra Medium 1: the same three-key inventory expands to three pinned requests and three
-    /// rows for sampling and single-row Re-check under default, version 1 and version 2.
     #[tokio::test]
     async fn three_stored_opencode_go_keys_expand_for_default_v1_and_v2() {
         let expected = [

@@ -103,8 +103,6 @@ mod tests {
         assert_eq!(round_word(1e30), None);
     }
 
-    /// Release 60: a live reading reaches 1e15 (token budgets in the trillions are real), integer or not; beyond it
-    /// the honest unavailable stays.
     #[test]
     fn the_reading_domain_reaches_the_trillions_and_still_bounds_a_corrupt_count() {
         for x in [

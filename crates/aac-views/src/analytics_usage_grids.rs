@@ -22,26 +22,20 @@ use serde_json::{Value, json};
 /// The heatmap's weekday names, Monday first (`WD`).
 pub const WD: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
-/// The heatmap's default grid width (`DEFAULT_SIZES.heat.w`).
 const HEAT_DEFAULT_W: f64 = 1320.0;
-/// The daily chart's default box (`DEFAULT_SIZES.daily`).
 const DAILY_DEFAULT: (f64, f64) = (1320.0, 240.0);
-/// The daily chart's padding (`DAILY_PAD`).
 const DAILY_PAD: (f64, f64, f64, f64) = (58.0, 14.0, 18.0, 30.0);
 
-/// A UTC window for the heatmap's nominal hour labels (the engine formats `Date.UTC(2026,0,1,h)` in UTC).
 fn utc_window() -> Zone {
     let from = 1_767_225_600_000_i64;
     Zone::proven(from, from + 400 * 24 * H, &[[from, 0]]).expect("a UTC window")
 }
 
-/// `hourLab`: the nominal hour of `Date.UTC(2026, 0, 1, h)` ("12 AM", "3 PM").
 fn hour_lab(hour: i64, style: intl::Style) -> R<String> {
     let at = 1_767_225_600_000_i64 + hour * H;
     analytics_view::hour_txt(&utc_window(), style, at).ok_or(js::Decline("locale"))
 }
 
-/// One heat cell as the view writes it.
 #[derive(Clone, Copy, Debug, Default)]
 struct Cell {
     value: Option<f64>,
@@ -496,7 +490,6 @@ pub fn daily_view(
     }))
 }
 
-/// The activity with only the filtered rows, for the bucketed charts.
 fn filtered_activity(data: &ActivityData, range: &PageRange, provider: &str) -> Activity {
     let mut activity = data.activity();
     activity.hours = rows_in(data, range, provider);

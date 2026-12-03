@@ -24,19 +24,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const DAY_MS: i64 = 86_400_000;
 
-/// The claude settle/steady ceiling the bench asserts when `AAC_R4_MAX_MIB` is unset. Three runs
-/// on Nas1 on 2026-11-30 read settle 20.0, 20.1, 27.7 MiB and steady 20.1, 19.8, 25.4 MiB for the
-/// same binary, so the ceiling sits at 40 MiB, roughly 1.4x the worst reading, rather than at a
-/// number that run-to-run noise on a shared machine can trip. A regression that reads a transcript
-/// or a whole database into memory is hundreds of MiB, so the ceiling still catches it.
-///
-/// `AAC_R4_MAX_MIB` overrides the number, which is how a shape change gets a different budget
-/// explicitly; the point of the default is that the bench checks one whenever it runs instead of
-/// only when someone remembers to set it.
 const DEFAULT_CLAUDE_MAX_MIB: f64 = 40.0;
 
-/// The antigravity ceiling on the same terms as `DEFAULT_CLAUDE_MAX_MIB`. Three runs read 23.5,
-/// 27.7 and 29.0 MiB, so the ceiling is the same 40 MiB.
 const DEFAULT_ANTIGRAVITY_MAX_MIB: f64 = 40.0;
 
 fn knob(name: &str, default: usize) -> usize {
@@ -67,8 +56,6 @@ fn iso(ms: i64) -> String {
     )
 }
 
-/// One assistant response with usage, carrying `body` bytes of tool input like a real
-/// transcript line (an edited file, a long answer).
 fn claude_line(session: &str, n: usize, at_ms: i64, body: usize) -> String {
     let text = "x".repeat(body);
     format!(
@@ -111,7 +98,6 @@ fn session_id(i: usize) -> String {
     format!("{i:08x}-1111-4222-8333-{:012x}", i * 7919)
 }
 
-/// Writes the home; returns the active transcripts (appended to before the settle pass).
 fn build_home(home: &Path, shape: &Shape, now: i64) -> Vec<(PathBuf, String)> {
     let projects = home.join(".claude/projects");
     let old = now - 5 * DAY_MS;
@@ -163,8 +149,6 @@ fn build_home(home: &Path, shape: &Shape, now: i64) -> Vec<(PathBuf, String)> {
     active
 }
 
-/// Runs the agent once on `frame` under `/usr/bin/time` (a clean fork origin, as `tests/agent.rs`
-/// explains) and returns its answer and its peak resident memory in KiB.
 fn run_agent(binary: &Path, home: &Path, frame: &[u8]) -> (Value, u64) {
     let metric = home.join("agent-maxrss.txt");
     let mut child = std::process::Command::new("/usr/bin/time")
@@ -345,8 +329,6 @@ fn pb_bytes(field: u64, value: &[u8], out: &mut Vec<u8>) {
     out.extend_from_slice(value);
 }
 
-/// One Antigravity step's metadata: a usage record (tokens, ids), the model, a timestamp, and
-/// `pad` bytes of the other step detail the reader skips.
 fn agy_step(i: u64, at_s: u64, pad: usize) -> Vec<u8> {
     let mut usage = Vec::new();
     pb_int(1, 1035, &mut usage);

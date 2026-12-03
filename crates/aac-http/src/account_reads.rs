@@ -1,9 +1,3 @@
-//! GET /api/accounts/visibility and /api/accounts/preferences from the existing files, read-only.
-//! Ports `readAccountVisibility` (with `readPrivateJsonFile`) and `readDashboardPreferences`.
-//! Rust answers only a read it can prove equal to the TS reader, side effects included: every
-//! case where TS logs (corrupt or migrated preferences), answers an error (an unsafe or invalid
-//! visibility file), or could parse what strict JSON refuses returns `None`, and the bridge
-//! serves the TS reader.
 use serde_json::{Map, Value, json};
 
 type Object = Map<String, Value>;
@@ -15,11 +9,6 @@ use std::path::Path;
 
 pub(crate) const COMPUTERS: &str = include_str!("../../../web-dashboard/public/computers.json");
 
-/// Whether the private-store folder logs its group-writable line, or refuses (`None`).
-/// The boot root is canonical, so it is never the symlinked-folder case (the bridge sends a
-/// symlinked or other folder to TS before forwarding).
-/// Windows reports synthetic permission bits and owns the folder by its profile ACL, so the
-/// TS reader treats every folder as private there; so does this one.
 #[cfg(unix)]
 pub(crate) fn store_folder(root: &Path) -> Option<Vec<Value>> {
     use std::os::unix::fs::MetadataExt;
@@ -43,13 +32,6 @@ fn record(value: &Value) -> Option<&Object> {
     value.as_object()
 }
 
-/// `^[a-z0-9][a-z0-9-]{0,31}(?::[A-Za-z0-9@._+-]{1,128}){1,2}$` or a retired console wallet id.
-///
-/// The retired `plan-opencode-go-console-{mac,web}-<12 hex>` shape is accepted for one reason: a
-/// stored `hiddenAccountIds` list may still name one, and refusing it would take the whole list with
-/// it (the audit's F16, `crates/aac-http/tests/account_reads.rs`). Nothing may treat a match here as
-/// a *live* account id — the handlers that know better (`lifecycle_login`, `recheck`) already answer
-/// it as retired. Do not add a new shape here for the same reason.
 pub(crate) fn public_account_id(value: &Value) -> bool {
     let Some(id) = value.as_str() else {
         return false;
@@ -98,12 +80,10 @@ fn unique(values: Vec<Value>) -> Vec<Value> {
     out
 }
 
-/// `parseProviderList` of an already-filtered list.
 fn provider_list(values: Vec<Value>) -> Option<Vec<Value>> {
     (values.len() <= 32).then(|| unique(values))
 }
 
-/// `parseIdList`.
 pub(crate) fn id_list(value: &Value) -> Option<Vec<Value>> {
     let values = value.as_array()?;
     (values.len() <= 128 && values.iter().all(public_account_id)).then(|| unique(values.clone()))
@@ -123,7 +103,6 @@ pub(crate) fn known_providers(value: &Value) -> Option<Vec<Value>> {
     )
 }
 
-/// `parseVisibilityFile`; `None` is its null (the file is unavailable).
 fn parse_visibility(value: &Value) -> Option<Value> {
     let file = record(value)?;
     if file.get("version").and_then(Value::as_f64) != Some(1.0) {
@@ -157,7 +136,6 @@ fn parse_visibility(value: &Value) -> Option<Value> {
     }))
 }
 
-/// The visibility reply: `{visibility, folderWarnings}`, or `None` for the TS reader.
 pub(crate) fn visibility(root: &Path) -> Option<Value> {
     let warnings = store_folder(root)?;
     let (file, policy) = crate::registered::file(root, "account-visibility")?;
@@ -174,8 +152,6 @@ pub(crate) fn visibility(root: &Path) -> Option<Value> {
     Some(json!({ "visibility": lists, "folderWarnings": warnings }))
 }
 
-/// Every computer's `machineId`, in table order: TS `MACHINE_IDS`
-/// (src/web-server/services/dashboard-hosts.ts) reads the same file.
 pub(crate) fn machine_ids() -> Option<Vec<String>> {
     machine_ids_in(COMPUTERS)
 }
@@ -189,7 +165,6 @@ pub(crate) fn machine_ids_in(table: &str) -> Option<Vec<String>> {
         .collect()
 }
 
-/// The computers an extra usage-log folder can sit on, and each one's OS.
 pub(crate) fn usage_hosts() -> Option<Vec<(String, String)>> {
     let table: Value = serde_json::from_str(COMPUTERS).ok()?;
     table
@@ -202,9 +177,6 @@ pub(crate) fn usage_hosts() -> Option<Vec<(String, String)>> {
         .collect()
 }
 
-/// `isAccountAnalyticsTimeZone`: the shape, then the IANA table. TS asks `Intl` for the same
-/// database; every zone the Settings page can name is here, and a zone the table lacks is
-/// one the engine would refuse as well.
 pub(crate) fn time_zone(value: Option<&Value>) -> Option<bool> {
     let Some(Value::String(zone)) = value else {
         return Some(false);
@@ -229,9 +201,6 @@ pub(crate) fn time_zone(value: Option<&Value>) -> Option<bool> {
     Some(admits_zone(zone))
 }
 
-/// One IANA name, by the same table `Intl` is built from. The engine also resolves a case
-/// variant (`utc`, `america/new_york`) to the table's spelling, so a case-folded match counts.
-/// A backward-compatibility link the table omits (`US/Eastern`) is still refused.
 fn admits_zone(zone: &str) -> bool {
     zone.parse::<chrono_tz::Tz>().is_ok()
         || chrono_tz::TZ_VARIANTS
@@ -249,7 +218,6 @@ pub(crate) fn public_source_id(id: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
 }
 
-/// `^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*$`
 fn field_path(path: &str) -> bool {
     path.split('.').all(|part| {
         let mut bytes = part.bytes();
@@ -258,7 +226,6 @@ fn field_path(path: &str) -> bool {
     })
 }
 
-/// `isUsageLogSource(value, allowRemoteJsonl)`.
 pub(crate) fn usage_log_source(
     value: &Value,
     allow_remote_jsonl: bool,
@@ -331,7 +298,6 @@ pub(crate) fn usage_log_source(
     })
 }
 
-/// `isDashboardPreferences`; `None` when the zone needs the engine's zone data.
 pub(crate) fn preferences_valid(prefs: &Object, hosts: &[(String, String)]) -> Option<bool> {
     let keys = ["timeZone", "snapshotCleanup", "usageLogSources"];
     if !prefs.keys().all(|key| keys.contains(&key.as_str())) {
@@ -376,7 +342,6 @@ pub(crate) fn defaults() -> Object {
     defaults
 }
 
-/// `readPrimaryPreferences`, except every logging case (corrupt, migrated) is `None`.
 fn primary(root: &Path, hosts: &[(String, String)]) -> Option<Object> {
     let (file, policy) = crate::registered::file(root, "dashboard-preferences")?;
     let bytes = match aac_files::read::read(&file, &policy.leaf(Leaf::Absent)) {
@@ -422,7 +387,6 @@ fn primary(root: &Path, hosts: &[(String, String)]) -> Option<Object> {
     )
 }
 
-/// Recompose the persisted reply for a write already validated by the TS route.
 pub(crate) fn prepared_preferences(primary: Value, companion: &mut Vec<Value>) -> Option<Value> {
     let hosts = usage_hosts()?;
     let mut proof = primary.as_object()?.clone();
@@ -457,7 +421,6 @@ pub(crate) fn prepared_preferences(primary: Value, companion: &mut Vec<Value>) -
     }))
 }
 
-/// The preferences reply, or `None` for the TS reader.
 pub(crate) fn preferences(root: &Path) -> Option<Value> {
     let (transaction, policy) =
         crate::registered::file(root, crate::preferences_write::TRANSACTION)?;
@@ -515,8 +478,6 @@ pub(crate) fn preferences(root: &Path) -> Option<Value> {
     }))
 }
 
-/// One account read for the shared read-route dispatch: the two file reads (no body) or the two
-/// compositions over their TS input (`None` asks for the logged TS fallback).
 pub(crate) fn answer(path: &str, root: &Path, bytes: &[u8]) -> Option<Value> {
     match path {
         "/api/accounts/visibility" if bytes.is_empty() => visibility(root),
@@ -535,8 +496,6 @@ pub(crate) fn answer(path: &str, root: &Path, bytes: &[u8]) -> Option<Value> {
     }
 }
 
-/// R5/A2: the owned Analytics envelope (`data.owned: true`) composes from the hosted Engine in
-/// process. `None` keeps the shared dispatch (the part-3 composition); a missing engine declines.
 pub(crate) fn owned_analytics(
     store: Option<&std::sync::Arc<crate::store_host::StoreHost>>,
     bytes: &[u8],
@@ -555,8 +514,6 @@ pub(crate) fn owned_analytics(
 
 #[cfg(test)]
 mod table_tests {
-    //! The shared tables reach these readers (DESIGN-M3-COMPLETE 2.4). Under
-    //! `--features aac-providers/synthetic-table` the synthetic rows must appear here.
     use super::*;
 
     #[test]

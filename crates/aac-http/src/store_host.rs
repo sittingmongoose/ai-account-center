@@ -1,11 +1,3 @@
-//! The store host. The service opens the history store's Engine itself (the boot's
-//! `store` config) and serves `POST /internal/store/<method>` with one JSON method
-//! contract (`aac_store::ops::dispatch`): one method name and a JSON argument in, the
-//! JSON answer text or `<code>: <message>` out. The kernel lock (`store.lock`) stays the
-//! single-writer proof: this process holds it, so another open elsewhere is refused, and
-//! a crash releases it for the restart. Maintenance, the daily backup with its share
-//! copy and the weekly verify, compaction and redb snapshot run here with their intervals
-//! and `last_*` meta keys.
 use aac_store::engine::Engine;
 use aac_store::ops::{self, Slot};
 use aac_views::decline::Decline;
@@ -19,25 +11,17 @@ use std::sync::{
 };
 use std::time::Duration;
 
-/// Store calls in flight at most (L1's store pool size). Unlike the read pools, a full pool
-/// queues: the NAPI binding queues on libuv's pool too, and a producer must not lose a
-/// write to a `busy` decline the in-process store never gave.
 const STORE_PERMITS: usize = 4;
-/// The longest store request body (`captureReports` already caps its batch at 8 MiB in ops).
 #[cfg(unix)]
 pub(crate) const STORE_INPUT_CAP: usize = 16 * 1024 * 1024;
 
 const MINUTE_MS: u64 = 60_000;
 const DAY_MS: u64 = 86_400_000;
-/// TS's maintenance cadence (`store-service.ts`): first pass minutes after start, then
-/// every 15 minutes; backup daily; verify, compaction and the redb snapshot weekly.
 const FIRST_PASS_MS: u64 = 3 * MINUTE_MS;
 const MAINTAIN_EVERY_MS: u64 = 15 * MINUTE_MS;
 const BACKUP_EVERY_MS: u64 = DAY_MS;
 const REDB_BACKUP_EVERY_MS: u64 = 7 * DAY_MS;
 const VERIFY_EVERY_MS: u64 = 7 * DAY_MS;
-/// How long a read waits for the boot open before it answers busy instead of parking one of
-/// the store's few threads for the whole open.
 const READY_WAIT: Duration = Duration::from_secs(2);
 const CLOSE_BUDGET: Duration = Duration::from_secs(20);
 const CLOSE_POLL: Duration = Duration::from_millis(10);
@@ -73,7 +57,6 @@ pub struct StoreBoot {
 }
 
 impl StoreBoot {
-    /// Use the existing store settings when the public listener hosts the engine itself.
     pub(crate) fn for_public(root: &std::path::Path) -> Option<Self> {
         if disabled_for_public(root) {
             return None;
@@ -115,9 +98,6 @@ impl StoreBoot {
         args.to_string()
     }
 
-    /// Where backups are copied off this computer: the port of TS's `shareBackupRoot`.
-    /// Only an existing `share/ai-account-center` folder is used: an unmounted share never
-    /// grows a local folder.
     fn share_root(&self, instance_id: &str) -> Option<PathBuf> {
         if let Some(dir) = &self.share_backup_dir {
             return Some(dir.clone());
@@ -141,7 +121,6 @@ impl StoreBoot {
     }
 }
 
-/// The explicit store feature switch, independently of its host.
 pub(crate) fn disabled() -> bool {
     std::env::var("AAC_STORE").is_ok_and(|value| value.trim().eq_ignore_ascii_case("off"))
 }
@@ -168,8 +147,6 @@ pub(crate) fn disabled_for_public(root: &std::path::Path) -> bool {
         })
 }
 
-/// In-memory mirror of a job failure record: keeps the monotonic sequence and fixed code
-/// visible through `hostJobs` even when `aac.redb` refuses `set_meta`.
 #[derive(Clone)]
 struct JobFailure {
     seq: u64,
@@ -178,8 +155,6 @@ struct JobFailure {
     persisted: bool,
 }
 
-/// The job loop's record, readable through the `hostJobs` method (never in `status`, whose
-/// shape the goldens pin).
 #[derive(Default)]
 struct Jobs {
     passes: u64,
@@ -192,17 +167,12 @@ struct Jobs {
 }
 
 struct State {
-    /// The boot open finished (successfully or not); socket calls wait for it.
     ready: bool,
     boot_error: Option<String>,
-    /// This host's identity: a supervised restart is a new process (new id), so the dashboard
-    /// watch can tell a reopened store's persisted record from a failure it already reported.
     instance: String,
     jobs: Jobs,
 }
 
-/// One queued store call: the method contract plus the channel that carries its answer back
-/// to the async handler. The reply is dropped (the caller hung up) without disturbing the run.
 type AcceptedReceiptsReply = Result<(u64, u64, Vec<aac_store::runs::AcceptedReceipt>), String>;
 
 enum StoreCall {
@@ -211,15 +181,11 @@ enum StoreCall {
         args: String,
         reply: tokio::sync::oneshot::Sender<Result<String, String>>,
     },
-    /// The Scoreboard's typed snapshot read: `(engine_incarnation, resolved_history)`,
-    /// shared by `Arc` instead of serialized through `runsQuery` text.
     RunsHistory {
         reply: tokio::sync::oneshot::Sender<
             Result<(u64, Arc<aac_store::runs::ResolvedHistory>), String>,
         >,
     },
-    /// The Scoreboard's aggregate-backed read: precomputed per-model/per-task-type totals
-    /// plus bounded recent windows in one MVCC redb read transaction (no payload reads).
     ScoreboardRead {
         filter: aac_store::scoreboard_agg::ScoreboardFilter,
         extra_problems: Vec<(String, Option<i64>)>,
@@ -227,18 +193,11 @@ enum StoreCall {
         reply:
             tokio::sync::oneshot::Sender<Result<aac_store::scoreboard_agg::ScoreboardRead, String>>,
     },
-    /// Accepted readers-check receipts resolved by path from current `RUN_FILE` state:
-    /// `(generation, file_rev, receipts)` (no payload reads, no `ResolvedHistory`).
     AcceptedReceipts {
         reply: tokio::sync::oneshot::Sender<AcceptedReceiptsReply>,
     },
 }
 
-/// The hosted store: one Engine slot behind the NAPI method contract, plus its jobs. Calls run
-/// on a dedicated pool of [`STORE_PERMITS`] threads fed by one queue, not the shared blocking
-/// pool: a store call costs one handoff to a store thread and one wake back, and never contends
-/// with the read routes' blocking tasks. The queue is work-conserving — whichever store thread
-/// is free takes the next call, so a long backup on one thread does not queue reads behind it.
 pub(crate) struct StoreHost {
     boot: StoreBoot,
     slot: Slot,
@@ -257,8 +216,6 @@ fn meta_ms(value: Option<String>) -> i64 {
         .unwrap_or(0)
 }
 
-/// One host's identity (never persisted): a supervised restart opens a new process, so a new
-/// id; the counter keeps two hosts in one process (the tests) apart.
 fn host_instance() -> String {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let count = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -349,10 +306,6 @@ impl StoreHost {
         host
     }
 
-    /// The boot open, on a blocking thread at service start: the same `open` TS would have
-    /// sent the NAPI module, with the boot's arguments. A failure (another holder, a newer
-    /// store) is kept and named by `hostJobs`; the service still serves its other routes,
-    /// and TS's `open` retries the dispatch and gets the same code.
     pub(crate) fn open_at_boot(self: &Arc<Self>) {
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             ops::open_slot(&self.slot, &self.boot.open_args())
@@ -407,7 +360,6 @@ impl StoreHost {
         }
     }
 
-    /// True once the boot open finished, waiting at most `wait` for it.
     fn ready_within(&self, wait: Duration) -> bool {
         let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let (state, _) = self
@@ -417,7 +369,6 @@ impl StoreHost {
         state.ready
     }
 
-    /// A read's bounded wait for the boot open: busy, never a parked store thread.
     fn read_ready(&self) -> Result<(), String> {
         if self.ready_within(READY_WAIT) {
             Ok(())
@@ -426,10 +377,6 @@ impl StoreHost {
         }
     }
 
-    /// A usage read's (history, at, burn) bounded wait for the boot open, like the other reads:
-    /// `Ok` once the engine is open, `Busy` (retryable) while the open still runs after
-    /// [`READY_WAIT`], `Unsupported` once the open ended without an engine. The boot open no
-    /// longer holds the slot, so "no engine yet" alone must not read as "no store here".
     pub(crate) async fn usage_read_ready(self: &Arc<Self>) -> Result<(), Decline> {
         if self.engine().is_some() {
             return Ok(());
@@ -445,35 +392,27 @@ impl StoreHost {
         }
     }
 
-    /// R5/A2: the owned Analytics read composes from this Engine in process.
     pub(crate) fn analytics_engine(&self) -> Option<Arc<Engine>> {
         self.engine()
     }
 
-    /// The local Scoreboard publishes its derived inputs through the current Engine.
     pub(crate) fn scoreboard_engine(&self) -> Option<Arc<Engine>> {
         self.engine()
     }
 
-    /// Unique incarnation id of the currently open `Engine`, or `None` when closed.
     pub(crate) fn engine_incarnation(&self) -> Option<u64> {
         self.engine().map(|engine| engine.incarnation())
     }
 
-    /// Persisted run-file state revision (`RUN_META["file_rev"]`), advanced inside the same redb
-    /// write transaction as every `run.*` commit, file-state repair, or aggregate rebuild.
     pub(crate) fn runs_file_rev(&self) -> Option<u64> {
         self.engine().map(|engine| engine.runs_file_rev())
     }
 
-    /// Test-only accessor for the currently open `Engine`.
     #[cfg(test)]
     pub(crate) fn engine_for_test(&self) -> Option<Arc<aac_store::engine::Engine>> {
         self.engine()
     }
 
-    /// Why [`Self::analytics_engine`] has no engine, as a reader's fixed cause: still opening or
-    /// closed for a restore is a read in progress; a failed boot open is an unsafe store.
     pub(crate) fn engine_unavailable_cause(&self) -> &'static str {
         let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if state.ready && state.boot_error.is_some() {
@@ -491,11 +430,6 @@ impl StoreHost {
             .map(Arc::clone)
     }
 
-    /// One store call from the front door. Queued on the store pool, run on a store thread,
-    /// with no deadline: `backup` and `maintain` take as long as they take, as they did in
-    /// process. The answer is the dispatch's JSON text; an error is its `<code>: <message>`,
-    /// exactly what the NAPI binding rejects with. A dropped caller (a hung-up request) does
-    /// not cancel the run: an admitted write may still commit, as it did on the blocking pool.
     pub(crate) async fn call(&self, method: String, args: String) -> Result<String, String> {
         let (reply, answer) = tokio::sync::oneshot::channel();
         self.sender
@@ -510,7 +444,6 @@ impl StoreHost {
             .map_err(|_| "service_down: the store host is stopping".to_string())?
     }
 
-    /// A request's resolved Scoreboard history and the incarnation that read it.
     pub(crate) async fn runs_history(
         &self,
     ) -> Result<(u64, Arc<aac_store::runs::ResolvedHistory>), String> {
@@ -539,8 +472,6 @@ impl StoreHost {
         outcome.unwrap_or_else(|_| Err("panic: the store stopped this call".to_string()))
     }
 
-    /// Load one run's projected `run@1` document on demand from redb `RUN_PAYLOAD`, verifying the
-    /// open engine still matches `expected_incarnation` and failing explicitly if missing.
     pub(crate) fn load_run_doc_for(
         &self,
         expected_incarnation: u64,
@@ -558,8 +489,6 @@ impl StoreHost {
         }
     }
 
-    /// Stream projected `run@1` documents one at a time in one MVCC read transaction, verifying
-    /// `expected_incarnation` and failing immediately if any document is missing or unreadable.
     pub(crate) fn for_each_run_doc_for<F>(
         &self,
         expected_incarnation: u64,
@@ -581,8 +510,6 @@ impl StoreHost {
         .map_err(|e| e.to_string())
     }
 
-    /// Read pre-aggregated Scoreboard buckets + metadata directly from `run_sb_*` tables in one
-    /// MVCC redb read transaction (zero `run_payload` reads, zero `ResolvedHistory`).
     pub(crate) async fn scoreboard_read(
         &self,
         filter: aac_store::scoreboard_agg::ScoreboardFilter,
@@ -625,8 +552,6 @@ impl StoreHost {
         outcome.unwrap_or_else(|_| Err("panic: the store stopped this call".to_string()))
     }
 
-    /// Read accepted readers-check receipts resolved by path from current `RUN_FILE` state,
-    /// returning `(generation, file_rev, receipts)` without touching `run_payload`.
     pub(crate) async fn accepted_receipts(
         &self,
     ) -> Result<(u64, u64, Vec<aac_store::runs::AcceptedReceipt>), String> {
@@ -714,10 +639,6 @@ impl StoreHost {
         outcome.unwrap_or_else(|_| Err("panic: the store stopped this call".to_string()))
     }
 
-    /// G14/G15: the owned read's pricing facts, resolved in Rust over the store dictionary
-    /// (`Resolver::facts_table`, byte-equal to the TS bridge's table). Null when the dictionary
-    /// exceeds the pair cap, as the TS bridge declines. The resolver reads the same
-    /// `<ccsDir>/models-dev-registry-cache.json` the TS refresh writes.
     fn pricing_facts_json(&self) -> Result<String, String> {
         let engine = self
             .engine()
@@ -744,9 +665,6 @@ impl StoreHost {
         Ok(Value::Object(table).to_string())
     }
 
-    /// TS's `open` once per boot: the engine the boot opened is the answer (its status, as
-    /// dispatch's `open` returns), never a second open. Another folder is refused, and a
-    /// slot left empty (a close, a failed boot open) opens through dispatch as usual.
     fn open_idempotent(&self, args: &str) -> Result<String, String> {
         #[derive(Deserialize)]
         struct Dir {
@@ -838,8 +756,6 @@ impl StoreHost {
         .to_string()
     }
 
-    /// `/api/store/status` from the Engine in process (R3): the writer's own `status`,
-    /// admitted by the same shape check the snapshot path uses. No engine, no answer.
     pub(crate) fn status_value(&self) -> Result<Value, Decline> {
         self.status_value_measuring(|engine| {
             if let Err(error) = engine.refresh_stats() {
@@ -863,8 +779,6 @@ impl StoreHost {
             return Ok(json!({"state": "unavailable", "reason": reason}));
         };
         let status = ops::call(&engine, "status", "{}").map_err(|_| Decline::Internal)?;
-        // Byte statistics walk the whole file: measured on their own thread when due, so this
-        // read and the next never wait for them (the answer names when they were measured).
         if stats_thread
             .as_ref()
             .is_none_or(std::thread::JoinHandle::is_finished)
@@ -882,7 +796,6 @@ impl StoreHost {
         aac_store::read_status::from_writer(&status).ok_or(Decline::Unsupported)
     }
 
-    /// Run the same periodic maintenance and backups for either transport.
     pub(crate) async fn jobs(self: Arc<Self>, stop: Arc<AtomicBool>) {
         tokio::time::sleep(Duration::from_millis(FIRST_PASS_MS)).await;
         while !stop.load(Ordering::Acquire) {
@@ -893,10 +806,6 @@ impl StoreHost {
         }
     }
 
-    /// One maintenance pass, TS's loop body with its intervals and meta keys: maintain
-    /// (weekly verify and compaction by `last_verify_ms`), then a daily backup to
-    /// `store/backups` and the share copy, with a redb snapshot weekly by
-    /// `ts:last_redb_backup_ms`. Runs on a blocking thread; a closed store is a no-op.
     pub(crate) fn job_pass(&self, now: u64) {
         let outcome =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.job_pass_inner(now)));
@@ -1043,11 +952,6 @@ impl StoreHost {
         Ok(share_failed)
     }
 
-    /// A clean close when the service ends, whatever TS managed to ask first: producers may
-    /// still be stopping, but the logs seal and the shutdown is marked clean (dispatch's
-    /// `close` on an empty slot is already a no-op).
-    /// The boot open no longer holds the slot while it runs, so a close that arrives during it
-    /// first lets it finish (bounded), then closes the engine it opened.
     pub(crate) fn close_engine(&self) -> Result<(), String> {
         self.close_engine_within(CLOSE_BUDGET)
     }
@@ -1097,8 +1001,6 @@ impl StoreHost {
     }
 }
 
-/// A job failure's fixed code, as TS's `storeErrorCode` reads it: the `<code>:` prefix when
-/// it is one, else `unknown`. The message itself can name private paths and never persists.
 fn job_error_code(error: &str) -> String {
     let code = error.split(": ").next().unwrap_or("");
     if !code.is_empty() && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
@@ -1108,8 +1010,6 @@ fn job_error_code(error: &str) -> String {
     }
 }
 
-/// A persisted failure record, or null when none exists: one meta value holding the
-/// monotonic sequence and the code/time, written as one record so a crash cannot split them.
 fn failure_record(engine: &Engine, key: &str) -> Value {
     engine
         .get_meta(key)
@@ -1119,7 +1019,6 @@ fn failure_record(engine: &Engine, key: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// The last persisted failure sequence for a record key, or 0 when none exists.
 fn persisted_failure_seq(engine: &Engine, key: &str) -> u64 {
     failure_record(engine, key)["seq"].as_u64().unwrap_or(0)
 }
@@ -1361,13 +1260,6 @@ mod tests {
             .map_err(|e| e.to_string())
     }
 
-    /// R3: the 15-minute maintenance pass reads only the two meta keys it decides on, never
-    /// the whole database. The old `ops::call("status")` walked every B-tree page through
-    /// `redb::WriteTransaction::stats()` just to reach `meta` — a ~259 MiB spike on a 1.2 GB
-    /// store. This pins the fix with the pass's own I/O: on a store holding a 64 MiB scanner
-    /// checkpoint, a pass that is not due for backup must read far less than that checkpoint.
-    /// The base (full `status`) reads the whole checkpoint and fails; `get_meta` point reads
-    /// pass. The decisions themselves are covered by the stamp tests below.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_maintenance_pass_reads_only_meta_not_the_whole_store() -> Result<(), String> {
@@ -1412,8 +1304,6 @@ mod tests {
         Ok(())
     }
 
-    /// N3: while the boot open runs, reads answer busy within the bounded wait instead of
-    /// parking one of the store's few threads; once it opens they answer as before.
     #[test]
     fn reads_answer_busy_while_the_boot_open_runs() -> Result<(), String> {
         let root = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -1442,8 +1332,6 @@ mod tests {
         Ok(())
     }
 
-    /// N3 follow-up: a usage read that arrives while the boot open runs waits for it (bounded)
-    /// or answers a retryable busy, never "no store"; a failed open is still unsupported.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_usage_read_during_the_boot_open_is_never_a_missing_store() -> Result<(), String> {
         let root = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -1459,7 +1347,6 @@ mod tests {
         open.join().map_err(|_| "the open panicked".to_string())?;
         assert_eq!(host.usage_read_ready().await, Ok(()));
         host.close_engine()?;
-        // A failed open (the store directory is a file): unsupported, as before.
         let blocked = root.path().join("a-file");
         std::fs::write(&blocked, b"x").map_err(|e| e.to_string())?;
         let failed = StoreHost::new(boot(blocked));
@@ -1468,8 +1355,6 @@ mod tests {
         Ok(())
     }
 
-    /// N3: the boot open does not hold the slot while it runs: asking for the engine answers
-    /// "not open yet" at once, so Analytics can decline busy instead of waiting out the open.
     #[test]
     fn asking_for_the_engine_never_waits_behind_the_boot_open() -> Result<(), String> {
         let root = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -1532,8 +1417,6 @@ mod tests {
         Ok(())
     }
 
-    /// N3: a Store status read starts the byte-statistics measurement on its own thread; the
-    /// read itself answers with the not-yet-measured mark, and a later read has the numbers.
     #[test]
     fn a_status_read_measures_byte_statistics_off_the_read() -> Result<(), String> {
         let root = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -1628,7 +1511,6 @@ mod tests {
             dir.join("backups").join("sets").is_dir(),
             "the local backup is intact"
         );
-        // Restart: the failure record survives in the store, not only this boot's memory.
         host.close_engine()?;
         drop(host);
         let reopened = StoreHost::new(boot(dir.clone()));
@@ -1673,7 +1555,6 @@ mod tests {
             "no private path: {persisted}"
         );
         drop(engine);
-        // Restart keeps the code and time.
         host.close_engine()?;
         drop(host);
         let reopened = StoreHost::new(boot(dir.clone()));
@@ -1700,7 +1581,6 @@ mod tests {
         let jobs: Value = serde_json::from_str(&host.jobs_json()).map_err(|e| e.to_string())?;
         assert_eq!(jobs["jobs"]["lastErrorSeq"], json!(2));
         assert_eq!(jobs["jobs"]["lastErrorMs"], json!(now - 1_000));
-        // The sequence survives the restart too.
         host.close_engine()?;
         drop(host);
         let reopened = StoreHost::new(boot(dir.clone()));
@@ -1708,7 +1588,6 @@ mod tests {
         let jobs: Value = serde_json::from_str(&reopened.jobs_json()).map_err(|e| e.to_string())?;
         assert_eq!(jobs["jobs"]["lastErrorSeq"], json!(2));
         reopened.close_engine()?;
-        // The share record: mirror failures on due passes, the second stamped earlier.
         let dir = root.path().join("store-share");
         let share = root.path().join("share-copy");
         std::fs::write(&share, b"not a folder").map_err(|e| e.to_string())?;

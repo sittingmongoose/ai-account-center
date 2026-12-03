@@ -942,7 +942,6 @@ fn restore_live_coverage(db: &redb::Database) -> Result<()> {
     Ok(())
 }
 
-/// The newest closed day: every day at or before it is final in the ledger.
 fn closed_through<T: ReadableTable<&'static [u8], ()>>(table: &T) -> Result<Option<u32>> {
     Ok(table.last()?.map(|(k, _)| db::be_u32(k.value(), 0)))
 }
@@ -1369,7 +1368,6 @@ fn extends_cover(txn: &WriteTransaction, c: u32, t: u32, read: &ReadRow) -> Resu
     Ok(cover.is_none_or(|(_, end)| db::be_u32(end.value(), 0) < to))
 }
 
-/// Adds `[from, to)` to the source's covered spans, merging touching and overlapping ones.
 fn add_cover(txn: &WriteTransaction, c: u32, t: u32, from: u32, to: u32) -> Result<()> {
     let prefix = Key::new().u32(c).u32(t);
     let lo = prefix.clone().u32(0);
@@ -1832,8 +1830,6 @@ fn decide<'a>(
     };
     let stale = newest_read_at.is_some_and(|at| at > read_at);
     let replace_span = cover_from.map(|from| (from.max(settle.unwrap_or(0)), read_h));
-    // Every hour to decide: the report's, and with a complete live report every hour of the
-    // replace span (stored cells there that the report no longer has are removed).
     let mut days: BTreeSet<u32> = p.hours.keys().map(|h| h / 24).collect();
     if let Some((a, b)) = replace_span {
         for d in a / 24..=b / 24 {
@@ -2039,8 +2035,6 @@ fn push_messages(batch: &mut engine::Batch<'_>, c: &str, t: &str, puts: Vec<MsgE
     Ok(events)
 }
 
-/// Messages are ledgered from their first write. Old builds can retire the readings after
-/// closing the cells, even though their close did not record any messages.
 fn ingest_prepared_messages(engine: &Engine, prepared: &[(usize, Prepared<'_>)]) -> Result<(usize, usize)> {
     if prepared.iter().all(|(_, p)| p.msgs.is_empty()) {
         return Ok((0, 0));
@@ -2283,8 +2277,6 @@ pub fn ingest(engine: &Engine, reports: &[Report]) -> Result<IngestResult> {
         })?;
     }
     drop(logs);
-    // Recovering a complete frame beyond a watermark can preserve a prefix of either
-    // log commit. Write no message frames until the cell commits on both logs have finished.
     let (messages, events) = ingest_prepared_messages(engine, &prepared)?;
     result.messages = messages;
     result.events += events;

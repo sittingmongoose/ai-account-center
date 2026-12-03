@@ -1,4 +1,3 @@
-//! Plan readers. Only an injected client can perform network IO; unproven inputs delegate.
 mod parse;
 use crate::{files, proof};
 use aac_core::{Cause, Failure, UtcMs};
@@ -94,11 +93,6 @@ fn bounded_json(bytes: &[u8], cap: usize) -> Option<Value> {
         .then(|| serde_json::from_slice::<Value>(bytes).ok())
         .flatten()
 }
-/// Python's load_json: parse errors/absence mean no record; Unicode and fractional values are data,
-/// not poison, because credentials and provider payloads are validated before publication.
-/// A plan credential document below `home`, through the shared hardened read. Absent reads as
-/// absent; a link (final or below the home), FIFO, other non-file, oversized or failed read is
-/// unproved and delegates, so Python's own reader decides what that store holds.
 fn load(home: &Path, path: &Path) -> Option<Value> {
     let policy = ReadPolicy::capped(CAP as u64).ancestors(Ancestors::NoLinkBelow(home));
     match files::read_with(path, &policy) {
@@ -1453,9 +1447,6 @@ async fn qwen(client: &impl Http, secret: &str, now: i64) -> Value {
 
 #[cfg(test)]
 mod table_tests {
-    //! Plan providers come from the shared table (`quota: true`); a row the readers do not
-    //! implement declines inside `run_inner` (refused at the verb boundary), an id the
-    //! table does not list is refused as before.
     use super::*;
 
     fn ask(provider: &str) -> Result<Value, Failure> {
@@ -1467,7 +1458,6 @@ mod table_tests {
         ))
     }
 
-    /// G-02: at the verb boundary an unproven request is refused, never delegated.
     #[test]
     fn an_unproven_quota_request_is_refused_never_a_python_fallback() {
         let runtime = tokio::runtime::Builder::new_current_thread()

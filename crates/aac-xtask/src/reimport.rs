@@ -109,8 +109,6 @@ fn parse(args: &[String]) -> Result<Options> {
     Ok(o)
 }
 
-/// The live pass's pricing seam (`ResolverPricing` in aac-http): the models.dev resolver
-/// over the registry cache the dashboard keeps fresh, memoized per run.
 struct Pricer {
     resolver: Mutex<aac_views::pricing::Resolver>,
     resolved: Mutex<HashMap<(String, Option<String>), PricingResolution>>,
@@ -147,7 +145,6 @@ impl Pricing for Pricer {
     }
 }
 
-/// The scanner's answer bytes: a given file, or one scan of the tool's logs.
 fn scan_answer(o: &Options) -> Result<Vec<u8>> {
     if let Some(path) = &o.answer {
         return Ok(std::fs::read(path)?);

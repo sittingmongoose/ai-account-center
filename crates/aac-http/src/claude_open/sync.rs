@@ -179,7 +179,6 @@ pub fn validate_policy(policy: &Value) -> Checked<()> {
     Ok(())
 }
 
-/// The endpoint shapes: an alphanumeric first byte, then `extra` punctuation, bounded length.
 fn shape(raw: &str, max_tail: usize, extra: &[u8], underscore_first: bool) -> bool {
     let bytes = raw.as_bytes();
     let Some(first) = bytes.first() else {
@@ -244,7 +243,6 @@ pub fn decode_records(records: &[Record]) -> Checked<Vec<Value>> {
     Ok(decoded)
 }
 
-/// The core's record name shape `/^local_[0-9a-f-]+\.json$/`.
 fn name_shape(name: &str) -> bool {
     name.strip_prefix("local_")
         .and_then(|rest| rest.strip_suffix(".json"))
@@ -420,7 +418,6 @@ pub fn neutral(
     Neutral::Descriptor(Value::Object(descriptor))
 }
 
-/// `/^claude-[a-zA-Z0-9._-]{1,100}$/`.
 fn model_shape(model: &str) -> bool {
     model.strip_prefix("claude-").is_some_and(|rest| {
         (1..=100).contains(&rest.len())

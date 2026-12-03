@@ -59,8 +59,6 @@ fn scheduled_tick_redacts_the_existing_log_while_renewal_is_off() {
     drop(lock);
 }
 
-/// Runs the scheduled command once over a scratch root with a seeded legacy log and this
-/// `config.json` (`None`: no settings file at all). Returns the exit code and both streams.
 fn tick_once(config: Option<&str>) -> (Option<i32>, String, String, tempfile::TempDir) {
     let root = tempfile::tempdir().expect("scratch CCS root");
     let state = root.path().join("claude-renew");

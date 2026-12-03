@@ -290,8 +290,6 @@ mod tests {
 
     static BOOT_READS: AtomicU32 = AtomicU32::new(0);
 
-    /// The claim's boot minute at acquisition, then the next minute: the drift a fresh
-    /// estimate takes when uptime's whole seconds cross a rounding boundary.
     fn drifting_boot() -> Option<(String, u64)> {
         let read = BOOT_READS.fetch_add(1, Ordering::SeqCst);
         Some(("owner-boot-test".into(), 1000 + u64::from(read > 0)))

@@ -47,7 +47,6 @@ pub struct CompanionInputs {
 #[derive(Clone)]
 pub struct Producer {
     root: PathBuf,
-    /// The service process home the renewal snapshot reads (`HOME` at boot).
     home: Option<PathBuf>,
     agents: Arc<Agents>,
     collection: Arc<Collection>,
@@ -55,15 +54,10 @@ pub struct Producer {
     cursor: Arc<super::cursor::Reader>,
     visibility: Arc<Mutex<Value>>,
     active_identities: Arc<Mutex<HashMap<String, Weak<Mutex<()>>>>>,
-    /// Per-account forced refresh stamps for a single-row Re-check (the TS debounce).
     recheck_forced: Arc<std::sync::Mutex<HashMap<String, i64>>>,
-    /// The renewal status the Codex rows read, cached for the TS status TTL (15 s).
     renewal_status: Arc<std::sync::Mutex<Option<RenewalSnapshot>>>,
-    /// The one display-failover coordinator (G4) every provider's row goes through.
     failover: Arc<FailoverCoordinator>,
-    /// The cached `claude-host` session answers (the TS five-minute probe).
     sign_in_state: signin_state::SignInCache,
-    /// Local in-process cache and 429 cooldown state for pasted web sessions.
     web_sessions: Arc<web_sessions::WebSessionState>,
     #[cfg(test)]
     mac_session_fixture: Option<signin_state::SessionFixture>,
@@ -132,8 +126,6 @@ impl Producer {
         }
     }
 
-    /// Clear cached web-session reading and cooldown state for one surface after a save/delete.
-    /// `account` names one OpenCode Go account's wallet, `None` a global surface.
     pub(crate) fn clear_web_session_cache(
         &self,
         surface: aac_files::web_session::Surface,
@@ -151,7 +143,6 @@ impl Producer {
         self
     }
 
-    /// Point the renewal snapshot's homes at a fixture root (tests only).
     #[cfg(test)]
     pub(crate) fn with_home(mut self, home: Option<PathBuf>) -> Self {
         self.home = home;
@@ -337,11 +328,6 @@ impl Producer {
         }
     }
 
-    /// The renewal status of every saved Codex login from local files only,
-    /// exactly as the TS dashboard reads it (a failed read yields no entries).
-    /// The snapshot scans the shared native login, the saved instances and the
-    /// custom `.codex*` and running-process homes, so notes derived from a
-    /// custom active home match the TS planner.
     async fn renewal_entries(
         &self,
         now: i64,
@@ -578,8 +564,6 @@ impl Producer {
         )
     }
 
-    /// Step 3: each profile read through the tool-owned login with its pinned identity, or
-    /// unavailable with the reason. No saved copy, no local session file, no renewal note.
     async fn instance_codex_rows(
         &self,
         profiles: Vec<SavedCodex>,
@@ -709,10 +693,6 @@ impl Producer {
             .await
     }
 
-    /// The collect reply's sample and failure code for one candidate. A failed
-    /// read returns no sample; the code lets the Codex rows keep the TS
-    /// `needsReauth` status (`needs_sign_in`) that the helper reports without
-    /// inventing a reading.
     async fn read_primary_reply(
         &self,
         platform: &str,
@@ -832,18 +812,12 @@ fn now_at_least(started: i64) -> i64 {
         .map_or(started, |now| started.max(now.get() as i64))
 }
 
-/// The TS row's own `needsReauth` flag: a parked profile (no readable login), a
-/// login OpenAI rejected (the helper reports a failure code with no sample), or
-/// a sample that already says so.
 fn row_needs_reauth(signed_out: bool, failure: Option<&str>, sample: Option<&Value>) -> bool {
     signed_out
         || failure == Some("needs_sign_in")
         || sample.is_some_and(|reading| reading["status"] == "needs_sign_in")
 }
 
-/// The TS note decision for one Codex row: the entry exists, this profile is not
-/// the login Codex is using (Codex renews that itself), its source is not live,
-/// and its renewal state says something the row should show.
 fn renewal_row_note(
     entries: &HashMap<String, aac_renewal::renewal::CodexProfileRenewalProfileStatus>,
     name: &str,
@@ -1163,9 +1137,6 @@ mod tests {
         ));
     }
 
-    /// The TS `codexAccount` goldens: the renewal note overlay, the active-login
-    /// suppression and every status the native collector can produce. The TS
-    /// side is `tests/spec/codex-renewal-row-parity.ts`.
     #[test]
     fn codex_rows_match_the_ts_renewal_overlay() {
         let fixture: Value =
@@ -1240,9 +1211,6 @@ mod tests {
         }
     }
 
-    /// A saved login copied into a custom `.codex*` home is shared, exactly as the
-    /// TS planner reports it, and the collected row says why renewal leaves it
-    /// alone. The live login and an activated profile never get a note.
     #[tokio::test]
     async fn renewal_entries_read_custom_codex_homes_like_the_ts_planner() {
         use aac_renewal::parity::{Account, LoginSpec, login_buffer};
@@ -1307,9 +1275,6 @@ mod tests {
         );
     }
 
-    /// AMS3 = A: a bare `opencode-go:usage` hide saved when the entry was a single row simply
-    /// stops applying once the entry expands to one row per stored key. No per-key row is
-    /// hidden, and the visibility file keeps its bytes: nothing is migrated or rewritten.
     #[tokio::test]
     async fn a_saved_bare_opencode_go_hide_never_hides_per_key_rows_or_rewrites_visibility() {
         struct StoredKeys {
@@ -1478,10 +1443,6 @@ mod tests {
         }
     }
 
-    /// Blocker 1: when `AAC_DASHBOARD_COMPUTER=none` (off-host container), step-3
-    /// `instance_codex_rows` inventories and reads T3 Codex logins on `ubuntu-vm` over SSH
-    /// without passing the container's `ccsDir`; on-host (`Some("ubuntu")`) stays local with
-    /// `ccsDir`; switch-off (`Mode::Saved`) stays local with `ccsDir` even when off-host.
     #[tokio::test]
     async fn step3_codex_usage_routes_to_ubuntu_vm_over_ssh_when_off_host_and_keeps_local_on_host()
     {
@@ -2107,9 +2068,6 @@ mod tests {
         );
     }
 
-    /// Round-2 Findings 2 & 3 (usage): off-host step-3 Codex usage refuses YAML sequence tables,
-    /// Hostname/transport overrides, IPv6 routes, and renewal-alias != dashboard-alias with an
-    /// unavailable row naming the plain reason and zero agent calls; plain matching alias works.
     #[tokio::test]
     async fn step3_offhost_usage_refuses_overrides_ipv6_and_renewal_mismatch_with_plain_reason() {
         let owners = aac_files::registry::Owners::defaults(

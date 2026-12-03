@@ -1,5 +1,3 @@
-//! The guarded preferences writer: the TS-validated documents, and the public route's own
-//! validation of a full document or a patch (zone, sources, path overlap) before them.
 use aac_core::Cause;
 use aac_files::{
     OwnedStore,
@@ -23,8 +21,6 @@ pub(crate) const LEASE_WAIT: Duration = Duration::from_millis(250);
 const DOC_CAP: usize = 64 * 1024;
 pub(crate) const INPUT_CAP: usize = 512 * 1024;
 
-/// Retry only an active lease. A claim that took some leases before failing releases them
-/// before another attempt. The initial attempt also serves callers with a zero wait.
 pub(crate) fn retry_busy_lease<T>(
     deadline: Instant,
     mut claim: impl FnMut() -> Result<T, Decline>,
@@ -70,8 +66,6 @@ fn stored(root: &Path, id: &str) -> Result<Option<Vec<u8>>, Decline> {
     }
 }
 
-/// A committed intent the reader gives precedence over the materialized files, exactly as
-/// `readDashboardPreferences` does after an interrupted save.
 pub(crate) fn pending(root: &Path) -> Option<Value> {
     let bytes = stored(root, TRANSACTION).ok()??;
     let documents: Documents =
@@ -231,15 +225,10 @@ pub(crate) fn save(
     Ok(saved)
 }
 
-/// A public preferences save the route must refuse with its own fixed sentence.
 pub(crate) enum PublicError {
-    /// The body is not a whole document or a known patch.
     Invalid,
-    /// A rule sentence the TS route answered verbatim (`ConfigError`).
     Refused(String),
-    /// Another writer still holds a registry lease.
     Busy,
-    /// The documents, or the files that hold them, could not be read or written safely.
     Unavailable,
 }
 
@@ -252,8 +241,6 @@ impl From<Decline> for PublicError {
     }
 }
 
-/// The public route's write: validate one whole document or patch exactly as the TS route
-/// did. A patch reads, merges and installs both documents under the same writer leases.
 pub(crate) fn save_public(
     root: &Path,
     owners: &Owners,
@@ -307,7 +294,6 @@ pub(crate) fn save_public(
     Ok(saved)
 }
 
-/// `isDashboardPreferencesPatch`: one or more known members with valid values.
 fn patch_valid(patch: &Value, hosts: &[(String, String)]) -> bool {
     let Some(patch) = patch.as_object() else {
         return false;
@@ -331,7 +317,6 @@ fn patch_valid(patch: &Value, hosts: &[(String, String)]) -> bool {
     })
 }
 
-/// `patchedPreferences`: assignment keeps an existing member's position, as TS spread does.
 fn apply_patch(current: &mut Value, patch: &Value) {
     let Some(current) = current.as_object_mut() else {
         return;
@@ -361,8 +346,6 @@ fn apply_patch(current: &mut Value, patch: &Value) {
     }
 }
 
-/// The two documents the TS writer materialized: legacy-storage hosts in the primary file,
-/// every other host in the companion; the same validation and path-overlap rules run first.
 fn prepare_documents(value: &Value, hosts: &[(String, String)]) -> Result<Documents, PublicError> {
     let sources = value
         .get("usageLogSources")
@@ -396,7 +379,6 @@ fn prepare_documents(value: &Value, hosts: &[(String, String)]) -> Result<Docume
     })
 }
 
-/// One source's comparable root after the host's own path syntax.
 struct Root {
     id: String,
     tool: String,
@@ -405,7 +387,6 @@ struct Root {
     sep: char,
 }
 
-/// `path.posix.normalize`: collapse separators and `.`; `..` never survives validation.
 fn normalize_posix(path: &str) -> String {
     let absolute = path.starts_with('/');
     let mut parts: Vec<&str> = Vec::new();
@@ -422,7 +403,6 @@ fn normalize_posix(path: &str) -> String {
     if absolute { format!("/{body}") } else { body }
 }
 
-/// `path.win32.normalize`, keeping the drive when the path carries one.
 fn normalize_windows(path: &str) -> String {
     let text = path.replace('/', "\\");
     let (prefix, rest) = match text.split_once(':') {
@@ -450,7 +430,6 @@ fn normalize_windows(path: &str) -> String {
     }
 }
 
-/// Node's `path.normalize` plus the trailing-separator strip the TS route applied.
 fn comparable_root(path: &str, windows: bool) -> String {
     let mut root = if windows {
         normalize_windows(path)
@@ -469,7 +448,6 @@ fn comparable_root(path: &str, windows: bool) -> String {
     root
 }
 
-/// The built-in read roots a saved source must not cover, from the TS overlap rule.
 fn builtin_roots(tool: &str, relative: Option<&str>) -> Vec<String> {
     let mut roots: Vec<String> = match tool {
         "claude-code" => vec![".claude/projects".into()],
@@ -491,7 +469,6 @@ fn builtin_roots(tool: &str, relative: Option<&str>) -> Vec<String> {
     roots
 }
 
-/// The home prefix Node's regex matched, including the separator it consumed.
 fn home_prefix(portable: &str) -> Option<usize> {
     let with_segment = |prefix: &str| {
         let rest = portable.strip_prefix(prefix)?;
@@ -640,8 +617,6 @@ fn check_overlap(sources: &[Value], hosts: &[(String, String)]) -> Result<(), Pu
 
 #[cfg(test)]
 mod tests {
-    /// The built-in roots a generic JSONL source may not cover are the usage-log tools of the
-    /// tool table, minus the generic format itself (the old hand list).
     #[test]
     fn builtin_root_tools_keep_the_old_hand_list() {
         let mut tools: Vec<&str> = aac_providers::builtin_root_tools().collect();

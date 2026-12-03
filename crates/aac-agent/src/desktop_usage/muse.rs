@@ -1,4 +1,3 @@
-//! Muse standalone discovery and collection ported from `scripts/account-usage/desktop_usage.py`.
 use crate::desktop_usage::{
     Credential, DesktopEnv, DesktopTransport, MUSE_URL, ReqwestDesktopTransport,
     helpers::from_internal_cred,
@@ -15,7 +14,6 @@ use crate::failover_additional::{
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
 
-/// Fixed user-facing error messages matching `muse_console.ERROR_MESSAGES`.
 pub(crate) fn muse_error_message(code: &str) -> &'static str {
     match code {
         "no_browser_cookie" => {

@@ -1,5 +1,3 @@
-//! Antigravity standalone discovery, Gemini per-model derivation, refresh, and two-service
-//! quota collection ported from `scripts/account-usage/desktop_usage.py`.
 use crate::desktop_usage::{
     AGY_BASE, AGY_CLI_BASE, AGY_OPTIONAL_BUDGET_SECONDS, AGY_REQUIRED_BUDGET_SECONDS,
     AGY_USER_AGENT, AntigravityServiceResult, Credential, DesktopEnv, DesktopTransport,

@@ -1,4 +1,3 @@
-//! Exact port of the `muse_console.py` and `muse_native.py` behaviors used by `failover_additional.py`.
 use crate::failover_additional::{
     PortalError, PortalTransport,
     desktop::{
@@ -86,7 +85,6 @@ static PORTAL_QUOTA_ROUTE_RE: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap_or_else(|_| unreachable!("constant regex"))
 });
 
-/// Structured error matching `muse_console.MuseError`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct MuseError {
     pub code: &'static str,
@@ -329,7 +327,6 @@ fn read_private_json_exact(root: &Path, name: &str) -> Result<Option<Value>, Mus
         .map_err(|_| MuseError::new("local_storage_error"))
 }
 
-/// Read `muse-console-session.json` (`muse_console.read_capsule`).
 pub(crate) fn read_capsule(
     root: &Path,
     allow_expired: bool,
@@ -975,7 +972,6 @@ fn from_portal_err(err: PortalError) -> MuseError {
     MuseError::with_retry(err.code, err.retry_after)
 }
 
-/// Exact port of `muse_console.quota_sample`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn quota_sample<F, Fut>(
     root: &Path,
@@ -1254,7 +1250,6 @@ where
     }
 }
 
-/// Default `reqwest` implementation of [`PortalTransport`] (`muse_console.PortalClient`).
 pub(crate) struct ReqwestPortalTransport {
     client: reqwest::Client,
     cookie_header: String,
@@ -1623,7 +1618,6 @@ fn native_result(state: &Map<String, Value>, now: f64, cached: bool) -> Value {
     out
 }
 
-/// Exact port of `muse_native.collect`.
 pub(crate) async fn native_collect<F, Fut>(
     root: &Path,
     access: &str,

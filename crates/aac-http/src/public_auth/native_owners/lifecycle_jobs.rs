@@ -1,4 +1,3 @@
-//! Public sign-in job polling and controls for the worker-free boot.
 use super::{NativeOwners, lifecycle_login::Flow};
 use crate::{
     agent_transport::{Agents, Selector},

@@ -1,4 +1,3 @@
-//! L5: the private front door delegates to one pool/client per configured computer. No shipping.
 use aac_config::{Config, LoadOptions, OperatingSystem, TransportConfig};
 use aac_core::{Cause, Failure};
 use aac_protocol::{Control, Event, Handshake, PROTOCOL_VERSION, Request, frame_cap};
@@ -24,8 +23,6 @@ use std::{
 };
 use tokio::sync::{Semaphore, mpsc, watch};
 
-/// A large request's arguments as JSON text (an Analytics scan's prints), shared by the
-/// request and its transport so the text is held once while the call runs.
 pub(crate) struct ArgsText(Box<RawValue>);
 
 impl ArgsText {
@@ -74,8 +71,6 @@ impl Selector {
         }
     }
 
-    /// Whether this selector runs on the dashboard's own computer: no SSH host, or the packaged
-    /// alias of the computer the dashboard runs on (`ubuntu-vm` on the VM).
     pub(crate) fn is_local(&self) -> bool {
         self.ssh_host.as_deref().is_none_or(|alias| {
             crate::dashboard_host::names(crate::dashboard_host::this_computer(), alias)
@@ -83,14 +78,8 @@ impl Selector {
     }
 }
 
-/// The metadata mark of the entry for a dashboard that runs on no registered computer.
 const DASHBOARD_ONLY: &str = "dashboardOnly";
 
-/// The configured computers as this dashboard reaches them. The computer it runs on (`here`) is
-/// read in place even when it has an SSH alias. A dashboard on no registered computer (`here`
-/// is none) still reads its own `~/.ccs` (saved keys) in place: it gets one extra local entry of
-/// its own OS that no reader lists as a computer, and every registered computer keeps its SSH
-/// route, the VM included.
 fn placed(
     definitions: &[aac_config::ComputerConfig],
     here: Option<&str>,
@@ -162,20 +151,12 @@ pub(crate) struct Agents {
     clients: watch::Sender<Option<Arc<Result<AgentClients, Failure>>>>,
     loading: AtomicBool,
     slots: Arc<Semaphore>,
-    /// The local `aac-agent` gate across every verb path (scan, collect, sign-in, app calls),
-    /// as wide as the transport's own slots (the pre-R5b width: no extra limit). R5b's memory
-    /// goal stays in the python3 helper gate. Remote agents are not gated here.
     local_agent: Arc<Semaphore>,
-    /// The single local work slot shared by the `python3 -c` collection helper and the local
-    /// `aac-agent` scan, so the two heavy local children never sit beside each other (MEM5
-    /// helpers (d)). Remote work is not gated here.
     local_work: Arc<Semaphore>,
     active: Mutex<BTreeMap<String, Active>>,
 }
 
-/// The service's deadline is this much earlier than the caller's `timeoutMs`.
 pub(crate) const FRONT_DOOR_MARGIN_MS: u64 = 250;
-/// Agent calls in flight at once; the local-agent gate has the same width.
 const AGENT_SLOTS: usize = 16;
 
 fn refused() -> Failure {
@@ -199,7 +180,6 @@ fn word(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
 }
 
-/// A random correlation id for an in-process orchestrator call (hex, as the front door's).
 fn random_call_id() -> Option<String> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).ok()?;
@@ -227,7 +207,6 @@ fn unavailable(id: &str, reason: &str) -> Response {
     response(Body::from(fallback(id, reason)))
 }
 
-/// Resolve the installed package from the trusted boot override or the packaged binary.
 pub(crate) fn package_root() -> Option<PathBuf> {
     if let Some(root) = std::env::var_os("AAC_AGENT_PACKAGE_ROOT") {
         let root = PathBuf::from(root);
@@ -236,11 +215,6 @@ pub(crate) fn package_root() -> Option<PathBuf> {
     package_root_for(&std::env::current_exe().ok()?)
 }
 
-/// The package that holds `exe` at `<package>/dist/native/<bin>`. The direct path comes first:
-/// it keeps a Linux binary replaced in place (`/proc/self/exe` ends in " (deleted)") and a
-/// Windows path without the `\\?\` prefix. Only then is a link resolved: a global npm or bun
-/// install runs `<prefix>/bin/ai-account-center`, a link into the package, and macOS
-/// `current_exe()` returns that link itself.
 pub(crate) fn package_root_for(exe: &Path) -> Option<PathBuf> {
     fn direct(exe: &Path) -> Option<PathBuf> {
         let native = exe.parent()?;
@@ -409,7 +383,6 @@ impl Registry {
     }
 }
 
-/// Wait for one boot initialization result without extending the caller's deadline.
 async fn loaded<T>(
     mut receiver: watch::Receiver<Option<Arc<T>>>,
     deadline: tokio::time::Instant,
@@ -429,7 +402,6 @@ async fn loaded<T>(
     .flatten()
 }
 
-/// Verbs only the dashboard's own routes call, never the private front door.
 pub(crate) fn internal_only(verb: &str) -> bool {
     matches!(
         verb,
@@ -538,10 +510,6 @@ impl Agents {
         self.slots.clone().try_acquire_owned().ok()
     }
 
-    /// The gate for a local `aac-agent` child, as wide as the transport slots. A local selector
-    /// waits for it within its own deadline (a wait that expires is the caller's timeout, never
-    /// a stalled pass); a remote selector is not gated. The permit is held until the child's
-    /// terminal frame and exit.
     pub(crate) async fn local_agent_permit(
         &self,
         computer: &Selector,
@@ -557,12 +525,6 @@ impl Agents {
         Ok(Some(permit))
     }
 
-    /// The single-work slot for a local child: the collection `python3 -c` helper and the local
-    /// scan child both hold it, so they never overlap (MEM5 helpers (d)). Acquired after the
-    /// wider gates (`slots`, `local_agent`) on the scan side and after `helpers` on the helper
-    /// side, so lock order is always widest-first and neither side can wait on the other while
-    /// holding the slot; the wait is deadline-bounded and an expiry is the caller's timeout.
-    /// A remote selector holds no slot (the child runs on the remote machine).
     pub(crate) async fn local_work_permit(
         &self,
         computer: &Selector,
@@ -574,11 +536,6 @@ impl Agents {
         Ok(Some(self.local_work_acquire(deadline).await?))
     }
 
-    /// An unconditional hold on the single local-work slot, for the Claude sign-in renewal
-    /// scan, which runs `claude auth status` per profile outside any `Selector`. The whole
-    /// renewal run holds it, so a local `claude auth status` never overlaps a local helper
-    /// or another renewal scan (MEM6): max concurrency 1. Deadline-bounded; the caller skips
-    /// the tick on expiry and the schedule retries in ten minutes.
     pub(crate) async fn local_work_acquire(
         &self,
         deadline: tokio::time::Instant,
@@ -976,7 +933,6 @@ impl Agents {
         response(Body::from_stream(stream))
     }
 
-    /// Verbs admitted through [`Self::call_value`].
     pub(crate) fn call_value_allowed(verb: &str) -> bool {
         matches!(
             verb,
@@ -984,9 +940,6 @@ impl Agents {
         )
     }
 
-    /// In-process verb call for the Open orchestrator and Status pin collector: the terminal
-    /// result value, or None when the agent falls back, fails or cannot be reached. The same
-    /// admission as `call`, without the streaming control channel these verbs do not use.
     pub(crate) async fn call_value(
         &self,
         verb: &str,
@@ -1044,9 +997,6 @@ impl Agents {
             .ok()
     }
 
-    /// One fixed reference command over the identical SSH policy, without the agent: the
-    /// Open orchestrator's fallback when no verb proves a step. The cause distinguishes a
-    /// deadline kill from any other transport failure.
     pub(crate) async fn reference(
         &self,
         computer: Selector,
@@ -1059,7 +1009,6 @@ impl Agents {
             .await
     }
 
-    /// [`Self::reference`] with stdin given as shared parts, written without a copy.
     pub(crate) async fn reference_stdin(
         &self,
         computer: Selector,
@@ -1088,12 +1037,6 @@ impl Agents {
         result.map_err(|failure| failure.cause)
     }
 
-    /// G14: an in-process `scan-usage` call for the activity scheduler. Returns the scanner's
-    /// answer (the v2 response) as its JSON text, or a named error. Unlike [`Self::call`], it
-    /// collects the terminal frame instead of streaming NDJSON to the front door: the scheduler
-    /// owns the cadence and reads the rows itself, so no front-door control channel is registered.
-    /// Neither the arguments (megabytes of prints) nor the answer become a value tree here, and
-    /// the arguments are sent as they are held, never copied.
     pub(crate) async fn scan_usage(
         self: &Arc<Self>,
         platform: &str,
@@ -1184,7 +1127,6 @@ impl Agents {
     }
 }
 
-/// The agent's "use the Python helper" answer, `{"fallback":"python"}`.
 fn python_fallback(value: &[u8]) -> bool {
     value.len() < 64
         && serde_json::from_slice::<Value>(value)
@@ -1197,8 +1139,6 @@ pub(crate) enum MutationReply {
     Uncertain,
 }
 
-/// One internal login-verb call's outcome (Central Logins step 2): the agent's value, its
-/// failure's cause, or no answer at all. A failure keeps only its cause, never its detail.
 pub(crate) enum LoginReply {
     Value(Value),
     Failed(Cause),
@@ -1206,8 +1146,6 @@ pub(crate) enum LoginReply {
 }
 
 impl Agents {
-    /// Call one internal login verb on a computer and keep the agent's failure cause, so the
-    /// route can tell an identity mismatch or a changed login from an unreachable computer.
     pub(crate) async fn call_login(
         self: &Arc<Self>,
         verb: &str,
@@ -1252,7 +1190,6 @@ impl Agents {
         }
     }
 
-    /// Decide whether the caller can run a reference mutation without repeating an uncertain write.
     pub(crate) async fn call_mutation(
         self: &Arc<Self>,
         verb: &str,
@@ -1298,9 +1235,6 @@ impl Agents {
         }
     }
 }
-/// The agent's control line: the parsed [`Control`], written compactly with one trailing newline.
-/// A body such as `{"cancel":\ntrue}` is valid here and must not be forwarded raw, or the agent
-/// reads `{"cancel":` and ends the call as `invalid agent control` (L5 review L3).
 pub(crate) fn control_line(bytes: &[u8]) -> Option<(Control, Vec<u8>)> {
     if bytes.len() > 65536 {
         return None;
@@ -1324,8 +1258,6 @@ impl Drop for AbortOnDrop {
 mod tests {
     use super::{Entry, Registry, control_line};
 
-    /// Recheck M1: a global npm/bun install runs the binary through `<prefix>/bin`, a link
-    /// to `.../dist/native/ai-account-center`; macOS `current_exe()` returns the link itself.
     #[cfg(unix)]
     #[test]
     #[allow(clippy::unwrap_used)]
@@ -1408,7 +1340,6 @@ mod tests {
         );
     }
 
-    /// The packaged table as aac-config seeds it: every computer with an alias is SSH.
     fn packaged_definitions() -> Vec<aac_config::ComputerConfig> {
         let table = aac_status::computers::registry()
             .as_object()
@@ -1450,8 +1381,6 @@ mod tests {
             .map(|index| registry.entries[index].config.id.as_str().to_owned())
     }
 
-    /// Blocker 3: the dashboard's own computer is local; the VM is an SSH computer, reached
-    /// through the agent like the other six, when the dashboard runs elsewhere.
     #[test]
     fn the_dashboard_host_is_local_and_the_vm_is_remote_elsewhere() {
         use super::Selector;
@@ -1505,9 +1434,6 @@ mod tests {
         );
     }
 
-    /// Round-1 H4 (usage): off-host Codex T3 selection resolves stable computer id `ubuntu`
-    /// through private `<ccs>/computers.json` and `config.yaml` `sshAlias` overrides, and refuses
-    /// when off-host `ubuntu` has no SSH route.
     #[test]
     fn offhost_codex_t3_selection_follows_private_computers_json_and_config_yaml_rename() {
         use super::Selector;
@@ -1607,9 +1533,6 @@ mod tests {
         assert_eq!(frame, b"{\"cancel\":true}\n");
     }
 
-    /// The local-agent gate is as wide as the transport's slots (the pre-R5b width) and never
-    /// gates a remote child. Local children run side by side up to that width; one more waits
-    /// only until its own deadline (a timeout, never a stall) and is admitted once a permit drops.
     #[tokio::test(start_paused = true)]
     async fn the_local_agent_gate_admits_the_slot_width_and_never_gates_remote() {
         use super::{AGENT_SLOTS, Agents, Selector};
@@ -1654,10 +1577,6 @@ mod tests {
         assert!(next.is_some());
     }
 
-    /// MEM5 helpers (d): the local-work slot is one permit shared by the `python3 -c`
-    /// collection helper and the local scan child, so the two never overlap. A second local
-    /// acquirer waits only until its own deadline (timeout, never a stall); a remote
-    /// acquirer never waits (the child runs remotely).
     #[tokio::test(start_paused = true)]
     async fn the_local_work_slot_serializes_local_children_and_never_gates_remote() {
         use super::{Agents, Selector};
@@ -1700,11 +1619,6 @@ mod tests {
         );
     }
 
-    /// MEM7 lane 2 (red-first): the public pool and the private pool hold clones of one
-    /// `Arc<Agents>`, so a `local_work` hold on either call site blocks the other. The helper
-    /// side uses `local_work_permit` (local selector); the Claude renewal scan side holds the
-    /// same slot unconditionally with `local_work_acquire`. Two distinct `Agents` instances
-    /// would each hold a different slot and could overlap (MEM6: 23 shared samples).
     #[tokio::test(start_paused = true)]
     async fn the_two_local_call_sites_share_one_local_work_slot() {
         use super::{Agents, Selector};
@@ -1737,8 +1651,6 @@ mod tests {
         );
     }
 
-    /// The bug this lane fixes, pinned as a control: two independently constructed
-    /// `Agents` instances have independent slots, so two local helpers can overlap.
     #[tokio::test(start_paused = true)]
     async fn distinct_agents_instances_can_overlap() {
         use super::{Agents, Selector};

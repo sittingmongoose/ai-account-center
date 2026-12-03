@@ -27,7 +27,6 @@ fn cache_reason_words(reason: &str) -> &'static str {
     }
 }
 
-/// `burnText`: the pace in words, or null when there is no pace.
 fn burn_text(burn: &Value, now: i64, used_percent: Option<f64>) -> Option<String> {
     if burn.is_null() {
         return None;
@@ -82,7 +81,6 @@ fn burn_text(burn: &Value, now: i64, used_percent: Option<f64>) -> Option<String
     Some(format!("burning {pace_text}, {full}{reset}"))
 }
 
-/// `windowText`: one window's line.
 fn window_text(window: &Value, now: i64) -> String {
     let mut parts: Vec<String> = Vec::new();
     let unlimited = member(window, "unlimited");
@@ -181,7 +179,6 @@ fn window_text(window: &Value, now: i64) -> String {
     )
 }
 
-/// The sign-in state words.
 fn signin_state_words(state: &str) -> Option<&'static str> {
     match state {
         "ok" => Some("healthy"),
@@ -204,9 +201,6 @@ fn signin_rank(state: &str) -> i32 {
     }
 }
 
-/// Whether a repair command carries an unpaired surrogate. A Rust string holds valid UTF-8, so
-/// this is always false here; the TypeScript renderer's last-line screen is kept as the named
-/// rule, and the JSON boundary (serde_json) refuses lone surrogates before they reach this text.
 fn unpaired_surrogate(_text: &str) -> bool {
     false
 }
@@ -226,8 +220,6 @@ fn projected_static(row: &Value) -> bool {
         )
 }
 
-/// Central Logins step 3: a profile that signs in with a delivered static token says which one it is
-/// for, when the token ends and that nothing renews it.
 fn static_word(row: &Value, crossed_end: bool) -> String {
     let account = member(row, "account")
         .as_str()
@@ -250,7 +242,6 @@ fn static_word(row: &Value, crossed_end: bool) -> String {
     format!("static token{account}{ends}, renewed by: none needed")
 }
 
-/// `renderSignInMarkdown`: the sign-in section, worst state first.
 fn render_sign_in_markdown(profiles: &[Value], now: i64) -> Vec<String> {
     let mut rows: Vec<Value> = profiles
         .iter()
@@ -437,7 +428,6 @@ fn render_sign_in_markdown(profiles: &[Value], now: i64) -> Vec<String> {
     lines
 }
 
-/// `renderRenewalMarkdown`: who keeps the sign-ins alive and what needs a person.
 fn render_renewal_markdown(renewal: &Value, now: i64) -> Vec<String> {
     if renewal.is_null() {
         return Vec::new();
@@ -649,7 +639,6 @@ pub fn render_snapshot_markdown(snapshot: &Value, sign_in_now: i64) -> String {
     format!("{}\n", js::js_trim_end(&lines.join("\n")))
 }
 
-/// A minimal projected account, only to name the host in the markdown.
 fn projected_account(account: &Value) -> ProjectedAccount {
     ProjectedAccount {
         id: String::new(),

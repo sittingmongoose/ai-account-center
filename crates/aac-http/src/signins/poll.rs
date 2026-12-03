@@ -40,7 +40,6 @@ pub struct Batch {
     pub reference_hosts: Vec<String>,
 }
 
-/// One result frame's value from the agent's NDJSON answer.
 fn result_frame(bytes: &[u8]) -> Option<Value> {
     for line in bytes.split(|byte| *byte == b'\n') {
         let Ok(value) = serde_json::from_slice::<Value>(line) else {

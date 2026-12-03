@@ -1,9 +1,3 @@
-//! The scanner's answer (version 2), typed as the writers read it: each tool's read with its prints
-//! as text, the rows as typed rows sharing the cache's strings, and the small discovery parts as
-//! values. The identity evidence, which the writers do not read here, is skipped unparsed; the
-//! per-message records are read typed (`messages`), for the reports' `messages[]`. A
-//! `serde_json::Value` tree of a busy computer's answer (up to 16 MiB of text) was several times
-//! its size, and the transport cloned it once more.
 use super::scan_print::{Prints, PrintsVisitor};
 use aac_store::scan_row::{Interner, ScanMessage, ScanRow, with_interner};
 use indexmap::IndexMap;
@@ -20,22 +14,15 @@ pub(super) struct Answer {
     pub version: Value,
     pub reader: Value,
     pub truncated: Value,
-    /// None when `kinds` is not an object.
     pub kinds: Option<IndexMap<String, KindRead>>,
     pub rows: Vec<ScanRow>,
     pub srows: Vec<ScanRow>,
-    /// Per-message records, when the request asked for them (the scanner caps them per answer).
     pub messages: Vec<ScanMessage>,
-    /// The scanner's message cap cut this answer's messages; the rest ride the next scan.
     pub messages_cut: bool,
     pub discovery: Value,
-    /// The tools with rows or session rows in the answer as it was read (applying a tool moves
-    /// its rows into the cache).
     row_kinds: HashSet<String>,
 }
 
-/// An agent's answer bytes held until the pass applies them, after the computer's last call:
-/// compressed while another call waits.
 pub(super) struct Held {
     bytes: Vec<u8>,
     compressed: bool,
@@ -76,14 +63,10 @@ impl Held {
     }
 }
 
-/// One tool's read.
 #[derive(Default)]
 pub(super) struct KindRead {
-    /// The prints; None when `fingerprints` is missing or not an object.
     pub fingerprints: Option<Prints>,
-    /// `replacedFiles`' strings.
     pub replaced: Vec<String>,
-    /// Every other field in its order (the read itself when it is not an object).
     pub meta: Value,
 }
 
@@ -186,7 +169,6 @@ impl<'de> Deserialize<'de> for Answer {
     }
 }
 
-/// The `kinds` object, or None for anything else.
 struct Kinds(Option<IndexMap<String, KindRead>>);
 
 impl<'de> Deserialize<'de> for Kinds {
@@ -300,7 +282,6 @@ impl<'de> Deserialize<'de> for OptPrints {
     }
 }
 
-/// The strings of an array (anything else has none).
 struct Strings(Vec<String>);
 
 impl<'de> Deserialize<'de> for Strings {
@@ -318,7 +299,6 @@ impl<'de> Deserialize<'de> for Strings {
     }
 }
 
-/// The rows of an array (anything else has none).
 struct Rows(Vec<ScanRow>);
 
 impl<'de> Deserialize<'de> for Rows {
@@ -363,7 +343,6 @@ impl<'de> Deserialize<'de> for Rows {
     }
 }
 
-/// The messages of an array (anything else has none).
 struct Msgs(Vec<ScanMessage>);
 
 impl<'de> Deserialize<'de> for Msgs {
@@ -440,9 +419,6 @@ mod tests {
         );
     }
 
-    /// discovery-fable-L8 residual: one bad part never drops the whole answer. A print whose
-    /// fields are the wrong types, a row that is not an object, and a kind that is not an object
-    /// all read as "no values" for their own part while every other tool, print and row stays.
     #[test]
     fn one_bad_part_never_drops_the_whole_answer() {
         let value = json!({

@@ -107,7 +107,6 @@ fn assert_bytes(case: &str, name: &str, expected: &str, actual: &str) {
     );
 }
 
-/// The golden fixture: the same inputs the TS golden test drives, against the checked-in goldens.
 #[test]
 fn golden_files_match_byte_for_byte() {
     let input = load("golden-input.json");
@@ -141,7 +140,6 @@ fn golden_files_match_byte_for_byte() {
     );
 }
 
-/// The differential corpus: 60 seeded cases through the same TS writer, byte for byte.
 #[test]
 fn corpus_matches_the_typescript_writer() {
     let corpus = load("corpus.json");
@@ -191,9 +189,6 @@ fn corpus_matches_the_typescript_writer() {
     assert_eq!(checked, 60);
 }
 
-/// Central Logins step 3: the share's sign-in section says a profile left on a delivered static
-/// token is on that token — its account, its end, nothing to renew — instead of "not readable on
-/// this machine", and a profile with neither keeps the reason its own scan gave.
 #[test]
 fn a_static_token_profile_reads_as_that_token_in_the_share_markdown() {
     let now = aac_snapshot::js::date_parse_str("2027-01-15T08:00:00Z").expect("clock");

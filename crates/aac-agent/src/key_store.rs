@@ -1,4 +1,3 @@
-//! AAC-owned Unix key writes. No secret or filesystem diagnostic is published.
 use crate::proof;
 use aac_core::{Cause, Failure};
 use serde_json::{Value, json};
@@ -174,7 +173,6 @@ pub(crate) fn run(args: &Value) -> Result<Value, Failure> {
 mod tests {
     use super::*;
 
-    /// G-02: an unproven key-store request is refused, never delegated.
     #[test]
     fn an_unproven_key_store_request_is_refused_never_a_python_fallback() {
         let answer = run(&json!({"action": "put", "extra": 1}));

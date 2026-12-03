@@ -73,8 +73,6 @@ pub fn logger(dir: &Path, echo: bool) -> impl Fn(&str) + use<> {
     }
 }
 
-/// Rewrites an existing renewal log with every address (and every other scrubbed shape)
-/// removed, atomically and with its own mode kept, so a reader never sees a half file.
 fn redact_existing(path: &Path) {
     let Ok(text) = std::fs::read_to_string(path) else {
         return;

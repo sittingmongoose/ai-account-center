@@ -1,10 +1,3 @@
-//! W3: ZCode desktop and T3's ACP adapters (`muse-acp`, `zcode-acp-server`), the port of
-//! `app_update_zcode.py`.
-//!
-//! ZCode comes only from its official release page and the CDN manifest of that exact
-//! release; the adapters only from npm's latest tags. Nothing here stops a T3 session: a row
-//! that would replace files a session uses reports `action_required` / `in_use` and leaves
-//! them as they were; an adapter that is free still updates on its own.
 use super::{
     AppRow, AppUpdater, BoxFuture, CommandSpec, Context, Detection, FailureCause, Installed,
     Platform, Process, ProcessTable, Shared, Status, UpdateFailure,
@@ -29,24 +22,20 @@ const RELEASES: &str = "https://cdn-zcode.z.ai/zcode/electron/releases/";
 const MAC_NAME: &str = "ZCode.app";
 const MAC_ID: &str = "dev.zcode.app";
 const MAC_TEAM: &str = "8A5X4JJ39T";
-/// The signer's CN and O are Chinese; its registration number is the stable ASCII part.
 const WINDOWS_SIGNER: &str = "SERIALNUMBER=91110108MA01KP2T5U";
 const MAX_PACKAGE: u64 = 800 * 1024 * 1024;
 const PAGE_LIMIT: u64 = 4 * 1024 * 1024;
 const PAGE_ATTEMPTS: u32 = 3;
-/// The asar header lists ZCode's whole node_modules (about 7 MB in 3.14.5).
 const ASAR_HEADER_LIMIT: u64 = 16 * 1024 * 1024;
 const UNIT_SECONDS: u64 = 600;
 const NPM_SECONDS: u64 = 300;
 const SETTINGS_LIMIT: u64 = 4 * 1024 * 1024;
 const COPY_LIMIT: usize = 4;
 
-/// The adapters in `PACKAGES` order: each one's name and npm package.
 const PACKAGES: [(&str, &str); PARTS] = [
     ("muse-acp", "@brokkai/muse-acp"),
     ("zcode-acp-server", "zcode-acp-server"),
 ];
-/// Python `BINS`: the commands that start each adapter.
 const MUSE_BINS: &[&str] = &["muse-acp"];
 const ACP_BINS: &[&str] = &["zcode-acp-server", "zcode-acp"];
 const BINS: [&[&str]; PARTS] = [MUSE_BINS, ACP_BINS];
@@ -55,23 +44,16 @@ const REGISTRY: [&str; PARTS] = [
     "https://registry.npmjs.org/zcode-acp-server/latest",
 ];
 const PARTS: usize = 2;
-/// A T3 ZCode session: the adapter, or ZCode's bundled CLI started by path.
 const SESSION_MARKERS: [&str; 2] = ["zcode-acp-server/dist/cli.js", "resources/glm/zcode.cjs"];
-/// The adapter names t3-acp-update's own deferral looks for.
 const ADAPTER_NAMES: [&str; 2] = ["muse-acp", "muse-acp.cjs"];
-/// Rows that change nothing and tell the user what to do.
 const ACTIONS: [&str; 2] = ["quit_first", "in_use"];
-/// The two `Info.plist` fields this module reads.
 const PLIST_FIELDS: [&str; 2] = ["CFBundleIdentifier", "CFBundleShortVersionString"];
 
-/// One adapter, as an index into [`PACKAGES`].
 type Adapter = usize;
-/// One copy an install step is bound to: the adapter and its owner's index.
 type Plan = (Adapter, usize);
 type Copies = Vec<(PathBuf, Option<String>)>;
 type Versions = Vec<Option<String>>;
 type Parts = [Option<String>; PARTS];
-/// Which adapter packages are busy or held.
 type Busy = [bool; PARTS];
 
 static EXACT: LazyLock<regex::Regex> =
@@ -79,21 +61,14 @@ static EXACT: LazyLock<regex::Regex> =
 static PART: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"\A[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?\z").expect("part version")
 });
-/// npm's words for a file a running program holds: Windows refuses to replace or remove it.
 static LOCKED: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"(?-u:\b)(?:EPERM|EACCES|EBUSY)(?-u:\b)").expect("locked words")
 });
-/// A syscall name is not lock evidence: ACLs can deny rename/unlink even when the parent is writable.
 static DENIED: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"(?-u:\b)(?:EPERM|EACCES)(?-u:\b)").expect("denied words"));
 
-/// Python `UBUNTU_RUN["code"]`: `None` until this job's one unit run finished; then its
-/// failure code, or `None` for a run that succeeded.
 type UnitCode = Option<Option<&'static str>>;
 
-/// Per-job state of Ubuntu's one `t3-acp-update.service` run: Python `UBUNTU_RUN` plus the
-/// pre-unit detection snapshots Python captured at job start, so the second row of a shared
-/// unit run still compares against pre-unit versions.
 #[derive(Default)]
 struct UnitRun {
     code: UnitCode,
@@ -101,13 +76,8 @@ struct UnitRun {
     zcode_before: Option<Option<String>>,
 }
 
-/// Python `UBUNTU_RUN`: the one t3-acp-update run of a job, shared by the ZCode and adapter
-/// rows. The helper had one process per job; here an entry lives as long as the job's
-/// [`Shared`] does, so a later job never inherits it.
 static UNIT_RUNS: Mutex<Vec<(Weak<Shared>, UnitRun)>> = Mutex::new(Vec::new());
 
-/// The process environment this module reads besides [`Host`] (Python `os.environ`).
-/// Production reads the real one; fixtures answer from their own table.
 trait Vars: Sync {
     fn get(&self, name: &str) -> Option<String>;
 }
@@ -120,22 +90,15 @@ impl Vars for Ambient {
     }
 }
 
-/// The host operations that exist only on their own OS (Python `mac_arguments`,
-/// `ProcessIdToSessionId`, `terminate_desktops`, `restart_desktops`) and the pause between
-/// two page lookups. [`NativeServices`] is the real host; fixtures script the same four
-/// the Python tests mock.
 trait Services: Send + Sync {
     fn arguments<'a>(&'a self, cx: &'a Context, pid: u32) -> BoxFuture<'a, Vec<String>>;
-    /// This process's Windows desktop session; `None` elsewhere or when unreadable.
     fn session(&self) -> Option<u32>;
-    /// The count forced.
     fn terminate<'a>(
         &'a self,
         cx: &'a Context,
         install: &'a Installed,
         contexts: &'a [Process],
     ) -> BoxFuture<'a, Result<u32, UpdateFailure>>;
-    /// The count reopened.
     fn restart<'a>(
         &'a self,
         cx: &'a Context,
@@ -183,29 +146,21 @@ impl Services for NativeServices {
     }
 }
 
-/// Python `state` of one row: whether an install step started, so the row reports the
-/// bits actually on disk.
 #[derive(Default)]
 struct Attempt {
     attempted: bool,
 }
 
-/// One global package folder (Python `Owner`): node_modules itself, the prefix an
-/// installer is bound to and its manager.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Owner {
     root: PathBuf,
     prefix: PathBuf,
     manager: &'static str,
     source: &'static str,
-    /// T3's own node, when its config names one.
     node: Option<PathBuf>,
-    /// pnpm only: the folder its global bin links go to (PNPM_HOME).
     bin_dir: Option<PathBuf>,
 }
 
-/// One copy T3's enabled instances run: its node_modules folder, T3's node and why it
-/// cannot be installed into (`None` when it can).
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Consumer {
     root: PathBuf,
@@ -213,8 +168,6 @@ struct Consumer {
     refusal: Option<&'static str>,
 }
 
-/// What detection found (Python the extra fields of `AdaptersInstall`): the owners of
-/// each adapter, every copy and the owners' versions when they were read.
 #[derive(Clone, Debug, Default)]
 struct Layout {
     owners: [Vec<Owner>; PARTS],
@@ -222,8 +175,6 @@ struct Layout {
     before: [Versions; PARTS],
 }
 
-/// A small insertion-ordered map of adapter to failure code (Python's `failed` dict,
-/// whose first insertion decides the row's code).
 #[derive(Default)]
 struct Codes {
     items: Vec<(Adapter, &'static str)>,
@@ -269,7 +220,6 @@ fn key(value: &str) -> Result<shared::NpmKey, UpdateFailure> {
     shared::npm_version_key(value)
 }
 
-/// Order by [`key`]; two values that are not versions compare equal.
 fn order(left: &str, right: &str) -> std::cmp::Ordering {
     match (key(left), key(right)) {
         (Ok(left), Ok(right)) => left.cmp(&right),
@@ -277,7 +227,6 @@ fn order(left: &str, right: &str) -> std::cmp::Ordering {
     }
 }
 
-/// Python `lowest`: the lowest of several copies' versions; `None` when any copy's is unreadable.
 fn lowest(versions: &[Option<String>]) -> Option<String> {
     let _ = versions.first()?.as_deref()?;
     if versions.iter().any(Option::is_none) {
@@ -296,12 +245,10 @@ fn lowest(versions: &[Option<String>]) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Python `path_text`: one spelling for Windows and POSIX paths, so a marker matches either.
 fn path_text(value: impl AsRef<str>) -> String {
     value.as_ref().replace('\\', "/").to_lowercase()
 }
 
-/// Python `PurePosixPath(text).name`.
 fn posix_name(text: &str) -> &str {
     text.trim_end_matches('/')
         .rsplit('/')
@@ -313,7 +260,6 @@ fn real(path: &Path) -> PathBuf {
     crate::apps::real(path)
 }
 
-/// Python `_lexical`: the path as written, made absolute, without following links.
 fn lexical(path: &Path) -> PathBuf {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
@@ -330,7 +276,6 @@ fn component(path: &Path, name: &str) -> bool {
         .any(|part| part.as_os_str() == OsStr::new(name))
 }
 
-/// A small file read whole through links (Python `open`), `None` past `cap`.
 fn read_bytes(path: &Path, cap: u64) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)
@@ -345,7 +290,6 @@ fn read_json(path: &Path, cap: u64) -> Option<Value> {
     serde_json::from_slice(&read_bytes(path, cap)?).ok()
 }
 
-/// Python `Path.expanduser`: a leading `~` is the home folder.
 fn expand_user(path: &Path, home: &Path) -> PathBuf {
     let mut parts = path.components();
     if parts.next().is_some_and(|part| part.as_os_str() == "~") {
@@ -357,7 +301,6 @@ fn expand_user(path: &Path, home: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-/// Python `os.path.expandvars` for `$NAME` and `${NAME}`; an unset name stays verbatim.
 fn expand_vars(text: &str, vars: &dyn Vars) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -398,9 +341,6 @@ fn expand_vars(text: &str, vars: &dyn Vars) -> String {
     out
 }
 
-/// The top-level dict's string fields of an `Info.plist`, XML or binary (what
-/// `plistlib.load` gives this module's two `get` calls). Bounded, and `None` for
-/// anything it cannot read.
 fn plist_strings(bytes: &[u8]) -> Option<Vec<(String, String)>> {
     if bytes.starts_with(b"bplist") {
         binary_plist(bytes)
@@ -430,7 +370,6 @@ fn decode16(bytes: &[u8], big: bool) -> Option<String> {
         .ok()
 }
 
-/// Index of the `>` that closes the tag opened at `open`, quotes respected.
 fn tag_end(text: &str, open: usize) -> Option<usize> {
     let mut quote = None;
     for (index, ch) in text[open + 1..].char_indices() {
@@ -472,7 +411,6 @@ fn decode_entities(text: &str) -> Option<String> {
     Some(out)
 }
 
-/// The text of the element just opened at `at`, up to its closing tag.
 fn element_text(text: &str, at: usize, name: &str) -> Option<(String, usize)> {
     let mut content = String::new();
     let mut rest = at;
@@ -580,7 +518,6 @@ fn xml_plist(bytes: &[u8]) -> Option<Vec<(String, String)>> {
     Some(pairs)
 }
 
-/// Reads one length: the low nibble, or `0xF` followed by an integer object.
 fn plist_length(bytes: &[u8], at: &mut usize, low: usize) -> Option<usize> {
     if low != 0x0F {
         return Some(low);
@@ -699,7 +636,6 @@ fn mac_version(bundle: &Path) -> Option<String> {
         .flatten()
 }
 
-/// The version of the installed bits, read without running anything.
 fn installed_version(platform: Platform, path: &Path) -> Option<String> {
     match platform {
         Platform::Mac => mac_version(path),
@@ -799,9 +735,6 @@ fn suffixes(platform: Platform) -> &'static [&'static str] {
     }
 }
 
-/// The installer that owns one node_modules folder, by its layout. On Linux and the Mac
-/// npm's global folder is `<prefix>/lib/node_modules`; any other plain folder has no
-/// installer AAC can bind.
 fn owner_of_modules(
     modules: &Path,
     source: &'static str,
@@ -879,7 +812,6 @@ fn owner_of_modules(
     }
 }
 
-/// Python `_modules_of`: (node_modules folder, adapter) for a path inside one adapter package.
 fn modules_of(path: &Path) -> Option<(PathBuf, Adapter)> {
     let parts: Vec<&OsStr> = path.components().map(|part| part.as_os_str()).collect();
     let folder = |until: usize| {
@@ -926,18 +858,10 @@ fn modules_of(path: &Path) -> Option<(PathBuf, Adapter)> {
     None
 }
 
-/// (node_modules folder, adapter) for a file inside one adapter package, else `None`.
-///
-/// The path as written is read first: pnpm's global node_modules/<pkg> is a link into its
-/// store, and following it would name the store as the install. Links are followed only
-/// when the written path names no package (a bin link such as
-/// /opt/homebrew/bin/zcode-acp-server).
 fn package_in(path: &Path) -> Option<(PathBuf, Adapter)> {
     modules_of(&lexical(path)).or_else(|| modules_of(&real(path)))
 }
 
-/// A Windows npm shim (`<prefix>\zcode-acp-server.cmd`) names a package in
-/// `<prefix>\node_modules`.
 fn shim_package(path: &Path) -> Option<(PathBuf, Adapter)> {
     let suffix = path
         .extension()
@@ -956,7 +880,6 @@ fn shim_package(path: &Path) -> Option<(PathBuf, Adapter)> {
         .map(|adapter| (modules, adapter))
 }
 
-/// `{adapter: node_modules}` for the adapter commands found on PATH, first match wins.
 fn path_consumers(host: &Host) -> [Option<PathBuf>; PARTS] {
     let mut found: [Option<PathBuf>; PARTS] = [None, None];
     for folder in host.effective_path() {
@@ -984,8 +907,6 @@ fn path_consumers(host: &Host) -> [Option<PathBuf>; PARTS] {
     found
 }
 
-/// The copy a bare command names in the usual adapter prefix's bin folder. T3 resolves a
-/// bare name on its own PATH; the dashboard or its ssh session may not carry that folder.
 fn default_consumer(host: &Host, adapter: Adapter) -> Option<PathBuf> {
     let root = adapter_root(host);
     let folder = if host.platform == Platform::Windows {
@@ -1015,7 +936,6 @@ fn default_consumer(host: &Host, adapter: Adapter) -> Option<PathBuf> {
         })
 }
 
-/// A `prefix=` line in the user's ~/.npmrc, or npm_config_prefix: where plain npm -g installs.
 fn npmrc_prefix(host: &Host, vars: &dyn Vars) -> Option<PathBuf> {
     if let Some(prefix) = host.npm_prefix.clone().or_else(|| {
         vars.get("npm_config_prefix")
@@ -1032,7 +952,6 @@ fn npmrc_prefix(host: &Host, vars: &dyn Vars) -> Option<PathBuf> {
     })
 }
 
-/// Every global package folder an adapter copy could live in, most usual first.
 fn candidate_roots(host: &Host, vars: &dyn Vars) -> Vec<PathBuf> {
     let home = &host.home;
     let windows = host.platform == Platform::Windows;
@@ -1090,7 +1009,6 @@ fn package_version(root: &Path, adapter: Adapter) -> Option<String> {
         .flatten()
 }
 
-/// `[(node_modules, version)]` of every copy of one adapter, deduplicated by real folder.
 fn copies_of(roots: &[PathBuf], adapter: Adapter) -> Copies {
     roots
         .iter()
@@ -1099,11 +1017,6 @@ fn copies_of(roots: &[PathBuf], adapter: Adapter) -> Copies {
         .collect()
 }
 
-/// `{adapter: [(node_modules, node, refusal)]}`: copies T3's enabled instances run.
-///
-/// Only config.commandPath and config.commandArgs are read: they are paths and flags.
-/// Environment values, which can be secrets, are never read. A missing or unreadable
-/// settings file names nothing.
 fn t3_consumers(host: &Host) -> [Vec<Consumer>; PARTS] {
     let mut found: [Vec<Consumer>; PARTS] = Default::default();
     let settings = host.home.join(".t3/userdata/settings.json");
@@ -1190,13 +1103,6 @@ fn owned_parts(layout: &Layout) -> Parts {
     })
 }
 
-/// `{adapter: [Owner]}` for each installed adapter and `{adapter: [(root, version)]}` of
-/// every copy.
-///
-/// Precedence: every distinct copy T3's enabled instances run (each is updated and
-/// verified), else the command on PATH, else the usual folder for this OS, else the first
-/// other copy found. Each owner records its source, so a row says why it updated (and
-/// verified) that copy.
 fn discover_owners(host: &Host, vars: &dyn Vars) -> Layout {
     let roots = candidate_roots(host, vars);
     let consumers = t3_consumers(host);
@@ -1245,7 +1151,6 @@ fn discover_owners(host: &Host, vars: &dyn Vars) -> Layout {
     layout
 }
 
-/// The other copies of one adapter as they are now (a run can create one), with their versions.
 fn elsewhere(roots: &[PathBuf], layout: &Layout, adapter: Adapter) -> Copies {
     let mut skip: HashSet<PathBuf> = layout.owners[adapter]
         .iter()
@@ -1266,7 +1171,6 @@ fn elsewhere(roots: &[PathBuf], layout: &Layout, adapter: Adapter) -> Copies {
     found
 }
 
-/// `diagnostics.owner` for an adapters row: every owner of each package and any other copies.
 fn adapters_owner(host: &Host, vars: &dyn Vars, layout: &Layout, after: Option<&Parts>) -> Value {
     let now: [Versions; PARTS] = if after.is_some() {
         std::array::from_fn(|adapter| owner_versions(layout, adapter))
@@ -1316,7 +1220,6 @@ fn detect_adapters(cx: &Context, vars: &dyn Vars) -> Option<Installed> {
     Some(install)
 }
 
-/// This computer's folder in the ZCode release tree, e.g. linux-x64.
 fn feed_key(host: &Host, vars: &dyn Vars) -> Result<String, UpdateFailure> {
     if host.platform == Platform::Windows {
         let arm = vars
@@ -1339,8 +1242,6 @@ fn feed_key(host: &Host, vars: &dyn Vars) -> Result<String, UpdateFailure> {
     ))
 }
 
-/// A fixed publisher lookup, with a hard deadline: HTTP 200 at a final URL starting with
-/// `prefix`, at most `limit` bytes, 20 seconds at most.
 async fn read_bounded(
     cx: &Context,
     url: &str,
@@ -1361,9 +1262,6 @@ async fn read_bounded(
     Ok(body)
 }
 
-/// The newest version the official page lists for this platform, compared numerically.
-/// A page/connection failure is retried; an old installed version is never called
-/// current when every lookup fails.
 async fn latest_zcode(
     cx: &Context,
     services: &dyn Services,
@@ -1417,7 +1315,6 @@ async fn latest_zcode(
     Err(UpdateFailure::new("zcode_release_unavailable"))
 }
 
-/// npm's latest version of one adapter, or `None` when the registry does not answer clearly.
 async fn registry_version(cx: &Context, adapter: Adapter) -> Option<String> {
     let body = read_bounded(
         cx,
@@ -1434,7 +1331,6 @@ async fn registry_version(cx: &Context, adapter: Adapter) -> Option<String> {
         .flatten()
 }
 
-/// The exact release asset, checked against the size and sha512 in that release's own latest.yml.
 async fn verified_package(
     cx: &Context,
     key: &str,
@@ -1496,7 +1392,6 @@ async fn table(cx: &Context) -> Result<ProcessTable, UpdateFailure> {
     processes::scan(cx).await
 }
 
-/// The Mac process table carries no argv: read it for node and ZCode processes only.
 async fn with_arguments(cx: &Context, services: &dyn Services, table: &mut ProcessTable) {
     if cx.platform != Platform::Mac {
         return;
@@ -1514,8 +1409,6 @@ async fn with_arguments(cx: &Context, services: &dyn Services, table: &mut Proce
     }
 }
 
-/// T3's ZCode sessions: the zcode-acp-server adapter, its zcode-cli child and ZCode
-/// started as a CLI.
 fn t3_sessions(items: &[Process]) -> Vec<Process> {
     items
         .iter()
@@ -1534,9 +1427,6 @@ fn t3_sessions(items: &[Process]) -> Vec<Process> {
         .collect()
 }
 
-/// The adapter packages one process belongs to: its executable or early arguments inside a
-/// package folder (any letter case, native subfolders such as native/x86_64-pc-windows-msvc
-/// too), or a name or session marker.
 fn adapter_owners(item: &Process, roots: &[Vec<PathBuf>; PARTS]) -> Busy {
     let texts: Vec<String> = std::iter::once(&item.exe)
         .chain(item.args.iter().take(16))
@@ -1568,7 +1458,6 @@ fn adapter_owners(item: &Process, roots: &[Vec<PathBuf>; PARTS]) -> Busy {
     owners
 }
 
-/// The adapter packages running processes use; npm cannot replace their files while they do.
 fn busy_packages(items: &[Process], owners: &[Vec<Owner>; PARTS]) -> Busy {
     let roots: [Vec<PathBuf>; PARTS] = std::array::from_fn(|adapter| {
         owners[adapter]
@@ -1590,9 +1479,6 @@ async fn busy_now(cx: &Context, layout: &Layout) -> Result<Busy, UpdateFailure> 
     Ok(busy_packages(&table(cx).await?.items, &layout.owners))
 }
 
-/// Whether npm failed on files this package holds open: npm's error lines, not its
-/// warnings, carry EPERM or EBUSY and name the package folder. A rollback that could not
-/// remove a folder is only a warning.
 fn locked_here(output: &str, adapter: Adapter) -> bool {
     let text = output.replace("\\\\", "\\").replace('\\', "/");
     let errors = text
@@ -1613,7 +1499,6 @@ fn locked_here(output: &str, adapter: Adapter) -> bool {
     })
 }
 
-/// Processes executing from folder or naming it, which t3-acp-update's swap waits for.
 fn runs_from(items: &[Process], folder: &Path) -> Vec<Process> {
     let prefixes = [real(folder), folder.to_path_buf()]
         .map(|folder| format!("{}/", path_text(folder.to_string_lossy())));
@@ -1629,7 +1514,6 @@ fn runs_from(items: &[Process], folder: &Path) -> Vec<Process> {
         .collect()
 }
 
-/// ZCode's own GUI: its bundle's processes that are neither a CLI session nor a session's child.
 fn gui_processes(
     cx: &Context,
     install: &Installed,
@@ -1646,7 +1530,6 @@ fn gui_processes(
         .collect()
 }
 
-/// `quit_first` while ZCode's GUI runs (the Mac never quits it), `in_use` while T3 runs a ZCode session.
 async fn mac_blocker(
     cx: &Context,
     services: &dyn Services,
@@ -1664,8 +1547,6 @@ async fn mac_blocker(
     Ok(())
 }
 
-/// One package's own global install: no other package rides along in the same npm run.
-/// `version` is the exact release the public registry named.
 fn npm_argv(
     node: &Path,
     cli: &Path,
@@ -1687,11 +1568,6 @@ fn npm_argv(
     argv
 }
 
-/// A Windows verbatim path written the plain way, as `dunce::simplified` does: `\\?\C:\..`
-/// becomes `C:\..` and `\\?\UNC\server\share\..` becomes `\\server\share\..`. npm 11
-/// cannot install into a verbatim `--prefix` (it exits 1 with "Maximum call stack size
-/// exceeded"). Any other path, and a verbatim one with no plain spelling (a volume or device
-/// path, or one past the 260-character limit), is returned unchanged.
 fn plain(path: &Path) -> PathBuf {
     const MAX_PATH: usize = 260;
     let Some(text) = path.to_str() else {
@@ -1715,9 +1591,6 @@ fn plain(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-/// Git for Windows' bash.exe, the POSIX shell the adapters' postinstall scripts are
-/// written for; `None` when absent. Only Git's own bin folder counts, never the WSL
-/// launcher in System32.
 fn git_bash(host: &Host, vars: &dyn Vars) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"]
         .iter()
@@ -1749,8 +1622,6 @@ fn git_bash(host: &Host, vars: &dyn Vars) -> Option<PathBuf> {
     })
 }
 
-/// The pnpm entry corepack itself would run, from its cache; the version it last ran
-/// from lastKnownGood.json wins over the newest cached one.
 fn corepack_pnpm(host: &Host, vars: &dyn Vars) -> Option<PathBuf> {
     let base = match vars.get("COREPACK_HOME") {
         Some(home) => PathBuf::from(home),
@@ -1788,8 +1659,6 @@ fn corepack_pnpm(host: &Host, vars: &dyn Vars) -> Option<PathBuf> {
         .map(|entry| entry.join("bin/pnpm.cjs"))
 }
 
-/// pnpm itself, never through cmd.exe: on Windows a pnpm.cmd shim is replaced by node and
-/// pnpm's own pnpm.cjs, as npm runs.
 fn pnpm_argv(host: &Host, vars: &dyn Vars) -> Option<Vec<String>> {
     let located = host.which("pnpm")?;
     let text = |path: &Path| path.to_string_lossy().into_owned();
@@ -1819,8 +1688,6 @@ fn pnpm_argv(host: &Host, vars: &dyn Vars) -> Option<Vec<String>> {
     Some(vec![text(&located)])
 }
 
-/// `(node, npm-cli.js)` for an npm owner: T3's own node when its config names one, else
-/// the prefix's pair.
 fn npm_pair(host: &Host, owner: &Owner) -> Option<(PathBuf, PathBuf)> {
     if let Some(configured) = &owner.node {
         let node = real(configured);
@@ -1848,15 +1715,12 @@ fn npm_pair(host: &Host, owner: &Owner) -> Option<(PathBuf, PathBuf)> {
     shared::resolve_npm(host, &owner.prefix)
 }
 
-/// One planned install step (Python `install_command`).
 struct Planned {
     argv: Vec<OsString>,
     extra: Vec<(String, String)>,
-    /// Only its first word reaches a row (the tool id).
     label: &'static str,
 }
 
-/// The install bound to its owner; `None` when that manager is not here.
 fn install_command(
     host: &Host,
     vars: &dyn Vars,
@@ -1920,8 +1784,6 @@ fn install_command(
     }
 }
 
-/// Whether this account can write the owner's folders, by creating and removing a file
-/// there: os.access cannot see a Windows ACL.
 fn writable(owner: &Owner, platform: Platform) -> bool {
     let mut folders = vec![owner.root.clone()];
     if platform != Platform::Windows && owner.manager == "npm" {
@@ -1938,7 +1800,6 @@ fn writable(owner: &Owner, platform: Platform) -> bool {
     })
 }
 
-/// Mutate or insert this job's entry in [`UNIT_RUNS`], dropping entries of finished jobs.
 fn with_unit_run<T>(shared: &Arc<Shared>, change: impl FnOnce(&mut UnitRun) -> T) -> T {
     let mut runs = UNIT_RUNS
         .lock()
@@ -1956,12 +1817,10 @@ fn with_unit_run<T>(shared: &Arc<Shared>, change: impl FnOnce(&mut UnitRun) -> T
     result
 }
 
-/// Record this job's finished unit outcome in [`UNIT_RUNS`].
 fn set_unit_run(shared: &Arc<Shared>, code: Option<&'static str>) {
     with_unit_run(shared, |entry| entry.code = Some(code));
 }
 
-/// Record pre-unit snapshots before the first row in a job starts `t3-acp-update.service`.
 fn snapshot_before_unit(
     shared: &Arc<Shared>,
     adapters: Option<Layout>,
@@ -1999,8 +1858,6 @@ fn unit_zcode_before(shared: &Arc<Shared>) -> Option<Option<String>> {
         .and_then(|(_, entry)| entry.zcode_before.clone())
 }
 
-/// Python `UBUNTU_RUN["code"]`: `None` until this job's one unit run finished; then its
-/// failure code, or `None` for a run that succeeded.
 fn unit_ran(shared: &Arc<Shared>) -> Option<Option<&'static str>> {
     let runs = UNIT_RUNS
         .lock()
@@ -2010,10 +1867,6 @@ fn unit_ran(shared: &Arc<Shared>) -> Option<Option<&'static str>> {
         .and_then(|(_, entry)| entry.code)
 }
 
-/// Start t3-acp-update and wait for its run, once per job; its failure code or `None`.
-/// At the timeout only this wait stops: the unit finishes on its own, under its own lock
-/// and TimeoutStartSec, so the shared npm resources stay reserved until a terminal
-/// state is verified.
 async fn run_unit(cx: &Context) -> Result<Option<&'static str>, UpdateFailure> {
     if let Some(code) = unit_ran(&cx.shared) {
         return Ok(code);
@@ -2034,8 +1887,6 @@ async fn run_unit(cx: &Context) -> Result<Option<&'static str>, UpdateFailure> {
     Ok(code)
 }
 
-/// An interrupted wait never grants another installer ownership of the prefix: while a
-/// timed-out wait is unsettled, npm and T3 work is `busy` until the unit finished.
 pub(super) async fn adapter_unit_busy(cx: &Context) -> bool {
     if !cx.shared.adapter_unit_unsettled.load(Ordering::SeqCst) {
         return false;
@@ -2165,8 +2016,6 @@ async fn zcode_ubuntu(
     Err(UpdateFailure::new(code.unwrap_or("update_failed")))
 }
 
-/// Whether this account can create files in `path` (Python `os.access(path, os.W_OK)`).
-/// A missing folder is not writable.
 fn writable_folder(path: &Path) -> bool {
     path.is_dir()
         && tempfile::Builder::new()
@@ -2179,7 +2028,6 @@ fn rename(from: &Path, to: &Path) -> Result<(), UpdateFailure> {
     std::fs::rename(from, to).map_err(|_| UpdateFailure::failed())
 }
 
-/// Python `verify_bundle`: the signature checks and the bundle's own version.
 async fn verify_bundle(cx: &Context, bundle: &Path, version: &str) -> Result<(), UpdateFailure> {
     shared::verify_mac_signature(cx, bundle, MAC_ID, MAC_TEAM).await?;
     if mac_version(bundle).as_deref() != Some(version) {
@@ -2225,8 +2073,6 @@ async fn zcode_mac(
     swap_mac(cx, services, install, &staged, &newest, state).await
 }
 
-/// T3's staged adjacent copy, atomic rename and rollback; ZCode was not running and is
-/// not opened.
 async fn swap_mac(
     cx: &Context,
     services: &dyn Services,
@@ -2275,15 +2121,12 @@ async fn swap_mac(
     Ok(row)
 }
 
-/// The paths one Mac swap works on.
 struct Swap<'a> {
     staged: &'a Path,
     adjacent: &'a Path,
     backup: &'a Path,
 }
 
-/// The steps of [`swap_mac`] in order; `moved` is set once the installed bundle was
-/// renamed aside.
 async fn swap_steps(
     cx: &Context,
     services: &dyn Services,
@@ -2306,8 +2149,6 @@ async fn swap_steps(
     verify_bundle(cx, &install.path, version).await
 }
 
-/// Valid Authenticode on both files and the installer signed by the installed ZCode's
-/// signer; prints nothing.
 async fn verify_signer(
     cx: &Context,
     package: &Path,
@@ -2331,8 +2172,6 @@ async fn verify_signer(
         .map_err(|_| UpdateFailure::new("signature_failed"))
 }
 
-/// ZCode's running main instances, each reopened by path later; `quit_first` when one
-/// cannot be (another session).
 async fn windows_instances(
     cx: &Context,
     services: &dyn Services,
@@ -2357,7 +2196,6 @@ async fn windows_instances(
     Ok(contexts)
 }
 
-/// Python `shutil.copytree`: a new folder with the same contents; links are followed.
 fn copy_tree(from: &Path, to: &Path) -> Result<(), UpdateFailure> {
     fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
         std::fs::create_dir(to)?;
@@ -2410,16 +2248,12 @@ async fn zcode_windows(
     replace_windows(cx, services, install, &replace, contexts, state).await
 }
 
-/// What one Windows replace works on.
 struct Replace<'a> {
     package: &'a Path,
     version: &'a str,
-    /// The private copy of the installed folder this row restores on failure.
     backup: &'a Path,
 }
 
-/// Close, install and reopen like Windows Codex and Claude, with T3's private rollback
-/// copy. A failed install restores the copy, and whatever closed reopens from it by path.
 async fn replace_windows(
     cx: &Context,
     services: &dyn Services,
@@ -2493,8 +2327,6 @@ async fn replace_windows(
     Ok(row)
 }
 
-/// The steps of [`replace_windows`]: the count forced, whether the installer was
-/// started, and how they ended.
 async fn replace_steps(
     cx: &Context,
     services: &dyn Services,
@@ -2520,7 +2352,6 @@ async fn replace_steps(
     (forced, started, outcome)
 }
 
-/// Put the previous ZCode back; a copy that cannot be restored stays private for recovery.
 async fn restore_windows(
     cx: &Context,
     services: &dyn Services,
@@ -2549,7 +2380,6 @@ async fn restore_windows(
     }
 }
 
-/// Python `update_zcode`: the platform's flow, and the row for any failure.
 async fn zcode_update(
     cx: &Context,
     install: &Installed,
@@ -2601,9 +2431,6 @@ async fn zcode_update(
     row
 }
 
-/// The adapters row: top-level versions stay null, each adapter reports its own in parts.
-/// A part in `held` was behind and skipped because it is in use: it keeps its version and
-/// carries `inUse`.
 #[expect(
     clippy::too_many_arguments,
     reason = "the same inputs as Python's adapters_row"
@@ -2645,7 +2472,6 @@ fn adapters_row(
     row
 }
 
-/// Whether a copy other than the owners' changed (or appeared) during this row.
 fn moved_elsewhere(roots: &[PathBuf], layout: &Layout, adapter: Adapter) -> bool {
     let owners: HashSet<PathBuf> = layout.owners[adapter]
         .iter()
@@ -2665,20 +2491,13 @@ fn moved_elsewhere(roots: &[PathBuf], layout: &Layout, adapter: Adapter) -> bool
         })
 }
 
-/// One install pass's inputs (Python `install_owned`'s arguments).
 struct InstallJob<'a> {
     plan: &'a [Plan],
-    /// A package npm found locked on Windows joins the held parts.
     held: &'a mut HashSet<Adapter>,
     targets: &'a Parts,
     busy: &'a Busy,
 }
 
-/// Each behind copy installs in its own run, bound to the owner that holds it. Returns
-/// through `failed` the worst code across that adapter's copies: one failing copy never
-/// skips its siblings. A package npm reports EBUSY on, or EPERM while an adapter process
-/// uses it (Windows), joins `held`; EPERM or EACCES with nothing using it is an
-/// unwritable folder.
 async fn install_owned(
     cx: &Context,
     vars: &dyn Vars,
@@ -2753,15 +2572,10 @@ async fn install_owned(
     Ok(())
 }
 
-/// Each adapter's version in the copies its owners name, read now.
 fn parts_now(layout: &Layout) -> Parts {
     std::array::from_fn(|adapter| lowest(&owner_versions(layout, adapter)))
 }
 
-/// The row for what really changed in the owners' copies. A package is updated only when
-/// every copy T3 runs reached the registry's newest version. `unit` is the one unit run's
-/// failure code when the unit ran, which also lets an unchanged package still be in use;
-/// a direct install never rescans.
 #[expect(
     clippy::too_many_arguments,
     reason = "the same inputs as Python's adapters_settle"
@@ -2880,7 +2694,6 @@ async fn adapters_settle(
     Ok(row(Status::Updated, "updated"))
 }
 
-/// Whether the owner's t3-acp-update unit installs into the copies T3 runs (npm in ~/.local).
 fn unit_owns(host: &Host, layout: &Layout) -> bool {
     let local = real(&host.home.join(".local/lib/node_modules"));
     (0..PARTS).all(|adapter| {
@@ -2890,8 +2703,6 @@ fn unit_owns(host: &Host, layout: &Layout) -> bool {
     })
 }
 
-/// Python `adapters_ubuntu`: the owner's unit when it installs into the copies T3 runs,
-/// else each behind copy installs directly, bound to its owner.
 async fn adapters_ubuntu(
     cx: &Context,
     vars: &dyn Vars,
@@ -2982,7 +2793,6 @@ async fn adapters_ubuntu(
     install_direct(cx, vars, layout, state, plan, behind, targets, &busy).await
 }
 
-/// The install pass of a platform that installs each behind copy itself, then the row.
 #[expect(
     clippy::too_many_arguments,
     reason = "the same inputs as Python's adapters_ubuntu's direct branch"
@@ -3024,9 +2834,6 @@ async fn install_direct(
     .await
 }
 
-/// macOS replaces files under running adapters safely, so nothing is held. The install is
-/// bound to the prefix T3's copy lives in: the owner's own script ran plain
-/// `npm install -g`, which follows whichever Node is first.
 async fn adapters_mac(
     cx: &Context,
     vars: &dyn Vars,
@@ -3049,8 +2856,6 @@ async fn adapters_mac(
     .await
 }
 
-/// Each behind copy installs in its own npm run, so none can block or roll back another.
-/// A package a running adapter uses is held (in_use), and so is one npm reports EBUSY on.
 async fn adapters_windows(
     cx: &Context,
     vars: &dyn Vars,
@@ -3064,8 +2869,6 @@ async fn adapters_windows(
     install_direct(cx, vars, layout, state, plan, behind, targets, &busy).await
 }
 
-/// Python `update_adapters`'s `try` block: the ownership checks, the registry answer and
-/// the platform's install. `behind` receives the adapters the plan installs.
 async fn adapters_steps(
     cx: &Context,
     vars: &dyn Vars,
@@ -3146,7 +2949,6 @@ async fn adapters_steps(
     }
 }
 
-/// Python `update_adapters`: the steps and the row for any failure.
 async fn adapters_update(cx: &Context, vars: &dyn Vars) -> AppRow {
     let layout = if cx.platform == Platform::Ubuntu {
         unit_adapters_before(&cx.shared).unwrap_or_else(|| discover_owners(&cx.host, vars))
@@ -3197,7 +2999,6 @@ async fn adapters_update_layout(cx: &Context, vars: &dyn Vars, layout: &Layout) 
     )
 }
 
-/// ZCode desktop.
 pub(super) struct Zcode;
 
 impl AppUpdater for Zcode {
@@ -3222,7 +3023,6 @@ impl AppUpdater for Zcode {
     }
 }
 
-/// T3's ACP adapters.
 pub(super) struct Adapters;
 
 impl AppUpdater for Adapters {
@@ -3250,9 +3050,6 @@ impl AppUpdater for Adapters {
 pub(super) static ZCODE: Zcode = Zcode;
 pub(super) static ADAPTERS: Adapters = Adapters;
 
-/// Ports of `app_update_zcode_test.py` and the adapter tests of the fix rounds. Offline
-/// fixtures only: nothing real is downloaded, installed, stopped or started, and every
-/// path is under the test's own folder.
 #[cfg(test)]
 mod tests {
     use super::super::{CommandOutput, Diagnostics, Downloaded, Fingerprint, System, attempt};
@@ -3277,21 +3074,16 @@ mod tests {
     type Table = Arc<Mutex<Vec<Process>>>;
     type RecordedRun = (Vec<OsString>, Duration, Vec<(OsString, OsString)>);
 
-    /// A scripted host: answers commands, the process table, page lookups and downloads,
-    /// and records what each lookup was asked for (URL, size cap, URL prefix).
     struct Fixture {
         runs: Mutex<Vec<RecordedRun>>,
         answer: Mutex<Answer>,
         table: Table,
-        /// Optional scripted sequence of process tables; once drained, falls back to `table`.
         scans_script: Mutex<std::collections::VecDeque<Vec<Process>>>,
         lookup: Mutex<Lookup>,
         serving: Mutex<Serving>,
         asked: Mutex<Vec<(String, u64, String)>>,
         downloads: Mutex<Vec<(String, u64)>>,
-        /// How long every page lookup takes.
         delay: Mutex<Duration>,
-        /// How many times the process table was scanned.
         scans: std::sync::atomic::AtomicUsize,
     }
 
@@ -3496,16 +3288,12 @@ mod tests {
         }
     }
 
-    /// The OS-specific host operations, scripted where the Python tests mock them. This
-    /// process answers session 1; a close removes the closed mains (and their children)
-    /// from the process table.
     struct Scripted {
         arguments: Mutex<Vec<(u32, Vec<String>)>>,
         events: Arc<Mutex<Vec<&'static str>>>,
         closed: Mutex<Vec<Vec<u32>>>,
         reopened: Mutex<Vec<Vec<u32>>>,
         session_id: Mutex<Option<u32>>,
-        /// What the reopen step raises instead of reopening.
         reopen: Mutex<Option<UpdateFailure>>,
         table: Table,
     }
@@ -3572,8 +3360,6 @@ mod tests {
         }
     }
 
-    /// One test's folder and scripted hosts. The home folder is the test's root, as the
-    /// Python tests patch `Path.home()`.
     struct Rig {
         _root: tempfile::TempDir,
         path: PathBuf,
@@ -3581,7 +3367,6 @@ mod tests {
         services: Arc<Scripted>,
         table: Table,
         phases: Arc<Mutex<Vec<&'static str>>>,
-        /// The test computer's PATH (empty until a test adds a folder).
         search_path: Vec<PathBuf>,
         arch: &'static str,
     }
@@ -3623,12 +3408,10 @@ mod tests {
             Arc::new(host)
         }
 
-        /// A context with its own shared state (one job with one row so far).
         fn cx(&self, platform: Platform, seconds: u64) -> Context {
             self.cx_shared(platform, seconds, Arc::new(Shared::default()))
         }
 
-        /// A context with an explicit deadline (including past deadlines).
         fn cx_deadline(
             &self,
             platform: Platform,
@@ -3650,7 +3433,6 @@ mod tests {
             )
         }
 
-        /// A context that shares `shared` with the job's other rows.
         fn cx_shared(&self, platform: Platform, seconds: u64, shared: Arc<Shared>) -> Context {
             self.cx_deadline(
                 platform,
@@ -3659,17 +3441,14 @@ mod tests {
             )
         }
 
-        /// The ZCode row of one whole attempt (Python `update_zcode` on the detected install).
         async fn zcode(&self, platform: Platform) -> Value {
             attempt(&ZCODE, &self.cx(platform, 900)).await.to_value()
         }
 
-        /// The adapters row of one whole attempt.
         async fn adapters(&self, platform: Platform) -> Value {
             attempt(&ADAPTERS, &self.cx(platform, 900)).await.to_value()
         }
 
-        /// Export diagnostics onto a direct `zcode_update` / `adapters_update` row, as `attempt` does.
         fn finish(cx: &Context, mut row: AppRow) -> Value {
             let value = row.to_value();
             row.diagnostics = Some(cx.record(|record| record.export(&value)));
@@ -3716,8 +3495,6 @@ mod tests {
         std::fs::write(folder.join("package.json"), manifest).expect("package.json");
     }
 
-    /// An app.asar whose root package.json carries `version`; filler entries grow the
-    /// header like ZCode's node_modules.
     fn write_asar(resources: &Path, version: &str, name: &str, filler: usize) {
         std::fs::create_dir_all(resources).expect("resources");
         let package = json!({"name": name, "productName": "ZCode", "version": version}).to_string();
@@ -3757,7 +3534,6 @@ mod tests {
         std::fs::write(bundle.join("Contents/Info.plist"), plist).expect("Info.plist");
     }
 
-    /// A `latest.yml` whose one asset is `data` (its sha512, and its size unless `size`).
     fn manifest(version: &str, asset: &str, data: &[u8], size: bool) -> String {
         let digest = base64::engine::general_purpose::STANDARD.encode(sha2::Sha512::digest(data));
         let size = if size {
@@ -3774,7 +3550,6 @@ mod tests {
         )
     }
 
-    /// The official page listing `(version, folder)` entries.
     fn page(entries: &[(&str, &str)]) -> Vec<u8> {
         let mut html = String::from("<html>");
         for (version, key) in entries {
@@ -3786,7 +3561,6 @@ mod tests {
         html.into_bytes()
     }
 
-    /// The page and registry answers; `None` fails that lookup.
     fn feed(
         listed: Option<Vec<u8>>,
         muse: Option<&'static str>,
@@ -3807,7 +3581,6 @@ mod tests {
         }
     }
 
-    /// The script inside a fixture `powershell` argv.
     fn script(argv: &[OsString]) -> String {
         let encoded = argv
             .last()
@@ -3831,7 +3604,6 @@ mod tests {
         std::fs::write(file, "[Service]\nType=oneshot\n").expect("unit");
     }
 
-    /// ZCode's extracted AppImage folder on Ubuntu.
     fn ubuntu_app(root: &Path, version: &str) -> PathBuf {
         let app = root.join(".local/opt/zcode/app");
         write_asar(&app.join("resources"), version, "@zcode/desktop", 0);
@@ -3839,7 +3611,6 @@ mod tests {
         app
     }
 
-    /// The usual global npm folder of one OS.
     fn modules(root: &Path, platform: Platform) -> PathBuf {
         match platform {
             Platform::Ubuntu => root.join(".local/lib/node_modules"),
@@ -3857,7 +3628,6 @@ mod tests {
         executable
     }
 
-    /// A fixture environment: only what a test sets.
     #[derive(Default)]
     struct Lookups(std::collections::HashMap<String, String>);
 
@@ -3867,7 +3637,6 @@ mod tests {
         }
     }
 
-    /// The bytes of a hex string.
     fn unhex(text: &str) -> Vec<u8> {
         assert!(text.len().is_multiple_of(2), "hex pairs");
         let digit = |byte: u8| match byte {
@@ -3883,11 +3652,8 @@ mod tests {
             .collect()
     }
 
-    /// CPython's own binary plist for the two fields (`plistlib.dumps(..., FMT_BINARY)`):
-    /// the root dict first, long strings with an integer length, keys then values.
     const PLISTLIB: &str = "62706c6973743030d2010203045f1012434642756e646c654964656e7469666965725f101a434642756e646c6553686f727456657273696f6e537472696e675d6465762e7a636f64652e61707056332e31342e34080d223f4d0000000000000101000000000000000500000000000000000000000000000054";
 
-    /// test_detects_zcode_on_every_platform_from_its_files_without_running_anything
     #[tokio::test]
     async fn zcode_is_detected_on_every_platform_from_its_files_without_running_anything() {
         let rig = Rig::start();
@@ -3956,7 +3722,6 @@ mod tests {
         assert!(rig.system.runs().is_empty(), "detection runs nothing");
     }
 
-    /// test_zcode_asar_header_of_several_megabytes_is_read_and_t3_keeps_its_two_megabyte_bound
     #[test]
     fn zcode_asar_header_of_several_megabytes_is_read() {
         let root = tempfile::tempdir().expect("root");
@@ -3968,7 +3733,6 @@ mod tests {
         assert!(shared::asar_package(&asar, 2 * 1024 * 1024).is_none());
     }
 
-    /// test_detects_adapters_with_each_part_and_null_for_a_missing_one
     #[tokio::test]
     #[cfg_attr(windows, ignore = "Ubuntu prefixes are shown with the host separator")]
     async fn adapters_are_detected_with_each_part_and_null_for_a_missing_one() {
@@ -4019,7 +3783,6 @@ mod tests {
         assert!(rig.system.runs().is_empty(), "detection runs nothing");
     }
 
-    /// `plistlib.load` reads XML and binary plists; both give the bundle's two fields.
     #[test]
     fn info_plist_is_read_in_its_xml_and_binary_forms() {
         let root = tempfile::tempdir().expect("root");
@@ -4058,7 +3821,6 @@ mod tests {
     const MUSE: Adapter = 0;
     const ACP: Adapter = 1;
 
-    /// test_feed_folder_follows_this_computer
     #[test]
     fn feed_folder_follows_this_computer() {
         let root = tempfile::tempdir().expect("root");
@@ -4088,7 +3850,6 @@ mod tests {
         );
     }
 
-    /// test_newest_zcode_comes_from_the_bounded_official_page_sorted_numerically
     #[tokio::test]
     async fn newest_zcode_comes_from_the_bounded_official_page_sorted_numerically() {
         let rig = Rig::start();
@@ -4124,7 +3885,6 @@ mod tests {
         assert!(rig.system.runs().is_empty(), "a lookup runs no command");
     }
 
-    /// test_zcode_recovers_a_transient_lookup_and_never_claims_current_after_failure
     #[tokio::test]
     async fn zcode_recovers_a_transient_lookup_and_never_claims_current_after_failure() {
         let rig = Rig::start();
@@ -4152,7 +3912,6 @@ mod tests {
         assert_eq!(rig.system.asked().len(), PAGE_ATTEMPTS as usize);
     }
 
-    /// test_zcode_does_not_start_another_attempt_after_the_total_lookup_deadline
     #[tokio::test(start_paused = true)]
     async fn zcode_does_not_start_another_attempt_after_the_total_lookup_deadline() {
         let rig = Rig::start();
@@ -4170,7 +3929,6 @@ mod tests {
         );
     }
 
-    /// test_registry_version_requires_the_exact_package_and_registry
     #[tokio::test]
     async fn registry_version_requires_the_exact_package_and_registry() {
         let rig = Rig::start();
@@ -4201,7 +3959,6 @@ mod tests {
         );
     }
 
-    /// test_package_download_is_bound_to_the_manifest_size_and_sha512
     #[tokio::test]
     async fn package_download_is_bound_to_the_manifest_size_and_sha512() {
         let data = b"MZ fixture installer";
@@ -4440,7 +4197,6 @@ mod tests {
         names
     }
 
-    /// Red on W1 base `9873edca7` (`Unported` reports `unknown`/`readiness_unknown`); green on W3.
     #[tokio::test]
     async fn zcode_and_adapters_updaters_are_ported_and_absent_is_not_installed() {
         let rig = Rig::start();
@@ -4463,7 +4219,6 @@ mod tests {
         }
     }
 
-    /// test_manifest_binds_sha512_and_size_to_the_exact_zcode_asset
     #[test]
     fn manifest_binds_sha512_and_size_to_the_exact_zcode_asset() {
         let (zip_data, dmg_data) = (b"zip", b"dmg-longer");
@@ -4502,7 +4257,6 @@ mod tests {
         );
     }
 
-    /// test_ubuntu_current_zcode_and_adapters_run_nothing
     #[tokio::test]
     async fn ubuntu_current_zcode_and_adapters_run_nothing() {
         let rig = Rig::start();
@@ -4555,7 +4309,6 @@ mod tests {
         assert_eq!(rig.system.scans(), 0);
     }
 
-    /// test_ubuntu_t3_session_markers_report_in_use_without_running_the_unit
     #[tokio::test]
     async fn ubuntu_t3_session_markers_report_in_use_without_running_the_unit() {
         let rig = Rig::start();
@@ -4607,7 +4360,6 @@ mod tests {
         assert!(t3_sessions(&[unrelated]).is_empty());
     }
 
-    /// test_ubuntu_one_unit_run_serves_both_rows (+ phase sequence)
     #[tokio::test]
     async fn ubuntu_one_unit_run_serves_both_rows() {
         let rig = Rig::start();
@@ -4690,7 +4442,6 @@ mod tests {
         );
     }
 
-    /// test_ubuntu_without_the_unit_zcode_is_unsupported_and_adapters_install_into_their_owner
     #[tokio::test]
     async fn ubuntu_without_the_unit_zcode_is_unsupported_and_adapters_install_into_their_owner() {
         let mut rig = Rig::start();
@@ -4771,7 +4522,6 @@ mod tests {
         );
     }
 
-    /// test_ubuntu_unchanged_after_the_run_is_in_use_while_the_app_runs_else_its_failure
     #[tokio::test]
     async fn ubuntu_unchanged_after_the_run_is_in_use_while_the_app_runs_else_its_failure() {
         let rig = Rig::start();
@@ -4825,7 +4575,6 @@ mod tests {
         }
     }
 
-    /// test_ubuntu_unit_wait_is_bounded_by_the_host_deadline
     #[tokio::test]
     async fn ubuntu_unit_wait_is_bounded_by_the_host_deadline() {
         let rig = Rig::start();
@@ -4861,7 +4610,6 @@ mod tests {
         assert!(rig.system.runs().is_empty());
     }
 
-    /// test_ubuntu_adapters_run_the_unit_when_the_zcode_row_did_not_unless_an_adapter_runs
     #[tokio::test]
     async fn ubuntu_adapters_run_the_unit_when_the_zcode_row_did_not_unless_an_adapter_runs() {
         let rig = Rig::start();
@@ -4951,7 +4699,6 @@ mod tests {
         }
     }
 
-    /// test_unreadable_feed_or_registry_fails_without_running_anything
     #[tokio::test]
     async fn unreadable_feed_or_registry_fails_without_running_anything() {
         let rig = Rig::start();
@@ -5007,7 +4754,6 @@ mod tests {
         assert!(rig.system.runs().is_empty());
     }
 
-    /// test_ubuntu_partial_run_with_an_adapter_still_running_holds_the_unchanged_part
     #[tokio::test]
     async fn ubuntu_partial_run_with_an_adapter_still_running_holds_the_unchanged_part() {
         let rig = Rig::start();
@@ -5052,7 +4798,6 @@ mod tests {
         );
     }
 
-    /// test_adapter_rows_always_carry_both_parts_and_null_top_level_versions
     #[tokio::test]
     async fn adapter_rows_always_carry_both_parts_and_null_top_level_versions() {
         let rig = Rig::start();
@@ -5082,7 +4827,6 @@ mod tests {
         assert!(rig.system.runs().is_empty());
     }
 
-    /// test_unsettled_ubuntu_oneshot_blocks_npm_and_t3_without_stopping_the_unit
     #[tokio::test]
     async fn unsettled_ubuntu_oneshot_blocks_npm_and_t3_without_stopping_the_unit() {
         let rig = Rig::start();
@@ -5120,7 +4864,6 @@ mod tests {
         assert!(!shared.adapter_unit_unsettled.load(Ordering::SeqCst));
     }
 
-    /// test_partial_adapter_update_fails_only_for_unfinished_required_parts
     #[tokio::test]
     async fn partial_adapter_update_fails_only_for_unfinished_required_parts() {
         let rig = Rig::start();
@@ -5168,7 +4911,6 @@ mod tests {
         assert_eq!(row["status"], "updated");
     }
 
-    /// Fix round 2 C3 + Lane D R2-3: unit sibling/desktop downgrade protection and down-registry naming.
     #[tokio::test]
     async fn ubuntu_unit_safety_protects_siblings_desktop_and_names_down_registry() {
         {
@@ -5416,7 +5158,6 @@ mod tests {
         (out, calls, downloads, bundle)
     }
 
-    /// test_mac_running_gui_reports_quit_first_before_any_download
     #[tokio::test]
     async fn mac_running_gui_reports_quit_first_before_any_download() {
         let (row, calls, downloads, _) = run_mac_fixture(MacOptions {
@@ -5443,7 +5184,6 @@ mod tests {
         assert!(downloads.is_empty());
     }
 
-    /// test_mac_t3_session_alone_is_in_use_not_quit_first
     #[tokio::test]
     async fn mac_t3_session_alone_is_in_use_not_quit_first() {
         let (row, calls, downloads, _) = run_mac_fixture(MacOptions {
@@ -5463,7 +5203,6 @@ mod tests {
         assert!(downloads.is_empty());
     }
 
-    /// test_mac_installs_the_verified_bundle_with_an_inline_requirement_and_never_opens_it
     #[tokio::test]
     async fn mac_installs_the_verified_bundle_with_an_inline_requirement_and_never_opens_it() {
         let (row, calls, downloads, bundle) = run_mac_fixture(MacOptions::default()).await;
@@ -5511,7 +5250,6 @@ mod tests {
         assert_eq!(row["_appsAfter"], json!([MAC_NAME]));
     }
 
-    /// test_mac_verification_failures_never_swap
     #[tokio::test]
     async fn mac_verification_failures_never_swap() {
         let older = vec![(
@@ -5583,7 +5321,6 @@ mod tests {
         }
     }
 
-    /// test_mac_archive_escape_is_rejected_before_extraction
     #[tokio::test]
     async fn mac_archive_escape_is_rejected_before_extraction() {
         let (row, calls, _, _) = run_mac_fixture(MacOptions {
@@ -5602,7 +5339,6 @@ mod tests {
         );
     }
 
-    /// test_mac_final_check_failure_rolls_back_the_swap
     #[tokio::test]
     async fn mac_final_check_failure_rolls_back_the_swap() {
         let mut checks = 0;
@@ -5635,7 +5371,6 @@ mod tests {
         assert_eq!(row["_appsAfter"], json!([MAC_NAME]));
     }
 
-    /// test_mac_app_opened_during_the_download_is_never_swapped
     #[tokio::test]
     async fn mac_app_opened_during_the_download_is_never_swapped() {
         let (row, _, downloads, _) = run_mac_fixture(MacOptions {
@@ -5656,7 +5391,6 @@ mod tests {
         assert_eq!(row["_appsAfter"], json!([MAC_NAME]));
     }
 
-    /// Unwritable /Applications fails `unsupported` before any download.
     #[cfg(unix)]
     #[tokio::test]
     async fn mac_unwritable_applications_folder_is_unsupported_before_download() {
@@ -5689,7 +5423,6 @@ mod tests {
         assert!(rig.system.downloads().is_empty());
     }
 
-    /// test_mac_adapters_install_bound_to_the_owner_prefix_and_never_wait_for_running_adapters
     #[tokio::test]
     async fn mac_adapters_install_bound_to_the_owner_prefix_and_never_wait_for_running_adapters() {
         let mut rig = Rig::start();
@@ -5894,7 +5627,6 @@ mod tests {
         }
     }
 
-    /// test_windows_running_zcode_downloads_first_then_closes_installs_and_reopens
     #[tokio::test]
     async fn windows_running_zcode_downloads_first_then_closes_installs_and_reopens() {
         let out = run_windows_zcode(WindowsOptions {
@@ -5937,7 +5669,6 @@ mod tests {
         );
     }
 
-    /// test_windows_not_running_installs_without_closing_or_reopening
     #[tokio::test]
     async fn windows_not_running_installs_without_closing_or_reopening() {
         let out = run_windows_zcode(WindowsOptions::default()).await;
@@ -5959,7 +5690,6 @@ mod tests {
         assert!(out.reopened.is_empty());
     }
 
-    /// test_windows_signer_mismatch_is_signature_failed_and_nothing_closes
     #[tokio::test]
     async fn windows_signer_mismatch_is_signature_failed_and_nothing_closes() {
         let out = run_windows_zcode(WindowsOptions {
@@ -6011,7 +5741,6 @@ mod tests {
         assert!(!ps.contains("Write-Output"));
     }
 
-    /// test_windows_installer_failure_restores_the_rollback_copy_and_reopens_the_old_zcode
     #[tokio::test]
     async fn windows_installer_failure_restores_the_rollback_copy_and_reopens_the_old_zcode() {
         let out = run_windows_zcode(WindowsOptions {
@@ -6059,7 +5788,6 @@ mod tests {
         );
     }
 
-    /// test_windows_reopen_failure_is_restart_failed_with_the_new_version
     #[tokio::test]
     async fn windows_reopen_failure_is_restart_failed_with_the_new_version() {
         let out = run_windows_zcode(WindowsOptions {
@@ -6091,7 +5819,6 @@ mod tests {
         assert_eq!(out.version_after.as_deref(), Some(NEW));
     }
 
-    /// test_windows_t3_session_is_in_use_and_another_session_is_quit_first_before_any_download
     #[tokio::test]
     async fn windows_t3_session_is_in_use_and_another_session_is_quit_first_before_any_download() {
         let mut node = process(
@@ -6223,7 +5950,6 @@ mod tests {
         p
     }
 
-    /// test_windows_adapters_each_install_in_its_own_npm_run_with_git_bash_as_script_shell
     #[tokio::test]
     async fn windows_adapters_each_install_in_its_own_npm_run_with_git_bash_as_script_shell() {
         let (row, runs, prefix, node, cli, bash) = run_windows_npm(
@@ -6303,7 +6029,6 @@ mod tests {
         );
     }
 
-    /// test_windows_current_package_is_never_reinstalled
     #[tokio::test]
     async fn windows_current_package_is_never_reinstalled() {
         let (row, runs, ..) = run_windows_npm(
@@ -6345,7 +6070,6 @@ mod tests {
         );
     }
 
-    /// test_windows_zcode_postinstall_failure_leaves_muse_acp_updated
     #[tokio::test]
     async fn windows_zcode_postinstall_failure_leaves_muse_acp_updated() {
         let (row, runs, ..) = run_windows_npm(
@@ -6388,7 +6112,6 @@ mod tests {
         );
     }
 
-    /// test_windows_running_muse_is_never_installed_while_zcode_still_updates + running muse alone
     #[tokio::test]
     async fn windows_running_muse_is_held_while_free_zcode_still_updates() {
         let mut rig = Rig::start();
@@ -6459,7 +6182,6 @@ mod tests {
         );
     }
 
-    /// test_windows_denied_without_a_process_is_permission_but_ebusy_is_in_use
     #[tokio::test]
     async fn windows_denied_without_a_process_is_permission_but_ebusy_is_in_use() {
         let escaped = [
@@ -6542,7 +6264,6 @@ mod tests {
         );
     }
 
-    /// test_windows_npm_permission_error_naming_no_such_package_is_a_failure + unchanged + no git bash
     #[tokio::test]
     async fn windows_npm_unrelated_eperm_unchanged_and_missing_git_bash_fail_honestly() {
         let other = "npm error code EPERM\nnpm error path C:\\Users\\user\\AppData\\Local\\npm-cache\\_cacache\\tmp";
@@ -6628,7 +6349,6 @@ mod tests {
         );
     }
 
-    /// test_git_bash_is_found_only_in_git_for_windows_own_bin
     #[test]
     fn git_bash_is_found_only_in_git_for_windows_own_bin() {
         let rig = Rig::start();
@@ -6664,7 +6384,6 @@ mod tests {
         assert_eq!(git_bash(&host, &Lookups(env)), Some(git));
     }
 
-    /// test_adapter_owners_match_the_muse_native_exe_in_any_letter_case_on_windows
     #[test]
     fn adapter_owners_match_the_muse_native_exe_in_any_letter_case_on_windows() {
         let root = PathBuf::from(r"C:\Users\user\AppData\Roaming\npm\node_modules");
@@ -6703,8 +6422,6 @@ mod tests {
         );
     }
 
-    /// test_only_npm_error_lines_naming_a_package_folder_lock_that_package
-    /// + test_windows_postinstall_failure_with_a_rollback_warning_is_failed_not_in_use
     #[tokio::test]
     async fn only_npm_error_lines_naming_a_package_folder_lock_that_package() {
         let escaped = "npm error code EPERM\nnpm error path C:\\\\Users\\\\user\\\\AppData\\\\Roaming\\\\npm\\\\node_modules\\\\@brokkai\\\\muse-acp\\\\native";
@@ -6768,7 +6485,6 @@ mod tests {
         );
     }
 
-    /// Fix round 2 C8: EPERM/EACCES across syscalls without a running adapter is prefix_not_writable.
     #[tokio::test]
     async fn windows_access_denied_without_a_running_adapter_is_not_a_lock() {
         for errno in ["EPERM", "EACCES"] {
@@ -6809,7 +6525,6 @@ mod tests {
         }
     }
 
-    /// Fix round 1 B5: every enabled T3 consumer is updated; one left behind is never `updated`.
     #[tokio::test]
     async fn every_enabled_t3_consumer_of_an_adapter_is_updated_and_one_left_behind_fails() {
         let mut rig = Rig::start();
@@ -6880,7 +6595,6 @@ mod tests {
         assert_eq!(row["parts"][1]["version"], "0.84.2");
     }
 
-    /// Fix round 1 B6 + Fix round 2 C3: mirror downgrade and unplanned sibling downgrade.
     #[tokio::test]
     async fn mirror_serving_an_older_latest_is_version_went_down_and_unplanned_siblings_checked() {
         let mut rig = Rig::start();
@@ -6944,7 +6658,6 @@ mod tests {
         }
     }
 
-    /// Fix round 1 B7 + Robustness alternate managers + Fix round 2 C6 (pnpm store copy skips).
     #[cfg(unix)]
     #[tokio::test]
     async fn pnpm_and_bun_install_into_their_own_global_folders_never_into_pnpm_store() {
@@ -7076,7 +6789,6 @@ mod tests {
         }
     }
 
-    /// Fix round 1 B7 + R1-L8: Windows pnpm.cmd and corepack pnpm run through node, never cmd.exe.
     #[test]
     fn windows_pnpm_cmd_and_corepack_pnpm_use_node_never_cmd_exe() {
         let mut rig = Rig::start();
@@ -7151,7 +6863,6 @@ mod tests {
         );
     }
 
-    /// Fix round 1: Windows npm prefers the prefix's own node and T3's configured node.
     #[test]
     fn windows_npm_prefers_the_prefixs_own_node_and_t3s_node() {
         let mut rig = Rig::start();
@@ -7177,8 +6888,6 @@ mod tests {
         assert_eq!(npm_pair(&host, &owner).expect("pair").0, real(&prefix_node));
     }
 
-    /// Fix round 1 B11 + Lane D R1-L6: unwritable owner runs nothing, sibling still updates, real
-    /// failure outranks prefix_not_writable.
     #[cfg(unix)]
     #[tokio::test]
     async fn unwritable_owner_folder_runs_nothing_and_sibling_still_updates() {
@@ -7252,7 +6961,6 @@ mod tests {
         );
     }
 
-    /// Robustness: a plain node_modules folder on POSIX has no installer to bind and runs nothing.
     #[tokio::test]
     async fn plain_node_modules_folder_on_posix_is_unsupported_and_runs_nothing() {
         let rig = Rig::start();
@@ -7279,8 +6987,6 @@ mod tests {
         assert!(rig.system.runs().is_empty());
     }
 
-    /// Robustness: Mac installs into the prefix T3 runs; changing another copy reports wrong_prefix
-    /// with `diagnostics.owner.elsewhere`.
     #[cfg(unix)]
     #[tokio::test]
     async fn mac_prefix_t3_runs_is_updated_and_wrong_prefix_reports_elsewhere() {
@@ -7421,8 +7127,6 @@ mod tests {
         );
     }
 
-    /// Fix round 2 C5 + R2-4: mixed explicit + bare commands resolve both copies, unresolved bare
-    /// skips with `mixed_ownership`, and bare missing from PATH falls back to default prefix.
     #[cfg(unix)]
     #[tokio::test]
     async fn mixed_explicit_and_bare_commands_resolve_or_skip_honestly() {
@@ -7540,9 +7244,6 @@ mod tests {
         }
     }
 
-    /// npm 11.20 exits 1 ("Maximum call stack size exceeded") for a verbatim `--prefix`; the
-    /// install is spelled with the plain path, and npm 11 runs the adapter's own postinstall
-    /// only when the install names it in `--allow-scripts`.
     #[test]
     fn a_verbatim_owner_prefix_installs_with_a_plain_prefix_and_allows_the_adapter_script() {
         let argv: Vec<String> = npm_argv(
@@ -7586,8 +7287,6 @@ mod tests {
         assert!(muse.contains(&"/usr/local".to_owned()));
     }
 
-    /// `dunce::simplified`'s rule: a verbatim drive or UNC path is written plainly; anything
-    /// else (a plain path, a device or volume path, one too long for the plain form) stays.
     #[test]
     fn verbatim_paths_are_simplified_only_when_a_plain_spelling_exists() {
         for (given, plain_form) in [
@@ -7611,8 +7310,6 @@ mod tests {
         assert_eq!(plain(Path::new(&long)), PathBuf::from(&long));
     }
 
-    /// A failed install keeps npm's deciding line (scrubbed, bounded) in the row's diagnostics,
-    /// so the next failure says why instead of only "installer_failed".
     #[cfg(unix)]
     #[tokio::test]
     async fn a_failed_adapter_install_keeps_the_npm_error_line() {

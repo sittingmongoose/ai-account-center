@@ -1,6 +1,4 @@
 #![cfg(test)]
-//! Contract tests: the generic attempt flow, row wire form and diagnostics match
-//! `app_update_common.result`, `Diagnostics.export` and `app_updates.attempt_one`.
 use super::*;
 use base64::Engine as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -10,7 +8,6 @@ type Answer = Box<dyn Fn(&CommandSpec) -> Result<CommandOutput, UpdateFailure> +
 pub(crate) struct FakeSystem {
     pub runs: Mutex<Vec<Vec<OsString>>>,
     pub answer: Answer,
-    /// The one remote file `range` serves (empty: every range request fails).
     pub remote: Mutex<Vec<u8>>,
 }
 
@@ -160,7 +157,6 @@ pub(crate) fn context(
     )
 }
 
-/// A scripted updater: detection and update answers are fixed per test.
 struct Scripted {
     detection: Detection,
     outcome: fn(&Installed) -> Result<AppRow, UpdateFailure>,
@@ -431,8 +427,6 @@ fn every_inventory_app_has_an_updater() {
     assert!(updater("not-an-app").is_none());
 }
 
-/// W6 red/green: the five CLI updaters are Rust ports, not the `Unported` stub, so an
-/// empty host answers `not_installed` without running anything.
 #[tokio::test]
 async fn the_cli_updaters_are_ported() {
     for app in [
@@ -513,9 +507,6 @@ async fn the_native_runner_records_a_tool_and_exit_code() {
     );
 }
 
-/// The same four properties on the platform the updater ships to as well: Windows has no
-/// `/bin/sh`, so the child is a batch file and the wins are the exit code, the stderr capture,
-/// the bounded timeout (a stopped root child leaves no marker) and the console decode fallback.
 #[cfg(windows)]
 #[tokio::test]
 async fn the_native_runner_records_a_tool_and_exit_code_on_windows() {
@@ -565,8 +556,6 @@ async fn the_native_runner_records_a_tool_and_exit_code_on_windows() {
     );
 }
 
-/// A timed-out child on Windows is stopped by `kill_on_drop` (the POSIX group kill has no
-/// Windows twin here), so the batch file must never reach its next line.
 #[cfg(windows)]
 #[tokio::test]
 async fn a_timed_out_windows_child_never_reaches_its_next_line() {
@@ -596,14 +585,12 @@ async fn a_timed_out_windows_child_never_reaches_its_next_line() {
     );
 }
 
-/// Python `decode_console`: a non-UTF-8 console byte keeps its byte value on Windows.
 #[cfg(windows)]
 #[test]
 fn a_non_utf8_console_byte_keeps_its_value_on_windows() {
     assert_eq!(common::decode(&[0xE9], true), "\u{e9}");
 }
 
-/// A stored (uncompressed) ZIP, with optional symlink entries, for the archive checks.
 fn write_zip(path: &Path, entries: &[(&str, Option<&str>)]) {
     let mut body = Vec::new();
     let mut directory = Vec::new();

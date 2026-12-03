@@ -1,14 +1,3 @@
-//! G16b: the owner's answer store in the service. With the owned Status group on, this process
-//! holds `<ccs>/status/answers.lock` and is the store's only writer (crates/aac-status
-//! `answers_engine`, the TS `StatusAnswers` ported whole): it runs the 60 s retry pass the TS
-//! timer ran (`status-service.ts` `start()`), and records each send the front door forwards as
-//! `PUT /internal/status/answers`. The front door keeps request admission and reads the history
-//! back from the journal as any other
-//! process does. Rings go out with the engine unlocked, as the TS ring ran outside its queue.
-//!
-//! The front door hands answers to its own TS store, for the rest of its process, the first time a
-//! forward cannot reach this service; it then takes the lock over once this process is gone.
-
 use aac_status::answer_delivery::RingResult;
 use aac_status::answers_engine::{
     AnswerHost, AnswersEngine, Budget, CardRead, Prepared, RingClaim, Timing, closing_card_versions,
@@ -22,13 +11,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// The retry cadence (`COLLECT_EVERY_MS`).
 pub(crate) const RETRY_EVERY_MS: u64 = 60_000;
-/// The largest send body the front door forwards (its own JSON body limit is smaller).
 pub(crate) const SEND_CAP: usize = 2 * 1024 * 1024;
 
-/// The service's host: a fresh card read on the share within its limit, pm-mail rings, the
-/// system clock and random ids.
 struct ServiceHost {
     reports_root: PathBuf,
 }
@@ -211,7 +196,6 @@ fn pm_mail_ring_over_ssh_with(
 
 pub(crate) struct AnswersOwned {
     engine: Mutex<AnswersEngine>,
-    /// Rings run on a fresh host so the engine stays unlocked meanwhile.
     ring_host: Mutex<ServiceHost>,
 }
 
@@ -235,7 +219,6 @@ impl AnswersOwned {
         })
     }
 
-    /// One ring pass over a claim, the engine unlocked across each ring.
     fn ring(&self, claim: RingClaim, budget: Option<&Budget>) {
         for group in &claim.groups {
             if budget.is_some_and(|b| b.left() == 0) {
@@ -255,7 +238,6 @@ impl AnswersOwned {
         lock(&self.engine).release_rings(claim);
     }
 
-    /// `retryPending` on the blocking pool.
     fn retry_blocking(&self) {
         let Some((budget, rings)) = lock(&self.engine).begin_retry() else {
             return;
@@ -265,8 +247,6 @@ impl AnswersOwned {
         lock(&self.engine).end_retry();
     }
 
-    /// `submitSet` for one forwarded send: the per-entry results, then (after the reply) one
-    /// ring per asker. The body is `{entries, device, clientSendId}`.
     pub(crate) async fn submit(self: &Arc<Self>, body: &[u8]) -> Result<Json, &'static str> {
         let request: Json = serde_json::from_slice(body).map_err(|_| "shape")?;
         let entries = request
@@ -303,11 +283,6 @@ impl AnswersOwned {
         Ok(json!({ "results": results }))
     }
 
-    /// G16c: the feed's answer history. The cards' shared copies are scanned into the store first
-    /// (`scanSharedAnswers`), then the journal's records and the verified share copies are merged
-    /// (`mergeSharedAnswers`), the sends with them and the share map pruned to the open cards.
-    /// Non-open cards pass lightweight 3-field stubs (`id`, `seq`, `state`) so closed card docs
-    /// are never deserialized.
     pub(crate) fn feed(
         &self,
         cards: &[Arc<crate::compact_share::reports::CompactSeenReport>],
@@ -353,7 +328,6 @@ impl AnswersOwned {
         }
     }
 
-    /// The exit hook: pending completions and void lines, then the lock.
     pub(crate) fn close(&self) {
         lock(&self.engine).flush_completions();
         aac_status::writer_lock::release_writer_locks();
@@ -365,7 +339,6 @@ impl AnswersOwned {
     }
 }
 
-/// The retry timer: at once, then every minute, single-flight.
 pub(crate) async fn jobs(owner: Arc<AnswersOwned>, stop: Arc<AtomicBool>) {
     loop {
         if stop.load(Ordering::Acquire) {

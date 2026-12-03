@@ -1,4 +1,3 @@
-//! Public admission for one account refresh. Collection and publication stay with I2.
 use super::{DashboardAccess, DashboardPrincipal, Reply, Usage, json_content, object_body};
 use crate::{
     account_usage::{producer::has_codex_profile, sources},
@@ -498,10 +497,6 @@ mod tests {
         }
     }
 
-    /// X2: every fixture derived origin_present from same_origin, so the case a CSRF needs —
-    /// same-origin assumed, no Origin header — could not be built, and either half of the
-    /// guard alone refused every request the suite sent. Both halves are measured here, and
-    /// the reply must be the origin refusal rather than a later body or identity refusal.
     #[tokio::test]
     async fn an_absent_origin_is_refused_even_when_the_request_looks_same_origin() {
         let request = Request::builder()
