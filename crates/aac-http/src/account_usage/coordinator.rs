@@ -3733,11 +3733,11 @@ mod tests {
         };
         let fixture = Arc::new(WindowsClaudeFixture {
             now: Mutex::new(1_796_220_000_000.0),
-            peer: host("jared-windows"),
+            peer: host("spare-windows"),
             replies: Mutex::new(HashMap::new()),
             collect_calls: Mutex::new(Vec::new()),
         });
-        fixture.inventory("jared-windows", &[], &[]);
+        fixture.inventory("spare-windows", &[], &[]);
         let target = UsageFailoverTarget {
             account_id: "claude:default".into(),
             provider: "claude".into(),
@@ -3776,7 +3776,7 @@ mod tests {
         let selector = "claude-desktop-profile:default";
         let desktop = windows_claude_candidate("1", &[selector, "claude-profile:default"]);
         fixture.inventory("alexis-windows", std::slice::from_ref(&desktop), &[]);
-        fixture.inventory("jared-windows", &[desktop], &[]);
+        fixture.inventory("spare-windows", &[desktop], &[]);
         fixture.sample("alexis-windows", 30);
         assert_eq!(
             coordinator.collect(&target, &template).await["status"],
@@ -3785,7 +3785,7 @@ mod tests {
 
         fixture.advance();
         fixture.inventory("alexis-windows", &[], &[selector]);
-        fixture.sample("jared-windows", 52);
+        fixture.sample("spare-windows", 52);
         let fallback = coordinator.collect(&target, &template).await;
         assert_eq!(
             fallback["source"], "Verified quota on Windows (fallback)",
@@ -3795,7 +3795,7 @@ mod tests {
 
         fixture.advance();
         fixture.reply(
-            "jared-windows",
+            "spare-windows",
             "collect",
             json!({
                 "version":1,"action":"collect","sample":null,"failureCode":"unavailable"
@@ -3807,7 +3807,7 @@ mod tests {
         assert_eq!(cached["windows"][0]["usedPercent"], 52.0);
         assert_eq!(
             *fixture.collect_calls.lock().expect("calls"),
-            ["alexis-windows", "jared-windows", "jared-windows"]
+            ["alexis-windows", "spare-windows", "spare-windows"]
         );
     }
 
@@ -3829,8 +3829,8 @@ mod tests {
 
         fixture.advance();
         fixture.inventory("alexis-windows", &[], &[selector]);
-        fixture.inventory("jared-windows", std::slice::from_ref(&code), &[]);
-        fixture.sample("jared-windows", 61);
+        fixture.inventory("spare-windows", std::slice::from_ref(&code), &[]);
+        fixture.sample("spare-windows", 61);
         let fallback = coordinator.collect(&target, &template).await;
         assert_eq!(
             fallback["source"], "Verified quota on Windows (fallback)",
@@ -3839,9 +3839,9 @@ mod tests {
         assert_eq!(fallback["windows"][0]["usedPercent"], 61.0);
 
         fixture.advance();
-        fixture.inventory("jared-windows", &[code], &[code_selector]);
+        fixture.inventory("spare-windows", &[code], &[code_selector]);
         fixture.reply(
-            "jared-windows",
+            "spare-windows",
             "collect",
             json!({"version":1,"action":"collect","sample":null,"failureCode":"unavailable"}),
         );
@@ -3850,7 +3850,7 @@ mod tests {
         assert_eq!(cached["windows"][0]["usedPercent"], 61.0);
 
         fixture.advance();
-        fixture.inventory("jared-windows", &[], &[code_selector]);
+        fixture.inventory("spare-windows", &[], &[code_selector]);
         let restarted = FailoverCoordinator::new(fixture, collection_owners());
         let unavailable = restarted.collect(&target, &template).await;
         assert_eq!(unavailable["status"], "unavailable", "{unavailable}");
