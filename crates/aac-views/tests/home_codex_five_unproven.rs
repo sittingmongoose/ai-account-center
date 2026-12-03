@@ -25,7 +25,12 @@ fn case(name: &str) -> Value {
 
 /// The five-hour cell of `codex:a` after `edit` changes its windows.
 fn five_cell(edit: impl FnOnce(&mut Vec<Value>), only_failed_five: bool) -> Result<Value, String> {
-    codex_cell("five", if only_failed_five { "error" } else { "ok" }, edit, only_failed_five)
+    codex_cell(
+        "five",
+        if only_failed_five { "error" } else { "ok" },
+        edit,
+        only_failed_five,
+    )
 }
 
 fn codex_cell(
@@ -147,12 +152,17 @@ fn assert_unavailable_five_cell(
 }
 
 fn assert_primary_only_weekly(read_status: &str, expected_words: &str) -> Result<(), String> {
-    let cell = codex_cell("weekly", read_status, |windows| {
-        *windows = vec![json!({
-            "key": "five_hour", "label": "5h", "usedPercent": 24,
-            "remainingPercent": 76, "resetAt": "2026-10-02T15:16:00.000Z", "windowMinutes": 300,
-        })];
-    }, false)?;
+    let cell = codex_cell(
+        "weekly",
+        read_status,
+        |windows| {
+            *windows = vec![json!({
+                "key": "five_hour", "label": "5h", "usedPercent": 24,
+                "remainingPercent": 76, "resetAt": "2026-10-02T15:16:00.000Z", "windowMinutes": 300,
+            })];
+        },
+        false,
+    )?;
     assert_eq!(cell["key"], "codex:a|seven_day", "{cell}");
     assert_eq!(cell["hasValue"], false, "{cell}");
     assert_eq!(cell["naText"], expected_words, "{cell}");

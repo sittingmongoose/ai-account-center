@@ -4075,7 +4075,8 @@
       "file": "web-dashboard/tests/browser/checks/phone-poses.check.mjs",
       "kind": "HTTP",
       "evidence": [
-        "HTTP"
+        "HTTP",
+        "table"
       ]
     },
     {
