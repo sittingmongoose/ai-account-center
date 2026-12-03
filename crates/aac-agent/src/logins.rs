@@ -11,6 +11,8 @@ const REFUSED_ROTATING: &str = "rotating sign-ins are never delivered";
 const REFUSED_KIND: &str = "not a static login";
 const IDENTITY: &str = "login identity differs";
 const CHANGED: &str = "login changed since it was confirmed";
+const BACKUP_IDENTITY: &str = "login backup identity differs";
+const BACKUP_CHANGED: &str = "login backup changed since it was confirmed";
 
 fn refused(detail: &'static str) -> Failure {
     Failure::new(Cause::Refused, detail)
@@ -272,6 +274,7 @@ fn put(args: &Value) -> Result<Value, Failure> {
             "secret",
             "expiresAt",
             "expect",
+            "expectBackup",
             "home",
             "nowMs",
             "computer",
@@ -300,6 +303,19 @@ fn put(args: &Value) -> Result<Value, Failure> {
     if expect != "absent" && !credential::valid_fingerprint(expect) {
         return Err(refused("invalid login request"));
     }
+    let expect_backup = match args.get("expectBackup") {
+        None => None,
+        Some(value) => {
+            let fp = value
+                .as_str()
+                .filter(|fp| credential::valid_fingerprint(fp))
+                .ok_or_else(|| refused("invalid login request"))?;
+            if expect != "absent" {
+                return Err(refused("invalid login request"));
+            }
+            Some(fp)
+        }
+    };
     let fingerprint = credential::fingerprint(secret);
     let record = Record::new(
         Summary {
@@ -315,21 +331,38 @@ fn put(args: &Value) -> Result<Value, Failure> {
     )
     .map_err(refusal)?;
     let file = claim(&root(args)?, &wanted.2, &wanted.0)?;
-    let written = file.replace(&record, |current| match (current, expect) {
-        (None, "absent") => Ok(()),
-        (None, _) => Err(Failure::new(Cause::ConfirmationInvalid, CHANGED)),
-        (Some(current), _) if !same(&current.summary, &wanted) => {
-            Err(Failure::new(Cause::IdentityMismatch, IDENTITY))
-        }
-        (Some(current), "absent")
-            if current.summary.fingerprint == fingerprint
-                && current.summary.expires_at == record.summary.expires_at =>
-        {
-            Ok(())
-        }
-        (Some(current), expect) if current.summary.fingerprint == expect => Ok(()),
-        (Some(_), _) => Err(Failure::new(Cause::ConfirmationInvalid, CHANGED)),
-    })?;
+    let written = if let Some(expected_backup) = expect_backup {
+        file.replace_with_backup(&record, |current, previous| match (current, previous) {
+            (Some(current), _) if !same(&current.summary, &wanted) => {
+                Err(Failure::new(Cause::IdentityMismatch, IDENTITY))
+            }
+            (Some(_), _) => Err(Failure::new(Cause::ConfirmationInvalid, CHANGED)),
+            (None, None) => Err(Failure::new(Cause::ConfirmationInvalid, BACKUP_CHANGED)),
+            (None, Some(previous)) if !same(&previous.summary, &wanted) => {
+                Err(Failure::new(Cause::IdentityMismatch, BACKUP_IDENTITY))
+            }
+            (None, Some(previous)) if previous.summary.fingerprint != expected_backup => {
+                Err(Failure::new(Cause::ConfirmationInvalid, BACKUP_CHANGED))
+            }
+            (None, Some(_)) => Ok(()),
+        })?
+    } else {
+        file.replace(&record, |current| match (current, expect) {
+            (None, "absent") => Ok(()),
+            (None, _) => Err(Failure::new(Cause::ConfirmationInvalid, CHANGED)),
+            (Some(current), _) if !same(&current.summary, &wanted) => {
+                Err(Failure::new(Cause::IdentityMismatch, IDENTITY))
+            }
+            (Some(current), "absent")
+                if current.summary.fingerprint == fingerprint
+                    && current.summary.expires_at == record.summary.expires_at =>
+            {
+                Ok(())
+            }
+            (Some(current), expect) if current.summary.fingerprint == expect => Ok(()),
+            (Some(_), _) => Err(Failure::new(Cause::ConfirmationInvalid, CHANGED)),
+        })?
+    };
     let written = match written {
         Written::Created => "created",
         Written::Replaced => "replaced",
@@ -1556,5 +1589,76 @@ mod tests {
         let gone = run("login-unapply", &unapply_args(&home, "work", &fp)).unwrap();
         assert_eq!(gone["ok"], true);
         assert_eq!(gone["removed"], false);
+    }
+
+    #[test]
+    fn r73_m3_login_put_verifies_backup_identity_and_fingerprint_under_lease() {
+        const THIRD: &str = "sk-ant-oat01-TESTONLY-agent-token-2222222222222";
+        let home = home();
+        let fp_token = credential::fingerprint(TOKEN);
+        let fp_other = credential::fingerprint(OTHER);
+        let fp_third = credential::fingerprint(THIRD);
+        let live = home.path().join(".ccs/logins/claude-0a1b2c3d.json");
+        let backup = home
+            .path()
+            .join(".ccs/logins/previous/claude-0a1b2c3d.json");
+        let backup_aside = home.path().join("saved-backup.json");
+
+        run("login-put", &put_args(&home, TOKEN, "absent")).unwrap();
+        run("login-put", &put_args(&home, OTHER, &fp_token)).unwrap();
+        std::fs::remove_file(&live).unwrap();
+        assert!(!live.exists() && backup.exists());
+
+        let mut bad_expect = put_args(&home, THIRD, &fp_token);
+        bad_expect["expectBackup"] = json!(fp_token);
+        assert_eq!(
+            run("login-put", &bad_expect).unwrap_err().cause,
+            Cause::Refused
+        );
+
+        let mut bad_fp = put_args(&home, THIRD, "absent");
+        bad_fp["expectBackup"] = json!("not-a-fingerprint");
+        assert_eq!(run("login-put", &bad_fp).unwrap_err().cause, Cause::Refused);
+
+        let mut wrong_fp = put_args(&home, THIRD, "absent");
+        wrong_fp["expectBackup"] = json!(fp_other);
+        let err = run("login-put", &wrong_fp).unwrap_err();
+        assert_eq!(err.cause, Cause::ConfirmationInvalid);
+        assert!(
+            err.detail.as_str().contains("backup"),
+            "{}",
+            err.detail.as_str()
+        );
+        assert!(!live.exists());
+
+        let mut wrong_acct = put_args(&home, THIRD, "absent");
+        wrong_acct["account"] = json!("claude:someone-else");
+        wrong_acct["expectBackup"] = json!(fp_token);
+        let err = run("login-put", &wrong_acct).unwrap_err();
+        assert_eq!(err.cause, Cause::IdentityMismatch);
+        assert!(!live.exists());
+
+        std::fs::rename(&backup, &backup_aside).unwrap();
+        let mut missing_backup = put_args(&home, THIRD, "absent");
+        missing_backup["expectBackup"] = json!(fp_token);
+        let err = run("login-put", &missing_backup).unwrap_err();
+        assert_eq!(err.cause, Cause::ConfirmationInvalid);
+        assert!(!live.exists());
+        std::fs::rename(&backup_aside, &backup).unwrap();
+
+        run("login-put", &put_args(&home, OTHER, "absent")).unwrap();
+        let mut live_appeared = put_args(&home, THIRD, "absent");
+        live_appeared["expectBackup"] = json!(fp_token);
+        let err = run("login-put", &live_appeared).unwrap_err();
+        assert_eq!(err.cause, Cause::ConfirmationInvalid);
+        std::fs::remove_file(&live).unwrap();
+
+        let mut ok_args = put_args(&home, THIRD, "absent");
+        ok_args["expectBackup"] = json!(fp_token);
+        let answer = run("login-put", &ok_args).unwrap();
+        assert_eq!(answer["ok"], true);
+        assert_eq!(answer["written"], "created");
+        assert_eq!(answer["fingerprint"], fp_third);
+        assert!(live.exists());
     }
 }

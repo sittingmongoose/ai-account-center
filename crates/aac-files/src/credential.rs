@@ -407,6 +407,36 @@ impl CredentialFile {
     }
 
     #[allow(missing_docs)]
+    pub fn replace_with_backup(
+        &self,
+        record: &Record,
+        decide: impl FnOnce(Option<&Record>, Option<&Record>) -> Result<(), Failure>,
+    ) -> Result<Written, Failure> {
+        let current_bytes = read_private(&self.root, self.store.path())?;
+        let current = current_bytes.as_deref().map(Record::decode).transpose()?;
+        let previous_bytes = if current.is_none() {
+            self.read_backup()?
+        } else {
+            None
+        };
+        let previous = previous_bytes.as_deref().map(Record::decode).transpose()?;
+        decide(current.as_ref(), previous.as_ref())?;
+        if current.as_ref().is_some_and(|c| c.same_content(record)) {
+            return Ok(Written::Unchanged);
+        }
+        let bytes = record.encode()?;
+        let written = match current_bytes {
+            Some(old) => {
+                self.backup(&old)?;
+                Written::Replaced
+            }
+            None => Written::Created,
+        };
+        self.store.write(&bytes)?;
+        Ok(written)
+    }
+
+    #[allow(missing_docs)]
     pub fn remove(
         &self,
         decide: impl FnOnce(&Record) -> Result<(), Failure>,
@@ -960,6 +990,43 @@ mod tests {
         assert!(file.remove(|_| Ok(())).is_err());
         assert!(live.exists());
         assert!(backup.exists());
+    }
+
+    #[test]
+    fn r73_m3_replace_with_backup_checks_live_and_backup_under_lease() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::path::node::absolute(dir.path()).unwrap();
+        let other = "sk-ant-oat01-TESTONLY-second-token-2222222222";
+        let third = "sk-ant-oat01-TESTONLY-third-token-33333333333";
+        let first = Record::new(summary(TOKEN), TOKEN.into()).unwrap();
+        let second = Record::new(summary(other), other.into()).unwrap();
+        let replacement = Record::new(summary(third), third.into()).unwrap();
+        let file = CredentialFile::claim_as_agent(&root, "claude", "0a1b2c3d").unwrap();
+        file.replace(&first, |_| Ok(())).unwrap();
+        file.replace(&second, |_| Ok(())).unwrap();
+        let live = root.join("logins/claude-0a1b2c3d.json");
+        std::fs::remove_file(&live).unwrap();
+
+        let refused = file.replace_with_backup(&replacement, |current, previous| {
+            assert!(current.is_none());
+            assert_eq!(previous.unwrap().summary.fingerprint, fingerprint(TOKEN));
+            Err(Failure::new(Cause::ConfirmationInvalid, "backup changed"))
+        });
+        assert!(refused.is_err());
+        assert!(!live.exists());
+
+        let written = file
+            .replace_with_backup(&replacement, |current, previous| {
+                assert!(current.is_none());
+                assert_eq!(previous.unwrap().summary.fingerprint, fingerprint(TOKEN));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(written, Written::Created);
+        assert_eq!(
+            file.read().unwrap().unwrap().summary.fingerprint,
+            fingerprint(third)
+        );
     }
 
     #[cfg(unix)]

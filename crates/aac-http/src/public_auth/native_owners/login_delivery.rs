@@ -1094,6 +1094,9 @@ async fn put_one(
     args["secret"] = json!(secret);
     args["expiresAt"] = json!(expires_at);
     args["expect"] = json!(agent_expect);
+    if !live && expect != "absent" {
+        args["expectBackup"] = json!(expect);
+    }
     args["computer"] = json!(key);
     match calls.call(target, "login-put", args).await {
         LoginReply::Value(value)
@@ -9374,5 +9377,202 @@ mod tests {
         check(&fake, &mut reg3, &three, AT + 2500).await;
         assert_eq!(reg3.entry(&id3).unwrap().fingerprint, None);
         assert_eq!(reg3.entry(&id3).unwrap().expires_at, None);
+    }
+
+    #[tokio::test]
+    async fn r73_m3_backup_only_put_sends_expect_backup_checks_race_and_declines_on_older_agent() {
+        type PutHook = Box<dyn FnMut(&str) + Send>;
+
+        struct M3Calls {
+            inner: Fake,
+            puts: std::sync::Mutex<Vec<(String, Value)>>,
+            legacy_agents: std::sync::Mutex<Vec<String>>,
+            before_put: std::sync::Mutex<Option<PutHook>>,
+        }
+
+        impl Calls for M3Calls {
+            fn call<'a>(
+                &'a self,
+                target: &'a Target,
+                verb: &'static str,
+                args: Value,
+            ) -> Pending<'a> {
+                Box::pin(async move {
+                    if verb == "login-put" {
+                        self.puts
+                            .lock()
+                            .unwrap()
+                            .push((target.id.clone(), args.clone()));
+                        if let Some(hook) = self.before_put.lock().unwrap().as_mut() {
+                            hook(&target.id);
+                        }
+                        if self.legacy_agents.lock().unwrap().contains(&target.id) {
+                            const LEGACY_KEYS: &[&str] = &[
+                                "loginId",
+                                "kind",
+                                "provider",
+                                "account",
+                                "secret",
+                                "expiresAt",
+                                "expect",
+                                "home",
+                                "nowMs",
+                                "computer",
+                            ];
+                            if args.as_object().is_some_and(|obj| {
+                                obj.keys().any(|k| !LEGACY_KEYS.contains(&k.as_str()))
+                            }) {
+                                return LoginReply::Failed(Cause::Refused);
+                            }
+                        }
+                    }
+                    self.inner.call(target, verb, args).await
+                })
+            }
+        }
+
+        let calls = M3Calls {
+            inner: Fake::new(&["ubuntu", "nas1"]),
+            puts: std::sync::Mutex::new(vec![]),
+            legacy_agents: std::sync::Mutex::new(vec![]),
+            before_put: std::sync::Mutex::new(None),
+        };
+        let known = known();
+        let mut reg = enrolled(&calls.inner, &known).await;
+        let id = first(&calls.inner, &mut reg, &known, &["ubuntu", "nas1"])
+            .await
+            .login_id;
+        let put_other = parse_put(
+            &replace_body(&id, OTHER, &[("nas1", &fp(TOKEN))]),
+            &accounts(),
+            &known,
+        )
+        .unwrap();
+        assert_eq!(
+            states(
+                &deliver(&calls, &mut reg, &known, put_other, AT + 1000)
+                    .await
+                    .unwrap()
+            ),
+            ["delivered"]
+        );
+        let nas_live = calls.inner.file("nas1", &id);
+        let nas_backup = calls
+            .inner
+            .home("nas1")
+            .join(format!(".ccs/logins/previous/claude-{id}.json"));
+        let nas_backup_aside = calls.inner.home("nas1").join("saved-backup.json");
+        std::fs::remove_file(&nas_live).unwrap();
+        check(&calls, &mut reg, &known, AT + 2000).await;
+        assert_eq!(
+            reg.entry(&id)
+                .unwrap()
+                .state(reg.entry(&id).unwrap().holder("nas1").unwrap()),
+            "backup-only"
+        );
+
+        calls.puts.lock().unwrap().clear();
+        let put_third = parse_put(
+            &replace_body(&id, THIRD, &[("nas1", &fp(TOKEN))]),
+            &accounts(),
+            &known,
+        )
+        .unwrap();
+        let replaced = deliver(&calls, &mut reg, &known, put_third, AT + 2500)
+            .await
+            .unwrap();
+        assert_eq!(states(&replaced), ["delivered"]);
+        assert!(nas_live.exists());
+        let recorded_puts = std::mem::take(&mut *calls.puts.lock().unwrap());
+        assert_eq!(recorded_puts.len(), 1);
+        assert_eq!(recorded_puts[0].0, "nas1");
+        assert_eq!(recorded_puts[0].1["loginId"], json!(id));
+        assert_eq!(recorded_puts[0].1["kind"], json!("claude-token"));
+        assert_eq!(recorded_puts[0].1["provider"], json!("claude"));
+        assert_eq!(recorded_puts[0].1["account"], json!("claude:me"));
+        assert_eq!(recorded_puts[0].1["expect"], json!("absent"));
+        assert_eq!(recorded_puts[0].1["expectBackup"], json!(fp(TOKEN)));
+
+        std::fs::remove_file(&nas_live).unwrap();
+        check(&calls, &mut reg, &known, AT + 3000).await;
+        assert_eq!(
+            reg.entry(&id).unwrap().fingerprint.as_deref(),
+            Some(fp(TOKEN).as_str())
+        );
+
+        let move_src = nas_backup.clone();
+        let move_dst = nas_backup_aside.clone();
+        *calls.before_put.lock().unwrap() = Some(Box::new(move |computer| {
+            if computer == "nas1" {
+                let _ = std::fs::rename(&move_src, &move_dst);
+            }
+        }));
+        let raced = copy(
+            &calls,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "from": {"computer": "ubuntu", "fingerprint": fp(TOKEN)},
+                "to": targets(&[("nas1", &fp(TOKEN))]),
+                "confirm": "copy"
+            })),
+            AT + 3500,
+        )
+        .await
+        .unwrap();
+        *calls.before_put.lock().unwrap() = None;
+        assert_eq!(states(&raced), ["changed"]);
+        assert!(!nas_live.exists());
+        let raced_puts = std::mem::take(&mut *calls.puts.lock().unwrap());
+        assert_eq!(raced_puts.len(), 1);
+        assert_eq!(raced_puts[0].1["expect"], json!("absent"));
+        assert_eq!(raced_puts[0].1["expectBackup"], json!(fp(TOKEN)));
+
+        std::fs::rename(&nas_backup_aside, &nas_backup).unwrap();
+        check(&calls, &mut reg, &known, AT + 4000).await;
+        calls.legacy_agents.lock().unwrap().push("nas1".into());
+        let refused_legacy = copy(
+            &calls,
+            &mut reg,
+            &known,
+            &body(json!({
+                "loginId": id,
+                "from": {"computer": "ubuntu", "fingerprint": fp(TOKEN)},
+                "to": targets(&[("nas1", &fp(TOKEN))]),
+                "confirm": "copy"
+            })),
+            AT + 4500,
+        )
+        .await
+        .unwrap();
+        assert_eq!(states(&refused_legacy), ["refused"]);
+        assert!(!nas_live.exists());
+        assert_eq!(
+            reg.entry(&id)
+                .unwrap()
+                .state(reg.entry(&id).unwrap().holder("nas1").unwrap()),
+            "backup-only"
+        );
+        let legacy_puts = std::mem::take(&mut *calls.puts.lock().unwrap());
+        assert_eq!(legacy_puts.len(), 1);
+        assert_eq!(legacy_puts[0].1["expect"], json!("absent"));
+        assert_eq!(legacy_puts[0].1["expectBackup"], json!(fp(TOKEN)));
+
+        calls.legacy_agents.lock().unwrap().push("ubuntu".into());
+        let live_replace = parse_put(
+            &replace_body(&id, OTHER, &[("ubuntu", &fp(TOKEN))]),
+            &accounts(),
+            &known,
+        )
+        .unwrap();
+        let live_ok = deliver(&calls, &mut reg, &known, live_replace, AT + 5000)
+            .await
+            .unwrap();
+        assert_eq!(states(&live_ok), ["delivered"]);
+        let live_puts = std::mem::take(&mut *calls.puts.lock().unwrap());
+        assert_eq!(live_puts.len(), 1);
+        assert_eq!(live_puts[0].1["expect"], json!(fp(TOKEN)));
+        assert!(live_puts[0].1.get("expectBackup").is_none());
     }
 }
