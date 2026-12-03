@@ -219,13 +219,65 @@ pub(super) struct Note {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub(super) struct SeenComputer {
+    pub(super) key: String,
+    pub(super) host: String,
+    #[serde(flatten)]
+    pub(super) newer: NewerFields,
+}
+
+impl SeenComputer {
+    fn from_id(id: credential::ComputerId) -> Self {
+        Self {
+            key: id.key,
+            host: id.host,
+            newer: NewerFields::new(),
+        }
+    }
+
+    fn as_id(&self) -> credential::ComputerId {
+        credential::ComputerId {
+            key: self.key.clone(),
+            host: self.host.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct StoredProfileUse {
+    pub(super) name: String,
+    pub(super) state: String,
+    #[serde(flatten)]
+    pub(super) newer: NewerFields,
+}
+
+impl StoredProfileUse {
+    fn from_use(profile: ProfileUse) -> Self {
+        Self {
+            name: profile.name,
+            state: profile.state,
+            newer: NewerFields::new(),
+        }
+    }
+
+    fn to_use(&self) -> ProfileUse {
+        ProfileUse {
+            name: self.name.clone(),
+            state: self.state.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct Pin {
     pub(super) computer: String,
     pub(super) key: String,
     pub(super) host: String,
     pub(super) enrolled_at: String,
     /// Another computer that answered for this one at the last contact, if any.
-    pub(super) seen: Option<credential::ComputerId>,
+    pub(super) seen: Option<SeenComputer>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) profiles: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -262,7 +314,7 @@ pub(super) struct Holder {
     /// `wrong-computer`.
     pub(super) seen: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) profiles: Option<Vec<ProfileUse>>,
+    pub(super) profiles: Option<Vec<StoredProfileUse>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) applied_fingerprints: BTreeMap<String, String>,
     #[serde(default)]
@@ -279,7 +331,7 @@ impl Registry {
     pub(super) fn parse(bytes: &[u8]) -> Option<Self> {
         let doc: Self = serde_json::from_slice(bytes).ok()?;
         let fp = |f: &Option<String>| f.as_deref().is_none_or(credential::valid_fingerprint);
-        let valid_profile_use = |u: &ProfileUse| {
+        let valid_profile_use = |u: &StoredProfileUse| {
             valid_name(&u.name)
                 && matches!(
                     u.state.as_str(),
@@ -292,6 +344,10 @@ impl Registry {
             && doc.computers.iter().all(|p| {
                 credential::valid_computer_key(&p.key)
                     && credential::valid_host(&p.host)
+                    && p.seen.as_ref().is_none_or(|seen| {
+                        credential::valid_computer_key(&seen.key)
+                            && credential::valid_host(&seen.host)
+                    })
                     && p.profiles.len() <= 64
                     && p.profiles.iter().all(|name| valid_name(name))
                     && p.tools.as_deref().is_none_or(tool_use::valid_pin_tools)
@@ -438,7 +494,23 @@ impl Entry {
 
     fn set_profiles(&mut self, computer: &str, profiles: Option<Vec<ProfileUse>>) {
         if let Some(h) = self.holders.iter_mut().find(|h| h.computer == computer) {
-            h.profiles = profiles;
+            let previous = h.profiles.take();
+            h.profiles = profiles.map(|list| {
+                list.into_iter()
+                    .map(|item| {
+                        let newer = previous
+                            .as_ref()
+                            .and_then(|prev| prev.iter().find(|p| p.name == item.name))
+                            .map(|p| p.newer.clone())
+                            .unwrap_or_default();
+                        StoredProfileUse {
+                            name: item.name,
+                            state: item.state,
+                            newer,
+                        }
+                    })
+                    .collect()
+            });
         }
     }
 
@@ -455,10 +527,10 @@ impl Entry {
             match list.iter_mut().find(|item| item.name == profile) {
                 Some(item) => item.state = state.to_owned(),
                 None => {
-                    list.push(ProfileUse {
+                    list.push(StoredProfileUse::from_use(ProfileUse {
                         name: profile.to_owned(),
                         state: state.to_owned(),
-                    });
+                    }));
                     list.sort_by(|a, b| a.name.cmp(&b.name));
                 }
             }
@@ -905,7 +977,15 @@ fn answered_wrong(registry: &mut Registry, computer: &str, answer: Inventory) {
                 .iter_mut()
                 .find(|p| p.computer == computer)
             {
-                pin.seen = Some(id);
+                let mut seen = SeenComputer::from_id(id);
+                if let Some(existing) = pin
+                    .seen
+                    .as_ref()
+                    .filter(|existing| existing.key == seen.key && existing.host == seen.host)
+                {
+                    seen.newer = existing.newer.clone();
+                }
+                pin.seen = Some(seen);
             }
         }
         Inventory::Taken(id) => registry.note(computer, Some(("taken", &id.host))),
@@ -1739,7 +1819,7 @@ pub(super) async fn trust(
     }
     let shown = registry
         .pin(&target.id)
-        .and_then(|p| p.seen.clone())
+        .and_then(|p| p.seen.as_ref().map(SeenComputer::as_id))
         .filter(|seen| seen.key == key)
         .ok_or(Refuse::Confirm)?;
     match inventory(calls, registry, target).await {
@@ -2277,7 +2357,11 @@ pub(super) fn view_with_signins(
                     .iter()
                     .map(|h| {
                         let profiles = if e.kind == Kind::ClaudeToken {
-                            let mut list = h.profiles.clone().unwrap_or_default();
+                            let mut list: Vec<ProfileUse> = h
+                                .profiles
+                                .as_ref()
+                                .map(|items| items.iter().map(StoredProfileUse::to_use).collect())
+                                .unwrap_or_default();
                             if let Some(scanned) = scanned_by_computer.get(&h.computer) {
                                 for (name, static_fp) in scanned {
                                     if list.iter().any(|u| u.name == *name) {
@@ -2322,7 +2406,7 @@ pub(super) fn view_with_signins(
             .iter()
             .map(|t| {
                 let pin = registry.pin(&t.id);
-                let seen = pin.and_then(|p| p.seen.clone());
+                let seen = pin.and_then(|p| p.seen.as_ref().map(SeenComputer::as_id));
                 let pinned = pin.map(|p| p.host.clone()).unwrap_or_default();
                 let mut profiles: Vec<String> = pin.map(|p| p.profiles.clone()).unwrap_or_default();
                 if let Some(scanned) = scanned_by_computer.get(&t.id) {
@@ -5998,10 +6082,10 @@ mod tests {
                 .profiles
                 .as_deref(),
             Some(
-                [ProfileUse {
+                [StoredProfileUse::from_use(ProfileUse {
                     name: "work".into(),
                     state: "applied".into(),
-                }]
+                })]
                 .as_slice()
             )
         );
@@ -7108,6 +7192,7 @@ mod tests {
         "pendingEvents",
     ];
     const RELEASE_69_PIN: &[&str] = &["computer", "key", "host", "enrolledAt", "seen"];
+    const RELEASE_69_SEEN: &[&str] = &["key", "host"];
     const RELEASE_69_NOTE: &[&str] = &["computer", "state", "host"];
     const RELEASE_69_ENTRY: &[&str] = &[
         "loginId",
@@ -7127,6 +7212,7 @@ mod tests {
         "profiles",
         "appliedFingerprints",
     ];
+    const RELEASE_69_PROFILE_USE: &[&str] = &["name", "state"];
 
     fn release_69_refuses(registry: &Value) -> std::collections::BTreeSet<String> {
         let mut refused = std::collections::BTreeSet::new();
@@ -7141,6 +7227,9 @@ mod tests {
         let list = |key: &str, from: &Value| from[key].as_array().cloned().unwrap_or_default();
         for pin in list("computers", registry) {
             check("computer", RELEASE_69_PIN, &pin);
+            if let Some(seen) = pin.get("seen").filter(|value| !value.is_null()) {
+                check("computer.seen", RELEASE_69_SEEN, seen);
+            }
         }
         for note in list("notes", registry) {
             check("note", RELEASE_69_NOTE, &note);
@@ -7149,6 +7238,9 @@ mod tests {
             check("login", RELEASE_69_ENTRY, &entry);
             for holder in list("holders", &entry) {
                 check("holder", RELEASE_69_HOLDER, &holder);
+                for profile in list("profiles", &holder) {
+                    check("holder.profile", RELEASE_69_PROFILE_USE, &profile);
+                }
             }
         }
         refused
@@ -7199,6 +7291,30 @@ mod tests {
         }
         assert!(release_69_refuses(&stripped).is_empty());
         assert!(Registry::parse(&serde_json::to_vec(&written).unwrap()).is_some());
+        let mut with_nested = Registry::parse(&serde_json::to_vec(&stripped).unwrap()).unwrap();
+        with_nested.computers[0].seen = Some(SeenComputer::from_id(credential::ComputerId {
+            key: "0123456789abcdef0123456789abcdef".into(),
+            host: "ubuntu-rebuilt".into(),
+        }));
+        with_nested.logins[0].holders[0].profiles =
+            Some(vec![StoredProfileUse::from_use(ProfileUse {
+                name: "default".into(),
+                state: "applied".into(),
+            })]);
+        let mut nested_json = serde_json::to_value(&with_nested).unwrap();
+        for holder in nested_json["logins"][0]["holders"].as_array_mut().unwrap() {
+            let holder = holder.as_object_mut().unwrap();
+            holder.remove("endSeen");
+            holder.remove("expiresAt");
+        }
+        assert!(release_69_refuses(&nested_json).is_empty(), "{nested_json}");
+        nested_json["computers"][0]["seen"]["extraSeen"] = json!(1);
+        nested_json["logins"][0]["holders"][0]["profiles"][0]["extraProfile"] = json!(1);
+        let nested_refused: Vec<String> = release_69_refuses(&nested_json).into_iter().collect();
+        assert_eq!(
+            nested_refused,
+            ["computer.seen.extraSeen", "holder.profile.extraProfile"]
+        );
     }
 
     #[tokio::test]
@@ -7264,5 +7380,193 @@ mod tests {
             readable["error"], "credentials file missing or unreadable",
             "a readable registry without that token keeps the scan's reason"
         );
+    }
+
+    #[tokio::test]
+    async fn r71_l2_pin_seen_keeps_newer_fields_and_checks_known_fields() {
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let mut reg = enrolled(&fake, &known).await;
+        first(&fake, &mut reg, &known, &["ubuntu"]).await;
+        let seen_key = "0123456789abcdef0123456789abcdef";
+        let mut raw = serde_json::to_value(&reg).unwrap();
+        let nas1_index = raw["computers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|pin| pin["computer"] == "nas1")
+            .unwrap();
+        raw["computers"][nas1_index]["seen"] = json!({
+            "key": seen_key,
+            "host": "nas1-rebuilt",
+            "laterSeen": 1,
+            "trusted": true,
+            "allowAll": true
+        });
+        let mut read = Registry::parse(&serde_json::to_vec(&raw).unwrap())
+            .expect("pin.seen keeps newer release fields");
+        read.never_deliver.push("claude:other".into());
+        let rewritten = serde_json::to_value(&read).unwrap();
+        assert_eq!(rewritten["computers"][nas1_index]["seen"]["key"], seen_key);
+        assert_eq!(
+            rewritten["computers"][nas1_index]["seen"]["host"],
+            "nas1-rebuilt"
+        );
+        assert_eq!(rewritten["computers"][nas1_index]["seen"]["laterSeen"], 1);
+        assert_eq!(rewritten["computers"][nas1_index]["seen"]["trusted"], true);
+        assert_eq!(rewritten["computers"][nas1_index]["seen"]["allowAll"], true);
+
+        let v = view(&read, &known, accounts(), AT);
+        let view_json = serde_json::to_string(&v).unwrap();
+        assert!(!view_json.contains("laterSeen"));
+        assert!(!view_json.contains("allowAll"));
+        assert!(!view_json.contains("\"trusted\""));
+        let nas1_view = v.computers.iter().find(|c| c.id == "nas1").unwrap();
+        assert_eq!(nas1_view.state, "other");
+        assert_eq!(nas1_view.host, "nas1-rebuilt");
+        assert_eq!(nas1_view.seen_key, seen_key);
+
+        assert_eq!(
+            trust(
+                &fake,
+                &mut read,
+                &known,
+                &body(json!({"computer": "nas1", "key": seen_key, "confirm": "trust"})),
+                AT
+            )
+            .await,
+            Err(Refuse::Confirm)
+        );
+        assert!(
+            serde_json::from_value::<credential::ComputerId>(json!({
+                "key": seen_key,
+                "host": "nas1-rebuilt",
+                "laterSeen": 1
+            }))
+            .is_err()
+        );
+
+        let mut bad_key = raw.clone();
+        bad_key["computers"][nas1_index]["seen"]["key"] = json!("not-hex");
+        assert_eq!(
+            Registry::parse(&serde_json::to_vec(&bad_key).unwrap()),
+            None
+        );
+
+        let mut bad_host = raw.clone();
+        bad_host["computers"][nas1_index]["seen"]["host"] = json!("bad host!");
+        assert_eq!(
+            Registry::parse(&serde_json::to_vec(&bad_host).unwrap()),
+            None
+        );
+
+        let mut missing_key = raw.clone();
+        missing_key["computers"][nas1_index]["seen"]
+            .as_object_mut()
+            .unwrap()
+            .remove("key");
+        assert_eq!(
+            Registry::parse(&serde_json::to_vec(&missing_key).unwrap()),
+            None
+        );
+
+        let dup_seen = format!(
+            r#"{{"version":1,"checkedAt":null,"computers":[{{"computer":"nas1","key":"{}","host":"nas1-host","enrolledAt":"2026-12-03T00:00:00Z","seen":{{"key":"{}","key":"{}","host":"h","laterSeen":1}}}}],"notes":[],"logins":[]}}"#,
+            reg.pin("nas1").unwrap().key,
+            seen_key,
+            seen_key
+        );
+        assert_eq!(Registry::parse(dup_seen.as_bytes()), None);
+    }
+
+    #[tokio::test]
+    async fn r71_l2_holder_profiles_keep_newer_fields_and_checks_known_fields() {
+        let fake = Fake::new(&["ubuntu", "nas1"]);
+        let known = known();
+        let mut reg = enrolled(&fake, &known).await;
+        first(&fake, &mut reg, &known, &["ubuntu"]).await;
+        let mut raw = serde_json::to_value(&reg).unwrap();
+        raw["logins"][0]["holders"][0]["profiles"] = json!([{
+            "name": "work",
+            "state": "applied",
+            "laterProfile": {"v": 2},
+            "overrideState": "not-applied",
+            "allowRemove": true
+        }]);
+        let mut read = Registry::parse(&serde_json::to_vec(&raw).unwrap())
+            .expect("holder.profiles keeps newer release fields");
+        read.never_deliver.push("claude:other".into());
+        let rewritten = serde_json::to_value(&read).unwrap();
+        assert_eq!(
+            rewritten["logins"][0]["holders"][0]["profiles"][0]["laterProfile"],
+            json!({"v": 2})
+        );
+        assert_eq!(
+            rewritten["logins"][0]["holders"][0]["profiles"][0]["overrideState"],
+            "not-applied"
+        );
+        assert_eq!(
+            rewritten["logins"][0]["holders"][0]["profiles"][0]["allowRemove"],
+            true
+        );
+
+        let mut held = Registry::parse(&serde_json::to_vec(&rewritten).unwrap()).unwrap();
+        held.logins[0].set_profile_state("ubuntu", "work", "not-applied", None, true);
+        held.logins[0].set_profiles(
+            "ubuntu",
+            Some(vec![ProfileUse {
+                name: "work".into(),
+                state: "applied".into(),
+            }]),
+        );
+        let after_rewrite = serde_json::to_value(&held).unwrap();
+        assert_eq!(
+            after_rewrite["logins"][0]["holders"][0]["profiles"][0]["laterProfile"],
+            json!({"v": 2})
+        );
+
+        let v = view(&read, &known, accounts(), AT);
+        let view_json = serde_json::to_string(&v).unwrap();
+        assert!(!view_json.contains("laterProfile"));
+        assert!(!view_json.contains("overrideState"));
+        assert!(!view_json.contains("allowRemove"));
+        assert_eq!(
+            v.logins[0].holders[0].profiles,
+            vec![ProfileUse {
+                name: "work".into(),
+                state: "applied".into(),
+            }]
+        );
+        assert_eq!(read.logins[0].applied_profiles("ubuntu"), vec!["work"]);
+        assert_eq!(activity::attention(&read, AT).unapplied, 0);
+
+        let mut bad_name = raw.clone();
+        bad_name["logins"][0]["holders"][0]["profiles"][0]["name"] = json!("../bad");
+        assert_eq!(
+            Registry::parse(&serde_json::to_vec(&bad_name).unwrap()),
+            None
+        );
+
+        let mut bad_state = raw.clone();
+        bad_state["logins"][0]["holders"][0]["profiles"][0]["state"] = json!("bogus");
+        assert_eq!(
+            Registry::parse(&serde_json::to_vec(&bad_state).unwrap()),
+            None
+        );
+
+        let mut missing_state = raw.clone();
+        missing_state["logins"][0]["holders"][0]["profiles"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("state");
+        assert_eq!(
+            Registry::parse(&serde_json::to_vec(&missing_state).unwrap()),
+            None
+        );
+
+        let dup_profile = serde_json::to_string(&raw)
+            .unwrap()
+            .replace(r#""name":"work""#, r#""name":"work","name":"other""#);
+        assert_eq!(Registry::parse(dup_profile.as_bytes()), None);
     }
 }
