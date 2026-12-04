@@ -1725,7 +1725,11 @@ impl ScanAnswer {
         let active = self.active_file_keys();
         let mut moved = false;
         for (kind, data) in &mut self.kinds {
-            if kind.as_str() != "codex" || !data.settled_packed || data.cursor_snapshot.is_some() || data.prior_same.is_empty() {
+            if kind.as_str() != "codex"
+                || !data.settled_packed
+                || data.cursor_snapshot.is_some()
+                || data.prior_same.is_empty()
+            {
                 continue;
             }
             let settled: HashSet<String> = match &data.fingerprints.settled {
@@ -5248,7 +5252,8 @@ mod r77_wincodex_tests {
         let codex = &page["kinds"]["codex"];
         let prints = codex["fingerprints"].as_object().expect("prints");
         assert_ne!(
-            codex["partial"], true,
+            codex["partial"],
+            true,
             "the quiet inventory came back partial with {} of {} prints",
             prints.len(),
             10_054 + 3_213
@@ -5308,7 +5313,12 @@ mod r77_wincodex_tests {
         assert!(bytes.len() <= cap, "{} > {cap}", bytes.len());
         let page: Value = serde_json::from_slice(&bytes).expect("page");
         let codex = &page["kinds"]["codex"];
-        assert_ne!(codex["partial"], true, "{}", codex["fingerprints"].as_object().map_or(0, Map::len));
+        assert_ne!(
+            codex["partial"],
+            true,
+            "{}",
+            codex["fingerprints"].as_object().map_or(0, Map::len)
+        );
         assert_eq!(page["truncated"], false);
         let prints = codex["fingerprints"].as_object().expect("prints");
         assert_eq!(prints.len(), 320);
