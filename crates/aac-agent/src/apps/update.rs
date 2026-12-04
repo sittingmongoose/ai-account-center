@@ -941,10 +941,19 @@ mod tests {
         let worker = Worker {
             root: root.clone(),
             helper_lock_root: root.clone(),
-            installer: Installer::Native(crate::apps::updater::tests::host(
-                &root,
-                Platform::Ubuntu,
-            )),
+            installer: Installer::Native(Arc::new(Host {
+                platform: Platform::Ubuntu,
+                home: root.join("home"),
+                local: root.join("home/.local"),
+                roaming: root.join("home/.config"),
+                program_files: root.join("opt"),
+                path: Vec::new(),
+                path_ext: Vec::new(),
+                powershell: None,
+                npm_prefix: None,
+                arch: "x86_64",
+                system_root: None,
+            })),
         };
         let request = Request {
             protocol: aac_protocol::PROTOCOL_VERSION,
