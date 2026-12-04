@@ -25,6 +25,26 @@ describe('the entrypoint is readable whatever the build umask was', () => {
   });
 });
 
+describe('the container runs an init as PID 1 so a stop signal reaches the dashboard during startup', () => {
+  it('the image installs tini and starts it before the entrypoint', () => {
+    const runtime = dockerfile.match(/^FROM .* AS runtime$[\s\S]*$/m)?.[0] ?? '';
+    expect(runtime).toMatch(/apt-get install -y --no-install-recommends [^\n]*\btini\b/);
+    expect(runtime).toContain(
+      'ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/ai-account-center-entrypoint"]',
+    );
+    expect(runtime).toContain(
+      'CMD ["ai-account-center", "dashboard", "--host", "0.0.0.0", "--port", "3000", "--no-open"]',
+    );
+    expect(integrated).not.toMatch(/^ENTRYPOINT/m);
+  });
+
+  it('every compose deployment still asks Docker for an init too', () => {
+    for (const file of [compose, legacyCompose, integratedCompose]) {
+      expect(file).toMatch(/^\s+init: true$/m);
+    }
+  });
+});
+
 describe('the healthcheck targets the public /api/health endpoint', () => {
   it('in the canonical Dockerfile', () => {
     const block = dockerfile.match(/^HEALTHCHECK[\s\S]*?(?=\n\n|\nENTRYPOINT)/m);

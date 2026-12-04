@@ -123,7 +123,7 @@ LABEL org.opencontainers.image.revision="${AAC_BUILD_COMMIT}"
 SHELL ["/bin/bash", "-lc"]
 
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends bash ca-certificates curl openssh-client tzdata \
+  && apt-get install -y --no-install-recommends bash ca-certificates curl openssh-client tini tzdata \
   && rm -rf /var/lib/apt/lists/* \
   && groupadd --gid 1000 node \
   && useradd --uid 1000 --gid 1000 --create-home --home-dir /home/node --shell /usr/sbin/nologin node
@@ -158,6 +158,6 @@ EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
   CMD ["curl", "--fail", "--silent", "--show-error", "--output", "/dev/null", "--max-time", "4", "http://127.0.0.1:3000/api/health"]
 
-ENTRYPOINT ["/usr/local/bin/ai-account-center-entrypoint"]
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/ai-account-center-entrypoint"]
 USER node
 CMD ["ai-account-center", "dashboard", "--host", "0.0.0.0", "--port", "3000", "--no-open"]
