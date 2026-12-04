@@ -1741,7 +1741,9 @@ enum CodexStep {
 
 enum CodexHandled {
     Skipped(Vec<PathBuf>),
-    Ranked(PathBuf),
+    Read(PathBuf),
+    Confirmed(PathBuf),
+    Failed,
 }
 
 struct CodexPass<'a> {
@@ -1751,6 +1753,7 @@ struct CodexPass<'a> {
     groups: HashMap<String, Vec<PathBuf>>,
     known: HashMap<PathBuf, i128>,
     parked: HashSet<String>,
+    deferred: HashSet<String>,
     handled: HashMap<String, CodexHandled>,
     outranked: bool,
 }
@@ -1764,28 +1767,42 @@ impl<'a> CodexPass<'a> {
             groups: HashMap::new(),
             known: HashMap::new(),
             parked: HashSet::new(),
+            deferred: HashSet::new(),
             handled: HashMap::new(),
             outranked: false,
         }
     }
 
-    fn add_member(&mut self, key: String, path: &Path, length: &dyn Fn(&Path) -> Option<u64>) {
+    fn add_member(
+        &mut self,
+        collector: &mut Collector,
+        key: String,
+        path: &Path,
+        length: &dyn Fn(&Path) -> Option<u64>,
+    ) {
         match self.handled.remove(&key) {
-            None => {}
+            None | Some(CodexHandled::Failed) => {}
             Some(CodexHandled::Skipped(members)) => {
                 self.order.push_back(key.clone());
                 self.groups.insert(key.clone(), members);
             }
-            Some(CodexHandled::Ranked(top)) => {
-                let first = rank_candidates(vec![top.clone(), path.to_path_buf()], length);
-                if first.first() != Some(&top) {
+            Some(CodexHandled::Read(chosen)) => {
+                if outranks(collector, &chosen, path, length) {
                     self.outranked = true;
                 }
-                self.handled.insert(key, CodexHandled::Ranked(top));
+                collector.unsettle("codex", path);
+                self.handled.insert(key, CodexHandled::Read(chosen));
                 return;
             }
+            Some(CodexHandled::Confirmed(chosen)) => {
+                if !outranks(collector, &chosen, path, length) {
+                    collector.unsettle("codex", path);
+                    self.handled.insert(key, CodexHandled::Confirmed(chosen));
+                    return;
+                }
+            }
         }
-        if self.parked.remove(&key) || !self.groups.contains_key(&key) {
+        if self.deferred.remove(&key) || self.parked.remove(&key) || !self.groups.contains_key(&key) {
             self.order.push_back(key.clone());
         }
         self.groups.entry(key).or_default().push(path.to_path_buf());
@@ -1812,9 +1829,41 @@ impl<'a> CodexPass<'a> {
         work
     }
 
-    fn finished(&self) -> bool {
-        self.next_path >= self.paths.len() && self.order.is_empty()
+    fn grouped(&self) -> bool {
+        self.next_path >= self.paths.len()
     }
+
+    fn finished(&self) -> bool {
+        self.grouped() && self.order.is_empty() && self.deferred.is_empty()
+    }
+}
+
+fn codex_window(collector: &Collector) -> f64 {
+    (collector.min_date_ms - 86_400_000) as f64
+}
+
+fn codex_in_window(path: &Path, cutoff: f64) -> bool {
+    match std::fs::metadata(path) {
+        Ok(meta) => util::mtime_seconds(&meta) * 1000.0 >= cutoff,
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
+fn outranks(collector: &Collector, chosen: &Path, late: &Path, length: &dyn Fn(&Path) -> Option<u64>) -> bool {
+    codex_in_window(late, codex_window(collector))
+        && rank_candidates(vec![chosen.to_path_buf(), late.to_path_buf()], length)
+            .first()
+            .map(PathBuf::as_path)
+            != Some(chosen)
+}
+
+fn saved_copy_unwalked(collector: &Collector, filekey: &str, members: &[PathBuf]) -> bool {
+    collector.prior_print("codex", filekey).is_some_and(|print| {
+        print.has_path_key()
+            && !members
+                .iter()
+                .any(|path| print.path_key_eq(&util::filekey("codex", path)))
+    })
 }
 
 fn phase_deadline(deadline: Instant) -> Instant {
@@ -1845,18 +1894,18 @@ fn group_codex_paths(
             .settled_key("codex", path)
             .map(crate::prior::CompactHash::to_hex_string)
         {
-            pass.add_member(key, path, length);
+            pass.add_member(collector, key, path, length);
             continue;
         }
         if let Some((key, mtime)) = collector.unchanged_prior_key("codex", path) {
             pass.known.insert(path.clone(), mtime);
-            pass.add_member(key.to_hex_string(), path, length);
+            pass.add_member(collector, key.to_hex_string(), path, length);
             continue;
         }
         match peek(path) {
             codex::SessionPeek::Found(id) => {
                 peeked = true;
-                pass.add_member(codex::file_key_for(&id), path, length);
+                pass.add_member(collector, codex::file_key_for(&id), path, length);
             }
             codex::SessionPeek::NoHeader => {
                 if gone(path) {
@@ -1894,7 +1943,14 @@ fn rank_codex_groups(
     content_length: &dyn Fn(&Path) -> Option<u64>,
     pause_at: Instant,
 ) -> (Vec<RankedCodexGroup>, CodexStep) {
-    let cutoff = (collector.min_date_ms - 86_400_000) as f64;
+    let cutoff = codex_window(collector);
+    let grouped = pass.grouped();
+    if grouped && !pass.deferred.is_empty() {
+        let deferred = std::mem::take(&mut pass.deferred);
+        if !collector.truncated {
+            pass.order.extend(deferred);
+        }
+    }
     let mut work: Vec<RankedCodexGroup> = Vec::new();
     let mut step = CodexStep::Finished;
     while let Some(filekey) = pass.order.pop_front() {
@@ -1924,12 +1980,14 @@ fn rank_codex_groups(
             pass.parked.insert(filekey);
             continue;
         }
+        if !grouped && saved_copy_unwalked(collector, &filekey, &members) {
+            pass.groups.insert(filekey.clone(), members);
+            pass.deferred.insert(filekey);
+            continue;
+        }
         let recent: Vec<PathBuf> = members
             .iter()
-            .filter(|p| match std::fs::metadata(p) {
-                Ok(meta) => util::mtime_seconds(&meta) * 1000.0 >= cutoff,
-                Err(error) => error.kind() != std::io::ErrorKind::NotFound,
-            })
+            .filter(|p| codex_in_window(p, cutoff))
             .cloned()
             .collect();
         if recent.is_empty() {
@@ -1953,9 +2011,6 @@ fn rank_codex_groups(
             .max()
             .unwrap_or(i128::MIN);
         let tie = candidates.first().map(|p| path_text(p)).unwrap_or_default();
-        if let Some(top) = candidates.first() {
-            pass.handled.insert(filekey.clone(), CodexHandled::Ranked(top.clone()));
-        }
         work.push((newest, tie, filekey, candidates));
     }
     work.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -1982,12 +2037,12 @@ fn scan_codex_groups_with(
         }
         let rank_until = phase_deadline(collector.deadline());
         let (work, step) = rank_codex_groups(collector, &mut pass, length, rank_until);
-        if step == CodexStep::Expired || scan_codex_work(collector, work, parse, flush) {
+        if step == CodexStep::Expired || scan_codex_work(collector, work, parse, flush, &mut pass.handled) {
             return true;
         }
     }
     let parked = pass.confirm_parked(collector.min_date_ms);
-    if scan_codex_work(collector, parked, parse, flush) {
+    if scan_codex_work(collector, parked, parse, flush, &mut pass.handled) {
         return true;
     }
     if pass.outranked {
@@ -1997,8 +2052,15 @@ fn scan_codex_groups_with(
     false
 }
 
-fn scan_codex_work(collector: &mut Collector, work: Vec<RankedCodexGroup>, parse: Parse, flush: Option<Flush>) -> bool {
+fn scan_codex_work(
+    collector: &mut Collector,
+    work: Vec<RankedCodexGroup>,
+    parse: Parse,
+    flush: Option<Flush>,
+    handled: &mut HashMap<String, CodexHandled>,
+) -> bool {
     for (_, _, filekey, candidates) in work {
+        let mut handled_as = CodexHandled::Failed;
         for path in &candidates {
             if collector.expired() {
                 collector.truncated = true;
@@ -2013,6 +2075,7 @@ fn scan_codex_work(collector: &mut Collector, work: Vec<RankedCodexGroup>, parse
             let Some(key) = collector.note_file_as("codex", path, filekey.clone(), None) else {
                 if collector.is_pending("codex", &filekey) {
                     collector.confirm_file("codex", &filekey);
+                    handled_as = CodexHandled::Confirmed(path.clone());
                     break;
                 }
                 collector.truncated = true;
@@ -2051,6 +2114,7 @@ fn scan_codex_work(collector: &mut Collector, work: Vec<RankedCodexGroup>, parse
                     }
                     collector.confirm_file("codex", &key);
                     collector.finish_resumed("codex", &key, from);
+                    handled_as = CodexHandled::Read(path.clone());
                     break;
                 }
                 Outcome::Unreadable => {
@@ -2059,6 +2123,7 @@ fn scan_codex_work(collector: &mut Collector, work: Vec<RankedCodexGroup>, parse
                 }
             }
         }
+        handled.insert(filekey, handled_as);
     }
     false
 }
@@ -2561,20 +2626,36 @@ mod tests {
                 mtime_ms: R76_RECENT_MS,
             },
         );
+        let mut collector = Collector::with_prior(0, 30.0, PriorState::default());
         let mut pass = CodexPass::new(&[]);
-        pass.handled.insert("k".to_owned(), CodexHandled::Ranked(small.clone()));
-        pass.add_member("k".to_owned(), &smaller, &content_length);
+        pass.handled.insert("k".to_owned(), CodexHandled::Read(small.clone()));
+        pass.add_member(&mut collector, "k".to_owned(), &smaller, &content_length);
         assert!(!pass.outranked, "a smaller late copy leaves the read copy first");
         assert!(
             pass.order.is_empty() && pass.groups.is_empty(),
             "a handled session is not queued again"
         );
-        pass.add_member("k".to_owned(), &larger, &content_length);
+        pass.add_member(&mut collector, "k".to_owned(), &larger, &content_length);
         assert!(pass.outranked, "a larger late copy leaves the pass incomplete");
         assert!(
             pass.order.is_empty() && pass.groups.is_empty(),
             "a handled session is not read twice"
         );
+
+        let mut pass = CodexPass::new(&[]);
+        pass.handled.insert("k".to_owned(), CodexHandled::Confirmed(small.clone()));
+        pass.add_member(&mut collector, "k".to_owned(), &smaller, &content_length);
+        assert!(pass.order.is_empty() && pass.groups.is_empty());
+        pass.add_member(&mut collector, "k".to_owned(), &larger, &content_length);
+        assert!(!pass.outranked, "a confirmed copy reopens for a larger late copy");
+        assert_eq!(pass.order, ["k".to_owned()]);
+        assert_eq!(pass.groups["k"], vec![larger.clone()]);
+
+        let mut pass = CodexPass::new(&[]);
+        pass.handled.insert("k".to_owned(), CodexHandled::Failed);
+        pass.add_member(&mut collector, "k".to_owned(), &smaller, &content_length);
+        assert!(!pass.outranked, "a session whose copies all failed reopens for any late copy");
+        assert_eq!(pass.groups["k"], vec![smaller]);
     }
 
     #[test]
@@ -2603,13 +2684,13 @@ mod tests {
         let mut collector = Collector::with_prior(0, 30.0, PriorState::default());
         let mut pass = CodexPass::new(&[]);
         pass.known.insert(known.clone(), R76_RECENT_MS as i128 * 1_000_000);
-        pass.add_member("k".to_owned(), &known, &content_length);
+        pass.add_member(&mut collector, "k".to_owned(), &known, &content_length);
         let deadline = collector.deadline();
         let (work, step) = rank_codex_groups(&mut collector, &mut pass, &content_length, deadline);
         assert!(work.is_empty(), "a known session waits for the end of the pass");
         assert_eq!(step, CodexStep::Finished);
         assert!(pass.parked.contains("k"));
-        pass.add_member("k".to_owned(), &late, &content_length);
+        pass.add_member(&mut collector, "k".to_owned(), &late, &content_length);
         assert!(!pass.parked.contains("k"), "a late copy reopens the parked session");
         let (work, _) = rank_codex_groups(&mut collector, &mut pass, &content_length, deadline);
         assert_eq!(work.len(), 1);
