@@ -9,6 +9,13 @@ pub const MAX_ACCOUNTS_PER_SAMPLE: usize = 64;
 const MAX_WINDOWS: usize = 256;
 const VALID_STATUSES: [&str; 5] = ["ok", "cached", "unavailable", "error", "needs_sign_in"];
 const KINDS: [&str; 4] = ["rate_limit", "balance", "spend", "extra_usage"];
+
+pub fn stored_status(status: &str) -> &str {
+    match status {
+        "no_quota" => "unavailable",
+        other => other,
+    }
+}
 static CREDENTIAL_SHAPE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:bearer[\t\n\x{000b}\x{000c}\r \x{00a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}\x{feff}]|dca:|sk[-_]|eyJ[A-Za-z0-9_-]{8}|https?://|[{}]|access_token|refresh_token|client_secret)")
         .expect("static credential regex")
@@ -309,7 +316,7 @@ pub fn store_window(value: &Value) -> Option<WindowObs> {
 pub fn observation_from_account(account: &Value, now: i64, retention_ms: i64) -> Option<Sampled> {
     let row = object(account)?;
     let cutoff = now.saturating_sub(retention_ms);
-    let status = row.get("status")?.as_str()?;
+    let status = stored_status(row.get("status")?.as_str()?);
     let healthy = status == "ok" || status == "cached";
     let mut windows: Vec<WindowObs> = Vec::new();
     if healthy {

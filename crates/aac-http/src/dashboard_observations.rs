@@ -1,5 +1,6 @@
 //! The dashboard sampler's observation projection, shared by the native collector and store route.
 use aac_core::{AccountKey, ProviderId};
+use aac_store::observe::stored_status;
 use aac_store::usage::{AccountObs, Sampled, WindowObs};
 use aac_views::decline::Decline;
 use serde_json::{Value, json};
@@ -154,7 +155,7 @@ fn observation(value: &Value, now: i64, cutoff: i64) -> Result<Option<Sampled>, 
     let identity = identity(value)?;
     let provider = value["provider"].as_str().ok_or(Decline::Shape)?;
     let id = value["id"].as_str().ok_or(Decline::Shape)?;
-    let status = value["status"].as_str().ok_or(Decline::Shape)?;
+    let status = stored_status(value["status"].as_str().ok_or(Decline::Shape)?);
     let source = value["source"].as_str().ok_or(Decline::Shape)?;
     let platform = platform(value, source).ok_or(Decline::Shape)?;
     let healthy = status == "ok" || status == "cached";
