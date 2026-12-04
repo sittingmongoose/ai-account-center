@@ -292,6 +292,12 @@ pub struct MemorySummary {
     /// Distinct helper processes the peak polls saw.
     #[serde(default)]
     pub helpers_seen: usize,
+    /// Largest single helper `VmHWM` in KiB (0 when no helper carried its own image).
+    #[serde(rename = "largestHelperHwmKiB", default)]
+    pub largest_helper_hwm_kib: f64,
+    /// Largest single helper `VmHWM` in MiB.
+    #[serde(rename = "largestHelperHwmMiB", default)]
+    pub largest_helper_hwm_mib: f64,
     /// Note explaining `/proc` sampling limits for short-lived helpers.
     pub sampling_note: String,
 }
@@ -305,10 +311,10 @@ pub enum PeakSource {
     Samples,
     /// The dashboard's kernel high-water mark (`VmHWM` in `/proc/<pid>/status`).
     DashboardVmhwm,
-    /// Each helper's `VmHWM`, read on every peak poll while it runs.
-    HelperVmhwmPolls,
-    /// The dashboard RSS plus the helpers' `VmHWM` at one peak poll.
-    PeakPolls,
+    /// The live helpers' `VmRSS` added up inside one peak poll.
+    HelperRssPolls,
+    /// The dashboard's `VmRSS` plus the live helpers' `VmRSS` at one peak poll.
+    DashboardRssPlusHelperRssPolls,
 }
 
 impl PeakSource {
@@ -316,8 +322,8 @@ impl PeakSource {
         match self {
             PeakSource::Samples => "samples",
             PeakSource::DashboardVmhwm => "dashboard VmHWM",
-            PeakSource::HelperVmhwmPolls => "helper VmHWM polls",
-            PeakSource::PeakPolls => "dashboard RSS + helper VmHWM polls",
+            PeakSource::HelperRssPolls => "helper RSS polls",
+            PeakSource::DashboardRssPlusHelperRssPolls => "dashboard RSS + helper RSS polls",
         }
     }
 }
@@ -1033,13 +1039,15 @@ pub fn summarize_samples(
         peak_poll_interval_ms: 0,
         peak_poll_count: 0,
         helpers_seen: 0,
+        largest_helper_hwm_kib: 0.0,
+        largest_helper_hwm_mib: 0.0,
         sampling_note: SAMPLING_NOTE.to_string(),
     })
 }
 
 fn peak_poll_note() -> String {
     format!(
-        "Dashboard peak RSS is its kernel high-water mark (VmHWM). Helper peaks are each helper's VmHWM, read every {} ms while it runs; total peak is the larger of the dashboard VmHWM and the dashboard RSS plus helper peaks at one poll. A helper that starts and exits between samples may be missed. PSS peaks come from the periodic samples.",
+        "Dashboard peak RSS is its kernel high-water mark (VmHWM). Helper peaks are the live helpers' RSS added up inside one poll, taken every {} ms, so helpers whose peaks never overlapped are never added together; the largest single helper VmHWM is reported on its own. Total peak is the larger of the dashboard VmHWM and the dashboard RSS plus its live helpers' RSS at one poll. A helper that starts and exits between samples may be missed. PSS peaks come from the periodic samples.",
         PEAK_POLL_INTERVAL.as_millis()
     )
 }
@@ -1071,7 +1079,7 @@ pub(crate) fn apply_peak_readings(
     let (children_peak_rss_kib, children_peak_rss_source) = largest_source(&[
         (
             peaks.children_peak_rss_kib as f64,
-            PeakSource::HelperVmhwmPolls,
+            PeakSource::HelperRssPolls,
         ),
         (memory.children_peak_rss_kib, PeakSource::Samples),
     ]);
@@ -1080,7 +1088,10 @@ pub(crate) fn apply_peak_readings(
             server_hwm_kib.unwrap_or(f64::NEG_INFINITY),
             PeakSource::DashboardVmhwm,
         ),
-        (peaks.total_peak_rss_kib as f64, PeakSource::PeakPolls),
+        (
+            peaks.total_peak_rss_kib as f64,
+            PeakSource::DashboardRssPlusHelperRssPolls,
+        ),
         (memory.total_peak_rss_kib, PeakSource::Samples),
     ]);
     memory.peak_rss_kib = peak_rss_kib;
@@ -1096,6 +1107,8 @@ pub(crate) fn apply_peak_readings(
     memory.peak_poll_interval_ms = PEAK_POLL_INTERVAL.as_millis() as u64;
     memory.peak_poll_count = peaks.polls;
     memory.helpers_seen = peaks.helpers_seen;
+    memory.largest_helper_hwm_kib = peaks.largest_helper_hwm_kib as f64;
+    memory.largest_helper_hwm_mib = to_mib(memory.largest_helper_hwm_kib);
     memory.sampling_note = peak_poll_note();
     memory
 }

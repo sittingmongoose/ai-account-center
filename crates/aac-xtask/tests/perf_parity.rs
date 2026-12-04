@@ -1856,6 +1856,13 @@ fn a_short_lived_helper_between_two_second_samples_is_counted() {
     let serialized = serde_json::to_value(&summary).expect("serialize summary");
     assert_eq!(
         serialized["memory"]["childrenPeakRssSource"],
-        "helper-vmhwm-polls"
+        "helper-rss-polls"
+    );
+    assert!(
+        serialized["memory"]["largestHelperHwmMiB"]
+            .as_f64()
+            .is_some_and(|mib| mib >= 48.0),
+        "the helper's own VmHWM stays a separate reading: {}",
+        serialized["memory"]["largestHelperHwmMiB"]
     );
 }

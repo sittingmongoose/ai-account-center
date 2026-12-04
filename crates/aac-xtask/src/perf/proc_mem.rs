@@ -348,6 +348,7 @@ pub(crate) struct PeakReadings {
     pub(crate) server_hwm_kib: Option<u64>,
     pub(crate) children_peak_rss_kib: u64,
     pub(crate) total_peak_rss_kib: u64,
+    pub(crate) largest_helper_hwm_kib: u64,
     pub(crate) max_children: usize,
     pub(crate) helpers_seen: usize,
     pub(crate) polls: u64,
@@ -385,7 +386,7 @@ impl PeakTracker {
             self.readings.server_hwm_kib = Some(self.readings.server_hwm_kib.unwrap_or(0).max(hwm));
         }
         let mut live_helpers = 0_usize;
-        let mut helpers_kib = 0_u64;
+        let mut helpers_rss_kib = 0_u64;
         for kid in list_descendants(root) {
             let Some(identity) = fs::read_to_string(format!("/proc/{kid}/stat"))
                 .ok()
@@ -408,14 +409,18 @@ impl PeakTracker {
                 .entry((kid, identity.start_ticks))
                 .or_insert(0);
             *recorded = (*recorded).max(own_peak_kib);
-            helpers_kib += *recorded;
+            if identity.has_own_image {
+                helpers_rss_kib += reading.rss_kib;
+            }
         }
+        let largest_helper_hwm_kib = self.helper_hwm_kib.values().copied().max().unwrap_or(0);
         let r = &mut self.readings;
         r.polls += 1;
         r.helpers_seen = self.helper_hwm_kib.len();
         r.max_children = r.max_children.max(live_helpers);
-        r.children_peak_rss_kib = r.children_peak_rss_kib.max(helpers_kib);
-        r.total_peak_rss_kib = r.total_peak_rss_kib.max(server.rss_kib + helpers_kib);
+        r.largest_helper_hwm_kib = r.largest_helper_hwm_kib.max(largest_helper_hwm_kib);
+        r.children_peak_rss_kib = r.children_peak_rss_kib.max(helpers_rss_kib);
+        r.total_peak_rss_kib = r.total_peak_rss_kib.max(server.rss_kib + helpers_rss_kib);
     }
 
     pub(crate) fn readings(&self) -> PeakReadings {
@@ -551,6 +556,14 @@ time.sleep(0.35)
         assert!(
             readings.children_peak_rss_kib >= hold_kib,
             "the {HOLD_MIB} MiB hold must show up: {readings:?}"
+        );
+        assert!(
+            readings.largest_helper_hwm_kib >= hold_kib,
+            "each helper's own VmHWM stays a separate reading: {readings:?}"
+        );
+        assert!(
+            readings.largest_helper_hwm_kib <= readings.children_peak_rss_kib + SLACK_KIB,
+            "one helper at a time holds what both hold in turn: {readings:?}"
         );
         assert!(
             readings.children_peak_rss_kib <= hold_kib + SLACK_KIB,

@@ -1557,6 +1557,21 @@ fn age_control_socket(path: &Path) {
     assert!(status.success(), "could not backdate {}", path.display());
 }
 
+async fn wait_until_listener_closed(path: &Path) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if std::os::unix::net::UnixStream::connect(path).is_err() {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the closed listener at {} still accepted a connect",
+            path.display()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 #[tokio::test]
 async fn s3_stale_cm_sockets_are_purged_and_live_kept() {
     let dir = tempfile::tempdir().unwrap();
@@ -1569,7 +1584,7 @@ async fn s3_stale_cm_sockets_are_purged_and_live_kept() {
         drop(l);
     }
     assert!(stale_path.exists());
-    assert!(std::os::unix::net::UnixStream::connect(&stale_path).is_err());
+    wait_until_listener_closed(&stale_path).await;
     age_control_socket(&stale_path);
 
     let fresh_path = dir.path().join("cm-fresh-cccc-%C");
@@ -1597,6 +1612,26 @@ async fn s3_stale_cm_sockets_are_purged_and_live_kept() {
 }
 
 #[tokio::test]
+async fn the_listener_wait_outlives_a_duplicate_that_closes_late() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cm-late-dd-%C");
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let held = listener.try_clone().unwrap();
+    drop(listener);
+    let closer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        drop(held);
+    });
+    assert!(
+        std::os::unix::net::UnixStream::connect(&path).is_ok(),
+        "a duplicate listener still answers, so one immediate connect passes here"
+    );
+    wait_until_listener_closed(&path).await;
+    closer.join().unwrap();
+    assert!(std::os::unix::net::UnixStream::connect(&path).is_err());
+}
+
+#[tokio::test]
 async fn close_foreign_masters_exits_live_and_purges_dead() {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("calls.log");
@@ -1616,6 +1651,7 @@ async fn close_foreign_masters_exits_live_and_purges_dead() {
         drop(l);
     }
     assert!(dead_path.exists());
+    wait_until_listener_closed(&dead_path).await;
     age_control_socket(&live_path);
     age_control_socket(&dead_path);
     let fresh_path = dir.path().join("cm-fresh-cccc-%C");
