@@ -272,9 +272,42 @@ fn a_new_job_counts_grok_build_on_every_computer() {
     }
 }
 
+const RELEASE_76_APPS: [&str; 12] = [
+    "antigravity-cli",
+    "muse-code",
+    "omp",
+    "codex-cli",
+    "codex-desktop",
+    "claude-code",
+    "claude-desktop",
+    "zcode",
+    "t3-acp-adapters",
+    "t3-code",
+    "cursor-cli",
+    "antigravity-acp",
+];
+
+const RETIRED_CURSOR_CLI_ROW: &str = r#"{"appId":"cursor-cli","status":"not_installed","messageCode":"not_installed","updateAttempted":false,"restartedProcesses":0,"diagnostics":{"cause":"none"}}"#;
+
+fn release_77_results(host: Host) -> Vec<Value> {
+    let mut results: Vec<Value> = RELEASE_76_APPS
+        .iter()
+        .filter(|app| **app != "cursor-cli")
+        .map(|app| {
+            json!({"appId": app, "platform": host.os, "status": "current",
+                "messageCode": "current", "version": "1.2.3", "manager": "native"})
+        })
+        .collect();
+    results.push(grok_row(host, "current", "current", "2.0.9", "2.0.9"));
+    let mut retired: Value = serde_json::from_str(RETIRED_CURSOR_CLI_ROW).expect("row");
+    retired["platform"] = json!(host.os);
+    results.push(retired);
+    results
+}
+
 fn release_76_results(host: Host) -> Vec<Value> {
-    rows::app_ids()
-        .filter(|app| *app != "grok-build")
+    RELEASE_76_APPS
+        .iter()
         .map(|app| {
             json!({"appId": app, "platform": host.os, "status": "current",
                 "messageCode": "current", "version": "1.2.3", "manager": "native"})
@@ -436,6 +469,48 @@ fn a_release_76_inventory_has_no_row_outside_the_older_apps() {
             "{case}"
         );
     }
+}
+
+#[test]
+fn a_release_76_agent_keeps_its_cursor_cli_row_out_of_the_job() {
+    let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
+    let mut job = Job::new("r76-agent-cursor".into(), clock());
+    finished(&mut job, host, release_76_results(host));
+    assert!(job.has(host, "cursor-cli").is_none(), "{:?}", job.results);
+    assert_eq!(job.results.len(), rows::app_ids().count());
+    assert_eq!(
+        message_of(&job, host, "grok-build"),
+        "This computer's AAC agent needs an update before Update apps can run here."
+    );
+    assert_eq!(
+        job.results
+            .iter()
+            .filter(|row| row["status"] == "current")
+            .count(),
+        rows::app_ids().count() - 1
+    );
+}
+
+#[test]
+fn a_release_77_agent_retired_cursor_cli_row_is_dropped_and_the_job_completes() {
+    let mut job = Job::new("r77-agent-cursor".into(), clock());
+    for host in hosts() {
+        finished(&mut job, host, release_77_results(host));
+        assert!(job.has(host, "cursor-cli").is_none(), "{}", host.id);
+        let grok = job.has(host, "grok-build").expect("Grok Build row");
+        assert_eq!(job.results[grok]["status"], "current", "{}", host.id);
+    }
+    assert_eq!(job.results.len(), hosts().count() * rows::app_ids().count());
+    assert_eq!(job.expected_results, Some(job.results.len()));
+    job.finish();
+    assert_eq!(job.state, "completed");
+}
+
+#[test]
+fn the_update_apps_catalog_has_no_cursor_cli() {
+    assert!(!rows::app_known("cursor-cli"));
+    assert_eq!(rows::app_ids().count(), 12);
+    assert!(rows::app_ids().any(|app| app == "grok-build"));
 }
 
 #[test]

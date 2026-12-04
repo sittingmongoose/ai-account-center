@@ -1136,3 +1136,63 @@ fn an_execution_lock_is_exclusive() {
     drop(held);
     assert!(shared::execution_lock(root.path(), "helper-update.lock").is_ok());
 }
+
+fn leftover_cursor_cli(root: &Path) {
+    let windows = root.join("home/AppData/Local/cursor-agent");
+    for (path, text) in [
+        (windows.join("cursor-agent.ps1"), "launcher fixture\n"),
+        (windows.join("cursor-agent.cmd"), "launcher fixture\n"),
+        (
+            windows.join("versions/2026.12.02-8b70b6c/node.exe"),
+            "fixture\n",
+        ),
+        (
+            windows.join("versions/2026.12.02-8b70b6c/index.js"),
+            "fixture\n",
+        ),
+        (
+            root.join("home/.local/share/cursor-agent/versions/2026.12.02-8b70b6c/cursor-agent"),
+            "#!/bin/sh\necho 2026.12.02-8b70b6c\n",
+        ),
+    ] {
+        std::fs::create_dir_all(path.parent().expect("folder")).expect("folder");
+        std::fs::write(&path, text).expect("fixture");
+    }
+    #[cfg(unix)]
+    {
+        let bin = root.join("home/.local/bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        std::os::unix::fs::symlink(
+            "../share/cursor-agent/versions/2026.12.02-8b70b6c/cursor-agent",
+            bin.join("cursor-agent"),
+        )
+        .expect("link");
+    }
+}
+
+#[tokio::test]
+async fn a_leftover_cursor_cli_is_never_probed_and_reads_not_installed() {
+    for platform in [Platform::Ubuntu, Platform::Mac, Platform::Windows] {
+        let root = tempfile::tempdir().expect("root");
+        leftover_cursor_cli(root.path());
+        let system =
+            FakeSystem::answering(|spec| panic!("no Cursor CLI command runs: {:?}", spec.argv));
+        let cx = context(root.path(), platform, system, false);
+        let row = attempt(updater("cursor-cli").expect("Cursor CLI row"), &cx)
+            .await
+            .to_value();
+        assert_eq!(
+            row,
+            json!({
+                "appId": "cursor-cli",
+                "platform": row["platform"],
+                "status": "not_installed",
+                "messageCode": "not_installed",
+                "updateAttempted": false,
+                "restartedProcesses": 0,
+                "diagnostics": {"cause": "none"},
+            }),
+            "{platform:?}"
+        );
+    }
+}

@@ -1249,4 +1249,131 @@ mod tests {
             "warning: kept 2.0.8 after a failed swap"
         );
     }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn grok_on_path_outside_the_standard_entry_is_not_installed_and_never_runs() {
+        let root = tempfile::tempdir().expect("root");
+        let download = root
+            .path()
+            .join("home/.grok/downloads/agent-host-2.0.9-linux-x86_64");
+        executable(&download, "fixture");
+        std::fs::create_dir_all(root.path().join("home/.grok/bin")).expect("bin");
+        let inside = root.path().join("home/opt/bin");
+        std::fs::create_dir_all(&inside).expect("bin");
+        std::os::unix::fs::symlink(&download, inside.join("grok")).expect("link");
+        let outside = root.path().join("home/other/bin");
+        executable(&outside.join("grok"), "fixture");
+        for platform in [Platform::Ubuntu, Platform::Mac] {
+            let mut owner = Arc::into_inner(host(root.path(), platform)).expect("host");
+            owner.path = vec![inside.clone(), outside.clone()];
+            let cx = context_with(
+                platform,
+                Arc::new(owner),
+                FakeSystem::answering(|spec| panic!("nothing runs: {:?}", spec.argv)),
+                root.path(),
+            );
+            let row = attempt(&GROK, &cx).await.to_value();
+            assert_eq!(
+                (row["status"].as_str(), row["messageCode"].as_str()),
+                (Some("not_installed"), Some("not_installed")),
+                "{platform:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_windows_grok_outside_the_standard_entry_is_not_installed_and_never_runs() {
+        for (folder, name, text) in [
+            (".grok/downloads", "grok.exe", "fixture"),
+            (".grok/shims", "grok.cmd", HOST_COMMAND),
+            (".grok/shims", "grok.ps1", HOST_SHIM),
+            ("AppData/Local/cursor-agent", "grok.ps1", HOST_SHIM),
+        ] {
+            let root = tempfile::tempdir().expect("root");
+            let home = root.path().join("home");
+            executable(&home.join(".grok/bin/agent-host.version"), "2.0.9\n");
+            executable(&home.join(".grok/bin/grok.exe"), "fixture");
+            executable(&home.join(folder).join(name), text);
+            let cx = on_path(
+                root.path(),
+                home.join(folder),
+                FakeSystem::answering(|spec| panic!("nothing runs: {:?}", spec.argv)),
+            );
+            let row = attempt(&GROK, &cx).await.to_value();
+            assert_eq!(
+                (row["status"].as_str(), row["messageCode"].as_str()),
+                (Some("not_installed"), Some("not_installed")),
+                "{folder}/{name}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_standard_link_moving_between_versioned_downloads_still_verifies() {
+        let root = tempfile::tempdir().expect("root");
+        let downloads = root.path().join("home/.grok/downloads");
+        for version in ["2.0.9", "2.0.10"] {
+            executable(
+                &downloads.join(format!("agent-host-{version}-linux-x86_64")),
+                "fixture",
+            );
+        }
+        let bin = root.path().join("home/.grok/bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        let standard = bin.join("agent-host");
+        std::os::unix::fs::symlink("../downloads/agent-host-2.0.9-linux-x86_64", &standard)
+            .expect("link");
+        let runs = Arc::new(Mutex::new(Vec::new()));
+        let seen = runs.clone();
+        let entry = standard.clone();
+        let system: Arc<dyn System> = FakeSystem::answering(move |spec| {
+            assert_eq!(
+                Path::new(&spec.argv[0]),
+                entry.as_path(),
+                "the standard entry"
+            );
+            seen.lock().expect("runs").push(spec.argv.clone());
+            if spec.argv[1] == "update" {
+                std::fs::remove_file(&entry).expect("unlink");
+                std::os::unix::fs::symlink("../downloads/agent-host-2.0.10-linux-x86_64", &entry)
+                    .expect("relink");
+                return Ok(CommandOutput::default());
+            }
+            let target = entry.canonicalize().expect("target");
+            let name = target
+                .file_name()
+                .expect("name")
+                .to_string_lossy()
+                .into_owned();
+            let version = name
+                .trim_start_matches("agent-host-")
+                .trim_end_matches("-linux-x86_64")
+                .to_owned();
+            Ok(CommandOutput {
+                stdout: format!("grok {version} (abc)\n"),
+            })
+        });
+        let cx = context(root.path(), Platform::Ubuntu, system);
+        let row = attempt(&GROK, &cx).await.to_value();
+        assert_eq!(
+            (
+                row["status"].as_str(),
+                row["messageCode"].as_str(),
+                row["previousVersion"].as_str(),
+                row["version"].as_str()
+            ),
+            (
+                Some("updated"),
+                Some("grok_updated"),
+                Some("2.0.9"),
+                Some("2.0.10")
+            )
+        );
+        assert_eq!(
+            words(&runs.lock().expect("runs")),
+            ["--version", "update", "--version"]
+        );
+    }
 }

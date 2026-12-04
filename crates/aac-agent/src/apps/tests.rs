@@ -81,3 +81,60 @@ async fn inventory_answers_every_reported_app_with_grok_build_before_the_adapter
         assert_eq!(ids[at - 1], "cursor-cli");
     }
 }
+
+struct NoCursorProbe;
+
+impl Probe for NoCursorProbe {
+    async fn run(&self, program: &Path, args: &[OsString], _: u64) -> ProbeResult {
+        let words = format!("{program:?} {args:?}").to_lowercase();
+        assert!(
+            !words.contains("cursor-agent"),
+            "the inventory never runs a Cursor CLI: {words}"
+        );
+        ProbeResult::Failed(String::new())
+    }
+}
+
+#[tokio::test]
+async fn inventory_reports_a_leftover_cursor_cli_as_absent_without_running_it() {
+    for platform in [Platform::Ubuntu, Platform::Mac, Platform::Windows] {
+        let root = tempfile::tempdir().expect("root");
+        let windows = root.path().join("home/AppData/Local/cursor-agent");
+        std::fs::create_dir_all(windows.join("versions/2026.12.02-8b70b6c")).expect("folder");
+        std::fs::write(windows.join("cursor-agent.ps1"), "launcher fixture").expect("fixture");
+        let kept = root
+            .path()
+            .join("home/.local/share/cursor-agent/versions/2026.12.02-8b70b6c");
+        std::fs::create_dir_all(&kept).expect("folder");
+        std::fs::write(kept.join("cursor-agent"), "#!/bin/sh\n").expect("fixture");
+        std::fs::create_dir_all(root.path().join("home/.local/bin")).expect("bin");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            "../share/cursor-agent/versions/2026.12.02-8b70b6c/cursor-agent",
+            root.path().join("home/.local/bin/cursor-agent"),
+        )
+        .expect("link");
+        let host = Host {
+            platform,
+            home: root.path().join("home"),
+            local: root.path().join("home/AppData/Local"),
+            roaming: root.path().join("home/AppData/Roaming"),
+            program_files: root.path().join("Program Files"),
+            path: vec![root.path().join("home/.local/bin")],
+            path_ext: vec![".EXE".into()],
+            powershell: Some(root.path().join("system/powershell.exe")),
+            npm_prefix: None,
+            arch: "x86_64",
+            system_root: Some(root.path().join("system")),
+        };
+        let value = inventory(&host, &NoCursorProbe).await;
+        let cursor = value["apps"]
+            .as_array()
+            .expect("apps")
+            .iter()
+            .find(|app| app["appId"] == "cursor-cli")
+            .expect("the retired row stays for older dashboards");
+        assert_eq!(cursor["installed"], false, "{platform:?}");
+        assert_eq!(cursor["version"], Value::Null, "{platform:?}");
+    }
+}
