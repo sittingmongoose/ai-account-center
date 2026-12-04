@@ -2334,6 +2334,7 @@ mod tests {
         prints: serde_json::Map<String, Value>,
         rows: std::collections::BTreeMap<String, u64>,
         emitted: std::collections::BTreeMap<String, usize>,
+        peek_hook: Option<Box<dyn Fn(&Path)>>,
     }
 
     struct R76Pass {
@@ -2368,8 +2369,12 @@ mod tests {
         let peeks = std::cell::Cell::new(0usize);
         let lengths = std::cell::Cell::new(0usize);
         let slow_peeks = server.slow_peeks.clone();
+        let hook = server.peek_hook.take();
         let peek = |path: &Path| {
             peeks.set(peeks.get() + 1);
+            if let Some(hook) = &hook {
+                hook(path);
+            }
             let pause = slow_peeks.get(path).copied().unwrap_or(peek_ms);
             std::thread::sleep(std::time::Duration::from_millis(pause));
             codex::session_id_of(path)
@@ -3306,5 +3311,220 @@ mod tests {
         let pass = r76_pass(&home.sessions, &mut server, None, 0.075, 40, 0);
         assert!(!pass.cut, "a copy outside the window must not make the pass incomplete");
         assert_eq!(pass.tokens.get(&r76_key(0)), Some(&100));
+    }
+
+    fn r76_restore_body(session: usize, input: u64) -> String {
+        let id = format!("00000000-0000-4000-8000-{session:012}");
+        [
+            json!({"type": "session_meta", "payload": {"id": id, "model_provider": "openai"}}),
+            json!({"type": "turn_context", "payload": {"model": "gpt-6.1-sol"}}),
+            json!({
+                "timestamp": R76_RECENT_USE,
+                "type": "event_msg",
+                "payload": {
+                    "type": "token_count",
+                    "info": {"total_token_usage": {"input_tokens": input, "output_tokens": 1}}
+                }
+            }),
+        ]
+        .iter()
+        .map(|line| format!("{line}\n"))
+        .collect()
+    }
+
+    fn r76_put(path: &Path, body: &str) {
+        std::fs::create_dir_all(path.parent().expect("rollout folder")).expect("create rollout folder");
+        std::fs::write(path, body).expect("write rollout");
+        let mtime = std::time::UNIX_EPOCH + std::time::Duration::from_millis(R76_RECENT_MS as u64);
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .expect("open rollout")
+            .set_modified(mtime)
+            .expect("restore rollout mtime");
+    }
+
+    fn r76_rollout_path(folder: &Path, session: usize, stamp: &str) -> PathBuf {
+        folder.join(format!(
+            "rollout-2026-11-20T12-{stamp}-00000000-0000-4000-8000-{session:012}.jsonl"
+        ))
+    }
+
+    fn r76_stored(server: &R76Server) -> std::collections::BTreeMap<String, u64> {
+        server
+            .rows
+            .iter()
+            .filter(|(key, _)| server.prints.contains_key(*key))
+            .map(|(key, input)| (key.clone(), *input))
+            .collect()
+    }
+
+    fn r76_restored_archive() -> (R76Home, R76Server) {
+        let home = r76_home(&[]);
+        std::fs::create_dir_all(&home.sessions).expect("create sessions");
+        let archive = r76_rollout_path(&home.sessions.with_file_name("archived_sessions"), 1, "00-00");
+        r76_put(&archive, &r76_restore_body(1, 100));
+        let mut server = R76Server::default();
+        let first = r76_pass(&home.sessions, &mut server, None, 30.0, 0, 0);
+        assert!(!first.cut);
+        assert_eq!(
+            r76_stored(&server),
+            std::collections::BTreeMap::from([(r76_key(1), 100)])
+        );
+        let quiet = r76_pass(&home.sessions, &mut server, None, 30.0, 0, 0);
+        assert!(
+            !quiet.cut && quiet.tokens.is_empty() && quiet.peeks == 0,
+            "the saved archive is known without a peek"
+        );
+        let identity = fsx::identity(&archive);
+        let size = std::fs::metadata(&archive).expect("archive").len();
+        r76_put(&archive, &r76_restore_body(2, 200));
+        assert_eq!(fsx::identity(&archive), identity, "the restore keeps the file");
+        assert_eq!(
+            std::fs::metadata(&archive).expect("archive").len(),
+            size,
+            "the restore keeps the length"
+        );
+        (home, server)
+    }
+
+    #[test]
+    fn r76_fix5_restored_archive_is_not_grouped_under_its_saved_key() {
+        let (home, mut server) = r76_restored_archive();
+        let restore = r76_pass(&home.sessions, &mut server, None, 30.0, 0, 0);
+        assert!(!restore.cut);
+        assert_eq!(
+            restore.tokens,
+            std::collections::BTreeMap::from([(r76_key(2), 200)]),
+            "the restored archive is read under its own session"
+        );
+        assert_eq!(restore.peeks, 1, "a restored archive is peeked again");
+        assert_eq!(
+            r76_stored(&server),
+            std::collections::BTreeMap::from([(r76_key(2), 200)])
+        );
+        r76_quiet(&home, &mut server, None, 30.0, 0, 0);
+    }
+
+    #[test]
+    fn r76_fix5_restored_archive_beside_an_active_copy_counts_once() {
+        let (home, mut server) = r76_restored_archive();
+        let day = home.sessions.join("2026").join("11").join("20");
+        r76_put(&r76_rollout_path(&day, 2, "00-00"), &r76_restore_body(2, 200));
+        let restore = r76_pass(&home.sessions, &mut server, None, 30.0, 0, 0);
+        assert!(!restore.cut);
+        assert_eq!(
+            restore.tokens.values().sum::<u64>(),
+            200,
+            "the restored session is read once: {:?}",
+            restore.tokens
+        );
+        assert_eq!(
+            r76_stored(&server),
+            std::collections::BTreeMap::from([(r76_key(2), 200)])
+        );
+        let after = r76_pass(&home.sessions, &mut server, None, 30.0, 0, 0);
+        assert!(!after.cut);
+        assert_eq!(
+            r76_stored(&server),
+            std::collections::BTreeMap::from([(r76_key(2), 200)]),
+            "a quiet pass keeps one row for the session"
+        );
+    }
+
+    #[test]
+    fn r76_fix5_rollout_restored_between_grouping_and_reading_keeps_its_own_key() {
+        let home = r76_home(&[]);
+        let day = home.sessions.join("2026").join("11").join("20");
+        let rollout = r76_rollout_path(&day, 1, "00-00");
+        r76_put(&rollout, &r76_restore_body(1, 100));
+        let mut server = R76Server::default();
+        let first = r76_pass(&home.sessions, &mut server, None, 30.0, 0, 0);
+        assert!(!first.cut);
+        let quiet = r76_pass(&home.sessions, &mut server, None, 30.0, 0, 0);
+        assert!(
+            !quiet.cut && quiet.tokens.is_empty() && quiet.peeks == 0,
+            "the saved rollout is known without a peek"
+        );
+        let late = r76_rollout_path(&home.sessions.with_file_name("archived_sessions"), 3, "00-10");
+        r76_put(&late, &r76_restore_body(3, 300));
+        let restored = rollout.clone();
+        server.peek_hook = Some(Box::new(move |path: &Path| {
+            if path == late {
+                r76_put(&restored, &r76_restore_body(2, 200));
+            }
+        }));
+        let mut passes = 0usize;
+        loop {
+            passes += 1;
+            assert!(passes <= 4, "no complete pass after the restore");
+            let pass = r76_pass(&home.sessions, &mut server, None, 30.0, 0, 0);
+            assert_ne!(
+                pass.tokens.get(&r76_key(1)),
+                Some(&200),
+                "pass {passes} read the restored rollout under its old session"
+            );
+            if !pass.cut {
+                break;
+            }
+        }
+        assert_eq!(
+            r76_stored(&server),
+            std::collections::BTreeMap::from([(r76_key(2), 200), (r76_key(3), 300)])
+        );
+    }
+
+    #[test]
+    fn r76_fix5_reopened_confirmed_group_keeps_no_pending_print() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let folder = dir.path().join("sessions");
+        let small = r76_write_in(
+            &folder,
+            &R76Rollout {
+                day: 20,
+                stamp: "00-00".to_owned(),
+                session: 0,
+                turns: 1,
+                mtime_ms: R76_RECENT_MS,
+            },
+        );
+        let larger = r76_write_in(
+            &folder,
+            &R76Rollout {
+                day: 20,
+                stamp: "00-50".to_owned(),
+                session: 0,
+                turns: 3,
+                mtime_ms: R76_RECENT_MS,
+            },
+        );
+        let mut collector = Collector::with_prior(0, 30.0, PriorState::default());
+        let print = util::fingerprint(&small).expect("small print");
+        collector
+            .pending
+            .entry("codex".to_owned())
+            .or_default()
+            .insert("k".to_owned(), print.clone());
+        collector
+            .fresh
+            .entry("codex".to_owned())
+            .or_default()
+            .insert("k".to_owned(), print);
+        let mut pass = CodexPass::new(&[]);
+        pass.handled.insert(
+            "k".to_owned(),
+            CodexHandled::Confirmed(small.clone(), vec![small.clone()]),
+        );
+        pass.add_member(&mut collector, "k".to_owned(), &larger, &content_length);
+        assert_eq!(pass.order, ["k".to_owned()], "the confirmed group reopens");
+        assert!(
+            !collector.is_pending("codex", "k"),
+            "a reopened group keeps no pending print"
+        );
+        collector.confirm_file("codex", "k");
+        assert!(
+            !collector.fresh.get("codex").is_some_and(|prints| prints.contains_key("k")),
+            "the reopened group's old print cannot be confirmed again"
+        );
     }
 }
