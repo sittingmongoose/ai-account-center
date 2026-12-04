@@ -497,7 +497,7 @@ fn apply_sample(profile: &Profile, sample: Option<&Value>, cache: &mut Cache, no
             "ok" => Value::Null,
             "cached" => json!(CACHED_MESSAGE),
             "needs_sign_in" => json!(SIGN_IN_MESSAGE),
-            "no_quota" => json!(aac_views::antigravity::NO_QUOTA_MESSAGE),
+            "no_quota" => Value::Null,
             _ => json!(UNAVAILABLE_MESSAGE),
         });
     }
@@ -956,7 +956,7 @@ mod tests {
             "source": "native-consumer",
             "identityVerified": false,
             "identityValidation": "unavailable",
-            "message": "No Antigravity quota on this plan",
+            "message": Value::Null,
         });
         let mut service = QuotaService::default();
         let mut cooldowns = Cooldowns::default();
@@ -971,7 +971,7 @@ mod tests {
         let rows = service.get_accounts(&read(later), &mut without_quota, &mut cooldowns, true);
         let row = rows.iter().find(|row| row["id"] == id).unwrap();
         assert_eq!(row["status"], "no_quota", "{row}");
-        assert_eq!(row["message"], "No Antigravity quota on this plan");
+        assert_eq!(row["message"], Value::Null, "{row}");
         assert_eq!(
             row["windows"],
             json!([]),
@@ -987,7 +987,7 @@ mod tests {
             .find(|row| row["id"] == id)
             .unwrap();
         assert_eq!(public["status"], "no_quota", "{public}");
-        assert_eq!(public["message"], "No Antigravity quota on this plan");
+        assert_eq!(public["message"], Value::Null, "{public}");
         assert_eq!(public["windows"], json!([]));
     }
 }

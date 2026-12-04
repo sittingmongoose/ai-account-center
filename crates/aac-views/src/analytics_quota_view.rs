@@ -136,7 +136,7 @@ fn row_json(
         "limit": spark.limit,
         "points": spark.points,
         "na": if account.no_quota {
-            crate::antigravity::NO_QUOTA_MESSAGE.to_owned()
+            String::new()
         } else {
             spark.na
         },

@@ -637,12 +637,7 @@ pub fn compose(
                 rows.push(login);
             }
         }
-        if report["enabled"] == Value::Bool(false) {
-            notes.push(
-                "Claude sign-in renewal is turned off on purpose (enabled: false in its settings)."
-                    .into(),
-            );
-        } else if report["stale"] == Value::Bool(true) {
+        if report["enabled"] != Value::Bool(false) && report["stale"] == Value::Bool(true) {
             let when = instant(report.get("generatedAt"))
                 .map(|(_, at)| format!(" (written {})", ago(at, now)))
                 .unwrap_or_default();
@@ -955,7 +950,7 @@ mod tests {
     }
 
     #[test]
-    fn a_renewal_switched_off_on_purpose_is_not_reported_as_an_old_report() {
+    fn a_renewal_switched_off_adds_no_note() {
         let off = json!({
             "runner": "ubuntu", "generatedAt": iso(NOW - 5 * HOUR_MS), "stale": true,
             "enabled": false, "needsYou": [],
@@ -963,13 +958,7 @@ mod tests {
                          "state": "ok", "signInEndsAt": iso(NOW + 30 * DAY_MS)}]
         });
         let view = compose(&[], Some(&off), &[], &[], &empty_inventory(), NOW);
-        assert_eq!(
-            view.notes,
-            vec![
-                "Claude sign-in renewal is turned off on purpose (enabled: false in its settings)."
-                    .to_owned()
-            ]
-        );
+        assert!(view.notes.is_empty(), "{:?}", view.notes);
     }
 
     #[test]

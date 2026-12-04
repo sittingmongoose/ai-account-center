@@ -153,11 +153,13 @@ fn live_and_cached_enterprise_reads_show_unavailable_cells_and_no_plan_line() ->
 }
 
 #[test]
-fn a_no_quota_enterprise_read_explains_the_plan() -> Result<(), String> {
+fn a_no_quota_enterprise_read_shows_no_sentence_and_no_meter() -> Result<(), String> {
     let row = enterprise_quota_row("no_quota")?;
     assert_eq!(row.status, "No quota");
-    assert_eq!(row.amounts_line, "No Antigravity quota on this plan");
-    assert_eq!(row.amounts_runs[0].text, row.amounts_line);
+    assert!(row.amounts_line.is_empty(), "{row:?}");
+    assert!(row.amounts_runs.is_empty(), "{row:?}");
+    assert!(row.amounts_words.is_empty(), "{row:?}");
+    assert!(!row.note.contains("quota on this plan"), "{row:?}");
     assert_eq!(row.cells.len(), 4);
     for cell in &row.cells {
         assert_eq!(cell.na_text, "", "{cell:?}");

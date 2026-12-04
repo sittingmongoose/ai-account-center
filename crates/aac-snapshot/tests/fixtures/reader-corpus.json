@@ -2755,7 +2755,7 @@
       ]
     },
     "args": [],
-    "expected": "AI Account Center usage, snapshot now ago (/snapshot/usage.json)\nClaude sign-in renewal is turned off on purpose (enabled: false in its settings).\n\nCodex\n  Work  profile work  [Ubuntu VM]  current, sampled 1m ago\n",
+    "expected": "AI Account Center usage, snapshot now ago (/snapshot/usage.json)\n\nCodex\n  Work  profile work  [Ubuntu VM]  current, sampled 1m ago\n",
     "history": null,
     "signins": {
       "version": 1,
@@ -2796,7 +2796,7 @@
     "args": [
       "signins"
     ],
-    "expected": "Claude sign-in renewal is turned off on purpose (enabled: false in its settings).\nClaude Code sign-ins (renewal runner on ubuntu; renewal is turned off on purpose)\n  Ubuntu VM default     test@example.invalid           ok          ends Nov 29 00:00 UTC (in 317d 16h)\n",
+    "expected": "Claude Code sign-ins\n  Ubuntu VM default     test@example.invalid           ok          ends Nov 29 00:00 UTC (in 317d 16h)\n",
     "history": null,
     "signins": {
       "version": 1,
@@ -2835,7 +2835,7 @@
       ]
     },
     "args": [],
-    "expected": "AI Account Center usage, snapshot now ago (/snapshot/usage.json)\nClaude sign-in renewal is turned off on purpose (enabled: false in its settings).\n\nCodex\n  Work  profile work  [Ubuntu VM]  current, sampled 1m ago\n",
+    "expected": "AI Account Center usage, snapshot now ago (/snapshot/usage.json)\n\nCodex\n  Work  profile work  [Ubuntu VM]  current, sampled 1m ago\n",
     "history": null,
     "signins": {
       "version": 1,
@@ -2876,7 +2876,7 @@
     "args": [
       "signins"
     ],
-    "expected": "Claude sign-in renewal is turned off on purpose (enabled: false in its settings).\nClaude Code sign-ins (renewal runner on ubuntu; renewal is turned off on purpose)\n  Ubuntu VM default     test@example.invalid           ok          ends Nov 29 00:00 UTC (in 317d 16h)\n",
+    "expected": "Claude Code sign-ins\n  Ubuntu VM default     test@example.invalid           ok          ends Nov 29 00:00 UTC (in 317d 16h)\n",
     "history": null,
     "signins": {
       "version": 1,

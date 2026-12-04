@@ -580,24 +580,26 @@ pub fn claude_sign_in_facts(cx: &Ctx, data: &Value, email: Option<&str>) -> R<Ve
         _ => None,
     };
     let runner = host_of(cx, r.get("runner"))?;
-    facts.push(Fact {
-        label: "Sign-in renewal".into(),
-        value: match &browser_error {
-            Some(error) => error.clone(),
-            None if matches!(r.get("enabled"), Some(Value::Bool(false))) => {
-                "Turned off on purpose (enabled: false in its settings)".into()
+    let renewal_off = matches!(r.get("enabled"), Some(Value::Bool(false)));
+    let renewal = match &browser_error {
+        Some(error) => Some(error.clone()),
+        None if renewal_off => None,
+        None if truthy(r.get("stale")) => Some(format!(
+            "Stopped: the runner on {runner} last reported {}",
+            match valid_date(r.get("generatedAt"))? {
+                Some(at) => cx.fmt.date_time(at)?,
+                None => "long ago".into(),
             }
-            None if truthy(r.get("stale")) => format!(
-                "Stopped: the runner on {runner} last reported {}",
-                match valid_date(r.get("generatedAt"))? {
-                    Some(at) => cx.fmt.date_time(at)?,
-                    None => "long ago".into(),
-                }
-            ),
-            None => format!("Automatic, by the runner on {runner}"),
-        },
-        mono: false,
-    });
+        )),
+        None => Some(format!("Automatic, by the runner on {runner}")),
+    };
+    if let Some(value) = renewal {
+        facts.push(Fact {
+            label: "Sign-in renewal".into(),
+            value,
+            mono: false,
+        });
+    }
     let session = browser_session(cx, r, email)?;
     if !session.is_empty() {
         facts.push(Fact {
@@ -1197,13 +1199,13 @@ mod tests {
                 extra,
             ));
             let facts = claude_sign_in_facts(&ctx(), &off, Some("a@example.com")).expect("facts");
-            let renewal = facts
-                .iter()
-                .find(|f| f.label == "Sign-in renewal")
-                .expect("renewal fact");
-            assert_eq!(
-                renewal.value,
-                "Turned off on purpose (enabled: false in its settings)"
+            assert!(
+                facts.iter().all(|f| f.label != "Sign-in renewal"),
+                "{facts:?}"
+            );
+            assert!(
+                facts.iter().any(|f| f.label.starts_with("Sign-in · ")),
+                "{facts:?}"
             );
         }
     }

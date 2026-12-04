@@ -85,7 +85,6 @@ pub(crate) fn snapshot(profile: &ProfileAsk<'_>, reply: Option<&Value>, now_ms: 
         }
         Some("no_quota_plan") => {
             snap["status"] = json!("no_quota");
-            snap["message"] = json!(aac_views::antigravity::NO_QUOTA_MESSAGE);
             snap
         }
         _ => {
@@ -239,7 +238,7 @@ mod tests {
         });
         let snap = snapshot(&profile(), Some(&reply), 1_795_728_000_000);
         assert_eq!(snap["status"], "no_quota");
-        assert_eq!(snap["message"], "No Antigravity quota on this plan");
+        assert_eq!(snap["message"], Value::Null, "{snap}");
         assert_eq!(snap["windows"], json!([]));
         assert_eq!(snap["fetchedAt"], Value::Null);
         assert_eq!(snap["sampledAt"], Value::Null);

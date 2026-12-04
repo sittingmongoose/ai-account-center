@@ -435,19 +435,14 @@ fn render_renewal_markdown(renewal: &Value, now: i64) -> Vec<String> {
     let mut lines = Vec::new();
     let runner = member(renewal, "runner").as_str().unwrap_or("");
     let generated_at = member(renewal, "generatedAt").as_str().unwrap_or("");
-    if member(renewal, "enabled") == &json!(false) {
-        lines.push(
-            "**Claude sign-in renewal is turned off on purpose (enabled: false in its settings).**"
-                .into(),
-        );
-        lines.push(String::new());
-    } else if member(renewal, "stale") == &json!(true) {
+    let renewal_on = member(renewal, "enabled") != &json!(false);
+    if renewal_on && member(renewal, "stale") == &json!(true) {
         lines.push(format!(
             "**The sign-in renewal runner on {runner} last reported {}; renewals are not happening until it runs again.**",
             utc(generated_at)
         ));
         lines.push(String::new());
-    } else {
+    } else if renewal_on {
         let ago = js::date_parse_str(generated_at)
             .map(|at| ((now - at) as f64 / 1000.0).round().max(0.0))
             .unwrap_or(0.0);
@@ -708,7 +703,7 @@ mod renewal_switch_tests {
     use super::*;
 
     #[test]
-    fn a_renewal_switched_off_reads_as_off_on_purpose_in_the_snapshot_markdown() {
+    fn a_renewal_switched_off_says_nothing_about_renewal_in_the_snapshot_markdown() {
         let now = 1_792_065_600_000;
         let snapshot = json!({
             "version": 1, "generatedAt": "2026-10-15T06:00:00.000Z", "refreshSeconds": 60,
@@ -724,12 +719,8 @@ mod renewal_switch_tests {
             }]
         });
         let text = render_snapshot_markdown(&snapshot, now);
-        assert!(
-            text.contains(
-                "**Claude sign-in renewal is turned off on purpose (enabled: false in its settings).**"
-            ),
-            "{text}"
-        );
+        assert!(!text.contains("turned off on purpose"), "{text}");
+        assert!(!text.contains("sign-in renewal"), "{text}");
         assert!(!text.contains("renewals are not happening"), "{text}");
         let mut on = snapshot.clone();
         on["signInRenewal"]["enabled"] = json!(true);

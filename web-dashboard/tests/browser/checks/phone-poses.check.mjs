@@ -402,7 +402,7 @@ export const tests = {
 		}
 	},
 
-	async 'phone poses: a failed Antigravity read leaves each quota cell Unavailable and a no-quota plan says why'(t) {
+	async 'phone poses: a failed Antigravity read leaves each quota cell Unavailable and a no-quota plan shows no sentence and no meter'(t) {
 		const cases = JSON.parse(fs.readFileSync(new URL('../../../../tests/spec/views/home/cases.json', import.meta.url), 'utf8'));
 		const { dashboard } = cases.cases.find(({ name }) => name === 'antigravity-plan#9');
 		const [enterprise, pro] = dashboard.accounts;
@@ -418,7 +418,7 @@ export const tests = {
 			},
 		}));
 		const noQuota = {
-			...live, id: `${live.id}-no_quota`, email: 'no_quota@example.test', status: 'no_quota', message: noQuotaText, sampledAt: null,
+			...live, id: `${live.id}-no_quota`, email: 'no_quota@example.test', status: 'no_quota', message: null, sampledAt: null,
 			capabilities: { ...live.capabilities, antigravityProfileId: 'workspace-no_quota' },
 		};
 		const quota = { ...pro, fetchedAt: now, sampledAt: now, windows: pro.windows.map((window) => ({ ...window, resetAt })) };
@@ -432,6 +432,7 @@ export const tests = {
 				const rowSelector = (id) => `.route:not([hidden]) .hrow[data-row="${id}"]`;
 				await t.page.locator(rowSelector(live.id)).waitFor({ state: 'visible', timeout: 45000 });
 				const readRow = (id) => t.page.locator(rowSelector(id)).evaluate((row) => ({
+					text: row.textContent,
 					meta: row.querySelector('.hmeta').textContent,
 					explanation: row.querySelector('.hamts')?.textContent.trim() ?? '',
 					cells: [...row.querySelectorAll('.hcell')].map((cell) => ({
@@ -443,8 +444,9 @@ export const tests = {
 				const liveRow = await readRow(live.id);
 				await t.check(`${p.name}: the live Enterprise read without windows shows no percent in its four cells`, liveRow.cells.length === 4 && liveRow.cells.every((cell) => !cell.hasNumber), JSON.stringify(liveRow));
 				const noQuotaRow = await readRow(noQuota.id);
-				await t.equal(`${p.name}: the no-quota plan explains itself`, noQuotaRow.explanation, noQuotaText);
-				await t.check(`${p.name}: the no-quota plan has four blank cells`, noQuotaRow.cells.length === 4 && noQuotaRow.cells.every((cell) => !cell.words && !cell.hasReading), JSON.stringify(noQuotaRow));
+				await t.equal(`${p.name}: the no-quota plan has no explanation line`, noQuotaRow.explanation, '');
+				await t.check(`${p.name}: the no-quota plan never shows the no-quota sentence`, !noQuotaRow.text.includes(noQuotaText), JSON.stringify(noQuotaRow));
+				await t.check(`${p.name}: the no-quota plan has four blank cells and no meter`, noQuotaRow.cells.length === 4 && noQuotaRow.cells.every((cell) => !cell.words && !cell.hasReading), JSON.stringify(noQuotaRow));
 				for (const { label, account } of failed) {
 					const row = await readRow(account.id);
 					await t.check(`${p.name}: ${label} has four Unavailable cells without quota values`, row.meta.includes(label) && row.cells.length === 4 && row.cells.every((cell) => cell.words === 'Unavailable' && !cell.hasReading), JSON.stringify(row));

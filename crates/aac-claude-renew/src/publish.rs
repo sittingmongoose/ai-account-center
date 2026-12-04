@@ -179,8 +179,8 @@ fn write_shared(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-/// Writes the renewal switch into the published document, so the readers can say the renewal is
-/// turned off on purpose instead of warning about a runner that stopped. The last run's time and
+/// Writes the renewal switch into the published document, so the readers say nothing about a renewal
+/// that is turned off instead of warning about a runner that stopped. The last run's time and
 /// rows stay as they were: an off run is not a run. Returns whether the file changed; a missing,
 /// unreadable or other-version file is left alone.
 pub fn record_switch(dir: &Path, enabled: bool) -> std::io::Result<bool> {

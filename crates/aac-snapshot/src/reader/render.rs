@@ -201,10 +201,6 @@ fn notices(v: &Value, now: i64) -> String {
         }
     }
     if renewal_off(v) {
-        let _ = writeln!(
-            out,
-            "Claude sign-in renewal is turned off on purpose (enabled: false in its settings)."
-        );
         return out;
     }
     if let Some(t) = time(v, "generatedAt")
@@ -540,10 +536,7 @@ pub(super) fn signins(v: &Value, o: &Options, now: i64, labels: &Value) -> Strin
         s(v, "runner")
     };
     if renewal_off(v) {
-        let _ = writeln!(
-            out,
-            "Claude Code sign-ins (renewal runner on {runner}; renewal is turned off on purpose)"
-        );
+        let _ = writeln!(out, "Claude Code sign-ins");
     } else {
         let _ = writeln!(
             out,

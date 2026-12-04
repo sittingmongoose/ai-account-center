@@ -268,7 +268,7 @@ fn the_shared_snapshot_block_carries_the_renewal_switch() {
     assert_eq!(block["stale"], true);
     assert_eq!(
         block["enabled"], false,
-        "the snapshot says the renewal is off on purpose"
+        "the snapshot carries the renewal switch"
     );
     assert_eq!(block.as_object().expect("block").len(), 5);
 }

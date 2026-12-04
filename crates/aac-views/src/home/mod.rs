@@ -914,11 +914,6 @@ fn antigravity_section(
                 .unwrap_or("")
                 .into(),
         };
-        let quota_runs = if no_quota {
-            vec![plain(antigravity::NO_QUOTA_MESSAGE)]
-        } else {
-            Vec::new()
-        };
         rows.push(RowView {
             id: id.into(),
             provider: "antigravity".into(),
@@ -941,13 +936,9 @@ fn antigravity_section(
             setup: false,
             can_mac: false,
             can_windows: false,
-            amounts_line: if no_quota {
-                antigravity::NO_QUOTA_MESSAGE.into()
-            } else {
-                String::new()
-            },
-            amounts_words: words_of(&quota_runs),
-            amounts_runs: quota_runs,
+            amounts_line: String::new(),
+            amounts_words: Vec::new(),
+            amounts_runs: Vec::new(),
             cells,
         });
     }

@@ -279,7 +279,7 @@ fn a_rejected_login_that_keeps_its_last_windows_shows_no_current_quota_or_reset(
 }
 
 #[test]
-fn an_antigravity_plan_without_quota_says_so_in_its_quota_row() {
+fn an_antigravity_plan_without_quota_leaves_its_quota_row_blank() {
     let record: Value = serde_json::from_str(&read("cases.json")).expect("cases.json parses");
     let now = record["now"].as_i64().expect("now");
     let no_quota = serde_json::json!({
@@ -288,7 +288,7 @@ fn an_antigravity_plan_without_quota_says_so_in_its_quota_row() {
         "email": "free@example.test",
         "platform": "ubuntu",
         "status": "no_quota",
-        "message": "No Antigravity quota on this plan",
+        "message": null,
         "fetchedAt": null,
         "sampledAt": null,
         "windows": [],
@@ -296,7 +296,7 @@ fn an_antigravity_plan_without_quota_says_so_in_its_quota_row() {
     });
     let row = quota_row_for(&no_quota, now);
     assert_eq!(row["provider"], "antigravity", "{row}");
-    assert_eq!(row["na"], "No Antigravity quota on this plan");
+    assert_eq!(row["na"], "", "{row}");
     assert_eq!(row["hasValue"], false, "{row}");
     assert_eq!(row["valueText"], "", "{row}");
     assert_eq!(row["next"], "", "{row}");

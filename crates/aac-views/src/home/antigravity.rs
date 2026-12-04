@@ -3,9 +3,6 @@ use super::windows::{Win, antigravity_canonical, antigravity_service, visible};
 use crate::js::*;
 use serde_json::Value;
 
-/// The one line an Antigravity plan without bundled coding quota explains itself with.
-pub const NO_QUOTA_MESSAGE: &str = "No Antigravity quota on this plan";
-
 /// One bound profile (`antigravityView(...).antigravityAccounts[]`): only what Home reads.
 pub struct Bound {
     /// Account id.
