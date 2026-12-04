@@ -37,6 +37,14 @@ fn quota_agents(ccs: &Path) -> crate::agent_transport::Agents {
     crate::agent_transport::Agents::with_default(ccs.to_path_buf(), true)
 }
 
+#[cfg(test)]
+pub(crate) fn fixture_shared(ccs: &Path, home: &Path) -> Arc<Host> {
+    let host = Arc::new(Host::native(ccs, home));
+    let mut map = hosts().lock().unwrap_or_else(|poison| poison.into_inner());
+    map.insert(host_key(ccs), Arc::clone(&host));
+    host
+}
+
 /// The Antigravity profile host for one CCS scope.
 pub struct Host {
     ccs: PathBuf,
@@ -307,6 +315,7 @@ fn file_identity(home: &Path) -> Option<String> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use base64::Engine as _;
     use serde_json::json;
     use std::os::unix::fs::PermissionsExt;
 
@@ -323,9 +332,30 @@ mod tests {
     }
 
     fn quota_fixture(transport_off: bool) -> QuotaFixture {
+        quota_fixture_with_computers(
+            transport_off,
+            json!({
+                "ubuntu": {"label": "Ubuntu", "os": "linux"},
+                "nas1": {
+                    "label": "Nas one",
+                    "os": "linux",
+                    "sshAlias": "nas1",
+                    "transport": {
+                        "kind": "ssh",
+                        "host": "127.0.0.1",
+                        "user": null,
+                        "port": 1,
+                        "key": ""
+                    }
+                }
+            }),
+        )
+    }
+
+    fn quota_fixture_with_computers(transport_off: bool, computers: Value) -> QuotaFixture {
         let root = tempfile::tempdir().expect("fixture root");
         let package = tempfile::tempdir().expect("fixture package");
-        let computers = json!({"ubuntu": {"label": "Ubuntu", "os": "linux"}}).to_string();
+        let computers = computers.to_string();
         write_file(&root.path().join("computers.json"), computers.as_bytes());
         write_file(
             &package.path().join("web-dashboard/public/computers.json"),
@@ -404,15 +434,68 @@ mod tests {
         fixture.package.path().join("attempted").exists()
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_non_definitive_owner_reply_never_hands_the_credential_to_another_computer() {
+        let fixture = quota_fixture(false);
+        let agents = Arc::new(
+            quota_agents(fixture.root.path())
+                .with_fixture_package(fixture.package.path().to_path_buf()),
+        );
+        let collection: Arc<crate::collection::Collection> = Arc::default();
+        let ask = crate::antigravity_agy::ProfileAsk {
+            profile_id: "fixture",
+            email: "fixture@example.invalid",
+            identity_key: "identity-fixture",
+            credential_revision: "revision-fixture",
+        };
+        let credential = b"fixture-private-credential";
+        let candidates: Vec<String> = agents
+            .usage_hosts()
+            .await
+            .into_iter()
+            .filter(|host| host.agent_available && host.platform == "ubuntu")
+            .map(|host| host.id)
+            .collect();
+        assert_eq!(candidates, ["ubuntu", "nas1"], "{candidates:?}");
+        let snapshot = crate::antigravity_agy::collect(
+            &agents,
+            &collection,
+            &ask,
+            credential,
+            1_795_728_000_000,
+        );
+        let sent = collection.dispatched();
+        let credential_base64 = base64::engine::general_purpose::STANDARD.encode(credential);
+        assert_eq!(snapshot["status"], "unavailable", "{snapshot}");
+        assert_eq!(
+            sent.len(),
+            1,
+            "the credential was handed to {:?}",
+            sent.iter()
+                .map(|dispatch| dispatch.ssh_host.clone())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(sent[0].verb, "agy-usage");
+        assert_eq!(sent[0].platform, "ubuntu");
+        assert_eq!(sent[0].ssh_host, None);
+        assert_eq!(sent[0].args["credentialBase64"], json!(credential_base64));
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_quota_host_attempts_an_agy_read_without_an_agent_transport_setting() {
-        let fixture = quota_fixture(false);
+        let fixture = quota_fixture_with_computers(
+            false,
+            json!({"ubuntu": {"label": "Ubuntu", "os": "linux"}}),
+        );
         assert!(agy_read_attempted(&fixture));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_quota_host_makes_no_agy_attempt_when_the_transport_is_off() {
-        let fixture = quota_fixture(true);
+        let fixture = quota_fixture_with_computers(
+            true,
+            json!({"ubuntu": {"label": "Ubuntu", "os": "linux"}}),
+        );
         assert!(!agy_read_attempted(&fixture));
     }
 }

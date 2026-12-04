@@ -38,10 +38,21 @@ enum Collected {
 type Reply = Result<Arc<Collected>, &'static str>;
 type Pending = watch::Sender<Option<Reply>>;
 
+#[cfg(test)]
+#[derive(Clone)]
+pub(crate) struct Dispatch {
+    pub(crate) platform: String,
+    pub(crate) ssh_host: Option<String>,
+    pub(crate) verb: String,
+    pub(crate) args: Value,
+}
+
 pub(crate) struct Collection {
     pending: Mutex<HashMap<Key, Pending>>,
     timers: Semaphore,
     stop: CancellationToken,
+    #[cfg(test)]
+    dispatched: Mutex<Vec<Dispatch>>,
 }
 
 impl Default for Collection {
@@ -50,6 +61,8 @@ impl Default for Collection {
             pending: Mutex::default(),
             timers: Semaphore::new(4),
             stop: CancellationToken::new(),
+            #[cfg(test)]
+            dispatched: Mutex::default(),
         }
     }
 }
@@ -91,6 +104,14 @@ impl Collection {
         self.stop.cancel();
     }
 
+    #[cfg(test)]
+    pub(crate) fn dispatched(&self) -> Vec<Dispatch> {
+        self.dispatched
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
     pub(crate) async fn read_value(
         self: &Arc<Self>,
         agents: Arc<Agents>,
@@ -99,6 +120,16 @@ impl Collection {
         verb: &str,
         args: &Value,
     ) -> Result<Value, &'static str> {
+        #[cfg(test)]
+        self.dispatched
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(Dispatch {
+                platform: platform.to_owned(),
+                ssh_host: ssh_host.map(str::to_owned),
+                verb: verb.to_owned(),
+                args: args.clone(),
+            });
         let deadline = match verb {
             "failover-collect" => 35_000,
             "agy-usage" => 45_000,

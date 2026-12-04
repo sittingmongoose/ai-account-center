@@ -6,6 +6,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+const OWNER_HOST_ID: &str = "ubuntu";
 const NO_AGENT_MESSAGE: &str = "Antigravity limits need agy on a computer with the AAC agent.";
 const UNAVAILABLE_MESSAGE: &str = "Could not read Antigravity limits.";
 
@@ -94,44 +95,26 @@ pub(crate) fn snapshot(profile: &ProfileAsk<'_>, reply: Option<&Value>, now_ms: 
     }
 }
 
-fn definitive(reply: &Value) -> bool {
-    matches!(
-        reply.get("status").and_then(Value::as_str),
-        Some("ok" | "needs_sign_in" | "update_antigravity" | "no_quota_plan")
-    )
-}
-
 async fn ask_agents(
     agents: Arc<Agents>,
     collection: Arc<Collection>,
     args: Value,
 ) -> Option<Value> {
-    let hosts = agents.usage_hosts().await;
-    let mut fallback: Option<Value> = None;
-    for host in hosts
+    let owner = agents
+        .usage_hosts()
+        .await
         .into_iter()
-        .filter(|host| host.agent_available && host.platform == "ubuntu")
-    {
-        match collection
-            .read_value(
-                agents.clone(),
-                host.platform,
-                host.alias.as_deref(),
-                "agy-usage",
-                &args,
-            )
-            .await
-        {
-            Ok(value) if definitive(&value) => return Some(value),
-            Ok(value) => {
-                if fallback.is_none() {
-                    fallback = Some(value);
-                }
-            }
-            Err(_) => {}
-        }
-    }
-    fallback
+        .find(|host| host.agent_available && host.id == OWNER_HOST_ID)?;
+    collection
+        .read_value(
+            agents.clone(),
+            owner.platform,
+            owner.alias.as_deref(),
+            "agy-usage",
+            &args,
+        )
+        .await
+        .ok()
 }
 
 pub(crate) fn collect(

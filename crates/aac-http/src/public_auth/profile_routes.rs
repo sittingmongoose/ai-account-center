@@ -509,13 +509,16 @@ impl Profiles {
         {
             return no_store(Self::relay(reply, true));
         }
-        no_store(
-            crate::profile_reads::antigravity_inventory(&self.root)
-                .map(|value| super::response(200, value))
-                .unwrap_or_else(|| {
-                    super::plain(500, "Antigravity accounts could not be read safely.")
-                }),
-        )
+        let root = self.root.clone();
+        let value =
+            tokio::task::spawn_blocking(move || crate::profile_reads::antigravity_inventory(&root))
+                .await
+                .ok()
+                .flatten();
+        no_store(match value {
+            Some(value) => super::response(200, value),
+            None => super::plain(500, "Antigravity accounts could not be read safely."),
+        })
     }
 
     async fn antigravity_quotas(&self, access: &DashboardAccess, uri: &Uri) -> Reply {
@@ -532,13 +535,18 @@ impl Profiles {
         {
             return no_store(Self::relay(reply, true));
         }
-        no_store(
-            crate::profile_reads::antigravity_quotas(&self.root, refresh, super::now())
-                .map(|value| super::response(200, value))
-                .unwrap_or_else(|| {
-                    super::plain(500, "Antigravity usage could not be read safely.")
-                }),
-        )
+        let root = self.root.clone();
+        let now = super::now();
+        let value = tokio::task::spawn_blocking(move || {
+            crate::profile_reads::antigravity_quotas(&root, refresh, now)
+        })
+        .await
+        .ok()
+        .flatten();
+        no_store(match value {
+            Some(value) => super::response(200, value),
+            None => super::plain(500, "Antigravity usage could not be read safely."),
+        })
     }
 }
 
@@ -837,6 +845,185 @@ async fn quota_rows_for(quota: &QuotaRows, cached: RowsSource, now: i64) -> Vec<
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    fn secure(path: &Path, directory: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if directory { 0o700 } else { 0o600 };
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+            .expect("fixture mode");
+    }
+
+    #[cfg(unix)]
+    fn place(path: &Path, bytes: &[u8]) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("fixture directory");
+            secure(parent, true);
+        }
+        std::fs::write(path, bytes).expect("fixture file");
+        secure(path, false);
+    }
+
+    #[cfg(unix)]
+    fn gateway() -> (tempfile::TempDir, Profiles) {
+        let temp = tempfile::tempdir().expect("fixture root");
+        let ccs = temp.path().join("ccs");
+        let home = temp.path().join("home");
+        std::fs::create_dir_all(&ccs).expect("fixture ccs");
+        std::fs::create_dir_all(&home).expect("fixture home");
+        secure(&ccs, true);
+        secure(&home, true);
+        let credential = b"synthetic-antigravity-credential";
+        let fingerprint = crate::antigravity_runtime::sha256_hex(credential);
+        place(
+            &ccs.join("antigravity-instances/alpha/ubuntu")
+                .join(format!("credential-{fingerprint}.bin")),
+            credential,
+        );
+        let identity = json!({
+            "email": "fixture@example.invalid",
+            "subject": "fixture-antigravity-subject",
+            "verifiedAt": "2026-12-04T06:00:00.000Z",
+            "source": "native-runtime",
+        });
+        let identity_key = crate::antigravity_runtime::LiveIdentity::from_value(&identity)
+            .expect("fixture identity")
+            .identity_key();
+        place(
+            &ccs.join("antigravity-profiles/registry-000000000001.json"),
+            json!({
+                "version": 1,
+                "revision": 1,
+                "profiles": [{
+                    "id": "alpha",
+                    "email": "fixture@example.invalid",
+                    "identityKey": identity_key,
+                    "credential": {
+                        "fingerprint": fingerprint,
+                        "format": "fake-native-json",
+                        "identity": identity,
+                        "savedAt": "2026-12-04T06:00:00.000Z",
+                    },
+                }],
+                "active": Value::Null,
+                "transaction": Value::Null,
+            })
+            .to_string()
+            .as_bytes(),
+        );
+        let root = ccs.canonicalize().expect("canonical ccs");
+        crate::antigravity_host::fixture_shared(&root, &home);
+        let profiles = Profiles::start(
+            root.clone(),
+            Arc::new(Vec::new),
+            Arc::new(Agents::new(root)),
+        );
+        (temp, profiles)
+    }
+
+    #[cfg(unix)]
+    fn get(address: std::net::SocketAddr, path: &str, wait: Duration) -> Option<String> {
+        use std::io::{Read, Write};
+        let mut stream = std::net::TcpStream::connect_timeout(&address, wait).ok()?;
+        stream.set_read_timeout(Some(wait)).ok()?;
+        stream.set_write_timeout(Some(wait)).ok()?;
+        stream
+            .write_all(
+                format!("GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n")
+                    .as_bytes(),
+            )
+            .ok()?;
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).ok()?;
+        Some(reply)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_antigravity_quota_reads_keep_two_workers_answering_health_and_shutdown() {
+        use axum::{Router, middleware::Next, routing::get as route};
+        let (_temp, profiles) = gateway();
+        let served = profiles.clone();
+        let app = Router::new()
+            .route(
+                "/api/health",
+                route(|| async { axum::Json(json!({"status": "ok"})) }),
+            )
+            .fallback(move |request: Request| {
+                let profiles = served.clone();
+                async move { profiles.handle(request).await }
+            })
+            .layer(axum::middleware::from_fn(
+                |mut request: Request, next: Next| async move {
+                    request
+                        .extensions_mut()
+                        .insert(super::super::DashboardAccess::test_browser());
+                    next.run(request).await
+                },
+            ));
+        let (ready, address) = std::sync::mpsc::channel();
+        let (stop, stopping) = tokio::sync::oneshot::channel();
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .max_blocking_threads(8)
+                .enable_all()
+                .build()
+                .expect("two worker runtime");
+            runtime.block_on(async move {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                    .await
+                    .expect("listener");
+                ready
+                    .send(listener.local_addr().expect("address"))
+                    .expect("address");
+                let _ = axum::serve(listener, app.into_make_service())
+                    .with_graceful_shutdown(async move {
+                        let _ = stopping.await;
+                    })
+                    .await;
+            });
+            let _ = done.send(());
+            runtime.shutdown_background();
+        });
+        let address = address
+            .recv_timeout(Duration::from_secs(20))
+            .expect("address");
+        let reads: Vec<std::thread::JoinHandle<Option<String>>> = (0..2)
+            .map(|_| {
+                std::thread::spawn(move || {
+                    get(
+                        address,
+                        "/api/antigravity/profiles/quotas?refresh=false",
+                        Duration::from_secs(20),
+                    )
+                })
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(300));
+        let health = get(address, "/api/health", Duration::from_secs(2));
+        assert!(
+            health
+                .as_deref()
+                .is_some_and(|reply| reply.starts_with("HTTP/1.1 200")),
+            "the health read was starved: {health:?}"
+        );
+        for read in reads {
+            let reply = read.join().expect("reader thread");
+            assert!(
+                reply
+                    .as_deref()
+                    .is_some_and(|reply| reply.starts_with("HTTP/1.1 200")),
+                "the quota read did not finish: {reply:?}"
+            );
+        }
+        stop.send(()).expect("stop signal");
+        assert!(
+            finished.recv_timeout(Duration::from_secs(10)).is_ok(),
+            "the server did not shut down"
+        );
+    }
 
     #[cfg(unix)]
     #[tokio::test]
