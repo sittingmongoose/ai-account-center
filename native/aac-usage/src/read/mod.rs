@@ -1726,13 +1726,15 @@ fn rank_codex_groups(
     order: Vec<String>,
     mut groups: HashMap<String, Vec<PathBuf>>,
     content_length: impl Fn(&Path) -> Option<u64>,
-) -> Option<Vec<RankedCodexGroup>> {
+) -> Option<(Vec<RankedCodexGroup>, bool)> {
     let cutoff = (collector.min_date_ms - 86_400_000) as f64;
     let mut work: Vec<RankedCodexGroup> = Vec::new();
+    let mut cut = false;
     for filekey in order {
         if collector.expired() {
             collector.truncated = true;
-            return None;
+            cut = true;
+            break;
         }
         let members = groups.remove(&filekey).unwrap_or_default();
         let settled: Vec<PathBuf> = members
@@ -1771,17 +1773,22 @@ fn rank_codex_groups(
         let tie = candidates.first().map(|p| path_text(p)).unwrap_or_default();
         work.push((newest, tie, filekey, candidates));
     }
+    if cut && work.is_empty() {
+        return None;
+    }
     work.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-    Some(work)
+    Some((work, cut))
 }
 
 fn scan_codex_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse, flush: Option<Flush>) -> bool {
     let mut order: Vec<String> = Vec::new();
     let mut groups: HashMap<String, Vec<PathBuf>> = HashMap::new();
+    let mut cut = false;
     for path in paths {
         if collector.expired() {
             collector.truncated = true;
-            return true;
+            cut = true;
+            break;
         }
         if let Some(key) = collector
             .settled_key("codex", path)
@@ -1828,9 +1835,10 @@ fn scan_codex_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse,
             }
         }
     }
-    let Some(work) = rank_codex_groups(collector, order, groups, content_length) else {
+    let Some((work, rank_cut)) = rank_codex_groups(collector, order, groups, content_length) else {
         return true;
     };
+    cut |= rank_cut;
     for (_, _, filekey, candidates) in work {
         for path in &candidates {
             if collector.expired() {
@@ -1893,7 +1901,7 @@ fn scan_codex_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse,
             }
         }
     }
-    false
+    cut
 }
 
 #[cfg(test)]
@@ -1950,9 +1958,10 @@ mod tests {
         let total = order.len();
         let mut collector = Collector::with_prior(0, 0.11, PriorState::default());
         let work = rank_codex_groups(&mut collector, order, groups, slow_length);
-        let work = work.expect("ranking that ranked some groups must keep them");
+        let (work, cut) = work.expect("ranking that ranked some groups must keep them");
         assert!(!work.is_empty(), "at least one group ranked before the deadline");
         assert!(work.len() < total, "the deadline must cut this pass short");
+        assert!(cut, "a cut pass must report itself cut");
         assert!(collector.truncated, "a cut pass must stay honestly incomplete");
     }
 
@@ -1972,12 +1981,15 @@ mod tests {
                 .collect();
             let last = remaining.len() <= 2;
             let mut collector = Collector::with_prior(0, 0.11, PriorState::default());
-            let work = rank_codex_groups(&mut collector, remaining.clone(), pass_groups, slow_length)
-                .expect("every pass must keep the groups it ranked");
+            let (work, cut) =
+                rank_codex_groups(&mut collector, remaining.clone(), pass_groups, slow_length)
+                    .expect("every pass must keep the groups it ranked");
             assert!(!work.is_empty(), "pass {passes} ranked nothing");
             if last {
+                assert!(!cut, "the finishing pass must be complete");
                 assert!(!collector.truncated, "the finishing pass must be complete");
             } else {
+                assert!(cut, "pass {passes} must report itself cut");
                 assert!(collector.truncated, "pass {passes} must stay honestly incomplete");
             }
             let done: std::collections::HashSet<&str> =
