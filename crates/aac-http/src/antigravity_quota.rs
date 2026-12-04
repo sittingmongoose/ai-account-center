@@ -842,7 +842,6 @@ mod tests {
                 "id": profile["id"],
                 "email": profile["email"],
                 "identityKey": LiveIdentity::from_value(&identity).unwrap().identity_key(),
-                "plan": profile["plan"],
                 "credential": {
                     "fingerprint": fingerprint,
                     "format": profile["credential"]["format"],

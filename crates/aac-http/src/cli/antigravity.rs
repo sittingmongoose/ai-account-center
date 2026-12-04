@@ -1309,14 +1309,12 @@ fn import_signin(
             "id": profile_id,
             "email": identity.email,
             "identityKey": key,
-            "plan": identity.plan,
             "credential": {
                 "fingerprint": fingerprint,
                 "format": CREDENTIAL_FORMAT,
                 "identity": {
                     "email": identity.email,
                     "subject": identity.subject,
-                    "plan": identity.plan,
                     "verifiedAt": identity.verified_at,
                     "source": identity.source,
                 },
@@ -1608,7 +1606,6 @@ mod tests {
             identity: Some(LiveIdentity {
                 email: "work@example.com".into(),
                 subject: "1001".into(),
-                plan: None,
                 verified_at: verified_at.clone(),
                 source: "provider-userinfo".into(),
             }),
@@ -1640,6 +1637,24 @@ mod tests {
                 .count(),
             0
         );
+        let profiles = ccs.join("antigravity-profiles");
+        let newest = crate::antigravity_runtime::newest_generation(&profiles)
+            .unwrap()
+            .expect("a published registry");
+        let document: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(profiles.join(newest)).unwrap()).unwrap();
+        let saved = &document["profiles"][0];
+        assert_eq!(saved["id"], "work", "{saved}");
+        assert!(
+            saved.get("plan").is_none(),
+            "a saved profile no longer records a plan: {saved}"
+        );
+        assert!(
+            saved["credential"]["identity"].get("plan").is_none(),
+            "a saved identity no longer records a plan: {}",
+            saved["credential"]["identity"]
+        );
+        assert!(crate::antigravity_runtime::read_state(&ccs).is_some());
 
         let mut io2 = FakeIo {
             interactive: true,
@@ -1657,7 +1672,6 @@ mod tests {
             identity: Some(LiveIdentity {
                 email: "other@example.com".into(),
                 subject: "9999".into(),
-                plan: None,
                 verified_at: verified_at.clone(),
                 source: "provider-userinfo".into(),
             }),
@@ -1696,7 +1710,6 @@ mod tests {
             identity: Some(LiveIdentity {
                 email: "work@example.com".into(),
                 subject: "1001".into(),
-                plan: None,
                 verified_at: verified_at.clone(),
                 source: "provider-userinfo".into(),
             }),

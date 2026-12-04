@@ -229,9 +229,9 @@ pub(super) fn install(
         rows,
         profile,
         json!({
-            "id":profile,"email":identity.email,"identityKey":key,"plan":identity.plan,
+            "id":profile,"email":identity.email,"identityKey":key,
             "credential":{"fingerprint":fingerprint,"format":FORMAT,
-                "identity":{"email":identity.email,"subject":identity.subject,"plan":identity.plan,
+                "identity":{"email":identity.email,"subject":identity.subject,
                     "verifiedAt":identity.verified_at,"source":identity.source},
                 "savedAt":started}
         }),

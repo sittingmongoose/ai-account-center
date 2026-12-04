@@ -228,7 +228,7 @@ impl Flow {
                     let identity =
                         antigravity::install(&native, &stage, &name, add, || jobs.stopped(&id))?;
                     Ok(json!({"accountId":format!("antigravity:profile:{name}"),
-                        "email":identity.email,"plan":identity.plan}))
+                        "email":identity.email}))
                 })
                 .await
                 .map_err(|_| ErrorCode::WriteFailed)?

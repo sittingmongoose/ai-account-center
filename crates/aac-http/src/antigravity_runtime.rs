@@ -81,8 +81,6 @@ pub struct LiveIdentity {
     pub email: String,
     /// The provider's stable subject.
     pub subject: String,
-    /// The reported plan, when the proof names one.
-    pub plan: Option<String>,
     /// When the proof was taken, as the stored ISO word.
     pub verified_at: String,
     /// `provider-userinfo` or `native-runtime`.
@@ -90,23 +88,14 @@ pub struct LiveIdentity {
 }
 
 impl LiveIdentity {
-    /// `checkedIdentity(value)`: the canonical email, the bounded subject and plan, a parseable
-    /// verification time and one of the two sources.
+    /// `checkedIdentity(value)`: the canonical email, the bounded subject, a parseable verification time
+    /// and one of the two sources. A `plan` an older record still carries is not read.
     pub fn from_value(value: &Value) -> Option<Self> {
         let email = canonical_email(value.get("email")?.as_str()?)?;
         let subject = value.get("subject")?.as_str()?;
         if subject.is_empty() || subject.len() > 256 || subject.chars().any(char::is_control) {
             return None;
         }
-        let plan = match value.get("plan") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(plan))
-                if plan.len() <= 128 && !plan.chars().any(char::is_control) =>
-            {
-                Some(plan.clone())
-            }
-            Some(_) => return None,
-        };
         let verified_at = value.get("verifiedAt")?.as_str()?;
         js_date(verified_at)?;
         let source = value.get("source")?.as_str()?;
@@ -116,7 +105,6 @@ impl LiveIdentity {
         Some(Self {
             email,
             subject: subject.to_owned(),
-            plan,
             verified_at: verified_at.to_owned(),
             source: source.to_owned(),
         })
@@ -289,10 +277,7 @@ pub(crate) fn validate_state(value: &Value) -> Option<(RegistryState, i64)> {
         }
         let credential = row.get("credential")?.as_object()?;
         let identity = checked_identity(credential.get("identity"))?;
-        if email != identity.email
-            || row.get("identityKey")?.as_str()? != identity.identity_key()
-            || row.get("plan").cloned().unwrap_or(Value::Null) != plan_value(&identity.plan)
-        {
+        if email != identity.email || row.get("identityKey")?.as_str()? != identity.identity_key() {
             return None;
         }
         let fingerprint = credential.get("fingerprint")?.as_str()?;
@@ -354,10 +339,6 @@ pub(crate) fn validate_state(value: &Value) -> Option<(RegistryState, i64)> {
         Some(_) => return None,
     }
     Some((RegistryState { profiles, active }, revision))
-}
-
-fn plan_value(plan: &Option<String>) -> Value {
-    plan.as_ref().map_or(Value::Null, |plan| json!(plan))
 }
 
 fn list_profiles(state: &RegistryState) -> Vec<Value> {
@@ -702,6 +683,52 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_stored_plan_never_decides_whether_an_old_record_loads() {
+        for (row_plan, identity_plan) in [
+            (json!("Google AI Pro"), json!("Google AI Pro")),
+            (json!("Google AI Pro"), Value::Null),
+            (Value::Null, json!("Google AI Pro")),
+            (json!(7), json!("Google AI Pro")),
+            (json!("Google AI Pro"), json!(7)),
+            (json!(null), json!(null)),
+        ] {
+            let identity = json!({
+                "email": "old@example.test",
+                "subject": "sub-old",
+                "plan": identity_plan,
+                "verifiedAt": "2026-10-01T16:40:00.000Z",
+                "source": "provider-userinfo",
+            });
+            let key = LiveIdentity::from_value(&identity)
+                .unwrap_or_else(|| panic!("an identity with plan {identity_plan} still loads"))
+                .identity_key();
+            let document = json!({
+                "version": 1,
+                "revision": 1,
+                "profiles": [{
+                    "id": "old",
+                    "email": "old@example.test",
+                    "identityKey": key,
+                    "plan": row_plan,
+                    "credential": {
+                        "fingerprint": "a".repeat(64),
+                        "format": "google-oauth",
+                        "identity": identity,
+                        "savedAt": "2026-10-01T16:40:00.000Z",
+                    },
+                }],
+                "active": null,
+                "transaction": null,
+            });
+            let (state, _) = validate_state(&document).unwrap_or_else(|| {
+                panic!("a row with plan {row_plan} and an identity with plan {identity_plan} load")
+            });
+            assert_eq!(state.profiles.len(), 1);
+            assert_eq!(state.profiles[0].email, "old@example.test");
+        }
+    }
+
     const CASES: &str = include_str!("../../../tests/parity/g6/cases.json");
     const EXPECTED: &str = include_str!("../../../tests/parity/g6/expected.json");
 
@@ -751,7 +778,6 @@ mod tests {
                 "id": profile["id"],
                 "email": profile["email"],
                 "identityKey": LiveIdentity::from_value(&identity).unwrap().identity_key(),
-                "plan": profile["plan"],
                 "credential": {
                     "fingerprint": fingerprint,
                     "format": profile["credential"]["format"],

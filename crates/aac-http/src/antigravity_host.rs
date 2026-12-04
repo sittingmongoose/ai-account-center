@@ -131,7 +131,6 @@ impl Host {
         LiveIdentity::from_value(&serde_json::json!({
             "email": verified.email,
             "subject": verified.subject,
-            "plan": Value::Null,
             "verifiedAt": verified.verified_at,
             "source": verified.source,
         }))
