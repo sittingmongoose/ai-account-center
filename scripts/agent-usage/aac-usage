@@ -376,8 +376,9 @@ PLAIN_ASCII = "aac-usage-plain-ascii"
 
 
 def plain_ascii(error):
-    text = error.object[error.start:error.end]
-    kept = PUNCTUATION.get(text) or text.encode("ascii", "backslashreplace").decode("ascii")
+    kept = "".join(PUNCTUATION.get(character)
+                   or character.encode("ascii", "backslashreplace").decode("ascii")
+                   for character in error.object[error.start:error.end])
     return kept, error.end
 
 

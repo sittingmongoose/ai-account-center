@@ -24,7 +24,12 @@ describe('the aac-usage reader prints plain ASCII', () => {
             windowLabel: '“Gemini Models · Weekly” — five_hour…',
             points: [[now, 12.5, 87.5]],
           },
-          { provider: 'muse', label: 'Other', windowLabel: '★ weekly', points: [[now, 1, 99]] },
+          {
+            provider: 'muse',
+            label: 'Adjacent',
+            windowLabel: '“Done…” —— “★”',
+            points: [[now, 1, 99]],
+          },
         ],
       }),
     );
@@ -39,7 +44,7 @@ describe('the aac-usage reader prints plain ASCII', () => {
     expect(result.stderr).toBe('');
     expect(result.status).toBe(0);
     expect(result.stdout).toContain('"Gemini Models - Weekly" - five_hour...');
-    expect(result.stdout).toContain('\\u2605 weekly');
+    expect(result.stdout).toContain('"Done..." -- "\\u2605":');
     expect([...result.stdout].every((character) => character.charCodeAt(0) < 128)).toBe(true);
   });
 });
