@@ -118,7 +118,6 @@ fn zcode_messages_backfill_once_for_an_unchanged_database() {
     assert_eq!(first, fresh);
 }
 
-#[cfg(unix)]
 fn varint(mut value: u64) -> Vec<u8> {
     let mut out = Vec::new();
     while value >= 128 {
@@ -129,12 +128,10 @@ fn varint(mut value: u64) -> Vec<u8> {
     out
 }
 
-#[cfg(unix)]
 fn field_number(field: u64, value: u64) -> Vec<u8> {
     [varint(field * 8), varint(value)].concat()
 }
 
-#[cfg(unix)]
 fn field_bytes(field: u64, value: &[u8]) -> Vec<u8> {
     [varint(field * 8 + 2), varint(value.len() as u64), value.to_vec()].concat()
 }
