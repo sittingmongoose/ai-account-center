@@ -4789,7 +4789,7 @@ mod r76_scanner_tests {
         env: &Env,
         first: Value,
         t_late: i64,
-        cap: usize,
+        cap: Option<usize>,
         conn: &rusqlite::Connection,
     ) -> (bool, usize, Option<usize>) {
         let mut delivered: HashSet<String> = zcode_drain_keys(&first).into_iter().collect();
@@ -4802,7 +4802,7 @@ mod r76_scanner_tests {
         )
         .unwrap();
         for _ in 0..12 {
-            let page = zcode_drain_page(home, env, Some(&prior), 60_000, Some(cap));
+            let page = zcode_drain_page(home, env, Some(&prior), 60_000, cap);
             pages += 1;
             let keys = zcode_drain_keys(&page);
             delivered.extend(keys.clone());
@@ -4856,7 +4856,7 @@ mod r76_scanner_tests {
             .expect("the floor advanced");
         let t_late = floor - 600_000;
         let (delivered, pages, late_at) =
-            zcode_drain_to_late_key(home.path(), &env, first, t_late, CAP, &conn);
+            zcode_drain_to_late_key(home.path(), &env, first, t_late, Some(CAP), &conn);
         assert!(
             delivered,
             "late message behind the count-cut floor was never delivered after {pages} pages"
@@ -4883,7 +4883,7 @@ mod r76_scanner_tests {
         let initial = zcode_drain_page(home.path(), &env, None, 60_000, None);
         assert_eq!(zcode_drain_keys(&initial).len(), 1, "{initial}");
         zcode_backlog_inserts(&conn, t_prior, BACKLOG);
-        let first = zcode_drain_page(home.path(), &env, Some(&initial), 150, Some(CAP));
+        let first = zcode_drain_page(home.path(), &env, Some(&initial), 150, None);
         assert_ne!(
             zcode_drain_print(&first)["msgHead"],
             "store",
@@ -4894,7 +4894,7 @@ mod r76_scanner_tests {
             .expect("the floor stayed");
         assert!(floor > t_prior, "the expired pass sent nothing, so no floor moved: {first}");
         let t_late = floor - 600_000;
-        let (delivered, pages, _) = zcode_drain_to_late_key(home.path(), &env, first, t_late, CAP, &conn);
+        let (delivered, pages, _) = zcode_drain_to_late_key(home.path(), &env, first, t_late, None, &conn);
         assert!(
             delivered,
             "late message behind the deadline floor was never delivered after {pages} pages"
