@@ -350,6 +350,44 @@ fn saved_acp_deferral_restores_with_current_words() {
 }
 
 #[test]
+fn a_release_75_saved_apt_lock_row_restores_with_the_apt_words() {
+    let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
+    let saved = json!({"platform":"ubuntu", "appId":"codex-desktop", "appLabel":"Codex Desktop",
+                       "status":"action_required", "previousVersion":"26.1123.92249",
+                       "version":"26.1123.92249", "manager":"apt",
+                       "message":"Codex Desktop is in use (open, or running in a T3 session), so nothing changed; run Update apps again once it is closed.",
+                       "updateAttempted":false, "restartedProcesses":0, "forcedStops":0, "restartTargets":[],
+                       "diagnostics":{"cause":"in_use", "reason":"apt_lock_held", "tool":"apt-get"}});
+    let row = rows::restore(host, "codex-desktop", &saved);
+    assert_eq!(row["status"], "action_required", "{row}");
+    assert_eq!(row["version"], "26.1123.92249", "{row}");
+    assert_eq!(row["manager"], "apt", "{row}");
+    assert_eq!(row["message"], "Ubuntu's package manager is busy with another install, so nothing changed; run Update apps again when it finishes.", "{row}");
+    assert_eq!(row["diagnostics"]["reason"], "apt_lock_held", "{row}");
+}
+
+#[test]
+fn a_legacy_apt_lock_row_carries_the_release_75_in_use_words() {
+    let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
+    let row = rows::normalize(
+        host,
+        "codex-desktop",
+        &json!({"appId":"codex-desktop", "platform":host.os, "status":"action_required",
+                "messageCode":"in_use", "version":"26.1123.92249", "manager":"apt",
+                "diagnostics":{"cause":"in_use", "reason":"apt_lock_held", "tool":"apt-get"}}),
+    )
+    .expect("apt lock row");
+    assert_eq!(row["message"], "Ubuntu's package manager is busy with another install, so nothing changed; run Update apps again when it finishes.", "{row}");
+    let legacy = rows::legacy_row(&row);
+    assert_eq!(
+        legacy["message"],
+        "Codex Desktop is in use (open, or running in a T3 session), so nothing changed; run Update apps again once it is closed.",
+        "{legacy}"
+    );
+    assert!(legacy.get("diagnostics").is_none(), "{legacy}");
+}
+
+#[test]
 fn retired_switching_runtime_codes_are_rejected() {
     let ubuntu = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
     for (code, attempted) in [

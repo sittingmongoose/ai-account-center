@@ -329,3 +329,35 @@ fn an_unlistable_home_named_for_a_kind_still_marks_the_search_limited() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn an_unlistable_folder_in_home_named_for_a_kind_still_limits_the_other_searches() {
+    use std::os::unix::fs::PermissionsExt;
+    assert_ne!(unsafe { libc::geteuid() }, 0, "run permission regressions unprivileged");
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("claude");
+    write(
+        &folder.join("omp/2026-10-01_session.jsonl"),
+        &omp_event(1_791_000_000_000),
+    );
+    write(&folder.join("muse/session.jsonl"), &muse_event(100));
+    let kinds = ["omp", "muse"];
+    let first = scan_kinds(home.path(), &kinds, Map::new());
+    assert_eq!(walkers(home.path()), (false, false));
+    assert_eq!(events(&first, "omp"), 1, "{first}");
+    assert_eq!(events(&first, "muse"), 1, "{first}");
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o311)).unwrap();
+    let limited = walkers(home.path());
+    let second = scan_kinds(home.path(), &kinds, prior_of_kinds(&first, &kinds));
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(
+        limited,
+        (true, true),
+        "a folder in home can hold roots of every kind, whatever its own name"
+    );
+    for kind in kinds {
+        assert_eq!(second["kinds"][kind]["optionalSearchLimited"], true, "{second}");
+        assert_eq!(second["kinds"][kind]["partial"], true, "{second}");
+    }
+}
