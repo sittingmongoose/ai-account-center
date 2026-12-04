@@ -346,12 +346,6 @@ pub(crate) fn parse_proc_identity(text: &str) -> Option<ProcIdentity> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct PeakReadings {
     pub(crate) server_hwm_kib: Option<u64>,
-    /// The children peak is the larger of one poll's live helper `VmRSS` sum and the largest
-    /// `VmHWM` among the helpers alive in that poll: a spike shorter than the poll interval is
-    /// caught by a live helper's high-water mark, and a helper that has already exited adds
-    /// nothing to a later poll. The total peak adds that same poll's children value to the
-    /// dashboard's own `VmRSS`, so peaks that never overlapped are never added together. The
-    /// largest helper `VmHWM` seen while a helper was alive is also reported on its own.
     pub(crate) children_peak_rss_kib: u64,
     pub(crate) total_peak_rss_kib: u64,
     pub(crate) largest_helper_hwm_kib: u64,
