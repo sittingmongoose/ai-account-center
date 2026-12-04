@@ -2080,7 +2080,12 @@ mod tests {
         let reopened = ops::open_engine(&dir.to_string_lossy(), None, None);
         assert!(
             reopened.is_ok(),
-            "the closed host kept the writer lock its retry took: {reopened:?}"
+            "the closed host kept the writer lock its retry took: {}",
+            reopened
+                .as_ref()
+                .err()
+                .map(ToString::to_string)
+                .unwrap_or_default()
         );
     }
 
