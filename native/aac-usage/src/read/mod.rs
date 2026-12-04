@@ -2448,6 +2448,7 @@ mod tests {
         for (key, input) in &tokens {
             if resumed.contains(key) {
                 *server.rows.entry(key.clone()).or_default() += *input;
+                server.emitted.entry(key.clone()).or_insert(1);
             } else {
                 server.rows.insert(key.clone(), *input);
                 *server.emitted.entry(key.clone()).or_default() += 1;
@@ -2455,7 +2456,7 @@ mod tests {
         }
         R76Pass {
             cut,
-            added: server.prints.len().saturating_sub(before),
+            added: server.prints.len().saturating_sub(before) + resumed.len(),
             tokens,
             peeks: peeks.get(),
             lengths: lengths.get(),
