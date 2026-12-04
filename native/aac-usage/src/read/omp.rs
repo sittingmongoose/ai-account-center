@@ -450,6 +450,22 @@ fn joined_record(line: &str) -> Option<(usize, Value)> {
     None
 }
 
+fn joined_record_bytes(bytes: &[u8]) -> Option<(usize, Value)> {
+    let needle = b"{\"type\"";
+    let mut from = 1usize;
+    while from + needle.len() <= bytes.len() {
+        let index = from + bytes[from..].windows(needle.len()).position(|w| w == needle)?;
+        let parsed = serde_json::from_slice::<Value>(&bytes[index..])
+            .ok()
+            .or_else(|| serde_json::from_str::<Value>(&String::from_utf8_lossy(&bytes[index..])).ok());
+        if let Some(record) = parsed.filter(Value::is_object) {
+            return Some((index, record));
+        }
+        from = index + 1;
+    }
+    None
+}
+
 pub(super) enum OmpOversizedOutcome {
     CleanNonUsage,
     RecoveredClean { joined_offset_in_line: u64, record: Value },
@@ -974,19 +990,18 @@ impl OmpOversizedLineScanner {
                     }
                 };
             }
-            if let Some((rel, record)) = joined_record(&text) {
+            if let Some((rel, record)) = joined_record_bytes(&self.recovery_buf) {
                 return OmpOversizedOutcome::Partial {
                     recovered: Some((candidate_start + rel as u64, record)),
                 };
             }
         }
-        if !self.rolling_tail.is_empty() {
-            let text = String::from_utf8_lossy(&self.rolling_tail);
-            if let Some((rel, record)) = joined_record(&text) {
-                return OmpOversizedOutcome::Partial {
-                    recovered: Some((self.rolling_start + rel as u64, record)),
-                };
-            }
+        if !self.rolling_tail.is_empty()
+            && let Some((rel, record)) = joined_record_bytes(&self.rolling_tail)
+        {
+            return OmpOversizedOutcome::Partial {
+                recovered: Some((self.rolling_start + rel as u64, record)),
+            };
         }
         OmpOversizedOutcome::Partial { recovered: None }
     }
@@ -1093,7 +1108,7 @@ fn parse_record(record: &Value, collector: &mut Collector, kind: &str, filekey: 
             |id| format!("{}:{id}", session.as_deref().unwrap_or("")),
         );
         let key = util::sha256_hex(format!("aac-msg-v1:{kind}:{unit}").as_bytes())[..16].to_string();
-        collector.message(
+        let sent = collector.message(
             kind,
             filekey,
             key,
@@ -1105,6 +1120,9 @@ fn parse_record(record: &Value, collector: &mut Collector, kind: &str, filekey: 
             cost,
             Some(line_box.offset),
         );
+        if !sent && collector.messages_cut && line_box.omp_track_recovered {
+            line_box.omp_recovered_message_cut = true;
+        }
     }
 }
 
@@ -1324,6 +1342,21 @@ pub fn collect(
                         };
                         found_skipped |= any_failed;
                     }
+                    if line_box.omp_recovered_message_cut {
+                        if recovered_offsets.len() > 256 {
+                            recovered_offsets.truncate(256);
+                            found_skipped = true;
+                        }
+                        collector.cut_omp_legacy_repair(
+                            &filekey,
+                            from,
+                            line_box.through,
+                            found_skipped,
+                            &recovered_offsets,
+                            &path,
+                        );
+                        continue;
+                    }
                     collector.set_pending("omp", &filekey, |print| {
                         if found_skipped {
                             print.usage_skipped = Some(true);
@@ -1338,6 +1371,19 @@ pub fn collect(
                         });
                     });
                     collector.confirm_file("omp", &filekey);
+                } else if is_legacy_repair && line_box.omp_recovered_message_cut {
+                    let current_skipped = collector
+                        .pending
+                        .get("omp")
+                        .and_then(|m| m.get(&filekey))
+                        .is_some_and(|p| p.usage_skipped == Some(true));
+                    let mut found_skipped = prior_found_skipped || current_skipped;
+                    let mut offsets = line_box.omp_recovered_offsets.clone();
+                    if offsets.len() > 256 {
+                        offsets.truncate(256);
+                        found_skipped = true;
+                    }
+                    collector.cut_omp_legacy_repair(&filekey, from, line_box.through, found_skipped, &offsets, &path);
                 } else {
                     collector.sent_through("omp", &filekey, &path, Some(line_box.through));
                     collector.confirm_file("omp", &filekey);
@@ -1346,4 +1392,72 @@ pub fn collect(
         }
     }
     "ok"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn joined_assistant() -> String {
+        serde_json::json!({
+            "type": "message",
+            "id": "a-joined",
+            "timestamp": 1_700_000_000_i64,
+            "message": {
+                "role": "assistant",
+                "model": "fixture-model",
+                "provider": "fixture-provider",
+                "usage": {"input": 700, "output": 70, "cacheRead": 0, "cacheWrite": 0}
+            }
+        })
+        .to_string()
+    }
+
+    fn recovered_offset(scanner: OmpOversizedLineScanner) -> u64 {
+        match scanner.finish() {
+            OmpOversizedOutcome::Partial {
+                recovered: Some((offset, _)),
+            } => offset,
+            OmpOversizedOutcome::RecoveredClean {
+                joined_offset_in_line, ..
+            } => joined_offset_in_line,
+            _ => panic!("expected a recovered record"),
+        }
+    }
+
+    #[test]
+    fn rolling_tail_recovery_offset_is_a_raw_byte_offset_on_utf8_boundaries() {
+        let prefix = r#"{"type":"message","id":"tr1","message":{"role":"toolResult","content":"{abc"xyz"#;
+        let joined = joined_assistant();
+        let euro_count = 2_900_000usize;
+        let phase = (euro_count * 3 + joined.len() - ROLLING_TAIL_CAP) % 3;
+        let filler = (1 + 3 - phase) % 3;
+        let mut bytes = Vec::with_capacity(prefix.len() + euro_count * 3 + filler + joined.len());
+        bytes.extend_from_slice(prefix.as_bytes());
+        for _ in 0..euro_count {
+            bytes.extend_from_slice("€".as_bytes());
+        }
+        bytes.extend(std::iter::repeat_n(b'x', filler));
+        let joined_at = bytes.len();
+        bytes.extend_from_slice(joined.as_bytes());
+        assert_eq!((bytes.len() - ROLLING_TAIL_CAP - prefix.len()) % 3, 1);
+        let mut scanner = OmpOversizedLineScanner::new();
+        scanner.feed(&bytes);
+        assert_eq!(recovered_offset(scanner), joined_at as u64);
+    }
+
+    #[test]
+    fn recovery_buffer_offset_is_a_raw_byte_offset_after_invalid_bytes() {
+        let prefix = r#"{"type":"message","id":"tr1","message":{"role":"toolResult","content":"{abc"xyz"#;
+        let joined = joined_assistant();
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(prefix.as_bytes());
+        bytes.extend_from_slice(&[0xff, 0xfe]);
+        bytes.extend(std::iter::repeat_n(b'x', 4096));
+        let joined_at = bytes.len();
+        bytes.extend_from_slice(joined.as_bytes());
+        let mut scanner = OmpOversizedLineScanner::new();
+        scanner.feed(&bytes);
+        assert_eq!(recovered_offset(scanner), joined_at as u64);
+    }
 }

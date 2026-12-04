@@ -55,6 +55,7 @@ pub struct LineBox {
     pub omp_legacy_resume: bool,
     pub omp_track_recovered: bool,
     pub omp_recovered_offsets: Vec<u64>,
+    pub omp_recovered_message_cut: bool,
 }
 
 impl LineBox {
@@ -739,8 +740,13 @@ pub fn read_lines<R: Read>(
                             line_box.omp_recovered_offsets.push(start + joined_offset_in_line);
                         }
                         if !line_box.omp_legacy_resume {
-                            line_box.offset = start;
+                            line_box.offset = start + joined_offset_in_line;
+                            let saved_message_from = line_box.message_from;
+                            if line_box.omp_track_recovered {
+                                line_box.message_from = 0;
+                            }
                             omp::parse_recovered_record(&record, collector, kind, filekey, line_box);
+                            line_box.message_from = saved_message_from;
                         }
                     }
                     omp::OmpOversizedOutcome::Partial { recovered } => {
@@ -750,8 +756,13 @@ pub fn read_lines<R: Read>(
                                 line_box.omp_recovered_offsets.push(start + joined_offset_in_line);
                             }
                             if !line_box.omp_legacy_resume {
-                                line_box.offset = start;
+                                line_box.offset = start + joined_offset_in_line;
+                                let saved_message_from = line_box.message_from;
+                                if line_box.omp_track_recovered {
+                                    line_box.message_from = 0;
+                                }
                                 omp::parse_recovered_record(&record, collector, kind, filekey, line_box);
+                                line_box.message_from = saved_message_from;
                             }
                         }
                     }
