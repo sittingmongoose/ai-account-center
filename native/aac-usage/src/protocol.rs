@@ -676,6 +676,24 @@ fn is_whole_store(kind: &str) -> bool {
     matches!(kind, "zcode" | "antigravity" | "devin")
 }
 
+fn whole_store_drain_start(kind: &str, prior: Option<&crate::prior::PriorPrint>, widened: bool) -> Option<i64> {
+    if widened {
+        return None;
+    }
+    if let Some(start) = prior.and_then(crate::prior::PriorPrint::msg_future_after) {
+        return Some(start);
+    }
+    prior
+        .filter(|state| state.msg_head().is_some_and(|head| head.eq_str("store")))
+        .and_then(crate::prior::PriorPrint::msg_through)
+        .map(|mark| {
+            i64::try_from(whole_store_mark_time(kind, mark))
+                .unwrap_or(i64::MAX)
+                .saturating_sub(Collector::STORE_RESUME_LOOKBACK_MS)
+                .max(0)
+        })
+}
+
 fn whole_store_mark_time(kind: &str, mark: u64) -> u64 {
     if kind == "zcode" {
         let started = mark >> 22;
@@ -2632,6 +2650,31 @@ fn finalize_kind(
                     .collect()
             })
             .unwrap_or_default();
+        let carried: Vec<(String, i64)> = collector
+            .fresh
+            .get(kind)
+            .map(|fresh| {
+                fresh
+                    .iter()
+                    .filter(|(key, print)| {
+                        print.msg_future_after.is_none()
+                            && print.msg_head.as_deref() != Some("store")
+                            && !collector.window_widened(kind, key)
+                    })
+                    .filter_map(|(key, _)| {
+                        let prior = collector.prior_print(kind, key);
+                        whole_store_drain_start(kind, prior, false).map(|start| (key.clone(), start))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(fresh) = collector.fresh.get_mut(kind) {
+            for (key, start) in carried {
+                if let Some(print) = fresh.get_mut(&key) {
+                    print.msg_future_after = Some(start);
+                }
+            }
+        }
         if let Some(fresh) = collector.fresh.get_mut(kind) {
             for (key, start) in starts {
                 let Some(print) = fresh.get_mut(&key) else {
@@ -4655,6 +4698,193 @@ mod r76_scanner_tests {
         assert!(
             delivered.contains(&key_of("s-late", t_late)),
             "late message behind the drain floor was never delivered: {delivered:?}"
+        );
+    }
+
+    fn zcode_drain_fixture(home: &Path) -> rusqlite::Connection {
+        let db = home.join(".zcode/cli/db/db.sqlite");
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE model_usage (session_id TEXT, model_id TEXT, provider_id TEXT,
+              started_at INTEGER, input_tokens INTEGER, output_tokens INTEGER,
+              cache_read_input_tokens INTEGER, cache_creation_input_tokens INTEGER);",
+        )
+        .unwrap();
+        conn
+    }
+
+    fn zcode_drain_env(home: &Path) -> Env {
+        Env::from([
+            ("HOME".into(), home.to_string_lossy().into_owned()),
+            (
+                "CCS_HOME".into(),
+                home.join(".ccs").to_string_lossy().into_owned(),
+            ),
+            ("PATH".into(), String::new()),
+        ])
+    }
+
+    fn zcode_drain_key(session: &str, ms: i64) -> String {
+        util::sha256_hex(
+            format!("aac-msg-v1:zcode:z:{session}|{ms}|fixture-model|fixture-provider|[10, 1, 0, 0]|0").as_bytes(),
+        )[..16]
+            .to_string()
+    }
+
+    fn zcode_drain_page(
+        home: &Path,
+        env: &Env,
+        prior: Option<&Value>,
+        deadline_ms: u64,
+        cap: Option<usize>,
+    ) -> Value {
+        let mut fingerprints = Map::new();
+        if let Some(answer) = prior {
+            fingerprints.insert("zcode".to_string(), answer["kinds"]["zcode"]["fingerprints"].clone());
+        }
+        let body = json!({
+            "kinds": ["zcode"], "minDateMs": 0, "deadlineMs": deadline_ms,
+            "presence": false, "messages": true, "fingerprints": fingerprints,
+        });
+        let ask = parse_request(body.to_string().as_bytes()).unwrap();
+        match cap {
+            Some(cap) => serde_json::from_slice(&scan_persistent_bounded_bytes(ask, home, env, cap)).unwrap(),
+            None => scan_persistent(&ask, home, env),
+        }
+    }
+
+    fn zcode_drain_keys(page: &Value) -> Vec<String> {
+        page["messages"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|message| message["key"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    fn zcode_backlog_inserts(conn: &rusqlite::Connection, t_prior: i64, count: i64) {
+        let batch = conn.unchecked_transaction().unwrap();
+        for index in 1..=count {
+            batch
+                .execute(
+                    "INSERT INTO model_usage VALUES (?1, 'fixture-model', 'fixture-provider', ?2, 10, 1, 0, 0)",
+                    rusqlite::params!["s-back", t_prior + 10_000 * index],
+                )
+                .unwrap();
+        }
+        batch.commit().unwrap();
+    }
+
+    fn zcode_drain_to_late_key(
+        home: &Path,
+        env: &Env,
+        first: Value,
+        t_late: i64,
+        cap: usize,
+        conn: &rusqlite::Connection,
+    ) -> (bool, usize, Option<i64>) {
+        let mut delivered: HashSet<String> = zcode_drain_keys(&first).into_iter().collect();
+        let mut prior = first;
+        let mut pages = 1usize;
+        let mut late_at = None;
+        conn.execute(
+            "INSERT INTO model_usage VALUES (?1, 'fixture-model', 'fixture-provider', ?2, 10, 1, 0, 0)",
+            rusqlite::params!["s-late", t_late],
+        )
+        .unwrap();
+        for _ in 0..12 {
+            let page = zcode_drain_page(home, env, Some(&prior), 60_000, Some(cap));
+            pages += 1;
+            let keys = zcode_drain_keys(&page);
+            delivered.extend(keys.clone());
+            let cut = page["messagesCut"] == true;
+            let empty = keys.is_empty();
+            if delivered.contains(&zcode_drain_key("s-late", t_late)) {
+                late_at = Some(pages);
+            }
+            prior = page;
+            if !cut && empty {
+                break;
+            }
+        }
+        (late_at.is_some(), pages, late_at)
+    }
+
+    #[test]
+    fn r76_middle_count_cut_drain_delivers_a_late_message_behind_the_floor() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        const BACKLOG: i64 = 20_005;
+        const CAP: usize = 8 * 1024 * 1024;
+        let home = tempfile::tempdir().unwrap();
+        let env = zcode_drain_env(home.path());
+        let conn = zcode_drain_fixture(home.path());
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
+        let t_prior = (now / 3_600_000 - 60) * 3_600_000;
+        conn.execute(
+            "INSERT INTO model_usage VALUES ('s-prior', 'fixture-model', 'fixture-provider', ?1, 10, 1, 0, 0)",
+            rusqlite::params![t_prior],
+        )
+        .unwrap();
+        let initial = zcode_drain_page(home.path(), &env, None, 60_000, None);
+        assert_eq!(zcode_drain_keys(&initial).len(), 1, "{initial}");
+        zcode_backlog_inserts(&conn, t_prior, BACKLOG);
+        let first = zcode_drain_page(home.path(), &env, Some(&initial), 60_000, Some(CAP));
+        let first_keys = zcode_drain_keys(&first);
+        assert_eq!(first["messagesCut"], true, "the backlog did not cut: {}", first_keys.len());
+        assert_eq!(
+            first_keys.len(),
+            crate::collector::MAX_MESSAGES,
+            "the count cap holds the page at 20,000"
+        );
+        assert_ne!(
+            first["kinds"]["zcode"]["msgHead"], "store",
+            "a cut drain must not claim the store mark: {first}"
+        );
+        let floor = first["kinds"]["zcode"]["msgThrough"].as_i64().expect("the floor advanced");
+        let t_late = floor - 600_000;
+        let (delivered, pages, late_at) =
+            zcode_drain_to_late_key(home.path(), &env, first, t_late, CAP, &conn);
+        assert!(
+            delivered,
+            "late message behind the count-cut floor was never delivered after {pages} pages"
+        );
+        assert!(late_at.is_some(), "{late_at:?}");
+    }
+
+    #[test]
+    fn r76_middle_deadline_drain_delivers_a_late_message_behind_the_floor() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        const BACKLOG: i64 = 20_005;
+        const CAP: usize = 8 * 1024 * 1024;
+        let home = tempfile::tempdir().unwrap();
+        let env = zcode_drain_env(home.path());
+        let conn = zcode_drain_fixture(home.path());
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
+        let t_prior = (now / 3_600_000 - 60) * 3_600_000;
+        conn.execute(
+            "INSERT INTO model_usage VALUES ('s-prior', 'fixture-model', 'fixture-provider', ?1, 10, 1, 0, 0)",
+            rusqlite::params![t_prior],
+        )
+        .unwrap();
+        let initial = zcode_drain_page(home.path(), &env, None, 60_000, None);
+        assert_eq!(zcode_drain_keys(&initial).len(), 1, "{initial}");
+        zcode_backlog_inserts(&conn, t_prior, BACKLOG);
+        let first = zcode_drain_page(home.path(), &env, Some(&initial), 150, Some(CAP));
+        assert_ne!(
+            first["kinds"]["zcode"]["msgHead"], "store",
+            "an expired scan must not claim the store mark: {first}"
+        );
+        let floor = first["kinds"]["zcode"]["msgThrough"].as_i64().expect("the floor stayed");
+        assert!(floor > t_prior, "the expired pass sent nothing, so no floor moved: {first}");
+        let t_late = floor - 600_000;
+        let (delivered, pages, _) = zcode_drain_to_late_key(home.path(), &env, first, t_late, CAP, &conn);
+        assert!(
+            delivered,
+            "late message behind the deadline floor was never delivered after {pages} pages"
         );
     }
 
