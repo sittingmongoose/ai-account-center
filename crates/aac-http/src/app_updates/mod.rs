@@ -484,7 +484,10 @@ impl AppUpdates {
     /// Construct one service for the resolved configuration root. Keep the Arc
     /// for the service lifetime so status and cancel see the same job owner.
     pub fn new(root: PathBuf) -> Arc<Self> {
-        let agents = Arc::new(crate::agent_transport::Agents::with_default(root.clone(), true));
+        let agents = Arc::new(crate::agent_transport::Agents::with_default(
+            root.clone(),
+            true,
+        ));
         Self::with_events(root, agents, None)
     }
 

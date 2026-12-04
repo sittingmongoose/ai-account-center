@@ -328,9 +328,7 @@ mod tests {
         let computers = json!({"ubuntu": {"label": "Ubuntu", "os": "linux"}}).to_string();
         write_file(&root.path().join("computers.json"), computers.as_bytes());
         write_file(
-            &package
-                .path()
-                .join("web-dashboard/public/computers.json"),
+            &package.path().join("web-dashboard/public/computers.json"),
             computers.as_bytes(),
         );
         write_file(&root.path().join("fixture-key"), b"fixture identity");

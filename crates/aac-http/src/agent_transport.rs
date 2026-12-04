@@ -548,6 +548,7 @@ impl Agents {
             .map_err(|_| Cause::Busy)
     }
 
+    #[cfg(test)]
     pub(crate) fn new(root: PathBuf) -> Self {
         Self::with_default(root, false)
     }
