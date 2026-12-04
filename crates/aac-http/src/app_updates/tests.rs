@@ -362,7 +362,11 @@ fn a_release_75_saved_apt_lock_row_restores_with_the_apt_words() {
     assert_eq!(row["status"], "action_required", "{row}");
     assert_eq!(row["version"], "26.1123.92249", "{row}");
     assert_eq!(row["manager"], "apt", "{row}");
-    assert_eq!(row["message"], "Ubuntu's package manager is busy with another install, so nothing changed; run Update apps again when it finishes.", "{row}");
+    assert_eq!(
+        row["message"],
+        "Ubuntu's package manager is busy with another install, so nothing changed; run Update apps again when it finishes.",
+        "{row}"
+    );
     assert_eq!(row["diagnostics"]["reason"], "apt_lock_held", "{row}");
 }
 
@@ -377,7 +381,11 @@ fn a_legacy_apt_lock_row_carries_the_release_75_in_use_words() {
                 "diagnostics":{"cause":"in_use", "reason":"apt_lock_held", "tool":"apt-get"}}),
     )
     .expect("apt lock row");
-    assert_eq!(row["message"], "Ubuntu's package manager is busy with another install, so nothing changed; run Update apps again when it finishes.", "{row}");
+    assert_eq!(
+        row["message"],
+        "Ubuntu's package manager is busy with another install, so nothing changed; run Update apps again when it finishes.",
+        "{row}"
+    );
     let legacy = rows::legacy_row(&row);
     assert_eq!(
         legacy["message"],
