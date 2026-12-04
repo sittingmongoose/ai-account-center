@@ -234,7 +234,7 @@ static CURSOR_VERSION: LazyLock<regex::Regex> = LazyLock::new(|| {
 });
 static VERSION_DIR: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(
-        r"\A([0-9]{4})\.([0-9]{1,2})\.([0-9]{1,2})(?:-[0-9]{2}-[0-9]{2}-[0-9]{2})?-[a-f0-9]+\z",
+        r"\A([0-9]{4})\.([0-9]{1,2})\.([0-9]{1,2})(?:-([0-9]{2})-([0-9]{2})-([0-9]{2}))?-[a-f0-9]+\z",
     )
     .expect("Cursor folder pattern")
 });
@@ -302,20 +302,18 @@ fn cursor_folder(root: &Path, resolve_tie: bool) -> Option<String> {
             }
             let name = entry.file_name().into_string().ok()?;
             let match_ = VERSION_DIR.captures(&name)?;
-            let date = (
-                match_[1].parse::<u16>().ok()?,
-                match_[2].parse::<u8>().ok()?,
-                match_[3].parse::<u8>().ok()?,
-            );
+            let build = updater::common::version_build(&|at| {
+                match_.get(at).and_then(|found| found.as_str().parse().ok())
+            })?;
             let modified = resolve_tie
                 .then(|| path.metadata().and_then(|meta| meta.modified()).ok())
                 .flatten();
-            Some((date, modified, path, name))
+            Some((build, modified, path, name))
         })
         .collect();
-    folders.sort_by_key(|(day, modified, _, _)| Reverse((*day, *modified)));
-    let (day, _, path, name) = folders.first()?;
-    if !resolve_tie && folders.get(1).is_some_and(|(next, ..)| next == day) {
+    folders.sort_by_key(|(build, modified, _, _)| Reverse((*build, *modified)));
+    let (build, _, path, name) = folders.first()?;
+    if !resolve_tie && folders.get(1).is_some_and(|(next, ..)| next == build) {
         return None;
     }
     (path.join("node.exe").is_file() && path.join("index.js").is_file()).then(|| name.clone())
@@ -347,5 +345,45 @@ async fn windows_cursor(
     match probe.run(shell, &argv, 20).await {
         ProbeResult::Failed(output) if POLICY.is_match(&output) => cursor_folder(root, true),
         result => result.version(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn versions(root: &std::path::Path, names: &[&str]) {
+        for name in names {
+            let folder = root.join("versions").join(name);
+            std::fs::create_dir_all(&folder).expect("fixture");
+            std::fs::write(folder.join("node.exe"), b"fixture").expect("fixture");
+            std::fs::write(folder.join("index.js"), b"fixture").expect("fixture");
+        }
+    }
+
+    #[test]
+    fn cursor_folder_uses_the_time_of_day_to_order_same_day_builds() {
+        let root = tempfile::tempdir().expect("root");
+        versions(
+            root.path(),
+            &["2026.12.02-5c6ebdc", "2026.12.02-21-11-08-8b70b6c"],
+        );
+        assert_eq!(
+            cursor_folder(root.path(), false).as_deref(),
+            Some("2026.12.02-21-11-08-8b70b6c")
+        );
+        let root = tempfile::tempdir().expect("root");
+        versions(
+            root.path(),
+            &["2026.12.02-13-00-00-bbbbbbb", "2026.12.02-12-00-00-aaaaaaa"],
+        );
+        assert_eq!(
+            cursor_folder(root.path(), false).as_deref(),
+            Some("2026.12.02-13-00-00-bbbbbbb")
+        );
+        let root = tempfile::tempdir().expect("root");
+        versions(root.path(), &["2026.12.02-5c6ebdc", "2026.12.02-8b70b6c"]);
+        assert_eq!(cursor_folder(root.path(), false), None);
+        assert!(cursor_folder(root.path(), true).is_some());
     }
 }

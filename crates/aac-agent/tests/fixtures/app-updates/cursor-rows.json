@@ -480,16 +480,15 @@
   "cursor_ver_same_day_diff_hash": {
     "appId": "cursor-cli",
     "platform": "ubuntu",
-    "status": "failed",
+    "status": "updated",
     "previousVersion": "2026.11.11-aaaaaaa",
     "version": "2026.11.11-bbbbbbb",
     "manager": "native",
-    "messageCode": "version_unknown",
+    "messageCode": "cursor_updated",
     "updateAttempted": true,
     "restartedProcesses": 0,
     "diagnostics": {
-      "cause": "unknown",
-      "reason": "version_unknown",
+      "cause": "none",
       "tool": "cursor-agent",
       "exitCode": 0,
       "phases": [

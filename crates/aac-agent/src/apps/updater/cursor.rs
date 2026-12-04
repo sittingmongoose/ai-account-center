@@ -28,7 +28,7 @@ static CURSOR_VERSION: LazyLock<Regex> = LazyLock::new(|| {
 });
 static VERSION_DIR: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"\A([0-9]{4})\.([0-9]{1,2})\.([0-9]{1,2})(?:-[0-9]{2}-[0-9]{2}-[0-9]{2})?-[a-f0-9]+\z",
+        r"\A([0-9]{4})\.([0-9]{1,2})\.([0-9]{1,2})(?:-([0-9]{2})-([0-9]{2})-([0-9]{2}))?-[a-f0-9]+\z",
     )
     .expect("Cursor version folder pattern")
 });
@@ -111,7 +111,7 @@ fn written(folder: &Path) -> SystemTime {
 
 fn windows_version_dir(root: &Path, newest_on_tie: bool) -> Option<PathBuf> {
     let list = std::fs::read_dir(root.join("versions")).ok()?;
-    let mut folders: Vec<(u32, PathBuf)> = list
+    let mut folders: Vec<((u32, u32), PathBuf)> = list
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let path = entry.path();
@@ -120,17 +120,21 @@ fn windows_version_dir(root: &Path, newest_on_tie: bool) -> Option<PathBuf> {
             }
             let name = entry.file_name().into_string().ok()?;
             let found = VERSION_DIR.captures(&name)?;
-            let part = |at: usize| found[at].parse::<u32>().ok();
-            Some((part(1)? * 10_000 + part(2)? * 100 + part(3)?, path))
+            let part = |at: usize| {
+                found
+                    .get(at)
+                    .and_then(|found| found.as_str().parse::<u32>().ok())
+            };
+            Some((common::version_build(&part)?, path))
         })
         .collect();
-    folders.sort_by_key(|(day, _)| std::cmp::Reverse(*day));
+    folders.sort_by_key(|(build, _)| std::cmp::Reverse(*build));
     let top = folders.first()?.0;
-    if folders.get(1).is_some_and(|(day, _)| *day == top) {
+    if folders.get(1).is_some_and(|(build, _)| *build == top) {
         if !newest_on_tie {
             return None;
         }
-        folders.retain(|(day, _)| *day == top);
+        folders.retain(|(build, _)| *build == top);
         folders.sort_by_key(|(_, path)| std::cmp::Reverse(written(path)));
     }
     let newest = &folders[0].1;
@@ -597,8 +601,53 @@ fn row(
     if attempted { row.attempted(0) } else { row }
 }
 
-fn newer(left: &str, right: &str) -> bool {
-    common::version_tuple(left) > common::version_tuple(right)
+#[derive(Debug, PartialEq, Eq)]
+struct Release {
+    day: (u32, u32, u32),
+    time: Option<(u32, u32, u32)>,
+}
+
+fn release(value: &str) -> Option<Release> {
+    static RELEASE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"\A(20[0-9]{2})\.([0-9]{1,2})\.([0-9]{1,2})(?:-([0-9]{2})-([0-9]{2})-([0-9]{2}))?-[A-Za-z0-9.-]{1,80}\z",
+        )
+        .expect("Cursor release pattern")
+    });
+    let found = RELEASE.captures(value)?;
+    let day =
+        common::version_build(&|at| found.get(at).and_then(|found| found.as_str().parse().ok()))?;
+    Some(Release {
+        day: (day.0 / 10_000, day.0 / 100 % 100, day.0 % 100),
+        time: (day.1 > 0).then_some((day.1 / 10_000, day.1 / 100 % 100, day.1 % 100)),
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Change {
+    Up,
+    Same,
+    Down,
+    Unknown,
+}
+
+fn change(before: Option<&str>, after: &str) -> Change {
+    let Some((old, new)) = before.and_then(release).zip(release(after)) else {
+        return Change::Unknown;
+    };
+    let later = new
+        .day
+        .cmp(&old.day)
+        .then_with(|| match (new.time, old.time) {
+            (Some(new), Some(old)) => new.cmp(&old),
+            _ => std::cmp::Ordering::Equal,
+        });
+    match later {
+        std::cmp::Ordering::Less => Change::Down,
+        std::cmp::Ordering::Greater => Change::Up,
+        std::cmp::Ordering::Equal if before == Some(after) => Change::Same,
+        std::cmp::Ordering::Equal => Change::Up,
+    }
 }
 
 pub(super) async fn update(cx: &Context, install: &Installed) -> AppRow {
@@ -629,15 +678,17 @@ async fn run(
     let after = refreshed
         .as_ref()
         .and_then(|found| found.version.as_deref());
+    if let Some(owner) = refreshed.as_ref().and_then(|found| found.owner.clone()) {
+        cx.record(|record| record.owner = Some(owner));
+    }
     let Some(after) = after else {
         return Err(UpdateFailure::new("version_unknown"));
     };
-    if before.is_some_and(|before| newer(before, after)) {
+    let change = change(before, after);
+    if change == Change::Down {
         return Err(UpdateFailure::new("version_went_down"));
     }
-    let same =
-        before.is_some_and(|before| common::version_tuple(after) == common::version_tuple(before));
-    if before.is_none() || (Some(after) != before && same) {
+    if change == Change::Unknown {
         return Err(UpdateFailure::new("version_unknown"));
     }
     if install.platform == Platform::Windows && staged(&install.path) {
@@ -673,7 +724,7 @@ async fn run(
             true,
         ));
     }
-    let rose = before.is_none_or(|before| newer(after, before));
+    let rose = change == Change::Up;
     Ok(row(
         install,
         if rose {
@@ -701,7 +752,7 @@ async fn failed(
         .as_ref()
         .and_then(|found| found.version.as_deref());
     if let (Some(before), Some(after)) = (before, after)
-        && newer(before, after)
+        && change(Some(before), after) == Change::Down
     {
         return row(
             install,
@@ -1756,11 +1807,46 @@ At line:1 char:28
                 "2026.11.11-abcdef2".into()
             )
         );
-        let row = version_rows("2026.11.11-aaaaaaa", "2026.11.11-bbbbbbb").await;
-        assert_eq!(
-            pair(&row, "status", "messageCode"),
-            ("failed".into(), "version_unknown".into())
-        );
+        for (before, after) in [
+            ("2026.11.11-aaaaaaa", "2026.11.11-bbbbbbb"),
+            ("2026.12.02-5c6ebdc", "2026.12.02-8b70b6c"),
+            ("2026.12.02-12-00-00-aaaaaaa", "2026.12.02-13-00-00-bbbbbbb"),
+            ("2026.12.02-12-00-00-aaaaaaa", "2026.12.02-bbbbbbb"),
+        ] {
+            let row = version_rows(before, after).await;
+            assert_eq!(
+                pair(&row, "status", "messageCode"),
+                ("updated".into(), "cursor_updated".into()),
+                "{before} -> {after}"
+            );
+            assert_eq!(
+                (row["previousVersion"].clone(), row["version"].clone()),
+                (before.into(), after.into())
+            );
+            assert_eq!(row["diagnostics"]["cause"], "none", "{before} -> {after}");
+        }
+        for (before, after) in [
+            ("2026.12.02-13-00-00-bbbbbbb", "2026.12.02-12-00-00-aaaaaaa"),
+            ("2026.11.13-abcdef1", "2026.11.11-abcdef2"),
+        ] {
+            let row = version_rows(before, after).await;
+            assert_eq!(
+                pair(&row, "status", "messageCode"),
+                ("failed".into(), "version_went_down".into()),
+                "{before} -> {after}"
+            );
+        }
+        for (before, after) in [
+            ("2026.11.11-aaaaaaa", "1.2.3"),
+            ("1.2.3", "2026.11.11-bbbbbbb"),
+        ] {
+            let row = version_rows(before, after).await;
+            assert_eq!(
+                pair(&row, "status", "messageCode"),
+                ("failed".into(), "version_unknown".into()),
+                "{before} -> {after}"
+            );
+        }
         let row = version_rows("2026.11.11-aaaaaaa", "2026.11.11-aaaaaaa").await;
         assert_eq!(
             (
@@ -1769,6 +1855,39 @@ At line:1 char:28
                 row["updateAttempted"].clone()
             ),
             ("current".into(), "current".into(), true.into())
+        );
+    }
+
+    #[test]
+    fn windows_version_folder_uses_the_time_of_day_to_order_same_day_builds() {
+        let name = |root: &std::path::Path, versions: &[&str]| {
+            let folder = windows_layout(root, &[], versions);
+            windows_version_dir(&folder, false).map(|newest| {
+                newest
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+            })
+        };
+        let root = tempfile::tempdir().expect("root");
+        assert_eq!(
+            name(
+                root.path(),
+                &["2026.12.02-5c6ebdc", "2026.12.02-21-11-08-8b70b6c"]
+            ),
+            Some(Some("2026.12.02-21-11-08-8b70b6c".into()))
+        );
+        let root = tempfile::tempdir().expect("root");
+        assert_eq!(
+            name(
+                root.path(),
+                &["2026.12.02-13-00-00-bbbbbbb", "2026.12.02-12-00-00-aaaaaaa"]
+            ),
+            Some(Some("2026.12.02-13-00-00-bbbbbbb".into()))
+        );
+        let root = tempfile::tempdir().expect("root");
+        assert_eq!(
+            name(root.path(), &["2026.12.02-5c6ebdc", "2026.12.02-8b70b6c"]),
+            None
         );
     }
 
