@@ -538,8 +538,7 @@ impl Collector {
         let prints = self.prior.kinds.get(kind)?;
         let idx = self.known_paths.get(kind)?.get_str(&lookup, prints)?;
         let (key, print) = prints.get_index(idx)?;
-        let waits_for_messages =
-            self.messages_wanted && (print.msg_through().is_none() || print.msg_head().is_none());
+        let waits_for_messages = self.messages_wanted && (print.msg_through().is_none() || print.msg_head().is_none());
         let settles_on_read = print.has_read_through_key()
             || !print.has_newest_usage_key()
             || waits_for_messages

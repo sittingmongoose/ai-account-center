@@ -2089,7 +2089,10 @@ mod tests {
         let mut pass = ranking_pass(&[], order, groups);
         let deadline = collector.deadline();
         let (work, step) = rank_codex_groups(&mut collector, &mut pass, &content_length, deadline);
-        assert!(work.is_empty(), "expired collector must stop Loop 2 before ranking groups");
+        assert!(
+            work.is_empty(),
+            "expired collector must stop Loop 2 before ranking groups"
+        );
         assert_eq!(step, CodexStep::Expired);
         assert!(collector.truncated, "expired Loop 2 must mark collector truncated");
     }
@@ -2294,7 +2297,10 @@ mod tests {
             |name: &str| name.starts_with("rollout-") && (name.ends_with(".jsonl") || name.ends_with(".jsonl.zst"));
         let paths = fsx::walk_files("codex", sessions, &accept, &mut collector, None);
         let cut = scan_codex_groups_with(&mut collector, &paths, codex::parse_line, None, &peek, &length);
-        assert_eq!(cut, collector.truncated, "a cut pass must answer truncated, and only a cut pass");
+        assert_eq!(
+            cut, collector.truncated,
+            "a cut pass must answer truncated, and only a cut pass"
+        );
         if collector.truncated || collector.row_cap {
             collector.keep_confirmed_kind("codex");
         }
@@ -2390,17 +2396,31 @@ mod tests {
                 expected.len()
             );
         }
-        assert_eq!(server.prints.len(), expected.len(), "every session must end with its saved print");
+        assert_eq!(
+            server.prints.len(),
+            expected.len(),
+            "every session must end with its saved print"
+        );
         assert_eq!(server.rows, expected, "every session's rows must arrive");
         passes
     }
 
     fn r76_rows_once(server: &R76Server) {
         let repeated: Vec<&usize> = server.emitted.values().filter(|count| **count != 1).collect();
-        assert!(repeated.is_empty(), "rows were emitted again for unchanged sessions: {repeated:?}");
+        assert!(
+            repeated.is_empty(),
+            "rows were emitted again for unchanged sessions: {repeated:?}"
+        );
     }
 
-    fn r76_quiet(home: &R76Home, server: &mut R76Server, settled_before: Option<i64>, budget: f64, peek_ms: u64, length_ms: u64) {
+    fn r76_quiet(
+        home: &R76Home,
+        server: &mut R76Server,
+        settled_before: Option<i64>,
+        budget: f64,
+        peek_ms: u64,
+        length_ms: u64,
+    ) {
         let quiet = r76_pass(&home.sessions, server, settled_before, budget, peek_ms, length_ms);
         assert!(!quiet.cut, "a pass over unchanged sessions must finish");
         assert!(quiet.tokens.is_empty(), "a pass over unchanged sessions emits no rows");
@@ -2523,14 +2543,19 @@ mod tests {
             },
         );
         let mut pass = CodexPass::new(&[]);
-        pass.handled
-            .insert("k".to_owned(), CodexHandled::Ranked(small.clone()));
+        pass.handled.insert("k".to_owned(), CodexHandled::Ranked(small.clone()));
         pass.add_member("k".to_owned(), &smaller, &content_length);
         assert!(!pass.outranked, "a smaller late copy leaves the read copy first");
-        assert!(pass.order.is_empty() && pass.groups.is_empty(), "a handled session is not queued again");
+        assert!(
+            pass.order.is_empty() && pass.groups.is_empty(),
+            "a handled session is not queued again"
+        );
         pass.add_member("k".to_owned(), &larger, &content_length);
         assert!(pass.outranked, "a larger late copy leaves the pass incomplete");
-        assert!(pass.order.is_empty() && pass.groups.is_empty(), "a handled session is not read twice");
+        assert!(
+            pass.order.is_empty() && pass.groups.is_empty(),
+            "a handled session is not read twice"
+        );
     }
 
     #[test]
