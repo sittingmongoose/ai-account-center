@@ -3848,4 +3848,35 @@ mod tests {
         assert_eq!(unavailable["status"], "unavailable", "{unavailable}");
         assert_eq!(unavailable["windows"], json!([]));
     }
+
+    #[test]
+    fn parse_reading_and_project_carry_allowlisted_reset_ineligible_reason() {
+        let now = 1_791_979_200_000.0;
+        let at = aac_num::ecma::to_iso_string(now as i64).expect("iso time");
+        for (raw, expected) in [
+            ("surface", Some("surface")),
+            ("cli_version", Some("cli_version")),
+            ("other", Some("other")),
+            ("provider secret", None),
+        ] {
+            let reading = parse_reading(
+                &json!({
+                    "status":"ok", "sampledAt":at, "fetchedAt":at,
+                    "windows":[{"key":"seven_day","label":"Weekly usage","usedPercent":10}],
+                    "optionalExtras":{"resetCredits":"unavailable","prepaidBalance":"ok"},
+                    "resetIneligibleReason":raw
+                }),
+                now,
+            )
+            .expect("reading");
+            let serialized = reading.value();
+            assert_eq!(
+                serialized.get("resetIneligibleReason").and_then(Value::as_str),
+                expected,
+                "raw={raw}"
+            );
+            let stripped = contract::strip_claude_extras(&reading).value();
+            assert!(stripped.get("resetIneligibleReason").is_none());
+        }
+    }
 }

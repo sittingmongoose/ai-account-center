@@ -916,4 +916,179 @@ mod tests {
             json!({"unavailable":true,"outcome":"ambiguous"})
         );
     }
+
+    struct HostTestGuards;
+    impl Drop for HostTestGuards {
+        fn drop(&mut self) {
+            super::super::TEST_HOME.with(|h| *h.borrow_mut() = None);
+            http::TEST_ORIGIN.with(|o| *o.borrow_mut() = None);
+        }
+    }
+
+    fn header_value(request: &str, name: &str) -> Option<String> {
+        let prefix = format!("{}:", name.to_ascii_lowercase());
+        request.lines().find_map(|line| {
+            let trimmed = line.trim_end_matches('\r');
+            let lower = trimmed.to_ascii_lowercase();
+            lower
+                .strip_prefix(&prefix)
+                .map(|_| trimmed[prefix.len()..].trim().to_owned())
+        })
+    }
+
+    fn host_code_fixture(version: Option<&str>) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::write(
+            home.join(".claude.json"),
+            json!({"oauthAccount":{
+                "accountUuid":"11111111-1111-1111-1111-111111111111",
+                "organizationUuid":"33333333-3333-3333-3333-333333333333",
+                "emailAddress":"user@example.test"
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            home.join(".claude/.credentials.json"),
+            json!({"claudeAiOauth":{
+                "accessToken":"synthetic-token",
+                "expiresAt":9_000_000_000_000_i64,
+                "scopes":["user:profile"]
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        if let Some(ver) = version {
+            std::fs::create_dir_all(home.join(".local/share/claude/versions").join(ver)).unwrap();
+        }
+        dir
+    }
+
+    fn mock_oauth_server(
+        count: usize,
+        respond: impl Fn(&str) -> (&'static str, String) + Send + 'static,
+    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let worker = std::thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let mut seen = vec![];
+            for _ in 0..count {
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(_) if std::time::Instant::now() < deadline => {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(_) => return seen,
+                    }
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut input = vec![0; 8192];
+                let size = stream.read(&mut input).unwrap();
+                let raw = String::from_utf8_lossy(&input[..size]).into_owned();
+                let (status, body) = respond(&raw);
+                seen.push(raw);
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(reply.as_bytes()).unwrap();
+            }
+            seen
+        });
+        (format!("http://{addr}"), worker)
+    }
+
+    #[tokio::test]
+    async fn host_reset_read_sends_claude_code_client_name_and_returns_grants() {
+        let dir = host_code_fixture(Some("2.1.334"));
+        let profile = json!({
+            "account":{"uuid":"11111111-1111-1111-1111-111111111111","email":"user@example.test"},
+            "organization":{"uuid":"33333333-3333-3333-3333-333333333333"}
+        })
+        .to_string();
+        let (origin, worker) = mock_oauth_server(2, move |req| {
+            let line = req.lines().next().unwrap_or("");
+            if line.starts_with("GET /api/oauth/profile ") {
+                ("200 OK", profile.clone())
+            } else {
+                let ua = header_value(req, "user-agent").unwrap_or_default();
+                let cedar = if ua == "claude-cli/2.1.334 (external, cli)" {
+                    json!({"eligible":true,"grants":[{"id":"g1","resets_left":1,"resets_total":1,"paused":false,"usable_now":true,"clears":["seven_day"]}]})
+                } else {
+                    json!({"eligible":false,"ineligible_reason":"surface","grants":[]})
+                };
+                (
+                    "200 OK",
+                    json!({"seven_day":{"utilization":10,"resets_at":"2026-12-10T20:00:00Z"},"cedar_ember":cedar}).to_string(),
+                )
+            }
+        });
+        super::super::TEST_HOME.with(|h| *h.borrow_mut() = Some(dir.path().to_path_buf()));
+        http::TEST_ORIGIN.with(|o| *o.borrow_mut() = Some(origin));
+        let _guards = HostTestGuards;
+        let read = json!({"action":"read","profile":"work","expectedEmail":"user@example.test","host":"windows:x"});
+        let out = reset_host(&read).await;
+        let requests = worker.join().unwrap();
+        assert!(out.get("unavailable").is_none(), "{out}");
+        assert_eq!(out["raw"]["eligible"], true);
+        assert_eq!(out["raw"]["grants"][0]["id"], "g1");
+        assert_eq!(
+            header_value(&requests[0], "user-agent").as_deref(),
+            Some("CCS-ReadOnly-Usage/1.0")
+        );
+        assert_eq!(
+            header_value(&requests[1], "user-agent").as_deref(),
+            Some("claude-cli/2.1.334 (external, cli)")
+        );
+    }
+
+    #[tokio::test]
+    async fn host_reset_read_carries_allowlisted_ineligible_reason_and_never_raw_text() {
+        let dir = host_code_fixture(Some("2.1.334"));
+        let profile = json!({
+            "account":{"uuid":"11111111-1111-1111-1111-111111111111","email":"user@example.test"},
+            "organization":{"uuid":"33333333-3333-3333-3333-333333333333"}
+        })
+        .to_string();
+        for (raw_reason, expected) in [
+            (Some("surface"), json!({"unavailable":true,"reason":"reset-ineligible-surface"})),
+            (Some("cli_version"), json!({"unavailable":true,"reason":"reset-ineligible-cli-version"})),
+            (Some("secret_provider_msg"), json!({"unavailable":true,"reason":"reset-ineligible-other"})),
+            (None, json!({"unavailable":true})),
+        ] {
+            let profile_reply = profile.clone();
+            let usage_reply = match raw_reason {
+                Some(reason) => json!({
+                    "seven_day":{"utilization":10,"resets_at":"2026-12-10T20:00:00Z"},
+                    "cedar_ember":{"eligible":false,"ineligible_reason":reason,"grants":[]}
+                }),
+                None => json!({"seven_day":{"utilization":10,"resets_at":"2026-12-10T20:00:00Z"}}),
+            }
+            .to_string();
+            let (origin, worker) = mock_oauth_server(2, move |req| {
+                if req.starts_with("GET /api/oauth/profile ") {
+                    ("200 OK", profile_reply.clone())
+                } else {
+                    ("200 OK", usage_reply.clone())
+                }
+            });
+            super::super::TEST_HOME.with(|h| *h.borrow_mut() = Some(dir.path().to_path_buf()));
+            http::TEST_ORIGIN.with(|o| *o.borrow_mut() = Some(origin));
+            let _guards = HostTestGuards;
+            let read = json!({"action":"read","profile":"work","expectedEmail":"user@example.test","host":"windows:x"});
+            let out = reset_host(&read).await;
+            worker.join().unwrap();
+            assert_eq!(out, expected, "raw={raw_reason:?}");
+            assert!(!out.to_string().contains("secret_provider_msg"));
+        }
+    }
 }

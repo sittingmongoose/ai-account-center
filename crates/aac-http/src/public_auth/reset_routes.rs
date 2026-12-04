@@ -707,6 +707,24 @@ mod tests {
         assert_eq!(safe_reason("no-fable-usage"), Some("no-fable-usage"));
     }
 
+    #[test]
+    fn claude_reset_ineligible_refusals_keep_allowlisted_reasons() {
+        for reason in [
+            "reset-ineligible-surface",
+            "reset-ineligible-cli-version",
+            "reset-ineligible-config-off",
+            "reset-ineligible-tier",
+            "reset-ineligible-seat",
+            "reset-ineligible-mobile",
+            "reset-ineligible-tenure",
+            "reset-ineligible-other-experiment",
+            "reset-ineligible-other",
+        ] {
+            assert_eq!(safe_reason(reason), Some(reason));
+        }
+        assert_eq!(safe_reason("reset-ineligible-secret"), None);
+    }
+
     #[tokio::test]
     async fn the_composed_fixture_records_the_native_no_backend_inventory_answer() {
         let reply = unavailable(Route::Inventory);

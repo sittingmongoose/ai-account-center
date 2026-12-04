@@ -1051,6 +1051,33 @@ mod inventory_read_note_tests {
     }
 
     #[test]
+    fn claude_ineligible_reasons_explain_why_resets_are_unavailable() {
+        for (reason, token) in [
+            ("reset-ineligible-surface", "surface"),
+            ("reset-ineligible-cli-version", "cli_version"),
+            ("reset-ineligible-config-off", "config_off"),
+            ("reset-ineligible-tier", "tier"),
+            ("reset-ineligible-seat", "seat"),
+            ("reset-ineligible-mobile", "mobile"),
+            ("reset-ineligible-tenure", "tenure"),
+            ("reset-ineligible-other-experiment", "other_experiment"),
+            ("reset-ineligible-other", "other"),
+        ] {
+            let line = why_not(reason, "claude");
+            assert!(line.contains(token), "{reason} -> {line}");
+            assert_ne!(line, INVENTORY_UNREAD, "{reason}");
+            assert_ne!(line, CANT_USE_NOW, "{reason}");
+            let load = Load::Ready(Inventory {
+                status: "unavailable".into(),
+                reason: reason.into(),
+                ..Default::default()
+            });
+            let (note, bad) = inventory_read_note(&load, "claude").unwrap();
+            assert!(bad && note.contains(token), "{reason} -> {note}");
+        }
+    }
+
+    #[test]
     fn step3_refusals_say_which_t3_login_is_missing_or_due_for_renewal() {
         assert!(why_not("step3-reset-unavailable", "codex").contains("no T3 instance"));
         assert!(why_not("step3-reset-renewal-due", "codex").contains("only T3 renews it"));

@@ -576,6 +576,10 @@ pub(crate) fn code_reset_logins(
     home: &Path,
     now_ms: f64,
 ) -> Result<Vec<CodeLogin>, Unavailable> {
+    #[cfg(test)]
+    if super::TEST_HOME.with(|h| h.borrow().is_some()) {
+        return code_reset_logins_with(expected, home, now_ms, super::keychain::read, false);
+    }
     if !cfg!(any(windows, target_os = "macos")) {
         return Ok(vec![]);
     }

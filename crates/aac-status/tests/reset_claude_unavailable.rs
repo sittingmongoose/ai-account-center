@@ -207,3 +207,48 @@ else:
         "mac:fixture-mac:capture\nmac:fixture-mac:read\n"
     );
 }
+
+#[test]
+fn ineligible_reasons_pass_through_and_unknown_reason_stays_stale_inventory() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let reason_file = dir.path().join("reason");
+    let script = dir.path().join("fake-helper");
+    std::fs::write(
+        &script,
+        format!(
+            r##"#!/usr/bin/python3
+import json,sys
+payload=json.loads(sys.stdin.buffer.read().decode('utf-8'))
+req=payload['request']
+if req.get('action')=='capture':
+ print(json.dumps({{'account':'fixture-account','organization':'fixture-organization','savedLoginBinding':'a'*64,'observedAtMs':1700000000000}}))
+else:
+ reason=open({reason_file:?}).read().strip()
+ print(json.dumps({{'unavailable':True,'reason':reason}}))
+"##,
+            reason_file = reason_file.to_string_lossy(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let command = HelperCommand {
+        executable: script.to_string_lossy().into_owned(),
+        args: vec![],
+        payload: json!({"request":{"profile":"fixture-profile","host":"mac:fixture","expectedEmail":"fixture@example.test"}}),
+    };
+    for (raw, expected) in [
+        ("reset-ineligible-surface", "reset-ineligible-surface"),
+        ("reset-ineligible-cli-version", "reset-ineligible-cli-version"),
+        ("reset-ineligible-other", "reset-ineligible-other"),
+        ("provider-secret-text", "stale-inventory"),
+    ] {
+        let db = dir.path().join(format!("claims-{raw}.sqlite"));
+        std::fs::write(&reason_file, raw).unwrap();
+        assert_eq!(
+            read(&db, "claude:fixture", &command),
+            Err(expected),
+            "raw {raw}"
+        );
+    }
+}

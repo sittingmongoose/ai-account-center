@@ -417,3 +417,107 @@ fn the_portable_reader_prints_the_same_login_attention_line() {
         assert!(out.lines().any(|l| l == line), "{out}");
     }
 }
+
+#[test]
+fn projection_markdown_and_readers_show_allowlisted_reset_ineligible_reason() {
+    let now = aac_snapshot::js::date_parse_str("2027-01-15T08:00:00Z")
+        .expect("valid offline reader fixture");
+    let rows = vec![
+        json!({
+            "id": "claude:me",
+            "provider": "claude",
+            "providerLabel": "Claude",
+            "label": "me",
+            "email": "me@example.test",
+            "plan": "Ultra",
+            "platform": "windows",
+            "source": "Verified quota on Windows",
+            "status": "ok",
+            "sampledAt": "2027-01-15T07:59:00.000Z",
+            "isActive": false,
+            "resetIneligibleReason": "surface",
+            "windows": [{"key": "seven_day", "label": "Weekly usage", "usedPercent": 10}]
+        }),
+        json!({
+            "id": "claude:secret",
+            "provider": "claude",
+            "providerLabel": "Claude",
+            "label": "secret",
+            "email": "secret@example.test",
+            "plan": "Pro",
+            "platform": "windows",
+            "source": "Verified quota on Windows",
+            "status": "ok",
+            "sampledAt": "2027-01-15T07:59:00.000Z",
+            "isActive": false,
+            "resetIneligibleReason": "raw_provider_secret",
+            "windows": [{"key": "seven_day", "label": "Weekly usage", "usedPercent": 20}]
+        }),
+    ];
+    let projected = aac_snapshot::project_agent_usage(&rows, now, None, false);
+    let accounts: Vec<serde_json::Value> = projected.iter().map(|a| a.value()).collect();
+    assert_eq!(accounts[0]["resetIneligibleReason"], "surface");
+    assert!(accounts[1].get("resetIneligibleReason").is_none());
+
+    let snapshot = json!({
+        "version": 1,
+        "generatedAt": "2027-01-15T08:00:00.000Z",
+        "refreshSeconds": 60,
+        "staleAfterSeconds": 300,
+        "accounts": accounts,
+        "signIn": []
+    });
+    let md = aac_snapshot::markdown::render_snapshot_markdown(&snapshot, now);
+    assert!(
+        md.contains("  - Rate-limit resets: unavailable (ineligible: surface)"),
+        "{md}"
+    );
+    assert!(!md.contains("raw_provider_secret"), "{md}");
+
+    let folder = tempfile::Builder::new()
+        .prefix("aac-reader-reset-reason-")
+        .tempdir()
+        .expect("valid offline reader fixture");
+    let mut raw_snapshot = snapshot;
+    raw_snapshot["accounts"][1]["resetIneligibleReason"] = json!("raw_provider_secret");
+    std::fs::write(
+        folder.path().join("usage.json"),
+        serde_json::to_vec(&raw_snapshot).expect("valid offline reader fixture"),
+    )
+    .expect("valid offline reader fixture");
+    let opts = Options::parse(&["--dir".into(), folder.path().display().to_string()])
+        .expect("valid offline reader fixture");
+    let native = aac_snapshot::reader::ascii(
+        &aac_snapshot::reader::run(&opts, now).expect("valid offline reader fixture"),
+    );
+    assert!(
+        native
+            .lines()
+            .any(|l| l == "    Rate-limit resets: unavailable (ineligible: surface)"),
+        "{native}"
+    );
+    assert!(!native.contains("raw_provider_secret"), "{native}");
+
+    #[cfg(unix)]
+    {
+        let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scripts/agent-usage/aac-usage");
+        let output = std::process::Command::new("python3")
+            .arg("-I")
+            .arg(&reader)
+            .arg("--dir")
+            .arg(folder.path())
+            .env_remove("AAC_USAGE_DIR")
+            .output()
+            .expect("python3 runs the portable reader");
+        let portable = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{portable}");
+        assert!(
+            portable
+                .lines()
+                .any(|l| l == "    Rate-limit resets: unavailable (ineligible: surface)"),
+            "{portable}"
+        );
+        assert!(!portable.contains("raw_provider_secret"), "{portable}");
+    }
+}

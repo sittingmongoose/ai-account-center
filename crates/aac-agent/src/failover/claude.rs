@@ -2097,4 +2097,177 @@ mod tests {
             "{with_bad_work}"
         );
     }
+
+    fn header_value(request: &str, name: &str) -> Option<String> {
+        let prefix = format!("{}:", name.to_ascii_lowercase());
+        request.lines().find_map(|line| {
+            let trimmed = line.trim_end_matches('\r');
+            let lower = trimmed.to_ascii_lowercase();
+            lower
+                .strip_prefix(&prefix)
+                .map(|_| trimmed[prefix.len()..].trim().to_owned())
+        })
+    }
+
+    fn dynamic_server(
+        count: usize,
+        respond: impl Fn(&str) -> (&'static str, String) + Send + 'static,
+    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let worker = std::thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let mut seen = vec![];
+            for _ in 0..count {
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(_) if std::time::Instant::now() < deadline => {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(_) => return seen,
+                    }
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut input = vec![0; 8192];
+                let size = stream.read(&mut input).unwrap();
+                let raw = String::from_utf8_lossy(&input[..size]).into_owned();
+                let (status, body) = respond(&raw);
+                seen.push(raw);
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(reply.as_bytes()).unwrap();
+            }
+            seen
+        });
+        (format!("http://{addr}"), worker)
+    }
+
+    struct OriginGuard;
+    impl Drop for OriginGuard {
+        fn drop(&mut self) {
+            crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = None);
+        }
+    }
+
+    #[test]
+    fn usage_read_sends_claude_code_client_name_so_cedar_ember_grants_return() {
+        let dir = live_fixture();
+        std::fs::create_dir_all(dir.path().join(".local/share/claude/versions/2.1.334")).unwrap();
+        let profile = max_profile().to_string();
+        let prepaid = json!({"amount":2500,"currency":"USD","next_expires_at":null}).to_string();
+        let (origin, worker) = dynamic_server(3, move |req| {
+            let line = req.lines().next().unwrap_or("");
+            if line.starts_with("GET /api/oauth/profile ") {
+                ("200 OK", profile.clone())
+            } else if line.starts_with("GET /api/oauth/usage") {
+                let ua = header_value(req, "user-agent").unwrap_or_default();
+                let cedar = if ua == "claude-cli/2.1.334 (external, cli)" {
+                    json!({"eligible":true,"grants":[{"id":"g1","resets_left":1,"resets_total":1,"paused":false,"usable_now":true,"clears":["seven_day"]}]})
+                } else {
+                    json!({"eligible":false,"ineligible_reason":"surface","grants":[]})
+                };
+                (
+                    "200 OK",
+                    json!({"seven_day":{"utilization":10,"resets_at":"2026-12-10T20:00:00Z"},"cedar_ember":cedar}).to_string(),
+                )
+            } else {
+                ("200 OK", prepaid.clone())
+            }
+        });
+        crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = Some(origin));
+        let _guard = OriginGuard;
+        let home = dir.path().to_string_lossy().to_string();
+        let inventory =
+            run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home}))
+                .unwrap();
+        let wanted = inventory["candidates"][0].clone();
+        let out = run(&json!({"version":1,"action":"collect","provider":"claude","homeDir":home,"candidate":wanted})).unwrap();
+        let requests = worker.join().unwrap();
+        let sample = &out["sample"];
+        let windows = sample["windows"].as_array().unwrap();
+        let available = windows
+            .iter()
+            .find(|w| w["key"] == "reset_credits_available")
+            .expect("reset_credits_available");
+        assert_eq!(available["remaining"], json!(1));
+        assert!(
+            windows
+                .iter()
+                .any(|w| w["key"] == "reset_credit_available_grant_1"),
+            "{windows:?}"
+        );
+        assert_eq!(sample["optionalExtras"]["resetCredits"], "ok");
+        assert!(sample.get("resetIneligibleReason").is_none(), "{sample}");
+        assert_eq!(
+            header_value(&requests[0], "user-agent").as_deref(),
+            Some("CCS-ReadOnly-Usage/1.0")
+        );
+        assert_eq!(
+            header_value(&requests[1], "user-agent").as_deref(),
+            Some("claude-cli/2.1.334 (external, cli)")
+        );
+        assert_eq!(
+            header_value(&requests[2], "user-agent").as_deref(),
+            Some("CCS-ReadOnly-Usage/1.0")
+        );
+    }
+
+    #[test]
+    fn ineligible_cedar_ember_carries_allowlisted_reason_and_invents_no_resets() {
+        let dir = live_fixture();
+        let home = dir.path().to_string_lossy().to_string();
+        let inventory =
+            run(&json!({"version":1,"action":"inventory","provider":"claude","homeDir":home}))
+                .unwrap();
+        let wanted = inventory["candidates"][0].clone();
+        for (raw_reason, expected) in [
+            (Some("surface"), Some("surface")),
+            (Some("cli_version"), Some("cli_version")),
+            (Some("provider_secret_text"), Some("other")),
+            (None, None),
+        ] {
+            let usage = match raw_reason {
+                Some(reason) => json!({
+                    "seven_day":{"utilization":10,"resets_at":"2026-12-10T20:00:00Z"},
+                    "cedar_ember":{"eligible":false,"ineligible_reason":reason,"grants":[]}
+                }),
+                None => json!({"seven_day":{"utilization":10,"resets_at":"2026-12-10T20:00:00Z"}}),
+            };
+            let (origin, worker) = server_with(vec![
+                ("200 OK", max_profile().to_string()),
+                ("200 OK", usage.to_string()),
+                ("200 OK", json!({"amount":2500,"currency":"USD"}).to_string()),
+            ]);
+            crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = Some(origin));
+            let _guard = OriginGuard;
+            let out = run(&json!({"version":1,"action":"collect","provider":"claude","homeDir":home,"candidate":wanted})).unwrap();
+            worker.join().unwrap();
+            let sample = &out["sample"];
+            assert_eq!(sample["optionalExtras"]["resetCredits"], "unavailable");
+            assert!(
+                !sample["windows"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|w| w["key"]
+                        .as_str()
+                        .is_some_and(|k| k == "reset_credits_available" || k.starts_with("reset_credit_"))),
+                "{sample}"
+            );
+            assert_eq!(
+                sample.get("resetIneligibleReason").and_then(Value::as_str),
+                expected,
+                "raw={raw_reason:?} sample={sample}"
+            );
+            assert!(!out.to_string().contains("provider_secret_text"));
+        }
+    }
 }
