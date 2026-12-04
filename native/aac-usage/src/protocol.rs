@@ -4262,3 +4262,314 @@ mod r75_paging_tests {
         let _ = prior_map.len();
     }
 }
+
+#[cfg(test)]
+mod r76_scanner_tests {
+    use super::*;
+
+    fn cursor_kind(fresh: BTreeMap<String, Print>, replaced: Vec<String>) -> KindAnswer {
+        KindAnswer {
+            state: "ok",
+            cursor_snapshot: Some("whole"),
+            fingerprints: KindFingerprintsWire {
+                settled: SettledWire::Full(Vec::new()),
+                fresh,
+            },
+            prior_msg_state: HashMap::new(),
+            prior_unchanged: HashSet::new(),
+            prior_quiet: HashSet::new(),
+            settled_packed: false,
+            partial: false,
+            message_recovery_deferred: false,
+            read_failures: None,
+            replaced_files: Some(replaced),
+            compressed_unread: None,
+            unfinished: None,
+            wal_unread: false,
+            unread_usage: false,
+            estimated_clock: false,
+            unreadable_records: None,
+            unreadable_folders: None,
+            optional_search_limited: false,
+            unconfirmed_files: None,
+            search_limit: None,
+            unreadable: false,
+        }
+    }
+
+    fn plain_print() -> Print {
+        let mut print = Print::plain(4096, 1_794_747_600_000, "h".repeat(64), "t".repeat(64));
+        print.usage_clock = true;
+        print.newest_usage_ms = Some(1_794_747_600_000);
+        print
+    }
+
+    fn hour_rows(filekey: &str, count: usize) -> Vec<Row> {
+        (0..count)
+            .map(|i| Row {
+                kind: "cursor".to_string(),
+                filekey: filekey.to_string(),
+                model: format!("fixture-model-{i}"),
+                provider: None,
+                hour: format!("2026-11-03 {:02}:00", i % 24),
+                session: None,
+                tokens: [10, 5, 0, 0],
+                cost: 0.0,
+                events: 1,
+            })
+            .collect()
+    }
+
+    fn answer(kind: KindAnswer, rows: Vec<Row>) -> ScanAnswer {
+        ScanAnswer {
+            truncated: false,
+            discovery_truncated: false,
+            kinds: vec![("cursor".to_string(), kind)],
+            rows,
+            srows: Vec::new(),
+            discovery: json!({"kinds": {}}),
+            sessions: Map::new(),
+            unanswered_mounts: 0,
+            messages_wanted: false,
+            messages: Vec::new(),
+            messages_limit: None,
+            messages_cut: false,
+            agy_ledger: None,
+            devin_cut_plan: None,
+        }
+    }
+
+    fn replaced_names(page: &Value) -> Vec<String> {
+        page["kinds"]["cursor"]["replacedFiles"]
+            .as_array()
+            .map(|files| {
+                files
+                    .iter()
+                    .filter_map(|file| file.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn r76_fresh_page_keeps_fell_out_cursor_file_out_of_replaced_files() {
+        let first = util::sha256_hex(b"r76-seen1-first");
+        let second = util::sha256_hex(b"r76-seen1-second");
+        let fresh = BTreeMap::from([(first.clone(), plain_print()), (second.clone(), plain_print())]);
+        let kind = cursor_kind(fresh, vec![first.clone(), second.clone()]);
+        let mut rows = hour_rows(&first, 40);
+        rows.extend(hour_rows(&second, 40));
+        let cap = 4_096usize;
+        let bytes = answer(kind, rows).bounded_bytes(cap);
+        assert!(bytes.len() <= cap, "{} > {cap}", bytes.len());
+        let page: Value = serde_json::from_slice(&bytes).unwrap();
+        let fingerprints = page["kinds"]["cursor"]["fingerprints"]
+            .as_object()
+            .expect("fingerprints");
+        assert_eq!(fingerprints.len(), 1, "{page}");
+        let kept = fingerprints.keys().next().expect("kept file").clone();
+        let fell_out = if kept == first { &second } else { &first };
+        assert!(
+            !replaced_names(&page).contains(fell_out),
+            "fell-out file {fell_out} named for replacement: {page}"
+        );
+        assert!(
+            page["kinds"]["cursor"].get("cursorSnapshot").is_none(),
+            "truncated page claims a whole set: {page}"
+        );
+    }
+
+    #[test]
+    fn r76_settled_cursor_file_that_falls_out_of_a_page_stays_out_of_replaced_files() {
+        let active = util::sha256_hex(b"r76-seen1-active");
+        let settled_key = util::sha256_hex(b"r76-seen1-settled");
+        let fresh = BTreeMap::from([(active.clone(), plain_print())]);
+        let mut kind = cursor_kind(fresh, vec![active.clone(), settled_key.clone()]);
+        kind.fingerprints.settled = SettledWire::Full(vec![(
+            CompactHash::from_text(&settled_key),
+            json!({
+                "size": 4096,
+                "mtimeMs": 1_794_747_600_000i64,
+                "head": "h".repeat(64),
+                "tail": "t".repeat(64),
+                "settledCheckedSlot": 1,
+                "pad": "x".repeat(4_000),
+            }),
+        )]);
+        let cap = 4_096usize;
+        let bytes = answer(kind, hour_rows(&active, 40)).bounded_bytes(cap);
+        assert!(bytes.len() <= cap, "{} > {cap}", bytes.len());
+        let page: Value = serde_json::from_slice(&bytes).unwrap();
+        let fingerprints = &page["kinds"]["cursor"]["fingerprints"];
+        if fingerprints.get(&settled_key).is_none() {
+            assert!(
+                !replaced_names(&page).contains(&settled_key),
+                "settled file fell out of the page and is still named for replacement: {page}"
+            );
+        }
+    }
+
+    #[test]
+    fn r76_empty_rows_page_stays_within_cap_when_prints_alone_exceed_it() {
+        let only = util::sha256_hex(b"r76-seen2-only");
+        let mut print = Print::plain(4096, 1_794_747_600_000, "h".repeat(6_000), "t".repeat(64));
+        print.usage_clock = true;
+        print.newest_usage_ms = Some(1_794_747_600_000);
+        let kind = cursor_kind(BTreeMap::from([(only.clone(), print)]), vec![only]);
+        let cap = 2_048usize;
+        let bytes = answer(kind, Vec::new()).bounded_bytes(cap);
+        assert!(bytes.len() <= cap, "{} > {cap}", bytes.len());
+        let page: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(page["truncated"], true, "{page}");
+        assert!(
+            page["kinds"]["cursor"].get("cursorSnapshot").is_none(),
+            "capped fallback claims a whole set: {page}"
+        );
+    }
+
+    #[test]
+    fn r76_forward_drain_still_delivers_a_late_message_behind_the_floor() {
+        use std::collections::BTreeSet;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let home = tempfile::tempdir().unwrap();
+        let env = Env::from([
+            ("HOME".into(), home.path().to_string_lossy().into_owned()),
+            (
+                "CCS_HOME".into(),
+                home.path().join(".ccs").to_string_lossy().into_owned(),
+            ),
+            ("PATH".into(), String::new()),
+        ]);
+        let db = home.path().join(".zcode/cli/db/db.sqlite");
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE model_usage (session_id TEXT, model_id TEXT, provider_id TEXT,
+              started_at INTEGER, input_tokens INTEGER, output_tokens INTEGER,
+              cache_read_input_tokens INTEGER, cache_creation_input_tokens INTEGER);",
+        )
+        .unwrap();
+        let insert = |session: &str, started_at: i64| {
+            conn.execute(
+                "INSERT INTO model_usage VALUES (?1, 'fixture-model', 'fixture-provider', ?2, 10, 1, 0, 0)",
+                rusqlite::params![session, started_at],
+            )
+            .unwrap();
+        };
+        let key_of = |session: &str, ms: i64| {
+            util::sha256_hex(
+                format!("aac-msg-v1:zcode:z:{session}|{ms}|fixture-model|fixture-provider|[10, 1, 0, 0]|0")
+                    .as_bytes(),
+            )[..16]
+                .to_string()
+        };
+        let scan = |prior: Option<&Value>, messages: bool| {
+            let mut fingerprints = Map::new();
+            if let Some(answer) = prior {
+                fingerprints.insert("zcode".to_string(), answer["kinds"]["zcode"]["fingerprints"].clone());
+            }
+            let body = json!({
+                "kinds": ["zcode"], "minDateMs": 0, "deadlineMs": 60000,
+                "presence": false, "messages": messages, "fingerprints": fingerprints,
+            });
+            let ask = parse_request(body.to_string().as_bytes()).unwrap();
+            scan_persistent(&ask, home.path(), &env)
+        };
+        let bounded = |prior: &Value, cap: usize| -> Value {
+            let mut fingerprints = Map::new();
+            fingerprints.insert("zcode".to_string(), prior["kinds"]["zcode"]["fingerprints"].clone());
+            let body = json!({
+                "kinds": ["zcode"], "minDateMs": 0, "deadlineMs": 60000,
+                "presence": false, "messages": true, "fingerprints": fingerprints,
+            });
+            let ask = parse_request(body.to_string().as_bytes()).unwrap();
+            serde_json::from_slice(&scan_persistent_bounded_bytes(ask, home.path(), &env, cap)).unwrap()
+        };
+
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
+        let t_prior = (now / 3_600_000 - 4) * 3_600_000 + 30 * 60_000;
+        insert("s-prior", t_prior);
+        let initial = scan(None, true);
+        assert_eq!(initial["messages"].as_array().map_or(0, Vec::len), 1, "{initial}");
+
+        let backlog = [
+            ("s-back-1", t_prior + 10 * 60_000),
+            ("s-back-2", t_prior + 40 * 60_000),
+            ("s-back-3", t_prior + 70 * 60_000),
+            ("s-back-4", t_prior + 100 * 60_000),
+        ];
+        for (session, at) in backlog {
+            insert(session, at);
+        }
+        let t_late = t_prior + 5 * 60_000;
+
+        let full = scan(Some(&initial), true);
+        let hours = scan(Some(&initial), false);
+        let mut lo = serde_json::to_vec(&hours).unwrap().len();
+        let mut hi = serde_json::to_vec(&full).unwrap().len();
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let got = bounded(&initial, mid)["messages"].as_array().map_or(0, Vec::len);
+            if got < 1 {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        let cap = lo;
+
+        let mut prior = initial;
+        let mut delivered: BTreeSet<String> = BTreeSet::new();
+        let mut settled = false;
+        for pass in 0..40 {
+            let page = bounded(&prior, cap);
+            let page_messages = page["messages"].as_array().cloned().unwrap_or_default();
+            delivered.extend(
+                page_messages
+                    .iter()
+                    .filter_map(|m| m["key"].as_str().map(str::to_owned)),
+            );
+            let cut = page["messagesCut"] == true;
+            let empty = page_messages.is_empty();
+            prior = page;
+            if pass == 1 {
+                insert("s-late", t_late);
+            }
+            if !cut && empty {
+                settled = true;
+                break;
+            }
+        }
+        assert!(settled, "forward drain did not settle: {prior}");
+        for (session, at) in backlog {
+            assert!(delivered.contains(&key_of(session, at)), "missing {session}: {delivered:?}");
+        }
+        assert!(
+            delivered.contains(&key_of("s-late", t_late)),
+            "late message behind the drain floor was never delivered: {delivered:?}"
+        );
+    }
+
+    #[test]
+    fn r76_single_oversized_row_page_stays_within_cap() {
+        let only = util::sha256_hex(b"r76-l2-only");
+        let kind = cursor_kind(BTreeMap::from([(only.clone(), plain_print())]), vec![only.clone()]);
+        let rows = vec![Row {
+            kind: "cursor".to_string(),
+            filekey: only,
+            model: "m".repeat(6_000),
+            provider: None,
+            hour: "2026-11-03 03:00".to_string(),
+            session: None,
+            tokens: [10, 5, 0, 0],
+            cost: 0.0,
+            events: 1,
+        }];
+        let cap = 2_048usize;
+        let bytes = answer(kind, rows).bounded_bytes(cap);
+        assert!(bytes.len() <= cap, "{} > {cap}", bytes.len());
+        let page: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(page["truncated"], true, "{page}");
+    }
+}

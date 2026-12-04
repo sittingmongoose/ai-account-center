@@ -5743,6 +5743,58 @@ mod tests {
     }
 
     #[test]
+    fn r76_truncated_whole_cursor_answer_without_partial_flag_keeps_cached_rows_and_prints() {
+        let row = |file: &str, tokens: u64| json!({"k":"cursor","f":file,"m":"fixture-model","h":"2026-11-03 03:00","i":tokens,"n":1,"c":0});
+        let prints = json!({
+            "a-orig": {
+                "size": 4096, "mtimeMs": 10, "head": "schema", "tail": "t1", "fileIdentity": "1:1",
+                "readThrough": 2, "msgThrough": 3, "msgHead": "t1"
+            },
+            "b-copy": {
+                "size": 4096, "mtimeMs": 11, "head": "schema", "tail": "t2", "fileIdentity": "1:2",
+                "readThrough": 2, "msgThrough": 3, "msgHead": "t2"
+            }
+        });
+        let mut cache = Cache::default();
+        assert!(cache.apply_value(
+            "cursor",
+            &json!({
+                "kinds": {"cursor": {"state": "ok", "fingerprints": prints}},
+                "rows": [row("a-orig", 100), row("b-copy", 100)],
+            }),
+            true,
+            0
+        ));
+        let tokens = |cache: &Cache| -> u64 { cache.rows.iter().map(|r| r.tokens[0]).sum() };
+        assert_eq!(tokens(&cache), 200);
+
+        let mut grown = json!({});
+        grown["a-orig"] = prints["a-orig"].clone();
+        grown["a-orig"]["msgThrough"] = json!(9);
+        cache.apply_value(
+            "cursor",
+            &json!({
+                "truncated": true,
+                "kinds": {"cursor": {
+                    "state": "ok", "cursorSnapshot": "whole",
+                    "replacedFiles": ["a-orig", "b-copy"], "fingerprints": grown}},
+                "rows": [row("a-orig", 150)],
+            }),
+            false,
+            0,
+        );
+        assert_eq!(tokens(&cache), 250);
+        assert_eq!(
+            cache.fingerprints["cursor"]
+                .to_value()
+                .as_object()
+                .expect("prints")
+                .len(),
+            2
+        );
+    }
+
+    #[test]
     fn r75_cut_cursor_scan_keeps_every_cached_row_and_print() {
         let home = tempfile::tempdir().expect("fixture home");
         let store_dir = tempfile::tempdir().expect("store dir");
