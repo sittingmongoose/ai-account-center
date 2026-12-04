@@ -137,6 +137,153 @@ async fn verb_without_agy_or_with_failing_agy_is_honest() {
     );
 }
 
+fn process_runs(pid: i32) -> bool {
+    let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    match stat.rsplit_once(") ") {
+        Some((_, rest)) => !matches!(rest.as_bytes().first(), Some(b'Z') | Some(b'X')),
+        None => true,
+    }
+}
+
+fn recorded(pid_file: &Path) -> i32 {
+    let text = fs::read_to_string(pid_file).unwrap_or_default();
+    text.trim()
+        .parse()
+        .unwrap_or_else(|_| panic!("no pid was recorded in {}", pid_file.display()))
+}
+
+#[test]
+fn a_grandchild_that_holds_stdout_never_stretches_the_read_window() {
+    use aac_agent::agy_usage::{AgyUsageOutcome, run_agy_usage_with_runtime_dir};
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let out = dir.path().join("ok.json");
+    fs::write(&out, fixture("ok")["stdout"].to_string()).unwrap();
+    let helper_pid = dir.path().join("helper.pid");
+    let bin = fake_agy(
+        dir.path(),
+        &format!(
+            "#!/bin/sh\nsleep 5 &\nprintf '%s' \"$!\" > \"{}\"\ncat \"{}\"\nexit 0\n",
+            helper_pid.display(),
+            out.display()
+        ),
+    );
+    let started = std::time::Instant::now();
+    let outcome = run_agy_usage_with_runtime_dir(&bin, &home, None, &credential_bytes(), 5_000);
+    let took = started.elapsed();
+    assert!(
+        matches!(outcome, AgyUsageOutcome::Ok { .. }),
+        "the answered read is parsed from the pipe: {outcome:?}"
+    );
+    assert!(
+        took < std::time::Duration::from_secs(2),
+        "a helper holding stdout held the read for {took:?}"
+    );
+    let helper = recorded(&helper_pid);
+    assert!(
+        !process_runs(helper),
+        "the helper {helper} outlived the read that already answered"
+    );
+}
+
+#[test]
+fn a_timeout_stops_the_agy_helpers_and_the_staged_token_home() {
+    use aac_agent::agy_usage::{AgyUsageOutcome, run_agy_usage_with_runtime_dir};
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let staged_home = dir.path().join("staged-home.txt");
+    let helper_pid = dir.path().join("helper.pid");
+    let bin = fake_agy(
+        dir.path(),
+        &format!(
+            "#!/bin/sh\nprintf '%s' \"$HOME\" > \"{}\"\nsleep 30 &\nprintf '%s' \"$!\" > \"{}\"\nsleep 30\n",
+            staged_home.display(),
+            helper_pid.display()
+        ),
+    );
+    let started = std::time::Instant::now();
+    let outcome = run_agy_usage_with_runtime_dir(&bin, &home, None, &credential_bytes(), 400);
+    assert_eq!(outcome, AgyUsageOutcome::Timeout);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(3),
+        "the timeout returned without its budget: {:?}",
+        started.elapsed()
+    );
+    let helper = recorded(&helper_pid);
+    assert!(
+        !process_runs(helper),
+        "the helper {helper} outlived the timed-out read"
+    );
+    let staged = fs::read_to_string(&staged_home).unwrap();
+    assert!(
+        !Path::new(&staged).exists(),
+        "the staged token home {staged} stayed on disk"
+    );
+}
+
+#[test]
+fn the_agent_deadline_stops_agy_and_its_staged_token_before_the_agent_exits() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let runtime = dir.path().join("runtime");
+    for path in [&home, &runtime] {
+        fs::create_dir_all(path).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let staged_home = dir.path().join("staged-home.txt");
+    let agy_pid = dir.path().join("agy.pid");
+    let bin = fake_agy(
+        dir.path(),
+        &format!(
+            "#!/bin/sh\nprintf '%s' \"$HOME\" > \"{}\"\nprintf '%s' \"$$\" > \"{}\"\nsleep 30\n",
+            staged_home.display(),
+            agy_pid.display()
+        ),
+    );
+    let request = json!({
+        "protocol": 1,
+        "verb": "agy-usage",
+        "id": "agy-deadline",
+        "deadlineMs": 400,
+        "args": verb_args(&home, &bin),
+    });
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_aac-agent"))
+        .env_clear()
+        .env("HOME", &home)
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(format!("{request}\n").as_bytes()).unwrap();
+    stdin.flush().unwrap();
+    let mut answer = String::new();
+    std::io::Read::read_to_string(&mut child.stdout.take().unwrap(), &mut answer).unwrap();
+    let status = child.wait().unwrap();
+    drop(stdin);
+    assert_eq!(status.code(), Some(1), "{answer}");
+    let event: Value = serde_json::from_str(answer.trim()).unwrap();
+    assert_eq!(event["type"], json!("failure"), "{answer}");
+    assert_eq!(event["failure"]["cause"], json!("timeout"), "{answer}");
+    let staged = fs::read_to_string(&staged_home).unwrap();
+    let pid = recorded(&agy_pid);
+    assert!(
+        !process_runs(pid),
+        "agy {pid} outlived the agent deadline and is now an orphan"
+    );
+    assert!(
+        !Path::new(&staged).exists(),
+        "the staged token home {staged} outlived the agent deadline"
+    );
+}
+
 #[test]
 fn epoch_reset_means_the_window_has_not_started() {
     let summary = json!({

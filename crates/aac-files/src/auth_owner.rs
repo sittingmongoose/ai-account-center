@@ -842,6 +842,44 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_heartbeat_that_cannot_restamp_the_claim_fresh_ends_it_as_lost() {
+        let _source = boot_source();
+        let root = fixture_root();
+        let marker = root.path().join(SESSION_OWNER);
+        let owner = SessionOwner::take(root.path()).expect("claim taken");
+        let (lost, signalled) = mpsc::channel();
+        owner.release_handle().on_lost(move || {
+            let _ = lost.send(());
+        });
+        beat(
+            &marker,
+            SystemTime::now() - OWN_FRESHNESS - Duration::from_secs(1),
+        );
+        let elsewhere = root.path().join("elsewhere");
+        fs::write(&elsewhere, b"beat").expect("scratch beat target");
+        let file = File::options()
+            .write(true)
+            .open(&elsewhere)
+            .expect("a writable beat target");
+        assert_eq!(
+            owner.claim.refresh(&file).err().map(|error| error.cause),
+            Some(Cause::Busy),
+            "a beat that leaves the claim stale refuses"
+        );
+        assert!(
+            owner.claim.lost.load(Ordering::Acquire),
+            "the failed beat left the claim looking held, so nothing reports it lost"
+        );
+        signalled
+            .recv_timeout(Duration::from_secs(1))
+            .expect("the failed beat reports the claim lost instead of dying quietly");
+        assert!(
+            marker.exists(),
+            "a lost claim is reported, never removed by the owner that lost it"
+        );
+    }
+
     fn fixed_boot() -> Option<(String, u64)> {
         Some(("owner-boot-test".into(), 1000))
     }

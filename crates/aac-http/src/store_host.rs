@@ -2060,6 +2060,31 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_store_host_never_reopens_the_store_its_retry_was_waiting_for() {
+        let root = tempfile::tempdir().expect("scratch");
+        let (dir, holder) = holding_the_store_lock(root.path());
+        let host = StoreHost::new(boot(dir.clone()));
+        host.open_at_boot();
+        assert!(
+            host.engine().is_none(),
+            "the held lock keeps the boot closed"
+        );
+        host.close_engine().expect("closed");
+        drop(holder);
+        std::thread::sleep(BOOT_LOCK_RETRY * 15);
+        assert!(
+            host.engine().is_none(),
+            "the closed host reopened the store: {:?}",
+            boot_status(&host)
+        );
+        let reopened = ops::open_engine(&dir.to_string_lossy(), None, None);
+        assert!(
+            reopened.is_ok(),
+            "the closed host kept the writer lock its retry took: {reopened:?}"
+        );
+    }
+
+    #[test]
     fn a_boot_error_that_is_not_a_held_lock_is_kept_and_never_retried() {
         let root = tempfile::tempdir().expect("scratch");
         let blocked = root.path().join("a-file");
