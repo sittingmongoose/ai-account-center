@@ -3253,7 +3253,7 @@ mod tests {
     #[test]
     fn r76_fix1_unreadable_larger_copy_falls_back_to_a_later_healthy_copy() {
         let home = r76_home(&[]);
-        let broken = r76_broken_archive(&home.sessions.join("2026").join("11").join("20"), 0);
+        r76_broken_archive(&home.sessions.join("2026").join("11").join("20"), 0);
         for session in 1..6 {
             r76_write(
                 &home.sessions,
