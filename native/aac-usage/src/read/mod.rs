@@ -3137,6 +3137,44 @@ mod tests {
     }
 
     #[test]
+    fn r76_fix4_a_settled_copy_skipped_before_a_pause_gives_way_to_a_larger_late_copy() {
+        let home = r76_home(&[]);
+        r76_write(
+            &home.sessions,
+            &R76Rollout {
+                day: 20,
+                stamp: "00-00".to_owned(),
+                session: 0,
+                turns: 2,
+                mtime_ms: R76_OLD_MS,
+            },
+        );
+        let settled = Some(R76_SETTLED_BEFORE_MS);
+        let mut server = R76Server::default();
+        assert!(!r76_pass(&home.sessions, &mut server, settled, 30.0, 0, 0).cut);
+        let quiet = r76_pass(&home.sessions, &mut server, settled, 30.0, 0, 0);
+        assert!(!quiet.cut && quiet.tokens.is_empty() && quiet.peeks == 0);
+        r76_slow_filler(&home, &mut server, 1, "01-01", 550);
+        r76_archive(
+            &home.sessions,
+            &R76Rollout {
+                day: 20,
+                stamp: "00-51".to_owned(),
+                session: 0,
+                turns: 5,
+                mtime_ms: R76_RECENT_MS,
+            },
+        );
+        let pass = r76_pass(&home.sessions, &mut server, settled, 1.0, 0, 0);
+        assert!(!pass.cut, "the fixture must finish within its budget");
+        assert_eq!(pass.tokens.get(&r76_key(0)), Some(&500));
+        assert_eq!(
+            pass.settled_and_fresh, 0,
+            "the skipped settled copy is no longer reported settled"
+        );
+    }
+
+    #[test]
     fn r76_fix4_a_confirmed_copy_stays_the_fallback_when_a_larger_late_copy_fails() {
         let (home, mut server) = r76_confirmed_owner();
         let saved = server.rows[&r76_key(0)];
