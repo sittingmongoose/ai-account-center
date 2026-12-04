@@ -3073,7 +3073,17 @@ mod tests {
             ]
         );
 
-        let _held = shared::execution_lock(&cx.state, "helper-update.lock").expect("held again");
+        let mut held_again = None;
+        let lock_deadline = std::time::Instant::now() + Duration::from_secs(1);
+        while std::time::Instant::now() < lock_deadline {
+            if let Ok(held) = shared::execution_lock(&cx.state, "helper-update.lock") {
+                held_again = Some(held);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _held = held_again
+            .unwrap_or_else(|| panic!("the helper lock was still held 1 s after the follow-up"));
         let t3 = T3::new(root.path(), Platform::Ubuntu, "1.5.13", script);
         let row = follow(&cx, None, &t3).await;
         assert_eq!(

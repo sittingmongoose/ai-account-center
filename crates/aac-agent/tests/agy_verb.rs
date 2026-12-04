@@ -190,6 +190,28 @@ fn a_grandchild_that_holds_stdout_never_stretches_the_read_window() {
 }
 
 const HELPER_SLEEP_SECS: u64 = 45;
+const AGY_START_TO_RETURN_LIMIT_SECS: f64 = 2.0;
+
+fn uptime_secs() -> f64 {
+    fs::read_to_string("/proc/uptime")
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+fn exited_within(pid: i32, budget: std::time::Duration) -> bool {
+    let deadline = std::time::Instant::now() + budget;
+    while std::time::Instant::now() < deadline {
+        if !process_runs(pid) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    !process_runs(pid)
+}
 
 #[test]
 fn a_timeout_stops_the_agy_helpers_and_the_staged_token_home() {
@@ -201,25 +223,38 @@ fn a_timeout_stops_the_agy_helpers_and_the_staged_token_home() {
     fs::create_dir_all(&home).unwrap();
     let staged_home = dir.path().join("staged-home.txt");
     let helper_pid = dir.path().join("helper.pid");
+    let started_uptime = dir.path().join("started.uptime");
     let bin = fake_agy(
         dir.path(),
         &format!(
-            "#!/bin/sh\nprintf '%s' \"$HOME\" > \"{}\"\nsleep {HELPER_SLEEP_SECS} &\nprintf '%s' \"$!\" > \"{}\"\nsleep {HELPER_SLEEP_SECS}\n",
+            "#!/bin/sh\nread up _ < /proc/uptime\nprintf '%s' \"$up\" > \"{}\"\nprintf '%s' \"$HOME\" > \"{}\"\nsleep {HELPER_SLEEP_SECS} &\nprintf '%s' \"$!\" > \"{}\"\nsleep {HELPER_SLEEP_SECS}\n",
+            started_uptime.display(),
             staged_home.display(),
             helper_pid.display()
         ),
     );
     let started = std::time::Instant::now();
     let outcome = run_agy_usage_with_runtime_dir(&bin, &home, None, &credential_bytes(), 400);
+    let returned_uptime = uptime_secs();
     assert_eq!(outcome, AgyUsageOutcome::Timeout);
     assert!(
         started.elapsed() < std::time::Duration::from_millis(DEFAULT_TIMEOUT_MS),
         "the timeout stretched past the product's own default read budget: {:?}",
         started.elapsed()
     );
+    let started_uptime: f64 = fs::read_to_string(&started_uptime)
+        .unwrap_or_else(|_| panic!("agy recorded no start time at {}", started_uptime.display()))
+        .trim()
+        .parse()
+        .unwrap();
+    let since_start = returned_uptime - started_uptime;
+    assert!(
+        since_start < AGY_START_TO_RETURN_LIMIT_SECS,
+        "agy's start to the read's return was {since_start:.3}s, past its 400 ms deadline and the margin"
+    );
     let helper = recorded(&helper_pid);
     assert!(
-        !process_runs(helper),
+        exited_within(helper, std::time::Duration::from_secs(1)),
         "the helper {helper} outlived the timed-out read"
     );
     let staged = fs::read_to_string(&staged_home).unwrap();
