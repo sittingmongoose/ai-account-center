@@ -3,6 +3,18 @@
   "policy": "Priority: safety, HTTP, helper, table, internal. Static classification only; internal mappings deliberately say uncovered until proven by a behaviour test.",
   "tests": [
     {
+      "file": "crates/aac-agent/src/agy_usage.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-agent/src/apps/cli.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-agent/src/apps/tests.rs",
       "kind": "internal",
       "evidence": [],
@@ -3031,9 +3043,10 @@
     },
     {
       "file": "crates/aac-xtask/src/perf/proc_mem.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
+      "kind": "helper",
+      "evidence": [
+        "helper"
+      ]
     },
     {
       "file": "crates/aac-xtask/src/pins.rs",
@@ -3295,6 +3308,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "native/aac-usage/tests/experiment_walk.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "native/aac-usage/tests/freshness.rs",
       "kind": "internal",
       "evidence": [],
@@ -3337,6 +3356,24 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "native/aac-usage/tests/r76_lows_cursor.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "native/aac-usage/tests/r76_lows_discover.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "native/aac-usage/tests/r76_wincodex.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "native/aac-usage/tests/readers.rs",
       "kind": "internal",
       "evidence": [],
@@ -3374,6 +3411,12 @@
     },
     {
       "file": "native/aac-usage/tests/settled_groups.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "native/aac-usage/tests/signature_search.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -3453,6 +3496,13 @@
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
+    },
+    {
+      "file": "tests/unit/scripts/aac-usage-ascii.test.ts",
+      "kind": "helper",
+      "evidence": [
+        "helper"
+      ]
     },
     {
       "file": "tests/unit/scripts/ci-parity-gate.test.js",
@@ -4493,6 +4543,14 @@
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/personal-detail-guard.test.mjs",
+      "kind": "safety",
+      "evidence": [
+        "safety",
+        "helper"
+      ]
     },
     {
       "file": "web-dashboard/tests/pin-refusal.test.mjs",
