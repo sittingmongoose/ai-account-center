@@ -4090,6 +4090,216 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "Linux-hosted dashboard fixture so the aliased Mac host stays remote"
+    )]
+    fn an_older_agent_that_refuses_a_newer_kind_still_scans_the_shared_kinds() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
+
+        let dir = tempfile::tempdir().expect("fixture root");
+        let root = dir.path().canonicalize().expect("canonical fixture root");
+        let run = root.join("run");
+        fs::create_dir(&run).expect("private run dir");
+        fs::set_permissions(&run, fs::Permissions::from_mode(0o700)).expect("private run mode");
+        let package = root.join("package");
+        fs::create_dir_all(package.join("web-dashboard/public")).expect("package tables");
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        fs::copy(
+            repo.join("web-dashboard/public/computers.json"),
+            package.join("web-dashboard/public/computers.json"),
+        )
+        .expect("copy computers.json");
+        let real = std::env::var_os("AAC_TEST_SCAN_AGENT").map(PathBuf::from);
+        let version = match &real {
+            Some(agent) => {
+                let out = Command::new(agent)
+                    .arg("--version")
+                    .env_clear()
+                    .env("HOME", &root)
+                    .output()
+                    .expect("real agent version");
+                let handshake: Value =
+                    serde_json::from_slice(&out.stdout).expect("real agent handshake");
+                handshake["version"].as_str().expect("version").to_owned()
+            }
+            None => "0.1.0".to_owned(),
+        };
+        let script = format!(
+            r#"#!/usr/bin/python3
+import json, os, re, shlex, sys
+from pathlib import Path
+REAL = {real:?}
+KNOWN = ["claude", "codex", "omp", "muse", "zcode", "antigravity", "vibe", "devin", "cursor"]
+if Path(sys.argv[0]).name == "ssh":
+    if "-G" in sys.argv[1:]:
+        sys.exit(0)
+    stage = re.search(r"case '(probe|run)'", shlex.split(sys.argv[-1])[-1]).group(1)
+    target = "aarch64-apple-darwin"
+else:
+    stage = "probe" if sys.argv[1:] == ["--version"] else "run"
+    target = "x86_64-unknown-linux-gnu"
+if stage == "probe":
+    if REAL:
+        import subprocess
+        handshake = json.loads(subprocess.run([REAL, "--version"], capture_output=True, check=True).stdout)
+    else:
+        handshake = {{"name": "aac-agent", "version": "0.1.0", "protocol": 1}}
+    handshake["target"] = target
+    print(json.dumps(handshake))
+    sys.exit(0)
+if REAL:
+    os.execv(REAL, [REAL])
+req = json.loads(sys.stdin.buffer.readline())
+kinds = req["args"]["kinds"]
+if any(kind not in KNOWN for kind in kinds):
+    failure = {{"cause": "refused", "reason": None, "detail": "invalid scan request", "retry": {{"kind": "never"}}, "at": None}}
+    print(json.dumps({{"type": "failure", "protocol": 1, "id": req["id"], "failure": failure}}, separators=(",", ":")), flush=True)
+    sys.exit(1)
+answer = {{
+    "version": 2, "truncated": False, "discoveryTruncated": False,
+    "kinds": {{kind: {{"state": "ok", "fingerprints": {{}}}} for kind in kinds}},
+    "rows": [], "srows": [], "discovery": {{"kinds": {{}}}},
+    "reader": {{"name": "aac-usage-scan"}}, "sessions": {{}},
+}}
+print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": answer}}, separators=(",", ":")), flush=True)
+"#,
+            real = real
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        );
+        let worker = root.join("worker");
+        let ssh = root.join("ssh");
+        for path in [&worker, &ssh] {
+            fs::write(path, &script).expect("write fixture script");
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).expect("script mode");
+        }
+        let sha = aac_core::sha256_hex(script.as_bytes());
+        let catalog = json!({"artifacts": [
+            {"file": worker, "target": "x86_64-unknown-linux-gnu", "version": version, "sha256": sha},
+            {"file": worker, "target": "aarch64-apple-darwin", "version": version, "sha256": sha},
+        ]});
+        fs::write(root.join("catalog.json"), catalog.to_string()).expect("write catalog");
+        fs::write(root.join("id_key"), "fixture").expect("write key");
+        fs::write(root.join("known_hosts"), "fixture").expect("write known_hosts");
+        fs::write(
+            root.join("config.yaml"),
+            json!({
+                "agentTransport": "on",
+                "agentTransportSsh": {
+                    "identityFile": root.join("id_key"),
+                    "knownHostsFile": root.join("known_hosts"),
+                }
+            })
+            .to_string(),
+        )
+        .expect("write config.yaml");
+        let path_env = std::env::join_paths([
+            root.clone(),
+            PathBuf::from("/usr/bin"),
+            PathBuf::from("/bin"),
+        ])
+        .expect("PATH");
+        let test = "analytics_writers::tests::an_older_agent_refusing_a_newer_kind_child";
+        let child = Command::new(std::env::current_exe().expect("test binary"))
+            .args(["--exact", test, "--nocapture", "--ignored"])
+            .env_clear()
+            .env("PATH", path_env)
+            .env("HOME", &root)
+            .env("CCS_HOME", &root)
+            .env("AAC_AGENT_PACKAGE_ROOT", &package)
+            .env("AAC_AGENT_IDENTITY_FILE", root.join("id_key"))
+            .env("AAC_AGENT_KNOWN_HOSTS_FILE", root.join("known_hosts"))
+            .env("AAC_AGENT_CATALOG", root.join("catalog.json"))
+            .env("AAC_TEST_LEGACY_SCAN_ROOT", &root)
+            .env(
+                "AAC_TEST_SCAN_AGENT_KNOWS",
+                std::env::var("AAC_TEST_SCAN_AGENT_KNOWS").unwrap_or_default(),
+            )
+            .output()
+            .expect("run older agent child");
+        let stdout = String::from_utf8_lossy(&child.stdout);
+        let stderr = String::from_utf8_lossy(&child.stderr);
+        assert!(
+            child.status.success() && stdout.contains(&format!("test {test} ... ok")),
+            "older agent child failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "driven by an_older_agent_that_refuses_a_newer_kind_still_scans_the_shared_kinds"]
+    async fn an_older_agent_refusing_a_newer_kind_child() {
+        let root = PathBuf::from(
+            std::env::var_os("AAC_TEST_LEGACY_SCAN_ROOT").expect("AAC_TEST_LEGACY_SCAN_ROOT"),
+        );
+        let knows_grok = std::env::var("AAC_TEST_SCAN_AGENT_KNOWS").as_deref() == Ok("grok");
+        let agents = Arc::new(crate::agent_transport::Agents::new(root));
+        let mac_alias = aac_status::computers::registry()["mac"]["sshAlias"]
+            .as_str()
+            .expect("mac ssh alias")
+            .to_owned();
+        let remote = crate::agent_transport::UsageHost {
+            id: "mac".into(),
+            platform: "mac",
+            alias: Some(mac_alias),
+            agent_available: true,
+            fixed_ssh_available: false,
+        };
+        let local = crate::agent_transport::UsageHost {
+            id: "ubuntu".into(),
+            platform: "ubuntu",
+            alias: None,
+            agent_available: true,
+            fixed_ssh_available: false,
+        };
+        let older: Vec<String> = ["codex", "cursor"].map(str::to_owned).to_vec();
+        let newer: Vec<String> = ["codex", "cursor", "grok"].map(str::to_owned).to_vec();
+        for (label, host) in [("remote", &remote), ("local", &local)] {
+            for (request, kinds) in [("older request", &older), ("newer request", &newer)] {
+                let args = serde_json::value::to_raw_value(&scan_request(
+                    kinds,
+                    0,
+                    json!({}),
+                    false,
+                    None,
+                    false,
+                ))
+                .expect("raw args");
+                let held = scan_live_host(
+                    &agents,
+                    host,
+                    Arc::new(crate::agent_transport::ArgsText::new(args)),
+                    label,
+                )
+                .await
+                .unwrap_or_else(|cause| {
+                    panic!("{label} {request}: the shared kinds must still be scanned, got {cause:?}")
+                });
+                let answer: Value =
+                    serde_json::from_slice(&held.bytes().expect("answer bytes")).expect("answer");
+                let mut answered: Vec<&str> = answer["kinds"]
+                    .as_object()
+                    .expect("answer kinds")
+                    .keys()
+                    .map(String::as_str)
+                    .collect();
+                answered.sort_unstable();
+                let expected: Vec<&str> = if knows_grok || request == "older request" {
+                    kinds.iter().map(String::as_str).collect()
+                } else {
+                    vec!["codex", "cursor"]
+                };
+                assert_eq!(answered, expected, "{label} {request}");
+            }
+        }
+    }
+
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[test]
     fn standalone_oversized_reply_retries_hours_and_recovers_settled_log_messages() {

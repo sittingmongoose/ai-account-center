@@ -189,6 +189,35 @@ mod tests {
         format!("e30.{payload}.synthetic_signature")
     }
 
+    fn raw_token(claims: Value) -> String {
+        const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let claims = claims.to_string();
+        let mut payload = String::new();
+        for chunk in claims.as_bytes().chunks(3) {
+            let n = chunk
+                .iter()
+                .enumerate()
+                .fold(0u32, |n, (i, b)| n | (u32::from(*b) << (16 - 8 * i)));
+            for i in 0..chunk.len() + 1 {
+                payload.push(ALPHABET[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            }
+        }
+        format!("e30.{payload}.synthetic_signature")
+    }
+
+    fn desktop_signin(root: &Path, token: &str) {
+        let path = desktop_file(root);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("CREATE TABLE IF NOT EXISTS ItemTable (key TEXT PRIMARY KEY, value BLOB);")
+            .unwrap();
+        db.execute(
+            "INSERT OR REPLACE INTO ItemTable VALUES ('cursorAuth/accessToken', ?1)",
+            [token],
+        )
+        .unwrap();
+    }
+
     fn cli_signin(root: &Path, token: &str) {
         fs::write(root.join("auth.json"), json!({"accessToken": token}).to_string()).unwrap();
     }
@@ -281,6 +310,62 @@ mod tests {
         fs::remove_file(root.path().join(".grok/auth.json")).unwrap();
         fs::create_dir(root.path().join(".grok/auth.json")).unwrap();
         assert_eq!(expiry(root.path()).unwrap().unwrap().1, SOON);
+    }
+
+    #[test]
+    fn a_grok_session_never_moves_analytics_to_another_cursor_account() {
+        let root = tempfile::tempdir().unwrap();
+        let desktop = token("auth0|user_A", ISSUER, SOON);
+        desktop_signin(root.path(), &desktop);
+        cli_signin(root.path(), &token("auth0|user_B", ISSUER, PAST));
+        grok_signin(root.path(), &token("auth0|user_B", ISSUER, LATER));
+        assert_eq!(
+            expiry(root.path()),
+            Ok(Some((api::account_hash(&desktop).unwrap(), SOON))),
+            "the live desktop account stays the account"
+        );
+    }
+
+    #[test]
+    fn a_grok_session_renews_only_the_expected_account_among_expired_sign_ins() {
+        let root = tempfile::tempdir().unwrap();
+        desktop_signin(root.path(), &token("auth0|user_A", ISSUER, PAST - 600));
+        cli_signin(root.path(), &token("auth0|user_B", ISSUER, PAST));
+        grok_signin(root.path(), &token("auth0|user_A", ISSUER, LATER));
+        assert_eq!(
+            expiry(root.path()),
+            Err(()),
+            "the expected account is the latest Cursor sign-in, not the one Grok Build holds"
+        );
+        let fresh = token("auth0|user_B", ISSUER, LATER);
+        grok_signin(root.path(), &fresh);
+        assert_eq!(
+            expiry(root.path()),
+            Ok(Some((api::account_hash(&fresh).unwrap(), LATER)))
+        );
+    }
+
+    #[test]
+    fn a_grok_session_needs_a_named_issuer_on_both_tokens() {
+        for (name, cursor_iss, grok_iss) in [
+            ("both absent", None, None),
+            ("both non-string", Some(json!(7)), Some(json!(7))),
+            ("both empty", Some(json!("")), Some(json!(""))),
+            ("cursor absent", None, Some(json!(ISSUER))),
+            ("grok absent", Some(json!(ISSUER)), None),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let claims = |iss: &Option<Value>, exp: i64| {
+                let mut claims = json!({"sub": "auth0|user_A", "exp": exp, "type": "session"});
+                if let Some(iss) = iss {
+                    claims["iss"] = iss.clone();
+                }
+                raw_token(claims)
+            };
+            cli_signin(root.path(), &claims(&cursor_iss, PAST));
+            grok_signin(root.path(), &claims(&grok_iss, LATER));
+            assert_eq!(expiry(root.path()), Err(()), "{name}");
+        }
     }
 
     #[test]

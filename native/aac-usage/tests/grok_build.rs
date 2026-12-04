@@ -475,3 +475,173 @@ fn the_protocol_lists_grok_and_still_answers_a_request_without_it() {
     );
     assert!(rows(&older, "grok").is_empty());
 }
+
+const SIBLING: &str = "9c0d6e1f-2a3b-4c5d-8e9f-0a1b2c3d4e5f";
+
+#[test]
+fn two_surviving_forks_of_a_gone_parent_count_a_copied_turn_once_across_rescans() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let grok = h.join(".grok");
+    let copied = turn(1, "t-1", AT, &[("grok-4.6", counts(1200, 30, 1000, 0))]);
+    let first = host_session(
+        &grok,
+        FORK,
+        &[copied.clone(), turn(2, "t-a", LATER, &[("grok-4.6", counts(400, 40, 0, 0))])],
+    );
+    write(&first.join("grok-fork"), PARENT);
+    let second = host_session(
+        &grok,
+        SIBLING,
+        &[copied.clone(), turn(2, "t-b", LATER, &[("grok-4.6", counts(70, 7, 0, 0))])],
+    );
+    write(&second.join("grok-fork"), PARENT);
+    let answer = scan(h, &["grok"]);
+    assert_eq!(
+        sums(&answer, "grok"),
+        [670, 77, 1000, 0],
+        "the copied turn has one owner: {:?}",
+        rows(&answer, "grok")
+    );
+    assert_eq!(messages(&answer, "grok").len(), 3, "one message per turn");
+
+    let unchanged = protocol::scan(&ask(&["grok"], Some(&answer)), h, &env(h));
+    assert!(rows(&unchanged, "grok").is_empty(), "nothing is sent again");
+
+    fs::remove_dir_all(&first).unwrap();
+    let rescan = protocol::scan(&ask(&["grok"], Some(&answer)), h, &env(h));
+    assert_eq!(
+        sums(&rescan, "grok"),
+        [270, 37, 1000, 0],
+        "the surviving fork now owns the copied turn"
+    );
+}
+
+#[test]
+fn a_turn_flagged_incomplete_keeps_its_counters_and_reads_partial_until_rewritten_complete() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let grok = h.join(".grok");
+    let mut on_turn = turn(1, "t-1", AT, &[("grok-4.6", counts(100, 10, 0, 0))]);
+    on_turn["usageIsIncomplete"] = json!(true);
+    host_session(&grok, PARENT, &[on_turn]);
+    let mut on_model = turn(1, "t-2", AT, &[("grok-4.6", counts(50, 5, 0, 0))]);
+    on_model["modelUsage"]["grok-4.6"]["usageIsIncomplete"] = json!(true);
+    host_session(&grok, FORK, &[on_model]);
+    let answer = scan(h, &["grok"]);
+    assert_eq!(sums(&answer, "grok"), [150, 15, 0, 0], "observed counters are kept");
+    assert_eq!(
+        answer["kinds"]["grok"]["partial"], true,
+        "incomplete usage is a partial result: {}",
+        answer["kinds"]["grok"]
+    );
+
+    host_session(&grok, PARENT, &[turn(1, "t-1", AT, &[("grok-4.6", counts(120, 12, 0, 0))])]);
+    host_session(&grok, FORK, &[turn(1, "t-2", AT, &[("grok-4.6", counts(60, 6, 0, 0))])]);
+    let rewritten = protocol::scan(&ask(&["grok"], Some(&answer)), h, &env(h));
+    assert_eq!(sums(&rewritten, "grok"), [180, 18, 0, 0]);
+    assert_ne!(
+        rewritten["kinds"]["grok"]["partial"], true,
+        "a complete rewrite clears it: {}",
+        rewritten["kinds"]["grok"]
+    );
+}
+
+#[test]
+fn a_complete_turn_stamp_on_several_models_is_kept_once_with_the_split_left_unknown() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let mut both = turn(
+        1,
+        "t-1",
+        AT,
+        &[
+            ("grok-4.6", counts(1000, 10, 0, 0)),
+            ("grok-code-fast-1", counts(300, 20, 100, 0)),
+        ],
+    );
+    both["costUsdTicks"] = json!(100_000_000u64);
+    host_session(&h.join(".grok"), PARENT, &[both]);
+    let answer = scan(h, &["grok"]);
+    let total = cost(&answer, "grok");
+    assert!((total - 0.01).abs() < 1e-12, "the turn's USD 0.01 is kept once: {total}");
+    assert_eq!(sums(&answer, "grok"), [1200, 30, 100, 0]);
+    let priced: Vec<&str> = rows(&answer, "grok")
+        .iter()
+        .filter(|row| row["c"].as_f64().unwrap_or(0.0) > 0.0)
+        .filter_map(|row| row["m"].as_str())
+        .collect();
+    assert_eq!(
+        priced,
+        vec!["grok-4.6+grok-code-fast-1"],
+        "the stamp is not split between the models"
+    );
+    assert!(
+        rows(&answer, "grok")
+            .iter()
+            .all(|row| row["c"].as_f64().unwrap_or(0.0) > 0.0),
+        "no model row is left to estimated pricing beside the stamp"
+    );
+}
+
+#[test]
+fn a_model_flagged_incomplete_never_inherits_the_turn_stamp() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let mut flagged = turn(1, "t-1", AT, &[("grok-4.6", counts(100, 10, 0, 0))]);
+    flagged["costUsdTicks"] = json!(100_000_000u64);
+    flagged["modelUsage"]["grok-4.6"]["usageIsIncomplete"] = json!(true);
+    let mut partial = turn(2, "t-2", LATER, &[("grok-code-fast-1", counts(100, 10, 0, 0))]);
+    partial["costUsdTicks"] = json!(100_000_000u64);
+    partial["modelUsage"]["grok-code-fast-1"]["costIsPartial"] = json!(true);
+    host_session(&h.join(".grok"), PARENT, &[flagged, partial]);
+    let answer = scan(h, &["grok"]);
+    assert_eq!(cost(&answer, "grok"), 0.0, "{:?}", rows(&answer, "grok"));
+}
+
+fn vendor(input: u64, output: u64, read: u64, write: u64, reasoning: u64, total: u64) -> Value {
+    json!({"inputTokens": input, "outputTokens": output, "cachedReadTokens": read,
+        "cacheCreationTokens": write, "reasoningTokens": reasoning, "totalTokens": total, "modelCalls": 1})
+}
+
+fn vendor_turn(id: &str, usage: Value) -> Value {
+    let mut row = usage.clone();
+    row["turnNumber"] = json!(1);
+    row["turnId"] = json!(id);
+    row["endedAt"] = json!(AT);
+    row["turnCount"] = json!(1);
+    row["primaryModelId"] = json!("grok-4.7");
+    row["modelUsage"] = json!({"grok-4.7": usage});
+    row
+}
+
+#[test]
+fn vendor_shaped_cache_creation_and_reasoning_add_up_to_the_vendor_total() {
+    let cases = [
+        ("observed 2.0.9: reads inside input, reasoning inside output", vendor(22839, 87, 6784, 0, 86, 22926), [16055, 87, 6784, 0]),
+        ("cache creation inside input", vendor(5000, 300, 1000, 2000, 120, 5300), [2000, 300, 1000, 2000]),
+        ("cache creation beside input", vendor(3000, 200, 1000, 500, 50, 3700), [2000, 200, 1000, 500]),
+        ("reasoning beside output", vendor(1000, 100, 0, 0, 40, 1140), [1000, 140, 0, 0]),
+    ];
+    for (name, usage, expected) in cases {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        let total = usage["totalTokens"].as_u64().unwrap();
+        host_session(&h.join(".grok"), PARENT, &[vendor_turn("t-1", usage)]);
+        let answer = scan(h, &["grok"]);
+        let got = sums(&answer, "grok");
+        assert_eq!(got, expected, "{name}");
+        assert_eq!(got.iter().sum::<u64>(), total, "{name}: the four counters make the vendor total");
+        assert_ne!(answer["kinds"]["grok"]["partial"], true, "{name}");
+    }
+}
+
+#[test]
+fn counters_that_cannot_make_the_vendor_total_read_partial() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    host_session(&h.join(".grok"), PARENT, &[vendor_turn("t-1", vendor(1000, 100, 0, 0, 0, 5000))]);
+    let answer = scan(h, &["grok"]);
+    assert_eq!(sums(&answer, "grok"), [1000, 100, 0, 0], "observed counters are kept");
+    assert_eq!(answer["kinds"]["grok"]["partial"], true, "{}", answer["kinds"]["grok"]);
+}

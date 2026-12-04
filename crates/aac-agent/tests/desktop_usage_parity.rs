@@ -1115,3 +1115,51 @@ fn standalone_credentials_omp_and_auth_json_fallbacks_and_handles_table() {
     assert!(!du::handles("retired-provider"));
     assert!(!du::handles("zz-synthetic"));
 }
+
+#[test]
+fn desktop_cursor_credentials_take_a_matching_grok_build_session_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let env_map = BTreeMap::new();
+    let issuer = "https://issuer.example.invalid";
+    let expired = fake_jwt(json!({"sub": "auth0|user_1", "iss": issuer, "exp": 1_000_000_000}));
+    let vscdb = home.join("Library/Application Support/Cursor/User/globalStorage/state.vscdb");
+    fs::create_dir_all(vscdb.parent().unwrap()).unwrap();
+    let conn = Connection::open(&vscdb).unwrap();
+    conn.execute("CREATE TABLE ItemTable(key TEXT PRIMARY KEY,value TEXT)", [])
+        .unwrap();
+    conn.execute(
+        "INSERT INTO ItemTable VALUES(?,?)",
+        rusqlite::params!["cursorAuth/accessToken", &expired],
+    )
+    .unwrap();
+    drop(conn);
+    let grok = |claims: Value| {
+        fs::create_dir_all(home.join(".grok")).unwrap();
+        fs::write(
+            home.join(".grok/auth.json"),
+            json!({"cursor::session": {"key": fake_jwt(claims), "refresh_token": "synthetic"}}).to_string(),
+        )
+        .unwrap();
+    };
+    grok(json!({"sub": "auth0|user_1", "iss": issuer, "exp": 4_000_000_000u64}));
+    let renewed = du::cursor_credentials(home, "mac", Some(&env_map)).expect("cursor cred");
+    assert_ne!(renewed.access, expired);
+    assert_eq!(renewed.expires, Some(4_000_000_000_000.0));
+    assert_eq!(renewed.source, "Grok Build");
+    for claims in [
+        json!({"sub": "auth0|user_2", "iss": issuer, "exp": 4_000_000_000u64}),
+        json!({"sub": "auth0|user_1", "exp": 4_000_000_000u64}),
+        json!({"sub": "auth0|user_1", "iss": 7, "exp": 4_000_000_000u64}),
+    ] {
+        grok(claims.clone());
+        let kept = du::cursor_credentials(home, "mac", Some(&env_map)).expect("cursor cred");
+        assert_eq!(kept.access, expired, "{claims}");
+        assert_eq!(kept.source, "Cursor desktop");
+    }
+    fs::write(home.join(".grok/auth.json"), "not json").unwrap();
+    assert_eq!(
+        du::cursor_credentials(home, "mac", Some(&env_map)).unwrap().access,
+        expired
+    );
+}
