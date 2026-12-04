@@ -1,10 +1,13 @@
 use super::{failed, result, version_tuple};
+use crate::apps::Host;
 use crate::apps::updater::{
     AppRow, CommandSpec, Context, Installed, Probe, Process, Status, UpdateFailure,
     common::version_text,
     processes::{self, same_process},
     shared,
 };
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::time::Duration;
 
 fn package(app_id: &str) -> (&'static str, &'static str) {
@@ -16,6 +19,12 @@ fn package(app_id: &str) -> (&'static str, &'static str) {
 }
 
 const CODEX_APT_ORIGIN: &str = "https://persistent.oaistatic.com/codex-app-prod/linux/deb ";
+const APT_LOCK_FILES: [&str; 3] = [
+    "/var/lib/dpkg/lock-frontend",
+    "/var/lib/dpkg/lock",
+    "/var/cache/apt/archives/lock",
+];
+const APT_LOCK_TIMEOUT: &str = "DPkg::Lock::Timeout=15";
 
 pub(super) async fn detect(cx: &Context, app_id: &'static str) -> Option<Installed> {
     let (name, executable) = package(app_id);
@@ -87,6 +96,82 @@ fn sudo(args: &[&str]) -> CommandSpec {
     CommandSpec::new(argv)
 }
 
+pub(super) fn apt_refresh() -> CommandSpec {
+    sudo(&["/usr/bin/apt-get", "update", "-qq"])
+        .timeout(Duration::from_secs(180))
+        .label("apt-get update")
+}
+
+pub(super) fn apt_install(package: &str) -> CommandSpec {
+    sudo(&[
+        "/usr/bin/apt-get",
+        "-o",
+        APT_LOCK_TIMEOUT,
+        "install",
+        "--only-upgrade",
+        "-y",
+        package,
+    ])
+    .timeout(Duration::from_secs(180))
+    .env("DEBIAN_FRONTEND", "noninteractive")
+    .label("apt-get install")
+}
+
+pub(super) fn apt_lock_refused(output: &str) -> bool {
+    output.lines().any(|line| {
+        let line = line.trim().to_ascii_lowercase();
+        line.starts_with("e: ") && line.contains("lock")
+    })
+}
+
+fn device_parts(device: u64) -> (u64, u64) {
+    (
+        ((device >> 8) & 0xfff) | ((device >> 32) << 12),
+        (device & 0xff) | ((device >> 12) & 0xfff00),
+    )
+}
+
+fn locked_file(field: &str) -> Option<(u64, u64, u64)> {
+    let (device, inode) = field.rsplit_once(':')?;
+    let (major, minor) = device.rsplit_once(':')?;
+    Some((
+        u64::from_str_radix(major, 16).ok()?,
+        u64::from_str_radix(minor, 16).ok()?,
+        inode.parse().ok()?,
+    ))
+}
+
+fn same_file(locked: (u64, u64, u64), stat: (u64, u64)) -> bool {
+    let (major, minor) = device_parts(stat.0);
+    locked.2 == stat.1 && (major == 0 || (locked.0, locked.1) == (major, minor))
+}
+
+pub(super) fn locks_held(table: &str, files: &[(u64, u64)]) -> bool {
+    table.lines().any(|line| {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        fields.contains(&"WRITE")
+            && fields
+                .iter()
+                .filter_map(|field| locked_file(field))
+                .any(|locked| files.iter().any(|file| same_file(locked, *file)))
+    })
+}
+
+pub(super) fn apt_locks_held(host: &Host) -> bool {
+    #[cfg(unix)]
+    let files: Vec<(u64, u64)> = APT_LOCK_FILES
+        .iter()
+        .filter_map(|path| std::fs::metadata(host.system(path)).ok())
+        .map(|info| (info.dev(), info.ino()))
+        .collect();
+    #[cfg(not(unix))]
+    let files: Vec<(u64, u64)> = Vec::new();
+    locks_held(
+        &std::fs::read_to_string("/proc/locks").unwrap_or_default(),
+        &files,
+    )
+}
+
 pub(super) async fn update(cx: &Context, install: &Installed) -> AppRow {
     let mut contexts = Vec::new();
     match flow(cx, install, &mut contexts).await {
@@ -101,6 +186,19 @@ pub(super) async fn update(cx: &Context, install: &Installed) -> AppRow {
                     .collect();
                 let _ = processes::restart_desktops(cx, install, &closed).await;
             }
+            if apt_lock_refused(&failure.output) {
+                cx.record(|record| record.installer_output(&failure.output));
+                let version = install.version.as_deref();
+                return result(
+                    install,
+                    Status::ActionRequired,
+                    version,
+                    version,
+                    Some("apt_lock_held"),
+                    false,
+                    0,
+                );
+            }
             failed(install, failure.code)
         }
     }
@@ -113,8 +211,7 @@ async fn flow(
 ) -> Result<AppRow, UpdateFailure> {
     let before = install.version.as_deref();
     let identity = install.identity.as_deref().unwrap_or_default();
-    cx.run(&sudo(&["/usr/bin/apt-get", "update", "-qq"]).timeout(Duration::from_secs(180)))
-        .await?;
+    cx.run(&apt_refresh()).await?;
     let policy = cx
         .run(
             &CommandSpec::new(["/usr/bin/apt-cache", "policy", identity])
@@ -171,6 +268,22 @@ async fn flow(
         } else {
             candidate.as_str()
         };
+        let locked = || {
+            apt_locks_held(&cx.host).then(|| {
+                result(
+                    install,
+                    Status::ActionRequired,
+                    before,
+                    before,
+                    Some("apt_lock_held"),
+                    false,
+                    0,
+                )
+            })
+        };
+        if !restart_only && let Some(row) = locked() {
+            return Ok(row);
+        }
         return Ok(super::bridge::codex_bridge(
             cx,
             super::bridge::BridgeMode::Desktop,
@@ -180,20 +293,22 @@ async fn flow(
         )
         .await);
     }
+    if apt_locks_held(&cx.host) {
+        return Ok(result(
+            install,
+            Status::ActionRequired,
+            before,
+            before,
+            Some("apt_lock_held"),
+            false,
+            0,
+        ));
+    }
     *contexts = processes::main_contexts(cx, install).await?;
     let forced =
         processes::terminate_desktops(cx, install, contexts, Duration::from_secs(15), || Ok(()))
             .await?;
-    let mut upgrade = sudo(&[
-        "/usr/bin/apt-get",
-        "install",
-        "--only-upgrade",
-        "-y",
-        identity,
-    ])
-    .timeout(Duration::from_secs(180));
-    upgrade = upgrade.env("DEBIAN_FRONTEND", "noninteractive");
-    cx.run(&upgrade).await?;
+    cx.run(&apt_install(identity)).await?;
     let refreshed = detect(cx, install.app_id)
         .await
         .filter(|found| found.version.as_deref() != before)

@@ -628,5 +628,84 @@
       "forcedStops": 0,
       "restartTargets": []
     }
+  },
+  {
+    "host": "ubuntu",
+    "app": "codex-desktop",
+    "row": {
+      "appId": "codex-desktop",
+      "platform": "ubuntu",
+      "status": "action_required",
+      "messageCode": "apt_lock_held",
+      "previousVersion": "26.1123.92249",
+      "version": "26.1123.92249",
+      "manager": "apt",
+      "updateAttempted": true,
+      "restartedProcesses": 1,
+      "forcedStops": 0,
+      "diagnostics": {
+        "cause": "in_use",
+        "tool": "apt-get",
+        "exitCode": 100,
+        "phases": {
+          "checking": 0,
+          "updating": 7715
+        },
+        "output": "E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 1516509 (unattended-upgr)"
+      }
+    },
+    "expected": {
+      "appId": "codex-desktop",
+      "appLabel": "Codex Desktop",
+      "platform": "ubuntu",
+      "status": "action_required",
+      "previousVersion": "26.1123.92249",
+      "version": "26.1123.92249",
+      "manager": "apt",
+      "message": "Ubuntu's package manager is busy with another install, so nothing changed; run Update apps again when it finishes.",
+      "updateAttempted": true,
+      "restartedProcesses": 1,
+      "forcedStops": 0,
+      "diagnostics": {
+        "cause": "in_use",
+        "tool": "apt-get",
+        "exitCode": 100,
+        "phases": {
+          "checking": 0,
+          "updating": 7715
+        },
+        "output": "E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 1516509 (unattended-upgr)"
+      },
+      "restartTargets": []
+    }
+  },
+  {
+    "host": "ubuntu",
+    "app": "claude-desktop",
+    "row": {
+      "appId": "claude-desktop",
+      "platform": "ubuntu",
+      "status": "action_required",
+      "messageCode": "apt_lock_held",
+      "previousVersion": "1.0.0",
+      "version": "1.0.0",
+      "manager": "apt",
+      "updateAttempted": false,
+      "restartedProcesses": 0
+    },
+    "expected": {
+      "appId": "claude-desktop",
+      "appLabel": "Claude Desktop",
+      "platform": "ubuntu",
+      "status": "action_required",
+      "previousVersion": "1.0.0",
+      "version": "1.0.0",
+      "manager": "apt",
+      "message": "Ubuntu's package manager is busy with another install, so nothing changed; run Update apps again when it finishes.",
+      "updateAttempted": false,
+      "restartedProcesses": 0,
+      "forcedStops": 0,
+      "restartTargets": []
+    }
   }
 ]

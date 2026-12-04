@@ -1,5 +1,5 @@
 #![cfg(test)]
-use super::bridge::{self, BridgeMode, Deps, MarkerChange, Request, StopError};
+use super::bridge::{self, BridgeMode, Deps, MarkerChange, Request, StopError, UpdateError};
 use super::*;
 use crate::apps::updater::{
     AppRow, CommandOutput, CommandSpec, Diagnostics, Downloaded, Fingerprint, Platform, Probe,
@@ -1564,6 +1564,285 @@ async fn apt_failure_reports_its_code_and_dpkg_timeout_is_check_timeout() {
     assert_eq!(found.probe, Probe::Timeout);
 }
 
+#[cfg(target_os = "linux")]
+fn held_dpkg_frontend_lock(root: &Path) -> std::fs::File {
+    let path = root.join("system/var/lib/dpkg/lock-frontend");
+    std::fs::create_dir_all(path.parent().expect("fixture")).expect("fixture");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .expect("fixture");
+    let claim = libc::flock {
+        l_start: 0,
+        l_len: 0,
+        l_pid: 0,
+        l_type: libc::F_WRLCK as libc::c_short,
+        l_whence: libc::SEEK_SET as libc::c_short,
+    };
+    nix::fcntl::fcntl(&file, nix::fcntl::FcntlArg::F_SETLK(&claim))
+        .expect("take the dpkg frontend lock");
+    file
+}
+
+fn apt_package(app_id: &'static str) -> (&'static str, &'static str) {
+    if app_id == "codex-desktop" {
+        (
+            "chatgpt",
+            "https://persistent.oaistatic.com/codex-app-prod/linux/deb",
+        )
+    } else {
+        ("claude-desktop", "https://pkg.claude.test/deb")
+    }
+}
+
+fn apt_policy(app_id: &'static str) -> String {
+    let (name, origin) = apt_package(app_id);
+    format!(
+        "{name}:\n  Installed: 1.0.0\n  Candidate: 2.0.0\n  Version table:\n *** 2.0.0 500\n        500 {origin} stable/main amd64 Packages\n        100 /var/lib/dpkg/status\n"
+    )
+}
+
+fn apt_madison(app_id: &'static str) -> String {
+    let (name, origin) = apt_package(app_id);
+    format!("{name} | 2.0.0 | {origin} stable/main amd64 Packages")
+}
+
+fn apt_executable(root: &Path, app_id: &'static str) {
+    let file = match app_id {
+        "codex-desktop" => "chatgpt/ChatGPT",
+        _ => "claude-desktop/claude-desktop",
+    };
+    let path = root.join("system/usr/lib").join(file);
+    std::fs::create_dir_all(path.parent().expect("fixture")).expect("fixture");
+    std::fs::write(path, b"elf").expect("fixture");
+}
+
+const APT_LOCK_REFUSED: &str = "Reading package lists...\nE: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 1516509 (unattended-upgr)\nE: Unable to acquire the dpkg frontend lock (/var/lib/dpkg/lock-frontend), is another process using it?\n";
+
+fn apt_fake(
+    install: impl Fn(&[String]) -> Result<String, UpdateFailure> + Send + Sync + 'static,
+) -> Arc<Fake> {
+    Fake::new(move |argv| {
+        if argv.iter().any(|arg| arg == "policy") {
+            return Ok(apt_policy(if argv.last() == Some(&"chatgpt".to_owned()) {
+                "codex-desktop"
+            } else {
+                "claude-desktop"
+            }));
+        }
+        if argv.iter().any(|arg| arg == "madison") {
+            return Ok(apt_madison("codex-desktop"));
+        }
+        if argv[0] == "/usr/bin/dpkg-query" {
+            return Ok("1.0.0".into());
+        }
+        if argv.iter().any(|arg| arg == "--only-upgrade") {
+            return install(argv);
+        }
+        Ok(String::new())
+    })
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_held_apt_lock_closes_no_desktop_installs_nothing_and_asks_to_run_again() {
+    let root = temp();
+    let lock = held_dpkg_frontend_lock(root.path());
+    for app in ["codex-desktop", "claude-desktop"] {
+        apt_executable(root.path(), app);
+    }
+    for app in ["codex-desktop", "claude-desktop"] {
+        let fake = apt_fake(|_| panic!("no install may start while the lock is held"));
+        let cx = context(root.path(), Platform::Ubuntu, fake.clone());
+        let value = attempt(updater(app).expect("fixture"), &cx).await;
+        expect(
+            &value,
+            "action_required",
+            "apt_lock_held",
+            Some("1.0.0"),
+            false,
+        );
+        assert_eq!(*fake.scans.lock().expect("fixture"), 0, "{app}");
+        assert!(!fake.ran("--only-upgrade"), "{app}");
+        assert_eq!(value.restarted_processes, 0, "{app}");
+        assert_eq!(value.to_value()["diagnostics"]["cause"], "in_use", "{app}");
+    }
+    drop(lock);
+    let fake = apt_fake(|_| Ok(String::new()));
+    let cx = context(root.path(), Platform::Ubuntu, fake.clone());
+    let value = attempt(updater("claude-desktop").expect("fixture"), &cx).await;
+    assert!(
+        fake.ran("--only-upgrade"),
+        "a free lock lets the install start"
+    );
+    assert_ne!(
+        (value.status, value.message_code()),
+        (Status::ActionRequired, "apt_lock_held")
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn apt_refusing_the_lock_keeps_its_error_line_names_apt_get_and_asks_to_run_again() {
+    let root = temp();
+    apt_executable(root.path(), "claude-desktop");
+    let fake = apt_fake(|_| {
+        Err(UpdateFailure {
+            output: APT_LOCK_REFUSED.into(),
+            exit_code: Some(100),
+            ..UpdateFailure::failed()
+        })
+    });
+    let cx = context(root.path(), Platform::Ubuntu, fake.clone());
+    let value = attempt(updater("claude-desktop").expect("fixture"), &cx).await;
+    expect(
+        &value,
+        "action_required",
+        "apt_lock_held",
+        Some("1.0.0"),
+        false,
+    );
+    let diagnostics = value.to_value()["diagnostics"].clone();
+    assert_eq!(
+        diagnostics["output"],
+        "E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 1516509 (unattended-upgr) | E: Unable to acquire the dpkg frontend lock (/var/lib/dpkg/lock-frontend), is another process using it?"
+    );
+    assert_eq!(diagnostics["tool"], "apt-get");
+    assert_eq!(diagnostics["exitCode"], 100);
+    assert_eq!(diagnostics["cause"], "in_use");
+    let runs = fake.runs.lock().expect("fixture");
+    let install = runs
+        .iter()
+        .find(|argv| argv.iter().any(|arg| arg == "--only-upgrade"))
+        .expect("the install ran");
+    assert_eq!(
+        install
+            .iter()
+            .position(|arg| arg == "-o")
+            .map(|at| &install[at + 1]),
+        Some(&"DPkg::Lock::Timeout=15".to_owned())
+    );
+}
+
+#[test]
+fn apt_locks_read_write_locks_on_the_lock_files_from_the_lock_table() {
+    let table = "1: FLOCK  ADVISORY  WRITE 1000 00:1d:12345 0 EOF\n\
+                 8: POSIX  ADVISORY  WRITE 1516509 fc:00:655695 0 EOF\n\
+                 6: POSIX  ADVISORY  WRITE 1516509 fd:04:655559 0 EOF\n\
+                 9: POSIX  ADVISORY  READ 12 fc:00:655694 0 EOF\n\
+                 10: FLOCK  ADVISORY  WRITE 20 fd:01:98765 0 EOF\n";
+    let files = [(0xfc00, 655695), (0xfc00, 655694), (0xfd04, 655559)];
+    assert!(linux::locks_held(table, &files));
+    assert!(linux::locks_held(table, &[(0xfc00, 655695)]));
+    assert!(
+        linux::locks_held(table, &[(0xfd04, 655559)]),
+        "a minor number above one digit"
+    );
+    assert!(
+        !linux::locks_held(table, &[(0xfc00, 655559)]),
+        "a device that differs in its minor number"
+    );
+    assert!(
+        linux::locks_held(table, &[(0x5a, 655695)]),
+        "an anonymous subvolume device matches by inode"
+    );
+    assert!(linux::locks_held(
+        "11: -> POSIX  ADVISORY  WRITE 20 fc:00:655695 0 EOF\n",
+        &files
+    ));
+    assert!(
+        !linux::locks_held(table, &[(0xfc00, 655694)]),
+        "a read lock"
+    );
+    assert!(
+        !linux::locks_held(table, &[(0xfc01, 655695)]),
+        "another device"
+    );
+    assert!(!linux::locks_held(table, &[(0xfc00, 1)]), "another inode");
+    assert!(!linux::locks_held("", &files), "no table");
+}
+
+#[tokio::test]
+async fn apt_update_keeps_the_refusal_and_names_apt_get() {
+    let refused = |output: &'static str| {
+        Fake::new(move |_| {
+            Err(UpdateFailure {
+                output: output.into(),
+                exit_code: Some(100),
+                ..UpdateFailure::failed()
+            })
+        })
+    };
+    let cx = context(temp().path(), Platform::Ubuntu, refused(APT_LOCK_REFUSED));
+    assert_eq!(bridge::apt_update(&cx).await, Err(UpdateError::AptLock));
+    let diagnostics = cx.record(|record| {
+        record.export(&json!({"status": "action_required", "messageCode": "apt_lock_held"}))
+    });
+    assert_eq!(diagnostics["tool"], "apt-get");
+    assert_eq!(diagnostics["exitCode"], 100);
+    assert_eq!(diagnostics["cause"], "in_use");
+    assert_eq!(
+        diagnostics["output"],
+        "E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 1516509 (unattended-upgr) | E: Unable to acquire the dpkg frontend lock (/var/lib/dpkg/lock-frontend), is another process using it?"
+    );
+    let cx = context(
+        temp().path(),
+        Platform::Ubuntu,
+        refused("E: Unable to locate package chatgpt\n"),
+    );
+    assert_eq!(bridge::apt_update(&cx).await, Err(UpdateError::Other));
+}
+
+#[tokio::test]
+async fn bridge_desktop_apt_lock_after_the_close_reopens_and_asks_to_run_again() {
+    let planned = RestartPlan {
+        daemon: false,
+        desktops: 1,
+    };
+    let mut deps = Bridge::new().idle(planned, 1, false);
+    deps.apt_lock = true;
+    let output = bridge::execute(&mut deps, &desktop("2.0.0")).await;
+    assert_eq!(
+        (output.status, output.code),
+        (Status::ActionRequired, "apt_lock_held")
+    );
+    assert_eq!(
+        (
+            output.previous.as_deref(),
+            output.version.as_deref(),
+            output.attempted,
+            output.restarted,
+        ),
+        (Some("1.0.0"), Some("1.0.0"), true, 1)
+    );
+    assert!(deps.events.contains(&"start"));
+    assert_eq!(deps.marker, None);
+    let row = output.row(BridgeMode::Desktop).to_value();
+    assert_eq!(
+        (
+            row["appId"].clone(),
+            row["manager"].clone(),
+            row["updateAttempted"].clone()
+        ),
+        (json!("codex-desktop"), json!("apt"), json!(true))
+    );
+    let mut deps = Bridge::new().idle(planned, 0, false);
+    deps.apt_lock = true;
+    let output = bridge::execute(&mut deps, &desktop("2.0.0")).await;
+    assert_eq!(
+        (output.status, output.code),
+        (Status::RestartFailed, "restart_failed")
+    );
+    assert_eq!(
+        deps.marker,
+        json!({"version": "1.0.0", "desktop": true, "desktops": 1, "target": "2.0.0"})
+            .as_object()
+            .cloned()
+    );
+}
+
 #[tokio::test]
 async fn attempt_reports_a_current_mac_claude_desktop() {
     let root = temp();
@@ -1779,6 +2058,7 @@ struct Bridge {
     version: String,
     updates_to: Option<String>,
     update_fails: bool,
+    apt_lock: bool,
     events: Vec<&'static str>,
     marker: Option<Map<String, Value>>,
     busy: u32,
@@ -1798,6 +2078,7 @@ impl Bridge {
             version: "1.0.0".into(),
             updates_to: Some("2.0.0".into()),
             update_fails: false,
+            apt_lock: false,
             events: Vec::new(),
             marker: None,
             busy: 2,
@@ -1836,13 +2117,16 @@ impl Deps for Bridge {
     async fn read_version(&mut self) -> Result<String, ()> {
         Ok(self.version.clone())
     }
-    async fn update(&mut self) -> Result<(), ()> {
+    async fn update(&mut self) -> Result<(), UpdateError> {
         self.events.push("update");
+        if self.apt_lock {
+            return Err(UpdateError::AptLock);
+        }
         if let Some(version) = self.updates_to.clone() {
             self.version = version;
         }
         if self.update_fails {
-            return Err(());
+            return Err(UpdateError::Other);
         }
         Ok(())
     }

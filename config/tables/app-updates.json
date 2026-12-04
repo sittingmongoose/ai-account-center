@@ -54,6 +54,7 @@
     "source_disabled": "Its package source is turned off on this computer, so it cannot update here. An Ubuntu upgrade turns these sources off; turn it back on to update.",
     "check_in_app": "The download was blocked; open the app to check for updates.",
     "codex_busy": "Codex is busy with a task; run Update apps again when it is idle.",
+    "apt_lock_held": "Ubuntu's package manager is busy with another install, so nothing changed; run Update apps again when it finishes.",
     "check_timeout": "Check timed out: the app did not answer in time.",
     "host_timeout": "Timed out: this computer did not finish in time.",
     "task_failed": "The Windows updater task stopped before reporting this app's result.",

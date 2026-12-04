@@ -249,7 +249,7 @@ impl Diagnostics {
             .copied()
             .filter(|line| {
                 let lower = line.to_ascii_lowercase();
-                lower.contains("error") || lower.contains("err!")
+                lower.contains("error") || lower.contains("err!") || lower.starts_with("e: ")
             })
             .filter(|line| !line.contains("A complete log of this run"))
             .collect();
@@ -355,7 +355,8 @@ fn code_cause(code: &str) -> Option<&'static str> {
         | "busy"
         | "codex_busy"
         | "cursor_update_staged"
-        | "package_in_use" => "in_use",
+        | "package_in_use"
+        | "apt_lock_held" => "in_use",
         "timeout" | "check_timeout" | "host_timeout" | "t3_install_timeout" => "timeout",
         "t3_install_failed:installer" | "version_went_down" => "installer_failed",
         _ => return None,

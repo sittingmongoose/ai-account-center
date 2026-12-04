@@ -60,7 +60,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.31", features = ["signal", "process", "term", "poll", "user"] }
+nix = { version = "0.31", features = ["signal", "process", "term", "poll", "user", "fs"] }
 
 [dev-dependencies]
 aac-config.workspace = true

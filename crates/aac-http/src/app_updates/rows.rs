@@ -178,7 +178,7 @@ pub(super) fn normalize(host: Host, app: &str, row: &Value) -> Option<Value> {
                 && status == "updated"
                 && targets.iter().any(|target| target["kind"] == "systemd")
         }
-        "source_disabled" | "in_use" => status == "action_required",
+        "source_disabled" | "in_use" | "apt_lock_held" => status == "action_required",
         "desktop_reopened" => reopens && status == "updated",
         "store_no_newer" => app == "codex-desktop" && windows && status == "current",
         "store_update_in_app" => app == "codex-desktop" && windows && status == "action_required",

@@ -403,6 +403,13 @@ fn causes_and_tools_are_the_fixed_words() {
         ("installer_failed", None)
     );
     assert_eq!(
+        common::cause_for(
+            &json!({"status":"action_required","messageCode":"apt_lock_held"}),
+            Some(100)
+        ),
+        ("in_use", None)
+    );
+    assert_eq!(
         common::cause_for(&json!({"status":"failed","messageCode":"Bad Code"}), None),
         ("unknown", Some("unlisted".into()))
     );

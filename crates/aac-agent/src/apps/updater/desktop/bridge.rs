@@ -78,12 +78,18 @@ pub(super) enum StopError {
     Failed,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum UpdateError {
+    AptLock,
+    Other,
+}
+
 #[allow(async_fn_in_trait)]
 pub(super) trait Deps {
     fn now(&self) -> u64;
     async fn sleep(&mut self, millis: u64);
     async fn read_version(&mut self) -> Result<String, ()>;
-    async fn update(&mut self) -> Result<(), ()>;
+    async fn update(&mut self) -> Result<(), UpdateError>;
     fn marked(&self) -> Option<Map<String, Value>>;
     fn change(&mut self, change: &MarkerChange) -> bool;
     async fn restart_proxies(&mut self) -> Result<u32, ()>;
@@ -197,6 +203,7 @@ struct Run {
     installed: bool,
     updating: bool,
     busy: bool,
+    apt_lock: bool,
     stop_failed: bool,
     prior: usize,
     nothing_owed: bool,
@@ -264,6 +271,31 @@ async fn take_installed(deps: &mut impl Deps, output: &mut Output, state: &mut R
     }
 }
 
+pub(super) async fn apt_update(cx: &Context) -> Result<String, UpdateError> {
+    let failure = match cx
+        .run(&super::linux::apt_install("chatgpt").capture())
+        .await
+    {
+        Ok(output) => return Ok(output.stdout),
+        Err(failure) => failure,
+    };
+    cx.record(|record| record.installer_output(&failure.output));
+    match super::linux::apt_lock_refused(&failure.output) {
+        true => Err(UpdateError::AptLock),
+        false => Err(UpdateError::Other),
+    }
+}
+
+async fn run_update(deps: &mut impl Deps, state: &mut Run) -> Result<(), ()> {
+    match deps.update().await {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            state.apt_lock = error == UpdateError::AptLock;
+            Err(())
+        }
+    }
+}
+
 async fn attempt(
     deps: &mut impl Deps,
     request: &Request,
@@ -296,7 +328,7 @@ async fn attempt(
     } else {
         output.attempted = true;
         state.updating = true;
-        deps.update().await?;
+        run_update(deps, state).await?;
         state.updating = false;
         if !take_installed(deps, output, state).await {
             return Ok(());
@@ -345,7 +377,7 @@ async fn attempt(
         output.attempted = !request.restart_only;
         state.updating = true;
         if !request.restart_only {
-            deps.update().await?;
+            run_update(deps, state).await?;
         }
         state.updating = false;
         if !take_installed(deps, output, state).await {
@@ -461,6 +493,8 @@ async fn recover(deps: &mut impl Deps, request: &Request, output: &mut Output, s
         let owed = !state.nothing_owed && (state.prior > 0 || state.changed() || pending);
         (output.status, output.code) = if owed {
             (Status::RestartFailed, "restart_failed")
+        } else if state.apt_lock {
+            (Status::ActionRequired, "apt_lock_held")
         } else {
             (Status::Failed, "update_failed")
         };
@@ -769,24 +803,9 @@ impl Deps for NativeDeps<'_> {
         }
     }
 
-    async fn update(&mut self) -> Result<(), ()> {
+    async fn update(&mut self) -> Result<(), UpdateError> {
         match self.mode {
-            BridgeMode::Desktop => self
-                .run(
-                    &[
-                        "/usr/bin/sudo",
-                        "-n",
-                        "/usr/bin/apt-get",
-                        "install",
-                        "--only-upgrade",
-                        "-y",
-                        "chatgpt",
-                    ]
-                    .map(std::ffi::OsStr::new),
-                    180,
-                )
-                .await
-                .map(drop),
+            BridgeMode::Desktop => apt_update(self.cx).await.map(drop),
             BridgeMode::Cli => {
                 let executable = self.executable.clone();
                 self.run(
@@ -795,6 +814,7 @@ impl Deps for NativeDeps<'_> {
                 )
                 .await
                 .map(drop)
+                .map_err(|_| UpdateError::Other)
             }
         }
     }
