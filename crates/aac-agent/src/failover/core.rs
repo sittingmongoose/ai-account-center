@@ -1,8 +1,6 @@
 use super::{dispatch, *};
 use std::time::{Duration, Instant};
 const CODEX: &str = "https://chatgpt.com/backend-api/wham/usage";
-const PROFILE: &str = "https://api.anthropic.com/api/oauth/profile";
-const USAGE: &str = "https://api.anthropic.com/api/oauth/usage?cedar_ember=1";
 fn now() -> i64 {
     aac_core::UtcMs::now().map(|v| v.get() as i64).unwrap_or(0)
 }
@@ -83,7 +81,7 @@ impl Client {
     }
     async fn get(&self, url: &str, token: &str, account: Option<&str>) -> Result<Value, Value> {
         let error = |code, retry: &Value| dispatch::failure(code, &Value::Null, retry);
-        if ![CODEX, PROFILE, USAGE].contains(&url) {
+        if url != CODEX {
             return Err(error("unavailable", &Value::Null));
         }
         let remaining = self.deadline.saturating_duration_since(Instant::now());
@@ -94,24 +92,17 @@ impl Client {
         let destination = self.endpoint.as_deref().unwrap_or(url);
         #[cfg(not(test))]
         let destination = url;
-        let mut request = self
+        let request = self
             .client
             .get(destination)
             .timeout(remaining.min(Duration::from_secs(5)))
             .header("Authorization", format!("Bearer {token}"))
-            .header("Accept", "application/json");
-        if url == CODEX {
-            request = request
-                .header("ChatGPT-Account-Id", account.unwrap_or(""))
-                .header(
-                    "User-Agent",
-                    "codex_cli_rs/0.76.0 (Debian 13.0.0; x86_64) WindowsTerminal",
-                );
-        } else {
-            request = request
-                .header("anthropic-beta", "oauth-2025-04-20")
-                .header("User-Agent", "CCS-ReadOnly-Usage/1.0");
-        }
+            .header("Accept", "application/json")
+            .header("ChatGPT-Account-Id", account.unwrap_or(""))
+            .header(
+                "User-Agent",
+                "codex_cli_rs/0.76.0 (Debian 13.0.0; x86_64) WindowsTerminal",
+            );
         let mut response = request
             .send()
             .await

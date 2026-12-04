@@ -574,6 +574,25 @@ async fn get(
         Failure(code, retry)
     })
 }
+async fn usage(
+    client: &Client,
+    token: &str,
+    user_agent: &str,
+    observed: &mut Vec<Value>,
+) -> Result<Value, Failure> {
+    let result = client.usage(token, user_agent).await;
+    let (status, retry) = match &result {
+        Ok(_) => (Some(200), None),
+        Err(e) => (e.status, e.retry_after),
+    };
+    if observed.len() < 5 {
+        observed.push(json!({"stage":"oauth_usage","status":status,"retryAfterSeconds":retry}));
+    }
+    result.map_err(|e| {
+        let (code, retry) = failure_code(e);
+        Failure(code, retry)
+    })
+}
 async fn collect_inner(
     candidate: &Value,
     c: &Context,
@@ -622,7 +641,9 @@ async fn collect_inner(
         return Err(Failure("identity_mismatch", None));
     }
     verify_root()?;
-    let usage = get(&client, http::USAGE, "oauth_usage", token, observed).await?;
+    let version_dirs = http::cli_version_dirs(home, root.as_deref());
+    let user_agent = http::cli_user_agent(&version_dirs);
+    let usage = usage(&client, token, &user_agent, observed).await?;
     verify_root()?;
     let mut windows = normalize::normalize_windows(&usage);
     windows.extend(normalize::normalize_reset_credits(
@@ -670,6 +691,9 @@ async fn collect_inner(
         sample["planClass"] = json!(class);
     }
     sample["optionalExtras"] = json!({"resetCredits":reset,"prepaidBalance":prepaid_status});
+    if let Some(reason) = normalize::reset_ineligible_reason(&usage["cedar_ember"]) {
+        sample["resetIneligibleReason"] = json!(reason);
+    }
     sample["optionalExtrasContext"] = json!(aac_core::sha256_hex(
         json!([
             "claude-optional-oauth-v1",
@@ -2244,7 +2268,10 @@ mod tests {
             let (origin, worker) = server_with(vec![
                 ("200 OK", max_profile().to_string()),
                 ("200 OK", usage.to_string()),
-                ("200 OK", json!({"amount":2500,"currency":"USD"}).to_string()),
+                (
+                    "200 OK",
+                    json!({"amount":2500,"currency":"USD"}).to_string(),
+                ),
             ]);
             crate::claude_usage::http::TEST_ORIGIN.with(|o| *o.borrow_mut() = Some(origin));
             let _guard = OriginGuard;
@@ -2257,9 +2284,9 @@ mod tests {
                     .as_array()
                     .unwrap()
                     .iter()
-                    .any(|w| w["key"]
-                        .as_str()
-                        .is_some_and(|k| k == "reset_credits_available" || k.starts_with("reset_credit_"))),
+                    .any(|w| w["key"].as_str().is_some_and(
+                        |k| k == "reset_credits_available" || k.starts_with("reset_credit_")
+                    )),
                 "{sample}"
             );
             assert_eq!(

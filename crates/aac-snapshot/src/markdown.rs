@@ -3,7 +3,7 @@
 //! are a live external contract other agents read every minute, pinned by the golden test.
 
 use crate::js::{self, amount, member, span, utc};
-use crate::projection::{ProjectedAccount, host_name};
+use crate::projection::{ProjectedAccount, host_name, is_reset_ineligible_reason};
 use serde_json::{Value, json};
 
 fn status_words(status: &str) -> &'static str {
@@ -625,6 +625,15 @@ pub fn render_snapshot_markdown(snapshot: &Value, sign_in_now: i64) -> String {
                 lines.push(format!("  - {}", window_text(window, now)));
             }
         }
+        if (status == "ok" || status == "cached")
+            && let Some(reason) = member(account, "resetIneligibleReason")
+                .as_str()
+                .filter(|reason| is_reset_ineligible_reason(reason))
+        {
+            lines.push(format!(
+                "  - Rate-limit resets: unavailable (ineligible: {reason})"
+            ));
+        }
         lines.push(String::new());
     }
     let sign_in = member(snapshot, "signIn")
@@ -668,6 +677,7 @@ fn projected_account(account: &Value) -> ProjectedAccount {
         active: false,
         status: String::new(),
         cache_reason: None,
+        reset_ineligible_reason: None,
         sampled_at: None,
         age_seconds: None,
         hidden: false,

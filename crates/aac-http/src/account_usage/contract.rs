@@ -470,6 +470,24 @@ fn opt_str(s: Option<String>) -> Value {
     s.map(Value::String).unwrap_or(Value::Null)
 }
 
+/// Allowlisted Claude reset-ineligibility reasons.
+pub const RESET_INELIGIBLE_REASONS: [&str; 9] = [
+    "surface",
+    "cli_version",
+    "config_off",
+    "tier",
+    "seat",
+    "mobile",
+    "tenure",
+    "other_experiment",
+    "other",
+];
+
+/// Whether a Claude reset-ineligibility reason is allowlisted.
+pub fn is_reset_ineligible_reason(reason: &str) -> bool {
+    RESET_INELIGIBLE_REASONS.contains(&reason)
+}
+
 /// A normalized reading (the persisted `UsageReading`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct UsageReading {
@@ -491,6 +509,8 @@ pub struct UsageReading {
     pub optional_extras_context: Option<String>,
     /// The optional-extra availability.
     pub optional_extras: Option<Value>,
+    /// The allowlisted Claude reset-ineligibility reason, when reported.
+    pub reset_ineligible_reason: Option<String>,
 }
 
 impl UsageReading {
@@ -511,6 +531,9 @@ impl UsageReading {
         }
         if let Some(extras) = &self.optional_extras {
             out.insert("optionalExtras".into(), extras.clone());
+        }
+        if let Some(reason) = &self.reset_ineligible_reason {
+            out.insert("resetIneligibleReason".into(), json!(reason));
         }
         Value::Object(out)
     }
@@ -609,6 +632,7 @@ pub fn parse_reading(value: &Value, now: f64) -> Option<UsageReading> {
         windows,
         optional_extras_context: None,
         optional_extras: None,
+        reset_ineligible_reason: None,
     };
     if let Some(ctx) = obj.get("optionalExtrasContext").and_then(Value::as_str)
         && hex_digest(ctx)
@@ -624,6 +648,11 @@ pub fn parse_reading(value: &Value, now: f64) -> Option<UsageReading> {
         {
             reading.optional_extras = Some(json!({"resetCredits": rc, "prepaidBalance": pb}));
         }
+    }
+    if let Some(reason) = obj.get("resetIneligibleReason").and_then(Value::as_str)
+        && is_reset_ineligible_reason(reason)
+    {
+        reading.reset_ineligible_reason = Some(reason.to_owned());
     }
     Some(reading)
 }
@@ -686,6 +715,7 @@ pub fn strip_claude_extras(reading: &UsageReading) -> UsageReading {
         .retain(|w| extra_group(w.get("key").and_then(Value::as_str).unwrap_or("")).is_none());
     result.optional_extras = None;
     result.optional_extras_context = None;
+    result.reset_ineligible_reason = None;
     result
 }
 

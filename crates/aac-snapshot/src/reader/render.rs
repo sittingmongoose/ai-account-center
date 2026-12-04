@@ -479,6 +479,13 @@ pub(super) fn show(
             for w in rows(a, "windows") {
                 let _ = writeln!(out, "{}", window(w, a, now, stale_limit(v)));
             }
+            let reset_reason = s(a, "resetIneligibleReason");
+            if crate::projection::is_reset_ineligible_reason(reset_reason) {
+                let _ = writeln!(
+                    out,
+                    "    Rate-limit resets: unavailable (ineligible: {reset_reason})"
+                );
+            }
         }
     }
     out.push_str(&sign_in(v, o, now));

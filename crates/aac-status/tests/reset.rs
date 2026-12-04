@@ -266,6 +266,8 @@ fn a_claude_no_send_receipt_names_the_identity_or_grant_reason_it_proved() {
     for (reason, kept) in [
         ("identity-changed", json!("identity-changed")),
         ("grant-unavailable", json!("grant-unavailable")),
+        ("reset-ineligible-surface", json!("reset-ineligible-surface")),
+        ("reset-ineligible-cli-version", json!("reset-ineligible-cli-version")),
         ("signed-out", json!("signed-out")),
         ("rate-limited", json!("rate-limited")),
         ("exact-grant-unavailable", Value::Null),

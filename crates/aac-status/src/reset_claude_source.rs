@@ -132,6 +132,24 @@ fn login_reason(raw: &Value) -> Option<&'static str> {
     }
 }
 
+fn ineligible_reason(raw: &Value) -> Option<&'static str> {
+    if raw["unavailable"] != true {
+        return None;
+    }
+    match raw["reason"].as_str()? {
+        "reset-ineligible-surface" => Some("reset-ineligible-surface"),
+        "reset-ineligible-cli-version" => Some("reset-ineligible-cli-version"),
+        "reset-ineligible-config-off" => Some("reset-ineligible-config-off"),
+        "reset-ineligible-tier" => Some("reset-ineligible-tier"),
+        "reset-ineligible-seat" => Some("reset-ineligible-seat"),
+        "reset-ineligible-mobile" => Some("reset-ineligible-mobile"),
+        "reset-ineligible-tenure" => Some("reset-ineligible-tenure"),
+        "reset-ineligible-other-experiment" => Some("reset-ineligible-other-experiment"),
+        "reset-ineligible-other" => Some("reset-ineligible-other"),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CapturedIdentity {
     pub account: String,
@@ -219,6 +237,9 @@ pub fn read_target(
     }
     if raw["unavailable"] == true && raw["reason"].as_str() == Some("rate-limited") {
         return Err(after_capture("rate-limited"));
+    }
+    if let Some(reason) = ineligible_reason(&raw) {
+        return Err(after_capture(reason));
     }
     if raw["unavailable"] == true {
         return Err(after_capture("stale-inventory"));

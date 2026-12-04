@@ -280,6 +280,36 @@ pub fn why_not(reason: &str, provider: &str) -> String {
         "claim-token-outstanding" => "A claim started on another page may still arrive. Check again before using another reset.".into(),
         "already-running" => "A reset read for this account is already running. Try again in a moment.".into(),
         "check-again-required" => "A reset claim on this account is still unconfirmed.".into(),
+        "reset-ineligible-surface" => {
+            "Claude rejected this client surface for rate-limit resets (surface).".into()
+        }
+        "reset-ineligible-cli-version" => {
+            "Claude requires a newer Claude Code version for rate-limit resets (cli_version)."
+                .into()
+        }
+        "reset-ineligible-config-off" => {
+            "Claude reported rate-limit resets are off for this account (config_off).".into()
+        }
+        "reset-ineligible-tier" => {
+            "Claude reported this plan tier is ineligible for rate-limit resets (tier).".into()
+        }
+        "reset-ineligible-seat" => {
+            "Claude reported this seat is ineligible for rate-limit resets (seat).".into()
+        }
+        "reset-ineligible-mobile" => {
+            "Claude reported this mobile sign-in is ineligible for rate-limit resets (mobile)."
+                .into()
+        }
+        "reset-ineligible-tenure" => {
+            "Claude reported this account is ineligible for rate-limit resets due to tenure (tenure)."
+                .into()
+        }
+        "reset-ineligible-other-experiment" => {
+            "Claude reported this account is in another reset experiment (other_experiment).".into()
+        }
+        "reset-ineligible-other" => {
+            "Claude reported this account is ineligible for rate-limit resets (other).".into()
+        }
         _ => CANT_USE_NOW.into(),
     }
 }

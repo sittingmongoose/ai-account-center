@@ -323,6 +323,11 @@ requires one eligible account and organization for the email. AAC explains
 when there is no matching Claude Code login or when several distinct logins
 match. A pinned read or claim selects the login matching its target and
 verifies the identity with Claude before use.
+When Claude answers `cedar_ember.eligible: false`, AAC maps its allowlisted
+`ineligible_reason` (`surface`, `cli_version`, `config_off`, `tier`, `seat`,
+`mobile`, `tenure`, `other_experiment`, or `other` for anything else) to
+`reset-ineligible-*` so Details names why resets are unavailable instead of
+collapsing to a bare `stale-inventory`.
 Reset verification uses the same normalized usage windows as the dashboard.
 The provider's legacy Fable reset bucket is matched only to the exact unscoped
 Fable quota. A full or Fable grant can be used when some refill limits are

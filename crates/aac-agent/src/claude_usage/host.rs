@@ -8,9 +8,6 @@ use regex::Regex;
 use serde_json::{Map, Value, json};
 use std::{path::PathBuf, sync::LazyLock, time::Duration};
 
-const CLI_FLOOR: (u32, u32, u32) = (2, 1, 325);
-static CLI_VERSION: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\A(\d{1,4})\.(\d{1,4})\.(\d{1,6})\z").expect("version"));
 static GRANT_ID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\A[a-z0-9_-]{1,40}\z").expect("grant"));
 static REQUEST_ID: LazyLock<Regex> =
@@ -392,8 +389,10 @@ async fn collect_desktop_inner(
         checks.root()?;
         let observed = super::now_ms();
         checks.login()?;
+        let version_dirs = http::cli_version_dirs(&home, Some(&root));
+        let user_agent = http::cli_user_agent(&version_dirs);
         let usage = client
-            .get(http::USAGE, &entry.token)
+            .usage(&entry.token, &user_agent)
             .await
             .map_err(usage_error)?;
         checks.root()?;
@@ -417,7 +416,7 @@ async fn collect_desktop_inner(
             token: entry.token,
             observed_ms: observed,
             saved_binding: Some(saved_binding),
-            version_dirs: None,
+            version_dirs: Some(version_dirs),
             checks,
         });
         return Ok(());
@@ -460,8 +459,10 @@ async fn collect_code(
         }
         checks.root()?;
         let observed = super::now_ms();
+        let version_dirs = http::cli_version_dirs(&super::home(), None);
+        let user_agent = http::cli_user_agent(&version_dirs);
         let usage = client
-            .get(http::USAGE, &login.token)
+            .usage(&login.token, &user_agent)
             .await
             .map_err(usage_error)?;
         checks.root()?;
@@ -472,7 +473,7 @@ async fn collect_code(
             token: login.token.clone(),
             observed_ms: observed,
             saved_binding: None,
-            version_dirs: Some(vec![super::home().join(".local/share/claude/versions")]),
+            version_dirs: Some(version_dirs),
             checks: checks.clone(),
         });
         Ok::<bool, Unavailable>(true)
@@ -523,31 +524,6 @@ fn read_refusal(result: &Outcome) -> Value {
     json!({"unavailable":true})
 }
 
-fn claim_user_agent(dirs: &[PathBuf]) -> String {
-    let mut best = CLI_FLOOR;
-    for dir in dirs {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            continue;
-        };
-        for entry in entries.take(256).flatten() {
-            let name = entry.file_name();
-            let Some(c) = name.to_str().and_then(|n| CLI_VERSION.captures(n)) else {
-                continue;
-            };
-            let v = (
-                c[1].parse().unwrap_or(0),
-                c[2].parse().unwrap_or(0),
-                c[3].parse().unwrap_or(0),
-            );
-            best = best.max(v);
-        }
-    }
-    format!(
-        "claude-cli/{}.{}.{} (external, cli)",
-        best.0, best.1, best.2
-    )
-}
-
 pub(crate) async fn reset_host(request: &Value) -> Value {
     let mut started = false;
     let result = run(request, &mut started).await;
@@ -556,7 +532,20 @@ pub(crate) async fn reset_host(request: &Value) -> Value {
     }
     result
 }
-const PRE_SEND_REASONS: [&str; 3] = ["rate-limited", "identity-changed", "grant-unavailable"];
+const PRE_SEND_REASONS: [&str; 12] = [
+    "rate-limited",
+    "identity-changed",
+    "grant-unavailable",
+    "reset-ineligible-surface",
+    "reset-ineligible-cli-version",
+    "reset-ineligible-config-off",
+    "reset-ineligible-tier",
+    "reset-ineligible-seat",
+    "reset-ineligible-mobile",
+    "reset-ineligible-tenure",
+    "reset-ineligible-other-experiment",
+    "reset-ineligible-other",
+];
 fn not_sent(result: &Value) -> Value {
     match result["reason"].as_str() {
         Some(r) if LOGIN_REASONS.iter().any(|(_, w)| *w == r) || PRE_SEND_REASONS.contains(&r) => {
@@ -674,6 +663,12 @@ async fn host(request: &Value, started: &mut bool) -> Result<Value, Unavailable>
     }
     let private = captured.remove(0);
     let cedar = &private.usage["cedar_ember"];
+    if let Some(reason) = normalize::reset_ineligible_reason(cedar) {
+        return Ok(json!({
+            "unavailable": true,
+            "reason": normalize::reset_ineligible_wire_reason(reason),
+        }));
+    }
     if !cedar.is_object() || cedar["eligible"] != true || !cedar["grants"].is_array() {
         return Ok(json!({"unavailable":true}));
     }
@@ -770,13 +765,10 @@ async fn host(request: &Value, started: &mut bool) -> Result<Value, Unavailable>
             let Ok(root) = root else {
                 return Ok(ambiguous());
             };
-            vec![
-                super::home().join(".local/share/claude/versions"),
-                root.join("claude-code"),
-            ]
+            http::cli_version_dirs(&super::home(), Some(&root))
         }
     };
-    let user_agent = claim_user_agent(&dirs);
+    let user_agent = http::cli_user_agent(&dirs);
     private.checks.root()?;
     private.checks.login()?;
     let payload = desktop::py_dumps(&body_value, false).into_bytes();
@@ -819,14 +811,14 @@ mod tests {
     fn claim_user_agent_names_the_newest_installed_cli_above_the_floor() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(
-            claim_user_agent(&[dir.path().join("missing")]),
+            http::cli_user_agent(&[dir.path().join("missing")]),
             "claude-cli/2.1.325 (external, cli)"
         );
         for name in ["2.1.300", "2.2.1", "10.0.0.1", "notes", "2.10.3"] {
             std::fs::create_dir_all(dir.path().join(name)).unwrap();
         }
         assert_eq!(
-            claim_user_agent(&[dir.path().to_path_buf()]),
+            http::cli_user_agent(&[dir.path().to_path_buf()]),
             "claude-cli/2.10.3 (external, cli)"
         );
     }
@@ -856,6 +848,14 @@ mod tests {
             ),
             (identity_changed(), json!("identity-changed")),
             (grant_unavailable(), json!("grant-unavailable")),
+            (
+                json!({"unavailable":true,"reason":"reset-ineligible-surface"}),
+                json!("reset-ineligible-surface"),
+            ),
+            (
+                json!({"unavailable":true,"reason":"reset-ineligible-cli-version"}),
+                json!("reset-ineligible-cli-version"),
+            ),
             (json!({"outcome":"unavailable"}), Value::Null),
             (json!({"unavailable":true}), Value::Null),
             (ambiguous(), Value::Null),
@@ -1060,9 +1060,18 @@ mod tests {
         })
         .to_string();
         for (raw_reason, expected) in [
-            (Some("surface"), json!({"unavailable":true,"reason":"reset-ineligible-surface"})),
-            (Some("cli_version"), json!({"unavailable":true,"reason":"reset-ineligible-cli-version"})),
-            (Some("secret_provider_msg"), json!({"unavailable":true,"reason":"reset-ineligible-other"})),
+            (
+                Some("surface"),
+                json!({"unavailable":true,"reason":"reset-ineligible-surface"}),
+            ),
+            (
+                Some("cli_version"),
+                json!({"unavailable":true,"reason":"reset-ineligible-cli-version"}),
+            ),
+            (
+                Some("secret_provider_msg"),
+                json!({"unavailable":true,"reason":"reset-ineligible-other"}),
+            ),
             (None, json!({"unavailable":true})),
         ] {
             let profile_reply = profile.clone();

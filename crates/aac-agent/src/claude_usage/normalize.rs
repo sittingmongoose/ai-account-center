@@ -978,6 +978,54 @@ pub(crate) fn claim_outcome(answer: &Value) -> &'static str {
     }
 }
 
+pub(crate) const RESET_INELIGIBLE_REASONS: [&str; 9] = [
+    "surface",
+    "cli_version",
+    "config_off",
+    "tier",
+    "seat",
+    "mobile",
+    "tenure",
+    "other_experiment",
+    "other",
+];
+
+pub(crate) fn is_reset_ineligible_reason(reason: &str) -> bool {
+    RESET_INELIGIBLE_REASONS.contains(&reason)
+}
+
+pub(crate) fn reset_ineligible_reason(value: &Value) -> Option<&'static str> {
+    let obj = value.as_object()?;
+    if obj.get("eligible") != Some(&json!(false)) {
+        return None;
+    }
+    Some(match obj.get("ineligible_reason").and_then(Value::as_str) {
+        Some("surface") => "surface",
+        Some("cli_version") => "cli_version",
+        Some("config_off") => "config_off",
+        Some("tier") => "tier",
+        Some("seat") => "seat",
+        Some("mobile") => "mobile",
+        Some("tenure") => "tenure",
+        Some("other_experiment") => "other_experiment",
+        _ => "other",
+    })
+}
+
+pub(crate) fn reset_ineligible_wire_reason(reason: &str) -> &'static str {
+    match reason {
+        "surface" => "reset-ineligible-surface",
+        "cli_version" => "reset-ineligible-cli-version",
+        "config_off" => "reset-ineligible-config-off",
+        "tier" => "reset-ineligible-tier",
+        "seat" => "reset-ineligible-seat",
+        "mobile" => "reset-ineligible-mobile",
+        "tenure" => "reset-ineligible-tenure",
+        "other_experiment" => "reset-ineligible-other-experiment",
+        _ => "reset-ineligible-other",
+    }
+}
+
 pub(crate) fn has_reset_grants(windows: &[Value]) -> bool {
     windows.iter().any(|w| {
         w["key"]

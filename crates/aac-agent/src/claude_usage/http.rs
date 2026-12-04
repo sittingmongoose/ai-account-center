@@ -1,10 +1,52 @@
 use super::desktop::MAX_BYTES;
+use regex::Regex;
 use serde_json::Value;
-use std::time::{Duration, Instant};
+use std::{
+    path::{Path, PathBuf},
+    sync::LazyLock,
+    time::{Duration, Instant},
+};
 
 const ORIGIN: &str = "https://api.anthropic.com";
 pub(crate) const PROFILE: &str = "/api/oauth/profile";
 pub(crate) const USAGE: &str = "/api/oauth/usage?cedar_ember=1&at_wall=1";
+const READ_ONLY_USER_AGENT: &str = "CCS-ReadOnly-Usage/1.0";
+const CLI_FLOOR: (u32, u32, u32) = (2, 1, 325);
+static CLI_VERSION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\A(\d{1,4})\.(\d{1,4})\.(\d{1,6})\z").expect("version"));
+
+pub(crate) fn cli_version_dirs(home: &Path, profile_root: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs = vec![home.join(".local/share/claude/versions")];
+    if let Some(root) = profile_root {
+        dirs.push(root.join("claude-code"));
+    }
+    dirs
+}
+
+pub(crate) fn cli_user_agent(dirs: &[PathBuf]) -> String {
+    let mut best = CLI_FLOOR;
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.take(256).flatten() {
+            let name = entry.file_name();
+            let Some(c) = name.to_str().and_then(|n| CLI_VERSION.captures(n)) else {
+                continue;
+            };
+            let v = (
+                c[1].parse().unwrap_or(0),
+                c[2].parse().unwrap_or(0),
+                c[3].parse().unwrap_or(0),
+            );
+            best = best.max(v);
+        }
+    }
+    format!(
+        "claude-cli/{}.{}.{} (external, cli)",
+        best.0, best.1, best.2
+    )
+}
 
 pub(crate) fn prepaid_route(organization: &str) -> Option<String> {
     super::desktop::is_uuid(organization)
@@ -80,7 +122,7 @@ impl Client {
         (!left.is_zero()).then_some(left)
     }
     fn allowed(route: &str) -> bool {
-        route == PROFILE || route == USAGE || route == "/api/oauth/usage"
+        route == PROFILE
     }
     async fn body(&self, mut response: reqwest::Response) -> Result<Vec<u8>, HttpError> {
         let mut bytes = Vec::new();
@@ -105,7 +147,10 @@ impl Client {
         if !Self::allowed(route) {
             return Err(HttpError::transport());
         }
-        self.send(route, token, None).await
+        self.send(route, token, None, READ_ONLY_USER_AGENT).await
+    }
+    pub(crate) async fn usage(&self, token: &str, user_agent: &str) -> Result<Value, HttpError> {
+        self.send(USAGE, token, None, user_agent).await
     }
     pub(crate) async fn prepaid(
         &self,
@@ -115,13 +160,15 @@ impl Client {
         let Some(route) = prepaid_route(organization) else {
             return Err(HttpError::transport());
         };
-        self.send(&route, token, Some(organization)).await
+        self.send(&route, token, Some(organization), READ_ONLY_USER_AGENT)
+            .await
     }
     async fn send(
         &self,
         route: &str,
         token: &str,
         organization: Option<&str>,
+        user_agent: &str,
     ) -> Result<Value, HttpError> {
         let Some(remaining) = self.remaining() else {
             return Err(HttpError::transport());
@@ -132,7 +179,7 @@ impl Client {
             .timeout(remaining.min(self.per_request))
             .header("Authorization", format!("Bearer {token}"))
             .header("anthropic-beta", "oauth-2025-04-20")
-            .header("User-Agent", "CCS-ReadOnly-Usage/1.0")
+            .header("User-Agent", user_agent)
             .header("Accept", "application/json");
         if let Some(organization) = organization {
             request = request.header("x-organization-uuid", organization);
@@ -250,5 +297,18 @@ mod tests {
             retry_after(Some("Thu, 26 Nov 2026 20:00:00 GMT"), at + 5),
             Some(0)
         );
+    }
+
+    #[test]
+    fn cli_user_agent_reads_installed_versions_with_floor_across_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let root = dir.path().join("desktop-profile");
+        let dirs = cli_version_dirs(&home, Some(&root));
+        assert_eq!(cli_user_agent(&dirs), "claude-cli/2.1.325 (external, cli)");
+        std::fs::create_dir_all(home.join(".local/share/claude/versions/2.1.334")).unwrap();
+        assert_eq!(cli_user_agent(&dirs), "claude-cli/2.1.334 (external, cli)");
+        std::fs::create_dir_all(root.join("claude-code/2.1.340")).unwrap();
+        assert_eq!(cli_user_agent(&dirs), "claude-cli/2.1.340 (external, cli)");
     }
 }

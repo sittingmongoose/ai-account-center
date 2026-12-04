@@ -283,6 +283,15 @@ const SAFE_REASONS: &[&str] = &[
     "signed-out",
     "step3-reset-unavailable",
     "step3-reset-renewal-due",
+    "reset-ineligible-surface",
+    "reset-ineligible-cli-version",
+    "reset-ineligible-config-off",
+    "reset-ineligible-tier",
+    "reset-ineligible-seat",
+    "reset-ineligible-mobile",
+    "reset-ineligible-tenure",
+    "reset-ineligible-other-experiment",
+    "reset-ineligible-other",
 ];
 
 fn safe_reason(code: &str) -> Option<&str> {

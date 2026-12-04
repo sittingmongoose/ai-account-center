@@ -301,6 +301,11 @@ pub(super) fn sample(v: &Value, provider: &str, platform: &str, now: i64) -> Opt
                 out["optionalExtrasContext"] = v["optionalExtrasContext"].clone();
             }
         }
+        if let Some(reason) = v["resetIneligibleReason"].as_str()
+            && crate::claude_usage::normalize::is_reset_ineligible_reason(reason)
+        {
+            out["resetIneligibleReason"] = json!(reason);
+        }
     }
     if provider == "antigravity" {
         out.as_object_mut()?.remove("plan");

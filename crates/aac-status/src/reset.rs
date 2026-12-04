@@ -1228,7 +1228,21 @@ const REFUSAL_REASONS: &[&str] = &[
 ];
 fn refusal_reason(provider: &Value, reason: &str) -> bool {
     REFUSAL_REASONS.contains(&reason)
-        || provider == "claude" && matches!(reason, "identity-changed" | "grant-unavailable")
+        || provider == "claude"
+            && matches!(
+                reason,
+                "identity-changed"
+                    | "grant-unavailable"
+                    | "reset-ineligible-surface"
+                    | "reset-ineligible-cli-version"
+                    | "reset-ineligible-config-off"
+                    | "reset-ineligible-tier"
+                    | "reset-ineligible-seat"
+                    | "reset-ineligible-mobile"
+                    | "reset-ineligible-tenure"
+                    | "reset-ineligible-other-experiment"
+                    | "reset-ineligible-other"
+            )
         || provider == "zai" && matches!(reason, "claim-unproven" | "grant-changed" | "identity-changed")
         || provider == "codex"
             && matches!(

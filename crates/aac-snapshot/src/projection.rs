@@ -21,6 +21,21 @@ const CACHE_REASONS: [&str; 4] = [
     "refresh_pending",
     "source_changed",
 ];
+const RESET_INELIGIBLE_REASONS: [&str; 9] = [
+    "surface",
+    "cli_version",
+    "config_off",
+    "tier",
+    "seat",
+    "mobile",
+    "tenure",
+    "other_experiment",
+    "other",
+];
+
+pub(crate) fn is_reset_ineligible_reason(reason: &str) -> bool {
+    RESET_INELIGIBLE_REASONS.contains(&reason)
+}
 
 static COMPUTERS: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../../web-dashboard/public/computers.json"))
@@ -130,6 +145,8 @@ pub struct ProjectedAccount {
     pub status: String,
     /// The safe retained-reading cause, only for cached rows.
     pub cache_reason: Option<String>,
+    /// The allowlisted Claude reset-ineligibility reason, when reported.
+    pub reset_ineligible_reason: Option<String>,
     /// The account's sample time, normalized ISO.
     pub sampled_at: Option<String>,
     /// Whole seconds since the sample, never negative.
@@ -212,6 +229,9 @@ impl ProjectedAccount {
         ]);
         if let Some(reason) = &self.cache_reason {
             members.push(("cacheReason", json!(reason)));
+        }
+        if let Some(reason) = &self.reset_ineligible_reason {
+            members.push(("resetIneligibleReason", json!(reason)));
         }
         members.extend([
             ("sampledAt", js::opt_str(self.sampled_at.as_deref())),
@@ -498,6 +518,10 @@ fn account_of(account: &Value, now: i64) -> Option<ProjectedAccount> {
         .as_str()
         .filter(|class| *class == "max" || *class == "pro")
         .map(str::to_owned);
+    let reset_ineligible_reason = member(account, "resetIneligibleReason")
+        .as_str()
+        .filter(|reason| is_reset_ineligible_reason(reason))
+        .map(str::to_owned);
     let windows = member(account, "windows")
         .as_array()
         .map(|items| {
@@ -526,6 +550,7 @@ fn account_of(account: &Value, now: i64) -> Option<ProjectedAccount> {
         active: member(account, "isActive") == &json!(true),
         status: status.to_owned(),
         cache_reason,
+        reset_ineligible_reason,
         sampled_at,
         age_seconds,
         hidden: member(account, "hidden") == &json!(true),

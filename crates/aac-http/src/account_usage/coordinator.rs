@@ -2000,6 +2000,14 @@ impl FailoverCoordinator {
                 result.as_object_mut().map(|m| m.remove("planClass"));
             }
         }
+        match &reading.reset_ineligible_reason {
+            Some(reason) => result["resetIneligibleReason"] = json!(reason),
+            None => {
+                result
+                    .as_object_mut()
+                    .map(|m| m.remove("resetIneligibleReason"));
+            }
+        }
         result["sampledAt"] = json!(reading.sampled_at);
         result["fetchedAt"] = json!(reading.fetched_at);
         result["windows"] = Value::Array(reading.windows.clone());
@@ -2198,6 +2206,7 @@ impl FailoverCoordinator {
                 .unwrap_or_default(),
             optional_extras_context: None,
             optional_extras: None,
+            reset_ineligible_reason: None,
         };
         let projected = contract::project_claude_extras(&reading, self.now());
         account["windows"] = Value::Array(projected.windows);
@@ -3871,7 +3880,9 @@ mod tests {
             .expect("reading");
             let serialized = reading.value();
             assert_eq!(
-                serialized.get("resetIneligibleReason").and_then(Value::as_str),
+                serialized
+                    .get("resetIneligibleReason")
+                    .and_then(Value::as_str),
                 expected,
                 "raw={raw}"
             );

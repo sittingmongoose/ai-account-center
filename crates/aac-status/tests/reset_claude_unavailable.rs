@@ -245,10 +245,6 @@ else:
     ] {
         let db = dir.path().join(format!("claims-{raw}.sqlite"));
         std::fs::write(&reason_file, raw).unwrap();
-        assert_eq!(
-            read(&db, "claude:fixture", &command),
-            Err(expected),
-            "raw {raw}"
-        );
+        assert_eq!(read(&db, "claude:fixture", &command), Err(expected), "raw {raw}");
     }
 }

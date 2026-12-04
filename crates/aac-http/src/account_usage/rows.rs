@@ -290,6 +290,13 @@ pub(super) fn claude(
     if live && matches!(raw["planClass"].as_str(), Some("max" | "pro")) {
         row["planClass"] = raw["planClass"].clone();
     }
+    if live
+        && raw["resetIneligibleReason"]
+            .as_str()
+            .is_some_and(super::contract::is_reset_ineligible_reason)
+    {
+        row["resetIneligibleReason"] = raw["resetIneligibleReason"].clone();
+    }
     if raw["status"] == "cached" && live {
         row["cacheReason"] = json!("read_failed");
     }

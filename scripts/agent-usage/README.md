@@ -52,6 +52,13 @@ The reader and `usage.md` explain the cause alongside the sample age. Older
 snapshots without the field say the previous read outcome was not recorded.
 Existing fields and version stay compatible with older agent readers.
 
+When Claude reports rate-limit resets ineligible (`cedar_ember.eligible: false`),
+version 1 snapshots may include the optional `resetIneligibleReason` on that
+Claude account with an allowlisted word (`surface`, `cli_version`, `config_off`,
+`tier`, `seat`, `mobile`, `tenure`, `other_experiment`, or `other`). No resets
+are invented, and both `aac-usage` and `usage.md` print why resets were
+unavailable.
+
 
 Each window carries the provider's own `usedPercent`/`remainingPercent`, amounts (`used`, `limit`,
 `remaining`, `unit`) and `resetAt`. A missing number was not reported, not zero. `resetPassed: true`

@@ -54,6 +54,9 @@ def computer_labels():
 HOSTS = computer_labels()
 STATUS = {"ok": "current", "cached": "cached earlier reading", "unavailable": "no current reading",
           "error": "reading failed", "needs_sign_in": "needs sign-in"}
+RESET_INELIGIBLE_REASONS = frozenset((
+    "surface", "cli_version", "config_off", "tier", "seat", "mobile", "tenure", "other_experiment", "other",
+))
 
 
 def own_folder():
@@ -321,6 +324,9 @@ def cmd_show(args):
         if account.get("status") in ("ok", "cached"):
             for window in account.get("windows", []):
                 print(window_line(window, now, account.get("sampledAt"), stale_after))
+            reset_reason = account.get("resetIneligibleReason")
+            if reset_reason in RESET_INELIGIBLE_REASONS:
+                print("    Rate-limit resets: unavailable (ineligible: %s)" % reset_reason)
     sign_in_lines(snapshot, provider)
 
 
