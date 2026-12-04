@@ -242,6 +242,7 @@ pub(super) fn normalize(host: Host, app: &str, row: &Value) -> Option<Value> {
     } else {
         Vec::new()
     };
+    let kept = diagnostics(&row["diagnostics"]);
     let mut words = match code {
         "quit_first" => format!("Quit {label} to finish its update, then run Update apps again."),
         "in_use"
@@ -251,7 +252,7 @@ pub(super) fn normalize(host: Host, app: &str, row: &Value) -> Option<Value> {
         {
             adapter_message(parts.as_deref().unwrap_or_default())
         }
-        "in_use" if apt_lock(host, row) => CONTRACT["messages"]["apt_lock_held"]
+        "in_use" if apt_lock(host, kept.as_ref()) => CONTRACT["messages"]["apt_lock_held"]
             .as_str()
             .expect("apt lock message")
             .to_owned(),
@@ -298,7 +299,7 @@ pub(super) fn normalize(host: Host, app: &str, row: &Value) -> Option<Value> {
     if !strays.is_empty() {
         public["strays"] = json!(strays);
     }
-    if let Some(diagnostics) = diagnostics(&row["diagnostics"]) {
+    if let Some(diagnostics) = kept {
         public["diagnostics"] = diagnostics;
     }
     public["restartTargets"] = json!(targets);
@@ -311,16 +312,20 @@ fn in_use_words(label: &str) -> String {
     )
 }
 
-fn release_75_apt_words(host: Host, code: &str, input: &Value, row: &Value, saved: &Value) -> bool {
+fn release_75_apt_words(code: &str, row: &Value, saved: &Value) -> bool {
     code == "in_use"
-        && apt_lock(host, input)
+        && row["message"] == CONTRACT["messages"]["apt_lock_held"]
+        && row["diagnostics"]["cause"] == "in_use"
+        && row["diagnostics"]["reason"] == "apt_lock_held"
         && row["appLabel"]
             .as_str()
             .is_some_and(|label| saved["message"] == in_use_words(label))
 }
 
-fn apt_lock(host: Host, row: &Value) -> bool {
-    host.os == "ubuntu" && row["diagnostics"]["reason"] == "apt_lock_held"
+fn apt_lock(host: Host, diagnostics: Option<&Value>) -> bool {
+    host.os == "ubuntu"
+        && diagnostics
+            .is_some_and(|kept| kept["cause"] == "in_use" && kept["reason"] == "apt_lock_held")
 }
 
 fn adapter_parts(value: &Value) -> Vec<Value> {
@@ -586,7 +591,7 @@ pub(super) fn restore(host: Host, app: &str, value: &Value) -> Value {
                 || legacy_isolation_message(code, value)
                     .is_some_and(|word| value["message"] == word)
                 || array(&CONTRACT["legacyMessages"][code]).contains(&value["message"])
-                || release_75_apt_words(host, code, &input, &row, value)
+                || release_75_apt_words(code, &row, value)
                 || (app == "antigravity-cli"
                     && code == "updated"
                     && CONTRACT["messages"]["updated"] == value["message"]))
