@@ -98,8 +98,11 @@ fn within_home(home: &Path, path: &Path) -> bool {
 }
 impl Index {
     fn failure(&mut self, path: &Path) {
-        for kind in KINDS {
-            self.failed.entry(kind.into()).or_default().insert(path.into());
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            return;
+        };
+        if let Some(kind) = KINDS.iter().find(|kind| **kind == name) {
+            self.failed.entry((*kind).into()).or_default().insert(path.into());
         }
     }
     fn walk(&mut self, home: &Path, budget: Duration, cap: usize) {

@@ -1133,6 +1133,11 @@ pub struct ExperimentRoots {
     pub failed: HashMap<&'static str, Vec<PathBuf>>,
 }
 
+fn experiment_kind_of(folder: &Path) -> Option<&'static str> {
+    let name = folder.file_name()?.to_str()?;
+    EXPERIMENT_KINDS.iter().copied().find(|kind| *kind == name)
+}
+
 pub fn experiment_roots(home: &Path, budget: Duration) -> ExperimentRoots {
     let deadline = Instant::now() + budget;
     let mut result = ExperimentRoots {
@@ -1157,7 +1162,7 @@ pub fn experiment_roots(home: &Path, budget: Duration) -> ExperimentRoots {
             Ok(names) => names,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(_) => {
-                for kind in EXPERIMENT_KINDS {
+                if let Some(kind) = experiment_kind_of(&folder) {
                     result.failed.entry(kind).or_default().push(folder.clone());
                 }
                 continue;
@@ -1186,7 +1191,7 @@ pub fn experiment_roots(home: &Path, budget: Duration) -> ExperimentRoots {
                 Ok(_) => continue,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(_) => {
-                    for kind in EXPERIMENT_KINDS {
+                    if let Some(kind) = experiment_kind_of(&path) {
                         result.failed.entry(kind).or_default().push(path.clone());
                     }
                     continue;
