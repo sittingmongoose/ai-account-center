@@ -218,8 +218,7 @@ const sampleAge = (t, sampledAt) => t.page.evaluate((ms) => {
 	if (delta < 10_000) return 'just now';
 	if (days >= 1) return `${days}d ${hours % 24}h ago`;
 	if (hours >= 1) return `${hours}h ${minutes % 60}m ago`;
-	if (minutes >= 1) return `${minutes}m ago`;
-	return `${Math.max(1, Math.floor(delta / 1000))}s ago`;
+	return `${Math.max(1, minutes)}m ago`;
 }, Date.parse(sampledAt));
 
 export const tests = {
