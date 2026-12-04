@@ -1051,7 +1051,7 @@ impl CursorSnapshot {
     fn of(kind: &str, meta: &Value, truncated: &Value) -> Self {
         let open = meta["state"] == "ok"
             && meta["searchLimit"].is_null()
-            && (meta["partial"] != true || truncated != true)
+            && truncated != true
             && meta["readFailures"].as_u64().unwrap_or(0) == 0
             && meta["unreadableFolders"].as_u64().unwrap_or(0) == 0;
         match (kind, meta["cursorSnapshot"].as_str()) {

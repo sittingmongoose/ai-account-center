@@ -873,6 +873,22 @@ fn restore_whole_store_prior(kind: &str, print: &mut Print, prior: Option<&MsgSt
         print.msg_head = None;
     }
     print.codex_message_prefix = None;
+    if kind == "zcode" || kind == "antigravity" {
+        print.msg_future_after = if widened {
+            None
+        } else if let Some(start) = prior.and_then(|state| state.msg_future_after) {
+            Some(start)
+        } else if prior.is_some_and(|state| state.msg_head.as_deref() == Some("store")) {
+            prior.and_then(|state| state.msg_through).map(|mark| {
+                i64::try_from(whole_store_mark_time(kind, mark))
+                    .unwrap_or(i64::MAX)
+                    .saturating_sub(Collector::STORE_RESUME_LOOKBACK_MS)
+                    .max(0)
+            })
+        } else {
+            None
+        };
+    }
     if kind == "antigravity" {
         print.msg_ids = prior.and_then(|state| state.msg_ids.clone());
     }
@@ -1099,8 +1115,12 @@ fn prune_cursor_replaced(data: &mut KindAnswer) {
         && data.unreadable_folders.is_none()
         && !data.wal_unread;
     if complete_inventory {
+        let settled: HashSet<String> = match &data.fingerprints.settled {
+            SettledWire::Packed(entries) => entries.iter().map(|(key, _)| key.to_hex_string()).collect(),
+            SettledWire::Full(entries) => entries.iter().map(|(key, _)| key.to_hex_string()).collect(),
+        };
         if let Some(files) = &mut data.replaced_files {
-            files.retain(|file| !data.fingerprints.fresh.contains_key(file));
+            files.retain(|file| !data.fingerprints.fresh.contains_key(file) && !settled.contains(file));
             if files.is_empty() {
                 data.replaced_files = None;
             }
@@ -1336,6 +1356,20 @@ impl ScanAnswer {
                         let prior_time = whole_store_mark_time(kind, prior_mark);
                         let advanced = mark > prior_time;
                         let strictly_after_mark = first_omitted.is_some_and(|omitted| omitted > mark);
+                        let drain_start = if widened {
+                            None
+                        } else if prior.is_some_and(|state| {
+                            state.msg_head.as_deref() == Some("store") && state.msg_through.is_some()
+                        }) {
+                            Some(
+                                i64::try_from(prior_time)
+                                    .unwrap_or(i64::MAX)
+                                    .saturating_sub(Collector::STORE_RESUME_LOOKBACK_MS)
+                                    .max(0),
+                            )
+                        } else {
+                            prior.and_then(|state| state.msg_future_after)
+                        };
                         if kind == "zcode" {
                             if *first_omitted == Some(mark) {
                                 print.msg_through = Some(mark);
@@ -1380,6 +1414,7 @@ impl ScanAnswer {
                                 print.msg_ids = plan.build(count, next_mark as i64);
                             }
                         }
+                        print.msg_future_after = drain_start;
                     } else {
                         restore_whole_store_prior(kind, print, prior, &mut data.partial);
                     }
@@ -1736,6 +1771,24 @@ impl ScanAnswer {
         self.page_aggregate(cap)
     }
 
+    fn capped_pending_page(&mut self, cap: usize, fallback: Vec<u8>) -> Vec<u8> {
+        let encode = |answer: &Self| serde_json::to_vec(answer).unwrap_or_else(|_| b"{}".to_vec());
+        self.truncated = true;
+        for (_, data) in &mut self.kinds {
+            *data = KindAnswer::pending();
+        }
+        self.rows.clear();
+        self.srows.clear();
+        self.sessions.clear();
+        self.messages.clear();
+        self.messages_limit = None;
+        self.messages_wanted = false;
+        self.messages_cut = false;
+        self.discovery = json!({"kinds": {}});
+        let page = encode(self);
+        if page.len() <= cap { page } else { fallback }
+    }
+
     fn withhold_discovery(&mut self) {
         for (kind, data) in &mut self.kinds {
             if data.state == "pending" {
@@ -1818,12 +1871,7 @@ impl ScanAnswer {
                 return page;
             }
         }
-        for (_, data) in &mut self.kinds {
-            *data = KindAnswer::pending();
-        }
-        self.discovery = json!({"kinds": {}});
-        let page = encode(&self);
-        if page.len() <= cap { page } else { current }
+        self.capped_pending_page(cap, current)
     }
 
     fn page_aggregate(mut self, cap: usize) -> Vec<u8> {
@@ -1969,7 +2017,10 @@ impl ScanAnswer {
             }
             self.discovery = json!({"kinds": {}});
             let page = encode(&self);
-            return if page.len() <= cap { page } else { current };
+            if page.len() <= cap {
+                return page;
+            }
+            return self.capped_pending_page(cap, current);
         }
 
         self.truncated = true;
@@ -1979,7 +2030,7 @@ impl ScanAnswer {
         }
         let target_file = self.kinds[active_idx].1.fingerprints.fresh.keys().next().cloned();
         let Some(target_file) = target_file else {
-            return current;
+            return self.capped_pending_page(cap, current.clone());
         };
         let (prev_from, original_through) = self.kinds[active_idx]
             .1
@@ -2049,7 +2100,7 @@ impl ScanAnswer {
             base = encode(&self).len();
         }
         if base > cap {
-            return current;
+            return self.capped_pending_page(cap, current.clone());
         }
 
         let pack = |base_len: usize| {
@@ -2109,7 +2160,7 @@ impl ScanAnswer {
         }
 
         if kept_rows.is_empty() && kept_srows.is_empty() {
-            return current;
+            return self.capped_pending_page(cap, current.clone());
         }
 
         self.rows = kept_rows;
@@ -2157,7 +2208,7 @@ impl ScanAnswer {
         }
         while page.len() > cap {
             if self.rows.len() + self.srows.len() <= 1 || (self.srows.pop().is_none() && self.rows.pop().is_none()) {
-                return current;
+                return self.capped_pending_page(cap, current);
             }
             self.retain_referenced_sessions();
             let updated_key = self
@@ -2555,6 +2606,46 @@ fn finalize_kind(
         }
         SettledWire::Full(full)
     };
+    if matches!(kind, "zcode" | "antigravity") && collector.messages_wanted && collector.messages_before_ms.is_none() {
+        let starts: Vec<(String, i64)> = collector
+            .fresh
+            .get(kind)
+            .map(|fresh| {
+                fresh
+                    .keys()
+                    .filter(|key| !collector.window_widened(kind, key))
+                    .filter_map(|key| {
+                        collector
+                            .prior_print(kind, key)
+                            .and_then(|prior| prior.msg_future_after())
+                            .map(|start| (key.clone(), start))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(fresh) = collector.fresh.get_mut(kind) {
+            for (key, start) in starts {
+                let Some(print) = fresh.get_mut(&key) else {
+                    continue;
+                };
+                let Some(through) = u64::try_from(start.saturating_add(Collector::STORE_RESUME_LOOKBACK_MS))
+                    .ok()
+                    .filter(|_| print.msg_head.as_deref() == Some("store"))
+                    .filter(|&through| {
+                        print
+                            .msg_through
+                            .is_some_and(|mark| whole_store_mark_time(kind, mark) > through)
+                    })
+                else {
+                    continue;
+                };
+                print.msg_through = Some(through);
+                print.msg_head = Some("dirty".to_string());
+                print.zcode_msg_rowid = None;
+                print.msg_future_after = None;
+            }
+        }
+    }
     let mut prior_msg_state = HashMap::new();
     let mut prior_unchanged = HashSet::new();
     let mut prior_quiet = HashSet::new();
@@ -4459,8 +4550,7 @@ mod r76_scanner_tests {
         };
         let key_of = |session: &str, ms: i64| {
             util::sha256_hex(
-                format!("aac-msg-v1:zcode:z:{session}|{ms}|fixture-model|fixture-provider|[10, 1, 0, 0]|0")
-                    .as_bytes(),
+                format!("aac-msg-v1:zcode:z:{session}|{ms}|fixture-model|fixture-provider|[10, 1, 0, 0]|0").as_bytes(),
             )[..16]
                 .to_string()
         };
@@ -4543,7 +4633,10 @@ mod r76_scanner_tests {
         }
         assert!(settled, "forward drain did not settle: {prior}");
         for (session, at) in backlog {
-            assert!(delivered.contains(&key_of(session, at)), "missing {session}: {delivered:?}");
+            assert!(
+                delivered.contains(&key_of(session, at)),
+                "missing {session}: {delivered:?}"
+            );
         }
         assert!(
             delivered.contains(&key_of("s-late", t_late)),
