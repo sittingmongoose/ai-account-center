@@ -2343,6 +2343,18 @@ mod tests {
         peek_ms: u64,
         length_ms: u64,
     ) -> R76Pass {
+        r76_pass_found(sessions, server, settled_before, budget, peek_ms, length_ms, true)
+    }
+
+    fn r76_pass_found(
+        sessions: &Path,
+        server: &mut R76Server,
+        settled_before: Option<i64>,
+        budget: f64,
+        peek_ms: u64,
+        length_ms: u64,
+        archive_found: bool,
+    ) -> R76Pass {
         let peeks = std::cell::Cell::new(0usize);
         let lengths = std::cell::Cell::new(0usize);
         let peek = |path: &Path| {
@@ -2367,7 +2379,13 @@ mod tests {
             |name: &str| name.starts_with("rollout-") && (name.ends_with(".jsonl") || name.ends_with(".jsonl.zst"));
         let mut paths = fsx::walk_files("codex", sessions, &accept, &mut collector, None);
         let archived = sessions.with_file_name("archived_sessions");
-        if archived.is_dir() {
+        if !archive_found {
+            collector.search_limit(
+                "codex",
+                crate::discover::SIGNATURE_MAX_CHILDREN,
+                Some(crate::discover::SIGNATURE_MAX_CHILDREN + 1),
+            );
+        } else if archived.is_dir() {
             paths.extend(fsx::walk_files("codex", &archived, &accept, &mut collector, None));
         }
         let cut = scan_codex_groups_with(&mut collector, &paths, codex::parse_line, None, &peek, &length);
@@ -2418,7 +2436,7 @@ mod tests {
             saved.insert("settledCheckedSlot".to_owned(), json!(slot));
             confirmed.insert(key);
         }
-        if !cut {
+        if !cut && !collector.discovery_truncated {
             server.prints.retain(|key, _| confirmed.contains(key));
         }
         for (key, input) in &tokens {
@@ -2844,6 +2862,41 @@ mod tests {
         assert!(
             !pass.tokens.contains_key(&r76_key(0)),
             "a cut pass must not send the shorter copy"
+        );
+        assert_eq!(server.rows[&r76_key(0)], saved);
+    }
+
+    #[test]
+    fn r76_fix2_a_search_limit_that_drops_the_saved_root_holds_the_shorter_copy() {
+        let (home, mut server, settled) = r76_saved_owners(1, false, 3);
+        let saved = server.rows[&r76_key(0)];
+        r76_write(&home.sessions, &r76_copy(0, 1, 20, R76_RECENT_MS));
+        for session in 1..9 {
+            r76_write(
+                &home.sessions,
+                &R76Rollout {
+                    day: 20,
+                    stamp: format!("01-{session:02}"),
+                    session,
+                    turns: 1,
+                    mtime_ms: R76_RECENT_MS,
+                },
+            );
+        }
+        let limited = r76_pass_found(&home.sessions, &mut server, settled, 0.5, 40, 0, false);
+        assert!(!limited.cut, "the fixture must finish within its budget");
+        assert!(
+            !limited.tokens.contains_key(&r76_key(0)),
+            "a shorter copy must not be read while the saved copy's root is out of the search"
+        );
+        assert_eq!(limited.tokens.len(), 8, "the other sessions are read");
+        assert_eq!(server.rows[&r76_key(0)], saved);
+
+        let found = r76_pass(&home.sessions, &mut server, settled, 30.0, 0, 0);
+        assert!(!found.cut);
+        assert!(
+            found.tokens.is_empty(),
+            "with the saved root found again the saved copy ranks first"
         );
         assert_eq!(server.rows[&r76_key(0)], saved);
     }
