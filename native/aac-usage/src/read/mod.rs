@@ -3022,7 +3022,7 @@ mod tests {
         ));
         std::fs::write(&broken, &packed[..packed.len() * 85 / 100]).expect("write truncated archive");
         assert!(matches!(codex::session_id_of(&broken), codex::SessionPeek::Found(_)));
-        for session in 1..3 {
+        for session in 1..6 {
             r76_write(
                 &home.sessions,
                 &R76Rollout {
@@ -3039,14 +3039,14 @@ mod tests {
         r76_archive(&healthy.sessions, &r76_copy(0, 2, 14, R76_RECENT_MS));
         let want = r76_reference(&healthy.sessions)[&r76_key(0)];
         let mut server = R76Server::default();
-        let pass = r76_pass(&home.sessions, &mut server, None, 0.24, 40, 0);
+        let pass = r76_pass(&home.sessions, &mut server, None, 1.0, 100, 0);
         assert!(!pass.cut);
         assert_eq!(
             pass.tokens.get(&r76_key(0)),
             Some(&want),
             "the healthy copy must be read after the larger copy fails"
         );
-        assert_eq!(pass.tokens.len(), 3);
+        assert_eq!(pass.tokens.len(), 6);
     }
 
     #[test]
