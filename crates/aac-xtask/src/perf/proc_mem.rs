@@ -629,7 +629,10 @@ time.sleep(1.2)
         let _ = root.wait();
         let readings = tracker.readings();
         let spike_kib = SPIKE_MIB * 1024;
-        assert!(readings.helpers_seen >= 1, "the helper was polled: {readings:?}");
+        assert!(
+            readings.helpers_seen >= 1,
+            "the helper was polled: {readings:?}"
+        );
         assert!(
             readings.largest_helper_hwm_kib >= spike_kib,
             "the helper's own high-water mark holds the spike: {readings:?}"

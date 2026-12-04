@@ -71,10 +71,7 @@ fn complete(answer: &Value) -> Option<bool> {
 fn a_whole_cursor_scan_marks_its_kind_complete() {
     let home = fixture();
     let answer = protocol::scan(&request(), home.path(), &env(home.path()));
-    assert_eq!(
-        answer["kinds"]["cursor"]["cursorSnapshot"], "whole",
-        "{answer}"
-    );
+    assert_eq!(answer["kinds"]["cursor"]["cursorSnapshot"], "whole", "{answer}");
     assert_eq!(complete(&answer), Some(true), "{answer}");
     assert_ne!(answer["truncated"], true, "{answer}");
 }

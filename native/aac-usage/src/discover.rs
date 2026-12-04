@@ -121,7 +121,12 @@ fn any_present(path: &Path, names: &[&str]) -> std::io::Result<bool> {
     }
     match fsx::list_dir(path) {
         Ok(entries) => Ok(names.iter().any(|name| entries.iter().any(|entry| entry == name))),
-        Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
             Ok(false)
         }
         Err(error) => Err(error),

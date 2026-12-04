@@ -110,23 +110,15 @@ fn failed_causes(answer: &Value, kind: &str) -> Vec<String> {
 fn walkers(home: &Path) -> (bool, bool) {
     let cache = tempfile::tempdir().unwrap();
     let plain = discover::experiment_roots(home, Duration::from_secs(10));
-    let indexed = discover::experiment_roots_indexed(
-        home,
-        &cache.path().join("index"),
-        Duration::from_secs(10),
-        20_000,
-    );
+    let indexed =
+        discover::experiment_roots_indexed(home, &cache.path().join("index"), Duration::from_secs(10), 20_000);
     (plain.optional_limited, indexed.optional_limited)
 }
 
 #[cfg(unix)]
 #[test]
 fn a_codex_home_whose_marker_link_dangles_is_still_found() {
-    assert_ne!(
-        unsafe { libc::geteuid() },
-        0,
-        "run permission regressions unprivileged"
-    );
+    assert_ne!(unsafe { libc::geteuid() }, 0, "run permission regressions unprivileged");
     let home = tempfile::tempdir().unwrap();
     let linked = home.path().join("codex-linked-auth");
     write(
@@ -139,11 +131,7 @@ fn a_codex_home_whose_marker_link_dangles_is_still_found() {
         &configured.join("archived_sessions/rollout-2026-10-01T15-00-00-ffffffff-0000-0000-0000-000000000002.jsonl"),
         &rollout("dangling-config-2", 300),
     );
-    std::os::unix::fs::symlink(
-        "/nonexistent/aac-r76-lows/config.toml",
-        configured.join("config.toml"),
-    )
-    .unwrap();
+    std::os::unix::fs::symlink("/nonexistent/aac-r76-lows/config.toml", configured.join("config.toml")).unwrap();
     let (codex, claude, limit) = discover::signature_homes(home.path());
     let answer = scan(home.path());
     assert_eq!(
@@ -161,18 +149,14 @@ fn a_codex_home_whose_marker_link_dangles_is_still_found() {
 #[test]
 fn a_readable_log_free_child_keeps_the_signature_search_clean() {
     use std::os::unix::fs::PermissionsExt;
-    assert_ne!(
-        unsafe { libc::geteuid() },
-        0,
-        "run permission regressions unprivileged"
-    );
+    assert_ne!(unsafe { libc::geteuid() }, 0, "run permission regressions unprivileged");
     let home = tempfile::tempdir().unwrap();
     let blind = home.path().join("log-free-copy");
     write(&blind.join("notes.txt"), "unrelated\n");
     write(
-        &home
-            .path()
-            .join("codex-real/sessions/2026/10/01/rollout-2026-10-01T15-00-00-aaaaaaaa-0000-0000-0000-000000000001.jsonl"),
+        &home.path().join(
+            "codex-real/sessions/2026/10/01/rollout-2026-10-01T15-00-00-aaaaaaaa-0000-0000-0000-000000000001.jsonl",
+        ),
         &rollout("readable-child-1", 400),
     );
     write(&home.path().join("codex-real/config.toml"), "");
@@ -181,10 +165,7 @@ fn a_readable_log_free_child_keeps_the_signature_search_clean() {
     let answer = scan(home.path());
     fs::set_permissions(&blind, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!((claude, codex), (Vec::new(), Vec::new()));
-    assert!(
-        failed_causes(&answer, "claude").is_empty(),
-        "{answer}"
-    );
+    assert!(failed_causes(&answer, "claude").is_empty(), "{answer}");
     assert!(failed_causes(&answer, "codex").is_empty(), "{answer}");
     assert_ne!(answer["kinds"]["claude"]["partial"], true, "{answer}");
     assert_ne!(answer["kinds"]["codex"]["partial"], true, "{answer}");
@@ -195,11 +176,7 @@ fn a_readable_log_free_child_keeps_the_signature_search_clean() {
 #[test]
 fn an_unlistable_folder_that_is_not_named_for_a_kind_still_marks_the_search_limited() {
     use std::os::unix::fs::PermissionsExt;
-    assert_ne!(
-        unsafe { libc::geteuid() },
-        0,
-        "run permission regressions unprivileged"
-    );
+    assert_ne!(unsafe { libc::geteuid() }, 0, "run permission regressions unprivileged");
     let home = tempfile::tempdir().unwrap();
     let lab = home.path().join("lab");
     write(
@@ -224,10 +201,7 @@ fn an_unlistable_folder_that_is_not_named_for_a_kind_still_marks_the_search_limi
             failed_causes(&second, kind).is_empty(),
             "no permission failure: {second}"
         );
-        assert_eq!(
-            second["kinds"][kind]["optionalSearchLimited"], true,
-            "{second}"
-        );
+        assert_eq!(second["kinds"][kind]["optionalSearchLimited"], true, "{second}");
         assert_eq!(second["kinds"][kind]["partial"], true, "{second}");
         assert!(
             second["kinds"][kind]["unconfirmedFiles"]
