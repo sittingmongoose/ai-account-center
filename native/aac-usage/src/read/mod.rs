@@ -1918,4 +1918,74 @@ mod tests {
         );
         assert!(collector.truncated, "expired Loop 2 must mark collector truncated");
     }
+
+    fn ranking_fixture(count: usize) -> (tempfile::TempDir, Vec<String>, HashMap<String, Vec<PathBuf>>) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut order = Vec::new();
+        let mut groups = HashMap::new();
+        for index in 0..count {
+            let key = format!("k{index}");
+            let path = dir
+                .path()
+                .join(format!("rollout-2026-11-15T13-00-{index:02}-s{index}.jsonl"));
+            std::fs::write(
+                &path,
+                format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"s{index}\"}}}}\n"),
+            )
+            .expect("write rollout");
+            order.push(key.clone());
+            groups.insert(key, vec![path]);
+        }
+        (dir, order, groups)
+    }
+
+    fn slow_length(_: &Path) -> Option<u64> {
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        Some(1)
+    }
+
+    #[test]
+    fn r75_expired_ranking_keeps_the_groups_it_ranked() {
+        let (_dir, order, groups) = ranking_fixture(8);
+        let total = order.len();
+        let mut collector = Collector::with_prior(0, 0.11, PriorState::default());
+        let work = rank_codex_groups(&mut collector, order, groups, slow_length);
+        let work = work.expect("ranking that ranked some groups must keep them");
+        assert!(!work.is_empty(), "at least one group ranked before the deadline");
+        assert!(work.len() < total, "the deadline must cut this pass short");
+        assert!(collector.truncated, "a cut pass must stay honestly incomplete");
+    }
+
+    #[test]
+    fn r75_ranking_over_several_passes_covers_every_group() {
+        let (_dir, order, master) = ranking_fixture(8);
+        let total = order.len();
+        let mut remaining = order;
+        let mut covered = 0usize;
+        let mut passes = 0usize;
+        while !remaining.is_empty() {
+            passes += 1;
+            assert!(passes <= 6, "ranking made no progress across passes");
+            let pass_groups: HashMap<String, Vec<PathBuf>> = remaining
+                .iter()
+                .map(|key| (key.clone(), master[key].clone()))
+                .collect();
+            let last = remaining.len() <= 2;
+            let mut collector = Collector::with_prior(0, 0.11, PriorState::default());
+            let work = rank_codex_groups(&mut collector, remaining.clone(), pass_groups, slow_length)
+                .expect("every pass must keep the groups it ranked");
+            assert!(!work.is_empty(), "pass {passes} ranked nothing");
+            if last {
+                assert!(!collector.truncated, "the finishing pass must be complete");
+            } else {
+                assert!(collector.truncated, "pass {passes} must stay honestly incomplete");
+            }
+            let done: std::collections::HashSet<&str> =
+                work.iter().map(|(_, _, key, _)| key.as_str()).collect();
+            covered += done.len();
+            remaining.retain(|key| !done.contains(key.as_str()));
+        }
+        assert_eq!(covered, total);
+        assert!(passes > 1, "the fixture must span several passes");
+    }
 }
