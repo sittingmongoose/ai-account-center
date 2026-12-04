@@ -644,6 +644,90 @@ time.sleep(1.2)
     }
 
     #[cfg(target_os = "linux")]
+    const HOLD_HELPER_PY: &str = "\
+import sys
+import time
+
+mib = int(sys.argv[1])
+hold = float(sys.argv[2])
+blob = bytearray(mib * 1024 * 1024)
+for offset in range(0, len(blob), 4096):
+    blob[offset] = 1
+time.sleep(hold)
+";
+
+    #[cfg(target_os = "linux")]
+    const HELPER_THEN_ROOT_HOLD_PY: &str = "\
+import subprocess
+import sys
+import time
+
+mib = int(sys.argv[1])
+hold = float(sys.argv[2])
+subprocess.run([sys.executable, sys.argv[3], str(mib), str(hold)], check=True)
+blob = bytearray(mib * 1024 * 1024)
+for offset in range(0, len(blob), 4096):
+    blob[offset] = 1
+time.sleep(hold)
+";
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tracker_keeps_an_exited_helper_peak_out_of_a_later_server_peak() {
+        const HOLD_MIB: u64 = 96;
+        const SLACK_KIB: u64 = 48 * 1024;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let helper = dir.path().join("hold.py");
+        let root_py = dir.path().join("hold_then_hold.py");
+        std::fs::write(&helper, HOLD_HELPER_PY).expect("write helper");
+        std::fs::write(&root_py, HELPER_THEN_ROOT_HOLD_PY).expect("write root");
+        let mut root = std::process::Command::new("python3")
+            .arg(&root_py)
+            .arg(HOLD_MIB.to_string())
+            .arg("0.6")
+            .arg(&helper)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn root");
+        let root_pid = i32::try_from(root.id()).expect("pid fits i32");
+        let mut tracker = PeakTracker::new(root_pid);
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while std::time::Instant::now() < deadline {
+            tracker.poll();
+            if !is_pid_alive(root_pid) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = root.kill();
+        let _ = root.wait();
+        let readings = tracker.readings();
+        let hold_kib = HOLD_MIB * 1024;
+        assert!(
+            readings.helpers_seen >= 1,
+            "the helper was polled while it held: {readings:?}"
+        );
+        assert!(
+            readings.largest_helper_hwm_kib >= hold_kib,
+            "the exited helper's own peak stays a reading: {readings:?}"
+        );
+        assert!(
+            readings.children_peak_rss_kib >= hold_kib,
+            "its hold reached the children peak while it was live: {readings:?}"
+        );
+        assert!(
+            readings.server_hwm_kib.is_some_and(|kib| kib >= hold_kib),
+            "the root holds its own later peak: {readings:?}"
+        );
+        assert!(
+            readings.total_peak_rss_kib <= hold_kib + SLACK_KIB,
+            "the total never adds an exited helper's peak to the root's own later peak: {readings:?}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn tracker_keeps_a_helper_peak_after_the_helper_exits() {
         let mut helper = std::process::Command::new("sleep")

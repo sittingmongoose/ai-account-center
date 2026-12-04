@@ -50,13 +50,44 @@ fn scan(home: &Path) -> Value {
 }
 
 fn prior_of(answer: &Value) -> Map<String, Value> {
+    prior_of_kinds(answer, &["claude", "codex"])
+}
+
+fn prior_of_kinds(answer: &Value, kinds: &[&str]) -> Map<String, Value> {
     let mut fingerprints = Map::new();
-    for kind in ["claude", "codex"] {
+    for kind in kinds {
         if let Some(prints) = answer["kinds"][kind].get("fingerprints") {
-            fingerprints.insert(kind.to_string(), prints.clone());
+            fingerprints.insert((*kind).to_string(), prints.clone());
         }
     }
     fingerprints
+}
+
+fn scan_kinds(home: &Path, kinds: &[&str], fingerprints: Map<String, Value>) -> Value {
+    let request = protocol::parse_request(
+        json!({"kinds": kinds, "minDateMs": 1_790_000_000_000u64, "deadlineMs": 60_000,
+               "fingerprints": fingerprints})
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap();
+    protocol::scan(&request, home, &Env::new())
+}
+
+fn omp_event(at: i64) -> String {
+    json!({"type": "message", "timestamp": at, "message": {
+        "role": "assistant", "model": "fixture-model", "provider": "fixture-provider",
+        "usage": {"input": 100, "output": 20, "cacheRead": 0, "cacheWrite": 0}}})
+    .to_string()
+        + "\n"
+}
+
+fn muse_event(input: u64) -> String {
+    json!({"recorded_at": 1_791_000_000i64, "payload": {"event": {
+        "kind": "model_completed", "model": "glm-5",
+        "usage": {"input_tokens": input, "output_tokens": 10, "cache_read_tokens": 0, "cache_write_tokens": 0}}}})
+    .to_string()
+        + "\n"
 }
 
 fn events(answer: &Value, kind: &str) -> u64 {
@@ -208,6 +239,47 @@ fn an_unlistable_folder_that_is_not_named_for_a_kind_still_marks_the_search_limi
                 .as_u64()
                 .is_some_and(|count| count >= 1),
             "{second}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unlistable_home_keeps_saved_omp_and_muse_prints() {
+    use std::os::unix::fs::PermissionsExt;
+    assert_ne!(unsafe { libc::geteuid() }, 0, "run permission regressions unprivileged");
+    let home = tempfile::tempdir().unwrap();
+    write(
+        &home.path().join("lab/omp/2026-10-01_session.jsonl"),
+        &omp_event(1_791_000_000_000),
+    );
+    write(&home.path().join("lab/muse/session.jsonl"), &muse_event(100));
+    let kinds = ["omp", "muse"];
+    let first = scan_kinds(home.path(), &kinds, Map::new());
+    assert_eq!(walkers(home.path()), (false, false));
+    assert_eq!(events(&first, "omp"), 1, "{first}");
+    assert_eq!(events(&first, "muse"), 1, "{first}");
+    fs::set_permissions(home.path(), fs::Permissions::from_mode(0o311)).unwrap();
+    let limited = walkers(home.path());
+    let second = scan_kinds(home.path(), &kinds, prior_of_kinds(&first, &kinds));
+    fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(limited, (true, true));
+    for kind in kinds {
+        assert!(
+            second["kinds"][kind]["unreadableFolders"].is_null(),
+            "a home that cannot be listed is not an unreadable folder: {second}"
+        );
+        assert!(
+            failed_causes(&second, kind).is_empty(),
+            "no permission failure: {second}"
+        );
+        assert_eq!(second["kinds"][kind]["optionalSearchLimited"], true, "{second}");
+        assert_eq!(second["kinds"][kind]["partial"], true, "{second}");
+        assert!(
+            second["kinds"][kind]["unconfirmedFiles"]
+                .as_u64()
+                .is_some_and(|count| count >= 1),
+            "the saved {kind} print is unconfirmed, not dropped: {second}"
         );
     }
 }

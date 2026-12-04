@@ -4576,6 +4576,35 @@ mod r76_scanner_tests {
     }
 
     #[test]
+    fn r76_lows2_a_rolled_back_quiet_drop_brings_the_cursor_mark_back() {
+        let quiet = util::sha256_hex(b"r76-lows2-quiet");
+        let active = util::sha256_hex(b"r76-lows2-active");
+        let kind = cursor_kind(
+            BTreeMap::from([
+                (quiet.clone(), plain_print()),
+                (active.clone(), plain_print()),
+            ]),
+            vec![active.clone()],
+        );
+        let mut page = answer(kind, hour_rows(&active, 3));
+        page.kinds[0].1.prior_quiet = HashSet::from([quiet.clone()]);
+        assert!(page.kinds[0].1.cursor_complete);
+        let stashed = page
+            .drop_prior_quiet()
+            .expect("the quiet print drops out of the page");
+        assert!(
+            !page.kinds[0].1.cursor_complete,
+            "a dropped quiet set is not the whole set"
+        );
+        page.restore_prior_quiet(stashed);
+        assert_eq!(page.kinds[0].1.cursor_snapshot, Some("whole"));
+        assert!(
+            page.kinds[0].1.cursor_complete,
+            "the rollback must bring the mark back with the snapshot"
+        );
+    }
+
+    #[test]
     fn r76_forward_drain_still_delivers_a_late_message_behind_the_floor() {
         use std::collections::BTreeSet;
         use std::time::{SystemTime, UNIX_EPOCH};
