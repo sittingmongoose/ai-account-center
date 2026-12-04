@@ -1092,7 +1092,7 @@ mod tests {
             "name": "party", "provider": "claude", "platform": "mac", "machine": "mac",
             "accessExpiresAt": null, "refreshExpiresAt": null,
             "loggedOutAt": "2027-11-29T00:00:00Z", "state": "ok", "fixCommand": "",
-            "staticToken": "sha256:b5d781900a1859d1", "account": "jmtashjian", "renewedBy": "none"
+            "staticToken": "sha256:b5d781900a1859d1", "account": "work", "renewedBy": "none"
         })];
         let view = compose(&[], Some(&report), &sign_in, &[], &empty_inventory(), NOW);
         let mac = view
@@ -1100,7 +1100,7 @@ mod tests {
             .iter()
             .find(|row| row.computer == "Mac")
             .expect("the Mac row");
-        assert_eq!(mac.account, "jmtashjian");
+        assert_eq!(mac.account, "work");
         assert_eq!(mac.kind, "static");
         assert_eq!(mac.kind_label, "Static token");
         assert_eq!(mac.renewer, "None needed");

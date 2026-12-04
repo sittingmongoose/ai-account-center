@@ -58,7 +58,7 @@ fn a_static_token_profile_reads_as_healthy_and_an_unreadable_one_keeps_its_reaso
         "signIn": [
             {"name": "party", "provider": "claude", "platform": "mac", "machine": "mac",
              "state": "ok", "fixCommand": "", "loggedOutAt": "2027-11-29T00:00:00Z",
-             "staticToken": "sha256:b5d781900a1859d1", "account": "jmtashjian", "renewedBy": "none"},
+             "staticToken": "sha256:b5d781900a1859d1", "account": "work", "renewedBy": "none"},
             {"name": "me", "provider": "claude", "platform": "nas1", "machine": "nas1",
              "state": "unavailable", "fixCommand": "",
              "error": "credentials file missing or unreadable"}
@@ -76,7 +76,7 @@ fn a_static_token_profile_reads_as_healthy_and_an_unreadable_one_keeps_its_reaso
     );
     assert!(
         out.contains(
-            "  claude | mac/party: static token for jmtashjian, ends 2027-11-29T00:00:00Z, renewed by: none needed."
+            "  claude | mac/party: static token for work, ends 2027-11-29T00:00:00Z, renewed by: none needed."
         ),
         "{out}"
     );

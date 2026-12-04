@@ -172,12 +172,7 @@ mod tests {
     fn stat() -> Static {
         Static::new(
             "ubuntu",
-            &[(
-                "mac",
-                TOKEN,
-                "claude:jmtashjian",
-                Some("2027-11-29T00:00:00Z"),
-            )],
+            &[("mac", TOKEN, "claude:work", Some("2027-11-29T00:00:00Z"))],
         )
     }
 
@@ -199,7 +194,7 @@ mod tests {
                 "name": "party", "provider": "claude", "platform": "mac", "machine": "mac",
                 "accessExpiresAt": null, "refreshExpiresAt": null,
                 "loggedOutAt": "2027-11-29T00:00:00Z", "state": "ok", "fixCommand": "",
-                "staticToken": TOKEN, "account": "jmtashjian", "renewedBy": "none"
+                "staticToken": TOKEN, "account": "work", "renewedBy": "none"
             })]
         );
     }
@@ -265,7 +260,7 @@ mod tests {
         let rows = project(vec![row("mac", "party", "unavailable")], &unread, AT);
         assert_eq!(rows[0]["state"], "unavailable");
         assert_eq!(rows[0]["loggedOutAt"], Value::Null);
-        assert_eq!(rows[0]["account"], "jmtashjian");
+        assert_eq!(rows[0]["account"], "work");
         assert_eq!(rows[0]["renewedBy"], "none");
         assert_eq!(rows[0]["error"], END_NOT_READ);
         assert_eq!(rows[0]["staticToken"], TOKEN);

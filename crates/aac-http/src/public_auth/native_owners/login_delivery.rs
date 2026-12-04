@@ -4851,7 +4851,7 @@ mod tests {
             "version": 1, "checkedAt": "2026-11-29T22:00:00Z", "computers": [], "notes": [],
             "logins": [
                 {"loginId": "a1fec61c", "kind": "claude-token", "provider": "claude",
-                 "account": "claude:jmtashjian", "fingerprint": mac,
+                 "account": "claude:work", "fingerprint": mac,
                  "expiresAt": "2027-11-29T00:00:00Z", "createdAt": "2026-11-27T18:00:00Z",
                  "holders": [
                     {"computer": "mac", "fingerprint": mac, "deliveredAt": "2026-11-27T18:00:00Z", "seen": "seen"},
@@ -4877,7 +4877,7 @@ mod tests {
             "the Claude token on every computer, no API key"
         );
         let mac_token = tokens.get(&("mac".to_owned(), mac.clone())).unwrap();
-        assert_eq!(mac_token.token.account, "claude:jmtashjian");
+        assert_eq!(mac_token.token.account, "claude:work");
         assert!(!mac_token.end_read);
         assert_eq!(mac_token.token.ends_at, None);
         let nas1_token = tokens.get(&("nas1".to_owned(), nas1.clone())).unwrap();

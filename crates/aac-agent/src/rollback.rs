@@ -46,9 +46,7 @@ fn parse(args: &[OsString]) -> Result<Request, String> {
                         || account.is_some_and(|a| !rollback::valid_name(a))
                         || request.claude.iter().any(|p| p == profile)
                     {
-                        return Err(
-                            "--claude takes profile names like default=jmtashjian,party".into()
-                        );
+                        return Err("--claude takes profile names like default=work,party".into());
                     }
                     request.claude.push(profile.to_owned());
                     if let Some(account) = account {
@@ -1829,11 +1827,11 @@ mod tests {
             assert!(parse(&words(bad)).is_err(), "{bad}");
         }
         let both = parse(&words(
-            "--claude default=jmtashjian,tokentest --claude-renewal-host ubuntu",
+            "--claude default=work,tokentest --claude-renewal-host ubuntu",
         ))
         .unwrap();
         assert_eq!(both.claude, ["default", "tokentest"]);
-        assert_eq!(both.claude_accounts["default"], "jmtashjian");
+        assert_eq!(both.claude_accounts["default"], "work");
         assert!(!both.claude_accounts.contains_key("tokentest"));
     }
 
@@ -1986,7 +1984,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             places.ccs.join("claude-desktop-profiles.json"),
-            r#"{"version":1,"profiles":[{"id":"jmtashjian","email":"own@example.test"},{"id":"party","email":"party@example.test"}]}"#,
+            r#"{"version":1,"profiles":[{"id":"work","email":"own@example.test"},{"id":"party","email":"party@example.test"}]}"#,
         )
         .unwrap();
         for (profile, email) in [
@@ -2128,7 +2126,7 @@ mod tests {
         ));
         assert!(verdict.is_err());
 
-        deliver(&places, "0a1b2c3d", "claude:jmtashjian");
+        deliver(&places, "0a1b2c3d", "claude:work");
         let (lines, verdict) = check_claude(&places, &request(&[], Some("ubuntu")));
         assert_eq!(verdict, Ok(()));
         assert!(lines.join("\n").contains(
@@ -2183,7 +2181,7 @@ mod tests {
         let why = check_claude(&places, &request(&["default"], None))
             .1
             .unwrap_err();
-        assert!(why.contains("claude:default or claude:jmtashjian"), "{why}");
+        assert!(why.contains("claude:default or claude:work"), "{why}");
         assert_eq!(
             check_claude(&places, &request(&["default=gmail"], None)).1,
             Ok(())
@@ -2388,14 +2386,14 @@ mod tests {
         let (_dir, places) = fixture();
         let stale = "sk-ant-oat01-TESTONLY-rollback-token-stale-000000000";
         let fresh_secret = "sk-ant-oat01-TESTONLY-rollback-token-fresh-000000000";
-        deliver_secret(&places, "00000001", "claude:jmtashjian", stale);
-        deliver_secret(&places, "00000002", "claude:jmtashjian", fresh_secret);
+        deliver_secret(&places, "00000001", "claude:work", stale);
+        deliver_secret(&places, "00000002", "claude:work", fresh_secret);
         let key = aac_files::credential::computer_key(&places.ccs).unwrap();
         let fresh = aac_files::credential::fingerprint(fresh_secret);
         std::fs::write(
             places.ccs.join("logins-registry.json"),
             json!({"version":1,"checkedAt":null,"computers":[{"computer":"ubuntu","key":key,"host":"vm","enrolledAt":"2026-11-27T00:00:00Z","seen":null}],
-                "notes":[],"logins":[{"loginId":"00000002","kind":"claude-token","provider":"claude","account":"claude:jmtashjian",
+                "notes":[],"logins":[{"loginId":"00000002","kind":"claude-token","provider":"claude","account":"claude:work",
                 "fingerprint":fresh,"expiresAt":null,"createdAt":"2026-11-27T00:00:00Z",
                 "holders":[{"computer":"ubuntu","fingerprint":fresh,"deliveredAt":"2026-11-27T00:00:00Z","seen":"seen"}]}]})
             .to_string(),
@@ -2485,7 +2483,7 @@ mod tests {
                     "loginId": "0a1b2c3d",
                     "kind": "claude-token",
                     "provider": "claude",
-                    "account": "claude:jmtashjian",
+                    "account": "claude:work",
                     "fingerprint": fp,
                     "expiresAt": null,
                     "createdAt": "2026-11-29T00:00:00Z",
@@ -2526,7 +2524,7 @@ mod tests {
                         "loginId": "0a1b2c3d",
                         "kind": "claude-token",
                         "provider": "claude",
-                        "account": "claude:jmtashjian",
+                        "account": "claude:work",
                         "fingerprint": fp,
                         "expiresAt": null,
                         "writtenAt": "2026-11-29T00:00:00Z"
@@ -2551,7 +2549,7 @@ mod tests {
                         "loginId": "0a1b2c3d",
                         "kind": "claude-token",
                         "provider": "claude",
-                        "account": "claude:jmtashjian",
+                        "account": "claude:work",
                         "fingerprint": fp,
                         "expiresAt": null,
                         "writtenAt": "2026-11-29T00:00:00Z"

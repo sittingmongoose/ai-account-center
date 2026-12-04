@@ -198,7 +198,7 @@ fn a_static_token_profile_reads_as_that_token_in_the_share_markdown() {
         "signIn": [
             {"name": "party", "provider": "claude", "platform": "mac", "machine": "mac",
              "state": "ok", "fixCommand": "", "loggedOutAt": "2027-11-29T00:00:00Z",
-             "staticToken": "sha256:b5d781900a1859d1", "account": "jmtashjian", "renewedBy": "none"},
+             "staticToken": "sha256:b5d781900a1859d1", "account": "work", "renewedBy": "none"},
             {"name": "me", "provider": "claude", "platform": "nas1", "machine": "nas1",
              "state": "unavailable", "fixCommand": "",
              "error": "credentials file missing or unreadable"}
@@ -207,7 +207,7 @@ fn a_static_token_profile_reads_as_that_token_in_the_share_markdown() {
     let markdown = render_snapshot_markdown(&snapshot, now);
     assert!(
         markdown.contains(
-            "- **claude · mac/party**: static token for jmtashjian, ends 2027-11-29 00:00 UTC, renewed by: none needed."
+            "- **claude · mac/party**: static token for work, ends 2027-11-29 00:00 UTC, renewed by: none needed."
         ),
         "{markdown}"
     );

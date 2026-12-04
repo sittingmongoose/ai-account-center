@@ -1359,7 +1359,7 @@ fn logins_quarantine_offhost_verifies_t3_codex_over_ssh_and_data_root_and_renewa
     .unwrap();
     std::fs::write(
         ccs.join("claude-desktop-profiles.json"),
-        r#"{"version":1,"profiles":[{"id":"jmtashjian","email":"own@example.test"}]}"#,
+        r#"{"version":1,"profiles":[{"id":"work","email":"own@example.test"}]}"#,
     )
     .unwrap();
 
@@ -1455,7 +1455,7 @@ sys.exit(p.returncode)
                 "loginId": "0a1b2c3d",
                 "kind": "claude-token",
                 "provider": "claude",
-                "account": "claude:jmtashjian",
+                "account": "claude:work",
                 "fingerprint": fp,
                 "expiresAt": null,
                 "createdAt": "2026-11-29T00:00:00Z",
@@ -1495,7 +1495,7 @@ sys.exit(p.returncode)
             login_id: "0a1b2c3d".into(),
             kind: aac_files::credential::Kind::ClaudeToken,
             provider: "claude".into(),
-            account: "claude:jmtashjian".into(),
+            account: "claude:work".into(),
             fingerprint: fp,
             expires_at: None,
             written_at: "2026-11-29T00:00:00Z".into(),
@@ -1863,7 +1863,7 @@ fn logins_quarantine_offhost_claude_cut_refuses_stale_or_unreadable_delivery() {
     .unwrap();
     std::fs::write(
         ccs.join("claude-desktop-profiles.json"),
-        r#"{"version":1,"profiles":[{"id":"jmtashjian","email":"own@example.test"}]}"#,
+        r#"{"version":1,"profiles":[{"id":"work","email":"own@example.test"}]}"#,
     )
     .unwrap();
 
@@ -1884,7 +1884,7 @@ fn logins_quarantine_offhost_claude_cut_refuses_stale_or_unreadable_delivery() {
                 "loginId": "0a1b2c3d",
                 "kind": "claude-token",
                 "provider": "claude",
-                "account": "claude:jmtashjian",
+                "account": "claude:work",
                 "fingerprint": fp,
                 "expiresAt": null,
                 "createdAt": "2026-11-29T00:00:00Z",
@@ -1968,7 +1968,7 @@ sys.exit(p.returncode)
             login_id: "0a1b2c3d".into(),
             kind: aac_files::credential::Kind::ClaudeToken,
             provider: "claude".into(),
-            account: "claude:jmtashjian".into(),
+            account: "claude:work".into(),
             fingerprint: fp.clone(),
             expires_at: None,
             written_at: "2026-11-29T00:00:00Z".into(),
@@ -2704,7 +2704,7 @@ fn logins_quarantine_offhost_refuses_yaml_sequence_hostname_override_ipv6_and_re
     .unwrap();
     std::fs::write(
         ccs.join("claude-desktop-profiles.json"),
-        r#"{"version":1,"profiles":[{"id":"jmtashjian","email":"own@example.test"}]}"#,
+        r#"{"version":1,"profiles":[{"id":"work","email":"own@example.test"}]}"#,
     )
     .unwrap();
 
@@ -2721,7 +2721,7 @@ fn logins_quarantine_offhost_refuses_yaml_sequence_hostname_override_ipv6_and_re
                 login_id: "0a1b2c3d".into(),
                 kind: aac_files::credential::Kind::ClaudeToken,
                 provider: "claude".into(),
-                account: "claude:jmtashjian".into(),
+                account: "claude:work".into(),
                 fingerprint: fp.clone(),
                 expires_at: None,
                 written_at: "2026-11-29T00:00:00Z".into(),
@@ -2748,7 +2748,7 @@ fn logins_quarantine_offhost_refuses_yaml_sequence_hostname_override_ipv6_and_re
                     "loginId": "0a1b2c3d",
                     "kind": "claude-token",
                     "provider": "claude",
-                    "account": "claude:jmtashjian",
+                    "account": "claude:work",
                     "fingerprint": fp,
                     "expiresAt": null,
                     "createdAt": "2026-11-29T00:00:00Z",

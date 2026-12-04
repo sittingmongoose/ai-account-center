@@ -93,7 +93,7 @@ token for its account that reads cleanly, and, where the static logins
 registry lives, the registry shows it delivered there with one clean read. The
 account is `claude:<profile>` or the Claude account signed in with the same
 email; name it as `<profile>=<account>` when neither fits (such as
-`default=jmtashjian`). `aac-agent --logins-status` shows what is
+`default=work`). `aac-agent --logins-status` shows what is
 held, and `aac-agent --logins-restore` (the exact command is printed by the
 quarantine) puts every file back, never over a newer one, and turns the switch
 off. A purge of `disabled-rollback/` is a separate, later action.
