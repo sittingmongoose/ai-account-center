@@ -87,6 +87,7 @@ struct Snapshot {
     identity_validation: String,
     source: String,
     quota_method: Option<String>,
+    message: Option<String>,
 }
 
 fn text(value: Option<&Value>) -> Option<String> {
@@ -117,6 +118,7 @@ impl Snapshot {
             source: text(value.get("source")).unwrap_or_default(),
             quota_method: text(value.get("quotaMethod"))
                 .filter(|m| m.as_str() == aac_agent::agy_usage::METHOD_AGY_USAGE),
+            message: text(value.get("message")),
         }
     }
 
@@ -356,6 +358,9 @@ fn worker_value(snapshot: &Snapshot) -> Value {
     if let Some(method) = &snapshot.quota_method {
         out["quotaMethod"] = json!(method);
     }
+    if let Some(message) = &snapshot.message {
+        out["message"] = json!(message);
+    }
     out
 }
 
@@ -493,13 +498,16 @@ fn apply_sample(profile: &Profile, sample: Option<&Value>, cache: &mut Cache, no
         ) {
             invalidate_last_good = true;
         }
-        result["message"] = json!(match result["status"].as_str().unwrap_or("error") {
+        result["message"] = match result["status"].as_str().unwrap_or("error") {
             "ok" => Value::Null,
             "cached" => json!(CACHED_MESSAGE),
             "needs_sign_in" => json!(SIGN_IN_MESSAGE),
             "no_quota" => Value::Null,
-            _ => json!(UNAVAILABLE_MESSAGE),
-        });
+            _ => snapshot
+                .message
+                .clone()
+                .map_or_else(|| json!(UNAVAILABLE_MESSAGE), Value::String),
+        };
     }
     settle_cache(
         profile,

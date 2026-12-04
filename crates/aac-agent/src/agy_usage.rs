@@ -28,6 +28,7 @@ const STALE_PID_FALLBACK_AGE: Duration = Duration::from_secs(3600);
 const STALE_UNTAGGED_AGE: Duration = Duration::from_secs(120);
 const MAX_ACCESS_TOKEN_BYTES: usize = 16_384;
 const MIN_USAGE_VERSION: (u64, u64, u64) = (1, 5, 22);
+const EXIT_DRAIN_GRACE: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum AgyUsageOutcome {
@@ -742,8 +743,9 @@ pub fn run_agy_usage_stoppable(
         WaitResult::Oversized => AgyUsageOutcome::OversizedOutput,
         WaitResult::TimedOut | WaitResult::Stopped => AgyUsageOutcome::Timeout,
         WaitResult::Exited(code) => {
-            let stdout_bytes = stdout_read.drain(deadline);
-            let stderr_bytes = stderr_read.drain(deadline).unwrap_or_default();
+            let drain_deadline = deadline.max(Instant::now() + EXIT_DRAIN_GRACE);
+            let stdout_bytes = stdout_read.drain(drain_deadline);
+            let stderr_bytes = stderr_read.drain(drain_deadline).unwrap_or_default();
             match stdout_bytes {
                 Some(stdout_bytes) => parse_agy_usage_output(code, &stdout_bytes, &stderr_bytes),
                 None => AgyUsageOutcome::Timeout,
@@ -761,14 +763,22 @@ thread_local! {
 
 struct AgyChild {
     child: std::process::Child,
+    stopped: bool,
 }
 
 impl AgyChild {
     fn new(child: std::process::Child) -> Self {
-        Self { child }
+        Self {
+            child,
+            stopped: false,
+        }
     }
 
     fn stop(&mut self) {
+        if self.stopped {
+            return;
+        }
+        self.stopped = true;
         #[cfg(unix)]
         if let Ok(pgid) = i32::try_from(self.child.id()) {
             #[cfg(test)]
