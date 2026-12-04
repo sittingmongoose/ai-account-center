@@ -2847,8 +2847,21 @@ mod tests {
     fn r76_fix1_unreadable_larger_copy_falls_back_to_a_later_healthy_copy() {
         let home = r76_home(&[]);
         let scratch = tempfile::tempdir().expect("scratch");
-        let plain = r76_write_in(scratch.path(), &r76_copy(0, 1500, 20, R76_RECENT_MS));
-        let bytes = std::fs::read(&plain).expect("read plain rollout");
+        let plain = r76_write_in(scratch.path(), &r76_copy(0, 2, 20, R76_RECENT_MS));
+        let mut bytes = std::fs::read(&plain).expect("read plain rollout");
+        let mut noise = 0x9e37_79b9_7f4a_7c15u64;
+        for _ in 0..40 {
+            let pad: String = (0..500)
+                .map(|_| {
+                    noise ^= noise << 13;
+                    noise ^= noise >> 7;
+                    noise ^= noise << 17;
+                    format!("{noise:016x}")
+                })
+                .collect();
+            let line = json!({"type": "turn_context", "payload": {"model": "gpt-6.1-sol", "pad": pad}});
+            bytes.extend_from_slice(format!("{line}\n").as_bytes());
+        }
         let packed = zstd::bulk::compress(&bytes, 3).expect("compress rollout");
         let day = home.sessions.join("2026").join("11").join("20");
         std::fs::create_dir_all(&day).expect("create day");
