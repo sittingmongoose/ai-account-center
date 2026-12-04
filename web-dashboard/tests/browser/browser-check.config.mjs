@@ -19,6 +19,7 @@ export default (ctx) => {
 	const rustBinary = path.resolve(String(ctx.args.rustBinary || process.env.RUST_SERVICE_BINARY || path.join(root, 'dist', 'native', 'aac-http')));
 	if (rustHome && !fs.existsSync(rustBinary)) throw new Error(`rustHome: no aac-http binary at ${rustBinary} (set RUST_SERVICE_BINARY, or build it on a build host: cargo build --release --locked -p aac-http; --set rustHome=0 leaves GET /api/views/home to the server under test)`);
 	let builder = null;
+	let builderStatsAtTest = null;
 	const homeStubs = new WeakMap();
 	const HOME_INPUTS = new Set(['/api/accounts/dashboard', '/api/claude/desktop-profiles', '/api/antigravity/profiles']);
 	return {
@@ -95,7 +96,7 @@ export default (ctx) => {
 		viewport: { width: 1920, height: 1080 },
 		consoleErrors: { fail: true, allow: [/status of 401 .*\/api\/app-updates\/status/] },
 		failedRequests: { fail: true, allow: [/\/api\/status\/files\/.*\.(mp4|webm)\b/] },
-		async beforeEach(t) { await t.page.unrouteAll({ behavior: 'ignoreErrors' }); homeStubs.delete(t.page); },
+		async beforeEach(t) { builderStatsAtTest = builder ? { ...builder.stats } : null; await t.page.unrouteAll({ behavior: 'ignoreErrors' }); homeStubs.delete(t.page); },
 		helpers: {
 			async provokedRequests(t, allow, why) {
 				return t.noFailedRequests(`requests the test provokes: ${why}`, { allow });
@@ -186,7 +187,12 @@ export default (ctx) => {
 				stubs.set(apiPath, offered);
 				await t.page.route((u) => new URL(u).pathname === apiPath, (r) => r.fulfill({ json: offered }));
 			},
-			rustHome() { return builder ? structuredClone(builder.stats) : null; },
+			rustHome() {
+				if (!builder) return null;
+				const seen = structuredClone(builder.stats);
+				if (builderStatsAtTest) for (const key of Object.keys(seen)) if (typeof seen[key] === 'number') seen[key] -= builderStatsAtTest[key] ?? 0;
+				return seen;
+			},
 			homeView(_t, { dashboard, profiles = null, antigravity = null, contextHeader = '', platform = 'mac' }) {
 				return builder ? builder.reply({ dashboard, profiles, antigravity, contextHeader, platform }) : Promise.resolve(null);
 			},

@@ -102,8 +102,9 @@ leaves `GET /api/views/home` to the server under test. The page composes no Home
 preparing state, and one that names a reason shows the server's line. The service gets the stubbed answers through
 the front door's native path — the three Home answers become its held generations (`/internal/home-inputs`), the
 composed Claude profiles become the manifest it reads, and the page's context header plus the feed ids answer
-`GET /api/views/home` and `GET /api/views/details`. `t.app.rustHome()` and the run folder's `rust-home.json` count
-what it built and refused (the last refusal's `x-aac-decline` word included). A check that stubs Home's answers for
+`GET /api/views/home` and `GET /api/views/details`. `t.app.rustHome()` counts what it built and refused for the
+check that reads it, and the run folder's `rust-home.json` counts the whole run (the last refusal's `x-aac-decline`
+word included). A check that stubs Home's answers for
 its own purposes builds the served view with `t.app.homeView({ dashboard, profiles, antigravity, contextHeader,
 platform })` and answers `GET /api/views/home` with it; the inventory envelope it passes must be the shape the
 composer proves (`{ schemaVersion: 1, hostId, profiles }`), and Home's refresh reads only that route.
