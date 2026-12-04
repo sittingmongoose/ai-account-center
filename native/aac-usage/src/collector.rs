@@ -198,6 +198,61 @@ fn indexes_known_paths(kind: &str) -> bool {
     kind == "codex"
 }
 
+fn saved_codex_print_without_change_stamp(value: &Value) -> Option<Print> {
+    let map = value.as_object()?;
+    let string = |name: &str| map.get(name).and_then(Value::as_str).map(str::to_owned);
+    let boolean = |name: &str| map.get(name).and_then(Value::as_bool);
+    let mut print = Print::plain(
+        map.get("size")?.as_u64()?,
+        map.get("mtimeMs")?.as_i64()?,
+        string("head").unwrap_or_default(),
+        string("tail").unwrap_or_default(),
+    );
+    print.usage_clock = map.contains_key("newestUsageMs");
+    print.newest_usage_ms = map.get("newestUsageMs").and_then(Value::as_i64);
+    print.claude_name = string("claudeName");
+    print.claude_mirror = boolean("claudeMirror");
+    print.claude_group = string("claudeGroup");
+    print.usage_skipped = boolean("usageSkipped");
+    print.omp_oversized_checked = boolean("ompOversizedChecked") == Some(true);
+    print.wal_size = map.get("walSize").and_then(Value::as_u64);
+    print.wal_mtime_ms = map.get("walMtimeMs").and_then(Value::as_i64);
+    print.msg_through = map.get("msgThrough").and_then(Value::as_u64);
+    if let Some(head) = map.get("msgHead") {
+        if let Some(text) = head.as_str() {
+            print.msg_head = Some(text.to_owned());
+        } else {
+            print.codex_message_prefix = serde_json::from_value(head.clone()).ok();
+        }
+    }
+    print.msg_ids = map.get("msgIds").cloned();
+    print.msg_copies = boolean("msgCopies");
+    print.msg_future_after = map.get("msgFutureAfter").and_then(Value::as_i64);
+    print.zcode_msg_rowid = map.get("zcodeMsgRowid").and_then(Value::as_i64);
+    print.unreadable_records = map.get("unreadableRecords").and_then(Value::as_u64);
+    print.oldest_unreadable_ms = map.get("oldestUnreadableMs").and_then(Value::as_i64);
+    print.sqlite_min_date_ms = map.get("sqliteMinDateMs").and_then(Value::as_i64);
+    print.wal_unread = boolean("walUnread");
+    print.path_key = string("pathKey");
+    print.file_identity = string("fileIdentity");
+    print.settled_checked_slot = map.get("settledCheckedSlot").and_then(Value::as_u64);
+    print.append_state = map.get("appendState").cloned();
+    print.optional_root = boolean("optionalRoot");
+    print.unread_usage = boolean("unreadUsage");
+    print.estimated_clock = boolean("estimatedClock");
+    let progress = ReadProgress {
+        through: map.get("readThrough").and_then(Value::as_u64),
+        from: map.get("readFrom").and_then(Value::as_u64),
+        state: map.get("readState").cloned(),
+        name: string("readName"),
+        decoded: map.get("decodedSize").and_then(Value::as_u64),
+    };
+    if progress != ReadProgress::default() {
+        print.progress = Some(progress);
+    }
+    Some(print)
+}
+
 fn path_index(prints: &PriorKindMap, keep: impl Fn(&PriorPrint) -> bool) -> SettledPathIndex {
     let mut by_path = SettledPathIndex {
         sha: CompactShaIndex::with_capacity(prints.len()),
@@ -1003,6 +1058,31 @@ impl Collector {
             prints.remove(key);
         }
         self.resume.remove(&(kind.to_string(), key.to_string()));
+    }
+
+    pub fn preserve_codex_prior_without_change_stamp(&mut self, key: &str) -> bool {
+        let Some(prints) = self.prior.kinds.get("codex") else {
+            return false;
+        };
+        let Some(prior) = prints.get_str(key) else {
+            return false;
+        };
+        let mut value = prints.print_to_json(prior);
+        let Some(object) = value.as_object_mut() else {
+            return false;
+        };
+        if object.shift_remove("changeStamp").is_none() {
+            return false;
+        }
+        let Some(print) = saved_codex_print_without_change_stamp(&value) else {
+            return false;
+        };
+        self.reopen_file("codex", key);
+        self.fresh
+            .entry("codex".to_string())
+            .or_default()
+            .insert(key.to_string(), print);
+        true
     }
 
     pub fn is_pending(&self, kind: &str, key: &str) -> bool {

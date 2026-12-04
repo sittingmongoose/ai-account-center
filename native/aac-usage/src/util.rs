@@ -357,6 +357,7 @@ pub struct Print {
     pub path_key: Option<String>,
     pub file_identity: Option<String>,
     pub change_stamp: Option<i128>,
+    pub settled_checked_slot: Option<u64>,
     pub append_state: Option<Value>,
     pub optional_root: Option<bool>,
     pub msg_ids: Option<Value>,
@@ -440,6 +441,7 @@ impl Print {
             path_key: None,
             file_identity: None,
             change_stamp: None,
+            settled_checked_slot: None,
             append_state: None,
             optional_root: None,
             msg_ids: None,
@@ -559,6 +561,9 @@ impl Print {
         }
         if let Some(stamp) = self.change_stamp {
             map.insert("changeStamp".into(), json!(stamp.to_string()));
+        }
+        if let Some(slot) = self.settled_checked_slot {
+            map.insert("settledCheckedSlot".into(), Value::from(slot));
         }
         if let Some(state) = &self.append_state {
             map.insert("appendState".into(), state.clone());
@@ -712,6 +717,9 @@ impl serde::Serialize for Print {
         }
         if let Some(stamp) = self.change_stamp {
             map.serialize_entry("changeStamp", &stamp.to_string())?;
+        }
+        if let Some(slot) = self.settled_checked_slot {
+            map.serialize_entry("settledCheckedSlot", &slot)?;
         }
         if let Some(state) = &self.append_state {
             map.serialize_entry("appendState", state)?;

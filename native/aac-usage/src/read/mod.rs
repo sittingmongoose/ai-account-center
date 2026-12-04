@@ -2083,7 +2083,9 @@ fn scan_codex_work(
                 return true;
             };
             if codex::session_key_of(path).as_deref() != Some(key.as_str()) {
-                collector.reopen_file("codex", &key);
+                if !collector.preserve_codex_prior_without_change_stamp(&key) {
+                    collector.reopen_file("codex", &key);
+                }
                 collector.truncated = true;
                 return true;
             }
@@ -3433,7 +3435,24 @@ mod tests {
         let (home, mut server) = r76_restored_archive();
         let archive = r76_rollout_path(&home.sessions.with_file_name("archived_sessions"), 1, "00-00");
         r77_force_coarse_stamp(&mut server, &archive, &r76_key(1));
+        let before = server
+            .prints
+            .get(&r76_key(1))
+            .cloned()
+            .expect("the saved rollout print");
         let first = r76_pass(&home.sessions, &mut server, None, 30.0, 0, 0);
+        let invalidated = server
+            .prints
+            .get(&r76_key(1))
+            .cloned()
+            .expect("the mismatch keeps the saved print");
+        let mut expected = before.as_object().cloned().expect("the saved print object");
+        assert!(expected.shift_remove("changeStamp").is_some());
+        assert_eq!(
+            invalidated,
+            Value::Object(expected),
+            "the mismatch drops only the stamp's authority"
+        );
         let second = r76_pass(&home.sessions, &mut server, None, 30.0, 0, 0);
         assert_eq!(
             [first.cut, second.cut],

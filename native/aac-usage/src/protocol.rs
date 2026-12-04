@@ -1127,6 +1127,7 @@ fn same_saved_print(prior_map: &crate::prior::PriorKindMap, prior: &PriorPrint, 
         && prior.estimated_clock() == (print.estimated_clock == Some(true))
         && prior.optional_root() == (print.optional_root == Some(true))
         && prior.omp_oversized_checked() == print.omp_oversized_checked
+        && prior.change_stamp() == print.change_stamp
         && prior_map.has_append_state(prior) == print.append_state.is_some()
         && MsgState::from_prior(prior).same_saved_progress(&MsgState::from_print(print))
 }
@@ -4008,6 +4009,16 @@ fn r74_wincodex_same_saved_print_rejects_r74_field_changes() {
     print.msg_through = Some(500);
     print.msg_head = Some("h".repeat(64));
     assert!(same_saved_print(&prior_map, &prior, &print));
+
+    let mut stamped_json = base_json.clone();
+    stamped_json["changeStamp"] = json!("42");
+    let stamped_prior = PriorPrint::from_value(&stamped_json).expect("stamped prior");
+    assert!(!same_saved_print(&prior_map, &stamped_prior, &print));
+    let mut stamped_print = print.clone();
+    stamped_print.change_stamp = Some(42);
+    assert!(same_saved_print(&prior_map, &stamped_prior, &stamped_print));
+    stamped_print.change_stamp = None;
+    assert!(!same_saved_print(&prior_map, &stamped_prior, &stamped_print));
 
     let mut with_zcode = print.clone();
     with_zcode.zcode_msg_rowid = Some(42);
