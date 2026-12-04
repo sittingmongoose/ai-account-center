@@ -87,6 +87,7 @@ fn rows_by_file(answer: &Value) -> BTreeMap<String, u64> {
 fn r76_wincodex_answer_prints_let_the_next_pass_skip_the_session_peek() {
     let home = tempfile::tempdir().unwrap();
     let paths: Vec<PathBuf> = (0..3).map(|index| write_rollout(home.path(), index, 2)).collect();
+    std::thread::sleep(std::time::Duration::from_millis(60));
     let mut prints = Map::new();
     let first = scan(home.path(), &prints, None);
     assert_eq!(first["truncated"], false);
@@ -102,6 +103,26 @@ fn r76_wincodex_answer_prints_let_the_next_pass_skip_the_session_peek() {
             .unchanged_prior_key("codex", path)
             .expect("an answered rollout is known on the next pass");
         assert_eq!(key.to_hex_string(), codex::file_key_for(&session_id(index)));
+    }
+
+    let mut unstamped = prints.clone();
+    for print in unstamped.values_mut() {
+        print
+            .as_object_mut()
+            .unwrap()
+            .remove("changeStamp")
+            .expect("an answered print carries its change stamp");
+    }
+    let mut old_prior = Map::new();
+    old_prior.insert("_store".to_owned(), store());
+    old_prior.insert("codex".to_owned(), Value::Object(unstamped));
+    let mut old = Collector::with_prior(0, 30.0, PriorState::from_map(&old_prior));
+    old.messages_wanted = true;
+    for path in &paths {
+        assert!(
+            old.unchanged_prior_key("codex", path).is_none(),
+            "a print saved without a change stamp is peeked again"
+        );
     }
 
     let quiet = scan(home.path(), &prints, None);

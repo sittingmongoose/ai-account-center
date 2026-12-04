@@ -1245,6 +1245,13 @@ impl PriorPrint {
             .map(|(_, value)| value.as_ref())
     }
 
+    pub fn change_stamp(&self) -> Option<i128> {
+        serde_json::from_str::<&str>(self.extra("changeStamp")?.get())
+            .ok()?
+            .parse()
+            .ok()
+    }
+
     pub fn msg_copies(&self) -> bool {
         self.extra("msgCopies").is_some_and(|value| value.get() == "true")
     }

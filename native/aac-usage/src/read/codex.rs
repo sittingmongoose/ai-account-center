@@ -141,6 +141,19 @@ pub(super) fn file_stamp(file: &File) -> Option<PlainFileStamp> {
     })
 }
 
+pub(crate) fn settled_change_stamp(path: &Path) -> Option<i128> {
+    let meta = fsx::metadata(path).ok()?;
+    let (_, stamp) = fsx::identity_and_change_stamp(path, &meta)?;
+    (now_unix_ns()?.saturating_sub(stamp) >= BIND_SETTLE_NS).then_some(stamp)
+}
+
+pub(crate) fn session_key_of(path: &Path) -> Option<String> {
+    match session_id_of(path) {
+        SessionPeek::Found(id) => Some(file_key_for(&id)),
+        SessionPeek::NoHeader | SessionPeek::Unreadable => None,
+    }
+}
+
 fn now_unix_ns() -> Option<i128> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

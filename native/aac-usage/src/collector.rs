@@ -546,14 +546,14 @@ impl Collector {
         if needs_read || print.path_key_hash().as_ref() == Some(&key) {
             return None;
         }
+        let saved_stamp = print.change_stamp()?;
         let metadata = crate::fsx::metadata(path).ok()?;
-        let same_identity = !print.has_file_identity()
-            || crate::fsx::metadata_identity(path, &metadata)
-                .is_some_and(|(device, inode)| print.file_identity_eq_pair(device, inode));
         let unchanged = metadata.is_file()
             && print.size() == Some(metadata.len())
             && print.mtime_ms() == Some(util::mtime_ms(&metadata))
-            && same_identity;
+            && crate::fsx::identity_and_change_stamp(path, &metadata).is_some_and(|((device, inode), stamp)| {
+                stamp == saved_stamp && (!print.has_file_identity() || print.file_identity_eq_pair(device, inode))
+            });
         unchanged.then(|| (key, util::mtime_ns(&metadata)))
     }
 
@@ -664,6 +664,9 @@ impl Collector {
             self.truncated = true;
             return None;
         }
+        let change_stamp = (kind == "codex")
+            .then(|| crate::read::codex::settled_change_stamp(path))
+            .flatten();
         let Some(mut current) = util::fingerprint(path) else {
             self.read_failure(kind, key);
             return None;
@@ -671,6 +674,7 @@ impl Collector {
         let plain_codex = crate::read::codex::is_plain(kind, path);
         if self.store_incremental && matches!(kind, "claude" | "codex" | "muse" | "omp" | "vibe") {
             current.path_key = Some(util::filekey(kind, path));
+            current.change_stamp = change_stamp;
         }
         if current.path_key.is_some() || plain_codex {
             current.file_identity = crate::fsx::identity(path).map(|(device, inode)| format!("{device:x}:{inode:x}"));
@@ -989,6 +993,16 @@ impl Collector {
         if let Some(print) = self.pending.get_mut(kind).and_then(|m| m.get_mut(key)) {
             change(print);
         }
+    }
+
+    pub fn reopen_file(&mut self, kind: &str, key: &str) {
+        for prints in [self.fresh.get_mut(kind), self.pending.get_mut(kind)]
+            .into_iter()
+            .flatten()
+        {
+            prints.remove(key);
+        }
+        self.resume.remove(&(kind.to_string(), key.to_string()));
     }
 
     pub fn is_pending(&self, kind: &str, key: &str) -> bool {

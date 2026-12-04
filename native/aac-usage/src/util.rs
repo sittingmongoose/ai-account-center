@@ -356,6 +356,7 @@ pub struct Print {
     pub usage_clock: bool,
     pub path_key: Option<String>,
     pub file_identity: Option<String>,
+    pub change_stamp: Option<i128>,
     pub append_state: Option<Value>,
     pub optional_root: Option<bool>,
     pub msg_ids: Option<Value>,
@@ -438,6 +439,7 @@ impl Print {
             usage_clock: false,
             path_key: None,
             file_identity: None,
+            change_stamp: None,
             append_state: None,
             optional_root: None,
             msg_ids: None,
@@ -554,6 +556,9 @@ impl Print {
         }
         if let Some(identity) = &self.file_identity {
             map.insert("fileIdentity".into(), json!(identity));
+        }
+        if let Some(stamp) = self.change_stamp {
+            map.insert("changeStamp".into(), json!(stamp.to_string()));
         }
         if let Some(state) = &self.append_state {
             map.insert("appendState".into(), state.clone());
@@ -704,6 +709,9 @@ impl serde::Serialize for Print {
         }
         if let Some(identity) = &self.file_identity {
             map.serialize_entry("fileIdentity", identity)?;
+        }
+        if let Some(stamp) = self.change_stamp {
+            map.serialize_entry("changeStamp", &stamp.to_string())?;
         }
         if let Some(state) = &self.append_state {
             map.serialize_entry("appendState", state)?;

@@ -545,11 +545,36 @@ pub(crate) fn opened_identity(_file: &fs::File, _metadata: &fs::Metadata) -> Opt
     }
 }
 
+pub fn identity_and_change_stamp(_path: &Path, _metadata: &fs::Metadata) -> Option<((u64, u64), i128)> {
+    #[cfg(unix)]
+    {
+        Some((
+            metadata_identity(_path, _metadata)?,
+            opened_change_time_ns_from_metadata(_metadata)?,
+        ))
+    }
+    #[cfg(windows)]
+    {
+        let file = open_regular(_path).ok()?;
+        let opened = file.metadata().ok()?;
+        Some((opened_identity(&file, &opened)?, opened_change_time_ns(&file, &opened)?))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        None
+    }
+}
+
+#[cfg(unix)]
+fn opened_change_time_ns_from_metadata(metadata: &fs::Metadata) -> Option<i128> {
+    use std::os::unix::fs::MetadataExt;
+    Some(i128::from(metadata.ctime()) * 1_000_000_000 + i128::from(metadata.ctime_nsec()))
+}
+
 pub(crate) fn opened_change_time_ns(_file: &fs::File, _metadata: &fs::Metadata) -> Option<i128> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt;
-        Some(i128::from(_metadata.ctime()) * 1_000_000_000 + i128::from(_metadata.ctime_nsec()))
+        opened_change_time_ns_from_metadata(_metadata)
     }
     #[cfg(windows)]
     {

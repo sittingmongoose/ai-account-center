@@ -1802,9 +1802,7 @@ impl<'a> CodexPass<'a> {
                     self.handled.insert(key, CodexHandled::Confirmed(chosen, members));
                     return;
                 }
-                if let Some(prints) = collector.fresh.get_mut("codex") {
-                    prints.remove(&key);
-                }
+                collector.reopen_file("codex", &key);
                 self.order.push_back(key.clone());
                 self.groups.insert(key.clone(), members);
             }
@@ -2083,6 +2081,11 @@ fn scan_codex_work(
                 collector.truncated = true;
                 return true;
             };
+            if codex::session_key_of(path).as_deref() != Some(key.as_str()) {
+                collector.reopen_file("codex", &key);
+                collector.truncated = true;
+                return true;
+            }
             let (from, state) = collector.resume_point("codex", &key);
             let mut line_box = LineBox {
                 through: from,
@@ -2235,6 +2238,7 @@ mod tests {
     const R76_SETTLED_BEFORE_MS: i64 = R76_NOW_MS - 3 * 86_400_000;
     const R76_OLD_USE: &str = "2026-11-15T12:00:00Z";
     const R76_RECENT_USE: &str = "2026-11-20T20:00:00Z";
+    const R76_STAMP_SETTLE: std::time::Duration = std::time::Duration::from_millis(60);
 
     struct R76Rollout {
         day: u32,
@@ -2334,8 +2338,10 @@ mod tests {
         prints: serde_json::Map<String, Value>,
         rows: std::collections::BTreeMap<String, u64>,
         emitted: std::collections::BTreeMap<String, usize>,
-        peek_hook: Option<Box<dyn Fn(&Path)>>,
+        peek_hook: Option<R76PeekHook>,
     }
+
+    type R76PeekHook = Box<dyn Fn(&Path)>;
 
     struct R76Pass {
         cut: bool,
@@ -2366,6 +2372,7 @@ mod tests {
         length_ms: u64,
         archive_found: bool,
     ) -> R76Pass {
+        std::thread::sleep(R76_STAMP_SETTLE);
         let peeks = std::cell::Cell::new(0usize);
         let lengths = std::cell::Cell::new(0usize);
         let slow_peeks = server.slow_peeks.clone();
@@ -3475,6 +3482,33 @@ mod tests {
     }
 
     #[test]
+    fn r76_fix5_change_stamp_moves_when_a_rollout_is_restored_in_place() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = r76_rollout_path(dir.path(), 1, "00-00");
+        r76_put(&path, &r76_restore_body(1, 100));
+        let stamp = |path: &Path| {
+            fsx::identity_and_change_stamp(path, &std::fs::metadata(path).expect("rollout"))
+                .expect("change stamp")
+                .1
+        };
+        let before = stamp(&path);
+        assert_eq!(stamp(&path), before, "reading the stamp leaves it in place");
+        assert_eq!(codex::session_key_of(&path), Some(r76_key(1)));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let size = std::fs::metadata(&path).expect("rollout").len();
+        r76_put(&path, &r76_restore_body(2, 200));
+        assert_eq!(std::fs::metadata(&path).expect("rollout").len(), size);
+        assert_ne!(
+            stamp(&path),
+            before,
+            "an in-place restore that keeps the length and mtime moves the stamp"
+        );
+        assert_eq!(codex::session_key_of(&path), Some(r76_key(2)));
+        std::thread::sleep(R76_STAMP_SETTLE);
+        assert_eq!(codex::settled_change_stamp(&path), Some(stamp(&path)));
+    }
+
+    #[test]
     fn r76_fix5_reopened_confirmed_group_keeps_no_pending_print() {
         let dir = tempfile::tempdir().expect("tempdir");
         let folder = dir.path().join("sessions");
@@ -3523,7 +3557,10 @@ mod tests {
         );
         collector.confirm_file("codex", "k");
         assert!(
-            !collector.fresh.get("codex").is_some_and(|prints| prints.contains_key("k")),
+            !collector
+                .fresh
+                .get("codex")
+                .is_some_and(|prints| prints.contains_key("k")),
             "the reopened group's old print cannot be confirmed again"
         );
     }
