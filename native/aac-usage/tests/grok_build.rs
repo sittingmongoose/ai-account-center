@@ -1,0 +1,477 @@
+use aac_usage::discover::Env;
+use aac_usage::protocol::{self, Request};
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const WORK: &str = if cfg!(windows) {
+    r"C:\Users\u\work"
+} else {
+    "/home/u/work"
+};
+const AT: &str = "2026-12-04T18:11:34.495053052+00:00";
+const LATER: &str = "2026-12-04T19:05:00.000000001+00:00";
+const PARENT: &str = "78eef469-7f05-41ae-a0c8-8289db557342";
+const FORK: &str = "5b79a1ec-6c7a-4f6a-bd1c-325403eef94a";
+
+fn env(home: &Path) -> Env {
+    Env::from([
+        ("HOME".to_string(), home.to_string_lossy().into_owned()),
+        ("PATH".to_string(), String::new()),
+    ])
+}
+
+fn ask(kinds: &[&str], fingerprints: Option<&Value>) -> Request {
+    let mut body = json!({"kinds": kinds, "minDateMs": 1_790_000_000_000u64, "deadlineMs": 60_000,
+        "messages": true, "cwd": true});
+    if let Some(prior) = fingerprints {
+        let mut map = serde_json::Map::new();
+        for kind in kinds {
+            map.insert(kind.to_string(), prior["kinds"][kind]["fingerprints"].clone());
+        }
+        body["fingerprints"] = Value::Object(map);
+    }
+    protocol::parse_request(body.to_string().as_bytes()).unwrap()
+}
+
+fn scan(home: &Path, kinds: &[&str]) -> Value {
+    protocol::scan(&ask(kinds, None), home, &env(home))
+}
+
+fn write(path: &Path, text: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+fn counts(input: u64, output: u64, read: u64, write: u64) -> Value {
+    json!({"inputTokens": input, "outputTokens": output, "cachedReadTokens": read,
+        "cacheCreationTokens": write, "reasoningTokens": 0, "totalTokens": input + output, "modelCalls": 1})
+}
+
+fn turn(number: u64, id: &str, at: &str, models: &[(&str, Value)]) -> Value {
+    let mut row = counts(0, 0, 0, 0);
+    let mut usage = serde_json::Map::new();
+    for (model, value) in models {
+        for key in [
+            "inputTokens",
+            "outputTokens",
+            "cachedReadTokens",
+            "cacheCreationTokens",
+            "totalTokens",
+        ] {
+            row[key] = json!(row[key].as_u64().unwrap() + value[key].as_u64().unwrap_or(0));
+        }
+        usage.insert(model.to_string(), value.clone());
+    }
+    row["turnNumber"] = json!(number);
+    row["turnId"] = json!(id);
+    row["endedAt"] = json!(at);
+    row["turnCount"] = json!(1);
+    if let Some((model, _)) = models.first() {
+        row["primaryModelId"] = json!(model);
+    }
+    row["modelUsage"] = Value::Object(usage);
+    row
+}
+
+fn usage_file(session: &str, turns: &[Value]) -> String {
+    json!({"sessionId": session, "updatedAt": AT, "session": counts(0, 0, 0, 0), "turns": turns}).to_string()
+}
+
+fn host_session(grok: &Path, id: &str, turns: &[Value]) -> PathBuf {
+    let dir = grok.join("agent-host/sessions").join(id);
+    write(&dir.join("usage.json"), &usage_file(id, turns));
+    write(
+        &dir.join("meta.json"),
+        &json!({"schemaVersion": 1, "sessionId": id, "origin": "host-native", "createdAtMs": 1_796_407_893_786u64,
+            "updatedAtMs": 1_796_407_894_511u64, "title": "t", "isArchived": false,
+            "workspacePaths": [WORK]})
+        .to_string(),
+    );
+    write(&dir.join("grok-session-model"), "grok-4.6");
+    dir
+}
+
+fn rows<'a>(answer: &'a Value, kind: &str) -> Vec<&'a Value> {
+    answer["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .filter(|row| row["k"].as_str() == Some(kind))
+        .collect()
+}
+
+fn messages<'a>(answer: &'a Value, kind: &str) -> Vec<&'a Value> {
+    answer["messages"]
+        .as_array()
+        .map(|list| list.iter().filter(|m| m["k"].as_str() == Some(kind)).collect())
+        .unwrap_or_default()
+}
+
+fn sums(answer: &Value, kind: &str) -> [u64; 4] {
+    let mut out = [0; 4];
+    for row in rows(answer, kind) {
+        for (i, key) in ["i", "o", "cr", "cw"].iter().enumerate() {
+            out[i] += row[*key].as_u64().unwrap();
+        }
+    }
+    out
+}
+
+fn cost(answer: &Value, kind: &str) -> f64 {
+    rows(answer, kind).iter().map(|row| row["c"].as_f64().unwrap()).sum()
+}
+
+fn cursor_store(home: &Path) {
+    let db = home.join(".cursor/projects/home-u-work/sdk-agent-store/a1b2c3/index.db");
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let connection = Connection::open(&db).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE agents (agent_id TEXT PRIMARY KEY, workspace_ref TEXT, status TEXT, name TEXT,
+               metadata_json TEXT, created_at TEXT, updated_at TEXT);
+             CREATE TABLE runs (run_id TEXT PRIMARY KEY, request_id TEXT, agent_id TEXT, turn_number INTEGER,
+               status TEXT, model TEXT, model_params_json TEXT, usage_json TEXT, usage_ref TEXT, error_code TEXT,
+               created_at TEXT, started_at TEXT, finished_at TEXT, cancelled_at TEXT, expired_at TEXT);
+             CREATE TABLE run_events (run_id TEXT, payload TEXT);
+             INSERT INTO agents VALUES ('agent-1', '/home/u/work', 'idle', 'n', '{}',
+               '2026-12-04T10:00:00Z', '2026-12-04T10:00:00Z');
+             INSERT INTO runs (run_id, request_id, agent_id, turn_number, status, model, usage_json,
+               created_at, started_at, finished_at) VALUES ('run-1', 'req-1', 'agent-1', 1, 'finished',
+               'claude-opus-5-5', '{\"inputTokens\":900,\"outputTokens\":40,\"cacheReadTokens\":600,\"cacheWriteTokens\":0,\"totalTokens\":940}',
+               '2026-12-04T10:00:00Z', '2026-12-04T10:00:00Z', '2026-12-04T10:00:05Z');",
+        )
+        .unwrap();
+}
+
+fn old_cursor_cli_chats(home: &Path) {
+    write(&home.join(".cursor/chats/abc/def/store.db"), "not a usage store");
+    write(&home.join(".config/cursor/auth.json"), "{}");
+}
+
+#[test]
+fn a_grok_only_computer_counts_each_turn_with_its_model_tokens_and_hour() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    host_session(
+        &h.join(".grok"),
+        PARENT,
+        &[
+            turn(1, "t-1", AT, &[("grok-4.6", counts(1200, 30, 1000, 0))]),
+            turn(2, "t-2", LATER, &[("grok-code-fast-1", counts(500, 70, 0, 0))]),
+        ],
+    );
+    let answer = scan(h, &["grok"]);
+    assert_eq!(answer["kinds"]["grok"]["state"], "ok", "{}", answer["kinds"]);
+    let grok = rows(&answer, "grok");
+    assert_eq!(grok.len(), 2, "{grok:?}");
+    let first = grok.iter().find(|row| row["m"] == "grok-4.6").expect("grok-4.6 row");
+    assert_eq!(first["h"], "2026-12-04 18:00");
+    assert_eq!((first["i"].as_u64(), first["o"].as_u64()), (Some(200), Some(30)));
+    assert_eq!((first["cr"].as_u64(), first["cw"].as_u64()), (Some(1000), Some(0)));
+    let second = grok
+        .iter()
+        .find(|row| row["m"] == "grok-code-fast-1")
+        .expect("second model");
+    assert_eq!(second["h"], "2026-12-04 19:00");
+    assert_eq!(second["i"], 500);
+    assert!(
+        grok.iter().all(|row| row.get("p").is_none()),
+        "no invented provider: {grok:?}"
+    );
+    assert_eq!(messages(&answer, "grok").len(), 2);
+    let session = answer["sessions"].as_object().expect("sessions");
+    assert!(
+        session.values().any(|entry| entry["cwd"]["path"] == WORK),
+        "the session's folder comes from meta.json: {session:?}"
+    );
+}
+
+#[test]
+fn a_turn_on_several_models_is_a_row_per_model() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    host_session(
+        &h.join(".grok"),
+        PARENT,
+        &[turn(
+            1,
+            "t-1",
+            AT,
+            &[
+                ("grok-4.6", counts(1000, 10, 0, 0)),
+                ("grok-code-fast-1", counts(300, 20, 100, 0)),
+            ],
+        )],
+    );
+    let answer = scan(h, &["grok"]);
+    let models: HashSet<&str> = rows(&answer, "grok")
+        .iter()
+        .filter_map(|row| row["m"].as_str())
+        .collect();
+    assert_eq!(models, HashSet::from(["grok-4.6", "grok-code-fast-1"]));
+    assert_eq!(sums(&answer, "grok"), [1200, 30, 100, 0]);
+}
+
+#[test]
+fn a_stamped_complete_cost_is_kept_and_a_partial_one_is_left_to_pricing() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let mut stamped = counts(1200, 30, 1000, 0);
+    stamped["costUsdTicks"] = json!(126_890_500u64);
+    let mut partial = counts(100, 10, 0, 0);
+    partial["costUsdTicks"] = json!(50_000_000u64);
+    partial["costIsPartial"] = json!(true);
+    let mut on_turn = turn(3, "t-3", AT, &[("grok-4.6", counts(10, 1, 0, 0))]);
+    on_turn["costUsdTicks"] = json!(10_000_000u64);
+    host_session(
+        &h.join(".grok"),
+        PARENT,
+        &[
+            turn(1, "t-1", AT, &[("grok-4.6", stamped)]),
+            turn(2, "t-2", LATER, &[("grok-code-fast-1", partial)]),
+            on_turn,
+        ],
+    );
+    let answer = scan(h, &["grok"]);
+    let total = cost(&answer, "grok");
+    assert!(
+        (total - 0.013_689_05).abs() < 1e-9,
+        "only complete costs count: {total}"
+    );
+    let partial_row = rows(&answer, "grok")
+        .into_iter()
+        .find(|row| row["m"] == "grok-code-fast-1")
+        .unwrap();
+    assert_eq!(partial_row["c"].as_f64(), Some(0.0), "a partial cost is never a bill");
+}
+
+#[test]
+fn a_fork_counts_only_its_own_turns_and_follows_its_parent() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let grok = h.join(".grok");
+    let copied = turn(1, "t-1", AT, &[("grok-4.6", counts(1200, 30, 1000, 0))]);
+    host_session(&grok, PARENT, std::slice::from_ref(&copied));
+    let fork = host_session(
+        &grok,
+        FORK,
+        &[
+            copied.clone(),
+            turn(2, "t-fork", LATER, &[("grok-4.6", counts(400, 40, 0, 0))]),
+        ],
+    );
+    write(&fork.join("grok-fork"), PARENT);
+    let answer = scan(h, &["grok"]);
+    assert_eq!(sums(&answer, "grok"), [600, 70, 1000, 0], "{:?}", rows(&answer, "grok"));
+    let keys: Vec<&str> = messages(&answer, "grok")
+        .iter()
+        .filter_map(|m| m["key"].as_str())
+        .collect();
+    assert_eq!(keys.len(), 2, "one message per turn: {keys:?}");
+
+    let unchanged = protocol::scan(&ask(&["grok"], Some(&answer)), h, &env(h));
+    assert!(
+        rows(&unchanged, "grok").is_empty(),
+        "unchanged files are not sent again"
+    );
+
+    fs::remove_dir_all(grok.join("agent-host/sessions").join(PARENT)).unwrap();
+    let orphan = protocol::scan(&ask(&["grok"], Some(&answer)), h, &env(h));
+    assert_eq!(
+        sums(&orphan, "grok"),
+        [600, 70, 1000, 0],
+        "with its parent gone the fork's copy is the only record of the turn"
+    );
+}
+
+#[test]
+fn unfinished_turns_without_tokens_are_not_usage_and_malformed_ones_are_unread() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let mut unfinished = counts(0, 0, 0, 0);
+    unfinished["turnNumber"] = json!(2);
+    unfinished["turnId"] = json!("unfinished:7d6438c9");
+    unfinished["endedAt"] = json!(LATER);
+    host_session(
+        &h.join(".grok"),
+        PARENT,
+        &[turn(1, "t-1", AT, &[("grok-4.6", counts(100, 10, 0, 0))]), unfinished],
+    );
+    let clean = scan(h, &["grok"]);
+    assert_eq!(rows(&clean, "grok").len(), 1);
+    assert_ne!(clean["kinds"]["grok"]["partial"], true, "{}", clean["kinds"]["grok"]);
+
+    let mut undated = turn(3, "t-3", AT, &[("grok-4.6", counts(5, 5, 0, 0))]);
+    undated.as_object_mut().unwrap().remove("endedAt");
+    let mut negative = turn(4, "t-4", AT, &[("grok-4.6", counts(5, 5, 0, 0))]);
+    negative["modelUsage"]["grok-4.6"]["outputTokens"] = json!(-3);
+    host_session(
+        &h.join(".grok"),
+        FORK,
+        &[
+            turn(1, "t-ok", AT, &[("grok-4.6", counts(7, 7, 0, 0))]),
+            undated,
+            negative,
+        ],
+    );
+    let marked = scan(h, &["grok"]);
+    assert_eq!(sums(&marked, "grok"), [107, 17, 0, 0], "bad rows are never guessed");
+    assert_eq!(marked["kinds"]["grok"]["partial"], true, "{}", marked["kinds"]["grok"]);
+}
+
+#[test]
+fn a_computer_without_grok_build_reports_it_not_installed() {
+    let home = tempfile::tempdir().unwrap();
+    let answer = scan(home.path(), &["grok"]);
+    assert_eq!(answer["kinds"]["grok"]["state"], "not_installed");
+    assert!(rows(&answer, "grok").is_empty());
+}
+
+#[test]
+fn a_signed_out_grok_home_has_no_usage_and_no_invented_zero_rows() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    write(&h.join(".grok/agent_id"), "00000000-0000-0000-0000-000000000000");
+    let answer = scan(h, &["grok"]);
+    assert_eq!(answer["kinds"]["grok"]["state"], "ok");
+    assert!(rows(&answer, "grok").is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_locked_usage_file_is_a_read_failure_not_zero_usage() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let dir = host_session(
+        &h.join(".grok"),
+        PARENT,
+        &[turn(1, "t-1", AT, &[("grok-4.6", counts(100, 10, 0, 0))])],
+    );
+    host_session(
+        &h.join(".grok"),
+        FORK,
+        &[turn(1, "t-2", AT, &[("grok-4.6", counts(1, 1, 0, 0))])],
+    );
+    fs::set_permissions(dir.join("usage.json"), fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(dir.join("usage.json")).is_ok() {
+        return;
+    }
+    let answer = scan(h, &["grok"]);
+    fs::set_permissions(dir.join("usage.json"), fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(sums(&answer, "grok"), [1, 1, 0, 0]);
+    assert_eq!(answer["kinds"]["grok"]["partial"], true, "{}", answer["kinds"]["grok"]);
+}
+
+#[test]
+fn the_shell_route_and_grok_home_are_read_too() {
+    let home = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let elsewhere = other.path().join("grok-home");
+    write(
+        &elsewhere
+            .join("sessions/%2Fhome%2Fu%2Fwork")
+            .join(PARENT)
+            .join("usage.json"),
+        &usage_file(PARENT, &[turn(1, "t-1", AT, &[("grok-4.6", counts(50, 5, 0, 0))])]),
+    );
+    host_session(
+        &elsewhere,
+        FORK,
+        &[turn(1, "t-2", AT, &[("grok-4.6", counts(60, 6, 0, 0))])],
+    );
+    host_session(
+        &h.join(".grok"),
+        "ignored",
+        &[turn(1, "t-3", AT, &[("grok-4.6", counts(9, 9, 0, 0))])],
+    );
+    let with_env = Env::from([
+        ("HOME".to_string(), h.to_string_lossy().into_owned()),
+        ("PATH".to_string(), String::new()),
+        ("GROK_HOME".to_string(), elsewhere.to_string_lossy().into_owned()),
+    ]);
+    let answer = protocol::scan(&ask(&["grok"], None), h, &with_env);
+    assert_eq!(sums(&answer, "grok"), [110, 11, 0, 0]);
+}
+
+#[test]
+fn a_switched_computer_counts_cursor_runs_and_grok_turns_once_each_under_their_own_tool() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    cursor_store(h);
+    old_cursor_cli_chats(h);
+    host_session(
+        &h.join(".grok"),
+        PARENT,
+        &[turn(1, "t-1", AT, &[("grok-4.6", counts(1200, 30, 1000, 0))])],
+    );
+    let answer = scan(h, &["cursor", "grok"]);
+    assert_eq!(answer["kinds"]["cursor"]["state"], "ok", "{}", answer["kinds"]);
+    assert_eq!(answer["kinds"]["grok"]["state"], "ok");
+    assert_eq!(sums(&answer, "cursor"), [300, 40, 600, 0]);
+    assert_eq!(sums(&answer, "grok"), [200, 30, 1000, 0]);
+    assert!(rows(&answer, "cursor").iter().all(|row| row["m"] != "grok-4.6"));
+    assert!(rows(&answer, "grok").iter().all(|row| row["m"] != "claude-opus-5-5"));
+}
+
+#[test]
+fn a_cursor_only_computer_is_unchanged_by_the_grok_reader() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    cursor_store(h);
+    old_cursor_cli_chats(h);
+    let alone = scan(h, &["cursor"]);
+    let both = scan(h, &["cursor", "grok"]);
+    assert_eq!(sums(&alone, "cursor"), sums(&both, "cursor"));
+    assert_eq!(sums(&alone, "cursor"), [300, 40, 600, 0]);
+    assert_eq!(both["kinds"]["grok"]["state"], "not_installed");
+}
+
+#[test]
+fn presence_lists_grok_build_once_as_a_reader_kind() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    host_session(
+        &h.join(".grok"),
+        PARENT,
+        &[turn(1, "t-1", AT, &[("grok-4.6", counts(1, 1, 0, 0))])],
+    );
+    let body = json!({"kinds": ["grok"], "minDateMs": 1_790_000_000_000u64, "deadlineMs": 60_000, "presence": true});
+    let answer = protocol::scan(
+        &protocol::parse_request(body.to_string().as_bytes()).unwrap(),
+        h,
+        &env(h),
+    );
+    let tools = answer["discovery"]["tools"].as_object().cloned().unwrap_or_default();
+    assert!(
+        !tools.contains_key("grok"),
+        "grok is a reader kind, not an unmeasured tool: {tools:?}"
+    );
+    assert!(
+        answer["discovery"]["kinds"]["grok"].is_object(),
+        "{}",
+        answer["discovery"]
+    );
+}
+
+#[test]
+fn the_protocol_lists_grok_and_still_answers_a_request_without_it() {
+    assert!(protocol::KINDS.contains(&"grok"));
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    host_session(
+        &h.join(".grok"),
+        PARENT,
+        &[turn(1, "t-1", AT, &[("grok-4.6", counts(1, 1, 0, 0))])],
+    );
+    let older = scan(h, &["cursor", "devin"]);
+    assert!(
+        older["kinds"].get("grok").is_none(),
+        "a kind not asked for is not answered"
+    );
+    assert!(rows(&older, "grok").is_empty());
+}

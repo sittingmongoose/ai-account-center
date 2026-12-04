@@ -2955,6 +2955,128 @@ mod tests {
     }
 
     #[test]
+    fn grok_build_turns_reach_the_store_and_analytics_as_their_own_group() {
+        let dir = tempfile::tempdir().expect("fixture home");
+        let engine = Arc::new(
+            aac_store::ops::open_engine(
+                dir.path().join("store").to_str().expect("fixture path"),
+                None,
+                None,
+            )
+            .expect("open activity store"),
+        );
+        let now = chrono::DateTime::parse_from_rfc3339("2026-11-25T12:50:00Z")
+            .expect("clock")
+            .timestamp_millis();
+        let session = dir
+            .path()
+            .join(".grok/agent-host/sessions/78eef469-7f05-41ae-a0c8-8289db557342");
+        std::fs::create_dir_all(&session).expect("fixture folder");
+        let turn = |id: &str, at: i64, model: &str, input: u64, read: u64, output: u64| {
+            let usage = json!({"inputTokens": input, "outputTokens": output, "cachedReadTokens": read,
+                "cacheCreationTokens": 0, "reasoningTokens": 0, "totalTokens": input + output, "modelCalls": 1});
+            let mut row = usage.clone();
+            row["turnId"] = json!(id);
+            row["turnNumber"] = json!(1);
+            row["endedAt"] = json!(aac_num::ecma::to_iso_string(at).expect("turn date"));
+            row["primaryModelId"] = json!(model);
+            row["modelUsage"] = json!({ model: usage });
+            row
+        };
+        std::fs::write(
+            session.join("usage.json"),
+            json!({"sessionId": "78eef469-7f05-41ae-a0c8-8289db557342", "turns": [
+                turn("t-1", now - 3 * 3_600_000, "grok-4.6", 1_200, 1_000, 30),
+                turn("t-2", now - 2 * 3_600_000, "grok-code-fast-1", 500, 0, 70),
+            ]})
+            .to_string(),
+        )
+        .expect("fixture usage");
+        let env = aac_usage::discover::Env::from([
+            (
+                "HOME".to_string(),
+                dir.path().to_string_lossy().into_owned(),
+            ),
+            ("PATH".to_string(), String::new()),
+        ]);
+        let answer = aac_usage::protocol::scan(
+            &aac_usage::protocol::parse_request(
+                json!({"kinds":["grok"],"minDateMs":now - DAY,"fingerprints":{}})
+                    .to_string()
+                    .as_bytes(),
+            )
+            .expect("scanner request"),
+            dir.path(),
+            &env,
+        );
+        assert!(
+            valid_scan_answer(&Answer::from_value(&answer), &["grok".into()]),
+            "the backend answer is valid: {answer}"
+        );
+        let mut cache = scan_state::Cache::default();
+        let (source, kind_rows, _) = scanned_kind(
+            &answer,
+            "grok",
+            "ubuntu",
+            (now, now - 31 * DAY),
+            (false, false, false),
+            &mut cache,
+        );
+        assert_eq!(kind_rows.len(), 2, "{kind_rows:?}");
+        let worker = collect::worker_from_scan(
+            &kind_rows,
+            &[],
+            "grok",
+            "ubuntu",
+            now,
+            &ResolverPricing::new(dir.path()),
+        );
+        let reports = report::build_activity_reports(&ReportArgs {
+            local: &HashMap::new(),
+            remote: &[json!({"tool":"grok", "host":"ubuntu", "data":worker})],
+            states: &[source],
+            window_from_ms: now - DAY,
+            now,
+            local_complete: &HashSet::new(),
+            scanner_owned: &["grok".into()].into_iter().collect(),
+        });
+        let receipt = ingest_reports(&engine, &reports).expect("ingest scanner report");
+        assert_eq!(receipt["refused"], json!([]), "{receipt}");
+        let activity = crate::analytics_route::compose(
+            engine.clone(),
+            dir.path(),
+            None,
+            &crate::analytics_live::Live::default(),
+            Some("range=7d&tz=UTC"),
+            now,
+        )
+        .expect("native Analytics answer")["activity"]
+            .clone();
+        let providers = activity["providers"].as_array().expect("providers");
+        assert_eq!(providers.len(), 1, "{activity}");
+        assert_eq!(providers[0]["provider"], "grok");
+        assert_eq!(providers[0]["label"], "Grok Build");
+        assert_eq!(providers[0]["tools"], json!(["grok"]));
+        assert_eq!(providers[0]["totals"]["inputTokens"], json!(700));
+        assert_eq!(providers[0]["totals"]["cacheReadTokens"], json!(1_000));
+        assert_eq!(providers[0]["totals"]["outputTokens"], json!(100));
+        let models: HashSet<&str> = activity["models"]
+            .as_array()
+            .expect("models")
+            .iter()
+            .filter_map(|row| row["model"].as_str())
+            .collect();
+        assert_eq!(models, HashSet::from(["grok-4.6", "grok-code-fast-1"]));
+        let source = activity["sources"]
+            .as_array()
+            .expect("sources")
+            .iter()
+            .find(|source| source["tool"] == "grok")
+            .expect("the Grok Build source row");
+        assert_eq!(source["state"], "ok", "{source}");
+    }
+
+    #[test]
     fn a_mixed_read_with_no_ingested_cells_is_a_read_failure() {
         let dir = tempfile::tempdir().expect("fixture home");
         let engine = Arc::new(
