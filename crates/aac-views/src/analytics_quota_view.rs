@@ -135,7 +135,11 @@ fn row_json(
         "overFill": spark.over_fill,
         "limit": spark.limit,
         "points": spark.points,
-        "na": spark.na,
+        "na": if account.no_quota {
+            crate::antigravity::NO_QUOTA_MESSAGE.to_owned()
+        } else {
+            spark.na
+        },
     }))
 }
 

@@ -3,6 +3,9 @@ use super::windows::{Win, antigravity_canonical, antigravity_service, visible};
 use crate::js::*;
 use serde_json::Value;
 
+/// The one line an Antigravity plan without bundled coding quota explains itself with.
+pub const NO_QUOTA_MESSAGE: &str = "No Antigravity quota on this plan";
+
 /// One bound profile (`antigravityView(...).antigravityAccounts[]`): only what Home reads.
 pub struct Bound {
     /// Account id.
@@ -115,6 +118,7 @@ pub fn native(cx: &super::Ctx, accounts: &[Value], inventory: Option<&Value>) ->
                 &[
                     ("cached", " · Cached"),
                     ("needs_sign_in", " · Sign-in needed"),
+                    ("no_quota", " · No quota"),
                     ("unavailable", " · Usage unavailable"),
                     ("error", " · Refresh failed"),
                 ],
@@ -149,6 +153,11 @@ pub fn missing_window(account: Acc, key: &str) -> R<&'static str> {
         return Ok("Not reported");
     }
     Ok("Unavailable")
+}
+
+/// An Antigravity row whose agy read answered that the plan has no quota: nothing to meter, one line to say why.
+pub fn no_quota(account: Acc) -> bool {
+    is_str(account.get("provider"), "antigravity") && is_str(account.get("status"), "no_quota")
 }
 
 fn has_live_reading(account: Acc, service: &str) -> R<bool> {

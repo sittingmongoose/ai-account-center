@@ -83,6 +83,11 @@ pub(crate) fn snapshot(profile: &ProfileAsk<'_>, reply: Option<&Value>, now_ms: 
                 json!(reason.unwrap_or("Sign in with Google to see Antigravity limits."));
             snap
         }
+        Some("no_quota_plan") => {
+            snap["status"] = json!("no_quota");
+            snap["message"] = json!(aac_views::antigravity::NO_QUOTA_MESSAGE);
+            snap
+        }
         _ => {
             snap["message"] = json!(reason.unwrap_or(UNAVAILABLE_MESSAGE));
             snap
@@ -224,5 +229,21 @@ mod tests {
             snap["message"],
             "Update Antigravity to 1.5.22 or newer to see limits."
         );
+    }
+
+    #[test]
+    fn a_no_quota_plan_reply_carries_its_own_status_without_plan_data() {
+        let reply = json!({
+            "status":"no_quota_plan",
+            "reason":"This Antigravity plan does not include bundled coding quota."
+        });
+        let snap = snapshot(&profile(), Some(&reply), 1_795_728_000_000);
+        assert_eq!(snap["status"], "no_quota");
+        assert_eq!(snap["message"], "No Antigravity quota on this plan");
+        assert_eq!(snap["windows"], json!([]));
+        assert_eq!(snap["fetchedAt"], Value::Null);
+        assert_eq!(snap["sampledAt"], Value::Null);
+        assert_eq!(snap["identityVerified"], false);
+        assert!(snap.get("quotaMethod").is_none(), "{snap}");
     }
 }

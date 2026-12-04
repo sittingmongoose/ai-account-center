@@ -13,6 +13,8 @@ use crate::spread::{Admit, Refuse, req, utf16_len};
 use aac_status::read_context::{Context, Envelope, js_whitespace};
 use serde_json::{Map, Value, json};
 
+pub use crate::home::antigravity::NO_QUOTA_MESSAGE;
+
 type Object = Map<String, Value>;
 
 const YEAR_2000: i64 = 946_684_800_000;
@@ -374,7 +376,17 @@ fn account(value: &Value, now: f64, time: TimeSource<'_>) -> Admit<Value> {
     let capabilities = req(capabilities)?;
     let text = |key: &str| value.get(key).and_then(Value::as_str);
     let status = text("status")
-        .filter(|s| ["ok", "cached", "needs_sign_in", "unavailable", "error"].contains(s))
+        .filter(|s| {
+            [
+                "ok",
+                "cached",
+                "needs_sign_in",
+                "unavailable",
+                "error",
+                "no_quota",
+            ]
+            .contains(s)
+        })
         .unwrap_or("error");
     let identity_unbound = status == "error" && text("statusReason") == Some("identity_unbound");
     let fetched_at = time(value.get("fetchedAt"))?;
@@ -441,6 +453,7 @@ fn account(value: &Value, now: f64, time: TimeSource<'_>) -> Admit<Value> {
                 "The previous Antigravity read outcome was not recorded; showing the saved reading.",
         }),
         "needs_sign_in" => json!("This Antigravity profile needs to sign in again."),
+        "no_quota" => json!(NO_QUOTA_MESSAGE),
         _ if identity_unbound => {
             json!("Antigravity usage could not be matched to this saved account.")
         }
@@ -608,5 +621,21 @@ mod tests {
             answered["profiles"][0]["verifiedAt"],
             json!("2026-11-15T08:00:00.000Z")
         );
+    }
+
+    #[test]
+    fn a_no_quota_profile_keeps_its_status_and_reason() {
+        let row = json!({
+            "id":"antigravity:profile:alpha","provider":"antigravity","platform":"ubuntu",
+            "email":"alpha@example.com","status":"no_quota",
+            "message":"No Antigravity quota on this plan",
+            "fetchedAt":null,"sampledAt":null,"windows":[],
+            "capabilities":{"antigravityProfileId":"alpha"},
+        });
+        let answered = quotas_words(&[row], 0.0, 0.0).expect("a no-quota profile is answered");
+        let public = &answered["accounts"][0];
+        assert_eq!(public["status"], "no_quota", "{public}");
+        assert_eq!(public["message"], "No Antigravity quota on this plan");
+        assert_eq!(public["windows"], json!([]));
     }
 }

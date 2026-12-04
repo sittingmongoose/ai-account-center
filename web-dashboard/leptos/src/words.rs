@@ -58,6 +58,7 @@ pub fn status_word(status: &str) -> &'static str {
         "ok" => "Live",
         "cached" => "Cached",
         "needs_sign_in" => "Sign-in needed",
+        "no_quota" => "No quota",
         "error" => "Refresh failed",
         _ => "Unavailable",
     }
@@ -195,6 +196,7 @@ mod tests {
         assert_eq!(status_word("ok"), "Live");
         assert_eq!(status_word("cached"), "Cached");
         assert_eq!(status_word("needs_sign_in"), "Sign-in needed");
+        assert_eq!(status_word("no_quota"), "No quota");
         assert_eq!(status_word("error"), "Refresh failed");
         assert_eq!(status_word("unavailable"), "Unavailable");
         assert_eq!(status_word("something-else"), "Unavailable");

@@ -6,7 +6,7 @@
 //! draws its own view (the progress line lives only in the browser).
 
 #![cfg_attr(not(feature = "server"), allow(dead_code))]
-mod antigravity;
+pub(crate) mod antigravity;
 pub mod details;
 #[cfg(feature = "server")]
 pub mod details_view;
@@ -875,8 +875,13 @@ fn antigravity_section(
     for (account, own) in accounts.iter().zip(&meters) {
         let id = text(account.get("id"));
         let bound = native.accounts.iter().rev().find(|b| b.id == id);
+        let no_quota = antigravity::no_quota(account);
         let mut cells = Vec::new();
         for col in &columns {
+            if no_quota {
+                cells.push(windows::empty_cell());
+                continue;
+            }
             let w = own.iter().find(|w| w.key() == Some(col.key.as_str()));
             if w.is_none() && !normal(account) {
                 cells.push(MeterView {
@@ -909,7 +914,11 @@ fn antigravity_section(
                 .unwrap_or("")
                 .into(),
         };
-        let quota_runs = Vec::new();
+        let quota_runs = if no_quota {
+            vec![plain(antigravity::NO_QUOTA_MESSAGE)]
+        } else {
+            Vec::new()
+        };
         rows.push(RowView {
             id: id.into(),
             provider: "antigravity".into(),
@@ -932,7 +941,11 @@ fn antigravity_section(
             setup: false,
             can_mac: false,
             can_windows: false,
-            amounts_line: String::new(),
+            amounts_line: if no_quota {
+                antigravity::NO_QUOTA_MESSAGE.into()
+            } else {
+                String::new()
+            },
             amounts_words: words_of(&quota_runs),
             amounts_runs: quota_runs,
             cells,

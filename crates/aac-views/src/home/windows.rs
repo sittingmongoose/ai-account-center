@@ -905,6 +905,7 @@ fn status_label(status: Option<&str>) -> R<&'static str> {
                 ("ok", "Live"),
                 ("cached", "Cached"),
                 ("needs_sign_in", "Sign-in needed"),
+                ("no_quota", "No quota"),
                 ("error", "Refresh failed"),
                 ("unavailable", "Unavailable"),
             ],

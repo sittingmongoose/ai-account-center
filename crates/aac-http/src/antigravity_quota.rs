@@ -458,7 +458,7 @@ fn apply_sample(profile: &Profile, sample: Option<&Value>, cache: &mut Cache, no
         }
         let status = match snapshot.status.as_str() {
             "fresh" | "ok" => "ok",
-            "cached" | "needs_sign_in" | "unavailable" => snapshot.status.as_str(),
+            "cached" | "needs_sign_in" | "unavailable" | "no_quota" => snapshot.status.as_str(),
             _ => "error",
         };
         result["status"] = json!(status);
@@ -487,13 +487,17 @@ fn apply_sample(profile: &Profile, sample: Option<&Value>, cache: &mut Cache, no
         } else if matches!(status, "ok" | "cached") {
             result["status"] = json!("error");
         }
-        if result["status"] == json!("needs_sign_in") {
+        if matches!(
+            result["status"].as_str(),
+            Some("needs_sign_in" | "no_quota")
+        ) {
             invalidate_last_good = true;
         }
         result["message"] = json!(match result["status"].as_str().unwrap_or("error") {
             "ok" => Value::Null,
             "cached" => json!(CACHED_MESSAGE),
             "needs_sign_in" => json!(SIGN_IN_MESSAGE),
+            "no_quota" => json!(aac_views::antigravity::NO_QUOTA_MESSAGE),
             _ => json!(UNAVAILABLE_MESSAGE),
         });
     }
@@ -902,5 +906,89 @@ mod tests {
         assert_eq!(row["label"], "Work Gemini");
         assert_eq!(row["email"], email);
         assert_eq!(row["capabilities"]["antigravityProfileId"], json!(first));
+    }
+
+    #[test]
+    fn a_no_quota_read_is_shown_as_no_quota_and_replaces_an_older_reading() {
+        let cases: Value = serde_json::from_str(CASES).unwrap();
+        let (_temp, ccs) = materialize(&cases["registry"]);
+        let state = read_state(&ccs).unwrap();
+        let now = js_date("2026-10-01T17:00:00.000Z").unwrap();
+        let record = &state.profiles[0];
+        let id = format!("antigravity:profile:{}", record.id);
+        let read = |now| Read {
+            ccs: &ccs,
+            state: &state,
+            live: None,
+            now,
+        };
+        let sampled = "2026-10-01T17:00:00.000Z";
+        let quota = json!({
+            "profileId": record.id,
+            "identityKey": record.identity_key,
+            "credentialRevision": record.credential.fingerprint,
+            "email": record.email,
+            "status": "fresh",
+            "fetchedAt": sampled,
+            "sampledAt": sampled,
+            "windows": [{
+                "key": "cli-gemini-weekly",
+                "label": "Gemini weekly",
+                "usedPercent": 29.68,
+                "remainingPercent": 70.32,
+                "resetAt": "2026-10-05T04:00:00.000Z",
+                "windowMinutes": 10080,
+                "kind": "rate_limit"
+            }],
+            "source": "native-consumer",
+            "identityVerified": true,
+            "identityValidation": "verified",
+            "quotaMethod": "agy-usage",
+        });
+        let no_quota = json!({
+            "profileId": record.id,
+            "identityKey": record.identity_key,
+            "credentialRevision": record.credential.fingerprint,
+            "email": record.email,
+            "status": "no_quota",
+            "fetchedAt": Value::Null,
+            "sampledAt": Value::Null,
+            "windows": [],
+            "source": "native-consumer",
+            "identityVerified": false,
+            "identityValidation": "unavailable",
+            "message": "No Antigravity quota on this plan",
+        });
+        let mut service = QuotaService::default();
+        let mut cooldowns = Cooldowns::default();
+        let mut with_quota = |_: &str| -> Option<Value> { Some(quota.clone()) };
+        let rows = service.get_accounts(&read(now), &mut with_quota, &mut cooldowns, false);
+        let row = rows.iter().find(|row| row["id"] == id).unwrap();
+        assert_eq!(row["status"], "ok", "{row}");
+        assert_eq!(row["windows"].as_array().unwrap().len(), 1);
+
+        let mut without_quota = |_: &str| -> Option<Value> { Some(no_quota.clone()) };
+        let later = now + REFRESH_DEBOUNCE_MS + 1;
+        let rows = service.get_accounts(&read(later), &mut without_quota, &mut cooldowns, true);
+        let row = rows.iter().find(|row| row["id"] == id).unwrap();
+        assert_eq!(row["status"], "no_quota", "{row}");
+        assert_eq!(row["message"], "No Antigravity quota on this plan");
+        assert_eq!(
+            row["windows"],
+            json!([]),
+            "the plan reports no window: {row}"
+        );
+        assert_eq!(row["sampledAt"], Value::Null);
+
+        let public = public_quotas(&rows, later, later).unwrap();
+        let public = &public["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap();
+        assert_eq!(public["status"], "no_quota", "{public}");
+        assert_eq!(public["message"], "No Antigravity quota on this plan");
+        assert_eq!(public["windows"], json!([]));
     }
 }

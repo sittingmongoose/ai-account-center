@@ -402,10 +402,11 @@ export const tests = {
 		}
 	},
 
-	async 'phone poses: a failed Antigravity read leaves each quota cell Unavailable'(t) {
+	async 'phone poses: a failed Antigravity read leaves each quota cell Unavailable and a no-quota plan says why'(t) {
 		const cases = JSON.parse(fs.readFileSync(new URL('../../../../tests/spec/views/home/cases.json', import.meta.url), 'utf8'));
 		const { dashboard } = cases.cases.find(({ name }) => name === 'antigravity-plan#9');
 		const [enterprise, pro] = dashboard.accounts;
+		const noQuotaText = 'No Antigravity quota on this plan';
 		const now = new Date().toISOString();
 		const resetAt = new Date(Date.now() + 60 * 60_000).toISOString();
 		const live = { ...enterprise, plan: 'Gemini Enterprise Business', fetchedAt: now, sampledAt: now };
@@ -416,11 +417,15 @@ export const tests = {
 				capabilities: { ...live.capabilities, antigravityProfileId: `workspace-${status}` },
 			},
 		}));
+		const noQuota = {
+			...live, id: `${live.id}-no_quota`, email: 'no_quota@example.test', status: 'no_quota', message: noQuotaText, sampledAt: null,
+			capabilities: { ...live.capabilities, antigravityProfileId: 'workspace-no_quota' },
+		};
 		const quota = { ...pro, fetchedAt: now, sampledAt: now, windows: pro.windows.map((window) => ({ ...window, resetAt })) };
 		for (const p of [POSE.iphonePortrait, POSE.duoOpenLandscape]) {
 			await t.step(p.name, async () => {
 				await poseContext(t, p);
-				await t.app.stub('/api/accounts/dashboard', { ...dashboard, updatedAt: now, accounts: [live, quota, ...failed.map(({ account }) => account)] });
+				await t.app.stub('/api/accounts/dashboard', { ...dashboard, updatedAt: now, accounts: [live, quota, noQuota, ...failed.map(({ account }) => account)] });
 				await t.app.stub('/api/claude/desktop-profiles', { profiles: [] });
 				await t.app.stub('/api/antigravity/profiles', { schemaVersion: 1, hostId: 'ubuntu', profiles: [] });
 				await t.app.open({ page: 'home', query: `safe=${p.safe}` });
@@ -437,6 +442,9 @@ export const tests = {
 				}));
 				const liveRow = await readRow(live.id);
 				await t.check(`${p.name}: the live Enterprise read without windows shows no percent in its four cells`, liveRow.cells.length === 4 && liveRow.cells.every((cell) => !cell.hasNumber), JSON.stringify(liveRow));
+				const noQuotaRow = await readRow(noQuota.id);
+				await t.equal(`${p.name}: the no-quota plan explains itself`, noQuotaRow.explanation, noQuotaText);
+				await t.check(`${p.name}: the no-quota plan has four blank cells`, noQuotaRow.cells.length === 4 && noQuotaRow.cells.every((cell) => !cell.words && !cell.hasReading), JSON.stringify(noQuotaRow));
 				for (const { label, account } of failed) {
 					const row = await readRow(account.id);
 					await t.check(`${p.name}: ${label} has four Unavailable cells without quota values`, row.meta.includes(label) && row.cells.length === 4 && row.cells.every((cell) => cell.words === 'Unavailable' && !cell.hasReading), JSON.stringify(row));

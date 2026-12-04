@@ -75,6 +75,8 @@ pub struct Account {
     pub windows: Vec<QuotaWindow>,
     /// The account as the analytics answer carries it (its history), when it has one.
     pub analytics: Option<Value>,
+    /// `a.status == "no_quota"`: agy answered that this Antigravity plan has no quota, so no window has a reading.
+    pub no_quota: bool,
 }
 
 impl Account {
@@ -273,6 +275,7 @@ pub fn accounts(
             plan: text(a.get("plan")).to_owned(),
             windows,
             analytics,
+            no_quota: text(a.get("status")) == "no_quota",
         });
     }
     Ok(out)
