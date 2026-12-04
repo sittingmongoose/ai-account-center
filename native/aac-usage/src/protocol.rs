@@ -5112,6 +5112,9 @@ mod r77_wincodex_tests {
                 "provider": "openai",
                 "previous": [123_456.0, 7_890.0, 98_765.0, 0.0],
                 "sessionDigest": &hex("session", i)[..16],
+                "turnDigest": hex("turn", i),
+                "cwdDigest": hex("cwd", i),
+                "modelDigest": hex("model", i),
             },
         }));
         print
