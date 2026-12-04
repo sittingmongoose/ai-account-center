@@ -99,12 +99,13 @@ fn within_home(home: &Path, path: &Path) -> bool {
     true
 }
 impl Index {
-    fn failure(&mut self, path: &Path) {
-        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-            self.limited = true;
-            return;
-        };
-        match KINDS.iter().find(|kind| **kind == name) {
+    fn failure(&mut self, path: &Path, depth: usize) {
+        let kind = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|_| depth >= 1)
+            .and_then(|name| KINDS.iter().find(|kind| **kind == name));
+        match kind {
             Some(kind) => {
                 self.failed.entry((*kind).into()).or_default().insert(path.into());
             }
@@ -154,7 +155,7 @@ impl Index {
                 Ok(stamp) => stamp,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(_) => {
-                    self.failure(&frame.path);
+                    self.failure(&frame.path, frame.depth);
                     continue;
                 }
             };
@@ -166,7 +167,7 @@ impl Index {
                     Ok(names) => names,
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                     Err(_) => {
-                        self.failure(&frame.path);
+                        self.failure(&frame.path, frame.depth);
                         continue;
                     }
                 },
@@ -211,7 +212,7 @@ impl Index {
                             ignored.insert(name.clone());
                         }
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(_) => self.failure(&path),
+                        Err(_) => self.failure(&path, frame.depth + 1),
                     }
                 }
                 if excluded(&name) {

@@ -283,3 +283,49 @@ fn an_unlistable_home_keeps_saved_omp_and_muse_prints() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn an_unlistable_home_named_for_a_kind_still_marks_the_search_limited() {
+    use std::os::unix::fs::PermissionsExt;
+    assert_ne!(unsafe { libc::geteuid() }, 0, "run permission regressions unprivileged");
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("claude");
+    write(
+        &home.join("lab/omp/2026-10-01_session.jsonl"),
+        &omp_event(1_791_000_000_000),
+    );
+    write(&home.join("lab/muse/session.jsonl"), &muse_event(100));
+    let kinds = ["omp", "muse"];
+    let first = scan_kinds(&home, &kinds, Map::new());
+    assert_eq!(walkers(&home), (false, false));
+    assert_eq!(events(&first, "omp"), 1, "{first}");
+    assert_eq!(events(&first, "muse"), 1, "{first}");
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o311)).unwrap();
+    let limited = walkers(&home);
+    let second = scan_kinds(&home, &kinds, prior_of_kinds(&first, &kinds));
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(
+        limited,
+        (true, true),
+        "a home named for a kind is the user's home at depth 0, so its failure limits every search"
+    );
+    for kind in kinds {
+        assert!(
+            second["kinds"][kind]["unreadableFolders"].is_null(),
+            "a home that cannot be listed is not an unreadable folder: {second}"
+        );
+        assert!(
+            failed_causes(&second, kind).is_empty(),
+            "no permission failure: {second}"
+        );
+        assert_eq!(second["kinds"][kind]["optionalSearchLimited"], true, "{second}");
+        assert_eq!(second["kinds"][kind]["partial"], true, "{second}");
+        assert!(
+            second["kinds"][kind]["unconfirmedFiles"]
+                .as_u64()
+                .is_some_and(|count| count >= 1),
+            "the saved {kind} print is unconfirmed, not dropped: {second}"
+        );
+    }
+}

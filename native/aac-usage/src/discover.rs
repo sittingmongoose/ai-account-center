@@ -1185,8 +1185,10 @@ pub fn experiment_roots(home: &Path, budget: Duration) -> ExperimentRoots {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(_) => {
                 match experiment_kind_of(&folder) {
-                    Some(kind) => result.failed.entry(kind).or_default().push(folder.clone()),
-                    None => result.optional_limited = true,
+                    Some(kind) if depth >= 1 => {
+                        result.failed.entry(kind).or_default().push(folder.clone());
+                    }
+                    _ => result.optional_limited = true,
                 }
                 continue;
             }
