@@ -196,9 +196,9 @@ describe('the image packages the gated release tarball and keeps interpreters ou
     expect(both.stdout).toContain('REACHED-STAGER');
   });
 
-  it('uses a non-Node runtime with SSH, tzdata, and no Python, Bun, or jq interpreter', () => {
+  it('uses a non-Node runtime with SSH, tzdata, tini, and no Python, Bun, or jq interpreter', () => {
     expect(runtime).toMatch(/^FROM debian:trixie-slim@sha256:/m);
-    expect(runtime).toContain('bash ca-certificates curl openssh-client tzdata');
+    expect(runtime).toContain('bash ca-certificates curl openssh-client tini tzdata');
     expect(runtime).toContain('COPY --from=unpack /stage/dist ./dist');
     expect(runtime).toContain('COPY --from=unpack /stage/config/agent-artifacts.json ./config/agent-artifacts.json');
     expect(runtime).not.toMatch(/^FROM node:/m);
