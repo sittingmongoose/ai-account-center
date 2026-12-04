@@ -4754,6 +4754,13 @@ mod r76_scanner_tests {
         }
     }
 
+    fn zcode_drain_print(page: &Value) -> &Value {
+        page["kinds"]["zcode"]["fingerprints"]
+            .as_object()
+            .and_then(|prints| prints.values().next())
+            .expect("one zcode print in the page")
+    }
+
     fn zcode_drain_keys(page: &Value) -> Vec<String> {
         page["messages"]
             .as_array()
@@ -4840,10 +4847,13 @@ mod r76_scanner_tests {
             "the count cap holds the page at 20,000"
         );
         assert_ne!(
-            first["kinds"]["zcode"]["msgHead"], "store",
+            zcode_drain_print(&first)["msgHead"],
+            "store",
             "a cut drain must not claim the store mark: {first}"
         );
-        let floor = first["kinds"]["zcode"]["msgThrough"].as_i64().expect("the floor advanced");
+        let floor = zcode_drain_print(&first)["msgThrough"]
+            .as_i64()
+            .expect("the floor advanced");
         let t_late = floor - 600_000;
         let (delivered, pages, late_at) =
             zcode_drain_to_late_key(home.path(), &env, first, t_late, CAP, &conn);
@@ -4875,10 +4885,13 @@ mod r76_scanner_tests {
         zcode_backlog_inserts(&conn, t_prior, BACKLOG);
         let first = zcode_drain_page(home.path(), &env, Some(&initial), 150, Some(CAP));
         assert_ne!(
-            first["kinds"]["zcode"]["msgHead"], "store",
+            zcode_drain_print(&first)["msgHead"],
+            "store",
             "an expired scan must not claim the store mark: {first}"
         );
-        let floor = first["kinds"]["zcode"]["msgThrough"].as_i64().expect("the floor stayed");
+        let floor = zcode_drain_print(&first)["msgThrough"]
+            .as_i64()
+            .expect("the floor stayed");
         assert!(floor > t_prior, "the expired pass sent nothing, so no floor moved: {first}");
         let t_late = floor - 600_000;
         let (delivered, pages, _) = zcode_drain_to_late_key(home.path(), &env, first, t_late, CAP, &conn);
