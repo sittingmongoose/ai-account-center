@@ -4869,7 +4869,6 @@ mod r76_scanner_tests {
         use std::time::{SystemTime, UNIX_EPOCH};
 
         const BACKLOG: i64 = 20_005;
-        const CAP: usize = 8 * 1024 * 1024;
         let home = tempfile::tempdir().unwrap();
         let env = zcode_drain_env(home.path());
         let conn = zcode_drain_fixture(home.path());
@@ -4883,7 +4882,7 @@ mod r76_scanner_tests {
         let initial = zcode_drain_page(home.path(), &env, None, 60_000, None);
         assert_eq!(zcode_drain_keys(&initial).len(), 1, "{initial}");
         zcode_backlog_inserts(&conn, t_prior, BACKLOG);
-        let first = zcode_drain_page(home.path(), &env, Some(&initial), 150, None);
+        let first = zcode_drain_page(home.path(), &env, Some(&initial), 1_000, None);
         assert_ne!(
             zcode_drain_print(&first)["msgHead"],
             "store",
