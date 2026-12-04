@@ -33,6 +33,10 @@ fn host_key(ccs: &Path) -> PathBuf {
     ccs.canonicalize().unwrap_or_else(|_| ccs.to_path_buf())
 }
 
+fn quota_agents(ccs: &Path) -> crate::agent_transport::Agents {
+    crate::agent_transport::Agents::new(ccs.to_path_buf())
+}
+
 /// The Antigravity profile host for one CCS scope.
 pub struct Host {
     ccs: PathBuf,
@@ -48,7 +52,7 @@ impl Host {
         Self {
             ccs: ccs.to_path_buf(),
             home: home.to_path_buf(),
-            agents: Arc::new(crate::agent_transport::Agents::new(ccs.to_path_buf())),
+            agents: Arc::new(quota_agents(ccs)),
             collection: Arc::default(),
             state: Mutex::new(State {
                 identity: None,
@@ -298,4 +302,119 @@ fn file_identity(home: &Path) -> Option<String> {
         identities.push(format!("{}:{}", meta.is_dir(), meta.len()));
     }
     Some(identities.join("/"))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::os::unix::fs::PermissionsExt;
+
+    struct QuotaFixture {
+        root: tempfile::TempDir,
+        package: tempfile::TempDir,
+    }
+
+    fn write_file(path: &Path, bytes: &[u8]) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("fixture directory");
+        }
+        std::fs::write(path, bytes).expect("fixture file");
+    }
+
+    fn quota_fixture(transport_off: bool) -> QuotaFixture {
+        let root = tempfile::tempdir().expect("fixture root");
+        let package = tempfile::tempdir().expect("fixture package");
+        let computers = json!({"ubuntu": {"label": "Ubuntu", "os": "linux"}}).to_string();
+        write_file(&root.path().join("computers.json"), computers.as_bytes());
+        write_file(
+            &package
+                .path()
+                .join("web-dashboard/public/computers.json"),
+            computers.as_bytes(),
+        );
+        write_file(&root.path().join("fixture-key"), b"fixture identity");
+        write_file(
+            &root.path().join("fixture-known-hosts"),
+            b"fixture host pin",
+        );
+        let mut config = json!({
+            "agentTransportSsh": {
+                "identityFile": root.path().join("fixture-key"),
+                "knownHostsFile": root.path().join("fixture-known-hosts"),
+            }
+        });
+        if transport_off {
+            config["agentTransport"] = json!("off");
+        }
+        write_file(
+            &root.path().join("config.yaml"),
+            config.to_string().as_bytes(),
+        );
+        let agent = b"#!/bin/sh\nprintf x >> \"$(dirname \"$0\")/attempted\"\nexit 1\n";
+        let agent_path = package.path().join("fake-agent");
+        write_file(&agent_path, agent);
+        let mut mode = std::fs::metadata(&agent_path)
+            .expect("fixture agent")
+            .permissions();
+        mode.set_mode(0o755);
+        std::fs::set_permissions(&agent_path, mode).expect("fixture agent mode");
+        let catalog = json!({
+            "artifacts": [{
+                "target": "x86_64-unknown-linux-gnu",
+                "version": "test1",
+                "sha256": sha256_hex(agent),
+                "file": "fake-agent",
+            }]
+        });
+        write_file(
+            &package.path().join("config/agent-artifacts.json"),
+            catalog.to_string().as_bytes(),
+        );
+        QuotaFixture { root, package }
+    }
+
+    fn agy_read_attempted(fixture: &QuotaFixture) -> bool {
+        let agents = Arc::new(
+            quota_agents(fixture.root.path())
+                .with_fixture_package(fixture.package.path().to_path_buf()),
+        );
+        let host = Host {
+            ccs: fixture.root.path().to_path_buf(),
+            home: fixture.root.path().to_path_buf(),
+            agents,
+            collection: Arc::default(),
+            state: Mutex::new(State {
+                identity: None,
+                service: QuotaService::default(),
+                cooldowns: Cooldowns::default(),
+            }),
+        };
+        let ask = crate::antigravity_agy::ProfileAsk {
+            profile_id: "fixture",
+            email: "fixture@example.invalid",
+            identity_key: "identity-fixture",
+            credential_revision: "revision-fixture",
+        };
+        let _ = crate::antigravity_agy::collect(
+            &host.agents,
+            &host.collection,
+            &ask,
+            b"fixture-credential",
+            1_795_728_000_000,
+        );
+        fixture.package.path().join("attempted").exists()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_quota_host_attempts_an_agy_read_without_an_agent_transport_setting() {
+        let fixture = quota_fixture(false);
+        assert!(agy_read_attempted(&fixture));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_quota_host_makes_no_agy_attempt_when_the_transport_is_off() {
+        let fixture = quota_fixture(true);
+        assert!(!agy_read_attempted(&fixture));
+    }
 }

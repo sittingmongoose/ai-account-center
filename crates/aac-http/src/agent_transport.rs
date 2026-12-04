@@ -574,6 +574,19 @@ impl Agents {
         self.loading.store(true, Ordering::Release);
         self
     }
+
+    #[cfg(test)]
+    pub(crate) fn with_fixture_package(self, package: PathBuf) -> Self {
+        let registry = Registry::load_at(&self.root, self.enabled_by_default, package);
+        let clients = match &registry {
+            Ok(registry) => registry.load_clients(),
+            Err(_) => Err(refused()),
+        };
+        self.registry.send_replace(Some(Arc::new(registry)));
+        self.clients.send_replace(Some(Arc::new(clients)));
+        self.loading.store(true, Ordering::Release);
+        self
+    }
     async fn registered(
         &self,
         deadline: tokio::time::Instant,
