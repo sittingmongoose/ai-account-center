@@ -1244,6 +1244,77 @@ At line:1 char:28
         }
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_linked_windows_forwarding_launcher_is_grok_build_and_never_runs() {
+        for kept in [&[][..], &["2026.12.02-8b70b6c"][..]] {
+            let root = tempfile::tempdir().expect("root");
+            let folder = windows_layout(root.path(), &[], kept);
+            let vendor = root.path().join("home/vendor/launchers/cursor-agent.ps1");
+            executable(&vendor, PROMOTED_HOST_SWITCH);
+            std::os::unix::fs::symlink(&vendor, folder.join("cursor-agent.ps1")).expect("link");
+            executable(
+                &root.path().join("home/.grok/bin/agent-host.exe"),
+                "fixture",
+            );
+            let cx = context(
+                root.path(),
+                Platform::Windows,
+                vec![folder.clone()],
+                FakeSystem::answering(|spec| panic!("no forwarding script runs: {:?}", spec.argv)),
+            );
+            assert!(detect(&cx).await.is_none(), "{kept:?}");
+            let row = attempt(&CURSOR, &cx).await.to_value();
+            assert_eq!(
+                pair(&row, "status", "messageCode"),
+                ("not_installed".into(), "not_installed".into()),
+                "{kept:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_grok_path_entry_ahead_of_a_managed_cursor_is_never_probed_as_its_shadow() {
+        let root = tempfile::tempdir().expect("root");
+        let launcher = link(&binary(root.path(), OLD), root.path());
+        let agent_host = root.path().join("home/.grok/bin/agent-host");
+        executable(&agent_host, "#!/bin/sh\necho grok 2.0.9\n");
+        let folder = root.path().join("home/tools/bin");
+        std::fs::create_dir_all(&folder).expect("folder");
+        std::os::unix::fs::symlink("../../.grok/bin/agent-host", folder.join("cursor-agent"))
+            .expect("link");
+        assert_eq!(
+            folder
+                .join("cursor-agent")
+                .canonicalize()
+                .expect("the link resolves"),
+            agent_host.canonicalize().expect("the Grok binary")
+        );
+        let grok = agent_host.canonicalize().expect("the Grok binary");
+        let cx = context(
+            root.path(),
+            Platform::Ubuntu,
+            vec![folder, launcher.parent().expect("bin").to_path_buf()],
+            FakeSystem::answering(move |spec| {
+                let target = Path::new(&spec.argv[0]).canonicalize().ok();
+                assert_ne!(target.as_deref(), Some(grok.as_path()), "Grok never runs");
+                Ok(CommandOutput {
+                    stdout: format!("{OLD}\n"),
+                })
+            }),
+        );
+        let found = detect(&cx).await.expect("the managed Cursor CLI");
+        assert_eq!(
+            (found.manager, found.version.as_deref()),
+            ("native", Some(OLD))
+        );
+        assert!(found.shadow.is_none(), "{:?}", found.shadow);
+        let owner = found.owner.expect("owner");
+        assert!(owner.get("firstOnPath").is_none(), "{owner}");
+        assert_eq!(owner["onPath"], true);
+    }
+
     #[tokio::test]
     async fn a_windows_cursor_cli_with_a_switch_record_is_not_installed() {
         let root = tempfile::tempdir().expect("root");

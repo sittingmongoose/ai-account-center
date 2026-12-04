@@ -529,6 +529,26 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_linked_windows_forwarding_launcher_leaves_the_inventory_without_running() {
+        let root = tempfile::tempdir().expect("root");
+        let folder = root.path().join("home/AppData/Local/cursor-agent");
+        std::fs::create_dir_all(&folder).expect("folder");
+        let vendor = root.path().join("home/vendor/launchers/cursor-agent.ps1");
+        std::fs::create_dir_all(vendor.parent().expect("folder")).expect("folder");
+        std::fs::write(
+            &vendor,
+            "# cursor-agent-promote-staged\r\n# cursor-agent-host-switch\r\n& (Join-Path $env:USERPROFILE '.grok\\bin\\agent-host.exe') @args\r\n",
+        )
+        .expect("fixture");
+        std::os::unix::fs::symlink(&vendor, folder.join("cursor-agent.ps1")).expect("link");
+        let mut host = home(root.path(), Platform::Windows);
+        host.powershell = Some(root.path().join("system/powershell.exe"));
+        host.path = vec![folder];
+        assert!(cursor(&host, &Refused).await.is_none());
+    }
+
     #[tokio::test]
     async fn a_windows_cursor_cli_with_a_switch_record_leaves_the_inventory() {
         let root = tempfile::tempdir().expect("root");

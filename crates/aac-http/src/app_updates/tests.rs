@@ -419,6 +419,26 @@ fn only_a_whole_valid_unscoped_release_76_inventory_owes_an_agent_update() {
 }
 
 #[test]
+fn a_release_76_inventory_has_no_row_outside_the_older_apps() {
+    let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
+    let mut missing_id = grok_row(host, "current", "current", "2.0.9", "2.0.9");
+    missing_id.as_object_mut().expect("row").remove("appId");
+    let mut misspelled = grok_row(host, "current", "current", "2.0.9", "2.0.9");
+    misspelled["appId"] = json!("grok-buidl");
+    for (case, extra) in [("missing", missing_id), ("misspelled", misspelled)] {
+        let mut results = release_76_results(host);
+        results.push(extra);
+        let mut job = Job::new(format!("grok-extra-{case}"), clock());
+        finished(&mut job, host, results);
+        assert_eq!(
+            message_of(&job, host, "grok-build"),
+            UNSUPPORTED_RESULT,
+            "{case}"
+        );
+    }
+}
+
+#[test]
 fn effective_and_rollback_journals_keep_their_own_bounds_and_recover() {
     let dir = tempfile::tempdir().expect("fixture root");
     let root = dir

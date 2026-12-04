@@ -989,4 +989,270 @@ mod tests {
             )
         );
     }
+
+    fn windows_path_only(root: &Path, name: &str, text: &str) -> Context {
+        let home = root.join("home");
+        executable(&home.join(".grok/bin/agent-host.version"), "2.0.9\n");
+        let folder = home.join(".grok/shims");
+        executable(&folder.join(name), text);
+        on_path(
+            root,
+            folder,
+            FakeSystem::answering(|spec| panic!("nothing runs: {:?}", spec.argv)),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_forwarding_script_on_path_without_a_managed_binary_is_never_run() {
+        let root = tempfile::tempdir().expect("root");
+        for (name, text) in [("grok.cmd", HOST_COMMAND), ("grok.ps1", HOST_SHIM)] {
+            let cx = windows_path_only(root.path(), name, text);
+            let row = attempt(&GROK, &cx).await.to_value();
+            assert_eq!(
+                (row["status"].as_str(), row["messageCode"].as_str()),
+                (Some("failed"), Some("unsupported")),
+                "{name}"
+            );
+            assert_eq!(row["updateAttempted"], false, "{name}");
+            let _ = std::fs::remove_file(root.path().join("home/.grok/shims").join(name));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_native_path_copy_reads_its_own_version_not_the_standard_sidecar() {
+        let root = tempfile::tempdir().expect("root");
+        let home = root.path().join("home");
+        executable(&home.join(".grok/bin/agent-host.version"), "2.0.9\n");
+        let copy = home.join(".grok/downloads/grok.exe");
+        executable(&copy, "fixture");
+        let runs = Arc::new(Mutex::new(Vec::new()));
+        let seen = runs.clone();
+        let expected = copy.clone();
+        let system: Arc<dyn System> = FakeSystem::answering(move |spec| {
+            let mut seen = seen.lock().expect("runs");
+            seen.push(spec.argv.clone());
+            assert_eq!(Path::new(&spec.argv[0]), expected.as_path());
+            if spec.argv[1] == "update" {
+                return Ok(CommandOutput::default());
+            }
+            let updated = seen.iter().any(|argv| argv[1] == "update");
+            Ok(CommandOutput {
+                stdout: format!("grok {} (abc)\n", if updated { "2.0.8" } else { "2.0.10" }),
+            })
+        });
+        let cx = on_path(
+            root.path(),
+            copy.parent().expect("folder").to_path_buf(),
+            system,
+        );
+        let row = attempt(&GROK, &cx).await.to_value();
+        assert_eq!(
+            (
+                row["status"].as_str(),
+                row["messageCode"].as_str(),
+                row["previousVersion"].as_str(),
+                row["version"].as_str()
+            ),
+            (
+                Some("failed"),
+                Some("version_went_down"),
+                Some("2.0.10"),
+                Some("2.0.8")
+            )
+        );
+        assert_eq!(
+            words(&runs.lock().expect("runs")),
+            ["--version", "update", "--version"]
+        );
+    }
+
+    #[cfg(unix)]
+    fn managed_path_link(root: &Path) -> (PathBuf, PathBuf, Arc<crate::apps::Host>) {
+        let download = root.join("home/.grok/downloads/agent-host-2.0.9-linux-x86_64");
+        executable(&download, "fixture");
+        std::fs::create_dir_all(root.join("home/.grok/bin")).expect("bin");
+        let link = root.join("home/opt/bin/grok");
+        std::fs::create_dir_all(link.parent().expect("bin")).expect("bin");
+        std::os::unix::fs::symlink(&download, &link).expect("link");
+        let elsewhere = root.join("home/other/grok");
+        executable(&elsewhere, "fixture");
+        let mut owner = Arc::into_inner(host(root, Platform::Ubuntu)).expect("host");
+        owner.path = vec![link.parent().expect("bin").to_path_buf()];
+        (link, elsewhere, Arc::new(owner))
+    }
+
+    #[cfg(unix)]
+    fn only_managed_targets(
+        root: &Path,
+        runs: Arc<Mutex<Vec<Vec<OsString>>>>,
+        relink: Option<(PathBuf, PathBuf)>,
+    ) -> Arc<FakeSystem> {
+        let managed = root.join("home/.grok").canonicalize().expect("home");
+        FakeSystem::answering(move |spec| {
+            let target = Path::new(&spec.argv[0])
+                .canonicalize()
+                .expect("the target exists");
+            assert!(
+                target.starts_with(&managed),
+                "nothing outside the managed home runs: {target:?}"
+            );
+            runs.lock().expect("runs").push(spec.argv.clone());
+            if spec.argv[1] == "update" {
+                if let Some((link, elsewhere)) = &relink {
+                    std::fs::remove_file(link).expect("unlink");
+                    std::os::unix::fs::symlink(elsewhere, link).expect("relink");
+                }
+                return Ok(CommandOutput::default());
+            }
+            Ok(CommandOutput {
+                stdout: "grok 2.0.9 (abc)\n".into(),
+            })
+        })
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_path_copy_relinked_outside_during_the_update_is_never_probed() {
+        let root = tempfile::tempdir().expect("root");
+        let (link, elsewhere, owner) = managed_path_link(root.path());
+        let runs = Arc::new(Mutex::new(Vec::new()));
+        let cx = context_with(
+            Platform::Ubuntu,
+            owner,
+            only_managed_targets(root.path(), runs.clone(), Some((link, elsewhere))),
+            root.path(),
+        );
+        let row = attempt(&GROK, &cx).await.to_value();
+        assert_eq!(
+            (row["status"].as_str(), row["messageCode"].as_str()),
+            (Some("failed"), Some("version_unknown"))
+        );
+        assert_eq!(words(&runs.lock().expect("runs")), ["--version", "update"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_path_copy_relinked_outside_before_the_update_is_refused_without_a_probe() {
+        let root = tempfile::tempdir().expect("root");
+        let (link, elsewhere, owner) = managed_path_link(root.path());
+        let runs = Arc::new(Mutex::new(Vec::new()));
+        let cx = context_with(
+            Platform::Ubuntu,
+            owner,
+            only_managed_targets(root.path(), runs.clone(), None),
+            root.path(),
+        );
+        let install = detect(&cx).await.expect("managed PATH copy");
+        assert_eq!(install.version.as_deref(), Some("2.0.9"));
+        std::fs::remove_file(&link).expect("unlink");
+        std::os::unix::fs::symlink(&elsewhere, &link).expect("relink");
+        let row = update(&cx, &install).await.to_value();
+        assert_eq!(
+            (row["status"].as_str(), row["messageCode"].as_str()),
+            (Some("failed"), Some("version_unknown"))
+        );
+        assert_eq!(row["updateAttempted"], false);
+        assert_eq!(words(&runs.lock().expect("runs")), ["--version"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_zero_exit_update_that_left_a_lower_version_keeps_its_output() {
+        let root = tempfile::tempdir().expect("root");
+        let cx = managed(
+            root.path(),
+            versions_then(
+                &[Some("2.0.9"), Some("2.0.8")],
+                Ok(CommandOutput {
+                    stdout: "Downloading 2.0.10\nwarning: kept 2.0.8 after a failed swap\n".into(),
+                }),
+            ),
+        );
+        let row = attempt(&GROK, &cx).await.to_value();
+        assert_eq!(
+            (
+                row["status"].as_str(),
+                row["messageCode"].as_str(),
+                row["version"].as_str()
+            ),
+            (Some("failed"), Some("version_went_down"), Some("2.0.8"))
+        );
+        assert_eq!(
+            row["diagnostics"]["output"],
+            "warning: kept 2.0.8 after a failed swap"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_zero_exit_mac_update_that_left_a_lower_version_keeps_its_output() {
+        let root = tempfile::tempdir().expect("root");
+        let bin = root.path().join("home/.grok/bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        for version in ["2.0.8", "2.0.9"] {
+            executable(
+                &root.path().join(format!(
+                    "home/.grok/downloads/agent-host-{version}-macos-arm64"
+                )),
+                "fixture",
+            );
+        }
+        std::os::unix::fs::symlink(
+            "../downloads/agent-host-2.0.9-macos-arm64",
+            bin.join("agent-host"),
+        )
+        .expect("link");
+        std::os::unix::fs::symlink("agent-host", bin.join("grok")).expect("link");
+        let relinked = bin.join("agent-host");
+        let system: Arc<dyn System> = FakeSystem::answering(move |spec| {
+            let words: Vec<String> = spec
+                .argv
+                .iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            match words.get(1).map(String::as_str) {
+                Some("print") if words[2].matches('/').count() == 1 => Ok(CommandOutput::default()),
+                Some("print") => Ok(CommandOutput {
+                    stdout: "\tstate = not running\n\tlast exit code = 0\n".into(),
+                }),
+                Some("bootstrap") => {
+                    let folder = Path::new(&words[3]).parent().expect("folder");
+                    std::fs::write(
+                        folder.join("stdout"),
+                        "warning: kept 2.0.8 after a failed swap\n",
+                    )
+                    .expect("stdout");
+                    std::fs::remove_file(&relinked).expect("unlink");
+                    std::os::unix::fs::symlink(
+                        "../downloads/agent-host-2.0.8-macos-arm64",
+                        &relinked,
+                    )
+                    .expect("relink");
+                    Ok(CommandOutput::default())
+                }
+                Some("bootout") => Ok(CommandOutput::default()),
+                other => panic!("only launchctl may run: {other:?}"),
+            }
+        });
+        let cx = context(root.path(), Platform::Mac, system);
+        let row = attempt(&GROK, &cx).await.to_value();
+        assert_eq!(
+            (
+                row["status"].as_str(),
+                row["messageCode"].as_str(),
+                row["previousVersion"].as_str(),
+                row["version"].as_str()
+            ),
+            (
+                Some("failed"),
+                Some("version_went_down"),
+                Some("2.0.9"),
+                Some("2.0.8")
+            )
+        );
+        assert_eq!(
+            row["diagnostics"]["output"],
+            "warning: kept 2.0.8 after a failed swap"
+        );
+    }
 }
