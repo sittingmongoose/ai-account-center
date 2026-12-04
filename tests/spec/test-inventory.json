@@ -40,13 +40,19 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-agent/src/apps/updater/cursor.rs",
+      "file": "crates/aac-agent/src/apps/updater/desktop/tests.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-agent/src/apps/updater/desktop/tests.rs",
+      "file": "crates/aac-agent/src/apps/updater/grok.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-agent/src/apps/updater/grok_tests.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -956,6 +962,12 @@
     },
     {
       "file": "crates/aac-http/src/analytics_writers/migration/mirror_tests.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-http/src/analytics_writers/r77_wincodex_tests.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -3194,6 +3206,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "native/aac-cursor-account/src/billing/signin.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "native/aac-cursor-account/tests/cursor_account.rs",
       "kind": "internal",
       "evidence": [],
@@ -3315,6 +3333,12 @@
     },
     {
       "file": "native/aac-usage/tests/freshness.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "native/aac-usage/tests/grok_build.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -4106,6 +4130,13 @@
     },
     {
       "file": "web-dashboard/tests/browser/checks/accounts-frame.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
+      ]
+    },
+    {
+      "file": "web-dashboard/tests/browser/checks/analytics-grok.check.mjs",
       "kind": "HTTP",
       "evidence": [
         "HTTP"
