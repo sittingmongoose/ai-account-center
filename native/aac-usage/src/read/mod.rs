@@ -2321,6 +2321,7 @@ mod tests {
     #[derive(Default)]
     struct R76Server {
         min_date_ms: i64,
+        line_budget: Option<u64>,
         prints: serde_json::Map<String, Value>,
         rows: std::collections::BTreeMap<String, u64>,
         emitted: std::collections::BTreeMap<String, usize>,
@@ -2375,6 +2376,7 @@ mod tests {
         prior.insert("_store".to_owned(), store);
         prior.insert("codex".to_owned(), Value::Object(server.prints.clone()));
         let mut collector = Collector::with_prior(server.min_date_ms, budget, PriorState::from_map(&prior));
+        collector.lines_left = server.line_budget;
         let accept =
             |name: &str| name.starts_with("rollout-") && (name.ends_with(".jsonl") || name.ends_with(".jsonl.zst"));
         let mut paths = fsx::walk_files("codex", sessions, &accept, &mut collector, None);
@@ -2864,6 +2866,38 @@ mod tests {
             "a cut pass must not send the shorter copy"
         );
         assert_eq!(server.rows[&r76_key(0)], saved);
+    }
+
+    #[test]
+    fn r76_fix3_a_file_cut_mid_read_adds_its_resumed_rows() {
+        let home = r76_home(&[]);
+        r76_write(&home.sessions, &r76_copy(0, 6, 20, R76_RECENT_MS));
+        let want = r76_reference(&home.sessions)[&r76_key(0)];
+        let mut server = R76Server {
+            line_budget: Some(4),
+            ..R76Server::default()
+        };
+        let cut = r76_pass(&home.sessions, &mut server, None, 30.0, 0, 0);
+        assert!(cut.cut, "the line budget must cut the file mid-read");
+        let first = cut.tokens.get(&r76_key(0)).copied().unwrap_or(0);
+        assert!(
+            first > 0 && first < want,
+            "the cut pass must send part of the file: {first} of {want}"
+        );
+        server.line_budget = None;
+        let resumed = r76_pass(&home.sessions, &mut server, None, 30.0, 0, 0);
+        assert!(!resumed.cut);
+        assert_eq!(
+            resumed.tokens.get(&r76_key(0)).copied().unwrap_or(0),
+            want - first,
+            "the resumed pass sends only the rest of the file"
+        );
+        assert_eq!(
+            server.rows[&r76_key(0)],
+            want,
+            "a resumed file's rows add to the part already sent"
+        );
+        r76_rows_once(&server);
     }
 
     #[test]
