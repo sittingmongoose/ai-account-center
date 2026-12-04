@@ -5304,7 +5304,7 @@ mod r77_wincodex_tests {
         let resumed = serde_json::to_value(inventory.fresh_mut(&key(7)).clone()).expect("resumed");
         inventory.prior.insert(key(7), resumed);
         inventory.prior[&key(8)]["settledCheckedSlot"] = json!(SLOT - 5);
-        inventory.fresh_mut(&key(9)).newest_usage_ms = Some(1_796_000_000_999);
+        inventory.fresh_mut(&key(9)).estimated_clock = Some(true);
         let changed: Vec<String> = (0..10).map(key).collect();
 
         let uncapped = serde_json::to_vec(&inventory.answer(true)).expect("uncapped");
