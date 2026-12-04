@@ -9,7 +9,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{
-    Arc,
+    Arc, mpsc,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, Instant, SystemTime};
@@ -19,6 +19,8 @@ pub const STDERR_LIMIT: usize = 16 * 1024;
 pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 pub const METHOD_AGY_USAGE: &str = "agy-usage";
 pub const METHOD_HTTP_FALLBACK: &str = "http-fallback";
+
+static STOP: AtomicBool = AtomicBool::new(false);
 
 const STAGED_PREFIX: &str = "aac-agy-usage-";
 const STALE_PID_FALLBACK_AGE: Duration = Duration::from_secs(3600);
@@ -40,6 +42,16 @@ pub enum AgyUsageOutcome {
     UnsafeBinary,
     StagingUnavailable,
     UnsupportedPlatform,
+}
+
+fn stop_flag() -> &'static AtomicBool {
+    &STOP
+}
+
+/// Stop the `agy usage` read this process is still running; the agent calls it before it exits
+/// so a cancelled or timed-out request never leaves `agy` or its staged token home behind.
+pub fn stop_live_runs() {
+    STOP.store(true, Ordering::Release);
 }
 
 pub fn remaining_timeout_ms(budget_secs: f64, elapsed_secs: f64) -> u64 {
@@ -606,6 +618,20 @@ pub fn run_agy_usage_with_runtime_dir(
     token_bytes: &[u8],
     timeout_ms: u64,
 ) -> AgyUsageOutcome {
+    run_agy_usage_stoppable(binary, home, runtime_dir, token_bytes, timeout_ms, stop_flag())
+}
+
+/// Run one `agy usage` read in its own process group, stopping the whole group and removing the
+/// staged token home when `stop` is set, when the read outruns `timeout_ms`, and when it exits
+/// while a helper it started still holds its pipes.
+pub fn run_agy_usage_stoppable(
+    binary: &Path,
+    home: &Path,
+    runtime_dir: Option<&Path>,
+    token_bytes: &[u8],
+    timeout_ms: u64,
+    stop: &AtomicBool,
+) -> AgyUsageOutcome {
     if !validate_agy_binary(binary) {
         return AgyUsageOutcome::UnsafeBinary;
     }
@@ -659,101 +685,142 @@ pub fn run_agy_usage_with_runtime_dir(
         }
     }
 
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        cmd.process_group(0);
+    }
+
     let Ok(mut child) = cmd.spawn() else {
         return AgyUsageOutcome::Unavailable;
     };
-    let Some(mut stdout_pipe) = child.stdout.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
+    let Some(stdout_pipe) = child.stdout.take() else {
+        stop_agy_group(&mut child);
         return AgyUsageOutcome::Unavailable;
     };
-    let Some(mut stderr_pipe) = child.stderr.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
+    let Some(stderr_pipe) = child.stderr.take() else {
+        stop_agy_group(&mut child);
         return AgyUsageOutcome::Unavailable;
     };
 
     let oversized = Arc::new(AtomicBool::new(false));
-    let oversized_reader = Arc::clone(&oversized);
-    let stdout_handle = std::thread::spawn(move || {
-        let mut body = Vec::new();
-        let mut chunk = [0u8; 8192];
-        loop {
-            match stdout_pipe.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(n) => {
-                    let take = n.min((OUTPUT_LIMIT + 1).saturating_sub(body.len()));
-                    body.extend_from_slice(&chunk[..take]);
-                    if body.len() > OUTPUT_LIMIT {
-                        oversized_reader.store(true, Ordering::Relaxed);
-                        break;
-                    }
-                }
-                Err(_) => break,
-            }
-        }
-        drop(stdout_pipe);
-        body
-    });
-    let stderr_handle = std::thread::spawn(move || {
-        let mut body = Vec::new();
-        let mut chunk = [0u8; 4096];
-        loop {
-            match stderr_pipe.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(n) => {
-                    if body.len() < STDERR_LIMIT {
-                        let take = n.min(STDERR_LIMIT.saturating_sub(body.len()));
-                        body.extend_from_slice(&chunk[..take]);
-                    }
-                }
-                Err(_) => break,
-            }
-        }
-        drop(stderr_pipe);
-        body
-    });
+    let mut stdout_read = read_pipe(stdout_pipe, OUTPUT_LIMIT, Some(Arc::clone(&oversized)));
+    let mut stderr_read = read_pipe(stderr_pipe, STDERR_LIMIT, None);
 
     let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(50));
     enum WaitResult {
         Exited(Option<i32>),
         Oversized,
         TimedOut,
+        Stopped,
     }
     let wait_result = loop {
         if oversized.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
             break WaitResult::Oversized;
+        }
+        if stop.load(Ordering::Acquire) {
+            break WaitResult::Stopped;
         }
         match child.try_wait() {
             Ok(Some(status)) => break WaitResult::Exited(status.code()),
             Ok(None) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(10));
             }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break WaitResult::TimedOut;
+            _ => break WaitResult::TimedOut,
+        }
+    };
+    stop_agy_group(&mut child);
+
+    let outcome = match wait_result {
+        WaitResult::Oversized => AgyUsageOutcome::OversizedOutput,
+        WaitResult::TimedOut | WaitResult::Stopped => AgyUsageOutcome::Timeout,
+        WaitResult::Exited(code) => {
+            let stdout_bytes = stdout_read.drain(deadline);
+            let stderr_bytes = stderr_read.drain(deadline).unwrap_or_default();
+            match stdout_bytes {
+                Some(stdout_bytes) => parse_agy_usage_output(code, &stdout_bytes, &stderr_bytes),
+                None => AgyUsageOutcome::Timeout,
             }
         }
     };
+    drop(staged);
+    outcome
+}
 
-    match wait_result {
-        WaitResult::Oversized => {
-            drop(staged);
-            AgyUsageOutcome::OversizedOutput
+fn stop_agy_group(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    if let Ok(pgid) = i32::try_from(child.id()) {
+        let _ = nix::sys::signal::killpg(
+            nix::unistd::Pid::from_raw(pgid),
+            nix::sys::signal::Signal::SIGKILL,
+        );
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+struct PipeRead {
+    handle: Option<std::thread::JoinHandle<()>>,
+    body: mpsc::Receiver<Vec<u8>>,
+}
+
+impl PipeRead {
+    fn drain(&mut self, deadline: Instant) -> Option<Vec<u8>> {
+        let body = self
+            .body
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .ok();
+        self.reap();
+        body
+    }
+
+    fn reap(&mut self) {
+        if self
+            .handle
+            .as_ref()
+            .is_some_and(std::thread::JoinHandle::is_finished)
+            && let Some(handle) = self.handle.take()
+        {
+            let _ = handle.join();
         }
-        WaitResult::TimedOut => {
-            drop(staged);
-            AgyUsageOutcome::Timeout
+    }
+}
+
+impl Drop for PipeRead {
+    fn drop(&mut self) {
+        self.reap();
+    }
+}
+
+fn read_pipe(
+    mut pipe: impl Read + Send + 'static,
+    limit: usize,
+    oversized: Option<Arc<AtomicBool>>,
+) -> PipeRead {
+    let (sender, body) = mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 8192];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let take = n.min((limit + 1).saturating_sub(buf.len()));
+                    buf.extend_from_slice(&chunk[..take]);
+                    if buf.len() > limit && let Some(flag) = &oversized {
+                        flag.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
         }
-        WaitResult::Exited(code) => {
-            let stdout_bytes = stdout_handle.join().unwrap_or_default();
-            let stderr_bytes = stderr_handle.join().unwrap_or_default();
-            drop(staged);
-            parse_agy_usage_output(code, &stdout_bytes, &stderr_bytes)
-        }
+        drop(pipe);
+        let _ = sender.send(buf);
+    });
+    PipeRead {
+        handle: Some(handle),
+        body,
     }
 }
 
@@ -905,8 +972,8 @@ fn verb_home(args: &Map<String, Value>) -> Option<PathBuf> {
     }
 }
 
-/// Run one `agy-usage` agent verb request.
-pub async fn run_verb(args: &Value) -> Result<Value, Failure> {
+/// Run one `agy-usage` agent verb request inside the request's own deadline.
+pub async fn run_verb(args: &Value, deadline_ms: u64) -> Result<Value, Failure> {
     let refused = |reason: &'static str| Failure::new(Cause::Refused, reason);
     let Some(obj) = args.as_object() else {
         return Err(refused("invalid agy-usage args"));
@@ -986,12 +1053,13 @@ pub async fn run_verb(args: &Value) -> Result<Value, Failure> {
             "Could not read Antigravity limits.",
         ));
     }
+    let budget_ms = deadline_ms.min(DEFAULT_TIMEOUT_MS);
     let outcome = crate::blocking(move || {
         Ok(run_agy_usage_with_token_bytes(
             &binary,
             &home,
             &token_bytes,
-            DEFAULT_TIMEOUT_MS,
+            budget_ms,
         ))
     })
     .await?;

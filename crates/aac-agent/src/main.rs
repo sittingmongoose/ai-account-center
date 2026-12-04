@@ -56,6 +56,8 @@ fn main() {
     std::process::exit(code);
 }
 
+const SHUTDOWN_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
 fn block_on(future: impl std::future::Future<Output = i32>) -> i32 {
     match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -65,7 +67,8 @@ fn block_on(future: impl std::future::Future<Output = i32>) -> i32 {
     {
         Ok(runtime) => {
             let code = runtime.block_on(future);
-            runtime.shutdown_background();
+            aac_agent::agy_usage::stop_live_runs();
+            runtime.shutdown_timeout(SHUTDOWN_WAIT);
             code
         }
         Err(_) => 1,

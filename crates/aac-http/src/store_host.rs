@@ -180,6 +180,7 @@ enum OpenAttempt {
     Opened,
     Locked(String),
     Failed(String),
+    Closed,
 }
 
 fn retry_delay(elapsed: Duration) -> Duration {
@@ -223,6 +224,8 @@ pub(crate) struct StoreHost {
     state: Mutex<State>,
     ready_changed: Condvar,
     stats_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    open_retry: Mutex<Option<std::thread::JoinHandle<()>>>,
+    closed: AtomicBool,
     retiring: Mutex<Option<Arc<Engine>>>,
 }
 
@@ -263,6 +266,8 @@ impl StoreHost {
             }),
             ready_changed: Condvar::new(),
             stats_thread: Mutex::new(None),
+            open_retry: Mutex::new(None),
+            closed: AtomicBool::new(false),
             retiring: Mutex::new(None),
         });
         if let Some(root) = host.boot.dir.parent() {
@@ -328,6 +333,7 @@ impl StoreHost {
             OpenAttempt::Opened => (false, None),
             OpenAttempt::Locked(error) => (true, Some(error)),
             OpenAttempt::Failed(error) => (false, Some(error)),
+            OpenAttempt::Closed => return,
         };
         self.publish_boot_open(error);
         if locked {
@@ -339,15 +345,25 @@ impl StoreHost {
         if self.engine().is_some() {
             return OpenAttempt::Opened;
         }
+        if self.closed.load(Ordering::Acquire) {
+            return OpenAttempt::Closed;
+        }
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             ops::open_slot(&self.slot, &self.boot.open_args())
         }));
-        match outcome {
+        let attempt = match outcome {
             Ok(Ok(())) => OpenAttempt::Opened,
             Ok(Err(error)) if error.code == "lock_held" => OpenAttempt::Locked(error.to_string()),
             Ok(Err(error)) => OpenAttempt::Failed(error.to_string()),
             Err(_) => OpenAttempt::Failed("panic: the store stopped this call".to_string()),
+        };
+        if self.closed.load(Ordering::Acquire)
+            && let Some(engine) = self.slot.lock().unwrap_or_else(|p| p.into_inner()).take()
+        {
+            let _ = engine.close();
+            return OpenAttempt::Closed;
         }
+        attempt
     }
 
     fn publish_boot_open(&self, error: Option<String>) {
@@ -383,7 +399,7 @@ impl StoreHost {
             .spawn(move || {
                 let started = std::time::Instant::now();
                 loop {
-                    std::thread::sleep(retry_delay(started.elapsed()));
+                    std::thread::park_timeout(retry_delay(started.elapsed()));
                     let Some(host) = weak.upgrade() else { return };
                     match host.attempt_open_at_boot() {
                         OpenAttempt::Locked(_) => {}
@@ -395,11 +411,33 @@ impl StoreHost {
                             host.publish_boot_open(Some(error));
                             return;
                         }
+                        OpenAttempt::Closed => return,
                     }
                 }
             });
-        if spawned.is_err() {
-            tracing::warn!(target: "aac_http", "store host could not start its open retry");
+        match spawned {
+            Ok(thread) => {
+                *self.open_retry.lock().unwrap_or_else(|p| p.into_inner()) = Some(thread);
+            }
+            Err(_) => {
+                tracing::warn!(target: "aac_http", "store host could not start its open retry");
+            }
+        }
+    }
+
+    fn stop_open_retry(&self) {
+        self.closed.store(true, Ordering::Release);
+        let retry = self
+            .open_retry
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        let Some(retry) = retry else {
+            return;
+        };
+        retry.thread().unpark();
+        if retry.join().is_err() {
+            tracing::warn!(target: "aac_http", "store open retry panicked");
         }
     }
 
@@ -1028,6 +1066,7 @@ impl StoreHost {
     }
 
     fn close_store(&self, budget: Duration) -> Result<(), String> {
+        self.stop_open_retry();
         let mut retiring = self.retiring.lock().unwrap_or_else(|p| p.into_inner());
         {
             let _admission = self.stats_thread.lock().unwrap_or_else(|p| p.into_inner());

@@ -63,7 +63,7 @@ async fn verb_returns_agy_windows_from_the_copied_token() {
             out.display()
         ),
     );
-    let reply = aac_agent::agy_usage::run_verb(&verb_args(&home, &bin))
+    let reply = aac_agent::agy_usage::run_verb(&verb_args(&home, &bin), 30_000)
         .await
         .unwrap();
     assert_eq!(reply["status"], "ok", "{reply}");
@@ -93,7 +93,7 @@ async fn verb_reports_sign_in_and_update_from_agy_stderr() {
         &dir.path().join("sign-in"),
         "#!/bin/sh\nprintf '%s' 'Error: Please sign in to view account usage.' >&2\nexit 1\n",
     );
-    let reply = aac_agent::agy_usage::run_verb(&verb_args(&home, &sign_in_bin))
+    let reply = aac_agent::agy_usage::run_verb(&verb_args(&home, &sign_in_bin), 30_000)
         .await
         .unwrap();
     assert_eq!(reply["status"], "needs_sign_in", "{reply}");
@@ -102,7 +102,7 @@ async fn verb_reports_sign_in_and_update_from_agy_stderr() {
         &dir.path().join("old"),
         "#!/bin/sh\nprintf '%s' 'Error: unexpected argument \"usage\".' >&2\nexit 2\n",
     );
-    let reply = aac_agent::agy_usage::run_verb(&verb_args(&home, &old_bin))
+    let reply = aac_agent::agy_usage::run_verb(&verb_args(&home, &old_bin), 30_000)
         .await
         .unwrap();
     assert_eq!(reply["status"], "update_antigravity", "{reply}");
@@ -115,7 +115,7 @@ async fn verb_without_agy_or_with_failing_agy_is_honest() {
     fs::create_dir_all(&home).unwrap();
 
     let missing = dir.path().join("bin/agy");
-    let reply = aac_agent::agy_usage::run_verb(&verb_args(&home, &missing))
+    let reply = aac_agent::agy_usage::run_verb(&verb_args(&home, &missing), 30_000)
         .await
         .unwrap();
     assert_eq!(reply["status"], "no_agy", "{reply}");
@@ -125,7 +125,7 @@ async fn verb_without_agy_or_with_failing_agy_is_honest() {
         &dir.path().join("failing"),
         "#!/bin/sh\nprintf '%s' 'Error: connection refused' >&2\nexit 1\n",
     );
-    let reply = aac_agent::agy_usage::run_verb(&verb_args(&home, &failing))
+    let reply = aac_agent::agy_usage::run_verb(&verb_args(&home, &failing), 30_000)
         .await
         .unwrap();
     assert_eq!(reply["status"], "unavailable", "{reply}");

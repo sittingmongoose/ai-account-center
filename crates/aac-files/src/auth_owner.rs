@@ -402,7 +402,11 @@ impl Claim {
             self.mark_lost();
             return Err(busy());
         }
-        self.verify()
+        if let Err(failure) = self.verify() {
+            self.mark_lost();
+            return Err(failure);
+        }
+        Ok(())
     }
 }
 
