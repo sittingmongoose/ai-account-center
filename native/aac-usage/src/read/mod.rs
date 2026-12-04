@@ -3145,7 +3145,7 @@ mod tests {
         r76_archive(
             &home.sessions,
             &R76Rollout {
-                day: 14,
+                day: 20,
                 stamp: "00-51".to_owned(),
                 session: 0,
                 turns: 1,
