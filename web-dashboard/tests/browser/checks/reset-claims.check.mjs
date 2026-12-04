@@ -262,11 +262,12 @@ export const tests = {
 	},
 
 	async 'resets: retained Claude grants show their own sample time, not the newer quota reading'(t) {
+		const sampledAt = at(-120);
 		const { server } = resetServer({
 			readRefusal: 'stale-inventory',
 			claudeAccount: (a) => ({
 				...a, status: 'ok', message: null, sampledAt: at(-1), fetchedAt: at(-1),
-				windows: a.windows.map((w) => w.key.startsWith('reset_credit') ? { ...w, status: 'cached', sampledAt: at(-120) } : w),
+				windows: a.windows.map((w) => w.key.startsWith('reset_credit') ? { ...w, status: 'cached', sampledAt } : w),
 			}),
 		});
 		await open(t, server);
@@ -284,6 +285,28 @@ export const tests = {
 		await t.check('the Grants head carries the grants\' own two-hour-old sample', /^Last reported .*\d:\d\d.*, 2h(?: [0-2]m)? ago$/.test(seen.head), seen.head);
 		await t.equal('one shared grant sample needs no row times', seen.rowTimes, 0);
 		await t.shot('grants-retained-sample', 'Retained Claude grants dated by their own two-hour-old sample under a live quota reading. Synthetic data only.');
+	},
+
+	async 'resets: a sample stamped 29 minutes before the check, as a full kit run leaves it, keeps its exact age'(t) {
+		const sampledAt = at(-120 - 29);
+		const claude = resetServer({
+			readRefusal: 'stale-inventory',
+			claudeAccount: (a) => ({
+				...a, status: 'ok', message: null, sampledAt: at(-1), fetchedAt: at(-1),
+				windows: a.windows.map((w) => w.key.startsWith('reset_credit') ? { ...w, status: 'cached', sampledAt } : w),
+			}),
+		});
+		const zai = resetServer({ zaiAccount: (a) => ({ ...a, sampledAt, fetchedAt: at(-1) }) });
+		for (const [label, server, id, probe] of [['the retained Claude grants', claude.server, 'claude:one', 'resets'], ['the cached remote Z.ai reading', zai.server, 'zai:z1', 'details-reading']]) {
+			await t.step(label, async () => {
+				await open(t, server);
+				await openDetails(t, id);
+				const cap = `.details [data-probe="${probe}"] .fg-cap .end`;
+				await t.page.waitForFunction((sel) => /ago$/.test(document.querySelector(sel)?.textContent ?? ''), cap, { timeout: 10000 });
+				const text = await t.page.evaluate((sel) => document.querySelector(sel)?.textContent.trim() ?? '', cap);
+				await t.check(`${label}: the page dates the sample by its own stamp`, /\d:\d\d.*, 2h(?: [0-2]m)? ago$/.test(text), text);
+			});
+		}
 	},
 
 	async 'resets: a retained Claude reading names its available and saved resets together'(t) {
@@ -556,7 +579,8 @@ export const tests = {
 			await t.check('live: no Use reset for Z.ai', await t.page.evaluate(() => !document.querySelector('.details [data-probe="reset-use"]')));
 		});
 		await t.step('cached', async () => {
-			const { server } = resetServer({ zaiAccount: (a) => ({ ...a, sampledAt: at(-120), fetchedAt: at(-1) }) });
+			const sampledAt = at(-120);
+			const { server } = resetServer({ zaiAccount: (a) => ({ ...a, sampledAt, fetchedAt: at(-1) }) });
 			await open(t, server);
 			await openDetails(t, 'zai:z1');
 			await t.page.waitForSelector(`${section} a[href^="https://z.ai/"]`);

@@ -137,7 +137,44 @@ export const tests = {
 			await t.check(`${label}: the refusal is gone`, await t.page.evaluate(() => !document.querySelector('.route:not([hidden]) .home .hstate.w-crit')));
 		}
 	},
+
+	async 'home stub: a context closed mid-stub-fetch is let go and the kit goes on'(t) {
+		if (!fixtureBuilderOn(t)) { await t.check('the fixture builder runs with --set rustHome=1', true); return; }
+		for (const [label, inputs] of [
+			['an input still to read', []],
+			['every input stubbed', [['/api/claude/desktop-profiles', homeProfiles()], ['/api/antigravity/profiles', { schemaVersion: 1, hostId: 'ubuntu', profiles: [] }]]],
+		]) {
+			await t.step(label, async () => {
+				const before = t.app.rustHome();
+				const release = await parkedHomeRead(t, inputs);
+				await release();
+				await t.check(`${label}: the closed page's Home read built nothing`, JSON.stringify(t.app.rustHome()) === JSON.stringify(before), JSON.stringify([before, t.app.rustHome()]));
+			});
+		}
+		const r = await homeIn(t, { width: 1440, height: 900, mobile: false });
+		await t.check('the kit goes on: the next page\'s Home is served', r?.status === 200 && r.body?.view?.version === 3, JSON.stringify(t.app.rustHome()));
+	},
 };
+
+async function parkedHomeRead(t, inputs) {
+	await t.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, serviceWorkers: 'block' });
+	await t.app.signIn();
+	let parked, release;
+	const reached = new Promise((resolve) => { parked = resolve; });
+	await t.app.stub('/api/accounts/dashboard', { then(resolve) { parked(); release = () => resolve(homeAccounts(NOW - 90_000)); } });
+	for (const [apiPath, json] of inputs) await t.app.stub(apiPath, json);
+	const asked = t.page.waitForRequest((r) => new URL(r.url()).pathname === '/api/views/home');
+	await t.page.goto(new URL('/app/home?e2e', t.run.baseURL).href, { waitUntil: 'commit' });
+	await asked;
+	await within(10000, reached, 'the home stub never read its dashboard input');
+	await t.page.context().close();
+	return () => { release(); return new Promise((resolve) => setImmediate(resolve)); };
+}
+
+const within = (ms, work, message) => new Promise((resolve, reject) => {
+	const timer = setTimeout(() => reject(new Error(message)), ms);
+	work.then((value) => { clearTimeout(timer); resolve(value); }, (err) => { clearTimeout(timer); reject(err); });
+});
 
 async function pressRefresh(t, width) {
 	const idle = () => !document.querySelector('.refresh-btn.refreshing');
