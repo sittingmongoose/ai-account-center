@@ -5312,13 +5312,10 @@ mod r77_wincodex_tests {
         let bytes = inventory.answer(true).bounded_bytes(cap);
         assert!(bytes.len() <= cap, "{} > {cap}", bytes.len());
         let page: Value = serde_json::from_slice(&bytes).expect("page");
+        let whole: Value = serde_json::from_slice(&uncapped).expect("uncapped page");
         let codex = &page["kinds"]["codex"];
-        assert_ne!(
-            codex["partial"],
-            true,
-            "{}",
-            codex["fingerprints"].as_object().map_or(0, Map::len)
-        );
+        assert_eq!(codex["partial"], whole["kinds"]["codex"]["partial"]);
+        assert_eq!(codex["unfinishedCount"], 1, "only the resumed file is unfinished");
         assert_eq!(page["truncated"], false);
         let prints = codex["fingerprints"].as_object().expect("prints");
         assert_eq!(prints.len(), 320);
