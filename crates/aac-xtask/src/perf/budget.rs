@@ -311,9 +311,9 @@ pub enum PeakSource {
     Samples,
     /// The dashboard's kernel high-water mark (`VmHWM` in `/proc/<pid>/status`).
     DashboardVmhwm,
-    /// The live helpers' `VmRSS` added up inside one peak poll.
+    /// The larger of the live helpers' VmRSS added up and the largest live helper's VmHWM, inside one peak poll.
     HelperRssPolls,
-    /// The dashboard's `VmRSS` plus the live helpers' `VmRSS` at one peak poll.
+    /// The dashboard's VmRSS plus that same poll's helper value.
     DashboardRssPlusHelperRssPolls,
 }
 
