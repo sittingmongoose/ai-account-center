@@ -99,16 +99,16 @@ fn within_home(home: &Path, path: &Path) -> bool {
     true
 }
 impl Index {
-    fn failure(&mut self, path: &Path, depth: usize) {
+    fn failure(&mut self, path: &Path) {
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-            self.limited |= depth >= 1;
+            self.limited = true;
             return;
         };
         match KINDS.iter().find(|kind| **kind == name) {
             Some(kind) => {
                 self.failed.entry((*kind).into()).or_default().insert(path.into());
             }
-            None => self.limited |= depth >= 1,
+            None => self.limited = true,
         }
     }
     fn walk(&mut self, home: &Path, budget: Duration, cap: usize) {
@@ -154,7 +154,7 @@ impl Index {
                 Ok(stamp) => stamp,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(_) => {
-                    self.failure(&frame.path, frame.depth);
+                    self.failure(&frame.path);
                     continue;
                 }
             };
@@ -166,7 +166,7 @@ impl Index {
                     Ok(names) => names,
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                     Err(_) => {
-                        self.failure(&frame.path, frame.depth);
+                        self.failure(&frame.path);
                         continue;
                     }
                 },
@@ -211,7 +211,7 @@ impl Index {
                             ignored.insert(name.clone());
                         }
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(_) => self.failure(&path, frame.depth + 1),
+                        Err(_) => self.failure(&path),
                     }
                 }
                 if excluded(&name) {

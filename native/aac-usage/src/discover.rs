@@ -1186,8 +1186,7 @@ pub fn experiment_roots(home: &Path, budget: Duration) -> ExperimentRoots {
             Err(_) => {
                 match experiment_kind_of(&folder) {
                     Some(kind) => result.failed.entry(kind).or_default().push(folder.clone()),
-                    None if depth >= 1 => result.optional_limited = true,
-                    None => {}
+                    None => result.optional_limited = true,
                 }
                 continue;
             }

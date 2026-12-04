@@ -36,7 +36,7 @@ function retiredLine(text) {
 }
 
 function historicLine(file) {
-  const commits = git(['log', '--format=%H', '-n', '20', '--', file])
+  const commits = git(['log', '--format=%H', '--', file])
     .trim()
     .split('\n')
     .filter(Boolean);

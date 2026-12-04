@@ -347,8 +347,11 @@ pub(crate) fn parse_proc_identity(text: &str) -> Option<ProcIdentity> {
 pub(crate) struct PeakReadings {
     pub(crate) server_hwm_kib: Option<u64>,
     /// The children peak is the larger of one poll's live helper `VmRSS` sum and the largest
-    /// single helper's own `VmHWM`: a spike shorter than the poll interval is caught by the
-    /// helper's high-water mark, and peaks that never overlapped are not added together.
+    /// `VmHWM` among the helpers alive in that poll: a spike shorter than the poll interval is
+    /// caught by a live helper's high-water mark, and a helper that has already exited adds
+    /// nothing to a later poll. The total peak adds that same poll's children value to the
+    /// dashboard's own `VmRSS`, so peaks that never overlapped are never added together. The
+    /// largest helper `VmHWM` seen while a helper was alive is also reported on its own.
     pub(crate) children_peak_rss_kib: u64,
     pub(crate) total_peak_rss_kib: u64,
     pub(crate) largest_helper_hwm_kib: u64,
@@ -390,6 +393,7 @@ impl PeakTracker {
         }
         let mut live_helpers = 0_usize;
         let mut helpers_rss_kib = 0_u64;
+        let mut live_largest_hwm_kib = 0_u64;
         for kid in list_descendants(root) {
             let Some(identity) = fs::read_to_string(format!("/proc/{kid}/stat"))
                 .ok()
@@ -412,17 +416,17 @@ impl PeakTracker {
                 .entry((kid, identity.start_ticks))
                 .or_insert(0);
             *recorded = (*recorded).max(own_peak_kib);
+            live_largest_hwm_kib = live_largest_hwm_kib.max(*recorded);
             if identity.has_own_image {
                 helpers_rss_kib += reading.rss_kib;
             }
         }
-        let largest_helper_hwm_kib = self.helper_hwm_kib.values().copied().max().unwrap_or(0);
-        let children_peak_kib = helpers_rss_kib.max(largest_helper_hwm_kib);
+        let children_peak_kib = helpers_rss_kib.max(live_largest_hwm_kib);
         let r = &mut self.readings;
         r.polls += 1;
         r.helpers_seen = self.helper_hwm_kib.len();
         r.max_children = r.max_children.max(live_helpers);
-        r.largest_helper_hwm_kib = r.largest_helper_hwm_kib.max(largest_helper_hwm_kib);
+        r.largest_helper_hwm_kib = r.largest_helper_hwm_kib.max(live_largest_hwm_kib);
         r.children_peak_rss_kib = r.children_peak_rss_kib.max(children_peak_kib);
         r.total_peak_rss_kib = r.total_peak_rss_kib.max(server.rss_kib + children_peak_kib);
     }

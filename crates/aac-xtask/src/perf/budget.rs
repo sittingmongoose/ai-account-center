@@ -1047,7 +1047,7 @@ pub fn summarize_samples(
 
 fn peak_poll_note() -> String {
     format!(
-        "Dashboard peak RSS is its kernel high-water mark (VmHWM). Helper peaks are the live helpers' RSS added up inside one poll, taken every {} ms, so helpers whose peaks never overlapped are never added together; the largest single helper VmHWM is reported on its own. Total peak is the larger of the dashboard VmHWM and the dashboard RSS plus its live helpers' RSS at one poll. A helper that starts and exits between samples may be missed. PSS peaks come from the periodic samples.",
+        "Dashboard peak RSS is its kernel high-water mark (VmHWM). Children peak is the larger of the live helpers' RSS added up inside one poll and the largest VmHWM among the helpers alive in that poll, taken every {} ms, so a spike shorter than one poll still counts and a helper that has already exited adds nothing to a later poll; peaks that never overlapped are never added together. The largest helper VmHWM seen while a helper was alive is reported on its own. Total peak is the larger of the dashboard VmHWM and the dashboard RSS plus that same poll's children value. A helper that starts and exits between samples may be missed. PSS peaks come from the periodic samples.",
         PEAK_POLL_INTERVAL.as_millis()
     )
 }

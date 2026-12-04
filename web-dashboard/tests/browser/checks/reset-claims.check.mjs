@@ -211,8 +211,15 @@ const tableRows = (t) => t.page.evaluate(() => [...document.querySelectorAll('.d
 })));
 const PARTIAL = 'Reset confirmed from the limits AAC could check. No comparable reading for Fable included usage.';
 const sampleAge = (t, sampledAt) => t.page.evaluate((ms) => {
-	const minutes = Math.floor((Date.now() - ms) / 60_000);
-	return `${Math.floor(minutes / 60)}h ${minutes % 60}m ago`;
+	const delta = Math.max(0, Date.now() - ms);
+	const minutes = Math.floor(delta / 60_000);
+	const hours = Math.floor(minutes / 60);
+	const days = Math.floor(hours / 24);
+	if (delta < 10_000) return 'just now';
+	if (days >= 1) return `${days}d ${hours % 24}h ago`;
+	if (hours >= 1) return `${hours}h ${minutes % 60}m ago`;
+	if (minutes >= 1) return `${minutes}m ago`;
+	return `${Math.max(1, Math.floor(delta / 1000))}s ago`;
 }, Date.parse(sampledAt));
 
 export const tests = {
@@ -267,10 +274,11 @@ export const tests = {
 
 	async 'resets: retained Claude grants show their own sample time, not the newer quota reading'(t) {
 		const sampledAt = at(-120);
+		const liveSampledAt = at(-1);
 		const { server } = resetServer({
 			readRefusal: 'stale-inventory',
 			claudeAccount: (a) => ({
-				...a, status: 'ok', message: null, sampledAt: at(-1), fetchedAt: at(-1),
+				...a, status: 'ok', message: null, sampledAt: liveSampledAt, fetchedAt: liveSampledAt,
 				windows: a.windows.map((w) => w.key.startsWith('reset_credit') ? { ...w, status: 'cached', sampledAt } : w),
 			}),
 		});
@@ -285,7 +293,8 @@ export const tests = {
 			head: document.querySelector(`${sel} .fg-cap .end`)?.textContent.trim() ?? '',
 			rowTimes: document.querySelectorAll(`${sel} [data-probe="reset-row-reported"]`).length,
 		}), section);
-		await t.check('the reading is the newer live sample', /\d:\d\d.*, (just now|\dm ago)$/.test(seen.reading), seen.reading);
+		await t.check('the reading is the newer live sample',
+			seen.reading.endsWith(`, ${await sampleAge(t, liveSampledAt)}`), `${seen.reading}; the reading was taken ${liveSampledAt}`);
 		await t.check('the Grants head is not the quota reading time', seen.head !== `Last reported ${seen.reading}`, JSON.stringify(seen));
 		await t.check('the Grants head carries the grants\' own two-hour-old sample', seen.head.endsWith(`, ${await sampleAge(t, sampledAt)}`), `${seen.head}; the sample was taken ${sampledAt}`);
 		await t.equal('one shared grant sample needs no row times', seen.rowTimes, 0);
@@ -294,15 +303,16 @@ export const tests = {
 
 	async 'resets: a sample stamped 29 minutes before the check, as a full kit run leaves it, keeps its exact age'(t) {
 		const sampledAt = at(-120 - 29);
+		const liveSampledAt = at(-1 - 29);
 		const claude = resetServer({
 			readRefusal: 'stale-inventory',
 			claudeAccount: (a) => ({
-				...a, status: 'ok', message: null, sampledAt: at(-1), fetchedAt: at(-1),
+				...a, status: 'ok', message: null, sampledAt: liveSampledAt, fetchedAt: liveSampledAt,
 				windows: a.windows.map((w) => w.key.startsWith('reset_credit') ? { ...w, status: 'cached', sampledAt } : w),
 			}),
 		});
 		const zai = resetServer({ zaiAccount: (a) => ({ ...a, sampledAt, fetchedAt: at(-1) }) });
-		for (const [label, server, id, probe] of [['the retained Claude grants', claude.server, 'claude:one', 'resets'], ['the cached remote Z.ai reading', zai.server, 'zai:z1', 'details-reading']]) {
+		for (const [label, server, id, probe, expected] of [['the retained Claude grants', claude.server, 'claude:one', 'resets', sampledAt], ['the live quota reading, stamped a minute before the kit loaded', claude.server, 'claude:one', 'details-reading', liveSampledAt], ['the cached remote Z.ai reading', zai.server, 'zai:z1', 'details-reading', sampledAt]]) {
 			await t.step(label, async () => {
 				await open(t, server);
 				await t.page.clock.setFixedTime(new Date());
@@ -310,7 +320,7 @@ export const tests = {
 				const cap = `.details [data-probe="${probe}"] .fg-cap .end`;
 				await t.page.waitForFunction((sel) => /ago$/.test(document.querySelector(sel)?.textContent ?? ''), cap, { timeout: 10000 });
 				const text = await t.page.evaluate((sel) => document.querySelector(sel)?.textContent.trim() ?? '', cap);
-				await t.check(`${label}: the page dates the sample by its own stamp`, text.endsWith(`, ${await sampleAge(t, sampledAt)}`), `${text}; the sample was taken ${sampledAt}`);
+				await t.check(`${label}: the page dates the sample by its own stamp`, text.endsWith(`, ${await sampleAge(t, expected)}`), `${text}; the sample was taken ${expected}`);
 			});
 		}
 	},

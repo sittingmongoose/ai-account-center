@@ -1195,6 +1195,7 @@ struct StashedKindQuiet {
     idx: usize,
     prev_partial: bool,
     prev_cursor_snapshot: Option<&'static str>,
+    prev_cursor_complete: bool,
     prev_replaced_files: Option<Vec<String>>,
     removed: Vec<(String, Print)>,
 }
@@ -1639,6 +1640,7 @@ impl ScanAnswer {
             if !removed.is_empty() {
                 let prev_partial = data.partial;
                 let prev_cursor_snapshot = data.cursor_snapshot;
+                let prev_cursor_complete = data.cursor_complete;
                 let prev_replaced_files = data.replaced_files.clone();
                 data.partial = true;
                 if kind == "cursor" {
@@ -1648,6 +1650,7 @@ impl ScanAnswer {
                     idx,
                     prev_partial,
                     prev_cursor_snapshot,
+                    prev_cursor_complete,
                     prev_replaced_files,
                     removed,
                 });
@@ -1669,6 +1672,7 @@ impl ScanAnswer {
             let data = &mut self.kinds[entry.idx].1;
             data.partial = entry.prev_partial;
             data.cursor_snapshot = entry.prev_cursor_snapshot;
+            data.cursor_complete = entry.prev_cursor_complete;
             data.replaced_files = entry.prev_replaced_files;
             for (file, print) in entry.removed {
                 data.fingerprints.fresh.insert(file, print);
