@@ -455,7 +455,10 @@ fn account(value: &Value, now: f64, time: TimeSource<'_>) -> Admit<Value> {
         _ if identity_unbound => {
             json!("Antigravity usage could not be matched to this saved account.")
         }
-        _ => json!("Antigravity limits come from agy through the AAC agent."),
+        _ => display_text(value.get("message"), 200).map_or_else(
+            || json!("Antigravity limits come from agy through the AAC agent."),
+            Value::String,
+        ),
     };
     out.insert("message".into(), message);
     out.insert("fetchedAt".into(), time_value(fetched_at.as_ref()));
@@ -635,5 +638,41 @@ mod tests {
         assert_eq!(public["status"], "no_quota", "{public}");
         assert_eq!(public["message"], Value::Null, "{public}");
         assert_eq!(public["windows"], json!([]));
+    }
+
+    #[test]
+    fn an_unavailable_profile_shows_the_agy_failure_word_it_carries() {
+        let row = |message: Value| {
+            json!({
+                "id":"antigravity:profile:alpha","provider":"antigravity","platform":"ubuntu",
+                "email":"alpha@example.com","status":"unavailable",
+                "message":message,
+                "fetchedAt":null,"sampledAt":null,"windows":[],
+                "capabilities":{"antigravityProfileId":"alpha"},
+            })
+        };
+        let public_message = |message: Value| {
+            quotas_words(&[row(message)], 0.0, 0.0).expect("an unavailable profile is answered")
+                ["accounts"][0]["message"]
+                .clone()
+        };
+        let generic = json!("Antigravity limits come from agy through the AAC agent.");
+        assert_eq!(
+            public_message(json!(
+                "Update Antigravity to 1.5.22 or newer to see limits."
+            )),
+            json!("Update Antigravity to 1.5.22 or newer to see limits.")
+        );
+        assert_eq!(
+            public_message(json!("Antigravity limits could not be read in time.")),
+            json!("Antigravity limits could not be read in time.")
+        );
+        assert_eq!(public_message(Value::Null), generic);
+        assert_eq!(public_message(json!("   ")), generic);
+        assert_eq!(
+            public_message(json!("Antigravity limits\ncould not be read.")),
+            generic
+        );
+        assert_eq!(public_message(json!("x".repeat(201))), generic);
     }
 }
