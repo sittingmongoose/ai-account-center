@@ -580,6 +580,44 @@ fn a_legacy_apt_lock_row_carries_the_release_75_in_use_words() {
 }
 
 #[test]
+fn a_saved_apt_lock_row_without_a_valid_cause_restores_with_the_in_use_words() {
+    let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
+    let saved = json!({"platform":"ubuntu", "appId":"codex-desktop", "appLabel":"Codex Desktop",
+                       "status":"action_required", "previousVersion":"26.1123.92249",
+                       "version":"26.1123.92249", "manager":"apt",
+                       "message":"Codex Desktop is in use (open, or running in a T3 session), so nothing changed; run Update apps again once it is closed.",
+                       "updateAttempted":false, "restartedProcesses":0, "forcedStops":0, "restartTargets":[],
+                       "diagnostics":{"reason":"apt_lock_held", "tool":"apt-get"}});
+    let row = rows::restore(host, "codex-desktop", &saved);
+    assert_eq!(row["status"], "action_required", "{row}");
+    assert_eq!(
+        row["message"],
+        "Codex Desktop is in use (open, or running in a T3 session), so nothing changed; run Update apps again once it is closed.",
+        "{row}"
+    );
+    assert!(row.get("diagnostics").is_none(), "{row}");
+}
+
+#[test]
+fn an_apt_lock_reason_without_a_valid_cause_keeps_the_in_use_words() {
+    let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
+    let row = rows::normalize(
+        host,
+        "codex-desktop",
+        &json!({"appId":"codex-desktop", "platform":host.os, "status":"action_required",
+                "messageCode":"in_use", "version":"26.1123.92249", "manager":"apt",
+                "diagnostics":{"cause":"not_a_listed_cause", "reason":"apt_lock_held", "tool":"apt-get"}}),
+    )
+    .expect("in use row");
+    assert_eq!(
+        row["message"],
+        "Codex Desktop is in use (open, or running in a T3 session), so nothing changed; run Update apps again once it is closed.",
+        "{row}"
+    );
+    assert!(row.get("diagnostics").is_none(), "{row}");
+}
+
+#[test]
 fn retired_switching_runtime_codes_are_rejected() {
     let ubuntu = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
     for (code, attempted) in [
