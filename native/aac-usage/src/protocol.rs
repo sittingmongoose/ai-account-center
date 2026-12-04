@@ -4584,18 +4584,13 @@ mod r76_scanner_tests {
         let quiet = util::sha256_hex(b"r76-lows2-quiet");
         let active = util::sha256_hex(b"r76-lows2-active");
         let kind = cursor_kind(
-            BTreeMap::from([
-                (quiet.clone(), plain_print()),
-                (active.clone(), plain_print()),
-            ]),
+            BTreeMap::from([(quiet.clone(), plain_print()), (active.clone(), plain_print())]),
             vec![active.clone()],
         );
         let mut page = answer(kind, hour_rows(&active, 3));
         page.kinds[0].1.prior_quiet = HashSet::from([quiet.clone()]);
         assert!(page.kinds[0].1.cursor_complete);
-        let stashed = page
-            .drop_prior_quiet()
-            .expect("the quiet print drops out of the page");
+        let stashed = page.drop_prior_quiet().expect("the quiet print drops out of the page");
         assert!(
             !page.kinds[0].1.cursor_complete,
             "a dropped quiet set is not the whole set"
