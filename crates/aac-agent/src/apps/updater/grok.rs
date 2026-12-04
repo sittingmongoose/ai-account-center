@@ -1,4 +1,4 @@
-use crate::apps::{GrokFound, GrokInstall};
+use crate::apps::GrokInstall;
 
 use super::{
     AppRow, AppUpdater, BoxFuture, CommandOutput, CommandSpec, Context, Detection, Installed,
@@ -53,35 +53,15 @@ impl AppUpdater for Grok {
     }
 }
 
-fn path_copies(cx: &Context) -> Vec<PathBuf> {
-    crate::apps::grok_path_copies(&cx.host)
-}
-
-fn same_copy(cx: &Context, left: &Path, right: &Path) -> bool {
-    let resolve = |path: &Path| {
-        if cx.platform == Platform::Windows {
-            path.parent().and_then(|parent| parent.canonicalize().ok())
-        } else {
-            path.canonicalize().ok()
-        }
-    };
-    resolve(left)
-        .zip(resolve(right))
-        .is_some_and(|(left, right)| left == right)
-        || (cx.platform == Platform::Windows && crate::apps::forwards_to_grok(left))
-}
-
-fn owner_for(cx: &Context, path: &Path, copies: &[PathBuf]) -> Value {
-    let mut value = json!({
+fn owner(cx: &Context, entry: &Path) -> Value {
+    json!({
         "manager": "native",
-        "executable": shared::display_path(&cx.host, path),
-        "onPath": copies.iter().any(|copy| same_copy(cx, copy, path)),
-        "copies": copies.len().min(32),
-    });
-    if let Some(first) = copies.first().filter(|first| !same_copy(cx, first, path)) {
-        value["firstOnPath"] = Value::String(shared::display_path(&cx.host, first));
-    }
-    value
+        "executable": shared::display_path(&cx.host, entry),
+    })
+}
+
+fn standard(cx: &Context, entry: &Path) -> Option<GrokInstall> {
+    crate::apps::grok_install(&cx.host).filter(|found| found.entry == entry)
 }
 
 fn version_output(text: &str) -> Option<String> {
@@ -137,17 +117,6 @@ async fn probed(
     }
 }
 
-fn selected(cx: &Context, launcher: &Path) -> Option<GrokInstall> {
-    match crate::apps::grok_installation(&cx.host, &path_copies(cx)) {
-        GrokFound::Managed(found) if found.launcher == launcher => Some(found),
-        _ => None,
-    }
-}
-
-fn still_managed(cx: &Context, launcher: &Path) -> Option<GrokInstall> {
-    GrokInstall::at(&cx.host, launcher)
-}
-
 async fn read_version(
     cx: &Context,
     grok: &GrokInstall,
@@ -159,29 +128,14 @@ async fn read_version(
     };
     match grok.recorded_version(cx.platform) {
         Some(version) => (Some(version), Probe::Ok, None),
-        None => probed(cx, &grok.launcher, unparsed).await,
+        None => probed(cx, &grok.entry, unparsed).await,
     }
 }
 
 pub(super) async fn detect(cx: &Context) -> Option<Installed> {
-    let copies = path_copies(cx);
-    let grok = match crate::apps::grok_installation(&cx.host, &copies) {
-        GrokFound::Managed(grok) => grok,
-        GrokFound::Absent => return None,
-        GrokFound::Unmanaged(first) => {
-            let mut install = Installed::new(APP, cx.platform, first.clone(), None, "unsupported");
-            install.probe_reason = Some("unmanaged_location");
-            install.owner = Some(json!({
-                "manager": "other",
-                "executable": shared::display_path(&cx.host, &first),
-                "onPath": true,
-                "copies": copies.len().min(32),
-            }));
-            return Some(install);
-        }
-    };
-    let mut install = Installed::new(APP, cx.platform, grok.launcher.clone(), None, "native");
-    install.owner = Some(owner_for(cx, &grok.launcher, &copies));
+    let grok = crate::apps::grok_install(&cx.host)?;
+    let mut install = Installed::new(APP, cx.platform, grok.entry.clone(), None, "native");
+    install.owner = Some(owner(cx, &grok.entry));
     let (version, probe, reason) = read_version(cx, &grok).await;
     install.version = version;
     install.probe = probe;
@@ -251,14 +205,14 @@ async fn self_update(
             "grok-update",
             "grok update (Mac GUI)",
             vec![
-                grok.launcher.to_string_lossy().into_owned(),
+                grok.entry.to_string_lossy().into_owned(),
                 "update".to_owned(),
             ],
             remaining,
         )
         .await;
     }
-    run(cx, &grok.launcher, "update", remaining, false)
+    run(cx, &grok.entry, "update", remaining, false)
         .await
         .map(|output| output.stdout)
 }
@@ -302,16 +256,14 @@ async fn flow(
     if remaining.is_zero() {
         return Err(UpdateFailure::new("timeout"));
     }
-    let Some(grok) = selected(cx, &install.path) else {
+    let Some(grok) = standard(cx, &install.path) else {
         return Err(UpdateFailure::new("version_unknown"));
     };
     attempt.started = true;
     cx.phase("update");
     attempt.output = kept_tail(self_update(cx, &grok, remaining).await?);
     cx.phase("verify");
-    let owner = owner_for(cx, &install.path, &path_copies(cx));
-    cx.record(|record| record.owner = Some(owner));
-    let Some(grok) = still_managed(cx, &install.path) else {
+    let Some(grok) = standard(cx, &install.path) else {
         return Err(UpdateFailure::new("version_unknown"));
     };
     let (after, _, _) = read_version(cx, &grok).await;
@@ -359,9 +311,10 @@ async fn failed(
     if let Some(cause) = error.cause {
         cx.record(|record| record.blame(cause, error.reason));
     }
-    let after = match attempt.observed {
-        Some(observed) => Some(observed),
-        None => match still_managed(cx, &install.path) {
+    let after = match (attempt.observed, attempt.started) {
+        (Some(observed), _) => Some(observed),
+        (None, false) => before.clone(),
+        (None, true) => match standard(cx, &install.path) {
             Some(grok) => read_version(cx, &grok).await.0,
             None => None,
         },
@@ -600,7 +553,6 @@ mod tests {
         );
         let owner = &row["diagnostics"]["owner"];
         assert_eq!(owner["executable"], shared::display_path(&cx.host, &binary));
-        assert_eq!(owner["onPath"], false);
         let cursor = attempt(updater("cursor-cli").expect("Cursor CLI"), &cx)
             .await
             .to_value();
@@ -638,10 +590,6 @@ mod tests {
             (Some("current"), Some("current"), Some("2.0.9"))
         );
         assert_eq!(words(&runs.lock().expect("runs")), ["update"]);
-        let owner = &row["diagnostics"]["owner"];
-        assert_eq!(owner["onPath"], true);
-        assert_eq!(owner["copies"], 1);
-        assert!(owner.get("firstOnPath").is_none(), "{owner}");
         let cursor_row = |cx| async move {
             attempt(updater("cursor-cli").expect("Cursor CLI"), cx)
                 .await
@@ -734,132 +682,15 @@ mod tests {
             runs[1]
         );
         assert!(
-            plist.contains(".grok/bin/grok</string>") && plist.contains("<string>update</string>")
+            plist.contains(".grok/bin/agent-host</string>")
+                && plist.contains("<string>update</string>")
         );
         assert_eq!(row["diagnostics"]["tool"], "grok");
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn a_grok_build_outside_its_own_folder_is_unmanaged() {
-        let root = tempfile::tempdir().expect("root");
-        let outside = root.path().join("home/opt/bin/grok");
-        executable(&outside, "fixture");
-        let mut owner = Arc::into_inner(host(root.path(), Platform::Ubuntu)).expect("host");
-        owner.path = vec![outside.parent().expect("bin").to_path_buf()];
-        let cx = Context::new(
-            Platform::Ubuntu,
-            Arc::new(owner),
-            FakeSystem::answering(|_| panic!("an unmanaged copy runs nothing")),
-            Arc::new(Shared::default()),
-            tokio::time::Instant::now() + Duration::from_secs(60),
-            root.path().join("stage"),
-            root.path().join("state"),
-            None,
-            || false,
-            |_| {},
-        );
-        let row = attempt(&GROK, &cx).await.to_value();
-        assert_eq!(
-            (
-                row["status"].as_str(),
-                row["messageCode"].as_str(),
-                row["manager"].as_str()
-            ),
-            (Some("failed"), Some("unsupported"), Some("unsupported"))
-        );
-        let _ = std::fs::remove_file(&outside);
-        std::fs::create_dir_all(root.path().join("home/.grok/bin")).expect("bin");
-        std::os::unix::fs::symlink(
-            root.path()
-                .join("home/.grok/downloads/agent-host-2.0.9-linux-x86_64"),
-            &outside,
-        )
-        .expect("dangling link");
-        assert!(
-            detect(&cx).await.is_none(),
-            "a link to nothing is not installed"
-        );
-        executable(
-            &root
-                .path()
-                .join("home/.grok/downloads/agent-host-2.0.9-linux-x86_64"),
-            "fixture",
-        );
-        let cx = Context::new(
-            Platform::Ubuntu,
-            cx.host.clone(),
-            FakeSystem::answering(|_| {
-                Ok(CommandOutput {
-                    stdout: "grok 2.0.9 (abc)\n".into(),
-                })
-            }),
-            Arc::new(Shared::default()),
-            tokio::time::Instant::now() + Duration::from_secs(60),
-            root.path().join("stage"),
-            root.path().join("state"),
-            None,
-            || false,
-            |_| {},
-        );
-        let found = detect(&cx).await.expect("a PATH link into ~/.grok counts");
-        assert_eq!(
-            (found.manager, found.version.as_deref()),
-            ("native", Some("2.0.9"))
-        );
-        let runs = Arc::new(Mutex::new(Vec::new()));
-        let seen = runs.clone();
-        let link = outside.clone();
-        let managed_bin = root.path().join("home/.grok/bin");
-        let system: Arc<dyn System> = FakeSystem::answering(move |spec| {
-            let mut seen = seen.lock().expect("runs");
-            seen.push(spec.argv.clone());
-            assert_eq!(Path::new(&spec.argv[0]), link.as_path(), "the PATH copy");
-            if spec.argv[1] == "update" {
-                executable(&managed_bin.join("agent-host"), "another copy");
-                return Ok(CommandOutput::default());
-            }
-            let updated = seen.iter().any(|argv| argv[1] == "update");
-            Ok(CommandOutput {
-                stdout: format!("grok {} (abc)\n", if updated { "2.0.10" } else { "2.0.9" }),
-            })
-        });
-        let cx = Context::new(
-            Platform::Ubuntu,
-            cx.host.clone(),
-            system,
-            Arc::new(Shared::default()),
-            tokio::time::Instant::now() + Duration::from_secs(60),
-            root.path().join("stage"),
-            root.path().join("state"),
-            None,
-            || false,
-            |_| {},
-        );
-        let row = attempt(&GROK, &cx).await.to_value();
-        assert_eq!(
-            (
-                row["status"].as_str(),
-                row["messageCode"].as_str(),
-                row["previousVersion"].as_str(),
-                row["version"].as_str()
-            ),
-            (
-                Some("updated"),
-                Some("grok_updated"),
-                Some("2.0.9"),
-                Some("2.0.10")
-            )
-        );
-        assert_eq!(
-            words(&runs.lock().expect("runs")),
-            ["--version", "update", "--version"]
-        );
-    }
-
-    #[cfg(unix)]
     fn managed(root: &Path, system: Arc<dyn System>) -> Context {
-        executable(&root.join("home/.grok/bin/grok"), "fixture");
+        executable(&root.join("home/.grok/bin/agent-host"), "fixture");
         context(root, Platform::Ubuntu, system)
     }
 
@@ -984,95 +815,17 @@ mod tests {
         );
     }
 
-    fn windows_path_only(root: &Path, name: &str, text: &str) -> Context {
-        let home = root.join("home");
-        executable(&home.join(".grok/bin/agent-host.version"), "2.0.9\n");
-        let folder = home.join(".grok/shims");
-        executable(&folder.join(name), text);
-        on_path(
-            root,
-            folder,
-            FakeSystem::answering(|spec| panic!("nothing runs: {:?}", spec.argv)),
-        )
-    }
-
-    #[tokio::test]
-    async fn a_forwarding_script_on_path_without_a_managed_binary_is_never_run() {
-        let root = tempfile::tempdir().expect("root");
-        for (name, text) in [("grok.cmd", HOST_COMMAND), ("grok.ps1", HOST_SHIM)] {
-            let cx = windows_path_only(root.path(), name, text);
-            let row = attempt(&GROK, &cx).await.to_value();
-            assert_eq!(
-                (row["status"].as_str(), row["messageCode"].as_str()),
-                (Some("failed"), Some("unsupported")),
-                "{name}"
-            );
-            assert_eq!(row["updateAttempted"], false, "{name}");
-            let _ = std::fs::remove_file(root.path().join("home/.grok/shims").join(name));
-        }
-    }
-
-    #[tokio::test]
-    async fn a_native_path_copy_reads_its_own_version_not_the_standard_sidecar() {
-        let root = tempfile::tempdir().expect("root");
-        let home = root.path().join("home");
-        executable(&home.join(".grok/bin/agent-host.version"), "2.0.9\n");
-        let copy = home.join(".grok/downloads/grok.exe");
-        executable(&copy, "fixture");
-        let runs = Arc::new(Mutex::new(Vec::new()));
-        let seen = runs.clone();
-        let expected = copy.clone();
-        let system: Arc<dyn System> = FakeSystem::answering(move |spec| {
-            let mut seen = seen.lock().expect("runs");
-            seen.push(spec.argv.clone());
-            assert_eq!(Path::new(&spec.argv[0]), expected.as_path());
-            if spec.argv[1] == "update" {
-                return Ok(CommandOutput::default());
-            }
-            let updated = seen.iter().any(|argv| argv[1] == "update");
-            Ok(CommandOutput {
-                stdout: format!("grok {} (abc)\n", if updated { "2.0.8" } else { "2.0.10" }),
-            })
-        });
-        let cx = on_path(
-            root.path(),
-            copy.parent().expect("folder").to_path_buf(),
-            system,
-        );
-        let row = attempt(&GROK, &cx).await.to_value();
-        assert_eq!(
-            (
-                row["status"].as_str(),
-                row["messageCode"].as_str(),
-                row["previousVersion"].as_str(),
-                row["version"].as_str()
-            ),
-            (
-                Some("failed"),
-                Some("version_went_down"),
-                Some("2.0.10"),
-                Some("2.0.8")
-            )
-        );
-        assert_eq!(
-            words(&runs.lock().expect("runs")),
-            ["--version", "update", "--version"]
-        );
-    }
-
     #[cfg(unix)]
     fn managed_path_link(root: &Path) -> (PathBuf, PathBuf, Arc<crate::apps::Host>) {
         let download = root.join("home/.grok/downloads/agent-host-2.0.9-linux-x86_64");
         executable(&download, "fixture");
-        std::fs::create_dir_all(root.join("home/.grok/bin")).expect("bin");
-        let link = root.join("home/opt/bin/grok");
+        let link = root.join("home/.grok/bin/agent-host");
         std::fs::create_dir_all(link.parent().expect("bin")).expect("bin");
-        std::os::unix::fs::symlink(&download, &link).expect("link");
+        std::os::unix::fs::symlink("../downloads/agent-host-2.0.9-linux-x86_64", &link)
+            .expect("link");
         let elsewhere = root.join("home/other/grok");
         executable(&elsewhere, "fixture");
-        let mut owner = Arc::into_inner(host(root, Platform::Ubuntu)).expect("host");
-        owner.path = vec![link.parent().expect("bin").to_path_buf()];
-        (link, elsewhere, Arc::new(owner))
+        (link, elsewhere, host(root, Platform::Ubuntu))
     }
 
     #[cfg(unix)]
@@ -1106,7 +859,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_path_copy_relinked_outside_during_the_update_is_never_probed() {
+    async fn a_standard_entry_relinked_outside_during_the_update_is_never_probed() {
         let root = tempfile::tempdir().expect("root");
         let (link, elsewhere, owner) = managed_path_link(root.path());
         let runs = Arc::new(Mutex::new(Vec::new()));
@@ -1126,7 +879,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_path_copy_relinked_outside_before_the_update_is_refused_without_a_probe() {
+    async fn a_standard_entry_relinked_outside_before_the_update_is_refused_without_a_probe() {
         let root = tempfile::tempdir().expect("root");
         let (link, elsewhere, owner) = managed_path_link(root.path());
         let runs = Arc::new(Mutex::new(Vec::new()));
@@ -1136,7 +889,7 @@ mod tests {
             only_managed_targets(root.path(), runs.clone(), None),
             root.path(),
         );
-        let install = detect(&cx).await.expect("managed PATH copy");
+        let install = detect(&cx).await.expect("the standard entry");
         assert_eq!(install.version.as_deref(), Some("2.0.9"));
         std::fs::remove_file(&link).expect("unlink");
         std::os::unix::fs::symlink(&elsewhere, &link).expect("relink");

@@ -226,37 +226,34 @@ static GROK_DOWNLOAD: LazyLock<regex::Regex> = LazyLock::new(|| {
 });
 
 struct GrokInstall {
-    launcher: PathBuf,
+    entry: PathBuf,
     executable: PathBuf,
 }
 
-enum GrokFound {
-    Managed(GrokInstall),
-    Unmanaged(PathBuf),
-    Absent,
-}
-
-const GROK_SIDECAR_OWNER: &str = "agent-host.exe";
 const GROK_SIDECAR: &str = "agent-host.version";
 
-fn native_executable(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
+fn grok_entry(host: &Host) -> PathBuf {
+    host.home
+        .join(".grok/bin")
+        .join(if host.platform == Platform::Windows {
+            "agent-host.exe"
+        } else {
+            "agent-host"
+        })
+}
+
+fn grok_install(host: &Host) -> Option<GrokInstall> {
+    let entry = grok_entry(host);
+    let executable = entry.canonicalize().ok()?;
+    let native = host.platform != Platform::Windows
+        || executable
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"));
+    (native && executable.is_file() && executable.starts_with(real(&host.home.join(".grok"))))
+        .then_some(GrokInstall { entry, executable })
 }
 
 impl GrokInstall {
-    fn at(host: &Host, launcher: &Path) -> Option<Self> {
-        let executable = launcher.canonicalize().ok()?;
-        let windows = host.platform == Platform::Windows;
-        (executable.starts_with(real(&host.home.join(".grok")))
-            && executable.is_file()
-            && (!windows || (native_executable(launcher) && native_executable(&executable))))
-        .then(|| Self {
-            launcher: launcher.to_path_buf(),
-            executable,
-        })
-    }
-
     fn recorded_version(&self, platform: Platform) -> Option<String> {
         match platform {
             Platform::Windows => self.sidecar_version(),
@@ -266,12 +263,8 @@ impl GrokInstall {
     }
 
     fn sidecar_version(&self) -> Option<String> {
-        let name = self.executable.file_name()?.to_str()?;
-        if !name.eq_ignore_ascii_case(GROK_SIDECAR_OWNER) {
-            return None;
-        }
         let Read::Bytes(bytes, _) = read::read(
-            &self.executable.with_file_name(GROK_SIDECAR),
+            &self.entry.with_file_name(GROK_SIDECAR),
             &ReadPolicy::capped(64),
         ) else {
             return None;
@@ -284,86 +277,6 @@ impl GrokInstall {
         let name = self.executable.file_name()?.to_str()?;
         Some(GROK_DOWNLOAD.captures(name)?[1].to_owned())
     }
-}
-
-fn grok_path_copies(host: &Host) -> Vec<PathBuf> {
-    let windows = host.platform == Platform::Windows;
-    let names: &[&str] = if windows {
-        &["grok.exe", "grok.cmd", "grok.ps1"]
-    } else {
-        &["grok"]
-    };
-    let mut found = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for folder in host.effective_path() {
-        for name in names {
-            let candidate = folder.join(name);
-            let Ok(key) = (if windows {
-                folder.canonicalize()
-            } else {
-                candidate.canonicalize()
-            }) else {
-                continue;
-            };
-            if candidate.is_file() && seen.insert(key) {
-                found.push(candidate);
-            }
-        }
-    }
-    found
-}
-
-fn grok_installation(host: &Host, copies: &[PathBuf]) -> GrokFound {
-    let names: &[&str] = if host.platform == Platform::Windows {
-        &["agent-host.exe", "grok.exe", "agent.exe"]
-    } else {
-        &["grok", "agent", "agent-host"]
-    };
-    if let Some(standard) = names
-        .iter()
-        .find_map(|name| GrokInstall::at(host, &host.home.join(".grok/bin").join(name)))
-    {
-        return GrokFound::Managed(standard);
-    }
-    match copies.first() {
-        Some(first) => GrokInstall::at(host, first)
-            .map_or_else(|| GrokFound::Unmanaged(first.clone()), GrokFound::Managed),
-        None => GrokFound::Absent,
-    }
-}
-
-fn moved_to_grok(home: &Path) -> bool {
-    [
-        std::env::var_os("CURSOR_CONFIG_DIR").map(PathBuf::from),
-        std::env::var_os("XDG_CONFIG_HOME").map(|root| PathBuf::from(root).join("cursor")),
-        Some(home.join(".config/cursor")),
-        Some(home.join(".cursor")),
-    ]
-    .into_iter()
-    .flatten()
-    .filter(|folder| folder.is_absolute())
-    .any(|folder| folder.join("grok-switch.json").is_file())
-}
-
-fn leads_to_grok(home: &Path, path: &Path) -> bool {
-    real(path).starts_with(real(&home.join(".grok")))
-}
-
-const GROK_HOST_SWITCH: &str = "cursor-agent-host-switch";
-const GROK_AGENT_HOST: &str = ".grok\\bin\\agent-host.exe";
-
-fn forwards_to_grok(path: &Path) -> bool {
-    let Read::Bytes(bytes, _) = read::read(&real(path), &ReadPolicy::capped(4096)) else {
-        return false;
-    };
-    let text = String::from_utf8_lossy(&bytes)
-        .to_ascii_lowercase()
-        .replace('/', "\\");
-    text.contains(GROK_HOST_SWITCH) || text.contains(GROK_AGENT_HOST)
-}
-
-fn cursor_launcher_is_grok(home: &Path, path: &Path) -> bool {
-    leads_to_grok(home, path) || forwards_to_grok(path)
 }
 
 #[derive(Default)]
@@ -536,7 +449,7 @@ async fn inventory(host: &Host, probe: &impl Probe) -> Value {
         packages::zcode(host, probe),
         async { adapters::detect(host) },
         packages::t3(host, probe),
-        cli::cursor(host, probe),
+        async { None::<Install> },
         cli::grok(host, probe),
         async { packages::antigravity_acp(host) },
     );

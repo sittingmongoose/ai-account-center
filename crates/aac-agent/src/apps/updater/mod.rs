@@ -11,9 +11,9 @@ pub(crate) mod windows_task;
 
 mod antigravity;
 mod cli;
-mod cursor;
 mod desktop;
 mod grok;
+mod retired;
 mod t3;
 mod zcode;
 
@@ -92,7 +92,7 @@ pub(crate) fn updater(app: &str) -> Option<&'static dyn AppUpdater> {
         "zcode" => &zcode::ZCODE,
         "t3-acp-adapters" => &zcode::ADAPTERS,
         "t3-code" => &t3::T3,
-        "cursor-cli" => &cursor::CURSOR,
+        "cursor-cli" => &retired::CURSOR_CLI,
         "grok-build" => &grok::GROK,
         "antigravity-acp" => &antigravity::ACP,
         _ => return None,

@@ -168,69 +168,6 @@
     }
   },
   {
-    "host": "alexis",
-    "app": "cursor-cli",
-    "row": {
-      "appId": "cursor-cli",
-      "platform": "windows",
-      "status": "action_required",
-      "messageCode": "policy_blocked",
-      "manager": "unsupported",
-      "diagnostics": {
-        "cause": "policy_blocked",
-        "reason": "execution_policy",
-        "tool": "powershell",
-        "exitCode": -1,
-        "phases": {
-          "checking": 123
-        },
-        "owner": {
-          "manager": "native",
-          "executable": "~/.local/bin/cursor-agent",
-          "copies": 2,
-          "onPath": true
-        },
-        "notes": [
-          "policy_version_from_folder"
-        ],
-        "tail": "fixture-scrub",
-        "command": "fixture-scrub"
-      }
-    },
-    "expected": {
-      "appId": "cursor-cli",
-      "appLabel": "Cursor CLI",
-      "platform": "alexis",
-      "status": "action_required",
-      "previousVersion": null,
-      "version": null,
-      "manager": null,
-      "message": "A Windows execution policy refused the app's launcher, so nothing changed. AAC runs it the way the app's own .cmd does (a Bypass for that one process); a Group Policy setting overrides that. Ask this computer's administrator to allow it, then run Update apps again.",
-      "updateAttempted": false,
-      "restartedProcesses": 0,
-      "forcedStops": 0,
-      "diagnostics": {
-        "cause": "policy_blocked",
-        "reason": "execution_policy",
-        "tool": "powershell",
-        "exitCode": -1,
-        "phases": {
-          "checking": 123
-        },
-        "owner": {
-          "manager": "native",
-          "executable": "~/.local/bin/cursor-agent",
-          "onPath": true,
-          "copies": 2
-        },
-        "notes": [
-          "policy_version_from_folder"
-        ]
-      },
-      "restartTargets": []
-    }
-  },
-  {
     "host": "windows",
     "app": "codex-desktop",
     "row": {
@@ -930,38 +867,6 @@
         "phases": {
           "updating": 905
         }
-      },
-      "restartTargets": []
-    }
-  },
-  {
-    "host": "ubuntu",
-    "app": "cursor-cli",
-    "row": {
-      "appId": "cursor-cli",
-      "platform": "ubuntu",
-      "status": "not_installed",
-      "messageCode": "not_installed",
-      "updateAttempted": false,
-      "restartedProcesses": 0,
-      "diagnostics": {
-        "cause": "none"
-      }
-    },
-    "expected": {
-      "appId": "cursor-cli",
-      "appLabel": "Cursor CLI",
-      "platform": "ubuntu",
-      "status": "not_installed",
-      "previousVersion": null,
-      "version": null,
-      "manager": null,
-      "message": "This app is not installed on this computer.",
-      "updateAttempted": false,
-      "restartedProcesses": 0,
-      "forcedStops": 0,
-      "diagnostics": {
-        "cause": "none"
       },
       "restartTargets": []
     }

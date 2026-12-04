@@ -149,7 +149,7 @@ fn completed_rows_survive_connection_loss_and_malformed_terminal_replacements() 
         ]}),
     };
     job.finish_host(host, Some(&final_), false);
-    assert_eq!(job.results.len(), 13);
+    assert_eq!(job.results.len(), 12);
     assert_eq!(job.results[0]["status"], "updated");
     job.finish();
     assert_eq!(job.state, "failed");
@@ -250,8 +250,8 @@ fn a_grok_build_that_is_not_installed_says_so_and_nothing_else() {
 fn grok_build_update_words_stay_with_grok_build_and_its_updated_rows() {
     let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
     let mut other_app = grok_row(host, "grok_updated", "updated", "2.0.8", "2.0.9");
-    other_app["appId"] = json!("cursor-cli");
-    assert!(rows::normalize(host, "cursor-cli", &other_app).is_none());
+    other_app["appId"] = json!("omp");
+    assert!(rows::normalize(host, "omp", &other_app).is_none());
     let not_updated = grok_row(host, "grok_updated", "current", "2.0.9", "2.0.9");
     assert!(rows::normalize(host, "grok-build", &not_updated).is_none());
 }
@@ -259,8 +259,8 @@ fn grok_build_update_words_stay_with_grok_build_and_its_updated_rows() {
 #[test]
 fn a_new_job_counts_grok_build_on_every_computer() {
     let job = Job::new("grok-build-counts".into(), clock());
-    assert_eq!(rows::app_ids().count(), 13);
-    assert_eq!(job.expected_results, Some(hosts().count() * 13));
+    assert_eq!(rows::app_ids().count(), 12);
+    assert_eq!(job.expected_results, Some(hosts().count() * 12));
     for host in hosts() {
         assert_eq!(
             job.apps(host)
@@ -325,7 +325,7 @@ fn an_agent_from_before_grok_build_owes_its_own_update_on_that_row_only() {
         value: json!({"results": release_76_results(host)}),
     };
     job.finish_host(host, Some(&event), false);
-    assert_eq!(job.results.len(), 13);
+    assert_eq!(job.results.len(), 12);
     let at = job
         .has(host, "grok-build")
         .expect("Grok Build keeps its row");
@@ -343,7 +343,7 @@ fn an_agent_from_before_grok_build_owes_its_own_update_on_that_row_only() {
             .iter()
             .filter(|row| row["status"] == "current")
             .count(),
-        12
+        11
     );
     job.finish();
     assert_eq!(job.state, "failed");
@@ -391,17 +391,16 @@ const UNSUPPORTED_RESULT: &str = "The update helper returned an unsupported resu
 #[test]
 fn a_duplicate_row_in_a_newer_result_stays_an_unsupported_result() {
     let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
-    let mut job = Job::new("grok-duplicate-cursor".into(), clock());
-    let mut results = release_76_results(host);
-    results.push(grok_row(host, "current", "current", "2.0.9", "2.0.9"));
-    let cursor = results
+    let mut job = Job::new("grok-duplicate-omp".into(), clock());
+    let mut results = release_77_results(host);
+    let omp = results
         .iter()
-        .find(|row| row["appId"] == "cursor-cli")
-        .expect("Cursor CLI")
+        .find(|row| row["appId"] == "omp")
+        .expect("OMP")
         .clone();
-    results.push(cursor);
+    results.push(omp);
     finished(&mut job, host, results);
-    assert_eq!(message_of(&job, host, "cursor-cli"), UNSUPPORTED_RESULT);
+    assert_eq!(message_of(&job, host, "omp"), UNSUPPORTED_RESULT);
     let grok = job.has(host, "grok-build").expect("row");
     assert_eq!(job.results[grok]["status"], "current");
 }
@@ -541,12 +540,12 @@ fn effective_and_rollback_journals_keep_their_own_bounds_and_recover() {
     );
     let restored = storage::load(&root).expect("active job");
     assert!(restored.running());
-    assert_eq!(restored.results.len(), 91);
+    assert_eq!(restored.results.len(), 84);
     drop(writer);
     let recovered = storage::load(&root).expect("orphan display state");
     assert_eq!(recovered.state, "failed");
     assert!(recovered.hosts.is_none());
-    assert_eq!(recovered.results.len(), 91);
+    assert_eq!(recovered.results.len(), 84);
 }
 
 #[test]

@@ -340,12 +340,14 @@ rollback.
 ## Update apps, Retry failed and Cancel
 
 **Update apps** (the header button, with results in Accounts & Settings)
-starts one allowlisted, asynchronous job for thirteen apps: Antigravity CLI,
+starts one allowlisted, asynchronous job for twelve apps: Antigravity CLI,
 Muse Code, OMP, Codex CLI, Codex Desktop, Claude Code, Claude Desktop, ZCode,
-the T3 ACP adapters, T3 Code with its installed server runtime, Cursor CLI,
-Grok Build and Antigravity ACP. The dashboard computer runs its pinned agent locally; each remote
+the T3 ACP adapters, T3 Code with its installed server runtime,
+Grok Build and Antigravity ACP. Grok Build is updated only through its standard
+install (`~/.grok/bin/agent-host`, or `agent-host.exe` on Windows). The Cursor CLI
+moved to Grok Build and is no longer updated or checked. The dashboard computer runs its pinned agent locally; each remote
 computer runs its own pinned agent over SSH. Every run reports one result row
-per app on every computer (thirteen rows per computer). A usable pinned agent is
+per app on every computer (twelve rows per computer). A usable pinned agent is
 required for remote updates. Absent apps are skipped; per-app readiness checks
 tell unknown from failure, and an unreachable computer reports Unknown rows.
 Only CLI instances running in a terminal are stopped and reopened idle; background

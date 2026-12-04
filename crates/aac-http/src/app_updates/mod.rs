@@ -110,6 +110,7 @@ struct Job {
 }
 
 const SINCE_RELEASE_77: [&str; 1] = ["grok-build"];
+const RETIRED_SINCE_RELEASE_77: [&str; 1] = ["cursor-cli"];
 
 impl Job {
     fn new(id: String, now: String) -> Self {
@@ -200,22 +201,32 @@ impl Job {
             .as_array()
             .map(Vec::as_slice)
             .unwrap_or(&[]);
-        let older: Vec<&str> = rows::app_ids()
+        let kept: Vec<&str> = rows::app_ids()
             .filter(|app| !SINCE_RELEASE_77.contains(app))
             .collect();
+        let older = kept.len() + RETIRED_SINCE_RELEASE_77.len();
+        let in_release_76 = |app: &str| {
+            kept.iter().any(|known| *known == app) || RETIRED_SINCE_RELEASE_77.contains(&app)
+        };
+        let exactly_one = |app: &str| {
+            let mut matching = results.iter().filter(|row| row["appId"] == app);
+            let first = matching.next();
+            matching.next().is_none().then_some(first).flatten()
+        };
         self.scope.is_none()
-            && results.len() == older.len()
-            && results.iter().all(|row| {
-                row["appId"]
-                    .as_str()
-                    .is_some_and(|app| older.contains(&app))
+            && results.len() == older
+            && results
+                .iter()
+                .all(|row| row["appId"].as_str().is_some_and(in_release_76))
+            && kept.iter().all(|app| {
+                exactly_one(app).is_some_and(|row| rows::normalize(host, app, row).is_some())
             })
-            && older.iter().all(|app| {
-                let mut matching = results.iter().filter(|row| row["appId"] == *app);
-                matching
-                    .next()
-                    .is_some_and(|row| rows::normalize(host, app, row).is_some())
-                    && matching.next().is_none()
+            && RETIRED_SINCE_RELEASE_77.iter().all(|app| {
+                exactly_one(app).is_some_and(|row| {
+                    row["platform"] == host.os
+                        && row["status"].is_string()
+                        && row["messageCode"].is_string()
+                })
             })
     }
 

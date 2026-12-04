@@ -13,7 +13,7 @@ pub const UPDATE_HOSTS: &[(&str, &str, &str)] = &[
     ("1070ti", "1070ti", "ubuntu"),
 ];
 
-const UPDATE_APPS_PER_HOST: f64 = 13.0;
+const UPDATE_APPS_PER_HOST: f64 = 12.0;
 
 fn app_name(id: &str) -> &str {
     match id {
@@ -27,7 +27,6 @@ fn app_name(id: &str) -> &str {
         "zcode" => "ZCode",
         "t3-acp-adapters" => "T3 ACP adapters",
         "t3-code" => "T3 Code",
-        "cursor-cli" => "Cursor CLI",
         "grok-build" => "Grok Build",
         "antigravity-acp" => "Antigravity ACP (T3)",
         _ => "",
@@ -845,14 +844,14 @@ mod tests {
     }
 
     #[test]
-    fn grok_build_rows_show_their_plain_name_and_a_count_less_job_assumes_thirteen_apps() {
+    fn grok_build_rows_show_their_plain_name_and_a_count_less_job_assumes_twelve_apps() {
         let job = json!({
             "state": "running", "startedAt": "2026-12-04T12:00:00Z",
             "results": [
                 { "platform": "ubuntu", "appId": "grok-build", "appLabel": "Grok Build", "status": "updated",
                   "previousVersion": "2.0.8", "version": "2.0.9",
                   "message": "Updated Grok Build. Running agents keep their version until they are started again." },
-                { "platform": "ubuntu", "appId": "cursor-cli", "appLabel": "Cursor CLI", "status": "not_installed",
+                { "platform": "ubuntu", "appId": "omp", "appLabel": "OMP", "status": "not_installed",
                   "message": "This app is not installed on this computer." }
             ],
             "hosts": {
@@ -862,7 +861,7 @@ mod tests {
         });
         let view = update_results(&job, &clock(1_763_121_600_000.0));
         assert!(
-            view.head_runs[1].text.contains("2 of 91 done"),
+            view.head_runs[1].text.contains("2 of 84 done"),
             "{}",
             view.head_runs[1].text
         );
@@ -870,8 +869,8 @@ mod tests {
         assert_eq!(ubuntu.items[0].key, "ubuntu|grok-build");
         assert_eq!(ubuntu.items[0].app, "Grok Build");
         assert_eq!(ubuntu.items[0].result, "Updated to 2.0.9");
-        assert_eq!(ubuntu.items[1].key, "ubuntu|cursor-cli");
-        assert_eq!(ubuntu.items[1].app, "Cursor CLI");
+        assert_eq!(ubuntu.items[1].key, "ubuntu|omp");
+        assert_eq!(ubuntu.items[1].app, "OMP");
         assert_eq!(ubuntu.items[1].result, "Not installed");
         assert_eq!(ubuntu.items[2].key, "ubuntu|current");
         assert_eq!(ubuntu.items[2].app, "Grok Build");

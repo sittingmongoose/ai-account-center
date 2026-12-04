@@ -12,21 +12,18 @@ pub(crate) const MUSE_WARM_PROMPT: &str = "Reply with the word: ok";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GuiAction {
     MuseWarm,
-    CursorUpdate,
 }
 
 impl GuiAction {
     fn word(self) -> &'static str {
         match self {
             Self::MuseWarm => "muse-warm",
-            Self::CursorUpdate => "cursor-update",
         }
     }
 
     fn shown(self) -> &'static str {
         match self {
             Self::MuseWarm => "muse exec (Mac GUI)",
-            Self::CursorUpdate => "cursor-agent update (Mac GUI)",
         }
     }
 
@@ -38,12 +35,6 @@ impl GuiAction {
                 "--contributor-mode".into(),
                 "off".into(),
                 MUSE_WARM_PROMPT.into(),
-            ],
-            Self::CursorUpdate => vec![
-                home.join(".local/bin/cursor-agent")
-                    .to_string_lossy()
-                    .into_owned(),
-                "update".into(),
             ],
         }
     }

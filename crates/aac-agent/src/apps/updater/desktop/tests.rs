@@ -2095,16 +2095,16 @@ async fn gui_command_waits_for_the_agent_and_records_the_apps_run() {
     let root = temp();
     let fake = launchd("\tstate = not running\n\tlast exit code = 0\n", true, true);
     let cx = context(root.path(), Platform::Mac, fake.clone());
-    gui::mac_gui_command(&cx, gui::GuiAction::CursorUpdate, Duration::from_secs(5))
+    gui::mac_gui_command(&cx, gui::GuiAction::MuseWarm, Duration::from_secs(5))
         .await
         .expect("fixture");
     let runs = fake.runs.lock().expect("fixture").clone();
     let words: Vec<&str> = runs.iter().map(|argv| argv[1].as_str()).collect();
     assert_eq!(words, ["print", "bootstrap", "print", "bootout"]);
     assert!(runs[1][2].starts_with("gui/") && runs[1][3].ends_with("agent.plist"));
-    let row = AppRow::new("cursor-cli", Platform::Mac, Status::Updated).to_value();
+    let row = AppRow::new("muse-code", Platform::Mac, Status::Updated).to_value();
     let diagnostics = cx.record(|record| record.export(&row));
-    assert_eq!(diagnostics["tool"], "cursor-agent", "{diagnostics}");
+    assert_eq!(diagnostics["tool"], "muse", "{diagnostics}");
     assert_eq!(
         std::fs::read_dir(root.path().join("stage"))
             .expect("fixture")
@@ -2161,7 +2161,7 @@ async fn gui_command_names_a_failed_exit_a_lost_session_and_a_failed_cleanup() {
         Platform::Mac,
         launchd("\tstate = not running\n\tlast exit code = 0\n", true, false),
     );
-    let failure = gui::mac_gui_command(&cx, gui::GuiAction::CursorUpdate, Duration::from_secs(5))
+    let failure = gui::mac_gui_command(&cx, gui::GuiAction::MuseWarm, Duration::from_secs(5))
         .await
         .expect_err("fixture");
     assert_eq!(failure.code, "mac_gui_cleanup_failed");
@@ -2177,13 +2177,9 @@ async fn gui_command_names_a_failed_exit_a_lost_session_and_a_failed_cleanup() {
     });
     let cx = context(root.path(), Platform::Mac, fake);
     let started = Instant::now();
-    let failure = gui::mac_gui_command(
-        &cx,
-        gui::GuiAction::CursorUpdate,
-        Duration::from_millis(600),
-    )
-    .await
-    .expect_err("fixture");
+    let failure = gui::mac_gui_command(&cx, gui::GuiAction::MuseWarm, Duration::from_millis(600))
+        .await
+        .expect_err("fixture");
     assert_eq!(failure.code, "timeout");
     assert_eq!(
         polls.load(Ordering::SeqCst),
