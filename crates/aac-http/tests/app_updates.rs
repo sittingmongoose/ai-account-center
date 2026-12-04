@@ -312,6 +312,7 @@ async fn service_fixture_child() {
     retry_failed_rows(&root, &owner).await;
     old_agent_after_admission(&root, &owner).await;
     release_76_agent_never_reaches_cursor_cli(&root, &owner).await;
+    release_76_retained_failure_keeps_the_grok_result(&root, &owner).await;
 
     let mut catalog = serde_json::from_slice::<Value>(
         &fs::read(root.join("catalog.json")).expect("fixture catalog"),
@@ -588,6 +589,49 @@ async fn release_76_agent_never_reaches_cursor_cli(
         2
     );
     fs::remove_file(marker).expect("restore the fixture agent");
+}
+
+async fn release_76_retained_failure_keeps_the_grok_result(
+    root: &Path,
+    owner: &std::sync::Arc<AppUpdates>,
+) {
+    let agent = root.join("release-76-agent-ubuntu");
+    let failure = root.join("release-76-retained-ubuntu");
+    fs::write(&agent, "").expect("select the release 76 agent");
+    for (cause, status) in [("busy", "failed"), ("timeout", "unknown")] {
+        fs::write(&failure, cause).expect("select the retained failure");
+        assert_eq!(owner.start().await.status, 202);
+        let done = until(owner, |job| job["state"] == "failed").await;
+        let ubuntu: Vec<&Value> = done["results"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .filter(|row| row["platform"] == "ubuntu")
+            .collect();
+        assert_eq!(ubuntu.len(), 12, "{cause}");
+        for row in ubuntu {
+            if row["appId"] == "grok-build" {
+                assert_eq!(row["status"], "failed", "{cause}: {row}");
+                assert_eq!(
+                    row["message"],
+                    "This computer's AAC agent needs an update before Update apps can run here.",
+                    "{cause}: {row}"
+                );
+            } else {
+                assert_eq!(row["status"], status, "{cause}: {row}");
+            }
+        }
+        assert_eq!(
+            trace(root, "ubuntu")
+                .iter()
+                .filter(|row| row["stage"] == format!("release-76-retained-{cause}"))
+                .count(),
+            1,
+            "{cause}"
+        );
+    }
+    fs::remove_file(failure).expect("restore the retained call");
+    fs::remove_file(agent).expect("restore the fixture agent");
 }
 
 fn no_request_ever_names_cursor_cli(root: &Path) {

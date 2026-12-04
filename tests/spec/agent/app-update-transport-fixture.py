@@ -208,6 +208,14 @@ def main():
                                   "failure":{"cause":"refused","reason":None,
                                              "detail":"invalid app update request","retry":{"kind":"never"},"at":None}}), flush=True)
                 sys.exit(1)
+            retained_fails = ROOT / f"release-76-retained-{host}"
+            if (ROOT / f"release-76-agent-{host}").exists() and retained_fails.exists():
+                cause = retained_fails.read_text(encoding="ascii").strip()
+                trace(host, f"release-76-retained-{cause}", True)
+                print(json.dumps({"type":"failure","protocol":1,"id":request["id"],
+                                  "failure":{"cause":cause,"reason":None,
+                                             "detail":"fixture retained failure","retry":{"kind":"never"},"at":None}}), flush=True)
+                sys.exit(1)
             start = request["args"]["action"] = start.removeprefix("prepare-")
         trace(host, start, True)
         messages(host, request)

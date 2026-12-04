@@ -192,3 +192,45 @@ fn sanitize_keeps_output_only_for_grok_and_only_when_it_is_already_clean() {
             .is_none()
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_grok_worker_row_names_no_user_in_a_home_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().expect("root");
+    let home = root.path().join("home");
+    let bin = home.join(".grok/bin");
+    std::fs::create_dir_all(&bin).expect("Grok folder");
+    let entry = bin.join("agent-host");
+    std::fs::write(
+        &entry,
+        format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = \"--version\" ]; then echo 'grok 2.0.9 (a43f92cc35ed, public 1.0.100) [unified]'; exit 0; fi\n\
+             printf '%s\\n' 'error: could not write {}/.grok/bin/agent-host' >&2\n\
+             printf '%s\\n' 'error: could not write /home/example-user/.grok/bin/agent-host' >&2\n\
+             exit 1\n",
+            home.display()
+        ),
+    )
+    .expect("fixture entry");
+    std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o700)).expect("executable");
+    let (phases, _events) = tokio::sync::mpsc::unbounded_channel();
+    let Outcome::Row(row) = run_app(
+        "grok-build",
+        job(root.path(), Platform::Ubuntu, false),
+        phases,
+    )
+    .await
+    else {
+        panic!("a row");
+    };
+    assert_eq!(
+        row["diagnostics"]["output"],
+        "error: could not write ~/.grok/bin/agent-host | error: could not write /home/<user>/.grok/bin/agent-host",
+        "{row}"
+    );
+    let text = row.to_string();
+    assert!(!text.contains("example-user"), "{text}");
+    assert!(!text.contains(&home.display().to_string()), "{text}");
+}

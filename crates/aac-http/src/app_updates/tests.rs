@@ -995,3 +995,115 @@ fn update_apps_reaches_the_vm_over_ssh_only_when_the_dashboard_is_elsewhere() {
     assert_eq!(alias(None, "ubuntu"), Some("ubuntu-vm"));
     assert_eq!(hosts_at(None).count(), 7);
 }
+
+#[test]
+fn a_grok_output_line_shows_no_user_name_from_a_home_path() {
+    let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
+    for (output, shown) in [
+        (
+            "error: could not write /home/example-user/.grok/bin/agent-host",
+            "error: could not write /home/<user>/.grok/bin/agent-host",
+        ),
+        (
+            "error: could not write /Users/example-user/.grok/bin/agent-host",
+            "error: could not write /Users/<user>/.grok/bin/agent-host",
+        ),
+        (
+            r"error: could not write C:\Users\example-user\.grok\bin\agent-host.exe",
+            r"error: could not write C:\Users\<user>\.grok\bin\agent-host.exe",
+        ),
+        (
+            "error: could not reach the update source",
+            "error: could not reach the update source",
+        ),
+    ] {
+        let row = json!({"appId": "grok-build", "platform": host.os, "status": "failed",
+            "messageCode": "update_failed", "previousVersion": "2.0.9", "version": "2.0.9",
+            "manager": "native", "updateAttempted": true,
+            "diagnostics": {"cause": "installer_failed", "output": output}});
+        let public = rows::normalize(host, "grok-build", &row).expect("a valid Grok row");
+        assert_eq!(public["diagnostics"]["output"], shown, "{public}");
+        assert!(!public.to_string().contains("example-user"), "{public}");
+    }
+}
+
+fn saved_release_77_retry(root: &std::path::Path, scope: Value) -> Value {
+    let writer = storage::Writer::claim(root).expect("job lease");
+    let alexis = hosts().find(|host| host.id == "alexis").expect("Alexis PC");
+    let mut job = Job::retry(
+        "01234567-0123-4123-8123-0123456789ab".into(),
+        clock(),
+        scope.as_object().expect("scope").clone(),
+    );
+    for app in scope["alexis"].as_array().expect("apps") {
+        let app = app.as_str().expect("app");
+        job.results
+            .push(rows::blank(alexis, app, "failed", "update_failed"));
+    }
+    job.finish();
+    writer.save(&job).expect("save release 77 retry");
+    drop(writer);
+    serde_json::from_slice(
+        &aac_files::read_bounded(&root.join("dashboard-job-expanded.json"), 1024 * 1024)
+            .expect("expanded bytes"),
+    )
+    .expect("expanded JSON")
+}
+
+#[test]
+fn a_release_77_retry_record_keeps_a_release_76_view_and_loads_whole() {
+    let dir = tempfile::tempdir().expect("fixture root");
+    let root = dir.path().join("work");
+    let saved = saved_release_77_retry(&root, json!({"alexis": ["omp", "grok-build"]}));
+    let view = &saved["job"];
+    assert_eq!(view["scope"], json!({"alexis": ["omp"]}));
+    assert_eq!(view["expectedResults"], 1);
+    assert_eq!(
+        view["results"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|row| row["appId"].clone())
+            .collect::<Vec<_>>(),
+        [json!("omp")]
+    );
+    assert_eq!(
+        view["hosts"]
+            .as_object()
+            .map(|hosts| hosts.keys().cloned().collect::<Vec<_>>()),
+        Some(vec!["alexis".to_owned()])
+    );
+    assert_eq!(
+        saved["release77"]["job"]["scope"],
+        json!({"alexis": ["omp", "grok-build"]})
+    );
+    let loaded = storage::load(&root).expect("release 77 loads its own record");
+    assert_eq!(
+        loaded.scope,
+        Some(
+            json!({"alexis": ["omp", "grok-build"]})
+                .as_object()
+                .expect("scope")
+                .clone()
+        )
+    );
+    assert_eq!(loaded.expected_results, Some(2));
+    assert_eq!(loaded.results.len(), 2);
+    let scope = retry_scope(&loaded).expect("both rows are retryable");
+    assert_eq!(scope["alexis"], json!(["omp", "grok-build"]));
+}
+
+#[test]
+fn a_release_77_retry_of_only_grok_build_shows_release_76_nothing_to_do() {
+    let dir = tempfile::tempdir().expect("fixture root");
+    let root = dir.path().join("work");
+    let saved = saved_release_77_retry(&root, json!({"alexis": ["grok-build"]}));
+    let view = &saved["job"];
+    assert!(view.get("scope").is_none(), "{view}");
+    assert_eq!(view["expectedResults"], 0);
+    assert_eq!(view["hosts"], json!({}));
+    assert_eq!(view["results"], json!([]));
+    let loaded = storage::load(&root).expect("release 77 loads its own record");
+    assert_eq!(loaded.results.len(), 1);
+    assert_eq!(loaded.expected_results, Some(1));
+}

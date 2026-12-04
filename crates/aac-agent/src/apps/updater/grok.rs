@@ -685,6 +685,39 @@ mod tests {
         assert_eq!(row["diagnostics"]["tool"], "grok");
     }
 
+    #[tokio::test]
+    async fn a_windows_grok_failure_output_names_no_user() {
+        let root = tempfile::tempdir().expect("root");
+        windows(root.path(), &[], Some("2.0.9"));
+        let home = root.path().join("home");
+        let output = format!(
+            "error: could not write {}\\.grok\\bin\\agent-host.exe\nerror: could not write C:\\Users\\example-user\\.grok\\bin\\agent-host.exe\n",
+            home.display()
+        );
+        let system = FakeSystem::answering(move |spec| {
+            if spec.argv[1] == "update" {
+                return Err(UpdateFailure {
+                    output: output.clone(),
+                    exit_code: Some(1),
+                    ..UpdateFailure::failed()
+                });
+            }
+            Ok(CommandOutput {
+                stdout: "grok 2.0.9 (abc)\n".into(),
+            })
+        });
+        let cx = context(root.path(), Platform::Windows, system);
+        let row = crate::apps::updater::runner::sanitize(attempt(&GROK, &cx).await.to_value());
+        assert_eq!(row["status"], "failed", "{row}");
+        assert_eq!(
+            row["diagnostics"]["output"],
+            "error: could not write ~\\.grok\\bin\\agent-host.exe | error: could not write C:\\Users\\<user>\\.grok\\bin\\agent-host.exe",
+            "{row}"
+        );
+        let text = row.to_string();
+        assert!(!text.contains("example-user"), "{text}");
+    }
+
     #[cfg(unix)]
     fn managed(root: &Path, system: Arc<dyn System>) -> Context {
         executable(&root.join("home/.grok/bin/agent-host"), "fixture");
