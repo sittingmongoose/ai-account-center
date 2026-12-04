@@ -149,10 +149,196 @@ fn completed_rows_survive_connection_loss_and_malformed_terminal_replacements() 
         ]}),
     };
     job.finish_host(host, Some(&final_), false);
-    assert_eq!(job.results.len(), 12);
+    assert_eq!(job.results.len(), 13);
     assert_eq!(job.results[0]["status"], "updated");
     job.finish();
     assert_eq!(job.state, "failed");
+}
+
+fn grok_row(host: Host, code: &str, status: &str, before: &str, after: &str) -> Value {
+    let mut row = json!({
+        "appId": "grok-build", "platform": host.os, "status": status, "messageCode": code,
+        "previousVersion": before, "version": after, "manager": "native", "updateAttempted": true,
+    });
+    if code == "update_failed" {
+        row["diagnostics"] = json!({"cause": "installer_failed", "tool": "grok", "exitCode": 1,
+            "phases": {"updating": 1840},
+            "output": "Error: couldn't reach a Grok update source:"});
+    }
+    row
+}
+
+#[test]
+fn grok_build_rows_normalize_and_restore() {
+    let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
+    for (code, status, before, after, message) in [
+        (
+            "grok_updated",
+            "updated",
+            "2.0.8",
+            "2.0.9",
+            "Updated Grok Build. Running agents keep their version until they are started again.",
+        ),
+        (
+            "current",
+            "current",
+            "2.0.9",
+            "2.0.9",
+            "Already current; its processes were left running.",
+        ),
+        (
+            "version_went_down",
+            "failed",
+            "2.0.9",
+            "2.0.8",
+            "The installed version decreased; the update could not be verified as an upgrade.",
+        ),
+        (
+            "update_failed",
+            "failed",
+            "2.0.8",
+            "2.0.8",
+            "The app update failed; check its supported installer.",
+        ),
+    ] {
+        let input = grok_row(host, code, status, before, after);
+        let row = rows::normalize(host, "grok-build", &input)
+            .unwrap_or_else(|| rows::blank(host, "grok-build", "failed", "helper_invalid"));
+        assert_eq!(row["appLabel"], "Grok Build", "{code}");
+        assert_eq!(
+            (row["status"].as_str(), row["message"].as_str()),
+            (Some(status), Some(message)),
+            "{code}"
+        );
+        assert_eq!(
+            (row["previousVersion"].as_str(), row["version"].as_str()),
+            (Some(before), Some(after))
+        );
+        assert_eq!(row["updateAttempted"], true, "{code}");
+        assert_eq!(rows::restore(host, "grok-build", &row), row, "{code}");
+    }
+    let input = grok_row(host, "update_failed", "failed", "2.0.8", "2.0.8");
+    let row = rows::normalize(host, "grok-build", &input).expect("failed row");
+    assert_eq!(
+        row["diagnostics"],
+        json!({"cause": "installer_failed", "tool": "grok", "exitCode": 1,
+            "phases": {"updating": 1840}, "output": "Error: couldn't reach a Grok update source:"})
+    );
+}
+
+#[test]
+fn a_grok_build_that_is_not_installed_says_so_and_nothing_else() {
+    let host = hosts().find(|host| host.id == "mac").expect("Mac");
+    let input = json!({
+        "appId": "grok-build", "platform": host.os, "status": "not_installed",
+        "messageCode": "not_installed", "updateAttempted": false, "restartedProcesses": 0,
+    });
+    let row = rows::normalize(host, "grok-build", &input)
+        .unwrap_or_else(|| rows::blank(host, "grok-build", "failed", "helper_invalid"));
+    assert_eq!(
+        (row["status"].as_str(), row["message"].as_str()),
+        (
+            Some("not_installed"),
+            Some("This app is not installed on this computer.")
+        )
+    );
+    assert_eq!(row["appLabel"], "Grok Build");
+    assert_eq!(row["restartTargets"], json!([]));
+}
+
+#[test]
+fn grok_build_update_words_stay_with_grok_build_and_its_updated_rows() {
+    let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
+    let mut other_app = grok_row(host, "grok_updated", "updated", "2.0.8", "2.0.9");
+    other_app["appId"] = json!("cursor-cli");
+    assert!(rows::normalize(host, "cursor-cli", &other_app).is_none());
+    let mut not_updated = grok_row(host, "grok_updated", "current", "2.0.9", "2.0.9");
+    assert!(rows::normalize(host, "grok-build", &not_updated).is_none());
+    not_updated["status"] = json!("updated");
+    assert!(rows::normalize(host, "grok-build", &not_updated).is_none());
+}
+
+#[test]
+fn a_new_job_counts_grok_build_on_every_computer() {
+    let job = Job::new("grok-build-counts".into(), clock());
+    assert_eq!(rows::app_ids().count(), 13);
+    assert_eq!(job.expected_results, Some(hosts().count() * 13));
+    for host in hosts() {
+        assert_eq!(
+            job.apps(host)
+                .iter()
+                .filter(|app| **app == "grok-build")
+                .count(),
+            1
+        );
+    }
+}
+
+fn release_76_results(host: Host) -> Vec<Value> {
+    rows::app_ids()
+        .filter(|app| *app != "grok-build")
+        .map(|app| {
+            json!({"appId": app, "platform": host.os, "status": "current",
+                "messageCode": "current", "version": "1.2.3", "manager": "native"})
+        })
+        .collect()
+}
+
+#[test]
+fn an_agent_from_before_grok_build_owes_its_own_update_on_that_row_only() {
+    let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
+    let mut job = Job::new("grok-older-agent".into(), clock());
+    let event = Event::Result {
+        protocol: 1,
+        id: "release-76-agent".into(),
+        value: json!({"results": release_76_results(host)}),
+    };
+    job.finish_host(host, Some(&event), false);
+    assert_eq!(job.results.len(), 13);
+    let at = job
+        .has(host, "grok-build")
+        .expect("Grok Build keeps its row");
+    let row = &job.results[at];
+    assert_eq!(
+        (row["status"].as_str(), row["appLabel"].as_str()),
+        (Some("failed"), Some("Grok Build"))
+    );
+    assert_eq!(
+        row["message"],
+        "This computer's AAC agent needs an update before Update apps can run here."
+    );
+    assert_eq!(
+        job.results
+            .iter()
+            .filter(|row| row["status"] == "current")
+            .count(),
+        12
+    );
+    job.finish();
+    assert_eq!(job.state, "failed");
+    let scope = retry_scope(&job).expect("only Grok Build is retried");
+    assert_eq!(scope[host.id], json!(["grok-build"]));
+}
+
+#[test]
+fn a_result_that_names_only_some_apps_stays_an_unsupported_result() {
+    let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
+    let mut job = Job::new("grok-partial-agent".into(), clock());
+    let event = Event::Result {
+        protocol: 1,
+        id: "cut-short".into(),
+        value: json!({"results": [
+            {"appId":"omp","platform":host.os,"status":"current","messageCode":"current","version":"1.2.3","manager":"native"}
+        ]}),
+    };
+    job.finish_host(host, Some(&event), false);
+    let at = job.has(host, "grok-build").expect("row");
+    assert_eq!(
+        job.results[at]["message"],
+        "The update helper returned an unsupported result."
+    );
+    let omp = job.has(host, "omp").expect("row");
+    assert_eq!(job.results[omp]["status"], "current");
 }
 
 #[test]
@@ -183,12 +369,12 @@ fn effective_and_rollback_journals_keep_their_own_bounds_and_recover() {
     );
     let restored = storage::load(&root).expect("active job");
     assert!(restored.running());
-    assert_eq!(restored.results.len(), 84);
+    assert_eq!(restored.results.len(), 91);
     drop(writer);
     let recovered = storage::load(&root).expect("orphan display state");
     assert_eq!(recovered.state, "failed");
     assert!(recovered.hosts.is_none());
-    assert_eq!(recovered.results.len(), 84);
+    assert_eq!(recovered.results.len(), 91);
 }
 
 #[test]

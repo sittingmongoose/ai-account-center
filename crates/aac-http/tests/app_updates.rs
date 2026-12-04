@@ -158,10 +158,10 @@ async fn service_fixture_child() {
     assert_eq!(owner.cancel().await.status, 200);
     let start = owner.start().await;
     assert_eq!(start.status, 202, "{}", start.body);
-    assert_eq!(start.body["job"]["expectedResults"], 84);
+    assert_eq!(start.body["job"]["expectedResults"], 91);
     let done = until(&owner, |job| job["state"] == "completed").await;
     let rows = done["results"].as_array().expect("job rows");
-    assert_eq!(rows.len(), 84);
+    assert_eq!(rows.len(), 91);
     for (status, expected) in [
         ("updated", hosts().len()),
         ("held", hosts().len()),
@@ -266,7 +266,7 @@ async fn service_fixture_child() {
                     && row["updateAttempted"] == false
             })
             .count(),
-        12
+        13
     );
     fs::remove_file(root.join("hold")).expect("stop holding capable hosts");
     fs::write(root.join("old-windows-agent"), "fixture").expect("select old agent refusal");
@@ -279,7 +279,7 @@ async fn service_fixture_child() {
         .iter()
         .filter(|row| row["platform"] == "windows")
         .collect::<Vec<_>>();
-    assert_eq!(windows.len(), 12);
+    assert_eq!(windows.len(), 13);
     for row in windows {
         assert_eq!(
             row["message"],
@@ -348,7 +348,7 @@ async fn service_fixture_child() {
             .iter()
             .filter(|row| row["platform"] == platform)
             .collect::<Vec<_>>();
-        assert_eq!(affected.len(), 12);
+        assert_eq!(affected.len(), 13);
         for row in affected {
             assert_eq!(
                 row["message"],
@@ -485,7 +485,7 @@ async fn acp_follow_up(root: &Path, owner: &std::sync::Arc<AppUpdates>) {
             usize::from(linux)
         );
     }
-    assert_eq!(done["results"].as_array().expect("complete rows").len(), 84);
+    assert_eq!(done["results"].as_array().expect("complete rows").len(), 91);
 
     fs::write(root.join("invalid-acp"), "").expect("invalid follow-up fixtures");
     assert_eq!(owner.start().await.status, 202);

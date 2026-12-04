@@ -23,7 +23,8 @@ HOSTS = {
 }
 APPS = (
     "antigravity-cli", "muse-code", "omp", "codex-cli", "codex-desktop", "claude-code",
-    "claude-desktop", "zcode", "t3-acp-adapters", "t3-code", "cursor-cli", "antigravity-acp",
+    "claude-desktop", "zcode", "t3-acp-adapters", "t3-code", "cursor-cli", "grok-build",
+    "antigravity-acp",
 )
 
 

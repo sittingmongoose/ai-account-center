@@ -17,6 +17,8 @@ mod t3;
 mod zcode;
 
 #[cfg(test)]
+mod grok_tests;
+#[cfg(test)]
 mod tests;
 
 pub(crate) use common::{CommandOutput, CommandSpec, Diagnostics, Downloaded, Fingerprint};

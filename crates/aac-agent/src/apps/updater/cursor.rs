@@ -1060,6 +1060,124 @@ At line:1 char:28
         assert_eq!(row["diagnostics"]["reason"], "version_probe_failed");
     }
 
+    fn switch_record(path: &Path, state: &str) {
+        executable(
+            path,
+            &format!(r#"{{"schema":1,"provider":"cursor-cli","state":"{state}"}}"#),
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cursor_cli_moved_to_grok_build_is_not_installed() {
+        let root = tempfile::tempdir().expect("root");
+        link(&binary(root.path(), OLD), root.path());
+        for platform in [Platform::Ubuntu, Platform::Mac] {
+            let cx = context(
+                root.path(),
+                platform,
+                Vec::new(),
+                FakeSystem::answering(|_| panic!("a moved Cursor CLI runs nothing")),
+            );
+            let record = root.path().join("home/.cursor/grok-switch.json");
+            for state in ["pending", "active"] {
+                switch_record(&record, state);
+                let row = attempt(&CURSOR, &cx).await.to_value();
+                assert_eq!(
+                    pair(&row, "status", "messageCode"),
+                    ("not_installed".into(), "not_installed".into()),
+                    "{platform:?} {state}"
+                );
+                assert_eq!(row["diagnostics"], json!({"cause": "none"}));
+            }
+            std::fs::remove_file(&record).expect("remove the record");
+            let xdg = root.path().join("home/.config/cursor/grok-switch.json");
+            switch_record(&xdg, "active");
+            assert!(
+                detect(&cx).await.is_none(),
+                "the vendor also keeps the record under the XDG folder"
+            );
+            std::fs::remove_file(&xdg).expect("remove the record");
+        }
+        let moved = context(
+            root.path(),
+            Platform::Ubuntu,
+            Vec::new(),
+            FakeSystem::answering(|_| panic!("a moved Cursor CLI runs nothing")),
+        );
+        let host = root.path().join("home/.grok/bin/agent-host");
+        executable(&host, "#!/bin/sh\necho grok 2.0.9\n");
+        for target in [host.as_path(), Path::new("../.grok/bin/agent-host")] {
+            link(target, root.path());
+            assert!(
+                detect(&moved).await.is_none(),
+                "a cursor-agent that leads into ~/.grok is Grok Build: {target:?}"
+            );
+            let row = attempt(&CURSOR, &moved).await.to_value();
+            assert_eq!(
+                pair(&row, "status", "messageCode"),
+                ("not_installed".into(), "not_installed".into())
+            );
+            assert_eq!(row["diagnostics"], json!({"cause": "none"}));
+        }
+        let kept = context(
+            root.path(),
+            Platform::Ubuntu,
+            Vec::new(),
+            FakeSystem::answering(|_| {
+                Ok(CommandOutput {
+                    stdout: format!("{OLD}\n"),
+                })
+            }),
+        );
+        link(&binary(root.path(), OLD), root.path());
+        assert_eq!(
+            detect(&kept)
+                .await
+                .expect("a Cursor CLI that was not moved still counts")
+                .version
+                .as_deref(),
+            Some(OLD)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_windows_cursor_cli_with_a_switch_record_is_not_installed() {
+        let root = tempfile::tempdir().expect("root");
+        windows_layout(
+            root.path(),
+            &[
+                "cursor-agent.cmd",
+                "cursor-agent.ps1",
+                "grok.cmd",
+                "grok.ps1",
+            ],
+            &["2026.11.11-b912975"],
+        );
+        let cx = context(
+            root.path(),
+            Platform::Windows,
+            Vec::new(),
+            FakeSystem::answering(|_| panic!("a moved Cursor CLI runs nothing")),
+        );
+        let record = root.path().join("home/.cursor/grok-switch.json");
+        switch_record(&record, "active");
+        let row = attempt(&CURSOR, &cx).await.to_value();
+        assert_eq!(
+            pair(&row, "status", "messageCode"),
+            ("not_installed".into(), "not_installed".into())
+        );
+        std::fs::remove_file(&record).expect("remove the record");
+        assert_eq!(
+            detect(&cx)
+                .await
+                .expect("an unmoved Windows Cursor CLI still counts")
+                .version
+                .as_deref(),
+            Some("2026.11.11-b912975")
+        );
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn ownership_names_the_managed_copy_and_any_copy_first_on_path() {

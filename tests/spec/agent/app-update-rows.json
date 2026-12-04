@@ -721,5 +721,249 @@
       },
       "restartTargets": []
     }
+  },
+  {
+    "host": "ubuntu",
+    "app": "grok-build",
+    "row": {
+      "appId": "grok-build",
+      "platform": "ubuntu",
+      "status": "updated",
+      "messageCode": "grok_updated",
+      "previousVersion": "2.0.8",
+      "version": "2.0.9",
+      "manager": "native",
+      "updateAttempted": true,
+      "restartedProcesses": 0,
+      "diagnostics": {
+        "cause": "none",
+        "tool": "grok",
+        "exitCode": 0,
+        "phases": {
+          "checking": 41,
+          "updating": 1840
+        },
+        "owner": {
+          "manager": "native",
+          "executable": "~/.grok/bin/grok",
+          "onPath": true,
+          "copies": 1
+        }
+      }
+    },
+    "expected": {
+      "appId": "grok-build",
+      "appLabel": "Grok Build",
+      "platform": "ubuntu",
+      "status": "updated",
+      "previousVersion": "2.0.8",
+      "version": "2.0.9",
+      "manager": "native",
+      "message": "Updated Grok Build. Running agents keep their version until they are started again.",
+      "updateAttempted": true,
+      "restartedProcesses": 0,
+      "forcedStops": 0,
+      "diagnostics": {
+        "cause": "none",
+        "tool": "grok",
+        "exitCode": 0,
+        "phases": {
+          "checking": 41,
+          "updating": 1840
+        },
+        "owner": {
+          "manager": "native",
+          "executable": "~/.grok/bin/grok",
+          "onPath": true,
+          "copies": 1
+        }
+      },
+      "restartTargets": []
+    }
+  },
+  {
+    "host": "mac",
+    "app": "grok-build",
+    "row": {
+      "appId": "grok-build",
+      "platform": "mac",
+      "status": "current",
+      "messageCode": "current",
+      "previousVersion": "2.0.9",
+      "version": "2.0.9",
+      "manager": "native",
+      "updateAttempted": true,
+      "restartedProcesses": 0
+    },
+    "expected": {
+      "appId": "grok-build",
+      "appLabel": "Grok Build",
+      "platform": "mac",
+      "status": "current",
+      "previousVersion": "2.0.9",
+      "version": "2.0.9",
+      "manager": "native",
+      "message": "Already current; its processes were left running.",
+      "updateAttempted": true,
+      "restartedProcesses": 0,
+      "forcedStops": 0,
+      "restartTargets": []
+    }
+  },
+  {
+    "host": "windows",
+    "app": "grok-build",
+    "row": {
+      "appId": "grok-build",
+      "platform": "windows",
+      "status": "not_installed",
+      "messageCode": "not_installed",
+      "updateAttempted": false,
+      "restartedProcesses": 0,
+      "diagnostics": {
+        "cause": "none"
+      }
+    },
+    "expected": {
+      "appId": "grok-build",
+      "appLabel": "Grok Build",
+      "platform": "windows",
+      "status": "not_installed",
+      "previousVersion": null,
+      "version": null,
+      "manager": null,
+      "message": "This app is not installed on this computer.",
+      "updateAttempted": false,
+      "restartedProcesses": 0,
+      "forcedStops": 0,
+      "diagnostics": {
+        "cause": "none"
+      },
+      "restartTargets": []
+    }
+  },
+  {
+    "host": "nas1",
+    "app": "grok-build",
+    "row": {
+      "appId": "grok-build",
+      "platform": "ubuntu",
+      "status": "failed",
+      "messageCode": "update_failed",
+      "previousVersion": "2.0.8",
+      "version": "2.0.8",
+      "manager": "native",
+      "updateAttempted": true,
+      "restartedProcesses": 0,
+      "diagnostics": {
+        "cause": "installer_failed",
+        "tool": "grok",
+        "exitCode": 1,
+        "phases": {
+          "updating": 1840
+        },
+        "output": "Error: couldn't reach a Grok update source:"
+      }
+    },
+    "expected": {
+      "appId": "grok-build",
+      "appLabel": "Grok Build",
+      "platform": "nas1",
+      "status": "failed",
+      "previousVersion": "2.0.8",
+      "version": "2.0.8",
+      "manager": "native",
+      "message": "The app update failed; check its supported installer.",
+      "updateAttempted": true,
+      "restartedProcesses": 0,
+      "forcedStops": 0,
+      "diagnostics": {
+        "cause": "installer_failed",
+        "tool": "grok",
+        "exitCode": 1,
+        "phases": {
+          "updating": 1840
+        },
+        "output": "Error: couldn't reach a Grok update source:"
+      },
+      "restartTargets": []
+    }
+  },
+  {
+    "host": "odroid",
+    "app": "grok-build",
+    "row": {
+      "appId": "grok-build",
+      "platform": "ubuntu",
+      "status": "failed",
+      "messageCode": "version_went_down",
+      "previousVersion": "2.0.9",
+      "version": "2.0.8",
+      "manager": "native",
+      "updateAttempted": true,
+      "restartedProcesses": 0,
+      "diagnostics": {
+        "cause": "installer_failed",
+        "tool": "grok",
+        "exitCode": 0,
+        "phases": {
+          "updating": 905
+        }
+      }
+    },
+    "expected": {
+      "appId": "grok-build",
+      "appLabel": "Grok Build",
+      "platform": "odroid",
+      "status": "failed",
+      "previousVersion": "2.0.9",
+      "version": "2.0.8",
+      "manager": "native",
+      "message": "The installed version decreased; the update could not be verified as an upgrade.",
+      "updateAttempted": true,
+      "restartedProcesses": 0,
+      "forcedStops": 0,
+      "diagnostics": {
+        "cause": "installer_failed",
+        "tool": "grok",
+        "exitCode": 0,
+        "phases": {
+          "updating": 905
+        }
+      },
+      "restartTargets": []
+    }
+  },
+  {
+    "host": "ubuntu",
+    "app": "cursor-cli",
+    "row": {
+      "appId": "cursor-cli",
+      "platform": "ubuntu",
+      "status": "not_installed",
+      "messageCode": "not_installed",
+      "updateAttempted": false,
+      "restartedProcesses": 0,
+      "diagnostics": {
+        "cause": "none"
+      }
+    },
+    "expected": {
+      "appId": "cursor-cli",
+      "appLabel": "Cursor CLI",
+      "platform": "ubuntu",
+      "status": "not_installed",
+      "previousVersion": null,
+      "version": null,
+      "manager": null,
+      "message": "This app is not installed on this computer.",
+      "updateAttempted": false,
+      "restartedProcesses": 0,
+      "forcedStops": 0,
+      "diagnostics": {
+        "cause": "none"
+      },
+      "restartTargets": []
+    }
   }
 ]
