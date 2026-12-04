@@ -29,7 +29,7 @@ pub const SOURCE_STATES: [&str; 11] = [
     "no_reader",
 ];
 /// Tools Analytics has no usage reader for (`NO_READER_TOOLS`).
-pub const NO_READER_TOOLS: [&str; 13] = [
+pub const NO_READER_TOOLS: [&str; 12] = [
     "claude-desktop",
     "codex-app",
     "cursor-ide",
@@ -39,7 +39,6 @@ pub const NO_READER_TOOLS: [&str; 13] = [
     "opencode",
     "qwen",
     "kimi",
-    "grok",
     "kiro",
     "pi",
     "fx",

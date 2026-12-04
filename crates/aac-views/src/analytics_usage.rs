@@ -79,12 +79,11 @@ pub fn source_tools() -> &'static [(&'static str, &'static str)] {
         ("cursor-ide", "Cursor IDE"),
         ("windsurf", "Windsurf"),
     ];
-    const NO_READER_CLI: [(&str, &str); 8] = [
+    const NO_READER_CLI: [(&str, &str); 7] = [
         ("gemini-cli", "Gemini CLI"),
         ("opencode", "OpenCode"),
         ("qwen", "Qwen Code"),
         ("kimi", "Kimi Code"),
-        ("grok", "Grok CLI"),
         ("kiro", "Kiro CLI"),
         ("pi", "Pi"),
         ("fx", "fx"),
@@ -164,6 +163,7 @@ pub fn provider_label(p: &str) -> &str {
     aac_providers::provider(p)
         .and_then(|row| row.analytics.as_ref())
         .map(|analytics| analytics.label)
+        .or_else(|| aac_providers::tool_bucket_label(p))
         .unwrap_or(p)
 }
 

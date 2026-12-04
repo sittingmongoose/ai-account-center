@@ -427,6 +427,42 @@ fn write_tool_views(out: &mut String, table: &Map<String, Value>, providers: &Ma
         );
     }
     let targets = word_list(table, "cliTargets");
+    let buckets = table["toolBuckets"]
+        .as_object()
+        .expect("toolBuckets: not an object");
+    let mut bucket_rows = Vec::new();
+    for (id, bucket) in buckets {
+        assert!(
+            !rows.contains_key(id) && id != "other",
+            "toolBuckets.{id}: already a provider"
+        );
+        assert!(
+            scanner.contains_key(id) || analytics.contains_key(id),
+            "toolBuckets.{id}: not a scanner kind"
+        );
+        let label = bucket["label"]
+            .as_str()
+            .filter(|label| !label.is_empty())
+            .unwrap_or_else(|| panic!("toolBuckets.{id}.label"));
+        let order = bucket["order"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("toolBuckets.{id}.order"));
+        assert!(
+            rows.values()
+                .all(|row| row["analytics"]["order"].as_u64() != Some(order)),
+            "toolBuckets.{id}.order: taken by a provider"
+        );
+        bucket_rows.push(format!("({id:?}, {label:?}, {order})"));
+    }
+    writeln!(
+        out,
+        "/// `toolBuckets`: analytics groups a tool's usage under its own name when no account provider\n\
+         /// claims it, as (id, label, order).\n\
+         pub static TOOL_BUCKETS: [(&str, &str, u32); {}] = [{}];\n",
+        bucket_rows.len(),
+        bucket_rows.join(", ")
+    )
+    .expect("write");
     let tool_providers = table["toolProviders"]
         .as_object()
         .expect("toolProviders: not an object");
@@ -439,7 +475,7 @@ fn write_tool_views(out: &mut String, table: &Map<String, Value>, providers: &Ma
             .as_str()
             .unwrap_or_else(|| panic!("toolProviders.{tool}: not a string"));
         assert!(
-            rows.contains_key(provider),
+            rows.contains_key(provider) || buckets.contains_key(provider),
             "toolProviders.{tool}: {provider} is not a provider"
         );
     }

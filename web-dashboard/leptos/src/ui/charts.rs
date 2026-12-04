@@ -21,7 +21,7 @@ pub fn key_color(key: &str) -> String {
 pub fn provider_hue(provider: &str) -> String {
     match provider {
         "claude" | "codex" | "antigravity" | "cursor" | "muse" | "kimi-code" | "qwen" | "zai"
-        | "opencode-go" | "mistral" => format!("var(--h-{provider})"),
+        | "opencode-go" | "mistral" | "grok" => format!("var(--h-{provider})"),
         _ => "var(--ink-3)".into(),
     }
 }
@@ -1041,6 +1041,7 @@ mod tests {
     fn colours_name_theme_tokens() {
         assert_eq!(key_color("cr"), "var(--chart-cache-read)");
         assert_eq!(key_color("claude"), "var(--h-claude)");
+        assert_eq!(key_color("grok"), "var(--h-grok)");
         assert_eq!(key_color("nobody"), "var(--ink-3)");
         assert_eq!(series_color("codex", 2), "var(--h-codex-3)");
         assert_eq!(

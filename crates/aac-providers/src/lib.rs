@@ -145,9 +145,18 @@ pub fn analytics_provider_table() -> Vec<(&'static str, &'static str, u32)> {
                 .as_ref()
                 .map(|analytics| (row.id.as_str(), analytics.label, analytics.order))
         })
+        .chain(TOOL_BUCKETS.iter().copied())
         .collect();
     rows.sort_by_key(|row| row.2);
     rows
+}
+
+/// The label of an analytics group that is a tool's own bucket rather than a provider.
+pub fn tool_bucket_label(id: &str) -> Option<&'static str> {
+    TOOL_BUCKETS
+        .iter()
+        .find(|(bucket, _, _)| *bucket == id)
+        .map(|(_, label, _)| *label)
 }
 
 /// TS `isDashboardProviderId`.
@@ -214,6 +223,17 @@ pub fn activity_sources() -> impl Iterator<Item = &'static str> {
 /// Every tool the activity collector reads: [`activity_sources`], then the scanner-only kinds.
 pub fn activity_tools() -> impl Iterator<Item = &'static str> {
     activity_sources().chain(SCANNER_ONLY_KINDS.iter().map(|kind| kind.id))
+}
+
+/// The tools whose stored hours Analytics composes into its totals: [`activity_sources`], then
+/// each scanner-only kind that is grouped under its own tool bucket.
+pub fn composed_tools() -> impl Iterator<Item = &'static str> {
+    activity_sources().chain(
+        SCANNER_ONLY_KINDS
+            .iter()
+            .map(|kind| kind.id)
+            .filter(|id| tool_provider(id).is_some_and(|group| tool_bucket_label(group).is_some())),
+    )
 }
 
 /// A session target the activity answer accepts (`cliTargets`).
@@ -378,7 +398,8 @@ mod tests {
                 "antigravity",
                 "vibe",
                 "devin",
-                "cursor"
+                "cursor",
+                "grok"
             ]
         );
         assert_eq!(
@@ -404,8 +425,20 @@ mod tests {
                 ("muse", "muse"),
                 ("antigravity", "antigravity"),
                 ("cursor", "cursor"),
-                ("vibe", "mistral")
+                ("vibe", "mistral"),
+                ("grok", "grok")
             ]
+        );
+        assert_eq!(TOOL_BUCKETS.to_vec(), [("grok", "Grok Build", 10)]);
+        assert_eq!(tool_bucket_label("grok"), Some("Grok Build"));
+        assert_eq!(tool_bucket_label("cursor"), None);
+        assert!(
+            provider("grok").is_none(),
+            "a tool bucket is never an account provider"
+        );
+        assert_eq!(
+            analytics_provider_table().last().copied(),
+            Some(("grok", "Grok Build", 10))
         );
         assert_eq!(tool_provider("omp"), None);
         assert_eq!(tool_provider("cursor"), Some("cursor"));

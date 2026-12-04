@@ -7,7 +7,7 @@ const HOUR: i64 = 3_600_000;
 const DAY: i64 = 86_400_000;
 pub const FUTURE_SLACK_MS: i64 = 5 * 60_000;
 pub const USAGE_REPORT_SCHEMA: &str = "aac.usage-report.v1";
-const SCANNER_ONLY_TOOLS: [&str; 2] = ["cursor", "devin"];
+const SCANNER_ONLY_TOOLS: [&str; 3] = ["cursor", "devin", "grok"];
 
 fn iso(ms: i64) -> String {
     to_iso_string(ms).expect("report time within the ISO domain")

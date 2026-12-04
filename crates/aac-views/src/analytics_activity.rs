@@ -343,6 +343,7 @@ fn leak_provider(provider: String) -> &'static str {
     aac_providers::dashboard_providers()
         .map(|row| row.id.as_str())
         .chain(aac_providers::ANALYTICS_TOOLS.iter().map(|tool| tool.id))
+        .chain(aac_providers::TOOL_BUCKETS.iter().map(|(id, _, _)| *id))
         .find(|word| *word == provider)
         .unwrap_or("other")
 }
@@ -845,7 +846,7 @@ fn range_to_sources(
         list.push(row);
     }
     let mut out: Vec<SourceData> = Vec::new();
-    for tool in aac_providers::activity_sources() {
+    for tool in aac_providers::composed_tools() {
         let hours = by_tool.get(tool);
         let sessions = sessions_by_tool.get(tool).map(Vec::as_slice).unwrap_or(&[]);
         if hours.is_none() && sessions.is_empty() {
@@ -2777,7 +2778,8 @@ mod tests {
                 "antigravity",
                 "vibe",
                 "devin",
-                "cursor"
+                "cursor",
+                "grok"
             ]
         );
         assert!(aac_providers::is_cli_target("droid"));
@@ -2795,6 +2797,29 @@ mod tests {
             "other"
         );
         assert_eq!(usage_provider_for("omp", None, None), "other");
+        assert_eq!(usage_provider_for("grok", None, Some("grok-4.6")), "grok");
+        assert_eq!(leak_provider("grok".into()), "grok");
+        assert_eq!(leak_provider("cursor".into()), "cursor");
+        assert_eq!(
+            aac_providers::composed_tools().collect::<Vec<_>>(),
+            [
+                "claude",
+                "codex",
+                "omp",
+                "muse",
+                "zcode",
+                "jsonl",
+                "antigravity",
+                "vibe",
+                "devin",
+                "grok"
+            ]
+        );
+        assert_eq!(
+            usage_provider_for("cursor", None, Some("grok-4.7")),
+            "cursor"
+        );
+        assert_eq!(provider_label("grok"), "Grok Build");
         assert_eq!(leak_provider("qwen".to_owned()), "qwen");
         assert_eq!(leak_provider("omp".to_owned()), "omp");
         assert_eq!(leak_provider("opencode-wallet".to_owned()), "other");

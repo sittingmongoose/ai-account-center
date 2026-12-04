@@ -11,7 +11,8 @@
     "devin": { "label": "Devin CLI", "experiment": false, "extraRoots": false }
   },
   "scannerOnlyKinds": {
-    "cursor": { "label": "Cursor" }
+    "cursor": { "label": "Cursor" },
+    "grok": { "label": "Grok Build" }
   },
   "wholeStoreMessageKinds": ["zcode", "devin", "antigravity"],
   "usageLogTools": {
@@ -41,7 +42,11 @@
     "muse": "muse",
     "antigravity": "antigravity",
     "cursor": "cursor",
-    "vibe": "mistral"
+    "vibe": "mistral",
+    "grok": "grok"
+  },
+  "toolBuckets": {
+    "grok": { "label": "Grok Build", "order": 10 }
   },
   "appInventory": [
     "antigravity-cli",
