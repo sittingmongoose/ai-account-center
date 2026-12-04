@@ -16,7 +16,7 @@ use std::time::Duration;
 pub const VERSION: u64 = 2;
 pub const PROTOCOL: u64 = 3;
 pub const NAME: &str = "aac-usage-scan";
-pub const KINDS: [&str; 9] = [
+pub const KINDS: [&str; 10] = [
     "claude",
     "codex",
     "omp",
@@ -26,6 +26,7 @@ pub const KINDS: [&str; 9] = [
     "vibe",
     "devin",
     "cursor",
+    "grok",
 ];
 const MAX_REQUEST_BYTES: usize = 8 * 1024 * 1024;
 const MAX_SETTLED_BYTES: usize = crate::prior::MAX_SETTLED_BYTES;
@@ -2855,6 +2856,7 @@ fn scan_inner(mut request: Request, home: &Path, env: &Env, index: Option<&Path>
             "zcode" => read::zcode::collect(&mut collector, home, env, request.immutable, &extras(&request, "zcode")),
             "cursor" => read::cursor::collect(&mut collector, home, &extras(&request, "cursor")),
             "devin" => read::devin::collect(&mut collector, home, env),
+            "grok" => read::grok::collect(&mut collector, home, env),
             "vibe" => read::vibe::collect(&mut collector, home, env),
             "antigravity" => read::antigravity::collect(&mut collector, home, env),
             _ => "not_installed",

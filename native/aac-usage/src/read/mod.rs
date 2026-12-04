@@ -5,6 +5,7 @@ pub mod cursor;
 pub(crate) mod decoded;
 pub mod devin;
 pub(crate) mod fast_hash;
+pub mod grok;
 pub mod kimi;
 pub mod muse;
 pub mod omp;

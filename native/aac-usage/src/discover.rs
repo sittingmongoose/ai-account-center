@@ -508,6 +508,7 @@ fn tool_binaries(kind: &str) -> &'static [&'static str] {
         "zcode" => &["zcode"],
         "cursor" => &["cursor-agent"],
         "devin" => &["devin"],
+        "grok" => &["grok", "agent-host"],
         _ => &[],
     }
 }
@@ -535,6 +536,7 @@ pub fn installed_signals(home: &Path, env: &Env, kind: &str, instances: &[T3Inst
                 .map(Path::to_path_buf)
                 .unwrap_or_default(),
         ],
+        "grok" => vec![crate::read::grok::grok_home(home, env).0],
         _ => Vec::new(),
     };
     if kind == "claude"
@@ -827,17 +829,6 @@ pub fn presence(home: &Path, env: &Env, instances: &[T3Instance], budget: Durati
             homes: vec![home.join(".kimi")],
             binaries: &["kimi"],
             drivers: &[],
-            cause: "no_reader_yet",
-        },
-        Spec {
-            tool: "grok",
-            dirs: vec![(
-                home.join(".grok"),
-                Box::new(|n: &str| n.ends_with(".jsonl") || n.ends_with(".json") || n.ends_with(".db")),
-            )],
-            homes: vec![home.join(".grok")],
-            binaries: &["grok"],
-            drivers: &["grok"],
             cause: "no_reader_yet",
         },
         Spec {
