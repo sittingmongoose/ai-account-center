@@ -1975,15 +1975,12 @@ mod tests {
         while !remaining.is_empty() {
             passes += 1;
             assert!(passes <= 6, "ranking made no progress across passes");
-            let pass_groups: HashMap<String, Vec<PathBuf>> = remaining
-                .iter()
-                .map(|key| (key.clone(), master[key].clone()))
-                .collect();
+            let pass_groups: HashMap<String, Vec<PathBuf>> =
+                remaining.iter().map(|key| (key.clone(), master[key].clone())).collect();
             let last = remaining.len() <= 2;
             let mut collector = Collector::with_prior(0, 0.11, PriorState::default());
-            let (work, cut) =
-                rank_codex_groups(&mut collector, remaining.clone(), pass_groups, slow_length)
-                    .expect("every pass must keep the groups it ranked");
+            let (work, cut) = rank_codex_groups(&mut collector, remaining.clone(), pass_groups, slow_length)
+                .expect("every pass must keep the groups it ranked");
             assert!(!work.is_empty(), "pass {passes} ranked nothing");
             if last {
                 assert!(!cut, "the finishing pass must be complete");
@@ -1992,8 +1989,7 @@ mod tests {
                 assert!(cut, "pass {passes} must report itself cut");
                 assert!(collector.truncated, "pass {passes} must stay honestly incomplete");
             }
-            let done: std::collections::HashSet<&str> =
-                work.iter().map(|(_, _, key, _)| key.as_str()).collect();
+            let done: std::collections::HashSet<&str> = work.iter().map(|(_, _, key, _)| key.as_str()).collect();
             covered += done.len();
             remaining.retain(|key| !done.contains(key.as_str()));
         }
