@@ -2324,6 +2324,8 @@ mod tests {
     struct R76Server {
         min_date_ms: i64,
         line_budget: Option<u64>,
+        slow_peeks: HashMap<PathBuf, u64>,
+        prefill_rows: usize,
         prints: serde_json::Map<String, Value>,
         rows: std::collections::BTreeMap<String, u64>,
         emitted: std::collections::BTreeMap<String, usize>,
@@ -2360,9 +2362,11 @@ mod tests {
     ) -> R76Pass {
         let peeks = std::cell::Cell::new(0usize);
         let lengths = std::cell::Cell::new(0usize);
+        let slow_peeks = server.slow_peeks.clone();
         let peek = |path: &Path| {
             peeks.set(peeks.get() + 1);
-            std::thread::sleep(std::time::Duration::from_millis(peek_ms));
+            let pause = slow_peeks.get(path).copied().unwrap_or(peek_ms);
+            std::thread::sleep(std::time::Duration::from_millis(pause));
             codex::session_id_of(path)
         };
         let length = |path: &Path| {
@@ -2379,6 +2383,17 @@ mod tests {
         prior.insert("codex".to_owned(), Value::Object(server.prints.clone()));
         let mut collector = Collector::with_prior(server.min_date_ms, budget, PriorState::from_map(&prior));
         collector.lines_left = server.line_budget;
+        for index in 0..server.prefill_rows {
+            collector.add(
+                "claude",
+                &format!("prefill-{index}"),
+                "prefill",
+                None,
+                "2026-11-20T20",
+                [1, 0, 0, 0],
+                0.0,
+            );
+        }
         let accept =
             |name: &str| name.starts_with("rollout-") && (name.ends_with(".jsonl") || name.ends_with(".jsonl.zst"));
         let mut paths = fsx::walk_files("codex", sessions, &accept, &mut collector, None);
@@ -2996,11 +3011,9 @@ mod tests {
         assert_eq!(server.rows[&r76_key(0)], saved);
     }
 
-    #[test]
-    fn r76_fix1_unreadable_larger_copy_falls_back_to_a_later_healthy_copy() {
-        let home = r76_home(&[]);
+    fn r76_broken_archive(day: &Path, session: usize) -> PathBuf {
         let scratch = tempfile::tempdir().expect("scratch");
-        let plain = r76_write_in(scratch.path(), &r76_copy(0, 2, 20, R76_RECENT_MS));
+        let plain = r76_write_in(scratch.path(), &r76_copy(session, 2, 20, R76_RECENT_MS));
         let mut bytes = std::fs::read(&plain).expect("read plain rollout");
         let mut noise = 0x9e37_79b9_7f4a_7c15u64;
         for _ in 0..40 {
@@ -3016,14 +3029,172 @@ mod tests {
             bytes.extend_from_slice(format!("{line}\n").as_bytes());
         }
         let packed = zstd::bulk::compress(&bytes, 3).expect("compress rollout");
-        let day = home.sessions.join("2026").join("11").join("20");
-        std::fs::create_dir_all(&day).expect("create day");
+        std::fs::create_dir_all(day).expect("create day");
         let broken = day.join(format!(
             "{}.zst",
             plain.file_name().expect("rollout name").to_string_lossy()
         ));
         std::fs::write(&broken, &packed[..packed.len() * 85 / 100]).expect("write truncated archive");
         assert!(matches!(codex::session_id_of(&broken), codex::SessionPeek::Found(_)));
+        broken
+    }
+
+    fn r76_confirmed_owner() -> (R76Home, R76Server) {
+        let home = r76_home(&[]);
+        r76_write(
+            &home.sessions,
+            &R76Rollout {
+                day: 20,
+                stamp: "00-00".to_owned(),
+                session: 0,
+                turns: 2,
+                mtime_ms: R76_RECENT_MS,
+            },
+        );
+        let mut server = R76Server::default();
+        let first = r76_pass(&home.sessions, &mut server, None, 30.0, 0, 0);
+        assert!(!first.cut);
+        assert_eq!(server.rows[&r76_key(0)], 200);
+        let quiet = r76_pass(&home.sessions, &mut server, None, 30.0, 0, 0);
+        assert!(!quiet.cut && quiet.tokens.is_empty() && quiet.peeks == 0);
+        r76_write(
+            &home.sessions,
+            &R76Rollout {
+                day: 20,
+                stamp: "00-50".to_owned(),
+                session: 0,
+                turns: 1,
+                mtime_ms: R76_RECENT_MS,
+            },
+        );
+        (home, server)
+    }
+
+    fn r76_slow_filler(home: &R76Home, server: &mut R76Server, session: usize, stamp: &str, peek_ms: u64) {
+        let path = r76_write(
+            &home.sessions,
+            &R76Rollout {
+                day: 20,
+                stamp: stamp.to_owned(),
+                session,
+                turns: 1,
+                mtime_ms: R76_RECENT_MS,
+            },
+        );
+        server.slow_peeks.insert(path, peek_ms);
+    }
+
+    fn r76_hourly_archive(sessions: &Path, session: usize, turns: u64) -> PathBuf {
+        let archived = sessions.with_file_name("archived_sessions");
+        std::fs::create_dir_all(&archived).expect("create archive");
+        let id = format!("00000000-0000-4000-8000-{session:012}");
+        let path = archived.join(format!("rollout-2026-11-14T12-00-00-{id}.jsonl"));
+        let mut body = String::new();
+        body.push_str(&format!(
+            "{}\n",
+            json!({"type": "session_meta", "payload": {"id": id, "model_provider": "openai"}})
+        ));
+        body.push_str(&format!(
+            "{}\n",
+            json!({"type": "turn_context", "payload": {"model": "gpt-6.1-sol"}})
+        ));
+        for turn in 1..=turns {
+            body.push_str(&format!(
+                "{}\n",
+                json!({
+                    "timestamp": format!("2026-11-20T{:02}:00:00Z", 9 + turn),
+                    "type": "event_msg",
+                    "payload": {
+                        "type": "token_count",
+                        "info": {"total_token_usage": {"input_tokens": turn * 100, "output_tokens": turn}}
+                    }
+                })
+            ));
+        }
+        std::fs::write(&path, body).expect("write hourly rollout");
+        path
+    }
+
+    #[test]
+    fn r76_fix4_a_confirmed_copy_stays_the_fallback_when_a_larger_late_copy_fails() {
+        let (home, mut server) = r76_confirmed_owner();
+        let saved = server.rows[&r76_key(0)];
+        r76_slow_filler(&home, &mut server, 1, "01-01", 550);
+        r76_broken_archive(&home.sessions.with_file_name("archived_sessions"), 0);
+        r76_archive(
+            &home.sessions,
+            &R76Rollout {
+                day: 14,
+                stamp: "00-51".to_owned(),
+                session: 0,
+                turns: 1,
+                mtime_ms: R76_RECENT_MS,
+            },
+        );
+        let pass = r76_pass(&home.sessions, &mut server, None, 1.0, 0, 0);
+        assert!(!pass.cut, "the fixture must finish within its budget");
+        assert!(
+            !pass.tokens.contains_key(&r76_key(0)),
+            "a smaller late copy must not replace the confirmed saved copy"
+        );
+        assert_eq!(server.rows[&r76_key(0)], saved);
+    }
+
+    #[test]
+    fn r76_fix4_a_confirmed_copy_keeps_a_larger_late_copy_from_waiting_under_a_search_limit() {
+        let (home, mut server) = r76_confirmed_owner();
+        r76_slow_filler(&home, &mut server, 1, "01-01", 550);
+        r76_write(
+            &home.sessions,
+            &R76Rollout {
+                day: 20,
+                stamp: "02-00".to_owned(),
+                session: 0,
+                turns: 5,
+                mtime_ms: R76_RECENT_MS,
+            },
+        );
+        r76_slow_filler(&home, &mut server, 2, "03-02", 250);
+        r76_write(
+            &home.sessions,
+            &R76Rollout {
+                day: 20,
+                stamp: "04-03".to_owned(),
+                session: 3,
+                turns: 1,
+                mtime_ms: R76_RECENT_MS,
+            },
+        );
+        let pass = r76_pass_found(&home.sessions, &mut server, None, 1.0, 0, 0, false);
+        assert!(!pass.cut, "the fixture must finish within its budget");
+        assert_eq!(
+            pass.tokens.get(&r76_key(0)),
+            Some(&500),
+            "the larger copy must be read once its saved copy was walked"
+        );
+        assert_eq!(server.rows[&r76_key(0)], 500);
+    }
+
+    #[test]
+    fn r76_fix4_a_row_cap_never_pairs_partial_rows_with_the_confirmed_print() {
+        let (home, mut server) = r76_confirmed_owner();
+        let saved = server.rows[&r76_key(0)];
+        r76_slow_filler(&home, &mut server, 1, "01-01", 550);
+        r76_hourly_archive(&home.sessions, 0, 5);
+        server.prefill_rows = collector::MAX_ROWS - 2;
+        let pass = r76_pass(&home.sessions, &mut server, None, 1.0, 0, 0);
+        assert!(pass.cut, "the row cap must cut the larger copy's read");
+        assert!(
+            !pass.tokens.contains_key(&r76_key(0)),
+            "partial rows must not ship with the confirmed copy's complete print"
+        );
+        assert_eq!(server.rows[&r76_key(0)], saved);
+    }
+
+    #[test]
+    fn r76_fix1_unreadable_larger_copy_falls_back_to_a_later_healthy_copy() {
+        let home = r76_home(&[]);
+        let broken = r76_broken_archive(&home.sessions.join("2026").join("11").join("20"), 0);
         for session in 1..6 {
             r76_write(
                 &home.sessions,
