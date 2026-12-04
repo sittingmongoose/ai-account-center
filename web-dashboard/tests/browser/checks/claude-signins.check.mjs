@@ -84,7 +84,7 @@ export const tests = {
 		const live = JSON.parse(JSON.stringify(FIXTURE).replace(/"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)"/g,
 			(_, iso) => JSON.stringify(new Date(Date.parse(iso) + shift).toISOString().replace(/\.\d{3}Z$/, 'Z'))));
 		const widest = live.claudeSignIns.signIns.find((row) => row.host === 'nas1');
-		widest.profile = 'work-phone';
+		widest.profile = 'workphones';
 		widest.lastResult = 'signin_no_email_box';
 		const duoScreen = { width: 466, height: 678 };
 		const poses = [
