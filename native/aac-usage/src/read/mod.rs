@@ -1744,7 +1744,7 @@ enum CodexStep {
 enum CodexHandled {
     Skipped(Vec<PathBuf>),
     Read(PathBuf),
-    Confirmed(PathBuf),
+    Confirmed(PathBuf, Vec<PathBuf>),
     Failed,
 }
 
@@ -1796,12 +1796,17 @@ impl<'a> CodexPass<'a> {
                 self.handled.insert(key, CodexHandled::Read(chosen));
                 return;
             }
-            Some(CodexHandled::Confirmed(chosen)) => {
+            Some(CodexHandled::Confirmed(chosen, members)) => {
                 if !outranks(collector, &chosen, path, length) {
                     collector.unsettle("codex", path);
-                    self.handled.insert(key, CodexHandled::Confirmed(chosen));
+                    self.handled.insert(key, CodexHandled::Confirmed(chosen, members));
                     return;
                 }
+                if let Some(prints) = collector.fresh.get_mut("codex") {
+                    prints.remove(&key);
+                }
+                self.order.push_back(key.clone());
+                self.groups.insert(key.clone(), members);
             }
         }
         if self.deferred.remove(&key) || self.parked.remove(&key) || !self.groups.contains_key(&key) {
@@ -2058,7 +2063,7 @@ fn scan_codex_work(
 ) -> bool {
     for (_, _, filekey, candidates) in work {
         let mut handled_as = CodexHandled::Failed;
-        for path in &candidates {
+        for (index, path) in candidates.iter().enumerate() {
             if collector.expired() {
                 collector.truncated = true;
                 return true;
@@ -2072,7 +2077,7 @@ fn scan_codex_work(
             let Some(key) = collector.note_file_as("codex", path, filekey.clone(), None) else {
                 if collector.is_pending("codex", &filekey) {
                     collector.confirm_file("codex", &filekey);
-                    handled_as = CodexHandled::Confirmed(path.clone());
+                    handled_as = CodexHandled::Confirmed(path.clone(), candidates[index..].to_vec());
                     break;
                 }
                 collector.truncated = true;
@@ -2687,14 +2692,30 @@ mod tests {
         );
 
         let mut pass = CodexPass::new(&[]);
-        pass.handled
-            .insert("k".to_owned(), CodexHandled::Confirmed(small.clone()));
+        pass.handled.insert(
+            "k".to_owned(),
+            CodexHandled::Confirmed(small.clone(), vec![small.clone()]),
+        );
+        collector
+            .fresh
+            .entry("codex".to_owned())
+            .or_default()
+            .insert("k".to_owned(), util::fingerprint(&small).expect("small print"));
         pass.add_member(&mut collector, "k".to_owned(), &smaller, &content_length);
         assert!(pass.order.is_empty() && pass.groups.is_empty());
+        assert!(collector.fresh["codex"].contains_key("k"), "a kept confirm stays");
         pass.add_member(&mut collector, "k".to_owned(), &larger, &content_length);
         assert!(!pass.outranked, "a confirmed copy reopens for a larger late copy");
         assert_eq!(pass.order, ["k".to_owned()]);
-        assert_eq!(pass.groups["k"], vec![larger.clone()]);
+        assert_eq!(
+            pass.groups["k"],
+            vec![small.clone(), larger.clone()],
+            "the confirmed copy ranks again with the larger copy"
+        );
+        assert!(
+            !collector.fresh["codex"].contains_key("k"),
+            "the reopened group owns the session's print"
+        );
 
         let mut pass = CodexPass::new(&[]);
         pass.handled.insert("k".to_owned(), CodexHandled::Failed);
