@@ -190,6 +190,29 @@ fn a_grandchild_that_holds_stdout_never_stretches_the_read_window() {
 }
 
 #[test]
+fn an_exit_at_the_deadline_edge_still_answers_its_finished_read() {
+    use aac_agent::agy_usage::{AgyUsageOutcome, run_agy_usage_with_runtime_dir};
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let out = dir.path().join("ok.json");
+    fs::write(&out, fixture("ok")["stdout"].to_string()).unwrap();
+    let bin = fake_agy(
+        dir.path(),
+        &format!(
+            "#!/bin/sh\nsetsid sh -c 'sleep 0.34' &\ncat \"{}\"\nsleep 0.295\n",
+            out.display()
+        ),
+    );
+    let outcome =
+        run_agy_usage_with_runtime_dir(&bin, &home, None, &credential_bytes(), 300);
+    assert!(
+        matches!(outcome, AgyUsageOutcome::Ok { .. }),
+        "a read that exits at the deadline edge answers its finished output: {outcome:?}"
+    );
+}
+
+#[test]
 fn a_timeout_stops_the_agy_helpers_and_the_staged_token_home() {
     use aac_agent::agy_usage::{AgyUsageOutcome, run_agy_usage_with_runtime_dir};
     let dir = tempfile::tempdir().unwrap();

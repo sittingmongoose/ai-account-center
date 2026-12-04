@@ -702,7 +702,7 @@ pub fn run_agy_usage_stoppable(
     let Ok(child) = cmd.spawn() else {
         return AgyUsageOutcome::Unavailable;
     };
-    let mut running = AgyChild { child };
+    let mut running = AgyChild::new(child);
     let Some(stdout_pipe) = running.child.stdout.take() else {
         return AgyUsageOutcome::Unavailable;
     };
@@ -754,14 +754,25 @@ pub fn run_agy_usage_stoppable(
     outcome
 }
 
+#[cfg(all(test, unix))]
+thread_local! {
+    static AGY_CHILD_KILLPG_CALLS: std::cell::Cell<usize> = std::cell::Cell::new(0);
+}
+
 struct AgyChild {
     child: std::process::Child,
 }
 
 impl AgyChild {
+    fn new(child: std::process::Child) -> Self {
+        Self { child }
+    }
+
     fn stop(&mut self) {
         #[cfg(unix)]
         if let Ok(pgid) = i32::try_from(self.child.id()) {
+            #[cfg(test)]
+            AGY_CHILD_KILLPG_CALLS.with(|calls| calls.set(calls.get() + 1));
             let _ = nix::sys::signal::killpg(
                 nix::unistd::Pid::from_raw(pgid),
                 nix::sys::signal::Signal::SIGKILL,
@@ -1186,4 +1197,26 @@ pub fn run_agy_usage_for_home(
         },
     };
     run_agy_usage_with_token_bytes(&binary, home, &token_bytes, timeout_ms)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::{AGY_CHILD_KILLPG_CALLS, AgyChild};
+
+    #[test]
+    fn agy_child_stop_and_drop_kill_the_process_group_once() {
+        let child = match std::process::Command::new("sleep").arg("5").spawn() {
+            Ok(child) => child,
+            Err(error) => panic!("sleep did not spawn: {error}"),
+        };
+        let mut running = AgyChild::new(child);
+        AGY_CHILD_KILLPG_CALLS.with(|calls| calls.set(0));
+        running.stop();
+        drop(running);
+        let calls = AGY_CHILD_KILLPG_CALLS.with(|calls| calls.get());
+        assert_eq!(
+            calls, 1,
+            "stop and drop signalled the process group {calls} times"
+        );
+    }
 }
