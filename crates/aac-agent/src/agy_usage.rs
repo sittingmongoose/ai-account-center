@@ -699,15 +699,14 @@ pub fn run_agy_usage_stoppable(
         cmd.process_group(0);
     }
 
-    let Ok(mut child) = cmd.spawn() else {
+    let Ok(child) = cmd.spawn() else {
         return AgyUsageOutcome::Unavailable;
     };
-    let Some(stdout_pipe) = child.stdout.take() else {
-        stop_agy_group(&mut child);
+    let mut running = AgyChild { child };
+    let Some(stdout_pipe) = running.child.stdout.take() else {
         return AgyUsageOutcome::Unavailable;
     };
-    let Some(stderr_pipe) = child.stderr.take() else {
-        stop_agy_group(&mut child);
+    let Some(stderr_pipe) = running.child.stderr.take() else {
         return AgyUsageOutcome::Unavailable;
     };
 
@@ -729,7 +728,7 @@ pub fn run_agy_usage_stoppable(
         if stop.load(Ordering::Acquire) {
             break WaitResult::Stopped;
         }
-        match child.try_wait() {
+        match running.child.try_wait() {
             Ok(Some(status)) => break WaitResult::Exited(status.code()),
             Ok(None) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(10));
@@ -737,7 +736,7 @@ pub fn run_agy_usage_stoppable(
             _ => break WaitResult::TimedOut,
         }
     };
-    stop_agy_group(&mut child);
+    running.stop();
 
     let outcome = match wait_result {
         WaitResult::Oversized => AgyUsageOutcome::OversizedOutput,
@@ -755,16 +754,28 @@ pub fn run_agy_usage_stoppable(
     outcome
 }
 
-fn stop_agy_group(child: &mut std::process::Child) {
-    #[cfg(unix)]
-    if let Ok(pgid) = i32::try_from(child.id()) {
-        let _ = nix::sys::signal::killpg(
-            nix::unistd::Pid::from_raw(pgid),
-            nix::sys::signal::Signal::SIGKILL,
-        );
+struct AgyChild {
+    child: std::process::Child,
+}
+
+impl AgyChild {
+    fn stop(&mut self) {
+        #[cfg(unix)]
+        if let Ok(pgid) = i32::try_from(self.child.id()) {
+            let _ = nix::sys::signal::killpg(
+                nix::unistd::Pid::from_raw(pgid),
+                nix::sys::signal::Signal::SIGKILL,
+            );
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
-    let _ = child.kill();
-    let _ = child.wait();
+}
+
+impl Drop for AgyChild {
+    fn drop(&mut self) {
+        self.stop();
+    }
 }
 
 struct PipeRead {
