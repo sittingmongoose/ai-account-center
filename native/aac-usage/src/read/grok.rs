@@ -128,7 +128,10 @@ fn tokens_of(usage: &Map<String, Value>) -> Option<(Tokens, bool)> {
             return Some((tokens, true));
         }
     }
-    Some(([input.saturating_sub(read).saturating_sub(write), output, read, write], false))
+    Some((
+        [input.saturating_sub(read).saturating_sub(write), output, read, write],
+        false,
+    ))
 }
 
 fn is_true(map: &Map<String, Value>, key: &str) -> bool {
@@ -237,9 +240,12 @@ fn parse(bytes: &[u8]) -> Parsed {
             .filter(|id| !id.is_empty() && id.len() <= 256);
         let at = row.get("endedAt").and_then(Value::as_str).and_then(util::iso_ms);
         let usage = usage_of(row);
-        let empty = usage
-            .as_ref()
-            .is_some_and(|usage| usage.parts.iter().all(|part| part.tokens.iter().all(|count| *count == 0)));
+        let empty = usage.as_ref().is_some_and(|usage| {
+            usage
+                .parts
+                .iter()
+                .all(|part| part.tokens.iter().all(|count| *count == 0))
+        });
         match (id, at, usage) {
             (Some(id), Some(at), Some(usage)) => {
                 unread |= usage.partial && !empty;
@@ -298,7 +304,13 @@ impl Owners {
         let mut order: Vec<usize> = (0..sessions.len())
             .filter(|index| sessions[*index].fork_of.is_some() || named.contains(index))
             .collect();
-        order.sort_by_cached_key(|index| (depth(*index), sessions[*index].id.clone(), sessions[*index].usage.clone()));
+        order.sort_by_cached_key(|index| {
+            (
+                depth(*index),
+                sessions[*index].id.clone(),
+                sessions[*index].usage.clone(),
+            )
+        });
         let rank = order.iter().enumerate().map(|(rank, index)| (*index, rank)).collect();
         Self {
             order,

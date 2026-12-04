@@ -176,7 +176,11 @@ pub(super) fn load(test_root: Option<&Path>, now: i64) -> Result<Option<Session>
         .and_then(|token| Session::from_token(&token))
         .filter(|session| live(session) && session.account == anchor_session.account);
     let anchor = Session::from_token(anchor).filter(live);
-    match [anchor, grok].into_iter().flatten().max_by_key(|session| session.expires) {
+    match [anchor, grok]
+        .into_iter()
+        .flatten()
+        .max_by_key(|session| session.expires)
+    {
         Some(session) => Ok(Some(session)),
         None => Err(()),
     }

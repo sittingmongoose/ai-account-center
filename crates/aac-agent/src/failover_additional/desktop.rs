@@ -591,7 +591,11 @@ fn cursor_identity(token: &str) -> Option<(String, String, Option<f64>)> {
             .filter(|text| !text.is_empty())
             .map(str::to_owned)
     };
-    Some((text("iss")?, text("sub")?, claims.get("exp").and_then(number)))
+    Some((
+        text("iss")?,
+        text("sub")?,
+        claims.get("exp").and_then(number),
+    ))
 }
 
 pub(crate) fn grok_cursor_session(

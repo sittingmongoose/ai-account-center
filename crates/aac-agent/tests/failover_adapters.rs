@@ -2804,7 +2804,9 @@ async fn status_cookie(home: &Path, env_map: &BTreeMap<String, String>) -> (Valu
         .clone();
     let client = MockPlanTransport::json_replies(vec![
         Ok(json!({"membershipType": "pro"})),
-        Ok(json!({"enabled": true, "billingCycleEnd": "1794697200000", "planUsage": {"totalPercentUsed": 1.0}})),
+        Ok(
+            json!({"enabled": true, "billingCycleEnd": "1794697200000", "planUsage": {"totalPercentUsed": 1.0}}),
+        ),
         Ok(json!({})),
         Ok(json!({})),
         Ok(json!({})),
@@ -2840,7 +2842,12 @@ async fn status_reads_cursor_through_a_matching_grok_build_session_only() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().canonicalize().unwrap();
     let env_map = test_env(&home);
-    let expired = cursor_jwt("auth0|one", Some(GROK_ISSUER), GROK_NOW - 3600.0, "expired_cursor");
+    let expired = cursor_jwt(
+        "auth0|one",
+        Some(GROK_ISSUER),
+        GROK_NOW - 3600.0,
+        "expired_cursor",
+    );
     write_private(
         &home,
         ".config/Cursor/auth.json",
@@ -2857,7 +2864,13 @@ async fn status_reads_cursor_through_a_matching_grok_build_session_only() {
     write_private(
         &home,
         ".grok/auth.json",
-        grok(&cursor_jwt("auth0|one", Some(GROK_ISSUER), later, "grok_same")).as_bytes(),
+        grok(&cursor_jwt(
+            "auth0|one",
+            Some(GROK_ISSUER),
+            later,
+            "grok_same",
+        ))
+        .as_bytes(),
     );
     let (matched, matched_cookie) = status_cookie(&home, &env_map).await;
     assert!(
@@ -2870,11 +2883,21 @@ async fn status_reads_cursor_through_a_matching_grok_build_session_only() {
     for (name, body) in [
         (
             "another subject",
-            grok(&cursor_jwt("auth0|two", Some(GROK_ISSUER), later, "grok_other")),
+            grok(&cursor_jwt(
+                "auth0|two",
+                Some(GROK_ISSUER),
+                later,
+                "grok_other",
+            )),
         ),
         (
             "another issuer",
-            grok(&cursor_jwt("auth0|one", Some("https://other.example.invalid"), later, "grok_other")),
+            grok(&cursor_jwt(
+                "auth0|one",
+                Some("https://other.example.invalid"),
+                later,
+                "grok_other",
+            )),
         ),
         (
             "no issuer",
@@ -2882,7 +2905,12 @@ async fn status_reads_cursor_through_a_matching_grok_build_session_only() {
         ),
         (
             "already expired",
-            grok(&cursor_jwt("auth0|one", Some(GROK_ISSUER), GROK_NOW - 60.0, "grok_other")),
+            grok(&cursor_jwt(
+                "auth0|one",
+                Some(GROK_ISSUER),
+                GROK_NOW - 60.0,
+                "grok_other",
+            )),
         ),
         ("unreadable", "not json".to_owned()),
     ] {
@@ -2893,10 +2921,16 @@ async fn status_reads_cursor_through_a_matching_grok_build_session_only() {
             "{name}: the profile keeps its own Cursor sign-in"
         );
         assert_eq!(candidate["identity"], alone["identity"], "{name}");
-        assert_eq!(candidate["_credential"]["source"], "Cursor desktop", "{name}");
+        assert_eq!(
+            candidate["_credential"]["source"], "Cursor desktop",
+            "{name}"
+        );
     }
     fs::remove_file(home.join(".grok/auth.json")).unwrap();
     fs::create_dir_all(home.join(".grok/auth.json")).unwrap();
     let (_, cookie) = status_cookie(&home, &env_map).await;
-    assert!(cookie.contains("expired_cursor"), "a folder in its place is skipped");
+    assert!(
+        cookie.contains("expired_cursor"),
+        "a folder in its place is skipped"
+    );
 }

@@ -487,13 +487,19 @@ fn two_surviving_forks_of_a_gone_parent_count_a_copied_turn_once_across_rescans(
     let first = host_session(
         &grok,
         FORK,
-        &[copied.clone(), turn(2, "t-a", LATER, &[("grok-4.6", counts(400, 40, 0, 0))])],
+        &[
+            copied.clone(),
+            turn(2, "t-a", LATER, &[("grok-4.6", counts(400, 40, 0, 0))]),
+        ],
     );
     write(&first.join("grok-fork"), PARENT);
     let second = host_session(
         &grok,
         SIBLING,
-        &[copied.clone(), turn(2, "t-b", LATER, &[("grok-4.6", counts(70, 7, 0, 0))])],
+        &[
+            copied.clone(),
+            turn(2, "t-b", LATER, &[("grok-4.6", counts(70, 7, 0, 0))]),
+        ],
     );
     write(&second.join("grok-fork"), PARENT);
     let answer = scan(h, &["grok"]);
@@ -536,7 +542,11 @@ fn a_turn_flagged_incomplete_keeps_its_counters_and_reads_partial_until_rewritte
         answer["kinds"]["grok"]
     );
 
-    host_session(&grok, PARENT, &[turn(1, "t-1", AT, &[("grok-4.6", counts(120, 12, 0, 0))])]);
+    host_session(
+        &grok,
+        PARENT,
+        &[turn(1, "t-1", AT, &[("grok-4.6", counts(120, 12, 0, 0))])],
+    );
     host_session(&grok, FORK, &[turn(1, "t-2", AT, &[("grok-4.6", counts(60, 6, 0, 0))])]);
     let rewritten = protocol::scan(&ask(&["grok"], Some(&answer)), h, &env(h));
     assert_eq!(sums(&rewritten, "grok"), [180, 18, 0, 0]);
@@ -564,7 +574,10 @@ fn a_complete_turn_stamp_on_several_models_is_kept_once_with_the_split_left_unkn
     host_session(&h.join(".grok"), PARENT, &[both]);
     let answer = scan(h, &["grok"]);
     let total = cost(&answer, "grok");
-    assert!((total - 0.01).abs() < 1e-12, "the turn's USD 0.01 is kept once: {total}");
+    assert!(
+        (total - 0.01).abs() < 1e-12,
+        "the turn's USD 0.01 is kept once: {total}"
+    );
     assert_eq!(sums(&answer, "grok"), [1200, 30, 100, 0]);
     let priced: Vec<&str> = rows(&answer, "grok")
         .iter()
@@ -618,10 +631,26 @@ fn vendor_turn(id: &str, usage: Value) -> Value {
 #[test]
 fn vendor_shaped_cache_creation_and_reasoning_add_up_to_the_vendor_total() {
     let cases = [
-        ("observed 2.0.9: reads inside input, reasoning inside output", vendor(22839, 87, 6784, 0, 86, 22926), [16055, 87, 6784, 0]),
-        ("cache creation inside input", vendor(5000, 300, 1000, 2000, 120, 5300), [2000, 300, 1000, 2000]),
-        ("cache creation beside input", vendor(3000, 200, 1000, 500, 50, 3700), [2000, 200, 1000, 500]),
-        ("reasoning beside output", vendor(1000, 100, 0, 0, 40, 1140), [1000, 140, 0, 0]),
+        (
+            "observed 2.0.9: reads inside input, reasoning inside output",
+            vendor(22839, 87, 6784, 0, 86, 22926),
+            [16055, 87, 6784, 0],
+        ),
+        (
+            "cache creation inside input",
+            vendor(5000, 300, 1000, 2000, 120, 5300),
+            [2000, 300, 1000, 2000],
+        ),
+        (
+            "cache creation beside input",
+            vendor(3000, 200, 1000, 500, 50, 3700),
+            [2000, 200, 1000, 500],
+        ),
+        (
+            "reasoning beside output",
+            vendor(1000, 100, 0, 0, 40, 1140),
+            [1000, 140, 0, 0],
+        ),
     ];
     for (name, usage, expected) in cases {
         let home = tempfile::tempdir().unwrap();
@@ -631,7 +660,11 @@ fn vendor_shaped_cache_creation_and_reasoning_add_up_to_the_vendor_total() {
         let answer = scan(h, &["grok"]);
         let got = sums(&answer, "grok");
         assert_eq!(got, expected, "{name}");
-        assert_eq!(got.iter().sum::<u64>(), total, "{name}: the four counters make the vendor total");
+        assert_eq!(
+            got.iter().sum::<u64>(),
+            total,
+            "{name}: the four counters make the vendor total"
+        );
         assert_ne!(answer["kinds"]["grok"]["partial"], true, "{name}");
     }
 }
@@ -640,7 +673,11 @@ fn vendor_shaped_cache_creation_and_reasoning_add_up_to_the_vendor_total() {
 fn counters_that_cannot_make_the_vendor_total_read_partial() {
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
-    host_session(&h.join(".grok"), PARENT, &[vendor_turn("t-1", vendor(1000, 100, 0, 0, 0, 5000))]);
+    host_session(
+        &h.join(".grok"),
+        PARENT,
+        &[vendor_turn("t-1", vendor(1000, 100, 0, 0, 0, 5000))],
+    );
     let answer = scan(h, &["grok"]);
     assert_eq!(sums(&answer, "grok"), [1000, 100, 0, 0], "observed counters are kept");
     assert_eq!(answer["kinds"]["grok"]["partial"], true, "{}", answer["kinds"]["grok"]);

@@ -1126,8 +1126,11 @@ fn desktop_cursor_credentials_take_a_matching_grok_build_session_only() {
     let vscdb = home.join("Library/Application Support/Cursor/User/globalStorage/state.vscdb");
     fs::create_dir_all(vscdb.parent().unwrap()).unwrap();
     let conn = Connection::open(&vscdb).unwrap();
-    conn.execute("CREATE TABLE ItemTable(key TEXT PRIMARY KEY,value TEXT)", [])
-        .unwrap();
+    conn.execute(
+        "CREATE TABLE ItemTable(key TEXT PRIMARY KEY,value TEXT)",
+        [],
+    )
+    .unwrap();
     conn.execute(
         "INSERT INTO ItemTable VALUES(?,?)",
         rusqlite::params!["cursorAuth/accessToken", &expired],
@@ -1138,7 +1141,8 @@ fn desktop_cursor_credentials_take_a_matching_grok_build_session_only() {
         fs::create_dir_all(home.join(".grok")).unwrap();
         fs::write(
             home.join(".grok/auth.json"),
-            json!({"cursor::session": {"key": fake_jwt(claims), "refresh_token": "synthetic"}}).to_string(),
+            json!({"cursor::session": {"key": fake_jwt(claims), "refresh_token": "synthetic"}})
+                .to_string(),
         )
         .unwrap();
     };
@@ -1159,7 +1163,9 @@ fn desktop_cursor_credentials_take_a_matching_grok_build_session_only() {
     }
     fs::write(home.join(".grok/auth.json"), "not json").unwrap();
     assert_eq!(
-        du::cursor_credentials(home, "mac", Some(&env_map)).unwrap().access,
+        du::cursor_credentials(home, "mac", Some(&env_map))
+            .unwrap()
+            .access,
         expired
     );
 }

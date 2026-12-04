@@ -863,7 +863,10 @@ fn without_later_kinds(
         }
     }
     let text = serde_json::value::to_raw_value(&request).ok()?;
-    Some((Arc::new(crate::agent_transport::ArgsText::new(text)), refused))
+    Some((
+        Arc::new(crate::agent_transport::ArgsText::new(text)),
+        refused,
+    ))
 }
 
 async fn scan_live_host(
@@ -2770,8 +2773,15 @@ mod tests {
         assert_eq!(retry["messages"], true);
         for only in [vec!["codex".to_owned()], vec!["grok".to_owned()]] {
             let text = crate::agent_transport::ArgsText::new(
-                serde_json::value::to_raw_value(&scan_request(&only, 0, json!({}), false, None, false))
-                    .expect("raw"),
+                serde_json::value::to_raw_value(&scan_request(
+                    &only,
+                    0,
+                    json!({}),
+                    false,
+                    None,
+                    false,
+                ))
+                .expect("raw"),
             );
             assert!(without_later_kinds(&text).is_none(), "{only:?}");
         }
@@ -4447,7 +4457,9 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
                 )
                 .await
                 .unwrap_or_else(|cause| {
-                    panic!("{label} {request}: the shared kinds must still be scanned, got {cause:?}")
+                    panic!(
+                        "{label} {request}: the shared kinds must still be scanned, got {cause:?}"
+                    )
                 });
                 let answer: Value =
                     serde_json::from_slice(&held.bytes().expect("answer bytes")).expect("answer");
