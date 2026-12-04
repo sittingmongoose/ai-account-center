@@ -369,15 +369,12 @@ pub(super) async fn detect(cx: &Context) -> Option<Installed> {
     let platform = cx.platform;
     let path = launcher(cx);
     let copies = path_copies(cx);
-    if crate::apps::moved_to_grok(&cx.host.home)
-        || (platform != Platform::Windows
-            && path.is_file()
-            && crate::apps::leads_to_grok(&cx.host.home, &path))
-    {
+    let is_grok = |candidate: &Path| crate::apps::cursor_launcher_is_grok(&cx.host.home, candidate);
+    if crate::apps::moved_to_grok(&cx.host.home) || (path.is_file() && is_grok(&path)) {
         return None;
     }
     if !path.is_file() {
-        let first = copies.first()?;
+        let first = copies.iter().find(|copy| !is_grok(copy))?;
         let mut install = Installed::new(APP, platform, first.clone(), None, "unsupported");
         install.probe_reason = Some("unmanaged_location");
         install.owner = Some(json!({

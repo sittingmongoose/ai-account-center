@@ -263,8 +263,16 @@ pub(super) async fn cursor(host: &Host, probe: &impl Probe) -> Option<Install> {
         return host
             .effective_path()
             .iter()
-            .any(|folder| names.iter().any(|name| folder.join(name).is_file()))
+            .any(|folder| {
+                names.iter().any(|name| {
+                    let found = folder.join(name);
+                    found.is_file() && !cursor_launcher_is_grok(&host.home, &found)
+                })
+            })
             .then(|| Install::new("unsupported", None));
+    }
+    if cursor_launcher_is_grok(&host.home, &launcher) {
+        return None;
     }
     let current = if windows {
         if let Some(folder) = cursor_folder(&root, false) {
@@ -274,9 +282,6 @@ pub(super) async fn cursor(host: &Host, probe: &impl Probe) -> Option<Install> {
         }
     } else {
         let target = real(&launcher);
-        if leads_to_grok(&host.home, &launcher) {
-            return None;
-        }
         if !target.starts_with(real(&host.home.join(".local/share/cursor-agent/versions")))
             || target.file_name() != Some(OsStr::new("cursor-agent"))
         {

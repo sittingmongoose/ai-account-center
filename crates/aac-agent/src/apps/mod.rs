@@ -271,6 +271,23 @@ fn leads_to_grok(home: &Path, path: &Path) -> bool {
     real(path).starts_with(real(&home.join(".grok")))
 }
 
+const GROK_HOST_SWITCH: &str = "cursor-agent-host-switch";
+const GROK_AGENT_HOST: &str = ".grok\\bin\\agent-host.exe";
+
+fn forwards_to_grok(path: &Path) -> bool {
+    let Read::Bytes(bytes, _) = read::read(path, &ReadPolicy::capped(4096)) else {
+        return false;
+    };
+    let text = String::from_utf8_lossy(&bytes)
+        .to_ascii_lowercase()
+        .replace('/', "\\");
+    text.contains(GROK_HOST_SWITCH) || text.contains(GROK_AGENT_HOST)
+}
+
+fn cursor_launcher_is_grok(home: &Path, path: &Path) -> bool {
+    leads_to_grok(home, path) || forwards_to_grok(path)
+}
+
 #[derive(Default)]
 struct Install {
     manager: Option<&'static str>,

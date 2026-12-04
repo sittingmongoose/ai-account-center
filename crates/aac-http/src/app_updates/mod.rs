@@ -109,6 +109,8 @@ struct Job {
     scope: Option<Map<String, Value>>,
 }
 
+const SINCE_RELEASE_77: [&str; 1] = ["grok-build"];
+
 impl Job {
     fn new(id: String, now: String) -> Self {
         Self {
@@ -193,6 +195,24 @@ impl Job {
             .map(|host| host.id.to_owned());
     }
 
+    fn release_76_inventory(&self, host: Host, value: &Value) -> bool {
+        let results = value["results"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        self.scope.is_none()
+            && rows::app_ids().all(|app| {
+                let mut matching = results.iter().filter(|row| row["appId"] == app);
+                let first = matching.next();
+                let only = matching.next().is_none();
+                if SINCE_RELEASE_77.contains(&app) {
+                    first.is_none()
+                } else {
+                    only && first.is_some_and(|row| rows::normalize(host, app, row).is_some())
+                }
+            })
+    }
+
     fn has(&self, host: Host, app: &str) -> Option<usize> {
         self.results
             .iter()
@@ -259,12 +279,7 @@ impl Job {
                 self.fill(host, "failed", "host_unavailable")
             }
             Some(Event::Result { value, .. }) => {
-                let reported: Vec<&str> = value["results"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|row| row["appId"].as_str())
-                    .collect();
+                let predates = self.release_76_inventory(host, value);
                 for app in self.apps(host) {
                     let mut candidates = value["results"]
                         .as_array()
@@ -286,13 +301,7 @@ impl Job {
                             self.results[index] = valid;
                         }
                     } else {
-                        let predates = row.is_none()
-                            && !reported.is_empty()
-                            && self
-                                .apps(host)
-                                .iter()
-                                .all(|other| *other == app || reported.contains(other));
-                        let code = if predates {
+                        let code = if predates && SINCE_RELEASE_77.contains(&app) {
                             "agent_update_required"
                         } else {
                             "helper_invalid"

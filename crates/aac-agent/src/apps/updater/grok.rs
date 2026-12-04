@@ -1,8 +1,7 @@
 use super::{
     AppRow, AppUpdater, BoxFuture, CommandOutput, CommandSpec, Context, Detection, Installed,
-    Platform, Probe, Status, UpdateFailure, common, shared,
+    Platform, Probe, Status, UpdateFailure, shared,
 };
-use aac_files::read::{self, Read, ReadPolicy};
 use regex::Regex;
 use serde_json::{Value, json};
 use std::{
@@ -15,7 +14,6 @@ use std::{
 const APP: &str = "grok-build";
 const PROBE: Duration = Duration::from_secs(20);
 const UPDATE: Duration = Duration::from_secs(180);
-const HOST_SWITCH: &str = "cursor-agent-host-switch";
 
 static RELEASE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\A[0-9]+\.[0-9]+\.[0-9]+\z").expect("Grok Build release pattern")
@@ -85,13 +83,6 @@ fn inside(cx: &Context, path: &Path) -> bool {
     crate::apps::real(path).starts_with(crate::apps::real(&cx.host.home.join(".grok")))
 }
 
-fn serves_the_binary(path: &Path) -> bool {
-    let Read::Bytes(bytes, _) = read::read(path, &ReadPolicy::capped(4096)) else {
-        return false;
-    };
-    String::from_utf8_lossy(&bytes).contains(HOST_SWITCH)
-}
-
 fn same_copy(cx: &Context, left: &Path, right: &Path) -> bool {
     let resolve = |path: &Path| {
         if cx.platform == Platform::Windows {
@@ -103,7 +94,7 @@ fn same_copy(cx: &Context, left: &Path, right: &Path) -> bool {
     resolve(left)
         .zip(resolve(right))
         .is_some_and(|(left, right)| left == right)
-        || (cx.platform == Platform::Windows && serves_the_binary(left))
+        || (cx.platform == Platform::Windows && crate::apps::forwards_to_grok(left))
 }
 
 fn owner_for(cx: &Context, path: &Path, copies: &[PathBuf]) -> Value {
@@ -172,14 +163,39 @@ async fn probed(
     }
 }
 
+fn managed_binary(cx: &Context, copies: &[PathBuf]) -> Option<PathBuf> {
+    crate::apps::grok_binary(&cx.host.home, cx.platform == Platform::Windows)
+        .filter(|binary| inside(cx, binary))
+        .or_else(|| copies.first().filter(|first| inside(cx, first)).cloned())
+}
+
+async fn read_version(
+    cx: &Context,
+    binary: &Path,
+) -> (Option<String>, Probe, Option<&'static str>) {
+    let read = if cx.platform == Platform::Windows {
+        crate::apps::grok_stored_version(&cx.host.home)
+    } else if cx.platform == Platform::Mac {
+        crate::apps::grok_download_version(binary)
+    } else {
+        None
+    };
+    let unparsed = if cx.platform == Platform::Windows {
+        "version_unparsed"
+    } else {
+        "version_probe_failed"
+    };
+    match read {
+        Some(version) => (Some(version), Probe::Ok, None),
+        None => probed(cx, binary, unparsed).await,
+    }
+}
+
 pub(super) async fn detect(cx: &Context) -> Option<Installed> {
     let copies = path_copies(cx);
-    let managed = crate::apps::grok_binary(&cx.host.home, cx.platform == Platform::Windows)
-        .filter(|binary| inside(cx, binary));
-    let binary = match managed {
+    let binary = match managed_binary(cx, &copies) {
         Some(binary) => binary,
         None => match copies.first() {
-            Some(first) if inside(cx, first) => first.clone(),
             Some(first) => {
                 let mut install =
                     Installed::new(APP, cx.platform, first.clone(), None, "unsupported");
@@ -197,22 +213,7 @@ pub(super) async fn detect(cx: &Context) -> Option<Installed> {
     };
     let mut install = Installed::new(APP, cx.platform, binary.clone(), None, "native");
     install.owner = Some(owner_for(cx, &binary, &copies));
-    let read = if cx.platform == Platform::Windows {
-        crate::apps::grok_stored_version(&cx.host.home)
-    } else if cx.platform == Platform::Mac {
-        crate::apps::grok_download_version(&binary)
-    } else {
-        None
-    };
-    let unparsed = if cx.platform == Platform::Windows {
-        "version_unparsed"
-    } else {
-        "version_probe_failed"
-    };
-    let (version, probe, reason) = match read {
-        Some(version) => (Some(version), Probe::Ok, None),
-        None => probed(cx, &binary, unparsed).await,
-    };
+    let (version, probe, reason) = read_version(cx, &binary).await;
     install.version = version;
     install.probe = probe;
     install.probe_reason = reason;
@@ -227,14 +228,31 @@ enum Change {
     Unknown,
 }
 
+fn release_numbers(value: &str) -> Option<Vec<&str>> {
+    RELEASE.is_match(value).then(|| {
+        value
+            .split('.')
+            .map(|number| number.trim_start_matches('0'))
+            .collect()
+    })
+}
+
+fn decimal_order(left: &[&str], right: &[&str]) -> std::cmp::Ordering {
+    left.iter()
+        .zip(right)
+        .map(|(left, right)| left.len().cmp(&right.len()).then_with(|| left.cmp(right)))
+        .find(|order| order.is_ne())
+        .unwrap_or(std::cmp::Ordering::Equal)
+}
+
 fn change(before: Option<&str>, after: &str) -> Change {
-    let Some(before) = before.filter(|before| RELEASE.is_match(before)) else {
+    let Some(before) = before.and_then(release_numbers) else {
         return Change::Unknown;
     };
-    if !RELEASE.is_match(after) {
+    let Some(after) = release_numbers(after) else {
         return Change::Unknown;
-    }
-    match common::version_tuple(after).cmp(&common::version_tuple(before)) {
+    };
+    match decimal_order(&after, &before) {
         std::cmp::Ordering::Less => Change::Down,
         std::cmp::Ordering::Greater => Change::Up,
         std::cmp::Ordering::Equal => Change::Same,
@@ -276,45 +294,47 @@ async fn self_update(
         .map(|_| ())
 }
 
+#[derive(Default)]
+struct Attempt {
+    started: bool,
+    observed: Option<String>,
+}
+
 pub(super) async fn update(cx: &Context, install: &Installed) -> AppRow {
     let before = install.version.clone();
-    let mut attempted = false;
+    let mut attempt = Attempt::default();
     cx.record(|record| record.owner = install.owner.clone());
-    match flow(cx, install, &mut attempted).await {
+    match flow(cx, install, &mut attempt).await {
         Ok(row) => row,
-        Err(error) => failed(cx, install, before, attempted, error).await,
+        Err(error) => failed(cx, install, before, attempt, error).await,
     }
 }
 
 async fn flow(
     cx: &Context,
     install: &Installed,
-    attempted: &mut bool,
+    attempt: &mut Attempt,
 ) -> Result<AppRow, UpdateFailure> {
     let remaining = UPDATE.min(cx.remaining());
     if remaining.is_zero() {
         return Err(UpdateFailure::new("timeout"));
     }
-    if crate::apps::grok_binary(&cx.host.home, cx.platform == Platform::Windows)
-        .is_none_or(|binary| !inside(cx, &binary))
-    {
+    if managed_binary(cx, &path_copies(cx)).as_deref() != Some(install.path.as_path()) {
         return Err(UpdateFailure::new("version_unknown"));
     }
-    *attempted = true;
+    attempt.started = true;
     cx.phase("update");
     self_update(cx, install, remaining).await?;
     cx.phase("verify");
-    let refreshed = detect(cx).await;
+    let (after, _, _) = read_version(cx, &install.path).await;
+    let owner = owner_for(cx, &install.path, &path_copies(cx));
+    cx.record(|record| record.owner = Some(owner));
     let before = install.version.as_deref();
-    let after = refreshed
-        .as_ref()
-        .and_then(|found| found.version.as_deref());
-    if let Some(owner) = refreshed.as_ref().and_then(|found| found.owner.clone()) {
-        cx.record(|record| record.owner = Some(owner));
-    }
     let Some(after) = after else {
         return Err(UpdateFailure::new("version_unknown"));
     };
+    attempt.observed = Some(after.clone());
+    let after = after.as_str();
     let rose = match change(before, after) {
         Change::Down => return Err(UpdateFailure::new("version_went_down")),
         Change::Unknown => return Err(UpdateFailure::new("version_unknown")),
@@ -339,39 +359,35 @@ async fn failed(
     cx: &Context,
     install: &Installed,
     before: Option<String>,
-    attempted: bool,
+    attempt: Attempt,
     error: UpdateFailure,
 ) -> AppRow {
-    let refreshed = detect(cx).await;
-    let before = before.as_deref();
-    let after = refreshed
-        .as_ref()
-        .and_then(|found| found.version.as_deref());
-    if let (Some(before), Some(after)) = (before, after)
-        && change(Some(before), after) == Change::Down
-    {
-        return row(
-            install,
-            Status::Failed,
-            Some(before),
-            Some(after),
-            "version_went_down",
-            attempted,
-        );
-    }
     if !error.output.is_empty() {
         cx.record(|record| record.installer_output(&error.output));
     }
     if let Some(cause) = error.cause {
         cx.record(|record| record.blame(cause, error.reason));
     }
+    let after = match attempt.observed {
+        Some(observed) => Some(observed),
+        None => read_version(cx, &install.path).await.0,
+    };
+    let before = before.as_deref();
+    let after = after.as_deref();
+    let went_down = before
+        .zip(after)
+        .is_some_and(|(before, after)| change(Some(before), after) == Change::Down);
     row(
         install,
         Status::Failed,
         before,
         after,
-        error.code,
-        attempted,
+        if went_down {
+            "version_went_down"
+        } else {
+            error.code
+        },
+        attempt.started,
     )
 }
 
