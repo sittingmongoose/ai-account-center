@@ -1946,7 +1946,7 @@ fn rank_codex_groups(
     let grouped = pass.grouped();
     if grouped && !pass.deferred.is_empty() {
         let deferred = std::mem::take(&mut pass.deferred);
-        if !collector.truncated {
+        if !collector.truncated && !collector.search_limits.contains_key("codex") {
             pass.order.extend(deferred);
         }
     }
