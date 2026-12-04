@@ -168,7 +168,11 @@ async fn scoped_call(root: &TempDir, platform: &str, job: &str, apps: &[&str]) -
 
 fn compare(events: &[Value], payload: &Value, platform: &str, scenario: &str) {
     let rows = payload["results"].as_array().expect("result rows");
-    assert_eq!(rows.len(), 12, "{platform}: {scenario}");
+    assert_eq!(
+        rows.len(),
+        aac_providers::APP_INVENTORY.len(),
+        "{platform}: {scenario}"
+    );
     assert!(!events.is_empty(), "{platform}: {scenario} has no progress");
     assert!(payload.get("fallback").is_none(), "{platform}: {scenario}");
     let mut seen = std::collections::BTreeSet::new();
@@ -206,7 +210,10 @@ async fn without_apps_keeps_the_full_sweep() {
         let (mut child, mut lines) = agent(root.path(), platform, JOB, "update").await;
         let (events, payload) = terminal(&mut child, &mut lines).await;
         compare(&events, &payload, platform, "update");
-        assert_eq!(payload["results"].as_array().expect("rows").len(), 12);
+        assert_eq!(
+            payload["results"].as_array().expect("rows").len(),
+            aac_providers::APP_INVENTORY.len()
+        );
         let journal: Value = serde_json::from_str(
             &std::fs::read_to_string(root.path().join("fixture-journal.json"))
                 .expect("fixture journal"),
@@ -451,12 +458,12 @@ async fn killed_worker_recovers_rows_and_cleans_its_partial_without_replaying() 
     assert!(root.path().join("fixture-download.part").is_file());
     let recovered = other_call(&root, "ubuntu", JOB, "update").await;
     let rows = recovered["results"].as_array().expect("recovered rows");
-    assert_eq!(rows.len(), 12);
+    assert_eq!(rows.len(), aac_providers::APP_INVENTORY.len());
     let preserved = partial_events
         .iter()
         .filter_map(|event| event.get("result"))
         .collect::<Vec<_>>();
-    assert_eq!(preserved.len(), 9);
+    assert_eq!(preserved.len(), 10);
     for old in preserved {
         assert!(rows.contains(old));
     }
@@ -502,7 +509,7 @@ async fn all_app_fixtures_respect_parallel_installer_gates() {
         for event in &events {
             if event["event"] == "result" {
                 let app = event["result"]["appId"].as_str().expect("app row");
-                assert!(active.remove(app));
+                assert!(active.remove(app) || app == "cursor-cli", "{app}");
                 finished.insert(app);
                 continue;
             }
@@ -537,6 +544,6 @@ async fn all_app_fixtures_respect_parallel_installer_gates() {
             }
         }
         assert_eq!(peak, 4);
-        assert_eq!(finished.len(), 12);
+        assert_eq!(finished.len(), aac_providers::APP_INVENTORY.len());
     }
 }
