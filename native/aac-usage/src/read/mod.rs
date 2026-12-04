@@ -2909,6 +2909,53 @@ mod tests {
     }
 
     #[test]
+    fn r76_fix3_a_file_cut_before_its_first_turn_is_emitted_once() {
+        let home = r76_home(&[]);
+        r76_write(&home.sessions, &r76_copy(0, 6, 20, R76_RECENT_MS));
+        let want = r76_reference(&home.sessions)[&r76_key(0)];
+        let mut server = R76Server {
+            line_budget: Some(2),
+            ..R76Server::default()
+        };
+        let cut = r76_pass(&home.sessions, &mut server, None, 30.0, 0, 0);
+        assert!(cut.cut && cut.tokens.is_empty(), "the cut must fall before the first turn");
+        server.line_budget = None;
+        let resumed = r76_pass(&home.sessions, &mut server, None, 30.0, 0, 0);
+        assert!(!resumed.cut);
+        assert_eq!(server.rows[&r76_key(0)], want);
+        assert_eq!(
+            server.emitted.get(&r76_key(0)),
+            Some(&1),
+            "a session first sent by its resumed pass is emitted once"
+        );
+    }
+
+    #[test]
+    fn r76_fix3_a_pass_that_only_advances_a_resumed_file_counts_as_progress() {
+        let home = r76_home(&[]);
+        r76_write(&home.sessions, &r76_copy(0, 6, 20, R76_RECENT_MS));
+        let want = r76_reference(&home.sessions)[&r76_key(0)];
+        let mut server = R76Server {
+            line_budget: Some(4),
+            ..R76Server::default()
+        };
+        let first = r76_pass(&home.sessions, &mut server, None, 30.0, 0, 0);
+        assert!(first.cut && first.added == 1);
+        server.line_budget = Some(3);
+        let second = r76_pass(&home.sessions, &mut server, None, 30.0, 0, 0);
+        assert!(second.cut, "the second pass must cut the resumed file again");
+        assert!(
+            second.added > 0,
+            "a pass that advances a resumed file has made progress"
+        );
+        server.line_budget = None;
+        let last = r76_pass(&home.sessions, &mut server, None, 30.0, 0, 0);
+        assert!(!last.cut);
+        assert_eq!(server.rows[&r76_key(0)], want);
+        r76_rows_once(&server);
+    }
+
+    #[test]
     fn r76_fix2_a_search_limit_that_drops_the_saved_root_holds_the_shorter_copy() {
         let (home, mut server, settled) = r76_saved_owners(1, false, 3);
         let saved = server.rows[&r76_key(0)];
