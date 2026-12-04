@@ -302,7 +302,12 @@ async fn failed(
         error.output.as_str()
     };
     if !output.is_empty() {
-        cx.record(|record| record.installer_output(output));
+        let output = output
+            .lines()
+            .map(|line| shared::scrub_paths(&cx.host, line))
+            .collect::<Vec<_>>()
+            .join("\n");
+        cx.record(|record| record.installer_output(&output));
     }
     if let Some(cause) = error.cause {
         cx.record(|record| record.blame(cause, error.reason));

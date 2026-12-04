@@ -312,6 +312,29 @@ impl Job {
         self.host_done(host);
     }
 
+    fn finish_call(&mut self, host: Host, call: &HostCall, older: bool) -> bool {
+        if older {
+            self.owe_agent_update(host);
+        }
+        if let Some(message) = call.setup_message() {
+            self.fill(host, "failed", message);
+            self.host_done(host);
+            false
+        } else {
+            self.finish_host(host, call.event(), call.timed_out(), older);
+            self.pending_acp(host).is_some()
+        }
+    }
+
+    fn owe_agent_update(&mut self, host: Host) {
+        for app in self.apps(host) {
+            if SINCE_RELEASE_77.contains(&app) && self.has(host, app).is_none() {
+                self.results
+                    .push(rows::blank(host, app, "failed", "agent_update_required"));
+            }
+        }
+    }
+
     fn pending_acp(&self, host: Host) -> Option<usize> {
         self.has(host, ACP).filter(|&index| {
             host.os == "ubuntu"
@@ -806,19 +829,9 @@ impl AppUpdates {
         if let Err(error) = &call.terminal {
             tracing::warn!(host=host.id,cause=?error.cause,"app update transport ended early");
         }
-        let event = call.event();
-        let timed_out = call.timed_out();
         let mut follow_up = false;
-        self.change(|job| {
-            if let Some(message) = call.setup_message() {
-                job.fill(host, "failed", message);
-                job.host_done(host);
-            } else {
-                job.finish_host(host, event, timed_out, older);
-                follow_up = job.pending_acp(host).is_some();
-            }
-        })
-        .await;
+        self.change(|job| follow_up = job.finish_call(host, &call, older))
+            .await;
         if follow_up {
             let call = self
                 .call_host(host, &id, &cancel, true, Instant::now(), &[])

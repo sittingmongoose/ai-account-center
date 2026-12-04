@@ -1,4 +1,7 @@
-use super::{Job, RETIRED_SINCE_RELEASE_77, clock, expected_results, host_progress, hosts, rows};
+use super::{
+    Job, RETIRED_SINCE_RELEASE_77, SINCE_RELEASE_77, clock, expected_results, host_progress, hosts,
+    rows,
+};
 use aac_core::{Cause, Failure, sha256_hex};
 use aac_files::{
     BackupClass, Class, OwnedStore, Registry, StoreSpec,
@@ -138,11 +141,53 @@ impl Writer {
         );
         legacy.expected_results = job.expected_results.map(|n| n.min(legacy_scope));
         let bytes = serde_json::to_vec(&json!({"job":legacy})).map_err(|_| damaged())?;
-        let expanded = serde_json::to_vec(&json!({"legacyDigest":sha256_hex(&bytes),"job":job}))
-            .map_err(|_| damaged())?;
+        let expanded = serde_json::to_vec(&json!({
+            "legacyDigest": sha256_hex(&bytes),
+            "job": release_76_view(job),
+            RELEASE_77: {"job": job},
+        }))
+        .map_err(|_| damaged())?;
         self.legacy.write(&bytes)?;
         self.expanded.write(&expanded)
     }
+}
+
+const RELEASE_77: &str = "release77";
+
+fn release_76_view(job: &Job) -> Job {
+    let newer = |app: &str| SINCE_RELEASE_77.contains(&app);
+    let mut view = job.clone();
+    view.results
+        .retain(|row| row["appId"].as_str().is_none_or(|app| !newer(app)));
+    if let Some(hosts_map) = view.hosts.as_mut() {
+        for value in hosts_map.values_mut() {
+            if value["currentApp"].as_str().is_some_and(newer) {
+                value["currentApp"] = Value::Null;
+            }
+        }
+    }
+    if let Some(scope) = view.scope.as_mut() {
+        for apps in scope.values_mut() {
+            if let Some(list) = apps.as_array_mut() {
+                list.retain(|app| app.as_str().is_some_and(|app| !newer(app)));
+            }
+        }
+        scope.retain(|_, apps| apps.as_array().is_some_and(|apps| !apps.is_empty()));
+        let remaining: usize = scope
+            .values()
+            .filter_map(Value::as_array)
+            .map(Vec::len)
+            .sum();
+        view.expected_results = Some(remaining);
+        if scope.is_empty() {
+            view.scope = None;
+            view.hosts = Some(Map::new());
+            view.active_platform = None;
+        } else if let Some(hosts_map) = view.hosts.as_mut() {
+            hosts_map.retain(|id, _| scope.contains_key(id));
+        }
+    }
+    view
 }
 
 fn read_bytes(root: &Path, name: &str, cap: usize) -> Option<Vec<u8>> {
@@ -174,10 +219,20 @@ pub(super) fn load(root: &Path) -> Option<Job> {
                     .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
             }
         });
-    let mut job = expanded.and_then(decode).or_else(|| {
-        old.and_then(|raw| serde_json::from_slice(&raw).ok())
-            .and_then(decode)
-    })?;
+    let mut job = expanded
+        .and_then(|expanded| {
+            let id = expanded["job"]["id"].clone();
+            expanded
+                .get(RELEASE_77)
+                .cloned()
+                .filter(|newer| newer["job"]["id"] == id)
+                .and_then(decode)
+                .or_else(|| decode(expanded))
+        })
+        .or_else(|| {
+            old.and_then(|raw| serde_json::from_slice(&raw).ok())
+                .and_then(decode)
+        })?;
     if job.running() && !alive(&root.join("dashboard-update.lock")).unwrap_or(true) {
         job.state = "failed".into();
         job.finished_at = Some(clock());
