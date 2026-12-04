@@ -838,6 +838,10 @@ fn tool_ids_are_fixed_words() {
         "unlisted"
     );
     assert_eq!(
+        common::tool_id(&argv(&["x"]), Some("grok update (Mac GUI)")),
+        "grok"
+    );
+    assert_eq!(
         common::tool_id(&argv(&["x"]), Some("fixture updater")),
         "unlisted"
     );
@@ -861,6 +865,7 @@ fn tool_ids_are_fixed_words() {
             "codex",
             "cursor",
             "cursor-agent",
+            "grok",
             "ditto",
             "dpkg",
             "dpkg-query",

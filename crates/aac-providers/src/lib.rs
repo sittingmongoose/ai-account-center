@@ -425,6 +425,7 @@ mod tests {
                 "t3-acp-adapters",
                 "t3-code",
                 "cursor-cli",
+                "grok-build",
                 "antigravity-acp"
             ]
         );

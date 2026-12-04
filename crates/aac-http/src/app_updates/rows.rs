@@ -196,6 +196,7 @@ pub(super) fn normalize(host: Host, app: &str, row: &Value) -> Option<Value> {
             app == "muse-code" && matches!(status, "failed" | "restart_failed")
         }
         "cursor_updated" => app == "cursor-cli" && status == "updated",
+        "grok_updated" => app == "grok-build" && status == "updated",
         "cursor_update_staged" => app == "cursor-cli" && windows && status == "action_required",
         "antigravity_acp_updated" => app == "antigravity-acp" && status == "updated",
         "antigravity_acp_newer_kept" => app == "antigravity-acp" && status == "current",
@@ -211,7 +212,7 @@ pub(super) fn normalize(host: Host, app: &str, row: &Value) -> Option<Value> {
         }
         "mac_keychain_locked" | "mac_gui_unavailable" | "mac_gui_cleanup_failed" => {
             host.os == "mac"
-                && ["muse-code", "cursor-cli"].contains(&app)
+                && ["muse-code", "cursor-cli", "grok-build"].contains(&app)
                 && matches!(status, "failed" | "restart_failed")
         }
         "codex_sessions_stopped" => {

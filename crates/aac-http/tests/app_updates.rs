@@ -166,7 +166,7 @@ async fn service_fixture_child() {
         ("updated", hosts().len()),
         ("held", hosts().len()),
         ("action_required", hosts().len()),
-        ("not_installed", 9 * hosts().len()),
+        ("not_installed", 10 * hosts().len()),
     ] {
         assert_eq!(
             rows.iter().filter(|r| r["status"] == status).count(),

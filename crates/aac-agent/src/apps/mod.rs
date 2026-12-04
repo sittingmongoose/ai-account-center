@@ -217,6 +217,60 @@ fn checked_version(value: Option<&str>, pattern: &regex::Regex, max: usize) -> O
         .map(str::to_owned)
 }
 
+static GROK_RELEASE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"\A[0-9]+\.[0-9]+\.[0-9]+\z").expect("Grok Build release pattern")
+});
+static GROK_DOWNLOAD: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"\Aagent-host-([0-9]+\.[0-9]+\.[0-9]+)-[a-z0-9-]+\z")
+        .expect("Grok Build download pattern")
+});
+
+fn grok_binary(home: &Path, windows: bool) -> Option<PathBuf> {
+    let names: &[&str] = if windows {
+        &["agent-host.exe", "grok.exe", "agent.exe"]
+    } else {
+        &["grok", "agent", "agent-host"]
+    };
+    names
+        .iter()
+        .map(|name| home.join(".grok/bin").join(name))
+        .find(|path| path.is_file())
+}
+
+fn grok_download_version(path: &Path) -> Option<String> {
+    let target = real(path);
+    let name = target.file_name()?.to_str()?;
+    Some(GROK_DOWNLOAD.captures(name)?[1].to_owned())
+}
+
+fn grok_stored_version(home: &Path) -> Option<String> {
+    let Read::Bytes(bytes, _) = read::read(
+        &home.join(".grok/bin/agent-host.version"),
+        &ReadPolicy::capped(64),
+    ) else {
+        return None;
+    };
+    let text = std::str::from_utf8(&bytes).ok()?.trim().to_owned();
+    checked_version(Some(&text), &GROK_RELEASE, 32)
+}
+
+fn moved_to_grok(home: &Path) -> bool {
+    [
+        std::env::var_os("CURSOR_CONFIG_DIR").map(PathBuf::from),
+        std::env::var_os("XDG_CONFIG_HOME").map(|root| PathBuf::from(root).join("cursor")),
+        Some(home.join(".config/cursor")),
+        Some(home.join(".cursor")),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|folder| folder.is_absolute())
+    .any(|folder| folder.join("grok-switch.json").is_file())
+}
+
+fn leads_to_grok(home: &Path, path: &Path) -> bool {
+    real(path).starts_with(real(&home.join(".grok")))
+}
+
 #[derive(Default)]
 struct Install {
     manager: Option<&'static str>,
@@ -374,6 +428,7 @@ async fn inventory(host: &Host, probe: &impl Probe) -> Value {
         adapters,
         t3,
         cursor,
+        grok,
         acp,
     ) = tokio::join!(
         cli::detect(host, probe, "agy"),
@@ -387,6 +442,7 @@ async fn inventory(host: &Host, probe: &impl Probe) -> Value {
         async { adapters::detect(host) },
         packages::t3(host, probe),
         cli::cursor(host, probe),
+        cli::grok(host, probe),
         async { packages::antigravity_acp(host) },
     );
     let apps: Vec<_> = aac_providers::app_inventory()
@@ -402,6 +458,7 @@ async fn inventory(host: &Host, probe: &impl Probe) -> Value {
             adapters,
             t3,
             cursor,
+            grok,
             acp,
         ])
         .map(|(id, install)| row(id, install))

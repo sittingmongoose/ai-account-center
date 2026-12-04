@@ -259,6 +259,12 @@ impl Job {
                 self.fill(host, "failed", "host_unavailable")
             }
             Some(Event::Result { value, .. }) => {
+                let reported: Vec<&str> = value["results"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|row| row["appId"].as_str())
+                    .collect();
                 for app in self.apps(host) {
                     let mut candidates = value["results"]
                         .as_array()
@@ -280,11 +286,19 @@ impl Job {
                             self.results[index] = valid;
                         }
                     } else {
-                        self.results.push(
-                            valid.unwrap_or_else(|| {
-                                rows::blank(host, app, "failed", "helper_invalid")
-                            }),
-                        );
+                        let predates = row.is_none()
+                            && !reported.is_empty()
+                            && self
+                                .apps(host)
+                                .iter()
+                                .all(|other| *other == app || reported.contains(other));
+                        let code = if predates {
+                            "agent_update_required"
+                        } else {
+                            "helper_invalid"
+                        };
+                        self.results
+                            .push(valid.unwrap_or_else(|| rows::blank(host, app, "failed", code)));
                     }
                 }
             }

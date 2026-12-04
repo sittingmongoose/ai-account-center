@@ -15,7 +15,7 @@ mod xml;
 mod tests;
 
 pub(super) use bridge::{BridgeMode, codex_bridge};
-pub(super) use gui::{GuiAction, MUSE_WARM_PROMPT, mac_gui_command};
+pub(super) use gui::{GuiAction, MUSE_WARM_PROMPT, mac_gui_argv, mac_gui_command};
 
 pub(super) const DESKTOP_DOWNLOAD_MAXIMUM: u64 = 2 * 1024 * 1024 * 1024;
 pub(super) const DESKTOP_DOWNLOAD_TIMEOUT: u64 = 900;

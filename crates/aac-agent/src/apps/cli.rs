@@ -256,6 +256,9 @@ pub(super) async fn cursor(host: &Host, probe: &impl Probe) -> Option<Install> {
     } else {
         &["cursor-agent"]
     };
+    if moved_to_grok(&host.home) {
+        return None;
+    }
     if !launcher.is_file() {
         return host
             .effective_path()
@@ -271,6 +274,9 @@ pub(super) async fn cursor(host: &Host, probe: &impl Probe) -> Option<Install> {
         }
     } else {
         let target = real(&launcher);
+        if leads_to_grok(&host.home, &launcher) {
+            return None;
+        }
         if !target.starts_with(real(&host.home.join(".local/share/cursor-agent/versions")))
             || target.file_name() != Some(OsStr::new("cursor-agent"))
         {
@@ -287,6 +293,23 @@ pub(super) async fn cursor(host: &Host, probe: &impl Probe) -> Option<Install> {
         } else {
             probe.version(&launcher).await
         }
+    };
+    Some(Install::new("native", current))
+}
+
+pub(super) async fn grok(host: &Host, probe: &impl Probe) -> Option<Install> {
+    let windows = host.platform == Platform::Windows;
+    let binary = grok_binary(&host.home, windows)?;
+    let read = if host.platform == Platform::Mac {
+        grok_download_version(&binary)
+    } else if windows {
+        grok_stored_version(&host.home)
+    } else {
+        None
+    };
+    let current = match read {
+        Some(found) => version(Some(&found)),
+        None => probe.version(&binary).await,
     };
     Some(Install::new("native", current))
 }
@@ -359,6 +382,85 @@ mod tests {
             std::fs::write(folder.join("node.exe"), b"fixture").expect("fixture");
             std::fs::write(folder.join("index.js"), b"fixture").expect("fixture");
         }
+    }
+
+    struct Idle;
+
+    impl Probe for Idle {
+        async fn run(&self, _: &Path, _: &[OsString], _: u64) -> ProbeResult {
+            ProbeResult::Output("grok 2.0.9 (a43f92cc35ed, public 1.0.100) [unified]\n".into())
+        }
+    }
+
+    fn home(root: &Path, platform: Platform) -> Host {
+        Host {
+            platform,
+            home: root.join("home"),
+            local: root.join("home/AppData/Local"),
+            roaming: root.join("home/AppData/Roaming"),
+            program_files: root.join("Program Files"),
+            path: Vec::new(),
+            path_ext: vec![".EXE".into()],
+            powershell: None,
+            npm_prefix: None,
+            arch: "x86_64",
+            system_root: Some(root.join("system")),
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cursor_cli_moved_to_grok_build_leaves_the_inventory_and_grok_build_joins_it() {
+        let root = tempfile::tempdir().expect("root");
+        let launcher = root.path().join("home/.local/bin/cursor-agent");
+        std::fs::create_dir_all(launcher.parent().expect("bin")).expect("bin");
+        let kept = root
+            .path()
+            .join("home/.local/share/cursor-agent/versions/2026.12.02-8b70b6c");
+        std::fs::create_dir_all(&kept).expect("versions");
+        std::fs::write(kept.join("cursor-agent"), "fixture").expect("fixture");
+        std::os::unix::fs::symlink(
+            "../share/cursor-agent/versions/2026.12.02-8b70b6c/cursor-agent",
+            &launcher,
+        )
+        .expect("link");
+        let host = home(root.path(), Platform::Mac);
+        assert!(cursor(&host, &Idle).await.is_some());
+        assert!(grok(&host, &Idle).await.is_none());
+        std::fs::create_dir_all(root.path().join("home/.grok/downloads")).expect("downloads");
+        let agent_host = root
+            .path()
+            .join("home/.grok/downloads/agent-host-2.0.9-macos-arm64");
+        std::fs::write(&agent_host, "fixture").expect("fixture");
+        std::fs::create_dir_all(root.path().join("home/.grok/bin")).expect("bin");
+        std::os::unix::fs::symlink(
+            "../downloads/agent-host-2.0.9-macos-arm64",
+            root.path().join("home/.grok/bin/agent-host"),
+        )
+        .expect("link");
+        std::fs::remove_file(&launcher).expect("unlink");
+        std::os::unix::fs::symlink("../.grok/bin/agent-host", &launcher).expect("link");
+        assert!(cursor(&host, &Idle).await.is_none());
+        assert_eq!(
+            grok(&host, &Idle)
+                .await
+                .map(|found| (found.manager, found.version)),
+            Some((Some("native"), Some("2.0.9".into())))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_windows_cursor_cli_with_a_switch_record_leaves_the_inventory() {
+        let root = tempfile::tempdir().expect("root");
+        let folder = root.path().join("home/AppData/Local/cursor-agent");
+        std::fs::create_dir_all(&folder).expect("folder");
+        std::fs::write(folder.join("cursor-agent.ps1"), "launcher fixture").expect("fixture");
+        let host = home(root.path(), Platform::Windows);
+        assert!(cursor(&host, &Idle).await.is_some());
+        let record = root.path().join("home/.cursor/grok-switch.json");
+        std::fs::create_dir_all(record.parent().expect("folder")).expect("folder");
+        std::fs::write(&record, r#"{"schema":1,"state":"pending"}"#).expect("record");
+        assert!(cursor(&host, &Idle).await.is_none());
     }
 
     #[test]

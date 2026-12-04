@@ -11,6 +11,7 @@
     "t3-acp-adapters": "T3 ACP adapters",
     "t3-code": "T3 Code",
     "cursor-cli": "Cursor CLI",
+    "grok-build": "Grok Build",
     "antigravity-acp": "Antigravity ACP (T3)"
   },
   "legacyApps": [
@@ -76,6 +77,7 @@
     "mac_gui_unavailable": "The Mac login session is unavailable. Sign in to the Mac desktop, then run Update apps again.",
     "mac_gui_cleanup_failed": "The Mac GUI update worker could not be stopped. Check the Mac before running Update apps again.",
     "cursor_updated": "Updated Cursor CLI. Running agents keep their version until they are started again.",
+    "grok_updated": "Updated Grok Build. Running agents keep their version until they are started again.",
     "cursor_update_staged": "Cursor staged its update while an agent is running. Let the agent finish, then run Update apps again.",
     "cursor_signin_needed": "Sign-in needed: Cursor refused the CLI's sign-in when it checked for updates (HTTP 401), so nothing changed. Run cursor-agent login in a terminal on this computer, then run Update apps again. AAC never stores or asks for credentials.",
     "cursor_shadowed": "Cursor CLI's own install is at the version shown, but another cursor-agent comes first on PATH and runs instead. Remove that copy, or put Cursor's own folder first, then run Update apps again.",
@@ -162,6 +164,7 @@
     "codex",
     "cursor",
     "cursor-agent",
+    "grok",
     "ditto",
     "dpkg",
     "dpkg-query",

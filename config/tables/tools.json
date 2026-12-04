@@ -55,6 +55,7 @@
     "t3-acp-adapters",
     "t3-code",
     "cursor-cli",
+    "grok-build",
     "antigravity-acp"
   ],
   "legacyRebuildThrough": { "claude": 5, "codex": 6, "muse": 6 },

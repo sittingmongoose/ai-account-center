@@ -13,6 +13,7 @@ mod antigravity;
 mod cli;
 mod cursor;
 mod desktop;
+mod grok;
 mod t3;
 mod zcode;
 
@@ -92,6 +93,7 @@ pub(crate) fn updater(app: &str) -> Option<&'static dyn AppUpdater> {
         "t3-acp-adapters" => &zcode::ADAPTERS,
         "t3-code" => &t3::T3,
         "cursor-cli" => &cursor::CURSOR,
+        "grok-build" => &grok::GROK,
         "antigravity-acp" => &antigravity::ACP,
         _ => return None,
     })

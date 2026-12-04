@@ -17,7 +17,7 @@ pub(crate) const NO_AUTO_UPDATE: [(&str, &str); 5] = [
     ("CODEX_NON_INTERACTIVE", "1"),
 ];
 
-pub(crate) const TOOLS: &str = "agy antigravity apt apt-cache apt-get bun claude codesign codex cursor cursor-agent \
+pub(crate) const TOOLS: &str = "agy antigravity apt apt-cache apt-get bun claude codesign codex cursor cursor-agent grok \
      ditto dpkg dpkg-query hdiutil launchctl lsof msiexec muse node npm npx omp open pnpm \
      powershell ps pwsh python spctl sudo systemctl systemd-run t3 winget wt zcode";
 

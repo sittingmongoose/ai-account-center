@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 
 const OLD: &str = "2.0.8";
 const NEW: &str = "2.0.9";
+#[cfg(unix)]
 const OFFLINE: &str = "Error: couldn't reach a Grok update source:\n  http://127.0.0.1:1: GET http://127.0.0.1:1/latest?nocache: error sending request for url (http://127.0.0.1:1/latest?nocache): client error (Connect): tcp connect error: Connection refused (os error 111)";
 
 type Script = Arc<Mutex<Vec<Vec<OsString>>>>;
@@ -73,14 +74,12 @@ fn installed(root: &Path) -> PathBuf {
 }
 
 fn windows(root: &Path) -> (PathBuf, PathBuf) {
-    let bin = root.join("home/.grok/bin");
+    let bin = root.join("home").join(".grok/bin");
     for name in ["agent-host.exe", "grok.exe", "agent.exe"] {
         executable(&bin.join(name), "fixture");
     }
     executable(&bin.join("agent-host.version"), "2.0.8\n");
-    let shim = root.join("home/AppData/Local/cursor-agent/grok.cmd");
-    executable(&shim, "launcher fixture\n");
-    (bin, shim)
+    (bin.join("agent-host.exe"), bin.join("agent-host.version"))
 }
 
 fn context(root: &Path, platform: Platform, system: Arc<dyn System>) -> Context {
@@ -141,6 +140,30 @@ fn system(
     (inner, runs)
 }
 
+#[cfg(unix)]
+fn mac_session(seen: Script) -> Arc<dyn System> {
+    FakeSystem::answering(move |spec| {
+        let words: Vec<String> = spec
+            .argv
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        seen.lock().expect("runs").push(spec.argv.clone());
+        assert_eq!(
+            words[0], "/bin/launchctl",
+            "the Grok Build launcher itself never runs on the Mac"
+        );
+        match words.get(1).map(String::as_str) {
+            Some("print") if words[2].matches('/').count() == 1 => Ok(CommandOutput::default()),
+            Some("print") => Ok(CommandOutput {
+                stdout: "\tstate = not running\n\tlast exit code = 0\n".into(),
+            }),
+            Some("bootstrap" | "bootout") => Ok(CommandOutput::default()),
+            other => panic!("only launchctl may run: {other:?}"),
+        }
+    })
+}
+
 fn pair(row: &Value, left: &str, right: &str) -> (Option<String>, Option<String>) {
     (
         row[left].as_str().map(str::to_owned),
@@ -184,27 +207,36 @@ async fn a_migrated_grok_build_on_ubuntu_is_found_inside_its_own_folder() {
 async fn a_grok_build_on_the_mac_is_read_from_its_link_without_running_the_launcher() {
     let root = tempfile::tempdir().expect("root");
     installed(root.path());
-    let cx = context(
-        root.path(),
-        Platform::Mac,
-        FakeSystem::answering(|_| panic!("no launcher may run on the Mac")),
-    );
+    let runs: Script = Arc::new(Mutex::new(Vec::new()));
+    let cx = context(root.path(), Platform::Mac, mac_session(runs.clone()));
     let row = attempt(grok(), &cx).await.to_value();
     assert_eq!(
         pair(&row, "status", "version"),
         (Some("current".into()), Some(NEW.into()))
     );
+    let words: Vec<String> = runs
+        .lock()
+        .expect("runs")
+        .iter()
+        .map(|argv| argv[1].to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(words, ["print", "bootstrap", "print", "bootout"]);
 }
 
 #[tokio::test]
-async fn a_grok_build_on_windows_reads_the_vendors_version_file_and_updates_through_its_shim() {
+async fn a_grok_build_on_windows_reads_the_vendors_version_file_and_updates_its_binary_directly() {
     let root = tempfile::tempdir().expect("root");
-    let (bin, shim) = windows(root.path());
-    let version_file = bin.join("agent-host.version");
+    let (binary, version_file) = windows(root.path());
     let version = Arc::new(Mutex::new(OLD.to_owned()));
     let (fake, runs) = system(version, move |version, text| {
-        let shim = shim.to_string_lossy();
-        assert!(text.contains(shim.as_ref()), "update ran the shim: {text}");
+        assert!(
+            text.contains("agent-host.exe"),
+            "update ran the binary: {text}"
+        );
+        assert!(
+            !text.contains("powershell") && !text.contains(".ps1") && !text.contains(".cmd"),
+            "no script runs for Grok Build on Windows: {text}"
+        );
         executable(&version_file, "2.0.9\n");
         *version.lock().expect("version") = NEW.to_owned();
         Ok(())
@@ -220,16 +252,25 @@ async fn a_grok_build_on_windows_reads_the_vendors_version_file_and_updates_thro
         (Some(OLD.into()), Some(NEW.into()))
     );
     assert_eq!(
-        (row["updateAttempted"].as_bool(), row["manager"].as_str()),
-        (Some(true), Some("native"))
+        (
+            row["updateAttempted"].as_bool(),
+            row["manager"].as_str(),
+            row["diagnostics"]["owner"]["executable"].as_str(),
+        ),
+        (
+            Some(true),
+            Some("native"),
+            Some(shared::display_path(&cx.host, &binary).as_str())
+        )
     );
-    assert!(
-        runs.lock()
-            .expect("runs")
-            .iter()
-            .all(|argv| argv.last() != Some(&OsString::from("--version"))),
+    let runs = runs.lock().expect("runs").clone();
+    assert_eq!(
+        runs.len(),
+        1,
         "the installed version came from the vendor's version file"
     );
+    assert_eq!(Path::new(&runs[0][0]), binary.as_path());
+    assert_eq!(runs[0][1], "update");
 }
 
 #[tokio::test]
@@ -333,10 +374,14 @@ async fn a_grok_update_that_cannot_reach_its_source_fails_and_keeps_the_output()
     );
     assert_eq!(row["updateAttempted"], true);
     let diagnostics = &row["diagnostics"];
-    assert_eq!(
-        diagnostics["output"],
-        "Error: couldn't reach a Grok update source:"
+    let output = diagnostics["output"]
+        .as_str()
+        .expect("the vendor's words are kept");
+    assert!(
+        output.starts_with("Error: couldn't reach a Grok update source:"),
+        "{output}"
     );
+    assert!(output.contains("Connection refused"), "{output}");
     assert_eq!(diagnostics["tool"], "grok");
     assert_eq!(diagnostics["exitCode"], 1);
     assert_eq!(diagnostics["cause"], "installer_failed");

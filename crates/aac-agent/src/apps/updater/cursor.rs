@@ -369,6 +369,13 @@ pub(super) async fn detect(cx: &Context) -> Option<Installed> {
     let platform = cx.platform;
     let path = launcher(cx);
     let copies = path_copies(cx);
+    if crate::apps::moved_to_grok(&cx.host.home)
+        || (platform != Platform::Windows
+            && path.is_file()
+            && crate::apps::leads_to_grok(&cx.host.home, &path))
+    {
+        return None;
+    }
     if !path.is_file() {
         let first = copies.first()?;
         let mut install = Installed::new(APP, platform, first.clone(), None, "unsupported");

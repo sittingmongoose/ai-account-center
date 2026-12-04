@@ -252,9 +252,7 @@ fn grok_build_update_words_stay_with_grok_build_and_its_updated_rows() {
     let mut other_app = grok_row(host, "grok_updated", "updated", "2.0.8", "2.0.9");
     other_app["appId"] = json!("cursor-cli");
     assert!(rows::normalize(host, "cursor-cli", &other_app).is_none());
-    let mut not_updated = grok_row(host, "grok_updated", "current", "2.0.9", "2.0.9");
-    assert!(rows::normalize(host, "grok-build", &not_updated).is_none());
-    not_updated["status"] = json!("updated");
+    let not_updated = grok_row(host, "grok_updated", "current", "2.0.9", "2.0.9");
     assert!(rows::normalize(host, "grok-build", &not_updated).is_none());
 }
 

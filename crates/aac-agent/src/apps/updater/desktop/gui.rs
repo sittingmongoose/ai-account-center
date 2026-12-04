@@ -131,8 +131,24 @@ pub(crate) async fn mac_gui_command(
     action: GuiAction,
     timeout: Duration,
 ) -> Result<(), UpdateFailure> {
+    mac_gui_argv(
+        cx,
+        action.word(),
+        action.shown(),
+        action.argv(&cx.host.home),
+        timeout,
+    )
+    .await
+}
+
+pub(crate) async fn mac_gui_argv(
+    cx: &Context,
+    name: &'static str,
+    tool: &'static str,
+    argv: Vec<String>,
+    timeout: Duration,
+) -> Result<(), UpdateFailure> {
     let deadline = tokio::time::Instant::now() + timeout;
-    let argv = action.argv(&cx.host.home);
     let run = async |args: &[&str],
                      maximum: u64,
                      capture: bool,
@@ -155,7 +171,7 @@ pub(crate) async fn mac_gui_command(
     }
     let label = format!(
         "com.ccs.app-updates.{}.{}",
-        action.word(),
+        name,
         processes::unique_suffix()
     );
     let service = format!("{domain}/{label}");
@@ -206,7 +222,7 @@ pub(crate) async fn mac_gui_command(
             {
                 let shown: Vec<OsString> = argv.iter().map(OsString::from).collect();
                 if code == 0 {
-                    cx.record(|record| record.ran(&shown, Some(action.shown()), Some(0), None));
+                    cx.record(|record| record.ran(&shown, Some(tool), Some(0), None));
                     return Ok(());
                 }
                 let text = [
@@ -217,7 +233,7 @@ pub(crate) async fn mac_gui_command(
                 .filter(|part| !part.is_empty())
                 .collect::<Vec<_>>()
                 .join("\n");
-                cx.record(|record| record.ran(&shown, Some(action.shown()), Some(code), None));
+                cx.record(|record| record.ran(&shown, Some(tool), Some(code), None));
                 let lowered = text.to_lowercase();
                 let word = if lowered.contains("keychain")
                     || lowered.contains("errsecinteractionnotallowed")
