@@ -160,7 +160,10 @@ impl Worker {
         let journal_store = claim(&self.root, &self.name("journal.json"))?;
         let saved = self.journal()?;
         if !self.fixture() {
-            for app in APP_INVENTORY {
+            for app in APP_INVENTORY
+                .into_iter()
+                .filter(|app| !RETIRED.contains(app))
+            {
                 claim(&self.root, &format!("agent-worker-{app}"))?;
             }
         }
@@ -176,10 +179,12 @@ impl Worker {
             }
             for &app in &expected {
                 if !journal.results.contains_key(app) {
-                    journal.finish(
-                        app,
-                        result(platform, app, "unknown", "host_unknown", None, None, None),
-                    );
+                    let row = if RETIRED.contains(&app) {
+                        retired_row(platform, app)
+                    } else {
+                        result(platform, app, "unknown", "host_unknown", None, None, None)
+                    };
+                    journal.finish(app, row);
                 }
             }
             journal.save(&journal_store)?;
@@ -220,6 +225,14 @@ impl Worker {
             let mut position = 0;
             while position < pending.len() && workers.len() < MAX_PARALLEL {
                 let app = pending[position];
+                if RETIRED.contains(&app) {
+                    pending.remove(position);
+                    let row = retired_row(platform, app);
+                    journal.finish(app, row.clone());
+                    journal.save(&journal_store)?;
+                    progress.result(app, row).await?;
+                    continue;
+                }
                 let cancelled = self.cancelled(job)?;
                 let installed_here = all_installed || app == DESKTOP;
                 let needed = if installed_here && !cancelled {
@@ -742,6 +755,20 @@ impl Journal {
     fn payload(&self, platform: Platform) -> Value {
         json!({"results": self.expected(platform).into_iter().filter_map(|app| self.results.get(app)).collect::<Vec<_>>()})
     }
+}
+
+const RETIRED: [&str; 1] = ["cursor-cli"];
+
+fn retired_row(platform: Platform, app: &str) -> Value {
+    result(
+        platform,
+        app,
+        "not_installed",
+        "not_installed",
+        None,
+        None,
+        None,
+    )
 }
 
 fn result(

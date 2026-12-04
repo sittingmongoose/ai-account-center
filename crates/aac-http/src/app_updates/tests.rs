@@ -148,7 +148,7 @@ fn completed_rows_survive_connection_loss_and_malformed_terminal_replacements() 
             {"appId":"codex-desktop","platform":"windows","status":"unknown","messageCode":"host_timeout"}
         ]}),
     };
-    job.finish_host(host, Some(&final_), false);
+    job.finish_host(host, Some(&final_), false, false);
     assert_eq!(job.results.len(), 12);
     assert_eq!(job.results[0]["status"], "updated");
     job.finish();
@@ -315,6 +315,17 @@ fn release_76_results(host: Host) -> Vec<Value> {
         .collect()
 }
 
+fn release_76_retained_results(host: Host) -> Vec<Value> {
+    RELEASE_76_APPS
+        .iter()
+        .filter(|app| **app != "cursor-cli")
+        .map(|app| {
+            json!({"appId": app, "platform": host.os, "status": "current",
+                "messageCode": "current", "version": "1.2.3", "manager": "native"})
+        })
+        .collect()
+}
+
 #[test]
 fn an_agent_from_before_grok_build_owes_its_own_update_on_that_row_only() {
     let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
@@ -322,9 +333,9 @@ fn an_agent_from_before_grok_build_owes_its_own_update_on_that_row_only() {
     let event = Event::Result {
         protocol: 1,
         id: "release-76-agent".into(),
-        value: json!({"results": release_76_results(host)}),
+        value: json!({"results": release_76_retained_results(host)}),
     };
-    job.finish_host(host, Some(&event), false);
+    job.finish_host(host, Some(&event), false, true);
     assert_eq!(job.results.len(), 12);
     let at = job
         .has(host, "grok-build")
@@ -362,7 +373,7 @@ fn a_result_that_names_only_some_apps_stays_an_unsupported_result() {
             {"appId":"omp","platform":host.os,"status":"current","messageCode":"current","version":"1.2.3","manager":"native"}
         ]}),
     };
-    job.finish_host(host, Some(&event), false);
+    job.finish_host(host, Some(&event), false, false);
     let at = job.has(host, "grok-build").expect("row");
     assert_eq!(
         job.results[at]["message"],
@@ -373,12 +384,16 @@ fn a_result_that_names_only_some_apps_stays_an_unsupported_result() {
 }
 
 fn finished(job: &mut Job, host: Host, results: Vec<Value>) {
+    finished_by(job, host, results, false);
+}
+
+fn finished_by(job: &mut Job, host: Host, results: Vec<Value>, older: bool) {
     let event = Event::Result {
         protocol: 1,
         id: "terminal".into(),
         value: json!({ "results": results }),
     };
-    job.finish_host(host, Some(&event), false);
+    job.finish_host(host, Some(&event), false, older);
 }
 
 fn message_of(job: &Job, host: Host, app: &str) -> Value {
@@ -419,53 +434,17 @@ fn a_newer_result_that_drops_another_app_stays_an_unsupported_result() {
 }
 
 #[test]
-fn only_a_whole_valid_unscoped_release_76_inventory_owes_an_agent_update() {
+fn a_result_without_grok_build_owes_an_agent_update_only_after_the_agent_refused_it() {
     let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
-    let mut duplicate = release_76_results(host);
-    duplicate.push(duplicate[0].clone());
-    let mut invalid = release_76_results(host);
-    invalid[0]["status"] = json!("exploded");
-    let mut missing = release_76_results(host);
-    missing.pop();
-    for (case, results) in [
-        ("duplicate", duplicate),
-        ("invalid", invalid),
-        ("missing", missing),
-    ] {
-        let mut job = Job::new(format!("grok-{case}"), clock());
-        finished(&mut job, host, results);
+    for results in [release_76_retained_results(host), release_76_results(host)] {
+        let mut job = Job::new("grok-not-refused".into(), clock());
+        finished(&mut job, host, results.clone());
+        assert_eq!(message_of(&job, host, "grok-build"), UNSUPPORTED_RESULT);
+        let mut job = Job::new("grok-refused".into(), clock());
+        finished_by(&mut job, host, results, true);
         assert_eq!(
             message_of(&job, host, "grok-build"),
-            UNSUPPORTED_RESULT,
-            "{case}"
-        );
-    }
-    let mut scope = Map::new();
-    scope.insert(
-        host.id.to_owned(),
-        json!(rows::app_ids().collect::<Vec<_>>()),
-    );
-    let mut job = Job::retry("grok-scoped".into(), clock(), scope);
-    finished(&mut job, host, release_76_results(host));
-    assert_eq!(message_of(&job, host, "grok-build"), UNSUPPORTED_RESULT);
-}
-
-#[test]
-fn a_release_76_inventory_has_no_row_outside_the_older_apps() {
-    let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
-    let mut missing_id = grok_row(host, "current", "current", "2.0.9", "2.0.9");
-    missing_id.as_object_mut().expect("row").remove("appId");
-    let mut misspelled = grok_row(host, "current", "current", "2.0.9", "2.0.9");
-    misspelled["appId"] = json!("grok-buidl");
-    for (case, extra) in [("missing", missing_id), ("misspelled", misspelled)] {
-        let mut results = release_76_results(host);
-        results.push(extra);
-        let mut job = Job::new(format!("grok-extra-{case}"), clock());
-        finished(&mut job, host, results);
-        assert_eq!(
-            message_of(&job, host, "grok-build"),
-            UNSUPPORTED_RESULT,
-            "{case}"
+            "This computer's AAC agent needs an update before Update apps can run here."
         );
     }
 }
@@ -474,7 +453,7 @@ fn a_release_76_inventory_has_no_row_outside_the_older_apps() {
 fn a_release_76_agent_keeps_its_cursor_cli_row_out_of_the_job() {
     let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
     let mut job = Job::new("r76-agent-cursor".into(), clock());
-    finished(&mut job, host, release_76_results(host));
+    finished_by(&mut job, host, release_76_results(host), true);
     assert!(job.has(host, "cursor-cli").is_none(), "{:?}", job.results);
     assert_eq!(job.results.len(), rows::app_ids().count());
     assert_eq!(

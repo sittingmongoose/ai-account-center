@@ -1,4 +1,4 @@
-use super::{Job, clock, expected_results, host_progress, hosts, rows};
+use super::{Job, RETIRED_SINCE_RELEASE_77, clock, expected_results, host_progress, hosts, rows};
 use aac_core::{Cause, Failure, sha256_hex};
 use aac_files::{
     BackupClass, Class, OwnedStore, Registry, StoreSpec,
@@ -203,9 +203,12 @@ fn decode(saved: Value) -> Option<Job> {
         return None;
     }
     let started_at = date(&raw["startedAt"])?;
-    let mut scope = match raw.get("scope") {
-        None => None,
-        Some(value) => Some(decode_scope(value)?),
+    let (mut scope, retired) = match raw.get("scope") {
+        None => (None, 0),
+        Some(value) => {
+            let (scope, retired) = decode_scope(value)?;
+            (Some(scope), retired)
+        }
     };
     if scope.is_none()
         && raw["expectedResults"].as_u64() == Some(0)
@@ -241,12 +244,16 @@ fn decode(saved: Value) -> Option<Job> {
             .map(Vec::len)
             .sum()
     });
-    let expected_results = raw["expectedResults"]
-        .as_u64()
-        .map(|count| count as usize)
-        .filter(|count| {
-            *count >= results.len() && *count <= expected_results() && *count <= scoped_results
-        });
+    let expected_results = if retired > 0 {
+        Some(scoped_results)
+    } else {
+        raw["expectedResults"]
+            .as_u64()
+            .map(|count| count as usize)
+            .filter(|count| {
+                *count >= results.len() && *count <= expected_results() && *count <= scoped_results
+            })
+    };
     Some(Job {
         id: id.into(), state: state.into(), started_at, finished_at: date(&raw["finishedAt"]),
         active_platform: hosts().find(|host| raw["activePlatform"] == host.id).map(|host| host.id.into()),
@@ -276,26 +283,40 @@ fn decode(saved: Value) -> Option<Job> {
     })
 }
 
-fn decode_scope(value: &Value) -> Option<Map<String, Value>> {
+fn decode_scope(value: &Value) -> Option<(Map<String, Value>, usize)> {
     let saved = value.as_object().filter(|saved| !saved.is_empty())?;
     let mut scope = Map::new();
+    let mut retired = 0;
     for (id, apps) in saved {
         let host = hosts().find(|host| host.id == id)?;
         let apps = apps.as_array()?;
-        if apps.is_empty() || apps.len() > rows::app_ids().count() {
+        if apps.is_empty() || apps.len() > rows::app_ids().count() + RETIRED_SINCE_RELEASE_77.len()
+        {
             return None;
         }
         let mut kept = Vec::with_capacity(apps.len());
+        let mut dropped: Vec<&str> = Vec::new();
         for app in apps {
-            let app = app.as_str().filter(|app| rows::app_known(app))?;
+            let app = app.as_str()?;
+            if RETIRED_SINCE_RELEASE_77.contains(&app) {
+                if dropped.contains(&app) {
+                    return None;
+                }
+                dropped.push(app);
+                continue;
+            }
+            let app = Some(app).filter(|app| rows::app_known(app))?;
             if kept.iter().any(|saved: &String| saved.as_str() == app) {
                 return None;
             }
             kept.push(app.to_owned());
         }
-        scope.insert(host.id.to_owned(), json!(kept));
+        retired += dropped.len();
+        if !kept.is_empty() {
+            scope.insert(host.id.to_owned(), json!(kept));
+        }
     }
-    Some(scope)
+    Some((scope, retired))
 }
 
 fn scope_owns(scope: &Map<String, Value>, host: &str, app: &str) -> bool {

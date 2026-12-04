@@ -196,39 +196,6 @@ impl Job {
             .map(|host| host.id.to_owned());
     }
 
-    fn release_76_inventory(&self, host: Host, value: &Value) -> bool {
-        let results = value["results"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        let kept: Vec<&str> = rows::app_ids()
-            .filter(|app| !SINCE_RELEASE_77.contains(app))
-            .collect();
-        let older = kept.len() + RETIRED_SINCE_RELEASE_77.len();
-        let in_release_76 =
-            |app: &str| kept.contains(&app) || RETIRED_SINCE_RELEASE_77.contains(&app);
-        let exactly_one = |app: &str| {
-            let mut matching = results.iter().filter(|row| row["appId"] == app);
-            let first = matching.next();
-            matching.next().is_none().then_some(first).flatten()
-        };
-        self.scope.is_none()
-            && results.len() == older
-            && results
-                .iter()
-                .all(|row| row["appId"].as_str().is_some_and(in_release_76))
-            && kept.iter().all(|app| {
-                exactly_one(app).is_some_and(|row| rows::normalize(host, app, row).is_some())
-            })
-            && RETIRED_SINCE_RELEASE_77.iter().all(|app| {
-                exactly_one(app).is_some_and(|row| {
-                    row["platform"] == host.os
-                        && row["status"].is_string()
-                        && row["messageCode"].is_string()
-                })
-            })
-    }
-
     fn has(&self, host: Host, app: &str) -> Option<usize> {
         self.results
             .iter()
@@ -289,13 +256,12 @@ impl Job {
         }
     }
 
-    fn finish_host(&mut self, host: Host, terminal: Option<&Event>, timeout: bool) {
+    fn finish_host(&mut self, host: Host, terminal: Option<&Event>, timeout: bool, older: bool) {
         match terminal {
             Some(Event::Result { value, .. }) if value["fallback"] == "python" => {
                 self.fill(host, "failed", "host_unavailable")
             }
             Some(Event::Result { value, .. }) => {
-                let predates = self.release_76_inventory(host, value);
                 for app in self.apps(host) {
                     let mut candidates = value["results"]
                         .as_array()
@@ -317,7 +283,7 @@ impl Job {
                             self.results[index] = valid;
                         }
                     } else {
-                        let code = if predates && SINCE_RELEASE_77.contains(&app) {
+                        let code = if older && SINCE_RELEASE_77.contains(&app) {
                             "agent_update_required"
                         } else {
                             "helper_invalid"
@@ -768,7 +734,7 @@ impl AppUpdates {
                 })
                 .collect::<Vec<_>>();
             for host in missing {
-                active.job.finish_host(host, None, false);
+                active.job.finish_host(host, None, false, false);
             }
             active.job.finish();
             let _ = active.lease.save(&active.job);
@@ -798,9 +764,37 @@ impl AppUpdates {
             job.refresh_active();
         }).await;
         let started = Instant::now();
-        let call = self
-            .call_host(host, &id, &cancel, false, started, apps.as_deref())
+        let wanted = apps.unwrap_or_else(|| rows::app_ids().map(str::to_owned).collect());
+        let mut call = self
+            .call_host(host, &id, &cancel, false, started, &wanted)
             .await;
+        let older = call.refused("invalid app update request")
+            && wanted
+                .iter()
+                .any(|app| SINCE_RELEASE_77.contains(&app.as_str()));
+        if older {
+            let retained: Vec<String> = wanted
+                .iter()
+                .filter(|app| !SINCE_RELEASE_77.contains(&app.as_str()))
+                .cloned()
+                .collect();
+            if retained.is_empty() || cancel.is_cancelled() {
+                let cancelled = cancel.is_cancelled();
+                self.change(|job| {
+                    if cancelled {
+                        job.fill(host, "skipped", "skipped_cancelled");
+                    } else {
+                        job.fill(host, "failed", "agent_update_required");
+                    }
+                    job.host_done(host);
+                })
+                .await;
+                return;
+            }
+            call = self
+                .call_host(host, &id, &cancel, false, started, &retained)
+                .await;
+        }
         if !call.admitted && cancel.is_cancelled() {
             self.change(|job| {
                 job.fill(host, "skipped", "skipped_cancelled");
@@ -820,14 +814,14 @@ impl AppUpdates {
                 job.fill(host, "failed", message);
                 job.host_done(host);
             } else {
-                job.finish_host(host, event, timed_out);
+                job.finish_host(host, event, timed_out, older);
                 follow_up = job.pending_acp(host).is_some();
             }
         })
         .await;
         if follow_up {
             let call = self
-                .call_host(host, &id, &cancel, true, Instant::now(), None)
+                .call_host(host, &id, &cancel, true, Instant::now(), &[])
                 .await;
             self.change(|job| job.finish_acp(host, &call)).await;
         }
@@ -840,7 +834,7 @@ impl AppUpdates {
         cancel: &CancellationToken,
         follow_up: bool,
         started: Instant,
-        apps: Option<&[String]>,
+        apps: &[String],
     ) -> HostCall {
         let (progress, mut events) = mpsc::channel(8);
         let (admission, controls) = mpsc::channel(1);
@@ -852,13 +846,13 @@ impl AppUpdates {
                 APP_UPDATE_HOST_TIMEOUT_MS
             });
         let until = options.deadline;
-        let scoped = !follow_up && apps.is_some();
+        let scoped = !follow_up;
         let transport_cancel = options.cancel.clone();
         let mut args = json!({
             "action": if follow_up { "prepare-acp-follow-up" } else { "prepare-update" },
             "platform": host.os, "jobId": id,
         });
-        if !follow_up && let Some(apps) = apps {
+        if !follow_up {
             args["apps"] = json!(apps);
         }
         let work = self.agents.app_call(
