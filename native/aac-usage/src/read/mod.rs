@@ -1985,11 +1985,7 @@ fn rank_codex_groups(
             pass.deferred.insert(filekey);
             continue;
         }
-        let recent: Vec<PathBuf> = members
-            .iter()
-            .filter(|p| codex_in_window(p, cutoff))
-            .cloned()
-            .collect();
+        let recent: Vec<PathBuf> = members.iter().filter(|p| codex_in_window(p, cutoff)).cloned().collect();
         if recent.is_empty() {
             pass.handled.insert(filekey, CodexHandled::Skipped(members));
             continue;
@@ -2395,7 +2391,10 @@ mod tests {
             }
         }
         let settled_and_fresh = match (collector.settled.get("codex"), collector.fresh.get("codex")) {
-            (Some(settled), Some(fresh)) => settled.keys().filter(|key| fresh.contains_key(&key.to_hex_string())).count(),
+            (Some(settled), Some(fresh)) => settled
+                .keys()
+                .filter(|key| fresh.contains_key(&key.to_hex_string()))
+                .count(),
             _ => 0,
         };
         let before = server.prints.len();
@@ -2643,7 +2642,8 @@ mod tests {
         );
 
         let mut pass = CodexPass::new(&[]);
-        pass.handled.insert("k".to_owned(), CodexHandled::Confirmed(small.clone()));
+        pass.handled
+            .insert("k".to_owned(), CodexHandled::Confirmed(small.clone()));
         pass.add_member(&mut collector, "k".to_owned(), &smaller, &content_length);
         assert!(pass.order.is_empty() && pass.groups.is_empty());
         pass.add_member(&mut collector, "k".to_owned(), &larger, &content_length);
@@ -2654,7 +2654,10 @@ mod tests {
         let mut pass = CodexPass::new(&[]);
         pass.handled.insert("k".to_owned(), CodexHandled::Failed);
         pass.add_member(&mut collector, "k".to_owned(), &smaller, &content_length);
-        assert!(!pass.outranked, "a session whose copies all failed reopens for any late copy");
+        assert!(
+            !pass.outranked,
+            "a session whose copies all failed reopens for any late copy"
+        );
         assert_eq!(pass.groups["k"], vec![smaller]);
     }
 
@@ -2774,7 +2777,10 @@ mod tests {
         }
         let pass = r76_pass(&home.sessions, &mut server, settled, 0.55, 60, 0);
         assert!(!pass.cut, "a pass whose work fits the budget must finish");
-        assert!(pass.tokens.is_empty(), "a shorter copy must not replace its saved owner");
+        assert!(
+            pass.tokens.is_empty(),
+            "a shorter copy must not replace its saved owner"
+        );
         assert_eq!(server.rows, saved);
         assert_eq!(server.prints.len(), 5);
     }
