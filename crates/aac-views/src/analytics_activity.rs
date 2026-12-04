@@ -940,6 +940,7 @@ fn session_counts(range: &Value) -> R<HashMap<String, f64>> {
 fn scan_failure_text(cause: &str) -> &'static str {
     match cause {
         "agent_missing" => "agent missing",
+        "scanner_refused" => "this computer's usage scanner does not read this tool yet",
         "message_recovery" => "catching up on message history",
         "source_limit" => "some usage log sources exceeded the scan limit",
         "freshness_unverified" => {

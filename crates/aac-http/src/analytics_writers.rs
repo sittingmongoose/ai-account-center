@@ -833,7 +833,61 @@ async fn scan_host(
     }
 }
 
+fn without_later_kinds(
+    args: &crate::agent_transport::ArgsText,
+) -> Option<(Arc<crate::agent_transport::ArgsText>, Vec<String>)> {
+    let mut request: Map<String, Value> = serde_json::from_str(args.get()).ok()?;
+    let (refused, kept): (Vec<String>, Vec<String>) = request
+        .get("kinds")?
+        .as_array()?
+        .iter()
+        .filter_map(|kind| kind.as_str().map(str::to_owned))
+        .partition(|kind| aac_providers::LATER_SCANNER_KINDS.contains(&kind.as_str()));
+    if refused.is_empty() || kept.is_empty() {
+        return None;
+    }
+    request.insert("kinds".into(), json!(kept));
+    let forget = |map: Option<&mut Value>| {
+        if let Some(Value::Object(map)) = map {
+            for kind in &refused {
+                map.remove(kind);
+            }
+        }
+    };
+    for key in ["extraRoots", "experimentRoots", "fingerprints"] {
+        forget(request.get_mut(key));
+    }
+    if let Some(Value::Object(prints)) = request.get_mut("fingerprints") {
+        for key in ["settledBefore", "settledPacked"] {
+            forget(prints.get_mut(key));
+        }
+    }
+    let text = serde_json::value::to_raw_value(&request).ok()?;
+    Some((Arc::new(crate::agent_transport::ArgsText::new(text)), refused))
+}
+
 async fn scan_live_host(
+    agents: &Arc<crate::agent_transport::Agents>,
+    host: &crate::agent_transport::UsageHost,
+    args: Arc<crate::agent_transport::ArgsText>,
+    call_id: &str,
+) -> Result<scan_answer::Held, aac_core::Cause> {
+    let answer = scan_live_once(agents, host, Arc::clone(&args), call_id).await;
+    if !matches!(
+        answer,
+        Err(aac_core::Cause::Refused | aac_core::Cause::Damaged)
+    ) {
+        return answer;
+    }
+    let Some((retry, refused)) = without_later_kinds(&args) else {
+        return answer;
+    };
+    scan_live_once(agents, host, retry, call_id)
+        .await
+        .map(|held| held.refusing(refused))
+}
+
+async fn scan_live_once(
     agents: &Arc<crate::agent_transport::Agents>,
     host: &crate::agent_transport::UsageHost,
     args: Arc<crate::agent_transport::ArgsText>,
@@ -873,6 +927,21 @@ async fn scan_live_host(
     )
     .await
     .map(scan_answer::Held::hours_only)
+}
+
+fn refused_scan_states(host: &str, kinds: &[String]) -> Vec<Value> {
+    kinds
+        .iter()
+        .map(|kind| {
+            json!({
+                "tool": kind,
+                "host": host,
+                "state": "unreadable",
+                "cause": "scanner_refused",
+                "detail": "scan-usage unavailable",
+            })
+        })
+        .collect()
 }
 
 fn failed_scan_states(host: &str, kinds: &[String], agent_missing: bool) -> Vec<Value> {
@@ -1085,6 +1154,15 @@ fn apply_calls<'h>(
                     }
                     Call::Answered { packed, answer } => (packed, answer),
                 };
+                let refused = match &answer {
+                    Ok(held) => held.refused.clone(),
+                    Err(_) => Vec::new(),
+                };
+                let batch: Vec<String> = batch
+                    .into_iter()
+                    .filter(|kind| !refused.contains(kind))
+                    .collect();
+                states.extend(refused_scan_states(host, &refused));
                 let answer = answer.and_then(|held| {
                     let hours_only_retry = held.hours_only_retry;
                     let bytes = held.bytes().map_err(|_| aac_core::Cause::Damaged)?;
@@ -2660,6 +2738,92 @@ mod tests {
             scan_state(&Answer::from_value(&answer), "omp", false),
             ("ok", None)
         );
+    }
+
+    #[test]
+    fn a_refused_newer_kind_is_asked_again_without_its_kind_roots_and_prints() {
+        let kinds = ["codex", "grok"].map(str::to_owned).to_vec();
+        let mut request = scan_request(
+            &kinds,
+            0,
+            json!({"codex": ["/c"], "grok": ["/g"]}),
+            false,
+            None,
+            true,
+        );
+        request["fingerprints"] = json!({
+            "codex": {"f1": {}}, "grok": {"f2": {}},
+            "settledBefore": {"codex": 1, "grok": 2},
+        });
+        let text = crate::agent_transport::ArgsText::new(
+            serde_json::value::to_raw_value(&request).expect("raw"),
+        );
+        let (retry, refused) = without_later_kinds(&text).expect("a retry");
+        assert_eq!(refused, ["grok"]);
+        let retry: Value = serde_json::from_str(retry.get()).expect("retry json");
+        assert_eq!(retry["kinds"], json!(["codex"]));
+        assert_eq!(retry["extraRoots"], json!({"codex": ["/c"]}));
+        assert_eq!(
+            retry["fingerprints"],
+            json!({"codex": {"f1": {}}, "settledBefore": {"codex": 1}})
+        );
+        assert_eq!(retry["messages"], true);
+        for only in [vec!["codex".to_owned()], vec!["grok".to_owned()]] {
+            let text = crate::agent_transport::ArgsText::new(
+                serde_json::value::to_raw_value(&scan_request(&only, 0, json!({}), false, None, false))
+                    .expect("raw"),
+            );
+            assert!(without_later_kinds(&text).is_none(), "{only:?}");
+        }
+    }
+
+    #[test]
+    fn a_refused_newer_kind_reads_scanner_refused_while_the_shared_kinds_apply() {
+        let dir = tempfile::tempdir().expect("store root");
+        let engine = aac_store::ops::open_engine(
+            dir.path().join("store").to_str().expect("store path"),
+            None,
+            None,
+        )
+        .expect("open store");
+        let now = aac_store::engine::now_ms() as i64;
+        let answer = json!({
+            "version": 2, "reader": {"name": "aac-usage-scan"}, "truncated": false,
+            "discoveryTruncated": false, "kinds": {"codex": {"state": "ok", "fingerprints": {}}},
+            "rows": [], "srows": [], "discovery": {"kinds": {}}, "sessions": {},
+        });
+        let held = scan_answer::Held::plain(serde_json::to_vec(&answer).expect("bytes"))
+            .refusing(vec!["grok".to_owned()]);
+        let mut checkpoint = scan_state::Checkpoint::load(&engine, "mac").expect("checkpoint");
+        let mut states = Vec::new();
+        apply_calls(
+            &mut checkpoint,
+            &engine,
+            "mac",
+            (now, now - 31 * DAY),
+            vec![(
+                vec!["codex".to_owned(), "grok".to_owned()],
+                Call::Answered {
+                    packed: HashSet::new(),
+                    answer: Ok(held),
+                },
+            )],
+            &|_| (false, false),
+            &ResolverPricing::new(dir.path()),
+            &mut states,
+        )
+        .expect("apply");
+        let state = |tool: &str| {
+            states
+                .iter()
+                .find(|source| source["tool"] == tool)
+                .cloned()
+                .unwrap_or_else(|| panic!("{tool}: {states:?}"))
+        };
+        assert_eq!(state("grok")["state"], "unreadable");
+        assert_eq!(state("grok")["cause"], "scanner_refused");
+        assert_ne!(state("codex")["state"], "unreadable", "{states:?}");
+        assert_eq!(states.len(), 2);
     }
 
     #[test]
@@ -4258,8 +4422,12 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
             agent_available: true,
             fixed_ssh_available: false,
         };
-        let older: Vec<String> = ["codex", "cursor"].map(str::to_owned).to_vec();
-        let newer: Vec<String> = ["codex", "cursor", "grok"].map(str::to_owned).to_vec();
+        let newer: Vec<String> = aac_providers::scanner_kinds().map(str::to_owned).collect();
+        let older: Vec<String> = newer
+            .iter()
+            .filter(|kind| !aac_providers::LATER_SCANNER_KINDS.contains(&kind.as_str()))
+            .cloned()
+            .collect();
         for (label, host) in [("remote", &remote), ("local", &local)] {
             for (request, kinds) in [("older request", &older), ("newer request", &newer)] {
                 let args = serde_json::value::to_raw_value(&scan_request(
@@ -4290,11 +4458,12 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
                     .map(String::as_str)
                     .collect();
                 answered.sort_unstable();
-                let expected: Vec<&str> = if knows_grok || request == "older request" {
+                let mut expected: Vec<&str> = if knows_grok || request == "older request" {
                     kinds.iter().map(String::as_str).collect()
                 } else {
-                    vec!["codex", "cursor"]
+                    older.iter().map(String::as_str).collect()
                 };
+                expected.sort_unstable();
                 assert_eq!(answered, expected, "{label} {request}");
             }
         }

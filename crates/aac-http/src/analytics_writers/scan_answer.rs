@@ -27,6 +27,7 @@ pub(super) struct Held {
     bytes: Vec<u8>,
     compressed: bool,
     pub hours_only_retry: bool,
+    pub refused: Vec<String>,
 }
 
 impl Held {
@@ -35,7 +36,12 @@ impl Held {
             bytes,
             compressed: false,
             hours_only_retry: false,
+            refused: Vec::new(),
         }
+    }
+
+    pub fn refusing(self, refused: Vec<String>) -> Self {
+        Self { refused, ..self }
     }
 
     pub fn hours_only(bytes: Vec<u8>) -> Self {

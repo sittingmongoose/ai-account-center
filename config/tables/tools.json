@@ -15,6 +15,7 @@
     "grok": { "label": "Grok Build" }
   },
   "wholeStoreMessageKinds": ["zcode", "devin", "antigravity"],
+  "laterScannerKinds": ["grok"],
   "usageLogTools": {
     "omp": { "label": "OMP" },
     "muse": { "label": "Muse Code" },

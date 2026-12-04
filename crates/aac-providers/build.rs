@@ -426,6 +426,13 @@ fn write_tool_views(out: &mut String, table: &Map<String, Value>, providers: &Ma
             "wholeStoreMessageKinds.{id}: not a scanner kind"
         );
     }
+    let later_kinds = word_list(table, "laterScannerKinds");
+    for id in &later_kinds {
+        assert!(
+            analytics.contains_key(id) || scanner.contains_key(id),
+            "laterScannerKinds.{id}: not a scanner kind"
+        );
+    }
     let targets = word_list(table, "cliTargets");
     let buckets = table["toolBuckets"]
         .as_object()
@@ -510,6 +517,9 @@ fn write_tool_views(out: &mut String, table: &Map<String, Value>, providers: &Ma
          pub static ACTIVITY_SOURCES: [&str; {}] = [{}];\n\n\
          /// Scanner kinds whose message cursors describe a whole store.\n\
          pub static WHOLE_STORE_MESSAGE_KINDS: [&str; {}] = [{}];\n\n\
+         /// `laterScannerKinds`: scanner kinds an older scanner refuses; a refused request is asked\n\
+         /// again without them.\n\
+         pub static LATER_SCANNER_KINDS: [&str; {}] = [{}];\n\n\
          /// `cliTargets`: the session targets the activity answer accepts, in its order.\n\
          pub static CLI_TARGETS: [&str; {}] = [{}];\n\n\
          /// `toolProviders`: the tools whose logs are one provider's usage by construction.\n\
@@ -523,6 +533,8 @@ fn write_tool_views(out: &mut String, table: &Map<String, Value>, providers: &Ma
         strings(&sources),
         whole_store_kinds.len(),
         strings(&whole_store_kinds),
+        later_kinds.len(),
+        strings(&later_kinds),
         targets.len(),
         strings(&targets),
         tool_providers.len(),
