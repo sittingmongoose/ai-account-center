@@ -132,6 +132,7 @@ pub struct Collector {
     pub store_incremental: bool,
     pub optional_roots: HashMap<String, Vec<(PathBuf, PathBuf)>>,
     settled_paths: HashMap<String, SettledPathIndex>,
+    known_paths: HashMap<String, SettledPathIndex>,
     settled_slot: u64,
     recover_messages: bool,
     message_recoveries: HashMap<String, usize>,
@@ -193,6 +194,32 @@ pub fn resumable(kind: &str) -> bool {
     kind == "codex"
 }
 
+fn indexes_known_paths(kind: &str) -> bool {
+    kind == "codex"
+}
+
+fn path_index(prints: &PriorKindMap, keep: impl Fn(&PriorPrint) -> bool) -> SettledPathIndex {
+    let mut by_path = SettledPathIndex {
+        sha: CompactShaIndex::with_capacity(prints.len()),
+        other: HashMap::new(),
+    };
+    for (idx, print) in prints.iter_indexed_prints() {
+        if !keep(print) {
+            continue;
+        }
+        match print.path_key_hash() {
+            Some(CompactHash::Sha256(bytes)) => {
+                by_path.sha.insert(&bytes, idx, |slot| prints.path_key_sha_at(slot));
+            }
+            Some(CompactHash::Other(text)) => {
+                by_path.other.insert(text, idx);
+            }
+            None => {}
+        }
+    }
+    by_path
+}
+
 impl Collector {
     pub fn new(min_date_ms: i64, budget_seconds: f64, prior: Map<String, Value>) -> Collector {
         Self::with_prior(min_date_ms, budget_seconds, PriorState::from_map(&prior))
@@ -216,28 +243,18 @@ impl Collector {
             let Some(prints) = prior.kinds.get(kind) else {
                 continue;
             };
-            let mut by_path = SettledPathIndex {
-                sha: CompactShaIndex::with_capacity(prints.len()),
-                other: HashMap::new(),
-            };
-            for (idx, print) in prints.iter_indexed_prints() {
-                if !print.is_settled(*cutoff) {
-                    continue;
-                }
-                match print.path_key_hash() {
-                    Some(CompactHash::Sha256(bytes)) => {
-                        by_path.sha.insert(&bytes, idx, |slot| prints.path_key_sha_at(slot));
-                    }
-                    Some(CompactHash::Other(text)) => {
-                        by_path.other.insert(text, idx);
-                    }
-                    None => {}
-                }
-            }
+            let by_path = path_index(prints, |print| print.is_settled(*cutoff));
             if !by_path.is_empty() {
                 settled_paths.insert(kind.clone(), by_path);
             }
         }
+        let known_paths: HashMap<String, SettledPathIndex> = prior
+            .kinds
+            .iter()
+            .filter(|(kind, _)| indexes_known_paths(kind))
+            .map(|(kind, prints)| (kind.clone(), path_index(prints, PriorPrint::has_path_key)))
+            .filter(|(_, by_path)| !by_path.is_empty())
+            .collect();
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
@@ -299,6 +316,7 @@ impl Collector {
             absent_roots: HashSet::new(),
             store_incremental,
             settled_paths,
+            known_paths,
             settled_slot,
             recover_messages,
             message_recoveries: HashMap::new(),
@@ -513,6 +531,31 @@ impl Collector {
 
     pub fn settled_key(&self, kind: &str, path: &Path) -> Option<&CompactHash> {
         self.settled_hits.get(kind)?.get(path)
+    }
+
+    pub fn unchanged_prior_key(&self, kind: &str, path: &Path) -> Option<(CompactHash, i128)> {
+        let lookup = util::filekey(kind, path);
+        let prints = self.prior.kinds.get(kind)?;
+        let idx = self.known_paths.get(kind)?.get_str(&lookup, prints)?;
+        let (key, print) = prints.get_index(idx)?;
+        let waits_for_messages =
+            self.messages_wanted && (print.msg_through().is_none() || print.msg_head().is_none());
+        let settles_on_read = print.has_read_through_key()
+            || !print.has_newest_usage_key()
+            || waits_for_messages
+            || self.recover_messages && print.needs_message_recovery(self.min_date_ms);
+        if settles_on_read || print.path_key_hash().as_ref() == Some(&key) {
+            return None;
+        }
+        let metadata = crate::fsx::metadata(path).ok()?;
+        let same_identity = !print.has_file_identity()
+            || crate::fsx::metadata_identity(path, &metadata)
+                .is_some_and(|(device, inode)| print.file_identity_eq_pair(device, inode));
+        let unchanged = metadata.is_file()
+            && print.size() == Some(metadata.len())
+            && print.mtime_ms() == Some(util::mtime_ms(&metadata))
+            && same_identity;
+        unchanged.then(|| (key, util::mtime_ns(&metadata)))
     }
 
     pub fn settled_print_of(&self, kind: &str, path: &Path) -> Option<&PriorPrint> {
@@ -1276,6 +1319,7 @@ impl Collector {
         self.fresh.remove(kind);
         self.pending.remove(kind);
         self.settled_paths.remove(kind);
+        self.known_paths.remove(kind);
         self.settled_hits.remove(kind);
         self.optional_roots.remove(kind);
         self.root_origins.remove(kind);
