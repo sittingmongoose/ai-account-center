@@ -711,7 +711,12 @@ mod tests {
                 stdout: "grok 2.0.9 (abc)\n".into(),
             })
         });
-        let cx = context(root.path(), Platform::Windows, system);
+        let cx = context_with(
+            Platform::Windows,
+            host(root.path(), Platform::Windows),
+            system,
+            root.path(),
+        );
         let row = crate::apps::updater::runner::sanitize(attempt(&GROK, &cx).await.to_value());
         assert_eq!(row["status"], "failed", "{row}");
         assert_eq!(
