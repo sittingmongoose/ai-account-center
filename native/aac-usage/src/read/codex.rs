@@ -125,10 +125,7 @@ pub mod seam {
     pub(super) fn peeked(path: &Path) {
         let due = {
             let mut waiting = AFTER_PEEK.lock().unwrap_or_else(PoisonError::into_inner);
-            let Some(index) = waiting
-                .iter()
-                .position(|(at, _)| at.file_name() == path.file_name())
-            else {
+            let Some(index) = waiting.iter().position(|(at, _)| at.file_name() == path.file_name()) else {
                 return;
             };
             waiting.remove(index).1

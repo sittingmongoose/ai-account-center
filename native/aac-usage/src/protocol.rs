@@ -1094,6 +1094,14 @@ fn same_saved_aggregate(prior: &PriorPrint, print: &Print) -> bool {
         && prior.wal_unread() == print.wal_unread.unwrap_or(false)
 }
 
+fn drops_saved_change_stamp(prior: &PriorPrint, print: &Print) -> bool {
+    prior.change_stamp().is_some() && print.change_stamp.is_none()
+}
+
+fn same_unchanged_aggregate(prior: &PriorPrint, print: &Print) -> bool {
+    same_saved_aggregate(prior, print) && !drops_saved_change_stamp(prior, print)
+}
+
 fn same_saved_print(prior_map: &crate::prior::PriorKindMap, prior: &PriorPrint, print: &Print) -> bool {
     same_saved_aggregate(prior, print)
         && print.progress.is_none()
@@ -1127,7 +1135,7 @@ fn same_saved_print(prior_map: &crate::prior::PriorKindMap, prior: &PriorPrint, 
         && prior.estimated_clock() == (print.estimated_clock == Some(true))
         && prior.optional_root() == (print.optional_root == Some(true))
         && prior.omp_oversized_checked() == print.omp_oversized_checked
-        && prior.change_stamp() == print.change_stamp
+        && !drops_saved_change_stamp(prior, print)
         && prior_map.has_append_state(prior) == print.append_state.is_some()
         && MsgState::from_prior(prior).same_saved_progress(&MsgState::from_print(print))
 }
@@ -2719,7 +2727,7 @@ fn finalize_kind(
                     if collector.messages_wanted {
                         prior_msg_state.insert(key.clone(), MsgState::from_prior(prior));
                     }
-                    if same_saved_aggregate(prior, print) {
+                    if same_unchanged_aggregate(prior, print) {
                         prior_unchanged.insert(key.clone());
                     }
                     if same_saved_print(prior_map, prior, print) {
@@ -4019,6 +4027,23 @@ fn r74_wincodex_same_saved_print_rejects_r74_field_changes() {
     assert!(same_saved_print(&prior_map, &stamped_prior, &stamped_print));
     stamped_print.change_stamp = None;
     assert!(!same_saved_print(&prior_map, &stamped_prior, &stamped_print));
+    assert!(same_saved_aggregate(&stamped_prior, &stamped_print));
+    assert!(
+        !same_unchanged_aggregate(&stamped_prior, &stamped_print),
+        "a removed stamp is not an unchanged aggregate print"
+    );
+    stamped_print.change_stamp = Some(42);
+    assert!(same_unchanged_aggregate(&stamped_prior, &stamped_print));
+    assert!(
+        same_saved_print(&prior_map, &prior, &stamped_print) && same_unchanged_aggregate(&prior, &stamped_print),
+        "a stamp that settles after the save stays a quiet print"
+    );
+    stamped_print.change_stamp = Some(43);
+    assert!(
+        same_saved_print(&prior_map, &stamped_prior, &stamped_print)
+            && same_unchanged_aggregate(&stamped_prior, &stamped_print),
+        "a moved stamp only costs a header peek on the next pass"
+    );
 
     let mut with_zcode = print.clone();
     with_zcode.zcode_msg_rowid = Some(42);

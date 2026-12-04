@@ -1067,6 +1067,9 @@ impl Collector {
         let Some(prior) = prints.get_str(key) else {
             return false;
         };
+        if prior.has_read_through_key() || !prior.read_state_json().is_null() {
+            return false;
+        }
         let mut value = prints.print_to_json(prior);
         let Some(object) = value.as_object_mut() else {
             return false;

@@ -2038,12 +2038,13 @@ fn scan_codex_groups_with(
         }
         let rank_until = phase_deadline(collector.deadline());
         let (work, step) = rank_codex_groups(collector, &mut pass, length, rank_until);
-        if step == CodexStep::Expired || scan_codex_work(collector, work, parse, flush, &mut pass.handled) {
+        if step == CodexStep::Expired || scan_codex_work(collector, work, parse, flush, &pass.known, &mut pass.handled)
+        {
             return true;
         }
     }
     let parked = pass.confirm_parked(collector.min_date_ms);
-    if scan_codex_work(collector, parked, parse, flush, &mut pass.handled) {
+    if scan_codex_work(collector, parked, parse, flush, &pass.known, &mut pass.handled) {
         return true;
     }
     if pass.outranked {
@@ -2058,6 +2059,7 @@ fn scan_codex_work(
     work: Vec<RankedCodexGroup>,
     parse: Parse,
     flush: Option<Flush>,
+    stamp_grouped: &HashMap<PathBuf, i128>,
     handled: &mut HashMap<String, CodexHandled>,
 ) -> bool {
     for (_, _, filekey, candidates) in work {
@@ -2083,7 +2085,7 @@ fn scan_codex_work(
                 return true;
             };
             if codex::session_key_of(path).as_deref() != Some(key.as_str()) {
-                if !collector.preserve_codex_prior_without_change_stamp(&key) {
+                if !stamp_grouped.contains_key(path) || !collector.preserve_codex_prior_without_change_stamp(&key) {
                     collector.reopen_file("codex", &key);
                 }
                 collector.truncated = true;
@@ -3428,6 +3430,54 @@ mod tests {
         assert!(quiet.tokens.is_empty(), "an unchanged rollout emits no rows");
         assert_eq!(quiet.peeks, 0, "an unchanged rollout takes the stamp shortcut");
         assert_eq!(quiet.lengths, 0, "an unchanged rollout is not ranked again");
+    }
+
+    #[test]
+    fn r77_mismatch_keeps_the_stamp_unless_it_grouped_a_finished_print() {
+        let (home, mut server) = r76_restored_archive();
+        let archive = r76_rollout_path(&home.sessions.with_file_name("archived_sessions"), 1, "00-00");
+        let key = r76_key(1);
+        let mismatch = |prints: &serde_json::Map<String, Value>, stamp_grouped: &HashMap<PathBuf, i128>| {
+            let mut prior = serde_json::Map::new();
+            prior.insert(
+                "_store".to_owned(),
+                json!({"settledSlot": R76_NOW_MS / R76_SLOT_MS, "settledBefore": {}}),
+            );
+            prior.insert("codex".to_owned(), Value::Object(prints.clone()));
+            let mut collector = Collector::with_prior(0, 30.0, PriorState::from_map(&prior));
+            let work = vec![(0i128, String::new(), key.clone(), vec![archive.clone()])];
+            let cut = scan_codex_work(
+                &mut collector,
+                work,
+                codex::parse_line,
+                None,
+                stamp_grouped,
+                &mut HashMap::new(),
+            );
+            assert!(cut, "a re-peek mismatch cuts the pass");
+            collector.fresh.get("codex").and_then(|fresh| fresh.get(&key)).cloned()
+        };
+        let stamp_grouped = HashMap::from([(archive.clone(), 0i128)]);
+        let preserved = mismatch(&server.prints, &stamp_grouped).expect("a stamp-grouped mismatch keeps the print");
+        assert_eq!(preserved.change_stamp, None, "the preserved print loses its stamp");
+        assert!(
+            mismatch(&server.prints, &HashMap::new()).is_none(),
+            "a peeked mismatch leaves the saved stamp alone"
+        );
+        let print = server
+            .prints
+            .get_mut(&key)
+            .and_then(Value::as_object_mut)
+            .expect("the saved rollout print");
+        print.insert("readThrough".to_owned(), json!(1));
+        print.insert(
+            "readState".to_owned(),
+            json!({"aggregatePage":true,"after":{"t":"row","h":"","p":"","m":"","s":"","c":false}}),
+        );
+        assert!(
+            mismatch(&server.prints, &stamp_grouped).is_none(),
+            "a mismatch never answers an unread aggregate continuation"
+        );
     }
 
     #[test]
