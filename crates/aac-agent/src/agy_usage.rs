@@ -758,7 +758,7 @@ pub fn run_agy_usage_stoppable(
 
 #[cfg(all(test, unix))]
 thread_local! {
-    static AGY_CHILD_KILLPG_CALLS: std::cell::Cell<usize> = std::cell::Cell::new(0);
+    static AGY_CHILD_KILLPG_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 struct AgyChild {

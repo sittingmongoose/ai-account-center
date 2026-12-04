@@ -204,8 +204,7 @@ fn an_exit_at_the_deadline_edge_still_answers_its_finished_read() {
             out.display()
         ),
     );
-    let outcome =
-        run_agy_usage_with_runtime_dir(&bin, &home, None, &credential_bytes(), 300);
+    let outcome = run_agy_usage_with_runtime_dir(&bin, &home, None, &credential_bytes(), 300);
     assert!(
         matches!(outcome, AgyUsageOutcome::Ok { .. }),
         "a read that exits at the deadline edge answers its finished output: {outcome:?}"
