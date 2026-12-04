@@ -341,7 +341,7 @@ fn a_crash_released_takeover_gate_is_reclaimed_immediately() {
 
 #[test]
 #[cfg(unix)]
-fn a_quiet_claim_from_a_recreated_container_is_reclaimed_at_once() {
+fn a_quiet_claim_from_a_recreated_container_is_reclaimed_after_a_quiet_watch() {
     let root = tempfile::tempdir().unwrap();
     let auth = root.path().join("auth");
     private_dir(&auth);
@@ -354,7 +354,12 @@ fn a_quiet_claim_from_a_recreated_container_is_reclaimed_at_once() {
     let started = std::time::Instant::now();
     let owner = auth_owner::SessionOwner::take(root.path()).expect("a quiet foreign claim");
     assert!(
-        started.elapsed() < std::time::Duration::from_secs(5),
+        started.elapsed() >= std::time::Duration::from_secs(44),
+        "an old-looking foreign claim is watched, not taken at once: {:?}",
+        started.elapsed()
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(55),
         "{:?}",
         started.elapsed()
     );
