@@ -113,11 +113,17 @@ fn grok_session(path: &Path) -> Option<String> {
     auth.get("cursor::session")?.get("key")?.as_str().map(str::to_owned)
 }
 
-fn owner(token: &str) -> Option<(String, Option<String>)> {
+fn identity(token: &str) -> Option<(String, String)> {
     let payload = util::base64url_decode(token.split('.').nth(1)?)?;
     let claims: Value = serde_json::from_slice(&payload).ok()?;
-    let subject = claims.get("sub")?.as_str().filter(|s| !s.is_empty())?.to_owned();
-    Some((subject, claims.get("iss").and_then(Value::as_str).map(str::to_owned)))
+    let text = |key: &str| {
+        claims
+            .get(key)?
+            .as_str()
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    };
+    Some((text("iss")?, text("sub")?))
 }
 
 pub(super) fn load(test_root: Option<&Path>, now: i64) -> Result<Option<Session>, ()> {
@@ -136,28 +142,43 @@ pub(super) fn load(test_root: Option<&Path>, now: i64) -> Result<Option<Session>
             )
         }
     };
-    let cursor = [
+    let live = |session: &Session| session.expires > now / 1000;
+    let mut expired_or_invalid = false;
+    let mut cursor = Vec::new();
+    for token in [
         desktop_path.as_deref().and_then(desktop),
         cli_path.as_deref().and_then(cli),
-    ];
-    let grok = grok_path.as_deref().and_then(grok_session).filter(|token| {
-        let signed_in = owner(token);
-        signed_in.is_some() && cursor.iter().flatten().any(|known| owner(known) == signed_in)
-    });
-    let mut expired_or_invalid = false;
-    let latest = cursor
-        .into_iter()
-        .chain([grok])
-        .flatten()
-        .filter_map(|token| {
-            let session = Session::from_token(&token).filter(|session| session.expires > now / 1000);
-            expired_or_invalid |= session.is_none();
-            session
+    ]
+    .into_iter()
+    .flatten()
+    {
+        match Session::from_token(&token) {
+            Some(session) => {
+                expired_or_invalid |= !live(&session);
+                cursor.push((token, session));
+            }
+            None => expired_or_invalid = true,
+        }
+    }
+    let expected = cursor
+        .iter()
+        .filter(|(_, session)| live(session))
+        .max_by_key(|(_, session)| session.expires)
+        .or_else(|| cursor.iter().max_by_key(|(_, session)| session.expires));
+    let Some((anchor, anchor_session)) = expected else {
+        return if expired_or_invalid { Err(()) } else { Ok(None) };
+    };
+    let grok = identity(anchor)
+        .and_then(|expected| {
+            let token = grok_path.as_deref().and_then(grok_session)?;
+            (identity(&token) == Some(expected)).then_some(token)
         })
-        .max_by_key(|session| session.expires);
-    match latest {
-        None if expired_or_invalid => Err(()),
-        value => Ok(value),
+        .and_then(|token| Session::from_token(&token))
+        .filter(|session| live(session) && session.account == anchor_session.account);
+    let anchor = Session::from_token(anchor).filter(live);
+    match [anchor, grok].into_iter().flatten().max_by_key(|session| session.expires) {
+        Some(session) => Ok(Some(session)),
+        None => Err(()),
     }
 }
 
