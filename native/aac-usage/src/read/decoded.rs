@@ -622,13 +622,11 @@ fn decode_source(bytes: Vec<u8>) -> Option<PathBuf> {
 #[cfg(windows)]
 fn decode_source(bytes: Vec<u8>) -> Option<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
-    if !bytes.len().is_multiple_of(2) {
+    let (pairs, rest) = bytes.as_chunks::<2>();
+    if !rest.is_empty() {
         return None;
     }
-    let wide: Vec<_> = bytes
-        .chunks_exact(2)
-        .map(|b| u16::from_le_bytes([b[0], b[1]]))
-        .collect();
+    let wide: Vec<_> = pairs.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
     Some(PathBuf::from(std::ffi::OsString::from_wide(&wide)))
 }
 
