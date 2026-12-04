@@ -539,11 +539,11 @@ impl Collector {
         let idx = self.known_paths.get(kind)?.get_str(&lookup, prints)?;
         let (key, print) = prints.get_index(idx)?;
         let waits_for_messages = self.messages_wanted && (print.msg_through().is_none() || print.msg_head().is_none());
-        let settles_on_read = print.has_read_through_key()
+        let needs_read = print.has_read_through_key()
             || !print.has_newest_usage_key()
             || waits_for_messages
             || self.recover_messages && print.needs_message_recovery(self.min_date_ms);
-        if settles_on_read || print.path_key_hash().as_ref() == Some(&key) {
+        if needs_read || print.path_key_hash().as_ref() == Some(&key) {
             return None;
         }
         let metadata = crate::fsx::metadata(path).ok()?;
