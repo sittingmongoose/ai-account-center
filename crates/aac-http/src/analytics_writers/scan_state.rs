@@ -1139,10 +1139,11 @@ fn outcome(print: &Print, old: Option<&Print>, snapshot: CursorSnapshot) -> Outc
         CursorSnapshot::Legacy => {}
     }
     if scan_print::is_true(fields.settled_confirmed) {
-        let slot = fields.settled_checked_slot.unwrap_or(RawValue::NULL);
         return match old {
             Some(saved) if saved.is_object() => Outcome::Settled {
-                edit: saved.fields().settled_checked_slot.map(RawValue::get) != Some(slot.get()),
+                edit: fields.settled_checked_slot.is_some_and(|slot| {
+                    saved.fields().settled_checked_slot.map(RawValue::get) != Some(slot.get())
+                }),
             },
             _ => Outcome::Unsaved,
         };

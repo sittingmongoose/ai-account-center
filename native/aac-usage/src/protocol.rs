@@ -523,7 +523,18 @@ impl SettledWire {
 
 struct KindFingerprintsWire {
     settled: SettledWire,
+    quiet: Vec<String>,
     fresh: BTreeMap<String, Print>,
+}
+
+struct QuietConfirmed;
+
+impl Serialize for QuietConfirmed {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(1))?;
+        map.serialize_entry("settledConfirmed", &true)?;
+        map.end()
+    }
 }
 
 impl Serialize for KindFingerprintsWire {
@@ -546,6 +557,9 @@ impl Serialize for KindFingerprintsWire {
                     map.serialize_entry(key, val)?;
                 }
             }
+        }
+        for key in &self.quiet {
+            map.serialize_entry(key, &QuietConfirmed)?;
         }
         for (key, print) in &self.fresh {
             map.serialize_entry(key, print)?;
@@ -713,6 +727,7 @@ struct KindAnswer {
     prior_msg_state: HashMap<String, MsgState>,
     prior_unchanged: HashSet<String>,
     prior_quiet: HashSet<String>,
+    prior_same: HashSet<String>,
     settled_packed: bool,
     partial: bool,
     message_recovery_deferred: bool,
@@ -1140,6 +1155,20 @@ fn same_saved_print(prior_map: &crate::prior::PriorKindMap, prior: &PriorPrint, 
         && MsgState::from_prior(prior).same_saved_progress(&MsgState::from_print(print))
 }
 
+fn same_saved_prints(prior_map: &crate::prior::PriorKindMap, fresh: &BTreeMap<String, Print>) -> HashSet<String> {
+    fresh
+        .iter()
+        .filter(|(_, print)| print.progress.is_none())
+        .filter(|(key, print)| {
+            prior_map.get_str(key).is_some_and(|prior| {
+                util::same_prior_print(Some(prior), print)
+                    && serde_json::to_value(print).is_ok_and(|sent| sent == prior_map.saved_print_json(prior))
+            })
+        })
+        .map(|(key, _)| key.clone())
+        .collect()
+}
+
 fn prune_cursor_replaced(data: &mut KindAnswer) {
     data.cursor_snapshot = None;
     data.cursor_complete = false;
@@ -1171,11 +1200,13 @@ impl KindAnswer {
             cursor_complete: false,
             fingerprints: KindFingerprintsWire {
                 settled: SettledWire::Full(Vec::new()),
+                quiet: Vec::new(),
                 fresh: BTreeMap::new(),
             },
             prior_msg_state: HashMap::new(),
             prior_unchanged: HashSet::new(),
             prior_quiet: HashSet::new(),
+            prior_same: HashSet::new(),
             settled_packed: false,
             partial: false,
             message_recovery_deferred: false,
@@ -1690,11 +1721,52 @@ impl ScanAnswer {
         }
     }
 
+    fn confirm_quiet_compactly(&mut self) -> bool {
+        let active = self.active_file_keys();
+        let mut moved = false;
+        for (kind, data) in &mut self.kinds {
+            if kind.as_str() != "codex" || !data.settled_packed || data.cursor_snapshot.is_some() || data.prior_same.is_empty() {
+                continue;
+            }
+            let settled: HashSet<String> = match &data.fingerprints.settled {
+                SettledWire::Packed(entries) => entries.iter().map(|(key, _)| key.to_hex_string()).collect(),
+                SettledWire::Full(entries) => entries.iter().map(|(key, _)| key.to_hex_string()).collect(),
+            };
+            let active_files = active.get(kind.as_str());
+            let replaced = data.replaced_files.as_deref().unwrap_or_default();
+            let quiet: Vec<String> = data
+                .fingerprints
+                .fresh
+                .iter()
+                .filter(|(file, print)| {
+                    data.prior_same.contains(*file)
+                        && print.progress.is_none()
+                        && !active_files.is_some_and(|files| files.contains(*file))
+                        && !replaced.contains(*file)
+                        && !settled.contains(*file)
+                })
+                .map(|(file, _)| file.clone())
+                .collect();
+            for file in quiet {
+                data.fingerprints.fresh.remove(&file);
+                data.fingerprints.quiet.push(file);
+                moved = true;
+            }
+        }
+        moved
+    }
+
     fn bounded_bytes(mut self, cap: usize) -> Vec<u8> {
         let encode = |answer: &Self| serde_json::to_vec(answer).unwrap_or_else(|_| b"{}".to_vec());
-        let full = encode(&self);
+        let mut full = encode(&self);
         if full.len() <= cap {
             return full;
+        }
+        if self.confirm_quiet_compactly() {
+            full = encode(&self);
+            if full.len() <= cap {
+                return full;
+            }
         }
         if self.messages_wanted && !self.messages.is_empty() {
             drop(full);
@@ -2738,15 +2810,24 @@ fn finalize_kind(
         }
         collector.fresh.remove(kind).unwrap_or_default()
     };
+    let prior_same = match collector.prior_kind(kind) {
+        Some(prior_map) if packed && kind == "codex" => same_saved_prints(prior_map, &fresh),
+        _ => HashSet::new(),
+    };
 
     let answer = KindAnswer {
         state,
         cursor_snapshot,
         cursor_complete: cursor_snapshot == Some("whole"),
-        fingerprints: KindFingerprintsWire { settled, fresh },
+        fingerprints: KindFingerprintsWire {
+            settled,
+            quiet: Vec::new(),
+            fresh,
+        },
         prior_msg_state,
         prior_unchanged,
         prior_quiet,
+        prior_same,
         settled_packed: packed,
         partial,
         message_recovery_deferred: collector.message_recovery_deferred.remove(kind),
@@ -3447,11 +3528,13 @@ fn r74_page_aggregate_bounds_oversized_answer_with_no_active_kind() {
         cursor_complete: false,
         fingerprints: KindFingerprintsWire {
             settled,
+            quiet: Vec::new(),
             fresh: BTreeMap::new(),
         },
         prior_msg_state: HashMap::new(),
         prior_unchanged: HashSet::new(),
         prior_quiet: HashSet::new(),
+        prior_same: HashSet::new(),
         settled_packed: packed,
         partial: false,
         message_recovery_deferred: false,
@@ -3607,11 +3690,13 @@ fn r74_page_aggregate_cursor_over_estimate_strips_meta_without_empty_livelock() 
                     cursor_complete: false,
                     fingerprints: KindFingerprintsWire {
                         settled: SettledWire::Full(Vec::new()),
+                        quiet: Vec::new(),
                         fresh,
                     },
                     prior_msg_state: HashMap::new(),
                     prior_unchanged: HashSet::new(),
                     prior_quiet: HashSet::new(),
+                    prior_same: HashSet::new(),
                     settled_packed: false,
                     partial: !include_items,
                     message_recovery_deferred: false,
@@ -4078,11 +4163,13 @@ mod r75_paging_tests {
             cursor_complete: false,
             fingerprints: KindFingerprintsWire {
                 settled: SettledWire::Full(Vec::new()),
+                quiet: Vec::new(),
                 fresh,
             },
             prior_msg_state: HashMap::new(),
             prior_unchanged: HashSet::new(),
             prior_quiet: HashSet::new(),
+            prior_same: HashSet::new(),
             settled_packed: false,
             partial: false,
             message_recovery_deferred: false,
@@ -4463,11 +4550,13 @@ mod r76_scanner_tests {
             cursor_complete: true,
             fingerprints: KindFingerprintsWire {
                 settled: SettledWire::Full(Vec::new()),
+                quiet: Vec::new(),
                 fresh,
             },
             prior_msg_state: HashMap::new(),
             prior_unchanged: HashSet::new(),
             prior_quiet: HashSet::new(),
+            prior_same: HashSet::new(),
             settled_packed: false,
             partial: false,
             message_recovery_deferred: false,

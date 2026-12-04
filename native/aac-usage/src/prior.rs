@@ -1997,6 +1997,10 @@ impl PriorKindMap {
         print.to_json_inner(None, append)
     }
 
+    pub fn saved_print_json(&self, print: &PriorPrint) -> Value {
+        print.to_json_inner(None, self.append_state_json(print))
+    }
+
     pub fn print_to_settled_json(&self, print: &PriorPrint, slot: u64) -> Value {
         let append = self.append_state_json(print);
         print.to_json_inner(Some(slot), append)
