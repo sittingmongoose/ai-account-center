@@ -6,6 +6,7 @@ import {
   recordRequestFailures,
 } from '../request-failures.mjs';
 import { configureHistoricalTests } from './consistent.check.mjs';
+import { harnessRequest } from './harness-request.mjs';
 
 const OFFLINE_READS = new Set(['/api/auth/setup', '/api/auth/check']);
 
@@ -78,13 +79,13 @@ export default (ctx) => {
         return t.check('signed in', r.ok, `setup/login answered ${r.status}: ${r.body}`, { hard: true });
       },
       async control(t, values) {
-        const res = await fetch(new URL('/__upgrade/control', t.run.baseURL), {
+        const reply = await harnessRequest(t.run.baseURL, '/__upgrade/control', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(values),
         });
-        if (!res.ok) throw new Error(`control answered ${res.status}`);
-        return res.json();
+        if (reply.status !== 200) throw new Error(`control answered ${reply.status}`);
+        return JSON.parse(reply.bytes.toString('utf8'));
       },
       async leavePage(t, action, page = t.page) {
         const origin = new URL(t.run.baseURL).origin;
@@ -115,9 +116,9 @@ export default (ctx) => {
         return checkRecordedRequestFailures(t, name, allow);
       },
       async builds(t) {
-        const res = await fetch(new URL('/__upgrade/control', t.run.baseURL), { cache: 'no-store' });
-        if (!res.ok) throw new Error(`control read answered ${res.status}`);
-        const data = await res.json();
+        const reply = await harnessRequest(t.run.baseURL, '/__upgrade/control');
+        if (reply.status !== 200) throw new Error(`control read answered ${reply.status}`);
+        const data = JSON.parse(reply.bytes.toString('utf8'));
         return data.builds;
       },
     },

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { checkRenderedHome, offlineSignIn, renderedHome } from './home-checks.mjs';
+import { harnessRequest } from './harness-request.mjs';
 
 const RECOVERY_ACCOUNT = 'claude.recovery@example.invalid';
 
@@ -102,11 +103,16 @@ tests['native Home returns a JSON null view when its context is missing'] = asyn
   const read = async (target, { auth = true, context } = {}) => {
     const headers = auth ? { cookie } : {};
     if (context !== undefined) headers['x-aac-home-context'] = context;
-    const response = await fetch(new URL(target, base), { headers, cache: 'no-store', redirect: 'manual' });
-    const body = await response.json().catch(() => null);
+    const reply = await harnessRequest(base, target, { headers });
+    let body;
+    try {
+      body = JSON.parse(reply.bytes.toString('utf8'));
+    } catch {
+      body = null;
+    }
     const object = body !== null && typeof body === 'object' && !Array.isArray(body);
     return {
-      status: response.status,
+      status: reply.status,
       explicitNullView: object && Object.hasOwn(body, 'view') && body.view === null,
       declined: Boolean(object && body.decline),
       synthetic: JSON.stringify(body).includes(RECOVERY_ACCOUNT),
@@ -276,19 +282,19 @@ tests['a replacement script missing its MIME leaves Home usable after repair and
   await t.app.control({ uiVersion: 'current', omitContentTypePath: script });
   let faultyBytes;
   try {
-    const fault = await fetch(new URL(script, origin));
-    faultyBytes = Buffer.from(await fault.arrayBuffer());
+    const fault = await harnessRequest(origin, script);
+    faultyBytes = fault.bytes;
     await t.check('proxy serves the whole script with HTTP 200 and no content type',
-      fault.status === 200 && faultyBytes.length > 0 && !fault.headers.has('content-type'), script, { hard: true });
+      fault.status === 200 && faultyBytes.length > 0 && fault.headers['content-type'] === undefined, script, { hard: true });
     await t.equal('the MIME fault rejects the replacement install', await outcome(t.page), 'redundant');
   } finally {
     await t.app.control({ omitContentTypePath: null });
   }
 
-  const repaired = await fetch(new URL(script, origin));
-  const repairedBytes = Buffer.from(await repaired.arrayBuffer());
+  const repaired = await harnessRequest(origin, script);
+  const repairedBytes = repaired.bytes;
   await t.check('origin repair restores JavaScript MIME without changing the script',
-    repaired.status === 200 && /^(?:text|application)\/javascript(?:;|$)/i.test(repaired.headers.get('content-type') ?? '') &&
+    repaired.status === 200 && /^(?:text|application)\/javascript(?:;|$)/i.test(repaired.headers['content-type'] ?? '') &&
     faultyBytes.equals(repairedBytes), script, { hard: true });
 
   const wronglyWaiting = await activateWaiting(t.page);
