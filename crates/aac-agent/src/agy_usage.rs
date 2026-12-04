@@ -1211,7 +1211,69 @@ pub fn run_agy_usage_for_home(
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::{AGY_CHILD_KILLPG_CALLS, AgyChild};
+    use super::{AGY_CHILD_KILLPG_CALLS, AgyChild, AgyUsageOutcome, run_agy_usage_with_runtime_dir};
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+
+    fn must<T, E: std::fmt::Display>(result: Result<T, E>, action: &str) -> T {
+        match result {
+            Ok(value) => value,
+            Err(error) => panic!("{action}: {error}"),
+        }
+    }
+
+    fn credential_bytes() -> Vec<u8> {
+        serde_json::json!({
+            "auth_method": "consumer",
+            "token": {
+                "access_token": "fixture-access",
+                "refresh_token": "fixture-refresh",
+                "token_type": "Bearer",
+                "expiry": "2026-12-03T10:00:00Z"
+            }
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    fn ok_usage_json() -> String {
+        serde_json::json!({
+            "status": "SUCCESS",
+            "command": {
+                "name": "usage",
+                "data": {
+                    "groups": [{
+                        "name": "Gemini Models",
+                        "buckets": [{
+                            "id": "gemini-5h",
+                            "name": "5-Hour Limit Remaining",
+                            "window": "5h",
+                            "remaining_fraction": 0.75,
+                            "reset_time": "2026-12-03T04:00:00Z"
+                        }]
+                    }]
+                }
+            }
+        })
+        .to_string()
+    }
+
+    fn fake_agy(dir: &Path, body: &str) -> PathBuf {
+        let bin_dir = dir.join("bin");
+        must(fs::create_dir_all(&bin_dir), "create the fake agy directory");
+        must(
+            fs::set_permissions(&bin_dir, fs::Permissions::from_mode(0o755)),
+            "protect the fake agy directory",
+        );
+        let bin = bin_dir.join("agy");
+        must(fs::write(&bin, body), "write the fake agy");
+        must(
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)),
+            "protect the fake agy",
+        );
+        bin
+    }
 
     #[test]
     fn agy_child_stop_and_drop_kill_the_process_group_once() {
@@ -1227,6 +1289,27 @@ mod tests {
         assert_eq!(
             calls, 1,
             "stop and drop signalled the process group {calls} times"
+        );
+    }
+
+    #[test]
+    fn an_exit_at_the_deadline_edge_still_answers_its_finished_read() {
+        let dir = must(tempfile::tempdir(), "create the agy fixture directory");
+        let home = dir.path().join("home");
+        must(fs::create_dir_all(&home), "create the agy fixture home");
+        let out = dir.path().join("ok.json");
+        must(fs::write(&out, ok_usage_json()), "write the agy usage fixture");
+        let bin = fake_agy(
+            dir.path(),
+            &format!(
+                "#!/bin/sh\nsetsid sh -c 'sleep 0.34' &\ncat \"{}\"\nsleep 0.295\n",
+                out.display()
+            ),
+        );
+        let outcome = run_agy_usage_with_runtime_dir(&bin, &home, None, &credential_bytes(), 300);
+        assert!(
+            matches!(outcome, AgyUsageOutcome::Ok { .. }),
+            "a read that exits at the deadline edge answers its finished output: {outcome:?}"
         );
     }
 }
