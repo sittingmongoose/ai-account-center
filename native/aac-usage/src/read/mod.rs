@@ -229,15 +229,17 @@ pub fn warm_midstate_resumes() -> u64 {
     WARM_SEEKS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-static PLAIN_CODEX_PREFIX_BYTES_HASHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+std::thread_local! {
+    static PLAIN_CODEX_PREFIX_BYTES_HASHED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
 
 #[doc(hidden)]
 pub fn plain_codex_prefix_bytes_hashed() -> u64 {
-    PLAIN_CODEX_PREFIX_BYTES_HASHED.load(std::sync::atomic::Ordering::Relaxed)
+    PLAIN_CODEX_PREFIX_BYTES_HASHED.with(std::cell::Cell::get)
 }
 
 pub(super) fn note_plain_codex_hashed(bytes: u64) {
-    PLAIN_CODEX_PREFIX_BYTES_HASHED.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+    PLAIN_CODEX_PREFIX_BYTES_HASHED.with(|count| count.set(count.get() + bytes));
 }
 
 struct HashWriter<'a>(&'a mut DualXxh64);
