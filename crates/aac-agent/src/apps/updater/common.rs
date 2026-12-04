@@ -404,14 +404,14 @@ pub(crate) fn version_tuple(value: &str) -> Vec<u64> {
         .collect()
 }
 
-pub(crate) fn version_build<F>(part: &F) -> Option<(u32, u32)>
+pub(crate) fn version_build<F>(part: &F) -> Option<(u32, Option<u32>)>
 where
     F: Fn(usize) -> Option<u32>,
 {
     let day = part(1)? * 10_000 + part(2)? * 100 + part(3)?;
     let time = match (part(4), part(5), part(6)) {
-        (Some(hour), Some(minute), Some(second)) => hour * 10_000 + minute * 100 + second,
-        _ => 0,
+        (Some(hour), Some(minute), Some(second)) => Some(hour * 10_000 + minute * 100 + second),
+        _ => None,
     };
     Some((day, time))
 }

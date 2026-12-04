@@ -312,8 +312,8 @@ fn cursor_folder(root: &Path, resolve_tie: bool) -> Option<String> {
         })
         .collect();
     folders.sort_by_key(|(build, modified, _, _)| Reverse((*build, *modified)));
-    let (build, _, path, name) = folders.first()?;
-    if !resolve_tie && folders.get(1).is_some_and(|(next, ..)| next == build) {
+    let ((day, _), _, path, name) = folders.first()?;
+    if !resolve_tie && folders.get(1).is_some_and(|((next, _), ..)| next == day) {
         return None;
     }
     (path.join("node.exe").is_file() && path.join("index.js").is_file()).then(|| name.clone())
@@ -362,24 +362,28 @@ mod tests {
     }
 
     #[test]
-    fn cursor_folder_uses_the_time_of_day_to_order_same_day_builds() {
-        let root = tempfile::tempdir().expect("root");
-        versions(
-            root.path(),
-            &["2026.12.02-5c6ebdc", "2026.12.02-21-11-08-8b70b6c"],
+    fn cursor_folder_leaves_same_day_builds_to_the_launcher_and_orders_them_only_as_a_fallback() {
+        let both = |names: &[&str]| {
+            let root = tempfile::tempdir().expect("root");
+            versions(root.path(), names);
+            let plain = cursor_folder(root.path(), false);
+            let fallback = cursor_folder(root.path(), true);
+            (plain, fallback)
+        };
+        assert_eq!(
+            both(&["2026.12.02-5c6ebdc", "2026.12.02-21-11-08-8b70b6c"]),
+            (None, Some("2026.12.02-21-11-08-8b70b6c".into()))
         );
         assert_eq!(
-            cursor_folder(root.path(), false).as_deref(),
-            Some("2026.12.02-21-11-08-8b70b6c")
-        );
-        let root = tempfile::tempdir().expect("root");
-        versions(
-            root.path(),
-            &["2026.12.02-13-00-00-bbbbbbb", "2026.12.02-12-00-00-aaaaaaa"],
+            both(&["2026.12.02-13-00-00-bbbbbbb", "2026.12.02-12-00-00-aaaaaaa"]),
+            (None, Some("2026.12.02-13-00-00-bbbbbbb".into()))
         );
         assert_eq!(
-            cursor_folder(root.path(), false).as_deref(),
-            Some("2026.12.02-13-00-00-bbbbbbb")
+            both(&["2026.12.02-8b70b6c", "2026.12.01-5c6ebdc"]),
+            (
+                Some("2026.12.02-8b70b6c".into()),
+                Some("2026.12.02-8b70b6c".into())
+            )
         );
         let root = tempfile::tempdir().expect("root");
         versions(root.path(), &["2026.12.02-5c6ebdc", "2026.12.02-8b70b6c"]);

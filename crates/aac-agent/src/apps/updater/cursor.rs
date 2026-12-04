@@ -111,7 +111,7 @@ fn written(folder: &Path) -> SystemTime {
 
 fn windows_version_dir(root: &Path, newest_on_tie: bool) -> Option<PathBuf> {
     let list = std::fs::read_dir(root.join("versions")).ok()?;
-    let mut folders: Vec<((u32, u32), PathBuf)> = list
+    let mut folders: Vec<((u32, Option<u32>), PathBuf)> = list
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let path = entry.path();
@@ -129,12 +129,13 @@ fn windows_version_dir(root: &Path, newest_on_tie: bool) -> Option<PathBuf> {
         })
         .collect();
     folders.sort_by_key(|(build, _)| std::cmp::Reverse(*build));
-    let top = folders.first()?.0;
-    if folders.get(1).is_some_and(|(build, _)| *build == top) {
+    let top = folders.first()?.0.0;
+    if folders.get(1).is_some_and(|((day, _), _)| *day == top) {
         if !newest_on_tie {
             return None;
         }
-        folders.retain(|(build, _)| *build == top);
+        let build = folders[0].0;
+        folders.retain(|(found, _)| *found == build);
         folders.sort_by_key(|(_, path)| std::cmp::Reverse(written(path)));
     }
     let newest = &folders[0].1;
@@ -619,7 +620,9 @@ fn release(value: &str) -> Option<Release> {
         common::version_build(&|at| found.get(at).and_then(|found| found.as_str().parse().ok()))?;
     Some(Release {
         day: (day.0 / 10_000, day.0 / 100 % 100, day.0 % 100),
-        time: (day.1 > 0).then_some((day.1 / 10_000, day.1 / 100 % 100, day.1 % 100)),
+        time: day
+            .1
+            .map(|time| (time / 10_000, time / 100 % 100, time % 100)),
     })
 }
 
@@ -1828,6 +1831,7 @@ At line:1 char:28
         for (before, after) in [
             ("2026.12.02-13-00-00-bbbbbbb", "2026.12.02-12-00-00-aaaaaaa"),
             ("2026.11.13-abcdef1", "2026.11.11-abcdef2"),
+            ("2026.12.02-12-00-00-bbbbbbb", "2026.12.02-00-00-00-aaaaaaa"),
         ] {
             let row = version_rows(before, after).await;
             assert_eq!(
@@ -1858,11 +1862,65 @@ At line:1 char:28
         );
     }
 
+    #[tokio::test]
+    async fn windows_probes_the_launcher_when_two_builds_share_the_top_date() {
+        let root = tempfile::tempdir().expect("root");
+        let folder = windows_layout(
+            root.path(),
+            &["cursor-agent.cmd"],
+            &["2026.12.02-12-00-00-aaaaaaa"],
+        );
+        let versions = folder.join("versions");
+        let system = FakeSystem::answering(move |spec| {
+            let script = script_of(&spec.argv);
+            if script.contains("--version") {
+                return Ok(CommandOutput {
+                    stdout: "2026.12.02-12-00-00-aaaaaaa\n".into(),
+                });
+            }
+            for name in ["node.exe", "index.js"] {
+                executable(
+                    &versions.join("2026.12.02-13-00-00-bbbbbbb").join(name),
+                    "fixture\n",
+                );
+            }
+            Ok(CommandOutput {
+                stdout: "Already up to date\n".into(),
+            })
+        });
+        let cx = context(root.path(), Platform::Windows, Vec::new(), system);
+        let row = attempt(&CURSOR, &cx).await.to_value();
+        assert_eq!(
+            pair(&row, "status", "messageCode"),
+            ("current".into(), "current".into()),
+            "the launcher still answers with the 12:00 build: {row}"
+        );
+        assert_eq!(
+            pair(&row, "previousVersion", "version"),
+            (
+                "2026.12.02-12-00-00-aaaaaaa".into(),
+                "2026.12.02-12-00-00-aaaaaaa".into()
+            )
+        );
+        assert_ne!(
+            row["diagnostics"]["owner"]["source"], "versions-folder",
+            "the version comes from the launcher, not from a folder pick"
+        );
+    }
+
     #[test]
-    fn windows_version_folder_uses_the_time_of_day_to_order_same_day_builds() {
+    fn windows_version_folder_orders_same_day_builds_by_time_only_as_a_fallback() {
         let name = |root: &std::path::Path, versions: &[&str]| {
             let folder = windows_layout(root, &[], versions);
             windows_version_dir(&folder, false).map(|newest| {
+                newest
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+            })
+        };
+        let fallback = |root: &std::path::Path, versions: &[&str]| {
+            let folder = windows_layout(root, &[], versions);
+            windows_version_dir(&folder, true).map(|newest| {
                 newest
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
@@ -1874,7 +1932,8 @@ At line:1 char:28
                 root.path(),
                 &["2026.12.02-5c6ebdc", "2026.12.02-21-11-08-8b70b6c"]
             ),
-            Some(Some("2026.12.02-21-11-08-8b70b6c".into()))
+            None,
+            "two builds of one day are the launcher's choice"
         );
         let root = tempfile::tempdir().expect("root");
         assert_eq!(
@@ -1882,12 +1941,33 @@ At line:1 char:28
                 root.path(),
                 &["2026.12.02-13-00-00-bbbbbbb", "2026.12.02-12-00-00-aaaaaaa"]
             ),
-            Some(Some("2026.12.02-13-00-00-bbbbbbb".into()))
+            None
         );
         let root = tempfile::tempdir().expect("root");
         assert_eq!(
             name(root.path(), &["2026.12.02-5c6ebdc", "2026.12.02-8b70b6c"]),
             None
+        );
+        let root = tempfile::tempdir().expect("root");
+        assert_eq!(
+            name(root.path(), &["2026.12.02-8b70b6c", "2026.12.01-5c6ebdc"]),
+            Some(Some("2026.12.02-8b70b6c".into()))
+        );
+        let root = tempfile::tempdir().expect("root");
+        assert_eq!(
+            fallback(
+                root.path(),
+                &["2026.12.02-5c6ebdc", "2026.12.02-21-11-08-8b70b6c"]
+            ),
+            Some(Some("2026.12.02-21-11-08-8b70b6c".into()))
+        );
+        let root = tempfile::tempdir().expect("root");
+        assert_eq!(
+            fallback(
+                root.path(),
+                &["2026.12.02-13-00-00-bbbbbbb", "2026.12.02-12-00-00-aaaaaaa"]
+            ),
+            Some(Some("2026.12.02-13-00-00-bbbbbbb".into()))
         );
     }
 
