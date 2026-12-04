@@ -19,6 +19,7 @@ and changes nothing. Run the copy in that folder, or point --dir or AAC_USAGE_DI
 Python 3.9+ standard library only, so the same file runs on Linux, macOS and Windows.
 """
 import argparse
+import codecs
 import datetime as dt
 import json
 import os
@@ -361,8 +362,30 @@ def login_attention_lines(snapshot):
     return ["Login attention. " + " ".join(details) + " Open Logins in Accounts & Settings."]
 
 
+PUNCTUATION = {
+    "\N{MIDDLE DOT}": "-",
+    "\N{EN DASH}": "-",
+    "\N{EM DASH}": "-",
+    "\N{LEFT SINGLE QUOTATION MARK}": "'",
+    "\N{RIGHT SINGLE QUOTATION MARK}": "'",
+    "\N{LEFT DOUBLE QUOTATION MARK}": '"',
+    "\N{RIGHT DOUBLE QUOTATION MARK}": '"',
+    "\N{HORIZONTAL ELLIPSIS}": "...",
+}
+PLAIN_ASCII = "aac-usage-plain-ascii"
+
+
+def plain_ascii(error):
+    text = error.object[error.start:error.end]
+    kept = PUNCTUATION.get(text) or text.encode("ascii", "backslashreplace").decode("ascii")
+    return kept, error.end
+
+
+codecs.register_error(PLAIN_ASCII, plain_ascii)
+
+
 def ascii(value):
-    return str(value).encode("ascii", "backslashreplace").decode("ascii")
+    return str(value).encode("ascii", PLAIN_ASCII).decode("ascii")
 
 
 def fix_command_text(row):
@@ -658,7 +681,7 @@ def cmd_install_rules(args):
 def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         try:
-            stream.reconfigure(encoding="ascii", errors="backslashreplace")
+            stream.reconfigure(encoding="ascii", errors=PLAIN_ASCII)
         except (AttributeError, ValueError):
             pass
     parser = argparse.ArgumentParser(prog="aac-usage", description=__doc__.splitlines()[0])
