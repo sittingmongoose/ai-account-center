@@ -985,6 +985,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-http/src/antigravity_host.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-http/src/antigravity_probes.rs",
       "kind": "internal",
       "evidence": [],
@@ -3229,6 +3235,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "native/aac-usage/src/read/omp.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "native/aac-usage/src/read/sqlite.rs",
       "kind": "internal",
       "evidence": [],
@@ -3314,6 +3326,12 @@
     },
     {
       "file": "native/aac-usage/tests/r67_privacy_repro.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "native/aac-usage/tests/r75_paging.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
