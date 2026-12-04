@@ -2418,7 +2418,11 @@ mod tests {
         };
         let before = server.prints.len();
         let mut confirmed: HashSet<String> = HashSet::new();
+        let mut resumed: HashSet<String> = HashSet::new();
         for (key, mut print) in collector.fresh.remove("codex").unwrap_or_default() {
+            if print.progress.as_ref().is_some_and(|progress| progress.from.is_some()) {
+                resumed.insert(key.clone());
+            }
             let saved = collector.prior_print("codex", &key);
             let retained = (util::same_prior_print(saved, &print) || print.progress.is_some())
                 .then(|| saved.and_then(crate::prior::PriorPrint::newest_usage_ms))
@@ -2442,8 +2446,12 @@ mod tests {
             server.prints.retain(|key, _| confirmed.contains(key));
         }
         for (key, input) in &tokens {
-            server.rows.insert(key.clone(), *input);
-            *server.emitted.entry(key.clone()).or_default() += 1;
+            if resumed.contains(key) {
+                *server.rows.entry(key.clone()).or_default() += *input;
+            } else {
+                server.rows.insert(key.clone(), *input);
+                *server.emitted.entry(key.clone()).or_default() += 1;
+            }
         }
         R76Pass {
             cut,
