@@ -1048,12 +1048,19 @@ enum CursorSnapshot {
 }
 
 impl CursorSnapshot {
-    fn of(kind: &str, meta: &Value) -> Self {
+    fn of(kind: &str, meta: &Value, truncated: &Value) -> Self {
+        let open = meta["state"] == "ok"
+            && meta["searchLimit"].is_null()
+            && (meta["partial"] != true || truncated != true);
         match (kind, meta["cursorSnapshot"].as_str()) {
-            ("cursor", Some("whole")) => Self::Whole,
+            ("cursor", Some("whole")) if open => Self::Whole,
             ("cursor", Some("delta")) => Self::Delta,
             _ => Self::Legacy,
         }
+    }
+
+    fn replaced_counts(self, kind: &str, meta: &Value) -> bool {
+        self != Self::Legacy || kind != "cursor" || meta["cursorSnapshot"] != "whole"
     }
 
     fn save(self, print: Print) -> Print {
@@ -1707,7 +1714,8 @@ impl Change<'_, '_, '_> {
         mut complete: bool,
     ) -> Result<bool> {
         let state = answer.read(kind);
-        if CursorSnapshot::of(kind, state) != CursorSnapshot::Whole
+        let truncated = answer.truncated.clone();
+        if CursorSnapshot::of(kind, state, &truncated) != CursorSnapshot::Whole
             && (matches!(
                 state["state"].as_str(),
                 Some("pending" | "error" | "unreadable")
@@ -1715,7 +1723,6 @@ impl Change<'_, '_, '_> {
         {
             return Ok(false);
         }
-        let truncated = answer.truncated.clone();
         let Some(read) = answer.kinds.as_mut().and_then(|kinds| kinds.get_mut(kind)) else {
             return Ok(false);
         };
@@ -1728,10 +1735,11 @@ impl Change<'_, '_, '_> {
         if message_only {
             complete = false;
         }
-        let snapshot = CursorSnapshot::of(kind, state);
+        let snapshot = CursorSnapshot::of(kind, state, &truncated);
         let mut replace: HashSet<Arc<str>> = read
             .replaced
             .iter()
+            .filter(|_| snapshot.replaced_counts(kind, state))
             .map(|file| Arc::from(file.as_str()))
             .collect();
         let mut by_bucket: BTreeMap<u32, Vec<(Arc<str>, Print)>> = BTreeMap::new();
@@ -2364,7 +2372,8 @@ impl Cache {
         cutoff: i64,
     ) -> bool {
         let state = answer.read(kind);
-        if CursorSnapshot::of(kind, state) != CursorSnapshot::Whole
+        let truncated = answer.truncated.clone();
+        if CursorSnapshot::of(kind, state, &truncated) != CursorSnapshot::Whole
             && (matches!(
                 state["state"].as_str(),
                 Some("pending" | "error" | "unreadable")
@@ -2372,7 +2381,6 @@ impl Cache {
         {
             return false;
         }
-        let truncated = answer.truncated.clone();
         let Some(read) = answer.kinds.as_mut().and_then(|kinds| kinds.get_mut(kind)) else {
             return false;
         };
@@ -2385,7 +2393,7 @@ impl Cache {
         if message_only {
             complete = false;
         }
-        let snapshot = CursorSnapshot::of(kind, state);
+        let snapshot = CursorSnapshot::of(kind, state, &truncated);
         let mut prior = self
             .fingerprints
             .get_mut(kind)
@@ -2394,6 +2402,7 @@ impl Cache {
         let mut replace: HashSet<Arc<str>> = read
             .replaced
             .iter()
+            .filter(|_| snapshot.replaced_counts(kind, state))
             .map(|file| Arc::from(file.as_str()))
             .collect();
         let mut accepted: HashSet<Arc<str>> = HashSet::new();

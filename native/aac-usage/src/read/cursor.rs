@@ -867,6 +867,7 @@ fn publish_print(collector: &mut Collector, key: &str, print: Print, unreadable:
 }
 
 fn discard_set(collector: &mut Collector) {
+    collector.cursor_snapshot = None;
     collector.fresh.remove("cursor");
     collector.usage_partial.insert("cursor".into());
     collector.keep_confirmed_kind("cursor");
@@ -929,7 +930,6 @@ pub fn collect(collector: &mut Collector, home: &Path, extra: &[PathBuf]) -> &'s
         failures.extend(failed);
         cut |= cut_here;
     }
-    collector.cursor_snapshot = Some("whole");
     for folder in &failures {
         collector.unreadable_folder("cursor", folder);
     }
@@ -937,8 +937,12 @@ pub fn collect(collector: &mut Collector, home: &Path, extra: &[PathBuf]) -> &'s
         collector.search_limit("cursor", dbs.len(), None);
         return "ok";
     }
+    collector.cursor_snapshot = Some("whole");
     let inventory_complete = !collector.usage_partial.contains("cursor");
     if !any_root || dbs.is_empty() {
+        if !inventory_complete {
+            collector.cursor_snapshot = None;
+        }
         return if inventory_complete { "not_installed" } else { "ok" };
     }
     dbs.sort();
@@ -998,7 +1002,6 @@ pub fn collect(collector: &mut Collector, home: &Path, extra: &[PathBuf]) -> &'s
                     None,
                 );
                 if collector.row_cap {
-                    collector.cursor_snapshot = Some("whole");
                     discard_set(collector);
                     return "ok";
                 }
@@ -1031,6 +1034,7 @@ pub fn collect(collector: &mut Collector, home: &Path, extra: &[PathBuf]) -> &'s
             }
         }
         if failed == dbs.len() {
+            collector.cursor_snapshot = None;
             return "error";
         }
     }

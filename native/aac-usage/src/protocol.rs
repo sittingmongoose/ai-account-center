@@ -1736,6 +1736,19 @@ impl ScanAnswer {
         self.page_aggregate(cap)
     }
 
+    fn withhold_discovery(&mut self) {
+        for (kind, data) in &mut self.kinds {
+            if data.state == "pending" {
+                continue;
+            }
+            data.partial = true;
+            if kind == "cursor" {
+                prune_cursor_replaced(data);
+            }
+        }
+        self.discovery = json!({"kinds": {}});
+    }
+
     fn bound_empty_aggregate(mut self, cap: usize, current: Vec<u8>) -> Vec<u8> {
         let encode = |answer: &Self| serde_json::to_vec(answer).unwrap_or_else(|_| b"{}".to_vec());
         self.truncated = true;
@@ -1759,7 +1772,7 @@ impl ScanAnswer {
                     return page;
                 }
             }
-            self.discovery = json!({"kinds": {}});
+            self.withhold_discovery();
             let page = encode(&self);
             if page.len() <= cap {
                 return page;
@@ -1799,7 +1812,7 @@ impl ScanAnswer {
                 return page;
             }
         } else {
-            self.discovery = json!({"kinds": {}});
+            self.withhold_discovery();
             let page = encode(&self);
             if page.len() <= cap {
                 return page;
@@ -1946,6 +1959,9 @@ impl ScanAnswer {
         if total_rows == 0 && total_srows == 0 {
             self.truncated = true;
             self.kinds[active_idx].1.partial = true;
+            if active_kind == "cursor" {
+                prune_cursor_replaced(&mut self.kinds[active_idx].1);
+            }
             self.kinds[active_idx].1.fingerprints.settled = SettledWire::Full(Vec::new());
             let page = encode(&self);
             if page.len() <= cap {
