@@ -3684,6 +3684,143 @@ mod r74_wincodex_bounded_bytes {
 }
 
 #[cfg(test)]
+fn r75_bounded_page(kinds: Vec<(String, KindAnswer)>, discovery: Value, cap: usize) -> Value {
+    let answer = ScanAnswer {
+        truncated: false,
+        discovery_truncated: false,
+        kinds,
+        rows: Vec::new(),
+        srows: Vec::new(),
+        discovery,
+        sessions: Map::new(),
+        unanswered_mounts: 0,
+        messages_wanted: false,
+        messages: Vec::new(),
+        messages_limit: None,
+        messages_cut: false,
+        agy_ledger: None,
+        devin_cut_plan: None,
+    };
+    let full = serde_json::to_vec(&answer).unwrap().len();
+    assert!(full > cap, "fixture {full} fits {cap}; nothing is truncated");
+    serde_json::from_slice(&answer.bounded_bytes(cap)).unwrap()
+}
+
+#[cfg(test)]
+fn r75_open_kind(kind: &str, snapshot: Option<&'static str>) -> (String, KindAnswer) {
+    let mut data = KindAnswer::pending();
+    data.state = "ok";
+    data.cursor_snapshot = snapshot;
+    (kind.to_string(), data)
+}
+
+#[cfg(test)]
+#[test]
+fn r75_truncated_cursor_pages_never_claim_a_whole_snapshot() {
+    let key = util::sha256_hex(b"r75-cursor-page-one");
+    let pad = json!({"kinds": {"cursor": {"pad": "p".repeat(6_000)}}});
+
+    let mut one_print = r75_open_kind("cursor", Some("whole"));
+    one_print.1.replaced_files = Some(vec![key.clone()]);
+    one_print
+        .1
+        .fingerprints
+        .fresh
+        .insert(key.clone(), Print::plain(100, 1000, "h".to_string(), "t".to_string()));
+    let page = r75_bounded_page(vec![one_print], pad.clone(), 2_048);
+    assert_eq!(page["truncated"], true);
+    assert_eq!(page["discovery"], json!({"kinds": {}}));
+    assert_eq!(page["kinds"]["cursor"]["state"], "ok");
+    assert_eq!(page["kinds"]["cursor"]["partial"], true);
+    assert_eq!(
+        page["kinds"]["cursor"]["fingerprints"]
+            .as_object()
+            .expect("the one kept print")
+            .len(),
+        1
+    );
+    assert!(
+        page["kinds"]["cursor"].get("cursorSnapshot").is_none(),
+        "a truncated page claims a whole set: {page}"
+    );
+    assert!(
+        page["kinds"]["cursor"].get("replacedFiles").is_none(),
+        "a truncated page names the files it would replace: {page}"
+    );
+
+    let mut many_replaced = r75_open_kind("cursor", Some("whole"));
+    many_replaced.1.replaced_files = Some(
+        (0..300usize)
+            .map(|i| util::sha256_hex(format!("r75-cursor-replaced-{i}").as_bytes()))
+            .collect(),
+    );
+    let page = r75_bounded_page(
+        vec![many_replaced],
+        json!({"kinds": {"cursor": {"pad": "q".repeat(3_000)}}}),
+        2_048,
+    );
+    assert_eq!(page["truncated"], true);
+    assert_eq!(page["kinds"]["cursor"]["partial"], true);
+    assert!(
+        page["kinds"]["cursor"].get("cursorSnapshot").is_none(),
+        "a page that dropped its replaced files claims a whole set: {page}"
+    );
+    assert!(
+        page["kinds"]["cursor"].get("replacedFiles").is_none(),
+        "a page that dropped its replaced files still names them: {page}"
+    );
+
+    let mut nothing_to_replace = r75_open_kind("cursor", Some("whole"));
+    nothing_to_replace.1.replaced_files = Some(Vec::new());
+    let page = r75_bounded_page(vec![nothing_to_replace], pad, 2_048);
+    assert_eq!(page["discovery"], json!({"kinds": {}}));
+    assert!(
+        page["kinds"]["cursor"].get("cursorSnapshot").is_none(),
+        "a page that dropped discovery claims a whole set: {page}"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn r75_dropped_discovery_marks_every_open_kind_partial() {
+    let mut with_settled = r75_open_kind("claude", None);
+    with_settled.1.fingerprints.settled = SettledWire::Full(
+        (0..5u64)
+            .map(|i| {
+                (
+                    CompactHash::from_text(&util::sha256_hex(format!("r75-settled-{i}").as_bytes())),
+                    json!({"size": 100, "mtimeMs": 1000, "head": "h", "tail": "t", "settledCheckedSlot": 1}),
+                )
+            })
+            .collect(),
+    );
+    let page = r75_bounded_page(
+        vec![with_settled, r75_open_kind("codex", None)],
+        json!({"kinds": {"claude": {"pad": "a".repeat(6_000)}, "codex": {"pad": "b".repeat(6_000)}}}),
+        2_048,
+    );
+    assert_eq!(page["truncated"], true);
+    assert_eq!(page["discovery"], json!({"kinds": {}}));
+    assert_eq!(page["kinds"]["codex"]["state"], "pending");
+    assert_eq!(page["kinds"]["claude"]["state"], "ok");
+    assert_eq!(
+        page["kinds"]["claude"]["partial"], true,
+        "an open kind lost its counts and presence and still reads complete: {page}"
+    );
+
+    let page = r75_bounded_page(
+        vec![r75_open_kind("claude", None)],
+        json!({"kinds": {"claude": {"pad": "c".repeat(6_000)}}}),
+        2_048,
+    );
+    assert_eq!(page["discovery"], json!({"kinds": {}}));
+    assert_eq!(
+        page["kinds"]["claude"]["partial"], true,
+        "an open kind lost its counts and presence and still reads complete: {page}"
+    );
+}
+
+#[cfg(test)]
 #[test]
 fn r74_wincodex_same_saved_print_rejects_r74_field_changes() {
     let base_json = json!({

@@ -251,3 +251,79 @@ fn a_capped_cursor_scan_publishes_no_earlier_store_rows() {
     assert_eq!(answer["kinds"]["cursor"]["fingerprints"], json!({}));
     assert_eq!(events(&answer), 0);
 }
+
+#[test]
+fn a_discarded_cursor_scan_claims_no_whole_snapshot() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    write_store(&store(h, "a"), MODEL_A, 0, 3);
+    write_store(&store(h, "b"), MODEL_B, 3, 3);
+    let whole = protocol::scan(&request(), h, &env(h));
+    assert_eq!(whole["kinds"]["cursor"]["cursorSnapshot"], "whole");
+    assert_eq!(events(&whole), 6);
+    let with_prior = protocol::parse_request(
+        json!({"kinds": ["cursor"], "minDateMs": 1_790_000_000_000u64, "deadlineMs": 60_000,
+               "messages": false,
+               "fingerprints": {"cursor": whole["kinds"]["cursor"]["fingerprints"]}})
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap();
+    let cut = protocol::scan(
+        &Request {
+            line_budget: Some(4),
+            ..with_prior
+        },
+        h,
+        &env(h),
+    );
+    assert_eq!(cut["truncated"], true);
+    assert_eq!(cut["kinds"]["cursor"]["state"], "ok");
+    assert_eq!(cut["kinds"]["cursor"]["partial"], true);
+    assert_eq!(cut["kinds"]["cursor"]["fingerprints"], json!({}));
+    assert_eq!(events(&cut), 0);
+    assert!(
+        cut["kinds"]["cursor"].get("cursorSnapshot").is_none(),
+        "a discarded set still claims a snapshot: {cut}"
+    );
+    assert!(
+        cut["kinds"]["cursor"].get("replacedFiles").is_none(),
+        "a discarded set still names the files it would replace: {cut}"
+    );
+}
+
+#[test]
+fn a_failed_cursor_inventory_claims_no_whole_snapshot() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let damaged = store(h, "broken");
+    fs::create_dir_all(damaged.parent().unwrap()).unwrap();
+    fs::write(&damaged, b"not a Cursor database").unwrap();
+    let failed = protocol::scan(&request(), h, &env(h));
+    assert_eq!(failed["kinds"]["cursor"]["state"], "error");
+    assert!(
+        failed["kinds"]["cursor"].get("cursorSnapshot").is_none(),
+        "a failed inventory still claims a snapshot: {failed}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unlistable_cursor_inventory_claims_no_whole_snapshot() {
+    use std::os::unix::fs::PermissionsExt;
+    assert_ne!(unsafe { libc::geteuid() }, 0, "run permission regressions unprivileged");
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let projects = h.join(".cursor/projects");
+    fs::create_dir_all(&projects).unwrap();
+    fs::set_permissions(&projects, fs::Permissions::from_mode(0o000)).unwrap();
+    let answer = protocol::scan(&request(), h, &env(h));
+    fs::set_permissions(&projects, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(answer["kinds"]["cursor"]["state"], "ok");
+    assert_eq!(answer["kinds"]["cursor"]["partial"], true);
+    assert_eq!(answer["kinds"]["cursor"]["fingerprints"], json!({}));
+    assert!(
+        answer["kinds"]["cursor"].get("cursorSnapshot").is_none(),
+        "an inventory that could not be listed still claims a snapshot: {answer}"
+    );
+}

@@ -5614,4 +5614,228 @@ mod tests {
         let total_in3: u64 = loaded3.rows.iter().map(|r| r.tokens[0]).sum();
         assert_eq!(total_in3, 4_050);
     }
+
+    #[test]
+    fn r75_whole_flag_on_a_partial_or_failed_cursor_answer_keeps_cached_rows_and_prints() {
+        let row = |file: &str, tokens: u64| json!({"k":"cursor","f":file,"m":"fixture-model","h":"2026-11-03 03:00","i":tokens,"n":1,"c":0});
+        let prints = json!({
+            "a-orig": {
+                "size": 4096, "mtimeMs": 10, "head": "schema", "tail": "t1", "fileIdentity": "1:1",
+                "readThrough": 2, "msgThrough": 3, "msgHead": "t1"
+            },
+            "b-copy": {
+                "size": 4096, "mtimeMs": 11, "head": "schema", "tail": "t2", "fileIdentity": "1:2",
+                "readThrough": 2, "msgThrough": 3, "msgHead": "t2"
+            }
+        });
+        let seeded = || {
+            let mut cache = Cache::default();
+            assert!(cache.apply_value(
+                "cursor",
+                &json!({
+                    "kinds": {"cursor": {"state": "ok", "fingerprints": prints}},
+                    "rows": [row("a-orig", 100), row("b-copy", 100)],
+                }),
+                true,
+                0
+            ));
+            cache
+        };
+        let tokens = |cache: &Cache| -> u64 { cache.rows.iter().map(|r| r.tokens[0]).sum() };
+        let saved = |cache: &Cache| cache.fingerprints["cursor"].to_value();
+        let kept = seeded();
+        assert_eq!(tokens(&kept), 200);
+        assert_eq!(saved(&kept).as_object().expect("seeded prints").len(), 2);
+
+        for meta in [
+            json!({"state": "ok", "partial": true, "cursorSnapshot": "whole",
+                   "replacedFiles": ["a-orig", "b-copy"], "fingerprints": {}}),
+            json!({"state": "ok", "searchLimit": {"read": 5, "found": null}, "cursorSnapshot": "whole",
+                   "replacedFiles": ["a-orig", "b-copy"], "fingerprints": {}}),
+            json!({"state": "error", "cursorSnapshot": "whole",
+                   "replacedFiles": ["a-orig", "b-copy"], "fingerprints": {}}),
+        ] {
+            let mut cache = seeded();
+            cache.apply_value(
+                "cursor",
+                &json!({"truncated": true, "kinds": {"cursor": meta}, "rows": []}),
+                false,
+                0,
+            );
+            assert_eq!(tokens(&cache), 200, "{meta}");
+            assert_eq!(saved(&cache), saved(&kept), "{meta}");
+        }
+
+        let mut grown = json!({});
+        grown["a-orig"] = prints["a-orig"].clone();
+        grown["a-orig"]["msgThrough"] = json!(9);
+        for (page, kept) in [
+            (
+                json!({"truncated": true, "kinds": {"cursor": {
+                    "state": "ok", "partial": true, "cursorSnapshot": "whole",
+                    "replacedFiles": ["a-orig", "b-copy"], "fingerprints": grown}}}),
+                (250, 2),
+            ),
+            (
+                json!({"kinds": {"cursor": {
+                    "state": "ok", "partial": true, "walUnread": true, "cursorSnapshot": "whole",
+                    "replacedFiles": ["a-orig", "b-copy"], "fingerprints": grown}}}),
+                (150, 1),
+            ),
+            (
+                json!({"kinds": {"cursor": {
+                    "state": "ok", "cursorSnapshot": "whole",
+                    "replacedFiles": ["a-orig", "b-copy"], "fingerprints": grown}}}),
+                (150, 1),
+            ),
+        ] {
+            let mut page = page;
+            page["rows"] = json!([row("a-orig", 150)]);
+            let mut cache = seeded();
+            cache.apply_value("cursor", &page, false, 0);
+            assert_eq!(
+                (
+                    tokens(&cache),
+                    saved(&cache).as_object().expect("prints").len() as u64
+                ),
+                kept,
+                "{page}"
+            );
+        }
+    }
+
+    #[test]
+    fn r75_cut_cursor_scan_keeps_every_cached_row_and_print() {
+        let home = tempfile::tempdir().expect("fixture home");
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let store = fixture_store(store_dir.path());
+        let now = aac_store::engine::now_ms() as i64;
+        let t0 = now - 2 * 3_600_000;
+        let store_of = |i: u32| {
+            home.path().join(format!(
+                ".cursor/projects/p{i}/sdk-agent-store/s{i}/index.db"
+            ))
+        };
+        for i in 0..5 {
+            write_cursor_fixture_db(&store_of(i), &[(format!("run-{i}").as_str(), t0, 100)]);
+        }
+        let env = aac_usage::discover::Env::from([
+            ("HOME".into(), home.path().to_string_lossy().into_owned()),
+            ("PATH".into(), String::new()),
+        ]);
+        let scan_cursor = |line_budget: Option<u64>| {
+            let prior = checkpoint_prints(&store, "fixture", "cursor");
+            let wire = json!({
+                "kinds": ["cursor"],
+                "minDateMs": 0,
+                "messages": false,
+                "fingerprints": {"cursor": prior},
+            });
+            let mut request =
+                aac_usage::protocol::parse_request(wire.to_string().as_bytes()).expect("parse req");
+            request.line_budget = line_budget;
+            aac_usage::protocol::scan(&request, home.path(), &env)
+        };
+        let cached_tokens = || -> u64 {
+            Cache::load(&store, "fixture")
+                .expect("load cache")
+                .rows
+                .iter()
+                .map(|r| r.tokens[0])
+                .sum()
+        };
+        let apply_cursor = |answer: &Value| {
+            let staged = cursor_answer_staged(answer);
+            let read = &answer["kinds"]["cursor"];
+            let complete = read["partial"] != true && read["state"] == "ok";
+            let mut checkpoint = Checkpoint::load(&store, "fixture").expect("load checkpoint");
+            let changed = checkpoint
+                .change(&store, "fixture", 0, None, |change| {
+                    let mut cache = change.tool("cursor")?;
+                    change.apply(
+                        "cursor",
+                        &mut cache,
+                        &mut Answer::from_value(answer),
+                        complete,
+                    )?;
+                    let accepted = change.stage_tool_messages("cursor", &staged)?;
+                    change.put("cursor", cache)?;
+                    Ok((accepted, true))
+                })
+                .expect("change checkpoint");
+            changed
+                .saved
+                .expect("checkpoint saved")
+                .expect("checkpoint write");
+            changed.out
+        };
+
+        let pass1 = scan_cursor(None);
+        assert_eq!(pass1["kinds"]["cursor"]["cursorSnapshot"], "whole");
+        assert!(apply_cursor(&pass1));
+        assert_eq!(cached_tokens(), 500);
+        let before = checkpoint_prints(&store, "fixture", "cursor");
+        assert_eq!(before.as_object().expect("saved prints").len(), 5);
+
+        write_cursor_fixture_db(&store_of(5), &[("run-5", t0, 100)]);
+        let cut = scan_cursor(Some(0));
+        let read = &cut["kinds"]["cursor"];
+        assert_eq!(read["state"], "ok");
+        assert_eq!(read["partial"], true);
+        assert_eq!(read["fingerprints"], json!({}));
+        assert!(
+            read.get("cursorSnapshot").is_none(),
+            "a discarded set still claims a snapshot: {cut}"
+        );
+        assert!(
+            read.get("replacedFiles").is_none(),
+            "a discarded set still names the files it would replace: {cut}"
+        );
+        apply_cursor(&cut);
+        assert_eq!(cached_tokens(), 500);
+        assert_eq!(checkpoint_prints(&store, "fixture", "cursor"), before);
+    }
+
+    #[test]
+    fn r75_page_that_dropped_discovery_is_scanning_not_settled() {
+        let home = tempfile::tempdir().expect("fixture home");
+        let env = aac_usage::discover::Env::from([
+            ("HOME".into(), home.path().to_string_lossy().into_owned()),
+            ("PATH".into(), String::new()),
+        ]);
+        let wire = json!({"kinds": ["omp"], "minDateMs": 0, "presence": true});
+        let request =
+            aac_usage::protocol::parse_request(wire.to_string().as_bytes()).expect("parse req");
+        let full =
+            aac_usage::protocol::scan_persistent_owned_bytes(request.clone(), home.path(), &env);
+        let mut stripped: Value = serde_json::from_slice(&full).expect("full answer");
+        assert!(
+            stripped["discovery"].get("tools").is_some(),
+            "fixture needs presence to lose: {stripped}"
+        );
+        stripped["discovery"] = json!({"kinds": {}});
+        let floor = serde_json::to_vec(&stripped).expect("stripped bytes").len();
+        assert!(full.len() > floor, "discovery carries nothing to drop");
+        let cap = floor + (full.len() - floor) / 2;
+        let page: Value = serde_json::from_slice(
+            &aac_usage::protocol::scan_persistent_bounded_bytes(request, home.path(), &env, cap),
+        )
+        .expect("bounded page");
+        assert!(page["discovery"].get("tools").is_none(), "{page}");
+        assert_eq!(page["truncated"], true);
+        let mut cache = Cache::default();
+        let source = super::super::scanned_kind(
+            &mut Answer::from_value(&page),
+            "omp",
+            "fixture",
+            (aac_store::engine::now_ms() as i64, 0),
+            (false, false, false),
+            &mut cache,
+        );
+        assert_eq!(
+            source["state"], "scanning",
+            "a page without discovery published {} from {page}",
+            source["state"]
+        );
+    }
 }
