@@ -140,10 +140,12 @@ impl Oracle {
             let old = prior.get(key);
             if print["settledConfirmed"] == true {
                 if let Some(mut saved) = old.and_then(Value::as_object).cloned() {
-                    saved.insert(
-                        "settledCheckedSlot".into(),
-                        print["settledCheckedSlot"].clone(),
-                    );
+                    if !print["settledCheckedSlot"].is_null() {
+                        saved.insert(
+                            "settledCheckedSlot".into(),
+                            print["settledCheckedSlot"].clone(),
+                        );
+                    }
                     prints.insert(key.clone(), Value::Object(saved));
                 } else {
                     complete = false;
