@@ -87,6 +87,47 @@ pub fn env_dir(env: &Env, name: &str, home: &Path) -> Option<PathBuf> {
     }
 }
 
+fn present(path: &Path) -> std::io::Result<bool> {
+    match fsx::metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn any_present(path: &Path, names: &[&str]) -> std::io::Result<bool> {
+    for name in names {
+        if present(&path.join(name))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn state_ledger(path: &Path) -> Option<bool> {
+    fsx::list_dir(path).ok().map(|entries| {
+        entries
+            .iter()
+            .any(|name| name.starts_with("state_") && name.ends_with(".sqlite"))
+    })
+}
+
+fn signature_of(path: &Path) -> std::io::Result<(bool, bool)> {
+    let mut codex_home = false;
+    if any_present(path, &["sessions", "archived_sessions"])? {
+        codex_home = any_present(path, &CODEX_HOME_MARKERS)? || state_ledger(path).unwrap_or(true);
+    }
+    let claude_home = any_present(path, &["projects"])? && any_present(path, &CLAUDE_DIR_MARKERS)?;
+    Ok((codex_home, claude_home))
+}
+
 pub fn signature_homes(home: &Path) -> (Vec<PathBuf>, Vec<PathBuf>, Option<(usize, usize)>) {
     signature_homes_checked(home, &mut Vec::new(), Instant::now() + SIGNATURE_BUDGET)
 }
@@ -173,32 +214,16 @@ fn signature_homes_checked(
         if Instant::now() >= deadline {
             return (codex, claude, Some((looked, total)));
         }
-        let entries = match fsx::list_dir(&path) {
-            Ok(entries) => entries,
-            Err(error) => {
-                if !matches!(
-                    error.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                ) {
-                    failures.push((path, fsx::error_cause(&error)));
+        match signature_of(&path) {
+            Ok((codex_home, claude_home)) => {
+                if codex_home {
+                    codex.push(path.clone());
                 }
-                continue;
+                if claude_home {
+                    claude.push(path);
+                }
             }
-        };
-        let has = |entry: &str| entries.iter().any(|name| name == entry);
-        let codex_logs = has("sessions") || has("archived_sessions");
-        let codex_marker = codex_logs && CODEX_HOME_MARKERS.iter().any(|m| has(m));
-        let claude_home = has("projects") && CLAUDE_DIR_MARKERS.iter().any(|m| has(m));
-        if codex_logs
-            && (codex_marker
-                || entries
-                    .iter()
-                    .any(|n| n.starts_with("state_") && n.ends_with(".sqlite")))
-        {
-            codex.push(path.clone());
-        }
-        if claude_home {
-            claude.push(path);
+            Err(error) => failures.push((path, fsx::error_cause(&error))),
         }
     }
     (codex, claude, limit)
