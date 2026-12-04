@@ -669,12 +669,7 @@ mod tests {
         let modified = metadata.modified().expect("heartbeat time");
         let watched_from = Instant::now();
         let mut watch = ForeignWatch::default();
-        assert!(!watch.quiet(
-            &held,
-            Some(modified),
-            watched_from,
-            patience.foreign_quiet,
-        ));
+        assert!(!watch.quiet(&held, Some(modified), watched_from, patience.foreign_quiet,));
         assert!(watch.quiet(
             &held,
             Some(modified),

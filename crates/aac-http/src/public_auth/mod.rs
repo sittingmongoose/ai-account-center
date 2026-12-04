@@ -2083,10 +2083,7 @@ mod tests {
         }
         assert!(marker.exists(), "the child never took the claim");
         std::thread::sleep(Duration::from_millis(800));
-        assert!(
-            marker.exists(),
-            "the disarmed deadline released the claim"
-        );
+        assert!(marker.exists(), "the disarmed deadline released the claim");
         assert!(
             child.try_wait().unwrap().is_none(),
             "the disarmed deadline ended the process"
