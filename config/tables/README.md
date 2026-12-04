@@ -11,7 +11,7 @@ either side fails.
 | `providers.json` | Provider ids, labels, dashboard/card/key-store/quota flags, Analytics order and whose windows name themselves (`shortWindows`), page registry rows, failover kinds, plan Retry-After policy |
 | `tools.json` | Analytics tools, scanner-only kinds, usage-log tools and field mapping |
 | `hosts.json` | The frozen legacy storage allowlist |
-| `antigravity-columns.json` | Antigravity pool keys, services, full and short labels, plan-reason subsets (`thirdParty`, `weeklyOnly`) |
+| `antigravity-columns.json` | Antigravity pool keys, services, full and short labels |
 
 ## Carried lists: owner and retirement criterion
 

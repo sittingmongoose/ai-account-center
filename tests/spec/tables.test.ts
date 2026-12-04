@@ -87,8 +87,6 @@ describe('the Antigravity column table owns every copy', () => {
     service: string;
     label: string;
     short: string;
-    thirdParty: boolean;
-    weeklyOnly: boolean;
   }>;
   const cli = columns.filter((column) => column.service === 'cli');
 

@@ -5,65 +5,49 @@
       "key": "cli-gemini-5h",
       "service": "cli",
       "label": "Gemini 5-hour, in T3 (Antigravity CLI)",
-      "short": "T3 Gemini 5hr",
-      "thirdParty": false,
-      "weeklyOnly": true
+      "short": "T3 Gemini 5hr"
     },
     {
       "key": "cli-gemini-weekly",
       "service": "cli",
       "label": "Gemini weekly, in T3 (Antigravity CLI)",
-      "short": "T3 Gemini wk",
-      "thirdParty": false,
-      "weeklyOnly": false
+      "short": "T3 Gemini wk"
     },
     {
       "key": "cli-3p-5h",
       "service": "cli",
       "label": "Claude and GPT 5-hour, in T3 (Antigravity CLI)",
-      "short": "T3 Claude GPT 5hr",
-      "thirdParty": true,
-      "weeklyOnly": true
+      "short": "T3 Claude GPT 5hr"
     },
     {
       "key": "cli-3p-weekly",
       "service": "cli",
       "label": "Claude and GPT weekly, in T3 (Antigravity CLI)",
-      "short": "T3 Claude GPT wk",
-      "thirdParty": true,
-      "weeklyOnly": false
+      "short": "T3 Claude GPT wk"
     },
     {
       "key": "gemini-5h",
       "service": "app",
       "label": "Gemini 5-hour, in the Antigravity app",
-      "short": "App Gemini 5hr",
-      "thirdParty": false,
-      "weeklyOnly": true
+      "short": "App Gemini 5hr"
     },
     {
       "key": "gemini-weekly",
       "service": "app",
       "label": "Gemini weekly, in the Antigravity app",
-      "short": "App Gemini wk",
-      "thirdParty": false,
-      "weeklyOnly": false
+      "short": "App Gemini wk"
     },
     {
       "key": "3p-5h",
       "service": "app",
       "label": "Claude and GPT 5-hour, in the Antigravity app",
-      "short": "App Claude GPT 5hr",
-      "thirdParty": true,
-      "weeklyOnly": true
+      "short": "App Claude GPT 5hr"
     },
     {
       "key": "3p-weekly",
       "service": "app",
       "label": "Claude and GPT weekly, in the Antigravity app",
-      "short": "App Claude GPT wk",
-      "thirdParty": true,
-      "weeklyOnly": false
+      "short": "App Claude GPT wk"
     }
   ]
 }

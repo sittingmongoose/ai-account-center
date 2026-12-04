@@ -603,21 +603,10 @@ fn write_hosts(out: &mut String, table: &Map<String, Value>) {
 fn write_antigravity(out: &mut String, table: &Map<String, Value>) {
     let columns = table["columns"].as_array().expect("columns: not an array");
     assert!(!columns.is_empty(), "columns: empty");
-    let row_keys: BTreeSet<&str> = [
-        "key",
-        "service",
-        "label",
-        "short",
-        "thirdParty",
-        "weeklyOnly",
-    ]
-    .into_iter()
-    .collect();
+    let row_keys: BTreeSet<&str> = ["key", "service", "label", "short"].into_iter().collect();
     let mut keys = BTreeSet::new();
     let mut labels = String::new();
     let mut shorts = String::new();
-    let mut third_party = Vec::new();
-    let mut weekly_only = Vec::new();
     for row in columns {
         let key = text(row, "key", "columns");
         let at = format!("columns.{key}");
@@ -654,12 +643,6 @@ fn write_antigravity(out: &mut String, table: &Map<String, Value>) {
         assert!(!label.is_empty() && !short.is_empty(), "{at}: labels");
         writeln!(labels, "    ({key:?}, {label:?}),").expect("write");
         writeln!(shorts, "    ({key:?}, {short:?}),").expect("write");
-        if flag(row, "thirdParty", &at) {
-            third_party.push(format!("{key:?}"));
-        }
-        if flag(row, "weeklyOnly", &at) {
-            weekly_only.push(format!("{key:?}"));
-        }
     }
     let count = columns.len();
     write!(
@@ -667,15 +650,7 @@ fn write_antigravity(out: &mut String, table: &Map<String, Value>) {
         "/// `columns` of antigravity-columns.json: pool key and full Details label, in table order.\n\
          pub const ANTIGRAVITY_LABELS: [(&str, &str); {count}] = [\n{labels}];\n\n\
          /// The short Home column heads (view-model.mjs `shortWindowLabel`), in table order.\n\
-         pub const ANTIGRAVITY_SHORTS: [(&str, &str); {count}] = [\n{shorts}];\n\n\
-         /// Keys whose plan reason is \"Not on plan\" when `thirdPartyModels` is false.\n\
-         pub const ANTIGRAVITY_THIRD_PARTY: [&str; {}] = [{}];\n\n\
-         /// Keys whose plan reason is \"Weekly only\" when `quotaPolicy` is \"weekly\".\n\
-         pub const ANTIGRAVITY_WEEKLY_ONLY: [&str; {}] = [{}];\n\n",
-        third_party.len(),
-        third_party.join(", "),
-        weekly_only.len(),
-        weekly_only.join(", "),
+         pub const ANTIGRAVITY_SHORTS: [(&str, &str); {count}] = [\n{shorts}];\n\n",
     )
     .expect("write");
 }
