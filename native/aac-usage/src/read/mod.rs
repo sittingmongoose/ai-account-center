@@ -3396,6 +3396,68 @@ mod tests {
         (home, server)
     }
 
+    fn r77_force_coarse_stamp(server: &mut R76Server, path: &Path, key: &str) {
+        let stamp = fsx::identity_and_change_stamp(path, &std::fs::metadata(path).expect("rollout"))
+            .expect("change stamp")
+            .1;
+        let print = server
+            .prints
+            .get_mut(key)
+            .and_then(Value::as_object_mut)
+            .expect("the saved rollout print");
+        assert!(
+            print.get("changeStamp").is_some(),
+            "the saved rollout carries a change stamp"
+        );
+        print.insert("changeStamp".to_owned(), json!(stamp.to_string()));
+    }
+
+    #[test]
+    fn r77_coarsestamp_unchanged_rollout_keeps_the_stamp_shortcut() {
+        let home = r76_home(&[]);
+        std::fs::create_dir_all(&home.sessions).expect("create sessions");
+        let archive = r76_rollout_path(&home.sessions.with_file_name("archived_sessions"), 1, "00-00");
+        r76_put(&archive, &r76_restore_body(1, 100));
+        let mut server = R76Server::default();
+        let first = r76_pass(&home.sessions, &mut server, None, 30.0, 0, 0);
+        assert!(!first.cut);
+        let quiet = r76_pass(&home.sessions, &mut server, None, 30.0, 0, 0);
+        assert!(!quiet.cut, "an unchanged rollout must not cut the pass");
+        assert!(quiet.tokens.is_empty(), "an unchanged rollout emits no rows");
+        assert_eq!(quiet.peeks, 0, "an unchanged rollout takes the stamp shortcut");
+        assert_eq!(quiet.lengths, 0, "an unchanged rollout is not ranked again");
+    }
+
+    #[test]
+    fn r77_coarsestamp_repeek_mismatch_reads_the_header_next_pass() {
+        let (home, mut server) = r76_restored_archive();
+        let archive = r76_rollout_path(&home.sessions.with_file_name("archived_sessions"), 1, "00-00");
+        r77_force_coarse_stamp(&mut server, &archive, &r76_key(1));
+        let first = r76_pass(&home.sessions, &mut server, None, 30.0, 0, 0);
+        let second = r76_pass(&home.sessions, &mut server, None, 30.0, 0, 0);
+        assert_eq!(
+            [first.cut, second.cut],
+            [true, false],
+            "the mismatch cuts one pass, then the next pass must finish"
+        );
+        assert!(first.tokens.is_empty(), "the mismatched pass reads no usage");
+        assert_eq!(
+            first.peeks, 0,
+            "the coarse stamp still groups the first pass without a peek"
+        );
+        assert_eq!(second.peeks, 1, "the next pass peeks the restored header");
+        assert_eq!(
+            second.tokens,
+            std::collections::BTreeMap::from([(r76_key(2), 200)]),
+            "the restored rollout counts once under its own session"
+        );
+        assert_eq!(
+            r76_stored(&server),
+            std::collections::BTreeMap::from([(r76_key(2), 200)])
+        );
+        r76_quiet(&home, &mut server, None, 30.0, 0, 0);
+    }
+
     #[test]
     fn r76_fix5_restored_archive_is_not_grouped_under_its_saved_key() {
         let (home, mut server) = r76_restored_archive();
