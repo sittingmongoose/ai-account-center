@@ -1211,7 +1211,9 @@ pub fn run_agy_usage_for_home(
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::{AGY_CHILD_KILLPG_CALLS, AgyChild, AgyUsageOutcome, run_agy_usage_with_runtime_dir};
+    use super::{
+        AGY_CHILD_KILLPG_CALLS, AgyChild, AgyUsageOutcome, run_agy_usage_with_runtime_dir,
+    };
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
@@ -1261,7 +1263,10 @@ mod tests {
 
     fn fake_agy(dir: &Path, body: &str) -> PathBuf {
         let bin_dir = dir.join("bin");
-        must(fs::create_dir_all(&bin_dir), "create the fake agy directory");
+        must(
+            fs::create_dir_all(&bin_dir),
+            "create the fake agy directory",
+        );
         must(
             fs::set_permissions(&bin_dir, fs::Permissions::from_mode(0o755)),
             "protect the fake agy directory",
@@ -1298,7 +1303,10 @@ mod tests {
         let home = dir.path().join("home");
         must(fs::create_dir_all(&home), "create the agy fixture home");
         let out = dir.path().join("ok.json");
-        must(fs::write(&out, ok_usage_json()), "write the agy usage fixture");
+        must(
+            fs::write(&out, ok_usage_json()),
+            "write the agy usage fixture",
+        );
         let bin = fake_agy(
             dir.path(),
             &format!(

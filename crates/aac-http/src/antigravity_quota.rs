@@ -1009,7 +1009,11 @@ mod tests {
             let rows = service.get_accounts(&read, &mut worker, &mut cooldowns, false);
             let row = rows.iter().find(|row| row["id"] == id).unwrap();
             assert_eq!(row["status"], "unavailable", "{row}");
-            assert_eq!(row["message"], json!(UNAVAILABLE_MESSAGE), "{row} {hostile}");
+            assert_eq!(
+                row["message"],
+                json!(UNAVAILABLE_MESSAGE),
+                "{row} {hostile}"
+            );
         }
     }
 
