@@ -54,6 +54,37 @@ enum Verdict {
     Held,
 }
 
+#[derive(Default)]
+struct ForeignWatch {
+    seen: Option<(Vec<u8>, SystemTime, Instant)>,
+}
+
+impl ForeignWatch {
+    fn quiet(
+        &mut self,
+        held: &[u8],
+        modified: Option<SystemTime>,
+        now: Instant,
+        quiet: Duration,
+    ) -> bool {
+        let Some(modified) = modified else {
+            self.seen = None;
+            return false;
+        };
+        match &self.seen {
+            Some((bytes, seen_modified, since))
+                if bytes.as_slice() == held && *seen_modified == modified =>
+            {
+                now.saturating_duration_since(*since) >= quiet
+            }
+            _ => {
+                self.seen = Some((held.to_owned(), modified, now));
+                false
+            }
+        }
+    }
+}
+
 type LostSignal = Box<dyn FnOnce() + Send>;
 
 /// Gives up a live claim from any thread without the auth runtime: the file is removed
@@ -96,8 +127,9 @@ struct Claim {
 impl SessionOwner {
     /// Publish a complete claim atomically, reclaiming a verified dead owner.
     /// The caller has already established the private auth directory.
-    /// A claim from another host is reclaimed once its heartbeat has been quiet for three
-    /// beats; while it is fresh this waits and re-reads for up to that long before refusing.
+    /// A claim from another host is reclaimed once its heartbeat has been watched
+    /// unchanged for three beats of this host's own time; while it keeps beating this
+    /// waits and re-reads for up to that long before refusing.
     pub fn take(root: &Path) -> Result<Self, Failure> {
         Self::take_with(root, Patience::LIVE)
     }
@@ -147,25 +179,48 @@ impl SessionOwner {
             token,
         };
         let give_up = Instant::now() + patience.foreign_quiet + patience.recheck;
+        let mut watch = ForeignWatch::default();
         let held = loop {
             let Some((held, metadata)) = Self::read_claim(root, &path)? else {
                 pending.as_file().set_modified(SystemTime::now())?;
                 let file = pending.persist_noclobber(&path).map_err(|_| busy())?;
                 return Self::start(published, file);
             };
-            match Self::verdict(&held, &metadata, &identity, patience) {
+            match Self::verdict(&held, &identity) {
                 Verdict::Dead => break held,
-                Verdict::ForeignFresh if Instant::now() < give_up => {
-                    thread::sleep(patience.recheck)
+                Verdict::ForeignFresh => {
+                    if watch.quiet(
+                        &held,
+                        metadata.modified().ok(),
+                        Instant::now(),
+                        patience.foreign_quiet,
+                    ) {
+                        break held;
+                    }
+                    if Instant::now() >= give_up {
+                        return Err(busy());
+                    }
+                    thread::sleep(patience.recheck);
                 }
-                Verdict::ForeignFresh | Verdict::Held => return Err(busy()),
+                Verdict::Held => return Err(busy()),
             }
         };
         let lease = crate::open_lock(&published.takeover_lock)?;
         fs2::FileExt::try_lock_exclusive(&lease).map_err(|_| busy())?;
         let _compatibility_gate = SessionTakeover::take(parent.join("sessions.owner.lock"))?;
         let (again, metadata) = Self::read_claim(root, &path)?.ok_or_else(busy)?;
-        if again != held || Self::verdict(&again, &metadata, &identity, patience) != Verdict::Dead {
+        let still_dead = again == held
+            && match Self::verdict(&again, &identity) {
+                Verdict::Dead => true,
+                Verdict::ForeignFresh => watch.quiet(
+                    &again,
+                    metadata.modified().ok(),
+                    Instant::now(),
+                    patience.foreign_quiet,
+                ),
+                Verdict::Held => false,
+            };
+        if !still_dead {
             return Err(busy());
         }
         pending.as_file().set_modified(SystemTime::now())?;
@@ -228,12 +283,7 @@ impl SessionOwner {
         }
     }
 
-    fn verdict(
-        held: &[u8],
-        metadata: &crate::read::Meta,
-        (host, boot): &(String, u64),
-        patience: Patience,
-    ) -> Verdict {
+    fn verdict(held: &[u8], (host, boot): &(String, u64)) -> Verdict {
         #[derive(Deserialize)]
         struct LegacyOwner {
             pid: u32,
@@ -249,16 +299,7 @@ impl SessionOwner {
             return Verdict::Held;
         }
         if owner.host != *host {
-            let quiet = metadata
-                .modified()
-                .ok()
-                .and_then(|beat| SystemTime::now().duration_since(beat).ok())
-                .is_some_and(|silence| silence >= patience.foreign_quiet);
-            return if quiet {
-                Verdict::Dead
-            } else {
-                Verdict::ForeignFresh
-            };
+            return Verdict::ForeignFresh;
         }
         let same_boot = owner.boot.abs_diff(*boot) <= 2;
         let earlier_run_of_this_pid = owner.pid == std::process::id()
@@ -593,10 +634,10 @@ mod tests {
             .expect("the quiet foreign claim is reclaimed after the wait");
         let published = Instant::now();
         let verdict_for_second_dashboard = || {
-            let (held, metadata) = SessionOwner::read_claim(root.path(), &marker)
+            let (held, _metadata) = SessionOwner::read_claim(root.path(), &marker)
                 .expect("claim readable")
                 .expect("claim present");
-            SessionOwner::verdict(&held, &metadata, &second_dashboard, patience)
+            SessionOwner::verdict(&held, &second_dashboard)
         };
         assert_eq!(
             verdict_for_second_dashboard(),
@@ -619,9 +660,33 @@ mod tests {
         );
         assert_eq!(
             verdict_for_second_dashboard(),
-            Verdict::Dead,
-            "with no heartbeat the claim goes stale once the threshold passes"
+            Verdict::ForeignFresh,
+            "one look at a foreign claim never proves it dead"
         );
+        let (held, metadata) = SessionOwner::read_claim(root.path(), &marker)
+            .expect("claim readable")
+            .expect("claim present");
+        let modified = metadata.modified().expect("heartbeat time");
+        let watched_from = Instant::now();
+        let mut watch = ForeignWatch::default();
+        assert!(!watch.quiet(
+            &held,
+            Some(modified),
+            watched_from,
+            patience.foreign_quiet,
+        ));
+        assert!(watch.quiet(
+            &held,
+            Some(modified),
+            watched_from + patience.foreign_quiet,
+            patience.foreign_quiet,
+        ));
+        assert!(!watch.quiet(
+            &held,
+            Some(modified + Duration::from_secs(1)),
+            watched_from + patience.foreign_quiet + Duration::from_secs(1),
+            patience.foreign_quiet,
+        ));
         owner.verify().expect("the claim is still ours");
         drop(owner);
         assert!(!marker.exists());
@@ -650,7 +715,7 @@ mod tests {
             .unwrap_or_default();
         assert!(age < Duration::from_secs(1), "published claim age {age:?}");
         assert_eq!(
-            SessionOwner::verdict(&held, &metadata, &third_dashboard, Patience::LIVE),
+            SessionOwner::verdict(&held, &third_dashboard),
             Verdict::ForeignFresh
         );
         owner.verify().expect("the reclaimed claim is ours");
