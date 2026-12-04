@@ -139,6 +139,18 @@ pub(crate) async fn mac_gui_command(
         timeout,
     )
     .await
+    .map(|_| ())
+}
+
+fn captured(folder: &Path) -> String {
+    [
+        tail(&folder.join("stdout"), 65_536),
+        tail(&folder.join("stderr"), 65_536),
+    ]
+    .into_iter()
+    .filter(|part| !part.is_empty())
+    .collect::<Vec<_>>()
+    .join("\n")
 }
 
 pub(crate) async fn mac_gui_argv(
@@ -147,7 +159,7 @@ pub(crate) async fn mac_gui_argv(
     tool: &'static str,
     argv: Vec<String>,
     timeout: Duration,
-) -> Result<(), UpdateFailure> {
+) -> Result<String, UpdateFailure> {
     let deadline = tokio::time::Instant::now() + timeout;
     let run = async |args: &[&str],
                      maximum: u64,
@@ -221,18 +233,11 @@ pub(crate) async fn mac_gui_argv(
                 && matches!(state.as_str(), "not running" | "exited")
             {
                 let shown: Vec<OsString> = argv.iter().map(OsString::from).collect();
+                let text = captured(folder);
                 if code == 0 {
                     cx.record(|record| record.ran(&shown, Some(tool), Some(0), None));
-                    return Ok(());
+                    return Ok(text);
                 }
-                let text = [
-                    tail(&folder.join("stdout"), 65_536),
-                    tail(&folder.join("stderr"), 65_536),
-                ]
-                .into_iter()
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n");
                 cx.record(|record| record.ran(&shown, Some(tool), Some(code), None));
                 let lowered = text.to_lowercase();
                 let word = if lowered.contains("keychain")

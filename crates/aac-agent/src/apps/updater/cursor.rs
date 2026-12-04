@@ -296,7 +296,10 @@ fn path_copies(cx: &Context) -> Vec<PathBuf> {
             }) else {
                 continue;
             };
-            if candidate.is_file() && seen.insert(key) {
+            if candidate.is_file()
+                && !crate::apps::cursor_launcher_is_grok(&cx.host.home, &candidate)
+                && seen.insert(key)
+            {
                 found.push(candidate);
             }
         }
@@ -369,12 +372,13 @@ pub(super) async fn detect(cx: &Context) -> Option<Installed> {
     let platform = cx.platform;
     let path = launcher(cx);
     let copies = path_copies(cx);
-    let is_grok = |candidate: &Path| crate::apps::cursor_launcher_is_grok(&cx.host.home, candidate);
-    if crate::apps::moved_to_grok(&cx.host.home) || (path.is_file() && is_grok(&path)) {
+    if crate::apps::moved_to_grok(&cx.host.home)
+        || (path.is_file() && crate::apps::cursor_launcher_is_grok(&cx.host.home, &path))
+    {
         return None;
     }
     if !path.is_file() {
-        let first = copies.iter().find(|copy| !is_grok(copy))?;
+        let first = copies.first()?;
         let mut install = Installed::new(APP, platform, first.clone(), None, "unsupported");
         install.probe_reason = Some("unmanaged_location");
         install.owner = Some(json!({

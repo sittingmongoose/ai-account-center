@@ -200,16 +200,22 @@ impl Job {
             .as_array()
             .map(Vec::as_slice)
             .unwrap_or(&[]);
+        let older: Vec<&str> = rows::app_ids()
+            .filter(|app| !SINCE_RELEASE_77.contains(app))
+            .collect();
         self.scope.is_none()
-            && rows::app_ids().all(|app| {
-                let mut matching = results.iter().filter(|row| row["appId"] == app);
-                let first = matching.next();
-                let only = matching.next().is_none();
-                if SINCE_RELEASE_77.contains(&app) {
-                    first.is_none()
-                } else {
-                    only && first.is_some_and(|row| rows::normalize(host, app, row).is_some())
-                }
+            && results.len() == older.len()
+            && results.iter().all(|row| {
+                row["appId"]
+                    .as_str()
+                    .is_some_and(|app| older.contains(&app))
+            })
+            && older.iter().all(|app| {
+                let mut matching = results.iter().filter(|row| row["appId"] == *app);
+                matching
+                    .next()
+                    .is_some_and(|row| rows::normalize(host, app, row).is_some())
+                    && matching.next().is_none()
             })
     }
 

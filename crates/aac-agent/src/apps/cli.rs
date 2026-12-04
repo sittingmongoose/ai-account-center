@@ -303,18 +303,14 @@ pub(super) async fn cursor(host: &Host, probe: &impl Probe) -> Option<Install> {
 }
 
 pub(super) async fn grok(host: &Host, probe: &impl Probe) -> Option<Install> {
-    let windows = host.platform == Platform::Windows;
-    let binary = grok_binary(&host.home, windows)?;
-    let read = if host.platform == Platform::Mac {
-        grok_download_version(&binary)
-    } else if windows {
-        grok_stored_version(&host.home)
-    } else {
-        None
+    let install = match grok_installation(host, &grok_path_copies(host)) {
+        GrokFound::Managed(install) => install,
+        GrokFound::Unmanaged(_) => return Some(Install::new("unsupported", None)),
+        GrokFound::Absent => return None,
     };
-    let current = match read {
+    let current = match install.recorded_version(host.platform) {
         Some(found) => version(Some(&found)),
-        None => probe.version(&binary).await,
+        None => probe.version(&install.launcher).await,
     };
     Some(Install::new("native", current))
 }

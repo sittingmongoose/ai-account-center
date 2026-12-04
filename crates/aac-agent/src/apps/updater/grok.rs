@@ -1,3 +1,5 @@
+use crate::apps::{GrokFound, GrokInstall};
+
 use super::{
     AppRow, AppUpdater, BoxFuture, CommandOutput, CommandSpec, Context, Detection, Installed,
     Platform, Probe, Status, UpdateFailure, shared,
@@ -5,7 +7,6 @@ use super::{
 use regex::Regex;
 use serde_json::{Value, json};
 use std::{
-    collections::HashSet,
     path::{Path, PathBuf},
     sync::LazyLock,
     time::Duration,
@@ -53,34 +54,7 @@ impl AppUpdater for Grok {
 }
 
 fn path_copies(cx: &Context) -> Vec<PathBuf> {
-    let windows = cx.platform == Platform::Windows;
-    let names: &[&str] = if windows {
-        &["grok.exe", "grok.cmd", "grok.ps1"]
-    } else {
-        &["grok"]
-    };
-    let mut found = Vec::new();
-    let mut seen = HashSet::new();
-    for folder in cx.host.effective_path() {
-        for name in names {
-            let candidate = folder.join(name);
-            let Ok(key) = (if windows {
-                folder.canonicalize()
-            } else {
-                candidate.canonicalize()
-            }) else {
-                continue;
-            };
-            if candidate.is_file() && seen.insert(key) {
-                found.push(candidate);
-            }
-        }
-    }
-    found
-}
-
-fn inside(cx: &Context, path: &Path) -> bool {
-    crate::apps::real(path).starts_with(crate::apps::real(&cx.host.home.join(".grok")))
+    crate::apps::grok_path_copies(&cx.host)
 }
 
 fn same_copy(cx: &Context, left: &Path, right: &Path) -> bool {
@@ -163,57 +137,48 @@ async fn probed(
     }
 }
 
-fn managed_binary(cx: &Context, copies: &[PathBuf]) -> Option<PathBuf> {
-    crate::apps::grok_binary(&cx.host.home, cx.platform == Platform::Windows)
-        .filter(|binary| inside(cx, binary))
-        .or_else(|| copies.first().filter(|first| inside(cx, first)).cloned())
+fn resolved(cx: &Context, launcher: &Path) -> Option<GrokInstall> {
+    match crate::apps::grok_installation(&cx.host, &path_copies(cx)) {
+        GrokFound::Managed(found) if found.launcher == launcher => Some(found),
+        _ => None,
+    }
 }
 
 async fn read_version(
     cx: &Context,
-    binary: &Path,
+    grok: &GrokInstall,
 ) -> (Option<String>, Probe, Option<&'static str>) {
-    let read = if cx.platform == Platform::Windows {
-        crate::apps::grok_stored_version(&cx.host.home)
-    } else if cx.platform == Platform::Mac {
-        crate::apps::grok_download_version(binary)
-    } else {
-        None
-    };
     let unparsed = if cx.platform == Platform::Windows {
         "version_unparsed"
     } else {
         "version_probe_failed"
     };
-    match read {
+    match grok.recorded_version(cx.platform) {
         Some(version) => (Some(version), Probe::Ok, None),
-        None => probed(cx, binary, unparsed).await,
+        None => probed(cx, &grok.launcher, unparsed).await,
     }
 }
 
 pub(super) async fn detect(cx: &Context) -> Option<Installed> {
     let copies = path_copies(cx);
-    let binary = match managed_binary(cx, &copies) {
-        Some(binary) => binary,
-        None => match copies.first() {
-            Some(first) => {
-                let mut install =
-                    Installed::new(APP, cx.platform, first.clone(), None, "unsupported");
-                install.probe_reason = Some("unmanaged_location");
-                install.owner = Some(json!({
-                    "manager": "other",
-                    "executable": shared::display_path(&cx.host, first),
-                    "onPath": true,
-                    "copies": copies.len().min(32),
-                }));
-                return Some(install);
-            }
-            None => return None,
-        },
+    let grok = match crate::apps::grok_installation(&cx.host, &copies) {
+        GrokFound::Managed(grok) => grok,
+        GrokFound::Absent => return None,
+        GrokFound::Unmanaged(first) => {
+            let mut install = Installed::new(APP, cx.platform, first.clone(), None, "unsupported");
+            install.probe_reason = Some("unmanaged_location");
+            install.owner = Some(json!({
+                "manager": "other",
+                "executable": shared::display_path(&cx.host, &first),
+                "onPath": true,
+                "copies": copies.len().min(32),
+            }));
+            return Some(install);
+        }
     };
-    let mut install = Installed::new(APP, cx.platform, binary.clone(), None, "native");
-    install.owner = Some(owner_for(cx, &binary, &copies));
-    let (version, probe, reason) = read_version(cx, &binary).await;
+    let mut install = Installed::new(APP, cx.platform, grok.launcher.clone(), None, "native");
+    install.owner = Some(owner_for(cx, &grok.launcher, &copies));
+    let (version, probe, reason) = read_version(cx, &grok).await;
     install.version = version;
     install.probe = probe;
     install.probe_reason = reason;
@@ -273,30 +238,44 @@ fn row(
 
 async fn self_update(
     cx: &Context,
-    install: &Installed,
+    grok: &GrokInstall,
     remaining: Duration,
-) -> Result<(), UpdateFailure> {
+) -> Result<String, UpdateFailure> {
     if cx.platform == Platform::Mac {
         return super::desktop::mac_gui_argv(
             cx,
             "grok-update",
             "grok update (Mac GUI)",
             vec![
-                install.path.to_string_lossy().into_owned(),
+                grok.launcher.to_string_lossy().into_owned(),
                 "update".to_owned(),
             ],
             remaining,
         )
         .await;
     }
-    run(cx, &install.path, "update", remaining, false)
+    run(cx, &grok.launcher, "update", remaining, false)
         .await
-        .map(|_| ())
+        .map(|output| output.stdout)
+}
+
+const KEPT_OUTPUT: usize = 65_536;
+
+fn kept_tail(text: String) -> String {
+    if text.len() <= KEPT_OUTPUT {
+        return text;
+    }
+    let mut start = text.len() - KEPT_OUTPUT;
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    text[start..].to_owned()
 }
 
 #[derive(Default)]
 struct Attempt {
     started: bool,
+    output: String,
     observed: Option<String>,
 }
 
@@ -319,16 +298,19 @@ async fn flow(
     if remaining.is_zero() {
         return Err(UpdateFailure::new("timeout"));
     }
-    if managed_binary(cx, &path_copies(cx)).as_deref() != Some(install.path.as_path()) {
+    let Some(grok) = resolved(cx, &install.path) else {
         return Err(UpdateFailure::new("version_unknown"));
-    }
+    };
     attempt.started = true;
     cx.phase("update");
-    self_update(cx, install, remaining).await?;
+    attempt.output = kept_tail(self_update(cx, &grok, remaining).await?);
     cx.phase("verify");
-    let (after, _, _) = read_version(cx, &install.path).await;
     let owner = owner_for(cx, &install.path, &path_copies(cx));
     cx.record(|record| record.owner = Some(owner));
+    let Some(grok) = resolved(cx, &install.path) else {
+        return Err(UpdateFailure::new("version_unknown"));
+    };
+    let (after, _, _) = read_version(cx, &grok).await;
     let before = install.version.as_deref();
     let Some(after) = after else {
         return Err(UpdateFailure::new("version_unknown"));
@@ -362,15 +344,23 @@ async fn failed(
     attempt: Attempt,
     error: UpdateFailure,
 ) -> AppRow {
-    if !error.output.is_empty() {
-        cx.record(|record| record.installer_output(&error.output));
+    let output = if error.output.is_empty() {
+        attempt.output.as_str()
+    } else {
+        error.output.as_str()
+    };
+    if !output.is_empty() {
+        cx.record(|record| record.installer_output(output));
     }
     if let Some(cause) = error.cause {
         cx.record(|record| record.blame(cause, error.reason));
     }
     let after = match attempt.observed {
         Some(observed) => Some(observed),
-        None => read_version(cx, &install.path).await.0,
+        None => match resolved(cx, &install.path) {
+            Some(grok) => read_version(cx, &grok).await.0,
+            None => None,
+        },
     };
     let before = before.as_deref();
     let after = after.as_deref();
