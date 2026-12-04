@@ -5806,6 +5806,111 @@ mod tests {
     }
 
     #[test]
+    fn r75c_unreadable_cursor_store_keeps_cached_rows_while_a_deleted_store_goes() {
+        let home = tempfile::tempdir().expect("fixture home");
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let store = fixture_store(store_dir.path());
+        let now = aac_store::engine::now_ms() as i64;
+        let t0 = now - 2 * 3_600_000;
+        let store_of = |i: u32| {
+            home.path()
+                .join(format!(".cursor/projects/p{i}/sdk-agent-store/s{i}/index.db"))
+        };
+        write_cursor_fixture_db(&store_of(0), &[("run-0", t0, 100)]);
+        write_cursor_fixture_db(&store_of(1), &[("run-1", t0, 500)]);
+        let env = aac_usage::discover::Env::from([
+            ("HOME".into(), home.path().to_string_lossy().into_owned()),
+            ("PATH".into(), String::new()),
+        ]);
+        let scan_cursor = || {
+            let prior = checkpoint_prints(&store, "fixture", "cursor");
+            let wire = json!({
+                "kinds": ["cursor"],
+                "minDateMs": 0,
+                "messages": false,
+                "fingerprints": {"cursor": prior},
+            });
+            let request =
+                aac_usage::protocol::parse_request(wire.to_string().as_bytes()).expect("parse req");
+            aac_usage::protocol::scan(&request, home.path(), &env)
+        };
+        let cached_tokens = || -> u64 {
+            Cache::load(&store, "fixture")
+                .expect("load cache")
+                .rows
+                .iter()
+                .map(|r| r.tokens[0])
+                .sum()
+        };
+        let saved_prints = || -> usize {
+            checkpoint_prints(&store, "fixture", "cursor")
+                .as_object()
+                .expect("prints")
+                .len()
+        };
+        let apply_cursor = |answer: &Value| {
+            let staged = cursor_answer_staged(answer);
+            let read = &answer["kinds"]["cursor"];
+            let complete = read["partial"] != true && read["state"] == "ok";
+            let mut checkpoint = Checkpoint::load(&store, "fixture").expect("load checkpoint");
+            let changed = checkpoint
+                .change(&store, "fixture", 0, None, |change| {
+                    let mut cache = change.tool("cursor")?;
+                    change.apply(
+                        "cursor",
+                        &mut cache,
+                        &mut Answer::from_value(answer),
+                        complete,
+                    )?;
+                    let accepted = change.stage_tool_messages("cursor", &staged)?;
+                    change.put("cursor", cache)?;
+                    Ok((accepted, true))
+                })
+                .expect("change checkpoint");
+            changed
+                .saved
+                .expect("checkpoint saved")
+                .expect("checkpoint write");
+        };
+
+        let pass1 = scan_cursor();
+        assert_eq!(pass1["kinds"]["cursor"]["cursorSnapshot"], "whole");
+        apply_cursor(&pass1);
+        assert_eq!(cached_tokens(), 600);
+        assert_eq!(saved_prints(), 2);
+
+        std::fs::remove_dir_all(home.path().join(".cursor/projects/p1")).expect("drop p1");
+        let gone = scan_cursor();
+        assert_eq!(gone["kinds"]["cursor"]["cursorSnapshot"], "whole");
+        apply_cursor(&gone);
+        assert_eq!(cached_tokens(), 100, "a deleted store's rows must go: {gone}");
+        assert_eq!(saved_prints(), 1);
+
+        write_cursor_fixture_db(&store_of(1), &[("run-1", t0, 500)]);
+        let back = scan_cursor();
+        apply_cursor(&back);
+        assert_eq!(cached_tokens(), 600);
+        assert_eq!(saved_prints(), 2);
+
+        std::fs::write(&store_of(1), b"not a Cursor database").expect("damage p1");
+        let partial = scan_cursor();
+        let read = &partial["kinds"]["cursor"];
+        assert_eq!(read["state"], "ok");
+        assert_eq!(read["readFailures"], 1);
+        assert!(
+            read.get("cursorSnapshot").is_none(),
+            "a scan that could not read one store still claims a whole snapshot: {partial}"
+        );
+        apply_cursor(&partial);
+        assert_eq!(
+            cached_tokens(),
+            600,
+            "an unread store's cached rows were wiped: {partial}"
+        );
+        assert_eq!(saved_prints(), 2);
+    }
+
+    #[test]
     fn r75_page_that_dropped_discovery_is_scanning_not_settled() {
         let home = tempfile::tempdir().expect("fixture home");
         let env = aac_usage::discover::Env::from([

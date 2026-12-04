@@ -327,3 +327,46 @@ fn an_unlistable_cursor_inventory_claims_no_whole_snapshot() {
         "an inventory that could not be listed still claims a snapshot: {answer}"
     );
 }
+
+#[test]
+fn a_partial_cursor_read_failure_claims_no_whole_snapshot() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    write_store(&store(h, "readable"), MODEL_A, 0, 3);
+    let damaged = store(h, "damaged");
+    fs::create_dir_all(damaged.parent().unwrap()).unwrap();
+    fs::write(&damaged, b"not a Cursor database").unwrap();
+    let answer = protocol::scan(&request(), h, &env(h));
+    assert_eq!(answer["kinds"]["cursor"]["state"], "ok");
+    assert_eq!(answer["kinds"]["cursor"]["partial"], true);
+    assert_eq!(answer["kinds"]["cursor"]["readFailures"], 1);
+    assert_eq!(events(&answer), 3);
+    assert!(
+        answer["kinds"]["cursor"].get("cursorSnapshot").is_none(),
+        "a scan that could not read one of several stores still claims a whole snapshot: {answer}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_store_folder_beside_a_readable_store_claims_no_whole_snapshot() {
+    use std::os::unix::fs::PermissionsExt;
+    assert_ne!(unsafe { libc::geteuid() }, 0, "run permission regressions unprivileged");
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    write_store(&store(h, "readable"), MODEL_A, 0, 3);
+    let blocked = store(h, "blocked");
+    fs::create_dir_all(blocked.parent().unwrap()).unwrap();
+    let folder = h.join(".cursor/projects/blocked/sdk-agent-store");
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o000)).unwrap();
+    let answer = protocol::scan(&request(), h, &env(h));
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(answer["kinds"]["cursor"]["state"], "ok");
+    assert_eq!(answer["kinds"]["cursor"]["partial"], true);
+    assert_eq!(answer["kinds"]["cursor"]["unreadableFolders"], 1);
+    assert_eq!(events(&answer), 3);
+    assert!(
+        answer["kinds"]["cursor"].get("cursorSnapshot").is_none(),
+        "an unreadable store folder beside a readable store still claims a whole snapshot: {answer}"
+    );
+}
