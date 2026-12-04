@@ -314,6 +314,7 @@ fn renewal_turned_off_says_nothing_about_renewal() {
     for out in [&usage, &signins] {
         assert!(!out.to_lowercase().contains("renew"), "{out}");
         assert!(!out.contains(RENEWAL_OFF_WORDS), "{out}");
+        assert!(!out.contains(RENEWAL_STALE_WORDS), "{out}");
     }
     assert!(
         signins.lines().any(|line| line == RENEWAL_OFF_HEADER),
