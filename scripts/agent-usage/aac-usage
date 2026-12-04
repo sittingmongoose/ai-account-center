@@ -462,12 +462,21 @@ def signins_doc(folder):
         return None
 
 
+RENEWAL_OFF = "Claude sign-in renewal is turned off on purpose (enabled: false in its settings)."
+
+
+def renewal_off(doc):
+    return doc.get("enabled") is False
+
+
 def signins_notice(folder, now):
     doc = signins_doc(folder)
     if not doc:
         return []
     lines = ["NEEDS YOU (Claude sign-in): %s" % (need.get("how") or need.get("reason"))
              for need in doc.get("needsYou") or [] if isinstance(need, dict)]
+    if renewal_off(doc):
+        return lines + [RENEWAL_OFF]
     generated = parse_time(doc.get("generatedAt"))
     if generated and (now - generated).total_seconds() > (doc.get("staleAfterSeconds") or 3600):
         lines.append("Claude sign-in renewal on %s last ran %s ago: sign-ins are not being renewed." % (
@@ -486,8 +495,12 @@ def cmd_signins(args):
     now = now_utc()
     for line in signins_notice(folder, now):
         print(line)
-    print("Claude Code sign-ins (renewal runner on %s; each renews by itself %s hours before it ends)" % (
-        doc.get("runner") or "?", doc.get("renewWithinHours") or "?"))
+    if renewal_off(doc):
+        print("Claude Code sign-ins (renewal runner on %s; renewal is turned off on purpose)" % (
+            doc.get("runner") or "?"))
+    else:
+        print("Claude Code sign-ins (renewal runner on %s; each renews by itself %s hours before it ends)" % (
+            doc.get("runner") or "?", doc.get("renewWithinHours") or "?"))
     for row in doc.get("signIns") or []:
         if args.account and args.account.lower() not in (row.get("email") or "").lower():
             continue

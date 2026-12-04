@@ -2736,5 +2736,323 @@
         }
       ]
     }
+  },
+  {
+    "snapshot": {
+      "generatedAt": "2027-01-15T08:00:00Z",
+      "staleAfterSeconds": 300,
+      "accounts": [
+        {
+          "provider": "codex",
+          "providerLabel": "Codex",
+          "label": "Work",
+          "profile": "work",
+          "status": "ok",
+          "host": "ubuntu",
+          "sampledAt": "2027-01-15T07:59:00Z",
+          "windows": []
+        }
+      ]
+    },
+    "args": [],
+    "expected": "AI Account Center usage, snapshot now ago (/snapshot/usage.json)\nClaude sign-in renewal is turned off on purpose (enabled: false in its settings).\n\nCodex\n  Work  profile work  [Ubuntu VM]  current, sampled 1m ago\n",
+    "history": null,
+    "signins": {
+      "version": 1,
+      "runner": "ubuntu",
+      "generatedAt": "2027-01-15T06:00:00Z",
+      "staleAfterSeconds": 3600,
+      "renewWithinHours": 12,
+      "needsYou": [],
+      "signIns": [
+        {
+          "host": "ubuntu",
+          "profile": "default",
+          "email": "test@example.invalid",
+          "state": "ok",
+          "signInEndsAt": "2027-11-29T00:00:00Z"
+        }
+      ],
+      "enabled": false
+    }
+  },
+  {
+    "snapshot": {
+      "generatedAt": "2027-01-15T08:00:00Z",
+      "staleAfterSeconds": 300,
+      "accounts": [
+        {
+          "provider": "codex",
+          "providerLabel": "Codex",
+          "label": "Work",
+          "profile": "work",
+          "status": "ok",
+          "host": "ubuntu",
+          "sampledAt": "2027-01-15T07:59:00Z",
+          "windows": []
+        }
+      ]
+    },
+    "args": [
+      "signins"
+    ],
+    "expected": "Claude sign-in renewal is turned off on purpose (enabled: false in its settings).\nClaude Code sign-ins (renewal runner on ubuntu; renewal is turned off on purpose)\n  Ubuntu VM default     test@example.invalid           ok          ends Nov 29 00:00 UTC (in 317d 16h)\n",
+    "history": null,
+    "signins": {
+      "version": 1,
+      "runner": "ubuntu",
+      "generatedAt": "2027-01-15T06:00:00Z",
+      "staleAfterSeconds": 3600,
+      "renewWithinHours": 12,
+      "needsYou": [],
+      "signIns": [
+        {
+          "host": "ubuntu",
+          "profile": "default",
+          "email": "test@example.invalid",
+          "state": "ok",
+          "signInEndsAt": "2027-11-29T00:00:00Z"
+        }
+      ],
+      "enabled": false
+    }
+  },
+  {
+    "snapshot": {
+      "generatedAt": "2027-01-15T08:00:00Z",
+      "staleAfterSeconds": 300,
+      "accounts": [
+        {
+          "provider": "codex",
+          "providerLabel": "Codex",
+          "label": "Work",
+          "profile": "work",
+          "status": "ok",
+          "host": "ubuntu",
+          "sampledAt": "2027-01-15T07:59:00Z",
+          "windows": []
+        }
+      ]
+    },
+    "args": [],
+    "expected": "AI Account Center usage, snapshot now ago (/snapshot/usage.json)\nClaude sign-in renewal is turned off on purpose (enabled: false in its settings).\n\nCodex\n  Work  profile work  [Ubuntu VM]  current, sampled 1m ago\n",
+    "history": null,
+    "signins": {
+      "version": 1,
+      "runner": "ubuntu",
+      "generatedAt": "2027-01-15T07:59:00Z",
+      "staleAfterSeconds": 3600,
+      "renewWithinHours": 12,
+      "needsYou": [],
+      "signIns": [
+        {
+          "host": "ubuntu",
+          "profile": "default",
+          "email": "test@example.invalid",
+          "state": "ok",
+          "signInEndsAt": "2027-11-29T00:00:00Z"
+        }
+      ],
+      "enabled": false
+    }
+  },
+  {
+    "snapshot": {
+      "generatedAt": "2027-01-15T08:00:00Z",
+      "staleAfterSeconds": 300,
+      "accounts": [
+        {
+          "provider": "codex",
+          "providerLabel": "Codex",
+          "label": "Work",
+          "profile": "work",
+          "status": "ok",
+          "host": "ubuntu",
+          "sampledAt": "2027-01-15T07:59:00Z",
+          "windows": []
+        }
+      ]
+    },
+    "args": [
+      "signins"
+    ],
+    "expected": "Claude sign-in renewal is turned off on purpose (enabled: false in its settings).\nClaude Code sign-ins (renewal runner on ubuntu; renewal is turned off on purpose)\n  Ubuntu VM default     test@example.invalid           ok          ends Nov 29 00:00 UTC (in 317d 16h)\n",
+    "history": null,
+    "signins": {
+      "version": 1,
+      "runner": "ubuntu",
+      "generatedAt": "2027-01-15T07:59:00Z",
+      "staleAfterSeconds": 3600,
+      "renewWithinHours": 12,
+      "needsYou": [],
+      "signIns": [
+        {
+          "host": "ubuntu",
+          "profile": "default",
+          "email": "test@example.invalid",
+          "state": "ok",
+          "signInEndsAt": "2027-11-29T00:00:00Z"
+        }
+      ],
+      "enabled": false
+    }
+  },
+  {
+    "snapshot": {
+      "generatedAt": "2027-01-15T08:00:00Z",
+      "staleAfterSeconds": 300,
+      "accounts": [
+        {
+          "provider": "codex",
+          "providerLabel": "Codex",
+          "label": "Work",
+          "profile": "work",
+          "status": "ok",
+          "host": "ubuntu",
+          "sampledAt": "2027-01-15T07:59:00Z",
+          "windows": []
+        }
+      ]
+    },
+    "args": [],
+    "expected": "AI Account Center usage, snapshot now ago (/snapshot/usage.json)\nClaude sign-in renewal on ubuntu last ran 2h 0m ago: sign-ins are not being renewed.\n\nCodex\n  Work  profile work  [Ubuntu VM]  current, sampled 1m ago\n",
+    "history": null,
+    "signins": {
+      "version": 1,
+      "runner": "ubuntu",
+      "generatedAt": "2027-01-15T06:00:00Z",
+      "staleAfterSeconds": 3600,
+      "renewWithinHours": 12,
+      "needsYou": [],
+      "signIns": [
+        {
+          "host": "ubuntu",
+          "profile": "default",
+          "email": "test@example.invalid",
+          "state": "ok",
+          "signInEndsAt": "2027-11-29T00:00:00Z"
+        }
+      ],
+      "enabled": true
+    }
+  },
+  {
+    "snapshot": {
+      "generatedAt": "2027-01-15T08:00:00Z",
+      "staleAfterSeconds": 300,
+      "accounts": [
+        {
+          "provider": "codex",
+          "providerLabel": "Codex",
+          "label": "Work",
+          "profile": "work",
+          "status": "ok",
+          "host": "ubuntu",
+          "sampledAt": "2027-01-15T07:59:00Z",
+          "windows": []
+        }
+      ]
+    },
+    "args": [
+      "signins"
+    ],
+    "expected": "Claude sign-in renewal on ubuntu last ran 2h 0m ago: sign-ins are not being renewed.\nClaude Code sign-ins (renewal runner on ubuntu; each renews by itself 12 hours before it ends)\n  Ubuntu VM default     test@example.invalid           ok          ends Nov 29 00:00 UTC (in 317d 16h)\n",
+    "history": null,
+    "signins": {
+      "version": 1,
+      "runner": "ubuntu",
+      "generatedAt": "2027-01-15T06:00:00Z",
+      "staleAfterSeconds": 3600,
+      "renewWithinHours": 12,
+      "needsYou": [],
+      "signIns": [
+        {
+          "host": "ubuntu",
+          "profile": "default",
+          "email": "test@example.invalid",
+          "state": "ok",
+          "signInEndsAt": "2027-11-29T00:00:00Z"
+        }
+      ],
+      "enabled": true
+    }
+  },
+  {
+    "snapshot": {
+      "generatedAt": "2027-01-15T08:00:00Z",
+      "staleAfterSeconds": 300,
+      "accounts": [
+        {
+          "provider": "codex",
+          "providerLabel": "Codex",
+          "label": "Work",
+          "profile": "work",
+          "status": "ok",
+          "host": "ubuntu",
+          "sampledAt": "2027-01-15T07:59:00Z",
+          "windows": []
+        }
+      ]
+    },
+    "args": [],
+    "expected": "AI Account Center usage, snapshot now ago (/snapshot/usage.json)\nClaude sign-in renewal on ubuntu last ran 2h 0m ago: sign-ins are not being renewed.\n\nCodex\n  Work  profile work  [Ubuntu VM]  current, sampled 1m ago\n",
+    "history": null,
+    "signins": {
+      "version": 1,
+      "runner": "ubuntu",
+      "generatedAt": "2027-01-15T06:00:00Z",
+      "staleAfterSeconds": 3600,
+      "renewWithinHours": 12,
+      "needsYou": [],
+      "signIns": [
+        {
+          "host": "ubuntu",
+          "profile": "default",
+          "email": "test@example.invalid",
+          "state": "ok",
+          "signInEndsAt": "2027-11-29T00:00:00Z"
+        }
+      ]
+    }
+  },
+  {
+    "snapshot": {
+      "generatedAt": "2027-01-15T08:00:00Z",
+      "staleAfterSeconds": 300,
+      "accounts": [
+        {
+          "provider": "codex",
+          "providerLabel": "Codex",
+          "label": "Work",
+          "profile": "work",
+          "status": "ok",
+          "host": "ubuntu",
+          "sampledAt": "2027-01-15T07:59:00Z",
+          "windows": []
+        }
+      ]
+    },
+    "args": [
+      "signins"
+    ],
+    "expected": "Claude sign-in renewal on ubuntu last ran 2h 0m ago: sign-ins are not being renewed.\nClaude Code sign-ins (renewal runner on ubuntu; each renews by itself 12 hours before it ends)\n  Ubuntu VM default     test@example.invalid           ok          ends Nov 29 00:00 UTC (in 317d 16h)\n",
+    "history": null,
+    "signins": {
+      "version": 1,
+      "runner": "ubuntu",
+      "generatedAt": "2027-01-15T06:00:00Z",
+      "staleAfterSeconds": 3600,
+      "renewWithinHours": 12,
+      "needsYou": [],
+      "signIns": [
+        {
+          "host": "ubuntu",
+          "profile": "default",
+          "email": "test@example.invalid",
+          "state": "ok",
+          "signInEndsAt": "2027-11-29T00:00:00Z"
+        }
+      ]
+    }
   }
 ]

@@ -15,6 +15,7 @@ pub const PUBLISH_JSON: &str = "claude-signins.json";
 pub const PUBLISH_MD: &str = "claude-signins.md";
 /// This renewal's version, as `runnerVersion`.
 pub const VERSION: &str = "2.0.0";
+const MAX_SWITCH_BYTES: u64 = 512 * 1024;
 
 fn t(ms: Option<i64>) -> Value {
     ms.map_or(Value::Null, |m| Value::String(iso(m)))
@@ -102,6 +103,7 @@ pub fn document(cfg: &Config, st: &State, runner: &str, now: i64) -> Value {
         "runnerVersion": VERSION,
         "generatedAt": iso(now),
         "runner": runner,
+        "enabled": cfg.enabled,
         "tickSeconds": 600,
         "staleAfterSeconds": 3600,
         "renewWithinHours": cfg.renew_within_hours,
@@ -175,6 +177,37 @@ fn write_shared(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, bytes)?;
     std::fs::rename(&tmp, path)
+}
+
+/// Writes the renewal switch into the published document, so the readers can say the renewal is
+/// turned off on purpose instead of warning about a runner that stopped. The last run's time and
+/// rows stay as they were: an off run is not a run. Returns whether the file changed; a missing,
+/// unreadable or other-version file is left alone.
+pub fn record_switch(dir: &Path, enabled: bool) -> std::io::Result<bool> {
+    let path = dir.join(PUBLISH_JSON);
+    match std::fs::metadata(&path) {
+        Ok(meta) if meta.is_file() && meta.len() <= MAX_SWITCH_BYTES => {}
+        Ok(_) => return Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    }
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let mut doc: Value = match serde_json::from_str(&text) {
+        Ok(doc) => doc,
+        Err(_) => return Ok(false),
+    };
+    if doc["version"] != json!(1) || doc["enabled"] == json!(enabled) {
+        return Ok(false);
+    }
+    doc["enabled"] = json!(enabled);
+    let mut json = serde_json::to_string_pretty(&doc).map_err(std::io::Error::other)?;
+    json.push('\n');
+    write_shared(&path, json.as_bytes())?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -308,7 +341,8 @@ mod tests {
         let doc = document(&cfg, &st, "ubuntu", now);
         assert_eq!(doc["enabled"], false);
         assert_eq!(
-            doc["generatedAt"], iso(now),
+            doc["generatedAt"],
+            iso(now),
             "the run time stays the run time"
         );
     }

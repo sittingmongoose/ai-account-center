@@ -33,5 +33,11 @@ for args in [('history',),('history','--json'),('history','--provider','openai')
 for args in [('signins',),('signins','--json'),('signins','--account','nobody')]:
     signins={'version':1,'runner':'ubuntu','generatedAt':'2027-01-15T06:00:00Z','staleAfterSeconds':3600,'renewWithinHours':12,'needsYou':[{'how':'Sign in once'}],'signIns':[{'host':'ubuntu','profile':'work','email':'test@example.invalid','state':'ok','signInEndsAt':'2027-01-16T08:00:00Z','lastResult':'renewed_ok'}]}
     case(base,args,signins=signins)
+for enabled,generated in [(False,'2027-01-15T06:00:00Z'),(False,'2027-01-15T07:59:00Z'),(True,'2027-01-15T06:00:00Z'),(None,'2027-01-15T06:00:00Z')]:
+    signins={'version':1,'runner':'ubuntu','generatedAt':generated,'staleAfterSeconds':3600,'renewWithinHours':12,'needsYou':[],'signIns':[{'host':'ubuntu','profile':'default','email':'test@example.invalid','state':'ok','signInEndsAt':'2027-11-29T00:00:00Z'}]}
+    if enabled is not None:
+        signins['enabled']=enabled
+    for args in [(),('signins',)]:
+        case(base,args,signins=signins)
 open(ROOT/'crates/aac-snapshot/tests/fixtures/reader-corpus.json','w').write(json.dumps(cases,indent=2)+'\n')
 print(len(cases),'oracle cases')

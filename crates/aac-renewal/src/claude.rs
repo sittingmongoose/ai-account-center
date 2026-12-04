@@ -414,7 +414,7 @@ pub fn parse_claude_signin_renewal(text: &str, now: i64) -> Option<ClaudeSignInR
             .unwrap_or_else(|| "unknown".into()),
         generated_at,
         stale,
-        enabled: true,
+        enabled: doc.get("enabled") != Some(&Value::Bool(false)),
         browser_error,
         renew_within_hours,
         needs_you,

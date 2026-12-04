@@ -637,7 +637,12 @@ pub fn compose(
                 rows.push(login);
             }
         }
-        if report["stale"] == Value::Bool(true) {
+        if report["enabled"] == Value::Bool(false) {
+            notes.push(
+                "Claude sign-in renewal is turned off on purpose (enabled: false in its settings)."
+                    .into(),
+            );
+        } else if report["stale"] == Value::Bool(true) {
             let when = instant(report.get("generatedAt"))
                 .map(|(_, at)| format!(" (written {})", ago(at, now)))
                 .unwrap_or_default();
@@ -960,7 +965,10 @@ mod tests {
         let view = compose(&[], Some(&off), &[], &[], &empty_inventory(), NOW);
         assert_eq!(
             view.notes,
-            vec!["Claude sign-in renewal is turned off on purpose (enabled: false in its settings).".to_owned()]
+            vec![
+                "Claude sign-in renewal is turned off on purpose (enabled: false in its settings)."
+                    .to_owned()
+            ]
         );
     }
 

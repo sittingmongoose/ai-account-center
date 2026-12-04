@@ -182,6 +182,9 @@ fn window(w: &Value, a: &Value, now: i64, limit: f64) -> String {
         }
     )
 }
+fn renewal_off(v: &Value) -> bool {
+    v["enabled"] == false
+}
 fn notices(v: &Value, now: i64) -> String {
     let mut out = String::new();
     for n in rows(v, "needsYou") {
@@ -196,6 +199,13 @@ fn notices(v: &Value, now: i64) -> String {
                 }
             );
         }
+    }
+    if renewal_off(v) {
+        let _ = writeln!(
+            out,
+            "Claude sign-in renewal is turned off on purpose (enabled: false in its settings)."
+        );
+        return out;
     }
     if let Some(t) = time(v, "generatedAt")
         && now - t
@@ -517,20 +527,27 @@ pub(super) fn history(v: &Value, now: i64) -> String {
 }
 pub(super) fn signins(v: &Value, o: &Options, now: i64, labels: &Value) -> String {
     let mut out = notices(v, now);
-    let _ = writeln!(
-        out,
-        "Claude Code sign-ins (renewal runner on {}; each renews by itself {} hours before it ends)",
-        if s(v, "runner").is_empty() {
-            "?"
-        } else {
-            s(v, "runner")
-        },
-        if js::truthy(&v["renewWithinHours"]) {
-            amount(&v["renewWithinHours"])
-        } else {
-            "?".into()
-        }
-    );
+    let runner = if s(v, "runner").is_empty() {
+        "?"
+    } else {
+        s(v, "runner")
+    };
+    if renewal_off(v) {
+        let _ = writeln!(
+            out,
+            "Claude Code sign-ins (renewal runner on {runner}; renewal is turned off on purpose)"
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "Claude Code sign-ins (renewal runner on {runner}; each renews by itself {} hours before it ends)",
+            if js::truthy(&v["renewWithinHours"]) {
+                amount(&v["renewWithinHours"])
+            } else {
+                "?".into()
+            }
+        );
+    }
     for r in rows(v, "signIns") {
         if o.account
             .as_ref()

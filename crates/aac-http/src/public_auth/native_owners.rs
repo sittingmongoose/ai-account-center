@@ -1059,6 +1059,7 @@ fn renewal_block(full: &Value) -> Value {
         "runner": full["runner"],
         "generatedAt": full["generatedAt"],
         "stale": full["stale"],
+        "enabled": full["enabled"],
         "needsYou": full["needsYou"],
     })
 }

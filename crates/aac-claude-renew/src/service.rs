@@ -137,6 +137,16 @@ pub fn run(ccs_dir: &Path, publish_default: Option<PathBuf>, options: RunOptions
         Err(e) => return Ran::BadSettings(e.to_string()),
     };
     if options.scheduled && !cfg.enabled {
+        let target = options
+            .publish
+            .clone()
+            .or_else(|| cfg.publish_dir.clone())
+            .or(publish_default.clone());
+        if let Some(out) = target
+            && let Err(e) = publish::record_switch(&out, false)
+        {
+            log(&format!("could not record the renewal switch ({e})"));
+        }
         return Ran::Off;
     }
     cfg.step3 = crate::step3::read(ccs_dir);

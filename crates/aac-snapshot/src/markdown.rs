@@ -435,7 +435,13 @@ fn render_renewal_markdown(renewal: &Value, now: i64) -> Vec<String> {
     let mut lines = Vec::new();
     let runner = member(renewal, "runner").as_str().unwrap_or("");
     let generated_at = member(renewal, "generatedAt").as_str().unwrap_or("");
-    if member(renewal, "stale") == &json!(true) {
+    if member(renewal, "enabled") == &json!(false) {
+        lines.push(
+            "**Claude sign-in renewal is turned off on purpose (enabled: false in its settings).**"
+                .into(),
+        );
+        lines.push(String::new());
+    } else if member(renewal, "stale") == &json!(true) {
         lines.push(format!(
             "**The sign-in renewal runner on {runner} last reported {}; renewals are not happening until it runs again.**",
             utc(generated_at)

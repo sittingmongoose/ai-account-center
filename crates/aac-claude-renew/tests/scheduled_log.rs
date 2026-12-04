@@ -89,7 +89,10 @@ fn a_scheduled_tick_records_the_off_switch_in_the_published_file() {
         .arg("tick")
         .output()
         .expect("scheduled command");
-    assert!(result.status.success(), "disabled scheduled command succeeds");
+    assert!(
+        result.status.success(),
+        "disabled scheduled command succeeds"
+    );
     assert!(String::from_utf8_lossy(&result.stdout).contains("renewal is turned off"));
     let after: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&file).expect("published file")).expect("json");

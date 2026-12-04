@@ -463,10 +463,11 @@ mod tests {
             br#"{"claudeAiOauth":{"accessToken":"fixture-access","refreshToken":"fixture-refresh","expiresAt":1790000000000,"refreshTokenExpiresAt":1796000000000}}"#,
         )
         .expect("write the monthly credentials");
-        let payload = json!({"protocol":1,"verb":"signin-expiry","id":"ubuntu-static","deadlineMs":1000,
+        let payload =
+            json!({"protocol":1,"verb":"signin-expiry","id":"ubuntu-static","deadlineMs":1000,
             "args":{"home":home.path(),"nowMs":AT}})
-        .to_string()
-            + "\n";
+            .to_string()
+                + "\n";
         let mut output = Vec::new();
         let code = aac_agent::run(tokio::io::BufReader::new(payload.as_bytes()), &mut output)
             .await

@@ -584,6 +584,9 @@ pub fn claude_sign_in_facts(cx: &Ctx, data: &Value, email: Option<&str>) -> R<Ve
         label: "Sign-in renewal".into(),
         value: match &browser_error {
             Some(error) => error.clone(),
+            None if matches!(r.get("enabled"), Some(Value::Bool(false))) => {
+                "Turned off on purpose (enabled: false in its settings)".into()
+            }
             None if truthy(r.get("stale")) => format!(
                 "Stopped: the runner on {runner} last reported {}",
                 match valid_date(r.get("generatedAt"))? {

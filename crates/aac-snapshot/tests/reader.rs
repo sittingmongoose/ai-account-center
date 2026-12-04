@@ -255,12 +255,14 @@ const LOGIN_ATTENTION_CASES: [(&str, &str); 4] = [
 
 const RENEWAL_OFF_LINE: &str =
     "Claude sign-in renewal is turned off on purpose (enabled: false in its settings).";
+const RENEWAL_STALE_WORDS: &str = "sign-ins are not being renewed.";
+const RENEWAL_RUN_AT: &str = "2027-01-15T06:00:00.000Z";
 const RENEWAL_STALE_LINE: &str =
     "Claude sign-in renewal on ubuntu last ran 2h 0m ago: sign-ins are not being renewed.";
 const RENEWAL_OFF_HEADER: &str =
     "Claude Code sign-ins (renewal runner on ubuntu; renewal is turned off on purpose)";
 
-fn renewal_folder(enabled: Option<bool>) -> tempfile::TempDir {
+fn renewal_folder(enabled: Option<bool>, generated_at: &str) -> tempfile::TempDir {
     let folder = tempfile::Builder::new()
         .prefix("aac-reader-renewal-")
         .tempdir()
@@ -275,7 +277,7 @@ fn renewal_folder(enabled: Option<bool>) -> tempfile::TempDir {
     )
     .expect("valid offline reader fixture");
     let mut signins = json!({
-        "version": 1, "runner": "ubuntu", "generatedAt": "2027-01-15T06:00:00.000Z",
+        "version": 1, "runner": "ubuntu", "generatedAt": generated_at,
         "staleAfterSeconds": 3600, "renewWithinHours": 12, "needsYou": [],
         "signIns": [{
             "host": "ubuntu", "profile": "default", "email": "runner@example.invalid",
@@ -309,7 +311,7 @@ fn read_commands(folder: &tempfile::TempDir, now: i64) -> (String, String) {
 fn renewal_turned_off_says_so_on_purpose_and_never_warns() {
     let now = aac_snapshot::js::date_parse_str("2027-01-15T08:00:00Z")
         .expect("valid offline reader fixture");
-    let folder = renewal_folder(Some(false));
+    let folder = renewal_folder(Some(false), RENEWAL_RUN_AT);
     let (usage, signins) = read_commands(&folder, now);
     for out in [&usage, &signins] {
         assert!(out.contains(RENEWAL_OFF_LINE), "{out}");
@@ -325,13 +327,16 @@ fn renewal_on_but_stopped_keeps_the_warning() {
     let now = aac_snapshot::js::date_parse_str("2027-01-15T08:00:00Z")
         .expect("valid offline reader fixture");
     for enabled in [Some(true), None] {
-        let folder = renewal_folder(enabled);
+        let folder = renewal_folder(enabled, RENEWAL_RUN_AT);
         let (usage, signins) = read_commands(&folder, now);
         for out in [&usage, &signins] {
             assert!(out.contains(RENEWAL_STALE_LINE), "{out}");
             assert!(!out.contains(RENEWAL_OFF_LINE), "{out}");
         }
-        assert!(signins.contains("each renews by itself 12 hours"), "{signins}");
+        assert!(
+            signins.contains("each renews by itself 12 hours"),
+            "{signins}"
+        );
         assert!(!signins.contains(RENEWAL_OFF_HEADER), "{signins}");
     }
 }
@@ -363,8 +368,8 @@ fn the_native_reader_prints_the_login_attention_line() {
 fn the_portable_reader_says_renewal_is_off_on_purpose() {
     let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../scripts/agent-usage/aac-usage");
-    for enabled in [Some(false), None] {
-        let folder = renewal_folder(enabled);
+    for enabled in [Some(false), None, Some(true)] {
+        let folder = renewal_folder(enabled, "2026-01-01T00:00:00.000Z");
         for command in [None, Some("signins")] {
             let mut run = std::process::Command::new("python3");
             run.arg("-I").arg(&reader);
@@ -381,9 +386,9 @@ fn the_portable_reader_says_renewal_is_off_on_purpose() {
             assert!(output.status.success(), "{out}");
             if enabled == Some(false) {
                 assert!(out.contains(RENEWAL_OFF_LINE), "{out}");
-                assert!(!out.contains(RENEWAL_STALE_LINE), "{out}");
+                assert!(!out.contains(RENEWAL_STALE_WORDS), "{out}");
             } else {
-                assert!(out.contains(RENEWAL_STALE_LINE), "{out}");
+                assert!(out.contains(RENEWAL_STALE_WORDS), "{out}");
                 assert!(!out.contains(RENEWAL_OFF_LINE), "{out}");
             }
         }
