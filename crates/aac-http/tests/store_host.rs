@@ -447,11 +447,9 @@ fn an_early_reply_is_read_even_when_the_body_write_hits_broken_pipe() -> Result<
 fn the_first_connect_retries_until_the_listener_answers() -> Result<()> {
     let dir = support::private_root("aac-store-late-")?;
     let socket = dir.path().join("late.sock");
-    drop(UnixListener::bind(&socket)?);
     let mut server = None;
     let stream = connect_with_retry(&socket, Instant::now() + CONNECT_BUDGET, |error| {
-        assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
-        fs::remove_file(&socket)?;
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
         let listener = UnixListener::bind(&socket)?;
         server = Some(std::thread::spawn(move || -> io::Result<()> {
             let (stream, _) = listener.accept()?;
@@ -484,7 +482,7 @@ fn the_first_connect_retries_until_the_listener_answers() -> Result<()> {
         None,
     );
     server
-        .expect("first connect failed")
+        .expect("the first connect must fail before the listener binds")
         .join()
         .expect("fixture server")?;
     assert_eq!(reply?.status, 200);
