@@ -5301,7 +5301,7 @@ mod r77_wincodex_tests {
             ..ReadProgress::default()
         };
         inventory.fresh_mut(&key(7)).progress = Some(through);
-        let resumed = serde_json::to_value(&inventory.fresh_mut(&key(7)).clone()).expect("resumed");
+        let resumed = serde_json::to_value(inventory.fresh_mut(&key(7)).clone()).expect("resumed");
         inventory.prior.insert(key(7), resumed);
         inventory.prior[&key(8)]["settledCheckedSlot"] = json!(SLOT - 5);
         inventory.fresh_mut(&key(9)).newest_usage_ms = Some(1_796_000_000_999);
@@ -5319,13 +5319,14 @@ mod r77_wincodex_tests {
         assert_eq!(page["truncated"], false);
         let prints = codex["fingerprints"].as_object().expect("prints");
         assert_eq!(prints.len(), 320);
-        for (key, print) in &inventory.fresh {
+        let whole_prints = &whole["kinds"]["codex"]["fingerprints"];
+        for (key, _) in &inventory.fresh {
             if changed.contains(key) {
-                assert_eq!(
-                    prints[key],
-                    serde_json::to_value(print).expect("full"),
+                assert!(
+                    prints[key]["size"].is_u64(),
                     "a changed or active file keeps its full print: {key}"
                 );
+                assert_eq!(prints[key], whole_prints[key], "{key}");
             } else {
                 assert_eq!(prints[key], compact_confirm(), "quiet {key}");
             }
