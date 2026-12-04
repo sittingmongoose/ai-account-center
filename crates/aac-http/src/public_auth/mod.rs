@@ -57,13 +57,13 @@ pub use dashboard_events::{
 };
 pub use hub::HubCache;
 
-const OWNER_STOP_BUDGET: Duration = Duration::from_secs(1);
 const STOP_DEADLINE: Duration = Duration::from_millis(4500);
 const STOP_RELEASE_RESERVE: Duration = Duration::from_millis(500);
 
-fn owner_stop_budget(_deadline: Duration, _elapsed: Duration) -> Duration {
-    let _ = STOP_RELEASE_RESERVE;
-    OWNER_STOP_BUDGET
+fn owner_stop_budget(deadline: Duration, elapsed: Duration) -> Duration {
+    deadline
+        .saturating_sub(STOP_RELEASE_RESERVE)
+        .saturating_sub(elapsed)
 }
 
 /// Trust facts for downstream public routes, produced exclusively from the accepted request.
@@ -839,9 +839,11 @@ pub(crate) async fn run_public_at(
             shutdown.graceful_shutdown(Some(Duration::from_secs(3)));
         });
     }
-    let signalled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let signalled_at: Arc<Mutex<Option<std::time::Instant>>> = Arc::new(Mutex::new(None));
+    let stop_deadline: Arc<Mutex<Option<StopDeadline>>> = Arc::new(Mutex::new(None));
     let signal_task = tokio::spawn({
-        let signalled = signalled.clone();
+        let signalled_at = signalled_at.clone();
+        let stop_deadline = stop_deadline.clone();
         let claim = claim.clone();
         async move {
             #[cfg(all(windows, feature = "parity-fixtures"))]
@@ -852,9 +854,11 @@ pub(crate) async fn run_public_at(
             }
             #[cfg(not(all(windows, feature = "parity-fixtures")))]
             shutdown_signal().await;
-            signalled.store(true, std::sync::atomic::Ordering::Release);
+            *signalled_at.lock().unwrap_or_else(|p| p.into_inner()) =
+                Some(std::time::Instant::now());
             if let Some(claim) = claim {
-                arm_stop_deadline(claim, STOP_DEADLINE);
+                *stop_deadline.lock().unwrap_or_else(|p| p.into_inner()) =
+                    Some(arm_stop_deadline(claim, STOP_DEADLINE));
             }
             signal.graceful_shutdown(Some(Duration::from_secs(3)));
         }
@@ -876,7 +880,6 @@ pub(crate) async fn run_public_at(
     } else {
         plain.await
     };
-    signal_task.abort();
     if let Some(task) = status_event_task {
         task.abort();
     }
@@ -885,24 +888,30 @@ pub(crate) async fn run_public_at(
     }
     #[cfg(unix)]
     drop(owner_watch);
-    let owners = async {
-        if let Some(host) = &owner_host {
-            host.stop_public().await;
-        }
-        #[cfg(not(unix))]
+    #[cfg(unix)]
+    let renewal_stop = std::future::ready(());
+    #[cfg(not(unix))]
+    let renewal_stop = async {
         if let Some((stop, task)) = renewal {
             let _ = stop.send(true);
             let _ = task.await;
         }
-        if let Some(host) = &owner_host {
-            host.stop().await;
+    };
+    let owners = async {
+        match &owner_host {
+            Some(host) => {
+                tokio::join!(host.stop_public(), host.stop(), renewal_stop);
+            }
+            None => renewal_stop.await,
         }
     };
-    if signalled.load(std::sync::atomic::Ordering::Acquire) {
-        let budget = owner_stop_budget(STOP_DEADLINE, Duration::ZERO);
+    let stop_signal_at = *signalled_at.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(stop_signal_at) = stop_signal_at {
+        let elapsed = stop_signal_at.elapsed();
+        let budget = owner_stop_budget(STOP_DEADLINE, elapsed);
         if tokio::time::timeout(budget, owners).await.is_err() {
             tracing::warn!("dashboard.stop.owners_late");
-            exit_with_owners_still_stopping(&auth, claim.as_ref(), budget);
+            exit_with_owners_still_stopping(&auth, claim.as_ref(), elapsed + budget);
         }
     } else {
         owners.await;
@@ -911,6 +920,14 @@ pub(crate) async fn run_public_at(
     if let Some(claim) = &claim {
         claim.release();
     }
+    if let Some(deadline) = stop_deadline
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .take()
+    {
+        deadline.disarm();
+    }
+    signal_task.abort();
     if result.is_ok() && claim_lost.load(std::sync::atomic::Ordering::Acquire) {
         return Err(std::io::Error::other(
             "another dashboard took over the sign-in claim",
@@ -976,31 +993,40 @@ fn exit_with_owners_still_stopping(
     std::process::exit(0);
 }
 
-struct StopDeadline;
+struct StopDeadline {
+    disarm: std::sync::mpsc::Sender<()>,
+}
 
 impl StopDeadline {
-    fn disarm(self) {}
+    fn disarm(self) {
+        let _ = self.disarm.send(());
+    }
 }
 
 fn arm_stop_deadline(
     claim: aac_files::auth_owner::ClaimRelease,
     deadline: Duration,
 ) -> StopDeadline {
+    let (disarm, disarmed) = std::sync::mpsc::channel();
     let armed = std::thread::Builder::new()
         .name("aac-stop-deadline".into())
         .spawn(move || {
-            std::thread::sleep(deadline);
-            claim.release();
-            eprintln!(
-                "[!] The dashboard did not stop within {} ms of the stop signal; it released its sign-in claim and exited.",
-                deadline.as_millis()
-            );
-            std::process::exit(0);
+            match disarmed.recv_timeout(deadline) {
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    claim.release();
+                    eprintln!(
+                        "[!] The dashboard did not stop within {} ms of the stop signal; it released its sign-in claim and exited.",
+                        deadline.as_millis()
+                    );
+                    std::process::exit(0);
+                }
+                Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {}
+            }
         });
     if armed.is_err() {
         tracing::warn!("dashboard.stop.deadline_unarmed");
     }
-    StopDeadline
+    StopDeadline { disarm }
 }
 
 async fn shutdown_signal() {
@@ -1928,7 +1954,7 @@ mod tests {
             let claim = auth.claim_release();
             let mut go = String::new();
             std::io::stdin().read_line(&mut go).unwrap();
-            exit_with_owners_still_stopping(&auth, claim.as_ref(), OWNER_STOP_BUDGET);
+            exit_with_owners_still_stopping(&auth, claim.as_ref(), Duration::from_secs(1));
         }
         let home = tempfile::tempdir().unwrap();
         let marker = home.path().join("auth/sessions.owner");
@@ -1974,7 +2000,7 @@ mod tests {
         if let Some(root) = std::env::var_os(CHILD) {
             let owner = aac_files::auth_owner::SessionOwner::take(std::path::Path::new(&root))
                 .expect("the child takes the claim");
-            arm_stop_deadline(owner.release_handle(), Duration::from_millis(300));
+            let _deadline = arm_stop_deadline(owner.release_handle(), Duration::from_millis(300));
             std::thread::sleep(Duration::from_secs(30));
             drop(owner);
             panic!("the stop deadline did not end the process");
