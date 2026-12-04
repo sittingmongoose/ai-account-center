@@ -847,6 +847,77 @@ mod tests {
     }
 
     #[test]
+    fn a_live_foreign_heartbeat_whose_clock_looks_old_stays_refused_while_it_keeps_beating() {
+        let _source = boot_source();
+        let root = fixture_root();
+        let (marker, claim) = foreign_claim(root.path());
+        let beating = Arc::new(AtomicBool::new(true));
+        let heart = {
+            let marker = marker.clone();
+            let beating = Arc::clone(&beating);
+            thread::spawn(move || {
+                while beating.load(Ordering::Acquire) {
+                    beat(
+                        &marker,
+                        SystemTime::now() - BRIEF.foreign_quiet - Duration::from_secs(2),
+                    );
+                    thread::sleep(Duration::from_millis(100));
+                }
+            })
+        };
+        let started = Instant::now();
+        let refused = SessionOwner::take_with(root.path(), BRIEF);
+        let waited = started.elapsed();
+        beating.store(false, Ordering::Release);
+        heart.join().expect("heartbeat thread");
+        assert_eq!(refused.err().map(|error| error.cause), Some(Cause::Busy));
+        assert!(waited < Duration::from_secs(5), "{waited:?}");
+        assert_eq!(fs::read(&marker).expect("claim intact"), claim);
+    }
+
+    #[test]
+    fn a_dead_foreign_claim_with_a_future_heartbeat_is_reclaimed_after_a_quiet_watch() {
+        let _source = boot_source();
+        let root = fixture_root();
+        let (marker, claim) = foreign_claim(root.path());
+        beat(&marker, SystemTime::now() + Duration::from_secs(60));
+        let started = Instant::now();
+        let owner = SessionOwner::take_with(root.path(), BRIEF)
+            .expect("a quiet foreign claim is reclaimed whatever its clock said");
+        let waited = started.elapsed();
+        assert!(
+            waited >= BRIEF.foreign_quiet - Duration::from_millis(100),
+            "the claim was not watched for the quiet window: {waited:?}"
+        );
+        assert!(waited < Duration::from_secs(5), "{waited:?}");
+        assert_ne!(fs::read(&marker).expect("our claim"), claim);
+        owner.verify().expect("the reclaimed claim is ours");
+        drop(owner);
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    fn an_old_looking_foreign_claim_is_watched_for_the_quiet_window_before_it_is_reclaimed() {
+        let _source = boot_source();
+        let root = fixture_root();
+        let (marker, claim) = foreign_claim(root.path());
+        beat(&marker, SystemTime::now() - Duration::from_secs(60));
+        let started = Instant::now();
+        let owner = SessionOwner::take_with(root.path(), BRIEF)
+            .expect("a quiet foreign claim is reclaimed after the watch");
+        let waited = started.elapsed();
+        assert!(
+            waited >= BRIEF.foreign_quiet - Duration::from_millis(100),
+            "an old-looking claim was taken without a quiet watch: {waited:?}"
+        );
+        assert!(waited < Duration::from_secs(5), "{waited:?}");
+        assert_ne!(fs::read(&marker).expect("our claim"), claim);
+        owner.verify().expect("the reclaimed claim is ours");
+        drop(owner);
+        assert!(!marker.exists());
+    }
+
+    #[test]
     fn a_released_claim_is_removed_and_refuses_later_verification() {
         let _source = boot_source();
         let root = fixture_root();

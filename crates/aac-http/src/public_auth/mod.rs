@@ -59,6 +59,12 @@ pub use hub::HubCache;
 
 const OWNER_STOP_BUDGET: Duration = Duration::from_secs(1);
 const STOP_DEADLINE: Duration = Duration::from_millis(4500);
+const STOP_RELEASE_RESERVE: Duration = Duration::from_millis(500);
+
+fn owner_stop_budget(_deadline: Duration, _elapsed: Duration) -> Duration {
+    let _ = STOP_RELEASE_RESERVE;
+    OWNER_STOP_BUDGET
+}
 
 /// Trust facts for downstream public routes, produced exclusively from the accepted request.
 #[derive(Clone)]
@@ -893,12 +899,10 @@ pub(crate) async fn run_public_at(
         }
     };
     if signalled.load(std::sync::atomic::Ordering::Acquire) {
-        if tokio::time::timeout(OWNER_STOP_BUDGET, owners)
-            .await
-            .is_err()
-        {
+        let budget = owner_stop_budget(STOP_DEADLINE, Duration::ZERO);
+        if tokio::time::timeout(budget, owners).await.is_err() {
             tracing::warn!("dashboard.stop.owners_late");
-            exit_with_owners_still_stopping(&auth, claim.as_ref());
+            exit_with_owners_still_stopping(&auth, claim.as_ref(), budget);
         }
     } else {
         owners.await;
@@ -959,6 +963,7 @@ fn record_public_build(root: &std::path::Path) {
 fn exit_with_owners_still_stopping(
     auth: &DashboardAuth,
     claim: Option<&aac_files::auth_owner::ClaimRelease>,
+    budget: Duration,
 ) -> ! {
     auth.flush();
     if let Some(claim) = claim {
@@ -966,12 +971,21 @@ fn exit_with_owners_still_stopping(
     }
     eprintln!(
         "[!] The dashboard's background work did not stop within {} ms of the stop signal; it released its sign-in claim and exited.",
-        OWNER_STOP_BUDGET.as_millis()
+        budget.as_millis()
     );
     std::process::exit(0);
 }
 
-fn arm_stop_deadline(claim: aac_files::auth_owner::ClaimRelease, deadline: Duration) {
+struct StopDeadline;
+
+impl StopDeadline {
+    fn disarm(self) {}
+}
+
+fn arm_stop_deadline(
+    claim: aac_files::auth_owner::ClaimRelease,
+    deadline: Duration,
+) -> StopDeadline {
     let armed = std::thread::Builder::new()
         .name("aac-stop-deadline".into())
         .spawn(move || {
@@ -986,6 +1000,7 @@ fn arm_stop_deadline(claim: aac_files::auth_owner::ClaimRelease, deadline: Durat
     if armed.is_err() {
         tracing::warn!("dashboard.stop.deadline_unarmed");
     }
+    StopDeadline
 }
 
 async fn shutdown_signal() {
@@ -1913,7 +1928,7 @@ mod tests {
             let claim = auth.claim_release();
             let mut go = String::new();
             std::io::stdin().read_line(&mut go).unwrap();
-            exit_with_owners_still_stopping(&auth, claim.as_ref());
+            exit_with_owners_still_stopping(&auth, claim.as_ref(), OWNER_STOP_BUDGET);
         }
         let home = tempfile::tempdir().unwrap();
         let marker = home.path().join("auth/sessions.owner");
@@ -1981,6 +1996,81 @@ mod tests {
         assert!(took < Duration::from_secs(10), "{took:?}");
         assert!(stderr.contains("did not stop within 300 ms"), "{stderr}");
         assert!(!home.path().join("auth/sessions.owner").exists());
+    }
+
+    #[test]
+    fn the_owner_stop_budget_is_the_stop_deadline_that_is_left() {
+        let deadline = Duration::from_millis(4500);
+        assert_eq!(
+            owner_stop_budget(deadline, Duration::ZERO),
+            Duration::from_millis(4000)
+        );
+        assert_eq!(
+            owner_stop_budget(deadline, Duration::from_millis(500)),
+            Duration::from_millis(3500)
+        );
+        assert_eq!(
+            owner_stop_budget(deadline, Duration::from_millis(3000)),
+            Duration::from_millis(1000)
+        );
+        assert_eq!(
+            owner_stop_budget(deadline, Duration::from_millis(4000)),
+            Duration::ZERO
+        );
+        assert_eq!(
+            owner_stop_budget(deadline, Duration::from_secs(10)),
+            Duration::ZERO
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_disarmed_stop_deadline_never_fires() {
+        use std::os::unix::fs::DirBuilderExt;
+        const CHILD: &str = "AAC_TEST_DISARMED_DEADLINE_ROOT";
+        const NAME: &str = "public_auth::tests::a_disarmed_stop_deadline_never_fires";
+        if let Some(root) = std::env::var_os(CHILD) {
+            let owner = aac_files::auth_owner::SessionOwner::take(std::path::Path::new(&root))
+                .expect("the child takes the claim");
+            arm_stop_deadline(owner.release_handle(), Duration::from_millis(300)).disarm();
+            let mut go = String::new();
+            std::io::stdin().read_line(&mut go).unwrap();
+            std::process::exit(0);
+        }
+        let home = tempfile::tempdir().unwrap();
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(home.path().join("auth"))
+            .unwrap();
+        let marker = home.path().join("auth/sessions.owner");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture"])
+            .env(CHILD, home.path())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !marker.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(marker.exists(), "the child never took the claim");
+        std::thread::sleep(Duration::from_millis(800));
+        assert!(
+            marker.exists(),
+            "the disarmed deadline released the claim"
+        );
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "the disarmed deadline ended the process"
+        );
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), b"done\n").unwrap();
+        let status = child.wait().unwrap();
+        let mut stderr = String::new();
+        std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut stderr).unwrap();
+        assert!(status.success(), "{status:?}\n{stderr}");
+        assert!(!stderr.contains("did not stop within"), "{stderr}");
     }
 
     #[test]
