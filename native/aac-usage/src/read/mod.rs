@@ -1859,10 +1859,9 @@ fn outranks(collector: &Collector, chosen: &Path, late: &Path, length: &dyn Fn(&
 
 fn saved_copy_unwalked(collector: &Collector, filekey: &str, members: &[PathBuf]) -> bool {
     collector.prior_print("codex", filekey).is_some_and(|print| {
-        print.has_path_key()
-            && !members
-                .iter()
-                .any(|path| print.path_key_eq(&util::filekey("codex", path)))
+        !members
+            .iter()
+            .any(|path| print.path_key_eq(&util::filekey("codex", path)))
     })
 }
 
