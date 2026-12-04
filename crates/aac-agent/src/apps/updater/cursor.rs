@@ -1254,6 +1254,7 @@ At line:1 char:28
         for kept in [&[][..], &["2026.12.02-8b70b6c"][..]] {
             let root = tempfile::tempdir().expect("root");
             let folder = windows_layout(root.path(), &[], kept);
+            std::fs::create_dir_all(&folder).expect("folder");
             let vendor = root.path().join("home/vendor/launchers/cursor-agent.ps1");
             executable(&vendor, PROMOTED_HOST_SWITCH);
             std::os::unix::fs::symlink(&vendor, folder.join("cursor-agent.ps1")).expect("link");
