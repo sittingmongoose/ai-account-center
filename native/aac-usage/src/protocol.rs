@@ -4717,10 +4717,7 @@ mod r76_scanner_tests {
     fn zcode_drain_env(home: &Path) -> Env {
         Env::from([
             ("HOME".into(), home.to_string_lossy().into_owned()),
-            (
-                "CCS_HOME".into(),
-                home.join(".ccs").to_string_lossy().into_owned(),
-            ),
+            ("CCS_HOME".into(), home.join(".ccs").to_string_lossy().into_owned()),
             ("PATH".into(), String::new()),
         ])
     }
@@ -4732,13 +4729,7 @@ mod r76_scanner_tests {
             .to_string()
     }
 
-    fn zcode_drain_page(
-        home: &Path,
-        env: &Env,
-        prior: Option<&Value>,
-        deadline_ms: u64,
-        cap: Option<usize>,
-    ) -> Value {
+    fn zcode_drain_page(home: &Path, env: &Env, prior: Option<&Value>, deadline_ms: u64, cap: Option<usize>) -> Value {
         let mut fingerprints = Map::new();
         if let Some(answer) = prior {
             fingerprints.insert("zcode".to_string(), answer["kinds"]["zcode"]["fingerprints"].clone());
@@ -4840,7 +4831,12 @@ mod r76_scanner_tests {
         zcode_backlog_inserts(&conn, t_prior, BACKLOG);
         let first = zcode_drain_page(home.path(), &env, Some(&initial), 60_000, Some(CAP));
         let first_keys = zcode_drain_keys(&first);
-        assert_eq!(first["messagesCut"], true, "the backlog did not cut: {}", first_keys.len());
+        assert_eq!(
+            first["messagesCut"],
+            true,
+            "the backlog did not cut: {}",
+            first_keys.len()
+        );
         assert_eq!(
             first_keys.len(),
             crate::collector::MAX_MESSAGES,
@@ -4855,8 +4851,7 @@ mod r76_scanner_tests {
             .as_i64()
             .expect("the floor advanced");
         let t_late = floor - 600_000;
-        let (delivered, pages, late_at) =
-            zcode_drain_to_late_key(home.path(), &env, first, t_late, Some(CAP), &conn);
+        let (delivered, pages, late_at) = zcode_drain_to_late_key(home.path(), &env, first, t_late, Some(CAP), &conn);
         assert!(
             delivered,
             "late message behind the count-cut floor was never delivered after {pages} pages"
@@ -4891,7 +4886,10 @@ mod r76_scanner_tests {
         let floor = zcode_drain_print(&first)["msgThrough"]
             .as_i64()
             .expect("the floor stayed");
-        assert!(floor > t_prior, "the expired pass sent nothing, so no floor moved: {first}");
+        assert!(
+            floor > t_prior,
+            "the expired pass sent nothing, so no floor moved: {first}"
+        );
         let t_late = floor - 600_000;
         let (delivered, pages, _) = zcode_drain_to_late_key(home.path(), &env, first, t_late, None, &conn);
         assert!(
